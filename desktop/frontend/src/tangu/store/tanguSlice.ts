@@ -653,6 +653,7 @@ export function composerReady(s: Pick<AppState, 'connState'>, sessionId: string 
 }
 /** unit 会话的轮询间隔(home 仍是 bootstrap 的 4s):经 hub 的每条请求都吃全局限流。按目标记上次轮询的时刻(S4:会话可能在不同的电脑上)。 */
 const UNIT_POLL_MS = 12_000
+const AUTO_TITLE_RETRY_MS = 25_000 // two more tries span 50 s of the relay's one-minute window
 
 /** 新对话在「没有显式 Project 选择」时的真实落点。
  *
@@ -3440,8 +3441,24 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const target = targetForSession(id)
     const generation = host.authGen()
     const listBeforeWrite = appliedSessionRefresh
+    const write = () => api.updateSession(target, id, { title, title_source: auto ? 'auto' : 'user' })
+    // The automatic title follows a send, not a rename. When the relay is over its per-minute limit it waits and tries again;
+    // null = given up because meanwhile the user renamed the chat, the account changed or the chat moved to another computer. A list refresh may have put the old empty title back.
+    const writeAuto = async (tries = 3): Promise<unknown> => {
+      try { return await write() } catch (e: any) {
+        if (e?.status !== 429 || tries <= 1) throw e
+        await new Promise((done) => setTimeout(done, AUTO_TITLE_RETRY_MS))
+        const now = [...get().sessions, ...get().archivedSessions].find((x) => x.id === id)
+        const untouched = !!now && (!now.title || now.title === 'New Chat' || now.title === title)
+        return untouched && generation === host.authGen() && sameRef(target.ref, refForSession(id)) ? writeAuto(tries - 1) : null
+      }
+    }
     try {
-      await api.updateSession(target, id, { title, title_source: auto ? 'auto' : 'user' })
+      if (await (auto ? writeAuto() : write()) === null) return
+      if (auto) { // same reason: show the saved title again if a refresh dropped it
+        const saved = (x: SessionRecord) => (x.id === id && (!x.title || x.title === 'New Chat') ? { ...x, title } : x)
+        set((s) => ({ sessions: s.sessions.map(saved), archivedSessions: s.archivedSessions.map(saved) }))
+      }
       // A refresh started before the PATCH committed may have read the old title.
       if (target.ref.kind === 'home' && generation === host.authGen() && listBeforeWrite !== sessionRefreshSequence) {
         void get().refreshSessions(get().cfg).catch(() => {})

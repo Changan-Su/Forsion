@@ -117,7 +117,10 @@ export function createOwnerCompanion(d: Common & {
   })
   const background = createOrgBackground({
     ...d.background, log: d.log,
-    retire: (id) => { if (link.peers().get(id)?.visible === false) link.send(id, { t: 'quit' }) },
+    retire: (id, locked) => {
+      if (locked) link.send(id, { t: 'recheck' })
+      else if (link.peers().get(id)?.visible === false) link.send(id, { t: 'quit' })
+    },
   })
   return {
     start() { void link.listen().then((ok) => { if (ok) background.sync() }) }, // 通道没起来就不在后台拉:起来了也没人叫它退
@@ -165,6 +168,8 @@ export function createUnitSideCompanion(d: Common & {
   applyLook(look: UnitLook): void
   /** 引擎没在干活,也没有「还没做完」的事。 */
   idle(): Promise<boolean>
+  /** 个人那份说这一份该锁了:核对,是就锁上(orgLock.ts)。 */
+  recheckOrg(): void
   quit(): void
 }): UnitCompanion {
   const clicks = new Map<number, () => void>()
@@ -187,6 +192,7 @@ export function createUnitSideCompanion(d: Common & {
       if (m.t === 'show') d.showMain()
       else if (m.t === 'look') d.applyLook(m.look)
       else if (m.t === 'leave') void d.idle().catch(() => false).then((idle) => { if (idle && !stopping && !d.mainVisible()) { stopping = true; d.quit() } })
+      else if (m.t === 'recheck') { if (!stopping) d.recheckOrg() }
       else if (m.t === 'pull') d.handOver(m.to)
       else { clicks.get(m.id)?.(); clicks.delete(m.id) }
     },

@@ -134,6 +134,11 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   return {
     /** 启动时有没有人正等着切过来。有 = 主窗先别自己显示,渲染层好了再调 arrive。 */
     takeAtLaunch: take,
+    /** 启动时有人等着切过来,但这一份开不了:马上回,别让对方等满一分钟。 */
+    refuseAtLaunch(): void {
+      const r = take()
+      if (r?.place) writeAtomicSync(replyFile, `${JSON.stringify({ schema: 1, nonce: r.nonce, pid: process.pid, shown: false })}\n`, undefined, 0o600)
+    },
     arrive,
     /** 主窗建好以后开始收请求。 */
     listen(): void {

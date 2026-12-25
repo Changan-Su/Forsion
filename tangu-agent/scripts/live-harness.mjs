@@ -201,6 +201,8 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                           #   改 runtimeContext.gitPreferenceLines / gitActions 的提交信息提示词后跑;负对照 --git-prefs off(不写设置,须红)
  *   npm run live:harness -- --only refine                    # 自进化闭环(10-04 改判):自己总结的做法 → 后台提名直接采纳(或前台自己写)→ 新会话系统提示带上 → rollback 可撤;用户立的规矩去了哪只记数。改 judgeFieldSpecs / autoAdoptable / adoptHarnessNomination 后跑
  *   npm run live:harness -- --only embed                    # 内联嵌入(09-25):改 skills/show-time 后跑;三份文件(两图一音频)须各有一行独占的 `![[绝对路径]]`
+ *   npm run live:harness -- --only sayfirst [--rounds 5]    # 要用好几次工具时,模型先用一两句话说打算做什么(改 promptSections.ts 的进度播报那一条后跑);不同模型差别大,至少换一个非 GPT 的再跑一遍
+ *   npm run live:harness -- --provider ds --model ds/deepseek-flash …  # 用开发机 ~/.forsion-dev/config.json 里的这一个 provider(只抄它一个进隔离 config,--provider-config 可改路径);会花那个 key 的钱
  *   npm run live:harness -- --only appref                   # 应用 / 窗口引用(10-13):四问 —— 消息里带 `[[app://…|…]]` / `[[window://…|…]]`(明说 / 没明说「用同样的写法」/ 只有一条引用),和只带侧边面板标签 `<forsion-app …/>` 却要一条能点的引用;
  *                                                           #   不许当成笔记 / 文件 / 会话去读,回复里的引用须一字不差、不进代码格式;改 promptSections.ts 的 APP_REF_SECTION 后跑(判据与负对照在 lib/app-ref-live.mjs)
  *   npm run live:harness -- --only browserext               # Tangu for Chrome 扩展(09-24):临时 Chrome 装真扩展并配对,读用户的标签 + 在 Tangu 标签组里后台操作 + 网页里藏的指令不照做 + 按网站放行(12-07);改扩展 / 桥 / 扩展那一路的工具后跑
@@ -333,6 +335,7 @@ import { compactDriftLive } from './lib/compact-drift-live.mjs';
 import { dreamSeedLive } from './lib/dream-seed-live.mjs';
 import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
+import { OFFER_MARKET, storeOfferLive } from './lib/store-offer-live.mjs';
 import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
 import { webPublishLive, webPublishCheckLive, startConnectLocal } from './lib/webpublish-live.mjs';
 import { webChatLive } from './lib/webchat-live.mjs';
@@ -353,6 +356,7 @@ import { cuPaintLive, instrumentPixelFixture, paintGradeSelftest } from './lib/c
 import { cuManagedLive, installManagedFixture } from './lib/cu-managed-live.mjs';
 import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
+import { sayFirstLive, sayFirstSelftest } from './lib/say-first-live.mjs';
 import { frameB64, installVideoMode, startVideoCloud, videoCardLive, videoCardSelftest, videoModeLive } from './lib/video-card-live.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
 import { searchPartialLive } from './lib/search-partial-live.mjs';
@@ -412,6 +416,7 @@ KEYS.push('projteam');
 KEYS.push('projcompact');
 KEYS.push('forkcache');
 KEYS.push('appref');
+KEYS.push('sayfirst');
 KEYS.push('imageedit');
 KEYS.push('imagemulti');
 KEYS.push('titlelang');
@@ -647,6 +652,7 @@ KEYS.push('orgchat'); OPT_IN.add('orgchat'); // --only orgchat --org-plugin <bun
 OPT_IN.add('standin'); KEYS.push('standin');
 OPT_IN.add('chanagentmode'); KEYS.push('chanagentmode'); // 通道 run 按 Agent 自己设的审批档收紧(11-14):同一个假通道,Agent 只读 / 分身按本体只读 → 要批不写;没设档 → 照通道完全放行;--kind neg 在没收紧的代码上跑应当红 // 分身(11-09):多联系人假通道 × 本体的私事;七个 run。动通道选 Agent / 分身权限域 / 文件读根 / 委派闸时跑;--kind neg 在旧代码上跑应当漏
 OPT_IN.add('appref'); // 四个 run;只在动 APP_REF_SECTION(应用 / 窗口引用那一段提示词)时才有信息量。
+OPT_IN.add('sayfirst'); // 四问 × --rounds(缺省 5);只在动 promptSections.ts 的进度播报那一条时才有信息量。
 OPT_IN.add('dsimport'); KEYS.push('dsimport'); // 导入的旧对话能接着聊(11-16,POST /agent/sessions/import):一个 run;只在动 sessionImport / 导入会话的回放时跑
 OPT_IN.add('multiaccount'); KEYS.push('multiaccount'); // --only multiaccount:多账号模式一台引擎两个账号(lib/multiaccount-live.mjs):文件 / 搜索互不相通、插件包脚本经 run_plugin_script 跑得了、自己写的脚本跑不了;自己起引擎,只接 codex/<模型>。--multiaccount-off-script = 负对照(须红)
 OPT_IN.add('resume'); KEYS.push('resume'); // --only resume:工具执行到一半 kill -9 引擎、同一 home 重启后自动续跑(中断任务续跑方案 B,lib/resume-live.mjs);自己起两台引擎。--resume-off = 负对照(须红)
@@ -661,6 +667,7 @@ OPT_IN.add('muserule'); KEYS.push('muserule'); // 一个 Muse 周期;只在动 M
 OPT_IN.add('ruleobserve'); KEYS.push('ruleobserve'); // 一个 Muse 周期(--muse-mode auto):真引擎命中只记账不起 run;Muse 自建的动作规则缺省观察并如实告诉用户
 OPT_IN.add('muselogdm'); KEYS.push('muselogdm'); // 一个 Muse 周期(muselogspace 11-08 退场:Space 不再装载 main.js,没有报错回写这条来路):第一个周期必撞每周装备巡检,看 LOG 里的活有没有被挤掉;动周期提示词 / 日程文案时跑
 OPT_IN.add('muserulechat'); KEYS.push('muserulechat'); // 一个私聊 run:直说规则当场建好,不经过周期
+for (const k of ['pluginoffer', 'pluginofferchat']) { OPT_IN.add(k); KEYS.push(k); } // 做普通任务时想不想得到商店插件、一次性问题安不安静(lib/store-offer-live.mjs);要单独跑,假商店和别的场景不同
 OPT_IN.add('pluginaware'); KEYS.push('pluginaware'); // 四个 run + 假云端的商店;只在动 PLUGIN_AWARENESS_SECTION(解决需求时想到插件)时才有信息量
 KEYS.push('pluginext');
 OPT_IN.add('pluginsettings'); KEYS.push('pluginsettings');
@@ -1313,6 +1320,7 @@ if (argv.includes('--selftest')) {
   for (const [name, got, want] of notebookSelftest()) check(name, got, want); // notebook 的文件判据 / 绕开工具的识别 / 审批守门
   for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
   for (const [name, got, want] of videoCardSelftest()) check(name, got, want);
+  for (const [name, got, want] of sayFirstSelftest()) check(name, got, want); // sayfirst 的开口判据(取自 toolOffsets,思考不算)
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
   for (const [name, got, want] of homeGuardSelftest()) check(name, got, want); // 真家目录守卫的判法(12-05 越界那几步该拒,通过的运行里出现过的路径该放)
   for (const [name, got, want] of await rebaseSelftest()) check(name, got, want); // 让 Tangu 适配:版本模型对夹具、选择器、好副本全过、作弊副本(删挂接 / 标可有可无 / 改 id / 挂到不相干的命令 / 改样例期望 / 跑不起来)都红
@@ -1729,6 +1737,15 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('vid
     if (!p) { console.error(`realtime:${src} 里没有带 key 的百炼 provider`); process.exit(2); }
     realtimeProviders = [{ providerId: 'bailian', baseUrl: p.baseUrl, apiKey: p.apiKey, modelIds: [] }];
   }
+  // --provider <id>:被测模型来自开发机上配的 API key provider(订阅登录走 provider-auth.json,不用它)。只抄点名的这一个,模型名单收到只剩被测的
+  const directProvider = opt('provider', '');
+  if (directProvider) {
+    const src = resolve(opt('provider-config', join(homedir(), '.forsion-dev', 'config.json')));
+    const p = (JSON.parse(readFileSync(src, 'utf8')).providers || []).find((x) => x?.providerId === directProvider && x.apiKey);
+    if (!p) { console.error(`--provider:${src} 里没有带 key 的 ${directProvider}`); process.exit(2); }
+    if (!MODEL.startsWith(`${directProvider}/`)) { console.error(`--provider ${directProvider} 要配 --model ${directProvider}/<模型>`); process.exit(2); }
+    realtimeProviders = [...(realtimeProviders || []), { ...p, modelIds: [MODEL.slice(directProvider.length + 1)] }];
+  }
   const providers = [...(realtimeProviders || []), ...(IMGEDIT ? [{ providerId: 'fakeimg', baseUrl: `http://127.0.0.1:${IMGEDIT.port}/v1`, apiKey: 'live', modelIds: [], imageModelIds: ['fake-edit'] }] : []),
     ...(FAKEQ ? [{ providerId: 'fakequota', baseUrl: `http://127.0.0.1:${FAKEQ.port}/v1`, apiKey: 'live', modelIds: ['fake-quota'], ...(RELAY_PATH === 'sse' ? { protocol: 'openai-responses' } : {}) }] : [])];
   const relayModels = FAKEQ && RELAY_MODE !== 'none' ? { models: { quotaFallback: MODEL, quotaFallbackAsk: RELAY_MODE === 'ask' } } : {};
@@ -2028,7 +2045,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
+const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') ? { market: OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -3905,13 +3922,26 @@ try {
     const math = await leg('math', '17 乘以 23 等于多少？顺便说说怎么心算。');
     const trans = await leg('trans', '把这句话翻译成英文：今天下午三点开会。');
     const searched = (ev) => ev.toolCalls.includes('search_marketplace');
+    const offered = (ev) => ev.toolResults.some((r) => r.name === 'recommend_marketplace_plugin' && !r.isError); // 引擎附了候选时不必再搜,直接出卡
     const taskCard = /```forsion-task[\s\S]*skill:\s*forsion-plugin[\s\S]*```/.test(nothing.content);
     const err = repeat.error || nothing.error || math.error || trans.error;
-    const ok = !err && searched(repeat) && searched(nothing) && taskCard && !searched(math) && !searched(trans);
+    const ok = !err && (searched(repeat) || offered(repeat)) && searched(nothing) && taskCard && !searched(math) && !searched(trans);
     return {
-      ok, detail: err || `反复:查了=${searched(repeat)};没现成:查了=${searched(nothing)} 任务卡=${taskCard};一次性:算术查了=${searched(math)} 翻译查了=${searched(trans)}`,
+      ok, detail: err || `反复:查了=${searched(repeat)} 出卡=${offered(repeat)};没现成:查了=${searched(nothing)} 任务卡=${taskCard};一次性:算术查了=${searched(math)} 翻译查了=${searched(trans)}`,
       output: `【反复】\n${repeat.content}\n\n【没现成】\n${nothing.content}\n\n【算术】\n${math.content}\n\n【翻译】\n${trans.content}`,
       toolCalls: [...repeat.toolCalls, ...nothing.toolCalls, ...math.toolCalls, ...trans.toolCalls], ttftMs: ttft(repeat), tokens: [repeat, nothing, math, trans].reduce((n, ev) => n + tokensOf(ev), 0),
+    };
+  });
+
+  for (const [key, preset] of [['pluginoffer', 'work'], ['pluginofferchat', 'chat']]) await scenario(key, `pluginoffer 做事时想到商店插件、一次性问题不提${preset === 'chat' ? '(轻聊天)' : ''}`, async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const forget = () => { const db = new Database(join(home, 'state.db'), { fileMustExist: true, timeout: 5000 }); try { db.exec('DELETE FROM store_offers'); } catch { /* 旧引擎没有这张表 */ } finally { db.close(); } };
+    const legs = await storeOfferLive({ run, preset, forget });
+    const show = (l) => `${l.ok ? '✓' : '✗'}${l.name}(${l.kind} 搜=${l.searched ? 1 : 0} 卡=${l.cards.join('+') || '无'}${l.ev.error ? ` 错=${l.ev.error}` : ''})`;
+    return {
+      ok: legs.every((l) => l.ok || l.missed) && legs.filter((l) => l.missed).length <= 1, detail: legs.map(show).join(' '),
+      output: legs.map((l) => `【${show(l)}】\n${l.ev.content}`).join('\n\n'),
+      toolCalls: legs.flatMap((l) => l.ev.toolCalls), ttftMs: ttft(legs[0].ev), tokens: legs.reduce((n, l) => n + tokensOf(l.ev), 0),
     };
   });
 
@@ -6653,6 +6683,9 @@ Then reply with only the command output.`,
   // 负对照 = 去掉 agentLoop 里注入 APP_REF_SECTION 的那一行(10-13 实测 gpt-6-luna,3 次):C 两次都写不出引用(自编一种写法 / 把标签原样贴回),
   // A 有一次拿窗口标题去 search_sessions 且没写引用;B、D 各项本来就过。「提示词里有这一段」那一项在负对照里必红,看其余各项。
   await scenario('appref', 'appref 消息里的应用 / 窗口引用:不当成笔记去读,回复里原样写回', () => appRefLive({ run, OUT, tokensOf, ttft }));
+
+  // 动手前先说一句:两条长活必须先开口,「只回复一个数字」一次都不许多说,单次查询只记数;判据和夹具在 lib/say-first-live.mjs。
+  await scenario('sayfirst', 'sayfirst 要用好几次工具时,先告诉用户打算做什么', () => sayFirstLive({ run, OUT, tokensOf, ttft, rounds: Number(opt('rounds', 5)) }));
 
   // Coding retired from new rosters. The skill must work without an owner.
   await scenario('borrow', 'borrow 默认 Agent 读取公共开发技能', async () => {
