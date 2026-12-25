@@ -19,7 +19,7 @@ import { readConfig, readConfigStrict, readEntrySyncSnapshotStrict, looseConfigR
 import { legacyCloudVaultDir, unscopedCloudVaultDir } from './amadeus/cloudPaths'
 import { syncVaultRoot } from './amadeus/vaultList'
 import { forsionHomeDir } from './forsionHome'
-import { hasUnlocatedReservation, overlapsReserved, readLegacyCutoverRoots, sameReservedDirectory, validLegacyCutoverTxId, type DirectoryIdentity } from './legacyCutoverRoots'
+import { hasUnlocatedReservation, readLegacyCutoverRoots, sameReservedDirectory, validLegacyCutoverTxId, type DirectoryIdentity } from './legacyCutoverRoots'
 import { syncRootRevision } from './syncRootAdmission'
 import { isDeepStrictEqual } from 'node:util'
 import { pathRelation } from './pathOverlap'
@@ -127,7 +127,13 @@ async function collect({ txId, accountId, workspaceDir, configPaths }: LegacyRet
   const { allEntrySync } = await readEntrySyncSnapshotStrict(accountId)
   const entryRoots = allEntrySync.map((v) => v.vaultRoot)
   if (!entryRoots.every(absolute)) fail()
-  writers.push(...entryRoots.filter((root) => !overlapsReserved(root, ownRoots) && !sameReservedDirectory(root, own)))
+  for (const root of entryRoots) {
+    const relations = ownRoots.map((reserved) => pathRelation(root, reserved))
+    if (relations.some((r) => r !== 'none' && r !== 'unknown')) continue
+    // The mask may drop a row it cannot place; here that would hide a writer from protectedRoots.
+    if (relations.includes('unknown')) fail()
+    if (!sameReservedDirectory(root, own)) writers.push(root)
+  }
 
   const { legacy, targets } = configPaths()
   const stored = await readJson(targets)
