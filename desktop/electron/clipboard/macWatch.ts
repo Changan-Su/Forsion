@@ -16,6 +16,7 @@
  * the pipe, never through a temporary file.
  *
  * `pasteboard` names a private pasteboard: tests use it so they never read or overwrite the user's clipboard.
+ * Which app a copy came from is checked by `scripts/clipboard-source.check.cjs`.
  */
 export interface WatchArgs {
   /** Report only changes after this counter value; -1 = start from whatever is there now. */
@@ -46,6 +47,17 @@ function typesOf(pb) {
   if (has(items)) for (var i = 0; i < Number(items.count); i++) ObjC.deepUnwrap(items.objectAtIndex(i).types).forEach(function (t) { seen[t] = 1 })
   return seen
 }
+// NSWorkspace only learns of an app switch while the run loop runs. This process lives for hours, so every wait runs it:
+// with delay() alone frontApp() keeps naming the first app it saw, and copies made in an app the user excluded can get
+// through under that name.
+function rest(seconds) {
+  var end = Date.now() + seconds * 1000
+  $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(seconds))
+  var left = (end - Date.now()) / 1000
+  if (left > 0) delay(Math.min(left, seconds)) // a run loop with nothing to listen to returns at once
+}
+// The app in front now, which is up to about half a second after the copy: whoever copies and switches away faster than
+// that is credited to the new app.
 function frontApp() {
   var a = $.NSWorkspace.sharedWorkspace.frontmostApplication
   if (!has(a)) return null
@@ -100,12 +112,12 @@ function run(argv) {
   emit({ t: 'ready', count: last })
   var tries = 0
   while ($.getppid() === parent) {
-    delay(arg.intervalMs / 1000)
+    rest(arg.intervalMs / 1000)
     var count = Number(pb.changeCount)
     if (count === last) continue
     // The counter moves when the writer clears the pasteboard, not when it finishes writing: text and its "concealed"
     // marker can land in separate calls. Let the writer settle, and only trust a read whose types did not change under it.
-    delay(SETTLE)
+    rest(SETTLE)
     var res = null
     try {
       var before = signature(pb)
