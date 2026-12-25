@@ -8,7 +8,10 @@
  *     a reloaded page never reads the file before the write landed;
  *   - reloadWindow(): saves first, then asks the host to reload.
  *  The count of open editors goes to the host, which only waits for windows that have one.
- *  No imports: reloadWindow.ts loads this early. */
+ *   - the page is dropped while in the background (services/pageRelease.ts): saves first.
+ *  Imports only pageRelease (which has none): reloadWindow.ts loads this early. */
+
+import { savePageBeforeRelease } from '../services/pageRelease'
 
 /** In-flight writes by path: MdFileEditor's saves register here and readers wait for the write to land first,
  *  so a remount / reload never reads the file before the outgoing editor's save is on disk. */
@@ -64,3 +67,4 @@ export function saveOpenMdEditors(): Promise<void> | null {
   const saves = [...editors].map((e) => e.save().catch(() => {}))
   return Promise.all([...saves, ...pendingWrites.values()]).then(() => {})
 }
+savePageBeforeRelease(saveOpenMdEditors)

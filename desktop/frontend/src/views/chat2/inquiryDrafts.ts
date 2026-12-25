@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { holdPageRelease } from '../../services/pageRelease'
 import { useApp } from '../../stores/appStore'
 import { appendToDraft } from './composerDrafts'
 
@@ -16,6 +17,7 @@ interface Held {
 }
 
 const useHeld = create<Record<string, Held>>(() => ({}))
+holdPageRelease(() => Object.values(useHeld.getState()).some((h) => h.sending || !!h.text.trim()))
 
 /** 消息整条不在了也可能只是历史正在重新载入、稍后由回放补回来,等这么久仍不在才算结束。 */
 const MISSING_MS = 5000

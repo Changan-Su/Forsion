@@ -37,6 +37,7 @@ import { applyUiFonts } from './uiFont'
 import { recordError } from './diag'
 import { startDesktopOnlineVault } from './amadeus/desktopOnlineVault'
 import { installAccountTransition } from './services/accountTransition'
+import { installPageRelease } from './services/pageRelease'
 import { installTabTitleBar, installMacTrafficLights } from './tabTitleBar'
 import { installSandboxHook } from './sandbox/sandboxWindow'
 import { installPluginSandboxSurface } from './services/pluginSandboxSurface'
@@ -48,6 +49,7 @@ installBoardAgentSurface() // Tangu 白板工具:Xuan 带 agent 核心时声明 
 
 // Register for all desktop windows before workspace/Amadeus initialization.
 installAccountTransition()
+installPageRelease() // 别的 Forsion 窗口把这一页放在后台时,卸掉它之前先问一声
 installTabTitleBar()
 installMacTrafficLights()
 

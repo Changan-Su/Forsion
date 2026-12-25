@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, Mic, Play, Square, Upload, XCircle } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
+import { holdPageRelease } from '../services/pageRelease'
 import { wavBase64 } from '../hooks/useVoiceInput' // 顺带注册 voiceinput.* 那几条麦克风报错
 import { analyzeSample, blobDataUri, decodeToMono, passThroughMime, playDataUri, SAMPLE_MAX_SEC, type SampleReport } from '../services/voiceSample'
 
@@ -86,6 +87,8 @@ export function VoiceSamplePicker({ onChange, disabled }: { onChange: (s: VoiceS
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [sample, setSample] = useState<{ name: string; dataUri: string; report: SampleReport } | null>(null)
+  const inUse = recording || busy || !!sample
+  useEffect(() => (inUse ? holdPageRelease(() => true) : undefined), [inUse])
   const rec = useRef<Rec | null>(null)
   const starting = useRef(false) // 等麦克风授权的那一会儿:再点一次不许开第二路
   const alive = useRef(true)

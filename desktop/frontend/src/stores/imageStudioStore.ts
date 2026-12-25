@@ -3,6 +3,7 @@ import type { Attachment } from '../types'
 import { newBoard, type ImageBoard } from '../views/imageStudio/model'
 import { generationBoxes, type GenerationPlaceholder, type GenerationRequest } from '../views/imageStudio/generation'
 import { boardStorage, loadBoards, saveBoard } from '../views/imageStudio/storage'
+import { savePageBeforeRelease } from '../services/pageRelease'
 import { notifyComposerPrefill, registerComposerPrefill } from '../amadeus/plugins/tanguSeam'
 
 interface ImageStudioState {
@@ -227,6 +228,11 @@ export const useImageStudio = Object.assign(
       useCurrent.getState().store.setState(patch),
   },
 )
+savePageBeforeRelease(async () => {
+  await useImageStudio.getState().flush()
+  const { ready, saving, error } = useImageStudio.getState()
+  if (saving || (ready && error)) throw new Error(error || 'Still saving') // flush reports a failed save instead of rejecting
+})
 // A file can finish decoding after logout. Commit only to the still-active studio.
 export async function restoreStudioProject(read: () => Promise<ImageBoard>) {
   const owner = useCurrent.getState().store

@@ -42,6 +42,7 @@ import { ipcErrorCode, ipcErrorText } from '../../ipcError'
 import { sharedEntryFor, useSharedVault } from '../../stores/sharedVaultStore'
 import { askNoteBirth, hasNoteBirthProviders } from '../plugins/templateHooks'
 import { markPluginCreated } from '../plugins/pluginCreated'
+import { savePageBeforeRelease } from '../../services/pageRelease'
 
 registerMessages({
   'amadeus.share.notShared': { zh: '{name} 没有把这一页共享给你', en: "{name} hasn't shared this page with you" },
@@ -2174,6 +2175,8 @@ export async function flushAllScopes(strict = false, opts?: { retainOnlineDb?: b
     flushFileStores(strict, opts?.retainOnlineDb),
   ])
 }
+
+savePageBeforeRelease(() => flushAllScopes(true))
 
 /** File tree and database note rows can rename a note being edited in another panel. */
 export async function renameNoteWithEditors(path: string, newName: string): Promise<string> {

@@ -14,6 +14,7 @@ import type { SkillCatalogEntry, SkillInfo, TanguDesktopConfig } from '../../../
 import { homeTarget } from '../services/engine/targets'
 import { tanguDelegatedAdmin as isDelegatedAdmin } from '../tangu/delegatedRole'
 import { SkillUninstallDialog } from '../components/UninstallDialog'
+import { holdPageRelease } from '../services/pageRelease'
 import { nextExtraSelection } from './agentSkillSelection'
 
 type Props = {
@@ -30,6 +31,7 @@ type Props = {
 }
 type SkillEditorDraft = { detailKey: string | null; editing: boolean; createOpen: boolean; copyOpen: boolean; copySlug: string; slug: string; name: string; description: string; content: string }
 const skillEditorDrafts = new Map<string, SkillEditorDraft>()
+holdPageRelease(() => [...skillEditorDrafts.values()].some((d) => d.editing || d.createOpen || d.copyOpen))
 export function moveAgentSkillsDraft(oldSlug: string, newSlug: string): void {
   for (const surface of ['space', 'details'] as const) {
     const oldKey = `${surface}:${oldSlug}`

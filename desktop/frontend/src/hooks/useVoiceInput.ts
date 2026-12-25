@@ -4,9 +4,10 @@
  * 支持实时的宿主同时接收 PCM，整段录音仍可交给已有转写接口。
  * modelId 缺省 → 主进程用设置里的默认 asr 模型。
  */
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { registerMessages, translate } from '../i18n'
 import { VOICE_INPUT_RATE } from '../../../shared/voiceInputStream'
+import { holdPageRelease } from '../services/pageRelease'
 import { startStreamingDictation, type VoicePreview } from '../services/voiceInputStream'
 export { joinVoiceText } from '../services/voiceInputStream'
 
@@ -101,6 +102,7 @@ function releaseMicrophone(session: Recording) {
 
 export function useVoiceInput(onResult: (text: string) => void, scope: string, modelId?: string): VoiceInputState {
   const [phase, setPhase] = useState<'idle' | 'recording' | 'busy'>('idle')
+  useEffect(() => (phase === 'idle' ? undefined : holdPageRelease(() => true)), [phase])
   const [error, setError] = useState<string | null>(null)
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null)
   const [preview, setPreview] = useState<VoicePreview | null>(null)

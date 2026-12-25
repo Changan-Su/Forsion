@@ -26,6 +26,7 @@ import { useVisualTheme as useTheme } from '../stores/themeStore'
 import { PlainMarkdownEditor } from '../amadeus/blocks/markdown/MarkdownBlock'
 import { getTransientTarget, hostTargetFor } from './wsFileNav'
 import { registerOpenMdEditor, trackWrite } from './openMdEditors'
+import { holdPageRelease } from '../services/pageRelease'
 import { useApp } from '../stores/appStore'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { claimsFileType, usePluginStore } from '@amadeus/plugins/pluginStore'
@@ -220,6 +221,8 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
     const off = registerOpenMdEditor({ save: () => leaving.current(), saveSync: () => unloading.current() })
     return () => { void leaving.current().finally(off) }
   }, [])
+  // 自动保存 1 秒内就写完:后台页面要卸时还没存上 = 冲突或写失败,横幅等着人选,页面留着。
+  useEffect(() => holdPageRelease(() => dirtyRef.current), [])
   // 宿主的 ⟳:先存后读(见 WsFileView 的 reload)
   useEffect(() => {
     if (!leaveRef) return

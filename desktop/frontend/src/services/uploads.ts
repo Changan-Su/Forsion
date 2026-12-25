@@ -7,6 +7,7 @@
  * 同时最多跑 3 个,其余排队。切页 / 切会话不打断(台账在模块级,不随组件卸载)。
  */
 import { create } from 'zustand'
+import { holdPageRelease } from './pageRelease'
 
 export type UploadPhase = 'queued' | 'reading' | 'uploading' | 'done' | 'failed'
 
@@ -137,6 +138,7 @@ export function oneSaveAtATime<T>(save: () => Promise<T>): Promise<T> {
 
 /** 还在路上(排队 / 读取 / 上传)。 */
 export const uploadBusy = (e: UploadEntry | undefined): boolean => !!e && (e.phase === 'queued' || e.phase === 'reading' || e.phase === 'uploading')
+holdPageRelease(() => Object.values(useUploads.getState()).some(uploadBusy))
 
 /** 环 / 细条要的 0..1;null = 转圈。 */
 export function uploadFraction(e: UploadEntry | undefined): number | null {

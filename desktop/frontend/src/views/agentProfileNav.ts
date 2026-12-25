@@ -7,6 +7,7 @@ import type { HumanJump } from '../services/humanCollaboration'
 import { openNewChatTab } from '../sessionNav'
 import { hostWorkspaceOpen } from '../workspaceOpenHost'
 import { windowKind } from '../windowKind'
+import { holdPageRelease } from '../services/pageRelease'
 
 /** 资料卡「资料」开的浮动面板视图(views/AgentProfileView.tsx 的 AgentPeekView)。 */
 export const AGENT_PEEK_VIEW = 'agent-peek'
@@ -180,6 +181,7 @@ export function useNavOut(): {
  *  主窗已经有该 Agent 的草稿时不覆盖;原生面板这份随关闭丢弃。窗内面板按账号与连接分别留草稿。 */
 export type StoredProfileDraft = { draft: NormalAgentDef; base: NormalAgentDef; fields: Array<keyof NormalAgentDef> }
 export const profileDrafts = new Map<string, StoredProfileDraft>()
+holdPageRelease(() => profileDrafts.size > 0)
 
 export function inlineProfileDraftKey(scope: string, slug: string): string {
   return `peek:${scope}:${slug}`

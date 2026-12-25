@@ -11,6 +11,7 @@ import type { EngineTarget } from './engine/target'
 import type { StoredDesktopConfig } from '../types'
 import { realtimeSocket } from './backendService'
 import { AGENT_APP_ID } from './agentRunService'
+import { holdPageRelease } from './pageRelease'
 import { CALL_VOICE_BEAT_MS, CALL_VOICE_TICK_MS, postCallVoice } from './callVoice'
 
 /** 设置浮窗(另一个 renderer)存完实时通话配置后 bump 这个 key:storage 事件跨 renderer 送达,主窗当场重读。 */
@@ -184,6 +185,7 @@ export function subscribeCall(fn: () => void): () => void {
   return () => { listeners.delete(fn) }
 }
 export const getCall = (): CallState | null => state
+holdPageRelease(() => state !== null)
 export const getCallError = (): string | null => lastError
 
 export function endCall(error?: string): void {

@@ -41,6 +41,7 @@ import type { UnitInfo, UnitPairedDevice } from '../types'
 import { accountChip, subscribeAccountChip } from '../services/accountChip'
 import { cloudTargetKey, lanProbeMatches, rememberVia, sharedTargetKey, type UnitVia } from './unitPanelModel'
 import './cloudUnit'
+import { askCloudPage, watchIdleCloudPage } from './cloudUnitIdle'
 import { onCloudUnitRoster, onSharedRoster, sharedStillEnterable, useUnitRoster } from './unitRoster'
 import { sharedLabel, type SharedUnit, type UnitSharedLabel } from '../../../shared/sharedUnits'
 import { setPopupsBlocked } from '../stores/popupQueue'
@@ -348,6 +349,18 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     useUnitRoster.getState().clear()
   }), [])
   useEffect(() => { okUrl.current = null; deferredFallback.current = false }, [target?.url, nonce])
+  // 自己的云端 Unit 藏在暗处:页面开着就一直连着事件流,那台永远睡不了。离开一段时间、页面自己答应了才卸掉(cloudUnitIdle)。
+  // 只清 target,不走 leaveUnitRemote:它会作废用户此刻正在进行的、去别的设备的切换。再进来 openCloudUnit 挂一张新的,重新绑定 / 唤醒。
+  useEffect(() => {
+    if (active || !target?.cloud) return
+    return watchIdleCloudPage({
+      ask: () => askCloudPage(webRef.current),
+      release: () => {
+        const cur = useUnitRemote.getState()
+        if (!cur.active && cur.target?.key === target.key) useUnitRemote.setState({ target: null })
+      },
+    })
+  }, [active, target])
   // 换了一张 webview(换目标 / 重试 / 卸掉):唤醒的计数、起点、定时器跟着清
   useEffect(() => () => {
     if (wakeTimer.current) clearTimeout(wakeTimer.current)

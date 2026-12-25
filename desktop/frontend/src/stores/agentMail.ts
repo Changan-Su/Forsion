@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { request } from '../services/backendService'
 import { homeTarget } from '../services/engine/targets'
+import { holdPageRelease } from '../services/pageRelease'
 
 export type Mailbox = { key: string; slug: string; unread: number }
 export type Envelope = { id: string; sender: string; title: string; sent_at: string; read_at: string | null; archived_at: string | null }
@@ -10,6 +11,7 @@ export function mailRequest<T>(args: object) {
 export const useMailboxes = create(() => ({ boxes: [] as Mailbox[], generation: 0, failed: false, revision: 0 }))
 // Renderer-only drafts. Never serialize them into workspace layouts.
 export const agentDrafts = new Map<string, { title:string; body:string; nonce:string }>()
+holdPageRelease(() => [...agentDrafts.values()].some((d) => !!(d.title || d.body)))
 let sequence = 0
 export function clearMailboxes() {
   agentDrafts.clear()

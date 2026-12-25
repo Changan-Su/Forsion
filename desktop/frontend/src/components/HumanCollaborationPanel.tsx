@@ -16,10 +16,12 @@ import { DetailTopics, LayerEntries, OrganizeBar, factOf, organizeOutcomeText, r
 import type { EngineTarget } from '../services/engine/targets'
 import { getHumanDocument, saveHumanDocument, undoHumanChange, humanTargetKey, humanLegacy, HUMAN_CHANGED_EVENT, type HumanChange, type HumanDocument, type HumanTarget, type HumanJump } from '../services/humanCollaboration'
 import './humanMessages'
+import { holdPageRelease } from '../services/pageRelease'
 import './humanCollaboration.css'
 
 type Draft = { content: string; version: string }
 const drafts = new Map<string, Draft>()
+holdPageRelease(() => drafts.size > 0)
 /** onRewrite:把「重写」那句话发进对话(由挂载处决定发给哪个会话)。null = 这里现在发不了(没有本机会话 / 计划模式),菜单项置灰并写明原因;
  *  不传 = 这一份不归当前会话的 Agent 写(项目页里「同时适用」的那几份),不出这一项。 */
 type Props = { engine: EngineTarget; cfg: TanguDesktopConfig; target: HumanTarget; name: string; running?: boolean; jump?: HumanJump; onRewrite?: (() => void) | null }

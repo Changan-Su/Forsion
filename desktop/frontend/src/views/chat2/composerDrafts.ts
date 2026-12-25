@@ -1,5 +1,6 @@
 import { useRef, type Dispatch, type SetStateAction } from 'react'
 import { create } from 'zustand'
+import { holdPageRelease } from '../../services/pageRelease'
 import type { Attachment, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { RefChip } from './Composer2'
 import { NO_QUOTE_DRAFT, type QuoteDraft } from './quotes'
@@ -61,6 +62,8 @@ export function clearDraft(key: string, keepText = false, sentText?: string, sen
 
 const isBlank = (d: ComposerDraft | undefined): boolean =>
   !d || (!d.text && !d.quoteDraft.list.length && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
+
+holdPageRelease(() => Object.values(useComposerDrafts.getState()).some((d) => !isBlank(d)))
 
 export function fillBlankDraft(key: string, text: string, account: string): boolean {
   const draft = useComposerDrafts.getState()[key]

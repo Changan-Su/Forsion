@@ -10,6 +10,7 @@ import type { SessionRecord, TanguDesktopConfig } from '../types'
 import './feedbackMessages'
 import { feedbackAccept, feedbackMime, readFeedbackFile } from './feedbackFiles'
 import { FEEDBACK_MAX_BYTES, FEEDBACK_MAX_FILES, fmtKb, attachmentDataUrl, type FeedbackAttachmentInput } from '../views/inbox/feedbackThreadLib'
+import { holdPageRelease } from '../services/pageRelease'
 import './feedback.css'
 
 /** 「让 Tangu 帮我诊断」的落点:草稿预填进主区聊天(不自动发)。Electron 下反馈是独立浮窗,那边的 store 与工作台
@@ -109,6 +110,9 @@ export const FeedbackModal: React.FC<{
     else if (preview) setPreview(false)
     else if (discard()) closeRef.current()
   }
+  const unsent = useRef(false)
+  unsent.current = files.length > 0
+  useEffect(() => holdPageRelease(() => submitting.current || loading.current || unsent.current), [])
   const closeAction = useRef(close)
   closeAction.current = close
   useEffect(() => {

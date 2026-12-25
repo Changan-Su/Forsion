@@ -46,6 +46,7 @@ import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, casc
 // 模式胶囊复用 `.t2s-vaultseg`(见渲染处):样式真源是侧栏那张表。App 里 amadeusViews 已显式引过,
 // 这里再引是给**独立挂载**兜底(harness / 只挂 UnifiedPage 的场景,不引就是一排裸按钮)。
 import '../../styles/sidebar2.css'
+import { holdPageRelease } from '../../services/pageRelease'
 import { announceUnifiedWrite, flushUnifiedPath, hasDirtyUnifiedPath, registerUnifiedPipe, retireUnifiedPath, unifiedScopeLive } from './lifecycle'
 import { AlertCircle, History } from 'lucide-react'
 import { Lock as LockIcon } from 'lucide-react'
@@ -1235,6 +1236,7 @@ function UnifiedTitle({ path, icon, cover, onSetIcon, onSetCover, onRename, onDe
   const ref = useRef<HTMLTextAreaElement>(null)
   /** 未提交的标题草稿(同步镜像,C-02):打字即记,失焦提交 / Esc 放弃 / 换路径时清。卸载时还在 = 没来得及提交。 */
   const draft = useRef<string | null>(null)
+  useEffect(() => holdPageRelease(() => draft.current != null), [])
   const detachedRef = useRef(onDetachedRename)
   detachedRef.current = onDetachedRename
   useEffect(() => { setVal(shown); draft.current = null }, [path]) // eslint-disable-line react-hooks/exhaustive-deps

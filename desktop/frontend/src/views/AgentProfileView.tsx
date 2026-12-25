@@ -58,6 +58,7 @@ import { track } from '../achievements/store'
 import { agentName, hasHan } from '../agentName'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { tanguCount } from '../tangu/telemetry'
+import { holdPageRelease } from '../services/pageRelease'
 import { agentEngineLabel, agentEngineOf, agentEngineState, AGENT_ENGINE_IDS } from '../tangu/agentEngine'
 
 type Section = 'overview' | 'config' | 'skills' | 'mcp' | 'growth' | 'schedule' | 'human' | 'super'
@@ -349,6 +350,7 @@ function EquipmentRow({ name, description, checked, onChange, chip, tinted }: { 
  *  跟草稿一样按 draftKey 存在模块里:切走再回来,文字还在,待导入的技能和记忆也还在。 */
 type PendingImport = { fill: AgentImportFill; inserted: { systemPrompt: string; soul: string } }
 const importDrafts = new Map<string, PendingImport>()
+holdPageRelease(() => importDrafts.size > 0)
 const normLine = (line: string): string => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/[\s。.，,；;！!]+$/u, '').trim().toLowerCase()
 /** create:草稿态(创建页 = 资料页的草稿态,12-18 方案 A)。agent 是还没有 slug 的起点;什么都不落盘,点「创建 Agent」才一次提交。 */
 type CreateDraft = { draftKey: string; copiedFrom?: NormalAgentDef; onDone: (slug: string) => void; onCancel: () => void }

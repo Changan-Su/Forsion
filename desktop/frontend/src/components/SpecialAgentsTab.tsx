@@ -15,6 +15,7 @@ import './specialAgents.css'
 import { homeTarget, connectionKey } from '../services/engine/targets'
 import { agentName } from '../agentName'
 import { formatDateTime } from '../format/time'
+import { holdPageRelease } from '../services/pageRelease'
 
 registerMessages({
   'musePref.every': { zh: '每 {n} 分钟一次', en: 'Every {n} min' },
@@ -251,6 +252,7 @@ function HeartbeatAdvice({ advice, minutes, busy, onBind }: {
 
 type SpecialDraft = { conf: SpecialAgentsConfig; baseline: SpecialAgentsConfig; folders: string }
 const specialDrafts = new Map<string, SpecialDraft>()
+holdPageRelease(() => specialDrafts.size > 0)
 
 export type MuseGroup = 'heart'|'activity'|'permissions'|'records'
 export function MusePreferences({ cfg, group, modelId, enabled, localHost = false, onOpenMemory }: {

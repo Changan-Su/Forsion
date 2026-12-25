@@ -92,6 +92,7 @@ const SKIP = {
   installTabTitleBar: 'Windows Electron 主窗与独立窗的原生窗口按钮叠加;手机无桌面标题栏,其余平台在模块入口 no-op',
   installLocalUnitTaskbarIcon: '只给 Windows 本机文件夹 Unit 的主窗设置任务栏图标，移动端无此窗口',
   installMacTrafficLights: 'macOS Electron 主窗 / 独立窗 / 浮窗的原生红绿灯跟顶条中线重摆;手机没有红绿灯,其余平台在模块入口 no-op',
+  installPageRelease: '桌面把自己的云端 Unit 放在后台时,卸掉那一页之前问它能不能走;手机 App 没有宿主来问,没装 = 不释放',
   installAccountTransition: 'Electron 多窗口切号前保存握手;web/mobile 通过登录跳转和整页重载清理账号缓存,没有 auth:will-change IPC',
   startDesktopOnlineVault: '桌面在线智库恢复及跨窗口接线依赖 amadeusLocal 和主进程代发；网页与手机在自己的入口安装云桥。',
   installTelemetryReport: '帮助改进 Forsion 这一版只有桌面:事件经主进程 CloudHost.telemetry 交给 Extend 的主进程半身,手机 / 网页不装载它;实现本身缺 window.tangu.telemetryReport 即 no-op',
