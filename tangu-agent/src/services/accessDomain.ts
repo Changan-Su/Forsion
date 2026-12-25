@@ -146,18 +146,34 @@ function skillRoot(abs: string, dom: StandInDomain): boolean {
   return [skillsDir(), packageSkills(), packageAgentSkills(dom.bodySlug), path.join(agentsDir(), dom.bodySlug, 'skills')].some((r) => insidePlain(abs, r));
 }
 
-/** The copy a workspace task works in lies inside the engine home, which is closed as a whole. This opens exactly that folder, and only for that run. */
-function ownWorkspaceCopy(dom: StandInDomain, abs: string): boolean {
+const guardedRoots = (): string[] => [agentsDir(), humanDir(), tanguHome(), ...vaultRoots()];
+/** Any spelling of `.git` a file system or git itself takes for it: case, ignorable characters, trailing dots and spaces, streams, the Windows short name. */
+const isGitName = (part: string): boolean => /^(?:\.git|git~\d+)$/i.test(part.normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').replace(/:.*$/, '').replace(/[. ]+$/, ''));
+
+/**
+ * The background run of a workspace task has one root: the folder of the task. Not the stand-in's own folder, the files shared with it or any
+ * skill folder: whoever asked for the work could otherwise read them, or leave instructions there for every later conversation.
+ * undefined = not such a run, the rules of the stand-in apply.
+ */
+function workDenied(dom: StandInDomain, abs: string, write: boolean): string | null | undefined {
   const w = dom.workspace;
-  if (w?.role !== 'work' || !w.git) return false;
-  return path.dirname(path.dirname(real(w.root))) === real(workspaceCopiesDir()) && insidePlain(abs, w.root);
+  if (w?.role !== 'work') return undefined;
+  if (w.closed) return 'Access denied: this workspace task has ended.';
+  const denied = `Access denied: ${abs} is outside the folder of this task. Only ${w.root} is available here.`;
+  if (!w.root || !insidePlain(abs, w.root)) return denied;
+  if (write && forms(abs).some((f) => path.relative(f === path.resolve(abs) ? path.resolve(w.root) : real(w.root), f).split(/[\\/]/).some(isGitName))) return 'Access denied: the .git folder cannot be changed here.';
+  // The copy lies inside the engine home, which is closed as a whole; this opens exactly that folder. The owner's own folder may contain closed ones.
+  if (w.git) return path.dirname(path.dirname(real(w.root))) === real(workspaceCopiesDir()) ? null : denied;
+  return guardedRoots().some((root) => within(abs, root)) || withinForsionDomains(abs) ? denied : null;
 }
 
 /** 分身读这个路径:null = 可以;否则是给模型的拒绝原因(英文)。 */
 export function standInReadDenied(dom: StandInDomain | undefined, abs: string): string | null {
   const acct = accountReadDenied(abs); // 多账号模式的账号域先于分身域:分身也出不了自己账号的文件夹
   if (acct) return acct;
-  if (!dom || ownWorkspaceCopy(dom, abs)) return null;
+  if (!dom) return null;
+  const work = workDenied(dom, abs, false);
+  if (work !== undefined) return work;
   const own = path.join(agentsDir(), dom.slug);
   if (insidePlain(abs, own)) return null;
   const denied = `Access denied: ${abs} is outside what this stand-in can read. You are answering in a conversation other people can read, so you only have your own folder (${own}), the working directory and the files the user shared with you.`;
@@ -176,7 +192,9 @@ export function standInReadDenied(dom: StandInDomain | undefined, abs: string): 
 export function standInWriteDenied(dom: StandInDomain | undefined, abs: string): string | null {
   const acct = accountWriteDenied(abs);
   if (acct) return acct;
-  if (!dom || ownWorkspaceCopy(dom, abs)) return null;
+  if (!dom) return null;
+  const work = workDenied(dom, abs, true);
+  if (work !== undefined) return work;
   const own = path.join(agentsDir(), dom.slug);
   if (insidePlain(abs, own)) return null;
   const denied = `Access denied: a stand-in can only write inside its own folder (${own}) and the working directory; ${abs} is outside them.`;
@@ -193,11 +211,10 @@ export function standInSearchDenied(dom: StandInDomain | undefined, baseDir: str
   if (!dom) return null;
   const direct = standInReadDenied(dom, baseDir);
   if (direct) return direct;
-  if (ownWorkspaceCopy(dom, baseDir)) return null;
+  if (dom.workspace?.role === 'work' && dom.workspace.git) return null; // the copy holds nothing closed
   const own = path.join(agentsDir(), dom.slug);
-  if (insidePlain(baseDir, own)) return null; // 自己的文件夹(含底下)随便搜;方向别写反:起点是自己文件夹的祖先时不算(Codex 评审 #5)
-  const guarded = [agentsDir(), humanDir(), tanguHome(), ...vaultRoots()];
-  if (guarded.some((g) => within(g, baseDir))) return `Access denied: searching ${baseDir} would reach folders this stand-in cannot read (other agents, the user's own files or notes). Search a narrower folder inside the working directory.`;
+  if (dom.workspace?.role !== 'work' && insidePlain(baseDir, own)) return null; // 自己的文件夹(含底下)随便搜;方向别写反:起点是自己文件夹的祖先时不算(Codex 评审 #5)
+  if (guardedRoots().some((g) => within(g, baseDir))) return `Access denied: searching ${baseDir} would reach folders this stand-in cannot read (other agents, the user's own files or notes). Search a narrower folder inside the working directory.`;
   return null;
 }
 

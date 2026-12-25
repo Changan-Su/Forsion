@@ -2233,6 +2233,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // A workspace exists only inside a stand-in's domain. The background run has nothing to do without it, e.g. when a restart picked it up again.
   const workspace = standIn ? workspaceRun(runId) : undefined;
   if (standIn && workspace) standIn.workspace = workspace.domain;
+  // What this run gets and leaves behind is only the folder of the task: no memory, notes, logs, schedule or personal folder of the stand-in, and nothing about the user.
+  const workRun = workspace?.domain.role === 'work';
   if (input.workspaceTask && workspace?.domain.role !== 'work') throw new Error('This workspace task has ended. Ask for the work again to start a new one.');
   ac.signal.throwIfAborted();
   // A valid local snapshot serves immediately. Only a first hydrate waits for cloud files.
@@ -2772,7 +2774,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // Historian 首帧标题:只看用户消息,与模型回复并行;放在群聊分支前,两条路都覆盖。落库后推事件让侧栏立刻刷新。
     // 子会话回报那一轮(childReport)/ 会话消息那一轮(fromSession)的「用户消息」是机器写的,不拿它起标题
     // 自动续跑那一轮(trigger: recovery)的「用户消息」是续跑行,也不是用户的话
-    if (!input.childReport && !input.fromSession && input.trigger !== 'recovery' && !input.backgroundUpdate) onUserRunStart(sessionId, userId, String(input.message || ''), input.userMessageId,
+    if (!workRun && !input.childReport && !input.fromSession && input.trigger !== 'recovery' && !input.backgroundUpdate) onUserRunStart(sessionId, userId, String(input.message || ''), input.userMessageId,
       (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); });
     // 经工作区上传进来的附件(手机 / 桌面原生选择器读成工作区附件的文件)落在会话沙箱目录,host 工具的 cwd 是工作区 —— 按桌面本机附件
     // 同一格式(正文第一行的路径 token)把它们的绝对路径拼进**落库**的这条用户消息:模型这一轮与之后每一轮回放都看得见。
@@ -2993,7 +2995,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 对编码任务是行为毒药(WB-Bench:80/80 题每题浪费一轮 log_event、分析题答成用户报告)→ 整段跳过,
     // 换 CODING_CONTRACT_SECTION。用户显式选择的自定义 agent 不受影响(人格照注,契约叠加)。
     const suppressCompanionPersona = ps.persona === 'suppress' && activeAgentSlug === DEFAULT_AGENT_SLUG;
-    const notesApply = execMode === 'host' && !inlineMemberDef && !suppressCompanionPersona;
+    const notesApply = execMode === 'host' && !inlineMemberDef && !suppressCompanionPersona && !workRun;
     // 按条标适用范围(11-06,contracts/deviceTags.ts):指令、人格、工作笔记、记忆里标了别台 / 别的系统的,这一轮不拼进来,折成一行。
     // 本机引擎 = 这台电脑;云端 run 不在任何一台电脑上,标了的一律折起来。每个 run 现读(同步页上改了名,下一轮就对得上)。
     const tagCtx = runTagContext(!!profile.capabilities.hostExec);
@@ -3077,8 +3079,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       (amadeusVault.notes?.work?.bytes ?? 0) <= VAULT_WORK_MAX_BYTES ? amadeusWork?.root : undefined;
     // 「设置 › 记忆」的两项开关:本机引擎在这里读一次,整个 run 冻结(提示词、召回、工具面同一份);云端读不到每人的本机设置 → 全开。
     const memUse = profile.capabilities.hostExec ? memoryUse() : MEMORY_USE_ALL_ON;
-    const memoryOff = !memUse.remember;
-    const pastSessionsOff = !memUse.pastSessions;
+    const memoryOff = !memUse.remember || workRun;
+    const pastSessionsOff = !memUse.pastSessions || workRun;
     const visualsPref = visualsPrefOf(uiSettings);
     // 用户说了别开新任务:startChildSession 会按同一个判定拒掉,工具面得在算之前就知道(只看起跑时这句话,一轮里不再变)
     const noNewTask = !!dmContract && input.origin === 'client'
@@ -3148,7 +3150,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const humanCorrections: string[] = [];
     const humanCurrentBlocks: string[] = [];
     // 插件模式的数据域(第一版):只读 Agent 自己的记忆;关于用户的三层档案和画像不进第三方写的模式。
-    if (profile.capabilities.hostExec && !inlineMemberDef && !modeSpec) {
+    if (profile.capabilities.hostExec && !inlineMemberDef && !modeSpec && !workRun) {
       systemParts.push(HUMAN_GUIDANCE);
       // 三个维度并排读、谁也不盖谁(10-20 用户定):和这个人的共识(human/HUMAN.md)→ 这个 Agent 的 → 这个项目的。
       // 分身:人这边的那份(human/HUMAN.md)和项目的那份都不给,只读它自己文件夹里的
@@ -3266,7 +3268,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     try {
       // 分身:human/ 全不给,只有本体那边开了开关才留 AGENT.md(按身份判,不看会话此刻连没连通道)
       // 「让 Agent 记住你」关着:人的本子和画像都不给,只留人写给所有 Agent 的 AGENT.md(那是要求,不是记忆)
-      const aboutHuman = standIn ? (standIn.agentMd ? renderAboutHuman({ private: false }) : '') : renderAboutHuman({ private: channelBinding === false && !memoryOff });
+      const aboutHuman = workRun ? '' : standIn ? (standIn.agentMd ? renderAboutHuman({ private: false }) : '') : renderAboutHuman({ private: channelBinding === false && !memoryOff });
       if (aboutHuman) systemParts.push(aboutHuman);
     } catch { /* ignore */ }
     ctxMark('profile');
@@ -3284,7 +3286,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //    coding 预设不注入(remember/log_event 已转 deferred,陪伴式沉淀指引与编码任务无关)。
     //    CALENDAR.db(原 SCHEDULE.db)+ 「谁的归谁」一段(10-02 反馈):过去只在日程非空时才有 Upcoming Schedule 段,空日程的 agent
     //    不知道自己有日历,答应用户的事被写进用户的 Amadeus 日历,还说「我没有自己的日历」。只放静态文字,条目仍在易变区。
-    if (execMode === 'host' && ps.hostExtras && !inlineMemberDef) { // 临时成员没有专属文件夹(不建、不教它往那里写)
+    if (workRun && standIn?.workspace) {
+      systemParts.push(standInSection(standIn, agentProfile?.name), workspaceSection(standIn.workspace));
+    } else if (execMode === 'host' && ps.hostExtras && !inlineMemberDef) { // 临时成员没有专属文件夹(不建、不教它往那里写)
       const home = path.join(agentsDir(), activeAgentSlug);
       const libDir = path.join(home, 'Library');
       let folderBlock =
@@ -3521,7 +3525,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 8c) host:注入该 agent 的近期日程(agents/<slug>/CALENDAR.db;manage_schedule 工具维护)。
     //     放易变区(8b 之后)防打穿前缀缓存;文本刻意不含相对时间/lastRun——只在条目集变化或跨天时变。
     //     sandbox/云端不注入(云端只在 Agent 同步、且服务端认 agent-calendar 时才有这份);coding 预设同样不注入。
-    if (!museScheduledOnly && execMode === 'host' && ps.hostExtras) {
+    if (!museScheduledOnly && !workRun && execMode === 'host' && ps.hostExtras) {
       try {
         const schedDb = await loadSchedule(activeAgentSlug);
         const upcoming = schedDb ? upcomingScheduleLines(entriesOf(schedDb)) : [];
@@ -3589,7 +3593,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           await updateRunStatus(runId, 'done', { result: { content: reason } });
           doneRecorded = true;
         }
-        void onUserRunDone(sessionId, userId, memScopeSlug, !!(remote || effectiveRemote({ runId }))).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
+        if (!workRun) void onUserRunDone(sessionId, userId, memScopeSlug, !!(remote || effectiveRemote({ runId }))).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
         return;
       }
       const ut = hookContextText(uv);
@@ -6358,7 +6362,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     noteRunSignals(judgeSignals, !!correctionCheck);
     if (pendingStop) judgeSignals.unshift(pendingStop);
     const runRemote = !!(remote || effectiveRemote({ runId }));
-    void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
+    if (!workRun) void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
     // 惰性检查点:下个 run 的 hydrate 窗口之外若还有未被摘要覆盖的老行,现在(不占下个 run 首帧)做一份。
     // 登记在飞:下个 run(排队中的可能立刻起跑)hydrate 前先等它,别让窗口起点越过还没落检查点的老行。
     if (!modeSpec) { // 插件模式:收尾后另起的这次压缩请求不在模式的准入里,不做(run 内按阈值 / 溢出的压缩照常)

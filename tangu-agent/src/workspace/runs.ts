@@ -14,6 +14,8 @@ export interface WorkspaceDomain {
   git: boolean;
   shell: boolean;
   online: boolean;
+  /** Set when the task ends: a tool call that is still running reaches nothing any more. */
+  closed?: boolean;
 }
 
 export interface CommandInput { command: string; test?: boolean; timeoutMs?: number; signal?: AbortSignal }
@@ -38,7 +40,7 @@ export function workspaceToolNames(d: WorkspaceDomain): string[] {
   return [...(d.shell ? ['workspace_run'] : []), ...(d.shell && d.online ? ['workspace_run_online'] : []), ...(d.git ? ['workspace_changes', 'workspace_push'] : ['workspace_delete'])];
 }
 export const WORKSPACE_TOOLS: ReadonlySet<string> = new Set(['start_workspace_task', 'workspace_run', 'workspace_run_online', 'workspace_changes', 'workspace_push', 'workspace_delete']);
-/** Of the stand-in's tools, the ones the background run keeps: files of the task, and nothing that reaches the network, other people or other sessions. */
+/** Of the stand-in's tools, the ones the background run keeps: files of the task, and nothing that reaches the network, other people, other sessions or what the stand-in keeps for itself. */
 const WORK_BUILTINS: ReadonlySet<string> = new Set([
   'read_file', 'list_dir', 'glob_files', 'search_files', 'write_file', 'edit_file', 'multi_edit', 'view_image', 'read_document',
   'calculator', 'get_datetime', 'todo_read', 'todo_write', 'use_skill', 'load_tools',
