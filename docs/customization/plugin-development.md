@@ -20,6 +20,8 @@ description: 给 Forsion 写桌面插件与引擎插件：布局、列表源、�
 ctx.app.openNote(path, { reuseKey, activate })
 ```
 
+插件自己画的界面要带动画：换页、出结果、进度变化这些时刻都该动一下，写法和可以直接抄的例子见下面「[动画](#动画自己画的界面都要有2026-12-24-起)」。
+
 插件视图的布局优先放进原生 Panel,别在一个视图里自造侧栏、底栏:列表进左栏工作区(`registerListSource`),主体留在主区,属性与检查器放右栏(或用 Extend View),时间线、日志、终端这类横跨全宽的内容放底部面板 —— Space 配方写 `layout.bottom`,或 `ctx.openView(id, { location: 'bottom' })`;底部横跨哪几列由配方的 `layout.bottomSpan` 定(缺省 `right` = 主区+右栏,另有 `left` / `full` 通栏 / `main` 只在主区下方)。底部面板旧宿主没有、移动端也没有,依赖它之前先查 `ctx.viewLocations?.includes('bottom')`,不满足就在视图里自绘。像 Coding Studio 那样「没打开项目时左栏是导航、打开后换成项目内容」:用 `ctx.replaceView?.('nav', 'media')` 原地换自己的视图(返回 0 别拿 `openView` 兜底,会弹出用户收起的面板),回启动台时反过来换,再 `ctx.closeView?.('timeline')` 收起底部。侧栏同理:某一页不要右栏、别的页才出详情时(像蓬洲云的概览),在那一页调 `ctx.closeView?.('info', { collapse: true })` —— 那一侧只剩这个视图就整侧收起(视图留在暂存里,用户展开或你下次 `openView` 时回来),不留空占位;侧栏里还有别的视图就照常关。旧宿主忽略这个选项、留占位(2026-10-18 起)。想让导航一直找得回来,就在配方里给它写 `"pinned": true`(固定 View:该区内始终留一个,关不掉、拖不出本区):这时同一句 `replaceView('nav', 'media')` 不再顶掉导航,而是把 `media` 作为第二个标签开在它旁边并顶到前台,反过来换时只摘掉 `media`——插件代码不用改。要让人每次进这个 Space 先看到某个视图(像内置的主页),在配方的 `layout.main` 里给那一条写 `"mainPage": true`(默认主页,至多一条):切进来、冷启动、人已在里面再点一次图标,前台都是它,别的标签留在后台;不写就照旧还原上次离开时的样子。通常和 `"pinned": true` 一起写。侧栏的标签只显示图标:会和别的视图同处一栏的视图,注册时给 `icon`(插件图标词表里的名字,如 `list-view`、`image`),否则几个标签都是同一个通用图标。进出项目的布局跳转会让宿主重挂主区视图:跨这一下要留的临时状态放模块作用域,等用户真正用掉再清(别在第一次交给界面时就清);关项目时先清掉新挂载会拿来重开项目的依据(视图参数、模块里的当前项、存盘的上次打开,存盘要 await),再拆界面、换布局。
 
 右栏跟着主视图走(2026-10-20 起):右栏 = 本 Space 固定的视图 + 主区前台视图自带的那组 + 用户自己开进来的。给视图注册时写 `rightCompanions`(视图类型全名的数组,和 space.json 同一套写法:自己的写 `plugin:<插件id>:<视图id>`,宿主的写 `chat-panel` / `outline` / `tangu-details` / `workspace` 这些名字),它到主区前台时右栏就换成这组,第一项顶到前台;切走时收回不在下一组里的,同一类视图换文件不动,右栏收着时只换暂存、不弹出来,新建标签页不算。没写 `rightCompanions` 的视图用 Space 配方的 `layout.right`。所以你的 Space 里打开宿主的笔记、对话或 PDF(它们自带组)时,`layout.right` 会让位,回到你的视图再回来;不想让位的条目写 `"pinned": true`。组里只放能进侧栏的视图:主区的 `chat`、笔记编辑器、PDF 会被滤掉,右栏要对话写 `chat-panel`(`layout.right` 里写 `chat` 的老配方,宿主按 `chat-panel` 开);最多 4 项,建议 3 项以内。组写「这种视图通常需要什么」,点了某一行才出来的详情和表单用 Extend View。用户自己开、拖进右栏的视图规则永远不关。旧宿主忽略 `rightCompanions`,要紧的右栏视图照旧写进 `layout.right`。左栏不跟主视图走:左栏是 Space 的,第一项一般写本 Space 的工作区视图并标 `"pinned": true`。
@@ -170,6 +172,114 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 舞台的演示数据这样放：`<fixture>/vault/…` 是舞台的库（笔记、`.db` 表）；`<fixture>/engine.json` 是 `engine: 'scripted'` 必需的（只要日历就写 `{ "runs": [] }`）；`<fixture>/human/CALENDAR.db` 是「我的日历」，一张普通数据库表，≤ 8 MB，格式见下文「演示舞台 `ctx.stage`」一节。然后 `ctx.stage.open({ fixture, engine: 'scripted', clock, plugins, includeSelf })`。
 
 还没核实的：沙箱和舞台里到底有没有 `ctx.tangu`、`ctx.desk`、`ctx.tts`；沙箱里 `ctx.account` 的实际表现（「未登录」是从它独立的家目录推出来的）。
+
+## 动画：自己画的界面都要有（2026-12-24 起）
+
+Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚是哪里变了。插件自己画的界面也要这样。纯数据主题、只加命令或只用宿主零件拼出来的视图不用另写。
+
+### 什么时候该动
+
+| 时刻 | 怎么动 | 用什么写 |
+|---|---|---|
+| 换一页、换一题 | 新内容淡入，从下方 8px 上来；旧的直接消失 | 关键帧；整块一起来就用 `data-motion="enter"`（宿主的是 4px） |
+| 列表依次出现（用户刚触发的） | 同上，每行比上一行晚 25ms，第 5 行往后和第 5 行同时 | 关键帧加延迟 |
+| 答对、答错、成功、失败 | 颜色渐变到位，对勾淡入；错的那一行左右轻晃一次（±4px） | 关键帧 |
+| 同一个东西从一处挪到另一处 | 从原来的位置滑到新位置，不是一处消失、另一处出现 | 关键帧加位置差 |
+| 进度变了 | 从刚才的长度走到新的长度 | 节点一直留着，用 `transition` |
+| 图或内容晚到 | 先把位置留好，到了再淡入，周围的东西不跳 | `data-motion="enter"` |
+| 点开、收起一块 | 展开、收起 | `data-motion="collapse"` 和 `"chevron"` |
+| 正在播放、正在处理 | 对应的小图标循环动，停了就停 | 关键帧循环 |
+
+不动的：刚打开视图就有的、从存档恢复的、滚动进来的内容；视图最外层（宿主切视图时已经淡入一次）；菜单、提示框、对话框这些宿主零件（自带动画，别再包一层）。
+
+### 先用宿主现成的
+
+`data-motion="enter"`、`data-motion="collapse"`、`data-motion="chevron"`、原生 `<details>` / `<dialog>` / `popover`，以及 `ctx.ui` 的菜单、对话框、提示框、分段控件，动画都由宿主负责，写法见[可复用界面组件](./ui-components.md)「宿主自动给的动效」。宿主没有的（错开出现、换位置、对错反馈）再自己写关键帧。
+
+### 自己写时的规矩
+
+- 时长和缓动只用宿主的：`--duration-instant` / `--duration-fast` / `--duration-slow`（100 / 150 / 250ms）；出现用 `--ease-surface`，离开用 `--ease-exit`，颜色和透明度用 `--ease-calm`，大块布局挪动用 `--ease-drawer`。
+- 一次变化从开始到停下不超过 250ms，错开的延迟也算在内。「正在播放」这种循环除外。
+- 不挡输入：动到一半，按键和点击照常生效，不等动画放完。
+- 只有刚发生的那一处动。点一行打勾，动的是这一行，不是整页。
+- 只动透明度、`translate`、`scale` 和颜色，不动宽高和边距。想让自定义属性本身渐变（数字滚动、底色浓度），先用 `@property` 登记它的类型。
+- 同一个元素上的两条动画别写同一个属性：后一条会整个盖掉前一条，不会叠加。进场还没放完就要晃动时，进场写 `translate`，晃动写 `transform`，并把两条列在同一个 `animation` 里。
+- 不做动画强弱、开关之类的设置项。动画风格由用户在 Forsion 的外观设置里选，插件不读也不写 `<html>` 上的 `data-motion-theme`、`data-motion-fade`。
+
+### 两个容易踩的坑
+
+1. **整页重画时 `transition` 不会动。** `el.innerHTML = …` 换掉了节点，新节点一出来就是终点的样子，`transition` 没有起点。最常见的是进度条：写了 `transition: width .3s`，因为每次点击都整页重画，实际从来没动过。两种办法：会连续变的东西（进度条）只建一次，放在重画的那块外面，以后只改样式，用 `transition`；非重画不可的用关键帧，并且只在刚发生时挂上。漏了「刚发生」这个判断，后面每次重画都会把动画再放一遍。动到一半又重画，新节点直接到终点就可以；想接着放，重画前读 `row.getAnimations()[0]?.currentTime`，重画后从延迟里减掉它（延迟可以是负的）。别拿时钟去推算，会往前蹦一帧。
+2. **减少动态效果时，错开的动画会晚一拍才冒出来。** 用户开了系统的「减少动态效果」或 Forsion 的「只淡入淡出」，宿主会把动画时长压到接近 0，但不压延迟，错开的那几行要空等一会儿才出现。这时一条都不要挂。用 `ctx.app.motion?.().reduce` 判断（两个开关都算在内），旧宿主没有这个接口就看 `prefers-reduced-motion`。
+
+### 最小例子
+
+一张能翻页、能打勾、带进度条的清单，两个坑都绕开了，可以直接抄：
+
+```js
+ctx.addStyle(`
+.pk-bar { height: 6px; border-radius: var(--radius-pill); background: var(--overlay-medium); overflow: hidden; }
+.pk-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transition: scale var(--duration-slow) var(--ease-surface); }
+@keyframes pk-in { from { opacity: 0; translate: 0 8px; } }
+.pk-row[data-in] { animation: pk-in var(--duration-fast) var(--ease-surface) calc(var(--i) * 25ms) backwards; }
+`)
+ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
+  const items = Array.from({ length: 12 }, (_, i) => ({ name: `物品 ${i + 1}`, done: false }))
+  const root = el.appendChild(document.createElement('div'))
+  root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">下一页</button>'
+  const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
+  let page = 0, just = null                       // just：刚刚发生了什么，下一次重画用掉
+  const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
+
+  function draw() {
+    const now = calm() ? null : just; just = null // 用完就清：同一页再画一遍不会重放
+    bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // 进度条一直是同一个节点，transition 就够
+    list.innerHTML = items.slice(page * 5, page * 5 + 5)
+      .map((x) => `<div class="pk-row"><button class="btn ghost sm">${x.done ? '✓' : '○'}</button> ${x.name}</div>`).join('')
+    list.querySelectorAll('.pk-row').forEach((row, i) => {
+      if (now === 'page') { row.style.setProperty('--i', Math.min(i, 4)); row.dataset.in = '' } // 换页：一行接一行进来
+      if (now === i) row.firstChild.dataset.motion = 'enter' // 打勾：只有这一格动，用宿主现成的
+      row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
+    })
+  }
+  root.querySelector('.pk-next').onclick = () => { page = (page + 1) % 3; just = 'page'; draw() }
+  draw()
+  return () => root.remove()
+} })
+```
+
+同一个东西换位置（比如单词从题目滑到词卡），重画前后各量一次，把差值交给关键帧。界面有缩放，差值要除以 `currentCSSZoom`：
+
+```js
+// CSS：@keyframes pk-move { from { translate: var(--dx) var(--dy); } }
+//      .pk-word[data-move] { animation: pk-move var(--duration-slow) var(--ease-surface); }
+const was = box.querySelector('.pk-word')?.getBoundingClientRect() // 上一次还没走完时，量到的就是半路的位置，会从那里接着走
+redraw()
+const word = box.querySelector('.pk-word')
+if (was && word && !calm()) {
+  const is = word.getBoundingClientRect(), z = word.currentCSSZoom || 1
+  word.style.setProperty('--dx', `${(was.left - is.left) / z}px`)
+  word.style.setProperty('--dy', `${(was.top - is.top) / z}px`)
+  word.dataset.move = ''
+}
+```
+
+答错时晃一下、声音播放时图标闪动：
+
+```css
+@keyframes pk-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+.pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* 只在答完后的那次重画写上 */
+@keyframes pk-pulse { 50% { opacity: 0.3; } }
+.pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* 放完、出错或换页时去掉这个属性 */
+```
+
+### 交付前自己过一遍
+
+- 把每个会改变画面的操作过一遍：上一页、下一页、筛选、打勾、删除、数据到了。每个操作都是三步：改数据、记下 `just`、调同一个 `draw()`。没记 `just`，就还是直接换；只手改被点的那一行、不调 `draw()`，进度条和计数就跟不上。
+- `check-plugin.mjs --style` 只看代码里有没有动画，看不出漏了哪一处，不能代替这一步。
+- 看一眼重画的那段 HTML：进度条，或别的靠 `transition` 变大小、变位置的东西在不在里面？在里面就不会动，挪出来，只建一次。
+- 改一处小东西（打勾、改名），别的行有没有跟着又动一遍？
+- 在设置 → 外观打开「只淡入淡出」，翻页时内容是不是马上就在？
+- 连着快速点「下一页」，会不会卡住或丢掉一次？
 
 ## 工具的校验报错要点出哪一格（2026-11-23 起的写法建议）
 

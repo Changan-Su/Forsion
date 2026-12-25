@@ -9,7 +9,7 @@
  * ⚠️ 起沙箱 = 运行一个文件夹里的代码 → approval:'command'(与 run_bash 同档)。看状态 / 截图不审批,所以拆成两个工具。
  * ⚠️ 不设 defaultTimeoutMs:同 phone_*,等待上限全归 clientAck 的两段计时(桌面没接 = 什么都没做;接了没回 = 状态不明)。
  * ⚠️ 状态里的文本是插件自己说的(console / 报错 / 视图名),给模型时圈成数据区。
- * 10-29:状态后面附「界面体检」(插件自己画了宿主已有零件的地方),与 check-plugin --style 同一份 tools/ui-reinvent.mjs;只报不拦。
+ * 10-29:状态后面附「界面体检」(插件自己画了宿主已有零件的地方、自己画的视图一处动画都没有),与 check-plugin --style 同一份 tools/ui-reinvent.mjs;只报不拦。
  */
 import { effectiveRemote } from '../../services/remoteOrigin.js';
 import path from 'node:path';
@@ -261,15 +261,20 @@ export function resolvePluginDir(raw: unknown, cwd: string | undefined): string 
 }
 
 /** 插件自己画了宿主已有零件的地方(下拉 / 菜单 / 对话框 / 标签栏 / 自摆浮层 / 手写按钮 / iframe):技能 tools/ui-reinvent.mjs,
+ *  外加自己画的视图一处动画都没有(scanMotion),
  *  与 check-plugin --style 同一份扫描。每类一行是我们自己的话,放数据区外;位置(file:line)里的文件名是插件起的,圈进数据区。
  *  budget = 这段最多占的字数(start 的结果末尾嵌着状态 JSON,整条要留在 48k 结果帽里);扫不动 / 放不下就什么都不说。 */
 export async function uiNotes(dir: string, budget = 6000): Promise<string> {
   try {
     const tools = path.join(builtinSkillsDir(), 'forsion-plugin', 'tools');
     const ui = await import(pathToFileURL(path.join(tools, 'ui-reinvent.mjs')).href);
-    const groups = (ui.scanUi(ui.pluginUiFiles(dir)) as Array<{ kind: string; what: string; use: string; count: number; at: string[] }>).slice(0, 8);
-    if (!groups.length || budget < 1500) return '';
-    const head = '\n\nUI check (report only: the plugin still loads, and it may keep its own UI): it draws these itself although the host has a part for them. '
+    const files = ui.pluginUiFiles(dir);
+    const still = ui.scanMotion(files) as { at: string; what: string; use: string } | null;
+    const groups = (ui.scanUi(files) as Array<{ kind: string; what: string; use: string; count: number; at: string[] }>).slice(0, 8);
+    if ((!groups.length && !still) || budget < 1500) return '';
+    const motion = still ? `\n\nMotion check (report only): ${still.what} → ${still.use}.` : '';
+    if (!groups.length) return motion;
+    const head = motion + '\n\nUI check (report only: the plugin still loads, and it may keep its own UI): it draws these itself although the host has a part for them. '
       + 'Switching to the host part makes it match Forsion and follow theme, language and zoom; how to use them: references/host-ui-mounts.md, section "Host parts", in the forsion-plugin skill.\n'
       + groups.map((g) => `- ${g.what} ×${g.count} → ${g.use}`).join('\n')
       + `\nFull list: run tools/check-plugin.mjs from the forsion-plugin skill on the plugin folder with --style.`;
