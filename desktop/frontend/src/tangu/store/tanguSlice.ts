@@ -29,6 +29,7 @@ import { forgetSketchRun, markLiveSketch, setSketchReceiptSink, sketchReceiptKey
 import { effectiveTtsConfig, speakMessage, stopSpeaking, ttsState } from '../../services/ttsService'
 import { splitSuggestions } from '../../views/chat2/suggest'
 import { clearSuggestion, requestSuggestion } from '../../views/chat2/promptSuggest'
+import { sessionCreatedFor } from '../../views/chat2/composerDrafts'
 import type { ChatRef } from '../../components/chatDragRef'
 import type { PreviewTarget } from '../../components/WorkspaceFilePreview'
 import { openWsFile } from '../../views/wsFileNav'
@@ -3925,6 +3926,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 配置还是空的,拉回来会把下面刚写入的 init(含选中的 agentSlug/thinkingLevel)整体
       // 冲掉 → 第二轮就「换人」。先标记使其 no-op。
       loadedHistory.add(s.id)
+      sessionCreatedFor(text, s.id)
       get().setActiveId(s.id)
       sid = s.id
       implicitInit = init

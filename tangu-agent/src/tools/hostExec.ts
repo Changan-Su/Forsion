@@ -27,6 +27,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ToolContext, ToolImpl } from './toolTypes.js';
+import type { Tool } from '../core/types.js';
+import { LOCALE_NAMES } from '../services/promptHead.js';
 import type { ToolProvider } from './toolRegistry.js';
 import { checkReadPath, checkWritePath } from './fsPolicy.js';
 import { standInOf, standInSearchDenied } from '../services/accessDomain.js';
@@ -394,30 +396,39 @@ export function handoffResultText(stdout: string, stderr: string, processId: str
     `- It is stopped if it is still running ${cap} from now, or if the user stops this turn. Use kill_process if it is no longer needed.`;
 }
 
+const runBashDefinition = (language: string): Tool => ({
+  type: 'function',
+  function: {
+    name: 'run_bash',
+    description:
+      `Run a single shell command (${hostShellName()}) on the user's machine for builds/tests, git, package managers and other CLI work; returns stdout/stderr/exit_code, with the current session cwd as working directory. ` +
+      hostShellQuoting() +
+      'To inspect files or directories, prefer read_file / list_dir / search_files over cat/ls/grep — structured output, no shell quoting pitfalls. ' +
+      'To move, copy, delete or open files prefer move_path / copy_path / delete_path / open_path — they work the same on every OS; keep run_bash for real command-line programs (git, npm, builds) and for multi-step processing write a short python3 script. ' +
+      'Verbose output is truncated head+tail, but the captured output (up to a per-stream cap) is saved to a temp file whose path appears in the result — read/grep that file instead of re-running the command. ' +
+      'For long-running processes (dev servers, watchers) use run_background instead. Destructive commands may require user approval.',
+    parameters: {
+      type: 'object',
+      properties: {
+        // 排在 command 前面:界面在命令还没流完时就能显示。只给人看:执行、审批判定、判重复都不读它,批准时看到的是命令原文。
+        // 不叫 description:DeepSeek 见到那个名字多半写英文;换了名字不设必填又常常不填。execute 不查它,漏了照跑。
+        user_note: { type: 'string', description: `One short line shown to the user while the command runs: what it does, in under 12 words. Write it in ${language}.` },
+        command: { type: 'string', description: 'The shell command to run' },
+        timeout_ms: { type: 'number', description: 'Timeout in milliseconds (default 120000)' },
+      },
+      required: ['user_note', 'command'],
+    },
+  },
+});
+const RUN_BASH = runBashDefinition('the language of your replies to this user');
+/** 界面语言已知就直接写明:只说「跟回复同一种语言」时,DeepSeek 在中文对话里有四分之一写英文。 */
+const RUN_BASH_IN = new Map(Object.entries(LOCALE_NAMES).map(([locale, name]) => [locale, runBashDefinition(name)]));
+
 export const HOST_TOOLS: Record<string, ToolImpl> = {
   run_bash: {
     mode: 'host',
-    definition: {
-      type: 'function',
-      function: {
-        name: 'run_bash',
-        description:
-          `Run a single shell command (${hostShellName()}) on the user's machine for builds/tests, git, package managers and other CLI work; returns stdout/stderr/exit_code, with the current session cwd as working directory. ` +
-          hostShellQuoting() +
-          'To inspect files or directories, prefer read_file / list_dir / search_files over cat/ls/grep — structured output, no shell quoting pitfalls. ' +
-          'To move, copy, delete or open files prefer move_path / copy_path / delete_path / open_path — they work the same on every OS; keep run_bash for real command-line programs (git, npm, builds) and for multi-step processing write a short python3 script. ' +
-          'Verbose output is truncated head+tail, but the captured output (up to a per-stream cap) is saved to a temp file whose path appears in the result — read/grep that file instead of re-running the command. ' +
-          'For long-running processes (dev servers, watchers) use run_background instead. Destructive commands may require user approval.',
-        parameters: {
-          type: 'object',
-          properties: {
-            command: { type: 'string', description: 'The shell command to run' },
-            timeout_ms: { type: 'number', description: 'Timeout in milliseconds (default 120000)' },
-          },
-          required: ['command'],
-        },
-      },
-    },
+    definition: RUN_BASH,
+    definitionFor: (ctx) => RUN_BASH_IN.get(ctx.uiLocale ?? '') ?? RUN_BASH,
     execute: async (args, ctx): Promise<string> => {
       const command = String(args.command ?? '').trim();
       if (!command) return 'Error: command is required';

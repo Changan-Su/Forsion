@@ -158,9 +158,9 @@ ctx.openFloatingPanel?.('inspector', {
 
 发布到 Unit 网页且安装账号提供方时、或在移动端应用中，宿主可提供 `ctx.account`：`status()` 返回经过服务端验证的 `loggedIn/userId/username/role/tenantId/workspaceId`，`login()` 打开共享 Forsion 登录页，`logout()` 吊销当前会话后退出，`request(path, init)` 在账号 API 基址下发送请求（例如 `/admin/users`），`subscribe(listener)` 订阅账号变化并返回退订函数。宿主在插件禁用或重载时自动退订。账号变更会取消旧请求，并使尚未消费的响应体失败；调用方仍需释放自己的视图与任务。不要保存凭据或从其他页面的 localStorage 导入令牌。个人 workspace 由服务端身份提供方确定，不接受客户端指定；组织与成员关系不在当前契约内。旧宿主与远程独立管理模式应先判断能力存在性。
 
-移动端请求允许 `/files` 这样的 API 相对路径或同源 `/api/...` 绝对地址，拒绝其他源与重定向；宿主覆盖鉴权头并保留 FormData/Blob 上传。可选 `ctx.account.saveDownload(blob, name)` 返回 `{ ok, error? }`，Android 使用系统下载提供方。插件禁用/重载后账号请求与下载入口失效，不要保留旧 context 发起副作用。`status().cloudUrl` 是不含凭据的账号 API 基址。
+移动端请求允许 `/files` 这样的 API 相对路径或同源 `/api/...` 绝对地址，拒绝其他源与重定向；宿主覆盖鉴权头并保留 FormData/Blob 上传。可选 `ctx.account.saveDownload(blob, name)` 返回 `{ ok, cancelled?, error? }`，Android 使用系统下载提供方，iOS 弹系统面板让用户选位置；`cancelled: true`（此时 `ok` 为 `false`）是用户没存就关了面板，不要当错误提示。插件禁用/重载后账号请求与下载入口失效，不要保留旧 context 发起副作用。`status().cloudUrl` 是不含凭据的账号 API 基址。
 
-Mobile account requests accept API-relative paths such as `/files` or same-origin absolute `/api/...` URLs, reject other origins and redirects, supply host-owned authentication headers, and preserve FormData/Blob uploads. Optional `ctx.account.saveDownload(blob, name)` returns `{ ok, error? }` and uses Android system Downloads. Account request and download methods are revoked when the plugin is disabled or reloaded. `status().cloudUrl` is the credential-free account API base.
+Mobile account requests accept API-relative paths such as `/files` or same-origin absolute `/api/...` URLs, reject other origins and redirects, supply host-owned authentication headers, and preserve FormData/Blob uploads. Optional `ctx.account.saveDownload(blob, name)` returns `{ ok, cancelled?, error? }`; Android uses the system Downloads, iOS asks the user where to save. `cancelled: true` (with `ok: false`) means the user closed that sheet without saving; do not report it as an error. Account request and download methods are revoked when the plugin is disabled or reloaded. `status().cloudUrl` is the credential-free account API base.
 
 ### Unit 与浏览器资源路径（2026-09-09）
 

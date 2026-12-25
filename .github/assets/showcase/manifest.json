@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-24T23:30:59.000Z",
+  "generatedAt": "2026-12-25T12:00:00.000Z",
   "source": {
     "releaseTag": "v2.15.13",
     "commit": "62f7b0a5373a58b40d6e1a8cec96f13ef80047e2",
@@ -18,56 +18,60 @@
     "home.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "6f955d87c76bb528c7e0416c85432c8b614e4beeff029b0423631ad7edd33cbb",
-      "bytes": 153848,
+      "sha256": "670316ba3b4b18cb6e21419ba5e2c3c79ae07b40d63ffe9acb55ba98f894da06",
+      "bytes": 100548,
       "language": "zh",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "Home: a note to pick up again, this week, today's tasks and a message from Muse",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "answer.webp": {
       "width": 2560,
       "height": 1446,
-      "sha256": "216a40611251dcb45e3ed628a7148f2157f90edbc3cfd833906b44ae8a3daae8",
-      "bytes": 233234,
+      "sha256": "f6569958595386b7aabc0cb7cebbee26c7655cd9a3755b788c95eb8d7bd800e9",
+      "bytes": 134192,
       "language": "zh",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "Tangu works out a stall fee and opens the page of the venue agreement that states the venue cost",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "dashboard.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "5c6f89c1750005cb8d8c71fa7b879e7fd5451b967c12aa4a79273bc9d5ac163e",
-      "bytes": 249354,
+      "sha256": "1bd8ec4944710585a97a05b3311c279ace1e0e31998e4c4519478784811190be",
+      "bytes": 132876,
       "language": "zh",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "Trail-running dashboard with five custom widgets",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "muse.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "72e86cb033efa002c25f06ef5de7db4266f007e60fea9834f3e6ead2d19f56af",
-      "bytes": 235472,
+      "sha256": "4b29dd0cee46d4f06922d6b1fa3fb7aacaea2af37acd8e353922bcdff50897cd",
+      "bytes": 129396,
       "language": "zh",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "Muse reaches out: the ticket and the calendar disagree on the terminal",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "store.webp": {
       "width": 2080,
       "height": 1440,
-      "sha256": "111e90f7089be96c06fafef061070e9c4ac0470c44b0a96a7ba118ebf17bd39c",
-      "bytes": 90132,
+      "sha256": "161fd5240e25e9ce8c0c1ce8de9321df04c59e4219fee2f3fb001eb3c3742a01",
+      "bytes": 78060,
       "language": "zh",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "The store window with official plugins",
@@ -78,32 +82,34 @@
     "sandbox.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "9460a6d862a3e8e3662cce370d31b6de50bf3e041146a3774e094a4b660e6c0f",
-      "bytes": 239852,
+      "sha256": "1ba7abcc6c260adf4df4262ca46e0853dcd4638a59aeeadd4c7ae8b119de8c31",
+      "bytes": 134420,
       "language": "zh",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "A pottery class check-in plugin written by Tangu, running in a sandboxed Forsion",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "word.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "15f7295401801c8f912d8f35515805a2923655ab3b9c6c82a0d2553af4880bd9",
-      "bytes": 321580,
+      "sha256": "89d367bad2c0ac18cc293898b67d32a1e084dafc5eae191140543a4348b18822",
+      "bytes": 203592,
       "language": "zh",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "Four suggested edits to a Word document, each accepted or rejected on its own",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "widgets.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "7d681797b92bc40a52dc9fdb7343dd709e15516b6a630858dc11d8e6127d6c89",
-      "bytes": 82536,
+      "sha256": "d7762943afb22a5ff79dc2f44ad0dfe2124040e9db03697d3f2a598bc729ddc0",
+      "bytes": 67020,
       "language": "zh",
       "captureMethod": "ForsionWidget.swift rendered offscreen; backdrop and rounded plates added by the harness",
       "scenario": "Four macOS widgets: tasks, latest note, this week and a habit streak",
@@ -114,56 +120,60 @@
     "home-en.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "618f974798b8b8334bf807e4400b5077ba8a6d1e804bf93e8397ae4ca3174629",
-      "bytes": 158572,
+      "sha256": "18e06b2d69379a9c94cd1443dca8cfcbbc88e6788c83c155c51069d51f554d66",
+      "bytes": 102386,
       "language": "en",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "Home: a note to pick up again, this week, today's tasks and a message from Muse",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "answer-en.webp": {
       "width": 2560,
       "height": 1446,
-      "sha256": "c799f199ff128123f18c5b354941e842a07f59d48181be6cad16f15787a135b5",
-      "bytes": 242842,
+      "sha256": "82fac845e841ca65a23c9ded9bb48e62ff335d87ad22bd9ebf789b7153215aee",
+      "bytes": 136172,
       "language": "en",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "Tangu works out a stall fee and opens the page of the venue agreement that states the venue cost",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "dashboard-en.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "d315f29db0d322250359944e37a5f6aa3abf2aa20c8d280181d85a6d95204a24",
-      "bytes": 247490,
+      "sha256": "330b3cc8828a3512205758d224e774089f2ecd46307232afecbcc131a6407bb9",
+      "bytes": 126324,
       "language": "en",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "Trail-running dashboard with five custom widgets",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "muse-en.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "b47f8402746af0d5e7549201f4ce9eed30b01d4c8e696a268b3c55c12a2a6435",
-      "bytes": 237358,
+      "sha256": "11bdb3c48f75720366b8104dba1721fd0d30af2f7141f71563c30329e4cdae35",
+      "bytes": 123310,
       "language": "en",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "Muse reaches out: the ticket and the calendar disagree on the terminal",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "store-en.webp": {
       "width": 2080,
       "height": 1440,
-      "sha256": "d15b5a9db282392740284a790555a4186945b7ea9e39be06d22b999e82c2a0e7",
-      "bytes": 100682,
+      "sha256": "6dc0b517de97852653751cddc3f04413d4127c842297e8efd5f540ca2e5d3a04",
+      "bytes": 88144,
       "language": "en",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "The store window with official plugins",
@@ -174,32 +184,34 @@
     "sandbox-en.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "075d6846f02f18c6dddd05fe852d2d57a404710abfb810f11afb5e2ae69a7c1d",
-      "bytes": 246778,
+      "sha256": "6252be7a8eeb4113108a3b44d46b68bf0149f2c9db4990be2c45b8b4205bfc7f",
+      "bytes": 136722,
       "language": "en",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "A pottery class check-in plugin written by Tangu, running in a sandboxed Forsion",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "word-en.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "aae35e20453766c1c6442b6df9018c39e7d1b412bae4ee6e8df4b661e719a09f",
-      "bytes": 340900,
+      "sha256": "f0f5c2edabe3cb1b399d7890f0e5e48e36188ec7834087f06aa8f49638facda4",
+      "bytes": 220314,
       "language": "en",
       "captureMethod": "Playwright Electron window screenshot, encoded as WebP",
       "scenario": "Four suggested edits to a Word document, each accepted or rejected on its own",
       "crop": false,
       "matte": false,
-      "colorTreatment": false
+      "colorTreatment": false,
+      "seeThroughSidebar": false
     },
     "widgets-en.webp": {
       "width": 2560,
       "height": 1600,
-      "sha256": "01d6200a4da1322d45618a230182721c3ed6eb435ec798a9e12483217f07e150",
-      "bytes": 88560,
+      "sha256": "ba8fe50441e8f36efe09e8079dedc285dbdfafb6fb840073db26f159e207318f",
+      "bytes": 71780,
       "language": "en",
       "captureMethod": "ForsionWidget.swift rendered offscreen; backdrop and rounded plates added by the harness",
       "scenario": "Four macOS widgets: tasks, latest note, this week and a habit streak",
@@ -215,7 +227,8 @@
       "language": "en",
       "theme": "light",
       "captureMethod": "Playwright Chromium screenshot of the forsion.net first screen (navigation and buttons hidden), downscaled to 1600 px wide",
-      "scenario": "The ASCII tree with the slogan"
+      "scenario": "The ASCII tree with the slogan",
+      "matte": false
     },
     "hero-en-dark.png": {
       "width": 1600,
@@ -225,7 +238,8 @@
       "language": "en",
       "theme": "dark",
       "captureMethod": "Playwright Chromium screenshot of the forsion.net first screen (navigation and buttons hidden), downscaled to 1600 px wide",
-      "scenario": "The ASCII tree with the slogan"
+      "scenario": "The ASCII tree with the slogan",
+      "matte": false
     },
     "hero-zh-light.png": {
       "width": 1600,
@@ -235,7 +249,8 @@
       "language": "zh",
       "theme": "light",
       "captureMethod": "Playwright Chromium screenshot of the forsion.net first screen (navigation and buttons hidden), downscaled to 1600 px wide",
-      "scenario": "The ASCII tree with the slogan"
+      "scenario": "The ASCII tree with the slogan",
+      "matte": false
     },
     "hero-zh-dark.png": {
       "width": 1600,
@@ -245,7 +260,8 @@
       "language": "zh",
       "theme": "dark",
       "captureMethod": "Playwright Chromium screenshot of the forsion.net first screen (navigation and buttons hidden), downscaled to 1600 px wide",
-      "scenario": "The ASCII tree with the slogan"
+      "scenario": "The ASCII tree with the slogan",
+      "matte": false
     },
     "social-preview.png": {
       "width": 1280,
@@ -253,7 +269,8 @@
       "sha256": "1bbbb6a004f1921e2c2fc872917b732b39329ab82afa268de70fe6ea1291ab00",
       "bytes": 307172,
       "captureMethod": "Playwright Chromium screenshot of the forsion.net first screen at 1280 × 640",
-      "scenario": "GitHub social preview: the ASCII tree with the slogan"
+      "scenario": "GitHub social preview: the ASCII tree with the slogan",
+      "matte": false
     }
   }
 }

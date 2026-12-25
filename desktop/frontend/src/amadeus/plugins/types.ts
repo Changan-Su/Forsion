@@ -2288,8 +2288,9 @@ export interface PluginAccount {
   login(): Promise<unknown>
   logout(): Promise<unknown>
   request(path: string, init?: RequestInit): Promise<Response>
-  /** Save through the native Downloads provider when available. */
-  saveDownload?(blob: Blob, name: string): Promise<{ ok: boolean; error?: string }>
+  /** Save through the native Downloads provider when available. On iOS the user picks the place and may close the
+   *  sheet instead: then `ok` is false and `cancelled` is true, which is not an error to report. */
+  saveDownload?(blob: Blob, name: string): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>
   subscribe(listener: (status: PluginAccountStatus) => void): () => void
   /** Does this account hold the entitlement the plugin declares in manifest `requires`? `null` = unknown (offline,
    *  signed out, unreadable reply), which is not `false`. `true` when the plugin declares none. Older hosts lack it. */
@@ -3029,8 +3030,9 @@ export interface PluginContext {
    *  person closes the tab. A collapsed panel keeps its stash. No-op without a workbench; absent on older hosts.
    *  A view the Space pins (`"pinned": true` in the recipe) keeps its last instance in that panel.
    *  `{ collapse: true }` (2026-10-18+): when a side panel holds nothing but this view, fold the panel away instead
-   *  (the view waits in the stash and comes back when the person reopens the panel, or on your next `openView`);
-   *  otherwise it closes as usual. Older hosts ignore the option and leave the placeholder. */
+   *  (the view waits in the stash and comes back when the person reopens the panel, or on your next `openView`).
+   *  A panel that was folded until your `openView` unfolded it is folded again, unless the person has moved on to another
+   *  view in it (hosts after 2.15.14). Otherwise it closes as usual. Older hosts ignore the option and leave the placeholder. */
   closeView?(viewId: string, opts?: { collapse?: boolean }): void
   /** Swap this plugin's view `fromViewId` for `toViewId` where it stands (2026-10-02+): open tabs change in place
    *  (same panel and size, the layout is not rebuilt, the active tab stays where it was), a collapsed panel keeps the
@@ -3539,7 +3541,7 @@ export interface PluginContext {
      *  the top, no unread dot), titles stay as given, and no background job (titles, memory) runs on them. Batches
      *  itself; `onProgress` fires per batch. Times are milliseconds. */
     importSessions?(input: import('./tanguSeam').TanguImportSessionsInput): Promise<import('./tanguSeam').TanguImportSessionsResult>
-    /** Open an existing session in a native chat tab. Does not start a run. */
+    /** Open an existing session in a native chat tab, or switch to the main-area tab already showing it. Does not start a run. */
     openSession?(sessionId: string): Promise<void> | void
     activeModel(): import('./tanguSeam').TanguModelInfo | null
     models(): import('./tanguSeam').TanguModelInfo[]
@@ -3577,10 +3579,11 @@ export interface PluginContext {
      *  The engine half lives in `tangu-plugin.json` → `modes` and is what decides tools, rules and memory; this call
      *  only picks how the chat is drawn, from what the host offers: `process` ('inline' | 'folded'), `prose`
      *  (host blocks 'steps' | 'hint' | 'terms' | 'cite'), `composer.placeholder` / `composer.quick` (up to four
-     *  buttons that only put text in the input box; they never send), `composer.ticket: 'above'` (video cards waiting to
-     *  be filmed sit above the input box instead of at the end of the chat), `surround.side` ({ view: '<your view id>' }:
+     *  buttons that only put text in the input box; they never send), `composer.ticket` (`'above'`: video cards waiting to
+     *  be filmed sit above the input box instead of at the end of the chat; `'view'`: the chat leaves them out while your own view
+     *  shows one, and has them at its end again when the view is closed or hidden), `surround.side` ({ view: '<your view id>' }:
      *  entering a chat of this mode opens that view on the right with `params.sessionId`; once the user closes it, this
-     *  chat no longer opens it by itself), `surround.head` ({ kind: 'subject', card })
+     *  chat no longer opens it by itself; switching to a chat of another mode takes it away again), `surround.head` ({ kind: 'subject', card })
      *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`; the host rewrites the prefix to the id your cards were registered under (a store install uses `market-…`), so writing your package id works and a reference can only reach your own cards.
      *  Every card the declaration names (head, empty and rail cards) is drawn only for that mode: while plugin modes are
      *  off on this computer, or before the host has confirmed they are on, these cards do not appear in any summary rail.
@@ -4028,7 +4031,25 @@ export interface PluginVideo {
   }>
   createdAt: number
 }
-/** `ctx.media` (2026-12-24+, hosts after 2.15.14): make video cards, follow them and list finished clips.
+/** One request to draw: everything the agent made with one `generate_image` / `edit_image` call. */
+export interface PluginPictureBatch {
+  /** Stays the same for as long as the chat exists. */
+  id: string
+  createdAt: number
+  /** What was asked for; empty when the chat no longer says. */
+  prompt: string
+  ratio?: string
+  /** Only when a model was named for this request. */
+  model?: string
+  /** Made from an existing picture. */
+  edited: boolean
+  /** `path` is absolute; pictures of a chat without a folder have none. */
+  pictures: Array<{ id: string; name: string; mime: string; path?: string }>
+}
+export interface PluginPictureForm { sessionId: string; references?: PluginVideoFrame[]; onSent?(ask: { prompt: string; ratio: string; count: number }): void }
+/** `hold: true` keeps Film off while you are still putting something on the card, such as a frame that is being uploaded. */
+export interface PluginVideoPlace { sessionId: string; id: string; hold?: boolean }
+/** `ctx.media` (2026-12-24+, hosts after 2.15.14): make video cards, follow them, list finished clips and drawn pictures.
  *
  *  **You never film.** Filming spends the user's quota, points or own API key, so it only happens when the user presses
  *  Film on a card the host draws; clicks made by a script do not count. Creating or changing a card films nothing, and
@@ -4041,7 +4062,9 @@ export interface PluginVideo {
  *  `bad_frame`, `prompt_too_long`, `no_model`, `ticket_not_found`, `file_missing`, `unavailable` (no local engine),
  *  `closed` (your plugin was stopped).
  *
- *  Pictures have no call here: ask the agent in your mode to make them (`generate_image` / `edit_image`). */
+ *  **You never draw either.** The agent in your mode makes pictures (`generate_image` / `edit_image`). `mountPicture` puts a
+ *  picture form drawn by the host into your view; when the user presses Draw on it, the host sends what the form says to the
+ *  chat as the user's message. As with Film, only a real press counts. */
 export interface PluginMediaApi {
   /** Models the user can film with right now. */
   videoModels(): Promise<{ models: PluginVideoModel[]; defaultModelId: string | null }>
@@ -4062,8 +4085,20 @@ export interface PluginMediaApi {
   subscribeVideos(sessionId: string, cb: (videos: PluginVideo[]) => void): () => void
   /** Put a card into your own view. The host draws all of it — description, settings, cost, Film, progress, the finished
    *  clip — and keeps it in step with the same card in the chat. You choose where it goes; give it a container of its own.
-   *  Nothing is drawn for a card that is not in one of your chats. */
-  mountVideo(el: HTMLElement, at: { sessionId: string; id: string }): { update(at: { sessionId: string; id: string }): void; dispose(): void }
+   *  Nothing is drawn for a card that is not in one of your chats.
+   *  `look: 'form'` is for the input area of your own view: no card background, no first-frame thumbnail, no Not now button; the
+   *  description is always editable and saved while typing. If the agent changes the description of the card the user has
+   *  written on, its text is offered next to the user's own. What the user writes is kept while your view is closed or shows another card. Draw the frames yourself (`updateVideo`, `videoFile`). An empty card
+   *  (`createVideo(sessionId, {})`) gives a blank form; until something is written on it, it appears nowhere else. */
+  mountVideo(el: HTMLElement, at: PluginVideoPlace, opts?: { look?: 'card' | 'form' }): { update(at: PluginVideoPlace): void; dispose(): void }
+  /** Pictures the agent drew in a chat, oldest first, one batch per request. */
+  listPictures(sessionId: string): Promise<PluginPictureBatch[]>
+  /** The bytes of one picture (`id` from `listPictures`). Rejects with `file_missing` when the file is gone or was changed. */
+  pictureFile(sessionId: string, id: string): Promise<Blob>
+  /** Put a picture form into your own view: description, model, shape, number and Draw, all drawn by the host. You give it up to
+   *  four reference pictures, which are attached to the message; show them next to the form. `onSent` tells you the message
+   *  went out, also when the form has moved to another chat by then, so tie it to the chat you gave it for; the pictures appear in `listPictures` once the agent has drawn them. */
+  mountPicture(el: HTMLElement, at: PluginPictureForm): { update(at: PluginPictureForm): void; dispose(): void }
 }
 
 /** `ctx.stage`(2026-11-20+)。失败一律 reject 带 `code` 的 Error:`unsupported` / `invalid` / `denied` / `busy` /

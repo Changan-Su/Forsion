@@ -18,7 +18,7 @@ import { query } from '../core/db.js';
 import videoTicketsRouter from '../routes/videoTickets.js';
 import { videoProvider } from '../tools/builtin/videoTools.js';
 import { FAKE_MP4, startFakeVideoServer, type FakeVideoServer } from '../testing/videoBench.js';
-import { deleteSessionVideoTickets, resumeVideoTickets, stopVideoTickets, videoTiming } from './videoTickets.js';
+import { createTicket, deleteSessionVideoTickets, resumeVideoTickets, stopVideoTickets, videoTiming } from './videoTickets.js';
 import { setCloudTokenSource } from './cloudAccount.js';
 import type { VideoTicket, VideoTicketList } from '../contracts/videoTickets.js';
 
@@ -110,6 +110,15 @@ describe('generate_video 只写单', () => {
     expect((await list()).tickets.map((t) => [t.id, t.params.duration, t.prompt])).toEqual([[id, 10, 'a cat walks']]);
     await card({ another: true });
     expect((await list()).tickets).toHaveLength(2);
+  });
+  it('插件界面里那张空白单子不算「已经有一张在等」;写了字就算', async () => {
+    const { row } = await createTicket({ userId: USER, sessionId: 'main', sourceSessionId: 'main', cwd: null }, { prompt: '', params: own });
+    expect(await say({ prompt: 'a cat walks', first_frame: 'none' })).toMatch(/^Video card vt_/);
+    expect((await list()).tickets).toHaveLength(2);
+    const id = (await list()).tickets.find((t) => t.id !== row.id)!.id;
+    await query(`DELETE FROM video_tickets WHERE id = ?`, [id]);
+    await call('POST', `/agent/video-tickets/${row.id}/quote`, { prompt: 'my own words' });
+    expect(await say({ prompt: 'another one', first_frame: 'none' })).toContain('already waiting');
   });
   it('记下 Agent 改了哪几项;只看预计不动它,用户自己一改就清掉', async () => {
     const id = await card();

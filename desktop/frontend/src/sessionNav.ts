@@ -181,6 +181,14 @@ export function openSession(id: string, opts?: { newTab?: boolean }): void {
   retire(stale) // 接任的聊天已经在了,空白的老主聊天这才退位
 }
 
+/** 插件开一段对话(ctx.tangu.openSession):主区已有标签正显示它就切过去,没有才新开一个标签。 */
+export function showSession(id: string): void {
+  const primary = mainPrimaryChat()
+  if (primary && useApp.getState().activeId === id && windowKind() === 'main' && !mainOpensBeside()) { useWorkspace.getState().activateLeaf(primary.id); return }
+  const pinned = panelsOf().some((p) => { const q = paramsOf(p); return q.__type === 'chat' && q.__loc === 'main' && q.followActive === false && q.sessionId === id })
+  openSession(id, { newTab: !pinned })
+}
+
 /** 显式另开空白聊天,保留当前标签。 */
 export function openNewChatTab(): void {
   const app = useApp.getState()

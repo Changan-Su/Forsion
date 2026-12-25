@@ -1,6 +1,6 @@
 {
   "name": "forsion-desktop",
-  "version": "2.15.14",
+  "version": "2.15.15",
   "description": "Forsion Desktop — AI 驱动的应用生态系统的桌面端(Electron):Tangu Agent 引擎 + LCL 可停靠工作区框架 + 可插拔功能空间(对话/笔记/日历/收件箱/编码),按产品档案裁出全家桶与单品发行版",
   "author": "Forsion",
   "private": true,
@@ -216,6 +216,7 @@
     "check:splitregions": "node scripts/split-regions.check.cjs",
     "check:br": "node scripts/e2e-editor.cjs --check=blank-line-br",
     "check:computerhistory": "node scripts/e2e-editor.cjs --check=computer-history-settings",
+    "e2e:firstrunengine": "node scripts/first-run-engine.e2e.cjs",
     "check:onboardinghistory": "node scripts/onboarding-history.check.cjs",
     "check:browserext": "node scripts/e2e-editor.cjs --check=browserext-settings",
     "check:synchumanrow": "node scripts/sync-human-row.check.cjs",
