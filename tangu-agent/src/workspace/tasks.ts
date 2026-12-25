@@ -22,13 +22,25 @@ import { subscribe, type AgentEvent } from '../services/eventBus.js';
 import { ownerAlive } from '../services/runOwner.js';
 import { remoteLocked } from '../services/remoteLock.js';
 import type { ChannelApprovalAction, ChannelApprovalCard, ChannelApprovalOutcome, ChannelDriver, ChannelTaskChange, ChannelTaskEvent, ChannelWorkspaceGrant } from '../channels/types.js';
-import { branchNameProblem, commitLeftovers, commitTree, describeChange, dropWorkspaceRef, importCommits, isGitDirty, isGitRoot, prepareGitCopy, pushCommit, showChanges } from './gitCopy.js';
+import { branchNameProblem, commitFiles, commitLeftovers, commitTree, copyBytes, describeChange, describeCommits, differsFrom, dropWorkspaceRef, folderBytes, importCommits, isGitDirty, isGitRoot, prepareGitCopy, PushChanged, pushCommit, pushTarget, showChanges } from './gitCopy.js';
 import { normalizeHosts, startNetworkProxy } from './networkProxy.js';
-import { bindWorkspaceRun, workspaceRun, type CommandInput, type WorkspaceHandle } from './runs.js';
+import { bindWorkspaceRun, workspaceRun, type CommandInput, type WorkspaceDomain, type WorkspaceHandle } from './runs.js';
 import { createTask, FINAL, listTasks, readTask, removeTask, saveTask, taskDir, taskId, type TaskRecord } from './taskStore.js';
-import { clip, say, stepText, withoutPaths, type Locale } from './taskText.js';
+import { clip, say, stepText, visible, withoutPaths, type Locale } from './taskText.js';
 
 const MAX_RUNNING = 3;
+/** Queued and running together. */
+const MAX_OPEN = 20;
+const MAX_OPEN_EACH = 5;
+const GB = 2 ** 30;
+/** Disk for the copy of one task, for all copies kept, and what stays free on the computer. */
+const MAX_COPY = 5 * GB;
+const MAX_COPIES = 20 * GB;
+const KEEP_FREE = 5 * GB;
+/** A channel can ask for less. */
+const MAX_MINUTES = 30;
+/** How often a card is asked again because its content changed while the owner was deciding. */
+const MAX_ROUNDS = 3;
 const MAX_STEPS = 200;
 const DAY = 24 * 60 * 60_000;
 const KEEP_MS = 7 * DAY;
@@ -55,15 +67,20 @@ export interface OfferInput {
 interface Live {
   rec: TaskRecord;
   sandbox: WorkspaceSandbox | null;
+  /** Every sandbox that is not known to be stopped, the one above included. */
+  boxes: Set<WorkspaceSandbox>;
+  /** Work of the engine for this task that is still going on: a tool call, the start, the collecting at the end. */
+  busy: Set<Promise<unknown>>;
+  domain?: WorkspaceDomain;
   stop: AbortController;
   off: () => void;
   timer: NodeJS.Timeout | null;
   since: number;
   lastStep: string;
-  /** Set once an outcome is decided; later ones are ignored. */
+  /** Set once an outcome is decided (TaskRecord.ending); later ones are ignored. */
   ending: boolean;
-  /** The run is done and its numbers are being collected. */
-  finishing?: Promise<void>;
+  /** Resolves when everything is stopped and the outcome is reported. */
+  over?: Promise<void>;
   settleCard?: (outcome: ChannelApprovalOutcome) => void;
 }
 
@@ -89,6 +106,8 @@ export class WorkspaceTasks {
   private readonly sending = new Set<string>();
   private readonly retries = new Map<string, NodeJS.Timeout>();
   private daily: NodeJS.Timeout | null = null;
+  /** Tasks of an earlier engine whose processes are being stopped. */
+  private readonly recovering = new Set<string>();
   private detached = false;
 
   constructor(private readonly host: TaskHost) {}
@@ -104,14 +123,15 @@ export class WorkspaceTasks {
     const g = input.grant;
     if (!this.supported || typeof g?.taskKey !== 'string' || !g.taskKey || g.taskKey.length > 200 || typeof g.root !== 'string' || !path.isAbsolute(g.root)
       || typeof g.requester?.id !== 'string' || !g.requester.id || (g.autonomy !== 'ask' && g.autonomy !== 'workspace')) return null;
-    const minutes = Number(g.maxMinutes ?? 30);
+    const minutes = Number(g.maxMinutes ?? MAX_MINUTES);
     const rec: TaskRecord = {
       id: taskId(this.host.kind, g.taskKey), kind: this.host.kind, taskKey: g.taskKey, accountId: input.accountId, peerId: input.peerId,
       requester: { id: g.requester.id, name: String(g.requester.name || g.requester.id).slice(0, 100) },
       state: 'offered', engine: '', createdAt: Date.now(), source: g.root, git: false, shell: false,
-      maxMinutes: Number.isFinite(minutes) ? Math.min(240, Math.max(1, minutes)) : 30, activeMs: 0,
+      maxMinutes: Number.isFinite(minutes) ? Math.min(MAX_MINUTES, Math.max(1, minutes)) : MAX_MINUTES, activeMs: 0,
       userId: input.userId, modelId: input.modelId, agentSlug: input.agentSlug, request: input.request.slice(0, 40_000), chatRunId: input.chatRunId,
       title: '', sandboxes: [], seq: 0, steps: 0, unsent: [],
+      grant: { root: g.root, autonomy: g.autonomy, ...(typeof g.ref === 'string' ? { ref: g.ref.slice(0, 2000) } : {}) },
     };
     return createTask(rec) ? { id: rec.id } : 'duplicate';
   }
@@ -147,11 +167,15 @@ export class WorkspaceTasks {
     const rec = readTask(id);
     if (!rec || rec.state !== 'offered') return 'Error: the work for this message has already been started. Its result will be posted here.';
     if (!input.title || !input.brief) return 'Error: title and brief are required.';
+    const theirs = [...this.live.values()].filter((l) => l.rec.requester.id === rec.requester.id).length;
+    if (theirs >= MAX_OPEN_EACH) return `Error: this was not started. This person already has ${theirs} pieces of work waiting or running here, which is the limit. Tell them to ask again when one is finished.`;
+    if (this.live.size >= MAX_OPEN) return `Error: this was not started. ${this.live.size} pieces of work are waiting or running on this computer, which is the limit. Tell the person to ask again later.`;
+    if (!await this.granted(rec)) return 'Error: this was not started, because the owner changed the workspace settings. Tell the person to ask the owner.';
     try { const seen = await inspectWorkspaceFolder(rec.source); rec.source = seen.root; rec.git = seen.git; } catch (e: any) {
       return `Error: the folder cannot be used: ${withoutPaths(String(e?.message || e), [rec.source])}. Tell the person that the owner has to check the workspace folder.`;
     }
     if (readTask(id)?.state !== 'offered') return 'Error: this work was cancelled.';
-    rec.title = clip(this.clean(rec, input.title).replace(/\s+/g, ' '), 80);
+    rec.title = clip(visible(this.clean(rec, input.title).replace(/\s+/g, ' ').trim()), 80);
     rec.brief = input.brief;
     this.emit(rec, 'queued');
     this.live.set(id, this.fresh(rec));
@@ -201,7 +225,7 @@ export class WorkspaceTasks {
 
   // ── Running ──────────────────────────────────────────────────────────────
 
-  private fresh(rec: TaskRecord): Live { return { rec, sandbox: null, stop: new AbortController(), off: () => {}, timer: null, since: 0, lastStep: '', ending: false }; }
+  private fresh(rec: TaskRecord): Live { return { rec, sandbox: null, boxes: new Set(), busy: new Set(), stop: new AbortController(), off: () => {}, timer: null, since: 0, lastStep: '', ending: false }; }
   private pump(): void {
     for (const id of [...this.queue]) {
       const l = this.live.get(id);
@@ -210,46 +234,91 @@ export class WorkspaceTasks {
       if (others.filter((o) => o.rec.state !== 'waiting_owner').length >= MAX_RUNNING) return;
       if (!l.rec.git && others.some((o) => !o.rec.git && (isInside(o.rec.source, l.rec.source) || isInside(l.rec.source, o.rec.source)))) continue; // worked on in place, one at a time
       this.queue.splice(this.queue.indexOf(id), 1);
-      void this.launch(l).catch((e) => this.end(l, 'failed', say(this.host.locale(), 'failed', { x: String(e?.message || e) })));
+      void this.track(l, this.launch(l)).catch((e) => this.end(l, 'failed', say(this.host.locale(), 'failed', { x: String(e?.message || e) })));
     }
   }
 
   private async openSandbox(l: Live, extra: { proxyPort?: number } = {}): Promise<WorkspaceSandbox> {
     const box = await openWorkspaceSandbox({ root: l.rec.root!, forbidden: vaults(), ...extra });
+    l.boxes.add(box);
     l.rec.sandboxes.push(box.id); // before anything runs in it, so a restart finds what is left
-    try { saveTask(l.rec); } catch (e) { await box.dispose(); throw e; }
+    try { saveTask(l.rec); } catch (e) { await this.closeSandbox(l, box); throw e; }
     return box;
   }
+  /** Throws while something in it may still run; then it stays on both lists and stopping is tried again when the task ends. */
   private async closeSandbox(l: Live, box: WorkspaceSandbox): Promise<void> {
     await box.dispose();
+    l.boxes.delete(box);
     l.rec.sandboxes = l.rec.sandboxes.filter((id) => id !== box.id);
+  }
+
+  private track<T>(l: Live, work: Promise<T>): Promise<T> {
+    l.busy.add(work);
+    const gone = (): void => { l.busy.delete(work); };
+    work.then(gone, gone);
+    return work;
+  }
+
+  /** Asks the channel anew whether this person, folder and autonomy still stand, and looks whether the folder is still the same one. */
+  private async granted(rec: TaskRecord): Promise<boolean> {
+    const { driver } = this.host;
+    if (!rec.grant || !driver.workspaceStillGranted) return true;
+    const grant = { root: rec.grant.root, autonomy: rec.grant.autonomy, requester: rec.requester, taskKey: rec.taskKey, maxMinutes: rec.maxMinutes, ...(rec.grant.ref ? { ref: rec.grant.ref } : {}) };
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 15_000); });
+      return await Promise.race([Promise.resolve().then(() => driver.workspaceStillGranted!(rec.accountId, rec.peerId, grant)), late]) === true;
+    } catch { return false; } finally { clearTimeout(timer); }
+  }
+  private async sameFolder(rec: TaskRecord): Promise<boolean> {
+    return !rec.grant || (await fs.realpath(rec.grant.root).catch(() => '') === rec.source && await isGitRoot(rec.source) === rec.git);
+  }
+  /** Throws with a sentence for people when the copy would take too much room. */
+  private async reserveSpace(rec: TaskRecord): Promise<void> {
+    const size = (n: number): string => `${(n / GB).toFixed(1)} GB`;
+    const locale = this.host.locale();
+    const need = await copyBytes(rec.source);
+    if (need > MAX_COPY) throw new Error(say(locale, 'tooLarge', { x: size(need), m: size(MAX_COPY) }));
+    const disk = await fs.statfs(taskDir(rec.id));
+    const free = disk.bavail * disk.bsize;
+    if (free < need + KEEP_FREE) throw new Error(say(locale, 'diskFull', { x: size(free), m: size(need) }));
+    const kept = listTasks().reduce((n, r) => n + (r.id === rec.id ? 0 : r.bytes ?? 0), 0); // no await from here: two tasks that start together count each other
+    if (kept + need > MAX_COPIES) throw new Error(say(locale, 'copiesFull', { x: size(kept), m: size(MAX_COPIES) }));
+    rec.bytes = need;
+    saveTask(rec);
   }
 
   private async launch(l: Live): Promise<void> {
     const { rec } = l;
     const locale = this.host.locale();
     const again = !!rec.sessionId;
+    const allowed = async (): Promise<boolean> => {
+      if (await this.granted(rec) && await this.sameFolder(rec)) return !l.ending;
+      void this.end(l, 'cancelled', say(locale, 'grantGone'));
+      return false;
+    };
+    if (!await allowed()) return;
     this.startClock(l);
     this.emit(rec, 'running', { step: rec.steps < MAX_STEPS ? { index: rec.steps++, text: say(locale, again ? 'continued' : rec.git ? 'prepare' : 'begin') } : undefined });
     if (!again) {
       rec.shell = (await workspaceShellCapability()).shell;
       if (rec.git) {
+        await this.reserveSpace(rec);
         const made = await prepareGitCopy({ source: rec.source, dir: taskDir(rec.id), author: rec.agentSlug, branch: `task/${rec.id.slice(0, 8)}`, signal: l.stop.signal });
         rec.root = made.copy; rec.base = made.base; rec.ownerBranch = made.branch;
       } else rec.root = rec.source;
     }
     if (l.ending) return;
     if (rec.shell) l.sandbox = await this.openSandbox(l);
-    if (l.ending) { if (l.sandbox) await this.closeSandbox(l, l.sandbox); return; }
+    if (l.ending) return;
+    if (again && rec.git && l.sandbox) await runCommand(l.sandbox, { command: 'rm -f .git/index.lock .git/HEAD.lock' }, l.stop.signal); // left by the git that the time limit ended
     rec.sessionId ??= await this.host.createSession({ userId: rec.userId, modelId: rec.modelId, title: rec.title, cwd: rec.root!, agentSlug: rec.agentSlug });
     const runId = randomUUID();
     rec.runId = runId;
     saveTask(rec);
-    if (l.ending) return;
-    bindWorkspaceRun(runId, {
-      domain: { taskId: rec.id, role: 'work', folder: path.basename(rec.source), root: rec.root!, git: rec.git, shell: rec.shell, online: rec.shell && rec.git && process.platform === 'darwin' },
-      handle: this.handle(l),
-    });
+    if (!await allowed()) return; // making the copy took time
+    l.domain = { taskId: rec.id, role: 'work', folder: path.basename(rec.source), root: rec.root!, git: rec.git, shell: rec.shell, online: rec.shell && rec.git && process.platform === 'darwin' };
+    bindWorkspaceRun(runId, { domain: l.domain, handle: this.handle(l) });
     l.off = subscribe(runId, (ev) => this.onRunEvent(l, ev));
     await this.host.startRun({
       runId, sessionId: rec.sessionId, userId: rec.userId, modelId: rec.modelId, agentSlug: rec.agentSlug, accountId: rec.accountId, peerId: rec.peerId, cwd: rec.root!, workspaceTask: rec.id,
@@ -269,7 +338,8 @@ export class WorkspaceTasks {
       const text = stepText(this.host.locale(), name, args ?? {});
       if (text) this.step(l.rec, text);
     } else if (ev.type === 'done') {
-      l.finishing ??= this.finish(l, closingText(ev.payload));
+      l.off();
+      void this.track(l, this.finish(l, closingText(ev.payload)));
     } else if (ev.type === 'error') {
       if (ev.payload?.interrupted) return; // the engine is exiting; the next start reports it
       if (ev.payload?.aborted) void this.end(l, 'cancelled', say(this.host.locale(), 'cancelled'));
@@ -277,8 +347,10 @@ export class WorkspaceTasks {
     }
   }
 
+  /** A stop or a withdrawal still counts here: it ends whatever is being collected. */
   private async finish(l: Live, content: string): Promise<void> {
     const { rec } = l;
+    const { signal } = l.stop;
     this.stopClock(l);
     let numbers: Partial<NonNullable<ChannelTaskEvent['result']>> = {};
     try {
@@ -286,30 +358,69 @@ export class WorkspaceTasks {
       if (rec.git) {
         const sha = await this.takeCommits(l, rec.title);
         const shown = rec.pushed?.sha ?? sha;
-        const change = shown ? await describeChange(taskDir(rec.id), rec.base!, shown) : { files: 0, added: 0, removed: 0 };
-        numbers = { files: change.files, added: change.added, removed: change.removed, ...(rec.pushed ? { branch: rec.pushed.branch, pushed: true } : { pushed: false }), tests: await this.testsOf(rec, shown) };
+        const change = shown ? await describeChange(taskDir(rec.id), rec.base!, shown, signal) : { files: 0, added: 0, removed: 0 };
+        numbers = { files: change.files, added: change.added, removed: change.removed, ...(rec.pushed ? { branch: rec.pushed.branch, pushed: true } : { pushed: false }), tests: await this.testsOf(rec, shown, signal) };
       } else numbers = { tests: await this.testsOf(rec, null) };
     } catch (e: any) {
-      return this.end(l, 'failed', say(this.host.locale(), 'failed', { x: String(e?.message || e) }));
+      void this.end(l, 'failed', say(this.host.locale(), 'failed', { x: String(e?.message || e) }));
+      return;
     }
-    await this.end(l, 'done', content.trim() || say(this.host.locale(), 'noText'), numbers);
+    void this.end(l, 'done', content.trim() || say(this.host.locale(), 'noText'), numbers);
   }
 
-  /** The only way a task stops. Everything it started is gone before the state is reported. */
-  private async end(l: Live, state: 'done' | 'failed' | 'cancelled' | 'timed_out', text: string, extra: Partial<NonNullable<ChannelTaskEvent['result']>> = {}): Promise<void> {
-    if (l.ending) return;
-    l.ending = true;
+  /** The only way a task stops. The first outcome counts and is on disk before anything is stopped; it is reported when everything the task started is gone. */
+  private end(l: Live, state: NonNullable<TaskRecord['ending']>['state'], text: string, extra?: NonNullable<TaskRecord['ending']>['extra']): Promise<void> {
+    if (l.over) return l.over;
     const { rec } = l;
+    l.ending = true;
+    if (l.domain) l.domain.closed = true;
     this.stopClock(l);
+    rec.ending = { state, text: clip(this.clean(rec, text), 8000), ...(extra ? { extra } : {}) };
+    this.trySave(rec);
     l.off();
     l.stop.abort();
     l.settleCard?.('cancelled');
-    const clean = this.clean(rec, text);
-    if (rec.runId) { if (state !== 'done') abortRun(rec.runId); bindWorkspaceRun(rec.runId, null); }
-    try { if (l.sandbox) await this.closeSandbox(l, l.sandbox); } catch (e: any) { console.warn(`[workspace] task ${rec.id}: ${e?.message || e}`); }
+    this.release(l);
+    return l.over = this.windDown(l);
+  }
+  private trySave(rec: TaskRecord): void { try { saveTask(rec); } catch (e: any) { console.warn(`[workspace] task ${rec.id}: ${e?.message || e}`); } }
+  private release(l: Live): void {
+    const { runId, ending } = l.rec;
+    if (!runId) return;
+    if (ending?.state !== 'done') abortRun(runId);
+    bindWorkspaceRun(runId, null);
+  }
+  private async windDown(l: Live): Promise<void> {
+    const { rec } = l;
+    const stopping = (): void => this.step(rec, say(this.host.locale(), 'stopping'));
+    const slow = setTimeout(stopping, 3_000);
+    try {
+      for (let wait = 1_000; ; wait = Math.min(wait * 2, 60_000)) {
+        try {
+          await Promise.all([...l.boxes].map((box) => box.stop()));
+          await Promise.allSettled([...l.busy]);
+          for (const box of [...l.boxes]) await this.closeSandbox(l, box); // also one that was being opened meanwhile
+          if (!l.busy.size) break;
+        } catch (e: any) {
+          console.warn(`[workspace] task ${rec.id} is not stopped yet: ${e?.message || e}`);
+          stopping();
+          await new Promise<void>((resolve) => { setTimeout(resolve, wait).unref(); });
+        }
+        if (this.detached) return; // the record has the outcome; the next start goes on from there
+      }
+    } finally { clearTimeout(slow); }
+    l.off();
+    this.release(l); // the run may have come up while the task was ending
+    if (rec.git && rec.root) rec.bytes = await Promise.race([folderBytes([taskDir(rec.id)]), new Promise<undefined>((resolve) => { setTimeout(resolve, 10_000, undefined).unref(); })]).catch(() => undefined) ?? rec.bytes;
     this.live.delete(rec.id);
-    this.emit(rec, state, { result: { text: clip(clean, 8000), ...(rec.pushed ? { branch: rec.pushed.branch, pushed: true } : {}), ...extra } });
+    this.report(rec);
     this.pump();
+  }
+  /** Sends the outcome that end() decided. */
+  private report(rec: TaskRecord): void {
+    const { state, text, extra } = rec.ending!;
+    delete rec.ending;
+    this.emit(rec, state, { result: { text, ...(rec.pushed ? { branch: rec.pushed.branch, pushed: true } : {}), ...extra } });
   }
 
   private startClock(l: Live): void {
@@ -329,7 +440,7 @@ export class WorkspaceTasks {
 
   // ── Asking the owner ─────────────────────────────────────────────────────
 
-  /** One question, one card. Whatever happens to the task meanwhile, only an explicit approval of this card is a yes. */
+  /** One question, one card; its text is already without the paths of this computer. Whatever happens to the task meanwhile, only an explicit approval of this card is a yes. */
   private async ask(l: Live, card: { toolName: string; args: unknown; preview: string; change?: ChannelTaskChange }, signal?: AbortSignal): Promise<'approved' | string> {
     const { rec } = l;
     if (l.ending || signal?.aborted) return 'Error: this task has ended.';
@@ -338,7 +449,7 @@ export class WorkspaceTasks {
     this.stopClock(l);
     if (wasRunning) this.emit(rec, 'waiting_owner');
     const full: ChannelApprovalCard = {
-      approvalId, runId: rec.runId!, toolName: card.toolName, arguments: JSON.stringify(card.args), preview: this.clean(rec, card.preview), localOnly: false, ownerOnly: true, taskKey: rec.taskKey,
+      approvalId, runId: rec.runId!, toolName: card.toolName, arguments: JSON.stringify(card.args), preview: card.preview, localOnly: false, ownerOnly: true, taskKey: rec.taskKey,
       ...(card.change ? { change: card.change } : {}),
     };
     const outcome = await new Promise<ChannelApprovalOutcome>((resolve) => {
@@ -375,15 +486,16 @@ export class WorkspaceTasks {
   // ── Tools ────────────────────────────────────────────────────────────────
 
   private handle(l: Live): WorkspaceHandle {
-    const alive = <T extends unknown[]>(fn: (...args: T) => Promise<string>) => async (...args: T): Promise<string> => (l.ending ? 'Error: this task has ended.' : this.withoutFolders(l, await fn(...args)));
+    const alive = <T extends unknown[]>(fn: (...args: T) => Promise<string>) => async (...args: T): Promise<string> => (l.ending ? 'Error: this task has ended.' : this.withoutFolders(l, await this.track(l, fn(...args))));
     return {
       run: alive(async (input: CommandInput) => {
+        if (!l.rec.git) l.rec.tests = undefined; // there is no version to compare with, so any later command makes the last test run worthless
         const r = await runCommand(l.sandbox!, input, l.stop.signal);
         if (input.test && !r.stopped) l.rec.tests = { tree: l.rec.git ? await workingTree(l.sandbox!) : '', passed: r.code === 0, command: clip(input.command, 200) };
         return l.rec.git && GIT_REMOTE.test(input.command) ? `${r.text}\n[This copy has no remote. To push, call workspace_push with the name of the new branch; it asks the owner and then pushes.]` : r.text;
       }),
       runOnline: alive((input) => this.runOnline(l, input)),
-      changes: alive(async (input) => clipMiddle(await showChanges({ sandbox: l.sandbox, dir: taskDir(l.rec.id), base: l.rec.base!, path: input.path }))),
+      changes: alive(async (input) => clipMiddle(await showChanges({ sandbox: l.sandbox, dir: taskDir(l.rec.id), base: l.rec.base!, head: l.rec.head, path: input.path, signal: l.stop.signal }))),
       push: alive((input) => this.push(l, input)),
       remove: alive((input) => this.remove(l, input)),
     };
@@ -395,10 +507,11 @@ export class WorkspaceTasks {
     const hosts = normalizeHosts(input.hosts);
     if (!hosts?.length) return 'Error: name the exact public hosts, e.g. ["registry.npmjs.org"], without wildcards, addresses or ports.';
     if (!input.command) return 'Error: command is required.';
+    const { rec } = l;
     const locale = this.host.locale();
     const answer = await this.ask(l, {
       toolName: 'workspace_run_online', args: { command: input.command, hosts },
-      preview: [say(locale, 'cardOnline', { x: hosts.join(', ') }), input.command, input.reason ? say(locale, 'reason', { x: input.reason }) : ''].filter(Boolean).join('\n'),
+      preview: this.clean(rec, [say(locale, 'cardOnline', { x: hosts.join(', ') }), visible(input.command, true), input.reason ? say(locale, 'reason', { x: visible(input.reason) }) : ''].filter(Boolean).join('\n')),
     }, input.signal);
     if (answer !== 'approved') return answer;
     const proxy = await startNetworkProxy(hosts);
@@ -417,14 +530,15 @@ export class WorkspaceTasks {
   private async takeCommits(l: Live, message: string): Promise<string | null> {
     const { rec } = l;
     const dir = taskDir(rec.id);
-    await commitLeftovers({ sandbox: l.sandbox, dir, message });
-    const sha = await importCommits({ sandbox: l.sandbox, dir, base: rec.base! });
+    const { signal } = l.stop;
+    if (l.sandbox) await commitLeftovers({ sandbox: l.sandbox, message, signal });
+    const sha = l.sandbox ? await importCommits({ sandbox: l.sandbox, dir, base: rec.base!, signal }) : await commitFiles({ dir, base: rec.base!, from: rec.head ?? rec.base!, message, signal });
     if (sha) { rec.head = sha; saveTask(rec); }
     return sha;
   }
   /** A test run counts only for exactly the files it saw. */
-  private async testsOf(rec: TaskRecord, sha: string | null): Promise<'passed' | 'failed' | 'not_run'> {
-    if (!rec.tests || (rec.git && (!sha || await commitTree(taskDir(rec.id), sha) !== rec.tests.tree))) return 'not_run';
+  private async testsOf(rec: TaskRecord, sha: string | null, signal?: AbortSignal): Promise<'passed' | 'failed' | 'not_run'> {
+    if (!rec.tests || (rec.git && (!sha || await commitTree(taskDir(rec.id), sha, signal) !== rec.tests.tree))) return 'not_run';
     return rec.tests.passed ? 'passed' : 'failed';
   }
 
@@ -432,57 +546,77 @@ export class WorkspaceTasks {
     const { rec } = l;
     const problem = branchNameProblem(input.branch, rec.ownerBranch ?? '');
     if (problem) return `Error: ${problem}`;
-    const sha = await this.takeCommits(l, input.message);
-    if (!sha) return 'There is nothing to push: the files are the same as at the start.';
     const dir = taskDir(rec.id);
-    const change: ChannelTaskChange = { ...await describeChange(dir, rec.base!, sha), branch: input.branch, tests: await this.testsOf(rec, sha) };
+    const ownerBranch = rec.ownerBranch ?? '';
+    const { signal } = l.stop;
     const locale = this.host.locale();
-    const answer = await this.ask(l, {
-      toolName: 'workspace_push', args: { branch: input.branch, commit: sha }, change,
-      preview: [
-        say(locale, 'cardPush', { x: input.branch }), say(locale, 'cardFiles', { x: change.files, a: change.added, b: change.removed }),
-        change.tests === 'not_run' ? say(locale, 'testsNone') : say(locale, change.tests === 'passed' ? 'testsPassed' : 'testsFailed', { x: rec.tests!.command }),
-        ...change.names,
-      ].join('\n'),
-    }, input.signal);
-    if (answer !== 'approved') return answer;
-    try { await pushCommit({ source: rec.source, dir, id: rec.id, sha, branch: input.branch, ownerBranch: rec.ownerBranch ?? '' }); } catch (e: any) {
-      return `Error: ${this.clean(rec, String(e?.message || e))}`;
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      try {
+        const target = await pushTarget(rec.source, ownerBranch);
+        const sha = await this.takeCommits(l, input.message);
+        if (!sha) return 'There is nothing to push: the files are the same as at the start.';
+        const message = this.clean(rec, await describeCommits(dir, rec.base!, sha, signal));
+        const change: ChannelTaskChange = { ...await describeChange(dir, rec.base!, sha, signal), branch: input.branch, tests: await this.testsOf(rec, sha, signal), remote: target.shown, commit: sha, message };
+        const answer = await this.ask(l, {
+          toolName: 'workspace_push', args: { remote: target.shown, branch: input.branch, commit: sha, message }, change,
+          preview: [
+            ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardPush', { x: input.branch }), say(locale, 'cardRemote', { x: target.shown }), say(locale, 'cardCommit', { x: sha }),
+            ...message.split('\n').map((line) => `    ${line}`), say(locale, 'cardFiles', { x: change.files, a: change.added, b: change.removed }),
+            change.tests === 'not_run' ? say(locale, 'testsNone') : this.clean(rec, say(locale, change.tests === 'passed' ? 'testsPassed' : 'testsFailed', { x: visible(rec.tests!.command) })),
+            ...change.names,
+          ].join('\n'),
+        }, input.signal);
+        if (answer !== 'approved') return answer;
+        // The approval is for this commit and this address. If either is another one now, it counts for nothing and the owner sees a new card.
+        if (await this.takeCommits(l, input.message) !== sha) continue;
+        await pushCommit({ source: rec.source, dir, id: rec.id, sha, branch: input.branch, ownerBranch, target, signal });
+        rec.pushed = { branch: input.branch, sha };
+        saveTask(rec);
+        return `Pushed to the new branch ${input.branch}: ${change.files} files, +${change.added} -${change.removed}. Tests on this version: ${change.tests}.`;
+      } catch (e: any) {
+        if (!(e instanceof PushChanged)) return l.ending ? 'Error: this task has ended.' : `Error: ${this.clean(rec, String(e?.message || e))}`;
+      }
     }
-    rec.pushed = { branch: input.branch, sha };
-    saveTask(rec);
-    return `Pushed to the new branch ${input.branch}: ${change.files} files, +${change.added} -${change.removed}. Tests on this version: ${change.tests}.`;
+    return 'Error: the commits or the address of the remote kept changing while the owner was deciding. Nothing was pushed.';
   }
 
   private async remove(l: Live, input: { path: string; reason: string; signal?: AbortSignal }): Promise<string> {
     const { rec } = l;
     const root = rec.root!;
-    const find = async (): Promise<{ full: string; seen: string; files: number }> => {
+    const find = async (): Promise<{ full: string; seen: string; names: string[] }> => {
       const asked = path.resolve(root, input.path);
       const full = path.join(await fs.realpath(path.dirname(asked)), path.basename(asked)); // the entry itself may be a link: then the link goes, not its target
       if (!input.path || full === root || !isInside(full, root)) throw new Error('the path is outside the workspace');
       const seen: string[] = [];
+      const names: string[] = [];
       const note = (rel: string, st: Stats): void => { seen.push(`${rel}\0${st.dev}\0${st.ino}\0${st.size}\0${st.mtimeMs}`); if (seen.length > 5000) throw new Error('this folder holds too many files, delete it in parts'); };
       const walk = async (rel: string): Promise<void> => {
         const st = await fs.lstat(path.join(full, rel));
         note(rel, st);
+        if (rel) names.push(visible(rel + (st.isDirectory() ? path.sep : '')));
         if (st.isDirectory()) for (const name of (await fs.readdir(path.join(full, rel))).sort()) await walk(path.join(rel, name));
       };
       await walk('');
-      return { full, seen: seen.join('\n'), files: seen.length };
+      return { full, seen: seen.join('\n'), names };
     };
-    const before = await find();
-    const rel = path.relative(root, before.full);
     const locale = this.host.locale();
-    const answer = await this.ask(l, {
-      toolName: 'workspace_delete', args: { path: rel, entries: before.files },
-      preview: [say(locale, 'cardDelete', { x: before.files > 1 ? `${rel} (${before.files})` : rel }), input.reason ? say(locale, 'reason', { x: input.reason }) : ''].filter(Boolean).join('\n'),
-    }, input.signal);
-    if (answer !== 'approved') return answer;
-    const now = await find();
-    if (now.full !== before.full || now.seen !== before.seen) return 'Error: this changed while the owner was deciding, so nothing was deleted. Ask again if it is still needed.';
-    await fs.rm(before.full, { recursive: true });
-    return `Deleted ${rel}.`;
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      const before = await find();
+      const rel = path.relative(root, before.full);
+      const answer = await this.ask(l, {
+        toolName: 'workspace_delete', args: { path: rel, entries: before.names.length + 1 },
+        preview: this.clean(rec, [
+          ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardDelete', { x: visible(rel) }), ...before.names.slice(0, 30).map((name) => `    ${name}`),
+          before.names.length > 30 ? `    ${say(locale, 'more', { x: before.names.length - 30 })}` : '', input.reason ? say(locale, 'reason', { x: visible(input.reason) }) : '',
+        ].filter(Boolean).join('\n')),
+      }, input.signal);
+      if (answer !== 'approved') return answer;
+      const now = await find();
+      if (now.full !== before.full || now.seen !== before.seen) continue; // approved was something else
+      await fs.rm(before.full, { recursive: true });
+      return `Deleted ${rel}.`;
+    }
+    return 'Error: this kept changing while the owner was deciding, so nothing was deleted.';
   }
 
   // ── From the outside ─────────────────────────────────────────────────────
@@ -492,9 +626,14 @@ export class WorkspaceTasks {
     const id = taskId(this.host.kind, taskKey);
     const l = this.live.get(id);
     if (l) {
-      if (l.finishing) { await l.finishing; return 'over'; } // the work was done before the request came: that is what gets reported
-      await this.end(l, 'cancelled', say(this.host.locale(), 'cancelled'));
-      return 'stopped';
+      const text = say(this.host.locale(), 'cancelled');
+      if (l.rec.ending?.state === 'timed_out') { l.rec.ending = { state: 'cancelled', text }; this.trySave(l.rec); } // or it could still be continued
+      const over = this.end(l, 'cancelled', text);
+      const stopped = l.rec.ending?.state === 'cancelled'; // otherwise the outcome was decided before the request came, and that is what gets reported
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([over, new Promise<void>((resolve) => { timer = setTimeout(resolve, 10_000); })]); // what does not stop at once is reported later
+      clearTimeout(timer);
+      return stopped ? 'stopped' : 'over';
     }
     const rec = readTask(id);
     if (rec) {
@@ -539,7 +678,8 @@ export class WorkspaceTasks {
     this.detached = true;
     if (this.daily) clearInterval(this.daily);
     for (const t of this.retries.values()) clearTimeout(t);
-    for (const l of this.live.values()) { this.stopClock(l); l.off(); l.settleCard = undefined; void l.sandbox?.stop().catch(() => {}); }
+    this.recovering.clear();
+    for (const l of this.live.values()) { this.stopClock(l); l.off(); l.settleCard = undefined; for (const box of l.boxes) void box.stop().catch(() => {}); }
   }
 
   /** Once the channel is connected, and again after a reconnect. */
@@ -556,20 +696,37 @@ export class WorkspaceTasks {
         else if (run === false && !await ownerAlive(rec.engine)) { rec.state = 'closed'; rec.finishedAt = Date.now(); saveTask(rec); }
         continue;
       }
-      if (FINAL.has(rec.state)) { if (rec.unsent.length) void this.send(rec); continue; }
-      if (await ownerAlive(rec.engine)) continue; // another engine on this computer holds it
-      for (const id of rec.sandboxes) await stopLeftoverWorkspaceProcesses(id).catch((e) => console.warn(`[workspace] task ${rec.id}: ${e?.message || e}`));
-      rec.sandboxes = [];
-      this.emit(rec, 'failed', { result: { text: say(this.host.locale(), 'restarted') } });
+      const final = FINAL.has(rec.state);
+      if (final && !rec.sandboxes.length) { if (rec.unsent.length) void this.send(rec); continue; }
+      if (this.recovering.has(rec.id) || await ownerAlive(rec.engine)) continue; // another engine on this computer holds it
+      if (!final) { rec.ending ??= { state: 'failed', text: say(this.host.locale(), 'restarted') }; saveTask(rec); }
+      await this.recover(rec);
     }
     await this.cleanUp();
   }
+  /** Work of an engine that is gone: it is over once nothing of it runs any more. Tried again until that is certain. */
+  private async recover(rec: TaskRecord, wait = 1_000): Promise<void> {
+    this.recovering.add(rec.id);
+    for (const id of [...rec.sandboxes]) {
+      try { await stopLeftoverWorkspaceProcesses(id); rec.sandboxes = rec.sandboxes.filter((x) => x !== id); } catch (e: any) { console.warn(`[workspace] task ${rec.id} is not stopped yet: ${e?.message || e}`); }
+    }
+    if (rec.sandboxes.length) {
+      if (wait === 1_000 && !FINAL.has(rec.state) && rec.steps < MAX_STEPS) this.emit(rec, rec.state as ChannelTaskEvent['state'], { step: { index: rec.steps++, text: say(this.host.locale(), 'stopping') } });
+      const timer = setTimeout(() => { this.retries.delete(`stop:${rec.id}`); void this.recover(rec, Math.min(wait * 2, 60_000)).catch(() => {}); }, wait);
+      timer.unref();
+      this.retries.set(`stop:${rec.id}`, timer);
+      return;
+    }
+    this.recovering.delete(rec.id);
+    if (rec.ending) this.report(rec); else { saveTask(rec); void this.send(rec); }
+  }
   private async cleanUp(): Promise<void> {
     for (const rec of listTasks(this.host.kind)) {
-      if (!rec.finishedAt || !FINAL.has(rec.state) || this.live.has(rec.id)) continue;
+      if (!rec.finishedAt || !FINAL.has(rec.state) || this.live.has(rec.id) || rec.sandboxes.length) continue;
       const age = Date.now() - rec.finishedAt;
       if (age < KEEP_MS - DAY) continue;
-      const unpushed = !!rec.head && rec.head !== rec.pushed?.sha;
+      const kept = rec.pushed?.sha ?? rec.base;
+      const unpushed = !!rec.noticeAt || (!!rec.head && rec.head !== rec.pushed?.sha) || (rec.git && !!kept && await differsFrom(taskDir(rec.id), kept));
       if (unpushed && !rec.noticeAt) {
         const text = (l: Locale): { title: string; body: string } => ({ title: say(l, 'cleanTitle', { x: rec.title }), body: say(l, 'cleanBody', { p: path.join(taskDir(rec.id), 'copy') }) });
         if (await this.host.notifyOwner(rec.userId, rec.agentSlug, { zh: text('zh'), en: text('en') })) { rec.noticeAt = Date.now(); saveTask(rec); }

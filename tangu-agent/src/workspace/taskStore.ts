@@ -56,6 +56,12 @@ export interface TaskRecord {
   head?: string;
   pushed?: { branch: string; sha: string };
   noticeAt?: number;
+  /** The folder and autonomy of the grant as they came, and the channel's own note about it, to ask again before the work starts. */
+  grant?: { root: string; autonomy: 'ask' | 'workspace'; ref?: string };
+  /** Disk the copy takes: measured before copying and again at the end. */
+  bytes?: number;
+  /** The outcome is decided, but not everything the task started is known to be gone. Reported once it is. */
+  ending?: { state: 'done' | 'failed' | 'cancelled' | 'timed_out'; text: string; extra?: Partial<NonNullable<ChannelTaskEvent['result']>> };
 }
 
 export const taskId = (kind: string, taskKey: string): string => createHash('sha256').update(`${kind}\0${taskKey}`).digest('hex').slice(0, 32);
@@ -68,11 +74,19 @@ export function saveTask(rec: TaskRecord): void {
   const fd = openSync(temp, 'w', 0o600);
   try { writeFileSync(fd, JSON.stringify(rec)); fsyncSync(fd); } finally { closeSync(fd); }
   renameSync(temp, file(rec.id));
+  syncFolder(taskDir(rec.id));
+}
+/** A rename survives a power cut only once its folder is on disk. Windows cannot open a folder for this. */
+function syncFolder(dir: string): void {
+  if (process.platform === 'win32') return;
+  const fd = openSync(dir, 'r');
+  try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 /** false = this task exists already. */
 export function createTask(rec: TaskRecord): boolean {
   mkdirSync(workspaceCopiesDir(), { recursive: true, mode: 0o700 });
   try { mkdirSync(taskDir(rec.id), { mode: 0o700 }); } catch (e: any) { if (e?.code === 'EEXIST') return false; throw e; }
+  syncFolder(workspaceCopiesDir());
   saveTask(rec);
   return true;
 }
@@ -83,9 +97,10 @@ export function readTask(id: string): TaskRecord | null {
     return rec?.id === id && typeof rec.state === 'string' && Array.isArray(rec.unsent) && Array.isArray(rec.sandboxes) ? rec : null;
   } catch { return null; }
 }
-export function listTasks(kind: string): TaskRecord[] {
+/** Without a kind: the tasks of every channel. */
+export function listTasks(kind?: string): TaskRecord[] {
   let names: string[];
   try { names = readdirSync(workspaceCopiesDir()); } catch (e: any) { if (e?.code === 'ENOENT') return []; throw e; }
-  return names.filter((n) => /^[0-9a-f]{32}$/.test(n)).map(readTask).filter((r): r is TaskRecord => r?.kind === kind);
+  return names.filter((n) => /^[0-9a-f]{32}$/.test(n)).map(readTask).filter((r): r is TaskRecord => !!r && (kind === undefined || r.kind === kind));
 }
 export function removeTask(id: string): void { rmSync(taskDir(id), { recursive: true, force: true, maxRetries: 3 }); }

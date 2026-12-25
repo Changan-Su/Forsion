@@ -308,8 +308,10 @@ export interface ChannelWorkspaceGrant {
   autonomy: 'ask' | 'workspace';
   requester: { id: string; name: string };
   taskKey: string;
-  /** 做活的时间,不含等主人答复。缺省 30。 */
+  /** 做活的时间,不含等主人答复。缺省和上限都是 30。 */
   maxMinutes?: number;
+  /** 驱动自己核对授权要用的线索。宿主原样存着,经 workspaceStillGranted 交回来,重启后也在。 */
+  ref?: string;
 }
 export type ChannelTaskState = 'queued' | 'waiting_owner' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out' | 'rejected';
 /** 放行的活的进度。文字里不带这台电脑的路径。 */
@@ -325,8 +327,19 @@ export interface ChannelTaskEvent {
   /** 结束时才有。不是 done 的,text 写原因。 */
   result?: { text: string; branch?: string; pushed?: boolean; files?: number; added?: number; removed?: number; tests?: 'passed' | 'failed' | 'not_run' };
 }
-/** 一次推送会改什么,数字由宿主数。names 是相对路径,至多 50 个。 */
-export interface ChannelTaskChange { files: number; added: number; removed: number; names: string[]; branch: string; tests: 'passed' | 'failed' | 'not_run' }
+/**
+ * 一次推送会改什么,数字由宿主数。names 是相对路径,至多 50 个。主人批的就是这个分支、这个提交、这个远端,驱动要都给他看;
+ * 推送前有一样变了,宿主就作废这次批准,换一张新卡再问。
+ */
+export interface ChannelTaskChange {
+  files: number; added: number; removed: number; names: string[]; branch: string; tests: 'passed' | 'failed' | 'not_run';
+  /** 主人远端的地址,去掉了凭据。 */
+  remote: string;
+  /** 完整提交号。 */
+  commit: string;
+  /** 提交说明;多个提交时一行一个。是做活的那一方写的。 */
+  message: string;
+}
 export interface ChannelSendResult { ok: boolean; error?: string }
 /** 结构化审批卡(driver.sendApproval):怎么画、谁能批由驱动决定。 */
 export interface ChannelApprovalCard {
@@ -368,6 +381,8 @@ export interface ChannelDriver {
   settleApproval?(accountId: string, peerId: string, approvalId: string, outcome: ChannelApprovalOutcome): void | Promise<void>;
   /** 要用 ChannelInbound.workspace 就得有它,没有时放行不生效。送到了,或永远送不到,都正常返回;抛错 = 稍后再送,事件留着(重启也留),同一件活按顺序到。 */
   onTaskEvent?(accountId: string, peerId: string, event: ChannelTaskEvent): Promise<void>;
+  /** 开工前再问一次:主人现在还许这个人、这个文件夹、这个自主档吗?重新读主人的设置;不是 true(抛错、15 秒没回)就不开工。没实现 = 按收下时的授权做。 */
+  workspaceStillGranted?(accountId: string, peerId: string, grant: ChannelWorkspaceGrant): boolean | Promise<boolean>;
   /** 设置页「连接」:校验凭据(失败抛错,文案给用户看),返回绑定用账号 id 与显示名。 */
   verify(): Promise<{ accountId: string; label: string }>;
 }

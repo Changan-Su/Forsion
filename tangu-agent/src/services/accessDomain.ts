@@ -20,7 +20,7 @@ import { currentRunAmadeusVault, currentStandIn, type StandInDomain } from '../s
 import { readAmadeusVault, type RunAmadeusVault } from '../core/amadeusVault.js';
 import { isLibraryMemoryRel, MEMORY_DETAIL_DIR } from '../contracts/memoryLayers.js';
 import type { NormalAgentDef } from '../agents/agentRegistry.js';
-import { workspaceToolAllowed, WORKSPACE_TOOLS } from '../workspace/runs.js';
+import { isGitName, workspaceToolAllowed, WORKSPACE_TOOLS } from '../workspace/runs.js';
 import { workspaceCopiesDir } from '../sandbox/workspaceSandbox.js';
 import { accountHome, isMultiAccount, requireAccountId } from '../core/accountScope.js';
 
@@ -147,9 +147,6 @@ function skillRoot(abs: string, dom: StandInDomain): boolean {
 }
 
 const guardedRoots = (): string[] => [agentsDir(), humanDir(), tanguHome(), ...vaultRoots()];
-/** Any spelling of `.git` a file system or git itself takes for it: case, ignorable characters, trailing dots and spaces, streams, the Windows short name. */
-const isGitName = (part: string): boolean => /^(?:\.git|git~\d+)$/i.test(part.normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').replace(/:.*$/, '').replace(/[. ]+$/, ''));
-
 /**
  * The background run of a workspace task has one root: the folder of the task. Not the stand-in's own folder, the files shared with it or any
  * skill folder: whoever asked for the work could otherwise read them, or leave instructions there for every later conversation.

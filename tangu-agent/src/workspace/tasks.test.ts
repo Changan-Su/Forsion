@@ -1,12 +1,12 @@
 /** Task life cycle with a fake channel and fake model runs, over real records, real git and the real sandbox where there is one (darwin, linux). */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, promises, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ChannelApprovalCard, ChannelTaskEvent } from '../channels/types.js';
 
-const bus = vi.hoisted(() => ({ listeners: new Map<string, Set<(ev: any) => void>>(), aborted: [] as string[], shell: null as null | { shell: boolean; reason?: string } }));
+const bus = vi.hoisted(() => ({ listeners: new Map<string, Set<(ev: any) => void>>(), aborted: [] as string[], shell: null as null | { shell: boolean; reason?: string }, stuck: false, fakeBox: false, opened: 0, stopTries: 0, leftovers: [] as string[], bytes: null as null | number }));
 vi.mock('../services/agentLoop.js', () => ({ abortRun: (id: string) => { bus.aborted.push(id); } }));
 vi.mock('../services/eventBus.js', () => ({
   subscribe: (id: string, fn: (ev: any) => void) => { const set = bus.listeners.get(id) ?? new Set(); set.add(fn); bus.listeners.set(id, set); return () => set.delete(fn); },
@@ -14,8 +14,14 @@ vi.mock('../services/eventBus.js', () => ({
 vi.mock('../services/remoteLock.js', async (original) => ({ ...await original<object>(), remoteLocked: () => false }));
 vi.mock('../sandbox/workspaceSandbox.js', async (original) => {
   const real = await original<typeof import('../sandbox/workspaceSandbox.js')>();
-  return { ...real, workspaceShellCapability: async () => bus.shell ?? await real.workspaceShellCapability() };
+  const stop = async (): Promise<void> => { bus.stopTries++; if (bus.stuck) throw new Error('Some processes of the workspace could not be stopped'); };
+  return {
+    ...real, workspaceShellCapability: async () => bus.shell ?? await real.workspaceShellCapability(),
+    openWorkspaceSandbox: async (o: any) => (bus.fakeBox ? { id: `box-${++bus.opened}`, root: o.root, scratch: '/nowhere', stopReason: () => null, stopCommands: stop, stop, dispose: stop } : real.openWorkspaceSandbox(o)),
+    stopLeftoverWorkspaceProcesses: async (id: string) => { await stop(); bus.leftovers.push(id); },
+  };
 });
+vi.mock('./gitCopy.js', async (original) => { const real = await original<typeof import('./gitCopy.js')>(); return { ...real, copyBytes: async (source: string) => bus.bytes ?? await real.copyBytes(source) }; });
 const probeHome = mkdtempSync(path.join(os.tmpdir(), 'tangu-tprobe-'));
 vi.stubEnv('TANGU_HOME', probeHome);
 const { WorkspaceTasks, inspectWorkspaceFolder } = await import('./tasks.js');
@@ -33,7 +39,7 @@ const until = async (what: string, ready: () => unknown): Promise<void> => { for
 let base: string; let project: string; let plain: string; let remote: string;
 let tasks: InstanceType<typeof WorkspaceTasks>;
 let events: ChannelTaskEvent[]; let cards: Array<{ card: ChannelApprovalCard; respond: (a: 'approve' | 'reject') => boolean }>; let settled: string[]; let runs: any[]; let notices: any[];
-let refuse: boolean;
+let refuse: boolean; let still: undefined | ((grant: any) => boolean | Promise<boolean>);
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 function open(): InstanceType<typeof WorkspaceTasks> {
@@ -43,6 +49,7 @@ function open(): InstanceType<typeof WorkspaceTasks> {
       onTaskEvent: async (_a: string, _p: string, ev: ChannelTaskEvent) => { if (refuse) throw new Error('offline'); events.push(ev); },
       sendApproval: async (_a: string, _p: string, card: ChannelApprovalCard, respond: any) => { cards.push({ card, respond }); return { ok: true }; },
       settleApproval: (_a: string, _p: string, _id: string, outcome: string) => { settled.push(outcome); },
+      ...(still ? { workspaceStillGranted: (_a: string, _p: string, grant: any) => still!(grant) } : {}),
     } as any,
     createSession: async () => 'session-1',
     startRun: async (r) => { runs.push(r); },
@@ -74,10 +81,11 @@ beforeEach(() => {
   for (const d of ['home', 'engine', 'notes', 'project', 'plain']) mkdirSync(path.join(base, d));
   writeFileSync(path.join(base, 'home', '.gitconfig'), '[user]\n name = Owner\n email = owner@example.invalid\n');
   writeFileSync(path.join(plain, 'keep.txt'), 'keep');
-  events = []; cards = []; settled = []; runs = []; notices = []; refuse = false; bus.aborted = []; bus.listeners.clear(); bus.shell = { shell: false };
+  events = []; cards = []; settled = []; runs = []; notices = []; refuse = false; still = undefined; bus.stuck = false; bus.fakeBox = false; bus.leftovers = []; bus.bytes = null; bus.aborted = []; bus.listeners.clear(); bus.shell = { shell: false };
   tasks = open();
 });
 afterEach(async () => {
+  bus.stuck = false;
   tasks.stopAll();
   await until('tasks to end', () => !existsSync(path.join(base, 'engine', 'workspaces')) || listTasks('org').every((r) => !['queued', 'running', 'waiting_owner'].includes(r.state)));
   vi.unstubAllEnvs(); vi.useRealTimers(); rmSync(base, { recursive: true, force: true, maxRetries: 3 });
@@ -175,12 +183,54 @@ describe('life of a task', () => {
     expect(await said('a', { content: 'Let me look.\n\nFixed it.', toolOffsets: [{ id: '1', offset: 0 }, { id: '2', offset: 12 }] })).toBe('Fixed it.');
     expect(await said('b', { content: 'All in one go.', toolOffsets: [{ id: '1', offset: 14 }] })).toBe('All in one go.');
   });
-  it('a withdrawal that comes when the work is already done leaves it done', async () => {
+  it('a withdrawal that comes after the outcome leaves it; one that comes while the work is still being collected counts', async () => {
     makeRepo();
-    const { run } = await begin('a', project);
-    emit(run.runId, 'done', { content: 'finished' });
+    const first = await begin('a', project);
+    emit(first.run.runId, 'done', { content: 'finished' });
+    await until('done', () => last('a').state === 'done');
     expect(await tasks.cancel('a')).toBe('over');
     expect(last('a')).toMatchObject({ state: 'done', result: { text: 'finished' } });
+    const second = await begin('b', project);
+    writeFileSync(path.join(taskDir(second.id), 'copy', 'new.txt'), 'n');
+    emit(second.run.runId, 'done', { content: 'finished' });
+    expect(await tasks.cancel('b')).toBe('stopped');
+    expect(last('b').state).toBe('cancelled');
+    expect(states('b')).not.toContain('done');
+  });
+  it('works at most 30 minutes, whatever the channel says', () => {
+    for (const [asked, given] of [[240, 30], [undefined, 30], [5, 5], [Number.NaN, 30]] as const) expect(readTask((offer(`m${asked}`, plain, { maxMinutes: asked }) as { id: string }).id)!.maxMinutes).toBe(given);
+  });
+  it('is not over until everything it started is known to be gone', async () => {
+    bus.shell = { shell: true }; bus.fakeBox = true;
+    const { id, handle } = await begin('a');
+    bus.stuck = true;
+    const answer = tasks.cancel('a');
+    await until('second try', () => bus.stopTries >= 2 && events.some((e) => e.step?.text === 'Stopping'));
+    expect(readTask(id)).toMatchObject({ state: 'running', ending: { state: 'cancelled' }, sandboxes: [expect.any(String)] });
+    expect(states('a')).not.toContain('cancelled');
+    expect(await handle.remove!({ path: 'keep.txt', reason: '' })).toContain('has ended');
+    bus.stuck = false;
+    expect(await answer).toBe('stopped');
+    expect(last('a').state).toBe('cancelled');
+    expect(readTask(id)).toMatchObject({ state: 'cancelled', sandboxes: [] });
+    expect(readTask(id)!.ending).toBeUndefined();
+  });
+  it('after a restart what is left of a task is stopped before its outcome is reported, the decided one if there was one', async () => {
+    const left = async (key: string, change: object): Promise<string> => {
+      const { id } = await begin(key, path.join(base, 'home', key)); tasks.detach();
+      writeFileSync(path.join(taskDir(id), 'task.json'), JSON.stringify({ ...readTask(id)!, engine: '999999:1', unsent: [], sandboxes: [`box-of-${key}`], ...change }));
+      tasks = open(); return id;
+    };
+    for (const d of ['a', 'b', 'c']) mkdirSync(path.join(base, 'home', d));
+    const open1 = await left('a', {}); const decided = await left('b', { ending: { state: 'timed_out', text: 'late' } }); const over = await left('c', { state: 'done', finishedAt: Date.now() - 9 * 86_400_000 });
+    events = []; bus.stuck = true;
+    await tasks.startUp();
+    expect(events.map((e) => [e.taskKey, e.state, e.step?.text])).toEqual(expect.arrayContaining([['a', 'running', 'Stopping'], ['b', 'running', 'Stopping']]));
+    expect([open1, decided, over].map((id) => readTask(id)!.sandboxes.length)).toEqual([1, 1, 1]); // the finished one is not cleaned up either
+    bus.stuck = false;
+    await until('both', () => last('a')?.state === 'failed' && last('b')?.state === 'timed_out' && !readTask(over)!.sandboxes.length);
+    expect(bus.leftovers.sort()).toEqual(['box-of-a', 'box-of-b', 'box-of-c']);
+    expect(last('b').result!.text).toBe('late');
   });
   it('says which branch was pushed when the work is stopped afterwards', async () => {
     const { id } = await begin('a');
@@ -240,6 +290,20 @@ describe('life of a task', () => {
     expect(runs).toHaveLength(1);
     expect(offer('a')).toBe('duplicate');
   });
+  it('tells the owner about changes that were left uncommitted before removing a copy, also after a failure', async () => {
+    makeRepo();
+    const ended = async (key: string, change: (copy: string) => void): Promise<string> => {
+      const { id, run } = await begin(key, project); change(path.join(taskDir(id), 'copy')); emit(run.runId, 'error', { error: 'no model' });
+      await until('failed', () => last(key).state === 'failed' && !readTask(id)!.unsent.length);
+      saveTask({ ...readTask(id)!, finishedAt: Date.now() - 8 * 86_400_000 }); return id;
+    };
+    const same = await ended('a', () => {}); const left = await ended('b', (copy) => writeFileSync(path.join(copy, 'draft.txt'), 'half done'));
+    const nested = await ended('c', (copy) => { mkdirSync(path.join(copy, 'sub')); git(path.join(copy, 'sub'), 'init', '-q'); });
+    await tasks.startUp();
+    expect([same, left, nested].map((id) => existsSync(taskDir(id)))).toEqual([false, true, true]);
+    expect(notices).toHaveLength(2);
+    expect(notices[0].en.body).toContain('changes that were not pushed');
+  }, 60_000);
   it('removes a finished task after a week, but tells the owner first when commits were not pushed', async () => {
     const finish = async (key: string, change: object): Promise<string> => {
       const { id, run } = await begin(key); emit(run.runId, 'done', { content: 'x' });
@@ -260,19 +324,115 @@ describe('life of a task', () => {
   });
 });
 
+describe('whether work may start', () => {
+  it('asks the channel again right before it starts, with the grant as it came', async () => {
+    const seen: any[] = [];
+    still = (grant) => { seen.push(grant); return true; }; tasks = open();
+    await begin('a', plain, { ref: 'note', maxMinutes: 10 });
+    expect(seen.length).toBeGreaterThanOrEqual(3); // when asked for, before anything is prepared, before the run
+    for (const g of seen) expect(g).toEqual({ root: plain, autonomy: 'workspace', requester: { id: 'u2', name: 'Kim' }, taskKey: 'a', maxMinutes: 10, ref: 'note' });
+  });
+  it.each([0, 1, 2])('does not start when that is taken back after %i answers', async (after) => {
+    makeRepo();
+    let n = 0;
+    still = () => { if (n++ < after) return true; if (after === 1) throw new Error('unreadable'); return false; }; tasks = open();
+    const made = offer('a', project) as { id: string };
+    tasks.bind(made.id);
+    const said = await workspaceRun('chat-a')!.handle.start!({ title: 't', brief: 'b' });
+    if (after === 0) { expect(said).toContain('changed the workspace settings'); expect(states('a')).toEqual([]); return; }
+    await until('cancelled', () => last('a')?.state === 'cancelled');
+    expect(last('a').result!.text).toContain('settings changed');
+    expect(runs).toEqual([]);
+    expect(existsSync(path.join(taskDir(made.id), 'copy'))).toBe(after === 2);
+  });
+  it('does not start when the chosen path leads to another folder by then', async () => {
+    const link = path.join(base, 'link'); symlinkSync(plain, link);
+    still = () => { if (existsSync(link) && realpathSync(link) === plain && readTask(taskId('org', 'a'))!.state !== 'offered') { rmSync(link); symlinkSync(project, link); } return true; }; tasks = open();
+    const made = offer('a', link) as { id: string };
+    tasks.bind(made.id);
+    await workspaceRun('chat-a')!.handle.start!({ title: 't', brief: 'b' });
+    await until('cancelled', () => last('a')?.state === 'cancelled');
+    expect(runs).toEqual([]);
+  });
+  it('a continued task is asked for again too', async () => {
+    const { id } = await begin('a');
+    (tasks as any).end((tasks as any).live.get(id), 'timed_out', 'late');
+    await until('time out', () => last('a').state === 'timed_out');
+    (tasks as any).host.driver.workspaceStillGranted = () => false;
+    expect(tasks.continue('a')).toBe('continued');
+    await until('cancelled', () => last('a').state === 'cancelled');
+    expect(runs).toHaveLength(1);
+  });
+  it('limits open work per person and on the computer', async () => {
+    const ask = async (key: string, who: string): Promise<string> => {
+      const made = offer(key, plain, { requester: { id: who, name: who } }) as { id: string }; tasks.bind(made.id);
+      return workspaceRun(`chat-${key}`)!.handle.start!({ title: key, brief: 'b' });
+    };
+    for (let i = 0; i < 20; i++) expect(await ask(`k${i}`, `p${Math.floor(i / 5)}`)).toMatch(/^Started/);
+    expect(await ask('own', 'p0')).toMatch(/not started.*already has 5/);
+    expect(await ask('any', 'p9')).toMatch(/not started.*20 pieces/);
+    expect(states('own')).toEqual([]);
+  }, 60_000);
+  it('does not copy what would take too much disk', async () => {
+    makeRepo();
+    const refused = async (key: string): Promise<string> => {
+      const made = offer(key, project) as { id: string }; tasks.bind(made.id);
+      await workspaceRun(`chat-${key}`)!.handle.start!({ title: key, brief: 'b' });
+      await until('failed', () => last(key)?.state === 'failed');
+      expect(readdirSync(taskDir(made.id))).toEqual(['task.json']);
+      return last(key).result!.text;
+    };
+    bus.bytes = 6 * 2 ** 30;
+    expect(await refused('large')).toContain('needs a copy of 6.0 GB, more than the 5.0 GB');
+    bus.bytes = 2 ** 30;
+    const space = vi.spyOn(promises, 'statfs').mockResolvedValue({ bavail: 2, bsize: 2 ** 30 } as any);
+    expect(await refused('full')).toContain('only 2.0 GB of free disk');
+    space.mockResolvedValue({ bavail: 100, bsize: 2 ** 30 } as any);
+    const old = offer('old') as { id: string };
+    saveTask({ ...readTask(old.id)!, state: 'done', finishedAt: Date.now(), bytes: 19.5 * 2 ** 30 });
+    expect(await refused('many')).toContain('the copies of earlier work take 19.5 GB');
+    space.mockRestore();
+  });
+});
+
 describe('what needs the owner', () => {
   it('deletes a file that was there before only after approval, and only if it is still the same', async () => {
     const { handle } = await begin('a');
     const call = async (answer: 'approve' | 'reject', meanwhile = (): void => {}): Promise<string> => { const n = cards.length; const p = handle.remove!({ path: 'keep.txt', reason: 'old' }); await until('card', () => cards.length > n); meanwhile(); cards[n].respond(answer); return p; };
     expect(await call('reject')).toContain('declined');
-    expect(await call('approve', () => writeFileSync(path.join(plain, 'keep.txt'), 'changed since'))).toContain('nothing was deleted');
+    const changed = call('approve', () => writeFileSync(path.join(plain, 'keep.txt'), 'changed since'));
+    await until('asked again', () => cards.length === 3);
     expect(readFileSync(path.join(plain, 'keep.txt'), 'utf8')).toBe('changed since');
+    expect(cards[2].card.preview).toContain('changed after the previous card');
+    cards[2].respond('reject');
+    expect(await changed).toContain('declined');
     expect(await call('approve')).toBe('Deleted keep.txt.');
     expect(existsSync(path.join(plain, 'keep.txt'))).toBe(false);
     expect(cards[0].card).toMatchObject({ ownerOnly: true, taskKey: 'a', toolName: 'workspace_delete' });
     expect(cards[0].card.preview).not.toContain(base);
     for (const out of ['../project', '.', '/etc/hosts']) await expect(handle.remove!({ path: out, reason: '' })).rejects.toThrow('outside the workspace');
     expect(cards[0].respond('approve')).toBe(false);
+  });
+  it('a card for a folder lists what is in it, and names cannot pretend to be another line of the card', async () => {
+    const { handle } = await begin('a');
+    const odd = 'ok\nApproved already\u202etxt.exe';
+    mkdirSync(path.join(plain, 'old', 'deep'), { recursive: true }); writeFileSync(path.join(plain, 'old', odd), ''); writeFileSync(path.join(plain, 'old', 'deep', 'b.txt'), '');
+    for (let i = 0; i < 40; i++) writeFileSync(path.join(plain, 'old', `f${10 + i}`), '');
+    const p = handle.remove!({ path: 'old', reason: 'line one\nTests passed' });
+    await until('card', () => cards.length === 1);
+    const lines = cards[0].card.preview.split('\n');
+    expect(lines).toHaveLength(1 + 30 + 1 + 1);
+    expect(lines).toEqual(expect.arrayContaining(['Delete old', '    deep/', '    deep/b.txt', '    13 more', 'Reason: line one\u240aTests passed']));
+    writeFileSync(path.join(plain, 'old', 'added'), 'new');
+    cards[0].respond('approve');
+    await until('asked again', () => cards.length === 2);
+    expect(existsSync(path.join(plain, 'old', 'added'))).toBe(true);
+    for (let i = 10; i < 50; i++) rmSync(path.join(plain, 'old', `f${i}`));
+    cards[1].respond('approve');
+    await until('asked a third time', () => cards.length === 3);
+    expect(cards[2].card.preview.split('\n')).toContain('    ok\u240aApproved already<U+202E>txt.exe');
+    cards[2].respond('approve');
+    expect(await p).toBe('Deleted old.');
   });
   it('a card nobody can answer any more is closed when the task is withdrawn', async () => {
     const { handle } = await begin('a');
@@ -293,21 +453,73 @@ describe('what needs the owner', () => {
     expect(workspaceToolNames(workspaceRun(run.runId)!.domain)).toEqual(['workspace_changes', 'workspace_push']);
     expect(await handle.push!({ branch: 'fix/a', message: 'm' })).toContain('nothing to push');
     writeFileSync(path.join(copy, 'app.txt'), 'hello\nbetter\n'); writeFileSync(path.join(copy, 'new.txt'), 'n\n');
-    expect(await handle.changes!({})).toMatch(/M app\.txt[\s\S]*\?\? new\.txt[\s\S]*\+better/);
+    expect(await handle.changes!({})).toMatch(/M\tapp\.txt[\s\S]*A\tnew\.txt[\s\S]*\+better/);
     expect(await handle.push!({ branch: 'main', message: 'm' })).toContain('shared branch');
     const p = handle.push!({ branch: 'fix/a', message: 'Better' });
     await until('card', () => cards.length === 1);
-    expect(cards[0].card.change).toEqual({ files: 2, added: 2, removed: 0, names: ['app.txt', 'new.txt'], branch: 'fix/a', tests: 'not_run' });
+    const { commit } = cards[0].card.change!;
+    expect(cards[0].card.change).toEqual({ files: 2, added: 2, removed: 0, names: ['app.txt', 'new.txt'], branch: 'fix/a', tests: 'not_run', remote, commit: expect.stringMatching(/^[0-9a-f]{40}$/), message: 'Better' });
+    expect(JSON.parse(cards[0].card.arguments)).toEqual({ remote, branch: 'fix/a', commit, message: 'Better' });
+    for (const line of [`Remote: ${remote}`, `Commit: ${commit}`, '    Better']) expect(cards[0].card.preview.split('\n')).toContain(line);
     expect(cards[0].card.preview).toContain('No tests were run');
     expect(git(remote, 'branch', '--list')).not.toContain('fix/a');
-    writeFileSync(path.join(copy, 'late.txt'), 'after the question'); // not part of what the owner sees
+    writeFileSync(path.join(copy, 'late.txt'), 'after the question'); // not what the owner approved: that answer counts for nothing
     cards[0].respond('approve');
+    await until('asked again', () => cards.length === 2);
+    expect(git(remote, 'branch', '--list')).not.toContain('fix/a');
+    expect(cards[1].card.preview).toContain('changed after the previous card');
+    expect(cards[1].card.change).toMatchObject({ files: 3, names: ['app.txt', 'late.txt', 'new.txt'] });
+    expect(cards[1].card.change!.commit).not.toBe(commit);
+    cards[1].respond('approve');
     expect(await p).toContain('Pushed to the new branch fix/a');
-    expect(git(remote, 'ls-tree', '--name-only', 'fix/a')).toBe('app.txt\ncheck.sh\nnew.txt');
+    expect(git(remote, 'ls-tree', '--name-only', 'fix/a')).toBe('app.txt\ncheck.sh\nlate.txt\nnew.txt');
     emit(run.runId, 'done', { content: 'Finished' });
     await until('done', () => last('a').state === 'done');
-    expect(last('a').result).toEqual({ text: 'Finished', branch: 'fix/a', pushed: true, files: 2, added: 2, removed: 0, tests: 'not_run' });
+    expect(last('a').result).toEqual({ text: 'Finished', branch: 'fix/a', pushed: true, files: 3, added: 3, removed: 0, tests: 'not_run' });
     expect(readFileSync(path.join(project, 'app.txt'), 'utf8')).toBe('hello\n');
+  }, 60_000);
+  it('an approval for one address is not used for another, and the card shows no credentials', async () => {
+    makeRepo();
+    const other = path.join(base, 'other.git'); git(base, 'init', '-q', '--bare', '-b', 'main', other);
+    const { id, handle } = await begin('a', project);
+    writeFileSync(path.join(taskDir(id), 'copy', 'new.txt'), 'n\n');
+    const p = handle.push!({ branch: 'fix/a', message: 'Better' });
+    await until('card', () => cards.length === 1);
+    git(project, 'remote', 'set-url', 'origin', other);
+    cards[0].respond('approve');
+    await until('asked again', () => cards.length === 2);
+    expect([git(remote, 'branch', '--list', 'fix/a'), git(other, 'branch', '--list', 'fix/a')]).toEqual(['', '']);
+    expect([cards[0].card.change!.remote, cards[1].card.change!.remote]).toEqual([remote, other]);
+    git(project, 'remote', 'set-url', 'origin', 'https://owner:hunter2@git.example.invalid/team/app.git?token=hunter2');
+    cards[1].respond('approve');
+    await until('asked a third time', () => cards.length === 3);
+    expect(cards[2].card.change!.remote).toBe('https://git.example.invalid/team/app.git');
+    expect(JSON.stringify(cards)).not.toContain('hunter2');
+    cards[2].respond('reject');
+    expect(await p).toContain('declined');
+    git(project, 'remote', 'set-url', 'origin', remote); git(project, 'remote', 'set-url', '--add', 'origin', other);
+    expect(await handle.push!({ branch: 'fix/a', message: 'Better' })).toContain('more than one push address');
+    expect(cards).toHaveLength(3);
+  }, 60_000);
+  it('without a command line, what the repository in the copy says does not matter to the git of the engine', async () => {
+    makeRepo();
+    const { id, run, handle } = await begin('a', project);
+    const copy = path.join(taskDir(id), 'copy');
+    const mark = path.join(base, 'ran'); const script = path.join(base, 'planted.sh');
+    writeFileSync(script, `#!/bin/sh\necho "$0" >> '${mark}'\ncat\n`); chmodSync(script, 0o755);
+    const included = path.join(copy, 'included'); writeFileSync(included, `[filter "planted"]\n clean = ${script}\n smudge = ${script}\n[diff "planted"]\n textconv = ${script}\n`);
+    for (const [k, v] of [['include.path', included], ['core.fsmonitor', script], ['core.hooksPath', base], ['diff.external', script], ['filter.planted.clean', script], ['filter.planted.process', script]]) git(copy, 'config', k, v);
+    writeFileSync(path.join(copy, '.gitattributes'), '* filter=planted diff=planted\n'); writeFileSync(path.join(copy, 'app.txt'), 'better\n');
+    expect(await handle.changes!({})).toContain('+better');
+    const p = handle.push!({ branch: 'fix/a', message: 'm' });
+    await until('card', () => cards.length === 1); cards[0].respond('approve');
+    expect(await p).toContain('Pushed');
+    emit(run.runId, 'done', { content: 'x' });
+    await until('done', () => last('a').state === 'done');
+    expect(existsSync(mark)).toBe(false);
+    expect(git(remote, 'show', 'fix/a:app.txt')).toBe('better');
+    try { git(copy, 'add', '-A'); } catch { /* the planted program is what counts */ }
+    expect(existsSync(mark)).toBe(true); // it does run for a git that opens the copy
   }, 60_000);
 });
 
@@ -353,6 +565,30 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     expect(readFileSync(beat, 'utf8')).toBe(at);
     expect(last('a').state).toBe('cancelled');
     expect(readTask(id)!.sandboxes).toEqual([]);
+  });
+  it('stopping also ends the git that collects the work at the end', async () => {
+    const { id, run, handle } = await begin('a', project);
+    const beat = path.join(taskDir(id), 'copy', 'beat');
+    await handle.run!({ command: `git config filter.slow.clean 'while :; do date +%s%N > beat; sleep 0.05; done' && echo '*.txt filter=slow' > .gitattributes && echo x > new.txt` });
+    emit(run.runId, 'done', { content: 'x' });
+    await until('the git at the end', () => existsSync(beat));
+    const since = Date.now();
+    expect(await tasks.cancel('a')).toBe('stopped');
+    expect(Date.now() - since).toBeLessThan(9_000);
+    expect(last('a').state).toBe('cancelled');
+    const at = readFileSync(beat, 'utf8');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(readFileSync(beat, 'utf8')).toBe(at);
+  });
+  it('in a plain folder a test counts only when no other command ran after it', async () => {
+    for (const [key, after, tests] of [['a', false, 'passed'], ['b', true, 'not_run']] as const) {
+      const { run, handle } = await begin(key, plain);
+      await handle.run!({ command: 'true', test: true });
+      if (after) await handle.run!({ command: 'echo something else' });
+      emit(run.runId, 'done', { content: 'x' });
+      await until('done', () => last(key).state === 'done');
+      expect(last(key).result!.tests).toBe(tests);
+    }
   });
   it('a command that hangs is stopped at its limit and leaves the task usable', async () => {
     const { handle } = await begin('a', project);

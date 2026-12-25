@@ -18,6 +18,9 @@ export interface WorkspaceDomain {
   closed?: boolean;
 }
 
+/** Any spelling of `.git` a file system or git itself takes for it: case, ignorable characters, trailing dots and spaces, streams, the Windows short name. */
+export const isGitName = (part: string): boolean => /^(?:\.git|git~\d+)$/i.test(part.normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').replace(/:.*$/, '').replace(/[. ]+$/, ''));
+
 export interface CommandInput { command: string; test?: boolean; timeoutMs?: number; signal?: AbortSignal }
 /** What the tools of a run may do. Every call answers with text for the model. */
 export interface WorkspaceHandle {

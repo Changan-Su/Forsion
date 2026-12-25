@@ -327,7 +327,7 @@ function linuxDescendants(roots: number[]): number {
   return queue.length;
 }
 /** Bytes on disk below the folders, without following links. Null when it could not be measured. */
-function diskUse(dirs: string[]): Promise<number | null> {
+export function diskUse(dirs: string[]): Promise<number | null> {
   return new Promise((resolve) => {
     // A file that disappears while du walks makes it exit with 1; the sums it printed still count.
     execFile('/usr/bin/du', ['-sk', ...dirs], { encoding: 'utf8', timeout: 60_000 }, (_error, stdout) => {
@@ -451,7 +451,11 @@ function launch(options: WorkspaceSandboxOptions, checkRoot = true): WorkspaceSa
     const stop = async (): Promise<void> => { closed = true; await stopCommands(); };
     return {
       id, root, scratch, stopReason: () => stopReason, spawn: run, shell: (command) => run(['/bin/sh', '-c', command]), stopCommands, stop,
-      async dispose() { await stop(); rmSync(scratch, { recursive: true, force: true }); },
+      async dispose() {
+        await stop();
+        // Stopped is what callers rely on. A folder that cannot be removed right now is only litter in the temporary directory.
+        try { rmSync(scratch, { recursive: true, force: true, maxRetries: 2 }); } catch (e: any) { console.warn(`[workspace] temporary folder left behind: ${e?.message || e}`); }
+      },
     };
   } catch (e) { rmSync(scratch, { recursive: true, force: true }); throw e; }
 }

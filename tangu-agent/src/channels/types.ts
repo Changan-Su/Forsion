@@ -38,8 +38,10 @@ export interface ChannelWorkspaceGrant {
   autonomy: 'ask' | 'workspace';
   requester: { id: string; name: string };
   taskKey: string;
-  /** Working time without the time spent waiting for the owner. Default 30. */
+  /** Working time without the time spent waiting for the owner. Default and upper limit 30. */
   maxMinutes?: number;
+  /** The driver's own note on why it granted this. The engine keeps it and hands it back to workspaceStillGranted, also after a restart. */
+  ref?: string;
 }
 export type ChannelTaskState = 'queued' | 'waiting_owner' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out' | 'rejected';
 /** Progress of work started under a grant. Texts carry no paths of this computer outside the folder. */
@@ -55,8 +57,19 @@ export interface ChannelTaskEvent {
   /** On a final state. For everything but `done`, `text` says why. */
   result?: { text: string; branch?: string; pushed?: boolean; files?: number; added?: number; removed?: number; tests?: 'passed' | 'failed' | 'not_run' };
 }
-/** What a push would change, counted by the engine. `names` are relative, at most 50. */
-export interface ChannelTaskChange { files: number; added: number; removed: number; names: string[]; branch: string; tests: 'passed' | 'failed' | 'not_run' }
+/**
+ * What a push would change, counted by the engine. `names` are relative, at most 50. The owner decides about exactly this branch, commit and
+ * remote, so a driver shows all of them; when one changes before the push, the engine drops the approval and asks with a new card.
+ */
+export interface ChannelTaskChange {
+  files: number; added: number; removed: number; names: string[]; branch: string; tests: 'passed' | 'failed' | 'not_run';
+  /** Address of the owner's remote, without credentials. */
+  remote: string;
+  /** Full commit id. */
+  commit: string;
+  /** Message of the commit, or one line per commit. Written by the task. */
+  message: string;
+}
 
 export interface SendResult { ok: boolean; error?: string }
 
@@ -107,6 +120,11 @@ export interface ChannelDriver {
    * means "try again later": the event is kept, across restarts too, and events of a task arrive in order.
    */
   onTaskEvent?(accountId: string, peerId: string, event: ChannelTaskEvent): Promise<void>;
+  /**
+   * Asked again right before granted work starts: does the owner still allow this person, this folder and this autonomy? Read the owner's
+   * settings anew; anything but `true` (an error, no answer within 15 s) and the work does not start. Without it the grant stands as it came.
+   */
+  workspaceStillGranted?(accountId: string, peerId: string, grant: ChannelWorkspaceGrant): boolean | Promise<boolean>;
 }
 
 /** 每通道设置(config.json channels 段;见 channels/config.ts)。 */

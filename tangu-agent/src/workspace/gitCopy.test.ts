@@ -4,14 +4,14 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { hostSandboxBackend } from '../sandbox/hostSandbox.js';
 import { openWorkspaceSandbox, workspaceShellCapability, type WorkspaceSandbox } from '../sandbox/workspaceSandbox.js';
-import { branchNameProblem, describeChange, importCommits, importRepo, isGitRoot, prepareGitCopy, pushCommit, workspaceRef, type GitCopy } from './gitCopy.js';
+import { branchNameProblem, commitFiles, copyBytes, describeChange, differsFrom, importCommits, importRepo, isGitDirty, isGitRoot, prepareGitCopy, pushCommit, pushTarget, workspaceRef, type GitCopy } from './gitCopy.js';
 import { normalizeHosts, startNetworkProxy } from './networkProxy.js';
 
 const probe = mkdtempSync(path.join(os.tmpdir(), 'tangu-wsprobe-'));
@@ -33,7 +33,7 @@ describe.runIf(usable)('git copies of a workspace task', { timeout: 120_000 }, (
     return out;
   };
   const commit = (text = 'one\ntwo\n'): Promise<string> => inside(`printf '${text.replace(/\n/g, '\\n')}' > work.txt && git add -A && git commit -qm work`);
-  const push = (sha: string, branch = 'agent/work'): Promise<{ remote: string }> => pushCommit({ source, dir, id, sha, branch, ownerBranch: copy.branch });
+  const push = async (sha: string, branch = 'agent/work'): Promise<void> => pushCommit({ source, dir, id, sha, branch, ownerBranch: copy.branch, target: await pushTarget(source, copy.branch) });
 
   beforeEach(async () => {
     base = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'tangu-wsgit-')));
@@ -82,6 +82,36 @@ describe.runIf(usable)('git copies of a workspace task', { timeout: 120_000 }, (
     expect(git(source, 'log', '-1', '--format=%an', sha)).toBe('Helper');
   });
 
+  it('says beforehand what a copy takes: history twice, files and dependencies', async () => {
+    const before = await copyBytes(source);
+    expect(before).toBeGreaterThan(0);
+    writeFileSync(path.join(source, 'node_modules', 'dep', 'large'), randomBytes(3 << 20));
+    expect(await copyBytes(source) - before).toBeGreaterThanOrEqual(3 << 20);
+    writeFileSync(path.join(source, 'data'), randomBytes(2 << 20)); git(source, 'add', 'data'); git(source, 'commit', '-qm', 'data');
+    expect(await copyBytes(source) - before).toBeGreaterThanOrEqual((3 << 20) + 3 * (2 << 20));
+  });
+  it('copied dependencies are no change of the task, also when the repository does not ignore them', async () => {
+    writeFileSync(path.join(source, '.gitignore'), '.env\n'); git(source, 'commit', '-qam', 'ignore less');
+    const other = path.join(base, 'engine', 'workspaces', randomUUID()); mkdirSync(other);
+    const made = await prepareGitCopy({ source, dir: other, author: 'Helper', branch: 'task/work' });
+    expect(existsSync(path.join(made.copy, 'node_modules', 'dep', 'index.js'))).toBe(true);
+    expect(git(made.copy, 'status', '--porcelain')).toBe('');
+    expect(await commitFiles({ dir: other, base: made.base, from: made.base, message: 'x' })).toBeNull();
+    expect(await differsFrom(other, made.base)).toBe(false);
+  });
+  it('a stop ends the git in the sandbox', async () => {
+    await commit();
+    const stop = new AbortController(); stop.abort();
+    await expect(importCommits({ sandbox: box, dir, base: copy.base, signal: stop.signal })).rejects.toThrow('stopped');
+  });
+  it('does not look at the files of a repository that names programs of its own until the owner trusts it', async () => {
+    expect(await isGitDirty(source)).toBe(true);
+    const mark = path.join(marks, 'status'); const script = path.join(base, 'clean.sh');
+    writeFileSync(script, `#!/bin/sh\ntouch '${mark}'\ncat\n`); chmodSync(script, 0o755);
+    git(source, 'config', 'filter.own.clean', script); writeFileSync(path.join(source, '.gitattributes'), '* filter=own\n'); writeFileSync(path.join(source, 'app.txt'), 'hellO\n');
+    expect(await isGitDirty(source)).toBeUndefined();
+    expect(existsSync(mark)).toBe(false);
+  });
   it('nothing committed is not something to push', async () => {
     expect(await importCommits({ sandbox: box, dir, base: copy.base })).toBeNull();
   });
