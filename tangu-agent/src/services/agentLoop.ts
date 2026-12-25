@@ -4010,7 +4010,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           sketchTurnSignal = steer.signal;
           visualAsked = sketchTurnSignal?.kind === 'explicit';
         } else if (!formEnabled) {
-          visualAsked = !tracker.requiresCapture && humanSteers.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data, formGates.layers)?.kind === 'explicit');
+          const asked = humanSteers.map(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data, formGates.layers)).filter(s => s?.kind === 'explicit').at(-1);
+          visualAsked = !!asked;
+          // 壁纸改流程图(或反过来):要的是图片还是图解跟着最新这句走。本来就不催的旧客户端不因插话开始催。
+          if (asked && sketchTurnSignal?.kind === 'explicit') sketchTurnSignal = asked;
         }
       }
       if (firstUser >= 0) {
@@ -5872,7 +5875,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // Compare all eligible gates at the same boundary. The original gates below
         // still own the decision, order, restore behavior and individual budgets.
         const planCandidate = planMode && !planNudged && !lastIter && !allToolCalls.some((c) => c.function.name === 'exit_plan_mode');
-        const visualCandidate = sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui');
+        const visualCandidate = sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !(sketchTurnSignal.pictureFits && turnImages.length) && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui');
         const actionCandidate = !actionNudged && !usedTools && !planMode && iteration < maxIterations - 2 && !deferBypass
           && actionDeliveryNudgeNeeded(actionAskText, res.content || '');
         const creationCandidate = !creationNudged && creationCardNudgeNeeded({
@@ -5925,6 +5928,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         //    本轮启发式命中、工具确实在场、且整 run 没调过 sketch 时,在收尾前补催一次。
         //    只催一次:模型二次检查仍认为图是噪声时允许收尾;用户的「纯文字/不要画」在信号层已排除。——
         //    Only explicit visual requests get a delivery reminder; inferred shapes never force a card.
+        // 要的可能是一张图片、本轮又已经画出来了(turnImages 只记生图 / 改图成功交付的)→ 不催:图片本身就是交付。
         // 只在有 HTML 卡时催:手机 App 只有原生文档,点名要的图多半画不出来,本轮信号已让它如实说明,不再逼一张卡
         if (visualCandidate) {
           sketchNudged = true;
