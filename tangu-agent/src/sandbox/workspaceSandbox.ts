@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
+import type { Writable } from 'node:stream';
 import path from 'node:path';
 import { assertHostSpawnAllowed } from '../core/hostSpawn.js';
 import { agentsDir, forsionSharedDir, tanguHome } from '../core/tanguHome.js';
@@ -204,9 +205,40 @@ async function killDarwinMembers(id: string): Promise<void> {
 
 const LINUX_ETC = ['alternatives', 'group', 'hosts', 'ld.so.cache', 'ld.so.conf', 'ld.so.conf.d', 'localtime', 'mime.types', 'nsswitch.conf', 'passwd', 'pki/tls/certs', 'protocols', 'services', 'ssl/certs', 'ssl/openssl.cnf'];
 
+/** fd the system-call filter is handed to bwrap on. */
+const SECCOMP_FD = 3;
+/**
+ * The network namespace does not cover sockets that live in the file system, and the workspace folder may hold one of the
+ * owner's. This filter refuses every socket family except IPv4, IPv6 and netlink, which have nothing to reach inside the
+ * namespace. socketpair stays, runtimes use it to talk to their children. io_uring is refused because it opens sockets
+ * without the socket call, the keyring calls because keyrings are not covered by the other namespaces.
+ */
+export function workspaceSeccompFilter(arch: string = process.arch): Buffer {
+  const table: Record<string, { audit: number; socket: number; refused: number[] }> = {
+    x64: { audit: 0xc000003e, socket: 41, refused: [425, 248, 249, 250] },
+    arm64: { audit: 0xc00000b7, socket: 198, refused: [425, 217, 218, 219] },
+  };
+  const t = table[arch];
+  if (!t) throw new Error(`Workspace commands are unavailable on ${arch}`);
+  const LOAD = 0x20; const EQ = 0x15; const GE = 0x35; const RET = 0x06;
+  const ALLOW = 0x7fff0000; const KILL = 0x80000000; const EPERM = 0x00050001; const ENOSYS = 0x00050026;
+  const program: Array<[code: number, whenTrue: number, whenFalse: number, value: number]> = [
+    [LOAD, 0, 0, 4], [EQ, 1, 0, t.audit], [RET, 0, 0, KILL], // another ABI numbers its calls differently
+    [LOAD, 0, 0, 0], [GE, 0, 1, 0x40000000], [RET, 0, 0, ENOSYS], // x32 calls on x64
+    ...t.refused.flatMap((nr): Array<[number, number, number, number]> => [[EQ, 0, 1, nr], [RET, 0, 0, ENOSYS]]),
+    [EQ, 0, 5, t.socket], [LOAD, 0, 0, 16], [EQ, 3, 0, 2], [EQ, 2, 0, 10], [EQ, 1, 0, 16], [RET, 0, 0, EPERM],
+    [RET, 0, 0, ALLOW],
+  ];
+  const out = Buffer.alloc(program.length * 8);
+  program.forEach(([code, whenTrue, whenFalse, value], i) => {
+    out.writeUInt16LE(code, i * 8); out.writeUInt8(whenTrue, i * 8 + 2); out.writeUInt8(whenFalse, i * 8 + 3); out.writeUInt32LE(value, i * 8 + 4);
+  });
+  return out;
+}
+
 export function workspaceBubblewrapArgs(input: { root: string; scratch: string; toolchain: WorkspaceToolchain; argv: string[] }): string[] {
   // An empty root: a path that is not listed here does not exist inside. Own process namespace, so killing bwrap kills everything.
-  const args = ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL', '--ro-bind', '/usr', '/usr'];
+  const args = ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL', '--seccomp', String(SECCOMP_FD), '--ro-bind', '/usr', '/usr'];
   if (existsSync('/usr/local/etc') && !lstatSync('/usr/local/etc').isSymbolicLink()) args.push('--tmpfs', '/usr/local/etc');
   for (const dir of ['/bin', '/sbin', '/lib', '/lib32', '/lib64']) {
     if (!existsSync(dir)) continue;
@@ -254,12 +286,19 @@ export function openWorkspaceSandbox(options: WorkspaceSandboxOptions): Workspac
       id: options.id, root, scratch, dirs: toolchain.dirs, files: [...toolchain.files, ...toolchain.links.map((l) => l.path)],
       forbidden,
     }) : '';
+    const filter = mac ? null : workspaceSeccompFilter();
     const run = (argv: string[]): ChildProcess => {
       assertHostSpawnAllowed('workspace command');
       if (closed) throw new Error('This workspace task has been stopped');
       if (!argv.length || argv.some((a) => typeof a !== 'string' || a.includes('\0'))) throw new Error('Invalid command argv');
       const args = mac ? ['-p', policy, '--', ...argv] : workspaceBubblewrapArgs({ root, scratch, toolchain, argv });
-      const child = spawn(executable, args, { cwd: root, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(executable, args, { cwd: root, env, detached: true, stdio: filter ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'] });
+      if (filter) {
+        // bwrap reads the filter to the end before it starts the command; a filter that did not arrive ends bwrap with an error.
+        const pipe = child.stdio[SECCOMP_FD] as Writable;
+        pipe.on('error', () => { /* bwrap ended first; its exit code tells */ });
+        pipe.end(filter);
+      }
       children.add(child);
       child.once('close', () => children.delete(child));
       child.once('error', () => children.delete(child));

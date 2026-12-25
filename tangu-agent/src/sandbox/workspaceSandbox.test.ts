@@ -179,7 +179,10 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
         const inside = await run(connect(path.dirname(file), path.basename(file)));
         expect(inside.out, file).not.toContain('CONNECTED');
         expect(inside.code, file).not.toBe(0);
+        if (file.endsWith('in.sock')) expect(inside.out).toContain('refused EPERM');
       }
+      // Runtimes talk to their children over a socketpair.
+      expect((await run('node -e "require(\'child_process\').fork(\'client.cjs\',[\'-\',\'127.0.0.1:1\']).on(\'exit\',c=>console.log(\'child\',c))"')).out).toContain('child 7');
       expect((await run('env')).out).not.toMatch(/SSH_AUTH_SOCK|DOCKER_HOST/);
     } finally { servers.forEach((s) => s.child.kill('SIGKILL')); await new Promise<void>((resolve) => tcp.close(() => resolve())); }
   });
