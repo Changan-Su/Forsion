@@ -125,6 +125,41 @@ describe('官方判定(签名)', () => {
     expect(await isOfficialEnginePlugin(discovered(market, 'store-tools'), { 'market-0f0e0d0c-0000-4000-8000-000000000000': GOOD_PEM })).toBe(false);
   });
 
+  it('商店目录按钉死的表认:装上、更新成新签名的版本都是官方;没列的目录、签名对不上的更新不是', async () => {
+    const dir = 'market-0f0e0d0c-0000-4000-8000-000000000001';
+    const dirs = { [dir]: 'test-official' };
+    const install = (folder: string, version: string, signed = true) => {
+      const root = path.join(tmp, 'store', folder);
+      rmSync(root, { recursive: true, force: true });
+      writeBundle(path.join(tmp, 'store'), folder, 'store-tools');
+      writeFileSync(path.join(root, 'manifest.json'), JSON.stringify({ id: 'test-official', version }));
+      signBundle(root, signed ? {} : { key: other.privateKey });
+      return discovered(root, 'store-tools');
+    };
+    expect(await isOfficialEnginePlugin(install(dir, '1.0.0'), KEYS, dirs)).toBe(true);
+    expect(await isOfficialEnginePlugin(install(dir, '2.0.0'), KEYS, dirs), '更新后').toBe(true);
+    expect(await isOfficialEnginePlugin(install(dir, '3.0.0', false), KEYS, dirs), '别的钥匙签的').toBe(false);
+    expect(await isOfficialEnginePlugin(install(dir, '1.0.0'), KEYS), '表里没有').toBe(false);
+    expect(await isOfficialEnginePlugin(install('market-0f0e0d0c-0000-4000-8000-000000000002', '1.0.0'), KEYS, dirs)).toBe(false);
+    expect(await isOfficialEnginePlugin(install(dir, '1.0.0'), KEYS, { [dir]: 'someone-else' }), '目录对的是别的包').toBe(false);
+  });
+
+  it('模式的契约文件也得签过名', async () => {
+    const root = writeBundle(tmp, 'test-official', 'store-tools');
+    const contract = 'tangu-plugins/store-tools/modes/create.md';
+    mkdirSync(path.join(root, path.dirname(contract)), { recursive: true });
+    writeFileSync(path.join(root, contract), 'Rules.');
+    const d = discovered(root, 'store-tools');
+    (d.manifest as any).modes = [{ id: 'create', run: { contract: 'modes/create.md' } }];
+    signBundle(root);
+    expect(await isOfficialEnginePlugin(d, KEYS)).toBe(true);
+    signBundle(root, { only: listFiles(root).filter((f) => f !== contract) });
+    expect(await isOfficialEnginePlugin(d, KEYS), '签名里没有契约').toBe(false);
+    signBundle(root);
+    writeFileSync(path.join(root, contract), 'Other rules.');
+    expect(await isOfficialEnginePlugin(d, KEYS), '签完又改').toBe(false);
+  });
+
   it('符号链接一律拒:入口是链接、插件目录是链接、入口指到包外', async () => {
     const root = writeBundle(tmp, 'test-official', 'store-tools');
     const entry = path.join(root, 'tangu-plugins/store-tools/dist/index.js');

@@ -70,7 +70,7 @@ export function guessProviderModelKind(id: string): ProviderModelKind {
   if (/asr|whisper|transcrib|paraformer|sensevoice|(^|[-_.])stt([-_.]|$)/.test(bare)) return 'asr'
   if (/tts|cosyvoice|sambert|(^|[-_.])speech([-_.]|$)/.test(bare)) return 'tts'
   // 排在生图前面:wanx2.1-t2v、image-to-video 这类名字两边都沾
-  if (/seedance|kling|hailuo|vidu|(^|[-_.])(sora|veo|t2v|i2v)([-_.\d]|$)|[-_.]video([-_.]|$)/.test(bare)) return 'video'
+  if (/seedance|kling|hailuo|minimax-h\d|vidu|(^|[-_.])(sora|veo|t2v|i2v)([-_.\d]|$)|[-_.]video([-_.]|$)/.test(bare)) return 'video'
   if (/image|t2i|dall-?e|flux|wanx|imagen|seedream|stable-diffusion|sdxl|nano-banana|kolors/.test(bare)) return 'image'
   return 'llm'
 }

@@ -482,6 +482,20 @@ export async function installUnitShim(): Promise<boolean> {
     hostFiles: !published && !delegated,
     executionCapabilities: { host: delegated ? false : local ? !!meta.localCapabilities?.host : !published, ...(visitorEngineReady ? { pluginScripts: true } : {}) },
     ...(delegated ? { delegatedAdmin: delegated } : {}),
+    // The owner's own page only. A Unit without this route answers 404, or its page shell: both mean there is nothing to show.
+    ...(!published && !delegated && !member ? {
+      notesLink: async (details?: boolean) => {
+        const r = await fetch(new URL(`unit/notes-link${details ? '?details=1' : ''}`, base()), { headers: authHeaders(), signal: AbortSignal.timeout(20_000) })
+        if (r.status >= 500) throw new Error(`Notes HTTP ${r.status}`)
+        return r.ok ? (await r.json().catch(() => null))?.link ?? null : null
+      },
+      connectNotes: async () => {
+        const r = await fetch(new URL('unit/notes-link', base()), { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: '{"action":"connect"}', signal: AbortSignal.timeout(60_000) })
+        const body = await r.json().catch(() => null)
+        if (!r.ok || !body?.link) throw Object.assign(new Error(`Notes HTTP ${r.status}`), { code: body?.code })
+        return body.link
+      },
+    } : {}),
     ...(cloud ? { cloudWeb: true } : {}),
     initialConfig: mergedConfig(),
     // 商店:网页版装不了插件(marketTypes 空 → 不列目录、不给安装),只开插件提供的页(Extend 的会员 / 积分 / 道具)和投稿。

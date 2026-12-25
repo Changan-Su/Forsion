@@ -5,15 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { HOST_TOOLS } from '../src/tools/hostExec.js';
 import { hostProcessProvider } from '../src/tools/builtin/hostProcess.js';
-import { disposeAllProcesses, getProcess, writeStdin } from '../src/tools/processRegistry.js';
+import { hostShell, resetHostShellCache } from '../src/tools/hostShell.js';
+import { disposeAllProcesses, getProcess, listProcesses, writeStdin } from '../src/tools/processRegistry.js';
 import { spawnEngine } from '../src/engines/acpEngine.js';
 import type { ToolContext } from '../src/tools/toolTypes.js';
 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const until = async (check: () => boolean | Promise<boolean>): Promise<void> => {
-  const deadline = Date.now() + 8_000;
+const until = async (check: () => boolean | Promise<boolean>, ms = 8_000): Promise<void> => {
+  const deadline = Date.now() + ms;
   while (!await check()) {
-    if (Date.now() > deadline) throw new Error('process probe did not settle within 8s');
+    if (Date.now() > deadline) throw new Error('process probe did not settle in time');
     await new Promise(r => setTimeout(r, 40));
   }
 };
@@ -137,6 +138,65 @@ describe.runIf(process.platform === 'win32')('Windows real process lifecycle', (
     expect(p.status).toBe('killed');
     await expect(fetch(url)).rejects.toThrow();
   }, 15_000);
+
+  // POSIX counterpart: bashTimeoutHandoff.test.ts. The two Windows shells stop a tree differently:
+  // Git Bash runs inside a Job Object, cmd relies on taskkill, which cannot follow a shell that already exited.
+  describe.each(['bash', 'cmd'] as const)('run_bash time limit under %s', (shell) => {
+    const previous = process.env.TANGU_WINDOWS_SHELL;
+    beforeEach(() => {
+      if (shell === 'cmd') process.env.TANGU_WINDOWS_SHELL = 'cmd'; else delete process.env.TANGU_WINDOWS_SHELL;
+      resetHostShellCache();
+      expect(hostShell().kind).toBe(shell);
+      Object.assign(ctx, {
+        runId: 'windows-timeout-run', toolCallId: 'windows-timeout-call',
+        steerHandoff: { allowed: () => true, pending: () => false, claim: () => {}, onSteer: () => () => {} },
+      });
+    });
+    afterEach(() => {
+      if (previous === undefined) delete process.env.TANGU_WINDOWS_SHELL; else process.env.TANGU_WINDOWS_SHELL = previous;
+      resetHostShellCache();
+    });
+
+    it('keeps the same process running in the background, and kill_process then stops the whole tree', async () => {
+      const result = run(await server(), { timeout_ms: 5000 });
+      const report = await ready();
+      expect(await result).toContain('Still running:');
+      const [p] = listProcesses(ctx.sessionId);
+      expect(p).toMatchObject({ status: 'running', handoff: { reason: 'timeout' } });
+      expect(alive(report.pid)).toBe(true);
+      expect(await (await fetch(`http://127.0.0.1:${report.port}`)).text()).toBe('ok');
+      expect(String(await tool('kill_process', { process_id: p.id }))).toContain('killed');
+      await until(() => p.child === null && !alive(report.pid));
+      expect(p.status).toBe('killed');
+      await expect(fetch(`http://127.0.0.1:${report.port}`)).rejects.toThrow();
+    }, 30_000);
+
+    it('reports the real exit code and later output of a command that ends after the hand-over', async () => {
+      const command = await script('late.cjs', "console.log('early'); setTimeout(() => { console.log('late 输出'); process.exitCode = 3; }, 8000);");
+      expect(await run(command, { timeout_ms: 5000 })).toContain('Still running:');
+      const [p] = listProcesses(ctx.sessionId);
+      await until(() => !!p.handoff?.closed, 15_000);
+      expect(p.exitCode).toBe(3);
+      expect(p.output).toContain('early');
+      expect(p.output).toContain('late 输出');
+    }, 35_000);
+
+    it('reports the exit code of a shell that already ended while a child keeps its output open', async () => {
+      const child = await server();
+      const result = run(shell === 'bash' ? `${child} & exit 3` : `start "" /b ${child} & exit 3`, { timeout_ms: 5000 });
+      const report = await ready();
+      const text = await result;
+      expect(text).toContain('exit_code: 3');
+      expect(text).not.toContain('timed out');
+      expect(listProcesses(ctx.sessionId)).toEqual([]);
+      if (shell === 'bash') {
+        expect(text).toContain('has since been stopped or has exited');
+        await until(() => !alive(report.pid));
+      } else {
+        expect(text).toContain('could not be confirmed stopped and may still be running');
+      }
+    }, 30_000);
+  });
 
   it('ACP launch retains stdout even when its caller requests detached execution', async () => {
     const file = path.join(dir, 'acp-probe.cjs');
