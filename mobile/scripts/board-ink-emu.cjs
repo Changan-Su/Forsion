@@ -116,7 +116,8 @@ async function main() {
       }
       if (!row) throw new Error('the board is not in the list')
       h.tapNode(row)
-      if (!(await up(`document.querySelector('.amx-toolbar[data-phone] [data-tool="freedraw"]')`))) throw new Error('the whiteboard did not open')
+      // The toolbar of the last visit stays in the page behind the list: the page has to have changed too.
+      if (!(await up(`document.querySelector('.mb-shell').dataset.nav === 'detail' && document.querySelector('.amx-toolbar[data-phone] [data-tool="freedraw"]')`))) throw new Error('the whiteboard did not open')
       await h.pause(1200)
     }
     /** Picks a tool; returns its button. The toolbar is inside the canvas's own zoom correction: aim by what the
@@ -210,6 +211,7 @@ async function main() {
       await h.pause(700); await open(); await pick('freedraw'); await h.pause(1200)
       const [x1, y1, x2, y2] = [X(0.4), 900 + k * 90, X(0.7), 950 + k * 90]
       const { box } = await swipe(x1, y1, x2, y2, 400)
+      if ((await page()) !== 'detail') throw new Error('the board was not on screen for the stroke')
       slips.push(box.x1 < 0 ? Infinity : Math.round(Math.hypot((box.x0 + box.x1 - x1 - x2) / 2, (box.y0 + box.y1 - y1 - y2) / 2)))
     }
     check('B6 the ink is under the finger each time the board is opened', slips.every((d) => d <= 16), `off by ${slips.map((d) => (d === Infinity ? 'no ink on screen' : `${d} px`)).join(' · ')}`)
