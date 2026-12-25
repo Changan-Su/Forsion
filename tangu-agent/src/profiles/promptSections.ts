@@ -30,12 +30,16 @@ export function responseStyleSection(channelSession?: boolean, opts?: { noPreamb
   const render = channelSession
     ? '- This conversation is relayed through a messaging channel that renders PLAIN TEXT only: no markdown syntax at all (no **bold**, no # headings, no tables, no [links](url), no code fences — they would show up literally). Write short plain sentences; number steps as 1. 2. 3.; separate points with blank lines.'
     : '- Replies render as GitHub-flavored markdown in a chat bubble (desktop and mobile). Prefer short paragraphs and flat lists; put file paths, commands and code identifiers in `backticks`; use headings only in genuinely long answers; avoid deeply nested lists and wide tables — they wrap badly in narrow bubbles.';
-  // 进度播报(借 Codex preamble/commentary 习惯):引擎本就把中间正文累积进终稿,提示词此前却零鼓励。
+  // 进度播报(借 Codex preamble/commentary 习惯):引擎把中间正文累积进终稿,模型说了用户就看得到。
+  // 「先说再动手」要写成正面要求:只写「长活简短预告、常规旁白省略」时,DeepSeek 几乎都闷头直接调工具。
+  // 改措辞后跑 live 台架 `--only sayfirst`,GPT 和 DeepSeek 各一遍。
   // 通道会话不加(转发端一条消息一次送达,碎片旁白=多余消息);coding 预设不加(中间正文并入终稿,
   // 与编码契约的「终稿按改动定标 2-5 句」直接冲突——Codex 评审 #8)。
   const preamble = (channelSession || opts?.noPreamble)
     ? ''
-    : '\n- If the user requests only the result or an exact format, omit all progress text, including before tools. Otherwise, briefly announce long work and significant changes of direction. Skip routine narration.';
+    : '\n- Speak before you act: when a request will take more than one or two tool calls, first write one or two sentences to the user, before the first call — what you understand they want and what you will do first. This must be visible reply text; the user does not read your reasoning as a message. ' +
+      'During long work, add one short line when you find something important or change direction, and do not narrate routine calls. ' +
+      'Two exceptions: for a single quick lookup, just do it; if the user requests only the result or an exact format, omit all progress text, including before tools.';
   return (
     '## Response Style\n' +
     '- When a real client screenshot is requested, show input and result together in the actual client. Never prefill success. Ask and wait for consent before substituting a render or illustration, then label it explicitly. If blocked, share verified, accessible output first, list missing or unverified steps and give the shortest handoff. A file display or private observation alone proves neither capture nor execution.\n' +
