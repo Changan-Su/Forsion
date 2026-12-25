@@ -31,6 +31,8 @@ A plugin can write and change cards but never film: only the user's own press on
 
 `look: 'form'` fits a card into your own input area: always editable, no card background, frames drawn by you. A blank form is `createVideo(sessionId, {})`; it shows nowhere else until something is written on it. While a frame is still uploading, `update({ sessionId, id, hold: true })` keeps Film off.
 
+Moving your view from the side to the main area: `ctx.openView('wide', { location: 'main' })`, then `ctx.closeView?.('side', { collapse: true })`. A side panel that was folded until your `openView` unfolded it folds again (hosts after 2.15.14).
+
 A plugin cannot draw pictures either. `mountPicture` shows a host form; the user's press on Draw sends the form to the chat as the user's message and the agent in the mode draws. A plugin can only add up to four reference pictures, which it must show next to the form. Tie `onSent` to its chat: the form may show another one by the time it is called. `listPictures` / `pictureFile` read what the agent drew.
 
 ## Memory
