@@ -14,7 +14,7 @@ const VIEW = 'plugin:studio:bench'
 const open = vi.fn((type: string, _at?: string, params?: Record<string, unknown>) => { if (!useWorkspace.getState().api?.panels.length) panels([{ id: 'p1', params: { ...params, __type: type, __loc: 'right' } }]) })
 const setParams = vi.fn()
 const panels = (list: unknown[]): void => useWorkspace.setState({ api: { panels: list } as never, leafById: ((id: string) => ({ setParams: (p: unknown) => setParams(id, p) })) as never })
-function Chat({ sid, view }: { sid: string | null; view: string | null }) { useModeSide(sid, view); return null }
+function Chat({ sid, view, here }: { sid: string | null; view: string | null; here?: boolean }) { useModeSide(sid, view, here); return null }
 let root: Root
 const show = (sid: string | null, view: string | null = VIEW) => act(async () => { root.render(React.createElement(Chat, { sid, view })) })
 const vanish = async (): Promise<void> => { await act(async () => { panels([]) }); await act(async () => { await vi.advanceTimersByTimeAsync(400) }) }
@@ -106,6 +106,24 @@ it('换到别的模式的对话:右侧那份跟着收起,不算用户关的,回�
   await show('task', null)
   expect(closeLeaf.mock.calls).toEqual([['p1']])
   expect(controls.close).toHaveBeenCalledTimes(1)
+  usePluginStore.setState({ viewControls: null })
+})
+it('对话开在两个标签里:只听正显示的那个;换到别的模式的标签就收,换回来再开;退到后面时被收掉不算用户关的', async () => {
+  const controls = { close: vi.fn(() => panels([])), replace: () => 0 }
+  usePluginStore.setState({ viewControls: controls as never })
+  const tabs = (front: 'media' | 'task' | 'other') => act(async () => { root.render(React.createElement(React.Fragment, null,
+    React.createElement(Chat, { key: 'm', sid: 's1', view: VIEW, here: front === 'media' }), React.createElement(Chat, { key: 't', sid: 'task', view: null, here: front === 'task' }))) })
+  await tabs('task')
+  expect(open, '后面的标签不开').not.toHaveBeenCalled()
+  await tabs('media')
+  expect(open).toHaveBeenCalledTimes(1)
+  await tabs('task')
+  expect(controls.close).toHaveBeenCalledTimes(1)
+  await tabs('media')
+  expect(open).toHaveBeenCalledTimes(2)
+  await tabs('other'); await vanish() // 主区换成插件自己的放大视图,它把右侧那份收了
+  await tabs('media')
+  expect(open).toHaveBeenCalledTimes(3)
   usePluginStore.setState({ viewControls: null })
 })
 it('切了 Space、插件撤下:不去收', async () => {

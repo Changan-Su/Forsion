@@ -1005,7 +1005,11 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const treeRoot = activeSession?.fork_message_id ? (activeSession.parent_session_id || activeId) : kidRoot || activeId
   const canvasAllowed = !!activeId && followActive && leaf.loc === 'main' && !singleColumnShell && !params.childSurface && !params.miniSurface && !params.readOnly && !studioChat
     && !mvCfg.groupChat && !mvCfg.teamSlug && !mvCfg.teamMember && !mvCfg.soloAgentSlug && !mvCfg.soloEngineId && !mvCfg.engineId
-  useModeSide(activeId, canvasAllowed && isActiveSpace && UI_MODE !== 'mobile' && !window.tangu?.mobile ? modeRender.side : null)
+  // 左右分屏摆着两条对话时,听最近点过的那条
+  const mainShowsMe = useWorkspace((s) => !!s.mainTabs.find((tab) => tab.id === leaf.id)?.front
+    && (s.focusedChatLeafId === leaf.id || !s.mainTabs.some((tab) => tab.front && tab.type === 'chat' && tab.id !== leaf.id)))
+  const modeSideHere = mainShowsMe && isActiveSpace && leaf.loc === 'main' && UI_MODE !== 'mobile' && !window.tangu?.mobile && !singleColumnShell && !params.childSurface && !params.miniSurface && !params.readOnly && !studioChat
+  useModeSide(activeId, (activeId && modeRender.side) || null, modeSideHere)
   const [canvasPref, setCanvasPref] = useChatCanvasPref(treeRoot)
   const canvasOn = canvasAllowed && canvasPref.on
   // 会话列表里带着最后一句话的不是没聊过，是历史没读到：不出场
