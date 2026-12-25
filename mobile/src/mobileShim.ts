@@ -351,7 +351,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     }
   }
 
-  const ios = Capacitor.getPlatform() === 'ios'
+  const ios = native && Capacitor.getPlatform() === 'ios'
   const saveDownload = native ? createSaveDownload(registerPlugin<ForsionDownloadsPlugin>('ForsionDownloads'), { maxBytes: NATIVE_DOWNLOAD_MAX_BYTES, ...(ios ? { fileName: iosFileName } : {}) }) : undefined
   const account = createMobileAccount({
     cloudApiBase: () => cloudApiBase, token: () => token, status: authStatus, login, logout,

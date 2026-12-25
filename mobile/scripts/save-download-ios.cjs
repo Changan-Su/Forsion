@@ -8,7 +8,8 @@
  *   curl localhost:8811/bench/check   # files saved with the fixtures' exact bytes; what is left in the app's tmp
  *
  * Files: pdf, png, big (51 MB), cut (the connection drops half way). The first chat (st-1) shows them as attachments, so
- * the page's own download buttons can be tapped too.
+ * the page's own download buttons can be tapped too. The cloud drive lists the same files.
+ * The plugin store is the real one: open it in the app and install something, or call window.tangu.marketInstall(id).
  * Watch for: Save, Cancel and swiping the sheet away each settle the call; nothing left in tmp after any of them, nor
  * after killing the app between `begin` and `finish`; two saves at once show one sheet after the other.
  */
@@ -97,6 +98,24 @@ function check() {
   return { saved, left: [...walk(path.join(home, 'tmp')), ...walk(path.join(home, 'Library/Caches')).filter((p) => /forsion-market-/.test(p))].map((p) => path.relative(home, p)).filter((p) => !/WebKit/.test(p)) }
 }
 
+/** Just enough of the cloud drive for its page to list the files. */
+function drive(p, searchParams) {
+  const size = (f) => (f.data ?? FILES.pdf.data).length
+  const files = Object.entries(FILES)
+  const total = files.reduce((n, [, f]) => n + size(f), 0)
+  const limit = 1024 ** 3
+  const source = { id: 'uploads', status: 'ready', liveBytes: total, trashBytes: 0, historyBytesExcluded: 0, fileCount: files.length }
+  return {
+    '/storage/quota': { used: total, quota: limit },
+    '/storage/files-by-app': { apps: [{ appId: 'penzor', bytes: total, files: files.length, trashBytes: 0, trashFiles: 0 }], largest: [] },
+    '/storage/ledger': { schemaVersion: 1, phase: 'notice', enforcement: false, rollout: null, complete: true, asOf: new Date().toISOString(), quota: { limitBytes: limit, origin: 'plan' }, state: 'ok',
+      usage: { usedBytes: total, measuredBytes: total, liveBytes: total, trashBytes: 0, historyBytesExcluded: 0 }, sources: [source] },
+    '/storage/source-trash/ama': { entries: [] }, '/exports/list': { files: [], total: 0, totalBytes: 0 }, '/trash': [],
+    '/amadeus/vaults': { vaults: [] }, '/remotesync/vaults': { vaults: [], usedBytes: 0, diagnosticsBytes: 0, maxBytes: limit, maxFileBytes: limit }, '/remotesync/content/devices': { devices: [] },
+    '/files': searchParams.get('parentId') ? [] : files.map(([k, f]) => ({ id: k, name: f.name, fileType: 'file', fileSize: size(f), parentId: 'ROOT', appId: 'penzor', updatedAt: Date.now() })),
+  }[p.replace(/^\/api/, '')]
+}
+
 async function route(r) {
   const { url, end, body } = r
   const p = url.pathname
@@ -105,6 +124,15 @@ async function route(r) {
   if (p === '/bench/eval') { const id = ++seq; answers.set(id, json); jobs.push({ id, code: body }); give(); return true }
   if (p.startsWith('/bench/result/')) { answers.get(Number(p.split('/').pop()))?.(JSON.parse(body)); return json({}) }
   if (p === '/bench/check') return json(check())
+  // Lists and packages come from the real store, so installing goes through real redirects and real hosts
+  if (p.includes('/market/')) {
+    const from = await fetch(`https://forsion.net${p}${url.search}`)
+    end(from.status, { 'Content-Type': 'application/json' }, await from.text())
+    return true
+  }
+  const listed = drive(p, url.searchParams)
+  if (listed) return json(listed)
+  if (/^\/api\/files\/\w+\/(content|download)$/.test(p)) { sendFile(p.split('/')[3], r); return true }
   if (p.startsWith('/bench/file/')) { sendFile(p.split('/').pop(), r); return true }
   if (p.endsWith('/agent/workspace/download')) { sendFile(Object.keys(FILES).find((k) => `/${FILES[k].name}` === url.searchParams.get('path')), r); return true }
   if (/\/agent\/workspace\/(read|file)$/.test(p)) {

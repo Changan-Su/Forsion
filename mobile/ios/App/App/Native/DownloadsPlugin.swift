@@ -236,10 +236,13 @@ private final class SaveSheet: NSObject, UIDocumentPickerDelegate, UIAdaptivePre
         sheet.popoverPresentationController?.sourceView = top.view
         sheet.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
         sheet.popoverPresentationController?.permittedArrowDirections = []
-        top.present(sheet, animated: true)
-        guard sheet.presentingViewController != nil else { return failed() }
         // Swiping the picker away does not always reach its own delegate. The share sheet always reports.
         if sheet is UIDocumentPickerViewController { sheet.presentationController?.delegate = self }
+        top.present(sheet, animated: true)
+        // UIKit may put the sheet up only after this returns, and it does not report a refusal
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            if sheet.presentingViewController == nil { failed() }
+        }
     }
 
     // MARK: Files
@@ -251,7 +254,9 @@ private final class SaveSheet: NSObject, UIDocumentPickerDelegate, UIAdaptivePre
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        settle(controller, urls.isEmpty ? .cancelled : .saved(name: urls[0].lastPathComponent, to: "files"))
+        guard let saved = urls.first else { return settle(controller, .cancelled) }
+        // When the name was taken, the picker can answer with the folder instead of the file
+        settle(controller, .saved(name: saved.hasDirectoryPath ? nil : saved.lastPathComponent, to: "files"))
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { settle(controller, .cancelled) }
@@ -266,7 +271,6 @@ private final class SaveSheet: NSObject, UIDocumentPickerDelegate, UIAdaptivePre
         // The file itself, not a UIImage: that would be encoded again
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         sheet.completionWithItemsHandler = { [weak self, weak sheet] activity, completed, _, error in
-            NSLog("forsion-downloads share: %@ completed=%d error=%@ up=%d", activity?.rawValue ?? "-", completed ? 1 : 0, String(describing: error), sheet?.presentingViewController == nil ? 0 : 1)
             guard let self else { return }
             if activity == .saveToCameraRoll, [.denied, .restricted].contains(PHPhotoLibrary.authorizationStatus(for: .addOnly)) {
                 self.settle(sheet, .failed(message: "No access to Photos", code: "photos_denied"))
