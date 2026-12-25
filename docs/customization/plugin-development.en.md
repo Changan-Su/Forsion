@@ -285,7 +285,7 @@ A shake for a wrong answer, and an icon that pulses while sound plays:
 
 ### Before you ship
 
-- Go through every action that changes what is shown: previous, next, filter, tick, delete, data arriving. That is what `just` records in the example; an action that doesn't set it still swaps the content at once.
+- Go through every action that changes what is shown: previous, next, filter, tick, delete, data arriving. Each one takes three steps: change the data, set `just`, call the same `draw()`. Without `just` the content is still swapped at once; patching only the clicked row instead of calling `draw()` leaves the progress bar and the count behind.
 - `check-plugin.mjs --style` only sees whether there is any motion in the code, not which moment is missing. It doesn't replace this step.
 - Change one small thing (tick a row, rename it): do other rows move again?
 - Turn on "Fade only" in Settings › Appearance: is the content there at once when you turn the page?

@@ -97,7 +97,7 @@ A wrong answer, and an icon while sound plays:
 
 ## Before handing over
 
-- Go through every handler that changes what is shown: previous, next, filter, tick, delete, data arriving. Each one records what has just happened before it redraws (`just` in the example). A handler that doesn't still swaps the content at once, however good the other motion is.
+- Go through every handler that changes what is shown: previous, next, filter, tick, delete, data arriving. Each one takes three steps, as in the example: change the data, set `just`, call the same `draw()`. Without `just` the content is still swapped at once, however good the other motion is. Patching only the clicked row instead of calling `draw()` leaves the progress bar and the count behind.
 - `check-plugin.mjs --style` only sees whether there is any motion in the code, not which moment is missing. Don't report motion as done because of it.
 - Change one small thing (tick, rename): does any other row move?
 - With "Fade only" on, is the next page there at once?
