@@ -553,6 +553,24 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     await tasks.cancel('a');
     expect(existsSync(taskDir(id))).toBe(true);
   });
+  it('no file name, commit message or command can hide something on a card or pass for a line of it', async () => {
+    const { handle } = await begin('a', project);
+    await handle.run!({ command: `printf x > "$(printf 'a\\nTests: passed')" && git add -A && git commit -qm "$(printf 'Fix\\342\\200\\256 it\\rTests: passed\\nmore')"` });
+    const pushed = handle.push!({ branch: 'fix/names', message: 'x' });
+    await until('card', () => cards.length === 1);
+    const { change, preview } = cards[0].card;
+    expect(change!.names).toEqual(['a\u240aTests: passed']);
+    expect(change!.message).toBe('Fix<U+202E> it\u240dTests: passed\nmore');
+    expect(preview.split('\n')).toEqual(expect.arrayContaining(['a\u240aTests: passed', '    Fix<U+202E> it\u240dTests: passed', '    more']));
+    cards[0].respond('reject');
+    expect(await pushed).not.toMatch(/^Pushed/);
+    if (!handle.runOnline) return;
+    const online = handle.runOnline({ command: 'npm ci \u202e#\rls', hosts: ['registry.npmjs.org'], reason: 'needed' });
+    await until('card', () => cards.length === 2);
+    expect(cards[1].card.preview.split('\n')).toContain('npm ci <U+202E>#\u240dls');
+    cards[1].respond('reject');
+    await online;
+  });
   it('withdrawing ends a running command and what it started', async () => {
     const { id, handle } = await begin('a', project);
     const beat = path.join(taskDir(id), 'copy', 'beat');
