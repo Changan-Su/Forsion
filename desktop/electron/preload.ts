@@ -210,6 +210,9 @@ const api = {
    *  url = 主进程按名册定下的加载地址(共享过来的 Unit 只能用它,渲染层不自己拼)。 */
   unitsBindFrame: (input: { webContentsId: number; unitId: string }): Promise<{ ok: true; url?: string } | { ok: false; code: string }> =>
     ipcRenderer.invoke('units:bindFrame', input),
+  /** 自己的云端 Unit 的网页:没人在看、那边也没任务时标成后台,回来取消(components/cloudUnitIdle.ts)。 */
+  unitsPageBackground: (input: { webContentsId: number; background: boolean }): Promise<boolean> =>
+    ipcRenderer.invoke('units:pageBackground', input),
   /** 本机多 Unit(shared/localUnits.ts):名册在默认那台的 userData,路径只在主进程里解析;渲染层只拿 id。 */
   localUnits: {
     list: (): Promise<LocalUnitsSnapshot> => ipcRenderer.invoke('localUnits:list'),
@@ -1175,7 +1178,7 @@ const AGENT_KEYS = [
   'openAgentDir', 'openSkillsDir',
   'envCheck', 'envRun', 'onEnvOutput',
   'pluginsUserInstalled', 'pluginsUninstall',
-  'unitsList', 'unitsDirectory', 'unitsOpenInBrowser', 'unitsUpdate', 'unitsRemove', 'unitHostStatus', 'unitsPairedList', 'unitsPairedRemove', 'unitsProbeLan', 'unitsP2pOpen', 'unitRelay', 'unitsAddToDesktop', 'unitsOpenWindow', 'unitsShowMain', 'unitsBindFrame', // 设备互联依赖 agent 后端
+  'unitsList', 'unitsDirectory', 'unitsOpenInBrowser', 'unitsUpdate', 'unitsRemove', 'unitHostStatus', 'unitsPairedList', 'unitsPairedRemove', 'unitsProbeLan', 'unitsP2pOpen', 'unitRelay', 'unitsAddToDesktop', 'unitsOpenWindow', 'unitsShowMain', 'unitsBindFrame', 'unitsPageBackground', // 设备互联依赖 agent 后端
   'localUnits', // 本机多 Unit:每份都带自己的引擎
   // P1-K5
   'secretStorageStatus', 'secretStorageRetry', 'secretStorageResetUnitPairing', 'secretStorageRelaunch', // 设备凭据提示挂在设备互联脚部,同属 agent 后端
@@ -1207,7 +1210,7 @@ const CLOUD_KEYS: Record<string, string> = {
   // 设备名册(0.6 起):没有 Extend 就不列账号名下的其他设备;unitHostStatus / 局域网探针 / 已配对设备 / P2P 留宿主,局域网直连照常。
   unitsList: 'units:list', unitsDirectory: 'units:directory', unitsUpdate: 'units:update', unitsRemove: 'units:remove', unitsOpenInBrowser: 'units:openInBrowser',
   // 设备页 webview 的绑定要现读名册(通道在宿主,但名册在 Extend):没名册就没有中转设备页,键一起删
-  unitsBindFrame: 'units:list',
+  unitsBindFrame: 'units:list', unitsPageBackground: 'units:list',
   // 帮助改进(2.13.8 起):通道是宿主自己的 host-telemetry:report,但只在 Extend 接得住(注册了 telemetry:get)时才留
   telemetryReport: 'telemetry:get',
 }

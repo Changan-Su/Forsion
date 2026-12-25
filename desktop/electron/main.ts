@@ -174,7 +174,7 @@ import { COMPUTER_HISTORY_DESKTOP_CONFIG_FILE } from '../shared/computerHistory'
 import { registerDeepTrialData } from './addonDeepData'
 import { registerIpc as registerAmadeusIpc } from './amadeus/ipc'
 import type { AmadeusSyncFactory } from './amadeus/cloudSeam'
-import { adoptFromOpenGrant, cloudUnitsFromDirectory, createUnitFrameScope, createUnitOpenGrants, handleUnitFrameBind, normalizeCloudBase, replaceAuthorization, shouldInjectUnitAuth, type UnitFrameRosterRead } from './unitAuthScope' // 设备页补登录头的范围
+import { adoptFromOpenGrant, cloudUnitsFromDirectory, createUnitFrameScope, createUnitOpenGrants, handleUnitFrameBind, normalizeCloudBase, replaceAuthorization, shouldInjectUnitAuth, unitPageHeaders, type UnitFrameRosterRead } from './unitAuthScope' // 设备页补登录头的范围
 import { parseSharedUnits } from '../shared/sharedUnits'
 import { engineCapsState, pairingWriters, selfUnitIdMemo, type UnitHubFactory, type UnitHubInstance } from './unitHubSeam' // 设备互联云端通道的接缝(Forsion Extend 0.6 起)
 import { probeUnitLan } from './unitLanProbe'
@@ -4253,6 +4253,7 @@ app.whenReady().then(async () => {
         // **替换**页面自己带的(设备网页壳没有主人口令时会自带一枚占位的 `Bearer tunnel`;大小写不同的同名键先删干净)——
         // 只加不删会让服务端认了占位值回 401,壳收到 401 整页重载,死循环。
         if (token) replaceAuthorization(h, `Bearer ${token}`)
+        Object.assign(h, unitPageHeaders(binding))
       } else if (trustedInitiator) {
         // P2P 本机代理(方案 §12):同机制注入 per-proxy 秘密 —— loopback 上别的进程没有它,
         // 打不动对端;表极小(同时开着的 P2P 设备数),线性查无所谓。
@@ -6872,6 +6873,14 @@ app.whenReady().then(async () => {
         unitFrames.bind(g.id, b)
       },
     })
+  })
+  // 自己的云端 Unit 的网页留在后台:渲染层确认那边没任务在跑才来标,回来就取消。只认发起方自己挂着的那张 webview。
+  ipcMain.handle('units:pageBackground', (e, raw: unknown): boolean => {
+    const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    const wcId = typeof input.webContentsId === 'number' && Number.isSafeInteger(input.webContentsId) ? input.webContentsId : -1
+    const guest = wcId >= 0 ? webContents.fromId(wcId) : undefined
+    if (!isTrustedSender(e) || !guest || guest.isDestroyed() || guest.hostWebContents !== e.sender) return false
+    return unitFrames.setBackground(wcId, input.background === true)
   })
   ipcMain.handle('units:addToDesktop', async (e, raw: unknown): Promise<UnitShortcutResult> => {
     const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>

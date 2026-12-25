@@ -41,6 +41,7 @@ import type { UnitInfo, UnitPairedDevice } from '../types'
 import { accountChip, subscribeAccountChip } from '../services/accountChip'
 import { cloudTargetKey, lanProbeMatches, rememberVia, sharedTargetKey, type UnitVia } from './unitPanelModel'
 import './cloudUnit'
+import { askCloudPage, nudgeCloudPage, watchBackgroundCloudPage, type CloudPage } from './cloudUnitIdle'
 import { onCloudUnitRoster, onSharedRoster, sharedStillEnterable, useUnitRoster } from './unitRoster'
 import { sharedLabel, type SharedUnit, type UnitSharedLabel } from '../../../shared/sharedUnits'
 import { setPopupsBlocked } from '../stores/popupQueue'
@@ -174,7 +175,7 @@ export function unitSurfaceWhole(): boolean {
 export const REMOTE_ACCOUNT_SELECTORS = ['.rb .ribbon-account', '.rb .account-card'] as const
 const HIDE_REMOTE_ACCOUNT_CSS = `${REMOTE_ACCOUNT_SELECTORS.join(', ')} { visibility: hidden !important; }`
 
-type WebviewEl = HTMLElement & { insertCSS?: (css: string) => Promise<string>; reload?: () => void; getWebContentsId?: () => number }
+type WebviewEl = HTMLElement & CloudPage & { insertCSS?: (css: string) => Promise<string>; reload?: () => void; getWebContentsId?: () => number }
 /** pending = 主框架回了错误状态码、还没定是哪种(盖一层空白,不让服务端回的 JSON 露出来)。
  *  waking / wakeFailed / forbidden 只给共享过来的 Unit。 */
 type SurfaceFail = null | 'unreachable' | 'crashed' | 'pending' | 'waking' | 'wakeFailed' | 'forbidden'
@@ -348,6 +349,23 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     useUnitRoster.getState().clear()
   }), [])
   useEffect(() => { okUrl.current = null; deferredFallback.current = false }, [target?.url, nonce])
+  // 自己的云端 Unit 藏在暗处:离开一段时间、那边没任务在跑,就让主进程把这张网页的请求标成后台,那台才睡得了(cloudUnitIdle)。
+  // 网页一直留着;回来先取消标记,再从网页里发一条普通请求把那台叫醒。
+  const cloudPageUrl = target?.cloud && ready ? loadUrl : undefined
+  useEffect(() => {
+    const el = webRef.current
+    const setBackground = window.tangu?.unitsPageBackground
+    if (active || !cloudPageUrl || !el || !setBackground) return
+    let webContentsId: number
+    try { webContentsId = el.getWebContentsId?.() ?? -1 } catch { return }
+    if (webContentsId < 0) return
+    return watchBackgroundCloudPage({
+      ask: () => askCloudPage(el, cloudPageUrl),
+      mark: (background) => {
+        void setBackground({ webContentsId, background }).then((done) => { if (done && !background) nudgeCloudPage(el, cloudPageUrl) }).catch(() => {})
+      },
+    })
+  }, [active, cloudPageUrl, instanceKey])
   // 换了一张 webview(换目标 / 重试 / 卸掉):唤醒的计数、起点、定时器跟着清
   useEffect(() => () => {
     if (wakeTimer.current) clearTimeout(wakeTimer.current)
