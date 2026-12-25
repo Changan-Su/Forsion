@@ -25,48 +25,58 @@
 | **Completing each other** | You write `AGENT.md` for agents; they write `HUMAN.md` for you. What you agree on stays in files you can read. |
 | **Your own tools** | Over twenty official plugins in the store. Missing one? Ask Tangu to build it and try it in a sandbox first. |
 
-Say you're running a neighborhood book fair. The screenshots below follow it through the real Forsion interface with sample data; they are not a live model run. [How they were captured](./.github/assets/showcase/README.md).
+Each screenshot below is its own example: the real Forsion interface with sample data, not a live model run. [How they were captured](./.github/assets/showcase/README.md).
 
 ## Home is your desk
 
-Home lays out your widgets on both sides: today's schedule, your to-dos, a suggestion from Muse, your recent notes, and the setup checklist you made in a chat. The plan, the venue agreement and the exhibitor list are plain files on your computer, and Forsion opens them where they are.
+Home picks up where you left off: the note you were halfway through, this week's schedule, today's to-dos and a message from Muse. The notes and tables are plain files on your computer, and Forsion opens them where they are.
 
 <p align="center">
-  <img src="./.github/assets/showcase/home-en.png" alt="Home with widgets on both sides: schedule, to-dos, a suggestion from Muse, recent notes and a checklist made in a chat" width="920" />
+  <img src="./.github/assets/showcase/home-en.webp" alt="Forsion Home: the note you were halfway through, this week's schedule, today's to-dos and a message from Muse" width="920" />
 </p>
 
 - **Write in blocks, keep Markdown.** A Notion-style block editor on local `.md` files: slash commands, columns, callouts, `[[wikilinks]]`, backlinks and a graph.
 - **More than notes.** Databases with table, board, calendar and gallery views; Excalidraw-compatible whiteboards; PDF annotations saved into the PDF itself; a calendar that gathers dates and to-dos.
 - **Arrange it your way.** Spaces, split panels, tabs you can drag out into their own windows, and a Mini panel that can stay on top of other apps.
+- **On your macOS desktop.** Put Forsion widgets on the desktop or in Notification Center. Click one to go back to its card in the app.
+
+<p align="center">
+  <img src="./.github/assets/showcase/widgets-en.webp" alt="Four Forsion widgets on a macOS desktop: today’s tasks, latest note, this week and an early-nights streak" width="720" />
+</p>
 
 [Block editor (中文)](./docs/amadeus/editor.md) · [Databases (中文)](./docs/amadeus/databases.md) · [Whiteboards (中文)](./docs/amadeus/whiteboard.md) · [Workspace (中文)](./docs/getting-started/workspace.md)
 
 ## Ask, and the answer stays useful
 
-Hand the plan and the agreement to Tangu and ask what the stall fee should be. It reads both files before it answers. The answer comes with a card that works things out: change the number of exhibitors or the venue fee and it recalculates on the spot, without asking the model again. Keep it as a widget, and it sits on Home or a dashboard.
+Hand the plan and the venue agreement to Tangu and ask what each stall should pay. It reads both files before it answers, and a click on the source opens the page of the agreement that states the venue fee. The answer comes with a card that works things out: change the number of exhibitors or the venue fee and it recalculates on the spot, without asking the model again. Keep it as a widget, and it sits on Home or a dashboard.
 
 <p align="center">
-  <img src="./.github/assets/showcase/answer-card-en.png" alt="Tangu answers with a card that recalculates the stall fee when you change the numbers" width="920" />
+  <img src="./.github/assets/showcase/answer-en.webp" alt="Tangu's answer after reading the plan and the venue agreement: a stall fee card you can change on the left, and the page of the agreement that states the fee on the right" width="920" />
 </p>
 
-The book fair dashboard holds that card, your to-dos and the setup checklist. The exhibitors and the budget live in two tables, and the numbers and charts are worked out straight from them.
+Dashboard widgets can be your own, too. This one is for trail running: the route and climb of the last run, weekly distance, training mix, upcoming sessions and annual goals.
 
 <p align="center">
-  <img src="./.github/assets/showcase/dashboard-en.png" alt="A book fair dashboard with the fee card, to-dos, a checklist, and charts worked out from two tables" width="920" />
+  <img src="./.github/assets/showcase/dashboard-en.webp" alt="A trail running dashboard: route and climb of the last run, weekly distance, training mix, upcoming sessions and annual goals" width="920" />
 </p>
 
 - **Tangu works on your files.** Within the access you grant, it reads sources, compares options and writes conclusions back to the project. Every turn lists the files it changed, and you can undo one file or the whole turn.
+- **Edit Word, Excel and PowerPoint.** Open a `.docx`, `.xlsx` or `.pptx` in Forsion and edit it there. Tangu's changes are listed one by one, and only the ones you pick are written back to the file.
 - **More than one agent.** Arioso, Aria, Recita and Coding each have their own personality, memory and model. Pick two or more to work as a team, each in its own thread, with Team Desk showing who is doing what.
 - **Any model.** Forsion-hosted models, your own API keys, OpenAI-compatible endpoints, local Ollama, or a supported subscription login. Installed Claude Code and Codex can join through ACP and work in your project folder; their memory and approvals stay their own.
+
+<p align="center">
+  <img src="./.github/assets/showcase/word-en.webp" alt="A Word speech open in Forsion: Tangu suggests four edits, each accepted or rejected on its own" width="920" />
+</p>
 
 [Chat basics (中文)](./docs/chat/basics.md) · [Dashboards (中文)](./docs/amadeus/dashboard.md) · [TEAM and Team Desk](./docs/chat/group-chat.en.md) · [Models (中文)](./docs/chat/models-and-providers.md)
 
 ## Muse speaks first
 
-Most AI waits for you to say something. Muse, the proactive agent, keeps an eye on your schedule and the rules you set. With the floor plan nearly due, it drafts one from the confirmed exhibitors and messages you right away. The week's progress can wait, so it comes as a letter in your Inbox: what's done, what's left, and what it already got ready for you.
+Most AI waits for you to say something. Muse, the proactive agent, keeps an eye on your schedule and the rules you set. Before a trip it checks the ticket against your calendar, finds that the terminals don't match, and messages you right away to ask if it should fix the entry. Less urgent things come as a letter in your Inbox: what's done, what's left, and what it already got ready for you.
 
 <p align="center">
-  <img src="./.github/assets/showcase/muse-space-en.png" alt="Muse's own Space: what needs you, what it got ready, what it is following and when it wakes next" width="920" />
+  <img src="./.github/assets/showcase/muse-en.webp" alt="A message Muse sent on its own: the terminal on the ticket doesn't match the calendar, and it asks whether to fix it" width="920" />
 </p>
 
 - **Its own Space.** Today's briefing puts what needs you, what it got ready and what it is following on one page, along with when it wakes next.
@@ -98,7 +108,7 @@ Not overwriting each other, but completing each other. People and AI keep their 
 The store has PDF annotation, mind maps, live transcription, Jupyter notebooks, flashcards and more, with over twenty official plugins so far. Ask in a chat and Tangu finds the plugin for you; install it with a click. You can also add your own sources: a GitHub repository, an npm package or a URL.
 
 <p align="center">
-  <img src="./.github/assets/showcase/store-en.png" alt="The Forsion store with official plugins for PDF annotation, mind maps, live transcription, notebooks and flashcards" width="920" />
+  <img src="./.github/assets/showcase/store-en.webp" alt="The Forsion store: plugins for PDF annotation, mind maps, saving web pages and more" width="920" />
 </p>
 
 - **Forsion Clip.** A Chrome and Edge extension that comes with Forsion Desktop. Save a web page into the vault Forsion has open and ask Tangu about it on the side; once paired, Tangu can also operate the browser for you.
@@ -116,7 +126,7 @@ A plugin is a folder. One folder can bring an interface, tools for agents, an ag
 - **The runtime underneath.** Tangu also runs as a terminal UI or a headless HTTP / SSE service, and Forsion hosts other agents through ACP.
 
 <p align="center">
-  <img src="./.github/assets/showcase/sandbox-en.png" alt="A plugin Tangu wrote, running in a sandboxed Forsion with an empty vault before it is installed" width="920" />
+  <img src="./.github/assets/showcase/sandbox-en.webp" alt="A check-in plugin Tangu wrote, running in a sandbox before it is installed" width="920" />
 </p>
 
 [Plugin development](./docs/customization/plugin-development.en.md) · [UI components](./docs/customization/ui-components.en.md) · [Themes](./docs/customization/themes.en.md) · [External engines (中文)](./docs/agents/external-engines.md)

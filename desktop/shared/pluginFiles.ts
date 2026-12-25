@@ -9,7 +9,8 @@ export type HostFileInfo =
   | { path: string; state: 'missing' | 'unknown' }
 
 export interface DragData { name: string; bytes: Uint8Array }
-export type DragRequest = { paths: string[] } | { data: DragData[] }
+/** `icon: 'type'`: under the cursor, the file type's icon instead of a picture of the contents. */
+export type DragRequest = { paths: string[]; icon?: 'type' } | { data: DragData[] }
 /** `started`: how many items the drag carries. The system does not report whether they were dropped anywhere.
  *  `missing`: every requested path that is not in the drag.
  *  `released`: the user let go before the drag could begin, so nothing was dragged. Not an error, nothing to tell them. */
