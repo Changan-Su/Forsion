@@ -778,13 +778,35 @@ export function thinkHeadline(text: string): string | undefined {
   return last
 }
 
+/** 这一次思考里最近的小标题。整条回答的思考接在一份原文里:只在这一次新写的部分里找,不然刚开始想时会先闪一下上一次的。 */
+function useThinkHeadline(reasoning: string, thinking: boolean): string | undefined {
+  const from = useRef(0)
+  if (!thinking) from.current = reasoning.length
+  return thinking ? thinkHeadline(reasoning.slice(from.current)) : undefined
+}
+
+/** 回答末尾的「正在想什么」:思考原文挂在第一条过程行上,后面几轮思考在那里不亮,小标题改在这里显示。
+ *  只有写了小标题的模型才出这一行;第一轮还停在过程行上时传 show=false。
+ *  流式期间要一直挂着:它靠「没在思考」的那几次渲染记住这一轮从哪里开始。 */
+export const ThinkTail: React.FC<{ reasoning: string; thinking: boolean; show: boolean }> = ({ reasoning, thinking, show }) => {
+  const label = useThinkHeadline(reasoning, thinking)
+  if (!label || !show) return null
+  return (
+    <div className="tool-proc">
+      <div className="tool-group" data-seg="think-tail" role="status" aria-live="polite">
+        <div className="tool-group-head">
+          <span className="tool-group-ic"><Dots /></span>
+          <RollLine k={label}><span className="tool-group-cur"><span className="tool-group-cur-copy chat-run-shimmer-text">{label}</span></span></RollLine>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** 思考那一段:和工具段同一种行,点开看原文。 */
 const ThinkSeg: React.FC<{ reasoning: string; label: string; thinking: boolean }> = ({ reasoning, label: plain, thinking }) => {
   const [open, setOpen] = useState(false)
-  // 整条回答的思考接在一份原文里:只在这一次思考新写的部分里找标题,不然刚开始想时会先闪一下上一次的
-  const from = useRef(0)
-  if (!thinking) from.current = reasoning.length
-  const label = (thinking && thinkHeadline(reasoning.slice(from.current))) || plain
+  const label = useThinkHeadline(reasoning, thinking) || plain
   return (
     <div className="tool-group" data-seg="think">
       <button className="tool-group-head" aria-busy={thinking} aria-expanded={open} onClick={() => setOpen((o) => !o)}>

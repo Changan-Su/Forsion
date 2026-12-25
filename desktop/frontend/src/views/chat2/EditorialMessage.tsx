@@ -107,7 +107,7 @@ const backgroundKey = (r: BackgroundOutcome): string => r.status === 'finished'
   ? (r.exitCode === null ? 'chat.background.update.ended' : 'chat.background.update.finished')
   : r.status === 'timed_out' ? 'chat.background.update.timedOut'
     : r.status === 'failed' ? 'chat.background.update.failed' : 'chat.background.update.stopped'
-import { ToolGroup, describeTool, toolVerb } from '../../components/ToolGroup'
+import { ThinkTail, ToolGroup, describeTool, toolVerb } from '../../components/ToolGroup'
 import { processEvidence } from './processEvidence'
 import { dmBubbles, hasProcess, processSpanMs } from './dm'
 import { DmWorkLine } from './DmParts'
@@ -1285,8 +1285,10 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                 </Fragment>
               ) : null
             })
-            const head = (!!msg.reasoning || !!headEvents) && <ToolGroup evidence={procEvidence} key="proc-head" events={headEvents || []} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} {...think(nodes.every((n) => n == null))} />
-            return <>{head}{handoff}{nodes}</>
+            const noneYet = nodes.every((n) => n == null)
+            const head = (!!msg.reasoning || !!headEvents) && <ToolGroup evidence={procEvidence} key="proc-head" events={headEvents || []} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} {...think(noneYet)} />
+            const thinkTail = streaming && !!msg.reasoning && <ThinkTail reasoning={msg.reasoning} thinking={msg.reasoningSince != null} show={!noneYet} />
+            return <>{head}{handoff}{nodes}{thinkTail}</>
           }
           // 老序:插件卡片挪到尾部(trailingCards),不在这一行里再列一遍
           const head = (!!msg.reasoning || !!msg.toolEvents?.length) && <ToolGroup evidence={procEvidence} key="proc-head" events={(msg.toolEvents || []).filter((ev) => !cardOf(ev) && !pluginSettingsReport(ev))} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} {...think(!body)} />

@@ -3,7 +3,7 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ToolEvent } from '../types'
-import { ToolGroup, describeTool, thinkHeadline } from './ToolGroup'
+import { ThinkTail, ToolGroup, describeTool, thinkHeadline } from './ToolGroup'
 
 const ev = (name: string, args: string, done = false): ToolEvent => ({ id: 't1', name, arguments: args, done })
 
@@ -86,5 +86,19 @@ describe('ToolGroup live line', () => {
     expect(line()).toMatch(/^(思考中|Thinking)$/)
     await render({ reasoning: first + '**Comparing totals**\n', thinking: true, events: [ev('read_file', '{"path":"a.md"}', true)] })
     expect(line()).toBe('Comparing totals')
+  })
+
+  it('a later stretch of thinking shows its own heading at the end of the answer', async () => {
+    const tail = async (reasoning: string, thinking: boolean, show = true): Promise<string | undefined> => {
+      await act(async () => root.render(React.createElement(ThinkTail, { reasoning, thinking, show })))
+      await act(async () => { host.querySelectorAll('.tool-roll-item.is-out').forEach((el) => el.dispatchEvent(new Event('animationend', { bubbles: true }))) })
+      return host.querySelector('[data-seg="think-tail"]')?.textContent ?? undefined
+    }
+    const first = '**Reading files**\n\nbody\n\n'
+    expect(await tail(first, false)).toBeUndefined()
+    expect(await tail(first + 'Now', true)).toBeUndefined()
+    expect(await tail(first + '**Comparing totals**', true)).toBe('Comparing totals')
+    expect(await tail(first + '**Comparing totals**\n', true, false)).toBeUndefined()
+    expect(await tail(first + '**Comparing totals**\n', false)).toBeUndefined()
   })
 })
