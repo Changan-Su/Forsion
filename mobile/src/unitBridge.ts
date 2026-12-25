@@ -1,5 +1,5 @@
 /**
- * 手机作为 Unit 的 JS 桥(P1-K8):原生插件 `ForsionUnit`(android …/UnitPlugin.java)+ 中继适配(unitRelay.ts)
+ * 手机作为 Unit 的 JS 桥(P1-K8):原生插件 `ForsionUnit`(android …/UnitPlugin.java,ios …/Native/Unit/UnitPlugin.swift)+ 中继适配(unitRelay.ts)
  * → mobileShim 装到 window.fetch 前置与 window.tangu.unitSelf / unitEnsureSelf / unitForgetSelf 上。
  *
  * 纯逻辑、**不 import capacitor**:原生插件由 mobileShim 用 registerPlugin 造好注入(评审 P2:这样启动断言与 web 路径
@@ -18,7 +18,7 @@
  */
 import { createRelayFetch, type RelayMsg, type RelayNative, type RelayRequest, type RelayState } from './unitRelay'
 
-/** 原生插件 `ForsionUnit` 的 JS 形状(UnitPlugin.java 的 @PluginMethod)。 */
+/** 原生插件 `ForsionUnit` 的 JS 形状(两端同名同义)。openOwnPage 只有安卓有。 */
 export interface ForsionUnitPlugin {
   openOwnPage?(opts: { unitId: string; name: string; lanUrl?: string | null }): Promise<void>
   /** 新页面握手:{apiBase} + 原生取消全部在途中继。 */
@@ -30,7 +30,7 @@ export interface ForsionUnitPlugin {
   cancel(o: { id: string }): Promise<{ ok: boolean }>
 }
 
-/** relay:'native_only' = 不是安卓 App(web dev / preview 路径);'unsupported' = 原生缺席或启动断言不成立。 */
+/** relay:'native_only' = 不是手机 App(web dev / preview 路径);'unsupported' = 原生缺席或启动断言不成立。 */
 export type UnitSelf = { registered: boolean; unitId: string | null; name: string | null; relay: RelayState | 'native_only' }
 export type UnitEnsure = { ok: true; unitId: string; name: string } | { ok: false; code: string }
 
@@ -43,7 +43,7 @@ export interface UnitBridge {
 }
 
 /**
- * plugin = null:mobile 的 web dev / preview 路径 —— 不装中继,身份三件回「仅安卓 App」。
+ * plugin = null:mobile 的 web dev / preview 路径 —— 不装中继,身份三件回「仅手机 App」。
  * plugin 在:启动即握手一次(不阻塞启动;首个中继请求会等它)。
  */
 export function createUnitBridge(apiBase: string, plugin: ForsionUnitPlugin | null, origin: string): UnitBridge {

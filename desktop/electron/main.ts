@@ -104,6 +104,7 @@ import { createMcpLifecycle, startForsionMcp } from './mcpServer'
 import { createHash, randomBytes } from 'node:crypto'
 import { loadTanguCreds, readTanguCredsStrict, saveTanguCreds, assertTanguCredsWritable, forsionAccountId, loadAccountCloudSettings, saveAccountCloudSettings } from './forsionAuth'
 import { createAccountCore } from './accountCore'
+import { resolveEngineMode } from './engineMode'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
 import { checkForUpdates, downloadUpdate, getNewerUpdate, exitLockChanged, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
@@ -174,7 +175,7 @@ import { COMPUTER_HISTORY_DESKTOP_CONFIG_FILE } from '../shared/computerHistory'
 import { registerDeepTrialData } from './addonDeepData'
 import { registerIpc as registerAmadeusIpc } from './amadeus/ipc'
 import type { AmadeusSyncFactory } from './amadeus/cloudSeam'
-import { adoptFromOpenGrant, cloudUnitsFromDirectory, createUnitFrameScope, createUnitOpenGrants, handleUnitFrameBind, normalizeCloudBase, replaceAuthorization, shouldInjectUnitAuth, type UnitFrameRosterRead } from './unitAuthScope' // 设备页补登录头的范围
+import { adoptFromOpenGrant, cloudUnitsFromDirectory, createUnitFrameScope, createUnitOpenGrants, handleUnitFrameBind, normalizeCloudBase, replaceAuthorization, shouldInjectUnitAuth, unitPageHeaders, type UnitFrameRosterRead } from './unitAuthScope' // 设备页补登录头的范围
 import { parseSharedUnits } from '../shared/sharedUnits'
 import { engineCapsState, pairingWriters, selfUnitIdMemo, type UnitHubFactory, type UnitHubInstance } from './unitHubSeam' // 设备互联云端通道的接缝(Forsion Extend 0.6 起)
 import { probeUnitLan } from './unitLanProbe'
@@ -1053,7 +1054,7 @@ interface TanguStoredConfig {
 const DEFAULT_CLOUD_URL = 'https://api.forsion.net'
 
 const DEFAULT_CONFIG: TanguStoredConfig = {
-  mode: 'external',
+  mode: 'external', // 占位:生效的值由 loadConfig 里的 engineMode() 定(盘上没写 mode 时多半是 managed)
   backendUrl: 'http://localhost:8787',
   token: '',
   unitHostEnabled: false,
@@ -1269,12 +1270,15 @@ function openRemoteSafetySettings(): void {
   openFloatingPanel({ id: 'settings', title: mt('main.remoteSafety.settingsTitle'), builtin: 'settings', params: { tab: 'remote-sessions', skillKey: null, nonce: Date.now() } }) // nonce:设置窗口开着、停在别的页时也落得回来(同渲染层 openSettings)
 }
 
-/** The shell mode is on disk after startup migration; unknown modes fence legacy cutover. */
+const engineMode = (shell: Parameters<typeof resolveEngineMode>[0]) =>
+  resolveEngineMode(shell, { engineAvailable: !!PRODUCT.agentBackend && !SANDBOX, envBackendUrl: process.env.TANGU_BACKEND_URL })
+
+/** Same rule as loadConfig, read synchronously; a missing or unreadable config or an unknown mode fences legacy cutover. */
 function cutoverEngine() {
   if (!PRODUCT.agentBackend || SANDBOX) return 'external'
   try {
-    const mode = (JSON.parse(readFileSync(configPath(), 'utf8')) as { mode?: unknown })?.mode
-    return mode === 'managed' || mode === 'unit' ? 'local' : 'external'
+    const shell: unknown = JSON.parse(readFileSync(configPath(), 'utf8'))
+    return shell && typeof shell === 'object' && !Array.isArray(shell) && engineMode(shell) === 'managed' ? 'local' : 'external'
   } catch { return 'external' }
 }
 
@@ -1370,8 +1374,7 @@ async function loadConfig(): Promise<TanguStoredConfig> {
       visionMode: auxModels.visionMode === 'always' || auxModels.visionMode === 'off' ? auxModels.visionMode : 'auto',
     } : {}),
   }
-  // v1→v2 迁移:mode='unit'(A 渲染器 attach 远端)已废除,遗留值一律迁回 managed,防悬空启动态。
-  if ((merged.mode as unknown) === 'unit') merged.mode = 'managed'
+  merged.mode = engineMode(shell)
   // P1-K5:设备密钥不在 shell 配置里了。降级旧版本写回来的残留也别让它经 `...shell` 进 config:get(渲染层)/ 设备页;
   // external token 从加密存储解密回填(槽空不碰加密后端;锁定 = '')。
   delete (merged as unknown as Record<string, unknown>).unitHostId
@@ -4352,6 +4355,7 @@ app.whenReady().then(async () => {
         // **替换**页面自己带的(设备网页壳没有主人口令时会自带一枚占位的 `Bearer tunnel`;大小写不同的同名键先删干净)——
         // 只加不删会让服务端认了占位值回 401,壳收到 401 整页重载,死循环。
         if (token) replaceAuthorization(h, `Bearer ${token}`)
+        Object.assign(h, unitPageHeaders(binding))
       } else if (trustedInitiator) {
         // P2P 本机代理(方案 §12):同机制注入 per-proxy 秘密 —— loopback 上别的进程没有它,
         // 打不动对端;表极小(同时开着的 P2P 设备数),线性查无所谓。
@@ -6971,6 +6975,14 @@ app.whenReady().then(async () => {
         unitFrames.bind(g.id, b)
       },
     })
+  })
+  // 自己的云端 Unit 的网页留在后台:渲染层确认那边没任务在跑才来标,回来就取消。只认发起方自己挂着的那张 webview。
+  ipcMain.handle('units:pageBackground', (e, raw: unknown): boolean => {
+    const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    const wcId = typeof input.webContentsId === 'number' && Number.isSafeInteger(input.webContentsId) ? input.webContentsId : -1
+    const guest = wcId >= 0 ? webContents.fromId(wcId) : undefined
+    if (!isTrustedSender(e) || !guest || guest.isDestroyed() || guest.hostWebContents !== e.sender) return false
+    return unitFrames.setBackground(wcId, input.background === true)
   })
   ipcMain.handle('units:addToDesktop', async (e, raw: unknown): Promise<UnitShortcutResult> => {
     const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>

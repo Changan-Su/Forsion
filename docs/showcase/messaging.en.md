@@ -19,14 +19,15 @@ In one sentence: your things sit on one desk on your own computer, and you and A
 
 ## Story
 
-The website home page and the README follow the same order. Each screenshot uses the example that suits it best, with no single story running through them:
+The README opens with a table of what sets Forsion apart, then follows the order below. Each screenshot uses the example that suits it best, with no single story running through them:
 
 1. **Home is your desk**: widgets on both sides, and material that stays as plain files on the computer.
 2. **Ask, and the answer stays useful**: Tangu reads the files before it answers; the answer carries a card that works things out, kept as a widget and put on a dashboard.
-3. **Muse speaks first**: urgent things come as a message, the rest as a letter, and it has a Space of its own.
-4. **The Human Completion Plan**: `AGENT.md`, `HUMAN.md`, `SOUL.md` and `MEMORY.md` on both sides.
-5. **Missing something? Get it from the store**: official plugins, finding one from a chat, adding your own sources; Forsion Clip.
-6. **Build on it**: a plugin is a folder; three layers of Space, View and UI components; try it in a sandbox first.
+3. **The Tangu harness**: the layer around the model that decides what it sees, what it can touch, when it asks and how to undo; switch models without starting over.
+4. **Plugins**: the built-in calendar is one, too; Tangu writes them and they run in a sandbox first; plugins can be extended; the store and Forsion Clip.
+5. **Pick up on another device**: desktop, web, Android, terminal and service; Forsion Island (Beta).
+6. **Muse speaks first**: urgent things come as a message, the rest as a letter, and it has a Space of its own.
+7. **The Human Completion Plan**: `AGENT.md`, `HUMAN.md`, `SOUL.md` and `MEMORY.md` on both sides.
 
 Lead each part with what you can do with it, then name the feature.
 
@@ -57,6 +58,9 @@ Lead each part with what you can do with it, then name the feature.
 | Memory can be forgotten | [Memory (中文)](../agents/memory.md) | Forgetting keeps the revision history, so don't say "permanently deleted"; memory upkeep isn't a nightly job, so don't say "while you sleep" |
 | Claude Code and Codex can join | [External engines (中文)](../agents/external-engines.md) | They get the working folder and the current message, not Forsion's memory |
 | Over twenty official plugins | The store | The number changes; check before quoting it |
+| Plugins can be extended | [Extending plugins](../customization/addon-ecosystem.en.md) | On by default in the desktop app; taking over commands and deep changes are off by default, so don't promote them |
+| Cloud chats, agents and notes are the same everywhere | [Web and mobile (中文)](../reference/web-and-mobile.md) | A local vault without sync doesn't appear on other devices; files Tangu reads go to the model provider, so don't say "never leaves your computer" |
+| Forsion Island | [forsion.net](https://forsion.net/#island) | Mark it as beta; say what you can do with it, in line with the website, and leave out how it is built |
 | Plugins run in a sandbox first | [Plugin development](../customization/plugin-development.en.md) | A separate Forsion with an empty vault, signed out |
 
 ## Assets
