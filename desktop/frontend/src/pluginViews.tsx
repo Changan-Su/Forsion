@@ -299,6 +299,9 @@ export function syncPluginViews(): void {
       }
     })
   }
+  // 哪一侧本来收着、是为了哪个视图才展开的:closeView(collapse) 时照样收回去。用户自己收过一次就不算了。
+  const unfoldedFor = new Map<'left' | 'right', string>()
+  const isOpen = (side: 'left' | 'right'): boolean => { const s = useWorkspace.getState(); return side === 'left' ? s.leftVisible : s.rightVisible }
   usePluginStore.getState().setViewOpener((type, loc, params) => {
     // P2:放开停靠位(此前写死 'main',插件 view 进侧栏只能靠 space.json 声明)。2026-10-02 起含底部面板。
     const at = loc === 'left' || loc === 'right' ? loc : loc === 'bottom' ? (hasBottom ? 'bottom' : 'right') : 'main'
@@ -315,13 +318,21 @@ export function syncPluginViews(): void {
         return
       }
     }
+    const folded = (at === 'left' || at === 'right') && !isOpen(at) ? at : null
     openDockedView(type, at, params) // 第三期:经 workspace.open(View 声明了 forms 时按回落规则换位置)
+    if (folded && isOpen(folded)) {
+      unfoldedFor.set(folded, type)
+      const off = useWorkspace.subscribe(() => { if (!isOpen(folded)) { unfoldedFor.delete(folded); off() } })
+    }
   }, !main ? ['main'] : hasBottom ? ['main', 'left', 'right', 'bottom'] : ['main', 'left', 'right'])
   // 关 / 换自己的视图(ctx.closeView / ctx.replaceView):两种 store 都有这两个方法,卫星窗只有一个主区,同样照办。
   usePluginStore.getState().setViewControls({
     close: (type, opts) => {
       const ws = useWorkspace.getState()
-      // collapse:整侧只剩这一个视图 → 收起该侧(视图进 stash,展开时回来),不留空占位。侧栏里还有别的视图就照常关。
+      // collapse:整侧只剩这一个视图 → 收起该侧(视图进 stash,展开时回来),不留空占位。侧栏里还有别的视图就照常关;
+      // 那一侧本来收着、是为它才展开的,而且现在看的还是它,关掉以后把那一侧也收回去。
+      const refold = opts?.collapse && ws.api ? (['left', 'right'] as const).find((s) => unfoldedFor.get(s) === type && isOpen(s)
+        && (s === 'left' ? ws.leftTabs : ws.rightTabs).some((t) => t.type === type && t.active)) : undefined
       const side = opts?.collapse ? (['left', 'right'] as const).find((s) => {
         const tabs = s === 'left' ? ws.leftTabs : ws.rightTabs
         return (s === 'left' ? ws.leftVisible : ws.rightVisible) && tabs.length > 0 && tabs.every((t) => t.type === type)
@@ -341,7 +352,7 @@ export function syncPluginViews(): void {
         if ((m.__type || (p as { component?: string }).component) === type && m.__loc !== side && !collapsing(m.__loc)) ws.closeLeaf(p.id)
       }
       if (side) ws.toggleSidebar(side)
-      else ws.refreshTabs()
+      else { ws.refreshTabs(); if (refold && isOpen(refold)) ws.toggleSidebar(refold) }
     },
     replace: (from, to, params) => useWorkspace.getState().replaceViewsOfType(from, to, params),
   })

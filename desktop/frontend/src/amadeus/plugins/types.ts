@@ -3030,8 +3030,9 @@ export interface PluginContext {
    *  person closes the tab. A collapsed panel keeps its stash. No-op without a workbench; absent on older hosts.
    *  A view the Space pins (`"pinned": true` in the recipe) keeps its last instance in that panel.
    *  `{ collapse: true }` (2026-10-18+): when a side panel holds nothing but this view, fold the panel away instead
-   *  (the view waits in the stash and comes back when the person reopens the panel, or on your next `openView`);
-   *  otherwise it closes as usual. Older hosts ignore the option and leave the placeholder. */
+   *  (the view waits in the stash and comes back when the person reopens the panel, or on your next `openView`).
+   *  A panel that was folded until your `openView` unfolded it is folded again, unless the person has moved on to another
+   *  view in it (hosts after 2.15.14). Otherwise it closes as usual. Older hosts ignore the option and leave the placeholder. */
   closeView?(viewId: string, opts?: { collapse?: boolean }): void
   /** Swap this plugin's view `fromViewId` for `toViewId` where it stands (2026-10-02+): open tabs change in place
    *  (same panel and size, the layout is not rebuilt, the active tab stays where it was), a collapsed panel keeps the
