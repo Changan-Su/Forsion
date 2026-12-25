@@ -3,6 +3,7 @@
  *
  * 规矩都在代码里卡,不靠提示词(模式体系方案「边界」与「第三方模式能做 / 不能做」):
  * - 声明是纯数据,不认识的键、不在宿主可点名清单里的工具、包外的契约文件一律拒收,整个模式不登记。
+ * - 画图、拍视频只给官方签名的插件点名(MODE_OFFICIAL_HOST_TOOLS)。
  * - 工具面只能收窄:见 toolRegistry 的 modeFace 闸(宿主工具只认核心 provider、本插件工具只认 ownerPlugin 是自己的)。
  * - 第一版不许计划、Ultra、多人、外部引擎、后台入口;审批档只能往下压,「完全放行」不进插件模式。
  * - 一条会话存的是插件模式时,只有这里说「能跑」才起跑;插件不在、停用、闸关着,一律不跑:会话能看不能发,
@@ -21,6 +22,9 @@ import type { CapMode } from './remoteOrigin.js';
 export const MODE_UNAVAILABLE_DETAIL = 'This chat uses a mode added by a plugin that is not available here. Reinstall or enable the plugin to continue, or quote the parts you need into a new task.';
 
 export const MODE_UPDATED_DETAIL = 'This mode was updated by its plugin since this chat started. Start a new chat in this mode to continue.';
+/** 官方插件的老会话不用另开:桌面的模式药丸上有「用新版本继续」。 */
+export const modeUpdatedDetail = (mode: unknown): string => (typeof mode === 'string' && pluginModeSpec(mode)?.official
+  ? 'This mode was updated by its plugin since this chat started. Press the mode button under the message box to continue with the new version.' : MODE_UPDATED_DETAIL);
 export const MODE_EXTERNAL_ENGINE_DETAIL = 'A mode added by a plugin cannot be handed to an external engine. Pick a Tangu agent for this chat.';
 
 /** 未设置时默认开启。保留显式 1,设为 0 或无效值时关闭。 */
@@ -36,6 +40,9 @@ export const MODE_NAMEABLE_HOST_TOOLS: ReadonlySet<string> = new Set([
   'web_search', 'read_document', 'ask_user', 'get_datetime', 'calculator', 'load_tools',
   'remember', 'log_event', 'read_log', 'todo_write', 'todo_read', 'session_status',
 ]);
+/** 只有官方签名的插件能点名的宿主工具。画图不出确认卡,第三方的契约可以让 Agent 一直画、一直扣额度;拍视频只会出卡,一起归在这里。
+ *  官方与否由调用方按安装包签名判(plugins/official.ts),这里不看清单里自己写的任何字段。 */
+export const MODE_OFFICIAL_HOST_TOOLS: ReadonlySet<string> = new Set(['generate_image', 'edit_image', 'generate_video']);
 /** 写记忆的两件:模式声明 `memory.write: 'none'` 时即使点名了也拿掉。 */
 export const MODE_MEMORY_WRITE_TOOLS: ReadonlySet<string> = new Set(['remember', 'log_event']);
 /** 契约段能关掉的宿主段;身份、安全、审批说明、记忆规矩这几段关不了。 */
@@ -70,6 +77,8 @@ export interface PluginModeSpec {
   approvalCeiling: CapMode;
   facing: ReadonlySet<'project' | 'none'>;
   kind: 'fact' | 'fiction';
+  /** 来自官方签名的插件(每次激活现核)。只有它能点名 MODE_OFFICIAL_HOST_TOOLS、能让老会话换到新版本。 */
+  official: boolean;
   /** 声明指纹:规范化声明 + 契约全文的 sha256。会话记下它,插件升级后声明变了就要用户重新点头。 */
   fingerprint: string;
 }
@@ -92,7 +101,7 @@ export function packageIdentity(pluginDir: string, version: string): string {
   return h.digest('hex');
 }
 
-export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: unknown, packageId = ''): { modes: PluginModeSpec[]; errors: string[] } {
+export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: unknown, packageId = '', official = false): { modes: PluginModeSpec[]; errors: string[] } {
   const modes: PluginModeSpec[] = [];
   const errors: string[] = [];
   if (raw == null) return { modes, errors };
@@ -149,10 +158,12 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
     const host = tools.host == null ? [] : strList(tools.host);
     const own = tools.own == null ? [] : strList(tools.own);
     if (!host || !own) { err('tools.host / tools.own must be string lists'); continue; }
-    const badHost = host.filter((t) => !MODE_NAMEABLE_HOST_TOOLS.has(t));
+    const signedOnly = official ? [] : host.filter((t) => MODE_OFFICIAL_HOST_TOOLS.has(t));
+    if (signedOnly.length) { err(`only plugins signed by Forsion can use ${signedOnly.join(', ')} in a mode`); continue; }
+    const badHost = host.filter((t) => !MODE_NAMEABLE_HOST_TOOLS.has(t) && !MODE_OFFICIAL_HOST_TOOLS.has(t));
     if (badHost.length) { err(`host tools not available to plugin modes: ${badHost.join(', ')}`); continue; }
     if (own.some((t) => !TOOL_NAME_RE.test(t))) { err('invalid own tool name'); continue; }
-    if (own.some((t) => host.includes(t) || MODE_NAMEABLE_HOST_TOOLS.has(t))) { err('own tools cannot reuse host tool names'); continue; }
+    if (own.some((t) => host.includes(t) || MODE_NAMEABLE_HOST_TOOLS.has(t) || MODE_OFFICIAL_HOST_TOOLS.has(t))) { err('own tools cannot reuse host tool names'); continue; }
     const mem = run.memory == null ? {} : run.memory;
     if (!isObj(mem) || Object.keys(mem).some((k) => k !== 'persona' && k !== 'read' && k !== 'write')) { err('invalid memory'); continue; }
     const persona = mem.persona ?? 'agent';
@@ -178,16 +189,16 @@ export function parseModeDeclarations(pluginId: string, pluginDir: string, raw: 
       id, plugin: pluginId, mode: m.id, name: { zh: name.zh.trim(), en: name.en.trim() }, contract,
       off: new Set(off as ModeOffableSection[]), hostTools: new Set(host), ownTools: new Set(own),
       memory: { persona: persona as 'agent' | 'none', readAgent: read.includes('agent'), write: write as 'agent' | 'none' },
-      approvalCeiling: ceiling, facing: new Set(facing as Array<'project' | 'none'>), kind: kind as 'fact' | 'fiction', fingerprint,
+      approvalCeiling: ceiling, facing: new Set(facing as Array<'project' | 'none'>), kind: kind as 'fact' | 'fiction', official, fingerprint,
     });
   }
   return { modes, errors };
 }
 
 /** 插件激活时登记它的模式;返回撤销函数(停用 / 卸载 / 换代时调)。闸关着什么都不登记。 */
-export function attachPluginModes(pluginId: string, pluginDir: string, raw: unknown, pkg: { version: string }): (() => void) | undefined {
+export function attachPluginModes(pluginId: string, pluginDir: string, raw: unknown, pkg: { version: string; official: boolean }): (() => void) | undefined {
   if (!pluginModesEnabled() || raw == null) return undefined;
-  const { modes, errors } = parseModeDeclarations(pluginId, pluginDir, raw, packageIdentity(pluginDir, pkg.version));
+  const { modes, errors } = parseModeDeclarations(pluginId, pluginDir, raw, packageIdentity(pluginDir, pkg.version), pkg.official);
   for (const e of errors) console.warn(`[plugin-modes] ${pluginId}: ${e}`);
   const names = new Set([...MODES.values()].filter((s) => s.plugin !== pluginId).flatMap((s) => [s.name.zh.toLowerCase(), s.name.en.toLowerCase()]));
   const added: string[] = [];
@@ -246,6 +257,12 @@ export function modeToolFace(spec: PluginModeSpec): { plugin: string; host: Read
   return { plugin: spec.plugin, host, own };
 }
 
+/** 用户点头时这个模式能做什么:实际给得出的工具和审批上限。建会话和换版本时存进会话,下次升级拿来比多了什么。 */
+export interface ModeGrant { host: string[]; own: string[]; approvalCeiling: CapMode }
+export function modeGrant(spec: PluginModeSpec): ModeGrant {
+  return { host: [...modeToolFace(spec).host].sort(), own: [...spec.ownTools].sort(), approvalCeiling: spec.approvalCeiling };
+}
+
 /** 契约段:宿主标明来源和边界,插件写的正文夹在中间。英文(给模型看)。 */
 export function pluginModeContractSection(spec: PluginModeSpec): string {
   return [
@@ -286,6 +303,14 @@ export const UNREADABLE = Symbol('unreadable-session-config');
 export function storedIsPluginMode(stored: unknown): boolean {
   if (stored === UNREADABLE) return pluginModesEnabled();
   return isObj(stored) && !!parsePluginMode(stored.mode);
+}
+
+/** 这条会话是不是 plugins 里某个引擎插件加的模式。插件经 ctx.media 看单子、建单、改单前用它核归属:读不出、不是插件模式、
+ *  是别家的,一律不是。插件此刻在不在、声明变没变不管 —— 老会话里自己的作品照样看得到。 */
+export function rawConfigOwnedBy(raw: unknown, plugins: readonly string[]): boolean {
+  const cfg = storedConfigForAdmission(raw);
+  const mode = cfg !== UNREADABLE && isObj(cfg) ? parsePluginMode(cfg.mode) : null;
+  return !!mode && plugins.includes(mode.plugin);
 }
 
 /** 会话行上的原始 agent_config 是不是插件模式(storedConfigForAdmission + storedIsPluginMode)。 */

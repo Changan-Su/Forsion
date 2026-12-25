@@ -7,7 +7,7 @@ import { query } from '../../core/db.js';
 import { DEFAULT_AGENT_SLUG } from '../../core/tanguHome.js';
 import { deps } from '../../seams/runtime.js';
 import { VIDEO_RESOLUTIONS, type VideoParams } from '../../contracts/videoTickets.js';
-import { createTicket, editTicket, getTicket, listTickets, ticketView, videosBrain, type TicketRow } from '../../services/videoTickets.js';
+import { createTicket, editTicket, getTicket, listTickets, pickVideoModel, ticketView, videosBrain, type TicketRow } from '../../services/videoTickets.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
 import { editInputs, previousOutputs } from './imageEdit.js';
@@ -147,8 +147,7 @@ export const videoProvider: ToolProvider = {
           return `Error: A video card is already waiting in this conversation. ${waiting.slice(-3).map(status).join(' ')} To change it, call again with its ticket_id. If the user wants an additional clip, call again with another: true.`;
         }
         const catalog = await videos.models(ctx.signal);
-        const usable = (id?: string | null) => catalog.models.some((m) => m.id === id && (!m.priced || m.priced.length > 0));
-        const pick = params.model || [ctx.videoModelId, catalog.defaultModelId, ...catalog.models.map((m) => m.id)].find(usable);
+        const pick = params.model || pickVideoModel(catalog, ctx.videoModelId);
         if (!pick) return 'Error: No video model is available. The user can add one under Settings → Models, or sign in to a Forsion account that offers one.';
         const model = catalog.models.find((m) => m.id === pick);
         if (first === undefined && (model?.capabilities.firstFrame ?? true)) {

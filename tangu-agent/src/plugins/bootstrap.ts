@@ -678,7 +678,7 @@ function attachManifestExtras(): void {
       attachPluginMcp(id, String(name || id), e.d.dir, mcpServers),
       attachPluginHooks(id, String(name || id), e.d.dir, hooks),
       // 插件模式(闸关着时什么都不登记);拓展包不走这里,第一版不许加模式。
-      attachPluginModes(id, e.d.dir, e.d.manifest.modes, { version: String(e.d.manifest.version || '') }),
+      attachPluginModes(id, e.d.dir, e.d.manifest.modes, { version: String(e.d.manifest.version || ''), official: inst.official === true }),
     ]) if (off) inst.runtimeDisposers.push(off);
   }
   attachAddonExtras();

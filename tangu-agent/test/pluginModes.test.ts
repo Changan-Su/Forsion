@@ -78,22 +78,46 @@ describe('第三方不能做的,一条一条被拒', () => {
   it('和别的插件已登记的模式重名', () => {
     const other = mkdtempSync(path.join(tmpdir(), 'pm2-'));
     mkdirSync(path.join(other, 'modes')); writeFileSync(path.join(other, 'modes/study.md'), 'x');
-    attachPluginModes('other-plugin', other, [base()], { version: '1' });
-    attachPluginModes(PLUGIN, dir, [base()], { version: '1' });
+    attachPluginModes('other-plugin', other, [base()], { version: '1', official: false });
+    attachPluginModes(PLUGIN, dir, [base()], { version: '1', official: false });
     expect(pluginModeSpec(`plugin:${PLUGIN}/study`)).toBeUndefined();
     rmSync(other, { recursive: true, force: true });
+  });
+});
+
+describe('画图和拍视频的工具只给官方签名的插件点名', () => {
+  const MEDIA = ['generate_image', 'edit_image', 'generate_video'];
+  const wants = (host: string[], own: string[] = []) => ({ ...base(), run: { ...base().run, tools: { host, own } } });
+  it.each(MEDIA)('%s:不是官方整个模式拒收,官方收下', (name) => {
+    const third = parseModeDeclarations(PLUGIN, dir, [wants([name])], '', false);
+    expect(third.modes).toEqual([]);
+    expect(third.errors[0]).toContain(`only plugins signed by Forsion can use ${name}`);
+    const signed = parseModeDeclarations(PLUGIN, dir, [wants([name])], '', true);
+    expect(signed.errors).toEqual([]);
+    expect(modeToolFace(signed.modes[0]).host.has(name)).toBe(true);
+    expect(signed.modes[0].official).toBe(true);
+  });
+  it('缺省按不是官方算;官方也点不了别的清单外工具', () => {
+    expect(parse(wants(MEDIA)).modes).toEqual([]);
+    expect(parseModeDeclarations(PLUGIN, dir, [wants(['write_file'])], '', true).modes).toEqual([]);
+  });
+  it('不许拿这几个名字登记自己的工具来顶替', () => {
+    for (const official of [false, true]) expect(parseModeDeclarations(PLUGIN, dir, [wants([], ['generate_video'])], '', official).errors[0]).toMatch(/cannot reuse host tool names/);
+  });
+  it('清单里自己写 official 不算数', () => {
+    expect(parse({ ...wants(MEDIA), official: true }).errors[0]).toMatch(/unknown keys official/);
   });
 });
 
 describe('登记处与闸', () => {
   it.each(['0', '', 'invalid'])('显式关闭或值无效 (%j) 时不登记,重新开启后也不能直接跑', (value) => {
     vi.stubEnv('TANGU_PLUGIN_MODES', value);
-    expect(attachPluginModes(PLUGIN, dir, [base()], { version: '1' })).toBeUndefined();
+    expect(attachPluginModes(PLUGIN, dir, [base()], { version: '1', official: false })).toBeUndefined();
     vi.stubEnv('TANGU_PLUGIN_MODES', '1');
     expect(pluginModeRunnable(`plugin:${PLUGIN}/study`)).toBe(false);
   });
   it('默认可登记和运行,显式关闭后停用,重新开启后可撤销', () => {
-    const off = attachPluginModes(PLUGIN, dir, [base()], { version: '1' })!;
+    const off = attachPluginModes(PLUGIN, dir, [base()], { version: '1', official: false })!;
     expect(pluginModeRunnable(`plugin:${PLUGIN}/study`)).toBe(true);
     vi.stubEnv('TANGU_PLUGIN_MODES', '0');
     expect(pluginModeRunnable(`plugin:${PLUGIN}/study`)).toBe(false);
@@ -147,7 +171,7 @@ describe('统一准入', () => {
     expect(modeEntryDenied({ mode: PM }, 'turn')).toBe('mode_unavailable');
   });
   it('装着:只有本机输入框这一句能进', () => {
-    attachPluginModes(PLUGIN, dir, [base()], { version: '1' });
+    attachPluginModes(PLUGIN, dir, [base()], { version: '1', official: false });
     const cfg = { mode: PM, modeFingerprint: pluginModeSpec(PM)!.fingerprint };
     expect(modeEntryDenied(cfg, 'turn')).toBeNull();
     for (const e of ['voice', 'aside', 'compact', 'child', 'background', 'steer-remote', 'remote'] as const) expect(modeEntryDenied(cfg, e)).toBe('mode_entry_denied');
@@ -230,23 +254,23 @@ describe('返修:续跑不算前台', () => {
 describe('返修:指纹约束', () => {
   const PM = `plugin:${PLUGIN}/study`;
   it('存的指纹和当前不一致(或没存)→ mode_updated', () => {
-    attachPluginModes(PLUGIN, dir, [base()], { version: '1' });
+    attachPluginModes(PLUGIN, dir, [base()], { version: '1', official: false });
     expect(modeEntryDenied({ mode: PM }, 'turn')).toBe('mode_updated');
     expect(modeEntryDenied({ mode: PM, modeFingerprint: 'old' }, 'turn')).toBe('mode_updated');
     expect(modeEntryDenied({ mode: PM, modeFingerprint: pluginModeSpec(PM)!.fingerprint }, 'turn')).toBeNull();
   });
   it('插件升级(版本变)后老指纹不再放行', () => {
-    attachPluginModes(PLUGIN, dir, [base()], { version: '1' })!();
-    const old = (attachPluginModes(PLUGIN, dir, [base()], { version: '1' }), pluginModeSpec(PM)!.fingerprint);
+    attachPluginModes(PLUGIN, dir, [base()], { version: '1', official: false })!();
+    const old = (attachPluginModes(PLUGIN, dir, [base()], { version: '1', official: false }), pluginModeSpec(PM)!.fingerprint);
     _resetPluginModesForTest();
-    attachPluginModes(PLUGIN, dir, [base()], { version: '2' });
+    attachPluginModes(PLUGIN, dir, [base()], { version: '2', official: false });
     expect(modeEntryDenied({ mode: PM, modeFingerprint: old }, 'turn')).toBe('mode_updated');
   });
 });
 
 describe('返修:插件停用中止在跑的模式 run', () => {
   it('撤销函数中止这个插件的 run,别的插件的不动;收尾撤掉的不再中止', () => {
-    const off = attachPluginModes(PLUGIN, dir, [base()], { version: '1' })!;
+    const off = attachPluginModes(PLUGIN, dir, [base()], { version: '1', official: false })!;
     const aborted: string[] = [];
     trackModeRun('r1', PLUGIN, () => aborted.push('r1'));
     trackModeRun('r2', 'other-plugin', () => aborted.push('r2'));
@@ -260,17 +284,20 @@ describe('返修:插件停用中止在跑的模式 run', () => {
 describe('返修:建会话只收本机宿主、按 facing 收项目', () => {
   const PM = `plugin:${PLUGIN}/study`;
   it('sandbox 拒;facing 不含 project 带项目拒;不含 none 没项目拒', () => {
-    attachPluginModes(PLUGIN, dir, [{ ...base(), run: { ...base().run, facing: ['none'] } }], { version: '1' });
+    attachPluginModes(PLUGIN, dir, [{ ...base(), run: { ...base().run, facing: ['none'] } }], { version: '1', official: false });
     expect(pluginModeCreateError({ mode: PM, execMode: 'sandbox' }, false, false)).toMatch(/sandbox/);
     expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, true)).toMatch(/inside a project/);
     expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, false)).toBeNull();
     _resetPluginModesForTest();
-    attachPluginModes(PLUGIN, dir, [{ ...base(), run: { ...base().run, facing: ['project'] } }], { version: '1' });
+    attachPluginModes(PLUGIN, dir, [{ ...base(), run: { ...base().run, facing: ['project'] } }], { version: '1', official: false });
     expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, false)).toMatch(/needs a project/);
     expect(pluginModeCreateError({ mode: PM, execMode: 'host' }, false, true)).toBeNull();
   });
   it('建会话时盖上当前指纹,客户端带的不算', () => {
-    attachPluginModes(PLUGIN, dir, [base()], { version: '1' });
-    expect(stampModeFingerprint({ mode: PM, modeFingerprint: 'forged' })).toEqual({ mode: PM, modeFingerprint: pluginModeSpec(PM)!.fingerprint });
+    attachPluginModes(PLUGIN, dir, [base()], { version: '1', official: false });
+    const spec = pluginModeSpec(PM)!;
+    expect(stampModeFingerprint({ mode: PM, modeFingerprint: 'forged', modeGrant: { host: ['run_bash'] } } as any))
+      .toEqual({ mode: PM, modeFingerprint: spec.fingerprint, modeGrant: { host: [...modeToolFace(spec).host].sort(), own: [...spec.ownTools].sort(), approvalCeiling: 'readonly' } });
+    expect(stampModeFingerprint({ modeFingerprint: 'x', modeGrant: {} } as any), '不是插件模式的不留').toEqual({});
   });
 });

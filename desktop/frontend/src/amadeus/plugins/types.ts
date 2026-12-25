@@ -3577,13 +3577,17 @@ export interface PluginContext {
      *  The engine half lives in `tangu-plugin.json` → `modes` and is what decides tools, rules and memory; this call
      *  only picks how the chat is drawn, from what the host offers: `process` ('inline' | 'folded'), `prose`
      *  (host blocks 'steps' | 'hint' | 'terms' | 'cite'), `composer.placeholder` / `composer.quick` (up to four
-     *  buttons that only put text in the input box; they never send), `surround.head` ({ kind: 'subject', card })
+     *  buttons that only put text in the input box; they never send), `composer.ticket: 'above'` (video cards waiting to
+     *  be filmed sit above the input box instead of at the end of the chat), `surround.side` ({ view: '<your view id>' }:
+     *  entering a chat of this mode opens that view on the right with `params.sessionId`; once the user closes it, this
+     *  chat no longer opens it by itself), `surround.head` ({ kind: 'subject', card })
      *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`; the host rewrites the prefix to the id your cards were registered under (a store install uses `market-…`), so writing your package id works and a reference can only reach your own cards.
      *  Every card the declaration names (head, empty and rail cards) is drawn only for that mode: while plugin modes are
      *  off on this computer, or before the host has confirmed they are on, these cards do not appear in any summary rail.
      *  Head and empty cards never appear in a summary rail. Cards you do not name in any mode show as usual.
      *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
-     *  no session handle. Hosts before 2.15.4 do not have this method. */
+     *  no session handle. Hosts before 2.15.4 do not have this method; hosts up to 2.15.14 ignore `composer.ticket`
+     *  and `surround.side`. */
     registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void
     /** Open a new chat in one of your own modes on this computer (2026-12-19+). `modeId` is the short mode id
      *  from your `tangu-plugin.json` (`study`, not `plugin:…/study`); only modes declared by the engine plugin in
@@ -3967,6 +3971,9 @@ export interface PluginContext {
    *  而且只在本机桌面(网页、手机、设备页、旧宿主上是 undefined —— 先判断再用)。里面的东西跟着宿主内部走,
    *  宿主更新时可能改名、改形状或消失,不算破坏性变更。 */
   internals?: PluginInternals
+  /** Video in chats of a mode your own plugin adds (2026-12-24+). See PluginMediaApi. Only on the desktop app with its local
+   *  engine, where plugin modes run; absent elsewhere and on older hosts, so feature-detect: `ctx.media?.…`. */
+  media?: PluginMediaApi
   /** 演示舞台(2026-11-20+,实验):manifest `capabilities` 声明了 `stage`、且在桌面版里才有(先判断再用)。
    *  起一份装着演示库的隔离 Forsion,按步骤操作它、拍全分辨率截图、录视频;不碰用户的笔记库和插件数据。
    *  每个插件第一次 open 时宿主问用户一次。官方商店里声明了 `stage` 的插件要过审核才装。 */
@@ -3983,6 +3990,80 @@ export interface PluginContext {
    *  there (its package id). An adapter (`extends` with two plugins) uses `ctx.bases["<id>"]` for each side; on a
    *  one-plugin add-on `ctx.bases["<id>"]` is `ctx.base`. Same availability as `base`. */
   bases?: AddonBases
+}
+
+/** A picture for the first or last frame: PNG, JPEG or WebP as a data URL, up to 6 MB. */
+export interface PluginVideoFrame { data: string; name?: string }
+export interface PluginVideoParams { model: string; duration: number; ratio: string; resolution: string; count: number; audio: boolean }
+/** What a model can do. Only choices the user can really use are listed. */
+export interface PluginVideoModel {
+  id: string; name: string
+  duration: { min: number; max: number; default: number }
+  ratios: string[]; defaultRatio: string
+  resolutions: string[]; defaultResolution: string
+  maxCount: number; firstFrame: boolean; lastFrame: boolean
+  /** Whether the soundtrack can be turned off. */
+  audio: boolean
+}
+/** One video card. There is no price, payment source or refusal reason in it: the host shows those on the card it draws. */
+export interface PluginVideo {
+  id: string
+  /** The chat the card belongs to. */
+  sessionId: string
+  /** Takes made from one another ("another take", "film the next part") share it: the id of the first card. */
+  groupId: string
+  state: 'draft' | 'shooting' | 'done' | 'failed' | 'dismissed'
+  prompt: string
+  /** With a first frame `ratio` is `adaptive`: the clip takes the picture's shape. */
+  params: PluginVideoParams
+  modelName: string
+  /** `version` changes with the picture. */
+  frames: { first?: { name: string; version: string }; last?: { name: string; version: string } }
+  clips: Array<{
+    index: number
+    state: 'queued' | 'running' | 'saving' | 'ready' | 'failed' | 'cancelled'
+    startedAt?: string
+    /** Once the clip is saved on this computer; `path` is absolute. */
+    file?: { name: string; path: string; bytes: number }
+  }>
+  createdAt: number
+}
+/** `ctx.media` (2026-12-24+, hosts after 2.15.14): make video cards, follow them and list finished clips.
+ *
+ *  **You never film.** Filming spends the user's quota, points or own API key, so it only happens when the user presses
+ *  Film on a card the host draws; clicks made by a script do not count. Creating or changing a card films nothing, and
+ *  there is no call that does. Prices never reach you either; `mountVideo` shows the user what a card would cost.
+ *
+ *  **Only your own mode.** `sessionId` must be a chat in a mode declared by the engine plugin in your package. Any other
+ *  chat, and cards in other chats, are refused with `code: 'not_your_mode'`.
+ *
+ *  Calls reject with an Error that carries a `code`: `not_your_mode`, `not_draft` (already filmed or put aside),
+ *  `bad_frame`, `prompt_too_long`, `no_model`, `ticket_not_found`, `file_missing`, `unavailable` (no local engine),
+ *  `closed` (your plugin was stopped).
+ *
+ *  Pictures have no call here: ask the agent in your mode to make them (`generate_image` / `edit_image`). */
+export interface PluginMediaApi {
+  /** Models the user can film with right now. */
+  videoModels(): Promise<{ models: PluginVideoModel[]; defaultModelId: string | null }>
+  /** All cards of a chat, oldest first, finished clips included. */
+  listVideos(sessionId: string): Promise<PluginVideo[]>
+  /** Write a card the user can film. Settings you leave out use the model's defaults; values the model cannot do move to
+   *  the nearest one it can, so read `params` of the result. An empty prompt is allowed: the user fills it in. */
+  createVideo(sessionId: string, draft: { prompt?: string; params?: Partial<PluginVideoParams>; firstFrame?: PluginVideoFrame; lastFrame?: PluginVideoFrame }): Promise<PluginVideo>
+  /** Change a card that has not been filmed. What you leave out stays; a frame set to `null` is removed.
+   *  A last frame needs a first frame, so removing the first removes both. */
+  updateVideo(sessionId: string, id: string, patch: { prompt?: string; params?: Partial<PluginVideoParams>; firstFrame?: PluginVideoFrame | null; lastFrame?: PluginVideoFrame | null }): Promise<PluginVideo>
+  /** Put a card that has not been filmed aside. The user can bring it back. */
+  dismissVideo(sessionId: string, id: string): Promise<void>
+  /** The bytes of a finished clip or of a card's first / last frame. */
+  videoFile(id: string, what: { clip: number } | { frame: 'first' | 'last' }): Promise<Blob>
+  /** Calls back with the chat's cards once they are read and again whenever one changes. Returns a function that stops it;
+   *  the host also stops it when your plugin is disabled or reloaded. */
+  subscribeVideos(sessionId: string, cb: (videos: PluginVideo[]) => void): () => void
+  /** Put a card into your own view. The host draws all of it — description, settings, cost, Film, progress, the finished
+   *  clip — and keeps it in step with the same card in the chat. You choose where it goes; give it a container of its own.
+   *  Nothing is drawn for a card that is not in one of your chats. */
+  mountVideo(el: HTMLElement, at: { sessionId: string; id: string }): { update(at: { sessionId: string; id: string }): void; dispose(): void }
 }
 
 /** `ctx.stage`(2026-11-20+)。失败一律 reject 带 `code` 的 Error:`unsupported` / `invalid` / `denied` / `busy` /

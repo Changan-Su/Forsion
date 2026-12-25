@@ -123,6 +123,26 @@ async function seedHistory(count = 60, bigToolAt = -1): Promise<void> {
 }
 
 describe('run 内自动压缩 → 持久检查点(行内切点)→ 下个 run 从摘要接着跑', () => {
+  it('刚压缩、检查点还没落库时去查原话 → 如实说这次回复结束后才读得到;下个 run 就读得到', async () => {
+    const lookup = (id: string, name: string, args: unknown) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+    const both = (n: number) => [lookup(`r${n}`, 'read_session', { session_id: 'current' }), lookup(`s${n}`, 'search_sessions', { query: 'E-7731' })];
+    const results = (n: number) => [`r${n}`, `s${n}`].map((id) => String(lastCtx().find((m) => m.role === 'tool' && m.tool_call_id === id)?.content));
+    script = [reply('TURN1 ' + 'a'.repeat(200), [call('t1')], 100), reply('TURN2 ' + 'b'.repeat(3_000), [call('t2')], WINDOW - 500), reply('', both(1)), reply('done')];
+    expect((await launch('R1', 'A1', 'U1', 'fix the E-7731 failure')).status).toBe('done');
+    expect(await statusEvents('R1', 'compacted')).toMatchObject([{ persisted: false }]);
+    for (const out of results(1)) {
+      expect(out).toContain('readable only after the reply ends');
+      expect(out).not.toMatch(/in your context|fix the E-7731 failure/);
+    }
+    await tick();
+    script = [reply('', both(2)), reply('answered')];
+    expect((await launch('R2', 'A2', 'U2', 'what was the code?')).status).toBe('done');
+    for (const out of results(2)) {
+      expect(out).toContain('fix the E-7731 failure');
+      expect(out).not.toContain('readable only after the reply ends');
+    }
+  });
+
   it('第 2 轮满载:U1 + 第 1 轮被总结,第 2 轮原样保留;检查点等助手行落库后带 tool_call 切点落库;摘要消息跨 run 逐字相同', async () => {
     const TURN1 = 'TURN1-MARKER ' + 'a'.repeat(200);
     const TURN2 = 'TURN2-MARKER ' + 'b'.repeat(3_000);
