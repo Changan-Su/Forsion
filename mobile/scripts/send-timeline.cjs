@@ -12,7 +12,8 @@
  *   request   the app called fetch for POST /agent/runs
  *   arrived   that POST reached the server (request → arrived = connection + preflight + half a trip)
  *   ack       the app has the answer
- *   event     the first event of the run was read
+ *   event     the event stream of the run answered
+ *   answer    the first words of the answer are on screen
  * and for how long the composer on screen was idle and empty while the message was nowhere to be seen (`blank`).
  *
  *   RTT=250   round trip in ms (default 250, what a request to the production gateway took from a fixed line)
@@ -62,7 +63,10 @@ const pageProbe = () => {
     return r
   }
   window.__sendWatch = (text) => {
-    Object.assign(marks, { t0: 0, at: {}, net: [], frames: [] })
+    Object.assign(marks, { t0: 0, at: {}, net: [], frames: [], done: false })
+    const answers = (el) => el.textContent.split('Timeline answer.').length
+    const open = [...document.querySelectorAll('.mb-view')].find((v) => v.getClientRects().length && v.querySelector('.t2c-ta'))
+    const had = open ? answers(open) : 1
     const seen = (el) => !!el && el.getClientRects().length > 0
     const key = (e) => {
       if (!e.target.closest || !e.target.closest('.t2c-send')) return
@@ -75,7 +79,7 @@ const pageProbe = () => {
       const chat = [...document.querySelectorAll('.mb-view')].find((v) => seen(v) && v.querySelector('.t2c-ta'))
       const busy = !!chat && [...chat.querySelectorAll('button[aria-busy="true"]')].some(seen)
       const bubble = !!chat && [...chat.querySelectorAll('.t2-userwrap')].some((b) => b.textContent.includes(text))
-      const answer = !!chat && chat.textContent.includes('Timeline answer.')
+      const answer = !!chat && answers(chat) > had
       const typed = !!chat && chat.querySelector('.t2c-ta').value.includes(text)
       for (const [name, on] of Object.entries({ busy, bubble, answer })) if (on && !(name in marks.at)) marks.at[name] = now
       marks.frames.push([now, busy || bubble || typed])
@@ -162,11 +166,11 @@ async function main() {
         await input.waitFor({ timeout: 10_000 })
         return input
       },
-      'first message from Home': async () => {
-        await back(); await stage.space(page, 'home')
-        const home = page.locator('.mb-view[data-view="homepage"]')
-        await home.locator('.hp-pill').tap()
-        const input = home.locator('.t2c-ta')
+      'first message of a new chat': async () => {
+        await back(); await stage.space(page, 'tangu')
+        await page.locator('.mb-drawer--left [data-act="list-fab"], .mb-drawer--left [data-act="new-chat"]').first().tap()
+        await page.waitForFunction(() => document.querySelector('.mb-shell').getAttribute('data-nav') === 'detail', null, { timeout: 10_000 })
+        const input = page.locator(CHAT).filter({ visible: true }).locator('.t2c-ta')
         await input.waitFor({ timeout: 10_000 })
         return input
       },
@@ -175,6 +179,12 @@ async function main() {
       samples[name] = []
       for (let i = 0; i < RUNS; i++) samples[name].push(await measure(page, api, `Timeline ${name} ${i}`, open))
     }
+  } catch (e) {
+    const shot = path.resolve(__dirname, '../outputs/send-timeline-failed.png')
+    fs.mkdirSync(path.dirname(shot), { recursive: true })
+    await browser?.contexts()[0]?.pages().at(-1)?.screenshot({ path: shot }).catch(() => {})
+    console.error(`stopped early, the page is in ${shot}\n${e && e.stack || e}`)
+    process.exitCode = 1
   } finally {
     await browser?.close().catch(() => {})
     try { process.kill(-vite.pid, 'SIGTERM') } catch { /* gone */ }
@@ -186,4 +196,4 @@ async function main() {
   for (const [name, rows] of Object.entries(samples)) console.log(`| ${name} | ${cols.map((c) => median(rows.map((r) => r[c])) ?? '–').join(' | ')} |`)
   if (process.env.JSON) fs.writeFileSync(process.env.JSON, JSON.stringify({ RTT, HOLD, CPU, samples }, null, 1))
 }
-main().then(() => process.exit(0), (e) => { console.error(e); process.exit(1) })
+main().then(() => process.exit(), (e) => { console.error(e); process.exit(1) })

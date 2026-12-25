@@ -710,7 +710,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   // 缓存的是**视图**里的树(前缀外 / 排除的都去掉了,路径是视图路径)。树的 moved[] 顺手认分库。
   const TREE_TTL_MS = 60_000
   const treeIdentities = new WeakMap<TreeDto, CloudLibraryScope>()
-  let treeState: { at: number; promise: Promise<TreeDto>; settled: boolean } | null = null
+  let treeState: { at: number; promise: Promise<TreeDto>; settled: boolean; tree?: TreeDto } | null = null
   const invalidateTree = (): void => { treeState = null }
   const viewTree = (t: TreeDto): TreeDto => ({
     ...t,
@@ -752,14 +752,14 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     const now = Date.now()
     if (!force && treeState && (!treeState.settled || now - treeState.at < TREE_TTL_MS)) return treeState.promise
     await ensureScope()
-    const entry: { at: number; promise: Promise<TreeDto>; settled: boolean } = {
+    const entry: NonNullable<typeof treeState> = {
       at: Date.now(),
       promise: loadTree(),
       settled: false,
     }
     treeState = entry
     entry.promise.then(
-      () => { entry.settled = true },
+      (tree) => { entry.settled = true; entry.tree = tree },
       () => { if (treeState === entry) treeState = null }, // 失败不缓存
     )
     return entry.promise
@@ -1204,7 +1204,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
             clearTimeout(timer)
             timer = setTimeout(abort, 30_000)
             options?.onProgress?.(received, total)
-          })
+          }, options?.onProgress && treeState?.tree?.files.find((f) => f.path === norm)?.size)
           return new Uint8Array(await body.arrayBuffer())
         }
         if (r.status === 410 && w.v === vid()) {

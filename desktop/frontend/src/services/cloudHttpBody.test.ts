@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createCloudHttp } from '../../../../web/src/amadeus/cloudHttp'
+import { createCloudHttp, trackCloudDownload } from '../../../../web/src/amadeus/cloudHttp'
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 const http = (signal?: AbortSignal) => createCloudHttp({ apiBase: 'https://test/api', getToken: () => 'token', clientId: 'test', onUnauthorized: vi.fn(), signal })
 function stalled() {
@@ -55,6 +55,20 @@ it('reports bytes from a streaming file and uses an unknown total for encoded re
     const total = encoding === 'identity' ? bytes.length : null
     expect(progress.mock.calls).toEqual([[0, total], [5, total], [bytes.length, total]])
   }
+})
+
+it('takes the total from the file list when another origin hides the encoding, and drops it once it is exceeded', async () => {
+  const chunks = [new Uint8Array(4), new Uint8Array(6)]
+  const run = async (knownSize?: number) => {
+    const response = new Response(new ReadableStream({ start(c) { chunks.forEach((x) => c.enqueue(x)); c.close() } }), { headers: { 'Content-Length': '10' } })
+    Object.defineProperty(response, 'type', { value: 'cors' })
+    const progress = vi.fn()
+    expect((await trackCloudDownload(response, new AbortController().signal, progress, knownSize).arrayBuffer()).byteLength).toBe(10)
+    return progress.mock.calls
+  }
+  expect(await run()).toEqual([[0, null], [4, null], [10, null]])
+  expect(await run(10)).toEqual([[0, 10], [4, 10], [10, 10]])
+  expect(await run(5)).toEqual([[0, 5], [4, 5], [10, null]])
 })
 
 it('cancels an individual view read after headers without invalidating the account', async () => {

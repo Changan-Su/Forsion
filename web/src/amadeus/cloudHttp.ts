@@ -67,12 +67,15 @@ const formTimeoutMs = (form: FormData): number => {
   return 120_000 + Math.ceil(bytes / 256)
 }
 
-/** Fetch exposes decoded bytes. Only compare them to Content-Length when the encoding is known. */
-export function trackCloudDownload(response: Response, signal: AbortSignal, onProgress: NonNullable<CloudReadOptions['onProgress']>): Response {
+/** Fetch exposes decoded bytes, so Content-Length is a usable total only when the encoding is known. The web page and the
+ *  phone app call the API from another origin, where the browser hides Content-Encoding: there the total comes from
+ *  `knownSize`, the size the vault's file list gives. A file that turns out larger than that drops back to "unknown". */
+export function trackCloudDownload(response: Response, signal: AbortSignal, onProgress: NonNullable<CloudReadOptions['onProgress']>, knownSize?: number): Response {
   const length = Number(response.headers.get('Content-Length'))
   const encoding = response.headers.get('Content-Encoding')?.trim().toLowerCase()
   const identity = encoding === 'identity' || (!encoding && response.type !== 'cors')
-  let total = identity && Number.isSafeInteger(length) && length > 0 ? length : null
+  const usable = (n: number | undefined): n is number => Number.isSafeInteger(n) && n! > 0
+  let total = identity && usable(length) ? length : usable(knownSize) ? knownSize : null
   let received = 0
   onProgress(received, total)
   if (!response.body) return response

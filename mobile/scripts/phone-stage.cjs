@@ -577,13 +577,12 @@ const SCENES = {
     await page.route(runPath, dispatch)
     try {
       if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
-      await stage.space(page, 'home')
-      const home = page.locator('.mb-view[data-view="homepage"]')
-      await home.locator('.hp-pill').tap()
-      const contents = 'First message of this conversation.'
-      await home.locator('.t2c-ta').fill(contents)
-      await home.locator('.t2c-send').filter({ visible: true }).tap()
+      await stage.space(page, 'tangu')
+      await page.locator(`${LIST} [data-act="list-fab"], ${LIST} [data-act="new-chat"]`).first().tap()
       const chat = page.locator(CHAT).filter({ visible: true })
+      const contents = 'First message of this conversation.'
+      await chat.locator('.t2c-ta').fill(contents)
+      await chat.locator('.t2c-send').filter({ visible: true }).tap()
       const input = chat.locator('.t2c-ta')
       await chat.locator('button[aria-busy="true"]').waitFor({ timeout: 5000 })
       await page.waitForTimeout(300)
@@ -594,7 +593,7 @@ const SCENES = {
       finish()
       await chat.getByTitle('First message temporarily unavailable').waitFor({ timeout: 4500 })
       return [
-        ['the new session carries the pending state and draft from Home', moved === contents && posted === 1, `requests: ${posted}`],
+        ['the new session carries the pending state and the message being sent', moved === contents && posted === 1, `requests: ${posted}`],
         ['failure is actionable and the draft typed in the new session is preserved',
           await input.inputValue() === 'A draft for the next turn.' && await chat.locator('button[aria-busy="true"]').count() === 0, ''],
       ]
