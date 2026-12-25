@@ -19,6 +19,7 @@
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		F05C20012F00000100000001 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F05C20022F00000100000001 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F05C30012F00000100000001 /* RunActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F05C30022F00000100000001 /* RunActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -28,6 +29,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = F05C20042F00000100000001;
 			remoteInfo = ShareExtension;
+		};
+		F05C30032F00000100000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F05C30042F00000100000001;
+			remoteInfo = RunActivity;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -39,6 +47,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				F05C20012F00000100000001 /* ShareExtension.appex in Embed Foundation Extensions */,
+				F05C30012F00000100000001 /* RunActivity.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -60,6 +69,7 @@
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
 		F05C20022F00000100000001 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F05C30022F00000100000001 /* RunActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RunActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		F05C20062F00000100000001 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -71,12 +81,20 @@
 			);
 			target = F05C20042F00000100000001 /* ShareExtension */;
 		};
+		F05C30072F00000100000001 /* Exceptions for "RunActivity" folder in "RunActivity" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = F05C30042F00000100000001 /* RunActivity */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		F05C13012F00000100000001 /* Native */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Native; sourceTree = "<group>"; };
 		F05C20082F00000100000001 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Shared; sourceTree = "<group>"; };
 		F05C20092F00000100000001 /* ShareExtension */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (F05C20072F00000100000001 /* Exceptions for "ShareExtension" folder in "ShareExtension" target */, ); explicitFileTypes = {}; explicitFolders = (); path = ShareExtension; sourceTree = "<group>"; };
+		F05C30092F00000100000001 /* RunActivity */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (F05C30072F00000100000001 /* Exceptions for "RunActivity" folder in "RunActivity" target */, ); explicitFileTypes = {}; explicitFolders = (); path = RunActivity; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -95,6 +113,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F05C30102F00000100000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -105,6 +130,7 @@
 				504EC3061FED79650016851F /* App */,
 				F05C20082F00000100000001 /* Shared */,
 				F05C20092F00000100000001 /* ShareExtension */,
+				F05C30092F00000100000001 /* RunActivity */,
 				504EC3051FED79650016851F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -114,6 +140,7 @@
 			children = (
 				504EC3041FED79650016851F /* App.app */,
 				F05C20022F00000100000001 /* ShareExtension.appex */,
+				F05C30022F00000100000001 /* RunActivity.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -154,6 +181,7 @@
 			);
 			dependencies = (
 				F05C20132F00000100000001 /* PBXTargetDependency */,
+				F05C30132F00000100000001 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				F05C13012F00000100000001 /* Native */,
@@ -188,6 +216,27 @@
 			productReference = F05C20022F00000100000001 /* ShareExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		F05C30042F00000100000001 /* RunActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F05C30142F00000100000001 /* Build configuration list for PBXNativeTarget "RunActivity" */;
+			buildPhases = (
+				F05C30122F00000100000001 /* Sources */,
+				F05C30102F00000100000001 /* Frameworks */,
+				F05C30112F00000100000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				F05C20082F00000100000001 /* Shared */,
+				F05C30092F00000100000001 /* RunActivity */,
+			);
+			name = RunActivity;
+			productName = RunActivity;
+			productReference = F05C30022F00000100000001 /* RunActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -203,6 +252,9 @@
 						ProvisioningStyle = Automatic;
 					};
 					F05C20042F00000100000001 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+					F05C30042F00000100000001 = {
 						CreatedOnToolsVersion = 27.2;
 					};
 				};
@@ -226,6 +278,7 @@
 			targets = (
 				504EC3031FED79650016851F /* App */,
 				F05C20042F00000100000001 /* ShareExtension */,
+				F05C30042F00000100000001 /* RunActivity */,
 			);
 		};
 /* End PBXProject section */
@@ -252,6 +305,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F05C30112F00000100000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -272,6 +332,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F05C30122F00000100000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -279,6 +346,11 @@
 			isa = PBXTargetDependency;
 			target = F05C20042F00000100000001 /* ShareExtension */;
 			targetProxy = F05C20032F00000100000001 /* PBXContainerItemProxy */;
+		};
+		F05C30132F00000100000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F05C30042F00000100000001 /* RunActivity */;
+			targetProxy = F05C30032F00000100000001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -483,6 +555,29 @@
 			};
 			name = Debug;
 		};
+		F05C30152F00000100000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = RunActivity/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.forsion.tangu.RunActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		F05C20162F00000100000001 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -499,6 +594,29 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.forsion.tangu.ShareExtension;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		F05C30162F00000100000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = RunActivity/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.forsion.tangu.RunActivity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
@@ -533,6 +651,15 @@
 			buildConfigurations = (
 				F05C20152F00000100000001 /* Debug */,
 				F05C20162F00000100000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F05C30142F00000100000001 /* Build configuration list for PBXNativeTarget "RunActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F05C30152F00000100000001 /* Debug */,
+				F05C30162F00000100000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

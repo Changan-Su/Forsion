@@ -13,6 +13,7 @@ class MainViewController: CAPBridgeViewController {
         let plugins: [CAPPlugin] = [
             NativeBackPlugin(),
             ShareInboxPlugin(),
+            LiveIslandPlugin(),
             UnitPlugin(),
             DownloadsPlugin(),
             MarketDownloadPlugin(),
