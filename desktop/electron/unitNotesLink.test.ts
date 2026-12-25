@@ -167,22 +167,21 @@ describe('connecting', () => {
 })
 
 describe('the first sync', () => {
-  it('keeps both copies of every waiting file, then stops deciding for the owner', async () => {
+  it('keeps both copies of every waiting file of the own notes, then stops deciding for the owner', async () => {
     seen().engines = [own({ held: [{ path: 'a.md' }, { path: 'b.md' }] }), own({ shareKey: 's1', held: [{ path: 'c.md' }] })]
     const runtime = await boot()
     await runtime.notes!.connect()
-    expect(await until(() => seen().resolved.length === 2)).toBe(true)
-    expect(seen().resolved).toEqual([
-      { binding: null, shareKey: null, paths: ['a.md', 'b.md'], choice: 'both' },
-      { binding: null, shareKey: 's1', paths: ['c.md'], choice: 'both' },
-    ])
+    const chosen = [{ binding: null, shareKey: null, paths: ['a.md', 'b.md'], choice: 'both' }]
+    expect(await until(() => seen().resolved.length === 1)).toBe(true)
+    expect(seen().resolved).toEqual(chosen)
     expect(await runtime.notes!.status()).toMatchObject({ merging: true })
-    seen().engines = [own()]
+    // A conflict in a vault someone shared neither gets decided here nor holds up the end of the first sync.
+    seen().engines = [own(), own({ shareKey: 's1', held: [{ path: 'c.md' }] })]
     expect(await until(async () => !JSON.parse(await readFile(marker, 'utf8')).merging)).toBe(true)
     expect(await runtime.notes!.status()).toEqual({ state: 'connected' })
     seen().engines = [own({ held: [{ path: 'later.md' }] })]
     await new Promise((r) => setTimeout(r, 1500))
-    expect(seen().resolved).toHaveLength(2)
+    expect(seen().resolved).toEqual(chosen)
   }, 15_000)
   it('does not take a refused listing or an unfinished round for a finished one', async () => {
     seen().engines = [own({ skipped: [{ path: '(op)' }] })]

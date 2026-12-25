@@ -148,15 +148,14 @@ export function createNotesLink(o: {
   const mergeTick = async () => {
     const link = read()
     if (o.closed() || link?.state !== 'connected' || !link.saved?.merging) { stopMerge(); return }
-    const all = await engines(), own = all.find((e) => !e.binding && !e.shareKey)
-    const waiting = all.filter((e) => e.held?.length && e.state === 'idle' && !e.pending)
-    if (waiting.length) {
-      await retry(async () => {
-        for (const e of waiting) await o.invoke('amadeus:sync:resolve-held', { binding: e.binding ?? null, shareKey: e.shareKey ?? null, paths: e.held!.map((h) => h.path), choice: 'both' })
-      })
+    // Only the account's own notes: the dialog says nothing about vaults others share, so conflicts there keep waiting.
+    const own = (await engines()).find((e) => !e.binding && !e.shareKey)
+    if (own?.state !== 'idle' || own.pending) return
+    if (own.held?.length) {
+      await retry(() => o.invoke('amadeus:sync:resolve-held', { binding: null, shareKey: null, paths: own.held!.map((h) => h.path), choice: 'both' }))
       return
     }
-    if (own?.state !== 'idle' || own.pending || !own.lastRound?.completed || all.some((e) => e.held?.length)) return
+    if (!own.lastRound?.completed) return
     // A round whose listing request was refused also ends as idle; only this entry tells it apart from a finished one.
     if (own.skipped?.some((s) => s.path === '(op)')) { await retry(() => o.invoke('amadeus:sync:now')); return }
     // The binding may have changed while the engines were being asked.
