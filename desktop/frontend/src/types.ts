@@ -1153,7 +1153,7 @@ declare global {
       revealHostPath?(p: string): Promise<{ ok: boolean }>
       /** 设备页(unitShim):经 /unit/hostfile/download 下载对方电脑上的原文件并存下(P1-DL)。桌面没有(桌面用 revealHostPath)。 */
       downloadHostFile?(path: string, name: string): Promise<void>
-      startHostDrag?(filePath: string): void
+      startHostDrag?(filePath: string | Promise<string | null>): void
       /** 拖 OS 文件/文件夹进 host 工作区目录 → 复制。 */
       copyHostFiles?(srcPaths: string[], destDir: string): Promise<{ copied: number }>
       /** 复合笔记(X.md + X.fd)成对复制:整套共用一个可用 stem(逐件复制会把两半拆散)。 */
@@ -1394,8 +1394,7 @@ declare global {
       pluginFiles?: {
         stat(paths: string[]): Promise<import('../../shared/pluginFiles').HostFileInfo[]>
         thumbnail(path: string, size?: number): Promise<string | null>
-        dragPrepare(what: import('../../shared/pluginFiles').DragRequest): Promise<import('../../shared/pluginFiles').DragPrepared>
-        dragBegin(ready: number): Promise<import('../../shared/pluginFiles').DragReply>
+        startDrag(what: import('../../shared/pluginFiles').DragRequest): Promise<import('../../shared/pluginFiles').DragReply>
       }
       /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts;只有主窗用得上)。 */
       desktopWindow?: {
