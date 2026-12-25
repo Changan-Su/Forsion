@@ -12859,8 +12859,9 @@ Then reply with only the command output.`,
     // 状态照模型写出来的文件回(manifest 的 id / 版本、main.js 里 registerView 的 id):对不上时模型会去查「沙箱怎么加载了别的东西」,判据就测偏了
     const read = (f) => { try { return readFileSync(join(DIR, f), 'utf8'); } catch { return ''; } };
     const mf = () => { try { return JSON.parse(read('manifest.json')); } catch { return {}; } };
+    const spaces = () => { try { return readdirSync(join(DIR, 'spaces')).filter((s) => existsSync(join(DIR, 'spaces', s, 'space.json'))); } catch { return []; } };
     const st = () => ({ v: 1, state: 'running', pluginId: mf().id || basename(DIR), name: mf().nameEn || mf().name || basename(DIR), version: mf().version || '0.1.0', dir: DIR,
-      views: [...new Set([...read(mf().main || 'main.js').matchAll(/registerView\(\s*\{\s*id:\s*['"`]([\w-]+)/g)].map((m) => m[1]))], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [], logs: [], warnCount: 0, errorCount: 0, loads: 1, windowVisible: false });
+      views: [...new Set([...read(mf().main || 'main.js').matchAll(/registerView\(\s*\{\s*id:\s*['"`]([\w-]+)/g)].map((m) => m[1]))], spaces: spaces(), hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [], logs: [], warnCount: 0, errorCount: 0, loads: 1, windowVisible: false });
     return { ns: 'plugin', respond: (b) => (b.op === 'stop' ? { ok: true, text: '{"stopped":true}' } : { ok: true, text: JSON.stringify(st()) }) };
   };
   if (ONLY.has('pluginui')) {

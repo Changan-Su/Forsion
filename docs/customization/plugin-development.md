@@ -203,6 +203,7 @@ Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚
 - 不挡输入：动到一半，按键和点击照常生效，不等动画放完。
 - 只有刚发生的那一处动。点一行打勾，动的是这一行，不是整页。
 - 只动透明度、`translate`、`scale` 和颜色，不动宽高和边距。想让自定义属性本身渐变（数字滚动、底色浓度），先用 `@property` 登记它的类型。
+- 同一个元素上的两条动画别写同一个属性：后一条会整个盖掉前一条，不会叠加。进场还没放完就要晃动时，进场写 `translate`，晃动写 `transform`，并把两条列在同一个 `animation` 里。
 - 不做动画强弱、开关之类的设置项。动画风格由用户在 Forsion 的外观设置里选，插件不读也不写 `<html>` 上的 `data-motion-theme`、`data-motion-fade`。
 
 ### 两个容易踩的坑
@@ -265,7 +266,7 @@ if (was && word && !calm()) {
 答错时晃一下、声音播放时图标闪动：
 
 ```css
-@keyframes pk-shake { 25% { translate: -4px 0; } 75% { translate: 4px 0; } }
+@keyframes pk-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 .pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* 只在答完后的那次重画写上 */
 @keyframes pk-pulse { 50% { opacity: 0.3; } }
 .pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* 放完、出错或换页时去掉这个属性 */
@@ -273,7 +274,8 @@ if (was && word && !calm()) {
 
 ### 交付前自己过一遍
 
-- 上面表里的时刻，你的界面有哪几个，每个都动了吗？
+- 把每个会改变画面的操作过一遍：上一页、下一页、筛选、打勾、删除、数据到了。例子里的 `just` 就是记这个的，哪个操作没记，哪个操作就还是直接换。
+- `check-plugin.mjs --style` 只看代码里有没有动画，看不出漏了哪一处，不能代替这一步。
 - 改一处小东西（打勾、改名），别的行有没有跟着又动一遍？
 - 在设置 → 外观打开「只淡入淡出」，翻页时内容是不是马上就在？
 - 连着快速点「下一页」，会不会卡住或丢掉一次？

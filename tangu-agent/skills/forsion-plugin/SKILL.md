@@ -168,7 +168,7 @@ People have to see what changed. Build motion into the first version without bei
 - **Host first**: `data-motion="enter"` / `"collapse"` / `"chevron"` and `ctx.ui` parts. Your own keyframes only for the rest: `--duration-*` and `--ease-*`, at most 250ms with delays, never blocking input, no motion setting.
 - **Redrawing with `innerHTML`**: a `transition` on a replaced node never runs. Keep that node (progress bar), or use keyframes put only on what just happened, so a redraw replays nothing.
 - **Reduced motion**: the host cuts durations, not delays. When `ctx.app.motion?.().reduce`, attach no staggered animation.
-- **Before handing over**: go through the moments above, check that each one your view has moves, and that ticking one row moves no other row.
+- **Before handing over**: go through every handler that changes what is shown (previous, next, filter, tick, data arriving): each has its motion, and ticking one row moves no other. `--style` only sees whether there is any motion at all.
 
 ### 样式契约:能依赖的宿主类名与 token(2026-10-26 起)
 

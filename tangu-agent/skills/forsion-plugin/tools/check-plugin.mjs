@@ -612,6 +612,6 @@ if (argv.includes('--style')) {
   say();
   say('Motion: whether the views this plugin draws show what just changed. Report only: does not change the result.');
   if (still) say(`  - ${still.what} (${still.at}) → ${still.use}`);
-  else ok('nothing to report');
+  else say('  no note. This only looks for any motion at all: whether every change moves is yours to check (references/motion.md, "Before handing over").');
 }
 await finish();

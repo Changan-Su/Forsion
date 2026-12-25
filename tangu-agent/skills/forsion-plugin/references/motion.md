@@ -26,6 +26,7 @@ The host attributes are described in [host-ui-mounts.md](host-ui-mounts.md), "Mo
 - Never block input while something moves. A new action starts its own motion at once.
 - Only what just happened moves. Ticking a row moves that row, not the page.
 - Animate opacity, `translate`, `scale`, colour. Not width, height, margins. A custom property animates only after `@property` registers its type (rolling numbers, tints).
+- Two animations on one element must not write the same property: the later one replaces the earlier one. Entrance on `translate`, shake on `transform`, both listed in one `animation` if they can overlap.
 - No setting for motion strength or on / off: the user picks that in Settings › Appearance. Don't read or write `data-motion-theme` / `data-motion-fade` on `<html>`; `ctx.app.motion?.()` tells you what you need.
 
 ## Two traps
@@ -88,7 +89,7 @@ if (was && word && !calm()) {
 A wrong answer, and an icon while sound plays:
 
 ```css
-@keyframes pk-shake { 25% { translate: -4px 0; } 75% { translate: 4px 0; } }
+@keyframes pk-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 .pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* set it only on the redraw right after the answer */
 @keyframes pk-pulse { 50% { opacity: 0.3; } }
 .pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* remove the attribute when it ends, fails or the view changes */
@@ -96,7 +97,8 @@ A wrong answer, and an icon while sound plays:
 
 ## Before handing over
 
-- Which moments in the table does the view have? Does each of them move?
+- Go through every handler that changes what is shown: previous, next, filter, tick, delete, data arriving. Each one records what has just happened before it redraws (`just` in the example). A handler that doesn't still swaps the content at once, however good the other motion is.
+- `check-plugin.mjs --style` only sees whether there is any motion in the code, not which moment is missing. Don't report motion as done because of it.
 - Change one small thing (tick, rename): does any other row move?
 - With "Fade only" on, is the next page there at once?
 - Click "Next page" quickly: does it stall or lose a click?

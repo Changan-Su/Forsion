@@ -214,6 +214,7 @@ The host animates `data-motion="enter"`, `data-motion="collapse"`, `data-motion=
 - Never block input: keys and clicks work while something is still moving; don't wait for an animation to finish.
 - Only the thing that just happened moves. Ticking a row moves that row, not the page.
 - Animate opacity, `translate`, `scale` and colour, not width, height or margins. To animate a custom property itself (a rolling number, the strength of a tint), register its type with `@property` first.
+- Two animations on one element must not write the same property: the later one replaces the earlier one, they don't add up. For a shake that can start while the row is still arriving, let the entrance use `translate` and the shake `transform`, and list both in one `animation`.
 - No settings for motion strength or for turning motion off. The user picks the motion style in Forsion's appearance settings; a plugin neither reads nor writes `data-motion-theme` and `data-motion-fade` on `<html>`.
 
 ### Two common traps
@@ -276,7 +277,7 @@ if (was && word && !calm()) {
 A shake for a wrong answer, and an icon that pulses while sound plays:
 
 ```css
-@keyframes pk-shake { 25% { translate: -4px 0; } 75% { translate: 4px 0; } }
+@keyframes pk-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 .pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* set it only on the redraw right after the answer */
 @keyframes pk-pulse { 50% { opacity: 0.3; } }
 .pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* remove the attribute when it ends, fails or the page changes */
@@ -284,7 +285,8 @@ A shake for a wrong answer, and an icon that pulses while sound plays:
 
 ### Before you ship
 
-- Which moments in the table does your view have, and does each of them move?
+- Go through every action that changes what is shown: previous, next, filter, tick, delete, data arriving. That is what `just` records in the example; an action that doesn't set it still swaps the content at once.
+- `check-plugin.mjs --style` only sees whether there is any motion in the code, not which moment is missing. It doesn't replace this step.
 - Change one small thing (tick a row, rename it): do other rows move again?
 - Turn on "Fade only" in Settings › Appearance: is the content there at once when you turn the page?
 - Click "Next page" quickly several times: does it stall or lose a click?
