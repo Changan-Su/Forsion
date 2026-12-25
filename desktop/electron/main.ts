@@ -377,11 +377,16 @@ const orgLock = LOCAL_UNIT?.marker.org ? createOrgLockGuard({
     quitGuards.pass()
     syncGatePassed = true
     isQuitting = true
-    app.quit()
+    // 先收起窗口:笔记收起时就把没存的字写盘;停引擎要几秒,窗口还开着的话,这期间接着打的字存不下来
+    void hideWindows(mainWindow).catch(() => {}).then(() => { setTimeout(() => app.quit(), 500) })
   },
   log: (m) => console.log(m),
 }) : null
 if (orgLock) app.on('browser-window-focus', () => { if (orgLockLive) void orgLock.check(10 * 60_000) })
+function seedMainLocale(): void {
+  initMainLocale({ systemLanguages: () => app.getPreferredSystemLanguages() })
+  uiLocale.seed()
+}
 /** true = 锁着,锁定窗口已经打开(或收着启动的已经退出),正常的启动不要往下走。 */
 async function orgLockGate(): Promise<boolean> {
   if (!orgLock || !LOCAL_UNIT?.marker.org) return false
@@ -394,8 +399,7 @@ async function orgLockGate(): Promise<boolean> {
   // 正常那套退出收尾不能跑:窗口清单等状态还没读进来,存一遍就把上次的盖成空的
   app.removeAllListeners('before-quit')
   app.removeAllListeners('second-instance')
-  initMainLocale({ systemLanguages: () => app.getPreferredSystemLanguages() })
-  uiLocale.seed()
+  seedMainLocale()
   const { marker, paths, id } = LOCAL_UNIT
   const lockWindow = openOrgLockWindow({
     dirname: __dirname, rendererUrl: process.env.ELECTRON_RENDERER_URL, title: marker.name,
@@ -4358,8 +4362,7 @@ app.whenReady().then(async () => {
   await loadTanguEnvFile() // 先于一切 loadConfig(其 env 兜底读 TANGU_CLOUD_URL/TANGU_BACKEND_URL)
   await migrateCloudTokenToAuthJson() // config.json cloud.token(历史第二真源)并入 auth.json;须在首次 ensureBackend 前
   // P1-K5:主进程文案(mt)的系统语言来源(界面语言之后由渲染层经 ui:locale 报上来,P1-KF)。托盘、对话框都在这之后才建。
-  initMainLocale({ systemLanguages: () => app.getPreferredSystemLanguages() })
-  uiLocale.seed() // P1-KF:窗口载入前(托盘、启动期的通知 / 对话框)先用上次渲染层报来的界面语言;首次运行才回落系统语言
+  seedMainLocale() // P1-KF:窗口载入前(托盘、启动期的通知 / 对话框)先用上次渲染层报来的界面语言;首次运行才回落系统语言
   // P1-K5:设备凭据(配对 / external token)迁出明文 shell 配置、进 safeStorage。必须是 configQueue 的第一个使用者:
   // loadConfig 要等它(external token 从这里解密),排在它前面的队列任务若调 loadConfig 就会互等。
   await deviceSecrets.init({ readShell: readShellConfig as () => Promise<Record<string, any>>, writeShell: (s) => writePrivateJson(configPath(), s), queue: configQueue })
