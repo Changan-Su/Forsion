@@ -56,6 +56,7 @@ async function main() {
       const box = await win.locator('.amx-book-page:not([data-under]) .excalidraw canvas.interactive').first().boundingBox()
       await win.locator('.amx-book-page:not([data-under]) .excalidraw').first().focus()
       await win.keyboard.press('p')
+      await win.waitForTimeout(150) // 按键和落笔之间没有间隔时,落笔那一下工具还没换过来
       const [x, top] = [box.x + box.width / 2 - 100, box.y + y]
       await win.mouse.move(x, top)
       await win.mouse.down()
