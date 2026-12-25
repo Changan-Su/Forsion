@@ -394,7 +394,11 @@ async function probes(p, pts) {
   // 页数是手动控的:前后各加一页,凑出「上中下」三页来验几何与缝隙
   await setBoard(p, { gridH: 0, gridV: 0, paper: 'A4', landscape: false, flow: 'v', pageFirst: -1, pageLast: 1 })
   await p.waitForTimeout(600)
-  await zoomOut(p, box) // 不缩小的话页比视口高得多,缝隙落在视口外量不到
+  // 缩到底是一整页,缝隙在视口外量不到:再把第一条缝滚到画面中间
+  await zoomOut(p, box)
+  const [top] = await layers()
+  await p.mouse.wheel(0, top.y + top.h - (box.y + box.h / 2))
+  await p.waitForTimeout(450)
   const vlay = await layers()
   const zoomOf = vlay.length ? vlay[0].h / 1123 : 0
   check('L10 竖排:页上下相接、各页等宽同列、缝隙 = PAGE_GAP',

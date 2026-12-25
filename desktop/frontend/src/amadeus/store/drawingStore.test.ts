@@ -282,3 +282,37 @@ describe('drawingStore account-owned caches', () => {
     expect((store.getState().seedFor(REF) as any).elements.map((e: any) => e.id)).toEqual(['R'])
   })
 })
+
+describe('release:把翻远了的页从内存里放掉', () => {
+  it('写完了才放;放掉后再载入会重新读盘', async () => {
+    const store = await freshStore()
+    await store.getState().load(REF, REF)
+    store.getState().save(REF, SCENE2)
+    store.getState().release(REF)
+    expect(store.getState().entries[REF]?.status).toBe('ok') // 还没落盘
+    await store.getState().flush(REF)
+    store.getState().release(REF)
+    expect(store.getState().entries).toEqual({})
+    readDrawing.mockClear()
+    await store.getState().load(REF, REF)
+    expect(readDrawing).toHaveBeenCalledTimes(1)
+  })
+
+  it('还开着、或有笔记嵌着它时不放', async () => {
+    const store = await freshStore()
+    await store.getState().load(REF, REF)
+    const [one, two] = [mod.holdDrawing(REF), mod.holdDrawing(REF)] // 两块画布都挂着,引擎还没装好
+    one()
+    store.getState().release(REF)
+    expect(store.getState().entries[REF]).toBeTruthy()
+    two()
+    const off = mod.registerDrawingApplier(REF, () => {})
+    store.getState().release(REF)
+    expect(store.getState().entries[REF]).toBeTruthy()
+    off()
+    await store.getState().load('笔记/a.md', '未命名白板.excalidraw')
+    store.getState().release(REF)
+    expect(store.getState().entries['未命名白板.excalidraw']?.status).toBe('ok')
+    expect(store.getState().entries[REF]?.status).toBe('ok')
+  })
+})

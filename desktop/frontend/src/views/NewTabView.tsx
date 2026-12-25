@@ -19,7 +19,7 @@ import { useRecentViews, type RecentView } from '../recentViews'
 import { openRecent } from './openRecent'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import { usePageStore } from '@amadeus/store/pageStore'
-import { openNote, createDrawing, createDashboard } from '../amadeusNav'
+import { openNote, createDrawing, createDashboard, createNotebook } from '../amadeusNav'
 import { openDailyNote } from '../amadeusTemplates'
 import { ensureAmadeusReady } from '../amadeusPlugins'
 import { openNewChat } from '../sessionNav'
@@ -104,6 +104,7 @@ export function NewTabView({ leaf }: ViewProps) {
     { key: 'new-note', icon: plus, label: t('newtab.newNote'), run: newNote, show: amadeusOn && !!vaultRoot },
     { key: 'daily', icon: plus, label: t('newtab.today'), run: () => { void openDailyNote() }, show: amadeusOn && !!vaultRoot },
     { key: 'new-drawing', icon: plus, label: t('newtab.newDrawing'), run: () => { void createDrawing('') }, show: amadeusOn && !!vaultRoot },
+    { key: 'new-notebook', icon: plus, label: t('amadeus.new.notebook'), run: () => { void createNotebook('') }, show: amadeusOn && !!vaultRoot },
     { key: 'new-dashboard', icon: plus, label: t('newtab.newDashboard'), run: () => { void createDashboard('') }, show: amadeusOn && !!vaultRoot },
     ...pluginCreators.map((o): Item => ({
       key: `creator:${o.pluginId}:${o.item.id}`,

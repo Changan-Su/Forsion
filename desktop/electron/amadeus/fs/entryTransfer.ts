@@ -93,7 +93,7 @@ export async function transferEntry(
   if (tree && (fold(dest) + '/').startsWith(fold(tree) + '/')) throw Error('Recursive destination')
   if (info.stamp !== request.stamp || !(await check(dest)).isDirectory()) throw Error('Entry changed')
   const name = path.posix.basename(source)
-  const ext = folder ? '' : name.match(/\.(?:dashboard|excalidraw|mindmap)\.md$/i)?.[0] ?? path.posix.extname(name)
+  const ext = folder ? '' : name.match(/\.(?:dashboard|excalidraw|notebook|mindmap)\.md$/i)?.[0] ?? path.posix.extname(name)
   const prefix = dest ? dest + '/' : ''
   let to = prefix + name
   if (mode === 'cut' && source === to) throw Error('Already here')

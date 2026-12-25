@@ -34,6 +34,7 @@ const SOLID_BY_DESIGN: Record<string, { file: string; why: string }> = {
   '.startup-appearance-preview': { file: 'desktop/frontend/src/components/startupAppearance.css', why: '外观预览缩略图' },
   '.appearance-import': { file: 'desktop/frontend/src/components/startupAppearance.css', why: '外观导入卡,在设置纸面上' },
   '.mp-panel': { file: 'desktop/frontend/src/styles/motionTheme.css', why: '动效主题的预览模型,不是真浮层' },
+  '.amx-pages': { file: 'desktop/frontend/src/amadeus-host.css', why: '笔记本的页面总览,手机 / 平板上盖满整页的一屏,半透会透出底下那一页的字' },
   // 要和动画 / 液滴同色
   '.mini-card-popover': { file: 'lcl/engine/miniCard.css', why: '开合走液滴,真面板接手时必须与液滴同色(11-05)' },
   '.mini-card-notice': { file: 'lcl/engine/miniCard.css', why: 'Mini 卡片里的提示条,同上' },
