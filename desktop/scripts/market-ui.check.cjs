@@ -352,6 +352,9 @@ async function main() {
     await page.locator('.mk-list-row').first().waitFor({ state: 'visible' })
 
     const search = page.locator('.mk-search input')
+    await search.fill('敲公式太慢')
+    const everyday = await page.locator('.mk-card-title', { hasText: 'LaTeX Suite' }).waitFor({ timeout: 3000 }).then(() => page.locator('.mk-grid .mk-card').count(), () => 0)
+    check('日常说法也搜得到(条目里没有这几个字)', everyday === 1, String(everyday))
     await search.fill('LaTeX')
     await page.locator('.mk-card-title', { hasText: 'LaTeX Suite' }).waitFor()
     check('搜索会收敛到匹配商品', await page.locator('.mk-grid .mk-card').count() === 1)

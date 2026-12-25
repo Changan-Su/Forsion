@@ -2,6 +2,7 @@ import { LiveSkillCards, LiveSkillPreview, LiveSkillStatus, liveInstallError, us
 import type { SkillsShHit } from '../../../../tangu-agent/src/contracts/skillsSh'
 import { capabilityLabels } from './pluginCapabilityLabels'
 import { marketplaceCompatibility } from '../../../shared/marketplace'
+import { storeNeedScore, storeNeedsOf } from '../../../shared/storeNeeds'
 import { MarketRequirements, marketPlatform, requirementsText, useMarketVersion } from './MarketRequirements'
 import { MarketDiscussion, MarketVersions } from './MarketDiscussion'
 import { AddonCountChip, AddonSubscribe, AddonSubscribeDialog, canSubscribeHere, MarketAddons, MarketSubscriptions, useAccount, useAddonsLive, useMarketAddonsTab, type AddonStore } from './MarketAddons'
@@ -1231,6 +1232,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     automation: t('market.kind.automation'),
   }
 
+  /** 搜的是日常说法(「背单词」)时,对得上哪些用途;和对话里推荐插件用同一张表,全在本机。 */
+  const needs = useMemo(() => storeNeedsOf(query), [query])
   const matchesQuery = useCallback((c: MarketCard): boolean => {
     const needle = query.trim().toLocaleLowerCase()
     if (topic && topicOf(c) !== topic) return false
@@ -1240,16 +1243,17 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     const topicKey = c.storefront?.topic
     const label = topicKey && topics.includes(topicKey) ? t(topicKey === 'agents' ? 'market.tab.agents' : `market.browse.${topicKey}`) : ''
     return [c.id, c.name, shortCopy(c, locale), label, c.summary, c.description || '', c.author, c.installSlug, ...(c.tags || [])]
-      .some((value) => value.toLocaleLowerCase().includes(needle))
-  }, [query, tagFilter, compatibleOnly, appVersion, topic, locale, t])
+      .some((value) => value.toLocaleLowerCase().includes(needle)) || storeNeedScore(c, needs) >= 1
+  }, [query, needs, tagFilter, compatibleOnly, appVersion, topic, locale, t])
 
   const sortCards = useCallback((cards: MarketCard[]): MarketCard[] => {
     const copy = [...cards]
-    if (sort === 'recommended') return copy.sort((a, b) => rankOf(a) - rankOf(b) || b.downloads - a.downloads || a.id.localeCompare(b.id))
+    const typed = query.trim().toLocaleLowerCase(), named = (c: MarketCard) => Number(!!typed && c.name.toLocaleLowerCase().includes(typed)) // someone typing a name wants that one first
+    if (sort === 'recommended') return copy.sort((a, b) => named(b) - named(a) || storeNeedScore(b, needs) - storeNeedScore(a, needs) || rankOf(a) - rankOf(b) || b.downloads - a.downloads || a.id.localeCompare(b.id))
     if (sort === 'name') return copy.sort((a, b) => a.name.localeCompare(b.name))
     if (sort === 'latest') return copy.sort((a, b) => timeValue(b.updatedAt || b.createdAt) - timeValue(a.updatedAt || a.createdAt))
     return copy.sort((a, b) => b.downloads - a.downloads)
-  }, [sort])
+  }, [sort, needs, query])
 
   /** 从来源装的东西(出处记录):「已安装」页里和商店条目排在一起,带来源角标。 */
   const sourceInstalledCards = useMemo(() => sources.installs.map((r): MarketCard => ((sourceCat?.source.id === r.sourceId ? sourceCat.items : srcCats[r.sourceId]?.items ?? []).find((c) => c.id === r.cardId) as MarketCard | undefined)

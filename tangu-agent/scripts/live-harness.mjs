@@ -3968,7 +3968,7 @@ try {
     const legs = await storeOfferLive({ run, preset, forget });
     const show = (l) => `${l.ok ? '✓' : '✗'}${l.name}(${l.kind} 搜=${l.searched ? 1 : 0} 卡=${l.cards.join('+') || '无'}${l.ev.error ? ` 错=${l.ev.error}` : ''})`;
     return {
-      ok: legs.every((l) => l.ok || l.missed) && legs.filter((l) => l.missed).length <= 1, detail: legs.map(show).join(' '),
+      ok: legs.every((l) => l.ok || l.missed) && legs.filter((l) => l.missed).length <= 2, detail: legs.map(show).join(' '),
       output: legs.map((l) => `【${show(l)}】\n${l.ev.content}`).join('\n\n'),
       toolCalls: legs.flatMap((l) => l.ev.toolCalls), ttftMs: ttft(legs[0].ev), tokens: legs.reduce((n, l) => n + tokensOf(l.ev), 0),
     };

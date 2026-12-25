@@ -3,6 +3,7 @@ import { deps, isConfigured } from '../../seams/runtime.js';
 import { COLLECTED_SKILLS_SOURCE_ID, MARKETPLACE_LIVE_SKILLS_CAPABILITY, isForsionMarketplaceItem, marketplaceId, marketplaceItemsOf, marketplaceCompatibility, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL, type MarketplaceItem } from '../../shared/marketplace.js';
 import { installedStoreSlugs } from '../../plugins/installedStoreEntries.js';
 import { listingText } from '../../services/storeMatch.js';
+import { storeNeedScore, storeNeedsOf } from '../../contracts/storeNeeds.js';
 import { reserveOffer } from '../../services/storeOffers.js';
 import type { ToolContext } from '../toolTypes.js';
 import type { ToolProvider } from '../toolRegistry.js';
@@ -98,7 +99,9 @@ export const marketplaceProvider: ToolProvider = {
         const text = [item.id, original?.name, original?.author, original?.summary, original?.description, shortCopy(original, 'zh'), shortCopy(original, 'en'), source, ...item.tags].filter(value => typeof value === 'string').join(' ').toLowerCase(); // 带上 ID:chat 里详情工具要先 load_tools,模型常直接拿 ID 来搜
         return words.filter(word => text.includes(word)).length;
       };
-      const ranked = items.map(item => ({ item, hits: score(item) }))
+      // 日常说法(「背单词」)对得上用途的条目也算,抵一个半字面命中;下面判断「搜得弱不弱」只看字面命中,精简目录照附。
+      const needs = storeNeedsOf(query);
+      const ranked = items.map(item => ({ item, hits: score(item) + storeNeedScore(originals.get(item.id) ?? item, needs) * 1.5 }))
         .filter(({ item, hits }) => hits > 0 && (args.include_incompatible === true || compatibleWithClient(item, ctx.client)) && (!args.type || (args.type === 'plugin' ? ['plugin', 'amadeus-plugin'].includes(item.type) : item.type === args.type)) && tags.every(tag => item.tags.includes(tag)))
         // 命中数相同时 Forsion 自己的条目在前(没有 origin 的老服务端条目也算 Forsion 的),其余保持服务端顺序。
         .sort((a, b) => b.hits - a.hits || Number(!isForsionMarketplaceItem(a.item)) - Number(!isForsionMarketplaceItem(b.item))).map(({ item }) => item)
