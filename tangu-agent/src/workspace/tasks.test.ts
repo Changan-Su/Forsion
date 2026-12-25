@@ -746,6 +746,22 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     await until('done', () => last('a').state === 'done');
     expect(last('a').result).toMatchObject({ tests: 'passed', text: `All good\n\n- Tests passed: ${all}\n- Tests passed: ls a.txt` });
   });
+  it.each([
+    ['counts for the files it saw', 'true', 'passed'],
+    ['does not count for the version before', 'git checkout -q v.txt', 'not_run'],
+  ])('a test after an edit that keeps the size and the second of a file %s', async (_what, after, tests) => {
+    const { handle } = await begin('a', project);
+    // The version in the index, the edit and the index itself are all of one second, as when one command does it all. ctime cannot be set, so git leaves it out.
+    const then = 'touch -t 202601010000';
+    await handle.run!({ command: `git config core.trustctime false; echo 2 > v.txt; ${then} v.txt; git add v.txt; echo 3 > v.txt; ${then} v.txt .git/index` });
+    expect(await handle.run!({ command: 'grep 3 v.txt', test: true })).toContain('[Exit code 0]');
+    await handle.run!({ command: after });
+    const pushed = handle.push!({ branch: 'fix/a', message: 'm' });
+    await until('card', () => cards.length === 1);
+    cards[0].respond('reject');
+    await pushed;
+    expect(cards[0].card.change!.tests).toBe(tests);
+  });
   it('the last run of a command counts, and in a plain folder a failure outlives other commands until the files change', async () => {
     const { run, handle } = await begin('a', plain);
     await handle.run!({ command: 'test -f $TMPDIR/ready', test: true });

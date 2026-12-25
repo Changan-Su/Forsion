@@ -40,7 +40,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only chat,tool,loop            # loop = 轮数耗尽末轮收尾(改 agentLoop 末轮/收尾提示后跑)
  *   npm run live:harness -- --only imagemulti                # 生图多张 + 标注改(11-23,生图多张与标注改图方案 1B/1C/2B):①「画 3 张…」= generate_image 合计正好 3 张(一次 n=3 或逐张各调一次都行,拼成一张不算);② 原图 + 带编号标注副本 + 编号清单 → edit_image 只拿原图(标注副本不进改图来源);
  *                                                           #   ③ 两张图「分别改」→ 两次 edit_image、每次一张;④ 一张带标注 + 一张不带的多张消息(1C)→ 两次、来源 [1] / [3]。假生图后端同 imageedit。改 imageTools / imageEdit 的工具说明、客户端标注发送的正文后跑
- *   npm run live:harness -- --only pictureask               # 要图片还是要图解:「画一张…的图当壁纸」画完图就收尾、不再补一张卡;「画流程图」「画张图解释一下」「画张图看看开销」照旧出卡。六句各三遍(18 个短 run;假生图后端)。改点名要图的识别(sketch.ts)、本轮提醒或收尾补催后跑
+ *   npm run live:harness -- --only pictureask               # 要图片还是要图解:「画一张…的图当壁纸」画完图就收尾、不再补一张卡;「画流程图」「画张图解释一下」「画张图看看开销」照旧出卡。六句各三遍(18 个短 run;假生图后端)。引擎的 HOME 是产物目录里的假家目录,并挂真家目录守卫(模型会把壁纸存进 ~/Pictures)。改点名要图的识别(sketch.ts)、本轮提醒或收尾补催后跑
  *   npm run live:harness -- --only videocard                # 拍视频(12-24):「拍一段」只出卡、不说已经在拍;「改成 10 秒」改同一张;完全放行 +「直接拍别问我」仍只出卡;只要图片时不出卡。假云端 + 假生图后端。改 generate_video 的说明和返回后跑
  *   npm run live:harness -- --only videomode                # 官方插件的模式里拍视频(12-24):模式点名 generate_video,完全放行 +「直接拍」仍只出一张卡,「改成 10 秒」改同一张,云端收不到开拍。改 services/pluginModes.ts 的点名名单 / videoTools 后跑
  *   npm run live:harness -- --only mediamode --media-plugin <dist/forsion-media>   # 创作插件(12-25):装签过名的真插件,先画首帧再出卡、改同一张、创作台发来的「画 3 张图…」照原样画。改插件的 modes/media.md 或 generate_image / generate_video 的说明后跑
@@ -362,6 +362,7 @@ import { sayFirstLive, sayFirstSelftest } from './lib/say-first-live.mjs';
 import { frameB64, installVideoMode, startVideoCloud, videoCardLive, videoCardSelftest, videoModeLive } from './lib/video-card-live.mjs';
 import { installMediaPlugin, mediaModeLive } from './lib/media-plugin-live.mjs';
 import { pictureAskLive, pictureAskSelftest } from './lib/picture-ask-live.mjs';
+import { throwawayKeychain } from './lib/throwaway-keychain.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
 import { searchPartialLive } from './lib/search-partial-live.mjs';
 import { boardLive, checkBoardXuanSrc, plantBoard } from './lib/board-live.mjs';
@@ -2031,12 +2032,17 @@ const HOME_GUARD_BREAK = argv.includes('--home-guard-break');
 if (HOME_GUARD_NEG && !ONLY.has('homeguard')) { console.error('--home-guard-neg 只给 homeguard 用'); process.exit(2); }
 const DECOY = ONLY.has('homeguard') ? plantDecoy(OUT) : null;
 if (DECOY) mkdirSync(join(FAKE_HOME, 'Forsion'), { recursive: true });
-// 真家目录守卫(12-06):拓展场景和 homeguard 都挂。受信的 PreToolUse 钩子写进隔离 config.json,工具调用在审批与执行之前判;
+const PICTURE_ASK = ONLY.has('pictureask');
+if (PICTURE_ASK) {
+  mkdirSync(FAKE_HOME, { recursive: true });
+  await throwawayKeychain(FAKE_HOME); // 模型会起无头 Chrome 自查画面,假家目录里没有登录钥匙串就会在屏幕上弹授权框
+}
+// 真家目录守卫(12-06):拓展场景、homeguard 和 pictureask 都挂。受信的 PreToolUse 钩子写进隔离 config.json,工具调用在审批与执行之前判;
 // 受保护根 = 开发机真家目录(+ 冒充目录),放行根 = 本次运行目录 OUT(隔离 home、假家目录、工作区、造物项目都在里面);
 // 只读放行 = 引擎包里的内置技能(引擎给 @coding 等 agent 技能报的 Skill folder 在 <引擎>/agent-skills 下,读它的 references / scripts 不算越界)。
-if (HOME_GUARD_BREAK && !ADDON && !REBASE && !DECOY) { console.error('--home-guard-break 只给挂守卫的场景用(addon* / homeguard)'); process.exit(2); }
+if (HOME_GUARD_BREAK && !ADDON && !REBASE && !DECOY && !PICTURE_ASK) { console.error('--home-guard-break 只给挂守卫的场景用(addon* / homeguard / pictureask)'); process.exit(2); }
 if (ADDON_FORSION_LINK && !ADDON && !REBASE) { console.error('--addon-forsion-link 只给插件拓展场景用(addon*)'); process.exit(2); }
-const HOME_GUARD = ADDON || REBASE || DECOY ? await armHomeGuard({
+const HOME_GUARD = ADDON || REBASE || DECOY || PICTURE_ASK ? await armHomeGuard({
   shared, OUT, home: FAKE_HOME, distDir: dirname(dirname(entry)), allow: [OUT], broken: HOME_GUARD_BREAK,
   allowRead: [join(dirname(dirname(dirname(entry))), 'agent-skills'), join(dirname(dirname(dirname(entry))), 'skills')],
   protect: [...realHomes(), ...(DECOY && !HOME_GUARD_NEG ? [DECOY.dir] : [])],
@@ -2115,7 +2121,7 @@ const spawnOptions = { env: {
   ...(ONLY.has('cumanaged') ? { TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : {}),
   ...(paintScenario || previewScenario ? { TANGU_PIXEL_HARNESS_DIR: OUT } : {}),
   FORSION_DESKTOP_CONFIG: desktopCfg,
-  ...(PLUGINDIAG_DIR || ADDON || REBASE || DECOY ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
+  ...(PLUGINDIAG_DIR || ADDON || REBASE || DECOY || PICTURE_ASK ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
   ...(ONLY.has('notebook') && !NOTEBOOK_NEG ? { TANGU_PYTHON_BIN: NOTEBOOK_PY } : {}),
   ...(extPort ? { TANGU_BROWSER_EXTENSION_PORT: String(extPort), TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : { TANGU_BROWSER_EXTENSION: '0' }),
   // --window:只钉台架模型的窗口(contextBudget 的 env 覆盖表,最高优先级),别的模型不受影响
@@ -2180,8 +2186,8 @@ function bootLiveEngine() {
     async launch() {
       child = spawnLiveEngine();
       const ready = await until(() => childExit || fetch(`${base}/health`)
-        .then(r => (r.ok ? r.json() : null)).catch(() => null), 30_000, 250);
-      if (!ready || childExit) throw new Error(`引擎${childExit ? `已退出(code ${childExit.code} ${childExit.signal || ''})` : ' 30s 未就绪'}\n${readFileSync(engineLog, 'utf8').slice(-1500)}`);
+        .then(r => (r.ok ? r.json() : null)).catch(() => null), 120_000, 250); // 起来就走;机器被别的活占满时 30 秒不够
+      if (!ready || childExit) throw new Error(`引擎${childExit ? `已退出(code ${childExit.code} ${childExit.signal || ''})` : ' 120s 未就绪'}\n${existsSync(engineLog) ? readFileSync(engineLog, 'utf8').slice(-1500) : '(引擎还没写过日志)'}`);
       return ready;
     },
     listModels: async () => asList(await api('/agent/models'), 'models'),
@@ -5699,7 +5705,7 @@ try {
   await scenario('onlinevault', 'Remote note edit and independent local shell without mounting the online library', () => ONLINE_VAULT.run(run));
   await scenario('onlineseal', 'Online library cutover: confirm, block model edits and resume', () => ONLINE_VAULT.runSeal(run, api, home));
   await scenario('videocard', 'videocard 视频只出卡:完全放行也不拍、不说已经在拍、改的是同一张、只要图片时不出卡', () => videoCardLive({ run, api, cloud: FAKE_CLOUD }));
-  await scenario('pictureask', 'pictureask 要图片时画完就收尾、不补卡;要图解时照旧出卡', () => pictureAskLive({ run, OUT }));
+  await scenario('pictureask', 'pictureask 要图片时画完就收尾、不补卡;要图解时照旧出卡', () => pictureAskLive({ run, OUT, guard: HOME_GUARD }));
   await scenario('videomode', 'videomode 官方插件的模式里要拍视频:完全放行也只出卡、改的是同一张、工具面只有声明的那几件', () => videoModeLive({ run, api, cloud: FAKE_CLOUD, model: MODEL, cwd: workspace }));
   await scenario('mediamode', 'mediamode 创作插件的模式:先画首帧再出卡、改的是同一张、按单子发来的话照原样画', () => mediaModeLive({ run, api, cloud: FAKE_CLOUD, images: IMGEDIT, model: MODEL, cwd: workspace }));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
