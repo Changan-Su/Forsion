@@ -377,8 +377,13 @@ const orgLock = LOCAL_UNIT?.marker.org ? createOrgLockGuard({
     quitGuards.pass()
     syncGatePassed = true
     isQuitting = true
-    // 先收起窗口:笔记收起时就把没存的字写盘;停引擎要几秒,窗口还开着的话,这期间接着打的字存不下来
-    void hideWindows(mainWindow).catch(() => {}).then(() => { setTimeout(() => app.quit(), 500) })
+    // 先收起窗口(停引擎要几秒,这期间接着打的字存不下来),再让页面照「要离开了」把笔记、数据库、画板没存的都写盘:
+    // 下面的退出链用 app.exit 收尾,页面收不到 beforeunload
+    const windows = BrowserWindow.getAllWindows()
+    void hideWindows(mainWindow).catch(() => {}).then(() => Promise.race([
+      Promise.allSettled(windows.filter((w) => !w.isDestroyed()).map((w) => w.webContents.executeJavaScript("void window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"))),
+      new Promise((r) => setTimeout(r, 2_000)),
+    ])).then(() => { setTimeout(() => app.quit(), 500) })
   },
   log: (m) => console.log(m),
 }) : null
