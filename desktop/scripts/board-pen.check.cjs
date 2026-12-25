@@ -10,13 +10,17 @@
 //   P4 笔的抬起丢了:下一次(鼠标)按下要把上一笔收在笔最后到的地方,鼠标也要能接着画
 //      (Codex 评审抓到:只认这支笔的过滤一度把引擎的补收笔也拦了,旧笔画的监听永远摘不掉)。
 //   P5–P7 前一接触丢了抬起或在画布外取消：下一笔出墨，视口不动，旧笔画留在原地。
-//   P8 双指缩放正常。P9 补收已采样的笔画时，末点保持在原处。
+//   P8 双指缩放正常(选择工具)。P9 补收已采样的笔画时，末点保持在原处。
 //   P10 手掌抬起后取消笔画。P11 橡皮擦取消后保留笔迹。P12 只结束被取消的平移。
+//   P16–P18 双指张开:笔模式下拿着画笔 / 荧光笔、只用手指画时,都要放大,而且内容一直贴着手指。
+//   P19 双指平移时间距来回差几像素,画布只移不缩。P20 缩放后抬起一根,剩下那根接着拖。P21 双指按着时笔落下照写。
+//   纸张模式:P22 / P23 一根手指落在纸外照样缩放。P24 双指拖出界,松手回到界内。P26 纸外仍不能画。P25 别的手指在白板外面动,画布不跳。
 //
 // 每条都跑两遍:补丁版(public/excalidraw 的副本)必须过;**原版引擎**(拦下请求换成 node_modules 里没打补丁的)
 // 必须红 —— 原版也绿 = 这条量不出补丁的作用,判台架失效(负对照,每次都跑)。
 //
 // 用法:npm run check:boardpen(自带起停 vite);或 npm run web 后 HARNESS_URL=… node scripts/board-pen.check.cjs
+// ONLY=P16,P20 只跑这几条。
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
@@ -55,6 +59,8 @@ async function open(browser, patched) {
   p.on('pageerror', (e) => errs.push(e.message))
   // P4 用:吞掉下一次笔的 pointerup(window 捕获阶段最先注册,引擎和 penInput 都收不到 = 抬起丢了)
   await p.addInitScript(() => {
+    window.__touchIds = []
+    window.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') window.__touchIds.push(e.pointerId) }, true)
     window.addEventListener('pointerup', (e) => {
       if (window.__dropPenUp && e.pointerType === 'pen') {
         window.__dropPenUp = false
@@ -62,8 +68,17 @@ async function open(browser, patched) {
       }
     }, true)
   })
+  // XUAN_ASSETS=<assets 目录>:量没发版的构建,或拿旧版对照
+  const assets = process.env.XUAN_ASSETS && path.resolve(process.env.XUAN_ASSETS)
+  if (assets) await p.route('**/excalidraw/*.js', (r) => {
+    const name = path.basename(new URL(r.request().url()).pathname)
+    let body = fs.readFileSync(path.join(assets, name), 'utf8')
+    // 宿主只认版本号和自带清单一致的 renderer:另一个版本的构建不改这一处,白板不会出现,看起来像加载超时
+    if (name === 'renderer.js') body = body.replace(/(ForsionXuanRenderer\s*=\s*\{\s*version:\s*)"[^"]+"/, `$1"${require('@forsion/xuan/manifest.json').version}"`)
+    return r.fulfill({ body, contentType: 'application/javascript' })
+  })
   if (!patched) await p.route('**/excalidraw/excalidraw.js', (r) => r.fulfill({ path: ORIGINAL, contentType: 'application/javascript' }))
-  await p.goto(`${BASE}?board`)
+  await p.goto(`${BASE}?board`, { timeout: 90_000 }) // 机器忙时 vite 首次打开要半分钟以上
   await p.waitForSelector(CANVAS, { timeout: 20000 })
   await p.waitForTimeout(600)
   const marker = await p.evaluate(() => globalThis.__forsionPenPatch ?? null)
@@ -320,6 +335,189 @@ async function pinch(s) {
   return { always: true, ok: after.z > before.z + 0.1, detail: `zoom ${before.z} → ${after.z}` }
 }
 
+/** 抬起一根手指,别的还按着。CDP 做不到(少报一个触点不会发 pointerup,touchEnd 是全部抬起),所以补发这一个事件。 */
+const liftTouch = (s, nth) => s.p.evaluate(({ nth, canvas }) => {
+  document.querySelector(canvas).dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: window.__touchIds[nth], pointerType: 'touch', button: 0 }))
+}, { nth, canvas: CANVAS })
+
+/** 双指手势:先(可选)让笔写一笔打开笔模式、换工具,再落两根手指。`path` 逐帧给出两根手指的位置;
+ *  返回每帧的视口,和「一开始在两指中点下的那一处内容」离当前中点多远(屏幕 px)。 */
+async function twoFingers(s, { pen = true, tool = 'freedraw' }, frames) {
+  if (pen) await stroke(s, { x: s.box.x + 120, y: s.box.y + 120 }, 8, 1)
+  if (tool !== 'freedraw') await s.p.locator(`[data-tool="${tool}"]`).first().click()
+  const at = ([a, b]) => [{ x: s.box.x + a[0], y: s.box.y + a[1], id: 21 }, { x: s.box.x + b[0], y: s.box.y + b[1], id: 22 }]
+  const mid = ([a, b]) => ({ x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 })
+  const strokes = (await freedraws(s.p)).length
+  const start = await viewport(s.p)
+  await s.touch('touchStart', [at(frames[0])[0]])
+  await s.touch('touchStart', at(frames[0]))
+  await s.frame()
+  const c0 = mid(frames[0])
+  const held = { x: c0.x / start.z - start.x, y: c0.y / start.z - start.y }
+  const zooms = []
+  let slip = 0
+  for (const f of frames.slice(1)) {
+    await s.touch('touchMove', at(f))
+    await s.frame()
+    const v = await viewport(s.p)
+    const c = mid(f)
+    zooms.push(v.z)
+    slip = Math.max(slip, Math.hypot((held.x + v.x) * v.z - c.x, (held.y + v.y) * v.z - c.y))
+  }
+  return { start, zooms, slip, added: async () => (await freedraws(s.p)).length - strokes }
+}
+const spread = (n, step) => Array.from({ length: n + 1 }, (_, i) => [[420 - i * step, 380], [540 + i * step, 400]])
+
+/** 张开双指:画布要放大,而且一直贴着手指;不留墨迹。 */
+const pinchZoom = (opts) => async (s) => {
+  const r = await twoFingers(s, opts, spread(16, 6))
+  await s.touch('touchEnd', [])
+  await settle(s.p)
+  const end = (await viewport(s.p)).z
+  const steady = r.zooms.every((z, i) => !i || z >= r.zooms[i - 1])
+  const added = await r.added()
+  return { ok: end > r.start.z * 1.8 && steady && r.slip < 1.5 && added === 0, detail: `zoom ${r.start.z} → ${end.toFixed(2)},内容离手指最多 ${r.slip.toFixed(1)}px,一路递增:${steady},多出笔画 ${added}` }
+}
+
+/** 双指平移:两指间距来回差几像素,画布只移不缩。 */
+async function twoFingerPan(s) {
+  const r = await twoFingers(s, { tool: 'selection' }, Array.from({ length: 21 }, (_, i) => [[420 + i * 5, 380 + i * 3], [540 + i * 5 + (i % 4) * 3, 400 + i * 3]]))
+  await s.touch('touchEnd', [])
+  const still = r.zooms.every((z) => z === r.start.z)
+  return { ok: still && r.slip < 1.5, detail: `缩放不变:${still}(${Math.min(...r.zooms).toFixed(3)}–${Math.max(...r.zooms).toFixed(3)}),内容离手指最多 ${r.slip.toFixed(1)}px` }
+}
+
+/** 缩放完先抬起一根,剩下那根接着拖画布;全部抬起后再用一根手指拖,移动量不许翻倍。 */
+async function panAfterPinch(s) {
+  const frames = spread(10, 6)
+  await twoFingers(s, {}, frames)
+  await liftTouch(s, 0)
+  await s.frame()
+  const last = { x: s.box.x + frames.at(-1)[1][0], y: s.box.y + frames.at(-1)[1][1], id: 22 }
+  const drag = async (from, point) => {
+    const a = await viewport(s.p)
+    for (let i = 1; i <= 10; i++) { await s.touch('touchMove', [{ ...point, x: from.x + i * 6, y: from.y + i * 4 }]); await s.frame() }
+    const b = await viewport(s.p)
+    return { x: (b.x - a.x) * b.z, y: (b.y - a.y) * b.z, zoomed: a.z !== b.z }
+  }
+  const rest = await drag(last, last)
+  await s.touch('touchEnd', [])
+  await settle(s.p)
+  const fresh = { x: s.box.x + 400, y: s.box.y + 300, id: 23 }
+  await s.touch('touchStart', [fresh])
+  await s.frame()
+  const again = await drag(fresh, fresh)
+  await s.touch('touchEnd', [])
+  const moved = (m) => !m.zoomed && near(m, { x: 60, y: 40 }, 1.5)
+  return { ok: moved(rest) && moved(again), detail: `剩下一根拖 (60,40) → 画布 (${rest.x.toFixed(0)},${rest.y.toFixed(0)});重新落一根 → (${again.x.toFixed(0)},${again.y.toFixed(0)})` }
+}
+
+/** 纸张模式:三张 A4,缩到整页都看得见,左右各露出一截纸外。返回纸左边缘在屏幕上的 x。 */
+async function paper(s, { pen = true, tool = 'freedraw' } = {}) {
+  await s.p.evaluate(() => window.__board.setSettings({ paper: 'A4', pageLast: 2 }))
+  await settle(s.p)
+  if (pen) await stroke(s, { x: s.box.x + 300, y: s.box.y + 200 }, 4, 1)
+  await s.p.mouse.move(s.box.x + 500, s.box.y + 300)
+  for (let i = 0; i < 6; i++) await s.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: s.box.x + 500, y: s.box.y + 300, deltaX: 0, deltaY: 100, modifiers: 2 })
+  await settle(s.p)
+  if (tool !== 'freedraw') await s.p.locator(`[data-tool="${tool}"]`).first().click()
+  const v = await viewport(s.p)
+  return { left: v.x * v.z, view: v }
+}
+
+/** 一根手指落在纸外、一根落在纸上:照样缩放,贴着手指,不留墨迹。 */
+const pinchFromMargin = (opts) => async (s) => {
+  const { left } = await paper(s, opts)
+  const x = Math.round(left / 2)
+  const r = await twoFingers(s, { pen: false }, Array.from({ length: 15 }, (_, i) => [[x + i * 2, 380], [left + 160 + i * 9, 400]]))
+  await s.touch('touchEnd', [])
+  const added = await r.added()
+  const end = r.zooms.at(-1)
+  return { ok: left > 40 && end > r.start.z * 1.2 && r.slip < 1.5 && added === 0, detail: `纸左边在 ${left.toFixed(0)}px,手指落在 ${x}px;zoom ${r.start.z.toFixed(2)} → ${end.toFixed(2)},内容离手指最多 ${r.slip.toFixed(1)}px,多出笔画 ${added}` }
+}
+
+/** 双指把纸拖出边界,松手后要回到界内(引擎以为手还按着,宿主就一直不收)。 */
+async function clampAfterTwoFingers(s) {
+  const { left, view } = await paper(s, { tool: 'selection' })
+  const r = await twoFingers(s, { pen: false }, Array.from({ length: 15 }, (_, i) => [[left + 60 + i * 20, 300 + i * 20], [left + 180 + i * 20, 300 + i * 20]]))
+  const out = await viewport(s.p)
+  await s.touch('touchEnd', [])
+  await settle(s.p)
+  const back = await viewport(s.p)
+  const moved = Math.hypot(out.x - r.start.x, out.y - r.start.y) * out.z
+  // 纸顶最低停在顶部工具栏下面 8px,再让出「新建页面」那 44px(Xuan 0.2.6 起;更早的版本停得更高)
+  const bar = await s.p.evaluate(() => {
+    const host = document.querySelector('.excalidraw').getBoundingClientRect()
+    const tops = [...document.querySelectorAll('.excalidraw .App-menu_top > *')].map((el) => el.getBoundingClientRect()).filter((b) => b.height && b.top < host.top + host.height / 2)
+    return Math.max(0, ...tops.map((b) => b.bottom - host.top))
+  })
+  const [from, top] = [out.y * out.z, back.y * back.z]
+  return { ok: moved > 200 && near({ x: back.x * back.z, y: 0 }, { x: left, y: 0 }) && top <= bar + 8 + 44 + 1.5, detail: `拖出 ${moved.toFixed(0)}px;纸左边 ${left.toFixed(0)} → ${(out.x * out.z).toFixed(0)} → 松手 ${(back.x * back.z).toFixed(0)};纸顶 ${from.toFixed(0)} → 松手 ${top.toFixed(0)},工具栏底边 ${bar.toFixed(0)}(缩放 ${view.z.toFixed(2)})` }
+}
+
+/** 单指平移时,别的手指在白板之外的界面上动:画布只跟着原来那根。 */
+async function strayFinger(s) {
+  await stroke(s, { x: s.box.x + 120, y: s.box.y + 120 }, 8, 1)
+  await s.p.evaluate(() => {
+    const el = document.body.appendChild(document.createElement('div'))
+    el.style.cssText = 'position:fixed;right:0;bottom:0;width:120px;height:120px;z-index:99999;touch-action:none'
+  })
+  const a = (i) => ({ x: s.box.x + 300 + i * 5, y: s.box.y + 400, id: 31 })
+  const b = (i) => ({ x: 920 + i, y: 700, id: 30 })
+  const start = await viewport(s.p)
+  // 引擎一帧只认最后报上来的那次移动。CDP 按触点 id 从大到小报,所以外面那根的 id 要小
+  await s.touch('touchStart', [b(0)])
+  await s.touch('touchStart', [b(0), a(0)])
+  await s.frame()
+  let off = 0
+  for (let i = 1; i <= 12; i++) {
+    await s.touch('touchMove', [b(i), a(i)])
+    await s.frame()
+    const v = await viewport(s.p)
+    off = Math.max(off, Math.hypot(v.x - start.x - i * 5, v.y - start.y))
+  }
+  await s.touch('touchEnd', [])
+  return { ok: off < 1.5, detail: `画布离手指最多 ${off.toFixed(0)}px` }
+}
+
+/** 纸外还是不能画:笔、鼠标、(没开笔模式时的)手指在纸外划,都不出笔画。 */
+async function noInkOffPaper(s) {
+  const { left } = await paper(s, { pen: false })
+  const from = { x: s.box.x + left / 2, y: s.box.y + 300, id: 41 }
+  await s.touch('touchStart', [from])
+  for (let i = 1; i <= 12; i++) { await s.touch('touchMove', [{ ...from, x: from.x + i * 12 }]); await s.frame() }
+  await s.touch('touchEnd', [])
+  await settle(s.p)
+  const finger = (await freedraws(s.p)).length
+  const two = (i) => [{ ...from, x: from.x + i * 9 }, { ...from, y: from.y + 90, x: from.x + i * 12, id: 42 }]
+  await s.touch('touchStart', [two(0)[0]])
+  await s.touch('touchStart', two(0))
+  for (let i = 1; i <= 12; i++) { await s.touch('touchMove', two(i)); await s.frame() }
+  await s.touch('touchEnd', [])
+  await settle(s.p)
+  const pair = (await freedraws(s.p)).length
+  await stroke(s, from, 12, 1, 12, 0)
+  const all = (await freedraws(s.p)).length
+  return { always: true, ok: left > 40 && all === 0, detail: `一根手指 ${finger} 笔,再来两根 ${pair} 笔,再加上笔 ${all} 笔` }
+}
+
+/** 双指还按着时笔落下:笔画照写,手指再动画布不动。 */
+async function penDuringPinch(s) {
+  const frames = spread(8, 6)
+  const r = await twoFingers(s, {}, frames)
+  const before = await viewport(s.p)
+  let shift = false
+  const at = (f) => { const [a, b] = frames.at(-1); return [{ x: s.box.x + a[0] - f * 3, y: s.box.y + a[1], id: 21 }, { x: s.box.x + b[0] + f * 3, y: s.box.y + b[1], id: 22 }] }
+  await stroke(s, { x: s.box.x + 200, y: s.box.y + 560 }, 12, 2, 6, 2, async (f) => {
+    await s.touch('touchMove', at(f))
+    shift ||= !sameViewport(before, await viewport(s.p))
+  })
+  await s.touch('touchEnd', [])
+  await settle(s.p)
+  const added = await r.added()
+  return { ok: added === 1 && !shift, detail: `写出 ${added} 笔,画布动了:${shift}` }
+}
+
 const cancelPointer = (s, pointerId, pointerType = 'pen') => s.p.evaluate(({ pointerId, pointerType }) => {
   document.body.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId, pointerType, button: -1 }))
 }, { pointerId, pointerType })
@@ -403,15 +601,20 @@ async function panCancelOwnership(s) {
     const { scrollX, scrollY, zoom } = window.__penCheckSecond.getAppState()
     return { x: scrollX, y: scrollY, z: zoom.value }
   })
+  // 平移只跟着发起它的那个指针
+  const move = (x, y) => s.p.evaluate(({ pointerId, x, y }) => {
+    document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId, pointerType: 'pen', buttons: 4, clientX: x, clientY: y }))
+  }, { pointerId: panId, x, y })
+  // 平移按帧下发,机器忙时一帧不够:读早了,原版引擎没停下的平移看起来也像停了
   const before = await secondView()
   await cancelPointer(s, SEED_PEN_ID)
-  await s.p.mouse.move(770, 190)
-  await s.frame()
+  await move(770, 190)
+  await settle(s.p)
   const during = await secondView()
   await cancelPointer(s, panId)
   await s.frame()
-  await s.p.mouse.move(820, 220)
-  await s.frame()
+  await move(820, 220)
+  await settle(s.p)
   const after = await secondView()
   return {
     ok: started && during.x > before.x + 30 && sameViewport(during, after),
@@ -531,14 +734,16 @@ async function writingSave(browser) {
   const browser = await chromium.launch({ executablePath: findChromium() })
   let failed = 0
   const runs = {}
+  const only = process.env.ONLY?.split(',')
+  const wants = (...names) => !only || names.some((n) => only.includes(n))
   for (const patched of [true, false]) {
     const s = await open(browser, patched)
     const tag = patched ? '补丁版' : '原版引擎(负对照)'
-    if (patched && !(s.marker >= 5)) {
+    if (patched && !(s.marker >= 7)) {
       console.log(`FAIL  ${tag}:副本没打补丁(__forsionPenPatch=${s.marker}),先跑 node build/copy-excalidraw-assets.cjs`)
       failed++
     }
-    runs[tag] = await scenarios(s)
+    runs[tag] = wants('P0', 'P1', 'P2', 'P3', 'P4', 'P13') ? await scenarios(s) : {}
     await s.ctx.close()
     const cases = {
       P5: (board) => recovery(board, {}),
@@ -551,8 +756,20 @@ async function writingSave(browser) {
       P12: panCancelOwnership,
       P14: writeThroughRemoteUpdate,
       P15: shortFlickPressure,
+      P16: pinchZoom({}),
+      P17: pinchZoom({ tool: 'highlighter' }),
+      P18: pinchZoom({ pen: false }),
+      P19: twoFingerPan,
+      P20: panAfterPinch,
+      P21: penDuringPinch,
+      P22: pinchFromMargin({}),
+      P23: pinchFromMargin({ pen: false }),
+      P24: clampAfterTwoFingers,
+      P25: strayFinger,
+      P26: noInkOffPaper,
     }
     for (const [name, run] of Object.entries(cases)) {
+      if (!wants(name)) continue
       const board = await open(browser, patched)
       try {
         runs[tag][name] = await run(board)
@@ -571,9 +788,9 @@ async function writingSave(browser) {
       console.log(`FAIL  [${tag}] 页面报错:${s.errs.join(' / ')}`)
     }
   }
-  const save = await writingSave(browser)
-  if (!save.ok) failed++
-  console.log(`${save.ok ? 'PASS' : 'FAIL'}  [白板存储] 运笔、按笔关页和重开 ${save.detail}`)
+  const save = wants('save') && await writingSave(browser)
+  if (save && !save.ok) failed++
+  if (save) console.log(`${save.ok ? 'PASS' : 'FAIL'}  [白板存储] 运笔、按笔关页和重开 ${save.detail}`)
   await browser.close()
   console.log(failed ? `\n${failed} 条没过` : '\n全部通过')
   process.exit(failed ? 1 : 0)

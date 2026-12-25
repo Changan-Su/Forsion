@@ -297,6 +297,8 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
       // 没问到(引擎一时没应答)不等于文件没了:已经读到的那份和没落盘的改动都留着,和下面 catch 那条同一个规矩。
       // 看的是这次读完时的条目,不是开始时的:并发的另一次读可能已经读到了(Codex 评审)。
       const now = get().entries[key]
+      // 读的过程中本机写成功过一次:读到的可能是写之前的,盖上去界面就退回旧内容(那批改动已经确认,不会再重放)。重读一次。
+      if (r.status === 'ok' && previous?.version && now?.version && now.version !== previous.version && r.version !== now.version) return get().reload(pagePath, ref, reuse)
       if (reason === 'unknown' && now && now.status !== 'missing' && now.status !== 'loading') return false
       const existing = r.status !== 'missing' ? Object.values(get().entries).find(e => e.path === r.path && e.identity) : undefined
       const entry: DbEntry = reuse && existing ? existing : r.status === 'ok'
