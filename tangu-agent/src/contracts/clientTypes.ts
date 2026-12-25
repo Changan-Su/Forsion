@@ -1020,7 +1020,10 @@ export interface DisplayFile {
   /** 内联数据 URL(data:<mime>;base64,...);无工作区路径的小文件用(表情包 / 沙箱生图)。 */
   dataUrl?: string
   /** 生图工具自己产出的图才有(同引擎 DisplayFileItem.source);对话里多张成组(主图 + 缩略条)只认它。 */
-  source?: 'generate_image' | 'edit_image' | 'recover_image'
+  source?: 'generate_image' | 'edit_image' | 'recover_image' | 'image_search'
+  /** 网上搜来的图:来源网页与站名(同引擎 DisplayFileItem)。 */
+  pageUrl?: string
+  site?: string
   sha256?: string
   /** 这份文件没检查过什么(引擎填,纯文本);同一条消息里的几张卡带同一句,界面只显示一次。 */
   note?: string

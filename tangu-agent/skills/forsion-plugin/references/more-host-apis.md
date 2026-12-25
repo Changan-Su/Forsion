@@ -79,6 +79,7 @@ Your bundle's engine half registered a tool → its desktop half may draw that t
 - 正文 AI:ctx.tangu.complete 与 registerSelectionAction(2026-09-28 起)
 - 翻译:ctx.tangu.translate(2026-10-13 起)
 - 行内补全:ctx.tangu.fim(2026-10-26 起)
+- 按文字搜图:ctx.tangu.searchImages(2026-12-25 起)
 - Agent Desk 伴随面:ctx.desk(2026-09-19 起)
 - 摘要栏插件卡:ctx.summary(2026-10-25 起)
 - 自动化规则播种:ctx.automation(2026-09-02 起)

@@ -193,6 +193,8 @@ export interface ToolContext {
   modelId?: string;
   /** 默认生图模型 id(generate_image 缺省据此选模型;来自 agentConfig.imageModelId)。 */
   imageModelId?: string;
+  /** 有能搜图的源 → image_search 可见(run 起点定一次,见 services/imageSearch.imageSearchReady)。 */
+  imageSearch?: boolean;
   /** 默认视频模型 id(generate_video 缺省据此选模型;来自 agentConfig.videoModelId)。 */
   videoModelId?: string;
   /** 辅助模型 · 图像识别 id(主模型无原生视觉时,collectImage 的图先经它转文字;来自 agentConfig.visionModelId)。 */
@@ -333,7 +335,10 @@ export interface DisplayFileItem {
   /** 内联数据 URL(data:<mime>;base64,...);用于无工作区路径的小文件。 */
   dataUrl?: string;
   /** 生图工具自己产出的图才打;edit_image 的 previous_outputs 只认带这个标记的(display_file 展示的本机文件不算)。 */
-  source?: 'generate_image' | 'edit_image' | 'recover_image';
+  source?: 'generate_image' | 'edit_image' | 'recover_image' | 'image_search';
+  /** image_search 的图:来源网页与站名,界面标在图旁。 */
+  pageUrl?: string;
+  site?: string;
   /** path 型产出落盘时的 sha256:previous_outputs 读回来要对得上,防模型事后把文件换成别的图 / 软链。 */
   sha256?: string;
   /** 这份文件没检查过什么(后台任务自己写的一句话,纯文本)。只有私聊处理任务回报那一轮由引擎填,工具不填。 */

@@ -15,6 +15,7 @@
  * 用国内 provider(博查/智谱)即可,需要代理再引 undici。
  */
 import { getRawSection } from '../../core/config.js';
+import type { ImageSearchHit } from '../../seams/cloudBrain.js';
 
 export type LocalSearchProvider = 'auto' | 'bocha' | 'tavily' | 'zhipu' | 'deepseek' | 'duckduckgo';
 export type ConcreteProvider = Exclude<LocalSearchProvider, 'auto'>;
@@ -45,6 +46,7 @@ export type SearchHit = { title: string; url?: string; snippet?: string; date?: 
 export type SearchOk = { provider: string; text: string; results: SearchHit[] };
 
 const SEARCH_TIMEOUT_MS = 8_000;
+const IMAGE_SEARCH_TIMEOUT_MS = 15_000;
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
@@ -164,15 +166,20 @@ async function searchZhipu(query: string, maxResults: number, apiKey: string, en
   return { provider: 'zhipu', text: formatHits('Zhipu', results), results };
 }
 
-/** DeepSeek Search(api-docs.deepseek.com/zh-cn/guides/search):¥5/千次成功请求,账号级 5 QPS。
- *  上游对越界参数直接 400:query 1~128 字符、count 1~50 —— 在这里夹住,别让长查询每次都掉进降级链。 */
+/** 上游的上限是 10000 个 Unicode 字符,超了整个请求 400。按码点截,别把代理对切成两半。 */
+function clipDeepSeekQuery(query: string): string {
+  return Array.from(query.trim()).slice(0, 10_000).join('');
+}
+
+/** DeepSeek Search(api-docs.deepseek.com/zh-cn/guides/search):¥5/千次成功请求,账号级 100 QPS(文本与图片共用)。
+ *  上游对越界参数直接 400:query 1~10000 字符、count 1~50 —— 在这里夹住,别让长查询每次都掉进降级链。 */
 async function searchDeepSeek(query: string, maxResults: number, apiKey: string): Promise<SearchOk> {
   const count = Math.min(50, Math.max(1, Number.isFinite(maxResults) ? Math.trunc(maxResults) : 5));
   const r = await fetch('https://api.deepseek.com/v1/tools/search', {
     method: 'POST',
     signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ query: Array.from(query.trim()).slice(0, 128).join(''), count }),
+    body: JSON.stringify({ query: clipDeepSeekQuery(query), count }),
   });
   if (!r.ok) throw new Error(`DeepSeek HTTP ${r.status} — ${(await r.text().catch(() => '')).slice(0, 200)}`);
   const j: any = await r.json();
@@ -180,6 +187,34 @@ async function searchDeepSeek(query: string, maxResults: number, apiKey: string)
     title: p.title || p.site_name || '', url: p.url, snippet: p.summary || p.snippet,
   }));
   return { provider: 'deepseek', text: formatHits('DeepSeek', results), results };
+}
+
+/** DeepSeek 图片搜索的响应 → ImageSearchHit[]。没有来源网页、或三个图片地址一个都没有的不要。
+ *  与 server webSearchService.ts 的同名函数保持一致(两份)。 */
+export function parseDeepSeekImages(body: any, max: number): ImageSearchHit[] {
+  const http = (v: unknown): string | undefined => {
+    if (typeof v !== 'string' || v.length > 8192) return undefined;
+    try { return ['http:', 'https:'].includes(new URL(v).protocol) ? v : undefined; } catch { return undefined; }
+  };
+  const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, 300) : undefined);
+  const out: ImageSearchHit[] = [];
+  for (const r of Array.isArray(body?.results) ? body.results : []) {
+    if (out.length >= max) break;
+    const pageUrl = http(r?.url);
+    const imageUrl = http(r?.image?.url);
+    const thumbnailUrl = http(r?.image?.thumbnail_url);
+    const originalUrl = http(r?.image?.originurl);
+    if (!pageUrl || !(imageUrl || thumbnailUrl || originalUrl)) continue;
+    const site = text(r.site_name);
+    const alt = text(r.image.image_alt);
+    const date = text(r.date);
+    out.push({
+      title: text(r.title) ?? alt ?? site ?? new URL(pageUrl).hostname, pageUrl,
+      ...(site ? { site } : {}), ...(date ? { date } : {}), ...(alt ? { alt } : {}),
+      ...(imageUrl ? { imageUrl } : {}), ...(thumbnailUrl ? { thumbnailUrl } : {}), ...(originalUrl ? { originalUrl } : {}),
+    });
+  }
+  return out;
 }
 
 async function searchDuckDuckGo(query: string, maxResults: number): Promise<SearchOk> {
@@ -310,6 +345,34 @@ export async function runLocalSearch(query: string, maxResults: number, cfgOverr
     }
   }
   throw new Error(`All local search providers failed — ${failures.join(' | ')}`);
+}
+
+/** 图片搜索目前只有 DeepSeek 一家:连着、且没在设置里停用才算有。 */
+export function hasLocalImageSearch(cfg: LocalWebSearchConfig): boolean {
+  return !!cfg.deepseekApiKey && searchOrder(cfg).includes('deepseek');
+}
+
+/** 按文字搜图(type: text_to_image),用户自己的 Key。没有可换的源,出错直接抛;Key 不进报错。 */
+export async function searchLocalImages(queryText: string, maxResults: number, signal?: AbortSignal): Promise<{ provider: string; images: ImageSearchHit[] }> {
+  const cfg = loadLocalWebSearchConfig();
+  const query = clipDeepSeekQuery(queryText);
+  if (!query) throw new Error('query is required');
+  if (!hasLocalImageSearch(cfg)) throw new Error('image_search_unavailable');
+  const count = Math.min(20, Math.max(1, Math.trunc(maxResults) || 8));
+  const timeout = AbortSignal.timeout(IMAGE_SEARCH_TIMEOUT_MS);
+  try {
+    const r = await fetch('https://api.deepseek.com/v1/tools/search', {
+      method: 'POST',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.deepseekApiKey}` },
+      body: JSON.stringify({ type: 'text_to_image', query, count }),
+    });
+    if (!r.ok) throw new Error(`DeepSeek HTTP ${r.status} — ${(await r.text().catch(() => '')).slice(0, 200)}`);
+    return { provider: 'deepseek', images: parseDeepSeekImages(await r.json(), count) };
+  } catch (e) {
+    signal?.throwIfAborted();
+    throw new Error(scrubKeys(e instanceof Error ? e.message : String(e), cfg));
+  }
 }
 
 // ponytail: 只记在内存里,引擎重启就没了;要跨重启再落 config.json。

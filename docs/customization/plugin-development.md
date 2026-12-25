@@ -486,6 +486,8 @@ View 内需要一个完整的常驻对话时（例如创作类 Space 的右栏�
 
 边打字边给灰字建议这类按光标补中间的活用 `ctx.tangu.fim({ before, after })`（2026-10-26 起）：光标前后的正文原样交给补全模型（FIM，fill-in-the-middle），没有提示词，返回模型原文（不 trim）和实际用的 `model`。模型取用户在「设置 → 模型 → 补全」选的那个，没选就用账号里第一个补全模型；`maxTokens` 夹到 1..512（缺省 64），`stop` 最多 4 个、每个不超过 32 字符。没有补全模型、模型或引擎做不了 FIM 时 reject `Error('fim_unavailable')`：退回 `complete`，并在本次会话里记住别再试；云端目录这次没拉到时 reject `Error('fim_catalog_unreachable')`，属临时错误，下次照常试 `fim`。与 `complete` / `translate` 合计每个用户同时最多 3 个请求，每次按键先 abort 上一次。旧版本没有 `fim`，先探测。
 
+要按文字找现成的图片用 `ctx.tangu.searchImages({ query, count })`（2026-12-25 起）：返回 0–8 张（`count` 缺省 4），每张带 `dataUrl`、`mime`、`name`、`title` 和来源网页 `pageUrl`，有的还带 `site`、`alt`。图已经由宿主取回，`dataUrl` 可以直接当 `<img src>`；要留着用就自己把字节存下来。展示时请标出来源网页，图片归原作者。搜索按次计费，用的是用户自己的 DeepSeek 搜索 Key 或 Forsion 云端的搜索；没有能搜图的源时 reject `Error('image_search_unavailable')`，这时不要反复重试。每个用户同时最多 2 个请求。旧版本没有这个方法，先探测。
+
 同一份东西的几种看法（转写 / 笔记 / 纪要、文档 / 画布这类）交给宿主画：`ctx.ui?.setViewModes`，`el` 是 `mount()` 收到的元素，`modes` 是 2–4 个 `{ id, label, labelEn?, icon? }`。胶囊画在视图头行最左，⌥⌘V（Windows / Linux：Ctrl+Alt+V）切下一种、命令面板每种一条「看法：X」、视图窄于 480px 只留图标、窄于 320px 收成下拉、手机上进顶栏，这些都归宿主。句柄的 `actions` 是同一行右边的空位，把自己栏里的按钮挪进去，整个视图只留一条头行；`set(id)` 是插件自己切（不回调 `onChange`）。看到哪一种由插件按记录 / 文件自己记，宿主不存。2.13.4 及更早没有这个方法，先探测、保留自己的标签。见 [可复用界面组件](./ui-components.md)。
 
 ```js

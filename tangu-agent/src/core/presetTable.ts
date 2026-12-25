@@ -90,6 +90,7 @@ export const CHAT_PRESET_DEFERRED: ReadonlySet<string> = new Set([
   'search_sessions', 'read_session', 'todo_write', 'todo_read', 'search_files', 'glob_files',
   'amadeus_list_notes', 'amadeus_read_note', 'amadeus_list_calendars', 'amadeus_list_events',
   'calculator', 'generate_image', 'edit_image', 'recover_image', 'read_log', 'log_event',
+  'image_search', // 图随消息保存,不碰用户磁盘,所以不进 CHAT_HOST_DISK_HIDDEN
   'read_plugin_settings', // Explicit read-only plugin fields; source capability is checked independently.
   'session_status', // 只读:本会话的上下文占用 / 已花 token / 用时(「上下文还剩多少」多半就是在聊天里问的)
   'forsion_account', 'forsion_account_action', 'publish_web_page', // Forsion 账号:读额度 / 积分 / 套餐;动作每次由用户在卡上确认(approval:'always',聊天会话照样问)
@@ -132,7 +133,7 @@ export const DIRECT_CHAT_FACE: ReadonlySet<string> = new Set([
   // 记忆与自己的笔记
   'remember', 'log_event', 'read_log', 'manage_human', 'manage_harness',
   // 只读的小查询
-  'get_datetime', 'calculator', 'web_search', 'web_fetch', 'read_file', 'list_files', 'list_dir', 'glob_files', 'search_files',
+  'get_datetime', 'calculator', 'web_search', 'image_search', 'web_fetch', 'read_file', 'list_files', 'list_dir', 'glob_files', 'search_files',
   'read_document', 'view_image', 'view_video', 'transcribe_audio', 'read_tool_output', 'read_activity', 'read_computer_history',
   'forsion_account', 'forsion_guide', 'search_marketplace', 'get_marketplace_plugin', 'recommend_marketplace_plugin', 'review_loadout',
   'amadeus_list_notes', 'amadeus_read_note', 'amadeus_list_calendars', 'amadeus_list_events', 'board_read', 'board_look', 'git_status',
