@@ -2,6 +2,7 @@ package com.forsion.tangu
 
 import android.annotation.SuppressLint
 import android.graphics.Rect
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.BackEventCompat
@@ -37,16 +38,22 @@ import kotlin.math.roundToInt
 @CapacitorPlugin(name = "NativeBack")
 class NativeBackPlugin : Plugin() {
     private val callback = object : OnBackPressedCallback(true) {
-        override fun handleOnBackStarted(backEvent: BackEventCompat) = gesture("start", backEvent)
+        override fun handleOnBackStarted(backEvent: BackEventCompat) { slide?.gestureStarted(); gesture("start", backEvent) }
         override fun handleOnBackProgressed(backEvent: BackEventCompat) = gesture("progress", backEvent)
         override fun handleOnBackCancelled() {
+            slide?.gestureEnded(false)
             notifyListeners("gesture", JSObject().put("phase", "cancel"))
         }
         override fun handleOnBackPressed() {
+            NativeSlidePlugin.lastInputAt = SystemClock.uptimeMillis()
+            slide?.gestureEnded(true)
             isEnabled = false
             try { activity.onBackPressedDispatcher.onBackPressed() } finally { isEnabled = true }
         }
     }
+
+    /** Follows the gesture itself when the page has given it this back (see NativeSlidePlugin). */
+    private val slide get() = bridge.getPlugin("NativeSlide")?.instance as? NativeSlidePlugin
 
     /** Stretches of each edge given to the page, as fractions of the page's height. Main thread only. */
     private var left = emptyList<ClosedFloatingPointRange<Double>>()
@@ -119,11 +126,14 @@ class NativeBackPlugin : Plugin() {
     private fun gesture(phase: String, event: BackEventCompat) {
         val width = bridge.webView?.width ?: 0
         if (width <= 0) return
+        val x = (event.touchX / width).coerceIn(0f, 1f)
+        val right = event.swipeEdge == BackEventCompat.EDGE_RIGHT
+        if (phase == "progress") slide?.gestureMoved(if (right) 1f - x else x)
         notifyListeners(
             "gesture",
             JSObject().put("phase", phase)
-                .put("edge", if (event.swipeEdge == BackEventCompat.EDGE_RIGHT) "right" else "left")
-                .put("x", (event.touchX / width).coerceIn(0f, 1f).toDouble())
+                .put("edge", if (right) "right" else "left")
+                .put("x", x.toDouble())
         )
     }
 

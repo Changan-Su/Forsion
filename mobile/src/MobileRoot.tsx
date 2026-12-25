@@ -41,7 +41,7 @@ import { installNotificationWiring } from '@/stores/notificationWiring'
 import { ensureAmadeusReady } from '@/amadeusPlugins'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useShallow } from 'zustand/react/shallow'
-import { SingleColumnHost, subscribePreview, WINDOW_SPACE_ID, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
+import { SingleColumnHost, subscribePreview, WINDOW_SPACE_ID, listFirstNow, useCommandStore, useWorkspace, useNav, useNativeChromeClaim, useNativeChromeSpaces, useRibbonStore, useSpaceStore, setActiveSpace, drawerPreview, pageSlideBack, phonePageShown, closePhonePage, usePhonePage, returnTripOrigin, returnFromTrip, subscribeReturnTrip, type NativeChromeClaim } from '@lcl/engine'
 // 命令面板:desktop 由 `Shell.tsx` 渲染,而移动端把 Shell 换成了空壳(vite.config engineSwap)——
 // 于是 ribbon 的 rb-cmd 项(无条件注册,移动端经头像菜单 / 「⋯」可点)点了只是把 paletteOpen 置 true,
 // 没有任何东西渲染它。宿主责任随外壳一起被换掉了,得在这儿接回来。
@@ -187,6 +187,7 @@ function useBrowserBack(): void {
  *  Manifest 已开 enableOnBackInvokedCallback(Capacitor App 插件走 androidx OnBackPressedDispatcher,自动桥到新 API)。
  *  手势进行中(Android 14 起系统才报,见 nativeBack.ts):这一下返回要是「滑开 / 收起一侧面板」(回列表、关抽屉),
  *  面板跟着手指走,和页内横滑同一个画法(lcl 的 drawerPreview);别的返回(关浮层、页内后退、回主页)过程中不动。
+ *  回列表那种由安卓原生跟手(lcl 的 pageSlideBack,进度不经过这里),接不了再用 drawerPreview。
  *  从白板画布的边上起笔被系统当成返回时,这一下什么都不做、也不画预览(boardEdge.ts)。
  *  ⚠️ 系统自己的「返回桌面」预览动画在这里**不会出现**(2026-10-13 模拟器实测,Android 15):返回回调一直启用着,
  *     系统就不画预览,连链底那一档也不画 —— 挂起是我们自己调 minimizeApp 做的。 */
@@ -195,7 +196,8 @@ function useNativeBack(): void {
     if (!window.tangu?.mobile) return // 仅原生壳;浏览器无此事件
     let sliding: 'left' | 'right' | null = null
     let held = false // 这个手势起手时画布上正有一笔:松手前那一笔就算写完了,这一下仍不离开白板
-    const stop = (): void => { if (sliding) { sliding = null; drawerPreview.end(false) } }
+    const drop = (): void => { if (sliding) { sliding = null; drawerPreview.end(false) } }
+    const stop = (): void => { pageSlideBack.abort(); drop() }
     const board = installBoardEdge(yieldEdges, (cb) => {
       const offs = [useWorkspace.subscribe(cb), useSpaceStore.subscribe(cb), usePhonePage.subscribe(cb)]
       return () => { offs.forEach((off) => off()) }
@@ -206,13 +208,15 @@ function useNativeBack(): void {
         stop() // 上一个手势没等到收尾(系统没报取消)→ 先弹回去,不然它的中间态一直留在屏上、下一次也起不了手
         held = board.holdsBack()
         if (held) return
+        pageSlideBack.finish()
         const side = planBack().slide
+        if (side === 'left' && pageSlideBack.begin(() => { sliding = drawerPreview.begin('left') ? 'left' : null })) return
         sliding = side && drawerPreview.begin(side) ? side : null
       } else if (e.phase === 'progress') {
         // 走了多远:从哪条边进来就按离那条边多远算(左边进来 = 手指的横向位置)
         if (sliding && typeof e.x === 'number') drawerPreview.move(e.edge === 'right' ? 1 - e.x : e.x)
       } else if (e.phase === 'commit') back()
-      else { stop(); held = false; board.settle() }
+      else { pageSlideBack.cancel(); drop(); held = false; board.settle() } // 不能走 stop():它会让原生立即落定,看不到弹回去
     })
     const back = (): void => {
       const stay = held || board.holdsBack()
@@ -220,7 +224,10 @@ function useNativeBack(): void {
       if (stay) { stop(); board.settle(); return }
       // 松手这一刻重新算一遍,不用起手时的那份:手指按着的这段时间里可能弹出了别的东西(搜索面板、审批、浮层),
       // 那一下返回该先关它 —— 和系统不报手势过程的版本(只在松手时算一次)是同一个结果。
+      pageSlideBack.finish()
       const plan = planBack()
+      if (plan.slide === 'left' && pageSlideBack.commit()) return
+      pageSlideBack.abort()
       if (sliding) {
         const side = sliding
         sliding = null
