@@ -6,6 +6,7 @@ import type { EntryReceipt, EntryTransfer } from '@amadeus-shared/ipc'
 import { fileRenameTargets, markdownAttachmentTarget } from '@amadeus-shared/fileRenameTargets'
 import { rewriteNoteRefs } from '@amadeus-shared/rewriteNoteRefs'
 import { rebaseFileRefs } from '@amadeus-shared/assets'
+import { publishNew } from './publishNew'
 import type { VaultManager } from './vaultManager'
 
 type Pair = [string, string]
@@ -176,8 +177,8 @@ export async function transferEntry(
         } else await fs.copyFile(abs(p), temporary)
         const identity = fingerprint(await fs.lstat(temporary, { bigint: true }))
         await check(path.posix.dirname(target) === '.' ? '' : path.posix.dirname(target))
-        await fs.link(temporary, abs(target))
-        created.set(target, identity)
+        const linked = await publishNew(temporary, abs(target))
+        created.set(target, linked ? identity : fingerprint(await fs.lstat(abs(target), { bigint: true })))
         await fs.unlink(temporary)
       }
     } catch (error) {

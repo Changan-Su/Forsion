@@ -1664,6 +1664,7 @@ const activeVaultHost = createActiveVaultHost({
   broadcast: (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload) },
 })
 let drainLocalLandingWrites: (() => Promise<void>) | undefined
+let closeAmadeusWatcher: (() => Promise<void>) | undefined
 const onlineLandingHost = createOnlineLandingHost({
   trusted: isTrustedSender,
   main: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
@@ -6250,6 +6251,7 @@ app.whenReady().then(async () => {
     // 续跑开关随桌面设置一起删了、下次按缺省「开」,不写的话 Windows 强杀后在途任务会按 crash 自动续(评审 #3)。
     await backend.stop(opts?.tangu ? undefined : 'engine_stop')
     await ensureChain // 在途那次收尾(它可能正要重建默认工作区目录)再删
+    await closeAmadeusWatcher?.().catch(() => {}) // 笔记库在要删的目录里:监听占着文件夹,Windows 的 exFAT / 网络盘上会删不掉
     // 与配置写入同排一队:在途的写先落完再删;删完同一拍就退出,排在后面的写来不及把 config.json(含 apiKey)写回来
     const skipped: string[] = []
     await configQueue(async () => {
@@ -7530,9 +7532,10 @@ app.whenReady().then(async () => {
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 第三个参数:同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
-  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
+  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
     (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost)
   drainLocalLandingWrites = drainLocalWrites
+  closeAmadeusWatcher = closeWatcher
   amadeusReadPlugins = readExternalPlugins
   amadeusDevPluginRoots = devPluginRoots
   amadeusVaultFace = vaultFace
