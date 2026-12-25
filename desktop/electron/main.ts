@@ -6217,15 +6217,18 @@ app.whenReady().then(async () => {
   ipcMain.handle('app:clearData', async (_e, opts: { desktop?: boolean; tangu?: boolean }) => {
     // 删哪些路径由 clearDataPaths 按身份算(单测钉住,按真实路径核):显式 TANGU_HOME=…/tangu 时只删它本身、不删推导出的父目录;
     // 插件沙箱不碰整机的 ~/.tangu、~/Tangu 兼容软链;文件夹 Unit 只删本文件夹下的 home/ 与 Forsion/,绝不碰默认那台的数据目录;
-    // 默认那台:名册里有 Unit 落在要删的路径里(或名册读不出)→ 整个不删。有一条不行就一条都不删、什么都不停,告诉用户。
+    // 默认那台:名册里有 Unit 落在要删的路径里(或名册读不出)、要删的就是家目录这类用户目录 → 整个不删。有一条不行就一条都不删、什么都不停,告诉用户。
+    // 「文稿」「桌面」这类目录:TANGU_HOME 误指到它们时不删(取不到的跳过)
+    const userFolders = (['documents', 'desktop', 'downloads', 'music', 'pictures', 'videos', 'appData'] as const)
+      .flatMap((name) => { try { return [app.getPath(name)] } catch { return [] } })
     const clearInput = (): ClearDataInput => {
       const reg = SANDBOX ? null : readLocalUnitRegistry(LOCAL_UNIT_REGISTRY_FILE)
-      const unitDirs = SANDBOX ? [] : reg?.state === 'ok' ? reg.registry.units.filter((u) => u.id !== LOCAL_UNIT?.id).map((u) => u.path) : null
+      const units = SANDBOX ? [] : reg?.state === 'ok' ? reg.registry.units.filter((u) => u.id !== LOCAL_UNIT?.id) : null
       return {
         role: LOCAL_UNIT ? 'folder' : SANDBOX ? 'sandbox' : 'owner', tangu: !!opts?.tangu, desktop: !!opts?.desktop,
         envTanguHome: process.env.TANGU_HOME, forsionHome: forsionHomeDir(), workspace: forsionWorkspaceDir(),
-        userData: app.getPath('userData'), home: homedir(), folderDir: LOCAL_UNIT?.paths.dir, folderIdentity: LOCAL_UNIT_DIR_ID,
-        unitDirs, protectedRoots: LOCAL_UNIT_GUARD.strict,
+        userData: app.getPath('userData'), home: homedir(), userFolders, folderDir: LOCAL_UNIT?.paths.dir, folderIdentity: LOCAL_UNIT_DIR_ID,
+        units, protectedRoots: LOCAL_UNIT_GUARD.strict,
         desktopFiles: ['tangu-desktop-config.json', 'amadeus-config.json', REMOTE_SESSIONS_FILE], // P1-K4:remote-sessions.json(重置远程会话开关与信任)
       }
     }
