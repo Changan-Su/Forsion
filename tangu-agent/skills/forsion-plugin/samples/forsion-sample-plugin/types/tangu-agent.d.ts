@@ -297,7 +297,36 @@ export interface ChannelInbound {
   files?: Array<{ name: string; mimeType: string; buffer: Buffer }>;
   /** 钉这个 peer 的会话用哪个 Agent(优先于会话存值与通道默认);写法不合法的忽略。 */
   agentSlug?: string;
+  /** 这条消息可以在主人的文件夹里做活。驱动按主人的设置核过这个人之后才写;先判 `ctx.channelCapabilities?.workspace`。 */
+  workspace?: ChannelWorkspaceGrant;
 }
+/** 主人对一条消息的放行。宿主把 taskKey 落盘:同一个键再投一次,什么也不启动。 */
+export interface ChannelWorkspaceGrant {
+  /** 主人的文件夹,绝对路径。git 仓在单独的副本里做,其他文件夹就地做。 */
+  root: string;
+  /** ask = 交上来之前驱动已经问过主人。推送、删除、联网两档都另外问。 */
+  autonomy: 'ask' | 'workspace';
+  requester: { id: string; name: string };
+  taskKey: string;
+  /** 做活的时间,不含等主人答复。缺省 30。 */
+  maxMinutes?: number;
+}
+export type ChannelTaskState = 'queued' | 'waiting_owner' | 'running' | 'done' | 'failed' | 'cancelled' | 'timed_out' | 'rejected';
+/** 放行的活的进度。文字里不带这台电脑的路径。 */
+export interface ChannelTaskEvent {
+  taskKey: string;
+  taskId: string;
+  title: string;
+  state: ChannelTaskState;
+  /** 每件活从 1 往上数,引擎重启后接着数。 */
+  seq: number;
+  /** 只追加,至多 200 条、每条至多 200 字。 */
+  step?: { index: number; text: string };
+  /** 结束时才有。不是 done 的,text 写原因。 */
+  result?: { text: string; branch?: string; pushed?: boolean; files?: number; added?: number; removed?: number; tests?: 'passed' | 'failed' | 'not_run' };
+}
+/** 一次推送会改什么,数字由宿主数。names 是相对路径,至多 50 个。 */
+export interface ChannelTaskChange { files: number; added: number; removed: number; names: string[]; branch: string; tests: 'passed' | 'failed' | 'not_run' }
 export interface ChannelSendResult { ok: boolean; error?: string }
 /** 结构化审批卡(driver.sendApproval):怎么画、谁能批由驱动决定。 */
 export interface ChannelApprovalCard {
@@ -310,6 +339,10 @@ export interface ChannelApprovalCard {
   preview: string;
   /** true = 只能在执行设备本机批准:respond('approve') 恒回 false,仍可 reject。 */
   localOnly: boolean;
+  /** 卡属于放行的活:只有主人能答,派活的人不行。 */
+  ownerOnly?: boolean;
+  taskKey?: string;
+  change?: ChannelTaskChange;
 }
 export type ChannelApprovalAction = 'approve' | 'reject';
 /** 卡片怎么结束的:approved / rejected = 别处答的(桌面等);cancelled = run 结束 / 被停 / 通道停止。 */
@@ -333,6 +366,8 @@ export interface ChannelDriver {
   sendApproval?(accountId: string, peerId: string, card: ChannelApprovalCard, respond: (action: ChannelApprovalAction) => boolean): Promise<ChannelSendResult>;
   /** 交出去的卡结束了(respond 回 true 的那次除外),驱动据此收卡。有它时宿主不再发超时之类的文字提示。 */
   settleApproval?(accountId: string, peerId: string, approvalId: string, outcome: ChannelApprovalOutcome): void | Promise<void>;
+  /** 要用 ChannelInbound.workspace 就得有它,没有时放行不生效。送到了,或永远送不到,都正常返回;抛错 = 稍后再送,事件留着(重启也留),同一件活按顺序到。 */
+  onTaskEvent?(accountId: string, peerId: string, event: ChannelTaskEvent): Promise<void>;
   /** 设置页「连接」:校验凭据(失败抛错,文案给用户看),返回绑定用账号 id 与显示名。 */
   verify(): Promise<{ accountId: string; label: string }>;
 }
@@ -520,7 +555,18 @@ export interface TanguPluginContext {
    */
   registerChannel?(spec: PluginChannelSpec): void;
   /** 本引擎的通道管线认哪些字段;老引擎没有这个键。 */
-  channelCapabilities?: { multiPeer: true; agentPin: true; sendApproval: true };
+  channelCapabilities?: { multiPeer: true; agentPin: true; sendApproval: true; workspace?: true };
+  /** 在主人文件夹里做的活(ChannelInbound.workspace)。没有 channelCapabilities.workspace 的引擎没有它。 */
+  channelWorkspace?: {
+    /** 这台电脑能不能把命令关在沙箱里。shell: false = 只有文件工具。 */
+    capabilities(): Promise<{ shell: boolean; reason?: string }>;
+    /** 存主人的选择之前验一下文件夹;path 是解析后的路径。不能用时抛错,文案给用户看。 */
+    inspect(folder: string): Promise<{ path: string; folder: string; git: boolean; dirty?: boolean }>;
+    /** 停下这件活和它起的所有进程。键还没到过的,之后到了也不启动。false = 已经结束。 */
+    cancelTask(taskKey: string): Promise<boolean>;
+    /** 到了时限的活接着做。false = 它不在等这个。 */
+    continueTask(taskKey: string): Promise<boolean>;
+  };
   /** 本引擎的工具声明认哪些档;老引擎没有这个键。approvalEdit = 认 capabilities.approval:'edit',
    *  老引擎把 'edit' 当缺省(从不问),要守住「询问我批准」就 `ctx.toolCapabilities?.approvalEdit ? 'edit' : 'command'`。 */
   toolCapabilities?: { approvalEdit: true };

@@ -57,6 +57,11 @@ Linux 只读挂载仅保护各可写根直属且已存在的 `.git/.agents/.code
 - 网络和 Unix 套接字全部关闭，包括本机回环。测试里自己起本机服务的项目，在 macOS 上会失败。
 - 停止时连脱离进程组的进程一起结束。macOS 靠沙箱配置里一个只属于这件活的名字认进程，Linux 靠独立的进程命名空间。
 - 起不了沙箱，或自检没通过，就没有命令行，不退回不受限的执行。
+- git 仓的活在引擎的副本里做，命令能写副本；其他文件夹就地做，命令只能读它，写文件用文件工具。系统目录、整个磁盘、HOME 本身和工具链目录不能当工作文件夹。
+- 就地做的文件夹里原有的硬链接，指向的内容这件活读得到：硬链接和普通文件分不出来。
+- 每条命令有上限：输出 32 MB、单个文件 2 GB、这件活多占的磁盘 8 GB、400 个进程，磁盘剩余不到 1 GB 也停。
+- 联网只在主人批准后对那一条命令打开，只通它列出的域名，经引擎的代理；Linux 没有这一项。推送由引擎做，钩子关闭，所以 Git LFS 的大文件不会随推送上传。
+- 任务记录在 `<TANGU_HOME>/workspaces/<id>/task.json`，副本在旁边的 `copy/`，做完留 7 天。引擎重启时还在做的记为失败，不重跑。
 
 ## Local sandbox (English)
 
@@ -109,3 +114,8 @@ Work handed over by someone else uses a separate tier (`src/sandbox/workspaceSan
 - Network and Unix sockets are closed, loopback included. On macOS, a project whose tests start a local server will fail.
 - Stopping a task also ends processes that left its process group. macOS recognises them by a name only that task's profile allows; Linux uses a process namespace.
 - If the sandbox cannot start or its self-test fails, there is no command line. Nothing falls back to unrestricted execution.
+- A repository is worked on in the engine's own copy, which commands can write. Any other folder is worked on in place: commands can only read it, and files are written with the file tools. System folders, whole disks, HOME itself and toolchain folders cannot be a workspace.
+- Hard links that already exist in a folder worked on in place expose what they point to, because a hard link cannot be told from an ordinary file.
+- Each command is limited to 32 MB of output, 2 GB per file, 8 GB of additional disk use and 400 processes. It also stops when less than 1 GB of disk is free.
+- Network access opens for one command after the owner approves it, only for the hosts it lists, through a proxy in the engine. Linux does not have this. The engine pushes with hooks off, so Git LFS objects are not uploaded.
+- The record of a task is `<TANGU_HOME>/workspaces/<id>/task.json`, with the copy in `copy/` next to it, kept for 7 days after the task ends. Work that was running when the engine restarts is marked failed and not run again.
