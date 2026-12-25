@@ -128,9 +128,25 @@ final class RegistrarTests: RegistrarCase {
         XCTAssertEqual(code { try registrar.forget(remote: true) }, "storage")
         XCTAssertNotNil(hub.rows[id], "still registered here, so still on the server")
         store.removeFailure = nil
+        store.readFailure = KeychainError(status: errSecInteractionNotAllowed)
+        XCTAssertEqual(code { try registrar.forget(remote: true) }, "network")
+        store.readFailure = nil
+        XCTAssertNotNil(store.entries[key], "without the id the row could not be deleted")
         try registrar.forget(remote: true)
         XCTAssertNil(registrar.current())
         XCTAssertTrue(hub.rows.isEmpty)
+    }
+
+    /// The calls wait their turn; meanwhile somebody else may have signed in.
+    func testCallsKeepTheAccountTheyWereMadeFor() throws {
+        let asked = try registrar.account(), first = try registrar.ensure().identity
+        env.token = other
+        let second = try registrar.ensure().identity
+        XCTAssertEqual(code { try registrar.ensure(asked) }, "not_signed_in")
+        try registrar.forget(asked, remote: true)
+        XCTAssertNil(hub.rows[first.unitId])
+        XCTAssertNotNil(hub.rows[second.unitId])
+        XCTAssertEqual(registrar.current(), second)
     }
 
     func testNames() throws {

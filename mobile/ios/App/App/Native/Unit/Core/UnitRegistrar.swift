@@ -102,9 +102,11 @@ final class UnitRegistrar {
     }
 
     /// Registers if needed, because the user chose a computer. Also lifts the block set by `forget`.
-    func ensure() throws -> (identity: UnitIdentity, created: Bool) {
+    /// `asked`: who was signed in when the page called. Throws if somebody else is by now, since the wait may be long.
+    func ensure(_ asked: Account? = nil) throws -> (identity: UnitIdentity, created: Bool) {
         try lock.withLock {
             let account = try account()
+            if let asked, asked.entryKey != account.entryKey { throw UnitError("not_signed_in", "the account changed") }
             if forgottenKey == account.entryKey { forgottenKey = nil }
             if let identity = try existing(account) { return (identity, false) }
             return (try register(account), true)
@@ -119,13 +121,14 @@ final class UnitRegistrar {
         }
     }
 
-    /// Deletes the entry and, with `remote`, the row on the server (a failure there is only logged). Throws when the entry
-    /// is still there; the row is then left alone, so that trying again can remove both.
-    func forget(remote: Bool) throws {
+    /// Deletes the entry and, with `remote`, the row on the server (a failure there is only logged). Throws when the
+    /// keychain cannot be read or changed; both are then left alone, so that trying again can remove them.
+    /// `asked`: who was signed in when the page called, whoever is now.
+    func forget(_ asked: Account? = nil, remote: Bool) throws {
         try lock.withLock {
-            guard let account = try? account() else { return }
+            guard let account = try asked ?? (try? account()) else { return }
             forgottenKey = account.entryKey
-            let identity = try? existing(account)
+            let identity = try existing(account)
             do {
                 try storeLock.withLock { try store.remove(account.entryKey) }
             } catch {

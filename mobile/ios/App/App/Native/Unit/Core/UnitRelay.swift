@@ -40,6 +40,8 @@ final class UnitRelay {
     private final class Exchange {
         let request: Request
         let sink: Sink
+        /// Who was signed in when the page asked. The request is never sent for anybody else.
+        let owner: String?
         let began = DispatchTime.now()
         var task: URLSessionDataTask?
         /// Sent a second time with a new ticket. What is left of the first answer no longer counts.
@@ -50,9 +52,10 @@ final class UnitRelay {
         var refusal: (response: HTTPURLResponse, body: Data)?
         var deadline: DispatchWorkItem?
 
-        init(_ request: Request, _ sink: Sink) {
+        init(_ request: Request, _ sink: Sink, owner: String?) {
             self.request = request
             self.sink = sink
+            self.owner = owner
         }
     }
 
@@ -63,7 +66,7 @@ final class UnitRelay {
     }
 
     private let apiBase: String?
-    private let token: () -> String?
+    private let account: () -> (key: String, token: String)?
     private let ticket: (_ force: Bool, _ existingOnly: Bool) throws -> String
     private let log: UnitLog
     private let patience: TimeInterval
@@ -77,17 +80,19 @@ final class UnitRelay {
 
     /// `apiBase` nil: every request is answered `caller_unsupported`. `patience`: how long to wait for the head of an
     /// answer and, except in an event stream, for more of it.
-    init(apiBase: String?, patience: TimeInterval = 120, maxResponse: Int64 = 256 * 1024 * 1024, token: @escaping () -> String?,
+    init(apiBase: String?, patience: TimeInterval = 120, maxResponse: Int64 = 256 * 1024 * 1024,
+         account: @escaping () -> (key: String, token: String)?,
          ticket: @escaping (_ force: Bool, _ existingOnly: Bool) throws -> String, log: @escaping UnitLog) {
         self.apiBase = apiBase
         self.patience = patience
         self.maxResponse = maxResponse
-        self.token = token
+        self.account = account
         self.ticket = ticket
         self.log = log
     }
 
     func start(_ request: Request, _ sink: Sink) {
+        let owner = account()?.key
         queue.async { [self] in
             if request.id.isEmpty || active[request.id] != nil {
                 sink.error("bad_path", "bad request id")
@@ -97,7 +102,7 @@ final class UnitRelay {
                 sink.error("relay_busy", "too many relayed requests")
                 return sink.close()
             }
-            let exchange = Exchange(request, sink)
+            let exchange = Exchange(request, sink, owner: owner)
             active[request.id] = exchange
             if let refused = refusal(of: request) { return finish(exchange, refused) }
             fetchTicket(exchange, force: false)
@@ -139,6 +144,8 @@ final class UnitRelay {
 
     private func fetchTicket(_ exchange: Exchange, force: Bool) {
         workers.async { [self] in
+            // Given up while it waited for a thread: do not register or ask for a ticket on its behalf.
+            guard queue.sync(execute: { isActive(exchange) }) else { return }
             let result = Result { try ticket(force, exchange.request.existingCallerOnly) }
             queue.async { [self] in
                 guard isActive(exchange) else { return }
@@ -155,7 +162,8 @@ final class UnitRelay {
 
     private func send(_ exchange: Exchange, _ ticket: String) {
         let request = exchange.request
-        guard let token = token() else { return finish(exchange, .failed(UnitError.callerUnavailable, "not signed in")) }
+        guard let (key, token) = account() else { return finish(exchange, .failed(UnitError.callerUnavailable, "not signed in")) }
+        guard key == exchange.owner else { return finish(exchange, .failed(UnitError.network, "the account changed")) }
         let target = "\(apiBase ?? "")/units/\(request.unitId)/proxy\(request.path)"
         // URL(string:) may repair what it is given; only what was checked may be sent.
         guard let url = URL(string: target), url.absoluteString == target else {
@@ -172,6 +180,8 @@ final class UnitRelay {
         outgoing.setValue(accept, forHTTPHeaderField: "Accept")
         outgoing.setValue(header("content-type", in: request.headers), forHTTPHeaderField: "Content-Type")
         if stream {
+            // Undoing compression can hold events back.
+            outgoing.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             let deadline = DispatchWorkItem { [weak self, weak exchange] in
                 guard let self, let exchange, self.isActive(exchange) else { return }
                 self.finish(exchange, .failed(UnitError.network, "no answer"))

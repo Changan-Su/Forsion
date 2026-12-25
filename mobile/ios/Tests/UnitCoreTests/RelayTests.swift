@@ -45,6 +45,8 @@ final class RelayTests: XCTestCase {
     private var forced = 0
     private var ticketError: Error?
     private var bearer: String? = "native-token"
+    private var account = "a"
+    private var onTicket: (() -> Void)?
     private var server: MiniServer!
     private var relay: UnitRelay!
 
@@ -60,8 +62,9 @@ final class RelayTests: XCTestCase {
     }
 
     private func make(apiBase: String?, patience: TimeInterval = 20, maxResponse: Int64 = 1 << 28) -> UnitRelay {
-        UnitRelay(apiBase: apiBase, patience: patience, maxResponse: maxResponse, token: { [unowned self] in bearer }, ticket: { [unowned self] force, _ in
-            try lock.withLock {
+        UnitRelay(apiBase: apiBase, patience: patience, maxResponse: maxResponse, account: { [unowned self] in bearer.map { (account, $0) } }, ticket: { [unowned self] force, _ in
+            onTicket?()
+            return try lock.withLock {
                 if let ticketError { throw ticketError }
                 tickets += 1
                 if force { forced += 1 }
@@ -81,6 +84,14 @@ final class RelayTests: XCTestCase {
             return
         }
         switch path {
+        case "/engine/slow":
+            response.head(200, ["Content-Type": "application/json"])
+            for step in 1...4 {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.6 * Double(step)) {
+                    response.write("\(step)")
+                    if step == 4 { response.end() }
+                }
+            }
         case "/engine/silent": lock.withLock { streams.append(response) }
         case "/engine/redirect": response.head(302, ["Location": "http://127.0.0.1:\(server.port)/stolen", "Content-Length": "0"]); response.end()
         case "/engine/empty": response.head(204); response.end()
@@ -191,6 +202,7 @@ final class RelayTests: XCTestCase {
     func testStreamArrivesPieceByPiece() {
         let sink = open("s1")
         XCTAssertEqual(sink.events, ["head:200:content-type=text/event-stream", "chunk:data: one\n\n"])
+        XCTAssertEqual(received[0].headers["accept-encoding"], "identity")
         streams[0].write("data: two\n\n")
         streams[0].end()
         wait(for: [sink.closed], timeout: 10)
@@ -218,6 +230,18 @@ final class RelayTests: XCTestCase {
         relay.interruptAll("suspended")
         wait(for: [second.closed], timeout: 5)
         XCTAssertEqual(second.events.last, "error:network")
+    }
+
+    func testAccountChangedWhileGettingATicket() {
+        onTicket = { [unowned self] in account = "b" }
+        XCTAssertEqual(run(request("x", method: "POST", body: "{}")).events, ["error:network"])
+        XCTAssertTrue(received.isEmpty)
+    }
+
+    /// Only silence counts against an answer, not how long it takes in all.
+    func testSlowAnswerIsNotCutShort() {
+        let hasty = make(apiBase: "http://127.0.0.1:\(server.port)/api", patience: 1)
+        XCTAssertEqual(run(request("slow", "/engine/slow"), on: hasty).events.suffix(2), ["chunk:4", "end"])
     }
 
     func testDuplicateId() {

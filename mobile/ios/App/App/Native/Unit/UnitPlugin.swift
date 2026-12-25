@@ -50,7 +50,9 @@ final class UnitPlugin: CAPPlugin, CAPBridgedPlugin {
         let http = URLSessionUnitHttp()
         registrar = UnitRegistrar(env: native, http: http, store: KeychainUnitStore(), log: log)
         tokens = CallerTokens(registrar: registrar, http: http, log: log)
-        relay = UnitRelay(apiBase: native.apiBase, token: { [native] in native.token }, ticket: { [tokens] force, existingOnly in
+        relay = UnitRelay(apiBase: native.apiBase, account: { [registrar] in
+            (try? registrar!.account()).map { ($0.entryKey, $0.token) }
+        }, ticket: { [tokens] force, existingOnly in
             try tokens!.get(force: force, existingOnly: existingOnly)
         }, log: log)
         account = try? registrar.account().entryKey
@@ -127,9 +129,10 @@ final class UnitPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func ensureRegistered(_ call: CAPPluginCall) {
+        let account = Result { [registrar] in try registrar!.account() }
         identityQueue.async { [registrar] in
             do {
-                let (identity, created) = try registrar!.ensure()
+                let (identity, created) = try registrar!.ensure(account.get())
                 call.resolve(["unitId": identity.unitId, "name": identity.name, "created": created])
             } catch {
                 Self.reject(call, error)
@@ -139,10 +142,11 @@ final class UnitPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func forget(_ call: CAPPluginCall) {
         let remote = call.getBool("remote", false)
+        guard let account = try? registrar.account() else { return call.resolve(["ok": true]) }
         identityQueue.async { [registrar, tokens] in
             tokens!.invalidate()
             do {
-                try registrar!.forget(remote: remote)
+                try registrar!.forget(account, remote: remote)
                 call.resolve(["ok": true])
             } catch {
                 Self.reject(call, error)
