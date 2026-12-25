@@ -8,11 +8,11 @@
 - **Notebooks** — A new kind of file for handwriting page by page. Choose New notebook from the New menu in the note list, pick lined, grid, dotted, Cornell or blank paper, and start writing. Swipe sideways to turn pages; keep swiping on the last page and let go to add one. On a computer, scroll past the edge of the page or use the arrow keys. Tap the page number to open Pages, where you can drag to reorder, insert, duplicate, change paper and delete.
 - **Paper on whiteboards** — On phones a paper board opens at page width with the top of the page below the toolbar. New page adds one page per tap and moves you to it. Changing the paper size or orientation keeps everything on its own page, and undo brings back both the paper and the content.
 - **Whiteboard gestures** — In pen mode, two fingers can now zoom the board as well as move it, and the board stays under your fingers. Ink lands where you touch on a board that slid into place.
+- **Android page transition** — Moving between the session list and a chat is now animated by Android itself, so it stays smoother while the page is busy, and swiping back from the screen edge follows your finger (Android 14 and later). Swiping back from the middle of the page works as before. Needs the new Android package.
 
 ## 2.15.15 (2026-12-25)
 
 - **First install** — The built-in engine now also starts for people who skip the first-run guide. Until now, anyone who skipped it and signed in later from the bottom left kept seeing “Connect a backend in settings first” and stayed on the classic home; opening the app after updating fixes this. If you saved an external connection under Settings → General → Connection, it stays external. To use the built-in engine instead, click Change there, pick Managed (built-in), then Switch to managed and start.
-- **Android page transition** — Moving between the session list and a chat is now animated by Android itself, so it stays smoother while the page is busy, and swiping back from the screen edge follows your finger (Android 14 and later). Swiping back from the middle of the page works as before. Needs the new Android package.
 
 ## 2.15.14 (2026-12-24)
 
