@@ -10,6 +10,7 @@ class MainViewController: CAPBridgeViewController {
         // One line each. The files are in Native/: the Xcode project takes in whatever that folder holds.
         let plugins: [CAPPlugin] = [
             NativeBackPlugin(),
+            ShareInboxPlugin(),
         ]
         plugins.forEach { bridge?.registerPluginInstance($0) }
         // The app has its own light / dark choice, so the clock and battery follow the page and not the system. The

@@ -60,11 +60,19 @@ open ios/App/App.xcodeproj        # 或 xcodebuild -scheme App;依赖走 Swift �
 | 返回 | 系统返回 → Capacitor `backButton` | 左边缘侧滑 → `Native/NativeBackPlugin.swift`;之后同走 `MobileRoot` 那条链 |
 | 键盘 | `NativeChromePlugin` 报 `ime` | `@capacitor/keyboard` → `src/iosKeyboard.ts`;跟手动画同一份 `keyboardRise.ts` |
 | 状态栏避让 | 原生层吃掉,页面里 `env(safe-area-inset-*)` 恒为 0 | 页面自己让:整页浮层要写 `env(safe-area-inset-top)` |
+| 接收分享 | 系统直接打开 App（`ShareInboxPlugin.kt`） | 扩展先把内容放进共享容器，App 到前台时取（见下） |
 | 更新 | 查官网 / GitHub 的 APK | 不查,经 App Store / TestFlight |
 
 - `SceneDelegate.swift` 不能删:用 iOS 27 SDK 编的 App 不采用 UIScene 会在启动时被系统终止,登录回跳 `tangu://auth-callback` 也从它进来。
 - `capacitor.config.ts` 里安卓的 `includePlugins` 是点名收的,新加两端都用的 Capacitor 插件要补进去。
-- iOS 还没有的:设备中继(连自己的电脑)、下载保存、分享进来、实时活动与通知、Space 快捷方式、换图标。对应的 JS 模块按 `Capacitor.isPluginAvailable` 早退,补上同名 Swift 插件就接通。手机操控和本机引擎在 iOS 上做不了。
+- iOS 还没有的:设备中继(连自己的电脑)、下载保存、实时活动与通知、Space 快捷方式、换图标。对应的 JS 模块按 `Capacitor.isPluginAvailable` 早退,补上同名 Swift 插件就接通。手机操控和本机引擎在 iOS 上做不了。
+
+接收分享（`ios/App/ShareExtension/` 是扩展，`Shared/ShareInbox.swift` 两边都编译，`Native/ShareInboxPlugin.swift` 是 App 这边）：
+
+- iOS 不给分享扩展打开 App 的公开接口，所以扩展只存下内容并提示「打开 Forsion 继续」；App 启动或回到前台时取走，弹出和安卓一样的「放到哪」。
+- 攒了几份就一份一份问，用户答完（`done`）才删。没答就关掉 App，下次启动再问。
+- 两个 target 都要有 App Group `group.com.forsion.tangu`。模拟器构建不要关签名（`CODE_SIGNING_ALLOWED=NO`），否则拿不到共享容器。
+- 个数和大小上限在 Kotlin、Swift、TypeScript 里各写了一遍，`npm run test:shareinbox` 核对三处一致。
 
 模拟器里用假账号看登录后的界面(不碰真实账号):`npm run sim:ios`,用法见 `scripts/ios-stage.cjs` 文件头。
 

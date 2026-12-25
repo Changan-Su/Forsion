@@ -22,6 +22,7 @@
     "test:pluginstorage": "node scripts/plugin-storage.test.cjs",
     "test:cloudfetch": "node scripts/cloud-fetch.test.cjs",
     "test:pickedfiles": "node scripts/picked-files.test.cjs",
+    "test:shareinbox": "node scripts/share-inbox.test.cjs",
     "test:kbrise": "node scripts/keyboard-rise.test.cjs && node scripts/ios-keyboard.test.cjs && node scripts/ios-touch.test.cjs",
     "test:boardedge": "node scripts/board-edge.test.cjs",
     "e2e:plugins": "node scripts/plugin-install.e2e.cjs",
