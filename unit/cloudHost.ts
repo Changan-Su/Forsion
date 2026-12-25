@@ -268,7 +268,7 @@ export async function createCloudRuntime(o: CloudRuntimeOptions, bundle = cloudB
       bindings.set(account, true)
       await restartSync()
     },
-    canBegin: () => !!syncFactory && !!activeVault && config.readable(),
+    canBegin: async (account) => !!syncFactory && !!activeVault && config.readable() && (await config.read(account)).cloudSync?.enabled !== false,
     stop: async () => { await stopSync() },
   })
   const cloudVaultDir = (account: string | null = accountId()) => {

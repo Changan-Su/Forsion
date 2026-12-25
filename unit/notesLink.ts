@@ -69,13 +69,14 @@ function setAsideBaselines(home: string, root: string): void {
     if (typeof kept !== 'string') throw new Error(`${name} has no folder`)
     if (kept !== root && !kept.startsWith(root + sep)) continue
     const bases = name.replace(/\.json$/, '.bases')
-    renameSync(join(home, name), join(home, `${name}.${stamp}.before-connect`))
+    // The folder goes first: if the second rename fails, the file is still here and the next click finishes the job.
     if (names.includes(bases)) renameSync(join(home, bases), join(home, `${bases}.${stamp}.before-connect`))
+    renameSync(join(home, name), join(home, `${name}.${stamp}.before-connect`))
   }
 }
 
 // The sync engine's own rule for files it never uploads, as far as it matters for a count.
-const skipped = (name: string) => name === '.DS_Store' || name === 'Icon\r' || name === '.sync-trash' || /\.tmp-\d+-\d+-\d+$/.test(name) || /^\..+\.lock$/.test(name)
+const skipped = (name: string) => name === '.DS_Store' || name === 'Icon\r' || name === '.sync-trash' || name === '.forsion-sync-id.json' || /\.tmp-\d+-\d+-\d+$/.test(name) || /^\..+\.lock$/.test(name)
 async function countFiles(dir: string): Promise<number> {
   let n = 0
   for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -122,7 +123,8 @@ export function createNotesLink(o: {
   transition: <T>(work: () => Promise<T>) => Promise<T>
   invoke: (channel: string, ...args: unknown[]) => Promise<unknown>
   closed: () => boolean
-  canBegin: () => boolean
+  /** false also when this account's note sync was switched off here: connecting must not override that. */
+  canBegin: (account: string) => Promise<boolean>
   begin: (account: string) => Promise<void>
   stop: () => Promise<void>
   log: (message: string) => void
@@ -184,7 +186,7 @@ export function createNotesLink(o: {
     if (link.state === 'disconnected') return {
       state: 'disconnected',
       localFiles: await countFiles(link.root).catch(() => undefined),
-      ...(details ? { cloud: await cloudSize(o.creds(), await o.vaultId(link.account).catch(() => undefined)) } : {}),
+      ...(details ? { cloud: await o.vaultId(link.account).then((id) => cloudSize(o.creds(), id), () => null) } : {}),
     }
     if (!link.saved?.merging) return { state: 'connected' }
     const own = (await engines()).find((e) => !e.binding && !e.shareKey)
@@ -204,7 +206,7 @@ export function createNotesLink(o: {
         if (!link || link.account !== asked) return { ok: false, code: 'UNAVAILABLE' }
         if (link.state === 'unknown') return { ok: false, code: 'UNKNOWN_STATE' }
         if (link.state === 'disconnected') {
-          if (!o.canBegin()) return { ok: false, code: 'UNAVAILABLE' }
+          if (!await o.canBegin(link.account)) return { ok: false, code: 'UNAVAILABLE' }
           await o.stop()
           setAsideBaselines(o.home, link.root)
           writeDurable(o.marker, { account: link.account, root: link.root, merging: true } satisfies Saved)

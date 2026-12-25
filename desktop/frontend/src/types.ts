@@ -18,7 +18,6 @@ export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, A
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
 import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, MuseTriggerOrigin, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 
-/** 带时间戳的转写结果(仅在调用方显式要 timestamps 时返回;segments 缺席 = 上游给不了)。 */
 /** Answer of a Unit's /unit/notes-link (unit/notesLink.ts). */
 export interface UnitNotesLink {
   state: 'connected' | 'disconnected' | 'unknown'
@@ -28,6 +27,8 @@ export interface UnitNotesLink {
   progress?: { done: number; total: number | null } | null
   error?: 'offline' | 'sign-in' | 'failed' | null
 }
+
+/** 带时间戳的转写结果(仅在调用方显式要 timestamps 时返回;segments 缺席 = 上游给不了)。 */
 export interface AsrTimedResult { text: string; segments?: Array<{ start: number; end: number; text: string }> }
 
 /** Computer Use 正在操控的窗口的一帧。active:false = 现在没人在操控(或本平台/本 helper 不支持)。 */

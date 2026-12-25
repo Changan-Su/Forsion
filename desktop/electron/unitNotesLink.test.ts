@@ -1,8 +1,9 @@
 /** cloud.vaultConnect 'ask': nothing touches the account's notes until the owner connects them (stand-in account bundle).
  *  The same flow against the real sync engine is in unitNotesLinkEngine.test.ts. */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createCloudRuntime, type CloudRuntimeOptions } from '../../unit/cloudHost'
@@ -134,6 +135,27 @@ describe('connecting', () => {
     expect(await runtime.notes!.connect()).toEqual({ ok: false, code: 'FAILED' })
     expect((await runtime.notes!.connect()).ok).toBe(true)
     expect(seen().started + seen().restarted).toBe(1)
+  })
+  it('does not override note sync that was switched off here', async () => {
+    const id = createHash('sha256').update((await idFor())('u1')).digest('hex'), config = join(home, 'amadeus-config.json')
+    const saved = JSON.stringify({ cloudAccounts: { [id]: { cloudSync: { enabled: false } } } })
+    await writeFile(config, saved)
+    const runtime = await boot()
+    expect(await runtime.notes!.connect()).toEqual({ ok: false, code: 'UNAVAILABLE' })
+    expect(seen().created).toBe(0)
+    expect(await has(marker)).toBe(false)
+    expect(await readFile(config, 'utf8')).toBe(saved)
+  })
+  it('leaves nothing of an old baseline in place when setting it aside fails halfway and is tried again', async () => {
+    const json = join(home, 'amadeus-sync-a.json'), bases = join(home, 'amadeus-sync-a.bases'), stamp = Date.now()
+    await writeFile(json, JSON.stringify({ vaultRoot: vaultDir, files: { 'gone.md': {} } }))
+    await mkdir(bases)
+    await mkdir(join(`${bases}.${stamp}.before-connect`, 'in-the-way'), { recursive: true })
+    const runtime = await boot(), clock = vi.spyOn(Date, 'now').mockReturnValue(stamp)
+    try { expect(await runtime.notes!.connect()).toEqual({ ok: false, code: 'FAILED' }) } finally { clock.mockRestore() }
+    expect(await has(marker)).toBe(false)
+    expect((await runtime.notes!.connect()).ok).toBe(true)
+    expect([await has(json), await has(bases)]).toEqual([false, false])
   })
   it('sets an earlier baseline of this folder aside, and only that one', async () => {
     await writeFile(join(home, 'amadeus-sync-a.json'), JSON.stringify({ vaultRoot: vaultDir, files: { 'gone.md': {} } }))
