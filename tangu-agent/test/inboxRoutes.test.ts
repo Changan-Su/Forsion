@@ -212,7 +212,8 @@ describe('POST /agent/inbox/mirror(12-06:云端那份已读 / 已归档 → 本�
   it('按 origin_broadcast_id 标已读、记 read_by=cloud、不碰归档;早读过的不改;别的用户、软删的不碰;脏 id 跳过', async () => {
     await seed('mr1', { origin: 'bc-1' });
     await seed('mr2', { origin: 'bc-2' });
-    await seed('mr3', { origin: 'bc-3', read_at: utc(-60_000) });
+    const readAt = utc(-60_000); // 只算一次:写入和断言各算一次的话,跨秒就差 1 秒
+    await seed('mr3', { origin: 'bc-3', read_at: readAt });
     await seed('mr4', { origin: 'bc-4', deleted_at: utc(-60_000) });
     await query(`INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id) VALUES ('mr5', 'other', 't', '', 'server', 'forsion', 'bc-1')`);
     const r = await api('/agent/inbox/mirror', { method: 'POST', body: JSON.stringify({ items: [
@@ -223,7 +224,7 @@ describe('POST /agent/inbox/mirror(12-06:云端那份已读 / 已归档 → 本�
     expect((await row('mr1')).read_at).toBeTruthy();
     expect((await row('mr2')).read_at).toBeTruthy();
     expect((await row('mr2')).archived_at).toBeNull(); // 归档不抄
-    expect(await row('mr3')).toMatchObject({ read_at: utc(-60_000).slice(0, 19), read_by: null }); // 早读过的不改
+    expect(await row('mr3')).toMatchObject({ read_at: readAt, read_by: null }); // 早读过的不改
     expect((await row('mr4')).read_at).toBeNull();
     expect((await row('mr5')).read_at).toBeNull();
     for (const id of ['mr1', 'mr2', 'mr3', 'mr4', 'mr5']) await query(`DELETE FROM inbox_messages WHERE id = ?`, [id]);

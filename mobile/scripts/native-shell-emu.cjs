@@ -652,13 +652,15 @@ const tabCountText = (list) => {
     console.log('hold over — putting the device back')
   }
 
-  // ── WebView helpers. Mobile CSS zooms (body 1.15, drawer body 1.15): rects × cumulative zoom × dpr = device px.
+  // ── WebView helpers. The page has CSS zooms (body 1.15, drawer body 1.15). With `currentCSSZoom` (WebView 128+, and older
+  //    ones through src/legacyZoom.ts) rects are in screen dp: × dpr = device px. An app built without legacyZoom.ts on an
+  //    older WebView reports them divided by the cumulative zoom, which `z` puts back.
   /** Tap a page element like a finger would (real touch → real user activation), once it stops moving. */
   async function tapEl(expr) { const p = await elPoint(expr); h.tapAt(p.x, p.y) }
   /** Device-pixel centre of a page element, once it stops moving. */
   async function elPoint(expr) {
     const measure = () => cdp.eval(`(() => { const el = ${expr}; if (!el) return null; el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect()
-      let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+      let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
       return { x: (r.left + r.width / 2) * z, y: (r.top + r.height / 2) * z, dpr: devicePixelRatio } })()`)
     let r = await measure()
     for (let i = 0; i < 20 && r; i++) {
@@ -942,7 +944,7 @@ const tabCountText = (list) => {
   /** A page element's box in device pixels (see elPoint for the zoom arithmetic); null when it is not there. */
   const elRect = async (expr) => {
     const r = await cdp.eval(`(() => { const el = ${expr}; if (!el) return null; const r = el.getBoundingClientRect()
-      let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+      let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
       return { left: r.left * z, top: r.top * z, right: r.right * z, bottom: r.bottom * z, dpr: devicePixelRatio } })()`)
     if (!r) return null
     const wv = webViewNode(ui())
@@ -960,8 +962,8 @@ const tabCountText = (list) => {
       const scrim = getComputedStyle(shell, '::before')
       return { nc: { top: num('--nc-top'), bottom: num('--nc-bottom'), status: num('--nc-status') }, clear: { top, bottom }, dpr: devicePixelRatio,
         scrim: scrim.display === 'none' ? 0 : parseFloat(scrim.height) * z,
-        plates: [...document.querySelectorAll('#nc-plates .nc-plate')].map((e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e)
-          return { id: e.dataset.plate, left: r.left * z, top: r.top * z, right: r.right * z, bottom: r.bottom * z, blur: cs.backdropFilter || cs.webkitBackdropFilter || '' } }) } })()`)
+        plates: [...document.querySelectorAll('#nc-plates .nc-plate')].map((e) => { const r = e.getBoundingClientRect(), k = 'currentCSSZoom' in Element.prototype ? 1 : z; const cs = getComputedStyle(e)
+          return { id: e.dataset.plate, left: r.left * k, top: r.top * k, right: r.right * k, bottom: r.bottom * k, blur: cs.backdropFilter || cs.webkitBackdropFilter || '' } }) } })()`)
     const wv = webViewNode(ui())
     const px = (v, o) => Math.round(o + v * page.dpr)
     return { ...page, clearPx: { top: Math.round(page.clear.top * page.dpr), bottom: Math.round(page.clear.bottom * page.dpr) }, scrimPx: Math.round(page.scrim * page.dpr),
@@ -1317,7 +1319,7 @@ const tabCountText = (list) => {
       const scrollers = [...panel.querySelectorAll('*')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1)
       for (const e of scrollers) e.scrollTop = e.scrollHeight
       await new Promise((r) => setTimeout(r, 400))
-      const z = parseFloat(getComputedStyle(document.body).zoom) || 1, b = plate.getBoundingClientRect()
+      const z = 'currentCSSZoom' in Element.prototype ? 1 : parseFloat(getComputedStyle(document.body).zoom) || 1, b = plate.getBoundingClientRect()
       const box = { l: b.left * z, t: b.top * z, r: b.right * z, b: b.bottom * z }
       const name = (e) => (e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''))
       const hits = new Map()
@@ -1605,7 +1607,7 @@ const tabCountText = (list) => {
       const anchor = root && root.querySelector('.composer-anchor'), box = root && root.querySelector('.t2c')
       const last = root && [...root.querySelectorAll('.t2-stream-inner > .t2-asst, .t2-stream-inner > .t2-userwrap')].pop()
       if (!anchor || !box || !last) return false
-      let z = 1; for (let e = anchor; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+      let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = anchor; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
       const K = (window.__kb = { on: true, s: [] })
       const tick = (t) => { if (!K.on) return
         K.s.push([Math.round(t), innerHeight, Math.round(anchor.getBoundingClientRect().bottom * z), Math.round((box.getBoundingClientRect().top - last.getBoundingClientRect().bottom) * z)])
@@ -3560,9 +3562,8 @@ const tabCountText = (list) => {
   })
 
   // The phone's input card (2026-10-10): the send key beside the text; below it + / model / microphone. The mode key is
-  // gone from the card and the model key has no icon. Sizes are read in the page and turned into dp: this WebView
-  // reports rectangles without the page's own 1.15 zoom (the desktop Chromium of the phone stage reports them with
-  // it), so the factor is measured — the screen's width over the shell's.
+  // gone from the card and the model key has no icon. Sizes are read in the page and turned into dp by a measured
+  // factor, the screen's width over the shell's: 1 with src/legacyZoom.ts, 1.15 in an app built without it on this WebView.
   await check('input card: the send key beside the text, + / model / microphone below, no mode key, no icon on the model key', async () => {
     await openChat('E2E Session One')
     const m = await cdp.eval(`(() => {
@@ -3668,9 +3669,10 @@ const tabCountText = (list) => {
     // the row of buttons stays under the last reply only (earlier replies show theirs on a tap), so that is the one probed
     const css = await cdp.eval(`(() => { const u = [...document.querySelectorAll('.t2-userwrap .t2-actions .t2-iconbtn')], a = [...document.querySelectorAll('.t2-asst')].pop().querySelector('.t2-actions .t2-iconbtn')
       const r = a.getBoundingClientRect(); let z = 1; for (let e = a; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
-      const hit = (dy) => document.elementFromPoint((r.left + r.width / 2) * z, (r.top + dy) * z) === a
+      const k = 'currentCSSZoom' in Element.prototype ? 1 : z
+      const hit = (dy) => document.elementFromPoint((r.left + r.width / 2) * k, r.top * k + dy * z) === a
       // out of sight, not out of the tree: a screen reader still reaches them (and each keeps its name)
-      const size = (e) => { const b = e.getBoundingClientRect(); return Math.max(b.width, b.height) }
+      const size = (e) => Math.max(e.offsetWidth, e.offsetHeight)
       return { user: u.map(size), named: u.every((e) => e.title && getComputedStyle(e).display !== 'none'), asst: getComputedStyle(a).display, above: hit(-6), far: hit(-14) } })()`)
     assert.ok(css.user.length >= 2 && css.user.every((d) => d <= 1), `inline buttons still visible under the user message: ${css.user}`)
     assert.ok(css.named, 'the hidden buttons left the accessibility tree (display:none) or lost their names')
@@ -3723,7 +3725,7 @@ const tabCountText = (list) => {
           if (e !== row && /hidden|clip|auto|scroll/.test(cs.overflow)) box = { l: Math.max(box.l, b.left), t: Math.max(box.t, b.top), r: Math.min(box.r, b.right), b: Math.min(box.b, b.bottom) } }
         box = { l: Math.max(box.l, 0), t: Math.max(box.t, 0), r: Math.min(box.r, innerWidth), b: Math.min(box.b, innerHeight) }
         const btn = row.querySelector('.t2-iconbtn'), bb = btn && btn.getBoundingClientRect()
-        let z = 1; for (let e = btn; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1 // body zoom: rects are unzoomed, elementFromPoint is not
+        let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = btn; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
         const hit = bb ? document.elementFromPoint((bb.left + bb.width / 2) * z, (bb.top + bb.height / 2) * z) : null
         return { area: Math.max(0, box.r - box.l) * Math.max(0, box.b - box.t), w: r.width, h: r.height, hit: !!hit && !!btn && btn.contains(hit), quiet: m.dataset.quiet, tapped: m.hasAttribute('data-tapped') } })()`)
       // bring the last reply on screen (the stream ends with it)
@@ -4782,7 +4784,7 @@ const tabCountText = (list) => {
       const wv = webViewNode(list)
       const caps = ['nativeChrome.capLeft', 'nativeChrome.capRight'].map((id) => h.byId(list, id)).filter(Boolean).map((n) => n.rect)
       const page = await cdp.eval(`(() => [...document.querySelectorAll('.mb-main .t2-userwrap')].map((w) => { const el = w.querySelector('.t2-user') || w; const r = el.getBoundingClientRect()
-        let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+        let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
         return { l: r.left * z, t: r.top * z, r: r.right * z, b: r.bottom * z, dpr: devicePixelRatio, text: el.textContent.trim().slice(0, 16) } }))()`)
       const px = page.map((u) => ({ left: Math.round(wv.rect.left + u.l * u.dpr), top: Math.round(wv.rect.top + u.t * u.dpr), right: Math.round(wv.rect.left + u.r * u.dpr), bottom: Math.round(wv.rect.top + u.b * u.dpr), text: u.text }))
       const under = px.filter((u) => caps.some((c) => u.left < c.right && u.right > c.left && u.top < c.bottom && u.bottom > c.top))

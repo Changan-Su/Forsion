@@ -19,7 +19,7 @@ In one sentence: your things sit on one desk on your own computer, and you and A
 
 ## Story
 
-The website home page and the README follow the same example, a neighborhood book fair, in the same order:
+The website home page and the README follow the same order. Each screenshot uses the example that suits it best, with no single story running through them:
 
 1. **Home is your desk**: widgets on both sides, and material that stays as plain files on the computer.
 2. **Ask, and the answer stays useful**: Tangu reads the files before it answers; the answer carries a card that works things out, kept as a widget and put on a dashboard.
