@@ -1616,6 +1616,14 @@ export const getMuseCard = (t: EngineTarget, id: string) =>
 export const decideMuseCard = (t: EngineTarget, id: string, action: string, extra?: Record<string, unknown>) =>
   request<{ ok: boolean; card: MuseCardInfo; trigger?: { id: string } }>(t, `/agent/special/muse/cards/${encodeURIComponent(id)}/decide`, { method: 'POST', body: JSON.stringify({ ...extra, action }) })
 
+export type StoreOfferStatus = 'shown' | 'dismissed' | 'installed'
+/** 这些商店插件里,Agent 在对话里主动推荐过的各是什么状态(引擎 services/storeOffers.ts)。 */
+export const getStoreOffers = (t: EngineTarget, ids: string[]) =>
+  request<{ offers: Record<string, StoreOfferStatus> }>(t, `/agent/store/offers?ids=${encodeURIComponent(ids.join(','))}`).then((r) => r.offers)
+
+export const answerStoreOffer = (t: EngineTarget, id: string, action: 'dismiss' | 'undo' | 'installed') =>
+  request<{ status: StoreOfferStatus }>(t, `/agent/store/offers/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ action }) })
+
 export const editMuseSummary = (t: EngineTarget, id: string, body: { index: number; expected: string; text: string }) =>
   request<{ ok: boolean; card: MuseCardInfo }>(t, `/agent/special/muse/cards/${encodeURIComponent(id)}/summary-edit`, { method: 'POST', body: JSON.stringify(body) })
 

@@ -27,6 +27,7 @@ import { readFingerprint } from '../tools/readState.js';
 import type { Delivery, DeliveryStop } from '../contracts/delivery.js';
 import { retryImageDeliveries } from '../tools/builtin/imageDelivery.js';
 import { clearRunSecretEnv } from '../sandbox/runSecretEnv.js';
+import { storeOfferHint } from './storeMatch.js';
 import { hasMarketplaceCards, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL } from '../shared/marketplace.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
@@ -101,7 +102,7 @@ import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
 import { organizeDmTopicMemory, planDmTopicReplay } from './dmTopicMemory.js';
 import { isAgentDmConfig } from './dmTopics.js';
-import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract, directChatWorksInline, DM_TASK_SECTION, directChatTasksSection } from '../profiles/promptSections.js';
+import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, sayFirstReminder, directChatContract, directChatWorksInline, DM_TASK_SECTION, directChatTasksSection } from '../profiles/promptSections.js';
 import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason, directChatDelegates, directChatRefusal, withheldFromDirectChat } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
@@ -124,7 +125,7 @@ import {
 } from './contextBudget.js';
 import {
   getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, isSummaryMessage, rowCoverage, idleCompactionDue,
-  tagMessageSource, messageSource, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
+  tagMessageSource, messageSource, messageEvidence, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
   type MessageSource,
 } from './compaction.js';
 import { compactionSettingsFor, globalCompactionLayer, type CompactionSettings } from './compactionSettings.js';
@@ -3851,6 +3852,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         appendToLastUserMessage(rc);
       }
     }
+    // 先说打算再调工具:要在 turnContext 之前拼,随它存进历史回放(放后面的话下一轮从这条消息起全部重算缓存)。
+    const sayFirst = sayFirstReminder({ message: String(input.message || ''), foreground: isForegroundTurn(input, 'local') && !machineInput, channelSession, noPreamble: ps.noPreamble, directChat: !!dmContract, teamMember: isTeamMember, stepsSet: !!modeSpec || !!skillLoadout.requested?.length || isRefineInvocation(String(input.message || '')) });
+    if (sayFirst) appendToLastUserMessage(sayFirst);
 
     const turnContext = {
       version: 1 as const,
@@ -3859,7 +3863,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       text: tailUserIndex >= 0 ? String(workingMessages[tailUserIndex].content || '') : '',
     };
     const contextSource = currentUserIndex >= 0 ? messageSource(history[currentUserIndex]) : undefined;
-    if (tailUserIndex >= 0 && contextSource) tagMessageSource(workingMessages[tailUserIndex], contextSource);
+    if (tailUserIndex >= 0 && contextSource) tagMessageSource(workingMessages[tailUserIndex], contextSource, 'runtime');
     let contextSaved = false;
     const responseForStep = (res: Parameters<typeof stepLlmResponse>[0], binding?: Parameters<typeof stepLlmResponse>[1]) => {
       const saved = stepLlmResponse(res, binding, !contextSaved && contextSource ? turnContext : undefined);
@@ -3913,6 +3917,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const hint = typeof input.ephemeralHint === 'string' ? input.ephemeralHint.trim() : '';
       if (hint) appendToLastUserMessage(hint);
+      // 商店里像是用得上的插件(services/storeMatch.ts)。只给用户自己在本机发起、能画出推荐卡的这一轮;日志只记长度。
+      if (!planMode && !channelSession && !input.background && !input.childReport && !input.fromSession && !input.trigger && !input.backgroundUpdate
+        && deps().profile.capabilities.hostExec && clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && promptTools.has(MARKETPLACE_RECOMMENDATION_TOOL)) {
+        const offer = await storeOfferHint({ userId, sessionId, message: String(input.message || ''), client: input.client });
+        if (offer) { appendToLastUserMessage(offer); console.log(`[store] offer candidates injected run=${runId} (${offer.length} chars)`); }
+      }
       // 用户在卡片上做过、模型还没看到的事(#1086 03a):作为数据附在本轮 user 尾部,不落 chat_messages、不进历史回放。
       // 续跑沿用同一份(续跑答的仍是这一轮,块里写明「发这条消息时的样子」)。归一是幂等的,input 来自续跑 / 交接也照样归一。
       // 日志只记 run、卡数与长度(live 台架据此断言注入),不记正文。
@@ -4927,9 +4937,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           const mechanicalFallback = (trimIfOver: () => boolean): { fallback: true; savedChars: number; trimmed?: number } | undefined => {
             const r = compactContext(workingMessages);
             if (r.changed) contextUsage.invalidate();
-            // Preserve the latest real user message; attachment surrogates are not its identity.
+            // Preserve the latest real user message; attachment surrogates are not its identity. The runtime tail shares the
+            // request's source id, so it is skipped: protecting the tail would drop the request in front of it.
             const trim = trimIfOver()
-              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m))
+              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m) && messageEvidence(m).producer !== 'runtime')
               : { dropped: 0 };
             if (trim.dropped) { contextUsage.invalidate(); trimmedThisRun = true; }
             return r.changed || trim.dropped ? { fallback: true, savedChars: r.savedChars, ...(trim.dropped ? { trimmed: trim.dropped } : {}) } : undefined;

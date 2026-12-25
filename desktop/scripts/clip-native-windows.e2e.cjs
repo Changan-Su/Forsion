@@ -150,10 +150,11 @@ async function main() {
       },{capture:true,passive:true})
     })
     await observeDrops()
-    await app.evaluate(({ipcMain})=>{
+    await app.evaluate(({BrowserWindow},id)=>{
       globalThis.__clipNativeDragRequests=[]
-      ipcMain.on('fs:startDrag',(_event,file)=>globalThis.__clipNativeDragRequests.push(file))
-    })
+      const contents=BrowserWindow.fromId(id).webContents, startDrag=contents.startDrag.bind(contents)
+      contents.startDrag=item=>{globalThis.__clipNativeDragRequests.push(item.file);startDrag(item)}
+    },id)
     // Callback form works on both Chrome's and Edge's extensions pages.
     const info = () => page.evaluate(() => new Promise(resolve => chrome.developerPrivate.getExtensionsInfo({includeDisabled:true,includeTerminated:true}, resolve)))
     let browserName = 'Chrome'
