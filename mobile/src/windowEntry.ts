@@ -1,3 +1,4 @@
+import './legacyZoom' // 先于一切取矩形的代码
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
 // LCL selects its Space and layout storage keys at module evaluation time. Establish the

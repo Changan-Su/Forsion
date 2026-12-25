@@ -30,9 +30,18 @@ describe('org background', () => {
   it('stops another account\'s Unit, and all of them after signing out', () => {
     running.add('a'); account = 'other'
     const bg = make(); bg.sync()
-    expect(retire).toHaveBeenCalledWith('a')
+    expect(retire).toHaveBeenCalledWith('a', false)
     account = null; bg.sync()
     expect(spawn).not.toHaveBeenCalled(); expect(retire).toHaveBeenCalledTimes(2)
+  })
+  it('never starts a locked Unit and tells a running one to lock; starts it again once unlocked', () => {
+    units = [{ ...u('a', 'o1'), locked: 'removed' }]
+    const bg = make(); bg.sync()
+    expect(spawn).not.toHaveBeenCalled(); expect(retire).not.toHaveBeenCalled()
+    running.add('a'); bg.sync()
+    expect(retire).toHaveBeenCalledWith('a', true)
+    running.clear(); units = [u('a', 'o1')]; bg.sync()
+    expect(spawn).toHaveBeenCalledTimes(1)
   })
   it('skips an organization the account has left, but only when the list says so', () => {
     const bg = make(); member = new Set(['x']); bg.sync()

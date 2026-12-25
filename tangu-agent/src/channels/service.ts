@@ -53,6 +53,9 @@ import {
   cancelBeforeResume, claimReply, dropChannelReplies, dropReply, listOwed, recipientStillBound, recordOwed, releaseReply, resolveOwed, settleReply, stillClaimed,
   type OwedOutcome, type OwedReply,
 } from './owedReplies.js';
+import { WORKSPACE_KIND } from '../workspace/runs.js';
+import { WorkspaceTasks } from '../workspace/tasks.js';
+import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { UNREADABLE, rawConfigIsPluginMode, storedConfigForAdmission, storedIsPluginMode } from '../services/pluginModes.js';
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -346,12 +349,35 @@ export class ChannelService {
    * 不清:键数以出现过的账号为上限;清掉会让代数回到 0,与分派中途记下的快照可能恰好相等。
    */
   private readonly accountGen = new Map<string, number>();
+  /** 别人派来、在主人文件夹里做的活(ChannelInbound.workspace)。 */
+  readonly tasks: WorkspaceTasks;
 
   constructor(opts: ChannelServiceOpts) {
     this.kind = opts.kind;
     this.driver = opts.driver;
     this.opts = opts;
     this.hostClientTag = normalizeChannelHostClientTag(opts.hostClientTag ?? process.env.TANGU_HOST_CLIENT);
+    this.tasks = new WorkspaceTasks({
+      kind: this.kind, driver: this.driver, locale: () => this.locale(),
+      createSession: ({ userId, modelId, title, cwd, agentSlug }) => this.createChannelSession(userId, modelId, title, { cwd, agentSlug }, WORKSPACE_KIND),
+      startRun: async (r) => {
+        const cfg = parseJson(await deps().state.getAgentConfig(r.sessionId)) || {};
+        await createRun({
+          id: r.runId, sessionId: r.sessionId, userId: r.userId, appId: deps().profile.appId, modelId: r.modelId, assistantMessageId: uuidv4(),
+          input: {
+            message: r.message, userMessageId: uuidv4(), agentConfig: { ...cfg, execMode: 'host', cwd: r.cwd, agentSlug: r.agentSlug }, workspaceTask: r.workspaceTask, hostRecovery: false,
+            ...(this.hostClientTag ? { client: this.hostClientTag } : {}),
+            source: { channel: this.kind, accountId: r.accountId, openid: r.peerId, ...(this.multiPeer ? { multiPeer: true } : {}) },
+          },
+        });
+        enqueueRun(r.sessionId, r.runId);
+      },
+      runLive: async (runId) => {
+        const rows = await query<any[]>(`SELECT status FROM agent_runs WHERE id = ? LIMIT 1`, [runId]);
+        return rows[0] ? ['queued', 'running', 'interrupted'].includes(String(rows[0].status)) : null;
+      },
+      notifyOwner: async (userId, agentSlug, m) => (await sendInboxMessage(userId, { ...m.zh, en: m.en, senderId: agentSlug, forward: false })).ok,
+    });
   }
 
   get multiPeer(): boolean { return this.opts.multiPeer === true; }
@@ -397,6 +423,7 @@ export class ChannelService {
     this.runsByPeer.clear();
     this.expiredApprovalAt.clear();
     this.inboundChains.clear();
+    this.tasks.stopAll();
     this.settleDropped(all);
   }
 
@@ -406,6 +433,7 @@ export class ChannelService {
    */
   detachForExit(): void {
     this.epoch += 1;
+    this.tasks.detach();
     this.stopSettling();
     for (const st of this.runs.values()) { st.ended = true; st.off(); st.sink?.close(); }
     for (const p of [...this.prompts.values()].flat()) if (p.kind === 'approval' && p.timer) clearTimeout(p.timer);
@@ -442,6 +470,7 @@ export class ChannelService {
       this.runsByPeer.delete(st.addr.key);
     }
     for (const key of [...this.expiredApprovalAt.keys()]) if (key.startsWith(this.peerKeyPrefix(accountId))) this.expiredApprovalAt.delete(key);
+    this.tasks.stopAll(accountId);
     this.settleDropped(dropped);
   }
 
@@ -653,7 +682,7 @@ export class ChannelService {
   }
 
   /** 在通道工作区新建会话并盖上通道默认(Agent/LLM/画图模型/审批)。 */
-  async createChannelSession(userId: string, modelId?: string, title?: string, peer?: { cwd: string; agentSlug?: string }): Promise<string> {
+  async createChannelSession(userId: string, modelId?: string, title?: string, peer?: { cwd: string; agentSlug?: string }, kind = 'user'): Promise<string> {
     const st = this.settings();
     const ws = await this.ensureWorkspaceDir();
     if (peer) await fsp.mkdir(peer.cwd, { recursive: true }).catch(() => {});
@@ -663,7 +692,7 @@ export class ChannelService {
     await deps().state.autoCreateSession({ id, userId, appId: profile.appId, title: title || this.opts.sessionTitle, modelId: mid });
     // project_path 让桌面侧栏把它归入通道工作区组;cwd 让 host 执行有真实工作目录。
     // peer 会话 projectless:项目记忆按 project_path 算,不关的话 A 记下的项目事实会进 B 的上下文。
-    await query(`UPDATE chat_sessions SET project_path = ?${peer ? ', projectless = TRUE' : ''} WHERE id = ?`, [ws, id]);
+    await query(`UPDATE chat_sessions SET project_path = ?${peer ? ', projectless = TRUE' : ''}${kind === 'user' ? '' : ', kind = ?'} WHERE id = ?`, [ws, ...(kind === 'user' ? [] : [kind]), id]);
     const cfg: any = {
       execMode: 'host',
       approvalMode: st.approvalMode,
@@ -678,7 +707,7 @@ export class ChannelService {
   /** 列出该用户本通道工作区下的会话(标注哪个是正在连接的)。 */
   async listProjectSessions(userId: string): Promise<Array<{ id: string; title: string; updated_at: any; connected: boolean; agentSlug: string | null }>> {
     const rows = await query<any[]>(
-      `SELECT id, title, updated_at, agent_config FROM chat_sessions WHERE user_id = ? AND project_path = ? ORDER BY updated_at DESC`,
+      `SELECT id, title, updated_at, agent_config FROM chat_sessions WHERE user_id = ? AND project_path = ? AND kind = 'user' ORDER BY updated_at DESC`,
       [userId, this.workspaceDir()],
     );
     const binding = await this.activeBinding(userId);
@@ -1008,6 +1037,12 @@ export class ChannelService {
     const message = [text, ...fileNotes].filter(Boolean).join('\n') || (attachments.length ? '[image]' : '');
     if (lockedNow()) return REMOTE_LOCKED_CHANNEL_REPLY;
     if (channelGone()) return ''; // 存入站文件期间停了:同上,不建 run
+    // 主人放行的活:这条消息的 run 多一个「开工」工具(workspace/tasks.ts)。同一条投两次,第二次到这里为止。
+    const grant = msg.workspace;
+    const claim = () => (grant ? this.tasks.offer({ grant, accountId: msg.accountId, peerId: msg.peerId, userId: binding.user_id, modelId, agentSlug: agentConfig.agentSlug, request: message, chatRunId: runId }) : null);
+    let offer = claim();
+    if (offer === 'duplicate' && await this.tasks.abandoned(grant!.taskKey)) offer = claim();
+    if (offer === 'duplicate') return '';
     this.starting.add(runId); // 到 trackRun 为止:补发那边看见库里有这一行也不去接
     await createRun({
       id: runId,
@@ -1026,7 +1061,7 @@ export class ChannelService {
         ...(this.hostClientTag ? { client: this.hostClientTag } : {}),
         source: { channel: this.kind, accountId: msg.accountId, openid: msg.peerId, messageId: msg.messageId, ...(this.multiPeer ? { multiPeer: true } : {}) }, // multiPeer:分身按联系人分开(agents/standIn.ts)
       },
-    }).catch((e) => { this.starting.delete(runId); throw e; });
+    }).catch((e) => { this.starting.delete(runId); if (offer) this.tasks.withdraw(offer.id); throw e; });
     // 只在本机生成、绑定校验之后写:重启后的收件人只认这一行(owedReplies 的不变量 1)
     await recordOwed({ run_id: runId, user_id: binding.user_id, channel: this.kind, account_id: msg.accountId, peer_id: msg.peerId, binding_id: binding.id })
       .catch((e: any) => console.warn(`[${this.kind}-channel] 记欠账失败(引擎若在任务途中重启,结果发不回来):`, e?.message || e));
@@ -1042,6 +1077,7 @@ export class ChannelService {
       this.starting.delete(runId);
       return '';
     }
+    if (offer) this.tasks.bind(offer.id);
     this.trackRun(runId, addr, agentConfig.agentSlug);
     this.starting.delete(runId);
     enqueueRun(runSessionId, runId);
@@ -1281,6 +1317,7 @@ export class ChannelService {
 
   kickSettling(): void {
     this.settleDelay = SETTLE_RETRY_MIN_MS;
+    if (this.settling) void this.tasks.startUp().catch((e: any) => console.warn(`[${this.kind}-channel] 接回工作间的活失败:`, e?.message || e));
     void this.settleOwed();
   }
 

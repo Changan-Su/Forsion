@@ -58,6 +58,14 @@ jobs:
           node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine dist tests' --files '\.dist\.test\.' --min 1 --no-skip \
             --expect-files "$RUNNER_TEMP/dist-tests.txt"
 
+      # 工作间命令行的反例在 Linux 上要有 bwrap 才会真跑;放在全量之后装,不改变上面那轮的环境。
+      # WORKSPACE_SANDBOX_REQUIRED:沙箱起不来就红,不许静默跳过。
+      - name: Workspace sandbox (real bubblewrap)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          WORKSPACE_SANDBOX_REQUIRED=1 npx vitest run src/sandbox/workspaceSandbox src/workspace
+
       # 三端功能同步闸:mobile 重写了一份 desktop 的 main.tsx/Root.tsx,desktop 那边新加一行
       # 移动端不会自动跟上(typecheck 与 boot smoke 都抓不到——不是类型错、也不崩,只是静默少功能)。纯 fs 读文件。
       - name: Platform parity (desktop ↔ mobile)
@@ -141,9 +149,12 @@ jobs:
 
       # 逐行读进数组再传给 vitest(路径里有空格也不拆);vitest 的位置参数按子串筛,所以去掉 ../ 前缀。
       # 不用 mapfile:macOS 自带的 bash 3.2 没有它。
+      # WORKSPACE_SANDBOX_REQUIRED:同 engine job,工作间沙箱起不来就红。
       - name: Engine (macOS-specific)
         working-directory: tangu-agent
         shell: bash
+        env:
+          WORKSPACE_SANDBOX_REQUIRED: '1'
         run: |
           set -euo pipefail
           files=(); while IFS= read -r f; do files+=("${f#../}"); done < "$RUNNER_TEMP/mac-engine.txt"

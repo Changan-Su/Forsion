@@ -43,8 +43,8 @@ const PLAY = {
   fail() { emit('error', { message: 'Stage failure' }); run.on = false },
 }
 /** Answers a request that belongs to the run; false = not one of its. */
-function runApi(req, res, body, headers) {
-  const url = new URL(req.url, `http://localhost:${PORT}`)
+async function runApi({ url, method, body, res }) {
+  const headers = cors(res.req)
   const json = (data) => { res.writeHead(200, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(data)); return true }
   const play = /^\/stage\/(\w+)$/.exec(url.pathname)?.[1]
   if (play) { if (Object.hasOwn(PLAY, play)) PLAY[play](); return json({ on: run.on, events: run.events.length }) }
@@ -53,11 +53,11 @@ function runApi(req, res, body, headers) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', ...headers })
     for (const e of run.events) if (e.seq > Number(url.searchParams.get('fromSeq') || 0)) res.write(`data: ${JSON.stringify(e)}\n\n`)
     run.open.add(res)
-    req.on('close', () => run.open.delete(res))
+    res.on('close', () => run.open.delete(res))
     return true
   }
   const approval = /\/agent\/runs\/[^/]+\/approvals\/([^/]+)$/.exec(url.pathname)?.[1]
-  if (approval && req.method === 'POST') {
+  if (approval && method === 'POST') {
     const seen = (type) => run.events.some((e) => e.type === type && e.payload.approvalId === approval)
     if (!run.on || !seen('approval_request') || seen('approval_result')) { res.writeHead(410, headers); res.end('{}'); return true }
     const { action } = JSON.parse(body || '{}')
@@ -68,17 +68,19 @@ function runApi(req, res, body, headers) {
   return false
 }
 
-async function main() {
+/** `route(req, url)` answers a request itself and returns true, or leaves it to the fixtures (save-download-ios.cjs). */
+async function main(route = async () => false, api = {}) {
   const unknown = { add: (() => { const seen = new Set(); return (k) => { if (!seen.has(k)) { seen.add(k); console.log('unanswered:', k) } } })() }
   let handler
   await stubApi({ route: async (_pattern, fn) => { handler = fn } }, unknown)
+  const change = api.change ?? ((_path, data) => data)
   const server = http.createServer(async (req, res) => {
     const chunks = []
     for await (const c of req) chunks.push(c)
     const body = Buffer.concat(chunks).toString()
     const end = (status, headers, data) => { res.writeHead(status, { ...headers, ...cors(req) }); res.end(data) }
     if (req.method === 'OPTIONS') return end(204, {})
-    if (runApi(req, res, body, cors(req))) return
+    if (await route({ url: new URL(req.url, `http://localhost:${PORT}`), method: req.method, body, end, res })) return
     const request = {
       url: () => `http://localhost:${PORT}${req.url}`, method: () => req.method, headers: () => req.headers,
       postData: () => body || null, postDataJSON: () => (body ? JSON.parse(body) : null), resourceType: () => 'fetch',
@@ -86,7 +88,7 @@ async function main() {
     try {
       await handler({
         request: () => request,
-        fulfill: ({ status = 200, headers = {}, contentType, body: data = '' }) => end(status, { ...headers, ...(contentType ? { 'Content-Type': contentType } : {}) }, data),
+        fulfill: ({ status = 200, headers = {}, contentType, body: data = '' }) => end(status, { ...headers, ...(contentType ? { 'Content-Type': contentType } : {}) }, change(req.url, data)),
         continue: () => end(404, {}, '{}'), fallback: () => end(404, {}, '{}'), abort: () => end(502, {}, '{}'),
       })
     } catch (e) { console.error('stub failed', req.method, req.url, e.message); if (!res.headersSent) end(500, {}, '{}') }
@@ -100,4 +102,5 @@ async function main() {
   console.log(`fixtures on http://localhost:${PORT}; app launched. Ctrl-C to stop.`)
 }
 
-main().catch((e) => { console.error(e); process.exit(1) })
+module.exports = { main, sim, DEVICE, APP, PORT }
+if (require.main === module) main(runApi).catch((e) => { console.error(e); process.exit(1) })

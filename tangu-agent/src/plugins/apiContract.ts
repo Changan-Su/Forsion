@@ -12,7 +12,7 @@ import type { ToolContext } from '../tools/toolTypes.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import type { PluginSkillProvider } from '../skills/pluginSkills.js';
 import type { PluginModelProvider } from '../llm/pluginModels.js';
-import type { PluginChannelSpec } from '../channels/types.js';
+import type { ChannelApprovalCard, ChannelTaskEvent, PluginChannelSpec } from '../channels/types.js';
 
 type Assert<T extends true> = T;
 type Extends<A, B> = A extends B ? true : false;
@@ -32,6 +32,9 @@ type _ModelProviderOk = Assert<Extends<Pub.PluginModelProvider, PluginModelProvi
 type _PublicModelProviderOk = Assert<Extends<PluginModelProvider, Pub.PluginModelProvider>>;
 type _MetaOk = Assert<Extends<Pub.PluginMeta, PluginMeta>>;
 type _ToolDefOk = Assert<Extends<Pub.ToolDef, ToolDef>>;
+// 核心 → 驱动:方法参数是双变的,下一行查不到这两样
+type _TaskEventOk = Assert<Extends<ChannelTaskEvent, Pub.ChannelTaskEvent>>;
+type _ApprovalCardOk = Assert<Extends<ChannelApprovalCard, Pub.ChannelApprovalCard>>;
 type _ChannelOk = Assert<Extends<Pub.PluginChannelSpec, PluginChannelSpec>>;
 
 export {};

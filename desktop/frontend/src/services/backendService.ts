@@ -1566,7 +1566,14 @@ export const listHomeDashboards = (t: EngineTarget, owner: HomeOwner) =>
   request<{ names: string[] }>(t, '/agent/human/home-dashboards/' + owner).then(r => r.names)
 export const readHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string) =>
   request<{ file: HomeFile | null }>(t, '/agent/human/home-dashboards/' + owner + '?name=' + encodeURIComponent(name)).then(r => r.file)
-export const saveHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string, text: string, expected: string | null | { untouched: string }) =>
+/** The template a home was made from, kept beside it by the engine; `undo` lasts until the page changes again. */
+export type HomeBase = { template: string; version: number; options: Record<string, boolean>; text: string }
+export type HomeUndo = { text: string; after: string }
+/** `known` is missing on engines that keep no bases; `page` is the version of the file the base goes with. An unreadable base rejects; it is never reported as absent. */
+export const homeBase = (t: EngineTarget, name: string) =>
+  request<{ known?: boolean; page?: string | null; base?: (HomeBase & { undo: HomeUndo | null }) | null }>(t, '/agent/human/home-dashboards/human?base=1&name=' + encodeURIComponent(name))
+/** `{ from, base }` also records the template; engines that keep no bases reject it without writing. */
+export const saveHomeDashboard = (t: EngineTarget, owner: HomeOwner, name: string, text: string, expected: string | null | { untouched: string } | { from: string | null; base: HomeBase }) =>
   request<{ version: string }>(t, '/agent/human/home-dashboards/' + owner, { method: 'PUT', body: JSON.stringify({ name, text, expected }) })
 
 /** Muse Space「今日简报」的布局(2026-11-08,方案 D):合成好的那份。旧引擎 404(主区照画内置卡,只是没有那句话 / 备好的)。 */
@@ -1608,6 +1615,14 @@ export const getMuseCard = (t: EngineTarget, id: string) =>
 
 export const decideMuseCard = (t: EngineTarget, id: string, action: string, extra?: Record<string, unknown>) =>
   request<{ ok: boolean; card: MuseCardInfo; trigger?: { id: string } }>(t, `/agent/special/muse/cards/${encodeURIComponent(id)}/decide`, { method: 'POST', body: JSON.stringify({ ...extra, action }) })
+
+export type StoreOfferStatus = 'shown' | 'dismissed' | 'installed'
+/** 这些商店插件里,Agent 在对话里主动推荐过的各是什么状态(引擎 services/storeOffers.ts)。 */
+export const getStoreOffers = (t: EngineTarget, ids: string[]) =>
+  request<{ offers: Record<string, StoreOfferStatus> }>(t, `/agent/store/offers?ids=${encodeURIComponent(ids.join(','))}`).then((r) => r.offers)
+
+export const answerStoreOffer = (t: EngineTarget, id: string, action: 'dismiss' | 'undo' | 'installed') =>
+  request<{ status: StoreOfferStatus }>(t, `/agent/store/offers/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ action }) })
 
 export const editMuseSummary = (t: EngineTarget, id: string, body: { index: number; expected: string; text: string }) =>
   request<{ ok: boolean; card: MuseCardInfo }>(t, `/agent/special/muse/cards/${encodeURIComponent(id)}/summary-edit`, { method: 'POST', body: JSON.stringify(body) })

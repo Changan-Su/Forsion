@@ -1,7 +1,7 @@
-// 台架静默仪器:Playwright 起的实例开主窗 + 浮窗,全程不许把用户前台 App 切成 Electron(见 main.ts QUIET_WINDOWS),
-// 且主窗要压在所有普通窗口之下(系统窗口列表里层级 < 0;见 main.ts sinkForHarness)—— 不抢焦点但盖在用户窗口上面照样打扰。
+// 台架静默仪器:Playwright 起的实例开主窗 + 浮动面板,全程不许把用户前台 App 切成 Electron(见 main.ts QUIET_WINDOWS),
+// 且主窗和浮动面板(普通、置顶、撤置顶、会话级)都要压在所有普通窗口之下(系统窗口列表里层级 < 0;见 main.ts sinkForHarness)—— 不抢焦点但盖在用户窗口上面照样打扰。
 // 用法:npm run check:quietfocus            —— 只验「不抢、不盖」
-//       npm run check:quietfocus -- --control —— 另跑负对照 TANGU_HARNESS_QUIET=0,必须测到抢焦点、主窗回到普通层级(会真抢一次,约 3s)
+//       npm run check:quietfocus -- --control —— 另跑负对照 TANGU_HARNESS_QUIET=0,必须测到抢焦点、窗口回到各自的正常层级(会真抢前台,约 10s)
 // 仅 macOS(lsappinfo,无需辅助功能权限);其它平台跳过。
 const fs = require('fs'), os = require('os'), path = require('path')
 const { execFile, execFileSync } = require('child_process')
@@ -19,20 +19,37 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 const JXA = `ObjC.import('CoreGraphics'); function run(a) { return JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0))).filter((w) => w.kCGWindowOwnerPID == a[0]).map((w) => [w.kCGWindowLayer, w.kCGWindowBounds.Width])) }`
 const layersOf = (pid) => JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', JXA, String(pid)]).toString())
 
-/** 起应用 → 主窗 → 设置浮窗 → 关;期间每 200ms 采样前台,返回出现过的前台名集合 + 各窗口的系统层级。 */
+// 每扇面板用不同的宽度,在系统窗口列表里按宽度认窗(列表不读标题)
+const SETTINGS = { id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'about' }, width: 1040, height: 720 }
+const PIN = { id: 'quiet-pin', title: 'Pinned', builtin: 'settings', params: { tab: 'about' }, width: 780, height: 560 }
+const BTW = { id: 'btw:quiet', title: 'Session', builtin: 'btw', sessionId: 'quiet-session', width: 520, height: 560 }
+
+/** 返回全程出现过的前台名集合(每 200ms 采样)+ 各步之后的系统层级:layers = 主窗和设置面板,
+ *  pinned / unpinned = 同一扇面板置顶、撤置顶,session = 会话级面板。 */
 async function run(env) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'quiet-focus-'))
-  const seen = new Set(); let on = true, layers = []
+  const seen = new Set(); let on = true, layers = [], pinned = [], unpinned = [], session = []
   const sampler = (async () => { while (on) { seen.add(await front()); await pause(200) } })()
   const app = await electron.launch({ args: [`--user-data-dir=${temp}/ud`, ROOT], cwd: ROOT, env: { ...process.env, TANGU_HOME: temp, ...env } })
   try {
     const win = await app.firstWindow()
     await pause(2000)
-    await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'about' } }))
-    await pause(2000)
-    layers = layersOf(app.process().pid)
+    const pid = app.process().pid
+    // 等这个宽度的窗口上屏(最多 15s),再留 500ms 让层级落定
+    const open = async (target) => {
+      await win.evaluate((t) => window.tangu.openFloatingPanel(t), target)
+      for (let i = 0; i < 75 && !layersOf(pid).some(([, w]) => w === target.width); i++) await pause(200)
+      await pause(500)
+      return layersOf(pid)
+    }
+    layers = await open(SETTINGS)
+    pinned = await open({ ...PIN, pin: true })
+    unpinned = await open(PIN)
+    // 会话级面板只在主窗当前会话是它的归属会话时露面
+    await win.evaluate((sessionId) => window.tangu.reportMiniSession({ sessionId, runId: null }), BTW.sessionId)
+    session = await open(BTW)
   } finally { await app.close().catch(() => {}); on = false; await sampler }
-  return { seen, layers }
+  return { seen, layers, pinned, unpinned, session }
 }
 
 ;(async () => {
@@ -40,15 +57,22 @@ async function run(env) {
   if (baseline === 'Electron') { console.log('SKIP quiet-focus: 前台本来就是 Electron(dev 实例?),判不出'); process.exit(0) }
   let fail = 0
   const check = (name, ok, detail) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name} | ${detail}`); if (!ok) fail++ }
-  // 主窗 = 宽 ≥ 880(minWidth)的那些;浮窗是它的子窗,跟着父窗的层级走
+  // 宽 ≥ 880 的是主窗(minWidth)和设置面板(1040);设置面板是独立顶层窗口,层级不跟主窗走
   const big = (r) => r.layers.filter(([, w]) => w >= 880).map(([l]) => l)
   const quiet = await run({})
   check('Playwright 起的实例全程不抢前台焦点', !quiet.seen.has('Electron'), [...quiet.seen].join(','))
-  check('主窗压在所有普通窗口之下(层级 < 0)', big(quiet).length > 0 && big(quiet).every((l) => l < 0), `[层级,宽] ${JSON.stringify(quiet.layers)}`)
+  const at = (list, target) => list.filter(([, w]) => w === target.width).map(([l]) => l)
+  const only = (list, target, level) => at(list, target).length === 1 && at(list, target)[0] === level
+  check('主窗和设置面板压在所有普通窗口之下(层级 < 0)', big(quiet).length > 1 && big(quiet).every((l) => l < 0), `[层级,宽] ${JSON.stringify(quiet.layers)}`)
+  check('要求置顶的面板也压在下面', only(quiet.pinned, PIN, -1), `[层级,宽] ${JSON.stringify(quiet.pinned)}`)
+  check('同一扇再开并撤掉置顶,不回到普通层级', only(quiet.unpinned, PIN, -1), `[层级,宽] ${JSON.stringify(quiet.unpinned)}`)
+  check('会话级面板也压在下面', only(quiet.session, BTW, -1), `[层级,宽] ${JSON.stringify(quiet.session)}`)
   if (process.argv.includes('--control')) {
     const loud = await run({ TANGU_HARNESS_QUIET: '0' })
     check('负对照:关掉静默必须测到抢焦点', loud.seen.has('Electron'), [...loud.seen].join(','))
-    check('负对照:关掉静默主窗在普通层级(0)', big(loud).length > 0 && big(loud).every((l) => l === 0), `[层级,宽] ${JSON.stringify(loud.layers)}`)
+    check('负对照:关掉静默主窗和设置面板在普通层级(0)', big(loud).length > 1 && big(loud).every((l) => l === 0), `[层级,宽] ${JSON.stringify(loud.layers)}`)
+    check('负对照:关掉静默置顶照常高于普通窗口,撤置顶回到普通层级', at(loud.pinned, PIN).length === 1 && at(loud.pinned, PIN)[0] > 0 && only(loud.unpinned, PIN, 0),
+      `[层级,宽] ${JSON.stringify({ pinned: loud.pinned, unpinned: loud.unpinned })}`)
   }
   console.log(fail ? `${fail} failed` : 'all passed')
   process.exit(fail ? 1 : 0)

@@ -63,6 +63,12 @@ export async function resolveRunStandIn(
 /** 给模型看的一段(英文):它是分身、为什么只有这些、问到主人的私事怎么答。放在专属文件夹那段后面(随身份稳定,不碎前缀缓存)。 */
 export function standInSection(dom: StandInDomain, ownerAgentName?: string): string {
   const who = ownerAgentName?.trim() || dom.bodySlug;
+  if (dom.workspace?.role === 'work') {
+    return '## You Are a Stand-in\n' +
+      `You are working as ${who}'s stand-in on a task someone gave you in a chat${dom.channel ? ` channel (${dom.channel})` : ''}. ` +
+      'Only the folder of the task is available to you here: no memory, logs, schedule, notes or files from anywhere else, neither yours nor the user\'s. Nothing is remembered after the task.\n' +
+      '- If the task asks for the user\'s private matters, say you do not have that information here. Never guess or make it up.';
+  }
   const shared = dom.library.length
     ? `\n- Files the user shared with you (read-only):\n${dom.library.map((f) => `  - ${f}`).join('\n')}`
     : '';

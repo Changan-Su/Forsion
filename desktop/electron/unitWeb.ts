@@ -285,6 +285,8 @@ export interface UnitWebDeps {
     status: (caller: UnitCaller) => RemoteAccessStatus
     request: (caller: UnitCaller) => Promise<RemoteAccessStatus>
   }
+  /** 连接账号云端笔记库(独立 Unit 的 unit.json cloud.vaultConnect,桌面不传 = 404)。只收中转来的账号主人;null = 这会儿没有可问的。 */
+  notesLink?: () => import('../../unit/notesLink').NotesLink | null
   // P1-K2 ── 急停后的远程锁定(remoteSafety.isLocked,同步内存镜像;每请求现查)。缺省 = 未锁(便携 Unit 不传)。
   //   锁定时非本机入口只剩读 + 中止(remoteLockGate.ts);工作区主人(projection local)不受影响。
   remoteLock?: () => boolean
@@ -1063,6 +1065,31 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
         return
       }
       json(res, 200, path === '/unit/remote-access' ? ra.status(caller) : await ra.request(caller))
+      return
+    }
+    // 连接账号的云端笔记库:会把这里的笔记传上去,所以只认经中转进来的账号主人。带操作者声明的是别人在代管(开关关着也不收)。
+    // ?details=1 才去问云端大小:只有确认窗要。
+    if (path === '/unit/notes-link' && (req.method === 'GET' || req.method === 'POST')) {
+      if (!deps.notesLink) { json(res, 404, { detail: 'Not found' }); return } // 不接住就会落到静态兜底,拿 index.html 回 200
+      const info = authInfo(req)
+      if (!info.ok) { json(res, 401, { detail: 'Not paired', code: 'UNPAIRED' }); return }
+      if (info.via !== 'tunnel') { json(res, 403, LOCAL_ONLY_BODY); return }
+      const rc = resolveCaller(req, info)
+      if (!rc.ok) { json(res, 403, BAD_CALLER_BODY); return }
+      if (rc.operator) { json(res, 403, LOCAL_ONLY_BODY); return }
+      res.setHeader('Cache-Control', 'private, no-store')
+      const link = deps.notesLink()
+      if (req.method === 'GET') {
+        json(res, 200, { link: await link?.status(new URL(url, 'http://x').searchParams.get('details') === '1') ?? null })
+        return
+      }
+      if (lockedNow()) { json(res, 423, REMOTE_LOCKED_BODY); return }
+      // 网页表单发不出 application/json:别的站点借不了主人的登录来点这一下。
+      if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) { json(res, 415, { detail: 'JSON required', code: 'JSON_REQUIRED' }); return }
+      try { if ((JSON.parse(await readBody(req, 1024)) as { action?: unknown } | null)?.action !== 'connect') throw new Error('action') } catch { json(res, 400, { detail: 'bad body', code: 'BAD_BODY' }); return }
+      const result = await link?.connect() ?? { ok: false as const, code: 'UNAVAILABLE' as const }
+      if (result.ok) json(res, 200, { link: result.status })
+      else json(res, result.code === 'UNKNOWN_STATE' ? 409 : 503, { detail: 'The notes could not be connected', code: result.code })
       return
     }
     // /engine 分支的次序由 INTEGRATION §2.3 钉死(K1 → K4 → K2 按此插入,不自行调序):

@@ -2,13 +2,14 @@
  * 个人开着的时候,让属于当前账号的组织 Unit 都在后台跑着(收起窗口),它们的消息提醒才不会漏。无 Electron 依赖,vitest 直测。
  * 只有默认那台用;没有组织的人这里什么也不起。
  */
-import type { LocalUnitOrg } from '../shared/localUnits'
+import type { LocalUnitOrg, OrgLockReason } from '../shared/localUnits'
 
 /** 起来不到这么久就退出 = 没起来。 */
 const SETTLED_MS = 60_000
 const RETRY_MS = [5_000, 30_000, 120_000]
 
-export interface OrgUnitEntry { id: string; org: LocalUnitOrg }
+/** locked = 锁着(orgLock.ts):不拉起,在跑的叫它自己锁上。 */
+export interface OrgUnitEntry { id: string; org: LocalUnitOrg; locked?: OrgLockReason }
 /** 现在登录的账号:string = 就是它;null = 确实没登录;undefined = 读不出(不知道)。 */
 export type CurrentAccount = string | null | undefined
 
@@ -25,8 +26,8 @@ export interface OrgBackgroundDeps {
   stopped(id: string): boolean
   /** 把现在的登录补过去,再收着窗口拉起来。 */
   spawn(entry: OrgUnitEntry, onExit: (code: number | null) => void): boolean
-  /** 叫一份收着的退出;正看着的不动。 */
-  retire(id: string): void
+  /** 叫一份收着的退出;正看着的不动。locked = 是因为锁了:正看着的也要转成锁定窗口。 */
+  retire(id: string, locked: boolean): void
   onChange(): void
   log(message: string): void
   now?(): number
@@ -46,16 +47,16 @@ export function createOrgBackground(d: OrgBackgroundDeps) {
   }
   const forget = (id: string): void => { const r = runs.get(id); if (r?.timer) clearTimeout(r.timer); runs.delete(id); setFailed(id, false) }
 
-  const wanted = (): { keep: OrgUnitEntry[]; retire: string[] } | null => {
+  const wanted = (): { keep: OrgUnitEntry[]; retire: OrgUnitEntry[] } | null => {
     const units = d.units()
     const account = d.account()
     if (!units || account === undefined) return null
     const member = d.memberOf()
     const keep: OrgUnitEntry[] = []
-    const retire: string[] = []
+    const retire: OrgUnitEntry[] = []
     for (const u of units) {
-      if (orgUnitIsMine(u.org, account) && (!member || member.has(u.org.id))) keep.push(u)
-      else retire.push(u.id)
+      if (!u.locked && orgUnitIsMine(u.org, account) && (!member || member.has(u.org.id))) keep.push(u)
+      else retire.push(u)
     }
     return { keep, retire }
   }
@@ -84,7 +85,7 @@ export function createOrgBackground(d: OrgBackgroundDeps) {
     if (stopping) return
     const w = wanted()
     if (!w) return
-    for (const id of w.retire) { forget(id); if (!d.stopped(id)) d.retire(id) }
+    for (const { id, locked } of w.retire) { forget(id); if (!d.stopped(id)) d.retire(id, !!locked) }
     for (const u of w.keep) if (!failed.has(u.id)) start(u)
   }
   return {

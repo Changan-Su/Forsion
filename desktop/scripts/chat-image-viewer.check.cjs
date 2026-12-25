@@ -226,6 +226,20 @@ async function main() {
     await win.locator('.forsion-image-viewer').waitFor()
     await win.waitForTimeout(300)
     check('Agent 回复里的图也就地打开(不再直接开标签页)', (await state()).name === 'agent.png', null)
+    // 通知要在看图器上面看得见,也不挡工具条。剪贴板换成空操作:不动本机剪贴板,只要那条「已复制」
+    await win.evaluate(() => { Object.defineProperty(navigator.clipboard, 'write', { configurable: true, value: async () => {} }) })
+    await win.keyboard.press('ControlOrMeta+c')
+    await win.locator('.ntf-text').first().waitFor()
+    await win.waitForTimeout(300)
+    const notice = await win.evaluate(() => {
+      const text = document.querySelector('.ntf-text')
+      const r = text.getBoundingClientRect()
+      const card = text.closest('.ntf').getBoundingClientRect()
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+      return { text: text.textContent, onTop: !!top?.closest('.ntf'), card: Math.round(card.top), bar: Math.round(document.querySelector('.iv-bar').getBoundingClientRect().bottom) }
+    })
+    check('看图时的通知盖在看图器上面,落在工具条下面', notice.onTop && notice.card >= notice.bar, notice)
+    await shot('viewer-notice')
     await win.mouse.click(stage.x + 30, stage.y + stage.height - 60)
     await closed()
     check('点空处关闭', true, null)
