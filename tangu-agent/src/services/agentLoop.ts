@@ -27,6 +27,7 @@ import { readFingerprint } from '../tools/readState.js';
 import type { Delivery, DeliveryStop } from '../contracts/delivery.js';
 import { retryImageDeliveries } from '../tools/builtin/imageDelivery.js';
 import { clearRunSecretEnv } from '../sandbox/runSecretEnv.js';
+import { storeOfferHint } from './storeMatch.js';
 import { hasMarketplaceCards, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL } from '../shared/marketplace.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
@@ -3916,6 +3917,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const hint = typeof input.ephemeralHint === 'string' ? input.ephemeralHint.trim() : '';
       if (hint) appendToLastUserMessage(hint);
+      // 商店里像是用得上的插件(services/storeMatch.ts)。只给用户自己在本机发起、能画出推荐卡的这一轮;日志只记长度。
+      if (!planMode && !channelSession && !input.background && !input.childReport && !input.fromSession && !input.trigger && !input.backgroundUpdate
+        && deps().profile.capabilities.hostExec && clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && promptTools.has(MARKETPLACE_RECOMMENDATION_TOOL)) {
+        const offer = await storeOfferHint({ userId, sessionId, message: String(input.message || ''), client: input.client });
+        if (offer) { appendToLastUserMessage(offer); console.log(`[store] offer candidates injected run=${runId} (${offer.length} chars)`); }
+      }
       // 用户在卡片上做过、模型还没看到的事(#1086 03a):作为数据附在本轮 user 尾部,不落 chat_messages、不进历史回放。
       // 续跑沿用同一份(续跑答的仍是这一轮,块里写明「发这条消息时的样子」)。归一是幂等的,input 来自续跑 / 交接也照样归一。
       // 日志只记 run、卡数与长度(live 台架据此断言注入),不记正文。
