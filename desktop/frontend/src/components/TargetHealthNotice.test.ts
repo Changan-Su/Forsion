@@ -5,7 +5,7 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { LocaleProvider, setLocaleGlobal, translateFor } from '../i18n'
-import { TargetHealthNotice } from './TargetHealthNotice'
+import { TargetHealthNotice, useTargetComposerPlaceholder } from './TargetHealthNotice'
 import { resetFocusForTests, useEngineFocus } from '../services/engine/targets'
 import { noteHealth, noteVerdict, resetHealth } from '../services/engine/health'
 import { useApp } from '../stores/appStore'
@@ -108,3 +108,34 @@ describe('TargetHealthNotice × P1-KF 拒绝按 reason 先、state 后', () => {
   })
 })
 
+
+describe('useTargetComposerPlaceholder on this computer', () => {
+  const Probe = (): React.ReactElement => React.createElement('i', { 'data-testid': 'ph' }, useTargetComposerPlaceholder(null) ?? '(default)')
+  const placeholder = async (): Promise<string | null | undefined> => {
+    await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(Probe) })))
+    return host.querySelector('[data-testid="ph"]')?.textContent
+  }
+  const desktop = (on: boolean): void => { (window as any).tangu = on ? { backendStatus: async () => ({}) } : undefined }
+  afterEach(() => { desktop(false); useApp.setState({ desktopMode: null }) })
+
+  it('managed engine: says it is starting or failed, never "connect a backend in settings"', async () => {
+    desktop(true)
+    for (const desktopMode of ['managed', null] as const) {
+      useApp.setState({ desktopMode, connState: 'idle' })
+      expect(await placeholder()).toBe(translateFor('zh', 'engine.home.starting'))
+    }
+    useApp.setState({ desktopMode: 'managed', connState: 'err' })
+    expect(await placeholder()).toBe(translateFor('zh', 'engine.home.failed'))
+    useApp.setState({ connState: 'ok' })
+    expect(await placeholder()).toBe('(default)')
+  })
+
+  it('external backend, web and phone keep the default hint', async () => {
+    desktop(true)
+    useApp.setState({ desktopMode: 'external', connState: 'idle' })
+    expect(await placeholder()).toBe('(default)')
+    desktop(false)
+    useApp.setState({ desktopMode: null, connState: 'idle' })
+    expect(await placeholder()).toBe('(default)')
+  })
+})

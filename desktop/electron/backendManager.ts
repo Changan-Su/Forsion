@@ -6,7 +6,7 @@
  *     TANGU_TOKEN = forsion_token,只用于引擎调云端(未登录则不传,引擎自己回退 auth.json);
  *     TANGU_REMOTE_MARK_SECRET = 远端来源标记密钥(unitWeb 盖 x-forsion-remote-mark,引擎验,契约 C1)。
  *     三者都走 env,不上进程列表。
- *   - /health 轮询就绪(300ms × 20s 超时)
+ *   - /health 轮询就绪(每 300ms 一次,上限 HEALTH_TIMEOUT_MS)
  *   - stdout/stderr 环形缓冲 200 行(设置页可查看)
  *   - 意外退出指数退避自动重启(≤3 次),计划内关闭先给引擎 5s 落盘再强杀
  *   - 停引擎前先把「为什么停」原子写进 <TANGU_HOME>/shutdown-intent.json(中断任务续跑方案 B,contracts/shutdownIntent.ts):
@@ -34,6 +34,14 @@ import { SHUTDOWN_INTENT_FILE, type ShutdownIntentReason } from '../../tangu-age
 import { accountSyncAllowed, isFolderUnit } from './hostRole'
 import { FOLDER_UNIT_PATH_ENV } from './localUnits'
 import { pathRelation } from './pathOverlap'
+
+/**
+ * How long a live engine process may take to answer /health before it is killed and started over on another port.
+ * It must stay above the engine's own 30s limit for one MCP connection plus a slow module load: killing an engine that
+ * is still starting throws its progress away, and on a busy machine every retry fails the same way. A process that
+ * exits early (port taken, bad config) is noticed at once and does not wait for this.
+ */
+export const HEALTH_TIMEOUT_MS = 60_000
 
 export type BackendState = 'stopped' | 'starting' | 'ready' | 'crashed'
 
@@ -239,6 +247,8 @@ export class BackendManager {
   /** 最近一次就绪时引擎在 /health 里报的版本号;没报 = null。 */
   private healthVersion: string | null = null
   private healthHostShutdown = false
+  /** Overridden in tests only. */
+  healthTimeoutMs = HEALTH_TIMEOUT_MS
   /** 本机引擎令牌(TANGU_LOCAL_TOKEN):每个 App 进程(= 每次启动)一枚,引擎重启沿用 —— 渲染层缓存的
    *  cfg.token 跨 ensureBackend 重启照样有效。与 forsion_token 无关,auth.json 续期 / 换号都不动它。 */
   private readonly localEngineToken = randomBytes(32).toString('hex')
@@ -616,7 +626,7 @@ export class BackendManager {
   }
 
   private async waitHealthy(child: ChildProcess, gen: number): Promise<boolean> {
-    const deadline = Date.now() + 20_000
+    const deadline = Date.now() + this.healthTimeoutMs
     while (Date.now() < deadline) {
       if (child.exitCode !== null || child.signalCode !== null || gen !== this.gen) return false
       try {
@@ -632,7 +642,7 @@ export class BackendManager {
       } catch { /* not yet */ }
       await delay(300)
     }
-    this.lastError = '后端 20s 内未就绪'
+    this.lastError = `后端 ${Math.round(this.healthTimeoutMs / 1000)}s 内未就绪`
     return false
   }
 
