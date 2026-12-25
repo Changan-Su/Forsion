@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { WorkFolderMigration, WorkFolderMigrationResult } from '@amadeus-shared/ipc'
 import type { VaultManager } from './vaultManager'
 import { rebaseFileRefs } from '@amadeus-shared/assets'
+import { publishNew } from './publishNew'
 import { renameAtomic } from './renameAtomic'
 import { mapOutsideFences } from '@amadeus-shared/links'
 
@@ -173,7 +174,7 @@ export function migrateWorkFolder(vault: VaultManager, req: WorkFolderMigration,
         if (edit) await fs.writeFile(temp, edit.after, { flag: 'wx' })
         else await fs.copyFile(src, temp, constants.COPYFILE_EXCL)
         await syncFile(temp)
-        try { await fs.link(temp, dst) } catch (error: any) { if (error.code !== 'EEXIST') throw error }
+        try { await publishNew(temp, dst) } catch (error: any) { if (error.code !== 'EEXIST') throw error }
       } finally { await fs.rm(temp, { force: true }) }
       if (await hashFile(await safePath(root, `${req.target}/${file.path}`)) !== file.hash) throw Error(`Migration file conflict: ${file.path}`)
       await syncFile(dst); await syncParents(root, path.dirname(dst))

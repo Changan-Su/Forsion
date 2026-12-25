@@ -755,7 +755,8 @@ export class WorkspaceTasks {
     const root = rec.root!;
     const find = async (): Promise<{ full: string; seen: string; names: string[] }> => {
       const asked = path.resolve(root, input.path);
-      const full = path.join(await fs.realpath(path.dirname(asked)), path.basename(asked)); // the entry itself may be a link: then the link goes, not its target
+      const parent = await fs.realpath(path.dirname(asked)).catch((e) => { throw isInside(asked, root) ? e : new Error('the path is outside the workspace'); });
+      const full = path.join(parent, path.basename(asked)); // the entry itself may be a link: then the link goes, not its target
       if (!input.path || full === root || !isInside(full, root)) throw new Error('the path is outside the workspace');
       const seen: string[] = [];
       const names: string[] = [];

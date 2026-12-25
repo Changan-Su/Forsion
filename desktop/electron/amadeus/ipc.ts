@@ -206,6 +206,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   devPluginRoots: () => Promise<Array<{ id: string; dir: string }>>
   vaultFace: VaultFace
   drainLocalWrites(): Promise<void>
+  closeWatcher(): Promise<void>
 } {
   const vault = new VaultManager({
     openDirectory: async () => {
@@ -1639,6 +1640,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   return {
     getVaultRoot: () => vault.getRoot(),
     drainLocalWrites,
+    /** Before the notes folder is deleted: the watcher holds its folders open, and Windows cannot remove an open folder on exFAT or a network drive. */
+    closeWatcher: () => watcher.close(),
     resolveSharedAsset: (vaultRel) => cloud?.resolveSharedAsset?.(vaultRel) ?? null,
     /** 登录成功后由 main 调:重读凭据、拉起云端双向同步(修「已登录仍显示登录提示 + 同步没开」)。 */
     ...cloudSyncLifecycle(cloud),

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 
 const env = vi.hoisted(() => ({ root: '' }))
 vi.mock('electron', () => ({ app: { getPath: () => env.root }, ipcMain: { handle() {} }, BrowserWindow: { getAllWindows: () => [] } }))
@@ -37,7 +37,7 @@ beforeEach(async () => {
   vi.resetModules()
   mod = await import('./legacyRetirementFacts')
   settings = await import('./amadeus/settings')
-  env.root = realpathSync(mkdtempSync(join(tmpdir(), 'retire-facts-')))
+  env.root = realpathSync.native(mkdtempSync(join(tmpdir(), 'retire-facts-')))
   dir('work/Amadeus')
   dir('home')
 })
@@ -54,7 +54,7 @@ describe('legacy retirement facts', () => {
     expect(facts.workspaceSkipped).toBe(true)
     expect(facts.workspaceDetached).toBe(true)
     expect(roots(facts)).toEqual([p('elsewhere'), p('entry')])
-    expect(facts.protectedRoots[0].ancestorIdentities.length).toBe(p('elsewhere').split('/').length - 1)
+    expect(facts.protectedRoots[0].ancestorIdentities.length).toBe(p('elsewhere').split(sep).length - 1)
   })
 
   it('fences classification when a reserved directory moved and its parent may be a writer', async () => {
