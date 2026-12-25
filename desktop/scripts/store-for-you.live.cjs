@@ -27,7 +27,10 @@ async function main() {
     fs.mkdirSync(path.join(home, dir), { recursive: true })
     fs.writeFileSync(path.join(home, dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: base, token, cloudUrl, defaultWorkspaceDir: workspace }))
   }
-  for (const title of TITLES) await api('/agent/sessions', 'POST', { title, model_id: MODEL })
+  for (const title of TITLES) { // only titles someone typed or the Historian wrote are sent
+    const { session } = await api('/agent/sessions', 'POST', { title, model_id: MODEL })
+    await api(`/agent/sessions/${session.id}`, 'PATCH', { title, title_source: 'user' })
+  }
   const { outcome } = await api('/agent/store/picks/refresh', 'POST'), list = (await api('/agent/store/picks')).picks
   check('the engine made a list', outcome === 'made' && list.length >= 3)
   let app

@@ -58,7 +58,7 @@ function check(name, ok, detail = '') {
 }
 
 async function waitForServer() {
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 600; i++) { // 机器忙的时候 Vite 要起几十秒
     try {
       const response = await fetch(`${ORIGIN}/market-harness.html`)
       if (response.ok) return
@@ -600,8 +600,8 @@ async function main() {
 /** 「为你推荐」和推荐设置:引擎那组接口由这里扮演,状态真的会变。 */
 async function forYou(browser, errors) {
   const REASONS = { mindmap: '你常把散开的笔记理成结构', 'research-agent': '你在整理几篇论文', 'writing-space': '你在写一篇长文', 'glass-theme': '你常读到很晚', 'source-check': '你找过核对引用的工具' }
-  const open = async (viewport, mode, missing = false) => {
-    const engine = { on: true, picks: Object.entries(REASONS).map(([id, reason]) => ({ id, reason })), madeAt: Date.now() - 86_400_000, making: false, model: 'fake/model', dismissed: [] }
+  const open = async (viewport, mode, missing = false, canTurnOn = true) => {
+    const engine = { on: true, canTurnOn, picks: Object.entries(REASONS).map(([id, reason]) => ({ id, reason })), madeAt: Date.now() - 86_400_000, making: false, model: 'fake/model', dismissed: [] }
     const p = await browser.newPage({ locale: 'zh-CN', viewport, deviceScaleFactor: 1 })
     p.on('console', (message) => { if (message.type() === 'error' && !missing) errors.push(`[for-you] ${message.text()}`) })
     p.on('pageerror', (error) => errors.push(`[for-you] ${error.message}`))
@@ -612,7 +612,7 @@ async function forYou(browser, errors) {
       if (url.pathname.endsWith('/refresh')) { engine.picks = engine.picks.slice(1); engine.madeAt = Date.now(); return route.fulfill({ json: { outcome: 'made' } }) }
       const id = /dismissed\/(.+)$/.exec(url.pathname)?.[1]
       if (id) { engine.dismissed = body.dismissed ? [id, ...engine.dismissed] : engine.dismissed.filter((x) => x !== id); return route.fulfill({ json: { dismissed: engine.dismissed } }) }
-      return route.fulfill({ json: engine })
+      return route.fulfill({ json: engine.on ? engine : { ...engine, picks: [] } })
     })
     if (mode === 'dark') await p.addInitScript(() => { document.addEventListener('DOMContentLoaded', () => { document.documentElement.classList.add('dark'); document.documentElement.dataset.mode = 'dark' }) })
     await p.goto(`${ORIGIN}/market-harness.html`, { waitUntil: 'networkidle' })
@@ -664,6 +664,11 @@ async function forYou(browser, errors) {
   check('立即重算:名单换成新的', true)
   await dialog.locator('[data-for-you-switch]').click()
   await p.waitForFunction(() => !document.querySelector('[data-for-you]'))
+  await dialog.locator('[data-for-you-switch]').click()
+  await p.locator('[data-for-you]').waitFor()
+  check('重新打开:原来的名单当场回来', (await state(p)).group[0] === 'research-agent')
+  await dialog.locator('[data-for-you-switch]').click()
+  await p.waitForFunction(() => !document.querySelector('[data-for-you]'))
   await p.keyboard.press('Escape')
   await p.locator('.mk-refine').click()
   check('关掉推荐:整组不出现,筛选里仍能打开推荐设置', await p.locator('.mk-filter-chip[data-for-you-settings]').count() === 1)
@@ -671,11 +676,17 @@ async function forYou(browser, errors) {
 
   const dark = await open({ width: 1360, height: 900 }, 'dark')
   await settle(dark); await dark.screenshot({ path: SHOTS.forYouDark }); await dark.close()
-  const phone = await open({ width: 390, height: 844 })
+  const phone = await open({ width: 390, height: 844 }, 'light', false, false)
   await settle(phone)
   s = await state(phone)
-  check('单列最多三个,不横向溢出', s.group.length === 3 && s.overflow <= 0, JSON.stringify(s))
-  await phone.screenshot({ path: SHOTS.forYouPhone }); await phone.close()
+  check('单列最多三个,第四个回到「全部」,不横向溢出', s.group.length === 3 && s.rest.length === 5 && s.overflow <= 0, JSON.stringify(s))
+  await phone.screenshot({ path: SHOTS.forYouPhone })
+  await phone.locator('.mk-for-you-head [data-for-you-settings]').click()
+  const there = phone.locator('[data-for-you-dialog]'); await there.waitFor()
+  await there.locator('[data-for-you-switch]').click()
+  await phone.waitForFunction(() => !document.querySelector('[data-for-you]'))
+  check('从别的设备只能关:关掉后开关不能点,写明去哪里打开', await there.locator('[data-for-you-switch]').isDisabled() && (await there.innerText()).includes('请在那台电脑的商店里打开'))
+  await phone.close()
   const old = await open({ width: 1360, height: 900 }, 'light', true)
   await old.locator('.mk-refine').click()
   check('引擎没有这项能力:首页和以前一样,也没有推荐设置', (await state(old)).group.length === 0 && await old.locator('[data-for-you-settings]').count() === 0 && await old.locator('.mk-list-row').count() === 8)

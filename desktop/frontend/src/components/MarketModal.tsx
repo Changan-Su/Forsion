@@ -1349,7 +1349,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   </>
   const liveResults = renderLiveResults()
   const hasLiveResults = liveQuery !== null && (live.loading || live.error || liveHits.length > 0)
-  const forYou = useForYou(catalog, isInstalled, appVersion)
+  const forYou = useForYou(catalog, isInstalled, appVersion, body)
   const [forYouSettings, setForYouSettings] = useState(false)
   /** 选了别的排序、在搜索或筛选时收起。 */
   const forYouShown = sort === 'recommended' && !query.trim() && !filterCount && forYou.shown.length > 0

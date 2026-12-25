@@ -1625,7 +1625,8 @@ export const answerStoreOffer = (t: EngineTarget, id: string, action: 'dismiss' 
   request<{ status: StoreOfferStatus }>(t, `/agent/store/offers/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ action }) })
 
 /** 每周的推荐名单和推荐设置(引擎 services/storePicks.ts)。 */
-export interface StorePicksInfo { on: boolean; picks: { id: string; reason: string }[]; madeAt: number; making: boolean; model: string; dismissed: string[] }
+/** canTurnOn false:从别的设备连过来的,只能关,打开要在那台电脑上点。 */
+export interface StorePicksInfo { on: boolean; canTurnOn?: boolean; picks: { id: string; reason: string }[]; madeAt: number; making: boolean; model: string; dismissed: string[] }
 export const getStorePicks = (t: EngineTarget, version: string, platform: string) =>
   request<StorePicksInfo>(t, `/agent/store/picks?${new URLSearchParams({ version, platform })}`)
 /** 立即重做一份;等到做完才返回,用的是默认模型,可能要一两分钟。 */
