@@ -31,6 +31,7 @@ public static class ForsionPaste {
   [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
   [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
   [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
   [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
@@ -51,6 +52,8 @@ public static class ForsionPaste {
     }
     return IntPtr.Zero;
   }
+  // Windows lets a process change the foreground window when it sent the latest input: a mouse move by nothing qualifies.
+  public static void Nudge() { mouse_event(1, 0, 0, 0, UIntPtr.Zero); }
   public static void Paste() { keybd_event(0x11, 0, 0, UIntPtr.Zero); keybd_event(0x56, 0, 0, UIntPtr.Zero); keybd_event(0x56, 0, 2, UIntPtr.Zero); keybd_event(0x11, 0, 2, UIntPtr.Zero); }
 }
 "@
@@ -64,7 +67,11 @@ function Invoke-PasteLast($req) {
   $name = ''
   try { $proc = Get-Process -Id $target; $name = $proc.ProcessName; if ($proc.MainModule.FileVersionInfo.FileDescription) { $name = $proc.MainModule.FileVersionInfo.FileDescription } } catch {}
   if ([ForsionPaste]::GetForegroundWindow() -ne $h) { [void][ForsionPaste]::SetForegroundWindow($h) }
-  for ($i = 0; $i -lt 30 -and ([ForsionPaste]::GetForegroundWindow() -ne $h -or [ForsionPaste]::ModifiersDown()); $i++) { Start-Sleep -Milliseconds 50 }
+  for ($i = 0; $i -lt 30 -and ([ForsionPaste]::GetForegroundWindow() -ne $h -or [ForsionPaste]::ModifiersDown()); $i++) {
+    # Refused: this worker was started before the click that asked for the paste. Only while Forsion is still in front.
+    if ($i % 6 -eq 3 -and [ForsionPaste]::Pid([ForsionPaste]::GetForegroundWindow()) -eq [int]$req.self) { [ForsionPaste]::Nudge(); [void][ForsionPaste]::SetForegroundWindow($h) }
+    Start-Sleep -Milliseconds 50
+  }
   Start-Sleep -Milliseconds 80
   $late = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt [int64]$req.deadline
   if ($late -or [ForsionPaste]::GetForegroundWindow() -ne $h -or [ForsionPaste]::ModifiersDown()) { return @{ outcome = 'target-changed' } }
