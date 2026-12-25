@@ -2234,7 +2234,7 @@ const deferredEngineRestart = createDeferredRestart({
 /** 所有窗口(主窗 + 独立窗 + mini + floating)共用的 webPreferences:同一份 preload → 同一 window.tangu 暴露面。 */
 /** 台架静默:Playwright 起的实例(或 TANGU_HARNESS_QUIET=1)窗口一律 showInactive —— 不激活 App、不抢用户前台焦点。
  *  TANGU_HARNESS_QUIET=0 强制关(测聚焦语义的台架 / 负对照用);人起的 dev / 安装版不受影响。
- *  主窗 / 独立窗另外压到普通窗口之下(见 sinkForHarness),不盖住用户正在用的 App。
+ *  主窗 / 独立窗 / 浮动面板另外压到普通窗口之下(见 sinkForHarness),不盖住用户正在用的 App。
  *  ponytail: 不做全隐藏 —— 隐藏窗的截图 / 点击实测不挂,但几十个台架断言 isVisible(),藏起来就得伪造可见性。 */
 const QUIET_WINDOWS = process.env.TANGU_HARNESS_QUIET
   ? process.env.TANGU_HARNESS_QUIET === '1'
@@ -2286,9 +2286,9 @@ function restoreAndPresent(win: BrowserWindow): void {
   present(win)
 }
 
-/** 台架的大窗(主窗 / 独立窗)压到所有普通窗口之下(macOS 窗口层级 -1)。showInactive 只是不抢键盘焦点,
+/** 台架的主窗 / 独立窗 / 浮动面板压到所有普通窗口之下(macOS 窗口层级 -1)。showInactive 只是不抢键盘焦点,
  *  窗口照样盖在用户正在用的 App 上面;压下去之后它仍然可见,isVisible / 截图 / 点击 / 动画帧照常
- *  (仪器 npm run check:quietfocus 读系统窗口列表里的层级)。子窗(浮动面板)跟随父窗;Mini / App Dock /
+ *  (仪器 npm run check:quietfocus 读系统窗口列表里的层级)。压下去的窗 isAlwaysOnTop() 恒为 true(层级不是 0),别拿它判是否置顶。Mini / App Dock /
  *  权限引导这些本来就要浮在别的 App 上的小窗不压。层级名只在 macOS 有意义,Windows 上传 true 就是置顶,所以只管 darwin。 */
 function sinkForHarness(win: BrowserWindow): void {
   if (QUIET_WINDOWS && process.platform === 'darwin') win.setAlwaysOnTop(true, 'normal', -1)
@@ -2968,6 +2968,12 @@ const floatingTargets = new Map<string, FloatingPanelOpenOptions>()
 const readyFloating = new WeakSet<BrowserWindow>()
 const pinnedFloating = new WeakSet<BrowserWindow>()
 
+/** 浮动面板的置顶与撤置顶都走这里。台架静默时两种都留在 -1:撤置顶会把层级设回 0,面板就又盖在用户正在用的 App 前面。 */
+function setPanelOnTop(win: BrowserWindow, onTop: boolean): void {
+  if (QUIET_WINDOWS && process.platform === 'darwin') sinkForHarness(win)
+  else win.setAlwaysOnTop(onTop, 'floating')
+}
+
 /** 会话级面板(旁聊 btw,target.sessionId)只在主窗当前会话 = 它的归属会话时露面;普通面板恒为 true。 */
 function inSessionScope(id: string): boolean {
   const owner = floatingTargets.get(id)?.sessionId
@@ -3003,7 +3009,7 @@ function openFloatingPanel(raw: unknown): { id: string } | undefined {
     if (target.sessionId && !existing.getParentWindow() && mainWindow && !mainWindow.isDestroyed()) existing.setParentWindow(mainWindow)
     // 置顶跟最近这次打开说的走(workspace.open 的 pin;桌面 ≠ 置顶,缺省不置顶)。只撤我们自己置的顶
     if (!!target.pin !== pinnedFloating.has(existing)) {
-      existing.setAlwaysOnTop(!!target.pin, 'floating')
+      setPanelOnTop(existing, !!target.pin)
       if (target.pin) pinnedFloating.add(existing); else pinnedFloating.delete(existing)
     }
     if (existing.isMinimized()) existing.restore()
@@ -3033,7 +3039,8 @@ function openFloatingPanel(raw: unknown): { id: string } | undefined {
     webPreferences: satelliteWebPreferences(),
   })
   floatingWindows.set(target.id, win)
-  if (target.pin) { win.setAlwaysOnTop(true, 'floating'); pinnedFloating.add(win) }
+  sinkForHarness(win)
+  if (target.pin) { setPanelOnTop(win, true); pinnedFloating.add(win) }
   win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
   hardenNav(win.webContents)
   win.once('ready-to-show', () => {
@@ -7524,11 +7531,11 @@ const pluginSandbox = SANDBOX ? null : createPluginSandbox({
  */
 function yieldPinnedWindows(): () => void {
   const lowered: BrowserWindow[] = []
-  for (const w of floatingWindows.values()) if (!w.isDestroyed() && pinnedFloating.has(w)) { w.setAlwaysOnTop(false); lowered.push(w) }
+  for (const w of floatingWindows.values()) if (!w.isDestroyed() && pinnedFloating.has(w)) { setPanelOnTop(w, false); lowered.push(w) }
   const desk = pluginDesktop && !pluginDesktop.hidden() ? pluginDesktop : null
   desk?.setHidden(true)
   return () => {
-    for (const w of lowered) if (!w.isDestroyed() && pinnedFloating.has(w)) w.setAlwaysOnTop(true, 'floating')
+    for (const w of lowered) if (!w.isDestroyed() && pinnedFloating.has(w)) setPanelOnTop(w, true)
     desk?.setHidden(false)
   }
 }
