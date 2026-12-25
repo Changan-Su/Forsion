@@ -3962,7 +3962,10 @@ try {
     const { default: Database } = await import('better-sqlite3');
     const db = (fn) => { const d = new Database(join(home, 'state.db'), { fileMustExist: true, timeout: 5000 }); try { return fn(d); } finally { d.close(); } };
     const owner = () => db((d) => d.prepare('SELECT user_id FROM chat_sessions LIMIT 1').get().user_id);
-    const titled = async (titles) => { for (const title of titles) await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title, model_id: MODEL }) }); };
+    const titled = async (titles) => { for (const title of titles) { // 只有用户起的或 Historian 写的标题会发出去
+      const { session } = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title, model_id: MODEL }) });
+      await api(`/agent/sessions/${session.id}`, { method: 'PATCH', body: JSON.stringify({ title, title_source: 'user' }) });
+    } };
     const make = async () => ({ ...(await api('/agent/store/picks/refresh', { method: 'POST' })), ...(await api('/agent/store/picks')) });
     // 只有零碎的一次性问题:不该凑数
     await titled(['一句英文怎么说', '鸡蛋煮几分钟', '两个日期差几天', '奶茶店名字', '生日祝福']);

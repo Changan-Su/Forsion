@@ -368,7 +368,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'POST', path: '/agent/store/offers/:id', access: 'allow', src: 'routes/special.ts', why: 'answer a store plugin offer; a whitelisted enum on one row of the owner' },
   { method: 'GET', path: '/agent/store/picks', access: 'allow', src: 'routes/special.ts', why: 'the weekly plugin shortlist, whether suggestions are on, and what was turned down' },
   { method: 'POST', path: '/agent/store/picks/refresh', access: 'allow', src: 'routes/special.ts', why: 'remake the shortlist now; takes no input, and does nothing while suggestions are off' },
-  { method: 'PUT', path: '/agent/store/suggestions', access: 'allow', src: 'routes/special.ts', why: 'the owner\'s switch for plugin suggestions; one boolean' },
+  { method: 'PUT', path: '/agent/store/suggestions', access: 'allow', src: 'routes/special.ts', why: 'switch plugin suggestions off; the engine refuses turning them on from a remote device, because that consents to sending' },
   { method: 'GET', path: '/agent/teams', access: 'allow', src: 'routes/teams.ts', why: 'team list' },
   { method: 'POST', path: '/agent/teams', access: 'deny-remote', src: 'routes/teams.ts', why: 'create team' },
   { method: 'GET', path: '/agent/teams-meta', access: 'allow', src: 'routes/teams.ts', why: 'team meta' },

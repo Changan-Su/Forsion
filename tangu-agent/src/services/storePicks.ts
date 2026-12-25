@@ -8,26 +8,31 @@
  * goes along complete, because leaving out dismissed or incompatible entries would tell the model about them; those are
  * filtered here afterwards.
  *
+ * A conversation nobody named carries the opening words of its first message as a title. That is message text, so only
+ * titles that the user typed or the Historian wrote are sent.
+ *
  * Anything that goes wrong keeps the previous list. An empty list is stored only when the model answers with one.
  */
 import { query } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
 import { getRawSection } from '../core/config.js';
+import { perAccount } from '../core/accountScope.js';
+import { storeNeedScore, storeNeedsOf } from '../contracts/storeNeeds.js';
 import { thinkingHeadroom } from '../llm/openaiCompat.js';
 import { installedStoreSlugs } from '../plugins/installedStoreEntries.js';
 import { marketplaceCompatibility } from '../shared/marketplace.js';
 import { parseJson } from './memoryDream.js';
 import { notRemoteTaintedSql } from './remoteTaint.js';
 import { resolveBackgroundModelId } from './specialAgentsConfig.js';
-import { listingText, storeCatalog, type StoreEntry } from './storeMatch.js';
+import { listingText, storeCatalog, storeCatalogNow, storeTerms, type StoreEntry } from './storeMatch.js';
 import { dismissedPlugins, offeredBefore } from './storeOffers.js';
 import { storeSuggestionsOn } from './storeSettings.js';
 import { readFileTypeCounts } from './userActivity.js';
 
 const DAY_MS = 86_400_000;
 export const PICKS_FRESH_MS = 7 * DAY_MS;
-/** After a failed attempt, wait this long before spending tokens again. */
-const RETRY_MS = 6 * 3_600_000;
+/** After a request that gave no usable list, wait this long before sending again. The settings page states it. */
+const RETRY_MS = DAY_MS;
 const LOOKBACK_DAYS = 30;
 const MAX_TITLES = 80;
 const MAX_FILE_TYPES = 12;
@@ -82,19 +87,20 @@ export function readPicks(content: unknown, known: Set<string>, refs: Set<string
   return picks.sort((a, b) => Number(b.met) - Number(a.met)).map(({ id, reason }) => ({ id, reason }));
 }
 
-/** Titles nobody gave: they say nothing about the work. */
-const UNNAMED = /^(新对话|新会话|未命名.*|new (chat|conversation|session)|untitled.*)$/i;
+/** Typed by the user, or written by the Historian and still in place. Anything else may be the first message's own words. */
+const NAMED = `(s.title_manual OR EXISTS (SELECT 1 FROM special_agent_log l WHERE l.session_ref = s.id AND l.agent = 'historian' AND l.action = 'title_updated' AND l.detail = s.title))`;
 
 async function signalsFor(userId: string, catalog: StoreEntry[], now: number): Promise<PickSignals | null> {
   const slugs = installedStoreSlugs();
   if (!slugs) return null; // unknown is not "nothing installed"
-  const since = new Date(now - LOOKBACK_DAYS * DAY_MS).toISOString();
+  const since = new Date(now - LOOKBACK_DAYS * DAY_MS).toISOString().slice(0, 19).replace('T', ' '); // the format updated_at defaults to; ISO rows of the same day still sort after it
   const rows = await query<any[]>(
-    `SELECT s.title FROM chat_sessions s WHERE s.user_id = ? AND s.kind = 'user' AND s.updated_at > ? AND ${notRemoteTaintedSql('s')} ORDER BY s.updated_at DESC LIMIT ${MAX_TITLES}`,
+    `SELECT s.title FROM chat_sessions s WHERE s.user_id = ? AND s.kind = 'user' AND s.updated_at > ? AND ${NAMED} AND ${notRemoteTaintedSql('s')} ORDER BY s.updated_at DESC LIMIT ${MAX_TITLES}`,
     [userId, since],
   );
-  const chats = [...new Set((rows || []).map((r) => listingText(r.title, 80)).filter((t) => t && !UNNAMED.test(t)))];
-  const needRows = await query<any[]>(`SELECT need FROM store_needs WHERE user_id = ? AND created_at > ? ORDER BY created_at DESC LIMIT ${MAX_NEEDS}`, [userId, now - NEED_DAYS * DAY_MS]);
+  const chats = [...new Set((rows || []).map((r) => listingText(r.title, 80)).filter(Boolean))];
+  const needRows = await query<any[]>(`SELECT n.need FROM store_needs n WHERE n.user_id = ? AND n.created_at > ?
+    AND NOT EXISTS (SELECT 1 FROM chat_sessions s WHERE s.id = n.session_id AND NOT ${notRemoteTaintedSql('s')}) ORDER BY n.created_at DESC LIMIT ${MAX_NEEDS}`, [userId, now - NEED_DAYS * DAY_MS]);
   return {
     chats,
     files: (await readFileTypeCounts(LOOKBACK_DAYS, new Date(now))).slice(0, MAX_FILE_TYPES),
@@ -109,7 +115,7 @@ export async function picksModelId(): Promise<string> {
   return (typeof chosen === 'string' && chosen.trim()) || deps().profile.defaultModelId || resolveBackgroundModelId('');
 }
 
-async function askModel(userId: string, messages: { role: string; content: string }[]): Promise<string> {
+async function askModel(userId: string, messages: { role: string; content: string }[], beforeSend: () => Promise<unknown>): Promise<string> {
   const modelId = await picksModelId();
   if (!modelId) throw new Error('no model');
   const { brain, billing } = deps();
@@ -117,6 +123,8 @@ async function askModel(userId: string, messages: { role: string; content: strin
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   const payload = await brain.llm.buildProviderPayload({ model: model.model, apiModelId: model.apiModelId, messages, projectSource: '', usageSource: 'tangu', temperature: 0.2,
     maxTokens: 2048 + thinkingHeadroom(model, THINKING), thinkingLevel: THINKING, stream: true, signal } as any);
+  await beforeSend();
+  if (!storeSuggestionsOn()) throw new Error('turned off before it was sent');
   const result = await brain.llm.streamProviderCompletion({ ...model, payload, provider: (model.model as any)?.provider, signal });
   try {
     const used = result.usage as any;
@@ -128,24 +136,31 @@ async function askModel(userId: string, messages: { role: string; content: strin
   return String(result.content ?? '');
 }
 
-interface Stored { picks: StorePick[] | null; madeAt: number; triedAt: number }
+/** The slug lets an installed plugin be left out before the catalog is in. */
+interface StoredPick extends StorePick { slug?: string }
+interface Stored { picks: StoredPick[] | null; madeAt: number; triedAt: number }
 async function stored(userId: string): Promise<Stored> {
   const [row] = (await query<any[]>(`SELECT picks, made_at, tried_at FROM store_picks WHERE user_id = ?`, [userId])) || [];
-  let picks: StorePick[] | null = null;
+  let picks: StoredPick[] | null = null;
   try { const v = JSON.parse(row?.picks ?? 'null'); if (Array.isArray(v)) picks = v.filter((p) => typeof p?.id === 'string' && typeof p?.reason === 'string'); } catch { /* unreadable: no list */ }
   return { picks, madeAt: Number(row?.made_at) || 0, triedAt: Number(row?.tried_at) || 0 };
 }
 
 export type RefreshOutcome = 'made' | 'kept' | 'fresh' | 'off';
-let running: Promise<RefreshOutcome> | null = null;
-export const picksRunning = (): boolean => !!running;
+const runs = perAccount((): { now: Promise<RefreshOutcome> | null; force: boolean } => ({ now: null, force: false }));
+export const picksRunning = (): boolean => !!runs().now;
 
-/** Makes a new list when the current one is over a week old (`force`: now). One at a time; never throws. */
+/** Makes a new list when the current one is over a week old (`force`: now). One at a time per account; never throws.
+ *  A forced one does not settle for a background one that decided the list is fresh enough. */
 export function refreshPicks(userId: string, force = false, now = Date.now()): Promise<RefreshOutcome> {
-  running ??= make(userId, force, now)
+  const slot = runs();
+  if (slot.now && force && !slot.force) return slot.now.then((r) => r === 'made' ? r : refreshPicks(userId, true, now));
+  if (slot.now) return slot.now;
+  slot.force = force;
+  slot.now = make(userId, force, now)
     .catch((e: any): RefreshOutcome => { console.warn('[store] shortlist not made, keeping the previous one:', e?.message || e); return 'kept'; })
-    .finally(() => { running = null; });
-  return running;
+    .finally(() => { slot.now = null; });
+  return slot.now;
 }
 
 async function make(userId: string, force: boolean, now: number): Promise<RefreshOutcome> {
@@ -156,23 +171,32 @@ async function make(userId: string, force: boolean, now: number): Promise<Refres
   if (!catalog) return 'kept';
   const signals = await signalsFor(userId, catalog, now);
   if (!signals || !(signals.chats.length || signals.needs.length)) return 'kept'; // file types alone never pointed at a plugin
-  await query(`INSERT INTO store_picks (user_id, tried_at) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET tried_at = excluded.tried_at`, [userId, now]);
   const { messages, refs } = picksRequest(catalog, signals);
-  const picks = readPicks(await askModel(userId, messages), new Set(catalog.map((e) => e.id)), refs);
+  const tried = () => query(`INSERT INTO store_picks (user_id, tried_at) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET tried_at = excluded.tried_at`, [userId, now]);
+  const picks = readPicks(await askModel(userId, messages, tried), new Set(catalog.map((e) => e.id)), refs);
   if (!picks || !storeSuggestionsOn()) return 'kept';
-  await query(`UPDATE store_picks SET picks = ?, made_at = ? WHERE user_id = ?`, [JSON.stringify(picks), now, userId]);
+  await query(`UPDATE store_picks SET picks = ?, made_at = ? WHERE user_id = ?`, [JSON.stringify(picks.map((p) => ({ ...p, slug: catalog.find((e) => e.id === p.id)?.slug }))), now, userId]);
   console.log(`[store] shortlist made: ${picks.length} picks from ${signals.chats.length} titles, ${signals.files.length} file types, ${signals.needs.length} needs`);
   return 'made';
 }
 
 export interface ShownPick extends StorePick { entry: StoreEntry }
+/** For the store page, which has the catalog itself and must not wait for ours: until it is in, only what is installed or
+ *  turned down is left out, and the page checks the rest. `madeAt` is told even while suggestions are off. */
+export async function pagePicks(userId: string, client?: { version: string; platform: string }): Promise<{ picks: StorePick[]; madeAt: number }> {
+  if (!storeSuggestionsOn()) return { picks: [], madeAt: (await stored(userId)).madeAt };
+  if (storeCatalogNow()) { const { picks, madeAt } = await currentPicks(userId, client); return { madeAt, picks: picks.map(({ id, reason }) => ({ id, reason })) }; }
+  const { picks, madeAt } = await stored(userId), installed = installedStoreSlugs(), dismissed = new Set(await dismissedPlugins(userId));
+  return { madeAt, picks: !installed ? [] : (picks ?? []).filter((p) => p.slug && !installed.has(p.slug) && !dismissed.has(p.id)).map(({ id, reason }) => ({ id, reason })) };
+}
+
 /** The list as it can be shown now: listed, not installed, not turned down, and working on this client. */
 export async function currentPicks(userId: string, client?: { version: string; platform: string }): Promise<{ picks: ShownPick[]; madeAt: number }> {
   const none = { picks: [], madeAt: 0 };
   if (!storeSuggestionsOn()) return none;
   const { picks, madeAt } = await stored(userId);
   if (!picks?.length) return { picks: [], madeAt };
-  const catalog = await storeCatalog(), installed = installedStoreSlugs();
+  const catalog = storeCatalogNow() ?? await storeCatalog(), installed = installedStoreSlugs();
   if (!catalog || !installed) return { picks: [], madeAt };
   const byId = new Map(catalog.map((e) => [e.id, e])), dismissed = new Set(await dismissedPlugins(userId));
   const platform = client?.platform ?? (process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux');
@@ -204,5 +228,10 @@ export async function noteNeed(userId: string, sessionId: string, need: string, 
   await query(`INSERT INTO store_needs (user_id, need, session_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, need) DO UPDATE SET created_at = excluded.created_at, session_id = excluded.session_id`, [userId, text, sessionId, now]);
   await query(`DELETE FROM store_needs WHERE user_id = ? AND created_at < ?`, [userId, now - NEED_DAYS * DAY_MS]);
 }
-/** The same conversation found something after all. */
-export const needMet = async (userId: string, sessionId: string): Promise<void> => { await query(`DELETE FROM store_needs WHERE user_id = ? AND session_id = ?`, [userId, sessionId]); };
+/** The same conversation was shown a plugin after all: the needs its listing answers are met, others stay. */
+export async function needMet(userId: string, sessionId: string, listing: any): Promise<void> {
+  const says = storeTerms([listing?.name, listing?.summary, listing?.description, listing?.storefront?.zh, listing?.storefront?.en, ...(Array.isArray(listing?.tags) ? listing.tags : [])].filter((v) => typeof v === 'string').join(' '));
+  for (const { need } of await query<any[]>(`SELECT need FROM store_needs WHERE user_id = ? AND session_id = ?`, [userId, sessionId]))
+    if (storeNeedScore(listing, storeNeedsOf(need)) > 0 || [...storeTerms(need)].some((w) => says.has(w)))
+      await query(`DELETE FROM store_needs WHERE user_id = ? AND need = ?`, [userId, need]);
+}

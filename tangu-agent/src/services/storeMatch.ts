@@ -80,6 +80,12 @@ export async function storeCatalog(now = Date.now()): Promise<StoreEntry[] | nul
   return entries;
 }
 
+/** 手头这份目录,不等;过期了在后台换。null = 还没读到过。 */
+export function storeCatalogNow(now = Date.now()): StoreEntry[] | null {
+  if (now >= nextFetch) void refresh(now);
+  return entries;
+}
+
 /** 目录里和这句话像的插件,最像的在前。词在越少的插件里出现越说明问题;名称和一句用途里的词算两倍;再加上日常说法对得上的用途。 */
 function rank(message: string): StoreEntry[] {
   const list = entries ?? [];
