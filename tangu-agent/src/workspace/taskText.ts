@@ -4,11 +4,18 @@ import path from 'node:path';
 import { tanguHome } from '../core/tanguHome.js';
 import type { RemoteWorkspaceReason } from '../channels/types.js';
 
+/** An address on another computer, up to its query: its path says nothing about this one. What a shell or a sentence may put right after it is not part of it. */
+const ADDRESS = /((?:https?|ssh|git):\/\/(?!localhost\b|127\.|0\.0\.0\.0|\[)[^\s"'`<>?#,;&|()[\]{}*\\/]+(?:\/[^\s"'`<>?#,;:&|()[\]{}*\\]*)?)/i;
+/** The same on every computer. */
+const COMMON = /^\/(?:dev\/(?:null|zero|stdin|stdout|stderr|tty|u?random|fd\/\d)|(?:usr\/)?bin\/[\w.+-]+)$/;
 /**
  * Titles, steps and results are read by other people. Paths inside the workspace become relative, any other absolute path keeps
- * only its last part.
+ * only its last part. Addresses on the internet, /dev/null and programs in /bin and /usr/bin stay as they are.
  */
 export function withoutPaths(text: string, own: Array<string | undefined>): string {
+  return text.split(ADDRESS).map((part, i) => (i % 2 ? part : hidePaths(part, own))).join('');
+}
+function hidePaths(text: string, own: Array<string | undefined>): string {
   let out = text;
   for (const dir of [...new Set(own.filter((p): p is string => !!p && p.length > 1))].sort((a, b) => b.length - a.length)) {
     out = out.split(dir + path.sep).join('').split(dir).join('.');
@@ -16,7 +23,7 @@ export function withoutPaths(text: string, own: Array<string | undefined>): stri
   // The home folder and the engine's folder first and literally: they may contain spaces, which the pattern below stops at.
   for (const dir of [tanguHome(), os.homedir()]) if (dir.length > 1) out = out.split(dir).join('~');
   return out
-    .replace(/(?<![\w./@-])(?:file:\/\/)?(?:~|\/(?:Users|home|private|var|tmp|opt|usr|etc|bin|dev|Library|Applications|Volumes|System|root|mnt|srv|data|media))(?:\/[^\s"'`<>|:;,()[\]{}*?]+)+/g, (m) => m.split('/').filter(Boolean).pop()!)
+    .replace(/(?<![\w./@-])(?:file:\/\/)?(?:~|\/(?:Users|home|private|var|tmp|opt|usr|etc|bin|dev|Library|Applications|Volumes|System|root|mnt|srv|data|media))(?:\/[^\s"'`<>|:;,()[\]{}*?]+)+/g, (m) => (COMMON.test(m) ? m : m.split('/').filter(Boolean).pop()!))
     .replace(/(?<!\w)[A-Za-z]:\\(?:[^\s"'`<>|:;,*?\\]+\\)*([^\s"'`<>|:;,*?\\]*)/g, '$1');
 }
 export const clip = (text: string, max: number): string => { const one = [...text]; return one.length > max ? `${one.slice(0, max - 1).join('')}…` : text; };

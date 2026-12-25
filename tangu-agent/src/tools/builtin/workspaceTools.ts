@@ -60,7 +60,7 @@ export const workspaceToolsProvider: ToolProvider = {
       { ...COMMAND, test: { type: 'boolean', description: 'true when this command is the project\'s tests or checks. The exit code becomes the test result shown to the owner. Every such command counts with its last run on the current files: if one failed, the tests failed, even when a narrower one passes later' } },
       ['command'], (h, a, c) => h.run!({ ...command(a, c), test: a.test === true })),
     tool('workspace_run_online',
-      'Ask the owner to let one command use the network, for example to install dependencies, and run it if they agree. They see the whole command and the hosts, so the command can have at most 4000 characters. The agreement covers this one run; a different command asks again.',
+      'Ask the owner to let one command use the network, for example to install dependencies, and run it if they agree. They see the whole command and the hosts, so the command can have at most 4000 characters and no full paths: it starts in the workspace folder, use relative ones. The agreement covers this one run; a different command asks again.',
       { ...COMMAND, hosts: { type: 'array', items: { type: 'string' }, description: 'Exact host names it needs, e.g. ["registry.npmjs.org"]. Everything else stays closed' }, reason: { type: 'string', description: 'Why it is needed, one sentence for the owner' } },
       ['command', 'hosts', 'reason'], (h, a, c) => h.runOnline!({ ...command(a, c, MAX_CARD_COMMAND), hosts: a.hosts, reason: text(a.reason, 2000) })),
     tool('workspace_changes', 'Show what differs from the version this task started from: the list of files and the diff.',

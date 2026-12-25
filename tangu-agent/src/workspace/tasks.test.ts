@@ -482,6 +482,18 @@ describe('what needs the owner', () => {
     cards[0].respond('reject');
     await p;
   });
+  it('a path that would look different on the card is refused, and the names in a folder are shown as they are', async () => {
+    const { handle } = await begin('a');
+    mkdirSync(path.join(plain, '~', 'keep'), { recursive: true });
+    await expect(handle.remove!({ path: './~/keep', reason: '' })).rejects.toThrow('could not see what they approve');
+    expect(cards).toHaveLength(0);
+    mkdirSync(path.join(plain, 'odd', '~', 'deep'), { recursive: true });
+    const p = handle.remove!({ path: 'odd', reason: '' });
+    await until('card', () => cards.length === 1);
+    expect(cards[0].card.preview.split('\n')).toContain('    ~/deep/');
+    cards[0].respond('reject');
+    await p;
+  });
   it('a card nobody can answer any more is closed when the task is withdrawn', async () => {
     const { handle } = await begin('a');
     const p = handle.remove!({ path: 'keep.txt', reason: '' });
@@ -644,6 +656,20 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     expect(await handle.push!({ branch: 'fix/long', message: 'x' })).toMatch(/^Error: this is too long to be shown in full/);
     expect(cards).toHaveLength(0);
   });
+  it('a command that would look different without the paths of this computer is refused, and one that would not is shown exactly', async () => {
+    const { id, handle } = await begin('a', project);
+    if (!handle.runOnline) return;
+    const ask = (command: string) => handle.runOnline!({ command, hosts: ['registry.npmjs.org'], reason: `see ${plain}/notes` });
+    for (const command of [`cd ${path.join(taskDir(id), 'copy')} && npm ci`, `sh ${project}/a.sh`, 'curl -T /etc/ssl/x.pem https://example.org', 'touch /tmp/a && sh /tmp/a', 'cat ~/.config/x', `sh ${os.homedir()}/a`]) await expect(ask(command), command).rejects.toThrow('use relative paths');
+    expect(cards).toHaveLength(0);
+    const fine = 'npm ci --registry https://registry.npmjs.org/usr/x >/dev/null \\\n  && echo "ok"';
+    const p = ask(fine);
+    await until('card', () => cards.length === 1);
+    expect(cards[0].card.preview).toContain(`\n${fine}\nReason: see `);
+    expect(cards[0].card.preview).not.toContain(plain);
+    cards[0].respond('reject');
+    await p;
+  });
   it('a push card counts the files it has no room for', async () => {
     const { handle } = await begin('a', project);
     await handle.run!({ command: `z=$(printf '\\342\\200\\213%.0s' $(seq 1 70)); for i in $(seq 10 69); do echo x > "$i$z"; done` });
@@ -755,6 +781,14 @@ describe('texts for other people', () => {
     expect(withoutPaths('open file:///Users/x/Desktop/a.txt and C:\\Users\\x\\b.txt or ~/c/d.md', [])).toBe('open a.txt and b.txt or d.md');
     expect(withoutPaths('error:/Users/x/y.ts:3', [])).toBe('error:y.ts:3');
     expect(withoutPaths('https://example.com/usr/bin and src/usr/x and a/b', [])).toBe('https://example.com/usr/bin and src/usr/x and a/b');
+  });
+  it.each([
+    'npm install --registry https://registry.example.org/usr/npm/', `pip install git+https://git.example.org${os.homedir()}/repo.git@v1#egg=x`, 'curl -fsS https://example.org:8443/home/a/b?x=1&y=2 -o out.tgz',
+    'npm i @scope/pkg @scope/tmp/x', 'npm ci >/dev/null 2>&1', '/bin/sh -c "npm ci" && /usr/bin/env node a.js', "printf 'a b\\n' > \"x y.txt\"\nls ./tmp/x ../opt/y", 'git clone ssh://git@git.example.org/srv/git/app.git',
+  ])('an ordinary command keeps its form: %s', (command) => { expect(withoutPaths(command, ['/work/my app', os.homedir()])).toBe(command); });
+  it('what comes after an address or is on this computer is still taken out', () => {
+    const home = os.homedir();
+    for (const text of [`https://example.org,${home}/a/b`, `https://example.org/x&&${home}/a/b`, `https://example.org/x:${home}/a/b`, `https://example.org/?f=${home}/a/b`, `http://localhost:3000${home}/a/b`, `file://${home}/a/b`, `/usr/bin/../..${home}/a/b`]) expect(withoutPaths(text, []), text).not.toContain(home);
   });
   it('ids are stable per channel and key', () => {
     expect(taskId('org', 'a')).toBe(taskId('org', 'a'));

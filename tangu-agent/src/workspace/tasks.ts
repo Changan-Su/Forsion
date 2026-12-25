@@ -490,11 +490,16 @@ export class WorkspaceTasks {
 
   // ── Asking the owner ─────────────────────────────────────────────────────
 
-  /** A command as people see it on a card. They must be able to read all of it, so a longer one is an error and nobody is asked. */
-  private cardCommand(rec: TaskRecord, command: string): string {
+  /** A command as people see it on a card: exactly what will run, with hidden characters written out. If that is too long to be read in full, it is an error and nobody is asked. */
+  private cardCommand(command: string): string {
     if (!command) throw new Error('command is required.');
-    const shown = command.length > MAX_CARD_COMMAND ? command : this.clean(rec, visible(command, true));
+    const shown = command.length > MAX_CARD_COMMAND ? command : visible(command, true);
     if (shown.length > MAX_CARD_COMMAND) throw new Error(`the command is too long to be shown in full to the people who decide (${shown.length} characters, at most ${MAX_CARD_COMMAND}). Nobody was asked and nothing was run. Split it into shorter commands.`);
+    return shown;
+  }
+  /** What is approved is what happens, so a card for work on the owner's computer is not sent when taking the paths out would change this part of it. */
+  private sameOnCard(rec: TaskRecord, what: 'command' | 'path', shown: string): string {
+    if (this.clean(rec, shown) !== shown) throw new Error(`the ${what} contains a full path of this computer, which is not sent to the chat, so the owner could not see what they approve. Nobody was asked and nothing was done. ${what === 'command' ? 'Commands start in the workspace folder: leave out "cd" into it and use relative paths.' : 'Rename it first.'}`);
     return shown;
   }
   private cardReason(rec: TaskRecord, reason: string): string[] {
@@ -628,7 +633,7 @@ export class WorkspaceTasks {
         runOnline: alive(async (input) => {
           const { minutes } = input;
           if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_MINUTES) return `Error: minutes must be a whole number from 1 to ${MAX_MINUTES}.`;
-          const shown = this.cardCommand(l.rec, input.command);
+          const shown = this.cardCommand(input.command);
           const locale = this.host.locale();
           const approvalId = randomUUID();
           const answer = await this.ask(l, {
@@ -654,7 +659,7 @@ export class WorkspaceTasks {
     const hosts = normalizeHosts(input.hosts);
     if (!hosts?.length) return 'Error: name the exact public hosts, e.g. ["registry.npmjs.org"], without wildcards, addresses or ports.';
     const { rec } = l;
-    const shown = this.cardCommand(rec, input.command);
+    const shown = this.sameOnCard(rec, 'command', this.cardCommand(input.command));
     const locale = this.host.locale();
     const answer = await this.ask(l, {
       toolName: 'workspace_run_online', args: { command: input.command, hosts },
@@ -768,12 +773,12 @@ export class WorkspaceTasks {
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const before = await find();
       const rel = path.relative(root, before.full);
-      const head = [...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardDelete', { x: visible(rel) })].join('\n');
+      const head = [...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardDelete', { x: this.sameOnCard(rec, 'path', visible(rel)) })].join('\n');
       const reason = this.cardReason(rec, input.reason);
       const names = listed(locale, before.names.slice(0, 30).map((name) => `    ${name}`), before.names.length, MAX_CARD - head.length - reason.join('').length - 2);
       const answer = await this.ask(l, {
         toolName: 'workspace_delete', args: { path: rel, entries: before.names.length + 1 },
-        preview: this.clean(rec, [head, ...names, ...reason].join('\n')),
+        preview: [head, ...names, ...reason].join('\n'),
       }, input.signal);
       if (answer !== 'approved') return answer;
       const now = await find();
