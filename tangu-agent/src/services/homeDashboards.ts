@@ -128,9 +128,13 @@ function readAt(path: string, original: string, owner: unknown, name: string) {
 // template can be merged without touching what the person changed. Dot files: never listed,
 // never synced. Keyed by the page id inside the file, so a rename keeps the pair together.
 // `after` is the version the last update published; the text before that update is in `.undo-*`.
+// `before` is there only while an update is being published: the page version it starts from and the base
+// so far. A page found at that version was never updated, so that earlier base still counts. A page at neither
+// version was edited after a crash; the update then counts as delivered, since missing a new card is better
+// than bringing back a deleted one.
 export interface HomeBase { template: string; version: number; options: Record<string, boolean>; text: string }
-type StoredBase = HomeBase & { format: 1; after: string | null };
-const BASE_LIMIT = 3 * LIMIT;
+type StoredBase = HomeBase & { format: 1; after: string | null; before?: { from: string; base: HomeBase | null } };
+const BASE_LIMIT = 6 * LIMIT;
 const pageOf = (text: string) => /^---\namadeus_page: ([\w-]+)\n/.exec(text)?.[1] ?? '';
 const sidecar = (dir: string, kind: 'base' | 'undo', page: string) =>
   join(dir, `.${kind}-${createHash('sha256').update(page).digest('hex')}.${kind === 'base' ? 'json' : 'md'}`);
@@ -156,6 +160,8 @@ export function readHomeBase(name: unknown) {
   if (raw === null) return null;
   const stored = JSON.parse(raw) as StoredBase;
   if (stored?.format !== 1 || !(stored.after === null || typeof stored.after === 'string')) throw Error('Invalid base');
+  if (stored.before && stored.before.from === home.version)
+    return stored.before.base === null ? null : { ...checkBase(stored.before.base, name as string, page), undo: null };
   const base = checkBase(stored, name as string, page);
   // Undo is offered only while the file is still exactly what the update published.
   const before = stored.after === home.version ? readText(sidecar(dir, 'undo', page)) : null;
@@ -179,34 +185,47 @@ function replaceFile(dest: string, text: string) {
 
 /**
  * Save a home together with the template it is based on. `from` = the version it replaces, null = create.
- * Order matters if the process dies in between: a new home gets its base first (a base without a home is
- * never looked up); an update keeps the old text, then publishes the home, then moves the base. Stopping
- * before the last step repeats the same merge next time, which changes nothing. The other order would
- * record cards the file never received, and the next merge would take them for deleted ones.
+ * An update writes the earlier text and the new base first, with `before` keeping the old base in force until
+ * the page has moved on; then it publishes the page and drops `before`. The process can die anywhere in between.
+ * Recording the base only after the page would leave a moment where a card the person deletes from the updated
+ * page looks like one still to be delivered, and it would come back. `before` has to go at the end because an
+ * undo returns the page to exactly the version it names.
  */
 function saveWithBase(name: unknown, text: unknown, from: unknown, value: unknown) {
   if (!valid(name) || typeof text !== 'string' || !(from === null || typeof from === 'string')) throw Error('Invalid dashboard');
   validate('human', name, text);
   const page = pageOf(text);
   const base = checkBase(value, name, page);
-  const store = (dir: string, after: string | null) =>
-    replaceFile(sidecar(dir, 'base', page), JSON.stringify({ format: 1, ...base, after } satisfies StoredBase));
+  const store = (dir: string, stored: Omit<StoredBase, 'format' | keyof HomeBase>) =>
+    replaceFile(sidecar(dir, 'base', page), JSON.stringify({ format: 1, ...base, ...stored } satisfies StoredBase));
   if (from === null) {
     if (readHomeDashboard('human', name)) return null;
-    store(directory('human', true)!, null);
+    store(directory('human', true)!, { after: null });
     return saveHomeNow('human', name, text, null);
   }
   const current = readHomeDashboard('human', name);
   const dir = directory('human');
   if (!current || !dir || current.version !== from || pageOf(current.text) !== page) return null;
+  const old = readHomeBase(name);
   if (current.text === text) {
-    store(dir, null);
+    store(dir, { after: null });
     return { version: current.version };
   }
+  const path = sidecar(dir, 'base', page);
+  const kept = readText(path, BASE_LIMIT);
+  const after = versionOf(join(dir, name), text);
   replaceFile(sidecar(dir, 'undo', page), current.text);
-  const saved = saveHomeNow('human', name, text, from);
-  if (saved) store(dir, saved.version);
-  return saved;
+  store(dir, { after, before: { from, base: old && { template: old.template, version: old.version, options: old.options, text: old.text } } });
+  let published = false;
+  try { published = saveHomeNow('human', name, text, from) !== null; }
+  finally {
+    // It can also fail after the page is in place. Not published: what was recorded before still holds.
+    published ||= readHomeDashboard('human', name)?.version === after;
+    if (published) store(dir, { after });
+    else if (kept === null) unlinkSync(path);
+    else replaceFile(path, kept);
+  }
+  return published ? { version: after } : null;
 }
 
 export async function saveHomeDashboard(owner: unknown, name: unknown, text: unknown, expected: unknown) {

@@ -156,7 +156,7 @@ export async function updateStarter(target: EngineTarget, account: string, name:
       : { file: { text: merged, version: saved.version },
           undo: { text: file.text, after: saved.version, types: addedTypes(file.text, merged, name), fresh: true } }
   } catch {
-    // Edited elsewhere, or published but not recorded. Show what is on disk; the next open tries again.
+    // Edited elsewhere, or the answer was lost. Show what is on disk; the next open settles it.
     const latestFile = await readHomeDashboard(target, 'human', name)
     if (!latestFile) throw Error('Missing dashboard')
     return { file: latestFile }

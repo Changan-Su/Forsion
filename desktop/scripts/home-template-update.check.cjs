@@ -2,13 +2,14 @@
  * 主页模板更新(真 Electron + 真引擎 + 磁盘,构建产物):老主页打开后换成新模板,用户改过的留着,能撤销。
  * 先构建:tangu-agent 里 npm ci && npm run build,desktop 里 npm run build。用法:npm run check:homeupdate
  *
- * 缺省夹具:一份「更早的模板」做的主页,用户加了便签、调过顺序、删了「最近」。引擎里没有它的底稿,
- * 所以第一次打开时由台架代答那一条查询(版本 0);合并、写盘、底稿、撤销都是真的。
- *   1 盘上:新卡接在末尾,便签 / 顺序 / 大小原样,删掉的「最近」没回来
- *   2 提示条在,网格没锁住;重载之后(不再代答)提示条还在、文件没再变
- *   3 撤销:盘上逐字节回到更新前,提示条收走;再重载也不会又加回来
- *   4 关掉提示条之后重载不再出现;改动一次之后撤销不再提供
- * HOME_FILE=<主页文件>:换成这一份的副本,不代答(这份构建里得有比它新的模板),判据只剩 2、3、4。
+ * 缺省夹具:一份从「更早的模板」(版本 0,没有本周日程)做出来的主页,用户加了便签、调过顺序、删了「最近」。
+ * 第一次打开时,「这页的底稿是什么」那条 GET 由页面里的替身返回版本 0 的底稿;合并、PUT、旁边的文件、之后的 GET 都是真引擎。
+ *   - 盘上:新卡接在末尾,便签 / 顺序 / 大小原样,删掉的「最近」没回来(只在缺省夹具下核)
+ *   - 提示条在,网格仍铺到底;重载之后提示条还在,文件没再变
+ *   - 撤销:盘上逐字节回到更新前,提示条收走;再重载也不会又加回来
+ *   - 关掉提示条之后重载不再出现;页面改过一次之后不再给撤销,改动原样
+ * HOME_FILE=<主页文件>:换成这一份的副本,全程不用替身,量的是「没有底稿的老主页」。
+ *   前提是这份构建的模板版本大于 1;没有的话在 homeFile.ts 的 starters 里临时追加一版再构建,别提交。
  */
 const fs = require('fs')
 const os = require('os')
@@ -46,15 +47,29 @@ const order = text => [...text.matchAll(/^ {2}([\w-]+): \[ (\d+), \d+, \d+ \]$/g
 const sidecars = () => fs.readdirSync(dir).filter(f => /^\.(base|undo)-/.test(f)).map(f => f.slice(1, 5)).sort().join()
 
 const results = []
+const net = []
 const check = (name, ok, detail = '') => { results.push(ok); console.log(`${ok ? '✓' : '✗'} ${name}${detail ? '  ' + detail : ''}`) }
-const ENV = { ...process.env, TANGU_HOME: home, FORSION_WORKSPACE_DIR: WS, FORSION_DEFAULT_CALENDAR: '', TANGU_HARNESS_QUIET: '1', TANGU_BROWSER_CDP: 'off', TANGU_BROWSER_EXTENSION_PORT: String(47000 + Math.floor(Math.random() * 900)) }
+const ENV = { ...process.env, TANGU_HOME: home, FORSION_WORKSPACE_DIR: WS, FORSION_DEFAULT_CALENDAR: '', TANGU_BROWSER_CDP: 'off', TANGU_BROWSER_EXTENSION_PORT: String(47000 + Math.floor(Math.random() * 900)) }
 delete ENV.TANGU_BACKEND_URL
+// 替身只在 localStorage 里放着底稿时生效
+const STAND_IN = 'harness.home.base'
+const standIn = key => {
+  const real = window.fetch
+  window.fetch = (input, init) => {
+    const base = localStorage.getItem(key)
+    return base && String(input?.url ?? input).includes('home-dashboards/human?base=1')
+      ? Promise.resolve(new Response(JSON.stringify({ known: true, base: JSON.parse(base) }), { headers: { 'content-type': 'application/json' } }))
+      : real.call(window, input, init)
+  }
+}
 
 ;(async () => {
   const app = await electron.launch({ args: [`--user-data-dir=${UD}`, '--lang=zh-CN', ROOT], cwd: ROOT, env: ENV })
   const shot = (win, name) => win.screenshot({ path: path.join(T, name + '.png') }).catch(() => {})
   try {
+    await app.context().addInitScript(standIn, STAND_IN)
     const win = await app.firstWindow()
+    win.on('response', r => { if (/home-dashboards/.test(r.url())) net.push(`${r.request().method()} ${r.status()} ${decodeURIComponent(r.url()).replace(/^https?:\/\/[^/]+/, '')}`) })
     await win.waitForSelector('#root', { timeout: 30000 })
     await win.waitForTimeout(2000)
     for (const label of ['跳过引导', 'Skip']) {
@@ -69,9 +84,8 @@ delete ENV.TANGU_BACKEND_URL
       for (const r of roots) localStorage.setItem('forsion.home.default.' + JSON.stringify(['', r]), JSON.stringify({ owner: 'human', name }))
       localStorage.setItem('forsion.home.starter.""', JSON.stringify({ id: page, name }))
     }, { roots: [null, '', WS, path.join(WS, 'Amadeus')], name: NAME, page: PAGE })
-    const query = /home-dashboards\/human\?base=1/
-    const older = route => route.fulfill({ json: { known: true, base: { template: 'today', version: 0, options: { calendar: true, muse: false }, text: OLDER, undo: null } } })
-    if (!REAL) await win.route(query, older)
+    const older = JSON.stringify({ template: 'today', version: 0, options: { calendar: true, muse: false }, text: OLDER, undo: null })
+    const useOlder = on => REAL ? undefined : win.evaluate(([key, value]) => { value ? localStorage.setItem(key, value) : localStorage.removeItem(key) }, [STAND_IN, on ? older : ''])
     const open = async () => {
       await win.reload()
       await win.waitForSelector('.home-grid', { timeout: 60000 })
@@ -80,6 +94,7 @@ delete ENV.TANGU_BACKEND_URL
     }
     const notice = () => win.evaluate(() => document.querySelector('.home-update > span')?.textContent ?? null)
 
+    await useOlder(true)
     await open()
     const updated = disk()
     const text = await notice()
@@ -92,8 +107,13 @@ delete ENV.TANGU_BACKEND_URL
     check('提示条在', !!text, String(text))
     const cards = await win.evaluate(() => document.querySelectorAll('.home-grid .dash3-card').length)
     check('屏上的卡和盘上一样多', cards === order(updated).length, `${cards} / ${order(updated).length}`)
+    const box = await win.evaluate(() => ['.home-grid', '.home-update', '.home-grid .dash3'].map(sel => {
+      const r = document.querySelector(sel).getBoundingClientRect()
+      return [Math.round(r.top), Math.round(r.bottom)]
+    }))
+    check('提示条在最上面,网格紧接着铺到底', Math.abs(box[1][0] - box[0][0]) <= 1 && Math.abs(box[2][0] - box[1][1]) <= 1 && Math.abs(box[2][1] - box[0][1]) <= 1, JSON.stringify(box))
 
-    await win.unroute(query)
+    await useOlder(false)
     await open()
     check('重载后提示条还在,打开本身不改文件', (await notice()) === text && disk() === updated)
 
@@ -106,20 +126,24 @@ delete ENV.TANGU_BACKEND_URL
     check('重载后不会又加回来', disk() === MINE && (await notice()) === null)
 
     for (const f of fs.readdirSync(dir)) if (/^\.(base|undo)-/.test(f)) fs.unlinkSync(path.join(dir, f))
-    if (!REAL) await win.route(query, older)
+    await useOlder(true)
     await open()
-    await win.unroute(query)
+    await useOlder(false)
     check('同一份再更新一次,结果相同', disk() === updated && (await notice()) === text)
     await win.locator('.home-update .icon-btn').click()
     await open()
     check('关掉之后不再出现,文件不变', (await notice()) === null && disk() === updated)
     // 改过之后还给撤销,会连用户刚改的一起退掉
-    fs.writeFileSync(FILE, updated.replace(/^ {2}welcome: \[ (\d+), (\d+), \d+ \]$/m, '  welcome: [ $1, $2, 4 ]'))
+    const edited = updated.replace(/^ {2}welcome: \[ (\d+), (\d+), \d+ \]$/m, '  welcome: [ $1, $2, 4 ]')
+    fs.writeFileSync(FILE, edited)
     await win.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('forsion.home.updateSeen.')) localStorage.removeItem(k) })
     await open()
-    check('改过之后不再给撤销', (await notice()) === null && disk() !== updated)
+    check('改过之后不再给撤销,改动原样', (await notice()) === null && edited !== updated && disk() === edited)
     console.log('\n产物目录:', T)
-  } finally { await app.close().catch(() => {}) }
+  } finally {
+    if (results.includes(false) || !results.length) console.log('主页请求:\n  ' + net.join('\n  '))
+    await app.close().catch(() => {})
+  }
   const failed = results.filter(ok => !ok).length
   console.log(`\n${results.length - failed}/${results.length} 通过`)
   process.exit(failed ? 1 : 0)

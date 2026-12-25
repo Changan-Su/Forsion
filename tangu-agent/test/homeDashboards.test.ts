@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -150,20 +151,38 @@ it('treats an unreadable base as unknown, not as missing, and refuses one from a
     expect(() => readHomeBase(name)).toThrow();
   }
 });
-it('a stop between publishing the page and moving the base leaves the old base, so the update can run again', async () => {
+it('keeps the old base until an update is published, and never delivers an update twice', async () => {
   const created = await saveHomeDashboard('human', name, text, { from: null, base: baseOf(text) });
   const dir = join(home, 'human/plugins/forsion-home');
   const file = join(dir, files().find(f => f.startsWith('.base-'))!);
-  // A directory in the way makes the last step fail after the home has been published.
-  const kept = readFileSync(file, 'utf8');
-  unlinkSync(file); mkdirSync(file);
   const next = text + 'updated\n';
-  await expect(saveHomeDashboard('human', name, next, { from: created!.version, base: baseOf(next, 2) })).rejects.toThrow();
-  expect(readHomeDashboard('human', name)?.text).toBe(next);
-  rmdirSync(file); writeFileSync(file, kept);
-  expect(readHomeBase(name)).toEqual({ ...baseOf(text), undo: null });
-  const again = readHomeDashboard('human', name)!;
-  await saveHomeDashboard('human', name, next, { from: again.version, base: baseOf(next, 2) });
+  const updated = await saveHomeDashboard('human', name, next, { from: created!.version, base: baseOf(next, 2) });
+  // What is on disk if the process dies while the page is being published.
+  const during = { format: 1, ...baseOf(next, 2), after: updated!.version, before: { from: created!.version, base: baseOf(text) as object | null } };
+  const at = (page: string, state: object = during) => { writeFileSync(join(dir, name), page); writeFileSync(file, JSON.stringify(state)); return readHomeBase(name); };
+  expect(at(text)).toEqual({ ...baseOf(text), undo: null });
+  expect(at(text, { ...during, before: { from: created!.version, base: null } })).toBeNull();
+  expect(at(next)).toEqual({ ...baseOf(next, 2), undo: { text, after: updated!.version } });
+  expect(at(next + 'edited')).toEqual({ ...baseOf(next, 2), undo: null });
+  // Picking the update up again finishes it: undoing it later does not make it look undelivered.
+  at(text);
+  await saveHomeDashboard('human', name, next, { from: created!.version, base: baseOf(next, 2) });
+  await saveHomeDashboard('human', name, text, updated!.version);
   expect(readHomeBase(name)).toEqual({ ...baseOf(next, 2), undo: null });
-  expect(files().some(f => f.endsWith('.tmp'))).toBe(false);
+});
+it('puts the old base back when the page could not be published', async () => {
+  const next = text + 'updated\n';
+  const blocked = join(home, 'human/plugins/forsion-home', '.last-' + createHash('sha256').update(name).digest('hex') + '.md');
+  for (const base of [undefined, baseOf(text)]) {
+    rmSync(join(home, 'human/plugins/forsion-home'), { recursive: true, force: true });
+    const created = await saveHomeDashboard('human', name, text, base ? { from: null, base } : null);
+    mkdirSync(blocked);
+    await expect(saveHomeDashboard('human', name, next, { from: created!.version, base: baseOf(next, 2) })).rejects.toThrow();
+    rmdirSync(blocked);
+    expect(readHomeDashboard('human', name)?.text).toBe(text);
+    // Also once the page has been edited: the update is still to come.
+    await saveHomeDashboard('human', name, text + 'mine', created!.version);
+    expect(readHomeBase(name)).toEqual(base ? { ...base, undo: null } : null);
+    expect(files().some(f => f.endsWith('.tmp'))).toBe(false);
+  }
 });

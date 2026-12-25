@@ -22,8 +22,8 @@ vi.mock('../services/backendService', () => ({
     engine.writes++
     const undo = text === engine.files[name] ? null : { text: engine.files[name], after: version(text) }
     engine.files[name] = text
-    if (engine.reject === 'after') throw Error('Lost before the base moved')
     engine.bases[name] = { ...expected.base, undo }
+    if (engine.reject === 'after') throw Error('Lost the answer')
     return { version: version(text) }
   },
 }))
@@ -49,9 +49,11 @@ const page = (cards: Cards, fm?: Record<string, unknown>) => {
 }
 const read = (text: string) => {
   const p = decodeHome(text, name, false), fm = p.manifest.fmExtra ?? ''
-  const layout = readDash3Layout(fm).layout
+  const placed = readDash3Layout(fm), pinned = readDash3Pins(fm), manual = readDash3Sized(fm)
+  if (!placed.ok || !pinned.ok || !manual.ok) throw Error('Unreadable layout')
+  const layout = placed.layout
   return {
-    fm, layout, pins: readDash3Pins(fm).pins, sized: readDash3Sized(fm).ids, manifest: p.manifest,
+    fm, layout, pins: pinned.pins, sized: manual.ids, manifest: p.manifest,
     content: Object.fromEntries(Object.entries(p.blocks).map(([id, b]) => [id, b.content])) as Record<string, string>,
     order: Object.keys(layout).sort((a, b) => layout[a].order - layout[b].order),
   }
@@ -245,15 +247,16 @@ describe('updateStarter', () => {
     expect((await run(() => false)).undo).toBeUndefined()
     expect(engine.writes).toBe(0)
   })
-  it('shows what is on disk after a conflict or a half-finished update, then settles on the next open', async () => {
+  it('shows what is on disk after a conflict or a lost answer, then settles on the next open', async () => {
     engine.reject = 'before'
     expect((await run()).file.text).toBe(first())
     engine.reject = 'after'
-    const half = await run()
-    expect(half.file.text).toBe(engine.files[name])
+    const lost = await run()
+    expect(lost).toEqual({ file: { text: engine.files[name], version: version(engine.files[name]) } })
     engine.reject = ''
     const settled = await run()
-    expect(settled.file.text).toBe(half.file.text)
-    expect(engine.bases[name].version).toBe(2)
+    expect(settled.file).toEqual(lost.file)
+    expect(settled.undo?.text).toBe(first())
+    expect(engine.writes).toBe(1)
   })
 })
