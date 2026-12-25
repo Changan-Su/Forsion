@@ -341,6 +341,23 @@ describe('启动竞态(端口被抢 / 并发启动 / 开关顺序)', () => {
     }
   })
 
+  it('停掉以后:端口不通、发现文件撤掉、不再起新的;正在启动的那个起好即关', async () => {
+    const t = await lifecycle()
+    await t.lc.apply(true)
+    t.lc.close()
+    await expect(fetch(t.handles[0].url)).rejects.toThrow()
+    expect([t.published(), t.lc.externalUrl()]).toEqual([false, null])
+    await t.lc.apply(true)
+    expect([t.starts(), t.published()]).toEqual([1, false])
+    const slow = await lifecycle({ startDelays: [60] })
+    const starting = slow.lc.apply(true)
+    await sleep(20)
+    slow.lc.close()
+    await starting
+    await expect(fetch(slow.handles[0].url)).rejects.toThrow()
+    expect(slow.published()).toBe(false)
+  })
+
   it('开的请求正在等服务起来时来了关的请求 → 起好后不发布(不会先发布再撤销),最终态 = 关', async () => {
     const t = await lifecycle({ startDelays: [60] })
     const on = t.lc.apply(true)

@@ -42,7 +42,7 @@ export interface SpaceSpec {
   version?: string
   minAppVersion?: string
   /** Explicit compact surface; distinct view type, with a full-panel destination. */
-  mini?: { view: SpacePanelSpec; mainView: SpacePanelSpec; name?: string | { zh?: string; en?: string } }
+  mini?: { view: SpacePanelSpec; mainView: SpacePanelSpec; name?: string | { zh?: string; en?: string }; height?: number }
   /** `bottom` (optional) docks views into the native bottom panel and opens it, e.g. a video editor's timeline.
    *  Older hosts ignore it, so a main view that relies on it should feature-detect `ctx.viewLocations`.
    *  `bottomSpan` (optional) = which columns the bottom panel spans (SpaceDefinition.bottomSpan; default 'right'). */
@@ -220,7 +220,8 @@ export function parseSpaceJson(raw: string, opts: ParseOpts): ParseResult {
     if (m.name !== undefined && !(typeof m.name === 'string' && m.name.trim())
       && !(m.name && typeof m.name === 'object' && !Array.isArray(m.name)
         && Object.values(m.name).some((v) => typeof v === 'string' && v.trim()))) return { ok: false, error: 'mini.name 必须是名称或双语对象' }
-    mini = { view: view[0], mainView: mainView[0], name: m.name as SpaceSpec['name'] | undefined }
+    if (m.height !== undefined && !(typeof m.height === 'number' && m.height >= 160 && m.height <= 900)) return { ok: false, error: 'mini.height 必须是 160 到 900 之间的数字' }
+    mini = { view: view[0], mainView: mainView[0], name: m.name as SpaceSpec['name'] | undefined, ...(m.height !== undefined ? { height: m.height } : {}) }
     // Optional adapter availability is checked dynamically; older/mobile hosts can still load the full Space.
   }
 

@@ -25,6 +25,7 @@ import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
 import { relayedSessions } from './relayedSessions'
+import { vaultConnectOf } from './notesLink'
 import { memberData } from './memberData'
 import { memberSpaces, type MemberSpaceProvider } from './memberSpaces'
 import { memberUi } from './memberUi'
@@ -47,8 +48,10 @@ export interface UnitConfig {
    *  delegatedAdmin (default off): relayed requests that carry a hub-signed operator claim with role admin get the delegated admin tier
    *  (Agent management only, everything else denied), and the Unit declares 'delegated-admin' in its relay caps.
    *  relayedSessions (default off): the signed-in account may start and continue Agent sessions through the relay. Desktops ask on
-   *  their own screen before allowing that; this is for a Unit that has no screen and is only ever reached through the relay. */
-  cloud?: { relay?: boolean; syncVault?: boolean; delegatedAdmin?: boolean; relayedSessions?: boolean }
+   *  their own screen before allowing that; this is for a Unit that has no screen and is only ever reached through the relay.
+   *  vaultConnect 'ask': signing in does not touch the account's cloud notes; the owner connects them from the page, once, through
+   *  the relay. Any other value counts as 'ask'. Absent = the vault binds at sign-in. */
+  cloud?: { relay?: boolean; syncVault?: boolean; vaultConnect?: 'ask'; delegatedAdmin?: boolean; relayedSessions?: boolean }
   /** trustedKeys: ed25519 public keys (PEM) whose signed releases remote install / update accept.
    *  installDir: where install and update copy packages, relative to unit.json (default `plugins/` next to it); it must not
    *  overlap `<dataDir>/plugins` or `<dataDir>/accounts`. maxUploadMB: size cap of a package ZIP uploaded to
@@ -96,6 +99,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
   if (config.management?.installDir !== undefined) await assertInstallDir(config.management.installDir, dataDir)
   // Host-only opt-in. Neither the owner engine nor the public account provider can resolve member requests.
   if (managementOptions.memberAuthority && !local) throw new Error('Member authority requires a local Unit')
+  const vaultConnect = vaultConnectOf(config.cloud)
   const members = managementOptions.memberAuthority ? createMemberResolver(managementOptions.memberAuthority) : undefined
   const remoteAccountConfig = config.remoteAccount ? validateRemoteAccount(config.remoteAccount) : undefined
   const visitorEnginePlugin = config.visitorEngine?.plugin
@@ -276,7 +280,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       }
       if (local && cloudBundle(id)) {
         runtime = await createCloudRuntime({ packageDir: rec.package.root, dataDir, workspaceDir, version: config.version,
-          relay: config.cloud?.relay !== false, syncVault: config.cloud?.syncVault === true, vault: () => runtimeVault(), engine: () => runtimeEngine(),
+          relay: config.cloud?.relay !== false, syncVault: config.cloud?.syncVault === true, vaultConnect, vault: () => runtimeVault(), engine: () => runtimeEngine(),
           capsFeatures: () => [
             ...(delegatedAdmin() ? [DELEGATED_ADMIN_FEATURE] : []),
             ...(members ? [MEMBER_ACCESS_FEATURE] : []),
@@ -555,6 +559,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: {
       return endpoint
     },
     ...(local && config.cloud?.relayedSessions === true ? { remoteAccess: relayedSessions } : {}),
+    // A Unit that serves members has more than one person behind the relay, so it never offers this.
+    ...(local && vaultConnect && !managementOptions.memberAuthority ? { notesLink: () => [...records.values()].find((r) => usable(r) && r.runtime?.notes)?.runtime?.notes ?? null } : {}),
     pairedDevices: { list: () => localWorkspace ? [localWorkspace.device] : [], add: async () => { throw new Error('Pairing is disabled') } },
     confirmPair: async () => false,
     readPlugins: async () => published().flatMap((r) => r.package.ui ? [r.package.ui] : []),

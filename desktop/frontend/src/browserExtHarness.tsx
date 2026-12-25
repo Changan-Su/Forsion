@@ -80,7 +80,7 @@ const CLIP_DIR = '/Users/me/Library/Application Support/Forsion/Forsion Clip'
 window.tangu = {
   ...(params.get('platform') ? { platform: params.get('platform') } : {}),
   openHostPath: async (p: string) => { harness.opened.push(p); return { ok: true } },
-  startHostDrag: (p: string) => { harness.dragged.push(p) },
+  startHostDrag: async (p: string | Promise<string | null>) => { const dir = await p; if (dir) harness.dragged.push(dir) },
   ...(params.has('noclip') ? {} : {
     clipExtension: {
       prepare: async (update?: boolean) => {

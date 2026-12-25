@@ -127,6 +127,8 @@ else if (!r.ok) ctx.notify(r.error)    // 'unknown agent: x' / 'send failed' / '
   `writeBytes` 进去再开对话。工作区内的写入不会触发「工作区外写入」的升级审批(仍按用户自己的审批档)。
 - Agent 名册里没有这个 slug 时,宿主会先刷一次名册再等最多 3s(插件刚装、捆绑 Agent 刚播种进引擎的情况),仍没有才回
   `unknown agent`。提示词上限 20000 字符,超了直接拒(不截断)。
+- **带图片:`images`(2026-12-24 起,先看 `ctx.tangu.chatImages`)**:`[{ bytes: Uint8Array, name?, mime? }]`,PNG / JPEG / WebP / GIF,最多 8 张、每张 20 MB,有一张不合格整次拒绝。
+  图片落在输入框里等用户发,`prompt` 可以是空串;带了图就一律是草稿,`send` 不生效。同一版起,在 Mini 小窗里调 `startChat` 会把草稿开在主窗。
 - **别在 `setup` 里调**,只在用户点了按钮之后调 —— 它会切走用户当前的主区聊天。
 
 ### 把对话挂进自己的视图:mountChat(2026-10-04 起)

@@ -7,7 +7,7 @@ describe('guessProviderModelKind', () => {
     ['qwen3-tts-flash', 'tts'], ['FunAudioLLM/CosyVoice2-0.5B', 'tts'], ['gpt-4o-mini-tts', 'tts'], ['gemini-3.8-flash-tts', 'tts'],
     ['qwen3-asr-flash', 'asr'], ['whisper-1', 'asr'], ['gpt-transcribe', 'asr'], ['paraformer-v2', 'asr'],
     ['wan2.5-t2i-preview', 'image'], ['gpt-image-2', 'image'], ['black-forest-labs/FLUX.1-dev', 'image'], ['nano-banana-2', 'image'],
-    ['wan3.0-video', 'video'], ['doubao-seedance-2-6-261215', 'video'], ['kling-v3', 'video'], ['veo-3.1', 'video'], ['google/veo-3.1-fast', 'video'], ['wanx2.1-t2v-turbo', 'video'], ['video-llava-7b', 'llm'],
+    ['wan3.0-video', 'video'], ['doubao-seedance-2-6-261215', 'video'], ['kling-v3', 'video'], ['minimax/minimax-h3', 'video'], ['minimax/m4', 'llm'], ['veo-3.1', 'video'], ['google/veo-3.1-fast', 'video'], ['wanx2.1-t2v-turbo', 'video'], ['video-llava-7b', 'llm'],
     ['qwen3.5-omni-flash-realtime', 'off'], ['gemini-3.8-live', 'off'], ['qwen-mt-plus', 'off'], ['text-embedding-3-large', 'off'], ['bge-reranker-v2', 'off'],
   ])('%s → %s', (id, kind) => expect(guessProviderModelKind(id)).toBe(kind))
 })

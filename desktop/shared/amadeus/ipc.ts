@@ -812,9 +812,10 @@ export interface PluginBundleInfo {
  *  `agentImport`(2026-11-16+):ctx.tangu.createAgent / importSessions —— 新建 Agent、把外部聊天记录写成会话。
  *  `stage`(2026-11-20+,实验):`ctx.stage` 演示舞台 —— 起一份装着演示库的隔离 Forsion 来截图、录像;只在桌面版注入,第一次用时问用户,
  *  官方商店里要过审核才装(electron/marketInternals.ts)。
+ *  `clipboard`(2026-12-24+):`ctx.clipboard` 收到用户复制的内容,第一次还要用户点允许;`pasteToApp`:把内容粘到用户刚才在用的应用。只在桌面版。
  */
-export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow'
-export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow']
+export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow' | 'clipboard' | 'pasteToApp'
+export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow', 'clipboard', 'pasteToApp']
 
 /** manifest `internalsVerified`(2026-11-16+):作者在哪几版 Forsion 上验过内部接口,只用于插件页标注,不拦。
  *  收字符串或字符串数组,每项是 `主.次` 或 `主.次.补丁`(只比到次版本),最多 8 项;不认识的静默丢。 */
@@ -1346,6 +1347,12 @@ export interface WorkFolderMigration {
 }
 export interface WorkFolderMigrationResult { status: 'needed' | 'complete'; backup?: string }
 
+/** Optional renderer-only read controls used by the cloud bridge. */
+export interface CloudReadOptions {
+  signal?: AbortSignal
+  onProgress?(received: number, total: number | null): void
+}
+
 export interface AmadeusApi {
   openVault(): Promise<VaultInfo | null>
   /** Re-open the last vault (persisted across launches), or null if none/unavailable. */
@@ -1439,7 +1446,7 @@ export interface AmadeusApi {
   saveVaultBytes(path: string, bytes: Uint8Array): Promise<void>
   /** Read a vault file's raw bytes by vault-relative path (PDF 阅读器 getDocument({data}) 等;避免自定义
    *  scheme 的跨源 XHR 限制——dev 渲染器是 http://localhost 源,XHR 到 amadeus-asset:// 会被 Chromium 拦)。 */
-  readVaultBytes(path: string): Promise<Uint8Array>
+  readVaultBytes(path: string, options?: CloudReadOptions): Promise<Uint8Array>
   /** Kind, size and times of a vault-relative path (2026-11-16+, `ctx.app.stat`). null = missing (ENOENT / ENOTDIR) or
    *  no vault; escaping the vault and other IO errors reject. `ctime` = creation time (birthtime), null when the file
    *  system does not record it. Optional: hosts whose listing has no times (cloud / Unit RPC / share) leave it out. */
@@ -1647,7 +1654,7 @@ export interface AmadeusApi {
   /** 按 `drawing:read` 返回的确切 vault 相对路径原子写回(记自写账本,watcher 不把自己的写当外部改动)。 */
   writeDrawing(drawingPath: string, source: string, base?: string): Promise<void | TextWriteResult>
   /** 读取 vault 内确切相对路径的 UTF-8 文本(供插件文件类型);越界/不存在返回 null。 */
-  readTextFile(path: string): Promise<string | null>
+  readTextFile(path: string, options?: CloudReadOptions): Promise<string | null>
   /** Authorized cloud preview snapshots, in groups of up to 24 paths. */
   readNoteReplaceSources?(paths: string[]): Promise<Array<{ path: string; source: string; fileId: string }>>
   readNoteReplaceSource?(path: string): Promise<{ source: string; fileId?: string } | null>

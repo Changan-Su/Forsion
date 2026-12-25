@@ -1,6 +1,7 @@
 import { useAgentVisibility } from '../../tangu/agentVisibility'
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
 import { chatModeRender, isPluginModeId } from '../chatModes'
+import { useModeContinue } from './ModeContinue'
 import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
 /**
@@ -68,7 +69,7 @@ import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
+import { NEW_CHAT_DRAFT, awaitSession, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -1675,15 +1676,22 @@ export const Composer2: React.FC<{
         ? { priorityAgent: mentionedSlug || undefined }
         : { mentionAgents: mentionAgents.length ? mentionAgents : undefined }
     // 返回这次发送的 promise:实时对话据此判断「上一句还在途中」(键盘/按钮调用方忽略返回值)。
-    // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了。
+    // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了,
+    // 所以会话一建好,这份草稿就连同「发送中」一起挪过去(heldKey),引擎确认之前字还在眼前。
     const sentKey = draftKey
+    let heldKey = sentKey
     const known = sentKey === NEW_CHAT_DRAFT || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
     noteSend(outgoing, taRef.current) // 发送动效:气泡从这一行升上去(sendFlight.ts)
     announceSend('press', sentKey, taRef.current) // 空对话居中的那一块此刻落底(freshLayout.ts / EmptyState2)
     const sentWs = wsFiles.filter((a) => !isLeaving(a))
     const toUpload = sentWs.filter((a) => !isInWorkspace(a)) // 已经传进工作区的不再传
     if (toUpload.length) setSendingFiles(toUpload)
-    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => setSendingFiles(null)).then((accepted) => {
+    // 实时转写(override)发的不是输入框里的字,那份草稿留在原处。
+    const unwatch = known && override == null ? awaitSession(outgoing, (id) => {
+      heldKey = id
+      moveDraftSend(sentKey, id)
+    }) : undefined
+    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => { unwatch?.(); setSendingFiles(null) }).then((accepted) => {
       if (accepted) release([...sentAtts, ...sentWs])
       if (!accepted) {
         dropSend(outgoing)
@@ -1691,19 +1699,19 @@ export const Composer2: React.FC<{
         // 新对话的第一句没发出去,而输入框已经换到刚建的会话上:那份输入跟过去,留在眼前可以重发(那边有草稿就不动)。
         // 只认发送前还不存在的会话 —— 用户途中自己切去了别的会话,就不往那里塞,那份留在新对话里。
         const shown = draftKeyRef.current
-        if (known && shown !== sentKey && !known.has(shown)) moveDraft(sentKey, shown)
+        if (known && heldKey === sentKey && shown !== sentKey && !known.has(shown)) moveDraft(sentKey, shown)
         return false
       }
       announceSend('sent', sentKey, taRef.current)
-      if (!override && draftKeyRef.current === sentKey) fadeOutDraft(taRef.current) // 输入框里的字上移淡出,再清空
+      if (!override && draftKeyRef.current === heldKey) fadeOutDraft(taRef.current) // 输入框里的字上移淡出,再清空
       // 发送途中又加进来的附件不跟着这条清掉(它们不在这次发出去的里面)
       const sent = new Set([...sentAtts, ...sentWs])
-      const cur = useComposerDrafts.getState()[sentKey]
+      const cur = useComposerDrafts.getState()[heldKey]
       const keep = (list: Attachment[] = []) => list.filter((a) => !sent.has(a) && !isLeaving(a))
       const lateAtts = keep(cur?.attachments), lateWs = keep(cur?.wsFiles)
-      clearDraft(sentKey, !!override, draft, elements) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
-      if (lateAtts.length) setDraftField(sentKey, 'attachments', lateAtts)
-      if (lateWs.length) setDraftField(sentKey, 'wsFiles', lateWs)
+      clearDraft(heldKey, !!override, draft, elements) // 引用里自动那条不在草稿里 —— 它是 activePage 的派生量,下一条消息照旧自动挂上
+      if (lateAtts.length) setDraftField(heldKey, 'attachments', lateAtts)
+      if (lateWs.length) setDraftField(heldKey, 'wsFiles', lateWs)
       if (!override) { setHistPos(0); nativeHaptic('tick') } // 手机:自己发出去的那一下给个轻震(桌面 / 网页无宿主,空操作)
       onClearQuote?.()
       requestAnimationFrame(autoGrow)
@@ -1946,7 +1954,9 @@ export const Composer2: React.FC<{
   const activePluginMode = activeSessionMode && isPluginModeId(activeSessionMode) ? pluginModes.find((m) => m.id === activeSessionMode) ?? null : undefined
   // 插件升级后声明变了:引擎不再接着跑这条(指纹对不上),药丸改成「模式已更新 · 另开」,点了另开一条同模式的会话
   const pluginModeStale = !!activePluginMode && !!activeModeCfg && activeModeCfg.modeFingerprint !== activePluginMode.fingerprint
-  const modeLabel = pluginModeStale ? t('input.mode.updated')
+  // 官方插件的不用另开:在这条对话里换到新版本(ModeContinue)
+  const modeContinue = useModeContinue(storeActiveSessionId, pluginModeStale && activePluginMode?.official ? activePluginMode : null, activeModeCfg?.modeGrant, !!running)
+  const modeLabel = pluginModeStale ? t(activePluginMode?.official ? 'modeContinue.pill' : 'input.mode.updated')
     : activePluginMode !== undefined ? (activePluginMode ? (locale === 'zh' ? activePluginMode.name.zh : activePluginMode.name.en) : t('input.mode.unavailable'))
     : isChat ? t('input.presetChat')
     : groupActive ? `${t('input.teamMode')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
@@ -2485,7 +2495,8 @@ export const Composer2: React.FC<{
                   data-danger={dangerPill || undefined}
                   title={modeTitle}
                   aria-expanded={capsule.expanded('mode')}
-                  onClick={() => {
+                  onClick={(e) => {
+                    if (pluginModeStale && activePluginMode?.official) { modeContinue.press(e.nativeEvent); return }
                     if (pluginModeStale && activePluginMode) { void useApp.getState().newModeSession(activePluginMode.id); return }
                     // Android:原生半屏;没有原生宿主(桌面 / 网页)照旧展开 Web 菜单,宿主呈现失败也回落 Web。
                     if (openMenu !== 'mode' && openNativeSheetMenu(modeSheet, { onFallback: () => setOpenMenu('mode') })) { setOpenMenu(null); return }
@@ -2685,6 +2696,7 @@ export const Composer2: React.FC<{
         {previewQuote !== null && <QuotePreview text={previewQuote} note={noteOf(quoteNotes, previewQuote)} onNote={onQuoteNote ? (note) => onQuoteNote(previewQuote, note) : undefined} onClose={() => setPreviewQuote(null)} />}
       </div>
       {sendMenu && <ContextMenu menu={sendMenu} onClose={() => setSendMenu(null)} autoFocus />}
+      {modeContinue.dialog}
       {rulesOpen && <ApprovalRulesModal cfg={liveCfg} onClose={() => setRulesOpen(false)} />}
       {ultraAsk && (
         <UltraConfirmDialog

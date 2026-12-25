@@ -7,7 +7,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { VIDEO_TICKET_ID_RE, VIDEO_TICKET_TTL_MS, type VideoModel, type VideoParams, type VideoQuote, type VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
 import type { ToolEvent, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
-import { actOnVideoTicket, deriveVideoTicket, listVideoTickets, quoteVideoTicket, shootVideoTicket } from '../../services/backendService'
+import { actOnVideoTicket, deriveVideoTicket, listVideoTickets, quoteVideoTicket, shootVideoTicket, type VideoTicketPatch } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 
 export interface SessionVideos {
@@ -81,10 +81,10 @@ export function refreshVideoTickets(sessionId: string): Promise<void> {
 }
 
 // ── 动作。都会抛(带 code),由点的那张卡写原因 ──
-/** 改参数 / 改描述 / 只重新报价。 */
-export async function quoteTicket(sessionId: string, id: string, patch: { prompt?: string; params?: Partial<VideoParams> } = {}): Promise<VideoTicket> {
-  const { ticket, quote } = await quoteVideoTicket(targetForSession(sessionId), id, patch)
-  absorb(sessionId, ticket, quote)
+/** 改参数 / 改描述 / 只重新报价。plugins = 替插件改(ctx.media),引擎按它核归属。 */
+export async function quoteTicket(sessionId: string, id: string, patch: VideoTicketPatch = {}, plugins?: readonly string[]): Promise<VideoTicket> {
+  const { ticket, quote } = await quoteVideoTicket(targetForSession(sessionId), id, plugins ? { ...patch, plugins } : patch)
+  absorb(plugins ? ticket.sessionId : sessionId, ticket, quote)
   return ticket
 }
 /** 开拍。只从卡上的按钮调(videoShootGate 那条测试盯着引擎侧;这里没有别的入口)。 */
@@ -93,11 +93,13 @@ export async function shootTicket(sessionId: string, id: string, rev: number, qu
   absorb(sessionId, ticket, quote)
   return ticket
 }
-export async function actOnTicket(sessionId: string, id: string, act: 'cancel' | 'dismiss' | 'reopen'): Promise<void> {
-  const { ticket } = await actOnVideoTicket(targetForSession(sessionId), id, act)
+export async function actOnTicket(sessionId: string, id: string, act: 'cancel' | 'dismiss' | 'reopen', plugins?: readonly string[]): Promise<void> {
+  const { ticket } = await actOnVideoTicket(targetForSession(sessionId), id, act, plugins)
   if (act === 'reopen') focused = id
-  absorb(sessionId, ticket)
+  absorb(plugins ? ticket.sessionId : sessionId, ticket)
 }
+/** 别处拿到的一张(插件刚建的、插件列表里的)并进来,界面不用等下一次轮询。 */
+export const takeTicket = (ticket: VideoTicket): void => absorb(ticket.sessionId, ticket)
 /** 再来一条 / 改一改 / 接着拍:都只出一张新卡,并让卡片堆翻到它。 */
 export async function deriveTicket(sessionId: string, id: string, kind: 'again' | 'edit' | 'next', lastFrame?: string): Promise<void> {
   const { ticket } = await deriveVideoTicket(targetForSession(sessionId), id, kind, lastFrame)
@@ -122,7 +124,8 @@ export function ticketIdsIn(events: ToolEvent[] | undefined): string[] {
   const ids = (events || []).flatMap((e) => (e.name === 'generate_video' && e.done && !e.isError ? [VIDEO_TICKET_ID_RE.exec(e.result || '')?.[0] || ''] : []))
   return [...new Set(ids.filter(Boolean))]
 }
-/** 单子 → 消息。Agent 后来又改过同一张的,跟着最近那条走;子会话要的,画在派出它的那条下面。 */
+/** 单子 → 消息。Agent 后来又改过同一张的,跟着最近那条走;子会话要的,画在派出它的那条下面。
+ *  哪条消息都没提过的(插件建的),拍过才画,画在建它之前最近的那条回答下面:片子花了钱,插件停用后也要找得到。 */
 export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIdsOf: (events: ToolEvent[] | undefined) => string[]): Map<string, string> {
   const at = new Map<string, string>(), child = new Map<string, string>()
   for (const m of rows) {
@@ -132,7 +135,7 @@ export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIds
   }
   const out = new Map<string, string>()
   for (const t of tickets) {
-    const m = at.get(t.id) ?? at.get(t.anchorId) ?? (t.from && child.get(t.from.sessionId))
+    const m = at.get(t.id) ?? at.get(t.anchorId) ?? (t.from ? child.get(t.from.sessionId) : t.clips.length ? [...rows].reverse().find((r) => r.role === 'assistant' && r.timestamp <= t.createdAt)?.id : undefined)
     if (m) out.set(t.id, m)
   }
   return out
@@ -171,7 +174,36 @@ export function useVideoTicketDriver(sessionId: string | null, rows: UiMessage[]
   return videos
 }
 
+/** 对话视图之外盯着一条会话的单子(插件界面里的生成单、插件的订阅):变了叫 cb;有片子在拍时勤问,平时隔一会儿问一次。
+ *  同一条会话盯几次都只有一个钟。返回停止。 */
+const WATCH_IDLE_MS = 10_000
+const watching = new Map<string, { users: number; timer: ReturnType<typeof setInterval>; asked: number }>()
+export function watchVideos(sessionId: string, cb?: () => void): () => void {
+  const off = cb ? subscribe(cb) : null
+  let w = watching.get(sessionId)
+  if (!w) {
+    const mine = { users: 0, asked: Date.now(), timer: setInterval(() => {
+      const every = videosOf(sessionId).tickets.some(isShooting) ? SHOOTING_MS : WATCH_IDLE_MS
+      if (document.visibilityState === 'hidden' || Date.now() - mine.asked < every - 50) return
+      mine.asked = Date.now()
+      void refreshVideoTickets(sessionId)
+    }, SHOOTING_MS) }
+    watching.set(sessionId, w = mine)
+    void refreshVideoTickets(sessionId)
+  }
+  w.users++
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    off?.()
+    if (--w!.users === 0) { clearInterval(w!.timer); watching.delete(sessionId) }
+  }
+}
+
 /** 仅测试用。 */
 export function resetVideoTickets(): void {
+  for (const w of watching.values()) clearInterval(w.timer)
+  watching.clear()
   bySession.clear(); quotes.clear(); loading.clear(); unsupported.clear(); focused = null; writeFirst = null
 }
