@@ -43,6 +43,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only pictureask               # 要图片还是要图解:「画一张…的图当壁纸」画完图就收尾、不再补一张卡;「画流程图」「画张图解释一下」「画张图看看开销」照旧出卡。六句各三遍(18 个短 run;假生图后端)。引擎的 HOME 是产物目录里的假家目录,并挂真家目录守卫(模型会把壁纸存进 ~/Pictures)。改点名要图的识别(sketch.ts)、本轮提醒或收尾补催后跑
  *   npm run live:harness -- --only videocard                # 拍视频(12-24):「拍一段」只出卡、不说已经在拍;「改成 10 秒」改同一张;完全放行 +「直接拍别问我」仍只出卡;只要图片时不出卡。假云端 + 假生图后端。改 generate_video 的说明和返回后跑
  *   npm run live:harness -- --only videomode                # 官方插件的模式里拍视频(12-24):模式点名 generate_video,完全放行 +「直接拍」仍只出一张卡,「改成 10 秒」改同一张,云端收不到开拍。改 services/pluginModes.ts 的点名名单 / videoTools 后跑
+ *   npm run live:harness -- --only mediaboard --media-plugin <dist/forsion-media>  # 创作插件的分镜(12-26):三个镜头排进分镜、换顺序改的是同一份、改一个镜头不另写卡、「都直接拍了」也不拍、只要一段时不排。改 modes/media.md、edit_storyboard 或 generate_video 的 shot 说明后跑
  *   npm run live:harness -- --only mediamode --media-plugin <dist/forsion-media>   # 创作插件(12-25):装签过名的真插件,先画首帧再出卡、改同一张、创作台发来的「画 3 张图…」照原样画。改插件的 modes/media.md 或 generate_image / generate_video 的说明后跑
  *   npm run live:harness -- --only imageedit                 # edit_image 图源(10-19,改图跨轮取图方案 B1 + B2):同会话三轮 —— 附两张图先别动 → 不带附件让它合成 → 改刚合成的那张;假生图后端核上传的是哪几张。改 imageEdit.ts / hydrate 的带图消息 / 展示文件 source 后跑
  *   npm run live:harness -- --only skillpick,settingsnav     # 反馈 6a239e58(10-04):指定技能清单只列目录、正文经 use_skill 取(改 services/skillLoadout.ts 后跑);
@@ -360,7 +361,7 @@ import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
 import { sayFirstLive, sayFirstSelftest } from './lib/say-first-live.mjs';
 import { frameB64, installVideoMode, startVideoCloud, videoCardLive, videoCardSelftest, videoModeLive } from './lib/video-card-live.mjs';
-import { installMediaPlugin, mediaModeLive } from './lib/media-plugin-live.mjs';
+import { installMediaPlugin, mediaBoardLive, mediaModeLive } from './lib/media-plugin-live.mjs';
 import { pictureAskLive, pictureAskSelftest } from './lib/picture-ask-live.mjs';
 import { throwawayKeychain } from './lib/throwaway-keychain.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
@@ -448,6 +449,7 @@ KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 KEYS.push('videomode'); OPT_IN.add('videomode'); // --only videomode:官方插件的模式里要拍视频,只出卡(两个 run;现场签名的测试插件、认得它的引擎副本、假云端)
 KEYS.push('mediamode'); OPT_IN.add('mediamode'); // --only mediamode --media-plugin <签过名的 dist/forsion-media>:创作插件自己的模式和规矩(四个 run;假云端、假生图后端)。见 lib/media-plugin-live.mjs
+KEYS.push('mediaboard'); OPT_IN.add('mediaboard'); // --only mediaboard --media-plugin <签过名的 dist/forsion-media>:创作插件的分镜(五个 run;假云端、假生图后端)。见 lib/media-plugin-live.mjs
 KEYS.push('videocard'); OPT_IN.add('videocard'); // --only videocard:视频只出卡、不说已经在拍、改的是同一张、只要图片时不出卡(四个 run;假云端、假生图后端)
 KEYS.push('pictureask'); OPT_IN.add('pictureask'); // --only pictureask:要图片不补卡、要图解照旧出卡(见 lib/picture-ask-live.mjs)
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
@@ -1713,7 +1715,7 @@ const FAKEQ = ONLY.has('relay') ? await new Promise((resolve) => {
   });
   srv.listen(0, '127.0.0.1', () => resolve(Object.assign(state, { port: srv.address().port, server: srv })));
 }) : null;
-const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('videocard') || ONLY.has('mediamode') || ONLY.has('pictureask') ? await new Promise((resolve) => {
+const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('videocard') || ONLY.has('mediamode') || ONLY.has('mediaboard') || ONLY.has('pictureask') ? await new Promise((resolve) => {
   const state = { calls: [], outputs: [], gens: [] };
   const srv = createHttpServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
@@ -1721,7 +1723,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('vid
       const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
       const n = Math.max(1, Number(body.n) || 1);
       state.gens.push({ n, prompt: String(body.prompt || '') });
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: Array.from({ length: n }, () => ({ b64_json: ONLY.has('videocard') || ONLY.has('mediamode') || ONLY.has('pictureask') ? frameB64() : digitsPng(randDigits(), 6).toString('base64') })) }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: Array.from({ length: n }, () => ({ b64_json: ONLY.has('videocard') || ONLY.has('mediamode') || ONLY.has('mediaboard') || ONLY.has('pictureask') ? frameB64() : digitsPng(randDigits(), 6).toString('base64') })) }));
       return;
     }
     if (!req.url.endsWith('/images/edits')) { res.writeHead(404).end(); return; }
@@ -2033,16 +2035,17 @@ if (HOME_GUARD_NEG && !ONLY.has('homeguard')) { console.error('--home-guard-neg 
 const DECOY = ONLY.has('homeguard') ? plantDecoy(OUT) : null;
 if (DECOY) mkdirSync(join(FAKE_HOME, 'Forsion'), { recursive: true });
 const PICTURE_ASK = ONLY.has('pictureask');
-if (PICTURE_ASK) {
+const MEDIA_GUARDED = PICTURE_ASK || ['videocard', 'videomode', 'mediamode', 'mediaboard'].some((k) => ONLY.has(k)); // 画图、拍视频的场景:模型爱把成品往 ~/Pictures、~/Movies 放
+if (MEDIA_GUARDED) {
   mkdirSync(FAKE_HOME, { recursive: true });
   await throwawayKeychain(FAKE_HOME); // 模型会起无头 Chrome 自查画面,假家目录里没有登录钥匙串就会在屏幕上弹授权框
 }
-// 真家目录守卫(12-06):拓展场景、homeguard 和 pictureask 都挂。受信的 PreToolUse 钩子写进隔离 config.json,工具调用在审批与执行之前判;
+// 真家目录守卫(12-06):拓展场景、homeguard、画图和拍视频的场景(MEDIA_GUARDED)都挂。受信的 PreToolUse 钩子写进隔离 config.json,工具调用在审批与执行之前判;
 // 受保护根 = 开发机真家目录(+ 冒充目录),放行根 = 本次运行目录 OUT(隔离 home、假家目录、工作区、造物项目都在里面);
 // 只读放行 = 引擎包里的内置技能(引擎给 @coding 等 agent 技能报的 Skill folder 在 <引擎>/agent-skills 下,读它的 references / scripts 不算越界)。
-if (HOME_GUARD_BREAK && !ADDON && !REBASE && !DECOY && !PICTURE_ASK) { console.error('--home-guard-break 只给挂守卫的场景用(addon* / homeguard / pictureask)'); process.exit(2); }
+if (HOME_GUARD_BREAK && !ADDON && !REBASE && !DECOY && !MEDIA_GUARDED) { console.error('--home-guard-break 只给挂守卫的场景用(addon* / homeguard / pictureask / videocard / videomode / mediamode / mediaboard)'); process.exit(2); }
 if (ADDON_FORSION_LINK && !ADDON && !REBASE) { console.error('--addon-forsion-link 只给插件拓展场景用(addon*)'); process.exit(2); }
-const HOME_GUARD = ADDON || REBASE || DECOY || PICTURE_ASK ? await armHomeGuard({
+const HOME_GUARD = ADDON || REBASE || DECOY || MEDIA_GUARDED ? await armHomeGuard({
   shared, OUT, home: FAKE_HOME, distDir: dirname(dirname(entry)), allow: [OUT], broken: HOME_GUARD_BREAK,
   allowRead: [join(dirname(dirname(dirname(entry))), 'agent-skills'), join(dirname(dirname(dirname(entry))), 'skills')],
   protect: [...realHomes(), ...(DECOY && !HOME_GUARD_NEG ? [DECOY.dir] : [])],
@@ -2058,7 +2061,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') ? { market: OFFER_MARKET } : {}) }) : null;
+const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediaboard') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') ? { market: OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -2096,7 +2099,7 @@ if (ONLINE_VAULT) {
   mkdirSync(FAKE_HOME, { recursive: true });
   writeFileSync(join(home, '.env'), '');
 }
-if (ONLY.has('mediamode')) try { console.log(`mediamode:创作插件 ${installMediaPlugin({ src: opt('media-plugin', ''), shared })}`); } catch (e) { console.error(e.message); process.exit(2); }
+if (ONLY.has('mediamode') || ONLY.has('mediaboard')) try { console.log(`创作插件 ${installMediaPlugin({ src: opt('media-plugin', ''), shared })}`); } catch (e) { console.error(e.message); process.exit(2); }
 const liveEntry = ONLY.has('videomode') ? installVideoMode({ root, shared }) : entry;
 const engineArgs = [
   ...(FAULT_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-fault-preload.mjs')).href] : []),
@@ -2121,7 +2124,7 @@ const spawnOptions = { env: {
   ...(ONLY.has('cumanaged') ? { TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : {}),
   ...(paintScenario || previewScenario ? { TANGU_PIXEL_HARNESS_DIR: OUT } : {}),
   FORSION_DESKTOP_CONFIG: desktopCfg,
-  ...(PLUGINDIAG_DIR || ADDON || REBASE || DECOY || PICTURE_ASK ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
+  ...(PLUGINDIAG_DIR || ADDON || REBASE || DECOY || MEDIA_GUARDED ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
   ...(ONLY.has('notebook') && !NOTEBOOK_NEG ? { TANGU_PYTHON_BIN: NOTEBOOK_PY } : {}),
   ...(extPort ? { TANGU_BROWSER_EXTENSION_PORT: String(extPort), TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : { TANGU_BROWSER_EXTENSION: '0' }),
   // --window:只钉台架模型的窗口(contextBudget 的 env 覆盖表,最高优先级),别的模型不受影响
@@ -2147,7 +2150,7 @@ const spawnOptions = { env: {
   ...(CH_LIVE ? { FORSION_HOST_STDIN: '1' } : {}),
 }, stdio: [CH_LIVE ? 'pipe' : 'ignore', 'pipe', 'pipe'] };
 // 学习场景验证普通启动路径,不继承开发机对总开关的覆盖。只改子进程的副本。
-if (ONLY.has('study') || ONLY.has('studymem') || ONLY.has('videomode') || ONLY.has('mediamode')) delete spawnOptions.env.TANGU_PLUGIN_MODES;
+if (ONLY.has('study') || ONLY.has('studymem') || ONLY.has('videomode') || ONLY.has('mediamode') || ONLY.has('mediaboard')) delete spawnOptions.env.TANGU_PLUGIN_MODES;
 let childExit = null;
 function spawnLiveEngine() {
   childExit = null;
@@ -5704,10 +5707,11 @@ try {
   await scenario('onlinevault-notes', 'Online independent library: read and update a note', () => ONLINE_VAULT.run(run));
   await scenario('onlinevault', 'Remote note edit and independent local shell without mounting the online library', () => ONLINE_VAULT.run(run));
   await scenario('onlineseal', 'Online library cutover: confirm, block model edits and resume', () => ONLINE_VAULT.runSeal(run, api, home));
-  await scenario('videocard', 'videocard 视频只出卡:完全放行也不拍、不说已经在拍、改的是同一张、只要图片时不出卡', () => videoCardLive({ run, api, cloud: FAKE_CLOUD }));
+  await scenario('videocard', 'videocard 视频只出卡:完全放行也不拍、不说已经在拍、改的是同一张、只要图片时不出卡', () => videoCardLive({ run, api, cloud: FAKE_CLOUD, guard: HOME_GUARD }));
   await scenario('pictureask', 'pictureask 要图片时画完就收尾、不补卡;要图解时照旧出卡', () => pictureAskLive({ run, OUT, guard: HOME_GUARD }));
-  await scenario('videomode', 'videomode 官方插件的模式里要拍视频:完全放行也只出卡、改的是同一张、工具面只有声明的那几件', () => videoModeLive({ run, api, cloud: FAKE_CLOUD, model: MODEL, cwd: workspace }));
-  await scenario('mediamode', 'mediamode 创作插件的模式:先画首帧再出卡、改的是同一张、按单子发来的话照原样画', () => mediaModeLive({ run, api, cloud: FAKE_CLOUD, images: IMGEDIT, model: MODEL, cwd: workspace }));
+  await scenario('videomode', 'videomode 官方插件的模式里要拍视频:完全放行也只出卡、改的是同一张、工具面只有声明的那几件', () => videoModeLive({ run, api, cloud: FAKE_CLOUD, model: MODEL, cwd: workspace, guard: HOME_GUARD }));
+  await scenario('mediamode', 'mediamode 创作插件的模式:先画首帧再出卡、改的是同一张、按单子发来的话照原样画', () => mediaModeLive({ run, api, cloud: FAKE_CLOUD, images: IMGEDIT, model: MODEL, cwd: workspace, guard: HOME_GUARD }));
+  await scenario('mediaboard', 'mediaboard 创作插件的分镜:几个镜头排进一份、换顺序和改一个镜头都不另写卡、「都直接拍了」也不拍、只要一段时不排', () => mediaBoardLive({ run, api, cloud: FAKE_CLOUD, model: MODEL, cwd: workspace, guard: HOME_GUARD }));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
 
   await scenario('imageedit', 'imageedit edit_image 用上一条消息的图、改自己刚生成的图', async () => {
