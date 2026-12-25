@@ -9,7 +9,8 @@ import Capacitor
 ///
 /// iOS suspends the app soon after it leaves the screen, and from then on the page can neither update the activity nor post
 /// anything. So the content carries a date after which it is shown as out of date ("Open Forsion to view"): moved ahead
-/// while the app is in front, and fixed to the end of the time iOS grants once it is not.
+/// while the app is in front, and fixed to the end of the time iOS grants once it is not. iOS 27 shows it two minutes after
+/// the last update at the earliest, whatever the date.
 @objc(LiveIslandPlugin)
 class LiveIslandPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol {
     let identifier = "LiveIslandPlugin"

@@ -21,6 +21,7 @@ import { useWorkspace } from '@lcl/engine'
 import { useApp } from '@/stores/appStore'
 import { registerMessages, translate } from '@/i18n'
 import { openSession } from '@/sessionNav'
+import { dropStartupLanding } from '@/userSpaces'
 import { fmtElapsed } from '../../tangu-agent/src/contracts/sessionStatus'
 import { deriveIsland, lastAssistant, postNotice, shadeAnswer, type IslandState, type NoticeResult } from './liveIslandDerive'
 
@@ -119,14 +120,20 @@ function answer(e: ShadeAnswer): boolean {
   return true
 }
 
+/** 从岛或通知进某个会话。它可能就是把 App 打开的那一下:不作废启动落点,插件装完后页面又被带回启动 Space。 */
+function showSession(id: string): void {
+  dropStartupLanding()
+  whenShellReady(() => openSession(id))
+}
+
 /** iOS:按钮会把 App 打开,可能是冷启动,那一刻会话的消息还没读回来。先打开那个会话,消息到了再作答;
  *  半分钟内没等到对得上的那张审批就不答,提示用户在会话里处理:过了很久才补上的「允许」不是用户此刻的意思。 */
 const ANSWER_WAIT_MS = 30_000
 function answerInApp(e: ShadeAnswer): void {
   if (typeof e.sessionId !== 'string' || !e.sessionId) return
   const { sessionId } = e
+  showSession(sessionId)
   whenShellReady(() => {
-    openSession(sessionId)
     if (answer(e)) return
     const off = useApp.subscribe((s, p) => {
       if (s.messagesBySession[sessionId] !== p.messagesBySession[sessionId] && answer(e)) stop()
@@ -158,7 +165,7 @@ export function installLiveIsland(): void {
     if (s.runningBySession === p.runningBySession && s.messagesBySession === p.messagesBySession && s.sessions === p.sessions) return
     if (shown || Object.keys(s.runningBySession).length) schedule()
   })
-  void Native.addListener('openSession', ({ id }) => whenShellReady(() => openSession(id)))
+  void Native.addListener('openSession', ({ id }) => showSession(id))
   void Native.addListener('answer', Capacitor.getPlatform() === 'ios' ? answerInApp : (e) => { answer(e) })
   // 应用内通知的系统通知出口(notificationStore 在页面失焦时调,同桌面的 window.tangu.notify)。
   // 「跑完了」不走这里:手机上由岛报(常驻那条撤掉、换成一条「已完成 · 用时」,正看着的会话在后台跑完也报),再发一条就是重复。
