@@ -336,6 +336,10 @@ OUT=/absolute/out npm run emu:nativeshell   # ONLY=tabs,prompt 只跑子集
    主页用 `ONLY=home,home-tray,home-open,home-closed,continue-trip npm run stage:phone`，覆盖三档面板、拖动中返回、组字、草稿和最近记录往返。
    原生底栏和键盘再用 `ONLY='phone Home:,dock droplet:' npm run emu:nativeshell` 复核。
    它没有真手指：左滑、长按、下拉、键盘这些在第 3 步的模拟器上测。
+   **点发送后各段耗时**：`npm run time:send`（`scripts/send-timeline.cjs`，约一分钟）。同一个页面接到另一个源上的真 HTTP 服务，每次应答压一个往返，
+   打出点击 → 发送键转圈 → 请求发出 → 到服务端 → 确认 → 消息上屏 → 事件流接通 → 答复上屏的毫秒数，外加屏上什么都没有的时长（`blank`）。
+   `RTT=` 改往返时间，`HOLD=` 给服务端加处理时间，`CPU=` 改降速倍数。发送的两个场景单跑：`ONLY=chat-send,chat-first-send npm run stage:phone`。
+   云端文件的下载进度（百分比、离开、断线、重试）用 `E2E_PROGRESS=1 npm run e2e:cloudnote`，先 `npm run build`。
 3. **受影响的那一组**（一两分钟到几分钟）：`ONLY='…' npm run emu:nativeshell`，写法见上。
    手机列表这一组：`ONLY='phone list,phone notes list,phone inbox list,notification card'`（后两条 2026-10-13 加：收件箱 =
    「平铺的列表源」在真机上 —— 主按钮拉信、真手指左滑出圆钮、长按出原生菜单、下拉出搜索行并弹键盘、点开信；
