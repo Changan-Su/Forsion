@@ -216,6 +216,7 @@
     "check:splitregions": "node scripts/split-regions.check.cjs",
     "check:br": "node scripts/e2e-editor.cjs --check=blank-line-br",
     "check:computerhistory": "node scripts/e2e-editor.cjs --check=computer-history-settings",
+    "e2e:firstrunengine": "node scripts/first-run-engine.e2e.cjs",
     "check:onboardinghistory": "node scripts/onboarding-history.check.cjs",
     "check:browserext": "node scripts/e2e-editor.cjs --check=browserext-settings",
     "check:synchumanrow": "node scripts/sync-human-row.check.cjs",
