@@ -230,6 +230,9 @@ import { SPACE_SHORTCUT, createSpaceShortcut, createWindowShortcut, iconPngFromD
 import { UNIT_SHORTCUT, handleUnitAddToDesktop, isUnitId, parseRosterResponse, parseUnitWindowState, unitWindowIdFromUrl, type RosterRead, type UnitShortcutResult, type UnitWindowEntry } from './unitShortcut'
 import { accountSyncAllowed, isMachineOwner, setHostRole } from './hostRole'
 import { createOrgUnitWatch, ensureOrgUnit, fetchOrgs, fetchUsableOrgs, orgUnitLogin, rebuildOrgUnit, refreshOrgUnitLogin, withOrgUnitCheck } from './orgUnits'
+import { createOrgLockGuard, recordOrgMembership } from './orgLock'
+import { orgLockLogin } from './orgLockLogin'
+import { openOrgLockWindow } from './orgLockWindow'
 import { createUnitSwitch, type UnitSwitch } from './unitSwitch'
 import { createOwnerCompanion, createUnitSideCompanion, type AppNotice, type NoticeHandle, type UnitCompanion } from './unitCompanion'
 import { orgUnitIsMine, type CurrentAccount } from './orgBackground'
@@ -239,7 +242,7 @@ import { hideWindows, showAt, windowPlace } from './unitSwitchWindows'
 import { parseUnitLook, type UnitLook } from '../shared/unitSwitch'
 import { withoutAccountSync } from './accountSyncGate'
 import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, parseUnitUnread, type BusinessPlace } from '../shared/localUnits'
-import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
+import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitDisplayPath, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
@@ -342,7 +345,14 @@ const currentMembership = (): ReadonlySet<string> | null => (orgMembership && or
 const orgUnitWatch = PRODUCT.agentBackend && MACHINE_OWNER ? createOrgUnitWatch({
   login: currentOrgUnitLogin,
   orgs: (login) => fetchOrgs(login, desktopServiceFetch),
-  onOrgs: (accountId, orgs) => { orgMembership = { accountId, ids: new Set(orgs.map((o) => o.id)) }; ownerCompanion?.sync(); businessPlace?.check() },
+  onOrgs: (accountId, orgs, askedAt) => {
+    const ids = new Set(orgs.map((o) => o.id))
+    orgMembership = { accountId, ids }
+    return Promise.all((localUnitsHost?.orgUnits() ?? []).filter((u) => u.org.accountId === accountId).map((u) =>
+      recordOrgMembership({ registryFile: LOCAL_UNIT_REGISTRY_FILE, unitId: u.id, org: u.org }, ids.has(u.org.id), askedAt)
+        .catch((e) => console.error(`[org-lock] ${u.id}: could not save the result:`, (e as Error)?.message || e))))
+      .then(() => { localUnitsHost?.recheck(); ownerCompanion?.sync(); businessPlace?.check() })
+  },
   ensure: (org, accountId) => ensureOrgUnit({
     registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
     defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), org, accountId, login: currentOrgUnitLogin, fallbackName: mt('main.localUnits.orgFallbackName'),
@@ -350,6 +360,72 @@ const orgUnitWatch = PRODUCT.agentBackend && MACHINE_OWNER ? createOrgUnitWatch(
   log: (m) => console.log(m),
 }) : null
 if (orgUnitWatch) app.on('browser-window-focus', () => { void orgUnitWatch.check(10 * 60_000) })
+// ── 组织的 Unit:被移出组织就锁(orgLock.ts)。锁是这个进程自己的事,从哪里启动都过 orgLockGate ──
+/** 启动时核对过、照常开着。之后再发现该锁,就退出、换成锁定窗口。 */
+let orgLockLive = false
+const orgLock = LOCAL_UNIT?.marker.org ? createOrgLockGuard({
+  target: { registryFile: LOCAL_UNIT_REGISTRY_FILE, unitId: LOCAL_UNIT.id, org: LOCAL_UNIT.marker.org },
+  login: currentOrgUnitLogin,
+  orgs: (login, timeoutMs) => fetchOrgs(login, desktopServiceFetch, timeoutMs),
+  onLocked: (reason) => {
+    if (!orgLockLive || isQuitting) return
+    orgLockLive = false
+    console.log(`[org-lock] locking: ${reason}`)
+    // 正看着的(主窗或它的别的窗口)换成锁定窗口;收着的直接退
+    if (BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())) process.once('exit', () => { app.releaseSingleInstanceLock(); spawnForsionInstance({ unitId: LOCAL_UNIT.id }) })
+    // 走正常退出:没存的字照样落盘、引擎照样停好。那两道「还有事没做完」的问询跳过:点了取消就等于没锁
+    quitGuards.pass()
+    syncGatePassed = true
+    isQuitting = true
+    app.quit()
+  },
+  log: (m) => console.log(m),
+}) : null
+if (orgLock) app.on('browser-window-focus', () => { if (orgLockLive) void orgLock.check(10 * 60_000) })
+/** true = 锁着,锁定窗口已经打开(或收着启动的已经退出),正常的启动不要往下走。 */
+async function orgLockGate(): Promise<boolean> {
+  if (!orgLock || !LOCAL_UNIT?.marker.org) return false
+  const first = await orgLock.check(0, 4_000)
+  const { reason } = first
+  if (!reason) { orgLockLive = true; return false }
+  console.log(`[org-lock] locked: ${reason}`)
+  unitSwitch?.refuseAtLaunch()
+  if (LOCAL_UNIT_ARGS.background) { app.exit(0); return true }
+  // 正常那套退出收尾不能跑:窗口清单等状态还没读进来,存一遍就把上次的盖成空的
+  app.removeAllListeners('before-quit')
+  app.removeAllListeners('second-instance')
+  initMainLocale({ systemLanguages: () => app.getPreferredSystemLanguages() })
+  uiLocale.seed()
+  const { marker, paths, id } = LOCAL_UNIT
+  const lockWindow = openOrgLockWindow({
+    dirname: __dirname, rendererUrl: process.env.ELECTRON_RENDERER_URL, title: marker.name,
+    view: { locale: mainLocale(), name: marker.name, path: localUnitDisplayPath(paths.dir, homedir()) },
+    first: { ...first, reason }, guard: orgLock, present,
+    login: async (onCode, signal) => {
+      const cloudUrl = loadTanguCreds().cloudUrl || (await loadConfig()).cloudUrl || DEFAULT_CLOUD_URL
+      const r = await orgLockLogin({
+        cloudUrl, accountId: marker.org!.accountId, request: desktopServiceFetch, signal,
+        onCode: (url, code) => { onCode(code); void shell.openExternal(url) },
+      })
+      if (r.state === 'ok') saveTanguCreds({ ...loadTanguCreds(), cloudUrl: r.login.cloudUrl, token: r.login.token }, { signIn: true })
+      return r.state
+    },
+    reopen: () => { process.once('exit', () => { app.releaseSingleInstanceLock(); spawnForsionInstance({ unitId: id }) }); app.exit(0) },
+    personal: () => { if (spawnForsionInstance()) app.exit(0) },
+  })
+  app.on('second-instance', (_e, argv) => {
+    if (argv.includes(LOCAL_UNIT_QUIT_ARG)) app.exit(0)
+    else if (!argv.includes(LOCAL_UNIT_BACKGROUND_ARG)) lockWindow.focus()
+  })
+  return true
+}
+/** 一直开着不动窗口的也要核对:半小时一次,睡眠醒来等网络恢复后补一次。 */
+function watchOrgMembership(): void {
+  if (!orgUnitWatch && !orgLock) return
+  const check = (): void => { void orgUnitWatch?.check(); if (orgLockLive) void orgLock?.check() }
+  setInterval(check, 30 * 60_000)
+  powerMonitor.on('resume', () => { setTimeout(check, 8_000) })
+}
 /** 主窗的渲染层挂好了(deeplink:drain 那一刻)。切过来的等它,免得露出启动画面;15 秒还没好也显示。 */
 let mainRendererUp: () => void = () => {}
 const mainRendererReady = new Promise<void>((resolve) => { mainRendererUp = resolve })
@@ -459,6 +535,7 @@ const unitCompanion: UnitCompanion | null = ownerCompanion ?? (unitSwitch && LOC
     const a = await readRestartActivity(st.url, backend.getToken())
     return !a.unknown && !a.tasks && !a.processes
   },
+  recheckOrg: () => { if (orgLockLive && !orgLock?.look()) void orgLock?.check() },
   quit: () => { isQuitting = true; app.quit() },
 }) : null)
 ipcMain.on('localUnits:myLook', (e, raw: unknown) => {
@@ -4066,6 +4143,8 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
 app.whenReady().then(async () => {
   deviceRoutes = new CloudServiceRoutes(join(app.getPath('userData'), 'cloud-service-routes.json'),
     async () => ((await loadConfig()).cloudUrl || loadTanguCreds().cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '') === canonicalCloud)
+  if (await orgLockGate()) return
+  watchOrgMembership()
   ipcMain.handle('cloudRoutes:get', (event, refresh) => {
     if (!isTrustedSender(event)) throw new Error('forbidden')
     return (refresh === true ? deviceRoutes.refresh() : deviceRoutes.get()).then(state => ({ ...state, extendReady: extendServiceRoutesReady }))
@@ -4423,7 +4502,7 @@ app.whenReady().then(async () => {
     events: ipcMain,
     broadcast: (channel, payload) => {
       for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload)
-      if (channel === 'auth:changed') { ownerCompanion?.sync(true); businessPlace?.check(); void orgUnitWatch?.check() }
+      if (channel === 'auth:changed') { ownerCompanion?.sync(true); businessPlace?.check(); void orgUnitWatch?.check(); if (orgLockLive) void orgLock?.check() }
     },
     stopSync: () => stopAmadeusSync?.(),
     restartSync: () => restartAmadeusSync?.(),
@@ -4498,7 +4577,7 @@ app.whenReady().then(async () => {
         return { routeFetch: desktopServiceFetch, base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
       handle: (channel, rawFn) => {
-        const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, unitCompanion.orgsChanged) : rawFn
+        const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, (gap) => { if (orgLockLive) void orgLock?.check(gap); return unitCompanion.orgsChanged(gap) }) : rawFn
         ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn; if (channel === 'units:directory') unitsDirectoryHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
@@ -5421,6 +5500,7 @@ app.whenReady().then(async () => {
     backgroundFailed: (id) => ownerCompanion?.failed(id) ?? false,
     unread: (id) => ownerCompanion?.unread(id) ?? 0,
     onSwitchAsked: () => { switchAskedAt = Date.now() },
+    recheckOrgs: orgUnitWatch ? () => orgUnitWatch.check() : undefined,
     rebuildOrg: orgUnitWatch ? (unitId) => rebuildOrgUnit({
       registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, self: null, guard: LOCAL_UNIT_GUARD, home: homedir(),
       defaultParent: localUnitsDefaultParent(app.isPackaged, homedir()), login: currentOrgUnitLogin, fallbackName: mt('main.localUnits.orgFallbackName'),
