@@ -7,6 +7,8 @@ export interface FileViewStates {
   /** top/left are PDF page coordinates, independent of pane width and zoom. */
   pdf: { page: number; scale: string; top: number; left: number }
   media: { time: number; rate: number }
+  /** 上次看到的页(页文件名) */
+  notebook: { page: string }
 }
 export type FileViewKind = keyof FileViewStates
 const PREFIX = 'amx.fileView.v1:'
@@ -26,6 +28,7 @@ function valid(kind: FileViewKind, value: unknown): boolean {
     case 'image': return typeof v.actual === 'boolean' && finite(v.top) && v.top >= 0 && finite(v.left) && v.left >= 0
     case 'pdf': return finite(v.page) && Number.isInteger(v.page) && v.page >= 1 && finite(v.top) && finite(v.left)
       && typeof v.scale === 'string' && (['auto', 'page-fit', 'page-width', 'page-actual'].includes(v.scale) || (Number(v.scale) > 0 && Number(v.scale) <= 10))
+    case 'notebook': return typeof v.page === 'string' && !!v.page
     case 'media': return finite(v.time) && v.time >= 0 && finite(v.rate) && v.rate >= 0.0625 && v.rate <= 16
   }
 }

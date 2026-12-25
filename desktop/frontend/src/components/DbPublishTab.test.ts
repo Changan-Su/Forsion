@@ -1,0 +1,127 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+const { db, steps } = vi.hoisted(() => ({ steps: [] as string[], db: {
+  version: 4, name: '报名表', columns: [{ id: 'name', name: '姓名', type: 'text' }], rows: [],
+  views: [{ id: 'all', name: '全部', type: 'table' }, { id: 'cal', name: '日程', type: 'calendar' }, { id: 'plug', name: '插件', type: 'some-plugin' }, { id: 'f', name: '问卷', type: 'form' }],
+} }))
+vi.mock('@amadeus/store/dbStore', () => {
+  const state = { entries: { 'T.db': { status: 'ok', data: db as never } }, load: vi.fn(), flushAll: async () => { steps.push('flush') }, mutate: (_ref: string, fn: (d: never) => never) => { steps.push('mutate'); state.entries['T.db'] = { status: 'ok', data: fn(state.entries['T.db'].data) } } }
+  return { useDbStore: Object.assign((pick: (s: unknown) => unknown) => pick(state), { getState: () => state }) }
+})
+vi.mock('@amadeus/store/formIntake', () => ({ formColumnNames: () => ({ time: '提交时间', submitter: '提交人' }) }))
+vi.mock('@amadeus/store/fileIdentity', () => ({ fileReferenceKey: () => 'T.db' }))
+vi.mock('./SettingsPrimitives', () => ({ SettingsSwitch: ({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) =>
+  React.createElement('button', { role: 'switch', 'aria-checked': checked, 'aria-label': label, disabled, onClick: () => onChange(!checked) }) }))
+vi.mock('../i18n', () => ({ registerMessages: () => {}, useI18n: () => ({ t: (key: string) => key }) }))
+const { DbPublishTab } = await import('./DbPublishTab')
+const { useDbStore } = await import('@amadeus/store/dbStore')
+import type { AmadeusViewPublish } from '../types'
+
+type Collab = NonNullable<Window['amadeusCollab']>
+let host: HTMLDivElement, root: Root
+let live: AmadeusViewPublish[]
+const views0 = db
+const toast = vi.fn(), fail = vi.fn()
+const viewPublishes = vi.fn(), publishView = vi.fn(), revokeViewPublish = vi.fn(), updateViewPublish = vi.fn()
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  live = []; steps.length = 0; useDbStore.getState().entries['T.db'] = { status: 'ok', data: structuredClone(views0) } as never; for (const f of [toast, fail, viewPublishes, publishView, revokeViewPublish]) f.mockReset()
+  viewPublishes.mockImplementation(async () => ({ publishes: [...live], quota: { collab: 1, publish: 3 }, used: live.length ? 1 : 0 }))
+  publishView.mockImplementation(async (path: string, viewId: string) => { live.push({ token: `t-${viewId}`, vaultId: 'v', viewId, path, kind: 'read', createdAt: '' }); return live.at(-1) })
+  revokeViewPublish.mockImplementation(async (token: string) => { live = live.filter((p) => p.token !== token) })
+  window.amadeusCollab = { viewPublishes, publishView, revokeViewPublish, updateViewPublish, publishUrl: (t: string) => `https://x.test/share/${t}` } as unknown as Collab
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host)
+})
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); delete window.amadeusCollab; vi.unstubAllGlobals() })
+const render = () => act(async () => root.render(React.createElement(DbPublishTab, { path: 'T.db', localPath: 'T.db', toast, fail })))
+const sw = (name: string) => host.querySelector<HTMLButtonElement>(`[role=switch][aria-label="${name}"]`)!
+const links = () => [...host.querySelectorAll<HTMLInputElement>('input[readonly]')].map((i) => i.value)
+
+it('一个视图一条链接,各开各的;关掉一个不影响另一个', async () => {
+  await render()
+  expect(links()).toEqual([])
+  await act(async () => sw('全部').click())
+  await act(async () => sw('日程').click())
+  expect(links()).toEqual(['https://x.test/share/t-all', 'https://x.test/share/t-cal'])
+  await act(async () => sw('全部').click())
+  expect(revokeViewPublish).toHaveBeenCalledWith('t-all', 'v')
+  expect(links()).toEqual(['https://x.test/share/t-cal'])
+})
+it('不能发布的视图开关按不动,写明原因', async () => {
+  await render()
+  expect(sw('插件').disabled).toBe(true)
+  expect(host.textContent).toContain('dbpub.block.unknown-view')
+})
+it('视图改成发不了的类型、视图删了:链接仍列出来,关得掉', async () => {
+  live = [{ token: 't1', vaultId: 'v', viewId: 'plug', path: 'T.db', kind: 'read', createdAt: '' }, { token: 't2', vaultId: 'v', viewId: 'gone', path: 'T.db', kind: 'read', createdAt: '' }]
+  await render()
+  expect(links()).toEqual(['https://x.test/share/t1', 'https://x.test/share/t2'])
+  await act(async () => sw('插件').click())
+  await act(async () => sw('dbpub.orphan').click())
+  expect(revokeViewPublish.mock.calls.map((c) => c[0])).toEqual(['t1', 't2'])
+  expect(links()).toEqual([])
+})
+it('读失败不画成没发布;旧服务端说清要更新', async () => {
+  viewPublishes.mockRejectedValueOnce(new Error('net'))
+  await render()
+  expect(host.querySelector('[role=switch]')).toBeNull()
+  expect(host.textContent).toContain('dbpub.loadFailed')
+  viewPublishes.mockRejectedValueOnce(new Error('unknown collab fn: viewPublishes'))
+  await act(async () => host.querySelector('button')!.click())
+  expect(host.textContent).toContain('dbpub.outdated')
+})
+it('没发布成:开关不动;云端一直没追上时说等同步', async () => {
+  vi.useFakeTimers()
+  try {
+    publishView.mockRejectedValue(new Error("Error invoking remote method 'collab': Error: [STALE] cloud copy differs"))
+    await render()
+    await act(async () => { sw('全部').click(); await vi.advanceTimersByTimeAsync(30_000) })
+    expect(publishView.mock.calls.length).toBeGreaterThan(1)
+    expect(sw('全部').getAttribute('aria-checked')).toBe('false')
+    expect(toast).toHaveBeenCalledWith('dbpub.lagging', true)
+  } finally { vi.useRealTimers() }
+})
+const formLive = (over: Partial<AmadeusViewPublish> = {}): AmadeusViewPublish => ({ token: 't-f', vaultId: 'v', viewId: 'f', path: 'T.db', kind: 'form', createdAt: '', state: 'open', received: 7,
+  settings: { login: false, once: false, closesAt: null, max: 500, thanks: '', notify: true }, ...over })
+const table = () => useDbStore.getState().entries['T.db'].data!
+it('发布问卷:先写死题目、补提交时间,落盘以后才建链接', async () => {
+  publishView.mockImplementation(async () => { steps.push('publish'); live.push(formLive()); return formLive() })
+  await render()
+  await act(async () => sw('问卷').click())
+  expect(steps).toEqual(['mutate', 'flush', 'publish'])
+  expect(table().views!.find((v) => v.id === 'f')!.form!.fields).toEqual(['name'])
+  expect(table().columns.map((c) => c.id)).toEqual(['name', 'form_time'])
+  expect(links()).toContain('https://x.test/share/t-f')
+})
+it('停止的问卷:开关是关的,再打开走同一条;改设置按改的那一项发', async () => {
+  live = [formLive({ state: 'paused' })]
+  await render()
+  expect(sw('问卷').getAttribute('aria-checked')).toBe('false')
+  publishView.mockImplementation(async () => { live = [formLive()]; return formLive() })
+  await act(async () => sw('问卷').click())
+  expect(revokeViewPublish).not.toHaveBeenCalled()
+  updateViewPublish.mockImplementation(async (_t: string, patch: object) => formLive({ settings: { ...formLive().settings!, ...patch } }))
+  await act(async () => sw('dbpub.form.login').click())
+  expect(updateViewPublish).toHaveBeenCalledWith('t-f', { login: true }, 'v')
+  expect(table().columns.some((c) => c.id === 'form_user')).toBe(true)
+  expect(sw('dbpub.form.once')).toBeTruthy()
+})
+it('连着改两项设置:一个个存,都留下;没存成的退回原来的', async () => {
+  let kept = formLive().settings!
+  const gates: Array<() => void> = []
+  live = [formLive()]
+  await render()
+  updateViewPublish.mockReset().mockImplementation((_t: string, patch: object) => new Promise((ok) => gates.push(() => { kept = { ...kept, ...patch }; live = [formLive({ settings: kept })]; ok(live[0]) })))
+  await act(async () => { sw('dbpub.form.notify').click(); sw('dbpub.form.login').click() })
+  expect(updateViewPublish).toHaveBeenCalledTimes(1)
+  expect([sw('dbpub.form.notify'), sw('dbpub.form.login')].map((s) => s.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+  await act(async () => gates.shift()!())
+  await act(async () => gates.shift()!())
+  expect(kept).toMatchObject({ notify: false, login: true })
+  updateViewPublish.mockRejectedValue(new Error('offline'))
+  await act(async () => sw('dbpub.form.notify').click())
+  expect(fail).toHaveBeenCalled(); expect(sw('dbpub.form.notify').getAttribute('aria-checked')).toBe('false')
+})

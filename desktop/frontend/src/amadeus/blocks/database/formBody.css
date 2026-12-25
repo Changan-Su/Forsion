@@ -19,3 +19,5 @@
 .amx-db-formcfg .amx-db-pop-input { margin: 0 2px; padding: 3px 6px; font-size: var(--ui-font-meta, 12px); }
 .amx-db-formcfg-chk { display: inline-flex; align-items: center; gap: 5px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); padding: 2px 4px; }
 .amx-db-formcfg-na { font-size: var(--ui-font-caption, 11px); padding: 2px 4px; }
+.amx-db .amx-db-formseg { width: 112px; margin: 0 4px 0 0; }
+.amx-db-form-intro { color: var(--text-muted); font-size: var(--ui-font-body, 13px); line-height: 1.5; white-space: pre-wrap; margin-top: -6px; }

@@ -309,6 +309,7 @@ registerMessages({
   'ssync.handover.manual': { zh: '手动', en: 'manual' },
   // 入口
   'ssync.entry.folder': { zh: '同步这个文件夹…', en: 'Sync this folder…' },
+  'ssync.entry.file': { zh: '同步这个文件…', en: 'Sync this file…' },
   'ssync.entry.note': { zh: '同步这篇…', en: 'Sync this note…' },
   'ssync.entry.stop': { zh: '停止同步这一项', en: 'Stop syncing this item' },
   'ssync.entry.settings': { zh: '同步设置…', en: 'Sync settings…' },

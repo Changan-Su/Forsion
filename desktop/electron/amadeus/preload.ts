@@ -292,6 +292,16 @@ if (collabPresent) contextBridge.exposeInMainWorld('amadeusCollab', {
   revokePublishIn: (vaultId: string, token: string) => collabCall('revokePublishIn', vaultId, token),
   revokePageShareIn: (vaultId: string, id: string) => collabCall('revokePageShareIn', vaultId, id),
   publishUrl: (token: string) => `${linkBase}/share/${token}`,
+  viewPublishes: (path: string) => collabCall('viewPublishes', path),
+  publishView: (path: string, viewId: string, guard?: string) => collabCall('publishView', path, viewId, guard),
+  revokeViewPublish: (token: string, vaultId?: string) => collabCall('revokeViewPublish', token, vaultId),
+  updateViewPublish: (token: string, patch: Record<string, unknown>, vaultId?: string) => collabCall('updateViewPublish', token, patch, vaultId),
+  publishesOfView: (viewId: string) => collabCall('publishesOfView', viewId),
+  pendingResponses: () => collabCall('pendingResponses'),
+  claimResponses: (target: unknown, device: string) => collabCall('claimResponses', target, device),
+  readCloudTable: (target: unknown) => collabCall('readCloudTable', target),
+  writeCloudTable: (target: unknown, content: string, base: unknown) => collabCall('writeCloudTable', target, content, base),
+  ackResponses: (ids: string[]) => collabCall('ackResponses', ids),
   heartbeat: (page: string | null) => {
     void collabCall('heartbeat', page)
     if (!hbTimer) hbTimer = setInterval(() => void collabCall('heartbeat', page), 30_000)

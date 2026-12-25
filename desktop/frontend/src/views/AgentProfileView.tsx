@@ -10,7 +10,7 @@ import { agentDescription, isStockAgent } from '../components/builtinAgentDescri
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Activity, BookOpen, Bot, Cpu, Dices, Download, CalendarClock, Check, ChevronDown, ChevronRight, ExternalLink, ArrowUp, ArrowDown, Eye, EyeOff, ImageUp, LayoutGrid, Loader2, Lock, MessageSquare, MoreHorizontal, Plus, Plug, ScrollText, Search, Settings2, ShieldCheck, Sparkles, Sprout, Star, Trash2, Users, X } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
-import { activeMainPanel, startOpenDrag, useListFirst, useWorkspace, ViewErrorBoundary } from '@lcl/engine'
+import { activeMainPanel, inSingleColumnShell, startOpenDrag, useListFirst, useWorkspace, ViewErrorBoundary } from '@lcl/engine'
 import { ListFab } from '../components/phoneList'
 import type { ViewProps } from '@lcl/engine/types'
 import { currentAuthGeneration, defaultModelOf, useApp } from '../stores/appStore'
@@ -350,6 +350,18 @@ function EquipmentRow({ name, description, checked, onChange, chip, tinted }: { 
 type PendingImport = { fill: AgentImportFill; inserted: { systemPrompt: string; soul: string } }
 const importDrafts = new Map<string, PendingImport>()
 const normLine = (line: string): string => line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/[\s。.，,；;！!]+$/u, '').trim().toLowerCase()
+/** 表单第一次露出来时把光标放进 target。手机上没建完的草稿会挂在盖着它的列表后面,那时聚焦只会在列表上弹出键盘。 */
+function FocusOnceShown({ target }: { target: React.RefObject<HTMLInputElement | null> }): null {
+  const covered = useWorkspace((s) => s.leftVisible && inSingleColumnShell() && !(s as { wideMode?: boolean }).wideMode)
+  const done = useRef(false)
+  useEffect(() => {
+    if (covered || done.current) return
+    done.current = true
+    target.current?.focus({ preventScroll: true })
+  }, [covered, target])
+  return null
+}
+
 /** create:草稿态(创建页 = 资料页的草稿态,12-18 方案 A)。agent 是还没有 slug 的起点;什么都不落盘,点「创建 Agent」才一次提交。 */
 type CreateDraft = { draftKey: string; copiedFrom?: NormalAgentDef; onDone: (slug: string) => void; onCancel: () => void }
 /** 草稿态里还不能用的页签:灰着、不可点,行尾一句「创建后可配」。 */
@@ -361,6 +373,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const nav = useNavOut() // 在资料浮动面板里时,跳去别处都经它(views/agentProfileNav.ts 的 useNavOut)
   const id = useId()
   const creating = !!create
+  const nameInput = useRef<HTMLInputElement>(null)
   const draftSurface = draftLeaf ? `tab:${draftLeaf}` : 'peek'
   const draftKey = inlineDraftScope !== undefined
     ? `${draftSurface}:${inlineDraftScope}:${agent.slug}`
@@ -996,7 +1009,8 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
       {/* 12-18 收紧成三行:名称 + 状态 / 文件夹名 · 另一种语言的名字 · 显示方式 / 简介。字段一个不删,仍原地编辑 */}
       <div className="agent-character-identity">
         <div className="agent-character-title">
-          <input readOnly={fixed} autoFocus={creating} className="agent-character-name" aria-label={t(NAME_LABEL[mainKey])} placeholder={automatic ? suggestion[mainKey] : t(NAME_LABEL[mainKey])} title={draft[mainKey] ?? agentName(agent)} value={draft[mainKey] ?? agentName(agent)} maxLength={120} disabled={busy} onChange={(e) => patchName(mainKey, e.target.value)} />
+          {creating && <FocusOnceShown target={nameInput} />}
+          <input ref={nameInput} readOnly={fixed} className="agent-character-name" aria-label={t(NAME_LABEL[mainKey])} placeholder={automatic ? suggestion[mainKey] : t(NAME_LABEL[mainKey])} title={draft[mainKey] ?? agentName(agent)} value={draft[mainKey] ?? agentName(agent)} maxLength={120} disabled={busy} onChange={(e) => patchName(mainKey, e.target.value)} />
           {creating ? <button type="button" className="profile-text-action agent-name-shuffle" disabled={!automatic || busy} onClick={shuffleNames} title={t('agentProfile.shuffle')} aria-label={t('agentProfile.shuffle')}><Dices size={15} /></button>
             : s.connected && !s.running && museBg.data?.enabled && museBg.data.quotaPause ? <span className="agent-state failing" data-quota-pause="" title={museBg.data.failure?.error}><i />{pauseLine(museBg.data.quotaPause, t)}</span>
             : s.connected && !s.running && museBg.data?.enabled && museBg.data.failure ? <span className="agent-state failing" title={museBg.data.failure.error}><i />{failureText(t, museBg.data.failure)}</span>

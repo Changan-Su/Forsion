@@ -104,6 +104,7 @@ import { createMcpLifecycle, startForsionMcp } from './mcpServer'
 import { createHash, randomBytes } from 'node:crypto'
 import { loadTanguCreds, readTanguCredsStrict, saveTanguCreds, assertTanguCredsWritable, forsionAccountId, loadAccountCloudSettings, saveAccountCloudSettings } from './forsionAuth'
 import { createAccountCore } from './accountCore'
+import { resolveEngineMode } from './engineMode'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
 import { checkForUpdates, downloadUpdate, getNewerUpdate, exitLockChanged, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned, holdDownloadedWhile, downloadedUpdate, holdsUpdate } from './updater'
@@ -1053,7 +1054,7 @@ interface TanguStoredConfig {
 const DEFAULT_CLOUD_URL = 'https://api.forsion.net'
 
 const DEFAULT_CONFIG: TanguStoredConfig = {
-  mode: 'external',
+  mode: 'external', // 占位:生效的值由 loadConfig 里的 engineMode() 定(盘上没写 mode 时多半是 managed)
   backendUrl: 'http://localhost:8787',
   token: '',
   unitHostEnabled: false,
@@ -1269,12 +1270,15 @@ function openRemoteSafetySettings(): void {
   openFloatingPanel({ id: 'settings', title: mt('main.remoteSafety.settingsTitle'), builtin: 'settings', params: { tab: 'remote-sessions', skillKey: null, nonce: Date.now() } }) // nonce:设置窗口开着、停在别的页时也落得回来(同渲染层 openSettings)
 }
 
-/** The shell mode is on disk after startup migration; unknown modes fence legacy cutover. */
+const engineMode = (shell: Parameters<typeof resolveEngineMode>[0]) =>
+  resolveEngineMode(shell, { engineAvailable: !!PRODUCT.agentBackend && !SANDBOX, envBackendUrl: process.env.TANGU_BACKEND_URL })
+
+/** Same rule as loadConfig, read synchronously; a missing or unreadable config or an unknown mode fences legacy cutover. */
 function cutoverEngine() {
   if (!PRODUCT.agentBackend || SANDBOX) return 'external'
   try {
-    const mode = (JSON.parse(readFileSync(configPath(), 'utf8')) as { mode?: unknown })?.mode
-    return mode === 'managed' || mode === 'unit' ? 'local' : 'external'
+    const shell: unknown = JSON.parse(readFileSync(configPath(), 'utf8'))
+    return shell && typeof shell === 'object' && !Array.isArray(shell) && engineMode(shell) === 'managed' ? 'local' : 'external'
   } catch { return 'external' }
 }
 
@@ -1370,8 +1374,7 @@ async function loadConfig(): Promise<TanguStoredConfig> {
       visionMode: auxModels.visionMode === 'always' || auxModels.visionMode === 'off' ? auxModels.visionMode : 'auto',
     } : {}),
   }
-  // v1→v2 迁移:mode='unit'(A 渲染器 attach 远端)已废除,遗留值一律迁回 managed,防悬空启动态。
-  if ((merged.mode as unknown) === 'unit') merged.mode = 'managed'
+  merged.mode = engineMode(shell)
   // P1-K5:设备密钥不在 shell 配置里了。降级旧版本写回来的残留也别让它经 `...shell` 进 config:get(渲染层)/ 设备页;
   // external token 从加密存储解密回填(槽空不碰加密后端;锁定 = '')。
   delete (merged as unknown as Record<string, unknown>).unitHostId
@@ -1661,6 +1664,7 @@ const activeVaultHost = createActiveVaultHost({
   broadcast: (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload) },
 })
 let drainLocalLandingWrites: (() => Promise<void>) | undefined
+let closeAmadeusWatcher: (() => Promise<void>) | undefined
 const onlineLandingHost = createOnlineLandingHost({
   trusted: isTrustedSender,
   main: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
@@ -6250,6 +6254,7 @@ app.whenReady().then(async () => {
     // 续跑开关随桌面设置一起删了、下次按缺省「开」,不写的话 Windows 强杀后在途任务会按 crash 自动续(评审 #3)。
     await backend.stop(opts?.tangu ? undefined : 'engine_stop')
     await ensureChain // 在途那次收尾(它可能正要重建默认工作区目录)再删
+    await closeAmadeusWatcher?.().catch(() => {}) // 笔记库在要删的目录里:监听占着文件夹,Windows 的 exFAT / 网络盘上会删不掉
     // 与配置写入同排一队:在途的写先落完再删;删完同一拍就退出,排在后面的写来不及把 config.json(含 apiKey)写回来
     const skipped: string[] = []
     await configQueue(async () => {
@@ -7530,9 +7535,10 @@ app.whenReady().then(async () => {
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 第三个参数:同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
-  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
+  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
     (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost)
   drainLocalLandingWrites = drainLocalWrites
+  closeAmadeusWatcher = closeWatcher
   amadeusReadPlugins = readExternalPlugins
   amadeusDevPluginRoots = devPluginRoots
   amadeusVaultFace = vaultFace

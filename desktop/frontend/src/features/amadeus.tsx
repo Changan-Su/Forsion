@@ -1,10 +1,12 @@
-import { FileText, BookOpen, Database, PenTool, LayoutDashboard, FileImage, FileVideo, Link2, Replace, Search, Hash, Waypoints, Library } from 'lucide-react'
+import { FileText, BookOpen, Database, PenTool, LayoutDashboard, FileImage, FileVideo, Link2, Replace, Search, Hash, Waypoints, Library, LayoutGrid, Notebook } from 'lucide-react'
 import { inSingleColumnShell, registerView } from '@lcl/engine'
 import { useApp } from '../stores/appStore'
 import { translate } from '../i18n'
 import { AmadeusEditorView, AmadeusBacklinksView, NoteTabIcon } from '../amadeusViews'
 import { AmadeusDbView } from '../views/AmadeusDbView'
 import { AmadeusDrawingView } from '../views/AmadeusDrawingView'
+import { AmadeusNotebookView } from '../views/AmadeusNotebookView'
+import { NotebookPagesView } from '../views/NotebookPagesView'
 import { BoardLibraryView } from '../views/BoardLibraryView'
 import { DashboardView } from '../views/DashboardView'
 import { AmadeusPluginFileView } from '../views/AmadeusPluginFileView'
@@ -29,6 +31,9 @@ const FILE_RIGHT = [SIDE_CHAT]
  *  在页面「⋯」→「素材库」(外壳手机 B),横屏 / 宽屏时画布自带素材库钮;标签只会是一句指路的空态。壳的形态整程不变,注册时定一次即可。 */
 const DRAWING_RIGHT = [SIDE_CHAT, { type: 'board-library', params: {} }]
 const drawingRight = () => (inSingleColumnShell() ? FILE_RIGHT : DRAWING_RIGHT)
+/** 笔记本多一个「页面」标签(总览)。单列壳里总览盖满那一页,不走右栏,所以也不带。 */
+const NOTEBOOK_RIGHT = [SIDE_CHAT, { type: 'notebook-pages', params: {} }, { type: 'board-library', params: {} }]
+const notebookRight = () => (inSingleColumnShell() ? FILE_RIGHT : NOTEBOOK_RIGHT)
 
 /** Editor helpers share compiled implementations; their package grants activation. */
 export function registerAmadeusViews(): void {
@@ -58,6 +63,13 @@ export function registerAmadeusViews(): void {
       displayName: () => app().tr('view.drawing'), icon: PenTool, factory: (props) => <AmadeusDrawingView {...props} />,
       dashboard: { sizes: ['full', 'workspace'], defaultSize: 'workspace', surface: 'workspace' },
     })
+    // 笔记本视图(多实例,params.notebookPath 认领 .notebook.md;打开它的任何一页也进这里,见 amadeusNav.openDrawing)。
+    registerView({
+      type: 'amadeus-notebook', kind: 'entity', rightCompanions: notebookRight(), embeddable: true, idParam: 'notebookPath', fileMatch: VIEW_FILE_MATCH['amadeus-notebook'],
+      displayName: () => translate('view.notebook'), icon: Notebook, factory: (props) => <AmadeusNotebookView {...props} />,
+      dashboard: { sizes: ['full', 'workspace'], defaultSize: 'workspace', surface: 'workspace' },
+    })
+    registerView({ type: 'notebook-pages', kind: 'aux', displayName: () => translate('notebook.pagesTab'), icon: LayoutGrid, factory: () => <NotebookPagesView />, singleton: true })
     // 白板素材库(右栏标签):画的是主区前台那块白板自己的素材库(Xuan 经外壳句柄挂进来);没有句柄时是空态。
     registerView({ type: 'board-library', kind: 'aux', displayName: () => translate('drawview.library'), icon: Library, factory: () => <BoardLibraryView />, singleton: true })
     // 仪表盘:.dashboard.md 一律开进 DashboardView,由它按文件里的 `dashLayout:` 分派 ——

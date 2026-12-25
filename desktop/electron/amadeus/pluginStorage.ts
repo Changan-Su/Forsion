@@ -20,6 +20,7 @@ import {
   normalizeStoragePath, storageVaultKey,
   type PluginStorageEntry, type PluginStorageImportResult, type PluginStorageRequest, type PluginStorageStat, type PluginStorageUsage,
 } from '@amadeus-shared/pluginStorage'
+import { hardLinksUnsupported } from './fs/publishNew'
 import { dirIdentityFromStat, sameDirIdentity, type DirIdentity } from '../dirIdentity'
 
 const SAFE_PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -219,7 +220,7 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
       return true
     } catch (e) {
       if (codeOf(e) === 'EEXIST') return false
-      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS'].includes(codeOf(e) ?? '')) throw e
+      if (!hardLinksUnsupported(e)) throw e
     }
     try { await fs.lstat(dest); return false } catch (e) { if (!isMissing(e)) throw e }
     await fs.rename(tmp, dest)

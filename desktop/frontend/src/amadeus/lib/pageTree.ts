@@ -3,6 +3,8 @@
 // loadPage/rename receive exactly what listPages produced; explicit folders make
 // empty directories visible too.
 
+import { isNotebookPath, notebookOfPage } from '@amadeus-shared/notebook'
+
 export interface TreeNode {
   name: string
   /** '' for the synthetic root; the '/'-joined folder path for folders; the verbatim page path for files. */
@@ -90,7 +92,8 @@ export function mergeFdNotes(root: TreeNode): TreeNode {
         if (c.kind !== 'file' || !/\.md$/i.test(c.name)) continue
         const fd = fdByName.get(c.name.replace(/\.md$/i, '.fd'))
         if (fd) {
-          c.children = fd.children
+          // 笔记本在树里就是一行:它的页(名字是随机短码)不列,文件夹里别的东西照列
+          c.children = isNotebookPath(c.name) ? fd.children.filter((x) => x.kind === 'folder' || !notebookOfPage(x.path)) : fd.children
           merged.add(fd)
         }
       }

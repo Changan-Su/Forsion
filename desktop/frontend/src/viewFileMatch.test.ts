@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { FILE_VIEW_PARAM, VIEW_FILE_MATCH, extHit, fileMatchViewType } from './viewFileMatch'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
+import { isNotebookPath } from '@amadeus-shared/notebook'
 
 describe('viewFileMatch 声明 ↔ 运行时判定一致', () => {
   it('复合后缀:声明的每个 .excalidraw.md/.dashboard.md 样例被 shared 判定函数认领', () => {
@@ -11,6 +12,7 @@ describe('viewFileMatch 声明 ↔ 运行时判定一致', () => {
     expect(isDashboardPath('面板/总览.dashboard.md')).toBe(true)
     // 声明表与判定函数认同一批后缀
     for (const e of VIEW_FILE_MATCH['amadeus-drawing'].extensions) expect(isDrawingPath(`x${e}`)).toBe(true)
+    for (const e of VIEW_FILE_MATCH['amadeus-notebook'].extensions) expect(isNotebookPath(`x${e}`)).toBe(true)
     for (const e of VIEW_FILE_MATCH['dashboard'].extensions) expect(isDashboardPath(`x${e}`)).toBe(true)
   })
 

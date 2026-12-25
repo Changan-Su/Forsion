@@ -1,3 +1,4 @@
+import type { FormClaim, FormKeep } from '@amadeus-shared/db/formView'
 import type { WindowDropPoint, WindowView } from '../../shared/windowDrop'
 import type { CorePluginUpdates } from '../../shared/corePlugins'
 import type { WebsiteRelease } from '../../shared/websiteReleases'
@@ -741,7 +742,9 @@ declare global {
       cloudWeb?: boolean
       /** 移动端(Capacitor/Android)标志:由 mobile 垫片注入;Inbox 等据此走设备本地存储实现。 */
       mobile?: boolean
-      /** 安卓 App:桌面图标能跟随**内置**应用图标(Android 只能在安装包自带的图标之间切换);mobile 垫片注入。 */
+      /** 手机 App 是哪一种;没给 = 安卓(手机版网页也算安卓)。电脑的系统看 platform。 */
+      mobilePlatform?: 'android' | 'ios'
+      /** 手机 App:桌面图标能跟随**内置**应用图标(系统只许在安装包自带的图标之间切换);mobile 垫片注入。 */
       launcherIcon?: boolean
       /** unit 设备页标志(B 端渲染,unitShim 注入):本页是另一台设备曝出来的 Forsion 面 ——
        *  插件清单走对方的 unit/plugins,无 vault 桥(本地 vault 面 = v2.1)。 */
@@ -838,10 +841,10 @@ declare global {
        *  forsion_token 不下发渲染层 —— 渲染层拿这枚口令打中转口,主进程换上云端凭据与调用方票再发往 hub 隧道。没登录 → null。
        *  只有桌面壳有;手机走原生中继、网页版手里本来就有 forsion_token。 */
       unitRelay?(): Promise<{ base: string; token: string; accountId: string | null } | null>
-      // P1-K8 ── 手机本机作为 Unit(调用方)的身份:只在移动端 mobileShim 注入(web 路径回「仅安卓 App」)。
+      // P1-K8 ── 手机本机作为 Unit(调用方)的身份:只在移动端 mobileShim 注入(web 路径回「仅手机 App」)。
       // 远端引擎请求的调用方票由原生中继透明附加(window.fetch 前置),票与凭据永不进 JS;中继模式下
       // 刻意没有 unitCallerHeaders(INTEGRATION R-05,那是桥模式的接缝)。relay:'unsupported' = 原生缺席或
-      // 启动断言 cloudApiBase ≠ 原生 apiBase,中继面上的请求一律合成 503 CALLER_UNSUPPORTED;'native_only' = 不是安卓 App。
+      // 启动断言 cloudApiBase ≠ 原生 apiBase,中继面上的请求一律合成 503 CALLER_UNSUPPORTED;'native_only' = 不是手机 App。
       unitSelf?(): Promise<{ registered: boolean; unitId: string | null; name: string | null; relay?: 'ready' | 'unsupported' | 'native_only' }>
       /** 懒登记:没登记过才登记(kind='phone');失败 code:native_only / caller_unsupported / not_signed_in / no_api_base / network / server_<status> / storage。 */
       unitEnsureSelf?(): Promise<{ ok: true; unitId: string; name: string } | { ok: false; code: string }>
@@ -851,7 +854,9 @@ declare global {
       // 只有 mobileShim 的 native 路径注入;desktop / web / 移动端 dev 缺席 → 调用方回落 `<a download>`(见 services/nativeDownload.ts)。
       // 回的 name 是 MediaStore 实际落下的显示名(同名去重成 `x (1).txt`)。上限 50 MB;reject 的 code:
       // too_large / unsupported_os(Android 8–9)/ busy / not_found / bad_request / io。
-      saveDownload?(name: string, mime: string, data: Blob): Promise<{ name: string }>
+      // iOS App 弹系统面板让用户选位置:`to` = 存到了哪(shared = 交给别的 App 或拷贝,不算存下),`cancelled` = 用户没存就关了;
+      // 另有 code photos_denied(相册权限关着)/ not_saved。
+      saveDownload?(name: string, mime: string, data: Blob): Promise<{ name: string; to?: 'files' | 'photos' | 'shared'; cancelled?: boolean }>
       // P1-K5 ── 设备凭据存储状态(SecretStorageNotice;远程会话开关按它置灰)──
       secretStorageStatus?(): Promise<import('../../shared/secretStorage').SecretStorageStatus>
       secretStorageRetry?(): Promise<import('../../shared/secretStorage').SecretStorageStatus>
@@ -1489,6 +1494,21 @@ declare global {
       revokePublishIn(vaultId: string, token: string): Promise<void>
       revokePageShareIn(vaultId: string, id: string): Promise<void>
       publishUrl(token: string): string
+      // 多维表按视图发布:每个视图一条链接。旧 Extend / 旧服务端没有(调用会失败,界面写明要更新)
+      viewPublishes?(path: string): Promise<{ publishes: AmadeusViewPublish[]; quota: AmadeusCollabQuota; used: number }>
+      publishView?(path: string, viewId: string, guard?: string): Promise<AmadeusViewPublish>
+      revokeViewPublish?(token: string, vaultId?: string): Promise<void>
+      /** 这张视图发布过没有,不用知道云端路径。表被复制过时可能有几条。 */
+      publishesOfView?(viewId: string): Promise<AmadeusViewPublish[]>
+      /** 改问卷设置。 */
+      updateViewPublish?(token: string, patch: Partial<AmadeusFormSettings>, vaultId?: string): Promise<AmadeusViewPublish>
+      // 问卷答案并进表(amadeus/store/formIntake.ts)。对着云端那份,和当前打开的是哪个库无关
+      pendingResponses?(): Promise<{ pending: Array<CloudTableRef & { count: number }>; live: boolean }>
+      claimResponses?(target: CloudTableRef, device: string): Promise<FormClaim>
+      ackResponses?(ids: string[]): Promise<{ merged: number }>
+      readCloudTable?(target: CloudTableRef): Promise<CloudTable>
+      /** 只在 base 那个版本上写。false = 已经是别的版本,没写。 */
+      writeCloudTable?(target: CloudTableRef, content: string, base: CloudTable): Promise<boolean>
       /** Public View：跨全部 vault 汇总「我发布的公开链接 + 我创建的页面协作共享」。 */
       listAllShares(): Promise<{
         publishes: Array<{ token: string; mode: string; path: string; createdAt?: string; vaultId: string; vaultName: string }>
@@ -1731,6 +1751,29 @@ export interface AmadeusSharedItem {
   /** 桌面:镜像内路径,点击本地直开。 */
   localPath?: string
 }
+
+/** 一个多维表视图的公开链接。kind:只能看 / 能填写。 */
+export interface AmadeusViewPublish {
+  token: string
+  path: string
+  viewId: string
+  kind: 'read' | 'form'
+  createdAt: string
+  vaultId?: string
+  // 以下只有问卷有
+  state?: 'open' | 'paused' | 'expired' | 'full'
+  /** 被后台停用。 */
+  blocked?: boolean
+  received?: number
+  settings?: AmadeusFormSettings
+  /** 服务端留的题目清单:表里的被老客户端丢掉时用它补回。 */
+  keep?: FormKeep
+}
+
+/** 云端的一张多维表:哪个库、库内路径。 */
+export interface CloudTableRef { vaultId: string; path: string }
+export interface CloudTable { id: string; seq: number; hash: string; content: string }
+export interface AmadeusFormSettings { login: boolean; once: boolean; closesAt: string | null; max: number; thanks: string; notify: boolean }
 
 export interface AmadeusCollabQuota {
   collab: number

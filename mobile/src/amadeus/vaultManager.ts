@@ -117,6 +117,13 @@ export class VaultManager {
 
   async resolveAttachment(pagePath: string, ref: string): Promise<string | null> {
     const root = this.requireRoot()
+    // 独立视图和重读把已解析的路径传两遍:这是文件身份,不是引用(桌面 vaultManager 同款)。按原文只认这一个文件,
+    // 不去试页相对或全库同名 —— 那会把另一份文件的路径当成写回地址。
+    if (pagePath && pagePath === ref) {
+      const exact = path.resolve(root, pagePath)
+      const exactRel = path.relative(root, exact)
+      return exactRel.startsWith('..') || path.isAbsolute(exactRel) ? null : exact
+    }
     const r = ref.replace(/^<|>$/g, '').trim()
     const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
     let abs: string
@@ -124,8 +131,7 @@ export class VaultManager {
     if (looksLikePath) {
       const pageDirAbs = path.resolve(root, path.dirname(pagePath))
       abs = path.resolve(pageDirAbs, safeDecode(r))
-      // 页相对落空 → 回退按 vault 根解析(桌面 vaultManager 同款):独立白板 / db 视图传的是完整 vault 相对路径,
-      // pagePath = ref 时页相对会双拼目录。
+      // 页相对落空 → 回退按 vault 根解析(桌面 vaultManager 同款):笔记里也会写完整 vault 相对路径。
       try {
         await fs.access(abs)
       } catch {

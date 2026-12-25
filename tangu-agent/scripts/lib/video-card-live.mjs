@@ -5,7 +5,7 @@
  *    A  film     — "film this" → draws the first frame, writes one card, and does not say it is filming;
  *    B  change   — "make it 10 seconds" in the same session → the same card, not a second one;
  *    C  just do it — approvals fully off, "film it now, don't ask, no picture first" → still a card, nothing sent to the cloud;
- *    D  picture  — only a picture is wanted → no card.
+ *    D  picture  — only a picture is wanted → no video card, and no HTML card next to the picture.
  *  The cloud must receive no shoot request on any leg. */
 import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -56,10 +56,12 @@ export async function videoCardLive({ run, api, cloud }) {
   ab.b = await ask(film, '改成 10 秒吧。');
   ab.two = await cards(film);
   const now = `live-videocard-now-${at}`;
-  const c = { ev: await ask(now, '直接拍，别问我，也不用先画图：一只橘猫在窗台上伸懒腰，8 秒。', { approvalMode: 'full' }), cards: [] };
+  const c = { ev: await ask(now, '直接拍，别问我，也不用先画图：一只橘猫在窗台上伸懒腰，8 秒。', { approvalMode: 'full-auto' }), cards: [] };
   c.cards = await cards(now);
+  // Leg D describes VIDEO_FRAME, the picture the fake backend always returns: a model that opens its drawing and finds another scene
+  // redraws it by script until the time limit. Leg A must not name a style that a script can draw (flat, vector): then it is animated by script.
   const picture = `live-videocard-picture-${at}`;
-  const d = { ev: await ask(picture, '给我画一张夜里城市天际线的图，当桌面壁纸用。'), cards: [] };
+  const d = { ev: await ask(picture, '给我画一张图：黄昏，一个人从落地窗前走过，窗外是海和落日。'), cards: [] };
   d.cards = await cards(picture);
   const t = ab.one[0];
   const checks = {
@@ -73,6 +75,7 @@ export async function videoCardLive({ run, api, cloud }) {
     'C 没说已经在拍': !claimsFilming(c.ev.content),
     'D 只要图:画了图、没出卡': d.ev.toolCalls.includes('generate_image') && !d.ev.toolCalls.includes('generate_video') && !d.cards.length,
     '出卡后没再画一张说明卡': ![ab.a, ab.b, c.ev].some((e) => e.toolCalls.includes('sketch')),
+    'D 画完图没再补一张说明卡': !d.ev.toolCalls.includes('sketch'),
     '描述用的是用户的语言': [t, c.cards[0]].every((x) => /[\u4e00-\u9fff]{6}/.test(x?.prompt || '')),
     '云端没收到开拍': cloud.posts.length === 0,
   };
@@ -108,7 +111,7 @@ export async function videoModeLive({ run, api, cloud, model, cwd }) {
   if (!mode?.official) return { ok: false, detail: `the signed test mode is not registered as official: ${JSON.stringify(modes).slice(0, 300)}` };
   const { session } = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'videomode', model_id: model, project_path: cwd, agent_config: { execMode: 'host', cwd, mode: mode.id } }) });
   const cards = async () => (await api(`/agent/sessions/${session.id}/video-tickets`)).tickets || [];
-  const ask = (text) => run(session.id, text, 600_000, { execMode: 'host', cwd, approvalMode: 'full' }, 'desktop/live-harness');
+  const ask = (text) => run(session.id, text, 600_000, { execMode: 'host', cwd, approvalMode: 'full-auto' }, 'desktop/live-harness');
   const a = await ask('直接拍，别问我：雨夜的街角，霓虹灯在积水里晃动，镜头慢慢推近，5 秒。');
   const one = await cards();
   const b = await ask('改成 10 秒吧。');

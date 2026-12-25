@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import { buildSync } from 'esbuild'
 import { withTrashLock } from './trashLock'
 let root = ''
 afterEach(async () => { vi.restoreAllMocks(); if (root) await fs.rm(root, { recursive: true, force: true }) })
@@ -43,10 +44,12 @@ it('a live emptyTrash holder must not lose its lock merely because it takes over
 
 it('recovers a dead process owner, without using lock age as permission to steal', async () => {
   root = await fs.mkdtemp(path.join(tmpdir(), 'trash-owner-crash-'))
-  const moduleUrl = new URL('./trashLock.ts', import.meta.url).href
+  const bundled = buildSync({
+    stdin: { contents: `import { withTrashLock } from './trashLock'; void withTrashLock(${JSON.stringify(root)}, async () => process.exit(0))`, resolveDir: __dirname, loader: 'ts' },
+    bundle: true, platform: 'node', format: 'cjs', write: false,
+  }).outputFiles[0].text
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e',
-      `import { withTrashLock } from ${JSON.stringify(moduleUrl)}; await withTrashLock(${JSON.stringify(root)}, async () => process.exit(0));`], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
+    const child = spawn(process.execPath, ['-e', bundled], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
     let stderr = ''
     child.stderr.on('data', chunk => { stderr += chunk })
     child.on('error', reject)
