@@ -186,11 +186,26 @@ describe('the question asked inside the page', () => {
     expect((await ask({ [ALL]: [200, {}] }))[0]).toBe('busy')
   })
 
+  const CMDS = 'processes', MUSE = 'special/muse/status'
+  const quiet: Record<string, [number, unknown]> = {
+    [ALL]: [403, null], [OPEN]: none, [ARCHIVED]: none, [CMDS]: [200, { processes: [{ status: 'exited' }] }], [MUSE]: [200, { status: { running: false } }],
+  }
+
+  it('otherwise by background commands and Muse as well', async () => {
+    expect(await ask(quiet)).toEqual(['idle', [ALL, OPEN, ARCHIVED, CMDS, MUSE]])
+    for (const reply of [[200, { processes: [{ status: 'exited' }, { status: 'running' }] }], [200, { processes: [{}] }], [200, {}], [404, null]] as Array<[number, unknown]>) {
+      expect((await ask({ ...quiet, [CMDS]: reply }))[0]).toBe('busy')
+    }
+    for (const reply of [[200, { status: { running: true } }], [200, { status: {} }], [404, null]] as Array<[number, unknown]>) {
+      expect((await ask({ ...quiet, [MUSE]: reply }))[0]).toBe('busy')
+    }
+    expect((await ask({ ...quiet, [MUSE]: [503, { code: 'UNIT_WAKING' }] }))[0]).toBe('asleep')
+  })
+
   it('otherwise by every conversation, archived ones included', async () => {
-    expect(await ask({ [ALL]: [403, null], [OPEN]: none, [ARCHIVED]: none })).toEqual(['idle', [ALL, OPEN, ARCHIVED]])
-    expect((await ask({ [OPEN]: none, [ARCHIVED]: [200, { sessions: [{ id: 'b', busy: true }] }] }))[0]).toBe('busy')
-    expect((await ask({ [OPEN]: [200, { sessions: [{ id: 'old engine, no such field' }] }], [ARCHIVED]: none }))[0]).toBe('busy')
-    expect((await ask({ [OPEN]: [500, null] }))[0]).toBe('busy')
+    expect((await ask({ ...quiet, [ARCHIVED]: [200, { sessions: [{ id: 'b', busy: true }] }] }))[0]).toBe('busy')
+    expect((await ask({ ...quiet, [OPEN]: [200, { sessions: [{ id: 'old engine, no such field' }] }] }))[0]).toBe('busy')
+    expect((await ask({ ...quiet, [OPEN]: [500, null] }))[0]).toBe('busy')
   })
 
   it('tells a sleeping Unit from one that failed to answer', async () => {

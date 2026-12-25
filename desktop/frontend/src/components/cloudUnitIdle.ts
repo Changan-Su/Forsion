@@ -58,7 +58,8 @@ async function probe(base: string): Promise<CloudPageState> {
   }
   const asleep = (r: { status: number; body: any }): boolean => r.status === 503 && r.body?.code === 'UNIT_WAKING'
   try {
-    // Everything this engine is doing, background processes included. Not every Unit answers it from outside.
+    // Everything this engine is doing, in one answer. An engine may keep it to its own computer; then ask part by part:
+    // conversations, background commands, and Muse, which works outside the conversation list.
     const all = await get('remote/restart-status')
     if (asleep(all)) return 'asleep'
     if (all.status === 200) return all.body?.tasks === 0 && all.body?.processes === 0 ? 'idle' : 'busy'
@@ -68,7 +69,13 @@ async function probe(base: string): Promise<CloudPageState> {
       if (list.status !== 200 || !Array.isArray(list.body?.sessions)) return 'busy'
       if (list.body.sessions.some((s: any) => s?.busy !== false)) return 'busy'
     }
-    return 'idle'
+    const commands = await get('processes')
+    if (asleep(commands)) return 'asleep'
+    if (commands.status !== 200 || !Array.isArray(commands.body?.processes)) return 'busy'
+    if (commands.body.processes.some((p: any) => !p?.status || p.status === 'running')) return 'busy'
+    const muse = await get('special/muse/status')
+    if (asleep(muse)) return 'asleep'
+    return muse.status === 200 && muse.body?.status?.running === false ? 'idle' : 'busy'
   } catch (e) {
     return e instanceof TypeError ? 'offline' : 'busy'
   }
