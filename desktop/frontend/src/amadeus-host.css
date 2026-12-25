@@ -2536,7 +2536,7 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
 .amx-book-pill {
   position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 2;
   display: inline-flex; align-items: center; height: 36px; border-radius: var(--radius-pill); overflow: hidden;
-  background: var(--bg-card); color: var(--text); box-shadow: var(--card-shadow);
+  background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none); color: var(--text); box-shadow: var(--card-shadow);
 }
 .amx-book-pill button { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; height: 100%; border: 0; background: none; color: inherit; font: inherit; font-size: var(--ui-font-body, 13px); font-variant-numeric: tabular-nums; cursor: pointer; }
 .amx-book-pill button:hover:not(:disabled) { background: var(--overlay-light); }
