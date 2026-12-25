@@ -93,6 +93,9 @@ export async function listTickets(userId: string, sessionId: string): Promise<Ti
   return rows.map(toRow).reverse();
 }
 
+/** 插件界面里放着给用户写的空白单子(ctx.media.createVideo(sid, {})):一个字、一张图都没有。它不占「已有一张在等」的位置。 */
+export const isBlankTicket = (t: TicketRow): boolean => !t.data.prompt.trim() && !t.data.frames.first && !t.data.frames.last;
+
 /** 读 → 改 → 条件更新,被别人抢先就重读重改。change 抛错 = 不改。 */
 async function mutate(userId: string, id: string, change: (row: TicketRow) => void): Promise<TicketRow> {
   for (let i = 0; i < 50; i++) {

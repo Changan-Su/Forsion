@@ -7,7 +7,7 @@
 @property --space-ambient-tint-top { syntax: '<color>'; inherits: false; initial-value: transparent; }
 @property --space-ambient-tint-middle { syntax: '<color>'; inherits: false; initial-value: transparent; }
 @property --space-ambient-tint-bottom { syntax: '<color>'; inherits: false; initial-value: transparent; }
-:root:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) {
+:root[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) {
   /* Keep sampled hue/chroma, constrain lightness so a white video frame cannot
    * wash out dark chrome and a black image cannot darken light chrome. */
   --space-ambient-lightness: 90%;
@@ -17,9 +17,9 @@
  * (user report, 2026-10-04). 27% matches --sidebar-bg and the dark wash mixes only that colour.
  * ponytail: calibrated for the default (cream) dark background; tune per background if another one drifts.
  * Instrument: check:spaceappearance "dark chrome stays a step below the paper". */
-:root.dark:is([data-theme='lovable'], [data-theme='genesis-2']) { --space-ambient-lightness: 27%; }
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell { position: relative; isolation: isolate; background: var(--sidebar-bg); }
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell::before {
+:root.dark[data-theme='genesis-2'] { --space-ambient-lightness: 27%; }
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .shell { position: relative; isolation: isolate; background: var(--sidebar-bg); }
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .shell::before {
   --space-ambient-tint-top: oklch(from var(--space-ambient-top) var(--space-ambient-lightness) min(c, 0.12) h);
   --space-ambient-tint-middle: oklch(from var(--space-ambient-middle) var(--space-ambient-lightness) min(c, 0.12) h);
   --space-ambient-tint-bottom: oklch(from var(--space-ambient-bottom) var(--space-ambient-lightness) min(c, 0.12) h);
@@ -31,21 +31,21 @@
     radial-gradient(ellipse at 15% 100%, var(--space-ambient-tint-bottom), transparent 65%);
   filter: blur(32px) saturate(140%); opacity: .7;
 }
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell::after {
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .shell::after {
   content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: linear-gradient(135deg, color-mix(in srgb, var(--bg-card) 34%, transparent), color-mix(in srgb, var(--sidebar-bg) 58%, transparent));
   backdrop-filter: blur(28px) saturate(125%);
 }
-.dark:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell::after {
+.dark[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .shell::after {
   background: linear-gradient(135deg, color-mix(in srgb, var(--sidebar-bg) 46%, transparent), color-mix(in srgb, var(--sidebar-bg) 58%, transparent));
 }
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .rb,
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell-top,
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .shell-work,
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .t2s-side,
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl .dv-groupview,
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl :is(.dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container, .dv-render-overlay:is([data-lcl-loc="main"], [data-lcl-loc="bottom"])) { background: transparent; }
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl {
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .rb,
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .shell-top,
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .shell-work,
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .t2s-side,
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl .dv-groupview,
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl :is(.dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container, .dv-render-overlay:is([data-lcl-loc="main"], [data-lcl-loc="bottom"])) { background: transparent; }
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .dockview-theme-lcl {
   --dv-background-color: transparent;
   --dv-group-view-background-color: transparent;
   --dv-tabs-and-actions-container-background-color: transparent;
@@ -57,7 +57,7 @@
 /* The single-column host has floating capsules instead of a surrounding frame.
    An empty capsule (ghost placeholder only) stays unpainted: singleColumn.css clears it with a
    selector of the same specificity that loads earlier, so it is excluded here rather than re-cleared. */
-:is([data-theme='lovable'], [data-theme='genesis-2']):where([data-ambient='on']):not([data-glass='off']) .mb-shell:not(.mini-shell) .mb-cap:not(:has(> .mb-icon-btn--ghost:only-child)) {
+[data-theme='genesis-2']:where([data-ambient='on']):not([data-glass='off']) .mb-shell:not(.mini-shell) .mb-cap:not(:has(> .mb-icon-btn--ghost:only-child)) {
   --space-ambient-tint-top: oklch(from var(--space-ambient-top) var(--space-ambient-lightness) min(c, 0.12) h);
   transition: --space-ambient-tint-top var(--duration-ambient, 700ms) ease;
   background: color-mix(in srgb, var(--space-ambient-tint-top) 22%, var(--bg-card));

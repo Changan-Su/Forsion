@@ -135,8 +135,8 @@ const splitChat = (): void => {
 import { installMusePreferences } from '../tangu/musePreferences'
 /** ctx.media 用的视频单子状态和卡片。卡片回头会引到插件宿主,所以用到时再装。 */
 async function videoCards(): Promise<TanguVideoCards> {
-  const [{ quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos }, { mountPluginVideo }] = await Promise.all([import('../views/chat2/videoTickets'), import('../views/chat2/videoSurface')])
-  return { quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos, mount: mountPluginVideo }
+  const [{ quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos }, { mountPluginVideo }, { mountPluginPicture }] = await Promise.all([import('../views/chat2/videoTickets'), import('../views/chat2/videoSurface'), import('../views/chat2/PictureForm')])
+  return { quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos, mount: mountPluginVideo, mountPicture: mountPluginPicture }
 }
 
 export function activateTangu(host: TanguHost): void {

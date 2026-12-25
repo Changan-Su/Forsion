@@ -9,6 +9,7 @@ import { VIDEO_TICKET_ID_RE, VIDEO_TICKET_TTL_MS, type VideoModel, type VideoPar
 import type { ToolEvent, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { actOnVideoTicket, deriveVideoTicket, listVideoTickets, quoteVideoTicket, shootVideoTicket, type VideoTicketPatch } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
+import { kept } from './kept'
 
 export interface SessionVideos {
   tickets: VideoTicket[]
@@ -66,9 +67,12 @@ export function refreshVideoTickets(sessionId: string): Promise<void> {
     const t = targetForSession(sessionId)
     if (Date.now() - (unsupported.get(t.key) ?? -Infinity) < 5 * 60_000) return
     try {
+      const before = new Set(videosOf(sessionId).tickets.map((x) => x.id))
       const got = await listVideoTickets(t, sessionId)
       const s = videosOf(sessionId)
-      const next = { tickets: mergeTickets(s.tickets, got.tickets), models: same(s.models, got.models) ? s.models : got.models, canShoot: got.canShoot === true, places: s.places }
+      // 问的工夫里刚建的:这份列表里可能还没有,不当成删掉了
+      const late = s.tickets.filter((x) => !before.has(x.id) && !got.tickets.some((g) => g.id === x.id))
+      const next = { tickets: mergeTickets(s.tickets, [...got.tickets, ...late]), models: same(s.models, got.models) ? s.models : got.models, canShoot: got.canShoot === true, places: s.places }
       if (next.tickets !== s.tickets || next.models !== s.models || next.canShoot !== s.canShoot) { bySession.set(sessionId, next); emit() }
     } catch (e) {
       const { status, code } = e as { status?: number; code?: string }
@@ -107,6 +111,46 @@ export async function deriveTicket(sessionId: string, id: string, kind: 'again' 
   focused = ticket.id
   absorb(sessionId, ticket)
 }
+
+// ── 插件输入区里(look: 'form')用户自己写的字 ──
+/** 记到这张单子拍掉或收掉为止:换会话、放大、没存上都不丢;Agent 又改了同一张,据此知道要先问。
+ *  seen = 单子上的描述看到哪一版,flying = 正在存的几版(旧的在前),acked = 最近存上的一版,theirs = Agent 改的、还没选的那版。 */
+export interface Mine { text: string; seen: string; flying: string[]; acked: string | null; theirs: string | null }
+export const mineOf = kept<Mine>()
+export function writeMine(ticket: VideoTicket, text: string): void {
+  mineOf.set(ticket.id, { ...(mineOf.get(ticket.id) ?? { seen: ticket.prompt, flying: [], acked: null, theirs: null }), text })
+}
+/** 单子上的描述变了。自己存的回来了不算;剩下的就是 Agent 改的:用户写着字就把它那版放在旁边,没写字就跟着换。 */
+export function mineSees({ id, prompt }: VideoTicket): void {
+  const m = mineOf.get(id)
+  if (!m || prompt === m.seen) return
+  if (m.flying.includes(prompt) || m.acked === prompt) mineOf.set(id, { ...m, seen: prompt })
+  else if (!m.text.trim()) mineOf.set(id, undefined)
+  else mineOf.set(id, { ...m, seen: prompt, acked: null, theirs: prompt === m.text.trim() ? null : prompt })
+}
+/** 换成 Agent 那版。自己的还在路上时,等它到了再把这版存回去。 */
+export function takeTheirs(id: string): void {
+  const m = mineOf.get(id)
+  if (m?.theirs != null) mineOf.set(id, m.flying.length || m.seen !== m.theirs ? { ...m, text: m.theirs, theirs: null } : undefined)
+}
+export const keepMine = (id: string): void => { const m = mineOf.get(id); if (m) mineOf.set(id, { ...m, theirs: null }) }
+/** 用户写的还没存到单子上(正在存的算存了)。 */
+export const mineUnsaved = (m: Mine | undefined, prompt: string): boolean => !!m && m.text.trim() !== (m.flying[m.flying.length - 1] ?? prompt)
+/** 存下用户写的;没有要存的也算存上了。 */
+export async function saveMine(sessionId: string, id: string, send: (prompt: string) => Promise<boolean>): Promise<boolean> {
+  const m = mineOf.get(id), ticket = videosOf(sessionId).tickets.find((x) => x.id === id)
+  if (!m || !ticket || !mineUnsaved(m, ticket.prompt)) return true
+  const next = m.text.trim()
+  mineOf.set(id, { ...m, flying: [...m.flying, next] })
+  const ok = await send(next), after = mineOf.get(id)
+  if (after) {
+    const flying = [...after.flying], i = flying.indexOf(next)
+    if (i >= 0) flying.splice(i, 1)
+    mineOf.set(id, { ...after, flying, ...(ok ? { acked: next } : {}) })
+  }
+  return ok
+}
+
 let focused: string | null = null
 /** 刚派生出来 / 刚放回来、要翻到最上面的那张。 */
 export const useFocusedTicket = (): string | null => useSyncExternalStore(subscribe, () => focused)
@@ -124,8 +168,11 @@ export function ticketIdsIn(events: ToolEvent[] | undefined): string[] {
   const ids = (events || []).flatMap((e) => (e.name === 'generate_video' && e.done && !e.isError ? [VIDEO_TICKET_ID_RE.exec(e.result || '')?.[0] || ''] : []))
   return [...new Set(ids.filter(Boolean))]
 }
+/** 「画在对话最前面」的位置名(不是哪条消息的 id)。对话还没翻到头时不画,ChatView 判。 */
+export const CHAT_TOP = ':top'
 /** 单子 → 消息。Agent 后来又改过同一张的,跟着最近那条走;子会话要的,画在派出它的那条下面。
- *  哪条消息都没提过的(插件建的),拍过才画,画在建它之前最近的那条回答下面:片子花了钱,插件停用后也要找得到。 */
+ *  哪条消息都没提过的(插件建的),拍过才画,画在建它之前最近的那条回答下面;那之前没有回答就画在对话最前面:
+ *  片子花了钱,插件停用后也要找得到。 */
 export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIdsOf: (events: ToolEvent[] | undefined) => string[]): Map<string, string> {
   const at = new Map<string, string>(), child = new Map<string, string>()
   for (const m of rows) {
@@ -135,7 +182,7 @@ export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIds
   }
   const out = new Map<string, string>()
   for (const t of tickets) {
-    const m = at.get(t.id) ?? at.get(t.anchorId) ?? (t.from ? child.get(t.from.sessionId) : t.clips.length ? [...rows].reverse().find((r) => r.role === 'assistant' && r.timestamp <= t.createdAt)?.id : undefined)
+    const m = at.get(t.id) ?? at.get(t.anchorId) ?? (t.from ? child.get(t.from.sessionId) : t.clips.length ? [...rows].reverse().find((r) => r.role === 'assistant' && r.timestamp <= t.createdAt)?.id ?? CHAT_TOP : undefined)
     if (m) out.set(t.id, m)
   }
   return out
@@ -144,9 +191,28 @@ export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIds
 export const isShooting = (t: VideoTicket): boolean => t.state === 'shooting'
 /** 还在等你点、没过 7 天的,进卡片堆。 */
 export const isOpen = (t: VideoTicket, now = Date.now()): boolean => t.state === 'draft' && now - t.openedAt <= VIDEO_TICKET_TTL_MS
+/** 什么都没写、也没放首帧。对话里没有哪条消息提过的(插件为了画一张空单子建的)哪儿都不出:拍不了,也没人在等它。 */
+export const isBlank = (t: VideoTicket): boolean => !t.prompt && !t.frames.first
 export interface PendingVideo { kind: 'video'; id: string; messageId: string; ticket: VideoTicket }
 export const pendingVideoCardsOf = (v: SessionVideos, now = Date.now()): PendingVideo[] =>
-  v.tickets.filter((t) => isOpen(t, now)).map((ticket) => ({ kind: 'video', id: `video:${ticket.id}`, messageId: v.places.get(ticket.id) ?? '', ticket }))
+  v.tickets.filter((t) => isOpen(t, now) && (!isBlank(t) || v.places.has(t.id))).map((ticket) => ({ kind: 'video', id: `video:${ticket.id}`, messageId: v.places.get(ticket.id) ?? '', ticket }))
+
+// ── 单子正摆在插件的视图里 ──
+/** 会话 → 有几处正看得见地摆着它没拍的单子(ctx.media.mountVideo)。 */
+const inView = new Map<string, number>()
+export function holdInView(sessionId: string): () => void {
+  inView.set(sessionId, (inView.get(sessionId) ?? 0) + 1)
+  emit()
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    const n = (inView.get(sessionId) ?? 1) - 1
+    if (n > 0) inView.set(sessionId, n); else inView.delete(sessionId)
+    emit()
+  }
+}
+export const useInView = (sessionId: string | null | undefined): boolean => useSyncExternalStore(subscribe, () => !!sessionId && inView.has(sessionId))
 
 const SHOOTING_MS = 3_000
 const OPEN_MS = 30_000
@@ -205,5 +271,5 @@ export function watchVideos(sessionId: string, cb?: () => void): () => void {
 export function resetVideoTickets(): void {
   for (const w of watching.values()) clearInterval(w.timer)
   watching.clear()
-  bySession.clear(); quotes.clear(); loading.clear(); unsupported.clear(); focused = null; writeFirst = null
+  bySession.clear(); quotes.clear(); loading.clear(); unsupported.clear(); inView.clear(); mineOf.clear(); focused = null; writeFirst = null
 }

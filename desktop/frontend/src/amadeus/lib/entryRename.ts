@@ -28,7 +28,7 @@ const isNotePath = (p: string): boolean => /\.md$/i.test(p)
 const isDbPath = (p: string): boolean => /\.db$/i.test(p)
 
 function compoundExtension(path: string): string | undefined {
-  const ext = /\.(?:dashboard|excalidraw)\.md$/i.exec(path)?.[0]
+  const ext = /\.(?:dashboard|excalidraw|notebook)\.md$/i.exec(path)?.[0]
   return ext ?? findFileType(usePluginStore.getState().fileTypes, path)?.extensions.find(e => path.toLowerCase().endsWith(e.toLowerCase()))
 }
 

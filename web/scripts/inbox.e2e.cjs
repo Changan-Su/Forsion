@@ -44,7 +44,7 @@ async function main() {
       window.__FORSION_PRODUCT_RUNTIME__ = { id: 'inbox-fixture', displayName: 'Forsion', defaultSpace: 'tangu', spaces: [], nativeFeatures: ['tangu', 'amadeus'], market: true, agentBackend: false, onboarding: false }
       if (standalone) localStorage.setItem('forsion_token', credential)
       if (!localStorage.getItem('unit:inbox-fixture:account')) localStorage.setItem('unit:inbox-fixture:account', credential)
-      localStorage.setItem('forsion_tangu_onboarding_done', '1'); localStorage.setItem('tangu_locale', mobile ? 'zh' : 'en'); localStorage.setItem('forsion_theme', mobile ? 'dark' : 'light'); localStorage.setItem('forsion_theme_lang', 'lovable')
+      localStorage.setItem('forsion_tangu_onboarding_done', '1'); localStorage.setItem('tangu_locale', mobile ? 'zh' : 'en'); localStorage.setItem('forsion_theme', mobile ? 'dark' : 'light'); localStorage.setItem('forsion_theme_lang', 'genesis-2')
     }, { credential: token(standalone ? 'b' : 'a'), mobile, standalone })
     const fixture = async (route) => {
       const req = route.request(), u = new URL(req.url()), p = u.pathname.replace(/^\/api/, '')

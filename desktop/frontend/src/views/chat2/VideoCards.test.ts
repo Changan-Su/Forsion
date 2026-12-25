@@ -21,7 +21,7 @@ vi.mock('../../services/backendService', async (real) => ({ ...(await real<objec
 vi.mock('../../services/engine/targets', async (real) => ({ ...(await real<object>()), targetForSession: () => ({ key: 'home', base: '' }) }))
 
 const { ApprovalTray } = await import('./ApprovalTray')
-const { VideoTickets, VideoStrip, estimateText, estimateShort } = await import('./VideoCards')
+const { VideoTicketCard, VideoTickets, VideoStrip, estimateText, estimateShort } = await import('./VideoCards')
 const V = await import('./videoTickets')
 const { setLocaleGlobal, translate } = await import('../../i18n')
 
@@ -298,13 +298,150 @@ it('晚到的旧列表盖不掉刚点出来的结果;后来又改过的单子跟
   expect([...at]).toEqual([[ID, 'm2'], [kid.id, 'm3']])
 })
 
-it('插件建的单子:没拍不进对话;拍过就画在建它之前最近的那条回答下面', () => {
+it('插件建的单子:没拍不进对话;拍过就画在建它之前最近的那条回答下面,那之前没有回答就画在对话最前面', () => {
   const said = (id: string, role: string, timestamp: number) => ({ id, role, timestamp } as unknown as UiMessage)
   const list = [said('u1', 'user', 1), said('a1', 'assistant', 2), said('u2', 'user', 5), said('a2', 'assistant', 6)]
   const made = (over: Partial<VideoTicket>) => [...V.placeTickets(list, [ticket({ createdAt: 4, clips: [], ...over })], () => [])]
   const clips = [{ index: 0, state: 'ready' }] as VideoTicket['clips']
   expect(made({})).toEqual([])
   expect(made({ state: 'done', clips })).toEqual([[ID, 'a1']])
-  expect(made({ state: 'done', clips, createdAt: 1 }), '比读到的消息都早:不乱放').toEqual([])
+  expect(made({ state: 'done', clips, createdAt: 1 }), '第一条回答之前建的,后来有了回答也一样').toEqual([[ID, V.CHAT_TOP]])
+  expect([...V.placeTickets([], [ticket({ state: 'done', clips })], () => [])], '一句话都没有的对话').toEqual([[ID, V.CHAT_TOP]])
   expect(made({ state: 'done', clips, from: { sessionId: 'kid', title: 'Shots' } }), '子会话的照旧只认派出它的那条').toEqual([])
+})
+
+// ── form 样式(插件视图里的输入区) ──
+const Form = ({ t: x }: { t: VideoTicket }) => { const all = V.useSessionVideos(S).tickets; return React.createElement(VideoTicketCard, { ticket: all.find((y) => y.id === x.id) ?? x, sessionId: S, form: true }) }
+const openForm = async (t: VideoTicket) => { engine(t); await act(async () => { await V.refreshVideoTickets(S); root.render(React.createElement(Form, { key: ++nth, t })) }); await settle(400) }
+const write = () => q<HTMLTextAreaElement>('textarea')!
+/** Agent 改了同一张。 */
+const agentEdits = async (over: Partial<VideoTicket>) => { now = { ...now, rev: now.rev + 1, ...over }; await act(async () => { await V.refreshVideoTickets(S) }); await settle(400) }
+
+it('form:空单子一直可写,没写不能拍;边写边存;没有「不拍了」和首帧缩略图', async () => {
+  await openForm(ticket({ prompt: '', frames: { first: { name: 'a.png', version: '1' } } }))
+  expect([write().value, film().disabled, q('[data-video-dismiss]'), q('.t2v-thumb')]).toEqual(['', true, null, null])
+  await type(write(), '潮水退下去'); await settle(200)
+  expect(api.quoteVideoTicket.mock.calls.some((c) => (c[2] as { prompt?: string }).prompt), '停笔前不存').toBe(false)
+  await settle(1000)
+  expect(now.prompt).toBe('潮水退下去')
+  expect(film().disabled).toBe(false)
+  await click(film()); await settle()
+  expect(api.shootVideoTicket, '脚本点的不算').not.toHaveBeenCalled()
+})
+it('form:写完直接点开拍,先把这一版存上再拍;没存上就不拍,写的字还在', async () => {
+  await openForm(ticket({ prompt: '旧的' }))
+  await type(write(), '新的'); await press(film()); await settle()
+  expect(now.prompt).toBe('新的')
+  expect(api.shootVideoTicket.mock.calls.map((c) => c[2]), '拍的是存上之后的版本').toEqual([2])
+  V.resetVideoTickets(); await openForm(ticket({ prompt: '旧的' })); api.shootVideoTicket.mockClear()
+  await type(write(), '更新的')
+  api.quoteVideoTicket.mockRejectedValue(Object.assign(new Error('offline'), { code: 'unreachable' }))
+  await press(film()); await settle()
+  expect(api.shootVideoTicket).not.toHaveBeenCalled()
+  expect(write().value).toBe('更新的')
+})
+it('form:没在写时 Agent 改了就跟着换;正写着就先放在旁边,选了才换,没选之前不能拍', async () => {
+  await openForm(ticket({ prompt: '一开始' }))
+  await agentEdits({ prompt: 'Agent 第一版', revised: ['prompt'] })
+  expect([write().value, q('[data-video-theirs]')]).toEqual(['Agent 第一版', null])
+  await type(write(), '我正在写'); await agentEdits({ prompt: 'Agent 第二版', revised: ['prompt'] })
+  expect(write().value).toBe('我正在写')
+  expect(q('[data-video-theirs]')?.textContent).toContain('Agent 第二版')
+  expect(film().disabled).toBe(true)
+  await settle(2000)
+  expect(now.prompt, '没选之前不拿我的盖掉它的').toBe('Agent 第二版')
+  await click(q('[data-video-theirs-keep]')); await settle(1000)
+  expect([now.prompt, q('[data-video-theirs]')]).toEqual(['我正在写', null])
+  await type(write(), '又改了几个字'); await agentEdits({ prompt: 'Agent 第三版' })
+  await click(q('[data-video-theirs-use]')); await settle(1000)
+  expect([write().value, now.prompt]).toEqual(['Agent 第三版', 'Agent 第三版'])
+})
+const leave = async () => { await act(async () => { root.render(null) }); await settle() }
+const back = async () => { await act(async () => { root.render(React.createElement(Form, { key: ++nth, t: now })) }); await settle(400) }
+it('form:写到一半换走(换会话、关视图、放大),写的字照存', async () => {
+  await openForm(ticket({ prompt: '一开始' }))
+  await type(write(), '刚写了半句'); await leave()
+  expect(now.prompt).toBe('刚写了半句')
+})
+it('form:Agent 那版还没选就换走:两版都在,回来接着选,不替用户定', async () => {
+  await openForm(ticket({ prompt: '一开始' }))
+  await type(write(), '我正在写'); await agentEdits({ prompt: 'Agent 的一版', revised: ['prompt'] })
+  await leave()
+  expect(now.prompt).toBe('Agent 的一版')
+  await back()
+  expect([write().value, q('[data-video-theirs]')?.textContent?.includes('Agent 的一版')]).toEqual(['我正在写', true])
+})
+it('form:存不上(断网)时换走再回来,字还在;换走的工夫 Agent 改了,回来先问', async () => {
+  await openForm(ticket({ prompt: '一开始' }))
+  const answer = api.quoteVideoTicket.getMockImplementation()!
+  api.quoteVideoTicket.mockRejectedValue(Object.assign(new Error('offline'), { code: 'unreachable' }))
+  await type(write(), '断网时写的'); await settle(1000); await leave(); await back()
+  expect(write().value).toBe('断网时写的')
+  await leave(); await agentEdits({ prompt: 'Agent 改的' })
+  api.quoteVideoTicket.mockImplementation(answer); await back()
+  expect([write().value, q('[data-video-theirs]')?.textContent?.includes('Agent 改的'), now.prompt]).toEqual(['断网时写的', true, 'Agent 改的'])
+})
+it('form:停笔很久、早存上了,Agent 再改也先放在旁边;改回用户存过的旧版一样要问', async () => {
+  await openForm(ticket({ prompt: '' }))
+  await type(write(), '第一版'); await settle(1000)
+  await type(write(), '第二版'); await settle(5000)
+  await agentEdits({ prompt: '第一版' })
+  expect([write().value, q('[data-video-theirs]')?.textContent?.includes('第一版')]).toEqual(['第二版', true])
+  await click(q('[data-video-theirs-use]')); await settle(1000)
+  expect([write().value, now.prompt, film().disabled]).toEqual(['第一版', '第一版', false])
+  await agentEdits({ prompt: '第三版' })
+  expect([write().value, q('[data-video-theirs]')], '换成它那版以后,它再改就跟着换').toEqual(['第三版', null])
+})
+it('form:正在开拍时不能再写(写了也没处存);插件还在往上放首帧时不能拍', async () => {
+  await openForm(ticket())
+  let go = (): void => {}
+  const film0 = api.shootVideoTicket.getMockImplementation()!
+  api.shootVideoTicket.mockImplementation(async (...a: unknown[]) => { await new Promise<void>((r) => { go = r }); return film0(...a) })
+  await press(film()); await settle()
+  expect(write().disabled).toBe(true)
+  await act(async () => go()); await settle()
+  V.resetVideoTickets(); engine(ticket())
+  const held = (hold: boolean) => act(async () => { await V.refreshVideoTickets(S); root.render(React.createElement(VideoTicketCard, { key: 'held', ticket: V.videosOf(S).tickets[0], sessionId: S, form: true, hold })) })
+  await held(true); await settle(1000)
+  expect(film().disabled).toBe(true)
+  await held(false); await settle(1000)
+  expect(film().disabled).toBe(false)
+})
+it('问列表的工夫刚建的单子不当成删掉了', async () => {
+  engine(ticket())
+  let go = (): void => {}
+  api.listVideoTickets.mockImplementationOnce(async () => { await new Promise<void>((r) => { go = r }); return { tickets: [now], models, canShoot: true } })
+  const asked = V.refreshVideoTickets(S)
+  await settle()
+  V.takeTicket(ticket({ id: 'vt_ffffffffffffffffffff' }))
+  go(); await asked
+  expect(V.videosOf(S).tickets.map((x) => x.id)).toEqual([ID, 'vt_ffffffffffffffffffff'])
+  engine(ticket()); await V.refreshVideoTickets(S)
+  expect(V.videosOf(S).tickets, '再问一次还没有,就是真没有').toHaveLength(1)
+})
+it('form:连着存两次时,前一次的回包不当成 Agent 改的', async () => {
+  await openForm(ticket({ prompt: '' }))
+  const answer = api.quoteVideoTicket.getMockImplementation()!
+  const gates: Array<() => void> = []
+  api.quoteVideoTicket.mockImplementation(async (...a: unknown[]) => { await new Promise<void>((r) => gates.push(r)); return answer(...a) })
+  await type(write(), '第一'); await settle(700)
+  await type(write(), '第一第二'); await settle(700)
+  await act(async () => gates.shift()!()); await settle()
+  expect([write().value, q('[data-video-theirs]')]).toEqual(['第一第二', null])
+  await act(async () => gates.shift()!()); await settle()
+  expect([now.prompt, q('[data-video-theirs]')]).toEqual(['第一第二', null])
+})
+it('等着存的工夫参数被别处改了、预计没变:不拍,说一声', async () => {
+  estimate = () => weekly(15)
+  await openForm(ticket({ prompt: '旧的' }))
+  await type(write(), '新的')
+  const answer = api.quoteVideoTicket.getMockImplementation()!
+  api.quoteVideoTicket.mockImplementationOnce(async (...a: unknown[]) => { now = { ...now, params: { ...now.params, ratio: '9:16' } }; return answer(...a) })
+  await press(film()); await settle()
+  expect(api.shootVideoTicket).not.toHaveBeenCalled()
+  expect(q('[data-video-note]')?.textContent).toContain('刚被改过')
+})
+it('空白单子哪儿都不出卡;写了字或放了首帧才算', () => {
+  const at = (over: Partial<VideoTicket>) => V.pendingVideoCardsOf({ tickets: [ticket({ prompt: '', ...over })], models: [], canShoot: true, places: new Map() }).length
+  expect([at({}), at({ prompt: 'x' }), at({ frames: { first: { name: 'a.png', version: '1' } } })]).toEqual([0, 1, 1])
 })

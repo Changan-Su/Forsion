@@ -495,6 +495,8 @@ export const CLASSIFICATION = {
   // videoTickets.ts:视频单子。能不能改 / 开拍由引擎按来路再判一次(同账号的隧道 / 点对点可以,局域网与委托管理员只读)。
   'GET /agent/sessions/:id/video-tickets': [A, 'video cards of a session (read; own session only)'],
   'POST /agent/sessions/:id/video-tickets': [D, 'a plugin writes a video card in a chat of its own mode; plugin modes only run on this computer'],
+  'GET /agent/sessions/:id/pictures': [D, 'pictures drawn in a chat, for the plugin media API; plugin modes only run on this computer'],
+  'GET /agent/sessions/:id/pictures/:picture': [D, 'the bytes of one of them, for the plugin media API; plugin modes only run on this computer'],
   'GET /agent/video-models': [D, 'video models for the plugin media API; plugin modes only run on this computer'],
   'POST /agent/video-tickets/:id/quote': [A, 'change the settings of a video card and price it (the engine refuses LAN and delegated-admin callers)'],
   'POST /agent/video-tickets/:id/shoot': [A, 'the user presses the button on a video card; same account only, the engine refuses LAN and delegated-admin callers'],

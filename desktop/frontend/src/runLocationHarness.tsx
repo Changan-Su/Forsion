@@ -35,7 +35,7 @@ const units = params.has('solo') ? [] : [
   pickDirectory: async () => null,
 }
 setLocaleGlobal(params.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
 if (params.get('zoom')) document.documentElement.style.zoom = params.get('zoom')!
 
 void (async () => {

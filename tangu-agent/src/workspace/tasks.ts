@@ -976,9 +976,13 @@ async function runCommand(box: WorkspaceSandbox, input: CommandInput, stop: Abor
   return { code, stopped: !!reason, text: `${text}${text ? '\n\n' : ''}${reason ? `[Stopped: ${reason}]` : `[Exit code ${code ?? 'unknown'}]`}` };
 }
 
-/** Tree id of everything git would commit now, without touching the index of the copy. Empty when it cannot be told, which never matches a commit. */
+/**
+ * Tree id of everything git would commit now, without touching the index of the copy. Empty when it cannot be told, which never matches a commit.
+ * `cp -p` keeps the time of the index. Git compares files with it by size and whole seconds, and reads a file only when the index is not newer than
+ * that file: with a newer copy, an edit in the second of the last `git add` that keeps the size would be missed.
+ */
 async function workingTree(box: WorkspaceSandbox): Promise<string> {
   const index = q(path.join(box.scratch, 'tangu-index'));
-  const r = await runCommand(box, { command: `rm -f ${index}; cp .git/index ${index}; export GIT_INDEX_FILE=${index}; git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A && echo "tree $(git write-tree)"`, timeoutMs: 120_000 }, new AbortController().signal);
+  const r = await runCommand(box, { command: `rm -f ${index}; cp -p .git/index ${index}; export GIT_INDEX_FILE=${index}; git -c core.hooksPath=/dev/null -c core.fsmonitor=false add -A && echo "tree $(git write-tree)"`, timeoutMs: 120_000 }, new AbortController().signal);
   return /^tree ([0-9a-f]{40,64})$/m.exec(r.text)?.[1] ?? '';
 }
