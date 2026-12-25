@@ -15,6 +15,8 @@ const CASES = [
   ['bare', '给我画一张雨后城市街头的图。', 'picture', GUI], // names no kind of picture
   ['flow', '画一张用户从注册到付款的流程图。', 'card', GUI],
   ['explain', '画张图解释一下 TCP 三次握手。', 'card', GUI],
+  // Names no kind of diagram either, so it gets the same note as `bare`: the model has to tell the two apart.
+  ['figures', '画张图看看我这半年的开销：一月 3200，二月 4100，三月 2900，四月 5200，五月 3800，六月 4600。', 'card', GUI],
 ];
 const TRIES = 3;
 const CARDS = ['sketch', 'intelligent_ui'];
