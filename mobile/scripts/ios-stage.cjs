@@ -58,6 +58,8 @@ function runApi(req, res, body, headers) {
   }
   const approval = /\/agent\/runs\/[^/]+\/approvals\/([^/]+)$/.exec(url.pathname)?.[1]
   if (approval && req.method === 'POST') {
+    const seen = (type) => run.events.some((e) => e.type === type && e.payload.approvalId === approval)
+    if (!run.on || !seen('approval_request') || seen('approval_result')) { res.writeHead(410, headers); res.end('{}'); return true }
     const { action } = JSON.parse(body || '{}')
     console.log('answered:', approval, action)
     emit('approval_result', { approvalId: approval, action })

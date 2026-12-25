@@ -50,6 +50,8 @@ class LiveIslandPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
     private var stops: Date?
     /// Activity calls are asynchronous; one after the other, or an update could land after the end.
     private var last: Task<Void, Never>?
+    /// Counts drawings, so that one with a newer behind it in the queue is skipped.
+    private var drawing = 0
 
     override func load() {
         bridge?.notificationRouter.localNotificationHandler = self
@@ -99,13 +101,17 @@ class LiveIslandPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
         content.title = call.getString("title") ?? ""
         content.body = call.getString("text") ?? ""
         content.sound = .default
-        let id = Id.notice + [call.getString("tag") ?? "app", call.getString("key")].compactMap { $0 }.joined(separator: "\n")
+        let tag = call.getString("tag") ?? "app"
+        let id = "\(Id.notice)\(tag.count):\(tag)\(call.getString("key") ?? "")"
         DispatchQueue.main.async { [self] in
             guard !inFront else { return call.resolve(["posted": false]) }
             let center = UNUserNotificationCenter.current()
             center.getNotificationSettings { settings in
                 guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return call.resolve(["posted": false]) }
-                center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { call.resolve(["posted": $0 == nil]) }
+                DispatchQueue.main.async {
+                    guard !self.inFront else { return call.resolve(["posted": false]) }
+                    center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { call.resolve(["posted": $0 == nil]) }
+                }
             }
         }
     }
@@ -130,11 +136,13 @@ class LiveIslandPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
 
     private func draw(_ content: Content) {
         let next = ActivityContent(state: content, staleDate: stops ?? Date().addingTimeInterval(Self.current))
-        let mayStart = inFront && ActivityAuthorizationInfo().areActivitiesEnabled
-        enqueue {
+        drawing += 1
+        let mine = drawing
+        enqueue { [weak self] in
+            guard let (newest, inFront) = await MainActor.run(body: { self.map { ($0.drawing, $0.inFront) } }), mine == newest else { return }
             if let activity = Self.live() {
                 await activity.update(next)
-            } else if mayStart {
+            } else if inFront, ActivityAuthorizationInfo().areActivitiesEnabled {
                 do { _ = try Activity.request(attributes: RunActivityAttributes(), content: next) } catch { CAPLog.print("LiveIsland:", error.localizedDescription) }
             }
         }
@@ -193,8 +201,9 @@ class LiveIslandPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
             let notices = delivered.map(\.request.identifier).filter { $0.hasPrefix(Id.notice) }
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: notices)
         }
-        // Without a run this takes away a "done" that has now been seen.
-        if let shown { draw(shown.content) } else { clearActivities() }
+        // A "done" that has now been seen. A run is not drawn again from here: it may have ended while the app was stopped, and
+        // the page reports it once it has caught up.
+        if shown == nil { clearActivities() }
         keepRenewing()
     }
 
@@ -247,7 +256,10 @@ class LiveIslandPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerProtocol
         center.getNotificationSettings { settings in
             // With previews switched off the command is not on the notification, so it cannot be allowed there.
             if let ask { content.categoryIdentifier = ask.allow && settings.showPreviewsSetting != .never ? Id.allowDeny : Id.deny }
-            center.add(UNNotificationRequest(identifier: Id.run, content: content, trigger: nil))
+            DispatchQueue.main.async {
+                // Back in front in the meantime: the page shows it.
+                if !self.inFront { center.add(UNNotificationRequest(identifier: Id.run, content: content, trigger: nil)) }
+            }
         }
     }
 

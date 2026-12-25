@@ -52,6 +52,7 @@ registerMessages({
   'island.failed': { zh: '运行出错', en: 'Failed' },
   'island.stopped': { zh: '已停止', en: 'Stopped' },
   'island.stale': { zh: '打开 Forsion 查看', en: 'Open Forsion to view' },
+  'island.answerMissed': { zh: '没能从通知上作答，请在会话里处理。', en: 'Couldn’t answer from the notification. Please answer in the chat.' },
   'island.allow': { zh: '允许', en: 'Allow' },
   'island.deny': { zh: '拒绝', en: 'Deny' },
   'island.eventsChannel': { zh: '消息与提醒', en: 'Messages and reminders' },
@@ -119,7 +120,7 @@ function answer(e: ShadeAnswer): boolean {
 }
 
 /** iOS:按钮会把 App 打开,可能是冷启动,那一刻会话的消息还没读回来。先打开那个会话,消息到了再作答;
- *  半分钟内没等到对得上的那张审批就不答,用户已经在会话里,看得到审批卡。 */
+ *  半分钟内没等到对得上的那张审批就不答,提示用户在会话里处理:过了很久才补上的「允许」不是用户此刻的意思。 */
 const ANSWER_WAIT_MS = 30_000
 function answerInApp(e: ShadeAnswer): void {
   if (typeof e.sessionId !== 'string' || !e.sessionId) return
@@ -130,7 +131,7 @@ function answerInApp(e: ShadeAnswer): void {
     const off = useApp.subscribe((s, p) => {
       if (s.messagesBySession[sessionId] !== p.messagesBySession[sessionId] && answer(e)) stop()
     })
-    const giveUp = window.setTimeout(off, ANSWER_WAIT_MS)
+    const giveUp = window.setTimeout(() => { off(); useApp.getState().toast(translate('island.answerMissed'), true) }, ANSWER_WAIT_MS)
     const stop = (): void => { window.clearTimeout(giveUp); off() }
   })
 }

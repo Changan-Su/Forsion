@@ -77,7 +77,7 @@ open ios/App/App.xcodeproj        # 或 xcodebuild -scheme App;依赖走 Swift �
 
 实时活动和通知：
 
-- 退到后台约半分钟后 iOS 会停掉 App。停掉之后才出现的审批、提问和「已完成」都报不出来，要靠服务器推送（APNs），现在没有。实时活动到点改显示「打开 Forsion 查看」。
+- 退到后台后，iOS 给的时间用完（通常不到半分钟，没有保证）App 就停了。停掉之后才出现的审批、提问和「已完成」都报不出来，要靠服务器推送（APNs），现在没有。实时活动到点改显示「打开 Forsion 查看」。
 - 通知上的「允许 / 拒绝」会把 App 打开到那个会话再作答，认不认仍由页面的 `shadeAnswer` 判。
 - 通知权限在 agent 第一次开跑时问。
 - 台架：`npm run sim:ios` 起来后，访问同一端口的 `/stage/start`、`/stage/ask`、`/stage/done`、`/stage/fail`。
