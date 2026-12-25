@@ -54,6 +54,7 @@ export async function mediaModeLive({ run, api, cloud, images, model, cwd }) {
     'C D 没有顺手出视频卡': none.length === 0,
     '只用了模式点名的工具': [a, b, c, d].every((e) => e.toolCalls.every((t) => face.has(t))),
     '描述用的是用户的语言': /[\u4e00-\u9fff]{6}/.test(two[0]?.prompt || ''),
+    '图的描述也用用户的语言': [...argsOf(a, 'generate_image'), ...argsOf(c, 'generate_image'), ...argsOf(d, 'edit_image')].every((x) => /[\u4e00-\u9fff]{6}/.test(x.prompt || '')),
     '回话都短': [a, b, c, d].every((e) => (e.content || '').length < 200),
     '云端没收到开拍': cloud.posts.length === 0,
   };
