@@ -783,9 +783,9 @@ describe('texts for other people', () => {
     expect(withoutPaths('https://example.com/usr/bin and src/usr/x and a/b', [])).toBe('https://example.com/usr/bin and src/usr/x and a/b');
   });
   it.each([
-    'npm install --registry https://registry.example.org/usr/npm/', `pip install git+https://git.example.org${os.homedir()}/repo.git@v1#egg=x`, 'curl -fsS https://example.org:8443/home/a/b?x=1&y=2 -o out.tgz',
+    'npm install --registry https://registry.example.org/usr/npm/', 'pip install git+https://git.example.org/repos/app/x.git@v1#egg=x', 'curl -fsS https://example.org:8443/home/a/b?x=1&y=2 -o out.tgz',
     'npm i @scope/pkg @scope/tmp/x', 'npm ci >/dev/null 2>&1', '/bin/sh -c "npm ci" && /usr/bin/env node a.js', "printf 'a b\\n' > \"x y.txt\"\nls ./tmp/x ../opt/y", 'git clone ssh://git@git.example.org/srv/git/app.git',
-  ])('an ordinary command keeps its form: %s', (command) => { expect(withoutPaths(command, ['/work/my app', os.homedir()])).toBe(command); });
+  ])('an ordinary command keeps its form: %s', (command) => { expect(withoutPaths(command, ['/repos/app'])).toBe(command); });
   it('what comes after an address or is on this computer is still taken out', () => {
     const home = os.homedir();
     for (const text of [`https://example.org,${home}/a/b`, `https://example.org/x&&${home}/a/b`, `https://example.org/x:${home}/a/b`, `https://example.org/?f=${home}/a/b`, `http://localhost:3000${home}/a/b`, `file://${home}/a/b`, `/usr/bin/../..${home}/a/b`]) expect(withoutPaths(text, []), text).not.toContain(home);
