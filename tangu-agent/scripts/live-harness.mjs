@@ -3996,6 +3996,8 @@ try {
       await api(`/agent/sessions/${session.id}`, { method: 'PATCH', body: JSON.stringify({ title, title_source: 'user' }) });
     } };
     const make = async () => ({ ...(await api('/agent/store/picks/refresh', { method: 'POST' })), ...(await api('/agent/store/picks')) });
+    // 同一次运行里别的场景也留下起过标题的对话:移出 30 天窗口,否则「只有零碎问题」不成立
+    db((d) => { d.prepare("UPDATE chat_sessions SET updated_at = datetime('now', '-60 day')").run(); d.prepare('DELETE FROM store_needs').run(); });
     // 只有零碎的一次性问题:不该凑数
     await titled(['一句英文怎么说', '鸡蛋煮几分钟', '两个日期差几天', '奶茶店名字', '生日祝福']);
     const thin = await make();
