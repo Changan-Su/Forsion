@@ -149,10 +149,11 @@ function schedule(): void {
   timer = window.setTimeout(flush, Math.max(0, 1000 - (Date.now() - lastFlush)))
 }
 
-/** 等单列壳把上次的布局还原完再开会话:早开的话,壳见主区已有 leaf 就跳过还原,用户上次的标签全丢。 */
+/** 等单列壳把上次的布局还原完再开会话:早开的话,壳见主区已有 leaf 就跳过还原,用户上次的标签全丢。
+ *  标签一摆上,壳还要在同一段代码里落到列表层(landOnEntry),所以推到它之后:当场打开的会话会被列表盖住。 */
 export function whenShellReady(fn: () => void): void {
   if (useWorkspace.getState().mainTabs.length) { fn(); return }
-  const off = useWorkspace.subscribe((s) => { if (s.mainTabs.length) { off(); fn() } })
+  const off = useWorkspace.subscribe((s) => { if (s.mainTabs.length) { off(); window.setTimeout(fn, 0) } })
 }
 
 let installed = false
