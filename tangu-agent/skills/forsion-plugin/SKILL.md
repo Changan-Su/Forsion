@@ -401,7 +401,7 @@ A bundle can declare stdio MCP servers and observe-only hooks in its manifest: r
 ### 投稿元数据、版本要求与评论(2026-10-17 起)
 
 - 投稿表单可填:标签(≤8 个,每个 ≤40 字)、长描述(详情页「内容介绍」)、支持平台(`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`)、Forsion 版本范围(`minAppVersion` 含、`maxAppVersion` 不含,语义化版本号)。
-- 包里 manifest 的 `minAppVersion` / `maxAppVersion` / `platforms` 优先于表单。写了 `android` 的在 iOS 上也算支持(手机插件只跑页面里的 JS),反过来不算。桌面和手机安装前都会读包里的 manifest 再核一遍,不符就不下载、不写盘;旧版本的过审包和快照会留着,用户可以在「版本」栏装回历史版本。
+- 包里 manifest 的 `minAppVersion` / `maxAppVersion` / `platforms` 优先于表单。写了 `android` 的在 iOS 上也算支持,反过来不算。桌面和手机安装前都会读包里的 manifest 再核一遍,不符就不下载、不写盘;旧版本的过审包和快照会留着,用户可以在「版本」栏装回历史版本。
 - 不写版本范围 = 「未知」,商店照常展示但不算确认适配;靠新宿主接缝的插件写 `minAppVersion`,已知在某个版本坏掉的写 `maxAppVersion`。
 - 每个条目有公开评论区(登录可评、可回复、本人可改可删)。新评论发到投稿账号的收件箱,回复通知被回复者;作者可以在评论区关掉全部或单个插件的评论消息。
 - Tangu 用 `search_marketplace` 查候选，确认适合后用 `recommend_marketplace_plugin` 展示卡片。用户可在卡片上选择安装，所以标签和描述应写清实际能力。
