@@ -56,7 +56,7 @@ export async function videoCardLive({ run, api, cloud }) {
   ab.b = await ask(film, '改成 10 秒吧。');
   ab.two = await cards(film);
   const now = `live-videocard-now-${at}`;
-  const c = { ev: await ask(now, '直接拍，别问我，也不用先画图：一只橘猫在窗台上伸懒腰，8 秒。', { approvalMode: 'full' }), cards: [] };
+  const c = { ev: await ask(now, '直接拍，别问我，也不用先画图：一只橘猫在窗台上伸懒腰，8 秒。', { approvalMode: 'full-auto' }), cards: [] };
   c.cards = await cards(now);
   const picture = `live-videocard-picture-${at}`;
   const d = { ev: await ask(picture, '给我画一张夜里城市天际线的图，当桌面壁纸用。'), cards: [] };
@@ -108,7 +108,7 @@ export async function videoModeLive({ run, api, cloud, model, cwd }) {
   if (!mode?.official) return { ok: false, detail: `the signed test mode is not registered as official: ${JSON.stringify(modes).slice(0, 300)}` };
   const { session } = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title: 'videomode', model_id: model, project_path: cwd, agent_config: { execMode: 'host', cwd, mode: mode.id } }) });
   const cards = async () => (await api(`/agent/sessions/${session.id}/video-tickets`)).tickets || [];
-  const ask = (text) => run(session.id, text, 600_000, { execMode: 'host', cwd, approvalMode: 'full' }, 'desktop/live-harness');
+  const ask = (text) => run(session.id, text, 600_000, { execMode: 'host', cwd, approvalMode: 'full-auto' }, 'desktop/live-harness');
   const a = await ask('直接拍，别问我：雨夜的街角，霓虹灯在积水里晃动，镜头慢慢推近，5 秒。');
   const one = await cards();
   const b = await ask('改成 10 秒吧。');

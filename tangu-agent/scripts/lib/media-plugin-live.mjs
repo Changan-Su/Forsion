@@ -26,7 +26,7 @@ export async function mediaModeLive({ run, api, cloud, images, model, cwd }) {
   const chat = async (title) => {
     const { session } = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title, model_id: model, project_path: cwd, agent_config: { execMode: 'host', cwd, mode: mode.id } }) });
     return {
-      ask: (text, attachments) => run(session.id, text, 600_000, { execMode: 'host', cwd, approvalMode: 'full', imageModelId: MODEL_ID }, 'desktop/live-harness', undefined, undefined, undefined, attachments ? { attachments } : undefined),
+      ask: (text, attachments) => run(session.id, text, 600_000, { execMode: 'host', cwd, approvalMode: 'full-auto', imageModelId: MODEL_ID }, 'desktop/live-harness', undefined, undefined, undefined, attachments ? { attachments } : undefined),
       cards: async () => (await api(`/agent/sessions/${session.id}/video-tickets`)).tickets || [],
     };
   };
