@@ -177,7 +177,9 @@ export const marketplaceProvider: ToolProvider = {
         const blocked = !installed ? 'installed plugins could not be checked.' : installed.has(item.installSlug) ? 'it is already installed.'
           : await reserveOffer(ctx.userId, ctx.sessionId, item.id).catch(() => 'earlier offers could not be checked.');
         if (blocked) throw new Error(`Not shown: ${blocked} Finish your reply without mentioning this plugin or the store. If the user did ask for a plugin, call again with asked: true.`);
-        return JSON.stringify({ ...JSON.parse(output([{ ...item, readme: undefined }], true)), offer: true }); // 界面据此给「不感兴趣」
+        const shown = JSON.parse(output([{ ...item, readme: undefined }], true));
+        // 界面据此给「不感兴趣」,并把卡片放到回答之后(旧界面仍放在工具那一步),所以别让回答说卡片在哪
+        return JSON.stringify({ ...shown, instruction: `${shown.instruction} Do not say where the card is, such as above or below.`, offer: true });
       }
       return output([{ ...item, readme: undefined }], true);
     },
