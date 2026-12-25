@@ -2,7 +2,7 @@
  * 删除库内笔记 / 文件 / 文件夹的那几步(原在 amadeusViews.tsx,LCL 对象层第一期搬出来,好让对象动作 note.delete 与
  * 树上的 swipe / 文件夹菜单共用同一份)。逻辑原样搬,只多了 `confirmed`:执行层已经问过一次就别再问。
  */
-import { isNotebookPath, notebookName } from '@amadeus-shared/notebook'
+import { isNotebookPath, notebookName, notebookOfPage } from '@amadeus-shared/notebook'
 import { usePageStore, trashVaultFiles } from '@amadeus/store/pageStore'
 import { amadeus } from '@amadeus/api'
 import { askDeleteAssets, deleteAssetsPref } from '@amadeus/components/askDeleteAssets'
@@ -28,7 +28,8 @@ export const canTrash = (): boolean => !!amadeus.trashEntry
 /** 删除确认文案:笔记带 .fd 子文件时点明「N 个子文件一并删除」(级联在 pageStore.deletePage)。 */
 export function deleteNoteMsg(p: string): string {
   const fd = fdDirOf(p)
-  const n = [...ps().pages, ...ps().files].filter((x) => x.startsWith(`${fd}/`)).length
+  const inside = [...ps().pages, ...ps().files].filter((x) => x.startsWith(`${fd}/`))
+  const n = isNotebookPath(p) ? inside.filter((x) => notebookOfPage(x)).length : inside.length
   return n > 0
     ? translate(isNotebookPath(p) ? 'amxv.confirm.deleteNotebook' : 'amxv.confirm.deleteNoteWithChildren', { name: isNotebookPath(p) ? notebookName(p) : baseName(p), n })
     : translate('amxv.confirm.deleteNote', { name: baseName(p) })

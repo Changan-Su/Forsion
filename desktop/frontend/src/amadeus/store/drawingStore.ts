@@ -387,6 +387,25 @@ function scheduleFlush(ref: string): void {
   saveTimers.set(ref, setTimeout(() => { void useDrawStore.getState().flush(ref) }, SAVE_DELAY))
 }
 
+/** flush 之后还有没写进盘的改动(盘写不了、文件被占着)。 */
+export function drawingUnsaved(ref: string): boolean {
+  ref = identityOf(ref)
+  captureInk(ref)
+  return pendingScene.has(ref) || pendingSettings.has(ref)
+}
+
+const holds = new Map<string, number>()
+/** 有画布挂着这份文件。画布从挂上到注册 applier 之间要等引擎装好,这段时间 release 也不能把它放掉。返回松手。 */
+export function holdDrawing(ref: string): () => void {
+  ref = identityOf(ref)
+  holds.set(ref, (holds.get(ref) ?? 0) + 1)
+  return () => {
+    const left = (holds.get(ref) ?? 1) - 1
+    if (left) holds.set(ref, left)
+    else holds.delete(ref)
+  }
+}
+
 export const useDrawStore = create<DrawStoreState>((set, get) => ({
   entries: {},
   gen: generation,
@@ -487,7 +506,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     const e = get().entries[path]
     if (!e || e.status === 'loading') return
     const ref = e.identity ?? path
-    if (appliers.has(ref) || inkDrafts.has(ref) || pendingScene.has(ref) || pendingSettings.has(ref) || saveTimers.has(ref) || writeChain.has(path)) return
+    if (holds.has(ref) || appliers.has(ref) || inkDrafts.has(ref) || pendingScene.has(ref) || pendingSettings.has(ref) || saveTimers.has(ref) || writeChain.has(path)) return
     const keys = Object.entries(get().entries).filter(([, x]) => x === e).map(([key]) => key)
     if (keys.some((key) => key !== path && key !== ref)) return
     sceneRevisions.delete(ref)

@@ -19,6 +19,7 @@ vi.mock('./pageStore', () => {
   }
 })
 
+let usePageStore: { getState(): { vaultRoot: string } }
 const setup = async () => {
   vi.resetModules()
   h.disk.clear(); h.log.length = 0; h.external.length = 0; h.gone.length = 0; h.fail = null; h.before = null
@@ -27,8 +28,9 @@ const setup = async () => {
   vi.stubGlobal('window', { addEventListener: () => {}, amadeus: {
     onExternalChange: (f: (p: string) => void) => { h.external.push(f); return () => {} },
     readTextFile: async (p: string) => { if (h.fail?.('read', p)) throw new Error('EIO'); return h.disk.get(p) ?? null },
-    writeTextFile: async (p: string, text: string, o: { create?: boolean; base?: string } = {}) => {
+    writeTextFile: async (p: string, text: string, o: { create?: boolean; base?: string; expectedRoot?: string } = {}) => {
       h.before?.()
+      if (o.expectedRoot !== undefined && o.expectedRoot !== usePageStore.getState().vaultRoot) throw new Error('Vault changed')
       if (h.fail?.('write', p)) throw new Error('ENOSPC')
       const cur = h.disk.get(p)
       if (o.create && cur !== undefined) return { ok: false, current: cur }
@@ -38,8 +40,10 @@ const setup = async () => {
       return { ok: true }
     },
     readDrawing: async (p: string) => (h.disk.has(p) ? { status: 'ok', path: p, source: h.disk.get(p) } : { status: 'missing' }),
-    writeDrawing: async (p: string, text: string, base: string) => { if (textFingerprint(h.disk.get(p)!) !== base) return { ok: false, current: h.disk.get(p) }; h.disk.set(p, text); return { ok: true } },
+    writeDrawing: async (p: string, text: string, base: string) => { if (h.fail?.('ink', p)) throw new Error('ENOSPC'); if (textFingerprint(h.disk.get(p)!) !== base) return { ok: false, current: h.disk.get(p) }; h.disk.set(p, text); return { ok: true } },
   } })
+  usePageStore = (await import('./pageStore')).usePageStore as unknown as typeof usePageStore
+  usePageStore.getState().vaultRoot = '/vault'
   const m = await import('./notebookStore')
   const draw = (await import('./drawingStore')).useDrawStore
   expect(await m.createNotebookFiles(PATH, PAPER)).toBe('ok')
@@ -130,6 +134,57 @@ it('deleting saves a stroke that was still waiting, so undo brings it back', asy
   const undo = await s.removePages(PATH, [two])
   await undo!()
   expect(h.disk.get(page)).toContain('"late"')
+})
+
+it('a page whose last strokes cannot be saved is neither deleted nor copied', async () => {
+  const two = (await s.addPage(PATH, PAPER))!
+  const page = `${DIR}/${two}`
+  await s.draw.getState().load(page, page)
+  s.draw.getState().save(page, JSON.stringify({ elements: [{ id: 'late', version: 1, versionNonce: 1 }], files: {} }))
+  h.fail = (op) => op === 'ink'
+  expect(await s.removePages(PATH, [two])).toBeNull()
+  expect(await s.duplicatePage(PATH, two)).toBeNull()
+  expect(s.pages()).toHaveLength(2)
+  expect(h.disk.has(page)).toBe(true)
+  h.fail = null
+  expect(await s.duplicatePage(PATH, two)).not.toBeNull()
+  expect(h.disk.get(page)).toContain('"late"')
+})
+
+it('a stroke written while the page is on its way out survives an undo', async () => {
+  const two = (await s.addPage(PATH, PAPER))!
+  const page = `${DIR}/${two}`
+  await s.draw.getState().load(page, page)
+  h.before = () => {
+    h.before = null
+    s.draw.getState().save(page, JSON.stringify({ elements: [{ id: 'last', version: 1, versionNonce: 1 }], files: {} }))
+  }
+  const undo = await s.removePages(PATH, [two])
+  await undo!()
+  expect(h.disk.get(page)).toContain('"last"')
+})
+
+it('switching vaults halfway through adding a page writes nothing into the new vault', async () => {
+  const was = h.disk.get(PATH)!
+  h.before = () => { h.before = null; usePageStore.getState().vaultRoot = '/other' }
+  expect(await s.addPage(PATH, PAPER)).toBeNull()
+  h.before = () => { if (h.log.at(-1)?.includes('.fd/')) usePageStore.getState().vaultRoot = '/other' }
+  usePageStore.getState().vaultRoot = '/vault'
+  h.log.length = 0
+  expect(await s.addPage(PATH, PAPER)).toBeNull()
+  expect(h.log).toHaveLength(1)
+  expect(h.disk.get(PATH)).toBe(was)
+})
+
+it('takes in a loose page on this notebook\'s paper, but not one it cannot read', async () => {
+  const [one] = s.pages()
+  const loose = `${DIR}/loose000.excalidraw.md`
+  h.disk.set(loose, s.pageText({ paper: null }))
+  expect(await s.takeInPage(PATH, 'gone0000.excalidraw.md')).toBe(false)
+  expect(s.pages()).toEqual([one])
+  expect(await s.takeInPage(PATH, 'loose000.excalidraw.md')).toBe(true)
+  expect(s.pages()).toEqual([one, 'loose000.excalidraw.md'])
+  expect(readBoard(h.disk.get(loose)!)).toMatchObject({ paper: 'A4' })
 })
 
 it('the last page stays', async () => {

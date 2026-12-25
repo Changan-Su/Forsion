@@ -11,7 +11,7 @@ import { DEFAULT_BOARD, readBoard, writeBoard, type BoardSettings } from '@amade
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { amadeus } from '../api'
 import { fileViewKey, readFileView, writeFileView } from '../lib/fileViewMemory'
-import { useDrawStore } from './drawingStore'
+import { drawingUnsaved, useDrawStore } from './drawingStore'
 import { onNotePathGone, trashVaultFiles, usePageStore } from './pageStore'
 
 export interface Notebook {
@@ -79,10 +79,10 @@ function inOrder<T>(path: string, job: () => Promise<T>): Promise<T> {
   return run
 }
 
-/** 改目录。false = 没写成(读不出、文件没了、换了库、一直被别处抢先),盘上原样。 */
-export function editDirectory(path: string, edit: NotebookEdit): Promise<boolean> {
+/** 改目录。false = 没写成(读不出、文件没了、换了库、一直被别处抢先),盘上原样。
+ *  `at` = 这件事开始时的库:前面还有别的步骤时由调用方在第一步之前取,中途换了库就停,不写进新库里同名的本子。 */
+export function editDirectory(path: string, edit: NotebookEdit, at = root()): Promise<boolean> {
   path = slash(path)
-  const at = root()
   return inOrder(path, async () => {
     for (let attempt = 0; at && attempt < 5; attempt++) {
       if (root() !== at) return false
@@ -106,11 +106,11 @@ const paperOf = (s: PagePaper): PagePaper => ({ paper: s.paper, landscape: s.lan
 export const pageText = (paper: PagePaper): string => writeBoard(blankDrawing(BLANK_SCENE_JSON), { ...DEFAULT_BOARD, ...paper })
 
 /** 写一个新的页文件,返回文件名。名字撞上就换一个。 */
-async function writePage(path: string, text: string, taken: readonly string[]): Promise<string | null> {
+async function writePage(path: string, text: string, taken: readonly string[], at: string): Promise<string | null> {
   const used = [...taken]
   for (let i = 0; i < 4; i++) {
     const file = newPageFile(used)
-    const r = await amadeus.writeTextFile(notebookPagePath(path, file), text, { create: true }).catch(() => null)
+    const r = await amadeus.writeTextFile(notebookPagePath(path, file), text, { create: true, expectedRoot: at }).catch(() => null)
     if (r === null) return null
     if (!r || r.ok) return file
     used.push(file)
@@ -118,47 +118,59 @@ async function writePage(path: string, text: string, taken: readonly string[]): 
   return null
 }
 
-async function insertText(path: string, text: string, after: string | null | undefined): Promise<string | null> {
+async function insertText(path: string, text: string, after: string | null | undefined, at = root()): Promise<string | null> {
   path = slash(path)
   const book = useNotebooks.getState().books[path]
-  if (book?.status !== 'ok') return null
-  const file = await writePage(path, text, book.pages)
-  if (!file || !(await editDirectory(path, { op: 'insert', files: [file], after }))) return null
-  void usePageStore.getState().refreshStructure()
-  return file
+  if (book?.status !== 'ok' || !at || root() !== at) return null
+  const file = await writePage(path, text, book.pages, at)
+  if (!file) return null
+  const listed = await editDirectory(path, { op: 'insert', files: [file], after }, at)
+  void usePageStore.getState().refreshStructure() // 目录没写成时,这一页要能在「没排进来」里看见
+  return listed ? file : null
+}
+
+/** 把这几页还没存的笔迹写下去。返回没写成的那些。 */
+async function flushPages(path: string, files: readonly string[]): Promise<string[]> {
+  const pages = files.map((f) => [f, notebookPagePath(path, f)] as const)
+  await Promise.all(pages.map(([, page]) => useDrawStore.getState().flush(page).catch(() => {})))
+  return pages.filter(([, page]) => drawingUnsaved(page)).map(([f]) => f)
 }
 
 /** 加一张空白页。after:跟在哪一页后面,null = 最前面,不给 = 最后面。返回文件名;没加成 = null。 */
 export const addPage = (path: string, paper: PagePaper, after?: string | null): Promise<string | null> => insertText(path, pageText(paperOf(paper)), after)
 
-/** 复制一页,放在它后面。先把还没存的笔迹写下去。 */
+/** 复制一页,放在它后面。先把还没存的笔迹写下去;写不下去就不复制,免得副本少几笔还看不出来。 */
 export async function duplicatePage(path: string, file: string): Promise<string | null> {
-  const from = notebookPagePath(slash(path), file)
-  await useDrawStore.getState().flush(from).catch(() => {})
-  const text = await amadeus.readTextFile(from).catch(() => null)
-  return text === null ? null : insertText(path, text, file)
+  const at = root()
+  if ((await flushPages(slash(path), [file])).length) return null
+  const text = await amadeus.readTextFile(notebookPagePath(slash(path), file)).catch(() => null)
+  return text === null ? null : insertText(path, text, file, at)
 }
 
 /** 删页(本子里至少留一页)。返回撤销:把那几页原样放回原来的位置;null = 没删成。 */
 export async function removePages(path: string, files: readonly string[]): Promise<null | (() => Promise<boolean>)> {
   path = slash(path)
+  const at = root()
   const pages = useNotebooks.getState().books[path]?.pages ?? []
   const gone = pages.filter((f) => files.includes(f))
   if (!gone.length || gone.length >= pages.length) return null
-  await Promise.all(gone.map((f) => useDrawStore.getState().flush(notebookPagePath(path, f)).catch(() => {})))
+  if ((await flushPages(path, gone)).length) return null
+  if (!(await editDirectory(path, { op: 'remove', files: gone }, at))) return null
+  // 出了目录,画布才换走,换走之前可能又写了几笔:再存一次,撤销用的底稿以这时盘上的为准。这一次没存成的页留在文件夹里,不进回收站
+  const stuck = await flushPages(path, gone)
   const kept = await Promise.all(gone.map((f) => amadeus.readTextFile(notebookPagePath(path, f)).catch(() => null)))
-  if (!(await editDirectory(path, { op: 'remove', files: gone }))) return null
-  await trashVaultFiles(gone.map((f) => notebookPagePath(path, f)))
+  if (root() !== at) return null
+  await trashVaultFiles(gone.filter((f) => !stuck.includes(f)).map((f) => notebookPagePath(path, f)))
   void usePageStore.getState().refreshStructure()
   return async () => {
     let ok = true
     for (const [i, file] of gone.entries()) {
       const text = kept[i]
-      const back = text === null ? null : await amadeus.writeTextFile(notebookPagePath(path, file), text, { create: true }).catch(() => null)
+      const back = text === null || !at ? null : await amadeus.writeTextFile(notebookPagePath(path, file), text, { create: true, expectedRoot: at }).catch(() => null)
       // 名字还占着 = 页文件没删掉,内容还在盘上,排回去就行
       if (back === null) { ok = false; continue }
       const before = pages.slice(0, pages.indexOf(file)).reverse().find((f) => (useNotebooks.getState().books[path]?.pages ?? []).includes(f)) ?? null
-      ok = (await editDirectory(path, { op: 'insert', files: [file], after: before })) && ok
+      ok = (await editDirectory(path, { op: 'insert', files: [file], after: before }, at)) && ok
     }
     void usePageStore.getState().refreshStructure()
     return ok
@@ -193,14 +205,16 @@ export async function setPagePaper(path: string, files: readonly string[], paper
   return async () => { for (const [file, old] of before) await setPagePaper(path, [file], old) }
 }
 
-/** 把文件夹里没排的一页放到最后。它要是没有纸(原来是无限白板),先给它配上这本的纸。 */
+/** 把文件夹里没排的一页放到最后。读不出的不放;它要是没有纸(原来是无限白板),放进去以后配上这本的纸。 */
 export async function takeInPage(path: string, file: string): Promise<boolean> {
   path = slash(path)
+  const at = root()
   const last = useNotebooks.getState().books[path]?.pages.at(-1)
   const own = await paperOfPage(path, file)
-  const like = own && !own.paper && last ? await paperOfPage(path, last) : null
+  if (!own || !(await editDirectory(path, { op: 'insert', files: [file] }, at))) return false
+  const like = !own.paper && last ? await paperOfPage(path, last) : null
   if (like?.paper) await setPagePaper(path, [file], { paper: like.paper, landscape: like.landscape })
-  return editDirectory(path, { op: 'insert', files: [file] })
+  return true
 }
 
 /** 页文件夹里有、目录里没排的页。 */
@@ -212,12 +226,14 @@ export const looseIn = (path: string, files: readonly string[]): string[] => {
 /** 新建一本:先写第一页,再写目录。名字被占 → 'exists'。 */
 export async function createNotebookFiles(path: string, paper: PagePaper): Promise<'ok' | 'exists' | 'failed'> {
   path = slash(path)
+  const at = root()
+  if (!at) return 'failed'
   if ((await amadeus.readTextFile(path).catch(() => null)) !== null) return 'exists'
-  const file = await writePage(path, pageText(paperOf(paper)), [])
+  const file = await writePage(path, pageText(paperOf(paper)), [], at)
   if (!file) return 'failed'
-  const r = await amadeus.writeTextFile(path, newNotebookText([file]), { create: true }).catch(() => null)
+  const r = await amadeus.writeTextFile(path, newNotebookText([file]), { create: true, expectedRoot: at }).catch(() => null)
   if (r === null || (r && !r.ok)) {
-    await trashVaultFiles([notebookPagePath(path, file)])
+    if (root() === at) await trashVaultFiles([notebookPagePath(path, file)])
     return r === null ? 'failed' : 'exists'
   }
   publish(path, [file])

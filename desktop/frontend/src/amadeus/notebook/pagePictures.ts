@@ -1,7 +1,7 @@
 /** 笔记本一页的图:翻页时滑进来的邻页(只有笔迹,纸由画布画)和总览的缩略图(连纸带线)。只在内存里,关掉窗口就没了。
  *
  *  - 图跟着内容走:页在 drawingStore 里就看它的场景和纸换没换;不在就读一次文件,外面改过它再读。
- *  - 画图占主线程(几百笔的一页要一百多毫秒),所以排队一张张画,并且只在没人按着、没人滚动的空当里画。 */
+ *  - 画图占主线程,所以排队一张张画,并且只在没人按着、没人滚动的空当里画。 */
 import { useEffect, useReducer } from 'react'
 import { create } from 'zustand'
 import { parseDrawing } from '@amadeus-shared/excalidraw/format'

@@ -100,10 +100,12 @@ export function NotebookPages({ path, shell, onOverview }: { path: string; shell
 
   const open = useCallback(async (file: string, view: BookView): Promise<boolean> => {
     const page = notebookPagePath(path, file)
+    const from = useNotebooks.getState().at[path]
     // 画布等 8 秒没等到就自己滑回去:比它早一点放弃,免得它滑回去之后又翻过来
     const slow = Symbol()
     const got = await Promise.race([useDrawStore.getState().load(page, page), new Promise((resolve) => setTimeout(() => resolve(slow), 7000))])
-    if (got === slow) return false
+    // 等的时候已经从总览或链接去了别的页:不再把人拉回来
+    if (got === slow || useNotebooks.getState().at[path] !== from) return false
     arriving.current = { file, view }
     useNotebooks.getState().goTo(path, file)
     return true

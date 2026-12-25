@@ -301,6 +301,11 @@ describe('release:把翻远了的页从内存里放掉', () => {
   it('还开着、或有笔记嵌着它时不放', async () => {
     const store = await freshStore()
     await store.getState().load(REF, REF)
+    const [one, two] = [mod.holdDrawing(REF), mod.holdDrawing(REF)] // 两块画布都挂着,引擎还没装好
+    one()
+    store.getState().release(REF)
+    expect(store.getState().entries[REF]).toBeTruthy()
+    two()
     const off = mod.registerDrawingApplier(REF, () => {})
     store.getState().release(REF)
     expect(store.getState().entries[REF]).toBeTruthy()

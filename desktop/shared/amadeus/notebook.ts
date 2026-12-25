@@ -60,7 +60,7 @@ function pageOfLine(line: string): string | null {
 
 function hasKey(text: string): boolean {
   const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)
-  return !!fm && new RegExp(`^${KEY}\\s*:`, 'm').test(fm[1])
+  return !!fm && new RegExp(`^${KEY}\\s*:\\s*1\\s*$`, 'm').test(fm[1])
 }
 
 const eolOf = (text: string): string => (text.includes('\r\n') ? '\r\n' : '\n')

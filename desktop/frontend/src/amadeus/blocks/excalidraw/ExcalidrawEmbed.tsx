@@ -4,7 +4,7 @@ import { fileReferenceKey } from '../../store/fileIdentity'
  *  —— 格式细节见 shared/amadeus/excalidraw/format。 */
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { lazyRetry } from '../../../lazyRetry'
-import { useDrawStore, registerDrawingApplier } from '../../store/drawingStore'
+import { holdDrawing, useDrawStore, registerDrawingApplier } from '../../store/drawingStore'
 import { useVisualTheme as useTheme } from '../../../stores/themeStore'
 import { registerMessages, useI18n } from '../../../i18n'
 import { amadeus } from '../../api'
@@ -123,8 +123,12 @@ function Board({ target, settings: saved, context, generation, readOnly = false,
   const [viewport] = useState(() => (book ? book.view : rememberViewport ? readFileView('drawing', memoryKey) : null))
   // 卸载即冲刷:防抖里的最后一笔立即落盘,scene 种子随之推进,下次挂载才拿得到最新内容。
   // 只读(分享页)一笔都没写过,不冲刷也不接任何写回调 —— 桥的 writeDrawing 本就会拒,这里在源头就不发。
-  useEffect(() => () => {
-    if (!readOnly && useDrawStore.getState().gen === generation) void useDrawStore.getState().flush(target)
+  useEffect(() => {
+    const letGo = holdDrawing(target)
+    return () => {
+      letGo()
+      if (!readOnly && useDrawStore.getState().gen === generation) void useDrawStore.getState().flush(target)
+    }
   }, [target, generation, readOnly])
   const mode = useTheme((s) => s.mode) // 注意:themeStore 的 lang 是**设计语言**(lovable/echo…),不是界面语言
   const { locale, t } = useI18n()

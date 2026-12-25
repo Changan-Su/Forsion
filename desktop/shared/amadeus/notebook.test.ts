@@ -31,7 +31,7 @@ describe('reading', () => {
     expect(ids(text)).toBe('a1 b2')
   })
   it('is unknown, not empty, without the key', () => {
-    for (const text of ['', '![[a1.excalidraw.md]]', '---\ntitle: x\n---\n![[a1.excalidraw.md]]', 'forsion-notebook: 1']) {
+    for (const text of ['', '![[a1.excalidraw.md]]', '---\ntitle: x\n---\n![[a1.excalidraw.md]]', '---\nforsion-notebook: false\n---\n![[a1.excalidraw.md]]', '---\nforsion-notebook: 2\n---\n![[a1.excalidraw.md]]', 'forsion-notebook: 1']) {
       expect(readNotebook(text)).toBeNull()
       expect(editNotebook(text, { op: 'insert', files: [f('n')] })).toBeNull()
       expect(withPages(text, [])).toBeNull()
