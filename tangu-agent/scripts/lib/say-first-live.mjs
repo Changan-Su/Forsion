@@ -63,10 +63,10 @@ export function judgeSayFirst({ content, toolOffsets }, leg, workDone) {
   return { said, spoke, lines, calls: offs.length, rounds, fails, ok: fails.length === 0 };
 }
 
-/** 每条命令带没带给人看的说明(run_bash 的 description),以及整次运行的用量。只记录,不参与判定。 */
+/** 每条命令带没带给人看的说明(run_bash 的 user_note),以及整次运行的用量。只记录,不参与判定。 */
 export function costOf(ev) {
   const sum = (k) => (ev.usages || []).reduce((a, u) => a + (Number(u[k]) || 0), 0);
-  const commands = (ev.toolArgs || []).filter((a) => a.name === 'run_bash').map((a) => { try { const v = JSON.parse(a.args); return { note: v.description || '', command: String(v.command || '').slice(0, 160) }; } catch { return { note: '', command: '(参数不完整)' }; } });
+  const commands = (ev.toolArgs || []).filter((a) => a.name === 'run_bash').map((a) => { try { const v = JSON.parse(a.args); return { note: v.user_note || '', command: String(v.command || '').slice(0, 160) }; } catch { return { note: '', command: '(参数不完整)' }; } });
   return { requests: ev.usages?.length || 0, prompt: sum('prompt'), cached: sum('cached'), completion: sum('completion'), commands };
 }
 
@@ -110,7 +110,7 @@ export async function sayFirstLive({ run, OUT, tokensOf, ttft, rounds = 5 }) {
 
 /** --selftest 的行:[名字, 得到, 应为]。 */
 export function sayFirstSelftest() {
-  const cost = costOf({ usages: [{ prompt: 10, cached: 4, completion: 3 }, { prompt: 20, completion: 5 }], toolArgs: [{ name: 'run_bash', args: '{"description":"数行数","command":"wc -l a"}' }, { name: 'run_bash', args: '{"command":"ls"}' }, { name: 'read_file', args: '{}' }] });
+  const cost = costOf({ usages: [{ prompt: 10, cached: 4, completion: 3 }, { prompt: 20, completion: 5 }], toolArgs: [{ name: 'run_bash', args: '{"user_note":"数行数","command":"wc -l a"}' }, { name: 'run_bash', args: '{"command":"ls"}' }, { name: 'read_file', args: '{}' }] });
   const [audit, , exact, quick] = LEGS;
   const at = (...o) => o.map((offset, i) => ({ id: `c${i}`, offset }));
   const open = '我先读六个月的明细,再和合计逐月比。';

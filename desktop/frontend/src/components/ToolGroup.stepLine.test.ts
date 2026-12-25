@@ -30,11 +30,11 @@ describe('describeTool while the arguments are still streaming', () => {
 
 describe('command note', () => {
   it('keeps the command as the target and the note apart; blank or missing means none', () => {
-    expect(describeTool(ev('run_bash', JSON.stringify({ description: ' 逐月汇总明细。\n第二行', command: 'python3 a.py' })))).toMatchObject({ note: '逐月汇总明细', target: 'python3 a.py' })
+    expect(describeTool(ev('run_bash', JSON.stringify({ user_note: ' 逐月汇总明细。\n第二行', command: 'python3 a.py' })))).toMatchObject({ note: '逐月汇总明细', target: 'python3 a.py' })
     expect(describeTool(ev('run_bash', JSON.stringify({ command: 'ls' }))).note).toBeUndefined()
-    expect(describeTool(ev('run_bash', JSON.stringify({ description: '  ', command: 'ls' }))).note).toBeUndefined()
-    expect(describeTool(ev('run_bash', '{"description":"逐月汇总","command":"python3 - <<')).note).toBe('逐月汇总')
-    expect(describeTool(ev('run_bash', '{"description":"逐月')).note).toBeUndefined()
+    expect(describeTool(ev('run_bash', JSON.stringify({ user_note: '  ', command: 'ls' }))).note).toBeUndefined()
+    expect(describeTool(ev('run_bash', '{"user_note":"逐月汇总","command":"python3 - <<')).note).toBe('逐月汇总')
+    expect(describeTool(ev('run_bash', '{"user_note":"逐月')).note).toBeUndefined()
   })
 })
 
@@ -69,7 +69,7 @@ describe('ToolGroup live line', () => {
   const line = (): string => host.querySelector('.tool-group-cur-copy')?.textContent || ''
 
   it('shows the note while running and the real command once expanded', async () => {
-    const e = ev('run_bash', JSON.stringify({ description: '逐月汇总明细', command: 'rm -rf build && make' }))
+    const e = ev('run_bash', JSON.stringify({ user_note: '逐月汇总明细', command: 'rm -rf build && make' }))
     await render({ events: [e] })
     expect(line()).toBe('逐月汇总明细…')
     await act(async () => { (host.querySelector('.tool-group-head') as HTMLButtonElement).click() })

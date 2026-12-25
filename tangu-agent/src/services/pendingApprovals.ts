@@ -154,7 +154,7 @@ export function dedupeKeyOf(tool: string, cwd: string | undefined, args: string)
   const c = cwd ? path.resolve(cwd) : '';
   if (tool === 'run_bash') try {
     const v = JSON.parse(args);
-    if (v && typeof v === 'object' && 'description' in v) args = JSON.stringify(withoutCommandNote(tool, v));
+    if (v && typeof v === 'object' && 'user_note' in v) args = JSON.stringify(withoutCommandNote(tool, v));
   } catch { /* 参数不是 JSON:按原文算 */ }
   return createHash('sha256').update(`${tool}\n${c}\n${args}`).digest('hex');
 }

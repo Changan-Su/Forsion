@@ -99,11 +99,11 @@ describe('pendingApprovals', () => {
 
   it('同一条命令换个说明再请求:复用原来那张卡;命令不同才另排一张', async () => {
     const ask = (args: Record<string, unknown>) => queueApproval({ userId: USER, sessionId: 'S', agentSlug: 'muse', call: call('run_bash', args), preview: `$ ${args.command}`, cwd: work });
-    const a = await ask({ description: 'Publish the package', command: 'npm publish' });
-    const b = await ask({ description: '再发布一次', command: 'npm publish' });
+    const a = await ask({ user_note: 'Publish the package', command: 'npm publish' });
+    const b = await ask({ user_note: '再发布一次', command: 'npm publish' });
     const plain = await ask({ command: 'npm publish' });
     expect([b.existing, b.id, plain.existing, plain.id]).toEqual([true, a.id, true, a.id]);
-    const other = await ask({ description: 'Publish the package', command: 'npm publish --tag next' });
+    const other = await ask({ user_note: 'Publish the package', command: 'npm publish --tag next' });
     expect(other.existing).toBe(false);
     expect(await countPendingApprovals(USER)).toBe(2);
   });

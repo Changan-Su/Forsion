@@ -245,12 +245,12 @@ const SumParts: React.FC<{ parts: SumPart[] }> = ({ parts }) => (
 )
 
 /** 参数还在流、JSON 没闭合时先认出已经写完整的那几个字段:路径半截不认(「写入 核」会一个字一个字地变)。
- *  只看开头一段:path / description 都排在正文前面,正文再长也不用每次渲染从头扫。 */
+ *  只看开头一段:path / user_note 都排在正文前面,正文再长也不用每次渲染从头扫。 */
 const STREAM_HEAD = 4000
 function streamedArgs(ev: ToolEvent): Record<string, string> {
   const head = (ev.arguments || '').slice(0, STREAM_HEAD)
   const out: Record<string, string> = {}
-  for (const k of ev.name === 'run_bash' ? ['description'] : ['path']) {
+  for (const k of ev.name === 'run_bash' ? ['user_note'] : ['path']) {
     const v = extractStreamingString(head, k)
     if (v?.done) out[k] = v.value
   }
@@ -289,7 +289,7 @@ export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => strin
       return { kind: 'edit', verbKey: 'tool.verb.edited', target: m ? baseName(m[1].trim()) : 'patch', adds, dels, isFile: true, file: m ? m[1].trim() : undefined, files: patchPaths(patch) }
     }
     case 'run_bash': case 'run_background':
-      return { kind: 'run', verbKey: 'tool.verb.ran', target: String(a.command ?? a.cmd ?? '').split('\n')[0], note: oneLine(a.description), isFile: false }
+      return { kind: 'run', verbKey: 'tool.verb.ran', target: String(a.command ?? a.cmd ?? '').split('\n')[0], note: oneLine(a.user_note), isFile: false }
     case 'run_python':
       return { kind: 'run', verbKey: 'tool.verb.ran', target: 'python: ' + String(a.code ?? '').split('\n')[0], isFile: false }
     case 'read_file': case 'read_document': case 'read_log': case 'view_image': case 'display_file':

@@ -411,16 +411,17 @@ const runBashDefinition = (language: string): Tool => ({
       type: 'object',
       properties: {
         // 排在 command 前面:界面在命令还没流完时就能显示。只给人看:执行、审批判定、判重复都不读它,批准时看到的是命令原文。
-        description: { type: 'string', description: `One short line shown to the user while the command runs: what it does, in under 12 words. Write it in ${language}.` },
+        // 不叫 description:DeepSeek 见到那个名字多半写英文;换了名字不设必填又常常不填。execute 不查它,漏了照跑。
+        user_note: { type: 'string', description: `One short line shown to the user while the command runs: what it does, in under 12 words. Write it in ${language}.` },
         command: { type: 'string', description: 'The shell command to run' },
         timeout_ms: { type: 'number', description: 'Timeout in milliseconds (default 120000)' },
       },
-      required: ['command'],
+      required: ['user_note', 'command'],
     },
   },
 });
 const RUN_BASH = runBashDefinition('the language of your replies to this user');
-/** 界面语言已知就直接写明:只说「用户的语言」时,DeepSeek 在中文对话里多半写英文。 */
+/** 界面语言已知就直接写明:只说「跟回复同一种语言」时,DeepSeek 在中文对话里有四分之一写英文。 */
 const RUN_BASH_IN = new Map(Object.entries(LOCALE_NAMES).map(([locale, name]) => [locale, runBashDefinition(name)]));
 
 export const HOST_TOOLS: Record<string, ToolImpl> = {

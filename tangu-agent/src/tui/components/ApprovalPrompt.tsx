@@ -83,7 +83,7 @@ export function ApprovalPrompt({ approval, onDecision, onAbort }: ApprovalPrompt
   useInput((input, key) => {
     if (editing) {
       if (key.return) {
-        const { description: _stale, ...rest } = args; // 命令改过了,模型给原命令写的说明不再成立
+        const { user_note: _stale, ...rest } = args; // 命令改过了,模型给原命令写的说明不再成立
         onDecision({ action: 'approve', argsOverride: { ...rest, command: editValue } });
         return;
       }

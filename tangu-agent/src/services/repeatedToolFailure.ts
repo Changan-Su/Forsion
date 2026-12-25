@@ -13,10 +13,10 @@ export function sortedJson(value: unknown): unknown {
   return value;
 }
 
-/** 去掉 run_bash 的 description。它只给人看,由模型写,重试时常换个说法:判「是不是同一次调用」和替用户批准时都不能算它。 */
+/** 去掉 run_bash 的 user_note。它只给人看,由模型写,重试时常换个说法:判「是不是同一次调用」和替用户批准时都不能算它。 */
 export function withoutCommandNote(name: string, args: unknown): unknown {
   if (name !== 'run_bash' || !args || typeof args !== 'object' || Array.isArray(args)) return args;
-  const { description: _shown, ...rest } = args as Record<string, unknown>;
+  const { user_note: _shown, ...rest } = args as Record<string, unknown>;
   return rest;
 }
 
