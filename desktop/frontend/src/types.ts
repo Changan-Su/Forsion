@@ -741,7 +741,9 @@ declare global {
       cloudWeb?: boolean
       /** 移动端(Capacitor/Android)标志:由 mobile 垫片注入;Inbox 等据此走设备本地存储实现。 */
       mobile?: boolean
-      /** 安卓 App:桌面图标能跟随**内置**应用图标(Android 只能在安装包自带的图标之间切换);mobile 垫片注入。 */
+      /** 手机 App 是哪一种;没给 = 安卓(手机版网页也算安卓)。电脑的系统看 platform。 */
+      mobilePlatform?: 'android' | 'ios'
+      /** 手机 App:桌面图标能跟随**内置**应用图标(系统只许在安装包自带的图标之间切换);mobile 垫片注入。 */
       launcherIcon?: boolean
       /** unit 设备页标志(B 端渲染,unitShim 注入):本页是另一台设备曝出来的 Forsion 面 ——
        *  插件清单走对方的 unit/plugins,无 vault 桥(本地 vault 面 = v2.1)。 */

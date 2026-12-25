@@ -12,6 +12,8 @@ class MainViewController: CAPBridgeViewController {
             NativeBackPlugin(),
             DownloadsPlugin(),
             MarketDownloadPlugin(),
+            SpaceShortcutsPlugin(),
+            LauncherIconPlugin(),
         ]
         plugins.forEach { bridge?.registerPluginInstance($0) }
         // The app has its own light / dark choice, so the clock and battery follow the page and not the system. The

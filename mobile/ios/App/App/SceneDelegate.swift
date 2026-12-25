@@ -13,6 +13,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window?.rootViewController?.loadViewIfNeeded()
         open(connectionOptions.urlContexts)
         connectionOptions.userActivities.forEach(resume)
+        if let item = connectionOptions.shortcutItem { _ = open(item) }
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
@@ -21,6 +22,16 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
         resume(userActivity)
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(open(shortcutItem))
+    }
+
+    /// A Space picked from the menu on the app icon.
+    private func open(_ item: UIApplicationShortcutItem) -> Bool {
+        let bridge = (window?.rootViewController as? CAPBridgeViewController)?.bridge
+        return (bridge?.plugin(withName: "SpaceShortcuts") as? SpaceShortcutsPlugin)?.open(item) ?? false
     }
 
     private func open(_ contexts: Set<UIOpenURLContext>) {

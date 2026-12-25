@@ -40,6 +40,10 @@ registerMessages({
     zh: '这个插件不支持安卓手机，无法安装到手机上',
     en: 'This plugin doesn’t support Android and can’t be installed on a phone',
   },
+  'mobilemarket.unsupportedIos': {
+    zh: '这个插件不支持 iPhone 和 iPad，无法安装',
+    en: 'This plugin doesn’t support iPhone or iPad and can’t be installed',
+  },
   'mobilemarket.incompatibleVersion': {
     zh: '这个插件要求 Forsion 版本 {req}，当前是 {current}，无法安装',
     en: 'This plugin requires Forsion {req} (this app is {current}) and can’t be installed',
@@ -90,6 +94,7 @@ export function installMobilePlugins(opts: { cloudApiBase: () => string }): Mobi
   const market = createMobileMarket({
     fs,
     appVersion: () => APP_VERSION,
+    platform: window.tangu?.mobilePlatform,
     cloudApiBase: opts.cloudApiBase,
     fetch: (input, init) => window.fetch(input, init),
     // 真机:原生下载(不吃 CORS、流式落盘、字节上限在传输中强制);浏览器台架 / dev 预览:fetch(下载主机得给 CORS,同样读到上限即停)。

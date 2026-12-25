@@ -76,11 +76,13 @@ open ios/App/App.xcodeproj        # 或 xcodebuild -scheme App;依赖走 Swift �
 | 键盘 | `NativeChromePlugin` 报 `ime` | `@capacitor/keyboard` → `src/iosKeyboard.ts`;跟手动画同一份 `keyboardRise.ts` |
 | 状态栏避让 | 原生层吃掉,页面里 `env(safe-area-inset-*)` 恒为 0 | 页面自己让:整页浮层要写 `env(safe-area-inset-top)` |
 | 保存文件 | `DownloadsPlugin.java` 写进系统「下载」 | `Native/DownloadsPlugin.swift` 弹系统面板让用户选位置:相册收得下的图片和视频走分享面板(「存储图像」「存储到文件」),其余走「文件」 |
+| 长按图标出 Space 列表 | `SpaceShortcutsPlugin.java`;每个 Space 开自己的任务,也能固定到桌面 | `Native/SpaceShortcutsPlugin.swift`;在当前窗口切过去,没有「固定到桌面」 |
+| 换桌面图标 | `LauncherIconPlugin.kt`,离开应用后才换 | `Native/LauncherIconPlugin.swift`,当场换,系统每次都弹提示,所以只在用户改了选择时换 |
 | 更新 | 查官网 / GitHub 的 APK | 不查,经 App Store / TestFlight |
 
 - `SceneDelegate.swift` 不能删:用 iOS 27 SDK 编的 App 不采用 UIScene 会在启动时被系统终止,登录回跳 `tangu://auth-callback` 也从它进来。
 - `capacitor.config.ts` 里安卓的 `includePlugins` 是点名收的,新加两端都用的 Capacitor 插件要补进去。
-- iOS 还没有的:设备中继(连自己的电脑)、分享进来、实时活动与通知、Space 快捷方式、换图标。对应的 JS 模块按 `Capacitor.isPluginAvailable` 早退,补上同名 Swift 插件就接通。手机操控和本机引擎在 iOS 上做不了。
+- iOS 还没有的:设备中继(连自己的电脑)、分享进来、实时活动与通知。对应的 JS 模块按 `Capacitor.isPluginAvailable` 早退,补上同名 Swift 插件就接通。手机操控和本机引擎在 iOS 上做不了。
 
 模拟器里用假账号看登录后的界面(不碰真实账号):`npm run sim:ios`,用法见 `scripts/ios-stage.cjs` 文件头。
 
@@ -434,7 +436,7 @@ PKG=com.forsion.tangu.nativepreview npm run emu:perf     # 约 4 分钟；RATES=
 
 两条模拟器上实测出来的规矩（都写在 `LauncherIconPlugin.kt` 顶部）：在前台不切、离开应用才切（否则系统约一秒后把正在用的任务移除）；先把快捷方式搬到新入口再关旧入口（否则桌面把已固定的 Space 快捷方式摘掉）。
 
-新增内置图标：清单加一个 `android:enabled="false"` 的别名 + 图标资源，`LauncherIconPlugin.ENTRIES` 加一行。
+新增内置图标：清单加一个 `android:enabled="false"` 的别名 + 图标资源，`LauncherIconPlugin.ENTRIES` 加一行。 iOS：`Assets.xcassets` 加一套 `.appiconset`（1024 见方、不透明、不带圆角），名字写进 build setting `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES`（Debug 和 Release 各一处），`LauncherIconPlugin.swift` 的 `icons` 加一行。
 
 ```bash
 ONLY='app icon:' OUT=/absolute/out npm run emu:nativeshell
