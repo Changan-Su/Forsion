@@ -501,7 +501,10 @@ export function opensAsTab(path: string): boolean {
  *  改那两处时这里同改:插件文件类型或 .db 开进笔记编辑器 = 毁档。仪器 amadeusNav.fileViewRef.test.ts。
  *  开不成主区标签的(本地 .html 交内置浏览器、没人认领的交系统默认程序)回 null。 */
 export function fileViewRef(path: string): { type: string; params: Record<string, unknown> } | null {
-  if (isDrawingPath(path)) return { type: 'amadeus-drawing', params: { drawingPath: path } }
+  if (isDrawingPath(path)) {
+    const home = homeOfPage(path)
+    return home ? { type: 'amadeus-notebook', params: { notebookPath: home.notebook, page: home.file } } : { type: 'amadeus-drawing', params: { drawingPath: path } }
+  }
   if (isNotebookPath(path)) return { type: 'amadeus-notebook', params: { notebookPath: path } }
   if (isDashboardPath(path)) return { type: 'dashboard', params: { dashPath: path } }
   if (!(isOverridableBuiltinType(path) && matchFileType(path))) {

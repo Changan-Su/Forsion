@@ -1,10 +1,11 @@
 /** 笔记本视图(`X.notebook.md`,params.notebookPath 认领文件并随布局持久化)。一页一份普通白板文件,画布和它的外壳
- *  与独立白板视图共用;翻到哪一页在 notebookStore,不在视图参数里:右栏的「页面」、链接、最近使用都要能带着翻。 */
+ *  与独立白板视图共用;翻到哪一页在 notebookStore,不在视图参数里:右栏的「页面」、链接、最近使用都要能带着翻。
+ *  `params.page` 是「打开时停在这一页」(链接预览、拆分、新窗口给的),翻过去就清掉,不然重开会一直回到它。 */
 import { useCallback, useEffect, useState } from 'react'
 import { Notebook } from 'lucide-react'
 import { type ViewProps } from '@lcl/engine'
 import { notebookName, notebookPagePath } from '@amadeus-shared/notebook'
-import { openNotebook } from '../amadeusNav'
+import { openDrawing, openNotebook } from '../amadeusNav'
 import { ExcalidrawEmbed } from '@amadeus/blocks/excalidraw/ExcalidrawEmbed'
 import { registerMessages, useI18n } from '../i18n'
 import { useVisualTheme as useTheme } from '../stores/themeStore'
@@ -37,18 +38,30 @@ export function AmadeusNotebookView({ leaf, extendView }: ViewProps) {
   const preview = leaf.params.preview === true
   const { shellHost, shell, canvas, root } = useBoardShell({ leaf, extendView, preview })
   const at = useNotebooks((s) => s.at[path])
+  const asked = typeof leaf.params.page === 'string' ? leaf.params.page : ''
   // 右栏的「页面」跟着主区前台那一本;主区以外、手机和平板的单列壳用盖满这一页的总览
   const [overview, setOverview] = useState(false)
   const openOverview = useCallback(() => { if (shellHost) revealRightView('notebook-pages'); else setOverview(true) }, [shellHost])
   const closeOverview = useCallback(() => setOverview(false), [])
-  useEffect(() => { if (path) void useNotebooks.getState().load(path) }, [path, vault])
+  useEffect(() => {
+    if (!path) return
+    let live = true
+    void useNotebooks.getState().load(path).then(() => {
+      const now = useNotebooks.getState().books[path]
+      if (!live || !asked || preview || !now) return // 库还没打开时没有这一本,等 vault 变了再来
+      if (now.pages.includes(asked)) useNotebooks.getState().goTo(path, asked)
+      leaf.setParams({ page: undefined })
+    })
+    return () => { live = false }
+  }, [path, vault, asked]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (path) leaf.setTitle(notebookName(path)) }, [path]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!path) return <div className="amx-draw-state">{t('notebook.noFile')}</div>
-  if (preview && at) {
-    const open = (): void => openNotebook(path)
+  if (preview && (asked || at)) {
+    const page = notebookPagePath(path, asked || at)
+    const open = (): void => { if (asked) openDrawing(page); else openNotebook(path) }
     return (
       <div className="am-app tangu-lovable amx-pane amx-drawview" data-mode={mode}>
-        <ExcalidrawEmbed target={notebookPagePath(path, at)} pagePath={notebookPagePath(path, at)} preview />
+        <ExcalidrawEmbed target={page} pagePath={page} preview />
         <div className="amx-drawpreview-shield" onDoubleClick={open} />
         <button type="button" className="amx-drawpreview-open" onClick={open}><Notebook size={14} />{t('notebook.open')}</button>
       </div>
@@ -56,10 +69,10 @@ export function AmadeusNotebookView({ leaf, extendView }: ViewProps) {
   }
   return (
     <div className="am-app tangu-lovable amx-pane amx-drawview" data-mode={mode} {...root}>
-      {book?.status === 'ok' && book.pages.length ? <NotebookPages key={path} path={path} shell={canvas} onOverview={openOverview} /> : (
+      {!asked && book?.status === 'ok' && book.pages.length ? <NotebookPages key={path} path={path} shell={canvas} onOverview={openOverview} /> : (
         <div className="amx-draw amx-draw-state">
-          {!book || book.status === 'loading' ? t('notebook.loading') : book.status === 'ok' ? t('notebook.empty') : <>{t(book.status === 'bad' ? 'notebook.bad' : 'notebook.missing')}<code>{path}</code></>}
-          {book?.status === 'ok' && <button className="amx-db-linkbtn" onClick={() => { void addPage(path, { ...PAPERS.lined, paper: 'A4', landscape: false }) }}>{t('notebook.firstPage')}</button>}
+          {asked || !book || book.status === 'loading' ? t('notebook.loading') : book.status === 'ok' ? t('notebook.empty') : <>{t(book.status === 'bad' ? 'notebook.bad' : 'notebook.missing')}<code>{path}</code></>}
+          {!asked && book?.status === 'ok' && <button className="amx-db-linkbtn" onClick={() => { void addPage(path, { ...PAPERS.lined, paper: 'A4', landscape: false }) }}>{t('notebook.firstPage')}</button>}
           {(book?.status === 'missing' || book?.status === 'bad') && <button className="amx-db-linkbtn" onClick={() => { void useNotebooks.getState().load(path) }}>{t('common.retry')}</button>}
         </div>
       )}

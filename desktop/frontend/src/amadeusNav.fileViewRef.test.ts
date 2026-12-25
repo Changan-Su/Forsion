@@ -13,6 +13,7 @@ vi.mock('@amadeus/plugins/pluginStore', async (orig) => {
 })
 
 const { fileViewRef } = await import('./amadeusNav')
+const { usePageStore } = await import('@amadeus/store/pageStore')
 const { attachmentPath, linkView, noteView, previewNote } = await import('./linkNavigation')
 
 // 11-23 Desk 标签栏互通:拆分 / 新窗口先算「会开成哪个视图」。次序必须与 openNote / openFile 一致 ——
@@ -74,6 +75,14 @@ describe('fileViewRef', () => {
     ['notes/定价调研.md', 'amadeus-editor', { notePath: 'notes/定价调研.md' }],
   ])('%s → %s', (path, type, params) => {
     expect(fileViewRef(path)).toEqual({ type, params })
+  })
+
+  it('a page of a notebook opens its notebook there; once the notebook file is gone it is a plain board', () => {
+    const page = '课/生物.notebook.fd/ab12.excalidraw.md'
+    usePageStore.setState({ pages: ['课/生物.notebook.md'] })
+    expect(fileViewRef(page)).toEqual({ type: 'amadeus-notebook', params: { notebookPath: '课/生物.notebook.md', page: 'ab12.excalidraw.md' } })
+    usePageStore.setState({ pages: [] })
+    expect(fileViewRef(page)).toEqual({ type: 'amadeus-drawing', params: { drawingPath: page } })
   })
 
   it('本地 .html 与没人认领的类型开不成主区标签', () => {

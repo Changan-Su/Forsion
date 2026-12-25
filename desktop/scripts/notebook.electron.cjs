@@ -1,11 +1,11 @@
 /**
  * 笔记本 —— 真 Electron + 隔离库,盘上每一步都核对。
- *   E1 「新建」菜单建一本:盘上有目录文件和同名 .fd 里的一页;视图打开,右栏停在「页面」
+ *   E1 「新建笔记」右边的 ＋ 里选「新建笔记本」:盘上有目录文件和同名 .fd 里的一页;视图打开,右栏停在「页面」
  *   E2 写一笔、加一页、再写一笔:两笔各在自己那页的文件里
  *   E3 笔记列表里是一行(名字 + 页数),点不开、也列不出里面的页
  *   E4 改名:目录和 .fd 一起改,视图跟过去;接着写进新位置,旧位置不会被写回来
  *   E5 重载窗口:回到上次那一页
- *   E6 双链指着其中一页:打开这本并停在那一页
+ *   E6 双链指着其中一页:预览卡和打开后都是这本,停在那一页
  *   E7 删除:目录和页都不在了,没有留下空文件夹
  * 截图落 OUT_DIR(缺省系统临时目录)。
  *
@@ -66,12 +66,10 @@ async function main() {
 
     // ── E1 新建 ──
     await row('欢迎').waitFor({ timeout: 15000 })
-    await win.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P')
-    await win.waitForTimeout(400)
-    await win.keyboard.type('新建笔记本')
-    await win.waitForTimeout(400)
-    await shot('0-command')
-    await win.keyboard.press('Enter')
+    await win.locator('.t2o-plus').first().click()
+    await win.locator('.ctx-menu button', { hasText: '新建笔记本' }).waitFor({ timeout: 10000 })
+    await shot('0-menu')
+    await win.locator('.ctx-menu button', { hasText: '新建笔记本' }).click()
     await win.locator('.amx-paperpick').waitFor({ timeout: 10000 })
     await win.locator('.dialog-input').fill('生物')
     await shot('1-dialog')
@@ -115,6 +113,7 @@ async function main() {
     // ── E5 重载 ──
     await win.reload({ waitUntil: 'domcontentloaded' })
     await ready()
+    await notes() // 重开总是先到主页
     await win.waitForSelector('.amx-pagepill', { timeout: 60000 })
     await settled()
     check('E5 重载后回到上次那一页', await front() === pages[1], await front())
@@ -123,21 +122,31 @@ async function main() {
     fs.writeFileSync(disk('索引.md'), `看 [[${pages[0].replace(/\.md$/, '')}]]\n`, 'utf8')
     await row('索引').waitFor({ timeout: 15000 })
     await row('索引').click()
-    const link = win.locator('.amx-pane a, .amx-pane [data-wikilink], .amx-pane .amx-wikilink', { hasText: pages[0].slice(0, 6) }).first()
-    await link.click({ timeout: 15000 }).catch(() => {})
+    const link = win.locator('.wikilink', { hasText: pages[0].slice(0, 6) }).first()
+    await link.click({ timeout: 15000 })
+    const card = win.locator('.lcl-preview')
+    await card.locator('.amx-pagepill').waitFor({ timeout: 30000 }).catch(() => {})
+    await win.waitForTimeout(1200)
+    const inCard = await card.locator('.amx-book-page:not([data-under])').getAttribute('data-page').catch(() => null)
+    check('E6 预览卡里是这本笔记本,停在那一页', inCard === pages[0], String(inCard))
+    await shot('4-card')
+    await win.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
+    await card.waitFor({ state: 'detached', timeout: 10000 }).catch(() => {})
     await win.waitForFunction((f) => document.querySelector('.amx-book-page:not([data-under])')?.dataset.page === f, pages[0], { timeout: 15000 }).catch(() => {})
-    check('E6 链到其中一页:打开这本并停在那一页', await front() === pages[0], String(await front()))
+    check('E6 在当前页打开:还是这一页', await front() === pages[0], String(await front()))
     await shot('4-linked')
 
     // 深色一张
     await win.evaluate(() => localStorage.setItem('forsion_theme_pref', 'dark'))
     await win.reload({ waitUntil: 'domcontentloaded' })
     await ready()
-    await win.waitForTimeout(6000)
+    await notes()
+    await win.waitForSelector('.amx-pagepill', { timeout: 60000 })
+    await settled()
+    await win.waitForTimeout(2000)
     await shot('5-dark')
 
     // ── E7 删除 ──
-    if (!await row('植物').isVisible().catch(() => false)) await notes()
     await row('植物').click({ button: 'right' })
     await win.locator('.ctx-menu button', { hasText: '删除' }).last().click()
     await win.waitForTimeout(2500)
