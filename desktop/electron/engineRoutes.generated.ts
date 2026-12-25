@@ -363,6 +363,8 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'DELETE', path: '/agent/special/schedule/:slug/entries/:id', access: 'deny-remote', delegatedAdmin: true, src: 'routes/special.ts', why: 'schedule write' },
   { method: 'GET', path: '/agent/special/super', access: 'deny-remote', src: 'routes/special.ts', why: 'Local autonomous activity' },
   { method: 'POST', path: '/agent/special/super', access: 'deny-remote', src: 'routes/special.ts', why: 'Local autonomous activity' },
+  { method: 'GET', path: '/agent/store/offers', access: 'allow', src: 'routes/special.ts', why: 'whether the agent offered these store plugins in a conversation, and the answer' },
+  { method: 'POST', path: '/agent/store/offers/:id', access: 'allow', src: 'routes/special.ts', why: 'answer a store plugin offer; a whitelisted enum on one row of the owner' },
   { method: 'GET', path: '/agent/teams', access: 'allow', src: 'routes/teams.ts', why: 'team list' },
   { method: 'POST', path: '/agent/teams', access: 'deny-remote', src: 'routes/teams.ts', why: 'create team' },
   { method: 'GET', path: '/agent/teams-meta', access: 'allow', src: 'routes/teams.ts', why: 'team meta' },
