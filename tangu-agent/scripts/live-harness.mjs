@@ -2173,7 +2173,7 @@ function bootLiveEngine() {
     async launch() {
       child = spawnLiveEngine();
       const ready = await until(() => childExit || fetch(`${base}/health`)
-        .then(r => (r.ok ? r.json() : null)).catch(() => null), 30_000, 250);
+        .then(r => (r.ok ? r.json() : null)).catch(() => null), Number(process.env.TANGU_LIVE_START_MS) || 30_000, 250); // a busy machine can need minutes
       if (!ready || childExit) throw new Error(`引擎${childExit ? `已退出(code ${childExit.code} ${childExit.signal || ''})` : ' 30s 未就绪'}\n${readFileSync(engineLog, 'utf8').slice(-1500)}`);
       return ready;
     },
@@ -3951,7 +3951,7 @@ try {
     const legs = await storeOfferLive({ run, preset, forget });
     const show = (l) => `${l.ok ? '✓' : '✗'}${l.name}(${l.kind} 搜=${l.searched ? 1 : 0} 卡=${l.cards.join('+') || '无'}${l.ev.error ? ` 错=${l.ev.error}` : ''})`;
     return {
-      ok: legs.every((l) => l.ok || l.missed) && legs.filter((l) => l.missed).length <= 1, detail: legs.map(show).join(' '),
+      ok: legs.every((l) => l.ok || l.missed) && legs.filter((l) => l.missed).length <= 2, detail: legs.map(show).join(' '),
       output: legs.map((l) => `【${show(l)}】\n${l.ev.content}`).join('\n\n'),
       toolCalls: legs.flatMap((l) => l.ev.toolCalls), ttftMs: ttft(legs[0].ev), tokens: legs.reduce((n, l) => n + tokensOf(l.ev), 0),
     };

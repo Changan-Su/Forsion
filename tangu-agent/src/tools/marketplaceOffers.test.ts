@@ -14,8 +14,13 @@ beforeEach(() => { h.list.mockResolvedValue([CARDS, item('phone', 'Phone only', 
 
 describe('搜索', () => {
   it('结果弱时附精简目录:只有装得了的插件', async () => {
-    const r = JSON.parse(await (await tools())[0].execute({ query: '背单词' }, ctx));
+    const r = JSON.parse(await (await tools())[0].execute({ query: '翻译合同' }, ctx));
     expect(r.items).toEqual([]);
+    expect(r.directory).toEqual(['cards | CARDS | Turn notes into flashcards']);
+  });
+  it('日常说法对得上用途就搜得到;字面没命中,目录照附,让模型再按意思看一遍', async () => {
+    const r = JSON.parse(await (await tools())[0].execute({ query: '背单词' }, ctx));
+    expect(marketplaceItemsOf(r).map((i) => i.id)).toEqual(['cards']);
     expect(r.directory).toEqual(['cards | CARDS | Turn notes into flashcards']);
   });
   it('命中够好、只搜技能、空查询时不附;运营写的用途参与匹配', async () => {
