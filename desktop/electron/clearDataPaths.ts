@@ -11,7 +11,7 @@
  *     (~/.forsion、~/.forsion-dev、~/Forsion、~/Forsion-Dev、~/.tangu、~/Tangu、默认 userData)、别的 Unit 的文件夹沾边,
  *     不能是家目录或盖住家目录;说不准就算沾边。
  *   · 名册里的 Unit 不在登记的位置(用户在文件管理器里挪走了)时,在要删的目录里按标记文件里的 id 找它,找到就不删;没找到
- *     (多半已经删掉了)不挡清除。
+ *     (多半已经删掉了,或在没插的外接盘上)不挡清除。找的途中有读不出的标记或子目录 → 说不准,不删。标记文件丢了的 Unit 认不出来。
  *   · 有一条不行 → 一条都不删(remove 为空,refused 列出原因),由调用方告诉用户。
  *   · 「桌面」那一半三种身份相同:只删自己 userData 下的几份壳层文件(整个 userData 被 Electron 占着,不整删;
  *     文件夹 Unit 的 userData 就是本文件夹的 app-data/)。
@@ -52,7 +52,7 @@ export interface ClearDataInput {
   protectedRoots?: readonly string[]
 }
 
-export interface ClearRefusal { path: string; reason: 'not_absolute' | 'link' | 'moved' | 'overlap' | 'unit_inside' | 'registry_unreadable' | 'unverifiable'; with?: string }
+export interface ClearRefusal { path: string; reason: 'not_absolute' | 'link' | 'moved' | 'overlap' | 'user_folder' | 'unit_inside' | 'registry_unreadable' | 'unverifiable'; with?: string }
 /**
  * 要删的一条,连同算计划那一刻它在盘上是什么:dir(带 dev + ino)/ link(软链,只删链接本身,绝不跟进去)/ file / absent(那时还没有)。
  * scope 决定真删前要不要再核沾边:folder = 文件夹 Unit 的 home / Forsion;owner = 默认那台的 home / 工作区;plain = 不核(沙箱、壳层文件)。
@@ -77,13 +77,24 @@ function snapshot(path: string, scope: ClearTarget['scope']): ClearTarget | null
   return { path, kind: 'file', scope }
 }
 
+/** 登记的路径上什么都没有(读不出不算):清除碰不到它,不用比路径。Unit 去了哪里由 movedUnitProblem 按 id 找。 */
+function vacant(path: string): boolean {
+  try { lstatSync(path); return false } catch (e) { return missing(e) }
+}
+const presentUnits = (i: ClearDataInput): string[] => (i.units ?? []).map((u) => u.path).filter((p) => !vacant(p))
+
+/** 列目录时报成链接的,实际可能是真目录:Windows 上云盘的占位目录就这样,删除时会进到里面去。 */
+function listedAsLinkButDir(path: string): boolean {
+  try { return lstatSync(path).isDirectory() } catch { return false }
+}
+
 /**
  * 名册只记 id 和路径,用户把 Unit 的文件夹挪走后登记的路径就对不上了;跟着文件夹走的是标记文件里的 id。
- * 有 Unit 不在登记的位置时,在 target 里面和它的各级上级找这些 id 的标记 → 找到的那条拒绝;没有 → null。
+ * 有 Unit 不在登记的位置时,在 target 里面和 above(缺省 = 它的上一级)往上的各级找这些 id 的标记 → 找到的那条拒绝;没有 → null。
  * 读不出的标记或子目录算说不准,也拒绝。不跟软链(删的时候也只删链接本身)。
- * ponytail: 同步走完整棵目录,大工作区会卡界面几秒;只在有 Unit 不在原处时才走。嫌慢再改成异步。
+ * ponytail: 同步走完整棵目录,一万个目录约 1 秒 CPU,这期间界面不动;只在有 Unit 不在原处时才走。嫌慢再改成异步。
  */
-function movedUnitProblem(target: string, i: ClearDataInput): ClearRefusal | null {
+function movedUnitProblem(target: string, i: ClearDataInput, above?: string): ClearRefusal | null {
   const lost = new Set((i.units ?? []).filter((u) => {
     const m = readLocalUnitMarkerState(u.path)
     return m.state !== 'valid' || m.marker.id !== u.id
@@ -98,7 +109,7 @@ function movedUnitProblem(target: string, i: ClearDataInput): ClearRefusal | nul
   }
   const real = realPathLoose(target)
   if (!real) return unsure(target)
-  for (let up = dirname(real); ; up = dirname(up)) {
+  for (let up = above ?? dirname(real); ; up = dirname(up)) {
     const hit = check(up)
     if (hit) return hit
     if (dirname(up) === up) break
@@ -112,7 +123,7 @@ function movedUnitProblem(target: string, i: ClearDataInput): ClearRefusal | nul
       return unsure(dir)
     }
     for (const e of entries) {
-      if (e.isDirectory()) todo.push(join(dir, e.name))
+      if (e.isDirectory() || (e.isSymbolicLink() && listedAsLinkButDir(join(dir, e.name)))) todo.push(join(dir, e.name))
       else if (e.name === LOCAL_UNIT_MARKER) {
         const hit = check(dir)
         if (hit) return hit
@@ -124,7 +135,7 @@ function movedUnitProblem(target: string, i: ClearDataInput): ClearRefusal | nul
 
 function folderGuard(i: ClearDataInput): PathGuard {
   return {
-    strict: [...machineDataRoots(i.home), ...(i.protectedRoots ?? []), ...(i.units ?? []).map((u) => u.path)],
+    strict: [...machineDataRoots(i.home), ...(i.protectedRoots ?? []), ...presentUnits(i)],
     cover: [i.home],
     legacyParents: [legacyDevUnitsParent(i.home)],
   }
@@ -148,9 +159,9 @@ const isRefusal = (v: DirIdentity | ClearRefusal): v is ClearRefusal => 'reason'
 function folderDirProblem(p: string, folderId: DirIdentity, i: ClearDataInput): ClearRefusal | null {
   const real = realPathLoose(p)
   const parentId = real ? dirIdentity(dirname(real)) : null
-  if (!parentId || !sameDevIno(parentId, folderId)) return { path: p, reason: 'moved' }
+  if (!real || !parentId || !sameDevIno(parentId, folderId)) return { path: p, reason: 'moved' }
   const clash = guardConflict(p, folderGuard(i))
-  return clash ? { path: p, reason: 'overlap', with: clash } : movedUnitProblem(p, i)
+  return clash ? { path: p, reason: 'overlap', with: clash } : movedUnitProblem(p, i, dirname(dirname(real))) // 本文件夹自己的标记不用看
 }
 
 function folderTargets(i: ClearDataInput, refused: ClearRefusal[]): ClearTarget[] {
@@ -174,12 +185,12 @@ function ownerProblems(t: ClearTarget, i: ClearDataInput): ClearRefusal[] {
   if (t.kind === 'link') return []
   const out: ClearRefusal[] = []
   const homeClash = guardConflict(t.path, { strict: [], cover: [i.home] })
-  if (homeClash) out.push({ path: t.path, reason: 'overlap', with: homeClash })
+  if (homeClash) out.push({ path: t.path, reason: 'user_folder', with: homeClash })
   for (const dir of i.userFolders ?? []) {
     // 说不准的不算冲突:「下载」是指向外接盘的软链、盘没插时,清除不能一直做不了
-    if (['equal', 'contains'].includes(pathRelation(t.path, dir))) out.push({ path: t.path, reason: 'overlap', with: dir })
+    if (['equal', 'contains'].includes(pathRelation(t.path, dir))) out.push({ path: t.path, reason: 'user_folder', with: dir })
   }
-  for (const { path: u } of i.units ?? []) {
+  for (const u of presentUnits(i)) {
     const rel = pathRelation(u, t.path)
     if (rel !== 'none') out.push({ path: t.path, reason: rel === 'unknown' ? 'unverifiable' : 'unit_inside', with: u })
   }
@@ -208,6 +219,12 @@ export function clearDataPaths(i: ClearDataInput): ClearPlan {
   const desktop = i.desktop ? i.desktopFiles.map((f) => snapshot(join(i.userData, f), 'plain') ?? { path: join(i.userData, f), kind: 'file' as const, scope: 'plain' as const }) : []
   const targets = [...tangu, ...desktop]
   return { remove: targets.map((t) => t.path), targets, refused }
+}
+
+/** 拒绝时给用户看哪句话(main.ts 的 mt 键)。 */
+export function clearRefusedTextKey(refused: readonly ClearRefusal[]): 'main.localUnits.clearRefusedUserFolder' | 'main.localUnits.clearRefusedUnit' | 'main.localUnits.clearRefused' {
+  const has = (reason: ClearRefusal['reason']): boolean => refused.some((r) => r.reason === reason)
+  return has('user_folder') ? 'main.localUnits.clearRefusedUserFolder' : has('unit_inside') ? 'main.localUnits.clearRefusedUnit' : 'main.localUnits.clearRefused'
 }
 
 /**

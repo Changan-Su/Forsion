@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { clearDataPaths, verifyClearTarget, type ClearDataInput, type ClearTarget, type RegisteredUnit } from './clearDataPaths'
+import { clearDataPaths, clearRefusedTextKey, verifyClearTarget, type ClearDataInput, type ClearTarget, type RegisteredUnit } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
 import { LOCAL_UNIT_MARKER } from '../shared/localUnits'
 
@@ -311,7 +311,7 @@ describe('app:clearData 要删的路径', () => {
       const input = ownerInput(extra)
       const plan = clearDataPaths(input)
       expect(plan.remove).toEqual([])
-      expect(plan.refused).toContainEqual({ path, reason: 'overlap', with: H })
+      expect(plan.refused).toContainEqual({ path, reason: 'user_folder', with: H })
       expect(verifyDir(path, input)).toBe('changed')
     }
     // 家目录里面的目录照常
@@ -327,8 +327,13 @@ describe('app:clearData 要删的路径', () => {
     symlinkSync(join(T, 'unplugged'), join(H, 'Downloads')) // 指向没插的外接盘
     const userFolders = [documents, join(H, 'Downloads')]
     const at = (envTanguHome: string): ClearDataInput => ownerInput({ envTanguHome, userFolders })
-    expect(clearDataPaths(at(documents))).toMatchObject({ remove: [], refused: [{ path: documents, reason: 'overlap', with: documents }] })
+    expect(clearDataPaths(at(documents))).toMatchObject({ remove: [], refused: [{ path: documents, reason: 'user_folder', with: documents }] })
     expect(verifyDir(documents, at(documents))).toBe('changed')
+    const library = join(H, 'Library')
+    mkdirSync(join(library, 'Application Support'), { recursive: true })
+    const above = ownerInput({ envTanguHome: library, userFolders: [join(library, 'Application Support')] })
+    expect(clearDataPaths(above).refused).toEqual([{ path: library, reason: 'user_folder', with: join(library, 'Application Support') }])
+    expect(verifyDir(library, above)).toBe('changed')
     const own = join(documents, 'data', 'tangu')
     expect(clearDataPaths(at(own)).refused).toEqual([])
     expect(verifyDir(own, at(own))).toBe('rmdir')
@@ -337,7 +342,7 @@ describe('app:clearData 要删的路径', () => {
   it('默认那台:Unit 被挪进工作区(名册里的旧路径不在了、或那里换成了别的 Unit / 没有标记的目录)→ 不删', () => {
     const units = reg(join(H, 'Forsion Units', 'A'))
     const input = ownerInput({ units })
-    const moved = mark(mkUnit(join(H, 'Forsion', 'Notes', 'A')), unitId(0))
+    const moved = mark(mkUnit(join(H, 'Forsion', '.hidden', 'A')), unitId(0))
     const refused = [{ path: join(H, 'Forsion'), reason: 'unit_inside', with: moved }]
     const expectRefused = (): void => {
       expect(clearDataPaths(input)).toEqual({ remove: [], targets: [], refused })
@@ -347,6 +352,8 @@ describe('app:clearData 要删的路径', () => {
     const old = mkUnit(units[0].path)
     expectRefused()
     mark(old, unitId(7))
+    expectRefused()
+    writeFileSync(join(old, LOCAL_UNIT_MARKER), '') // 登记处的标记读不出:不知道它还是不是那台
     expectRefused()
     // 原处还是它:工作区里那份是拷贝,按登记的路径算
     mark(old, unitId(0))
@@ -360,6 +367,12 @@ describe('app:clearData 要删的路径', () => {
     expect(verifyClearTarget(workspace, input)).toBe('rmdir')
     renameSync(at, join(H, 'Forsion', 'A'))
     expect(verifyClearTarget(workspace, input)).toBe('changed')
+    // 计划时工作区还不存在,之后才建出来
+    renameSync(join(H, 'Forsion'), join(T, 'aside'))
+    const absent = clearDataPaths(input).targets.find((t) => t.path === input.workspace)!
+    expect(absent.kind).toBe('absent')
+    renameSync(join(T, 'aside'), join(H, 'Forsion'))
+    expect(verifyClearTarget(absent, input)).toBe('changed')
   })
 
   it('默认那台:要删的目录就在挪走的 Unit 里面 → 不删', () => {
@@ -375,6 +388,41 @@ describe('app:clearData 要删的路径', () => {
     symlinkSync(mark(mkUnit(join(T, 'far')), unitId(0)), join(H, 'Forsion', 'link')) // rm 只删链接,不跟进去
     expect(clearDataPaths(input).refused).toEqual([])
     expect(verifyDir(join(H, 'Forsion'), input)).toBe('rmdir')
+  })
+
+  it('登记的路径在要删的目录里、但 Unit 已经删掉,或在没插的外接盘上 → 不挡清除;路径本身是悬空软链 → 说不准,不删', () => {
+    symlinkSync(join(T, 'unplugged'), join(H, 'Forsion Units'))
+    const at = (path: string): ClearDataInput => ownerInput({ units: reg(path) })
+    for (const path of [join(H, '.forsion', 'units', 'Gone'), join(H, 'Forsion Units', 'A')]) {
+      expect(clearDataPaths(at(path)).refused).toEqual([])
+      expect(verifyDir(join(H, 'Forsion'), at(path))).toBe('rmdir')
+      expect(clearDataPaths(folder(mkUnit(join(T, 'Host')), { units: reg(path) })).refused).toEqual([])
+    }
+    expect(clearDataPaths(at(join(H, 'Forsion Units'))).refused).toContainEqual({ path: join(H, 'Forsion'), reason: 'unverifiable', with: join(H, 'Forsion Units') })
+  })
+
+  it('列目录时把真目录报成链接(Windows 上云盘的占位目录)→ 照样进去找', async () => {
+    const cloud = join(H, 'Forsion', 'Cloud')
+    const input = ownerInput({ units: reg(join(H, 'Forsion Units', 'A')) })
+    const moved = mark(mkUnit(join(cloud, 'A')), unitId(0))
+    vi.resetModules()
+    vi.doMock('node:fs', async (importOriginal) => {
+      const fs = await importOriginal<typeof import('node:fs')>()
+      const readdirSync = (path: string, opts: { withFileTypes: true }) => fs.readdirSync(path, opts).map((e) =>
+        join(path, e.name) === cloud ? Object.assign(e, { isDirectory: () => false, isSymbolicLink: () => true }) : e)
+      return { ...fs, readdirSync }
+    })
+    try {
+      const rules = await import('./clearDataPaths')
+      expect(rules.clearDataPaths(input).refused).toEqual([{ path: join(H, 'Forsion'), reason: 'unit_inside', with: moved }])
+    } finally { vi.doUnmock('node:fs'); vi.resetModules() }
+  })
+
+  it('拒绝时的说明按原因给', () => {
+    const key = (...reasons: Array<'user_folder' | 'unit_inside' | 'unverifiable'>): string => clearRefusedTextKey(reasons.map((reason) => ({ path: '/x', reason })))
+    expect(key('unit_inside', 'user_folder')).toBe('main.localUnits.clearRefusedUserFolder')
+    expect(key('unverifiable', 'unit_inside')).toBe('main.localUnits.clearRefusedUnit')
+    expect(key('unverifiable')).toBe('main.localUnits.clearRefused')
   })
 
   it('有 Unit 下落不明时,要删的目录里有读不出的标记或读不出的子目录 → 说不准,不删;Unit 都在原处就不用找', () => {
@@ -399,6 +447,7 @@ describe('app:clearData 要删的路径', () => {
   it('文件夹 Unit 清自己的数据:别的 Unit 被挪进它的 Forsion/ → 不删', () => {
     const dir = mark(mkUnit(join(H, 'Forsion Units', 'Host')), unitId(9))
     const input = folder(dir, { units: reg(join(H, 'Forsion Units', 'A')) })
+    writeFileSync(join(dir, LOCAL_UNIT_MARKER), '') // 自己的标记坏了不影响清自己
     expect(clearDataPaths(input).refused).toEqual([])
     const workspace = clearDataPaths(input).targets.find((t) => t.path === join(dir, 'Forsion'))!
     const moved = mark(mkUnit(join(dir, 'Forsion', 'A')), unitId(0))

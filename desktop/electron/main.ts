@@ -245,7 +245,7 @@ import { withoutAccountSync } from './accountSyncGate'
 import { LOCAL_UNIT_BACKGROUND_ARG, LOCAL_UNIT_QUIT_ARG, parseUnitUnread, type BusinessPlace } from '../shared/localUnits'
 import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitDisplayPath, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
-import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
+import { clearDataPaths, clearRefusedTextKey, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
 import { clearDesktopWidgetSnapshot, clearLeftovers, configureDesktopWidget, publishDesktopWidgets, readPlacedWidgets, writeDesktopWidgetSnapshot } from './desktopWidget'
 
@@ -6236,7 +6236,7 @@ app.whenReady().then(async () => {
       console.warn('[clear-data] refused:', JSON.stringify(plan.refused))
       const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
       const detail = plan.refused.map((r) => `${r.path}${r.with ? ` ↔ ${r.with}` : ''}`).join('\n')
-      const box = { type: 'warning' as const, title: mt('main.localUnits.clearRefusedTitle'), message: mt('main.localUnits.clearRefused'), detail, buttons: [mt('main.localUnits.ok')], defaultId: 0, noLink: true }
+      const box = { type: 'warning' as const, title: mt('main.localUnits.clearRefusedTitle'), message: mt(clearRefusedTextKey(plan.refused)), detail, buttons: [mt('main.localUnits.ok')], defaultId: 0, noLink: true }
       if (process.env.TANGU_HARNESS_QUIET !== '1') await (win ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box))
     }
     const pre = clearDataPaths(clearInput())
