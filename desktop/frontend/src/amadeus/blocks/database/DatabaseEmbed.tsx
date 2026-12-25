@@ -1662,8 +1662,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           <ArrowRightLeft size={14} />{t('dbembed.sort')}{sorts.length > 0 ? ` ${sorts.length}` : ''}
         </button>
         <TableSearch value={q} onChange={setQ} />
-        {/* 内存源没有 dbPath 可开;插件面板里这颗按钮也只会把用户弹去别处 */}
-        {!memory && !hideHead && (
+        {/* 内存源没有 dbPath 可开;插件面板里这颗按钮也只会把用户弹去别处;公开链接的访客页(dbViewRefs)没有工作台 */}
+        {!memory && !hideHead && !amadeus.hostCaps?.dbViewRefs && (
           <button className="amx-db-iconbtn" onClick={(e) => openDb(dbPath, newTabOf(e))} title={t('dbembed.openAsPage')} aria-label="open as page"><ExternalLink size={15} /></button>
         )}
         {/* 导出 CSV:导的是**当前视图看到的那张表**(visCols × 已筛选/排序的 rows),不是整表。
