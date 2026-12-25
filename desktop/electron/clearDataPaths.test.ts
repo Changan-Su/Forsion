@@ -10,7 +10,7 @@ const files = ['tangu-desktop-config.json', 'amadeus-config.json', 'remote-sessi
 let T = ''
 let H = ''
 beforeEach(() => {
-  T = realpathSync(mkdtempSync(join(tmpdir(), 'forsion-cleardata-')))
+  T = realpathSync.native(mkdtempSync(join(tmpdir(), 'forsion-cleardata-')))
   H = join(T, 'home')
   mkdirSync(H)
 })
@@ -23,6 +23,26 @@ const folder = (dir: string, extra: Partial<ClearDataInput> = {}): ClearDataInpu
   unitDirs: [], protectedRoots: [join(T, 'Application Support', 'Forsion')], ...extra,
 })
 
+/** 按路径替换 stat / lstat 给出的目录编号(Error = 这条读不出),用重新加载的模块跑 run。数字版 stat 照真实系统那样舍入。 */
+async function withFileIds(ids: Map<string, bigint | Error>, run: (rules: typeof import('./clearDataPaths')) => void): Promise<void> {
+  vi.resetModules()
+  vi.doMock('node:fs', async (importOriginal) => {
+    const fs = await importOriginal<typeof import('node:fs')>()
+    const read = (key: 'statSync' | 'lstatSync') => (path: string, opts?: { bigint?: boolean }) => {
+      const id = ids.get(path)
+      if (id instanceof Error) throw id
+      const st = fs[key](path, opts)
+      return !st || id === undefined ? st : Object.assign(st, { ino: opts?.bigint ? id : Number(id) })
+    }
+    return { ...fs, statSync: read('statSync'), lstatSync: read('lstatSync') }
+  })
+  try { run(await import('./clearDataPaths')) } finally {
+    vi.doUnmock('node:fs')
+    vi.resetModules()
+  }
+}
+const denied = (): Error => Object.assign(new Error('denied'), { code: 'EACCES' })
+
 describe('app:clearData 要删的路径', () => {
   it('distinguishes adjacent 64-bit directory IDs and refuses a changed cleanup target', async () => {
     const dir = mkUnit(join(H, 'Sample'))
@@ -30,20 +50,11 @@ describe('app:clearData 要删的路径', () => {
     const protectedDir = join(dir, 'app-data')
     const input = folder(dir, { protectedRoots: [protectedDir] })
     const base = 2n ** 54n
-    const ids = new Map([[target, base], [protectedDir, base + 1n]])
+    const ids = new Map<string, bigint | Error>([[target, base], [protectedDir, base + 1n]])
+    expect(Number(base)).toBeGreaterThan(Number.MAX_SAFE_INTEGER)
     expect(Number(base)).toBe(Number(base + 1n))
-    vi.resetModules()
-    vi.doMock('node:fs', async (importOriginal) => {
-      const fs = await importOriginal<typeof import('node:fs')>()
-      const read = (key: 'statSync' | 'lstatSync') => (path: string, opts?: { bigint?: boolean }) => {
-        const st = fs[key](path, opts)
-        const ino = ids.get(path)
-        return !st || ino === undefined ? st : Object.assign(st, { ino: opts?.bigint ? ino : Number(ino) })
-      }
-      return { ...fs, statSync: read('statSync'), lstatSync: read('lstatSync') }
-    })
-    try {
-      const rules = await import('./clearDataPaths')
+    expect(Number(base)).toBe(Number(base + 2n))
+    await withFileIds(ids, (rules) => {
       const plan = rules.clearDataPaths(input)
       expect(plan.refused).toEqual([])
       expect(rules.verifyClearTarget(plan.targets[0], input)).toBe('rmdir')
@@ -51,10 +62,48 @@ describe('app:clearData 要删的路径', () => {
       expect(rules.verifyClearTarget(plan.targets[0], input)).toBe('changed')
       ids.set(target, base + 1n)
       expect(rules.clearDataPaths(input).refused).toContainEqual({ path: target, reason: 'overlap', with: protectedDir })
-    } finally {
-      vi.doUnmock('node:fs')
-      vi.resetModules()
-    }
+    })
+  })
+
+  it('要护住的目录或它的上级读不到编号 → 当成沾边,不当成不相干', async () => {
+    const dir = mkUnit(join(H, 'Sample'))
+    const target = join(dir, 'home')
+    const protectedDir = join(T, 'mount', 'data')
+    mkdirSync(protectedDir, { recursive: true })
+    const input = folder(dir, { protectedRoots: [protectedDir] })
+    const refusal = { path: target, reason: 'overlap', with: protectedDir }
+    const ids = new Map<string, bigint | Error>()
+    await withFileIds(ids, (rules) => {
+      const plan = rules.clearDataPaths(input)
+      expect(plan.refused).toEqual([])
+      for (const [path, id] of [[protectedDir, denied()], [join(T, 'mount'), denied()], [protectedDir, 0n], [join(T, 'mount'), 0n]] as const) {
+        ids.clear()
+        ids.set(path, id)
+        expect(rules.clearDataPaths(input)).toMatchObject({ remove: [], refused: expect.arrayContaining([refusal]) })
+        expect(rules.verifyClearTarget(plan.targets[0], input)).toBe('changed')
+      }
+      // 默认那台:名册里的 Unit 读不到编号,也不删
+      const home = join(H, '.forsion')
+      mkdirSync(home)
+      ids.clear()
+      ids.set(dir, denied())
+      expect(rules.clearDataPaths({ ...input, role: 'owner', forsionHome: home, unitDirs: [dir] }).refused).toContainEqual({ path: home, reason: 'unverifiable', with: dir })
+    })
+  })
+
+  it('要删的目录没有编号(ino 为 0)、或启动时没读到文件夹身份 → 不删', async () => {
+    const dir = mkUnit(join(H, 'Sample'))
+    const target = join(dir, 'home')
+    const input = folder(dir)
+    const ids = new Map<string, bigint | Error>()
+    await withFileIds(ids, (rules) => {
+      const plan = rules.clearDataPaths(input)
+      expect(rules.verifyClearTarget(plan.targets[0], input)).toBe('rmdir')
+      ids.set(target, 0n)
+      expect(rules.clearDataPaths(input)).toMatchObject({ remove: [], refused: [{ path: target, reason: 'unverifiable' }] })
+      expect(rules.verifyClearTarget({ ...plan.targets[0], id: { dev: plan.targets[0].id!.dev, ino: 0 } }, input)).toBe('changed')
+    })
+    expect(clearDataPaths({ ...input, folderIdentity: null })).toMatchObject({ remove: [], refused: [{ path: dir, reason: 'unverifiable' }] })
   })
 
   it('默认那台:引擎 home + 工作区 + ~/.tangu、~/Tangu 软链 + 三份壳层文件', () => {

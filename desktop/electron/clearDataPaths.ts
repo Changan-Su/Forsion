@@ -34,7 +34,7 @@ export interface ClearDataInput {
   home: string
   /** 文件夹 Unit 的文件夹(role = folder 时必填)。 */
   folderDir?: string
-  /** 文件夹 Unit 启动时这个文件夹的身份:清数据时对不上(被换成了别的目录 / 软链)→ 不删。 */
+  /** 文件夹 Unit 启动时这个文件夹的身份:清数据时对不上(被换成了别的目录 / 软链)、或启动时没读到 → 不删。 */
   folderIdentity?: DirIdentity | null
   /** 名册里的文件夹 Unit(文件夹 Unit 自己那份除外)。null = 名册读不出(不知道 ≠ 没有)→ owner / folder 都不删。 */
   unitDirs?: readonly string[] | null
@@ -58,12 +58,12 @@ export function machineDataRoots(home: string): string[] {
 export const legacyDevUnitsParent = (home: string): string => join(home, '.forsion-dev', 'units')
 
 const missing = (e: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException)?.code ?? '')
-/** 盘上此刻是什么(不跟软链);读不出(没权限之类)→ null。 */
+/** 盘上此刻是什么(不跟软链);读不出(没权限之类)、或目录没有编号(ino 为 0,之后认不出它有没有被换掉)→ null。 */
 function snapshot(path: string, scope: ClearTarget['scope']): ClearTarget | null {
   let st: BigIntStats
   try { st = lstatSync(path, { bigint: true }) } catch (e) { return missing(e) ? { path, kind: 'absent', scope } : null }
   if (st.isSymbolicLink()) return { path, kind: 'link', scope }
-  if (st.isDirectory()) return { path, kind: 'dir', id: dirIdentityFromStat(st), scope }
+  if (st.isDirectory()) return st.ino === 0n ? null : { path, kind: 'dir', id: dirIdentityFromStat(st), scope }
   return { path, kind: 'file', scope }
 }
 
@@ -82,8 +82,9 @@ function folderSelf(i: ClearDataInput): DirIdentity | ClearRefusal {
   if (i.unitDirs === null) return { path: dir, reason: 'registry_unreadable' }
   const t = snapshot(dir, 'folder')
   if (!t || t.kind === 'link') return { path: dir, reason: t ? 'link' : 'unverifiable' }
+  if (!i.folderIdentity) return { path: dir, reason: 'unverifiable' } // 启动时没读到身份:无从知道现在这个是不是原来那个
   const id = dirIdentity(dir)
-  if (!id || (i.folderIdentity && !sameDevIno(id, i.folderIdentity))) return { path: dir, reason: 'moved' }
+  if (!id || !sameDevIno(id, i.folderIdentity)) return { path: dir, reason: 'moved' }
   return id
 }
 const isRefusal = (v: DirIdentity | ClearRefusal): v is ClearRefusal => 'reason' in v
@@ -159,6 +160,7 @@ export function verifyClearTarget(t: ClearTarget, i: ClearDataInput): 'gone' | '
   let st: BigIntStats
   try { st = lstatSync(t.path, { bigint: true }) } catch (e) { return missing(e) ? 'gone' : 'changed' }
   if (st.isSymbolicLink() || !st.isDirectory()) return t.kind === 'dir' ? 'changed' : 'unlink'
+  if (st.ino === 0n) return 'changed' // 没有编号:核不了是不是原来那一个
   // The preflight and the last check must compare the same full-width directory IDs.
   if (t.kind === 'dir' ? !t.id || !sameDevIno(t.id, dirIdentityFromStat(st)) : t.kind !== 'absent') return 'changed'
   if (t.scope === 'folder') {

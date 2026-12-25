@@ -3,7 +3,7 @@
  * 本机多 Unit 的「别碰默认那台的数据」都靠它:比的是**真实路径**(软链 / 别名解开)再加目录身份(dev + ino)兜底,
  * 不比路径字符串 —— `~/Forsion` 软链到某个 Unit 文件夹里、大小写不同的写法、同一卷挂了两处,字符串比较都看不出来。
  *
- * 说不准(没权限、悬空软链、软链成环)一律回 unknown,调用方按「有冲突」处理(拒绝),不当成「不相干」放行。
+ * 说不准(没权限、悬空软链、软链成环、读不到目录编号)一律回 unknown,调用方按「有冲突」处理(拒绝),不当成「不相干」放行。
  */
 import { lstatSync, realpathSync, statSync, type Stats } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
@@ -43,17 +43,22 @@ export function realPathLoose(p: string): string | null {
 
 // Keep the full file ID when comparing live paths. NTFS siblings can round to the same JS number.
 type DevIno = { dev: bigint; ino: bigint }
-const idOf = (p: string): DevIno | null => {
-  try { const st = statSync(p, { bigint: true }); return { dev: st.dev, ino: st.ino } } catch { return null }
+/** 不存在 → absent(还没建的路径没有身份可比);存在但读不出(没权限、I/O 错)→ unknown。 */
+const idOf = (p: string): DevIno | 'absent' | 'unknown' => {
+  try { const st = statSync(p, { bigint: true }); return { dev: st.dev, ino: st.ino } } catch (e) { return missing(e) ? 'absent' : 'unknown' }
 }
-const same = (a: DevIno, b: DevIno): boolean => a.dev === b.dev && a.ino === b.ino
-/** p 自己和它每一级祖先里存在的那些的身份。 */
-function chainIds(p: string): DevIno[] {
-  const out: DevIno[] = []
+/** 是不是同一个目录。同一个卷上有一边的编号是 0(文件系统不给编号)→ unknown。 */
+const same = (a: DevIno, b: DevIno): boolean | 'unknown' =>
+  a.dev !== b.dev ? false : a.ino === 0n || b.ino === 0n ? 'unknown' : a.ino === b.ino
+/** p 自己或它的某一级祖先是不是 id 那个目录;没找到、但有哪一级说不准 → unknown。 */
+function chainHas(p: string, id: DevIno): boolean | 'unknown' {
+  let unsure = false
   for (let cur = p; ; cur = dirname(cur)) {
-    const id = idOf(cur)
-    if (id) out.push(id)
-    if (dirname(cur) === cur) return out
+    const at = idOf(cur)
+    const hit = at === 'absent' ? false : at === 'unknown' ? at : same(at, id)
+    if (hit === true) return true
+    if (hit === 'unknown') unsure = true
+    if (dirname(cur) === cur) return unsure ? 'unknown' : false
   }
 }
 
@@ -67,10 +72,14 @@ export function pathRelation(a: string, b: string): PathRelation {
   if (nb.startsWith(withSep(na))) return 'contains'
   // 字符串不相干时再按身份核:同一个目录挂在两处(bind mount、大小写写法不同)也认得出
   const ida = idOf(ra), idb = idOf(rb)
-  if (ida && idb && same(ida, idb)) return 'equal'
-  if (idb && chainIds(dirname(ra)).some((x) => same(x, idb))) return 'inside'
-  if (ida && chainIds(dirname(rb)).some((x) => same(x, ida))) return 'contains'
-  return 'none'
+  if (ida === 'unknown' || idb === 'unknown') return 'unknown'
+  const equal = ida !== 'absent' && idb !== 'absent' && same(ida, idb)
+  if (equal === true) return 'equal'
+  const inside = idb !== 'absent' && chainHas(dirname(ra), idb)
+  if (inside === true) return 'inside'
+  const contains = ida !== 'absent' && chainHas(dirname(rb), ida)
+  if (contains === true) return 'contains'
+  return equal || inside || contains ? 'unknown' : 'none'
 }
 
 /**
