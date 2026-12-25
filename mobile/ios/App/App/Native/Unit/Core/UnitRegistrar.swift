@@ -126,7 +126,7 @@ final class UnitRegistrar {
     /// `asked`: who was signed in when the page called, whoever is now.
     func forget(_ asked: Account? = nil, remote: Bool) throws {
         try lock.withLock {
-            guard let account = try asked ?? (try? account()) else { return }
+            guard let account = asked ?? (try? account()) else { return }
             forgottenKey = account.entryKey
             let identity = try existing(account)
             do {
