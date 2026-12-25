@@ -112,7 +112,14 @@ async function main() {
       const { compileDashboardRecipe } = await import(compiler)
       const compiled = compileDashboardRecipe({ cards: [{ kind: 'text', id: 'upgrade_card', md: '# Old dashboard\n\nRetained dashboard content.' }] })
       if (!compiled.ok) throw new Error(compiled.error)
-      await window.amadeus.writeTextFile(dashRel, compiled.text)
+      // 2.13.4 replaces a file with one bare rename, which Windows refuses while the app is still reading the opened folder.
+      for (let attempt = 0; ; attempt++) {
+        try { await window.amadeus.writeTextFile(dashRel, compiled.text); break }
+        catch (error) {
+          if (attempt === 9 || !/EPERM|EBUSY|EACCES/.test(String(error))) throw error
+          await new Promise(resolve => setTimeout(resolve, 300))
+        }
+      }
     }, { compiler: '/@fs/' + path.join(OLD, 'shared/amadeus/dashboardRecipe.ts').replaceAll('\\', '/'), dashRel })
     for (const name of ['升级笔记', '升级日程', '升级文档', '升级仪表盘']) await open(name)
     const original = await win.evaluate(async ({ vault }) => {
