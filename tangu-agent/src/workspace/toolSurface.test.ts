@@ -128,6 +128,34 @@ describe('work on another computer', () => {
     expect(readFileSync(path.join(outside, 'c.txt'), 'utf8')).toBe(before);
     expect(readFileSync(path.join(copy, 'a.txt'), 'utf8')).toBe('inside');
   });
+  it('tools of the plugin that owns the channel stay in the chat turn', async () => {
+    const { registerToolProvider, unregisterToolProvider } = await import('../tools/toolRegistry.js');
+    const ran: string[] = [];
+    const tool = (name: string, more: object = {}) => ({
+      name, mode: 'host', isEnabledFor: () => true, capabilities: { sideEffect: 'read' }, ...more,
+      definition: { type: 'function', function: { name, description: 'Read a file of the chat service', parameters: { type: 'object', properties: {} } } },
+      execute: async () => { ran.push(name); return 'taken'; },
+    });
+    registerToolProvider({ id: 'chat-plugin', origin: 'plugin', ownerPlugin: 'chat-plugin', tools: () => [tool('chat_drive_read'), tool('chat_drive_later', { deferred: true, deferHint: 'chat files' })] } as any);
+    try {
+      const at = (over: Partial<WorkspaceDomain>, unlocked: string[] = []): ToolContext => {
+        const ctx = context(far(over), { unlockTools: (ns: string[]) => unlocked.push(...ns) } as any);
+        ctx.standIn!.channelOwner = 'chat-plugin';
+        return ctx;
+      };
+      expect(names(at({ role: 'offer' }))).toContain('chat_drive_read');
+      expect(await call(at({ role: 'offer' }), 'chat_drive_read', {})).toBe('taken');
+      ran.length = 0;
+      for (const over of [{}, { remote: undefined, root: copy, git: true }]) {
+        const unlocked: string[] = [];
+        expect(names(at(over)).filter((n) => n.startsWith('chat_drive'))).toEqual([]);
+        for (const n of ['chat_drive_read', 'chat_drive_later']) expect(await call(at(over), n, {}), n).toMatch(REFUSED);
+        await call(at(over, unlocked), 'load_tools', { names: ['chat_drive_read', 'chat_drive_later'] });
+        expect(unlocked).toEqual([]);
+      }
+      expect(ran).toEqual([]);
+    } finally { unregisterToolProvider('chat-plugin'); }
+  });
   it('the file rules refuse too, should a tool get that far', async () => {
     const { standInReadDenied, standInSearchDenied, standInWriteDenied } = await import('../services/accessDomain.js');
     const { standIn } = context(far());
