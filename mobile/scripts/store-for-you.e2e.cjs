@@ -18,6 +18,7 @@ async function main() {
   try {
     await preview.ready()
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox'], ...(process.env.CHROMIUM_EXE ? { executablePath: process.env.CHROMIUM_EXE } : {}) })
+    let delay = 0
     for (const theme of ['light', 'dark']) {
       const engine = { on: true, canTurnOn: false, picks, madeAt: Date.now() - 86_400_000, making: false, model: '', dismissed: [] }
       const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true, locale: 'zh-CN' })
@@ -28,7 +29,8 @@ async function main() {
       await page.route('**/auth/me', (r) => json(r, { username: 'e2e' }))
       await page.route('**/api/**', (r) => r.abort())
       await page.route('**/api/market/items*', (r) => json(r, { items: new URL(r.request().url()).searchParams.get('type') === 'automation' ? [] : ITEMS }))
-      await page.route('**/agent/store/**', (r) => {
+      await page.route('**/agent/store/**', async (r) => {
+        if (delay) await new Promise((done) => setTimeout(done, delay))
         const url = r.request().url(), body = r.request().postDataJSON() || {}, id = /dismissed\/([^/?]+)/.exec(url)?.[1]
         if (url.endsWith('/suggestions')) { engine.on = body.on; return json(r, { on: engine.on }) }
         if (id) { engine.dismissed = body.dismissed ? [id, ...engine.dismissed] : engine.dismissed.filter((x) => x !== id); return json(r, { dismissed: engine.dismissed }) }
@@ -50,6 +52,15 @@ async function main() {
       await shot('settings')
       await dialog.locator('[data-for-you-switch]').tap(); await group.waitFor({ state: 'detached' })
       check(await dialog.locator('[data-for-you-switch]').isDisabled(), `${theme}: from the phone it only switches off`)
+      if (theme === 'light') { // a slow link: not on the first visit, but there on the next
+        delay = 1500; engine.on = true; engine.dismissed = []
+        await page.reload(); await page.waitForSelector('.mb-topbar [aria-label="more"]'); await page.locator('#tangu-splash').waitFor({ state: 'hidden' })
+        const open = async () => { await page.locator('.mb-topbar [aria-label="more"]').tap(); await page.locator('.mb-sheet [data-ribbon-id="rb-market"]').tap(); await page.locator('.mk-discover .mk-card').first().waitFor(); await page.waitForTimeout(2000) }
+        await open(); const once = await group.count()
+        await page.locator('[data-mobile-market] .settings-back').first().tap(); await page.locator('[data-mobile-market]').waitFor({ state: 'detached' })
+        await open(); check(once === 0 && await cards.count() === 3, 'slow link: the list never moves a page already shown, and is there on the next visit', `${once} → ${await cards.count()}`)
+        delay = 0
+      }
       await ctx.close()
     }
   } finally { await browser?.close(); preview.kill() }

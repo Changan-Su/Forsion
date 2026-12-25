@@ -73,22 +73,24 @@ async function main() {
     await search.fill('背单词'); await store.waitForTimeout(600)
     check('everyday words find a plugin', (await store.locator('.mk-card-title:visible').allTextContents()).some((n) => /Flashcard/i.test(n))); await shot(store, '4-search')
 
+    if (store !== win) await store.close()
+    await boot('dark'); await openStore(); await store.locator('[data-for-you]').waitFor(); await shot(store, '5-for-you-dark')
+    await store.locator('.mk-search input').fill('背单词'); await store.waitForTimeout(600); await shot(store, '6-search-dark')
+    if (store !== win) await store.close()
+
     // Muse, from the same list
     await api('/agent/special/config', 'POST', { muse: { enabled: true, modelId: MODEL, mode: 'ask', heartbeatMinutes: 1, supervisorPollMinutes: 1, maxIterationsPerCycle: 12, maxRestartsPerWindow: 3 } })
-    const sent = await until(async () => (await api('/agent/special/muse/cards?status=pending')).cards?.find((c) => c.kind === 'plugin'), 300_000, 'a card from Muse')
+    const sent = await until(async () => (await api('/agent/special/muse/cards?status=pending')).cards?.find((c) => c.kind === 'plugin'), 300_000, 'a card from Muse').catch(() => null)
     await api('/agent/special/config', 'POST', { muse: { enabled: false } })
-    check('Muse sent the first plugin on the list', sent.payload?.item?.id === list[0].id)
-    if (store !== win) await store.close()
-    for (const theme of ['light', 'dark']) {
+    check('Muse sent the first plugin on the list', sent?.payload?.item?.id === list[0].id)
+    for (const theme of sent ? ['dark', 'light'] : []) {
       await boot(theme)
       const muse = win.locator('.t2o-row', { has: win.locator('.t2o-name', { hasText: /^Muse$/ }) }).first(), closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
       await closed.or(muse).first().waitFor()
       if (!(await muse.isVisible())) await closed.click()
       await muse.click(); await win.getByText(sent.payload.item.name).last().waitFor()
-      await win.waitForTimeout(1500); await shot(win, `5-muse-${theme}`)
+      await win.waitForTimeout(1500); await shot(win, `7-muse-${theme}`)
     }
-    await openStore(); await store.locator('[data-for-you]').waitFor(); await shot(store, '6-for-you-dark')
-    await store.locator('.mk-search input').fill('背单词'); await store.waitForTimeout(600); await shot(store, '7-search-dark')
     finished = true
   } catch (e) {
     for (const [i, w] of (app?.windows() ?? []).entries()) await w.screenshot({ path: path.join(shots, `failed-${i}.png`) }).catch(() => {})

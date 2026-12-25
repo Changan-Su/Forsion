@@ -11,7 +11,7 @@ import { marketplaceCompatibility } from '../../../shared/marketplace'
 import { formatDate } from '../format/time'
 import { registerMessages, useI18n } from '../i18n'
 import { getStorePicks, refreshStorePicks, setPluginDismissed, setStoreSuggestions, type StorePicksInfo } from '../services/backendService'
-import { focusTarget, homeTarget, type EngineTarget } from '../services/engine/targets'
+import { focusTarget, homeTarget, targetKeyOf, type EngineTarget } from '../services/engine/targets'
 import { useApp } from '../stores/appStore'
 import type { MarketCard } from '../types'
 import { pluginOfSpace } from '../userSpaces'
@@ -62,7 +62,10 @@ const MAX_SHOWN = 4, MAX_NARROW = 3, NARROW_PX = 745
 const WAIT_MS = 800
 
 /** A computer keeps its own list; a phone or browser reads the one on the computer it is working with. */
-const storeTarget = () => window.tangu?.marketInstall && !window.tangu.mobile ? homeTarget() : focusTarget()
+const ownList = () => !!window.tangu?.marketInstall && !window.tangu.mobile
+const storeTarget = () => ownList() ? homeTarget() : focusTarget()
+/** What another computer last answered. Over a slow link its list may miss the wait on every visit, so the next one starts from here. */
+const lastSeen = new Map<string, StorePicksInfo>()
 
 export interface ForYou {
   /** Settled: the list is in, or it is not coming in time. */
@@ -95,8 +98,15 @@ export function useForYou(catalog: MarketCard[], isInstalled: (c: MarketCard) =>
   }, [page])
   useEffect(() => {
     let alive = true, waited = false
-    const timer = setTimeout(() => { waited = true; if (alive) setReady(true) }, WAIT_MS)
-    load().then((r) => { if (alive) { setInfo(r); setLate(waited) } }, () => {}).finally(() => { clearTimeout(timer); if (alive) setReady(true) })
+    const from = target.current ??= storeTarget(), key = ownList() ? '' : targetKeyOf(from.ref)
+    const timer = setTimeout(() => { waited = true; if (alive) { setInfo(lastSeen.get(key) ?? null); setReady(true) } }, WAIT_MS)
+    load().then((r) => {
+      const before = waited ? lastSeen.get(key) : undefined
+      if (key) lastSeen.set(key, r)
+      if (!alive) return
+      // Too late for the list, in time for the switch and what was turned down.
+      setInfo(before ? (cur) => ({ ...r, picks: (cur ?? before).picks }) : r); setLate(waited && !before)
+    }, () => {}).finally(() => { clearTimeout(timer); if (alive) setReady(true) })
     return () => { alive = false; clearTimeout(timer) }
     // Read once per visit; the version arriving a moment later does not change which list this is.
     // eslint-disable-next-line react-hooks/exhaustive-deps
