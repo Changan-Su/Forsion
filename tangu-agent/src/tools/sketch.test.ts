@@ -156,6 +156,7 @@ describe('sketch proactive turn signal', () => {
     '画一张中秋月饼图',
     '给我画一张看板娘的图',
     '画一张说明书封面的图',
+    '给我画一张海报，图上写说明文字',
     'Make me a pencil sketch of my cat.',
   ])('leaves room for a picture when no kind of diagram is named: %s', (message) => {
     for (const nativeUi of [false, true]) {
