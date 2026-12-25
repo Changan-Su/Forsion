@@ -7,6 +7,8 @@
 /* The overlay also covers the tab row's native drag region. Its tools must receive clicks. */
 .forsion-image-viewer { position: fixed; inset: 0; z-index: 10000; display: flex; flex-direction: column; color: var(--text); font-family: var(--font-ui, inherit); outline: none; -webkit-app-region: no-drag; }
 :where(.forsion-image-viewer) .iv-back { position: absolute; inset: 0; background: color-mix(in srgb, var(--bg) 96%, transparent); animation: forsion-image-viewer-fade 220ms ease-out; transition: opacity 160ms; }
+/* 通知挂在这一层里(NotificationHost.tsx):宽屏的通知栈落在工具条(高 52)下面,不挡按钮。手机横幅本来就在它下面。 */
+.forsion-image-viewer > .ntf-wrap { top: calc(env(safe-area-inset-top, 0px) / var(--uiz, 1) + 58px); bottom: auto; }
 .forsion-image-viewer.is-closing .iv-back, .forsion-image-viewer.is-closing .iv-bar, .forsion-image-viewer.is-closing .iv-hint, .forsion-image-viewer.is-closing .iv-arrow { opacity: 0; transition: opacity 160ms; }
 @keyframes forsion-image-viewer-fade { from { opacity: 0; } }
 
