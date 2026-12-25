@@ -26,8 +26,8 @@ export const StartupAppearanceSettings: React.FC = () => {
   const [error, setError] = useState<string | null>(null)
   const [importing, setImporting] = useState<{ image: ImportedAppearance; slot: 'icon' | 'splash' } | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
-  // Where the icon also lives outside the app: the desktop system (Dock / taskbar), or the Android home screen.
-  const system = window.tangu?.startupAppearance ? 'native' : window.tangu?.launcherIcon ? 'launcher' : null
+  // Where the icon also lives outside the app: the desktop system (Dock / taskbar), or the phone's home screen.
+  const system = window.tangu?.startupAppearance ? 'native' : !window.tangu?.launcherIcon ? null : window.tangu.mobilePlatform === 'ios' ? 'launcherIos' : 'launcher'
   const run = async (work: () => Promise<void>): Promise<void> => {
     setBusy(true); setError(null)
     try { await work() } catch (e) { setError(e instanceof AppearanceImportError ? `startupAppearance.error.${e.reason}` : 'startupAppearance.error.save') } finally { setBusy(false) }
