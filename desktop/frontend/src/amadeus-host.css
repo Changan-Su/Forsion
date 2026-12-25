@@ -2534,7 +2534,7 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
 .amx-book-page[data-under] { z-index: 0; pointer-events: none; }
 /* 画布自己不会翻页(Xuan 太旧)或这一页读不出时,由宿主画的页码 */
 .amx-book-pill {
-  position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 5;
+  position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 2;
   display: inline-flex; align-items: center; height: 36px; border-radius: var(--radius-pill); overflow: hidden;
   background: var(--bg-card); color: var(--text); box-shadow: var(--card-shadow);
 }
@@ -2545,7 +2545,7 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
 
 /* 页面总览:电脑在右栏(side),手机 / 平板盖满这一页(full) */
 .amx-pages { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--text); }
-.amx-pages[data-layout='full'] { position: absolute; inset: 0; z-index: 20; background: var(--bg); animation: amx-pages-in var(--duration-base, .2s) var(--ease-surface); }
+.amx-pages[data-layout='full'] { position: absolute; inset: 0; z-index: var(--z-view-float, 20); background: var(--bg); animation: amx-pages-in var(--duration-base, .2s) var(--ease-surface); }
 @keyframes amx-pages-in { from { opacity: 0; transform: translateY(8px); } }
 @media (prefers-reduced-motion: reduce) { .amx-pages[data-layout='full'] { animation: none; } }
 .amx-pages-head { display: flex; align-items: center; gap: 6px; flex: none; min-height: 32px; padding: 6px 12px 2px; }
@@ -2568,17 +2568,17 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
 .amx-pg { position: relative; min-width: 0; touch-action: manipulation; }
 .amx-pg[data-drag] { z-index: 2; }
 .amx-pg-open { display: block; position: relative; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; border-radius: var(--radius-xs); -webkit-touch-callout: none; user-select: none; }
-.amx-pg-paper { display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: var(--radius-xs); background: var(--bg-card); box-shadow: 0 0 0 1px var(--border), var(--btn-shadow, none); transition: box-shadow var(--duration-fast, .15s); }
+.amx-pg-paper { display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: var(--radius-xs); background: var(--bg-card); outline: 1px solid var(--border); box-shadow: var(--btn-shadow, none); transition: box-shadow var(--duration-fast, .15s); }
 .amx-pg-paper img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
 /* 图总是照浅色画的;深色下和画布用同一条滤镜(引擎的 --theme-filter) */
 html[data-mode='dark'] .amx-pg-paper img { filter: invert(93%) hue-rotate(180deg); }
 .amx-pg-note { padding: 8px; font-size: var(--ui-font-caption, 11px); color: var(--text-muted); text-align: center; }
-.amx-pg-open:hover .amx-pg-paper { box-shadow: 0 0 0 1px var(--hover-line, var(--border)), var(--card-shadow, none); }
+.amx-pg-open:hover .amx-pg-paper { outline-color: var(--hover-line, var(--border)); box-shadow: var(--card-shadow, none); }
 .amx-pg-open:focus-visible { outline: none; }
-.amx-pg-open:focus-visible .amx-pg-paper { box-shadow: 0 0 0 2px var(--accent-line); }
+.amx-pg-open:focus-visible .amx-pg-paper { outline: 2px solid var(--accent-line); box-shadow: none; }
 /* 选页的时候框只表示选中,正看着的那一页靠加粗的页码认 */
-.amx-pages:not([data-picking]) .amx-pg[data-current] .amx-pg-paper, .amx-pg[data-picked] .amx-pg-paper { box-shadow: 0 0 0 2px var(--accent-line); }
-.amx-pg[data-drag] .amx-pg-paper { box-shadow: var(--card-shadow-lift, var(--card-shadow)); }
+.amx-pages:not([data-picking]) .amx-pg[data-current] .amx-pg-paper, .amx-pg[data-picked] .amx-pg-paper { outline: 2px solid var(--accent-line); box-shadow: none; }
+.amx-pg[data-drag] .amx-pg-paper { outline: none; box-shadow: var(--card-shadow-lift, var(--card-shadow)); }
 .amx-pg-foot { display: flex; align-items: center; justify-content: center; position: relative; height: 24px; margin-top: 2px; font-size: var(--ui-font-caption, 11px); font-variant-numeric: tabular-nums; color: var(--text-muted); }
 .amx-pg[data-current] .amx-pg-foot > span { color: var(--text); font-weight: 600; }
 .amx-pg-more { position: absolute; right: 0; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: var(--text-muted); cursor: pointer; }
