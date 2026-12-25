@@ -305,4 +305,16 @@ describe('index rebuilds while files keep arriving', () => {
     }, { timeout: 8000, interval: 100 })
     expect(runs.length).toBe(2)
   }, 20_000)
+
+  it('indexes a single file soon when the last slow rebuild was a while ago', async () => {
+    const vault = await open(), root = vault.root()!
+    const runs = slowRebuilds(800)
+    await writeFile(join(root, 'First.md'), 'first')
+    await vi.waitFor(() => expect(runs[0]?.to).toBeGreaterThan(0), { timeout: 4000, interval: 10 })
+    await pause(2700) // longer than the rest after that rebuild
+    const written = Date.now()
+    await writeFile(join(root, 'Later.md'), 'later')
+    await vi.waitFor(() => expect(runs.length).toBe(2), { timeout: 5000, interval: 10 })
+    expect(runs[1].from - written).toBeLessThan(1500) // a full rest would be 2400 ms or more
+  }, 20_000)
 })

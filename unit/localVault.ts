@@ -15,7 +15,7 @@ import { fetchLinkMeta, searchImages } from '../desktop/electron/amadeus/linkMet
 import type { RuntimeVault } from './runtimeTypes'
 
 const REBUILD_DELAY_MS = 300
-const REBUILD_MAX_DELAY_MS = 15_000
+const REBUILD_MAX_REST_MS = 15_000
 
 export interface LocalVaultOptions {
   root: string
@@ -50,7 +50,7 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
   let structureTimer: ReturnType<typeof setTimeout> | null = null
   let rebuildQueued = false
   let changedWhileQueued = false
-  let lastRebuildMs = 0
+  let lastRebuild = { endedAt: 0, ms: 0 }
   let extensions: string[] = []
 
   const emit = (channel: string, payload?: unknown, origin: string | null = null): void => {
@@ -123,25 +123,26 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
   handle(IPC.fetchLinkMeta, (_event, url: string) => fetchLinkMeta(url))
   handle(IPC.searchImages, (_event, query: string) => searchImages(query))
 
-  // A download adds files for minutes. Queueing a full rebuild for every burst made the queue grow faster than it drained,
-  // and every vault call waited behind it. So at most one rebuild is scheduled, and rebuilds take at most a quarter of the time.
+  // Vault calls share the queue with rebuilds, and a download adds files for minutes: one rebuild per burst would line up
+  // faster than they finish. So at most one is scheduled, and a rest three times the last rebuild separates two of them.
   // A change that arrives once a rebuild has started schedules the next one, so the last change is always indexed.
   const scheduleRebuild = (): void => {
     if (closed || structureTimer) return
     if (rebuildQueued) { changedWhileQueued = true; return }
+    const rest = Math.min(REBUILD_MAX_REST_MS, lastRebuild.ms * 3) - (Date.now() - lastRebuild.endedAt)
     structureTimer = setTimeout(() => {
       structureTimer = null
       rebuildQueued = true
       void run(async () => {
         changedWhileQueued = false // the rebuild below reads the disk from here on
         const from = Date.now()
-        try { await index.build() } finally { lastRebuildMs = Date.now() - from }
+        try { await index.build() } finally { lastRebuild = { endedAt: Date.now(), ms: Date.now() - from } }
         emit(IPC.structureChange)
       }).catch(report).finally(() => {
         rebuildQueued = false
         if (changedWhileQueued) scheduleRebuild()
       })
-    }, Math.min(REBUILD_MAX_DELAY_MS, Math.max(REBUILD_DELAY_MS, lastRebuildMs * 3)))
+    }, Math.max(REBUILD_DELAY_MS, rest))
   }
   const watcher = new VaultWatcher(vault,
     (page) => { void run(async () => { if (vault.isPagePath(page)) await index.update(page); emit(IPC.externalChange, page) }).catch(report) },
