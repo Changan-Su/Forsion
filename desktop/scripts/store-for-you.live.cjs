@@ -85,11 +85,11 @@ async function main() {
     check('Muse sent the first plugin on the list', sent?.payload?.item?.id === list[0].id)
     for (const theme of sent ? ['dark', 'light'] : []) {
       await boot(theme)
-      const muse = win.locator('.t2o-row', { has: win.locator('.t2o-name', { hasText: /^Muse$/ }) }).first(), closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
+      const muse = win.locator('.t2o-row', { has: win.locator('.t2o-name', { hasText: /^(Muse|卜算子)$/ }) }).first(), closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
       await closed.or(muse).first().waitFor()
       if (!(await muse.isVisible())) await closed.click()
-      await muse.click(); await win.getByText(sent.payload.item.name).last().waitFor()
-      await win.waitForTimeout(1500); await shot(win, `7-muse-${theme}`)
+      await muse.click(); const card = win.locator('.mk-chat-card:visible').last(); await card.waitFor()
+      await win.waitForTimeout(1500); await card.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' })); await shot(win, `7-muse-${theme}`)
     }
     finished = true
   } catch (e) {
