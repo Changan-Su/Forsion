@@ -2053,7 +2053,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const uiSettings: ToolContext['uiSettings'] = input.uiSettings && typeof input.uiSettings === 'object'
     ? input.uiSettings : (uiCommands ? {} : undefined);
   const requestZone = validZone(input.timeZone);
-  const zh = uiSettings?.locale?.value === 'zh';
+  const uiLocale = uiSettings?.locale?.value;
+  const zh = uiLocale === 'zh';
   const keptWorkNotice = zh
     ? '尚未写回的改动已留在本机副本，重启后该会话再次开跑时会询问如何处理。'
     : 'Unsaved changes remain in the local working copy, and this session will ask what to do with them after restart.';
@@ -3443,6 +3444,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         userId, sessionId, appId, runId, client: clientTag,
         ...(input.localDesktopBrowser === true ? { localDesktopBrowser: true as const } : {}),
         channelSession, channelUnknown, preset, uiCommands, uiSettings, uiCards, clientCapabilities, projectScoped, projectPath,
+        uiLocale, // run 冻结的界面语言:中途切换也到下一次 run 才生效
         visuals: visualsPref, // run 冻结的可视化档位:与上面拼提示用的同一个值,set_ui_setting 中途改了也到下一次 run 才生效
         runOrigin: runCategory(input), // P1-K2:后台进程来源标签取这条 run 自己的来源(channelSession 是会话级旗标)
         dispatchTargets,
