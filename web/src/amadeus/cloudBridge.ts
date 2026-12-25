@@ -1133,13 +1133,19 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   // ---- ref 解析(镜像 vaultManager.resolveAttachment,树缓存替代磁盘走查) --------
   /** 候选路径,按优先级排:调用方逐个 GET,404 再试下一个。 */
   async function resolveRef(pagePath: string, ref: string): Promise<string[]> {
+    // 独立视图和 CAS 重读把已解析的路径传两遍:这是文件身份,不是引用。只认这一个文件(按原文,不解码),读不到就是 missing;
+    // 再去试页相对或全库同名,会把另一份文件的路径当成写回地址。
+    const page = pagePath.replace(/\\/g, '/')
+    if (page && page === ref.replace(/\\/g, '/')) {
+      const exact = normalizePosix(page)
+      return exact ? [exact] : []
+    }
     const r = stripRefWrappers(ref)
     if (!r) return []
     if (r.includes('/')) {
       // 页面目录拼接 + '..' 归一化;越出 vault → 无候选(桌面同款钳制)。
-      // 页相对落空 → 再按 vault 根解析(桌面 resolveAttachment 同款):独立白板 / db 视图传的是完整 vault 相对路径,
-      // pagePath = ref 时页相对会双拼目录。存在与否交给真 GET 判,别用树缓存 —— 缓存陈旧时会把页相对的新文件
-      // 判成不在、改读写库根那份(Codex 评审)。
+      // 页相对落空 → 再按 vault 根解析(桌面 resolveAttachment 同款):笔记里也会写完整 vault 相对路径。
+      // 存在与否交给真 GET 判,别用树缓存 —— 缓存陈旧时会把页相对的新文件判成不在、改读写库根那份(Codex 评审)。
       const rel = normalizePosix(joinRel(dirnamePosix(pagePath), safeDecode(r)))
       const rootRel = normalizePosix(safeDecode(r))
       return [...new Set([rel, rootRel])].filter((p): p is string => !!p)

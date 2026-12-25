@@ -11,7 +11,7 @@
  */
 import { registerMessages, translate } from '@/i18n'
 import { APP_VERSION } from '@/changelog'
-import { capacitorPluginFs, hasNativeMarketDownload, isDebuggableAndroid, nativeMarketDownload } from './capacitorPluginFs'
+import { capacitorPluginFs, hasCoreUpdates, hasNativeMarketDownload, isDebuggableAndroid, nativeMarketDownload } from './capacitorPluginFs'
 import { createPluginHost, type MobilePluginHost } from './pluginHost'
 import type { PluginFs } from './pluginFs'
 import { createFetchDownload, createMobileMarket, type MobileMarket } from './mobileMarket'
@@ -112,7 +112,7 @@ export function installMobilePlugins(opts: { cloudApiBase: () => string }): Mobi
   const devRegistry = isDebuggableAndroid() ? loopbackRegistry() : null
   const core = createCoreUpdater({
     fs, bundles: coreBundles, appVersion: version, download,
-    enabled: hasNativeMarketDownload() && (!isDebuggableAndroid() || !!devRegistry),
+    enabled: hasCoreUpdates() && (!isDebuggableAndroid() || !!devRegistry),
     registries: async () => devRegistry ? [devRegistry] : registryOrder(await mirror()),
     fetch: (url, init) => window.fetch(url, init),
   })

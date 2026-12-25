@@ -2288,8 +2288,9 @@ export interface PluginAccount {
   login(): Promise<unknown>
   logout(): Promise<unknown>
   request(path: string, init?: RequestInit): Promise<Response>
-  /** Save through the native Downloads provider when available. */
-  saveDownload?(blob: Blob, name: string): Promise<{ ok: boolean; error?: string }>
+  /** Save through the native Downloads provider when available. On iOS the user picks the place and may close the
+   *  sheet instead: then `ok` is false and `cancelled` is true, which is not an error to report. */
+  saveDownload?(blob: Blob, name: string): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>
   subscribe(listener: (status: PluginAccountStatus) => void): () => void
   /** Does this account hold the entitlement the plugin declares in manifest `requires`? `null` = unknown (offline,
    *  signed out, unreadable reply), which is not `false`. `true` when the plugin declares none. Older hosts lack it. */

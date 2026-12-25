@@ -75,13 +75,14 @@ open ios/App/App.xcodeproj        # 或 xcodebuild -scheme App;依赖走 Swift �
 | 返回 | 系统返回 → Capacitor `backButton` | 左边缘侧滑 → `Native/NativeBackPlugin.swift`;之后同走 `MobileRoot` 那条链 |
 | 键盘 | `NativeChromePlugin` 报 `ime` | `@capacitor/keyboard` → `src/iosKeyboard.ts`;跟手动画同一份 `keyboardRise.ts` |
 | 状态栏避让 | 原生层吃掉,页面里 `env(safe-area-inset-*)` 恒为 0 | 页面自己让:整页浮层要写 `env(safe-area-inset-top)` |
+| 保存文件 | `DownloadsPlugin.java` 写进系统「下载」 | `Native/DownloadsPlugin.swift` 弹系统面板让用户选位置:相册收得下的图片和视频走分享面板(「存储图像」「存储到文件」),其余走「文件」 |
 | 长按图标出 Space 列表 | `SpaceShortcutsPlugin.java`;每个 Space 开自己的任务,也能固定到桌面 | `Native/SpaceShortcutsPlugin.swift`;在当前窗口切过去,没有「固定到桌面」 |
 | 换桌面图标 | `LauncherIconPlugin.kt`,离开应用后才换 | `Native/LauncherIconPlugin.swift`,当场换,系统每次都弹提示,所以只在用户改了选择时换 |
 | 更新 | 查官网 / GitHub 的 APK | 不查,经 App Store / TestFlight |
 
 - `SceneDelegate.swift` 不能删:用 iOS 27 SDK 编的 App 不采用 UIScene 会在启动时被系统终止,登录回跳 `tangu://auth-callback` 也从它进来。
 - `capacitor.config.ts` 里安卓的 `includePlugins` 是点名收的,新加两端都用的 Capacitor 插件要补进去。
-- iOS 还没有的:设备中继(连自己的电脑)、下载保存、分享进来、实时活动与通知。对应的 JS 模块按 `Capacitor.isPluginAvailable` 早退,补上同名 Swift 插件就接通。手机操控和本机引擎在 iOS 上做不了。
+- iOS 还没有的:设备中继(连自己的电脑)、分享进来、实时活动与通知。对应的 JS 模块按 `Capacitor.isPluginAvailable` 早退,补上同名 Swift 插件就接通。手机操控和本机引擎在 iOS 上做不了。
 
 模拟器里用假账号看登录后的界面(不碰真实账号):`npm run sim:ios`,用法见 `scripts/ios-stage.cjs` 文件头。
 
