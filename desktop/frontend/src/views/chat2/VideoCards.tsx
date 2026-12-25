@@ -337,7 +337,7 @@ export function VideoTicketCard({ ticket, sessionId, form = false }: { ticket: V
     void ask({ prompt: next }, true).then((ok) => { if (!alive.current) return; setSaving(null); if (!ok) setText((now) => now ?? next) })
   }
   const unsaved = useRef<string | null>(null)
-  unsaved.current = draft && editing && theirs === null && prompt && prompt !== ticket.prompt ? prompt : null
+  unsaved.current = draft && editing && prompt && prompt !== ticket.prompt ? prompt : null // Agent 的那版还没选也照存:它那版在对话里还看得到,用户写的只在这里
   useEffect(() => () => { if (unsaved.current) void quoteTicket(sessionId, ticket.id, { prompt: unsaved.current }).catch(surface) }, [sessionId, ticket.id]) // 翻到别的卡时正写着:照存
 
   // ── 参数 ──

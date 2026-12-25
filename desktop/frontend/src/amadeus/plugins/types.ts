@@ -3539,7 +3539,7 @@ export interface PluginContext {
      *  the top, no unread dot), titles stay as given, and no background job (titles, memory) runs on them. Batches
      *  itself; `onProgress` fires per batch. Times are milliseconds. */
     importSessions?(input: import('./tanguSeam').TanguImportSessionsInput): Promise<import('./tanguSeam').TanguImportSessionsResult>
-    /** Open an existing session in a native chat tab. Does not start a run. */
+    /** Open an existing session in a native chat tab, or switch to the main-area tab already showing it. Does not start a run. */
     openSession?(sessionId: string): Promise<void> | void
     activeModel(): import('./tanguSeam').TanguModelInfo | null
     models(): import('./tanguSeam').TanguModelInfo[]

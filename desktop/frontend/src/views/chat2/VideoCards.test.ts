@@ -356,6 +356,16 @@ it('form:没在写时 Agent 改了就跟着换;正写着就先放在旁边,选�
   await click(q('[data-video-theirs-use]')); await settle(1000)
   expect([write().value, now.prompt]).toEqual(['Agent 第三版', 'Agent 第三版'])
 })
+it('form:写到一半换走(换会话、关视图),写的字照存;旁边还摆着 Agent 那版没选也一样', async () => {
+  await openForm(ticket({ prompt: '一开始' }))
+  await type(write(), '刚写了半句')
+  await act(async () => { root.render(null) }); await settle()
+  expect(now.prompt).toBe('刚写了半句')
+  V.resetVideoTickets(); await openForm(ticket({ prompt: '一开始' }))
+  await type(write(), '我正在写'); await agentEdits({ prompt: 'Agent 的一版', revised: ['prompt'] })
+  await act(async () => { root.render(null) }); await settle()
+  expect(now.prompt).toBe('我正在写')
+})
 it('form:连着存两次时,前一次的回包不当成 Agent 改的', async () => {
   await openForm(ticket({ prompt: '' }))
   const answer = api.quoteVideoTicket.getMockImplementation()!
