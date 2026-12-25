@@ -10,7 +10,7 @@ description: 给 Forsion 写桌面插件与引擎插件：布局、列表源、�
 
 插件用 JavaScript / TypeScript 编写,官方提供类型定义与模板。内置的「Forsion 扩展开发」技能可以让 Agent 照官方模板直接脚手架出插件、主题、Space 或智能体的骨架,见[技能](../agents/skills.md)。
 
-插件可以给 Tangu 的 Chat 加一个模式（测试性，默认开启），声明格式、能做 / 不能做和记忆规矩见[给 Chat 加模式](chat-modes.md)。模式里还能用 `ctx.media` 准备视频卡、看拍好的片子，见同一页的「视频：`ctx.media`」。
+插件可以给 Tangu 的 Chat 加一个模式（测试性，默认开启），声明格式、能做 / 不能做和记忆规矩见[给 Chat 加模式](chat-modes.md)。模式里还能用 `ctx.media` 准备视频卡、放图片单子、看拍好的片子和画过的图，见同一页的「视频和图片：`ctx.media`」。
 
 引擎插件可通过公开的 `registerSkillProvider` 提供实时、只读的外部技能来源，无需复制进用户技能目录，见[外部技能来源契约](plugin-skill-providers.md)。
 
@@ -22,7 +22,7 @@ ctx.app.openNote(path, { reuseKey, activate })
 
 插件自己画的界面要带动画：换页、出结果、进度变化这些时刻都该动一下，写法和可以直接抄的例子见下面「[动画](#动画自己画的界面都要有2026-12-24-起)」。
 
-插件视图的布局优先放进原生 Panel,别在一个视图里自造侧栏、底栏:列表进左栏工作区(`registerListSource`),主体留在主区,属性与检查器放右栏(或用 Extend View),时间线、日志、终端这类横跨全宽的内容放底部面板 —— Space 配方写 `layout.bottom`,或 `ctx.openView(id, { location: 'bottom' })`;底部横跨哪几列由配方的 `layout.bottomSpan` 定(缺省 `right` = 主区+右栏,另有 `left` / `full` 通栏 / `main` 只在主区下方)。底部面板旧宿主没有、移动端也没有,依赖它之前先查 `ctx.viewLocations?.includes('bottom')`,不满足就在视图里自绘。像 Coding Studio 那样「没打开项目时左栏是导航、打开后换成项目内容」:用 `ctx.replaceView?.('nav', 'media')` 原地换自己的视图(返回 0 别拿 `openView` 兜底,会弹出用户收起的面板),回启动台时反过来换,再 `ctx.closeView?.('timeline')` 收起底部。侧栏同理:某一页不要右栏、别的页才出详情时(像蓬洲云的概览),在那一页调 `ctx.closeView?.('info', { collapse: true })` —— 那一侧只剩这个视图就整侧收起(视图留在暂存里,用户展开或你下次 `openView` 时回来),不留空占位;侧栏里还有别的视图就照常关。旧宿主忽略这个选项、留占位(2026-10-18 起)。想让导航一直找得回来,就在配方里给它写 `"pinned": true`(固定 View:该区内始终留一个,关不掉、拖不出本区):这时同一句 `replaceView('nav', 'media')` 不再顶掉导航,而是把 `media` 作为第二个标签开在它旁边并顶到前台,反过来换时只摘掉 `media`——插件代码不用改。要让人每次进这个 Space 先看到某个视图(像内置的主页),在配方的 `layout.main` 里给那一条写 `"mainPage": true`(默认主页,至多一条):切进来、冷启动、人已在里面再点一次图标,前台都是它,别的标签留在后台;不写就照旧还原上次离开时的样子。通常和 `"pinned": true` 一起写。侧栏的标签只显示图标:会和别的视图同处一栏的视图,注册时给 `icon`(插件图标词表里的名字,如 `list-view`、`image`),否则几个标签都是同一个通用图标。进出项目的布局跳转会让宿主重挂主区视图:跨这一下要留的临时状态放模块作用域,等用户真正用掉再清(别在第一次交给界面时就清);关项目时先清掉新挂载会拿来重开项目的依据(视图参数、模块里的当前项、存盘的上次打开,存盘要 await),再拆界面、换布局。
+插件视图的布局优先放进原生 Panel,别在一个视图里自造侧栏、底栏:列表进左栏工作区(`registerListSource`),主体留在主区,属性与检查器放右栏(或用 Extend View),时间线、日志、终端这类横跨全宽的内容放底部面板 —— Space 配方写 `layout.bottom`,或 `ctx.openView(id, { location: 'bottom' })`;底部横跨哪几列由配方的 `layout.bottomSpan` 定(缺省 `right` = 主区+右栏,另有 `left` / `full` 通栏 / `main` 只在主区下方)。底部面板旧宿主没有、移动端也没有,依赖它之前先查 `ctx.viewLocations?.includes('bottom')`,不满足就在视图里自绘。像 Coding Studio 那样「没打开项目时左栏是导航、打开后换成项目内容」:用 `ctx.replaceView?.('nav', 'media')` 原地换自己的视图(返回 0 别拿 `openView` 兜底,会弹出用户收起的面板),回启动台时反过来换,再 `ctx.closeView?.('timeline')` 收起底部。侧栏同理:某一页不要右栏、别的页才出详情时(像蓬洲云的概览),在那一页调 `ctx.closeView?.('info', { collapse: true })` —— 那一侧只剩这个视图就整侧收起(视图留在暂存里,用户展开或你下次 `openView` 时回来),不留空占位;侧栏里还有别的视图就照常关。那一侧本来收着、是你这次 `openView` 才展开的,关掉后也收回去(用户已经切到那一侧的别的视图时不收;2.15.14 之后的宿主)。旧宿主忽略这个选项、留占位(2026-10-18 起)。想让导航一直找得回来,就在配方里给它写 `"pinned": true`(固定 View:该区内始终留一个,关不掉、拖不出本区):这时同一句 `replaceView('nav', 'media')` 不再顶掉导航,而是把 `media` 作为第二个标签开在它旁边并顶到前台,反过来换时只摘掉 `media`——插件代码不用改。要让人每次进这个 Space 先看到某个视图(像内置的主页),在配方的 `layout.main` 里给那一条写 `"mainPage": true`(默认主页,至多一条):切进来、冷启动、人已在里面再点一次图标,前台都是它,别的标签留在后台;不写就照旧还原上次离开时的样子。通常和 `"pinned": true` 一起写。侧栏的标签只显示图标:会和别的视图同处一栏的视图,注册时给 `icon`(插件图标词表里的名字,如 `list-view`、`image`),否则几个标签都是同一个通用图标。进出项目的布局跳转会让宿主重挂主区视图:跨这一下要留的临时状态放模块作用域,等用户真正用掉再清(别在第一次交给界面时就清);关项目时先清掉新挂载会拿来重开项目的依据(视图参数、模块里的当前项、存盘的上次打开,存盘要 await),再拆界面、换布局。
 
 右栏跟着主视图走(2026-10-20 起):右栏 = 本 Space 固定的视图 + 主区前台视图自带的那组 + 用户自己开进来的。给视图注册时写 `rightCompanions`(视图类型全名的数组,和 space.json 同一套写法:自己的写 `plugin:<插件id>:<视图id>`,宿主的写 `chat-panel` / `outline` / `tangu-details` / `workspace` 这些名字),它到主区前台时右栏就换成这组,第一项顶到前台;切走时收回不在下一组里的,同一类视图换文件不动,右栏收着时只换暂存、不弹出来,新建标签页不算。没写 `rightCompanions` 的视图用 Space 配方的 `layout.right`。所以你的 Space 里打开宿主的笔记、对话或 PDF(它们自带组)时,`layout.right` 会让位,回到你的视图再回来;不想让位的条目写 `"pinned": true`。组里只放能进侧栏的视图:主区的 `chat`、笔记编辑器、PDF 会被滤掉,右栏要对话写 `chat-panel`(`layout.right` 里写 `chat` 的老配方,宿主按 `chat-panel` 开);最多 4 项,建议 3 项以内。组写「这种视图通常需要什么」,点了某一行才出来的详情和表单用 Extend View。用户自己开、拖进右栏的视图规则永远不关。旧宿主忽略 `rightCompanions`,要紧的右栏视图照旧写进 `layout.right`。左栏不跟主视图走:左栏是 Space 的,第一项一般写本 Space 的工作区视图并标 `"pinned": true`。
 
@@ -295,7 +295,7 @@ if (was && word && !calm()) {
 
 ## 上架与更新
 
-投稿时可以写标签(最多 8 个)、长描述、支持的平台(`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`)和 Forsion 版本范围:最低版本含本身,最高版本不含。包里 manifest 的 `minAppVersion`、`maxAppVersion`、`platforms` 优先于投稿表单。商店首页按这些筛选,安装前桌面和手机会再核一遍包里的 manifest,版本或平台不符的不下载、不写盘。每个条目有公开的评论区,新评论发到你(投稿账号)的收件箱,回复也通知被回复的人;你可以在评论区关掉全部或某一个插件的评论消息,评论照样公开。
+投稿时可以写标签(最多 8 个)、长描述、支持的平台(`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`)和 Forsion 版本范围:最低版本含本身,最高版本不含。包里 manifest 的 `minAppVersion`、`maxAppVersion`、`platforms` 优先于投稿表单。商店首页按这些筛选,安装前桌面和手机会再核一遍包里的 manifest,版本或平台不符的不下载、不写盘。手机上的插件只跑页面里的 JS,所以写了 `android` 的在 iPhone 和 iPad 上也算支持。只写 `ios` 的不算支持安卓。每个条目有公开的评论区,新评论发到你(投稿账号)的收件箱,回复也通知被回复的人;你可以在评论区关掉全部或某一个插件的评论消息,评论照样公开。
 
 发新版或改商店信息时,在「投稿」里选中你的条目:ZIP 拖进新包,GitHub / npm 先在原渠道发新版本再点「检查新版本」。版本号只从包里或上游读(技能写在 SKILL.md 的 `version` 或 `metadata.version`),要比商店当前的高。提交前会先检查一遍,列出读到的类型、版本、图标和 README,你确认后才提交。简介、标签、长描述和版本要求可以单独编辑,不用传包。已上架的条目改了都要过审,通过前商店照旧,审核结果发到你的收件箱。GitHub 来源过审时商店会记下那个 release 包的哈希,用户装的时候核对:过审后别在同一个 tag 下替换 release 资产(装不上),要改就发新 tag 再「检查新版本」。
 
@@ -2233,7 +2233,7 @@ else rebaseOrAsk(out.current)                        // version-mismatch / not-s
 
 ### 共享账号
 
-桌面(装载了 Forsion Extend 时)、Unit 网页账号宿主与移动端都提供 `ctx.account`,同一份插件代码三端能跑。先判断能力存在，再使用 `status()`、`login()`、`logout()`、`request(path, init)` 与 `subscribe(listener)`。`request` 只访问账号 API，不接受其他源；宿主代发凭据并保留 FormData/Blob 文件上传。账号切换会取消旧请求并使旧响应体读取失败；插件仍须取消自己的延迟任务并清空旧账号界面。可选的 `saveDownload(blob, name)` 返回 `{ ok, error? }`：Android 保存到系统下载，浏览器保存为下载文件。不要保存、导入或传递账号令牌。
+桌面(装载了 Forsion Extend 时)、Unit 网页账号宿主与移动端都提供 `ctx.account`,同一份插件代码三端能跑。先判断能力存在，再使用 `status()`、`login()`、`logout()`、`request(path, init)` 与 `subscribe(listener)`。`request` 只访问账号 API，不接受其他源；宿主代发凭据并保留 FormData/Blob 文件上传。账号切换会取消旧请求并使旧响应体读取失败；插件仍须取消自己的延迟任务并清空旧账号界面。可选的 `saveDownload(blob, name)` 返回 `{ ok, cancelled?, error? }`：Android 保存到系统下载，iOS 弹系统面板让用户选位置，浏览器保存为下载文件。`cancelled: true`（此时 `ok` 为 `false`）是用户没存就关了面板，不要当错误提示。不要保存、导入或传递账号令牌。
 
 桌面的 `request` 走主进程代发,有几条限制:请求体只收 JSON 字符串(FormData 和 Blob 直接报错,大文件用预签名地址),响应体只有 JSON,自定义请求头不带过去,单次最长 120 秒,DELETE 不带请求体;`abort` 立刻拒绝,但已经发出的请求会跑完,结果丢弃。桌面的 `status()` 没有 `userId`。路径一律相对 `/api`。
 

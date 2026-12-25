@@ -8,15 +8,16 @@
 
 import { isMap, parseDocument } from 'yaml'
 
-import { type PaperId, type GridDir, type BoardSettings, DEFAULT_BOARD, MIN_STEP, MAX_STEP, PAPER_IDS } from '@forsion/xuan/geometry'
+import { type Paper, type PaperPattern, type GridDir, type BoardSettings, DEFAULT_BOARD, MIN_STEP, MAX_STEP, isPaper } from '@forsion/xuan/geometry'
 // Named exports also work with Vite's development-time CommonJS interop.
 export {
   PAPER_IDS, DEFAULT_BOARD, PAGE_GAP, DEFAULT_STEP, MIN_STEP, MAX_STEP, MARGIN,
   GRID_MIN, GRID_MAX, DEFAULT_MAJOR,
   paperSize, elementBounds, pageRect, pageIndexAt, pageRange, stripRect, reflowPoint,
   clampViewport, clampGrid, overlayModel, overlayFields, legacyToEngine, engineDirection, engineGridColor,
+  PAPERS, PAPER_KINDS, paperKind, isPaper,
 } from '@forsion/xuan/geometry'
-export type { PaperId, PaperFlow, GridDir, BoardSettings, Bounds, Viewport, GridModel } from '@forsion/xuan/geometry'
+export type { Paper, PaperId, PaperKind, PaperPattern, PaperFlow, GridDir, BoardSettings, Bounds, Viewport, GridModel } from '@forsion/xuan/geometry'
 
 // ── frontmatter ──────────────────────────────────────────────────────────────
 const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---/
@@ -30,6 +31,8 @@ const KEY_FIRST = 'forsion-page-first'
 const KEY_LAST = 'forsion-page-last'
 const KEY_DIR = 'forsion-grid-dir'
 const KEY_TOOLS = 'forsion-drawing-tools'
+/** 'dots' | 'cornell'. The line spacing is written beside it, so a version that does not know this key draws a grid or lines. */
+const KEY_PATTERN = 'forsion-paper-pattern'
 
 // A YAML editor can quote the key or expand the mapping over several lines.
 function toolMapping(fm: string) {
@@ -79,12 +82,14 @@ const step = (fm: string, k: string): number => {
 export function readBoard(source: string): BoardSettings {
   const fm = FM_RE.exec(source)?.[1]
   if (!fm) return DEFAULT_BOARD
-  const p = lineRe(KEY_PAPER).exec(fm)?.[1]?.trim().toUpperCase()
+  const p = lineRe(KEY_PAPER).exec(fm)?.[1]?.trim()
+  const paper: Paper | null = isPaper(p?.toUpperCase()) ? p!.toUpperCase() as Paper : isPaper(p?.toLowerCase()) ? p!.toLowerCase() as Paper : null
   return {
     tools: readTools(fm),
     gridH: step(fm, KEY_H),
     gridV: step(fm, KEY_V),
-    paper: p && PAPER_IDS.includes(p as PaperId) ? (p as PaperId) : null,
+    paper,
+    ...(paper && patternOf(fm) ? { pattern: patternOf(fm) } : {}),
     landscape: /^(true|yes|1)$/i.test(lineRe(KEY_LAND).exec(fm)?.[1]?.trim() ?? ''),
     flow: /^h(orizontal)?$/i.test(lineRe(KEY_FLOW).exec(fm)?.[1]?.trim() ?? '') ? 'h' : 'v',
     gridOpacity: opacityOf(fm),
@@ -97,6 +102,11 @@ export function readBoard(source: string): BoardSettings {
 function pageKey(fm: string, key: string, lo: number, hi: number): number {
   const n = Number(lineRe(key).exec(fm)?.[1]?.trim())
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : 0
+}
+
+function patternOf(fm: string): PaperPattern | null {
+  const v = lineRe(KEY_PATTERN).exec(fm)?.[1]?.trim().toLowerCase()
+  return v === 'dots' || v === 'cornell' ? v : null
 }
 
 function dirOf(fm: string): GridDir {
@@ -118,6 +128,7 @@ export function writeBoard(source: string, s: BoardSettings): string {
   fm = upsert(fm, KEY_H, s.gridH >= MIN_STEP ? String(Math.round(s.gridH)) : null)
   fm = upsert(fm, KEY_V, s.gridV >= MIN_STEP ? String(Math.round(s.gridV)) : null)
   fm = upsert(fm, KEY_PAPER, s.paper)
+  fm = upsert(fm, KEY_PATTERN, s.paper && (s.pattern === 'dots' || s.pattern === 'cornell') ? s.pattern : null)
   fm = upsert(fm, KEY_LAND, s.paper && s.landscape ? 'true' : null)
   fm = upsert(fm, KEY_FLOW, s.paper && s.flow === 'h' ? 'h' : null)
   fm = upsert(fm, KEY_OPACITY, s.gridOpacity >= 100 ? null : String(Math.min(100, Math.max(10, Math.round(s.gridOpacity)))))

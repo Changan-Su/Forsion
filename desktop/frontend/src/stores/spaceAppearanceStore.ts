@@ -7,7 +7,7 @@ function readOne(id: string): SpaceAppearance {
 }
 
 function readAll(): Record<string, SpaceAppearance> {
-  // 本模块可能比主题 store 先求值:先把退役语言(genesis-glass)换掉,内存里才不会留着旧 id。
+  // 本模块可能比主题 store 先求值:先把退役语言换掉,内存里才不会留着旧 id。
   migrateRetiredLanguages()
   const out: Record<string, SpaceAppearance> = {}
   try {

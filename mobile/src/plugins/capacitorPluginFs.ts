@@ -154,7 +154,7 @@ export async function pluginStorageBaseUrl(): Promise<string | null> {
   return Capacitor.convertFileSrc(r.uri).replace(/\/+$/, '') || null
 }
 
-/** 原生插件 `ForsionMarketDownload` 的 JS 形状(MarketDownloadPlugin.kt 的 @PluginMethod)。 */
+/** 原生插件 `ForsionMarketDownload` 的 JS 形状(安卓 MarketDownloadPlugin.kt,iOS MarketDownloadPlugin.swift)。 */
 interface MarketDownloadPlugin {
   download(o: { id: string; url: string; maxBytes: number }): Promise<{ name: string; size: number }>
   discard(o: { name: string }): Promise<void>
@@ -163,7 +163,7 @@ interface MarketDownloadPlugin {
 const MARKET_DOWNLOAD_PLUGIN = 'ForsionMarketDownload'
 
 /**
- * 原生下载(策略与单测都在 CappedDownload.kt):HttpURLConnection 流式写进应用缓存,字节上限在传输中强制;
+ * 原生下载(策略以 CappedDownload.kt 为准,有单测;iOS 那份照它写):流式写进应用缓存,字节上限在传输中强制;
  * 只认 https、重定向只跟到 https、不带应用的头与 cookie、连接 / 断流超时。下完由这里按 Directory.Cache 读回,读没读成都删。
  */
 export function nativeMarketDownload(): MarketDownload {
@@ -182,8 +182,11 @@ export function nativeMarketDownload(): MarketDownload {
   })
 }
 
-/** 真机(Android)且原生下载插件在 → 走原生下载;浏览器台架 / dev 预览返回 false,由调用方退回 fetch。 */
-export const hasNativeMarketDownload = (): boolean => Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable(MARKET_DOWNLOAD_PLUGIN)
+/** 手机 App 且原生下载插件在 → 走原生下载;浏览器台架 / dev 预览返回 false,由调用方退回 fetch。 */
+export const hasNativeMarketDownload = (): boolean => Capacitor.isNativePlatform() && Capacitor.isPluginAvailable(MARKET_DOWNLOAD_PLUGIN)
+
+/** 核心插件只在安卓上自动更新。 */
+export const hasCoreUpdates = (): boolean => Capacitor.getPlatform() === 'android' && hasNativeMarketDownload()
 
 /** debug 包(原生桥按 FLAG_DEBUGGABLE 注入 `Capacitor.DEBUG`):台架从宿主机回环发安装包,见 mobileMarket 的 allowLoopbackHttp。 */
 export const isDebuggableAndroid = (): boolean => Capacitor.getPlatform() === 'android' && Capacitor.DEBUG === true

@@ -31,7 +31,7 @@ import { createUnitBridge, type ForsionUnitPlugin } from './unitBridge'
 import { NATIVE_DOWNLOAD_MAX_BYTES } from '@/services/nativeDownload'
 import { cloudVoiceInput } from '@/services/voiceInputStream'
 import type { OpenVoiceInput } from '../../desktop/shared/voiceInputStream'
-import { createSaveDownload, type ForsionDownloadsPlugin } from './saveDownload'
+import { createSaveDownload, iosFileName, savedToAccount, type ForsionDownloadsPlugin } from './saveDownload'
 import { createCloudFetch } from './cloudFetch'
 import { createMobileAccount } from './pluginAccount'
 import { pickAndroidApk } from './releaseApk'
@@ -351,12 +351,14 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     }
   }
 
-  const saveDownload = native ? createSaveDownload(registerPlugin<ForsionDownloadsPlugin>('ForsionDownloads'), { maxBytes: NATIVE_DOWNLOAD_MAX_BYTES }) : undefined
+  const ios = native && Capacitor.getPlatform() === 'ios'
+  const saveDownload = native ? createSaveDownload(registerPlugin<ForsionDownloadsPlugin>('ForsionDownloads'), { maxBytes: NATIVE_DOWNLOAD_MAX_BYTES, ...(ios ? { fileName: iosFileName } : {}) }) : undefined
   const account = createMobileAccount({
     cloudApiBase: () => cloudApiBase, token: () => token, status: authStatus, login, logout,
     onAuthChanged: (cb) => { authListeners.add(cb); return () => { authListeners.delete(cb) } },
     fetch: (input, init) => origFetch(input, init),
     async saveDownload(blob, name) {
+      if (ios && saveDownload) return savedToAccount(saveDownload(name, blob.type, blob))
       try {
         if (saveDownload) await saveDownload(name, blob.type, blob)
         else {
@@ -371,11 +373,12 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   ;(window as unknown as { tangu: unknown }).tangu = {
     cloudWeb: true,
     mobile: true,
+    mobilePlatform: native && Capacitor.getPlatform() === 'ios' ? 'ios' : 'android',
     account,
     // 这台设备上没有本机引擎(聊天接的是云端,或隧道到「我的电脑」—— 那也不是本机)。共享渲染层据此不把
     // 只有本机引擎才有的接口挂给插件(ctx.automation:规则存在引擎的本机档案里,云端引擎答 404)。
     executionCapabilities: { host: false },
-    // 桌面图标能跟随内置应用图标(仅安卓 App;设置页据此出那一行说明,实际切换在 launcherIcon.ts)。
+    // 桌面图标能跟随内置应用图标(只有 App 里有;设置页据此出那一行说明,实际切换在 launcherIcon.ts)。
     launcherIcon: (native && Capacitor.isPluginAvailable('LauncherIcon')) || undefined,
     getConfig: async () => config(),
     // 契约同 electron 的 config:set —— 并入并回全份快照。共享渲染层的 patchConfig / rememberDefaults /
@@ -414,7 +417,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     unitsList: (opts?: { shared?: boolean }) => cloudJson('GET', opts?.shared ? '/units?shared=1' : '/units'),
     // 统一名册(设备 + 组织 + 公共一张表,v1);老服务端回 404,调用方退回上面那条(shared/unitDirectory.ts readUnitDirectory)。
     unitsDirectory: () => cloudJson('GET', '/units/directory'),
-    // P1-K8 手机本机的 Unit 身份(懒登记:首次选电脑 / 首个中继请求时才登记;web 路径回「仅安卓 App」)。
+    // P1-K8 手机本机的 Unit 身份(懒登记:首次选电脑 / 首个中继请求时才登记;web 路径回「仅手机 App」)。
     // 中继模式下刻意**没有** unitCallerHeaders(INTEGRATION R-05):调用方票不进 JS。
     unitSelf: unit.unitSelf,
     unitEnsureSelf: unit.unitEnsureSelf,
