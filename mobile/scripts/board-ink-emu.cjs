@@ -167,10 +167,11 @@ async function main() {
     }
     const { w } = screen()
     const X = (f) => Math.round(w * f)
-    for (const [name, x1, y1, x2, y2, ms] of [['700 ms', X(0.18), 800, X(0.83), 900, 700], ['150 ms', X(0.14), 1100, X(0.88), 1180, 150]]) {
+    // `ahead`: how far past the finger the ink may end. Android extends a fast swipe beyond its last point: up to 35 px measured at 150 ms.
+    for (const [name, x1, y1, x2, y2, ms, ahead] of [['700 ms', X(0.18), 800, X(0.83), 900, 700, 24], ['150 ms', X(0.14), 1100, X(0.88), 1180, 150, 48]]) {
       const r = await swipe(x1, y1, x2, y2, ms)
       const off = [r.box.x0 - x1, r.box.y0 - y1, r.box.x1 - x2, r.box.y1 - y2]
-      check(`B1 ink under the finger, ${name}`, off.every((d) => Math.abs(d) <= 24), `finger (${x1},${y1})→(${x2},${y2}), ink (${r.box.x0},${r.box.y0})→(${r.box.x1},${r.box.y1}), off by ${off.join(' / ')} px`)
+      check(`B1 ink under the finger, ${name}`, off.every((d, i) => Math.abs(d) <= (i === 2 ? ahead : 24)), `finger (${x1},${y1})→(${x2},${y2}), ink (${r.box.x0},${r.box.y0})→(${r.box.x1},${r.box.y1}), off by ${off.join(' / ')} px`)
       check(`B2 one whole stroke, ${name}`, r.added.length === 1 && r.added[0] >= r.ev.samples && !r.ev.pointercancel && (r.ev.serialized || 0) <= 2, JSON.stringify({ ...r.ev, saved: r.added }))
     }
     h.screenshot(OUT, 'ink')
