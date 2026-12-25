@@ -54,7 +54,9 @@ it('uses separate leases for real Muse runs and keepalives, without storing them
     db.exec(toSqliteDDL(STANDALONE_SCHEMA));
     configureTangu({ host, brain: brain as any, billing: billing as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
     await runMigration();
-    await seedLoadoutReviewOnce(new Date(Date.now()+86400000));
+    // 播种在两天后:下面把时钟拨快 20 分钟,可能跨过本地零点。播种在明天的话那时它就到期,
+    // Muse 会起正式周期,不发保活。
+    await seedLoadoutReviewOnce(new Date(Date.now() + 2 * 86_400_000));
     expect(applySpecialAgentEnableMigration().muse.heartbeatFirstRun).toBe(true);
     saveSpecialAgentsConfig({ muse: { enabled: true, modelId: 'm',activeHours: null } });
     expect(fixedStillAllowed(120)).toBe(true);

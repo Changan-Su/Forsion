@@ -91,6 +91,7 @@ import { withSuggestedGroup } from '@amadeus/blocks/markdown/slashSuggested'
 import { hrefKind } from '@amadeus/blocks/markdown/linkHref'
 import { CloudVaultPanel, OnlineVaultSwitcher, useOnlineVaultLibraries } from './components/CloudVaultPanel'
 import { PresenceDots } from './components/PresenceDots'
+import { NotesLinkCard, NotesLinkRow } from './components/NotesLink'
 import { ShareCard } from './components/ShareCard'
 import { ShareStatus } from './components/ShareStatus'
 import { tipProps, tipT, fsTipLines, type TipLines } from './hoverTip'
@@ -2041,6 +2042,7 @@ export function AmadeusPagesView() {
           <span className="t2s-special-title">{t('amxpanel.searchHead')}</span>
         </button>
       )}
+      <NotesLinkRow />
       <TrashSection />
       {onlineCollab ? <OnlineVaultSwitcher collab={onlineCollab} vaultRoot={vaultRoot} libraries={onlineLibraries} fallbackName={foreignLabel}
         mobile={window.tangu?.mobile === true} open={onlineVaultOpen} onOpenChange={setOnlineVaultOpen} />
@@ -3372,6 +3374,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
               <button className="amx-welcome-btn" onClick={() => void myPs().openVault()}><FolderOpen size={16} /> {t('amxv.welcome.openVaultFolder')}</button>
             )}
           </div>
+          <NotesLinkCard />
           <ul className="amx-welcome-tips">
             <li><span className="amx-kbd">[[</span> {t('amxv.welcome.tip1')}</li>
             <li><Paperclip size={14} /> {t('amxv.welcome.tip2')}</li>
