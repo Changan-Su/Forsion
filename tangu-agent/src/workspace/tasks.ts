@@ -255,12 +255,14 @@ export class WorkspaceTasks {
 
   private fresh(rec: TaskRecord): Live { return { rec, sandbox: null, boxes: new Set(), busy: new Set(), stop: new AbortController(), off: () => {}, timer: null, since: 0, lastStep: '', ending: false }; }
   private pump(): void {
+    // Of an earlier engine, with something that may still be running. Known from the disk, so also before startUp() gets to it.
+    const leftovers = this.queue.length ? listTasks(this.host.kind).filter((r) => r.sandboxes.length && !this.live.has(r.id)) : [];
     for (const id of [...this.queue]) {
       const l = this.live.get(id);
       if (!l) { this.queue.splice(this.queue.indexOf(id), 1); continue; }
       const others = [...this.live.values()].filter((o) => o !== l && !this.queue.includes(o.rec.id));
       if (others.filter((o) => o.rec.state !== 'waiting_owner').length >= MAX_RUNNING) return;
-      if (others.some((o) => sharesFiles(o.rec, l.rec))) continue; // worked on in place, one at a time
+      if ([...others.map((o) => o.rec), ...leftovers].some((o) => sharesFiles(o, l.rec))) continue; // worked on in place, one at a time
       this.queue.splice(this.queue.indexOf(id), 1);
       void this.track(l, this.launch(l)).catch((e) => this.end(l, 'failed', say(this.host.locale(), 'failed', { x: this.why(e) })));
     }
@@ -892,6 +894,7 @@ export class WorkspaceTasks {
     }
     this.recovering.delete(rec.id);
     if (rec.ending) this.report(rec); else { saveTask(rec); void this.send(rec); }
+    this.pump(); // work on the same files was waiting for this
   }
   private async cleanUp(): Promise<void> {
     for (const rec of listTasks(this.host.kind)) {

@@ -205,9 +205,12 @@ describe.skipIf(process.platform === 'win32')('work in a remote workspace', () =
     await tasks.startUp();
     expect(readTask(id)!.sandboxes).toEqual(['cmd-1']);
     expect(events.map((e) => e.state)).not.toContain('failed');
+    await start('next'); await begin('other', 'two');
+    expect(last('next').state).toBe('queued'); // same workspace: waits until the old command is known to be over
     broken = {};
     await until('reported', () => last('a')?.state === 'failed');
     expect(calls).toEqual(expect.arrayContaining(['one:close', 'one:stop cmd-1']));
+    await until('next', () => last('next').state === 'running');
   });
   it('goes on after the time limit with the same files', async () => {
     const { id, far } = await begin('a');
