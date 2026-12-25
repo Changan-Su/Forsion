@@ -1500,10 +1500,13 @@ declare global {
       revokeViewPublish?(token: string, vaultId?: string): Promise<void>
       /** 改问卷设置。 */
       updateViewPublish?(token: string, patch: Partial<AmadeusFormSettings>, vaultId?: string): Promise<AmadeusViewPublish>
-      // 问卷答案并进表(amadeus/store/formIntake.ts)。path = publishes / viewPublishes 用的那种云端路径,只列当前库里的
-      pendingResponses?(): Promise<{ pending: Array<{ path: string; count: number }>; live: boolean }>
-      claimResponses?(path: string, device: string): Promise<{ responses: FormResponse[]; hideIn: string[] }>
+      // 问卷答案并进表(amadeus/store/formIntake.ts)。对着云端那份,和当前打开的是哪个库无关
+      pendingResponses?(): Promise<{ pending: Array<CloudTableRef & { count: number }>; live: boolean }>
+      claimResponses?(target: CloudTableRef, device: string): Promise<{ responses: FormResponse[]; hideIn: string[] }>
       ackResponses?(ids: string[]): Promise<{ merged: number }>
+      readCloudTable?(target: CloudTableRef): Promise<CloudTable>
+      /** 只在 base 那个版本上写。false = 已经是别的版本,没写。 */
+      writeCloudTable?(target: CloudTableRef, content: string, base: CloudTable): Promise<boolean>
       /** Public View：跨全部 vault 汇总「我发布的公开链接 + 我创建的页面协作共享」。 */
       listAllShares(): Promise<{
         publishes: Array<{ token: string; mode: string; path: string; createdAt?: string; vaultId: string; vaultName: string }>
@@ -1765,6 +1768,9 @@ export interface AmadeusViewPublish {
   keep?: FormKeep
 }
 
+/** 云端的一张多维表:哪个库、库内路径。 */
+export interface CloudTableRef { vaultId: string; path: string }
+export interface CloudTable { id: string; seq: number; hash: string; content: string }
 export interface AmadeusFormSettings { login: boolean; once: boolean; closesAt: string | null; max: number; thanks: string; notify: boolean }
 
 export interface AmadeusCollabQuota {

@@ -297,7 +297,9 @@ if (collabPresent) contextBridge.exposeInMainWorld('amadeusCollab', {
   revokeViewPublish: (token: string, vaultId?: string) => collabCall('revokeViewPublish', token, vaultId),
   updateViewPublish: (token: string, patch: Record<string, unknown>, vaultId?: string) => collabCall('updateViewPublish', token, patch, vaultId),
   pendingResponses: () => collabCall('pendingResponses'),
-  claimResponses: (path: string, device: string) => collabCall('claimResponses', path, device),
+  claimResponses: (target: unknown, device: string) => collabCall('claimResponses', target, device),
+  readCloudTable: (target: unknown) => collabCall('readCloudTable', target),
+  writeCloudTable: (target: unknown, content: string, base: unknown) => collabCall('writeCloudTable', target, content, base),
   ackResponses: (ids: string[]) => collabCall('ackResponses', ids),
   heartbeat: (page: string | null) => {
     void collabCall('heartbeat', page)

@@ -1,58 +1,69 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-vi.mock('./pageStore', () => ({ onNotePathGone: () => () => {}, usePageStore: { getState: () => ({ vaultRoot: '/vault' }), subscribe: () => () => {} } }))
-vi.mock('./automationKick', () => ({ kickAutomation: () => {} }))
-vi.mock('../../stores/sharePath', () => ({ localOfShared: (p: string) => (p.startsWith('库/') ? p.slice(2) : null) }))
-vi.mock('../api', () => ({ amadeus: { readDatabase: (...a: unknown[]) => read(...a), writeDatabaseCas: (...a: unknown[]) => write(...a) } }))
+import type { CloudTable, CloudTableRef } from '../../types'
+import { intakeTable, pullForms } from './formIntake'
 
+const T = { vaultId: 'v', path: '活动/报名.db' }
 const table = () => ({ version: 4, name: '报名', columns: [{ id: 'name', name: '姓名', type: 'text' }], rows: [{ id: 'old', cells: { name: '在' } }],
   views: [{ id: 'all', name: '全部', type: 'table' }, { id: 'f', name: '问卷', type: 'form', form: { fields: ['name'] } }] })
-let disk: any, version = 1
-const read = vi.fn(), write = vi.fn(), pending = vi.fn(), claim = vi.fn(), ack = vi.fn()
-const answer = (seq: number) => ({ id: `a${seq}`, token: 't', viewId: 'f', seq, cells: { name: `第${seq}份` }, submittedAt: '2026-12-25T08:00:00.000Z' })
-const names = () => disk.rows.map((r: any) => r.cells.name)
+let content = '', seq = 1
+const pending = vi.fn(), claim = vi.fn(), ack = vi.fn(), read = vi.fn(), write = vi.fn()
+const answer = (n: number) => ({ id: `a${n}`, token: 't', viewId: 'f', seq: n, cells: { name: `第${n}份` }, submittedAt: '2026-12-25T08:00:00.000Z' })
+const now = () => JSON.parse(content)
+const names = () => now().rows.map((r: { cells: { name: string } }) => r.cells.name)
+const save = (d: unknown): void => { content = JSON.stringify(d); seq++ }
 
-let intake: typeof import('./formIntake'), store: typeof import('./dbStore')
-beforeEach(async () => {
-  vi.resetModules(); for (const f of [read, write, pending, claim, ack]) f.mockReset()
-  disk = table(); version = 1
-  read.mockImplementation(async (path: string) => ({ status: 'ok', path, data: structuredClone(disk), version: `v${version}` }))
-  write.mockImplementation(async (_p: string, data: any) => { disk = structuredClone(data); return { ok: true, version: `v${++version}` } })
-  pending.mockResolvedValue({ live: true, pending: [{ path: '库/报名.db', count: 2 }, { path: '别的库/x.db', count: 1 }] })
+beforeEach(() => {
+  for (const f of [pending, claim, ack, read, write]) f.mockReset()
+  content = JSON.stringify(table()); seq = 1
+  read.mockImplementation(async () => ({ id: 'file', seq, hash: `h${seq}`, content }))
+  write.mockImplementation(async (_t: CloudTableRef, next: string, base: CloudTable) => { if (base.seq !== seq || base.hash !== `h${seq}` || base.id !== 'file') return false; content = next; seq++; return true })
+  pending.mockResolvedValue({ live: true, pending: [{ ...T, count: 2 }] })
   claim.mockResolvedValue({ responses: [answer(1), answer(2)], hideIn: [] })
   ack.mockResolvedValue({ merged: 2 })
-  vi.stubGlobal('window', { addEventListener: () => {}, setTimeout, clearTimeout, amadeusCollab: { pendingResponses: pending, claimResponses: claim, ackResponses: ack } })
-  vi.stubGlobal('localStorage', { getItem: () => 'dev-1', setItem: () => {} })
-  intake = await import('./formIntake'); store = await import('./dbStore')
+  vi.stubGlobal('window', { amadeusCollab: { pendingResponses: pending, claimResponses: claim, ackResponses: ack, readCloudTable: read, writeCloudTable: write } })
+  vi.stubGlobal('localStorage', { getItem: () => 'device-1', setItem: () => {} })
 })
 afterEach(() => vi.unstubAllGlobals())
 
-it('只收当前库里的表;落盘以后才说已并入', async () => {
-  ack.mockImplementation(async () => { expect(disk.intake).toEqual({ t: 2 }) })
-  await intake.pullForms()
+it('写进云端那份以后才说已并入', async () => {
+  ack.mockImplementation(async () => { expect(now().intake).toEqual({ t: 2 }) })
+  await pullForms()
   expect(names()).toEqual(['在', '第1份', '第2份'])
-  expect(claim.mock.calls).toEqual([['库/报名.db', 'dev-1']])
+  expect(claim).toHaveBeenCalledWith(T, 'device-1')
   expect(ack).toHaveBeenCalledWith(['a1', 'a2'])
 })
-it('收过的再交来一遍:不多出行,仍确认掉;删掉的行不回来', async () => {
-  await intake.pullForms()
-  disk = { ...disk, rows: disk.rows.filter((r: any) => r.id !== 'fr_a1') }; version++
-  await store.useDbStore.getState().reload('报名.db', '报名.db')
-  await intake.pullForms()
+it('确认丢了又交来一遍:不写第二次,删掉的行不回来,仍确认', async () => {
+  await intakeTable(T)
+  save({ ...now(), rows: now().rows.filter((r: { id: string }) => r.id !== 'fr_a1') })
+  expect(await intakeTable(T)).toBe(2)
   expect(names()).toEqual(['在', '第2份'])
-  expect(ack).toHaveBeenCalledTimes(2)
+  expect(write).toHaveBeenCalledTimes(1)
 })
-it.each([['读不出', async () => { throw new Error('EIO') }], ['坏了', async () => ({ status: 'corrupt', path: '报名.db' })], ['不在', async () => ({ status: 'missing' })]])('表%s:不领也不写', async (_n, bad) => {
-  read.mockImplementation(bad as never)
-  await intake.pullForms()
-  expect(claim).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled(); expect(ack).not.toHaveBeenCalled()
+it('读和写之间别处改了表:重读再并,两边的改动都在', async () => {
+  read.mockImplementationOnce(async () => { const old = { id: 'file', seq, hash: `h${seq}`, content }; const d = now(); d.rows[0].cells.name = '别处改的'; save(d); return old })
+  expect(await intakeTable(T)).toBe(2)
+  expect(names()).toEqual(['别处改的', '第1份', '第2份'])
 })
-it('没写进盘:不确认,答案留在服务端', async () => {
-  write.mockRejectedValue(new Error('disk full'))
-  await intake.pullForms()
-  expect(claim).toHaveBeenCalled(); expect(ack).not.toHaveBeenCalled()
+it.each([
+  ['读不出', () => read.mockRejectedValue(new Error('network'))],
+  ['内容是空的', () => { content = '' }],
+  ['不是表', () => { content = '# 笔记' }],
+  ['版本太新', () => { content = JSON.stringify({ ...table(), version: 99 }) }],
+])('表%s:不写也不确认', async (_n, broken) => {
+  broken()
+  await pullForms()
+  expect(write).not.toHaveBeenCalled(); expect(ack).not.toHaveBeenCalled()
 })
-it('写进去以后盘上那份又不是它(被别处盖掉):不确认', async () => {
-  write.mockImplementation(async () => ({ ok: true, version: `v${++version}` }))
-  await intake.pullForms()
+it('没写成:不确认', async () => {
+  write.mockRejectedValueOnce(new Error('offline'))
+  await pullForms()
+  write.mockResolvedValue(false)
+  await pullForms()
   expect(ack).not.toHaveBeenCalled()
+})
+it('一张表没并成不影响下一张', async () => {
+  pending.mockResolvedValue({ live: true, pending: [{ vaultId: 'v', path: '坏.db', count: 1 }, { ...T, count: 2 }] })
+  claim.mockImplementation(async (t: CloudTableRef) => { if (t.path === '坏.db') throw new Error('x'); return { responses: [answer(1), answer(2)], hideIn: [] } })
+  await pullForms()
+  expect(names()).toHaveLength(3)
 })

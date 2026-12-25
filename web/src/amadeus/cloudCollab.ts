@@ -13,7 +13,7 @@ import { cloudAccountIdentity } from '@/services/cloudAccountCache'
 import { libraryDeviceNames } from '@amadeus-shared/libraryDevices'
 import { fileAddress } from '../openTarget'
 import type { FormResponse } from '@amadeus-shared/db/formView'
-import type { AmadeusFormSettings, AmadeusPageShare, AmadeusViewPublish, CloudLibraryRow } from '@/types'
+import type { AmadeusFormSettings, AmadeusPageShare, CloudTable, CloudTableRef, AmadeusViewPublish, CloudLibraryRow } from '@/types'
 
 export interface CollabCfg {
   apiBase: string
@@ -228,15 +228,12 @@ export function installCloudCollab(cfg: CollabCfg): void {
       const vault = vaultId ?? await vid()
       return { ...await call<AmadeusViewPublish>('PATCH', `/vaults/${encodeURIComponent(vault)}/view-publishes/${encodeURIComponent(token)}`, patch), vaultId: vault }
     },
-    pendingResponses: async () => {
-      await vid() // 桥选定活动库以后才认得出哪些路径在当前视图里
-      const r = await call<{ pending: Array<{ vaultId: string; path: string; count: number }>; live: boolean }>('GET', '/form-responses/pending')
-      return { live: r.live, pending: r.pending.flatMap((p) => { const path = activeCloudViewPath(p.path, p.vaultId); return path === null ? [] : [{ path, count: p.count }] }) }
-    },
-    claimResponses: async (path: string, device: string) => {
-      const target = await activeCloudFileLocation(path)
-      return call<{ responses: FormResponse[]; hideIn: string[] }>('POST', '/form-responses/claim', { ...target, device })
-    },
+    pendingResponses: () => call<{ pending: Array<CloudTableRef & { count: number }>; live: boolean }>('GET', '/form-responses/pending'),
+    claimResponses: (target: CloudTableRef, device: string) => call<{ responses: FormResponse[]; hideIn: string[] }>('POST', '/form-responses/claim', { ...target, device }),
+    readCloudTable: ({ vaultId, path }: CloudTableRef) => call<CloudTable>('GET', `/vaults/${encodeURIComponent(vaultId)}/file?path=${encodeURIComponent(path)}`),
+    writeCloudTable: ({ vaultId, path }: CloudTableRef, content: string, base: CloudTable) =>
+      call('PUT', `/vaults/${encodeURIComponent(vaultId)}/file`, { path, content, baseSeq: base.seq, expectedHash: base.hash, expectedFileId: base.id })
+        .then(() => true, (e: { status?: number }) => { if (e.status === 409) return false; throw e }),
     ackResponses: (ids: string[]) => call<{ merged: number }>('POST', '/form-responses/ack', { ids }),
     // Public View 跨库撤销:必须显式带 vaultId —— 上面两个默认变体只作用于当前 vault,
     // 拿别的库的 token 去撤会零行更新还假成功(desktop ipc.ts 同款注释)。
