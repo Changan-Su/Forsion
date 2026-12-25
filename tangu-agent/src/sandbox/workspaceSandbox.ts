@@ -30,6 +30,10 @@ export interface WorkspaceSandboxOptions {
   forbidden?: string[];
   /** PATH to resolve toolchains from (default: the engine's). */
   path?: string;
+  /** Commands can read the root and write only the temporary folder. */
+  readOnly?: boolean;
+  /** The one loopback port the commands may connect to: the engine's own proxy for a command the owner let onto the network (networkProxy.ts). */
+  proxyPort?: number;
 }
 export interface WorkspaceSandbox {
   readonly id: string;
@@ -38,6 +42,8 @@ export interface WorkspaceSandbox {
   readonly scratch: string;
   spawn(argv: string[]): ChildProcess;
   shell(command: string): ChildProcess;
+  /** Kills every process of the task that is running now; further commands can still be started. */
+  stopCommands(): Promise<void>;
   /** Kills every process of the task, including ones that left the process group. Rejects if any survives. */
   stop(): Promise<void>;
   /** stop(), then removes the temporary folder. */
@@ -73,12 +79,13 @@ function checkedRoot(input: string, forbidden: string[]): string {
   return root;
 }
 
-function workspaceEnvironment(scratch: string, toolchain: WorkspaceToolchain, developer: string | null): NodeJS.ProcessEnv {
+function workspaceEnvironment(scratch: string, toolchain: WorkspaceToolchain, developer: string | null, proxyPort?: number): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (['USER', 'LOGNAME', 'LANG', 'TERM', 'TZ'].includes(key) || /^LC_[A-Z_]+$/.test(key)) env[key] = value;
   }
   const home = path.join(scratch, 'home');
+  const proxy = proxyPort ? `http://127.0.0.1:${proxyPort}` : '';
   return {
     ...env,
     PATH: toolchain.path.join(path.delimiter), HOME: home,
@@ -87,6 +94,7 @@ function workspaceEnvironment(scratch: string, toolchain: WorkspaceToolchain, de
     npm_config_cache: path.join(scratch, 'npm-cache'), npm_config_update_notifier: 'false', PIP_CACHE_DIR: path.join(scratch, 'pip-cache'),
     GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
     ...(developer ? { DEVELOPER_DIR: developer } : {}),
+    ...(proxy ? { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy, npm_config_proxy: proxy, npm_config_https_proxy: proxy } : {}),
   };
 }
 
@@ -119,7 +127,7 @@ const DARWIN_SYSCTL = [
 /** A name only this profile allows. `sandbox_check` from outside recognises the task's processes by it (see darwinMembers). */
 const markerName = (id: string): string => `tangu.workspace.${id}`;
 
-export function workspaceSeatbeltPolicy(input: { id: string; root: string; scratch: string; dirs: string[]; files: string[]; forbidden: string[] }): string {
+export function workspaceSeatbeltPolicy(input: { id: string; root: string; scratch: string; dirs: string[]; files: string[]; forbidden: string[]; readOnly?: boolean; proxyPort?: number }): string {
   const q = (s: string): string => {
     if (/[\u0000-\u001f\u007f]/.test(s)) throw new Error('A workspace path contains control characters');
     return JSON.stringify(s);
@@ -146,7 +154,9 @@ export function workspaceSeatbeltPolicy(input: { id: string; root: string; scrat
     '(allow file-write* (literal "/dev/null"))',
     ...(forbidden ? [`(deny file-read* file-write* process-exec* ${forbidden})`] : []),
     `(allow file-read-metadata ${parents.map((p) => `(literal ${q(p)})`).join(' ')})`,
-    `(allow file-read* file-write* ${own.map((p) => `(subpath ${q(p)})`).join(' ')})`,
+    `(allow file-read* ${own.map((p) => `(subpath ${q(p)})`).join(' ')})`,
+    `(allow file-write* ${(input.readOnly ? [input.scratch] : own).map((p) => `(subpath ${q(p)})`).join(' ')})`,
+    ...(input.proxyPort ? [`(allow network-outbound (remote ip "localhost:${Math.trunc(input.proxyPort)}"))`] : []),
     // The folders themselves stay put. Moved away and replaced by a link, the path would lead engine code outside the sandbox somewhere else.
     `(deny file-write-unlink file-write-create ${own.map((p) => `(literal ${q(p)})`).join(' ')})`,
   ].join('\n');
@@ -236,7 +246,7 @@ export function workspaceSeccompFilter(arch: string = process.arch): Buffer {
   return out;
 }
 
-export function workspaceBubblewrapArgs(input: { root: string; scratch: string; toolchain: WorkspaceToolchain; argv: string[] }): string[] {
+export function workspaceBubblewrapArgs(input: { root: string; scratch: string; toolchain: WorkspaceToolchain; argv: string[]; readOnly?: boolean }): string[] {
   // An empty root: a path that is not listed here does not exist inside. Own process namespace, so killing bwrap kills everything.
   const args = ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL', '--seccomp', String(SECCOMP_FD), '--ro-bind', '/usr', '/usr'];
   if (existsSync('/usr/local/etc') && !lstatSync('/usr/local/etc').isSymbolicLink()) args.push('--tmpfs', '/usr/local/etc');
@@ -254,7 +264,7 @@ export function workspaceBubblewrapArgs(input: { root: string; scratch: string; 
   }
   for (const file of input.toolchain.files) if (!covered(file)) args.push('--ro-bind', file, file);
   for (const link of input.toolchain.links) if (!covered(link.path)) args.push('--symlink', link.target, link.path);
-  args.push('--bind', input.scratch, input.scratch, '--bind', input.root, input.root, '--chdir', input.root, '--', ...input.argv);
+  args.push('--bind', input.scratch, input.scratch, input.readOnly ? '--ro-bind' : '--bind', input.root, input.root, '--chdir', input.root, '--', ...input.argv);
   return args;
 }
 
@@ -270,6 +280,7 @@ export function openWorkspaceSandbox(options: WorkspaceSandboxOptions): Workspac
   const forbidden = forbiddenPaths(options.forbidden ?? []);
   const root = checkedRoot(options.root, forbidden);
   const mac = process.platform === 'darwin';
+  if (options.proxyPort && !mac) throw new Error('Network access for workspace commands is not available on this system');
   const toolchain = resolveWorkspaceToolchain(options.path ?? process.env.PATH ?? '', os.homedir(), forbidden);
   const developer = mac ? developerDir() : null;
   if (developer) {
@@ -281,17 +292,17 @@ export function openWorkspaceSandbox(options: WorkspaceSandboxOptions): Workspac
   let closed = false;
   try {
     mkdirSync(path.join(scratch, 'home'));
-    const env = workspaceEnvironment(scratch, toolchain, developer);
+    const env = workspaceEnvironment(scratch, toolchain, developer, options.proxyPort);
     const policy = mac ? workspaceSeatbeltPolicy({
       id: options.id, root, scratch, dirs: toolchain.dirs, files: [...toolchain.files, ...toolchain.links.map((l) => l.path)],
-      forbidden,
+      forbidden, readOnly: options.readOnly, proxyPort: options.proxyPort,
     }) : '';
     const filter = mac ? null : workspaceSeccompFilter();
     const run = (argv: string[]): ChildProcess => {
       assertHostSpawnAllowed('workspace command');
       if (closed) throw new Error('This workspace task has been stopped');
       if (!argv.length || argv.some((a) => typeof a !== 'string' || a.includes('\0'))) throw new Error('Invalid command argv');
-      const args = mac ? ['-p', policy, '--', ...argv] : workspaceBubblewrapArgs({ root, scratch, toolchain, argv });
+      const args = mac ? ['-p', policy, '--', ...argv] : workspaceBubblewrapArgs({ root, scratch, toolchain, argv, readOnly: options.readOnly });
       const child = spawn(executable, args, { cwd: root, env, detached: true, stdio: filter ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'] });
       if (filter) {
         // bwrap reads the filter to the end before it starts the command; a filter that did not arrive ends bwrap with an error.
@@ -304,15 +315,15 @@ export function openWorkspaceSandbox(options: WorkspaceSandboxOptions): Workspac
       child.once('error', () => children.delete(child));
       return child;
     };
-    const stop = async (): Promise<void> => {
-      closed = true;
+    const stopCommands = async (): Promise<void> => {
       const waiting = [...children].map((child) => new Promise<void>((resolve) => { child.once('exit', () => resolve()); if (child.exitCode !== null || child.signalCode !== null) resolve(); }));
       for (const child of children) if (child.pid && child.exitCode === null && child.signalCode === null) signal(-child.pid, 'SIGKILL');
       if (mac) await killDarwinMembers(options.id);
       await Promise.race([Promise.all(waiting), pause(5000).then(() => { throw new Error('Some processes of this workspace task could not be stopped'); })]);
     };
+    const stop = async (): Promise<void> => { closed = true; await stopCommands(); };
     return {
-      id: options.id, root, scratch, spawn: run, shell: (command) => run(['/bin/sh', '-c', command]), stop,
+      id: options.id, root, scratch, spawn: run, shell: (command) => run(['/bin/sh', '-c', command]), stopCommands, stop,
       async dispose() { await stop(); rmSync(scratch, { recursive: true, force: true }); },
     };
   } catch (e) { rmSync(scratch, { recursive: true, force: true }); throw e; }

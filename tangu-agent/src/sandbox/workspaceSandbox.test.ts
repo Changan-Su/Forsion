@@ -10,7 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { hostSandboxBackend } from './hostSandbox.js';
-import { darwinMembers, openWorkspaceSandbox, stopLeftoverWorkspaceProcesses, workspaceBubblewrapArgs, workspaceSeccompFilter, workspaceShellCapability, type WorkspaceSandbox } from './workspaceSandbox.js';
+import { darwinMembers, openWorkspaceSandbox, stopLeftoverWorkspaceProcesses, workspaceBubblewrapArgs, workspaceSeatbeltPolicy, workspaceSeccompFilter, workspaceShellCapability, type WorkspaceSandbox } from './workspaceSandbox.js';
 import { resolveWorkspaceToolchain } from './workspaceToolchain.js';
 
 const mac = process.platform === 'darwin';
@@ -119,11 +119,11 @@ describe.runIf(usable)('workspace sandbox', { timeout: 120_000 }, () => {
     expect(statSync(file).nlink).toBe(1);
   });
   it.runIf(mac)('cannot open the system keychain files or ask the keychain service (darwin)', async () => {
-    // Opens for reading without reading: if the sandbox leaked, no content would pass through this test.
-    const probe = await run(`for f in /Library/Keychains/System.keychain ${q(path.join(os.homedir(), 'Library/Keychains'))}; do if : < "$f"; then echo OPENED; fi; done`);
-    expect(probe.out).not.toContain('OPENED');
-    expect(probe.out).toMatch(/not permitted/i);
-    expect(outside('if : < /Library/Keychains/System.keychain; then echo OPENED; fi')).toContain('OPENED');
+    // A keychain file made here stands in for the real ones, which this test never opens.
+    const keychain = plant(path.join(owner, 'Library/Keychains/made-here.keychain-db'));
+    await expectClosed(`cat ${q(keychain)}`);
+    const policy = workspaceSeatbeltPolicy({ id: box.id, root, scratch: box.scratch, dirs: ['/Library'], files: [], forbidden: ['/Library/Keychains'] });
+    expect(policy).toContain('(deny file-read* file-write* process-exec* (subpath "/Library/Keychains"))');
     // Bootstrap lookup only: 0 = the service would answer. No keychain item is searched or read.
     writeFileSync(path.join(root, 'ask.py'), [
       'import ctypes', 'l=ctypes.CDLL(None)', 'b=ctypes.c_uint.in_dll(l,"bootstrap_port")', 'p=ctypes.c_uint(0)',
