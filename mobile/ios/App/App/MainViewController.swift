@@ -7,9 +7,11 @@ class MainViewController: CAPBridgeViewController {
     private var pageColor: NSKeyValueObservation?
 
     override func capacitorDidLoad() {
+        MainPageOnly.install(in: webView)
         // One line each. The files are in Native/: the Xcode project takes in whatever that folder holds.
         let plugins: [CAPPlugin] = [
             NativeBackPlugin(),
+            UnitPlugin(),
             DownloadsPlugin(),
             MarketDownloadPlugin(),
             SpaceShortcutsPlugin(),
