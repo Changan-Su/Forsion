@@ -25,48 +25,58 @@
 | **相互补全** | `AGENT.md` 你写给 Agent，`HUMAN.md` Agent 写给你。说定的事留在打得开的文件里。 |
 | **你自己的工具** | 商店里有二十多个官方插件。缺一个，就让 Tangu 做，先在沙箱里试。 |
 
-比如你在筹办一场社区书展。下面的截图跟着它走一遍，是 Forsion 的真实界面和样例数据，不代表一次真实模型执行。[截图来源与复现](./.github/assets/showcase/README.md)。
+下面每张截图是一个单独的例子，都是 Forsion 的真实界面和样例数据，不代表一次真实模型执行。[截图来源与复现](./.github/assets/showcase/README.md)。
 
 ## 主页是你的台面
 
-主页两边摆着小组件：今天的日程、待办、卜算子的建议、最近的笔记，还有在对话里做出来的布展清单。策划案、场地合同、展商名单都是你电脑上的普通文件，Forsion 直接打开它们。
+主页上接着昨天的事做：上次写到一半的笔记、本周日程、今天的待办，还有卜算子留的话。这些笔记和表格都是你电脑上的普通文件，Forsion 直接打开它们。
 
 <p align="center">
-  <img src="./.github/assets/showcase/home.png" alt="主页两边的小组件：日程、待办、卜算子的建议、最近的笔记和对话里做出的布展清单" width="920" />
+  <img src="./.github/assets/showcase/home.webp" alt="Forsion 主页：上次写到一半的笔记、本周日程、今日待办和卜算子的留言" width="920" />
 </p>
 
 - **块编辑，还是 Markdown。** 本地 `.md` 文件上的 Notion 式块编辑：斜杠菜单、分栏、标注块、`[[双链]]`、反向链接和关系图。
 - **不只是笔记。** 多维表有表格、看板、日历、画廊视图；白板兼容 Excalidraw；PDF 批注写回 PDF 本身；日历把各处的日期和待办汇到一起。
 - **按你的习惯摆。** Space、分栏、能拖成独立窗口的标签页，还有能置顶在其他应用上面的 Mini 面板。
+- **放到 macOS 桌面。** 把 Forsion 的小组件放进系统桌面或通知中心，点一下回到应用里对应的卡片。
+
+<p align="center">
+  <img src="./.github/assets/showcase/widgets.webp" alt="macOS 桌面上的四个 Forsion 小组件：今日待办、最近的笔记、本周日程和早睡打卡" width="720" />
+</p>
 
 [块编辑器](./docs/amadeus/editor.md) · [多维表](./docs/amadeus/databases.md) · [白板](./docs/amadeus/whiteboard.md) · [工作区](./docs/getting-started/workspace.md)
 
 ## 问一句，回答能接着用
 
-把策划案和合同交给 Tangu，问摊位费该收多少。它读完两份文件再回答。回答里带一张能算的卡：改展商数或场地费，当场算出每家多少钱，不用再问一次模型。存成小组件，主页和仪表盘上都能放。
+把策划案和场地合同交给 Tangu，问每家摊位该收多少。它读完两份文件再回答，场地费写在合同哪一页，点一下就翻到那里。回答里带一张能算的卡：改展商数或场地费，当场算出每家多少钱，不用再问一次模型。存成小组件，主页和仪表盘上都能放。
 
 <p align="center">
-  <img src="./.github/assets/showcase/answer-card.png" alt="Tangu 的回答里带一张能算的卡，改数字当场算出摊位费" width="920" />
+  <img src="./.github/assets/showcase/answer.webp" alt="Tangu 读完策划案和场地合同后的回答：左边是能改数字的摊位费卡，右边翻到合同里写着场地费的那一页" width="920" />
 </p>
 
-书展的仪表盘上摆着这张卡、待办和布展清单。展商和预算记在两张表里，上面的数字和图表直接从表里算出来。
+仪表盘上的组件也可以自己做。下面这张记的是越野跑：最近一次的路线和爬升、每周跑量、训练分布、接下来的训练和年度目标。
 
 <p align="center">
-  <img src="./.github/assets/showcase/dashboard.png" alt="书展仪表盘：摊位费卡、待办、布展清单，以及从两张表算出来的数字和图表" width="920" />
+  <img src="./.github/assets/showcase/dashboard.webp" alt="越野跑仪表盘：最近一次的路线和爬升、每周跑量、训练分布、接下来的训练和年度目标" width="920" />
 </p>
 
 - **Tangu 在你的文件上干活。** 在你授权的范围内读资料、比方案，把结论写回项目。每一轮改了哪些文件都有回执，可以撤销单个文件，也可以撤销整轮。
+- **Word、Excel、PowerPoint 直接改。** 在 Forsion 里打开 `.docx`、`.xlsx`、`.pptx` 就能改。Tangu 提的修改逐条列出来，你挑好的才写回原文件。
 - **不止一位 Agent。** 行香子、浣溪沙、临江仙和 Coding 各有各的性格、记忆和模型。选两位以上就能组队，各开一条子对话，Team Desk 上看得到谁在做什么。
 - **模型随你。** Forsion 托管的模型、自己的 API Key、OpenAI 兼容接口、本地 Ollama，或支持的订阅登录都行。装好的 Claude Code、Codex 也能经 ACP 接进来，在你的项目文件夹里干活；它们的记忆和审批仍是各自的。
+
+<p align="center">
+  <img src="./.github/assets/showcase/word.webp" alt="在 Forsion 里打开的 Word 致辞稿：Tangu 提了四处修改，每处都能单独接受或拒绝" width="920" />
+</p>
 
 [对话基础](./docs/chat/basics.md) · [仪表盘](./docs/amadeus/dashboard.md) · [TEAM 与 Team Desk](./docs/chat/group-chat.md) · [模型与服务商](./docs/chat/models-and-providers.md)
 
 ## 卜算子先开口
 
-大多数 AI 等你开口。主动式 Agent 卜算子盯着你的日程和你定的规则：平面图快到期了，它按已确认的展商先排好一版，马上发消息告诉你。一周的进展不着急，就写成一封信放进收件箱：做完了什么、还差什么、它已经替你备好了什么。
+大多数 AI 等你开口。主动式 Agent 卜算子盯着你的日程和你定的规则：出发前它对了一遍机票和日历，发现航站楼写得不一样，马上发消息问你要不要改。不着急的事就写成一封信放进收件箱：做完了什么、还差什么、它已经替你备好了什么。
 
 <p align="center">
-  <img src="./.github/assets/showcase/muse-space.png" alt="卜算子自己的 Space：要你看的、它备好的、在跟的事，和它下次什么时候醒" width="920" />
+  <img src="./.github/assets/showcase/muse.webp" alt="卜算子主动发来的消息：机票和日历里的航站楼对不上，问要不要改" width="920" />
 </p>
 
 - **它自己的 Space。** 「今日简报」把要你看的、它备好的、在跟的事摆在一页上，还写着它下次什么时候醒。
@@ -98,7 +108,7 @@
 商店里有 PDF 批注、思维导图、实时转写、Jupyter、闪卡……官方插件已经有二十多个。在对话里说一句，Tangu 帮你去商店找，点一下就装。也可以添加自己的来源：GitHub 仓库、npm 包或网址。
 
 <p align="center">
-  <img src="./.github/assets/showcase/store.png" alt="Forsion 商店：PDF 批注、思维导图、实时转写、Jupyter、闪卡等官方插件" width="920" />
+  <img src="./.github/assets/showcase/store.webp" alt="Forsion 商店首页：PDF 批注、思维导图、网页收藏等插件" width="920" />
 </p>
 
 - **Forsion Clip。** Chrome 和 Edge 的浏览器扩展，随 Forsion 桌面版附带。把网页存进 Forsion 正打开的智库，旁边就能问 Tangu；配对之后，Tangu 还能替你操作浏览器。
@@ -116,7 +126,7 @@
 - **底下的运行时。** Tangu 也能跑成终端界面或无头 HTTP / SSE 服务；Forsion 是 ACP 宿主，别的 Agent 能在同一个项目里干活。
 
 <p align="center">
-  <img src="./.github/assets/showcase/sandbox.png" alt="Tangu 写好的插件先在沙箱里的 Forsion 跑起来：空库、没登录" width="920" />
+  <img src="./.github/assets/showcase/sandbox.webp" alt="Tangu 写的签到插件在沙箱里跑起来，满意了再装" width="920" />
 </p>
 
 [插件开发](./docs/customization/plugin-development.md) · [UI 组件](./docs/customization/ui-components.md) · [主题](./docs/customization/themes.md) · [外部引擎](./docs/agents/external-engines.md)
