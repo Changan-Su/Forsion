@@ -6,12 +6,13 @@ import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
  * 配额随套餐(服务端强制;此处仅展示与报错透传):free 共享不可用/发布3;plus 2/10;pro 10/∞。
  */
 import { entryLabel, isFullSyncNow, runEntry, useV2EntrySync } from '../sync/v2/entries'
-import { useLegacySync, useSyncMode } from '../sync/v2/mode'
+import { useLegacySync } from '../sync/v2/mode'
 import React, { useEffect, useRef, useState } from 'react'
 import { X, Copy, Check, Link2, Globe2, Trash2, RotateCw, Cloud, CloudOff, FileText, Paperclip } from 'lucide-react'
 import { useApp } from '../stores/appStore'
 import { usePageStore } from '@amadeus/store/pageStore'
-import { useEntrySync, isSyncedEntry, cloudPathFor } from '../stores/entrySyncStore'
+import { useEntrySync, isSyncedEntry } from '../stores/entrySyncStore'
+import { useSharePath } from '../stores/sharePath'
 import { openCloudSyncDialog } from './CloudSyncDialog'
 import { DbPublishTab } from './DbPublishTab'
 import { OverlayAt } from '@lcl/engine'
@@ -101,14 +102,8 @@ const isDbFile = (p: string): boolean => /\.db$/i.test(p)
 export function ShareCard({ path: localPath, anchor, onClose, viewId, initialTab }: ShareCardProps): React.ReactElement | null {
   // 共享/发布操作的对象是**云端文件**:本地侧路径要按注册表翻成 `<云名>/<path>`(服务端不校验路径
   // 存在性,拿本地路径建 share 会生成一条 404 的链接);没开同步的页根本没有云端对象 → 只给引导。
-  const vaultRoot = usePageStore((s) => s.vaultRoot)
-  const kind = usePageStore(vaultKindOf)
   const identity = usePageStore(vaultScopeKey)
-  const entryVaults = useEntrySync((s) => s.vaults)
-  // 智库同步第 2 步完整模式:本机库的云端身份是 v2 绑定的 {库, 路径},旧注册表里可能还留着接手前的前缀 ——
-  // 拿它加上协作接口当前选中的云端库,会对着另一份同路径内容生成链接(Codex P1-5)。v2 的分享接上之前,本机侧一律不给链接
-  const full = useSyncMode((s) => s.mode === 'full')
-  const path = kind === 'local' && full ? '' : cloudPathFor(entryVaults, vaultRoot, kind, localPath) ?? ''
+  const path = useSharePath(localPath)
   // 文件移动、切库或同步映射改变时,旧 token、参与者和进行中的操作都属于旧目标。
   // 用完整目标身份重建内部状态,避免新路径首帧仍能点击旧页面的取消发布/共享按钮。
   return <ShareCardTarget key={JSON.stringify([identity, localPath, path])} path={path} localPath={localPath} anchor={anchor} onClose={onClose} viewId={viewId} initialTab={initialTab} />

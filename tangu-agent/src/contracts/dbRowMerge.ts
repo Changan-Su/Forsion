@@ -136,6 +136,17 @@ export function isUntouchedCalendarSeed(text: string | null): boolean {
   return !!X && (untouchedSeed(X) || (seedHeader(X) && (X.rows as Obj[]).length === 0));
 }
 
+/** 只增不减的顶层字段:表格式版本取大;intake(问卷链接 → 已并到第几份)按链接取大,一边缺了也留着另一边的。
+ *  往回退的话,用户删掉的那几份答案会重新进表。别的字段回 undefined。 */
+function forwardOnly(key: string, o: unknown, t: unknown): unknown {
+  if (key === 'version') return typeof o === 'number' && typeof t === 'number' ? Math.max(o, t) : undefined;
+  if (key !== 'intake') return undefined;
+  const maps = [t, o].filter((x): x is Obj => !!x && typeof x === 'object' && !Array.isArray(x));
+  const out: Obj = {};
+  for (const m of maps) for (const [k, v] of Object.entries(m)) if (typeof v === 'number') out[k] = Math.max(v, typeof out[k] === 'number' ? out[k] as number : 0);
+  return maps.length ? out : undefined;
+}
+
 /** fieldColumns:列 id 就是字段名(小组件的记录),两边不一样就是两列,不做日历那种对列 —— 猜错了会把一个字段的值改记到另一个字段上。 */
 export function mergeDbFile(ours: string, base: string | null, theirs: string, opts: DbMergeOptions = {}): DbMergeResult | null {
   const T = parse(theirs), O0 = parse(ours);
@@ -186,7 +197,7 @@ export function mergeDbFile(ours: string, base: string | null, theirs: string, o
     }
     // Schema versions only advance. A simultaneous page body (v2) and combined view (v3)
     // must retain the forward-read guard in either merge direction, just like cell mode.
-    const v = k === 'version' && typeof o === 'number' && typeof t === 'number' ? Math.max(o, t) : pick(o, b, t, !!B);
+    const v = forwardOnly(k, o, t) ?? pick(o, b, t, !!B);
     if (v !== undefined) out[k] = v;
   }
   return { content: `${JSON.stringify(out, null, 2)}\n`, conflict };
@@ -349,7 +360,7 @@ function mergeByCell(O: Obj, B: Obj | null, T: Obj, oursText: string | null, the
       merged.set(k, l);
       continue;
     }
-    const v = k === 'version' && typeof o === 'number' && typeof t === 'number' ? Math.max(o, t) : field({ list: '', id: '', field: k }, o, b, t, !!B, 'plain');
+    const v = forwardOnly(k, o, t) ?? field({ list: '', id: '', field: k }, o, b, t, !!B, 'plain');
     if (v !== undefined) merged.set(k, v);
   }
   const out = bare();

@@ -41,7 +41,7 @@ export function AmadeusDbView({ leaf }: ViewProps) {
   const onlineVault = usePageStore((s) => s.onlineVault)
   const inCard = useContext(InDashboardCard)
   const canShare = !onlineVault && !inCard && !!window.amadeusCollab && /\.db$/i.test(dbPath)
-  const [share, setShare] = useState<{ x: number; y: number; viewId: string } | null>(null)
+  const [share, setShare] = useState<{ x: number; y: number; viewId: string; tab?: 'publish' } | null>(null)
   // navigateLeaf 会把标题重置为 displayName,挂载/参数/名称变化后设回 db 名(WsFileView 同款)。
   useEffect(() => {
     if (dbPath) leaf.setTitle(name || dbBase(dbPath))
@@ -66,8 +66,13 @@ export function AmadeusDbView({ leaf }: ViewProps) {
               setShare({ x: r.right, y: r.bottom, viewId: view.id })
             }}><Share2 size={15} /></button>
         ) : undefined}
+        onPublishView={canShare ? (e, view) => {
+          e.stopPropagation()
+          const r = e.currentTarget.getBoundingClientRect()
+          setShare({ x: r.right, y: r.bottom, viewId: view.id, tab: 'publish' })
+        } : undefined}
       />
-      {canShare && share && <ShareCard path={dbPath} anchor={share} viewId={share.viewId} onClose={() => setShare(null)} />}
+      {canShare && share && <ShareCard path={dbPath} anchor={share} viewId={share.viewId} initialTab={share.tab} onClose={() => setShare(null)} />}
     </div>
   )
 }
