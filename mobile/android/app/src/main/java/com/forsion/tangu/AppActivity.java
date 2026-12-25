@@ -47,6 +47,8 @@ public class AppActivity extends BridgeActivity {
         registerPlugin(NativeChromePlugin.class);
         // 系统返回手势的过程(Android 14 起才有)与「再返回一次退出」的提示;一下返回做什么仍在页面里定(MobileRoot)。
         registerPlugin(NativeBackPlugin.class);
+        // 会话列表 ↔ 对话的整屏切换由系统推动;它不接的时候页面走自己的过渡动画。
+        registerPlugin(NativeSlidePlugin.class);
         // 系统文件选择器:原生半屏里点「添加文件」时 WebView 没有用户激活,<input type=file>.click() 会被 Chromium 静默丢掉。
         registerPlugin(NativeFilePickerPlugin.class);
         // 分享到 Forsion:系统分享面板送来的文字 / 文件(清单里 AppActivity 的 SEND / SEND_MULTIPLE 过滤器)。
@@ -132,9 +134,12 @@ public class AppActivity extends BridgeActivity {
         super.onNewIntent(intent);
     }
 
-    /** 落在原生顶栏上的手指页面收不到,由 NativeBackPlugin 告诉它(见 dispatching)。 */
+    /** 落在原生顶栏上的手指页面收不到,由 NativeBackPlugin 告诉它(见 dispatching)。
+     *  整屏切换正在走时手指落下,先让它落定,再把这一下交下去(NativeSlidePlugin.touched)。 */
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
+        PluginHandle slide = getBridge() == null ? null : getBridge().getPlugin("NativeSlide");
+        if (slide != null && slide.getInstance() instanceof NativeSlidePlugin) ((NativeSlidePlugin) slide.getInstance()).touched(event);
         PluginHandle back = getBridge() == null ? null : getBridge().getPlugin("NativeBack");
         if (back == null || !(back.getInstance() instanceof NativeBackPlugin)) return super.dispatchTouchEvent(event);
         return ((NativeBackPlugin) back.getInstance()).dispatching(event, () -> super.dispatchTouchEvent(event));
