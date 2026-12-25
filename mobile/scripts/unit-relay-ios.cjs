@@ -59,7 +59,12 @@ const hand = () => { if (waiting && jobs.length) { const res = waiting; waiting 
 function page(code, ms = 20000) {
   const id = crypto.randomUUID()
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { answers.delete(id); reject(new Error(`the page did not answer: ${code.slice(0, 80)}`)) }, ms)
+    const timer = setTimeout(() => {
+      answers.delete(id)
+      const at = jobs.findIndex((j) => j.id === id)
+      if (at >= 0) jobs.splice(at, 1)
+      reject(new Error(`the page did not answer: ${code.slice(0, 80)}`))
+    }, ms)
     answers.set(id, (r) => { clearTimeout(timer); r.error ? reject(new Error(r.error)) : resolve(r.value) })
     jobs.push({ id, code })
     hand()
@@ -157,31 +162,36 @@ async function startServer() {
       return up.end(body)
     }
     const end = (status, headers, data) => { res.writeHead(status, { ...headers, ...cors }); res.end(data) }
-    await fixtures({
+    await (async () => fixtures({
       request: () => ({ url: () => `http://localhost:${PORT}${req.url}`, method: () => m, headers: () => req.headers, postData: () => body || null, postDataJSON: () => (body ? JSON.parse(body) : null), resourceType: () => 'fetch' }),
       fulfill: ({ status = 200, headers = {}, contentType, body: data = '' }) => end(status, { ...headers, ...(contentType ? { 'Content-Type': contentType } : {}) }, data),
       continue: () => end(404, {}, '{}'), fallback: () => end(404, {}, '{}'), abort: () => end(502, {}, '{}'),
-    }).catch((e) => { console.error('fixture failed', p, e.message); if (!res.headersSent) end(500, {}, '{}') })
+    }))().catch((e) => { console.error('fixture failed', p, e.message); if (!res.headersSent) end(500, {}, '{}') })
   })
   server.keepAliveTimeout = 60000
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(PORT, '127.0.0.1', resolve) })
   return { engine, close: () => { server.closeAllConnections(); server.close(); engine.close() } }
 }
 
-const setToken = (value) => sim('spawn', DEVICE, 'defaults', 'write', BUNDLE, 'CapacitorStorage.forsion_token', '-string', value)
+const appears = async (name) => { if (!await until(() => page(`return !!window.${name}`, 5000).catch(() => false), 60000)) throw new Error(`${name} never appeared`) }
 
 async function boot() {
   try { sim('uninstall', DEVICE, BUNDLE) } catch { /* not installed */ }
   sim('keychain', DEVICE, 'reset')
+  try { sim('spawn', DEVICE, 'defaults', 'delete', BUNDLE) } catch { /* nothing outside the container */ }
   sim('install', DEVICE, APP)
   const www = path.join(sim('get_app_container', DEVICE, BUNDLE, 'app').trim(), 'public')
   fs.writeFileSync(path.join(www, 'bench.js'), RUNNER)
   const index = path.join(www, 'index.html')
   fs.writeFileSync(index, fs.readFileSync(index, 'utf8').replace(/<head>/i, '<head><script src="./bench.js"></script>'))
-  setToken(A)
   sim('launch', DEVICE, BUNDLE)
-  if (!await until(() => pageId, 40000)) throw new Error('the page never asked for work')
-  await until(() => page('return !!window.tangu?.unitSelf', 3000).catch(() => false), 40000)
+  if (!await until(() => pageId, 90000)) throw new Error('the page never asked for work')
+  await appears('Capacitor?.Plugins?.Preferences')
+  // signed in by the page: `defaults write` lands outside the app's container, and the app reads it again once its own copy is gone
+  const signedOut = pageId
+  await page(`await Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: ${JSON.stringify(A)} }); setTimeout(() => location.reload(), 50)`)
+  if (!await until(() => pageId !== signedOut, 60000)) throw new Error('the page did not come back after signing in')
+  await appears('tangu?.unitSelf')
 }
 
 /** The keychain rows of this app, from the simulator's own database: [accessibility class, synced, access group]. */
@@ -308,6 +318,8 @@ async function checks() {
   check('choosing a computer registers it anew', fresh.ok && fresh.unitId !== ensured.unitId, fresh)
 
   const data = sim('get_app_container', DEVICE, BUNDLE, 'data').trim()
+  const plist = path.join(data, 'Library/Preferences', `${BUNDLE}.plist`)
+  await until(() => { try { return fs.readFileSync(plist).toString('latin1').includes(A) } catch { return false } }, 30000) // written out some seconds later
   const files = fs.readdirSync(data, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => path.join(f.parentPath, f.name))
   const written = files.map((f) => { try { return fs.readFileSync(f).toString('latin1') } catch { return '' } }).join('\n')
   const log = sim('spawn', DEVICE, 'log', 'show', '--last', '4m', '--info', '--debug', '--style', 'compact', '--predicate', 'process == "App"')
