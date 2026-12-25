@@ -13,6 +13,9 @@ registerMessages({
   'storeOffer.undo': { zh: '撤销', en: 'Undo' },
 })
 
+/** Agent 自己想到要推荐的(不是用户开口要的)。 */
+export const isStoreOffer = (event: ToolEvent): boolean => event.done === true && marketplaceOfferOf(event.result)?.offer === true
+
 export function StoreOfferCards({ event, sessionId }: { event: ToolEvent; sessionId?: string }): React.ReactElement | null {
   const { t } = useI18n()
   const item = useMemo(() => marketplaceOfferOf(event.result), [event.result])
@@ -37,6 +40,7 @@ export function StoreOfferCards({ event, sessionId }: { event: ToolEvent; sessio
       <button type="button" disabled={busy} data-store-offer-undo onClick={() => void answer('undo')}>{t('storeOffer.undo')}</button>
     </div>
   )
-  return <MarketPluginCards event={event} onDismiss={status === 'shown' ? () => void answer('dismiss') : undefined}
+  const cards = <MarketPluginCards event={event} onDismiss={status === 'shown' ? () => void answer('dismiss') : undefined}
     onInstalled={status ? () => void answer('installed') : undefined} />
+  return item?.offer ? <div className="t2-store-offer">{cards}</div> : cards
 }

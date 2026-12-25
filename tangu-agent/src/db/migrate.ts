@@ -180,6 +180,26 @@ export async function runMigration(): Promise<void> {
     )
   `));
 
+  // 每周的插件推荐名单(services/storePicks.ts):一个用户一行。picks 空 = 还没生成过;tried_at = 上次开始生成。本地特性,云端建空表零写入。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS store_picks (
+      user_id VARCHAR(36) PRIMARY KEY,
+      picks TEXT,
+      made_at BIGINT NOT NULL DEFAULT 0,
+      tried_at BIGINT NOT NULL DEFAULT 0
+    )
+  `));
+  // 用户找过、商店当时没有的:Agent 搜商店时用的那几个词,不是用户原话。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS store_needs (
+      user_id VARCHAR(36) NOT NULL,
+      need VARCHAR(160) NOT NULL,
+      session_id VARCHAR(64) NOT NULL,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (user_id, need)
+    )
+  `));
+
   // 视频单子(services/videoTickets.ts):generate_video 写单,用户在卡上点「开拍」才拍。session_id = 摆在哪条对话里,source_session_id = 谁要的。
   // rev 是条件更新用的版本号。本地特性,云端建空表零写入。
   await query(ddl(`
