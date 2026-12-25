@@ -164,6 +164,10 @@ it('keeps the old base until an update is published, and never delivers an updat
   expect(at(text, { ...during, before: { from: created!.version, base: null } })).toBeNull();
   expect(at(next)).toEqual({ ...baseOf(next, 2), undo: { text, after: updated!.version } });
   expect(at(next + 'edited')).toEqual({ ...baseOf(next, 2), undo: null });
+  // Published, but stopped before the last step: undoing it from there does not make it look undelivered either.
+  expect(at(next)?.undo?.text).toBe(text);
+  await saveHomeDashboard('human', name, text, updated!.version);
+  expect(readHomeBase(name)).toEqual({ ...baseOf(next, 2), undo: null });
   // Picking the update up again finishes it: undoing it later does not make it look undelivered.
   at(text);
   await saveHomeDashboard('human', name, next, { from: created!.version, base: baseOf(next, 2) });

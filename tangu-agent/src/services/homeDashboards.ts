@@ -156,13 +156,16 @@ export function readHomeBase(name: unknown) {
   const dir = directory('human');
   if (!home || !dir) return null;
   const page = pageOf(home.text);
-  const raw = readText(sidecar(dir, 'base', page), BASE_LIMIT);
+  const path = sidecar(dir, 'base', page);
+  const raw = readText(path, BASE_LIMIT);
   if (raw === null) return null;
   const stored = JSON.parse(raw) as StoredBase;
   if (stored?.format !== 1 || !(stored.after === null || typeof stored.after === 'string')) throw Error('Invalid base');
   if (stored.before && stored.before.from === home.version)
     return stored.before.base === null ? null : { ...checkBase(stored.before.base, name as string, page), undo: null };
   const base = checkBase(stored, name as string, page);
+  // Published, but stopped before the last step of the update: take that step now, before an undo is offered.
+  if (stored.before && stored.after === home.version) replaceFile(path, JSON.stringify({ ...stored, before: undefined }));
   // Undo is offered only while the file is still exactly what the update published.
   const before = stored.after === home.version ? readText(sidecar(dir, 'undo', page)) : null;
   if (before !== null) {
