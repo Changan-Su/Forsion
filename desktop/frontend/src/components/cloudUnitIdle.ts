@@ -8,6 +8,9 @@
 export const CLOUD_UNIT_AWAY_MS = 5 * 60_000
 /** How often to look at what is running there, marked or not. */
 export const CLOUD_UNIT_CHECK_MS = 60_000
+/** Taking the mark off is tried again after this long, then twice as long each time, up to the limit. */
+export const CLOUD_UNIT_RETRY_MS = 1000
+export const CLOUD_UNIT_RETRY_MAX_MS = 30_000
 /** An answer slower than this counts as unknown. */
 export const CLOUD_UNIT_ASK_MS = 45_000
 
@@ -15,22 +18,42 @@ export const CLOUD_UNIT_ASK_MS = 45_000
  *  busy also stands for everything we could not make out: it is then treated as running. */
 export type CloudPageState = 'idle' | 'busy' | 'asleep' | 'offline'
 
-/** Runs while the page is out of sight; the returned function stops it (the owner came back, or the page is gone). */
-export function watchBackgroundCloudPage({ ask, mark }: { ask: () => Promise<CloudPageState>; mark: (background: boolean) => void }): () => void {
+export interface BackgroundCloudPage {
+  ask: () => Promise<CloudPageState>
+  /** Sets or removes the mark; false or an error = it did not happen. */
+  mark: (background: boolean) => Promise<boolean>
+  /** Whether the page is still there; a page that is gone has no mark left to remove. */
+  alive: () => boolean
+}
+
+/** Runs while the page is out of sight; the returned function stops it (the owner came back, or the page is gone).
+ *  Marking that fails is tried again at the next look. Removing the mark on return is tried until it works, so a failure
+ *  delays waking the Unit but cannot leave the page marked for good. */
+export function watchBackgroundCloudPage({ ask, mark, alive }: BackgroundCloudPage): () => void {
   let stopped = false
-  let marked = false
+  let maybeMarked = false // set before asking for the mark: a failed call may still have set it
   let timer: ReturnType<typeof setTimeout>
   let limit: ReturnType<typeof setTimeout> | undefined
-  const set = (next: boolean): void => { if (marked !== next) { marked = next; mark(next) } }
+  const put = async (background: boolean): Promise<boolean> => { try { return await mark(background) === true } catch { return false } }
+  const clear = async (): Promise<boolean> => {
+    if (maybeMarked && !await put(false)) return false
+    maybeMarked = false
+    return true
+  }
+  const clearUntilDone = async (wait: number): Promise<void> => {
+    if (await clear() || !alive()) return
+    setTimeout(() => { void clearUntilDone(Math.min(wait * 2, CLOUD_UNIT_RETRY_MAX_MS)) }, wait)
+  }
   const wait = (ms: number): void => { timer = setTimeout(() => { void check() }, ms) }
   const check = async (): Promise<void> => {
     const late = new Promise<CloudPageState>((done) => { limit = setTimeout(() => done('busy'), CLOUD_UNIT_ASK_MS) })
     const state = await Promise.race([Promise.resolve().then(ask), late]).catch((): CloudPageState => 'busy')
     clearTimeout(limit)
     if (stopped) return
-    if (state === 'idle') set(true)
-    // Asleep, or no way to reach it: nothing new can have started there, and taking the mark off would only wake it.
-    else if (state === 'busy') set(false)
+    // Asked for again at every look: the last call may have failed, and a page that was bound again has lost its mark.
+    if (state === 'idle') { maybeMarked = true; void put(true) }
+    else if (state === 'busy') void clear()
+    // Asleep: nothing runs there, and removing the mark would only wake it. Offline: unknown, so leave it as it is.
     wait(CLOUD_UNIT_CHECK_MS)
   }
   wait(CLOUD_UNIT_AWAY_MS)
@@ -38,7 +61,7 @@ export function watchBackgroundCloudPage({ ask, mark }: { ask: () => Promise<Clo
     stopped = true
     clearTimeout(timer)
     clearTimeout(limit)
-    set(false)
+    void clearUntilDone(CLOUD_UNIT_RETRY_MS)
   }
 }
 

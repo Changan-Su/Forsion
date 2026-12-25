@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { askCloudPage, CLOUD_UNIT_ASK_MS, CLOUD_UNIT_AWAY_MS, CLOUD_UNIT_CHECK_MS } from './cloudUnitIdle'
+import { askCloudPage, CLOUD_UNIT_ASK_MS, CLOUD_UNIT_AWAY_MS, CLOUD_UNIT_CHECK_MS, CLOUD_UNIT_RETRY_MAX_MS, CLOUD_UNIT_RETRY_MS } from './cloudUnitIdle'
 import { leaveUnitRemote, openCloudUnit, openSharedUnit, UnitRemoteSurface, useUnitRemote } from './UnitSwitcher'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -18,6 +18,8 @@ let asked: number
 /** Everything the page and the main process were told, in order. */
 let log: string[]
 let audible: boolean
+/** What the main process says to a request to set or remove the mark. */
+let reply: (background: boolean) => boolean
 
 const page = (): HTMLElement | null => document.querySelector('webview')
 const run = (f: () => void): Promise<void> => act(async () => { f() })
@@ -30,9 +32,10 @@ beforeEach(async () => {
   asked = 0
   log = []
   audible = false
+  reply = () => true
   ;(window as unknown as { tangu: unknown }).tangu = {
     unitsBindFrame: async () => ({ ok: true, url: URL_ }),
-    unitsPageBackground: async (i: { webContentsId: number; background: boolean }) => { log.push(`${i.webContentsId} ${i.background ? 'background' : 'normal'}`); return true },
+    unitsPageBackground: async (i: { webContentsId: number; background: boolean }) => { log.push(`${i.webContentsId} ${i.background ? 'background' : 'normal'}`); return reply(i.background) },
   }
   const proto = HTMLElement.prototype as unknown as Record<string, unknown>
   proto.getWebContentsId = () => 7
@@ -64,7 +67,7 @@ describe('own cloud Unit left in the background', () => {
     await pass(1)
     expect(log).toEqual(['7 background'])
     await pass(CLOUD_UNIT_AWAY_MS * 100)
-    expect(log).toEqual(['7 background'])
+    expect(new Set(log)).toEqual(new Set(['7 background']))
     expect(page()).toBe(before)
   })
 
@@ -145,6 +148,50 @@ describe('own cloud Unit left in the background', () => {
     await leave(CLOUD_UNIT_AWAY_MS + CLOUD_UNIT_ASK_MS + CLOUD_UNIT_CHECK_MS)
     expect(asked).toBe(2)
     expect(log).toEqual([])
+  })
+
+  const failures: Array<[string, () => boolean]> = [['refused', () => false], ['an error', () => { throw new Error('ipc') }]]
+
+  it.each(failures)('marking that fails (%s) is tried again at the next look', async (_name, fail) => {
+    reply = fail
+    await run(() => openCloudUnit(own))
+    await leave(CLOUD_UNIT_AWAY_MS)
+    expect(log).toEqual(['7 background'])
+    await pass(CLOUD_UNIT_CHECK_MS)
+    expect(log).toEqual(['7 background', '7 background'])
+  })
+
+  it.each(failures)('removing the mark on return is tried until it works (%s), then the Unit is woken', async (_name, fail) => {
+    await run(() => openCloudUnit(own))
+    await leave(CLOUD_UNIT_AWAY_MS)
+    log = []
+    reply = fail
+    await run(() => openCloudUnit(own))
+    await pass(CLOUD_UNIT_RETRY_MS * 3)
+    expect(log).toEqual(['7 normal', '7 normal', '7 normal'])
+    reply = () => true
+    await pass(CLOUD_UNIT_RETRY_MAX_MS)
+    expect(log).toEqual(['7 normal', '7 normal', '7 normal', '7 normal', 'nudge'])
+    await pass(CLOUD_UNIT_AWAY_MS)
+    expect(log).toHaveLength(5)
+  })
+
+  it('a mark that was reported as failed is still removed on return', async () => {
+    reply = (background) => !background
+    await run(() => openCloudUnit(own))
+    await leave(CLOUD_UNIT_AWAY_MS)
+    await run(() => openCloudUnit(own))
+    expect(log).toEqual(['7 background', '7 normal', 'nudge'])
+  })
+
+  it('stops trying once the page is gone', async () => {
+    await run(() => openCloudUnit(own))
+    await leave(CLOUD_UNIT_AWAY_MS)
+    log = []
+    reply = () => false
+    await run(() => useUnitRemote.setState({ target: null, active: false }))
+    await pass(CLOUD_UNIT_RETRY_MAX_MS * 4)
+    expect(log).toEqual(['7 normal'])
   })
 
   it('sound still playing there counts as in use', async () => {

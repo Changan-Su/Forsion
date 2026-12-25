@@ -349,7 +349,7 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     useUnitRoster.getState().clear()
   }), [])
   useEffect(() => { okUrl.current = null; deferredFallback.current = false }, [target?.url, nonce])
-  // 自己的云端 Unit 藏在暗处:离开一段时间、那边没任务在跑,就让主进程把这张网页的请求标成后台,那台才睡得了(cloudUnitIdle)。
+  // 人切回本机后,自己的云端 Unit 的网页还开着:离开一段时间、那边没任务在跑,就让主进程把这张网页的请求标成后台,那台才睡得了(cloudUnitIdle)。
   // 网页一直留着;回来先取消标记,再从网页里发一条普通请求把那台叫醒。
   const cloudPageUrl = target?.cloud && ready ? loadUrl : undefined
   useEffect(() => {
@@ -361,9 +361,12 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     if (webContentsId < 0) return
     return watchBackgroundCloudPage({
       ask: () => askCloudPage(el, cloudPageUrl),
-      mark: (background) => {
-        void setBackground({ webContentsId, background }).then((done) => { if (done && !background) nudgeCloudPage(el, cloudPageUrl) }).catch(() => {})
+      mark: async (background) => {
+        const done = await setBackground({ webContentsId, background })
+        if (done && !background) nudgeCloudPage(el, cloudPageUrl)
+        return done
       },
+      alive: () => el.isConnected,
     })
   }, [active, cloudPageUrl, instanceKey])
   // 换了一张 webview(换目标 / 重试 / 卸掉):唤醒的计数、起点、定时器跟着清
