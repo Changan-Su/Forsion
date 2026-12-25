@@ -12,7 +12,7 @@ const read = vi.fn(async (details?: boolean): Promise<UnitNotesLink | null> => s
 const connect = vi.fn(async (): Promise<UnitNotesLink> => (state = { state: 'connected', merging: true, progress: null, error: null }))
 let size: UnitNotesLink['cloud'] = { files: 821, bytes: 303 * 1024 * 1024 }
 const q = (s: string) => document.querySelector<HTMLElement>(s)
-const card = () => q('.notes-link-card'), row = () => q('.t2s-special'), dialog = () => q('[role="dialog"]')
+const card = () => q('.notes-link-card'), row = () => q('.t2s-special'), dialog = () => q('dialog')
 const press = (el: Element | null | undefined) => act(async () => { (el as HTMLElement).click() })
 const mount = async (next: UnitNotesLink | null, tangu: object = { notesLink: read, connectNotes: connect }) => {
   state = next
@@ -22,6 +22,7 @@ const mount = async (next: UnitNotesLink | null, tangu: object = { notesLink: re
 const tick = (ms = 2000) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
 beforeEach(() => {
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.setAttribute('open', '') }
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   vi.useFakeTimers(); read.mockClear(); connect.mockClear(); setLocaleGlobal('zh'); size = { files: 821, bytes: 303 * 1024 * 1024 }
   host = document.body.appendChild(document.createElement('div')); root = createRoot(host)
@@ -60,7 +61,7 @@ describe('connect my notes', () => {
     await press(row())
     let answer!: () => void
     connect.mockImplementationOnce(() => new Promise((ok) => { answer = () => ok(state = { state: 'connected', merging: true, progress: { done: 312, total: 821 }, error: null }) }))
-    const go = dialog()!.querySelector<HTMLButtonElement>('.primary')!
+    const go = dialog()!.querySelector<HTMLButtonElement>('[data-primary]')!
     await press(go); await press(go)
     expect([go.disabled, go.textContent, connect.mock.calls.length]).toEqual([true, '正在连接', 1])
     await act(async () => answer())
@@ -94,9 +95,9 @@ describe('connect my notes', () => {
     await mount({ state: 'disconnected', localFiles: 0 })
     await press(row())
     connect.mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'FAILED' }))
-    await press(dialog()!.querySelector('.primary'))
+    await press(dialog()!.querySelector('[data-primary]'))
     expect(q('[role="alert"]')!.textContent).toBe('没连上，可以再试一次。')
-    await press(dialog()!.querySelector('.primary'))
+    await press(dialog()!.querySelector('[data-primary]'))
     expect(connect).toHaveBeenCalledTimes(2)
     expect(dialog()).toBeNull()
     expect(card()!.textContent).toContain('正在下载你的笔记')
@@ -105,7 +106,7 @@ describe('connect my notes', () => {
     await mount({ state: 'disconnected', localFiles: 0 })
     await press(row())
     connect.mockImplementationOnce(async () => { state = { state: 'connected', merging: true }; throw new Error('timeout') })
-    await press(dialog()!.querySelector('.primary'))
+    await press(dialog()!.querySelector('[data-primary]'))
     expect(dialog()).toBeNull()
     expect(row()!.textContent).toBe('正在同步')
   })

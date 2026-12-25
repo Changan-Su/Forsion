@@ -1,10 +1,10 @@
 /** "Connect my notes" on a Unit page whose owner has not connected the account's cloud notes yet: a card on the notes
  *  home and a row at the foot of the rail. The page shim provides the two calls only there, so elsewhere nothing shows. */
-import { useEffect, useRef, useState, type JSX, type ReactNode } from 'react'
+import { useEffect, useState, type JSX, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Bot, CircleAlert, CloudDownload, Download, Files, RefreshCw } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
-import { isImeKeyEvent } from '@lcl/engine/ime'
+import { DialogFrame } from '@amadeus/components/DialogFrame'
 import { notesLinkEntry, notesLinkError, useNotesLink } from './notesLinkStore'
 import './syncSetup.css'
 
@@ -105,10 +105,8 @@ function NotesLinkDialog({ onClose }: { onClose: () => void }): JSX.Element | nu
   const link = useNotesLink((s) => s.link)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const box = useRef<HTMLDivElement>(null)
-  const back = useRef(document.activeElement as HTMLElement | null)
   // The cloud size costs two requests: only this dialog asks for it.
-  useEffect(() => { void useNotesLink.getState().load(true); box.current?.focus(); const el = back.current; return () => el?.focus?.() }, [])
+  useEffect(() => { void useNotesLink.getState().load(true) }, [])
   const cloud = link?.cloud
   const connect = async (): Promise<void> => {
     if (busy) return
@@ -120,26 +118,26 @@ function NotesLinkDialog({ onClose }: { onClose: () => void }): JSX.Element | nu
     <div className="sync-setup-row"><span className="sync-setup-tile">{icon}</span><span className="sync-setup-copy"><b>{title}</b><small>{sub}</small></span></div>
   )
   return createPortal(
-    <div className="u-backdrop sync-setup-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
-      <div ref={box} tabIndex={-1} className="modal modal-sm sync-setup notes-link-dialog" role="dialog" aria-modal="true" aria-label={t('notesLink.action')}
-        onKeyDown={(e) => { if (e.key === 'Escape' && !isImeKeyEvent(e) && !busy) { e.stopPropagation(); onClose() } }}>
-        <div className="modal-head"><CloudDownload size={16} /><span className="sync-setup-title">{t('notesLink.action')}</span></div>
-        <div className="sync-setup-body">
-          <p className="sync-setup-lead">{t('notesLink.lead')}</p>
+    <div className="am-app tangu-lovable" style={{ display: 'contents' }}>
+      <DialogFrame title={t('notesLink.action')} sheet={!!window.tangu?.mobile} panelClass="notes-link-dialog" onClose={() => { if (!busy) onClose() }}
+        footer={
+          <div className="un-foot">
+            <span className="un-note">{t('notesLink.hint')}</span>
+            <div className="dialog-actions">
+              <button type="button" className="dialog-btn" disabled={busy} onClick={onClose}>{t('notesLink.later')}</button>
+              <button type="button" className="dialog-btn" data-primary disabled={busy} aria-busy={busy} onClick={() => void connect()}>{t(busy ? 'notesLink.connecting' : 'notesLink.confirm')}</button>
+            </div>
+          </div>
+        }>
+        <div className="dialog-msg">{t('notesLink.lead')}</div>
+        <div>
           {row(<Download size={15} />, t('notesLink.download'), !cloud ? t('notesLink.downloadUnknown') : cloud.files === 0 ? t('notesLink.downloadNone')
             : t('notesLink.downloadSize', { n: String(cloud.files), size: sizeText(cloud.bytes) }))}
           {row(<RefreshCw size={15} />, t('notesLink.both'), t('notesLink.bothSub'))}
           {row(<Bot size={15} />, t('notesLink.agent'), t('notesLink.agentSub'))}
           {link?.localFiles !== 0 && row(<Files size={15} />, link?.localFiles ? t('notesLink.local', { n: String(link.localFiles) }) : t('notesLink.localUnknown'), t('notesLink.localSub'))}
-          {error && <p className="notes-link-error" role="alert">{t(error)}</p>}
         </div>
-        <div className="sync-setup-foot">
-          <span className="sync-setup-hint">{t('notesLink.hint')}</span>
-          <span className="sync-setup-acts">
-            <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>{t('notesLink.later')}</button>
-            <button type="button" className="btn primary" disabled={busy} aria-busy={busy} onClick={() => void connect()}>{t(busy ? 'notesLink.connecting' : 'notesLink.confirm')}</button>
-          </span>
-        </div>
-      </div>
+        {error && <p className="notes-link-error" role="alert">{t(error)}</p>}
+      </DialogFrame>
     </div>, document.body)
 }

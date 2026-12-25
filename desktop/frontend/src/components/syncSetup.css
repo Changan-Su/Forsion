@@ -56,8 +56,8 @@
 .notes-link-card > .sync-setup-copy { flex: 1 1 220px; min-width: 0; }
 .notes-link-card .sync-setup-copy small, .notes-link-dialog .sync-setup-copy small { line-height: var(--ui-line-meta); }
 .notes-link-go { background: var(--bg-card); }
-.notes-link-dialog:focus { outline: none; }
+.am-app .dialog-frame.dialog-overlay > .dialog.notes-link-dialog { width: min(464px, 100% - 24px); }
 .notes-link-dialog .sync-setup-row { grid-template-columns: 26px minmax(0, 1fr); align-items: start; cursor: default; }
-.notes-link-error { margin: 6px 0 0; color: var(--danger); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.notes-link-error { margin: 0; color: var(--danger); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
 .t2s-special.notes-link-row { cursor: default; }
 .t2s-special.notes-link-row:hover { background: none; }
