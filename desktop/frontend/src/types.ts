@@ -1493,6 +1493,10 @@ declare global {
       revokePublishIn(vaultId: string, token: string): Promise<void>
       revokePageShareIn(vaultId: string, id: string): Promise<void>
       publishUrl(token: string): string
+      // 多维表按视图发布:每个视图一条链接。旧 Extend / 旧服务端没有(调用会失败,界面写明要更新)
+      viewPublishes?(path: string): Promise<{ publishes: AmadeusViewPublish[]; quota: AmadeusCollabQuota; used: number }>
+      publishView?(path: string, viewId: string): Promise<AmadeusViewPublish>
+      revokeViewPublish?(token: string, vaultId?: string): Promise<void>
       /** Public View：跨全部 vault 汇总「我发布的公开链接 + 我创建的页面协作共享」。 */
       listAllShares(): Promise<{
         publishes: Array<{ token: string; mode: string; path: string; createdAt?: string; vaultId: string; vaultName: string }>
@@ -1734,6 +1738,16 @@ export interface AmadeusSharedItem {
   items?: string[]
   /** 桌面:镜像内路径,点击本地直开。 */
   localPath?: string
+}
+
+/** 一个多维表视图的公开链接。kind:只能看 / 能填写。 */
+export interface AmadeusViewPublish {
+  token: string
+  path: string
+  viewId: string
+  kind: 'read' | 'form'
+  createdAt: string
+  vaultId?: string
 }
 
 export interface AmadeusCollabQuota {

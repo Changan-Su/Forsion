@@ -19,6 +19,7 @@ import { parseBody } from '@amadeus-shared/compiler/markers'
 import { parseFrontmatter, stripFrontmatter } from '@amadeus-shared/compiler/split'
 import { stripPageBasename } from '@amadeus-shared/compiler/names'
 import { parseDb } from '@amadeus-shared/db/schema'
+import { PUBLIC_DB_PATH } from '@amadeus-shared/db/publishView'
 import { pageKey } from '@amadeus-shared/links'
 import { setAssetUrlBuilder } from '@amadeus-shared/assets'
 import { normalizePosix } from './cloudPaths'
@@ -32,6 +33,8 @@ export interface ShareBridgeCfg {
   tree: () => ShareTree
   /** 当前打开的页(vault 相对路径):资产 URL 与 db/画板引用按它的目录解析(服务端 `page=` 参数)。 */
   currentPage: () => string | null
+  /** 单独发布的多维表视图:只有一张表,从 /view 取。 */
+  view?: boolean
   /** 测试注入;缺省 globalThis.fetch。 */
   fetch?: typeof fetch
 }
@@ -187,7 +190,7 @@ export function createShareBridge(cfg: ShareBridgeCfg): AmadeusApi {
   const vaultInfo = (): VaultInfo => ({ root: `share:${cfg.token}`, pages: pages(), folders: cfg.tree().folders })
 
   const api: AmadeusApi = {
-    hostCaps: { batchReplace: false },
+    hostCaps: { batchReplace: false, dbViewRefs: true },
     openVault: async () => vaultInfo(),
     restoreVault: async () => vaultInfo(),
     listPages: async () => pages(),
@@ -247,11 +250,27 @@ export function createShareBridge(cfg: ShareBridgeCfg): AmadeusApi {
     scaffoldSamplePlugin: async () => {},
     revealInFileManager: async () => {},
     readDatabase: async (pagePath, ref): Promise<DbReadResult> => {
-      const r = await fetchAsset(ref, pagePath)
-      if (!r) return { status: 'missing' }
-      const path = resolveRefPath(pagePath, ref)
+      if (cfg.view) {
+        const r = await doFetch(`${base}/view`)
+        if (r.status === 404) return { status: 'missing' }
+        if (!r.ok) throw new Error(`share view ${r.status}`)
+        const parsed = parseDb(JSON.stringify(((await r.json()) as { db: unknown }).db))
+        return parsed.ok ? { status: 'ok', path: PUBLIC_DB_PATH, data: parsed.data } : { status: 'corrupt', path: PUBLIC_DB_PATH, message: parsed.error }
+      }
+      // ref 可以带视图段(`x.db|视图`,hostCaps.dbViewRefs):服务端只发这一处嵌的那个视图
+      const bar = ref.indexOf('|')
+      const file = bar < 0 ? ref : ref.slice(0, bar), view = bar < 0 ? '' : ref.slice(bar + 1)
+      const r = await doFetch(`${assetUrl(file, pagePath)}&view=${encodeURIComponent(view)}`)
+      if (r.status === 404) return { status: 'missing' }
+      if (!r.ok) throw new Error(`share asset ${r.status}`)
+      const own = resolveRefPath(pagePath, file)
+      // 同一张表的两个视图是两份内容,路径要分开,否则 dbStore 会拿先到的那份给两处用
+      const path = view ? `${own}|${view}` : own
       const parsed = parseDb(await r.text())
-      return parsed.ok ? { status: 'ok', path, data: parsed.data } : { status: 'corrupt', path, message: parsed.error }
+      if (!parsed.ok) return { status: 'corrupt', path, message: parsed.error }
+      // 裁剪后还留着的关联列只有「上级行」,指回的就是这张表自己
+      const data = view ? { ...parsed.data, columns: parsed.data.columns.map((c) => (c.type === 'rowlink' ? { ...c, refDb: path } : c)) } : parsed.data
+      return { status: 'ok', path, data }
     },
     writeDatabase: deny('writeDatabase'),
     readDrawing: async (pagePath, ref): Promise<DrawingReadResult> => {

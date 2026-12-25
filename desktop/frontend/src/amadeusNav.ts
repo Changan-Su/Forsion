@@ -109,6 +109,11 @@ async function openNoteInner(path: string, opts?: OpenWhere & { reuseKey?: strin
     openFile(path, viewOpts(opts))
     return
   }
+  // 共享列表、深链按路径开,可能是单独分享的多维表;进笔记编辑器会被当成 .md 存坏
+  if (/\.db$/i.test(path)) {
+    openDb(path, viewOpts(opts))
+    return
+  }
   countTelemetry('openNote') // 匿名遥测只数「开了哪类文件」,路径不报;改道白板 / 仪表盘 / 插件文件的由它们自己数
   actThrottled('view.open', { f: path }, `view.open|${path}`)
   const ws = useWorkspace.getState()

@@ -2123,6 +2123,16 @@ textarea.amx-cal-card-title { display: block; resize: none; field-sizing: conten
 }
 .amxc-actions button:hover { background: var(--accent-light); color: var(--accent-ink, var(--accent)); }
 .amxc-hint { margin: 2px 8px 6px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); }
+.amxc-link { border: 0; background: none; padding: 0; font: inherit; color: var(--signal); cursor: pointer; }
+/* 多维表按视图发布:一行一个视图,公开着的那行连同链接铺一块淡底 */
+.amxc-views { gap: 4px; }
+.amxc-views > .amxc-hint { margin: 2px 4px 4px; }
+.amxc-view-row { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border-radius: var(--radius-sm, 8px); }
+.amxc-view-row[data-on] { background: var(--overlay-light); }
+.amxc-view-row .amxc-hint { margin: 0; }
+.amxc-view-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amxc-view-tag { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-font-caption, 11px); color: var(--text-muted); }
+.amxc-qr { width: 160px; height: 160px; align-self: center; border-radius: var(--radius-sm, 8px); }
 
 .amxc-presence { display: inline-flex; align-items: center; margin-right: 2px; }
 .amxc-dot {

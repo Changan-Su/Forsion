@@ -1,15 +1,22 @@
 /** 独立 .db 数据库视图:树上点 .db 在应用内打开表格(多实例,params.dbPath 认领文件并随布局持久化)。
  *  ref = 完整 vault 相对路径 —— 与 dbAggregateStore 的 load(p,p) 同一约定,与嵌入/聚合共享同一 dbStore entry。 */
-import { useEffect } from 'react'
+import { useContext, useEffect, useState } from 'react'
+import { Share2 } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import type { ViewProps } from '@lcl/engine'
 import { useVisualTheme as useTheme } from '../stores/themeStore'
 import { useVaultRelParam } from './vaultRelParam'
 import { useDbStore } from '@amadeus/store/dbStore'
 import { DatabaseEmbed } from '@amadeus/blocks/database/DatabaseEmbed'
+import { InDashboardCard } from '@amadeus/plugins/databaseCore'
+import { usePageStore } from '@amadeus/store/pageStore'
+import { ShareCard } from '../components/ShareCard'
 import '@amadeus/blocks' // 属性类型/块注册 side-effect,独立挂载时不能指望编辑器先加载
 
-registerMessages({ 'amxdbview.noFile': { zh: '未指定多维表文件。', en: 'No database file specified.' } })
+registerMessages({
+  'amxdbview.noFile': { zh: '未指定多维表文件。', en: 'No database file specified.' },
+  'amxdbview.share': { zh: '共享 / 发布', en: 'Share / publish' },
+})
 
 const dbBase = (p: string): string => (p.split(/[\\/]/).pop() || p).replace(/\.db$/i, '')
 
@@ -30,6 +37,11 @@ export function AmadeusDbView({ leaf }: ViewProps) {
   useEffect(() => {
     if (dbPath) void useDbStore.getState().load(dbPath, dbPath)
   }, [dbPath, gen])
+  // 和笔记同一个入口、同一张卡;仪表盘卡片里不放(分不清分享的是仪表盘还是表)
+  const onlineVault = usePageStore((s) => s.onlineVault)
+  const inCard = useContext(InDashboardCard)
+  const canShare = !onlineVault && !inCard && !!window.amadeusCollab && /\.db$/i.test(dbPath)
+  const [share, setShare] = useState<{ x: number; y: number; viewId: string } | null>(null)
   // navigateLeaf 会把标题重置为 displayName,挂载/参数/名称变化后设回 db 名(WsFileView 同款)。
   useEffect(() => {
     if (dbPath) leaf.setTitle(name || dbBase(dbPath))
@@ -46,7 +58,16 @@ export function AmadeusDbView({ leaf }: ViewProps) {
         // 全量传参:仪表盘卡(ViewCard.setParams)是整份替换,漏了 dbPath 卡就废;
         // 独立 tab(Dockview)是合并,view: undefined 恰好把键清掉(布局序列化时被丢弃)。
         onViewChange={(name) => leaf.setParams({ ...leaf.params, view: name ?? undefined })}
+        viewActions={canShare ? (view) => (
+          <button className="amx-db-iconbtn" title={t('amxdbview.share')} aria-label={t('amxdbview.share')} data-db-share
+            onClick={(e) => {
+              e.stopPropagation()
+              const r = e.currentTarget.getBoundingClientRect()
+              setShare({ x: r.right, y: r.bottom, viewId: view.id })
+            }}><Share2 size={15} /></button>
+        ) : undefined}
       />
+      {canShare && share && <ShareCard path={dbPath} anchor={share} viewId={share.viewId} onClose={() => setShare(null)} />}
     </div>
   )
 }

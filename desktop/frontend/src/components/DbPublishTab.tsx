@@ -1,0 +1,149 @@
+/**
+ * 分享卡「发布」页签的多维表版:列出视图,每个视图一个开关、一条公开链接。
+ * 为什么不是整张表一条链接:填问卷的人会顺着链接翻到别人的回答。
+ *
+ * 视图从本地这份表里读(正在编辑的就是它),链接状态从服务端读。服务端按云端那份建链接,两边差一拍时会回
+ * 「云端还没有这个视图」。读不到状态时不画开关:画成「关」会让人以为没有公开。
+ */
+import React, { useEffect, useRef, useState } from 'react'
+import { Check, Copy, QrCode } from 'lucide-react'
+import { useDbStore } from '@amadeus/store/dbStore'
+import { fileReferenceKey } from '@amadeus/store/fileIdentity'
+import { SettingsSwitch } from './SettingsPrimitives'
+import { dbIcon } from '@amadeus/blocks/database/databaseIcons'
+import { viewsOf, type DbView } from '@amadeus-shared/db/schema'
+import { publishKindOf, READ_VIEW_TYPES } from '@amadeus-shared/db/publishView'
+import { registerMessages, useI18n } from '../i18n'
+import type { AmadeusCollabQuota, AmadeusViewPublish } from '../types'
+
+registerMessages({
+  'dbpub.intro': { zh: '选要公开的视图，每个视图一条链接。', en: 'Choose the views to make public. Each view gets its own link.' },
+  'dbpub.canView': { zh: '只能看', en: 'View only' },
+  'dbpub.canFill': { zh: '能填写', en: 'Can fill in' },
+  'dbpub.readHint': { zh: '隐藏的列和筛掉的行不会发出去。', en: 'Hidden columns and filtered-out rows are not sent.' },
+  'dbpub.count': { zh: '已发布 {used} / {total} 页，同一张表算一页。', en: 'Published {used} / {total} pages. One database counts as one page.' },
+  'dbpub.on': { zh: '已公开，链接已生成', en: 'Public — link ready' },
+  'dbpub.off': { zh: '已取消公开，链接立即失效', en: 'No longer public — the link stopped working' },
+  'dbpub.qr': { zh: '二维码', en: 'QR code' },
+  'dbpub.copy': { zh: '复制链接', en: 'Copy link' },
+  'dbpub.loading': { zh: '正在读取发布状态…', en: 'Reading publish status…' },
+  'dbpub.loadFailed': { zh: '没有读到发布状态。', en: 'Could not read the publish status.' },
+  'dbpub.retry': { zh: '重试', en: 'Try again' },
+  'dbpub.outdated': { zh: '按视图发布需要更新的 Forsion 服务端和云服务组件，更新后就能用。', en: 'Publishing by view needs a newer Forsion server and cloud component. It will work after they are updated.' },
+  'dbpub.lagging': { zh: '云端还没有这个视图的最新内容，等同步完成再试。', en: 'The cloud copy does not have this view yet. Try again after syncing.' },
+  'dbpub.block.note-view': { zh: '行来自笔记，不能单独发布', en: 'Rows come from notes; cannot be published alone' },
+  'dbpub.block.combined': { zh: '合并视图不能发布', en: 'Combined views cannot be published' },
+  'dbpub.block.unknown-view': { zh: '这种视图不能发布', en: 'This kind of view cannot be published' },
+  'dbpub.block.lookup-filter': { zh: '按引用列筛选，不能发布', en: 'Filtered by a lookup column; cannot be published' },
+  'dbpub.block.form': { zh: '表单还不能发布', en: 'Forms cannot be published yet' },
+})
+
+export interface DbPublishTabProps {
+  /** 云端路径(建链接用)。 */
+  path: string
+  /** 本库里的路径(读视图用)。 */
+  localPath: string
+  /** 打开卡片时所在的视图。 */
+  viewId?: string
+  fail: (e: unknown) => void
+  toast: (msg: string, err?: boolean) => void
+}
+
+type State = { kind: 'loading' } | { kind: 'failed' } | { kind: 'outdated' } | { kind: 'ok'; publishes: AmadeusViewPublish[]; quota: AmadeusCollabQuota; used: number }
+const outdated = (e: unknown): boolean => (e as { status?: number })?.status === 404 || /unknown collab fn/.test(String((e as Error)?.message ?? e))
+
+export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublishTabProps): React.ReactElement {
+  const { t } = useI18n()
+  const collab = window.amadeusCollab!
+  const db = useDbStore((s) => s.entries[fileReferenceKey(localPath, localPath)]?.data ?? null)
+  const [state, setState] = useState<State>({ kind: 'loading' })
+  const [busy, setBusy] = useState<string | null>(null)
+  const seq = useRef(0)
+  useEffect(() => { void useDbStore.getState().load(localPath, localPath) }, [localPath])
+
+  const load = (): Promise<void> => {
+    const mine = ++seq.current
+    if (!collab.viewPublishes) { setState({ kind: 'outdated' }); return Promise.resolve() }
+    return collab.viewPublishes(path).then(
+      (r) => { if (mine === seq.current) setState({ kind: 'ok', ...r }) },
+      (e) => { if (mine === seq.current) setState({ kind: outdated(e) ? 'outdated' : 'failed' }) },
+    )
+  }
+  useEffect(() => { setState({ kind: 'loading' }); void load(); return () => { seq.current++ } }, [path]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (state.kind === 'outdated') return <div className="amxc-hint">{t('dbpub.outdated')}</div>
+  if (state.kind === 'failed') return <div className="amxc-hint">{t('dbpub.loadFailed')} <button className="amxc-link" onClick={() => { setState({ kind: 'loading' }); void load() }}>{t('dbpub.retry')}</button></div>
+  if (state.kind === 'loading' || !db) return <div className="amxc-hint">{t('dbpub.loading')}</div>
+
+  const toggle = (view: DbView, live: AmadeusViewPublish | undefined): void => {
+    if (busy) return
+    setBusy(view.id)
+    const work = live ? collab.revokeViewPublish!(live.token, live.vaultId) : collab.publishView!(path, view.id)
+    void work.then(async () => {
+      await load()
+      window.dispatchEvent(new Event('amadeus:shares-changed'))
+      toast(t(live ? 'dbpub.off' : 'dbpub.on'))
+    }, (e) => {
+      const code = (e as { code?: string })?.code
+      if (code === 'VIEW_NOT_FOUND' || code === 'VIEW_BLOCKED' || code === 'DB_UNREADABLE') toast(t('dbpub.lagging'), true)
+      else fail(e)
+      return load()
+    }).finally(() => setBusy(null))
+  }
+
+  return (
+    <div className="amxc-body amxc-views">
+      <div className="amxc-hint">{t('dbpub.intro')}</div>
+      {viewsOf(db).map((view) => {
+        const can = publishKindOf(db, view)
+        const kind = 'kind' in can ? can.kind : null
+        // 表单要等填写页:服务端现在也会拒
+        const block = 'block' in can ? can.block : can.kind === 'form' ? 'form' : null
+        const live = state.publishes.find((p) => p.viewId === view.id && p.kind === kind)
+        return (
+          <ViewRow key={view.id} view={view} current={view.id === viewId} live={live} busy={busy === view.id}
+            tag={block ? t(`dbpub.block.${block}`) : t(kind === 'form' ? 'dbpub.canFill' : 'dbpub.canView')}
+            disabled={!!block && !live} onToggle={() => toggle(view, live)} url={live ? collab.publishUrl(live.token) : ''} />
+        )
+      })}
+      <div className="amxc-hint">{t('dbpub.count', { used: state.used, total: Number.isFinite(state.quota.publish) && state.quota.publish !== null ? state.quota.publish : t('share.unlimited') })}</div>
+    </div>
+  )
+}
+
+function ViewRow({ view, tag, live, current, disabled, busy, url, onToggle }: {
+  view: DbView; tag: string; live?: AmadeusViewPublish; current: boolean; disabled: boolean; busy: boolean; url: string; onToggle: () => void
+}): React.ReactElement {
+  const { t } = useI18n()
+  const [copied, setCopied] = useState(false)
+  const [qr, setQr] = useState<string | null>(null)
+  const row = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (current) row.current?.scrollIntoView({ block: 'nearest' }) }, [current])
+  useEffect(() => { setQr(null) }, [url])
+  const copy = (): void => { void navigator.clipboard.writeText(url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200) }) }
+  const showQr = (): void => {
+    if (qr) { setQr(null); return }
+    void import('qrcode').then((m) => m.toDataURL(url, { margin: 1, width: 320 })).then(setQr).catch(() => {})
+  }
+  return (
+    <div ref={row} className="amxc-view-row" data-view={view.id} data-on={live ? '' : undefined}>
+      <div className="amxc-frow">
+        <span className="amxc-row-ic">{dbIcon(READ_VIEW_TYPES.has(view.type) || view.type === 'form' ? view.type : 'kanban')}</span>
+        <span className="amxc-view-name" title={view.name}>{view.name}</span>
+        <span className="amxc-view-tag">{tag}</span>
+        <SettingsSwitch checked={!!live} label={view.name} disabled={disabled || busy} onChange={onToggle} />
+      </div>
+      {live && (
+        <>
+          <div className="amxc-frow">
+            <input className="amxc-input" readOnly value={url} onFocus={(e) => e.target.select()} />
+            <button className="amxc-ic" title={t('dbpub.qr')} aria-label={t('dbpub.qr')} aria-pressed={!!qr} onClick={showQr}><QrCode size={14} /></button>
+            <button className="amxc-ic" title={t('dbpub.copy')} aria-label={t('dbpub.copy')} onClick={copy}>{copied ? <Check size={14} /> : <Copy size={14} />}</button>
+          </div>
+          {qr && <img className="amxc-qr" src={qr} alt={t('dbpub.qr')} />}
+          {live.kind === 'read' && <div className="amxc-hint">{t('dbpub.readHint')}</div>}
+        </>
+      )}
+    </div>
+  )
+}

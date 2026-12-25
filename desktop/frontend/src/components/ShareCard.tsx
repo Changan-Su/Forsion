@@ -13,6 +13,7 @@ import { useApp } from '../stores/appStore'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useEntrySync, isSyncedEntry, cloudPathFor } from '../stores/entrySyncStore'
 import { openCloudSyncDialog } from './CloudSyncDialog'
+import { DbPublishTab } from './DbPublishTab'
 import { OverlayAt } from '@lcl/engine'
 import { daysUntil, publishStateFor, type PublishState } from '../amadeus/lib/shareState'
 import { registerMessages, translate, useI18n } from '../i18n'
@@ -24,6 +25,9 @@ registerMessages({
   'share.tabPublish': { zh: '发布', en: 'Publish' },
   'share.ownerOnly': { zh: '只有库所有者可以管理共享与发布。', en: 'Only the vault owner can manage sharing and publishing.' },
   'share.intro': { zh: '邀请他人参与这一页（含子页面）。对方需登录 Forsion 账号并同意邀请；权限可为只读或可编辑，默认开放 7 天。', en: 'Invite others to this page and its subpages. They need to sign in to a Forsion account and accept the invite; access can be read-only or editable, and stays open for 7 days by default.' },
+  'share.introDb': { zh: '邀请他人一起看、一起改这张表。对方需登录 Forsion 账号并同意邀请；权限可为只读或可编辑，默认开放 7 天。', en: 'Invite others to view and edit this database. They need to sign in to a Forsion account and accept the invite; access can be read-only or editable, and stays open for 7 days by default.' },
+  'share.alongTable': { zh: '关联的表', en: 'Linked database' },
+  'share.alongHintDb': { zh: '附件缺省带上。带上关联的表，对方会看到那张表的全部内容。', en: 'Attachments are included by default. Including a linked database shows all of it.' },
   'share.enable': { zh: '开启同步共享', en: 'Turn on live sharing' },
   'share.enabled': { zh: '已开启共享', en: 'Sharing is on' },
   'share.planNoCollab': { zh: '当前套餐不支持同步共享，升级 Plus/Pro 解锁。', en: 'Your plan does not include live sharing — upgrade to Plus or Pro to unlock it.' },
@@ -81,12 +85,20 @@ registerMessages({
 })
 
 const fmtQuota = (n: number): string => (Number.isFinite(n) ? String(n) : translate('share.unlimited'))
-const baseName = (p: string): string => (p.split('/').pop() ?? p).replace(/\.md$/i, '')
+const baseName = (p: string): string => (p.split('/').pop() ?? p).replace(/\.(md|db)$/i, '')
 const currentVaultKind = () => vaultKindOf(usePageStore.getState?.())
 
-interface ShareCardProps { path: string; anchor: { x: number; y: number }; onClose: () => void }
+interface ShareCardProps {
+  path: string
+  anchor: { x: number; y: number }
+  onClose: () => void
+  /** 多维表:打开时所在的视图,「发布」页签滚到它。 */
+  viewId?: string
+  initialTab?: 'share' | 'publish'
+}
+const isDbFile = (p: string): boolean => /\.db$/i.test(p)
 
-export function ShareCard({ path: localPath, anchor, onClose }: ShareCardProps): React.ReactElement | null {
+export function ShareCard({ path: localPath, anchor, onClose, viewId, initialTab }: ShareCardProps): React.ReactElement | null {
   // 共享/发布操作的对象是**云端文件**:本地侧路径要按注册表翻成 `<云名>/<path>`(服务端不校验路径
   // 存在性,拿本地路径建 share 会生成一条 404 的链接);没开同步的页根本没有云端对象 → 只给引导。
   const vaultRoot = usePageStore((s) => s.vaultRoot)
@@ -99,16 +111,17 @@ export function ShareCard({ path: localPath, anchor, onClose }: ShareCardProps):
   const path = kind === 'local' && full ? '' : cloudPathFor(entryVaults, vaultRoot, kind, localPath) ?? ''
   // 文件移动、切库或同步映射改变时,旧 token、参与者和进行中的操作都属于旧目标。
   // 用完整目标身份重建内部状态,避免新路径首帧仍能点击旧页面的取消发布/共享按钮。
-  return <ShareCardTarget key={JSON.stringify([identity, localPath, path])} path={path} localPath={localPath} anchor={anchor} onClose={onClose} />
+  return <ShareCardTarget key={JSON.stringify([identity, localPath, path])} path={path} localPath={localPath} anchor={anchor} onClose={onClose} viewId={viewId} initialTab={initialTab} />
 }
 
-function ShareCardTarget({ path, localPath, anchor, onClose }: ShareCardProps & { localPath: string }): React.ReactElement | null {
+function ShareCardTarget({ path, localPath, anchor, onClose, viewId, initialTab }: ShareCardProps & { localPath: string }): React.ReactElement | null {
   const collab = window.amadeusCollab
   const { t } = useI18n()
   const toast = (msg: string, err = false): void => useApp.getState().toast(msg, err)
   const alive = useRef(false)
   const requestSequence = useRef(0)
-  const [tab, setTab] = useState<'share' | 'publish'>('share')
+  const [tab, setTab] = useState<'share' | 'publish'>(initialTab ?? 'share')
+  const isDb = isDbFile(localPath)
   const [share, setShare] = useState<AmadeusPageShare | null>(null)
   const [quota, setQuota] = useState<AmadeusCollabQuota | null>(null)
   const [pub, setPub] = useState<{ token: string; url: string; vaultId?: string } | null>(null)
@@ -129,7 +142,7 @@ function ShareCardTarget({ path, localPath, anchor, onClose }: ShareCardProps & 
     void collab.pageShare(path)
       .then((r) => { if (current()) { setShare(r.share); setQuota(r.quota); setNotOwner(false) } })
       .catch((e) => { if (current() && (e as { status?: number })?.status === 404) setNotOwner(true) })
-    void collab.publishes(path)
+    if (!isDb) void collab.publishes(path) // 多维表按视图发布,状态在 DbPublishTab 里读
       .then((r) => {
         if (!current()) return
         setQuota(r.quota)
@@ -225,7 +238,7 @@ function ShareCardTarget({ path, localPath, anchor, onClose }: ShareCardProps & 
         ) : tab === 'share' ? (
           !share ? (
             <div className="amxc-body">
-              <div className="amxc-hint">{t('share.intro')}</div>
+              <div className="amxc-hint">{t(isDb ? 'share.introDb' : 'share.intro')}</div>
               <button className="amxc-primary" disabled={busy || (quota ? quota.collab <= 0 : false)}
                 onClick={() => run(collab.createPageShare(path, { role: 'editor', expiresDays: 7, attachments: true }), t('share.enabled'))}>
                 <Link2 size={13} /> {t('share.enable')}
@@ -287,11 +300,11 @@ function ShareCardTarget({ path, localPath, anchor, onClose }: ShareCardProps & 
                       <span className="amxc-row-ic">{item.kind === 'page' ? <FileText size={13} /> : <Paperclip size={13} />}</span>
                       <span className="amxc-row-name">{item.title}</span>
                       {fresh.includes(item.path) && <span className="amxc-tag">{t('share.alongNew')}</span>}
-                      <span className="amxc-tag">{t(item.kind === 'page' ? 'share.alongLink' : 'share.alongFile')}</span>
+                      <span className="amxc-tag">{t(item.kind !== 'page' ? 'share.alongFile' : isDbFile(item.path) ? 'share.alongTable' : 'share.alongLink')}</span>
                       <span className="amxc-row-ck">{item.included && <Check size={13} />}</span>
                     </button>
                   ))}
-                  <div className="amxc-hint">{related?.subpages ? t('share.alongHint', { n: related.subpages }) : t('share.alongHintPlain')}</div>
+                  <div className="amxc-hint">{isDb ? t('share.alongHintDb') : related?.subpages ? t('share.alongHint', { n: related.subpages }) : t('share.alongHintPlain')}</div>
                 </>
               )}
               <div className="amxc-sec">{t('share.participants', { n: share.participants.length })}</div>
@@ -311,6 +324,8 @@ function ShareCardTarget({ path, localPath, anchor, onClose }: ShareCardProps & 
               </button>
             </div>
           )
+        ) : isDb ? (
+          <DbPublishTab path={path} localPath={localPath} viewId={viewId} toast={toast} fail={(e) => { if (alive.current) err(e, t('share.opFailed')) }} />
         ) : (
           <div className="amxc-body">
             {pub ? (
@@ -370,8 +385,8 @@ function CloudSyncRow({ path, onClose }: { path: string; onClose: () => void }) 
     if (kind !== 'local') return null
     return (
       <div className="amxc-body" style={{ borderTop: '1px solid var(--border, rgba(128,128,128,.25))', marginTop: 4, paddingTop: 8 }}>
-        <button className="amxc-primary" data-sync-entry={v2 || 'off'} onClick={() => { onClose(); runEntry(path, 'page') }}>
-          {v2 === 'explicit' ? <CloudOff size={13} /> : <Cloud size={13} />} {entryLabel(v2, 'page')}
+        <button className="amxc-primary" data-sync-entry={v2 || 'off'} onClick={() => { onClose(); runEntry(path, isDbFile(path) ? 'file' : 'page') }}>
+          {v2 === 'explicit' ? <CloudOff size={13} /> : <Cloud size={13} />} {entryLabel(v2, isDbFile(path) ? 'file' : 'page')}
         </button>
       </div>
     )
@@ -385,7 +400,7 @@ function CloudSyncRow({ path, onClose }: { path: string; onClose: () => void }) 
           <CloudOff size={13} /> {t('share.syncOff')}
         </button>
       ) : (
-        <button className="amxc-primary" onClick={() => { onClose(); openCloudSyncDialog(path, 'page') }}>
+        <button className="amxc-primary" onClick={() => { onClose(); openCloudSyncDialog(path, isDbFile(path) ? 'asset' : 'page') }}>
           <Cloud size={13} /> {t('share.syncOn')}
         </button>
       )}

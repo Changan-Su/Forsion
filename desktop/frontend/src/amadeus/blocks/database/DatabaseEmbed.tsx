@@ -614,6 +614,8 @@ interface DbSurfaceProps {
   /** 规则行折叠的汇总行装饰:宿主按成员行给(colId → 装饰),给了的列压过通用汇总的显示(排序键仍是通用汇总值)。
    *  渲染期按**当前**成员调 —— 筛选会改成员,预先算好的一份会对不上。 */
   foldMeta?: (rows: DbRow[]) => Record<string, CellMeta>
+  /** 视图条右端、「视图设置」旁边的宿主按钮(单独打开的多维表放「共享 / 发布」)。 */
+  viewActions?: (view: DbView) => ReactNode
 }
 
 /** 分发器:内存源直挂 DbTable,其余走 store 四态分支。
@@ -632,13 +634,15 @@ export function DatabaseEmbed({ target, pagePath, initialView, onViewChange, db,
   return <StoreDatabaseEmbed {...surface} target={target ?? ''} pagePath={pagePath ?? ''} initialView={initialView} onViewChange={onViewChange} />
 }
 
-function StoreDatabaseEmbed({ target, pagePath, initialView, onViewChange, ...surface }: {
+function StoreDatabaseEmbed({ target: file, pagePath, initialView, onViewChange, ...surface }: {
   target: string
   pagePath: string
   initialView?: string | null
   onViewChange?: (viewName: string | null) => void
 } & Omit<DbSurfaceProps, 'db'>) {
   const { t } = useI18n()
+  // 公开分享页按视图取表:同一张表嵌两个视图是两份内容
+  const target = initialView && amadeus.hostCaps?.dbViewRefs ? `${file}|${initialView}` : file
   const entry = useDbStore((s) => s.entries[fileReferenceKey(pagePath, target)])
   // gen:缓存被整片作废(切库 / 启动时 vault 落地)后重读 —— 见 dbStore 的 gen 注释。
   const gen = useDbStore((s) => s.gen)
@@ -692,7 +696,7 @@ const mergeIncoming = (next: DbFile, prev: DbFile, prevProp: DbFile): DbFile => 
   columns: next.columns.map((c) => ({ ...c, width: prev.columns.find((p) => p.id === c.id)?.width ?? c.width })),
 })
 
-function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta }: {
+function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions }: {
   dbRef: string
   db: DbFile
   pagePath: string
@@ -1674,9 +1678,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           ><Download size={15} /></button>
         )}
         <button className="amx-db-iconbtn" onClick={(e) => openPop(e, { kind: 'viewmenu', viewId: view.id })} title={t('dbembed.viewSettings')} aria-label="view settings"><Settings2 size={15} /></button>
+        {viewActions?.(view)}
         {/* 表单视图没有通用「新建」:直接 addRow() 会绕过表单的必填与默认值,建行只走 FormBody 的提交(Codex 评审抓的) */}
         {view.type !== 'form' && !readOnly && <button className="amx-db-newbtn" onClick={() => addRow()} title={t('dbembed.new')}><Plus size={14} /> {t('dbembed.new')}</button>}
         </div>}
+        {combined && viewActions && <div className="amx-db-viewtools">{viewActions(view)}</div>}
       </div>
       )}
 

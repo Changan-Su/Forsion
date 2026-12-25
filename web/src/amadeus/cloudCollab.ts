@@ -12,7 +12,7 @@ import { CLOUD_CONTENT_CAPS, cloudLibraryKeys, rememberCloudLibrary, type Librar
 import { cloudAccountIdentity } from '@/services/cloudAccountCache'
 import { libraryDeviceNames } from '@amadeus-shared/libraryDevices'
 import { fileAddress } from '../openTarget'
-import type { AmadeusPageShare, CloudLibraryRow } from '@/types'
+import type { AmadeusPageShare, AmadeusViewPublish, CloudLibraryRow } from '@/types'
 
 export interface CollabCfg {
   apiBase: string
@@ -210,6 +210,19 @@ export function installCloudCollab(cfg: CollabCfg): void {
     },
     revokePublish: async (token: string) => { await call('DELETE', `/vaults/${encodeURIComponent(await vid())}/shares/${encodeURIComponent(token)}`) },
     publishUrl: (token: string) => `${linkBase()}/share/${token}`,
+    // ── 多维表按视图发布 ──
+    viewPublishes: async (path: string) => {
+      const target = await activeCloudFileLocation(path)
+      const r = await call<{ publishes: AmadeusViewPublish[]; quota: { collab: number; publish: number }; used: number }>('GET', `/vaults/${encodeURIComponent(target.vaultId)}/view-publishes?path=${encodeURIComponent(target.path)}`)
+      return { ...r, publishes: r.publishes.map((p) => ({ ...p, vaultId: target.vaultId })) }
+    },
+    publishView: async (path: string, viewId: string) => {
+      const target = await activeCloudFileLocation(path)
+      return { ...await call<AmadeusViewPublish>('POST', `/vaults/${encodeURIComponent(target.vaultId)}/view-publishes`, { path: target.path, viewId }), vaultId: target.vaultId }
+    },
+    revokeViewPublish: async (token: string, vaultId?: string) => {
+      await call('DELETE', `/vaults/${encodeURIComponent(vaultId ?? await vid())}/view-publishes/${encodeURIComponent(token)}`)
+    },
     // Public View 跨库撤销:必须显式带 vaultId —— 上面两个默认变体只作用于当前 vault,
     // 拿别的库的 token 去撤会零行更新还假成功(desktop ipc.ts 同款注释)。
     revokePublishIn: async (vaultId: string, token: string) => {
@@ -230,6 +243,10 @@ export function installCloudCollab(cfg: CollabCfg): void {
           const pr = await call<{ shares?: Array<Record<string, unknown>> }>('GET', `/vaults/${encodeURIComponent(vt.id)}/shares`)
           for (const s of pr.shares || []) publishes.push({ ...(s as any), vaultId: vt.id, vaultName: vt.name || '' })
         } catch { /* 某库不可达则跳过 */ }
+        try {
+          const vr = await call<{ publishes?: AmadeusViewPublish[] }>('GET', `/vaults/${encodeURIComponent(vt.id)}/view-publishes`)
+          for (const s of vr.publishes || []) publishes.push({ ...s, mode: 'view', vaultId: vt.id, vaultName: vt.name || '' })
+        } catch { /* 旧服务端没有 / 某库不可达则跳过 */ }
         try {
           const ps = await call<any>('GET', `/vaults/${encodeURIComponent(vt.id)}/page-shares?expired=1`)
           const list = ps?.shares || ps?.pageShares || (Array.isArray(ps) ? ps : [])
