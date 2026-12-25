@@ -444,7 +444,7 @@ export class VaultManager {
   private async uniqueName(absDir: string, name: string): Promise<string> {
     const lower = name.toLowerCase()
     // 最长匹配优先:`.excalidraw.md` 与 `.md` 同时命中时要取长的那个。
-    const composite = ['.excalidraw.md', ...this.pluginExts]
+    const composite = ['.excalidraw.md', '.notebook.md', ...this.pluginExts]
       .filter((s) => lower.endsWith(s))
       .sort((a, b) => b.length - a.length)[0]
     const ext = composite ?? path.extname(name)

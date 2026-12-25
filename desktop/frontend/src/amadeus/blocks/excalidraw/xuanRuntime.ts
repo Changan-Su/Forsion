@@ -12,6 +12,7 @@ import type { PluginBoardOptions, PluginBoardScene, PluginBoardHandle, PluginBoa
 import { packagedXuanSource, resolveXuanSource } from './xuanSource'
 import { loadXuanAsset } from './xuanAssets'
 import type { SceneLike } from '@amadeus-shared/excalidraw/reconcile'
+import type { BoardSettings } from '@amadeus-shared/excalidraw/board'
 import type { BoardGraph, BoardLayoutIssue, BoardOp, BoardPlacement } from '../../../../../../tangu-agent/src/contracts/board'
 
 /** Tangu whiteboard tools: the engine-touching core a Xuan build exposes as `renderer.agent` (Xuan src/agent/*).
@@ -31,11 +32,20 @@ export interface XuanAgentCore {
   render(scene: SceneLike, opts?: { frame?: string; ids?: string[]; maxSize?: number; theme?: 'light' | 'dark' }): Promise<{ dataUrl: string; width: number; height: number } | null>
 }
 
+/** Notebook pages: the canvas takes a `book` prop (one page per canvas) and `image` pictures one page. A Xuan without it still
+ *  opens each page as a plain whiteboard, so callers feature-detect `pages?.version === 1`. */
+export interface XuanPages {
+  version: 1
+  /** Always light; the caller applies the canvas's dark filter. null = no paper. lines: draw the ruled lines too. */
+  image(scene: SceneLike, settings: BoardSettings, options: { width: number; lines?: boolean }): Promise<Blob | null>
+}
+
 interface Renderer {
   Canvas: React.ComponentType<ShellCanvasProps>
   mountPluginBoard(el: HTMLElement, options: PluginBoardOptions): PluginBoardHandle
   pluginBoardToSvg(scene: PluginBoardScene, options?: {theme?: 'light' | 'dark'; padding?: number}): Promise<PluginBoardSvg | null>
   agent?: XuanAgentCore
+  pages?: XuanPages
 }
 
 async function open({ base, version }: ReturnType<typeof packagedXuanSource>): Promise<Renderer> {
@@ -82,4 +92,8 @@ export function loadXuanAgent(): Promise<XuanAgentCore | null> {
 /** Without loading anything: undefined = no renderer in this window yet; otherwise what the loaded one can do (it stays for the window's life). */
 export function loadedXuanAgent(): XuanAgentCore | null | undefined {
   return loaded && agentOf(loaded)
+}
+/** Loads the renderer; null = this Xuan build cannot turn pages, or it failed to load. */
+export function loadXuanPages(): Promise<XuanPages | null> {
+  return loadXuan().then((r) => (r.pages?.version === 1 ? r.pages : null), () => null)
 }

@@ -61,6 +61,7 @@ Forsion is a **local-first AI second brain**: your material, ideas and results s
 - [Links and properties](amadeus/links-and-properties.md) — `[[backlinks]]`, sub-notes, page properties, links that follow renames
 - [Databases](amadeus/databases.md) — column types, multiple views, filters, sorting and summaries
 - [Whiteboard](amadeus/whiteboard.md) — an Excalidraw-compatible infinite canvas, paper and multiple pages
+- [Notebook](amadeus/notebook.md) — handwriting page by page, five papers, pages turn sideways
 - [Dashboard](amadeus/dashboard.md) — cards on a grid, turning anything into one panel
 - [PDF reading](amadeus/pdf-annotation.md) — a read-only built-in reader; annotation comes from plugins
 - [Calendar](amadeus/calendar.md) — databases and to-dos on a calendar, plus external calendar subscriptions

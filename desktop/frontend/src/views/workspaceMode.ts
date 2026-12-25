@@ -27,7 +27,7 @@ export const INBOX_WORKSPACE_MODE = 'plugin:inbox:messages' as const
 
 /** 从笔记树点开的 Amadeus 文档 —— 主区 focus 它们时左栏一律回笔记树,**不分 Space**
  *  (在 Tangu Space 里点开一张图/一个 PDF 也该看见它在笔记树里的位置)。 */
-const NOTE_DOC_VIEWS = new Set(['amadeus-editor', 'amadeus-drawing', 'dashboard', 'amadeus-dashboard', 'amadeus-db', 'amadeus-pdf'])
+const NOTE_DOC_VIEWS = new Set(['amadeus-editor', 'amadeus-drawing', 'amadeus-notebook', 'dashboard', 'amadeus-dashboard', 'amadeus-db', 'amadeus-pdf'])
 
 /**
  * 自动模式 = f(所在侧, 活动主视图类型, 本 Space 默认档)。
