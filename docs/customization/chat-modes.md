@@ -160,7 +160,7 @@ if (media) {
 几段视频按顺序排成一份分镜，一段是一个镜头。每条会话最多一份，存在会话工作目录的 `generated/storyboard-<会话号>.json`，只由引擎写。你的界面、Agent（`edit_storyboard`）和别的窗口改的是同一份。用之前先看有没有 `ctx.media.changeStoryboard`。
 
 - **读**：`subscribeVideos` 的第二个参数。`null` 是还没有分镜；`{ trouble }` 是有、但现在读不出来：`missing` 文件不在了，`damaged` 看不懂，`too_new` 是更新的版本写的，`older` 比这里上次写的旧（例如从别处拷回来的文件夹）。这四种都不等于「没有镜头」，照实告诉用户。宿主会接着读，文件回来了就自己好。
-- **镜头**：`{ id, name, cards, pick }`。描述、参数和片子都在视频卡上，`cards` 是它的卡，旧的在前；每张卡的每条片子都是这个镜头的一条。`pick` 是用户选中的那条，写成 `video:<卡 id>/<第几条，从 0 数>`；没选过就用最新的一条。
+- **镜头**：`{ id, name, cards, pick }`。描述、参数和片子都在视频卡上，`cards` 是它的卡，旧的在前；每张卡的每条片子都是这个镜头的一条。`pick` 是用户选中的那条，写成 `video:<卡 id>/<第几条，从 0 数>`；没选过就用最早拍好的那条，再拍的不会自己顶上去。
 - **改**：`changeStoryboard` 一次改一步：`add`、`rename`、`move`、`order`、`remove`、`pick`、`film`。改名、整排、删除、改全片设置要带上你画着的那一版（`was` 或 `cards`）。这期间别人改过同一处，就报 `changed`，什么都不写；`error.storyboard` 是最新的一份，重画后让用户再来。
 - **删镜头**：没拍的卡一起收起，拍好的片子还在对话里。把它的卡用 `{ do: 'add', cards, name, pick, after }` 加回去，就是撤销。
 - **拍**：插件照样不能开拍。镜头用 `mountVideo(el, at, { look: 'shot' })`，最上面一行用 `mountStoryboardBar(el, at)`，按钮和预计都由宿主画。

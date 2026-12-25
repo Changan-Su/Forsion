@@ -40,7 +40,7 @@ A plugin cannot draw pictures either. `mountPicture` shows a host form; the user
 One per chat, a file only the engine writes; your view and the agent change the same one.
 
 - Read it from the second argument of `subscribeVideos`: `null` (none yet), `{ rev, film, shots }`, or `{ trouble: 'missing' | 'damaged' | 'too_new' | 'older' }`. Trouble never means "no shots": say what happened. `settleStoryboard` only after the user decided (`missing`: start over; `older`: go on with the older one).
-- A shot is `{ id, name, cards, pick }`. Every clip of its cards is a take; `pick` is `video:<card id>/<clip index>`, absent = newest.
+- A shot is `{ id, name, cards, pick }`. Every clip of its cards is a take; `pick` is `video:<card id>/<clip index>`, absent = the first finished take.
 - `changeStoryboard(sessionId, { do: 'add' | 'rename' | 'move' | 'order' | 'remove' | 'pick' | 'film', … })` makes one change. Pass what you were showing (`was` / `cards`). On `changed`, draw `error.storyboard` and let the user try again; never retry by yourself.
 - Undo a removal with `{ do: 'add', cards, name, pick, after }`.
 - Draw each shot with `mountVideo(el, at, { look: 'shot' })` (parts `text`, `foot`) and the row above with `mountStoryboardBar(el, at)` (parts `film`, `pay`, `note`). Give both a container with `display: contents` in your grid and place `[data-part=…]` with `grid-area`. You draw titles, pictures and takes; the host draws every price and every button that films. Its main button works only while all shots it would film are on your page.
