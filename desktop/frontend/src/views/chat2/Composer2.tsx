@@ -1,6 +1,6 @@
 import { useAgentVisibility } from '../../tangu/agentVisibility'
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
-import { chatModeRender, isPluginModeId } from '../chatModes'
+import { chatModeIcon, isPluginModeId } from '../chatModes'
 import { useModeContinue } from './ModeContinue'
 import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
@@ -13,7 +13,7 @@ import { replyText } from './replyText'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
-  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, GraduationCap, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
+  Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
 import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
 import { resolveRealtimeCall } from '../../services/realtimeModel'
@@ -1963,7 +1963,7 @@ export const Composer2: React.FC<{
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
     : t('input.normalWork')
   const modeTitle = isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
-  const ModeIcon = activePluginMode && chatModeRender(activePluginMode.id)?.icon === 'graduation-cap' ? GraduationCap : Bot
+  const ModeIcon = (activePluginMode && chatModeIcon(activePluginMode.id)) || Bot
   // 「完全放行」药丸整颗染风险色(U-07):药丸上总带着审批小图标,计划 / 团队下生效的也是这一档,一样染。
   const dangerPill = !isChat && isHost && curApproval.id === 'full-auto'
   // Chat 是轻量对话，不露出 Work 才需要的计划/群聊/审批模式入口。
@@ -2023,10 +2023,13 @@ export const Composer2: React.FC<{
     run: () => onNoChildSessionsChange(!noChildSessions),
   } : null
   // 插件模式的行:排在任务、团队之后,同组。选了 = 在本机另开一条这个模式的会话(换模式只给另开,模式建会话时定死)
-  const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => ({
-    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: chatModeRender(m.id)?.icon === 'graduation-cap' ? <GraduationCap size={14} /> : <BookOpen size={14} />,
+  const pluginModeItems: SheetMenuItem[] = isHost && !isChat && !isEngine && onNormalWork ? pluginModes.map((m) => {
+    const Icon = chatModeIcon(m.id) ?? BookOpen
+    return {
+    id: `mode:${m.id}`, label: locale === 'zh' ? m.name.zh : m.name.en, detail: t('input.mode.newChat'), icon: <Icon size={14} />,
     checked: activeSessionMode === m.id, run: () => { void useApp.getState().newModeSession(m.id); closeModeMenu() },
-  })) : []
+    }
+  }) : []
   const groupItem: SheetMenuItem | null = onGroupChange && !isEngine && !isChat
     ? { id: 'group-chat', label: t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }
     : null

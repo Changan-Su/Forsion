@@ -26,7 +26,7 @@ const SRC = path.join(__dirname, '../frontend/src')
 const read = (p) => fs.readFileSync(path.join(SRC, p), 'utf8')
 const zhiCandidate = path.resolve(__dirname, '../../../Forsion-Instrumentality-Project/forsion-theme-zhi/theme.css')
 const hasZhiCandidate = fs.existsSync(zhiCandidate)
-const LANGS = ['lovable', 'genesis-2', 'soft', ...(hasZhiCandidate ? ['zhi'] : [])]
+const LANGS = ['genesis-2', 'soft', ...(hasZhiCandidate ? ['zhi'] : [])]
 const SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'genesis2']
 const COLOR_TOKENS = [
   'bg', 'bg-card', 'bg-glass', 'sidebar-bg', 'sidebar-card-bg', 'text', 'text-light', 'text-muted', 'text-faint', 'text-ghost',
@@ -321,7 +321,7 @@ function filesUnder(dir, out = []) {
     for (const bg of SKINS) {
       backgroundSamples[mode][bg] = await page.evaluate(({ bg, mode }) => {
         const root = document.documentElement
-        root.dataset.theme = 'lovable'
+        root.dataset.theme = 'genesis-2'
         root.dataset.skin = 'cream'
         root.dataset.bg = bg
         root.dataset.mode = mode

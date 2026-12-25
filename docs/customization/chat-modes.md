@@ -81,7 +81,7 @@ ctx.tangu?.registerChatMode?.({
   composer: {
     placeholder: { zh: '说说你在学什么', en: "Tell me what you're studying" },
     quick: [{ id: 'hint', label: { zh: '给个提示', en: 'Hint' }, insert: { zh: '给我一个提示。', en: 'Give me a hint.' } }],
-    // ticket: 'above',                           // 没拍的视频卡放在输入区上方,见下文
+    // ticket: 'above',                           // 没拍的视频卡放在哪:'above' | 'view',见下文
   },
   surround: {
     head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
@@ -94,12 +94,13 @@ ctx.tangu?.registerChatMode?.({
 ```
 
 - 只收数据：拿不到消息，也拿不到会话句柄。声明当场校验、拷成冻结的纯数据，不合格的字段丢掉，宿主照缺省画。
+- `icon` 写插件图标词表里的名字（和 `ListItem.icon` 同一份），画在模式菜单和输入区的模式按钮上；不认识的名字画缺省图标。桌面 2.15.14 和更早的版本只认 `graduation-cap`。
 - `composer.quick` 最多 4 个，只往输入框填字并聚焦，不发送。
 - `terms(sessionId)` 返回宿主在回复里标出的术语表。读失败就抛错，宿主记下失败、下一条消息后再试，不当成没有术语。
 - 宿主没有这个方法时（旧版本、没有 Tangu 的宿主）要先判断有没有再调；`startChatMode` 也一样。
 
-- `composer.ticket: 'above'`：这个模式的对话里，还没拍的视频卡放在输入区上方，不进对话末尾的卡片堆。没有视频卡时什么都不显示。
-- `surround.side: { view }`：进入这个模式的会话时，在右侧打开你用 `ctx.registerView` 登记的一个视图，会话号从 `view.getParams().sessionId` 取。换到另一条会话时宿主只改这个值、不重挂视图，要用 `view.onParamsChanged` 跟着换。`view` 写视图短名，只能是自己的。用户关掉它或收起右栏后，这条会话不再自动打开；插件停用时视图一起收掉。手机上不自动打开。
+- `composer.ticket`：还没拍的视频卡放在哪。不写时在对话末尾的卡片堆里。`'above'` 放在输入区上方。`'view'` 表示你的视图里有放卡的地方：视图露在屏上、并且正用 `ctx.media.mountVideo` 摆着这条对话的单子时，对话末尾不再出同一批卡，消息下面只写「视频卡 · 在右边」；视图关着或被挡住时照常出在对话末尾，用户总有地方点「开拍」。
+- `surround.side: { view }`：进入这个模式的会话时，在右侧打开你用 `ctx.registerView` 登记的一个视图，会话号从 `view.getParams().sessionId` 取。换到另一条会话时宿主只改这个值、不重挂视图，要用 `view.onParamsChanged` 跟着换。`view` 写视图短名，只能是自己的。用户关掉它或收起右栏后，这条会话不再自动打开；插件停用时视图一起收掉。换到别的模式的对话时，右侧这份跟着收起，不算用户关的；用户放在主区的不动。手机上不自动打开。
 - 桌面 2.15.14 和更早的版本会忽略这两项，模式的其余部分照常。
 
 ### 卡片
@@ -115,7 +116,7 @@ ctx.tangu?.registerChatMode?.({
 
 只能开本包引擎插件声明的模式。`modeId` 写短名（`study`，不是 `plugin:…/study`）。`draft` 放进输入框，不发送，用户按回车才发。不抛错：模式不可用时返回 `{ ok: false, error }`。
 
-## 视频：`ctx.media`
+## 视频和图片：`ctx.media`
 
 桌面 2.15.14 之后的版本才有，只在有本机引擎的桌面上给，先判断再用：`ctx.media?.listVideos(sessionId)`。
 
@@ -128,13 +129,20 @@ ctx.tangu?.registerChatMode?.({
 | `dismissVideo(sessionId, id)` | 收起一张还没拍的卡，用户可以拿回来 |
 | `videoFile(id, { clip } 或 { frame })` | 成片或首尾帧的字节（`Blob`） |
 | `subscribeVideos(sessionId, cb)` | 读到时叫一次，之后每次变化再叫；返回停止函数 |
-| `mountVideo(el, { sessionId, id })` | 把一张卡放进你的界面，整张由宿主画：描述、参数、预计、开拍、进度、成片。拍过的片子在对话里也有一份，画在建卡之前最近的那条回答下面 |
+| `mountVideo(el, { sessionId, id }, { look })` | 把一张卡放进你的界面，整张由宿主画：描述、参数、预计、开拍、进度、成片。拍过的片子在对话里也有一份，画在建卡之前最近的那条回答下面；那时还没有回答，就画在对话最前面。`look: 'form'` 用在你自己的输入区里，见下文 |
+| `listPictures(sessionId)` | Agent 在这条会话里画过的图，每次画图一批，旧的在前 |
+| `pictureFile(sessionId, id)` | 一张图的字节（`Blob`）。文件不在了或被改过，报 `file_missing` |
+| `mountPicture(el, { sessionId, references, onSent })` | 把一张图片单子放进你的界面，由宿主画：描述、模型、画幅、张数和「画 N 张」 |
 
 - **插件不能开拍。** 拍视频会用用户的额度、积分或自己的 API Key，所以只认用户在宿主画的「开拍」按钮上按的那一下，脚本模拟的点击不算。建卡、改卡都不会开拍。
 - 返回的卡和模型里没有价格、扣费来源，也不写被拒或没拍成的原因。要让用户看到预计，用 `mountVideo`。
 - 只能用在你自己模式的会话里。别的会话和别的会话里的卡一律拒绝，错误的 `code` 是 `not_your_mode`。
 - 首尾帧写成 `{ data, name }`，`data` 是 PNG、JPEG 或 WebP 的 data URL，每张不超过 6 MB。
-- 这里没有画图的方法，画图交给模式里的 Agent。
+- **插件也不能画图。** 图由模式里的 Agent 画。用户在 `mountPicture` 的单子上按「画 N 张」后，宿主把单子上写的和选的作为用户的一条消息发进这条对话，Agent 再去画。和「开拍」一样，只认用户按的那一下。插件只能给参考图，最多 4 张，会附在那条消息里，所以要在单子旁边画出来给用户看。
+- `look: 'form'` 的卡没有卡底、首帧缩略图和「不拍了」，描述一直可写，停笔就存。首尾帧由你画（`updateVideo`、`videoFile`）。用户写过字的那张卡被 Agent 改了描述时，Agent 的版本放在旁边让用户选。用户写的字在卡拍掉之前一直记着：你的视图关了、换到别的卡、一时存不上，回来都还在。
+- 你还在往卡上放东西时（比如首帧在上传），用 `update({ sessionId, id, hold: true })` 先让「开拍」按不动，放好了再去掉 `hold`。
+- `onSent` 在消息发出去之后叫。那时表单可能已经换到别的会话，叫的仍是按下去时你给的那个，所以把会话号绑在里面。
+- 要一张空白的单子就 `createVideo(sessionId, {})`。写上东西之前，它只出现在你的视图里。
 
 ```js
 const media = ctx.media
