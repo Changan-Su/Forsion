@@ -18,7 +18,7 @@ import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { createRun, getRun } from '../src/services/runStore.js';
-import { enqueueRun, abortRun } from '../src/services/agentLoop.js';
+import { enqueueRun, enqueueSteer, abortRun } from '../src/services/agentLoop.js';
 import { subscribe } from '../src/services/eventBus.js';
 import { resolveInquiry } from '../src/services/inquiries.js';
 import { LlmError } from '../src/core/types.js';
@@ -139,6 +139,22 @@ describe('Sketch 主动触发交付闸', () => {
     const results = JSON.stringify(await query<any[]>(`SELECT payload FROM agent_run_events WHERE run_id = 'R1' AND type = 'tool_result'`));
     expect(results).toContain(works ? 'Generated 1 image' : 'no quota'); // 真的画出来 / 真的失败,别空过
     expect(run.status).toBe('done');
+    expect(nudged()).toBe(expected);
+  }, 20_000);
+
+  // 没报 intelligent-ui-form.v1 的旧客户端:插话换了要的东西,收尾按最新那句判,不沿用开头那句。
+  it.each([
+    ['图片 → 流程图:插话后又画成图片,照旧催', '给我画一张夜里城市天际线的图，当桌面壁纸用。', '改主意了，画一张流程图', true],
+    ['流程图 → 图片:插话后图片画出来了,不催', '画一张从注册到付款的流程图', '改主意了，给我画一张城市夜景的图', false],
+  ])('旧客户端插话,%s', async (_name, first, second, expected) => {
+    withImages(async () => ({ images: [{ b64: PNG, mime: 'image/png' }] }));
+    const draw = callStep('generate_image', { prompt: 'city at night' });
+    script = [callStep('load_tools', { names: ['generate_image'] }), ...(expected ? [draw] : [sketchStep()]),
+      () => { enqueueSteer('R1', { id: 'steer1', content: second }); return finalStep('画好了。')(); },
+      draw, finalStep('换好了。'), ...(expected ? [finalStep('就这样。')] : [])];
+    const run = await runToSettled({ imageModelId: 'img' }, first, 'desktop/2.14.28');
+    expect(run.status).toBe('done');
+    expect(llmPayloads.some((p) => userTexts(p).includes(second))).toBe(true);
     expect(nudged()).toBe(expected);
   }, 20_000);
 

@@ -197,8 +197,8 @@ export type SketchTurnSignal = {
 export const SKETCH_OPTOUT_RE = /(?:不要|不用|无需|别)先?(?:画|绘制|图表|可视化|\s*sketch)|(?:只要?|仅)(?:用)?(?:文字|纯文字|代码)|\b(?:text[ -]?only|no (?:chart|diagram|visuals?|sketch))\b/i;
 const SKETCH_EXPLICIT_RE = /(?:画|绘制|生成|做|给我|用)[^。！？\n]{0,48}(?:图|图表|示意图|架构图|流程图|时序图|关系图|时间线|看板|可视化|sketch)|(?:请|帮我)?可视化|\b(?:draw|visuali[sz]e|make|create|render|show)\b.{0,32}\b(?:chart|diagram|flowchart|timeline|wireframe|mockup|visual|sketch)\b|\b(?:diagram|flowchart|wireframe)\s+(?:this|it|the)\b/i;
 // 点名要图的话里,这些说法指的一定是图解。没命中的(「画一张夜景的图」)既可能要图片也可能要图解,交给模型分。
-// 宁可少收:漏收的图解照样有提醒和补催,多收的会让一张壁纸后面又多一张卡。
-const SKETCH_DIAGRAM_RE = /图解|图表(?!情)|看板(?!娘)|时间线|可视化|(?:流程|示意|架构|结构|时序|关系|对比|旅程|原理|思维导|折线|曲线|柱状|条形|(?<!月)饼|饼状|散点|雷达|热力|甘特|漏斗|拓扑|树状|力导|趋势|走势)图(?!片|案|像)|图来?(?:比较|对比)|图[^上里中。！？\n]{0,6}(?:说明(?!书|文字)|讲解|讲清|讲讲|讲一下)|(?:解释|讲解|讲清)[^。！？\n]{0,40}图(?!片|案|像)|\b(?:chart|diagram|flowchart|graph|timeline|wireframe|mockup)s?\b|\bvisuali[sz]/i;
+// 宁可少收:漏收的图解照样有提醒,只有模型拿生图工具交了差,收尾才不再催;多收的会让一张壁纸后面又多一张卡。
+const SKETCH_DIAGRAM_RE = /图解|图表(?!情)|看板(?!娘)|时间线|可视化|(?:流程|示意|架构|结构|时序|关系|对比|旅程|原理|思维导|折线|曲线|柱状|条形|(?<!月)饼|饼状|散点|雷达|热力|甘特|漏斗|拓扑|树状|力导|趋势|走势)图(?!片|案|像)|图来?(?:比较|对比)|图[^上里中。！？\n]{0,6}(?:解释|说明(?!书|文字)|演示|讲解|讲清|讲讲|讲一下)|(?:解释|说明(?!书|文字)|讲解|讲清)[^。！？\n]{0,40}图(?!片|案|像)|\b(?:chart|diagram|flowchart|graph|timeline|wireframe|mockup)s?\b|\bvisuali[sz]/i;
 // A changing condition plus an outcome question is a presentation cue. Neither a subject
 // name nor a change verb alone decides whether there is anything spatial to display.
 const VARY_CONDITION_RE = /(?:逐渐|渐渐|慢慢|逐步|移动|转动|旋转|改变|调节|穿过|越过|经过|从.{1,16}(?:移到|移向|转到|到达|到))|\b(?:gradually|vary|varying|rotate|rotating|move|moving|cross|crosses|crossing|increase|decrease|from.{1,40}to)\b/i;

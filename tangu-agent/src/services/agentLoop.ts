@@ -3985,7 +3985,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           sketchTurnSignal = steer.signal;
           visualAsked = sketchTurnSignal?.kind === 'explicit';
         } else if (!formEnabled) {
-          visualAsked = !tracker.requiresCapture && humanSteers.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data, formGates.layers)?.kind === 'explicit');
+          const asked = humanSteers.map(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data, formGates.layers)).filter(s => s?.kind === 'explicit').at(-1);
+          visualAsked = !!asked;
+          // 壁纸改流程图(或反过来):要的是图片还是图解跟着最新这句走。本来就不催的旧客户端不因插话开始催。
+          if (asked && sketchTurnSignal?.kind === 'explicit') sketchTurnSignal = asked;
         }
       }
       if (firstUser >= 0) {
