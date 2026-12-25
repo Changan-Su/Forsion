@@ -1,17 +1,18 @@
 /**
  * Which app does the macOS clipboard watcher say a copy came from? Plugins show it, and the user's list of excluded apps
- * is matched against it. The watcher lives for hours, so it has to follow every app switch.
+ * is matched against it (in `electron/clipboard/service.ts`, not covered here). The watcher lives for hours, so it has to
+ * follow every app switch.
  *   node scripts/clipboard-source.check.cjs [rounds] [--ref <git rev>]      (default 3; --ref checks that rev's watcher)
  * Each round copies in window A, in window B, and in A again after B quits. The windows are small and come to the front.
  * It works on a private pasteboard; the user's clipboard is not touched.
- * Exit code: 0 pass, 1 fail, 2 a round never gave an answer (something else took the front).
+ * Exit code: 0 pass, 1 fail, 2 a round never gave an answer (something else took the front, or no copy was reported).
  */
 const path = require('path'), os = require('os'), fs = require('fs')
 const { spawn, execFileSync } = require('child_process')
 if (process.platform !== 'darwin') { console.log('macOS only'); process.exit(0) }
 const args = process.argv.slice(2), at = args.indexOf('--ref'), ref = at < 0 ? '' : args.splice(at, 2)[1]
 if (at >= 0 && !ref) throw new Error('--ref needs a git revision')
-const ROOT = path.join(__dirname, '..'), rounds = Math.max(1, Math.floor(Number(args[0]) || 3)), BOARD = `net.forsion.check.source.${process.pid}`
+const ROOT = path.join(__dirname, '..'), rounds = Math.min(100, Math.max(1, Math.floor(Number(args[0]) || 3))), BOARD = `net.forsion.check.source.${process.pid}`
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clip-source-')), children = new Set()
 process.on('exit', () => { for (const c of children) c.kill(); fs.rmSync(dir, { recursive: true, force: true }) })
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(130))
@@ -24,7 +25,7 @@ const { macWatchCommand } = load('watch', ref
   ? execFileSync('git', ['show', `${ref}:./electron/clipboard/macWatch.ts`], { cwd: ROOT, encoding: 'utf8' })
   : fs.readFileSync(path.join(ROOT, 'electron/clipboard/macWatch.ts'), 'utf8'))
 const { createFrameReader, createMacDriver } = load('rest', "export * from './electron/clipboard/frames'; export * from './electron/dictation/macDriver'")
-// A new process each time, so always current. 0 = no answer: on a busy machine the call can time out.
+// A new process each time, so it names the app in front right now. 0 = no answer: on a busy machine the call can time out.
 const front = async () => { try { return (await createMacDriver().front())?.pid || 0 } catch { return 0 } }
 
 const run = (cmd, argv, stdout) => { const c = spawn(cmd, argv, { stdio: ['ignore', stdout, 'inherit'] }); children.add(c); return c }
@@ -36,7 +37,7 @@ function run() {
   w.makeKeyAndOrderFront(null); app.activateIgnoringOtherApps(true); app.run
 }`], 'ignore')
 const copy = (text) => execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit')
-  const pb = $.NSPasteboard.pasteboardWithName($('${BOARD}')); pb.clearContents; pb.setStringForType($('${text}'), $.NSPasteboardTypeString); ''`])
+  const pb = $.NSPasteboard.pasteboardWithName($('${BOARD}')); pb.clearContents; pb.setStringForType($('${text}'), $.NSPasteboardTypeString); ''`], { timeout: 15000 })
 const rest = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(ms, f) { for (const end = Date.now() + ms; ;) { const v = await f(); if (v || Date.now() > end) return v; await rest(50) } }
 

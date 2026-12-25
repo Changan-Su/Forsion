@@ -48,11 +48,14 @@ function typesOf(pb) {
   return seen
 }
 // NSWorkspace only learns of an app switch while the run loop runs. This process lives for hours, so every wait runs it:
-// with delay() alone frontApp() keeps naming the first app it saw, and an excluded app's copies would get through.
+// with delay() alone frontApp() keeps naming the first app it saw, and copies made in an app the user excluded can get
+// through under that name.
 function rest(seconds) {
   $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(seconds))
   delay(0.01)
 }
+// The app in front now, which is up to about half a second after the copy: whoever copies and switches away faster than
+// that is credited to the new app.
 function frontApp() {
   var a = $.NSWorkspace.sharedWorkspace.frontmostApplication
   if (!has(a)) return null
