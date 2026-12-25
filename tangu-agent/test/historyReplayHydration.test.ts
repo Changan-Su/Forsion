@@ -135,10 +135,12 @@ async function runToDone(runId: string): Promise<void> {
   }
 }
 
-/** 第二个 run 首轮送出的历史(去掉 system 与本轮 user)。 */
+/** 引擎贴在每句用户消息后面的尾部现场(这里只有「先说打算」那句)。 */
+const isTail = (m: any): boolean => m.role === 'user' && String(m.content).startsWith('[Opening, not written by the user');
+/** 第二个 run 首轮送出的历史(去掉 system 与尾部现场,只看用户、助手、工具的次序)。 */
 const hydratedHistory = (): any[] => {
   const msgs = (payloads[payloads.length - 1]?.messages || []) as any[];
-  return msgs.filter((m) => m.role !== 'system');
+  return msgs.filter((m) => m.role !== 'system' && !isTail(m));
 };
 
 describe('B3 接线:hydrateHistory 按 agent_steps 重建交错', () => {
@@ -153,6 +155,10 @@ describe('B3 接线:hydrateHistory 按 agent_steps 重建交错', () => {
     expect(String(row.content)).toBe('looking\n\ndone'); // 落库仍是扁平的一行(写侧未动)
 
     await runToDone('R2');
+    // 尾部现场跟着用户那句一起回放,逐字不变:少一个字,上游的前缀缓存就从第一轮起全部作废
+    const wire = (i: number) => (payloads[i].messages as any[]).filter((m) => m.role !== 'system').slice(0, 2).map((m) => [m.role, m.content]);
+    expect(isTail((payloads[0].messages as any[]).filter((m) => m.role !== 'system')[1])).toBe(true);
+    expect(wire(payloads.length - 1)).toEqual(wire(0));
     const history = hydratedHistory();
     const roles = history.map((m) => m.role);
     expect(roles).toEqual(['user', 'assistant', 'tool', 'assistant', 'user']);

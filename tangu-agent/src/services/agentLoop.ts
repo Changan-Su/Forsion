@@ -101,7 +101,7 @@ import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
 import { organizeDmTopicMemory, planDmTopicReplay } from './dmTopicMemory.js';
 import { isAgentDmConfig } from './dmTopics.js';
-import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract, directChatWorksInline, DM_TASK_SECTION, directChatTasksSection } from '../profiles/promptSections.js';
+import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, sayFirstReminder, directChatContract, directChatWorksInline, DM_TASK_SECTION, directChatTasksSection } from '../profiles/promptSections.js';
 import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason, directChatDelegates, directChatRefusal, withheldFromDirectChat } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
@@ -124,7 +124,7 @@ import {
 } from './contextBudget.js';
 import {
   getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, isSummaryMessage, rowCoverage, idleCompactionDue,
-  tagMessageSource, messageSource, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
+  tagMessageSource, messageSource, messageEvidence, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
   type MessageSource,
 } from './compaction.js';
 import { compactionSettingsFor, globalCompactionLayer, type CompactionSettings } from './compactionSettings.js';
@@ -3851,6 +3851,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         appendToLastUserMessage(rc);
       }
     }
+    // 先说打算再调工具:要在 turnContext 之前拼,随它存进历史回放(放后面的话下一轮从这条消息起全部重算缓存)。
+    const sayFirst = sayFirstReminder({ message: String(input.message || ''), channelSession, noPreamble: ps.noPreamble, directChat: !!dmContract, teamMember: isTeamMember, machineInput: !!machineInput });
+    if (sayFirst) appendToLastUserMessage(sayFirst);
 
     const turnContext = {
       version: 1 as const,
@@ -3859,7 +3862,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       text: tailUserIndex >= 0 ? String(workingMessages[tailUserIndex].content || '') : '',
     };
     const contextSource = currentUserIndex >= 0 ? messageSource(history[currentUserIndex]) : undefined;
-    if (tailUserIndex >= 0 && contextSource) tagMessageSource(workingMessages[tailUserIndex], contextSource);
+    if (tailUserIndex >= 0 && contextSource) tagMessageSource(workingMessages[tailUserIndex], contextSource, 'runtime');
     let contextSaved = false;
     const responseForStep = (res: Parameters<typeof stepLlmResponse>[0], binding?: Parameters<typeof stepLlmResponse>[1]) => {
       const saved = stepLlmResponse(res, binding, !contextSaved && contextSource ? turnContext : undefined);
@@ -4927,9 +4930,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           const mechanicalFallback = (trimIfOver: () => boolean): { fallback: true; savedChars: number; trimmed?: number } | undefined => {
             const r = compactContext(workingMessages);
             if (r.changed) contextUsage.invalidate();
-            // Preserve the latest real user message; attachment surrogates are not its identity.
+            // Preserve the latest message the user wrote. The runtime tail shares its source id but is ours: protecting that one drops the request itself.
             const trim = trimIfOver()
-              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m))
+              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m) && messageEvidence(m).producer === 'user')
               : { dropped: 0 };
             if (trim.dropped) { contextUsage.invalidate(); trimmedThisRun = true; }
             return r.changed || trim.dropped ? { fallback: true, savedChars: r.savedChars, ...(trim.dropped ? { trimmed: trim.dropped } : {}) } : undefined;

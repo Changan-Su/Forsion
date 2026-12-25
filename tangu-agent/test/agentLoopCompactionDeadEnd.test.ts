@@ -146,6 +146,8 @@ describe('压缩死路:摘要被截断不该让 run 报废', () => {
     expect(run.status).toBe('done');
     expect(mainCalls()).toHaveLength(2);
     expect(await statusEvents('R1', (p) => p.warning === 'context_over_budget')).not.toHaveLength(0);
+    // 用户这句后面还贴着引擎写的尾部现场:裁剪保的必须是用户原话,不是那条尾部
+    expect(mainCalls()[1].messages.some((m: any) => String(m.content).startsWith('BIG-ASK '))).toBe(true);
   });
 
   it('裁剪过的 run 里后来的摘要成功了:不落持久检查点(否则下个 run 永远跳过被裁掉的行)', async () => {

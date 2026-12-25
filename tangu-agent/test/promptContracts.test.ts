@@ -126,3 +126,25 @@ describe('responseStyleSection × noPreamble(coding 预设:旁白并入终稿与
     expect(s).toContain('GitHub-flavored');
   });
 });
+
+describe('sayFirstReminder:贴在用户消息尾部的「先说打算再调工具」', () => {
+  it('用户自己发起的普通对话有,并写明两种不说话的例外', async () => {
+    const { sayFirstReminder } = await import('../src/profiles/promptSections.js');
+    const s = sayFirstReminder({ message: '帮我核对这六个月的账' });
+    expect(s).toContain('not written by the user');
+    expect(s).toContain('before your first tool call');
+    expect(s).toContain('more than one quick lookup');
+    expect(s).toContain('only the result or an exact format');
+  });
+  it.each([
+    ['续跑这种没有新消息的轮', { message: '  ' }],
+    ['通道会话', { message: 'x', channelSession: true }],
+    ['编码预设', { message: 'x', noPreamble: true }],
+    ['私聊', { message: 'x', directChat: true }],
+    ['群聊成员', { message: 'x', teamMember: true }],
+    ['后台 / 自动化 / 子会话回报', { message: 'x', machineInput: true }],
+  ])('%s 没有', async (_name, turn) => {
+    const { sayFirstReminder } = await import('../src/profiles/promptSections.js');
+    expect(sayFirstReminder(turn)).toBeNull();
+  });
+});
