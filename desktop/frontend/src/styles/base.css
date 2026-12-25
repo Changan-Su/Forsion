@@ -1125,6 +1125,7 @@ a:hover { color: var(--accent-ink); }
 .ctx-menu .ctx-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctx-menu .ctx-detail { font-size: var(--ui-font-caption, 11px); color: var(--text-faint); }
 .ctx-menu .ctx-check { margin-left: auto; color: var(--text-muted); }
+.ctx-menu .ctx-check:has(+ .ctx-shortcut) { margin-left: -2px; } /* 行尾有短值时勾跟着文字,短值占右边 */
 /* 带两行项的是选择菜单,走 select 宽度(操作菜单的 184px 会把「打开文件夹作为智库…」挤折行) */
 .ctx-menu:has(.ctx-detail) { width: var(--menu-select-width); max-width: min(var(--menu-select-width), calc(100vw - 16px)); }
 
@@ -3451,7 +3452,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .settings-inline-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .settings-code-chip { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 7px; border: var(--border-width) solid var(--border); border-radius: var(--radius-xs); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--ui-font-caption, 11px); user-select: all; }
 .settings-path-text { font-family: var(--font-mono); font-size: var(--ui-font-caption, 11px); color: var(--text-muted); word-break: break-all; user-select: all; }
-/* Forsion Clip 扩展文件夹的拖拽把手(设置 › 浏览器):一张文件卡片,按下去走原生拖出(fs:startDrag) */
+/* Forsion Clip 扩展文件夹的拖拽把手(设置 › 浏览器):一张文件卡片,按下去走原生拖出(startHostDrag) */
 .settings-drag-chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border: var(--border-width) solid var(--border); border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--card-shadow); color: var(--text); cursor: grab; user-select: none; }
 .settings-drag-chip:hover { border-color: var(--hover-line); }
 .settings-drag-chip:active { cursor: grabbing; }
@@ -4947,6 +4948,8 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .account-pop .ap-unit-ic .unitsw-emoji { font-size: 13px; }
 .account-pop .ap-unit-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-pop .ap-unit-state { flex: none; white-space: nowrap; }
+/* 行尾的动作字(开通 / 恢复):点整行就是它 */
+.account-pop .ap-unit-act { flex: none; white-space: nowrap; color: var(--accent-ink); font-size: var(--ui-font-caption, 11px); }
 .account-pop .ap-unit.ap-unit--off { color: var(--text-muted); }
 .account-pop .ap-unit.ap-unit--off .ap-unit-ic { opacity: 0.6; }
 /* 共享过来的、点不动的那一行(不能进、也没有能打开的 Space):不是按钮,悬停不变色 */
@@ -5730,23 +5733,25 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
       · dp 直接当 px 用、不除 --uiz:白板根(.amx-boardhost)自己反向抵消了界面缩放(ExcalidrawCanvas syncZoom),里面净缩放恒为 1。
       · 标题封顶后连左钮 + 几个字都放不下(4:3 平板开着左栏)时挂 data-cap-row="off":菜单钮与工具岛退回
         引擎自己那一排,整排挪到胶囊下面 —— 画布照样铺满整屏高。 */
-.mb-shell[data-native-chrome][data-wide] .mb-main > .mb-view[data-view='amadeus-drawing']:has(.excalidraw:not(.excalidraw--mobile)) { padding-top: 0; }
-.mb-shell[data-native-chrome][data-wide] .mb-view[data-view='amadeus-drawing'] .amx-boardhost {
+.mb-shell[data-native-chrome][data-wide] .mb-main > .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']):has(.excalidraw:not(.excalidraw--mobile)) { padding-top: 0; }
+/* 笔记本的页面总览盖在画布上,画布铺到了顶,它自己让开胶囊那一行 */
+.mb-shell[data-native-chrome][data-wide] .mb-main > .mb-view[data-view='amadeus-notebook']:has(.excalidraw:not(.excalidraw--mobile)) .amx-pages[data-layout='full'] { padding-top: var(--mb-top); }
+.mb-shell[data-native-chrome][data-wide] .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']) .amx-boardhost {
   --amx-cap-mid: calc((var(--nc-status, 0) + 29) * 1px);
   --amx-cap-l: calc((12 + var(--nc-capl-w, 0)) * 1px + 8px);
   --amx-cap-r: calc((12 + var(--nc-capr-w, 0)) * 1px + 8px);
 }
-.mb-shell[data-native-chrome][data-wide] .mb-view[data-view='amadeus-drawing'] .amx-boardhost[data-cap-row='off'] .excalidraw:not(.excalidraw--mobile) .FixedSideContainer_side_top { top: calc((var(--nc-status, 0) + 58) * 1px + 8px); }
-.mb-shell[data-native-chrome][data-wide] .mb-view[data-view='amadeus-drawing'] .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .FixedSideContainer_side_top { top: calc(var(--amx-cap-mid) - 26px); }
-.mb-shell[data-native-chrome][data-wide] .mb-view[data-view='amadeus-drawing'] .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .App-menu_top { display: flex; align-items: flex-start; gap: 8px; }
-.mb-shell[data-native-chrome][data-wide] .mb-view[data-view='amadeus-drawing'] .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .App-menu_top > .App-menu_top__left { flex: 1 1 0; margin-top: 8px; }
-.mb-shell[data-native-chrome][data-wide] .mb-view[data-view='amadeus-drawing'] .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .App-menu_top > .App-menu_top__left > :first-child { margin-left: max(0px, var(--amx-cap-l) - var(--editor-container-padding)); }
-.mb-shell[data-native-chrome][data-wide] .mb-view[data-view='amadeus-drawing'] .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .App-menu_top > .shapes-section { flex: none; }
-.mb-shell[data-native-chrome][data-wide] .mb-view[data-view='amadeus-drawing'] .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .App-menu_top::after { content: ''; flex: 1 1 0; min-width: max(0px, var(--amx-cap-r) - var(--editor-container-padding)); }
+.mb-shell[data-native-chrome][data-wide] .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']) .amx-boardhost[data-cap-row='off'] .excalidraw:not(.excalidraw--mobile) .FixedSideContainer_side_top { top: calc((var(--nc-status, 0) + 58) * 1px + 8px); }
+.mb-shell[data-native-chrome][data-wide] .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']) .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .FixedSideContainer_side_top { top: calc(var(--amx-cap-mid) - 26px); }
+.mb-shell[data-native-chrome][data-wide] .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']) .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .App-menu_top { display: flex; align-items: flex-start; gap: 8px; }
+.mb-shell[data-native-chrome][data-wide] .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']) .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .App-menu_top > .App-menu_top__left { flex: 1 1 0; margin-top: 8px; }
+.mb-shell[data-native-chrome][data-wide] .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']) .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .App-menu_top > .App-menu_top__left > :first-child { margin-left: max(0px, var(--amx-cap-l) - var(--editor-container-padding)); }
+.mb-shell[data-native-chrome][data-wide] .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']) .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .App-menu_top > .shapes-section { flex: none; }
+.mb-shell[data-native-chrome][data-wide] .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']) .amx-boardhost:not([data-cap-row='off']) .excalidraw:not(.excalidraw--mobile) .App-menu_top::after { content: ''; flex: 1 1 0; min-width: max(0px, var(--amx-cap-r) - var(--editor-container-padding)); }
 /*    · gap 档:左栏与 ::after 以各自的最小宽为基准、再平分剩余 → 工具岛落在空当正中,离菜单钮与右胶囊各至少 8px(flex gap)。
         与上面几条同特异性,必须排在它们后面。 */
-.mb-shell[data-native-chrome][data-wide] .mb-view[data-view='amadeus-drawing'] .amx-boardhost[data-cap-row='gap'] .excalidraw:not(.excalidraw--mobile) .App-menu_top > .App-menu_top__left { flex: 1 1 auto; }
-.mb-shell[data-native-chrome][data-wide] .mb-view[data-view='amadeus-drawing'] .amx-boardhost[data-cap-row='gap'] .excalidraw:not(.excalidraw--mobile) .App-menu_top::after { flex: 1 1 max(0px, (12 + var(--nc-capr-w, 0)) * 1px - var(--editor-container-padding)); min-width: 0; }
+.mb-shell[data-native-chrome][data-wide] .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']) .amx-boardhost[data-cap-row='gap'] .excalidraw:not(.excalidraw--mobile) .App-menu_top > .App-menu_top__left { flex: 1 1 auto; }
+.mb-shell[data-native-chrome][data-wide] .mb-view:is([data-view='amadeus-drawing'], [data-view='amadeus-notebook']) .amx-boardhost[data-cap-row='gap'] .excalidraw:not(.excalidraw--mobile) .App-menu_top::after { flex: 1 1 max(0px, (12 + var(--nc-capr-w, 0)) * 1px - var(--editor-container-padding)); min-width: 0; }
 
 /* chat / work 模式位:会话创建后只读(disabled),悬浮 title 解释「换模式请新建会话」。 */
 .composer-menu .menu-item:disabled, .composer-menu .menu-item.is-locked { opacity: 0.55; cursor: default; }

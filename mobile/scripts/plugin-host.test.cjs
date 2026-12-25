@@ -1110,6 +1110,23 @@ const test = async (name, fn) => {
     assert.equal(fs.files.size, 0)
   })
 
+  await test('iOS:只写 android 的装得上,只写 desktop 的拒装;请求不带 platform(服务端按字面比,会拒掉前者);安卓照旧带', async () => {
+    const setup = { appVersion: () => '2.13.4', install: {
+      droid: { type: 'amadeus-plugin', installSlug: 'droid', downloadUrl: 'https://oss.test/droid', platforms: ['android'] },
+      pc: { type: 'amadeus-plugin', installSlug: 'pc', downloadUrl: 'https://oss.test/pc' },
+    }, blobs: {
+      'https://oss.test/droid': await zipOf({ 'manifest.json': manifest({ id: 'droid', platforms: ['android'] }), 'main.js': 'x' }),
+      'https://oss.test/pc': await zipOf({ 'manifest.json': manifest({ id: 'pc', platforms: ['desktop'] }), 'main.js': 'x' }),
+    } }
+    for (const [platform, asked, refusal] of [['ios', null, 'unsupportedIos'], ['android', 'android', 'unsupportedPlatform'], [undefined, 'android', 'unsupportedPlatform']]) {
+      const { mk, fs, fetched } = market({ ...setup, platform })
+      await mk.marketInstall('droid')
+      assert.ok(fs.files.has('plugins/droid/manifest.json'))
+      assert.equal(new URL(fetched.find((url) => url.includes('/install?'))).searchParams.get('platform'), asked)
+      await assert.rejects(mk.marketInstall('pc'), new RegExp(`^Error: mobilemarket\\.${refusal}$`))
+    }
+  })
+
   await test('requiresApp(依赖装在电脑上的应用)→ 拒装并点出是哪个应用,什么都不落盘;已在盘上的列成 blocked、代码不读;空串 / 非字符串不算声明', async () => {
     const { mk, fs } = market({ install: {
       aw: { type: 'amadeus-plugin', installSlug: 'aw', downloadUrl: 'https://oss.test/aw' },

@@ -45,6 +45,8 @@ export interface TanguDesktopConfig {
   modelId: string
   /** 默认生图模型 id(generate_image 用;缺省=自动取第一个可用生图模型)。 */
   imageModelId?: string
+  /** 默认视频模型 id(generate_video 用;缺省=跟随 app 级视频默认,再没有就用第一个能拍的)。 */
+  videoModelId?: string
   /** 默认语音识别模型 id(语音输入转写用;缺省=跟随 app 级 asr 默认)。 */
   asrModelId?: string
   /** 辅助模型 · 图像识别 id(缺省=跟随 config.json models.vision → app 级槽)。 */
@@ -456,6 +458,8 @@ export interface AgentConfig {
   workspaceProject?: string
   /** 默认生图模型 id(generate_image 缺省据此;来自全局设置 cfg.imageModelId,随 run 透传)。 */
   imageModelId?: string
+  /** 默认视频模型 id(generate_video 缺省据此;来自全局设置 cfg.videoModelId,随 run 透传)。 */
+  videoModelId?: string
   /** 辅助模型 · 图像识别 id(主模型无原生视觉时用它把图转文字;来自全局设置 cfg.visionModelId)。 */
   visionModelId?: string
   /** 图像识别何时介入(来自 cfg.visionMode;云端会话的引擎读不到本机 config.json,只能随 run 带)。 */
@@ -688,12 +692,16 @@ export interface ProviderQuota {
 
 export interface ModelsResponse {
   models: ModelInfo[]
-  directProviders: Array<{ providerId: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; ttsModelIds?: string[]; asrModelIds?: string[]; noVisionModelIds?: string[] }>
+  directProviders: Array<{ providerId: string; baseUrl?: string; modelIds?: string[]; imageModelIds?: string[]; videoModelIds?: string[]; ttsModelIds?: string[]; asrModelIds?: string[]; noVisionModelIds?: string[] }>
   defaultModelId: string | null
   /** admin 的 app 级「后台 agent 默认」槽(Muse/Historian 未显式选模型时跟随;缺省回退 defaultModelId)。 */
   backgroundModelId?: string | null
   /** admin 的 app 级「生图默认」槽(generate_image 与设置生图区未显式选择时跟随)。 */
   imageModelId?: string | null
+  /** 视频模型(云端的 + 自带 Key 的;不在 models 里,它们不能聊天)。老引擎没有这个字段。 */
+  videoModels?: Array<{ id: string; name: string; provider: string; own?: boolean }>
+  /** admin 的 app 级「视频默认」槽(generate_video 与设置视频区未显式选择时跟随)。 */
+  videoModelId?: string | null
   /** admin 的 app 级「语音识别默认」槽(语音输入未显式选择时跟随)。 */
   asrModelId?: string | null
   fileTranscriptionModelId?: string | null
@@ -1534,6 +1542,8 @@ export interface DirectoryRow {
   place?: UnitSharedLabel | null
   /** Both languages of the name, when the source had them (older entry roster). */
   names?: UnitSharedLabel
+  /** The account's own cloud Unit only: its owner paused it, so there is no way in until it is resumed. */
+  paused?: true
 }
 
 export interface UnitDirectory {

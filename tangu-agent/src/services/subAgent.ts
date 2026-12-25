@@ -197,8 +197,9 @@ async function resumedMessages(
   if (estimateMessagesTokens(messages) < compactionThreshold(windowTokens, settings.reserveTokens, settings.thresholdPercent, settings.keepRecentTokens)) return messages;
   const summarized = settings.enabled
     ? await compactWorkingMessages(messages, modelId, parentCtx.appId, parentCtx.signal, { settings, runThinking: thinking as ThinkingLevel, windowTokens, force: true })
-    : { ok: false };
-  if (!summarized.ok) compactContext(messages);
+    : { ok: false, shrunk: false };
+  // 摘要请求缩小过 = 可能只覆盖了较早一段,余下的仍超窗口就照摘要失败那样折叠
+  if (!summarized.ok || (summarized.shrunk && estimateMessagesTokens(messages) >= windowTokens)) compactContext(messages);
   if (estimateMessagesTokens(messages) >= windowTokens) throw new Error('its context no longer fits this model even after compaction. Delegate a new subagent instead.');
   return messages;
 }

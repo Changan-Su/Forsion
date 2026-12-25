@@ -48,7 +48,7 @@ import { activeTranslationEngine } from './amadeus/plugins/translationEngines'
 import { engineTranslate } from './services/engineTranslate'
 
 import { submitDocumentTask } from './services/documentTasks'
-import { openSession } from './sessionNav'
+import { openSession, showSession } from './sessionNav'
 import { createAgentForPlugin, importSessionsForPlugin, type AgentImportDeps } from './services/pluginAgentImport'
 import { connectionTarget } from './services/engine/targets'
 import { CATALOG_TTL_MS, catalogFor, ensureCatalog, ensureCatalogModels } from './services/engine/catalog'
@@ -394,7 +394,8 @@ const basename = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\/]/).
 export async function startChat(o: TanguStartChatOptions): Promise<TanguStartChatResult> {
   const alive = typeof o?.alive === 'function' ? o.alive : () => true
   const prompt = typeof o?.prompt === 'string' ? o.prompt.trim() : ''
-  if (!prompt) return { ok: false, error: 'prompt is required' }
+  const images = o?.images ?? []
+  if (!prompt && !images.length) return { ok: false, error: 'prompt is required' }
   if (prompt.length > START_CHAT_MAX_PROMPT) return { ok: false, error: `prompt is too long (max ${START_CHAT_MAX_PROMPT} characters)` }
   const modelId = typeof o.modelId === 'string' ? o.modelId.trim() : undefined
   if (modelId && !readModels().some(m => m.id === modelId)) return { ok: false, error: `unknown model: ${modelId}` }
@@ -416,6 +417,10 @@ export async function startChat(o: TanguStartChatOptions): Promise<TanguStartCha
   if (modelId) app.setNewChatModel(modelId)
   if (o.thinkingLevel !== undefined) app.setNewChatCfg(c => ({ ...c, thinkingLevel: o.thinkingLevel }))
   useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
+  if (images.length) { // 图片只进输入框:发不发由用户按
+    app.setPendingShare({ text: prompt, files: images.map((f) => new File([f.bytes as BlobPart], f.name, { type: f.mime })) })
+    return { ok: true }
+  }
   if (!o.send) {
     app.setPendingDraft(prompt)
     return { ok: true }
@@ -588,7 +593,7 @@ const agentImportDeps: AgentImportDeps = {
   refreshSessions: () => { const s = useApp.getState(); if (s.cfg) void s.refreshSessions?.(s.cfg)?.catch?.(() => {}); window.tangu?.requestMainAction?.('sessions-changed') },
 }
 
-export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {}): void {
+export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat' | 'videoCards'> = {}): void {
   // Computer Use 悬浮小画面(?window=pip)里:这一轮跑在别的窗口,停止 / 状态经主进程转过去(computerUsePipAgent.ts)
   const pip = pipAgentClient()
   setTanguProbe({
@@ -656,7 +661,7 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
       if (!alive()) return;
       useChildChat.getState().remember(session);
       useApp.setState(s => ({ configBySession: { ...s.configBySession, [id]: session.agent_config || {} } }));
-      openSession(id, { newTab: true });
+      showSession(id);
     } } : {}),
     ...(hasNativeFeature('tangu') && typeof window !== 'undefined' && window.tangu?.documentTasks ? {
       submitDocumentTask: async (o: Parameters<typeof submitDocumentTask>[0]) => {
@@ -671,6 +676,7 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat'> = {})
     // 编辑器「问 Tangu」(G3-04):Tangu 激活时自己交进来(与注册 chat-panel 同一个谓词)。
     // automation-only 档案也会装本探针,那里没有侧栏对话 → 没交、方法缺席,编辑器不出入口。
     ...(fromTangu.askInChat ? { askInChat: fromTangu.askInChat } : {}),
+    ...(fromTangu.videoCards ? { videoCards: fromTangu.videoCards } : {}),
     // 插件视图里的原生对话(ctx.tangu.mountChat):同一门控 —— 没有对话能力的档案里 ChatView 没有数据源。
     ...(hasNativeFeature('tangu') ? { mountChat } : {}),
     // 新对话输入区(ctx.tangu.mountComposer,主页插件化 S2):同一门控。

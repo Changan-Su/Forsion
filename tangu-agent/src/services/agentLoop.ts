@@ -27,6 +27,7 @@ import { readFingerprint } from '../tools/readState.js';
 import type { Delivery, DeliveryStop } from '../contracts/delivery.js';
 import { retryImageDeliveries } from '../tools/builtin/imageDelivery.js';
 import { clearRunSecretEnv } from '../sandbox/runSecretEnv.js';
+import { storeOfferHint } from './storeMatch.js';
 import { hasMarketplaceCards, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL } from '../shared/marketplace.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
@@ -78,16 +79,18 @@ import { channelSourceOf, resolveRunStandIn, standInSection } from './standInRun
 import { tightenChannelApprovalForAgent } from '../channels/runApproval.js';
 import { isStandInSlugShape } from '../contracts/agentSyncRules.js';
 import { LENGTH_RESUME_CHECK, autoResumeMarker, interruptedNoticeMarker, type InterruptReason } from '../contracts/turnResume.js';
-import { isRecoveryHost, createRowWriter, markLiveRow, unmarkLiveRow, harmlessSideEffect, CALL_NOT_STARTED_RESULT, type ToolInflight } from './runProgress.js';
+import { isRecoveryHost, markProcessExiting, createRowWriter, markLiveRow, unmarkLiveRow, harmlessSideEffect, CALL_NOT_STARTED_RESULT, type ToolInflight } from './runProgress.js';
 import { readShutdownIntent, clearShutdownIntent } from './shutdownIntentStore.js';
 import { claimInterruptedRun, commitNotice, commitResume, derivedId, ensureUserRow, intentReasonForOwner, pickResumeModel, reasonFromError, repairDanglingResumes, resumeBlocker, runAgeFlags, runInput, staticResumeBlocker } from './runResume.js';
 import { accountChanged } from './cloudAccount.js';
 import { accountCwdDenied, standInSearchDenied } from './accessDomain.js';
+import { workspaceRun, workspaceSection } from '../workspace/runs.js';
 import path from 'node:path';
 import { agentsDir, DEFAULT_AGENT_SLUG, engineLibDir, tanguHome } from '../core/tanguHome.js';
 import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import type { NotStartedReason } from '../contracts/inflightTool.js';
+import { WRITE_TOOLS } from '../tools/writeTargets.js';
 import { captureToolStep, toolStepBlock, NOT_STARTED, type ToolStep, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, toolAddonOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
 import { completionAuditNotice } from './finishNudge.js';
@@ -100,12 +103,12 @@ import { loadSkillLoadout } from './skillLoadout.js';
 import { buildAgentRoster } from './agentRoster.js';
 import { organizeDmTopicMemory, planDmTopicReplay } from './dmTopicMemory.js';
 import { isAgentDmConfig } from './dmTopics.js';
-import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, directChatContract, directChatWorksInline, DM_TASK_SECTION, directChatTasksSection } from '../profiles/promptSections.js';
+import { APP_REF_SECTION, AUTONOMY_SECTION, PERSISTENCE_SECTION, capabilityGuidance, marketplaceSection, planModeSection, TOOL_FAILURE_SECTION, ULTRA_SECTION, presetContractSection, responseStyleSection, sayFirstReminder, directChatContract, directChatWorksInline, DM_TASK_SECTION, directChatTasksSection } from '../profiles/promptSections.js';
 import { canonicalToolName, resolvePromptTools, type PromptTools, isComputerUseTool, computerUseHiddenNames, computerUseUnavailableReason, directChatDelegates, directChatRefusal, withheldFromDirectChat } from '../tools/toolRegistry.js';
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
-import { MODE_EXTERNAL_ENGINE_DETAIL, MODE_UNAVAILABLE_DETAIL, MODE_UPDATED_DETAIL, UNREADABLE, pluginModesEnabled, releaseModeRun, trackModeRun, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
+import { MODE_EXTERNAL_ENGINE_DETAIL, MODE_UNAVAILABLE_DETAIL, modeUpdatedDetail, UNREADABLE, pluginModesEnabled, releaseModeRun, trackModeRun, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
 import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
@@ -122,11 +125,12 @@ import {
   ContextUsageTracker, CompactionAttemptGuard, assistantTurnOf, markLossy, HISTORY_MSG_MAX_CHARS,
 } from './contextBudget.js';
 import {
-  getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, rowCoverage, idleCompactionDue,
-  tagMessageSource, messageSource, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
+  getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, isSummaryMessage, rowCoverage, idleCompactionDue,
+  tagMessageSource, messageSource, messageEvidence, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
   type MessageSource,
 } from './compaction.js';
 import { compactionSettingsFor, globalCompactionLayer, type CompactionSettings } from './compactionSettings.js';
+import { lookbackHint, withLookbackHint } from './sessionLookback.js';
 import { releaseRunCompaction, runCompactionOperation, type CompactionCommitResult } from './runCompaction.js';
 import { isContextOverflowError, learnFromUpstreamError } from './contextWindowStore.js';
 import { agentEngineHereError, agentEngineLabel as engineLabel, agentEngineOf, getAgent, isKnownAgentEngine, isValidSlug, libDirOf, MUSE_AGENT_SLUG, probeAgentApprovalMode, resolveMemorySlug, type NormalAgentDef } from '../agents/agentRegistry.js';
@@ -833,7 +837,7 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
         releaseRefusedRun(runId, run.session_id);
       };
       const modeDenied = modeEntryDenied(storedForMode, foreground ? 'turn' : 'background');
-      if (modeDenied) return await refuseMode(modeDenied, modeDenied === 'mode_updated' ? MODE_UPDATED_DETAIL : MODE_UNAVAILABLE_DETAIL);
+      if (modeDenied) return await refuseMode(modeDenied, modeDenied === 'mode_updated' ? modeUpdatedDetail((storedForMode as { mode?: unknown }).mode) : MODE_UNAVAILABLE_DETAIL);
       // 插件模式(存值或这一轮带的)不交给外部引擎:ACP / 跑在外部引擎上的 Agent 不装 modeFace、契约和审批上限。判定放在分流之前。
       const storedModeObj = storedForMode && typeof storedForMode === 'object' ? storedForMode as Record<string, unknown> : null;
       if (parsePluginMode(storedModeObj?.mode) || parsePluginMode(input?.agentConfig?.mode)) {
@@ -1610,6 +1614,7 @@ let exiting = false;
  */
 export async function drainRunsForExit(timeoutMs: number, reason?: InterruptReason): Promise<void> {
   exiting = true;
+  markProcessExiting();
   // 「为什么停」(中断任务续跑方案 B):只给还在跑、没被别的原因中止过的 run 记,先到先得。
   // 没给原因(TUI 退出)= 照旧按中止收尾。
   if (reason) {
@@ -1667,7 +1672,7 @@ export function releaseRestartHold(id: string): boolean {
 export function restartHoldActive(): boolean { return restartHold !== null; }
 
 /** 测试用:drainRunsForExit 置了进程级「正在退出」,同一测试文件里后面的 run 还要能起。 */
-export function __resetExitForTests(): void { exiting = false; }
+export function __resetExitForTests(): void { exiting = false; markProcessExiting(false); }
 
 /** 中止所有在飞 run(dispose/卸载用)。各 run 的 finally 会自行清理 + 推进队列。 */
 export function abortAllRuns(): void {
@@ -2048,7 +2053,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const uiSettings: ToolContext['uiSettings'] = input.uiSettings && typeof input.uiSettings === 'object'
     ? input.uiSettings : (uiCommands ? {} : undefined);
   const requestZone = validZone(input.timeZone);
-  const zh = uiSettings?.locale?.value === 'zh';
+  const uiLocale = uiSettings?.locale?.value;
+  const zh = uiLocale === 'zh';
   const keptWorkNotice = zh
     ? '尚未写回的改动已留在本机副本，重启后该会话再次开跑时会询问如何处理。'
     : 'Unsaved changes remain in the local working copy, and this session will ask what to do with them after restart.';
@@ -2207,7 +2213,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   if (agentConfig.mode && !modeSpec) throw new Error(MODE_UNAVAILABLE_DETAIL);
   if (modeSpec) {
     // 声明 / 实现在建会话之后变过:不按新声明接着跑(用户点头的是旧的那份),另开一条
-    if (storedModeFingerprint !== modeSpec.fingerprint) throw new Error(MODE_UPDATED_DETAIL);
+    if (storedModeFingerprint !== modeSpec.fingerprint) throw new Error(modeUpdatedDetail(modeSpec.id));
     // 只在本机宿主上跑:沙箱里的工具审批闸不按模式的审批上限走
     if (!(agentConfig.execMode === 'host' && profile.capabilities.hostExec)) throw new Error('Modes added by plugins only run on this computer, not in a sandbox.');
     trackModeRun(runId, modeSpec.plugin, () => abortRun(runId, { reason: 'mode_unavailable' }));
@@ -2225,6 +2231,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const standIn = profile.capabilities.hostExec && agentConfig.agentSlug && !inlineMemberDef
     ? await resolveRunStandIn(sessionId, agentConfig, plainObject(input.source), storedAgentSlug)
     : undefined;
+  // A workspace exists only inside a stand-in's domain. The background run has nothing to do without it, e.g. when a restart picked it up again.
+  const workspace = standIn ? workspaceRun(runId) : undefined;
+  if (standIn && workspace) standIn.workspace = workspace.domain;
+  // What this run gets and leaves behind is only the folder of the task: no memory, notes, logs, schedule or personal folder of the stand-in, and nothing about the user.
+  const workRun = workspace?.domain.role === 'work';
+  /** The work is on another computer: nothing about this one goes into the prompt. */
+  const farWork = workRun && !!workspace?.domain.remote;
+  if (input.workspaceTask && workspace?.domain.role !== 'work') throw new Error('This workspace task has ended. Ask for the work again to start a new one.');
   ac.signal.throwIfAborted();
   // A valid local snapshot serves immediately. Only a first hydrate waits for cloud files.
   const agentFiles = deps().brain.agentFiles;
@@ -2288,6 +2302,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const agentModes: unknown[] = [own.known ? own.mode : agentApprovalMode]; // 读定义抛错 / 文件读不出 = 不知道它设了什么,按只读,不当成没设
     if (standIn) { const b = await probe(standIn.bodySlug); agentModes.push(b.known ? b.mode : 'readonly'); } // 本体不在也按只读
     agentConfig.approvalMode = tightenChannelApprovalForAgent(agentConfig.approvalMode, agentModes);
+    // Inside a workspace the boundary is the sandbox and the tool list; what leaves it asks the owner in the tool itself (workspace/tasks.ts).
+    if (workspace?.domain.role === 'work') agentConfig.approvalMode = 'full-auto';
   }
   // 压缩旋钮:run 级(会话 / Agent config.toml 的 [compaction],已由 applyAgentActivation 并入)> config.json > 缺省。
   const compactionCfg = compactionSettingsFor(agentConfig.compaction);
@@ -2761,7 +2777,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // Historian 首帧标题:只看用户消息,与模型回复并行;放在群聊分支前,两条路都覆盖。落库后推事件让侧栏立刻刷新。
     // 子会话回报那一轮(childReport)/ 会话消息那一轮(fromSession)的「用户消息」是机器写的,不拿它起标题
     // 自动续跑那一轮(trigger: recovery)的「用户消息」是续跑行,也不是用户的话
-    if (!input.childReport && !input.fromSession && input.trigger !== 'recovery' && !input.backgroundUpdate) onUserRunStart(sessionId, userId, String(input.message || ''), input.userMessageId,
+    if (!workRun && !input.childReport && !input.fromSession && input.trigger !== 'recovery' && !input.backgroundUpdate) onUserRunStart(sessionId, userId, String(input.message || ''), input.userMessageId,
       (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); });
     // 经工作区上传进来的附件(手机 / 桌面原生选择器读成工作区附件的文件)落在会话沙箱目录,host 工具的 cwd 是工作区 —— 按桌面本机附件
     // 同一格式(正文第一行的路径 token)把它们的绝对路径拼进**落库**的这条用户消息:模型这一轮与之后每一轮回放都看得见。
@@ -2982,7 +2998,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 对编码任务是行为毒药(WB-Bench:80/80 题每题浪费一轮 log_event、分析题答成用户报告)→ 整段跳过,
     // 换 CODING_CONTRACT_SECTION。用户显式选择的自定义 agent 不受影响(人格照注,契约叠加)。
     const suppressCompanionPersona = ps.persona === 'suppress' && activeAgentSlug === DEFAULT_AGENT_SLUG;
-    const notesApply = execMode === 'host' && !inlineMemberDef && !suppressCompanionPersona;
+    const notesApply = execMode === 'host' && !inlineMemberDef && !suppressCompanionPersona && !workRun;
     // 按条标适用范围(11-06,contracts/deviceTags.ts):指令、人格、工作笔记、记忆里标了别台 / 别的系统的,这一轮不拼进来,折成一行。
     // 本机引擎 = 这台电脑;云端 run 不在任何一台电脑上,标了的一律折起来。每个 run 现读(同步页上改了名,下一轮就对得上)。
     const tagCtx = runTagContext(!!profile.capabilities.hostExec);
@@ -3066,8 +3082,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       (amadeusVault.notes?.work?.bytes ?? 0) <= VAULT_WORK_MAX_BYTES ? amadeusWork?.root : undefined;
     // 「设置 › 记忆」的两项开关:本机引擎在这里读一次,整个 run 冻结(提示词、召回、工具面同一份);云端读不到每人的本机设置 → 全开。
     const memUse = profile.capabilities.hostExec ? memoryUse() : MEMORY_USE_ALL_ON;
-    const memoryOff = !memUse.remember;
-    const pastSessionsOff = !memUse.pastSessions;
+    const memoryOff = !memUse.remember || workRun;
+    const pastSessionsOff = !memUse.pastSessions || workRun;
     const visualsPref = visualsPrefOf(uiSettings);
     // 用户说了别开新任务:startChildSession 会按同一个判定拒掉,工具面得在算之前就知道(只看起跑时这句话,一轮里不再变)
     const noNewTask = !!dmContract && input.origin === 'client'
@@ -3137,7 +3153,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const humanCorrections: string[] = [];
     const humanCurrentBlocks: string[] = [];
     // 插件模式的数据域(第一版):只读 Agent 自己的记忆;关于用户的三层档案和画像不进第三方写的模式。
-    if (profile.capabilities.hostExec && !inlineMemberDef && !modeSpec) {
+    if (profile.capabilities.hostExec && !inlineMemberDef && !modeSpec && !workRun) {
       systemParts.push(HUMAN_GUIDANCE);
       // 三个维度并排读、谁也不盖谁(10-20 用户定):和这个人的共识(human/HUMAN.md)→ 这个 Agent 的 → 这个项目的。
       // 分身:人这边的那份(human/HUMAN.md)和项目的那份都不给,只读它自己文件夹里的
@@ -3255,7 +3271,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     try {
       // 分身:human/ 全不给,只有本体那边开了开关才留 AGENT.md(按身份判,不看会话此刻连没连通道)
       // 「让 Agent 记住你」关着:人的本子和画像都不给,只留人写给所有 Agent 的 AGENT.md(那是要求,不是记忆)
-      const aboutHuman = standIn ? (standIn.agentMd ? renderAboutHuman({ private: false }) : '') : renderAboutHuman({ private: channelBinding === false && !memoryOff });
+      const aboutHuman = workRun ? '' : standIn ? (standIn.agentMd ? renderAboutHuman({ private: false }) : '') : renderAboutHuman({ private: channelBinding === false && !memoryOff });
       if (aboutHuman) systemParts.push(aboutHuman);
     } catch { /* ignore */ }
     ctxMark('profile');
@@ -3263,7 +3279,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //     专属文件夹之前:它随 cwd 变化(半稳定),且应当压过通用指引、但不越过用户本轮的话。
     //     仅 host —— 云端 sandbox 的 cwd 是临时工作区,没有用户的项目约定可读。
     //     分步读取(loadProjectDocSafe + wrapProjectDoc)是为了拿 sources/truncated 给 context 视图(H8)。
-    const hasHostWorkspace = execMode === 'host' && ps.hostWorkspace && !modeSpec?.off.has('workspace') && !isPriorAmadeusCwd(cwd, amadeusVault) &&
+    const hasHostWorkspace = execMode === 'host' && ps.hostWorkspace && !farWork && !modeSpec?.off.has('workspace') && !isPriorAmadeusCwd(cwd, amadeusVault) &&
       (!!cwd || amadeusVault?.kind !== 'online');
     const projectDocInfo = hasHostWorkspace ? loadProjectDocSafe(cwd) : null;
     if (projectDocInfo) systemParts.push(wrapProjectDoc(projectDocInfo));
@@ -3273,7 +3289,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //    coding 预设不注入(remember/log_event 已转 deferred,陪伴式沉淀指引与编码任务无关)。
     //    CALENDAR.db(原 SCHEDULE.db)+ 「谁的归谁」一段(10-02 反馈):过去只在日程非空时才有 Upcoming Schedule 段,空日程的 agent
     //    不知道自己有日历,答应用户的事被写进用户的 Amadeus 日历,还说「我没有自己的日历」。只放静态文字,条目仍在易变区。
-    if (execMode === 'host' && ps.hostExtras && !inlineMemberDef) { // 临时成员没有专属文件夹(不建、不教它往那里写)
+    if (workRun && standIn?.workspace) {
+      systemParts.push(standInSection(standIn, agentProfile?.name), workspaceSection(standIn.workspace));
+    } else if (execMode === 'host' && ps.hostExtras && !inlineMemberDef) { // 临时成员没有专属文件夹(不建、不教它往那里写)
       const home = path.join(agentsDir(), activeAgentSlug);
       const libDir = path.join(home, 'Library');
       let folderBlock =
@@ -3289,7 +3307,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         folderBlock += '\n\nLibrary preferred reading order:\n' + lines.join('\n');
       }
       systemParts.push(folderBlock);
-      if (standIn) systemParts.push(standInSection(standIn, agentProfile?.name));
+      if (standIn) systemParts.push(standInSection(standIn, agentProfile?.name), ...(standIn.workspace ? [workspaceSection(standIn.workspace)] : []));
     } else if (Array.isArray(agentConfig.libraryOrder) && agentConfig.libraryOrder.length) {
       // 5b) 云端 sandbox 形态:无 host 文件工具、专属文件夹不可达 → 把 library_order 的**文本**资料内容注入
       //     (封顶 ~30KB),让云端 agent 也用上自己的 Library(Phase 2 B/D3)。二进制运行时用不上 → 跳过。
@@ -3426,6 +3444,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         userId, sessionId, appId, runId, client: clientTag,
         ...(input.localDesktopBrowser === true ? { localDesktopBrowser: true as const } : {}),
         channelSession, channelUnknown, preset, uiCommands, uiSettings, uiCards, clientCapabilities, projectScoped, projectPath,
+        uiLocale, // run 冻结的界面语言:中途切换也到下一次 run 才生效
         visuals: visualsPref, // run 冻结的可视化档位:与上面拼提示用的同一个值,set_ui_setting 中途改了也到下一次 run 才生效
         runOrigin: runCategory(input), // P1-K2:后台进程来源标签取这条 run 自己的来源(channelSession 是会话级旗标)
         dispatchTargets,
@@ -3437,6 +3456,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
+        compactedLookback: topicReplay?.mode !== 'topic' || undefined, // 按话题记忆回放时只该带当前话题,不给查原话
         remote,
         muse: !!agentConfig.muse,
         activityAccess: !!agentConfig.activityAccess,
@@ -3481,7 +3501,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       systemParts.push(`## Computer control is unavailable\n${computerUseUnavailableReason(toolGateCtx.computerUseUnavailable)}\nThe tools this covers are not in your tool list: ${hiddenForNoImages.join(', ')}.`);
     }
     segAt('system:env');
-    systemParts.push(...promptSections.environment);
+    if (!farWork) systemParts.push(...promptSections.environment); // this computer, its folders and tools
 
     // 8a2) 当前日期(易变区):只到"天"粒度、刻意不含时刻——同一天内字节恒定,护前缀缓存
     //     (同 8c 日程段的纪律)。此前系统提示零日期,模型只能靠 get_datetime 现问,不问就用
@@ -3509,7 +3529,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 8c) host:注入该 agent 的近期日程(agents/<slug>/CALENDAR.db;manage_schedule 工具维护)。
     //     放易变区(8b 之后)防打穿前缀缓存;文本刻意不含相对时间/lastRun——只在条目集变化或跨天时变。
     //     sandbox/云端不注入(云端只在 Agent 同步、且服务端认 agent-calendar 时才有这份);coding 预设同样不注入。
-    if (!museScheduledOnly && execMode === 'host' && ps.hostExtras) {
+    if (!museScheduledOnly && !workRun && execMode === 'host' && ps.hostExtras) {
       try {
         const schedDb = await loadSchedule(activeAgentSlug);
         const upcoming = schedDb ? upcomingScheduleLines(entriesOf(schedDb)) : [];
@@ -3577,7 +3597,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           await updateRunStatus(runId, 'done', { result: { content: reason } });
           doneRecorded = true;
         }
-        void onUserRunDone(sessionId, userId, memScopeSlug, !!(remote || effectiveRemote({ runId }))).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
+        if (!workRun) void onUserRunDone(sessionId, userId, memScopeSlug, !!(remote || effectiveRemote({ runId }))).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
         return;
       }
       const ut = hookContextText(uv);
@@ -3847,6 +3867,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         appendToLastUserMessage(rc);
       }
     }
+    // 先说打算再调工具:要在 turnContext 之前拼,随它存进历史回放(放后面的话下一轮从这条消息起全部重算缓存)。
+    const sayFirst = sayFirstReminder({ message: String(input.message || ''), foreground: isForegroundTurn(input, 'local') && !machineInput, channelSession, noPreamble: ps.noPreamble, directChat: !!dmContract, teamMember: isTeamMember, stepsSet: !!modeSpec || !!skillLoadout.requested?.length || isRefineInvocation(String(input.message || '')) });
+    if (sayFirst) appendToLastUserMessage(sayFirst);
 
     const turnContext = {
       version: 1 as const,
@@ -3855,7 +3878,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       text: tailUserIndex >= 0 ? String(workingMessages[tailUserIndex].content || '') : '',
     };
     const contextSource = currentUserIndex >= 0 ? messageSource(history[currentUserIndex]) : undefined;
-    if (tailUserIndex >= 0 && contextSource) tagMessageSource(workingMessages[tailUserIndex], contextSource);
+    if (tailUserIndex >= 0 && contextSource) tagMessageSource(workingMessages[tailUserIndex], contextSource, 'runtime');
     let contextSaved = false;
     const responseForStep = (res: Parameters<typeof stepLlmResponse>[0], binding?: Parameters<typeof stepLlmResponse>[1]) => {
       const saved = stepLlmResponse(res, binding, !contextSaved && contextSource ? turnContext : undefined);
@@ -3909,6 +3932,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const hint = typeof input.ephemeralHint === 'string' ? input.ephemeralHint.trim() : '';
       if (hint) appendToLastUserMessage(hint);
+      // 商店里像是用得上的插件(services/storeMatch.ts)。只给用户自己在本机发起、能画出推荐卡的这一轮;日志只记长度。
+      if (!planMode && !channelSession && !input.background && !input.childReport && !input.fromSession && !input.trigger && !input.backgroundUpdate
+        && deps().profile.capabilities.hostExec && clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && promptTools.has(MARKETPLACE_RECOMMENDATION_TOOL)) {
+        const offer = await storeOfferHint({ userId, sessionId, message: String(input.message || ''), client: input.client });
+        if (offer) { appendToLastUserMessage(offer); console.log(`[store] offer candidates injected run=${runId} (${offer.length} chars)`); }
+      }
       // 用户在卡片上做过、模型还没看到的事(#1086 03a):作为数据附在本轮 user 尾部,不落 chat_messages、不进历史回放。
       // 续跑沿用同一份(续跑答的仍是这一轮,块里写明「发这条消息时的样子」)。归一是幂等的,input 来自续跑 / 交接也照样归一。
       // 日志只记 run、卡数与长度(live 台架据此断言注入),不记正文。
@@ -3983,7 +4012,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           sketchTurnSignal = steer.signal;
           visualAsked = sketchTurnSignal?.kind === 'explicit';
         } else if (!formEnabled) {
-          visualAsked = !tracker.requiresCapture && humanSteers.some(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data, formGates.layers)?.kind === 'explicit');
+          const asked = humanSteers.map(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data, formGates.layers)).filter(s => s?.kind === 'explicit').at(-1);
+          visualAsked = !!asked;
+          // 壁纸改流程图(或反过来):要的是图片还是图解跟着最新这句走。本来就不催的旧客户端不因插话开始催。
+          if (asked && sketchTurnSignal?.kind === 'explicit') sketchTurnSignal = asked;
         }
       }
       if (firstUser >= 0) {
@@ -4117,6 +4149,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       tracker.display(currentAssistantId, index, !!item.source, item.path, proof);
     };
     const toolCtx: ToolContext = {
+      compactionUnsaved: () => !!checkpoint.pending,
       // 门禁字段单源:与上面 listDeferredTools 拿到的是同一份,目录与工具面不会分叉。
       ...toolGateCtx,
       timeZone: requestZone,
@@ -4129,6 +4162,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         await publish(runId, 'team_speech', { text, requestReply });
       } : undefined,
       imageModelId: typeof agentConfig.imageModelId === 'string' ? agentConfig.imageModelId : undefined,
+      videoModelId: typeof agentConfig.videoModelId === 'string' ? agentConfig.videoModelId : undefined,
       visionModelId: typeof agentConfig.visionModelId === 'string' ? agentConfig.visionModelId : undefined,
       approvalDeferral,
       unlockedTools,
@@ -4244,12 +4278,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let parkedSeq = 0;
     let parkedWake: (() => void) | null = null; // 收尾闸门等拍板时挂的唤醒
     // 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A):只给本机交互 run —— 远程(含中途被远端插话染色)/ 通道 / 无人值守 / 团队成员不移交,
-    // 每次调用现判。主循环的调用才装 steerHandoff(PTC 不装;子代理展开 parentCtx 时清掉)。
+    // 每次调用现判。到时限移交(run_bash)同一口径:无人值守的 run 自己取不走结局(takeBgRows 同一道闸),
+    // 且交回那一轮不带 input.background,Muse 的会被 runCategory 算成本机来源;所以无人值守到时限仍是停掉。主循环的调用才装 steerHandoff(PTC 不装;子代理展开 parentCtx 时清掉)。
     const handoffAllowed = (): boolean => execMode === 'host' && !isTeamMember && runCategory(input, runId) === 'local';
     // 一条插话只移交一条命令:同一批里后面那条串行命令起跑时它还排着,但不能再把那条也挤进后台(两条并发跑,
     // 后一条可能读到前一条没写完的产物,Codex 11-21 P1-6)。远端插话不移交(路由在入队之后才染色,这里按消息自己的标记判)。
     const claimedSteers = new Set<string>();
     const steerHandoff: NonNullable<ToolContext['steerHandoff']> = {
+      allowed: handoffAllowed,
       pending: () => handoffAllowed() && !!steerQueue.get(runId)?.some((m) => !m.machine && !m.viaRemote && !claimedSteers.has(m.id)),
       claim: () => { for (const m of steerQueue.get(runId) || []) claimedSteers.add(m.id); },
       onSteer: (cb) => onSteerArrival(runId, cb),
@@ -4311,6 +4347,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     };
     const changedPlan = 'Error: Prepared column edits changed. File unchanged. Read the note and prepare a new preview.';
     const columnErrors = new WeakMap<ToolCall, string>();
+    // 本批里已有命令移交进后台、还在跑:后面的命令和改文件是按「它已经跑完」写的,照跑就会和它并发、读到没写完的产物。
+    let batchCommandRunning = false;
     const executeOneToolCall = async (call: ToolCall, parallelGroup?: string, ptc?: { parentCallId: string; signal: AbortSignal }, step = currentStep): Promise<ExecutedToolCall> => {
       (ptc?.signal ?? ac.signal).throwIfAborted();
       const startedAt = Date.now();
@@ -4338,6 +4376,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (withheldFromDirectChat(profile, toolCtx, name)) return mkRejected(call, startedAt, parallelGroup, directChatRefusal(name), ptc?.parentCallId, blocked);
       }
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
+      if (!ptc && batchCommandRunning) {
+        const name = canonicalToolName(call.function.name);
+        if (name === 'run_bash' || name === 'run_background' || WRITE_TOOLS.has(name)) {
+          return mkRejected(call, startedAt, parallelGroup, 'Not run: an earlier command in this same batch is still running in the background. Issue this call again only if it does not depend on that command having finished.', undefined, 'command_running');
+        }
+      }
       // 商店卡片已经画出来了还要 sketch / intelligent_ui = 同一批插件画两遍(10-17 live 6 次里 2 次);标志见 marketplaceCardsShown。
       if ((isHtmlCardTool(call.function.name) || call.function.name === 'intelligent_ui') && !visualAsked
         && marketplaceCardsShown && clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY)) {
@@ -4626,9 +4670,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // Keep the stored and published results unchanged.
       const visible: ChatMessage[] = [];
       const toolResults: any[] = [];
+      batchCommandRunning = false;
       for (let i = 0; i < calls.length;) {
         if (!canRunToolInParallel(calls[i])) {
           const single = await executeOneToolCall(calls[i]);
+          if (single.toolResult.metadata?.shellRunning) batchCommandRunning = true;
           void noteCallDone(single.toolResult); // 不等:下一个调用开始时的那次进度写会把它合进去
           toolResults.push(single.toolResult);
           if (hasMarketplaceCards([single.toolResult])) marketplaceCardsShown = true;
@@ -4654,6 +4700,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
         i += batch.length;
       }
+      batchCommandRunning = false;
       return { toolResults, visible };
     };
     /** 挂起调用兑现后,把结果放回它原来的位置:模型面 = 工具消息原位(仍是工具数据,不升格成用户话);落库面 = 所在段的
@@ -4900,6 +4947,22 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             console.warn(`[agent-core] run=${runId} idle compaction failed: ${cr.reason}`);
             return receipt;
           }
+          // 估算 → 实测口径的换算比例,按改动前的上下文算
+          const floor = reason === 'overflow' ? Math.max(measured ?? 0, ctxWindowTokens) : measured;
+          const rough = estimateMessagesTokens(workingMessages) + toolsOverhead;
+          const scale = floor && rough > 0 ? Math.max(1, floor / rough) : 1;
+          /** 机械折叠,仍放不下再从最旧处裁(trim 为真时)。返回要并进回执的字段;什么都没动 → undefined。 */
+          const mechanicalFallback = (trimIfOver: () => boolean): { fallback: true; savedChars: number; trimmed?: number } | undefined => {
+            const r = compactContext(workingMessages);
+            if (r.changed) contextUsage.invalidate();
+            // Preserve the latest real user message; attachment surrogates are not its identity. The runtime tail shares the
+            // request's source id, so it is skipped: protecting the tail would drop the request in front of it.
+            const trim = trimIfOver()
+              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m) && messageEvidence(m).producer !== 'runtime')
+              : { dropped: 0 };
+            if (trim.dropped) { contextUsage.invalidate(); trimmedThisRun = true; }
+            return r.changed || trim.dropped ? { fallback: true, savedChars: r.savedChars, ...(trim.dropped ? { trimmed: trim.dropped } : {}) } : undefined;
+          };
           if (cr.ok && cr.summary) {
             // Operation has atomically claimed commit; Skip now reports already_settled.
             workingMessages.splice(0, workingMessages.length, ...candidate);
@@ -4907,21 +4970,20 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             contextUsage.invalidate();
             const persisted = await recordBoundary(cr.summary, cr.boundary);
             receipt = { phase: 'compacted', changed, persisted, summarized: cr.summarizedCount };
+            // 摘要请求缩小后可能只覆盖了较早一段。主请求被拒后的重试每 run 只有一次,用掉之后再被拒 run 就直接失败:
+            // 这次重试要让余下部分放得下;之后的越线压缩仍在线上时也不再赌。检查点已在上面按摘要的边界落了,
+            // 折叠 / 裁掉的行都在它之后,下个 run 照样原样回放。次数还没用过时不动余下的原文,放不放得下由上游说了算。
+            const left = contextUsage.estimate(workingMessages, toolsOverhead) * scale;
+            if (cr.shrunk && overflowRecovered && left > (reason === 'overflow' ? compactAt * 0.7 : compactAt)) {
+              receipt = { ...receipt, ...mechanicalFallback(() => true) };
+            }
           } else {
-            const floor = reason === 'overflow' ? Math.max(measured ?? 0, ctxWindowTokens) : measured;
-            const rough = estimateMessagesTokens(workingMessages) + toolsOverhead;
-            const scale = floor && rough > 0 ? Math.max(1, floor / rough) : 1;
-            const r = compactContext(workingMessages);
-            if (r.changed) contextUsage.invalidate();
-            // Preserve the latest real user message; attachment surrogates are not its identity.
-            const trim = reason === 'overflow' || contextUsage.estimate(workingMessages, toolsOverhead) > compactAt
-              ? trimOldestToFit(workingMessages, Math.floor((compactAt * 0.7) / scale), toolsOverhead, (m) => !!messageSource(m))
-              : { dropped: 0 };
-            if (trim.dropped) { contextUsage.invalidate(); trimmedThisRun = true; }
-            if (r.changed || trim.dropped) {
+            const fell = mechanicalFallback(() => reason === 'overflow' || contextUsage.estimate(workingMessages, toolsOverhead) > compactAt);
+            if (fell) {
               changed = true;
-              receipt = { phase: 'compacted', changed, fallback: true, savedChars: r.savedChars, ...(trim.dropped ? { trimmed: trim.dropped } : {}) };
-            } else console.warn(`[agent-core] run=${runId} compaction did not change context: ${cr.reason}`);
+              receipt = { phase: 'compacted', changed, ...fell };
+            }
+            console.warn(`[agent-core] run=${runId} compaction summary unavailable, ${fell ? 'fell back to mechanical trimming' : 'context unchanged'}: ${cr.reason}`);
           }
           const afterTokens = contextUsage.estimate(workingMessages, toolsOverhead);
           compactionGuard.record(afterTokens, ctxWindowTokens, workingMessages, compactAt);
@@ -4930,6 +4992,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         },
       });
     };
+    // 摘要旁「可以查回原话」的提示:按摘要正文记住判过的结果,同一份摘要下每次请求字节相同(前缀缓存)
+    let lookback = { summary: '', hint: '' };
     let modelFallbackNoted = false; // 服务端「停用模型已改用 X」的提示,一个 run 只记一次
     for (let iteration = 0; iteration < maxIterations; iteration++) {
       if (ac.signal.aborted) throw new AbortLikeError();
@@ -5060,14 +5124,23 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const musePrompt = input.background === 'muse' ? estimateMessagesTokens(workingMessages) + toolsOverhead : 0;
       const museLimit = input.background === 'muse'
         ? (await import('./superBudget.js')).outputAllowance(musePrompt) : undefined;
+      const summaryText = String(workingMessages.find(isSummaryMessage)?.content ?? '');
+      if (summaryText !== lookback.summary) {
+        const catalog = new Set(currentCatalog.map((t) => t.name)); // 按需加载的;没有 load_tools 时是空的
+        const names = ['search_sessions', 'read_session'];
+        const offered = !!summaryText && names.every((n) => currentStep.bindings.has(n) || catalog.has(n));
+        const hint = offered ? await lookbackHint(toolCtx, names.some((n) => catalog.has(n)), !!checkpoint.pending) : '';
+        // null = 没查成:这一轮不提示,也不记,下一轮再判
+        lookback = hint === null ? { summary: '', hint: '' } : { summary: summaryText, hint };
+      }
       const payload = await withLlmRetry(
         () => buildProviderPayload({
         model,
         apiModelId,
         // 末轮追加「本轮无工具」说明(副本,不落 workingMessages);首轮即末轮用短版。
         // 重做收尾时仍只发**一条**说明:原末轮说明 + 「上一发写成了正文、已丢弃、只写纯文字」后缀(tools 照旧不发)。
-        messages: withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
-          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages),
+        messages: withLookbackHint(withHtmlCardName(lastIter ? [...workingMessages, finalNoteWithRedo(windowRecoveryExhausted ? WINDOW_RECOVERY_FINAL_NOTE : repeatedToolFailure ? TOOL_FAILURE_FINAL_NOTE : finalTurnNoteFor(iteration))]
+          : progressHint ? [...workingMessages, { role: 'user', content: progressHint } as ChatMessage] : workingMessages), lastIter ? '' : lookback.hint), // 末轮不发工具
         projectSource: appId,
         client: clientTag,
         temperature: 0.7,
@@ -5804,7 +5877,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // Compare all eligible gates at the same boundary. The original gates below
         // still own the decision, order, restore behavior and individual budgets.
         const planCandidate = planMode && !planNudged && !lastIter && !allToolCalls.some((c) => c.function.name === 'exit_plan_mode');
-        const visualCandidate = sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui');
+        const visualCandidate = sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !(sketchTurnSignal.pictureFits && turnImages.length) && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui');
         const actionCandidate = !actionNudged && !usedTools && !planMode && iteration < maxIterations - 2 && !deferBypass
           && actionDeliveryNudgeNeeded(actionAskText, res.content || '');
         const creationCandidate = !creationNudged && creationCardNudgeNeeded({
@@ -5857,6 +5930,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         //    本轮启发式命中、工具确实在场、且整 run 没调过 sketch 时,在收尾前补催一次。
         //    只催一次:模型二次检查仍认为图是噪声时允许收尾;用户的「纯文字/不要画」在信号层已排除。——
         //    Only explicit visual requests get a delivery reminder; inferred shapes never force a card.
+        // 要的可能是一张图片、本轮又已经画出来了(turnImages 只记生图 / 改图成功交付的)→ 不催:图片本身就是交付。
         // 只在有 HTML 卡时催:手机 App 只有原生文档,点名要的图多半画不出来,本轮信号已让它如实说明,不再逼一张卡
         if (visualCandidate) {
           sketchNudged = true;
@@ -6296,7 +6370,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     noteRunSignals(judgeSignals, !!correctionCheck);
     if (pendingStop) judgeSignals.unshift(pendingStop);
     const runRemote = !!(remote || effectiveRemote({ runId }));
-    void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
+    if (!workRun) void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
     // 惰性检查点:下个 run 的 hydrate 窗口之外若还有未被摘要覆盖的老行,现在(不占下个 run 首帧)做一份。
     // 登记在飞:下个 run(排队中的可能立刻起跑)hydrate 前先等它,别让窗口起点越过还没落检查点的老行。
     if (!modeSpec) { // 插件模式:收尾后另起的这次压缩请求不在模式的准入里,不做(run 内按阈值 / 溢出的压缩照常)

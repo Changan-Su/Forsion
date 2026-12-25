@@ -22,7 +22,7 @@ export function createMobileAccount(deps: {
   logout: () => Promise<unknown>
   onAuthChanged: (cb: () => void) => () => void
   fetch: (input: string, init: RequestInit) => Promise<Response>
-  saveDownload: (blob: Blob, name: string) => Promise<{ ok: boolean; error?: string }>
+  saveDownload: NonNullable<PluginAccount['saveDownload']>
 }): PluginAccount {
   let epoch = 0
   const pending = new Set<AbortController>()

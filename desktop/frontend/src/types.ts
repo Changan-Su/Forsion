@@ -1,6 +1,7 @@
 import type { WindowDropPoint, WindowView } from '../../shared/windowDrop'
 import type { CorePluginUpdates } from '../../shared/corePlugins'
 import type { WebsiteRelease } from '../../shared/websiteReleases'
+import type { SourceVersions } from '../../shared/updateSource'
 import type { GitPanelStatus, GitRestoreSummary, GitVersion, ProductKind, ProductSummary, ShortcutResult } from '../../shared/products'
 /** standalone /agent 契约的前端类型(与包内 routes/eventBus 一致)。 */
 import type { ActiveWindowSample } from '../../shared/activeWindow'
@@ -16,6 +17,16 @@ import type { UIStateSeen } from '../../../tangu-agent/src/contracts/intelligent
 export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, MuseTriggerOrigin, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, UIStateSeenRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalAddon, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
 import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, MuseTriggerOrigin, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
+
+/** Answer of a Unit's /unit/notes-link (unit/notesLink.ts). */
+export interface UnitNotesLink {
+  state: 'connected' | 'disconnected' | 'unknown'
+  localFiles?: number
+  cloud?: { files: number; bytes: number } | null
+  merging?: true
+  progress?: { done: number; total: number | null } | null
+  error?: 'offline' | 'sign-in' | 'failed' | null
+}
 
 /** 带时间戳的转写结果(仅在调用方显式要 timestamps 时返回;segments 缺席 = 上游给不了)。 */
 export interface AsrTimedResult { text: string; segments?: Array<{ start: number; end: number; text: string }> }
@@ -205,6 +216,8 @@ export interface MuseStatusInfo {
   wakePending?: boolean
   /** 上一次叫醒在等什么(userActive / locked,请求还留着)或为什么作废(budget / restartCap / noModel / disabled)。 */
   wakeBlocked?: 'locked' | 'userActive' | 'budget' | 'restartCap' | 'disabled' | 'noModel' | null
+  /** 后台额度用完、停着;null = 没停。旧引擎、读不出、远程来源 = 没有这个字段。 */
+  quotaPause?: import('../../../tangu-agent/src/contracts/quotaPause').QuotaPauseView | null
 }
 
 /** Muse Space「今日简报」的布局协议(引擎与宿主共用一份契约,见 tangu-agent/src/contracts/museSpace.ts)。 */
@@ -228,8 +241,8 @@ export interface MuseRuntimeRound {
   lastRefreshAt: number | null
 }
 /** GET /agent/special/muse/rounds 的一行(面板「最近几轮」,2026-11-08)。trigger = 引擎 cycleTrigger 的原串:
- *  manual / heartbeat / rule:<id>+<id> / schedule:<名字>+<名字>;升级前跑的轮次没记 → null。 */
-export interface MuseRoundInfo {
+ *  manual / heartbeat / catchup(额度恢复后补跑)/ rule:<id>+<id> / schedule:<名字>+<名字>;升级前跑的轮次没记 → null。 */
+export interface MuseRoundInfo extends Partial<import('../../../tangu-agent/src/contracts/quotaPause').RoundQuota> {
   runId: string
   sessionId: string
   status: string
@@ -445,6 +458,8 @@ export interface DirectProviderConfig {
   modelIds?: string[]
   /** 该 provider 的生图模型 id(OpenAI 兼容 /images/generations;generate_image 用)。 */
   imageModelIds?: string[]
+  /** 该 provider 的视频模型 id(generate_video 用;厂商按模型名认,认不出的不能拍)。 */
+  videoModelIds?: string[]
   /** 该 provider 的语音合成模型 id(OpenAI 兼容 /audio/speech;朗读用)。 */
   ttsModelIds?: string[]
   /** 该 provider 的语音识别模型 id(OpenAI 兼容 /audio/transcriptions;语音输入用)。 */
@@ -476,9 +491,9 @@ export interface GitSettings {
   identityEmail: string
 }
 
-// ── 跨生态 MCP 发现(desktop discovery:scan;~/.claude、~/.codex、~/.hermes)──
+// ── 跨生态 MCP 发现(desktop discovery:scan;electron/discovery/types.ts)──
 
-export type DiscoveryEcosystem = 'claude-code' | 'codex' | 'hermes'
+export type DiscoveryEcosystem = 'claude-code' | 'codex' | 'hermes' | 'kimi-code' | 'zcode' | 'antigravity'
 
 export interface DiscoveredMcp {
   ecosystem: DiscoveryEcosystem
@@ -554,7 +569,7 @@ export interface UpdaterStatusInfo {
   /** 同一节的英文版(CHANGELOG.en.md);没有就只有 releaseNotes */
   releaseNotesEn?: string
   percent?: number
-  /** 'unreachable' = 官网和 GitHub 都没答上 */
+  /** 'unreachable' = 官网和 GitHub 都没答上;'github-only' = GitHub 下不动,官网还没有这一版 */
   error?: string
   /** 这次从哪儿下(官网 / GitHub) */
   source?: 'website' | 'github'
@@ -583,6 +598,8 @@ export interface UpdaterStatusInfo {
   /** 只在 downloaded 时:等重启期间又出了更新的一版,但不在后台自动换(首选官网 / mac 手动装 / 卡片上换过源 / GitHub 上没这台的包)。
    *  卡片上提示「有更新的版本」,用户点了才调 getNewerUpdate(它)。和 newerVersion 互斥 */
   newerManual?: string
+  /** 最近一次检查时两边各自的版本:没答上的那边没有这一格,null = 答了但没有能用的;老主进程不带 */
+  sourceVersions?: SourceVersions
 }
 
 /** 已配对的来访设备(本机 unitWeb 的 T1 局域网配对;令牌只存 hash)。 */
@@ -724,11 +741,17 @@ declare global {
       cloudWeb?: boolean
       /** 移动端(Capacitor/Android)标志:由 mobile 垫片注入;Inbox 等据此走设备本地存储实现。 */
       mobile?: boolean
-      /** 安卓 App:桌面图标能跟随**内置**应用图标(Android 只能在安装包自带的图标之间切换);mobile 垫片注入。 */
+      /** 手机 App 是哪一种;没给 = 安卓(手机版网页也算安卓)。电脑的系统看 platform。 */
+      mobilePlatform?: 'android' | 'ios'
+      /** 手机 App:桌面图标能跟随**内置**应用图标(系统只许在安装包自带的图标之间切换);mobile 垫片注入。 */
       launcherIcon?: boolean
       /** unit 设备页标志(B 端渲染,unitShim 注入):本页是另一台设备曝出来的 Forsion 面 ——
        *  插件清单走对方的 unit/plugins,无 vault 桥(本地 vault 面 = v2.1)。 */
       unitPage?: boolean
+      /** Unit page opened by the account owner through the relay: the Unit's link to the account's cloud notes, and the call
+       *  that connects it (rejects with `code`). null = nothing to show. `details` also asks the cloud for its size. */
+      notesLink?: (details?: boolean) => Promise<UnitNotesLink | null>
+      connectNotes?: () => Promise<UnitNotesLink>
       /** Explicit target accepted by the Unit projection, for this launch only. */
       unitLaunchSpace?: string
       /** 服务器 Unit 自己的网页主入口(/web/ 这类 projection=public 的投射,unitShim 注入;与 unitPage 同在)。
@@ -793,6 +816,7 @@ declare global {
       unitsOpenWindow?(id: string): Promise<{ ok: boolean }>
       /** 设备页 webview 绑定到一台设备(主进程核名册;之后只给这张 webview、只给这台自己的路径补登录头)。 */
       unitsBindFrame?(input: { webContentsId: number; unitId: string }): Promise<{ ok: true; url?: string } | { ok: false; code: string }>
+      unitsPageBackground?(input: { webContentsId: number; background: boolean }): Promise<boolean>
       /** 这扇窗口重新拿到焦点(主进程 browser-window-focus;webview 占着焦点时渲染层自己的 focus 事件不可靠)。 */
       onWindowFocused?(cb: () => void): () => void
       onViewNavigation?(cb: (direction: 'back' | 'forward') => void): () => void
@@ -816,10 +840,10 @@ declare global {
        *  forsion_token 不下发渲染层 —— 渲染层拿这枚口令打中转口,主进程换上云端凭据与调用方票再发往 hub 隧道。没登录 → null。
        *  只有桌面壳有;手机走原生中继、网页版手里本来就有 forsion_token。 */
       unitRelay?(): Promise<{ base: string; token: string; accountId: string | null } | null>
-      // P1-K8 ── 手机本机作为 Unit(调用方)的身份:只在移动端 mobileShim 注入(web 路径回「仅安卓 App」)。
+      // P1-K8 ── 手机本机作为 Unit(调用方)的身份:只在移动端 mobileShim 注入(web 路径回「仅手机 App」)。
       // 远端引擎请求的调用方票由原生中继透明附加(window.fetch 前置),票与凭据永不进 JS;中继模式下
       // 刻意没有 unitCallerHeaders(INTEGRATION R-05,那是桥模式的接缝)。relay:'unsupported' = 原生缺席或
-      // 启动断言 cloudApiBase ≠ 原生 apiBase,中继面上的请求一律合成 503 CALLER_UNSUPPORTED;'native_only' = 不是安卓 App。
+      // 启动断言 cloudApiBase ≠ 原生 apiBase,中继面上的请求一律合成 503 CALLER_UNSUPPORTED;'native_only' = 不是手机 App。
       unitSelf?(): Promise<{ registered: boolean; unitId: string | null; name: string | null; relay?: 'ready' | 'unsupported' | 'native_only' }>
       /** 懒登记:没登记过才登记(kind='phone');失败 code:native_only / caller_unsupported / not_signed_in / no_api_base / network / server_<status> / storage。 */
       unitEnsureSelf?(): Promise<{ ok: true; unitId: string; name: string } | { ok: false; code: string }>
@@ -829,7 +853,9 @@ declare global {
       // 只有 mobileShim 的 native 路径注入;desktop / web / 移动端 dev 缺席 → 调用方回落 `<a download>`(见 services/nativeDownload.ts)。
       // 回的 name 是 MediaStore 实际落下的显示名(同名去重成 `x (1).txt`)。上限 50 MB;reject 的 code:
       // too_large / unsupported_os(Android 8–9)/ busy / not_found / bad_request / io。
-      saveDownload?(name: string, mime: string, data: Blob): Promise<{ name: string }>
+      // iOS App 弹系统面板让用户选位置:`to` = 存到了哪(shared = 交给别的 App 或拷贝,不算存下),`cancelled` = 用户没存就关了;
+      // 另有 code photos_denied(相册权限关着)/ not_saved。
+      saveDownload?(name: string, mime: string, data: Blob): Promise<{ name: string; to?: 'files' | 'photos' | 'shared'; cancelled?: boolean }>
       // P1-K5 ── 设备凭据存储状态(SecretStorageNotice;远程会话开关按它置灰)──
       secretStorageStatus?(): Promise<import('../../shared/secretStorage').SecretStorageStatus>
       secretStorageRetry?(): Promise<import('../../shared/secretStorage').SecretStorageStatus>
@@ -913,11 +939,9 @@ declare global {
        *  Win/Linux 读的是 latest.yml 而非 beta.yml,mac 打的是 /releases/latest(按定义排除 prerelease)。 */
       getUpdateBeta?(): Promise<boolean>
       setUpdateBeta?(on: boolean): Promise<{ ok: boolean }>
-      /** 下载来源:auto = 按地区(大陆官网、其他地区 GitHub);有没有新版始终看官网。 */
+      /** 更新来源:auto = 官网和 GitHub 都看;选了哪边就看哪边的版本、先从哪边下。改完马上重查一次。 */
       getUpdateSource?(): Promise<'auto' | 'website' | 'github'>
       setUpdateSource?(v: 'auto' | 'website' | 'github'): Promise<{ ok: boolean }>
-      /** 这台电脑在不在中国大陆(null = 没探出来)。 */
-      getUpdateRegion?(): Promise<boolean | null>
       /** 下载中换到另一边。 */
       switchUpdateSource?(): Promise<boolean>
       /** One browser handoff for the checked Android version. Does not change source preferences. */
@@ -1132,7 +1156,7 @@ declare global {
       revealHostPath?(p: string): Promise<{ ok: boolean }>
       /** 设备页(unitShim):经 /unit/hostfile/download 下载对方电脑上的原文件并存下(P1-DL)。桌面没有(桌面用 revealHostPath)。 */
       downloadHostFile?(path: string, name: string): Promise<void>
-      startHostDrag?(filePath: string): void
+      startHostDrag?(filePath: string | Promise<string | null>): void
       /** 拖 OS 文件/文件夹进 host 工作区目录 → 复制。 */
       copyHostFiles?(srcPaths: string[], destDir: string): Promise<{ copied: number }>
       /** 复合笔记(X.md + X.fd)成对复制:整套共用一个可用 stem(逐件复制会把两半拆散)。 */
@@ -1358,6 +1382,23 @@ declare global {
       miniEntity?(target: import('../../shared/miniPanel').MiniOpenOptions): void
       onMiniNudge?(cb: () => void): () => void
       /** Open/focus a native Floating Panel window. Undefined on Web/mobile. */
+      /** ctx.clipboard / ctx.files 的桥(仅桌面宿主;shared/pluginClipboard.ts、shared/pluginFiles.ts)。 */
+      pluginClipboard?: {
+        status(pluginId: string): Promise<import('../../shared/pluginClipboard').ClipboardStatus>
+        watch(pluginId: string, opts: { ask: boolean; exclude?: readonly string[] }): Promise<import('../../shared/pluginClipboard').ClipboardWatchReply>
+        unwatch(pluginId: string): void
+        exclude(pluginId: string, apps: readonly string[]): Promise<boolean>
+        write(pluginId: string, item: import('../../shared/pluginClipboard').ClipboardItem): Promise<boolean>
+        paste(pluginId: string, item: import('../../shared/pluginClipboard').ClipboardItem): Promise<import('../../shared/pluginClipboard').ClipboardPasteReply>
+        allowPaste(): void
+        revoke(pluginId: string): Promise<boolean>
+        onEvent(cb: (pluginId: string, event: import('../../shared/pluginClipboard').ClipboardEvent) => void): () => void
+      }
+      pluginFiles?: {
+        stat(paths: string[]): Promise<import('../../shared/pluginFiles').HostFileInfo[]>
+        thumbnail(path: string, size?: number): Promise<string | null>
+        startDrag(what: import('../../shared/pluginFiles').DragRequest): Promise<import('../../shared/pluginFiles').DragReply>
+      }
       /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts;只有主窗用得上)。 */
       desktopWindow?: {
         prepare(req: import('../../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../../shared/desktopWindow').DesktopWindowPrepareReply>
@@ -1391,6 +1432,9 @@ declare global {
       miniSessionReady?(sessionId: string): void
       showMainPanel?(target: import('../../shared/miniPanel').MainPanelTarget): void
       onMainPanelTarget?(cb: (target: import('../../shared/miniPanel').MainPanelTarget) => void): () => void
+      /** 小窗里发起的对话草稿交给主窗打开(shared/chatHandoff.ts)。 */
+      chatHandoff?(draft: import('../../shared/chatHandoff').ChatHandoff): void
+      onChatHandoff?(cb: (draft: import('../../shared/chatHandoff').ChatHandoff) => void): () => void
       mainPanelReady?(): void
       requestMainAction?(action: import('../../shared/floatingPanel').MainAction, payload?: string): void
       onMainAction?(cb: (action: import('../../shared/floatingPanel').MainAction, payload?: string) => void): () => void

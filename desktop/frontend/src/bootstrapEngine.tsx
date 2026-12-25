@@ -10,9 +10,9 @@ import { registerOperationsViews } from './features/operations'
 import { amadeusAvailable } from './features/runtime'
 import { registerMiniViews } from './mini/miniViews'
 /** 真实引擎装配:注册视图(会话/对话)+ ribbon + 命令 + 默认布局。替代 demoBootstrap。 */
-import { Folder, Plus, Command as CommandIcon, Moon, Languages, Store, Settings, FileText, ListTree, Search, Inbox, Mail, PanelLeft, PanelRight, PanelBottom, Code2, Activity, AppWindow, Sun, TextCursorInput } from 'lucide-react'
+import { FileVideo, Folder, Plus, Command as CommandIcon, Moon, Languages, Store, Settings, FileText, ListTree, Search, Inbox, Mail, PanelLeft, PanelRight, PanelBottom, Code2, Activity, AppWindow, Sun, TextCursorInput } from 'lucide-react'
 import type { LucideIcon, LucideProps } from 'lucide-react'
-import { ensurePinnedTopSeed, registerView, addCommand, addRibbonIcon, openCommandPalette, useCommandStore, useWorkspace, useSpaceStore, getActiveSpace, setActiveSpace, openRedirectType, seedSpaceWindowLayout, BOOT_ACTIVE_SPACE_ID, getView, label, recordNav, useNav, activeMainPanel, setEngineI18n, setRibbonActions, openObject, UI_MODE, WINDOW_SPACE_ID, supportsMiniPanel, LCL_MESSAGES, installViewModeCommands } from '@lcl/engine'
+import { onLeafClose, ensurePinnedTopSeed, registerView, addCommand, addRibbonIcon, openCommandPalette, useCommandStore, useWorkspace, useSpaceStore, getActiveSpace, setActiveSpace, openRedirectType, seedSpaceWindowLayout, BOOT_ACTIVE_SPACE_ID, getView, label, recordNav, useNav, activeMainPanel, setEngineI18n, setRibbonActions, openObject, UI_MODE, WINDOW_SPACE_ID, supportsMiniPanel, LCL_MESSAGES, installViewModeCommands } from '@lcl/engine'
 import { toggleSpaceOrganizer } from './views/SpaceOrganizer'
 import { requestHomeEdit } from './views/homeWidgets'
 import type { ViewProps } from '@lcl/engine'
@@ -43,6 +43,9 @@ import { PRODUCT } from './product'
 import { useTheme, useVisualTheme, toggleVisibleMode } from './stores/themeStore'
 import { notifyApp, useNotifications } from './stores/notificationStore'
 import { cycleLocale, registerMessages, subscribeLocale, translate, useI18n } from './i18n'
+import { forgetPlayer, playerKey } from './media/playerLease'
+import { MediaPlayerView } from './media/MediaPlayerView'
+import { installMediaLayer } from './media/browser'
 import { installObjectLayer } from './objects/install'
 import { WorkspaceView, OutlineView } from './views/WorkspaceView'
 import { NewTabView } from './views/NewTabView'
@@ -123,7 +126,7 @@ const DELEGATED_COMMANDS = new Set(['toggle-left', 'toggle-right', 'theme-mode',
 /** activateTangu = Tangu 唯一的入口(features/tangu.tsx 导出的那个):静态 import 进来的(dev / 网页 / 手机),
  *  或者打包版从界面包里取出来的(coreTangu/load.ts,界面热更新 4b)。这里不静态引它:一引,打包版的主产物里
  *  就多了一份 Tangu 的模块状态,和运行时加载的那份各管各的。 */
-export function installEngine(activateTangu: (host: TanguHost) => void): void {
+export function installEngine(activateTangu: (host: TanguHost) => void, options: { explicitMediaResume?: boolean } = {}): void {
   if (installed) return
   installed = true
 
@@ -132,6 +135,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   registerMessages(LCL_MESSAGES)
   setEngineI18n(useI18n, translate)
   // 对象层(LCL 对象统一):能力 / 确认 / 失败上报 + Space 等对象类型与动作。三端都经这里装,不另补。
+  installMediaLayer(undefined, options.explicitMediaResume)
   installObjectLayer()
   installFileTabMenu()
   // 标签页标题是建面板那一刻快照进布局的:切语言后没被视图改过名的面板(「主页」等)按新语言重取(W-10)
@@ -155,6 +159,10 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   // 工作区文件预览标签页(多实例,params.path 随布局持久化;打开一律走 views/wsFileNav.openWsFile,
   // 替代原 chatbox 上方的浮层预览 —— 浮层暂时停用,见 appStore.setFilePreview)。无条件注册:
   // Tangu Web 恢复含 wsfile 的布局不被整份丢弃,视图内对缺失的 host 能力自兜底占位。
+  registerView({ type: 'media-player', kind: 'page', displayName: () => translate('media.player'), icon: FileVideo, factory: props => <MediaPlayerView {...props} /> })
+  onLeafClose(leaf => {
+    if (leaf.type === 'media-player') forgetPlayer(playerKey(useSpaceStore.getState().activeSpaceId, leaf.id))
+  })
   registerView({ type: 'wsfile', kind: 'entity', rightCompanions: [{ type: 'chat-panel', params: { followActive: true } }], idParam: 'path', displayName: () => app().tr('view.wsfile'), icon: FileText, TabIcon: WsFileTabIcon, factory: (props) => <WsFileView {...props} /> })
   // Coding Space 主界面(Code | Preview 工作台);仅在产品档案点名 coding 时注册。
   if (PRODUCT.nativeFeatures === undefined && PRODUCT.spaces.includes('coding')) {
@@ -515,6 +523,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   // hotkey 从 mod+b 改到 mod+/:mod+b 与 Amadeus 编辑器的加粗(commonmark Mod-b)冲突,编辑时会同时切侧栏。
   // 换 mod+/ 是因为 mod+shift+b 也被编辑器占(blockquote),mod+\ 被 split-right 占;mod+/ app 命令表与编辑器 keymap 皆空闲。
   addCommand({ id: 'toggle-left', icon: PanelLeft, checked: () => ws().leftVisible, title: () => app().tr('command.toggleLeft'), keywords: 'sidebar 左栏', hotkey: 'mod+/', run: () => ws().toggleSidebar('left') })
+  addCommand({ id: 'open-media-player', icon: FileVideo, title: () => translate('media.open'), keywords: 'media player video stream HLS 视频流 播放器', run: () => { ws().openView('media-player', {}, 'main') } })
   addCommand({ id: 'quick-find', icon: Search, title: () => translate('bootengine.cmd.quickFind'), keywords: 'search find quick 搜索 查找 快速', hotkey: 'mod+p', run: () => useQuickFind.getState().openPalette() })
   // 页内查找(Cmd/Ctrl+F):壳级浮条 + 活动 View 的 DOM 扫描,见 findInPage.tsx。
   //  · 注册成命令而不是某个组件上的 onKeyDown —— 这样它自动进命令面板、进设置里的快捷键表、
@@ -543,8 +552,8 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
   if (UI_MODE !== 'mobile') addCommand({ id: 'toggle-bottom', icon: PanelBottom, checked: () => ws().bottomVisible, title: () => app().tr('command.toggleBottom'), keywords: 'panel bottom terminal 底部 面板 终端', hotkey: 'mod+j', run: () => ws().toggleSidebar('bottom') })
   addCommand({ id: 'theme-mode', icon: ThemeModeIcon, title: () => app().tr('theme.changeMode'), keywords: 'theme dark 明暗', run: () => toggleVisibleMode() })
   addCommand({ id: 'theme-skin', title: () => app().tr('theme.changeSkin'), keywords: 'theme skin 配色', run: () => useTheme.getState().cycleSkin() })
-  addCommand({ id: 'theme-lang', title: () => app().tr('theme.changeLanguage'), keywords: 'theme language genesis lovable soft', run: () => useTheme.getState().cycleLang() })
-  // ⚠️别与上一条混:theme-lang = 主题的「语言层」(genesis/lovable/soft),这条才是界面中英文。
+  addCommand({ id: 'theme-lang', title: () => app().tr('theme.changeLanguage'), keywords: 'theme language genesis soft', run: () => useTheme.getState().cycleLang() })
+  // ⚠️别与上一条混:theme-lang = 主题的「语言层」(genesis-2/soft),这条才是界面中英文。
   addCommand({ id: 'toggle-locale', icon: Languages, title: () => app().tr('locale.toggleTitle'), keywords: 'locale language i18n 语言 中英文 chinese english', run: () => cycleLocale() })
   addCommand({ id: 'toggle-smooth-caret', icon: TextCursorInput, checked: isSmoothCaretOn, title: () => app().tr('command.toggleSmoothCaret'), keywords: 'smooth caret cursor 光标 丝滑 word', run: () => {
     setSmoothCaret(!isSmoothCaretOn())

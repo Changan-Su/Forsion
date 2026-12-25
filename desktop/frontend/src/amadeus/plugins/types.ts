@@ -512,9 +512,10 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  `closed`(传 `null` 收起)。旧宿主没有:`ctx.app.spotlight?.(…)`,没有就照老做法。 */
   spotlight?(opts: { anchor: string; title: string; body?: string; step?: string } | null): Promise<'ok' | 'mute' | 'gone' | 'missing' | 'replaced' | 'closed'>
   /** Ribbon 上**你自己带的** Space 图标挂一个提示红点(2026-10-19+,服务器管理:有没看过的反馈):`true` 挂、`false` 收。
+   *  也可以传等着看的条数(2026-12-24+,0 = 收):Ribbon 上照样只画圆点;条数用在组织的 Unit 里,「个人」那边的头像面板会写出来。旧宿主把条数当 `true`。
    *  和收件箱未读角标同一种红;和进度环同时有时只画红点。别的插件的 Space / 内置 Space → false。
    *  插件停用时宿主自己收掉。旧宿主没有:`ctx.app.setSpaceDot?.(…)`。 */
-  setSpaceDot?(spaceId: string, on: boolean): boolean
+  setSpaceDot?(spaceId: string, on: boolean | number): boolean
   /** Ribbon 下区加一格(2026-10-31+,活动中心):落在「商店」下面(2026-11-02 起,明暗原来的位置),主页入口排同时显示;手机在「⋯」底单里。只对首方内置包生效,
    *  别的插件调了什么都不发生。`id` 拼成 `rb-plugin-<id>`;`icon` 只认宿主给这个接缝的词(`gift` / `bot` / `tent`,2026-12-18 起有 `tent`;不认识的画成礼物)。返回反注册,
    *  插件停用时宿主也收。下区只常驻 5 格,这一格在时「反馈」会收进「更多」。旧宿主没有:`ctx.app.registerRibbonAction?.(…)`。 */
@@ -603,7 +604,8 @@ export interface PluginRecordOptions {
   dateCol?: string
   readOnly?: boolean
   /** 2026-10-24+:在字段下面挂记录正文编辑器(与表格「打开记录」同一份 Markdown 正文、同一条写口)。
-   *  只对经典表生效;笔记视图(正文就是笔记文件)、只读源和 `readOnly` 时不画编辑器。旧宿主忽略。 */
+   *  只对经典表生效;笔记视图(正文就是笔记文件)、只读源和 `readOnly` 时不画编辑器。旧宿主忽略。
+   *  2026-12+:正文里的页面链接能补全、能点开(笔记开在旁边半屏);更早的宿主只画成文字。 */
   body?: boolean
   /** 2026-10-24+:不列出的属性列 id(例如插件自己已经画了勾选框的完成列)。旧宿主忽略。 */
   hideColumns?: string[]
@@ -2100,24 +2102,35 @@ export interface PluginAccountStatus {
   workspaceId?: string
 }
 
-/** Error codes `ctx.net.request` rejects with (on `err.code`). */
+/** Error codes `ctx.net.request` and `ctx.net.download` reject with (on `err.code`). */
 export type PluginNetErrorCode =
   /** The URL's host is not covered by the manifest `network` list (also: the plugin declares none). */
   | 'net_domain_not_declared'
   /** The host is an IP address, or resolves (at connect time, every redirect hop included) to a loopback,
    *  private, link-local, CGNAT, multicast or reserved address. */
   | 'net_blocked_address'
-  /** The whole request — every redirect hop and the response body — took longer than `timeoutMs`. */
+  /** request: the whole request — every redirect hop and the response body — took longer than `timeoutMs`.
+   *  download: no new data for 60 seconds. */
   | 'net_timeout'
-  /** The response body (after decompression) or the request body is larger than 10 MB. */
+  /** request: the response body (after decompression) or the request body is larger than 10 MB.
+   *  download: the file is larger than `maxBytes`. */
   | 'net_too_large'
   /** Not an absolute `https:` URL on the default port, or it carries user:password@. */
   | 'net_bad_url'
   /** Bad `init`: unsupported method, a body on GET/HEAD, a header the host sets itself (Host, Content-Length,
-   *  Connection, Transfer-Encoding, Proxy-*, Sec-* …), or a malformed header. */
+   *  Connection, Transfer-Encoding, Proxy-*, Sec-* …), or a malformed header. download: `path` is not a file path
+   *  inside the vault or cannot be a file name here (too long, forbidden characters), or `maxBytes` is not a positive
+   *  number. */
   | 'net_bad_request'
-  /** Anything else: DNS failure, TLS error, connection reset, more than 5 redirects. `err.message` says which. */
+  /** Anything else: DNS failure, TLS error, connection reset, more than 5 redirects, too many requests at once.
+   *  `err.message` says which. download: also any answer that is not a whole file (4xx, 5xx, 204, 206 …); then
+   *  `err.status` holds the HTTP status — 403 usually means a signed link has expired and needs fetching again. */
   | 'net_failed'
+  /** download only: something already exists at `path`. It was not touched. */
+  | 'net_exists'
+  /** download only: the network was fine but the file could not be saved — disk full, no permission, or the vault was
+   *  closed or switched meanwhile. Trying the same link again will not help. */
+  | 'net_write_failed'
 
 /** What `ctx.net.request` resolves with — any HTTP status, including 4xx / 5xx (only transport problems reject). */
 export interface PluginNetResponse {
@@ -2159,6 +2172,37 @@ export interface PluginNetApi {
     body?: string | Uint8Array
     timeoutMs?: number
   }): Promise<PluginNetResponse>
+
+  /**
+   * GET a file and stream it into the current vault, for files too large for `request`. Desktop with a local vault only:
+   * the method is absent on online vaults, on web and mobile, and on older hosts, so check `if (ctx.net?.download)`
+   * right before using it (opening another vault changes the answer).
+   *
+   * Same network rules as `request` (manifest `network`, https, every redirect re-checked). `path` is vault-relative;
+   * missing folders are created. An existing file is never overwritten: `net_exists`, checked before anything is
+   * downloaded and again when the file is put in place. The file appears at `path` only once it is complete; when the
+   * promise rejects, nothing is left behind.
+   *
+   * There is no limit on the total time; it fails with `net_timeout` after 60 seconds without new data. At most 3
+   * downloads per plugin run at once (6 for all plugins together); one more rejects with `net_failed`.
+   * Disabling the plugin or opening another vault stops its downloads.
+   */
+  download?(url: string, path: string, opts?: {
+    /** Called about five times a second. `total` is null when the server does not say how large the file is. */
+    onProgress?: (p: { bytes: number; total: number | null }) => void
+    /** Aborting rejects with an `AbortError`, once the partial file is gone. An abort that comes while the finished file
+     *  is being put in place is too late: the promise resolves. */
+    signal?: AbortSignal
+    /** Largest file to accept, in bytes. Default 1 GiB (1 073 741 824); anything above 5 GiB counts as 5 GiB. */
+    maxBytes?: number
+  }): Promise<{
+    /** Where it was saved, vault-relative with `/`. */
+    path: string
+    /** Size on disk. */
+    bytes: number
+    /** The server's Content-Type as sent, e.g. `image/png`; null when it sent none. */
+    contentType: string | null
+  }>
 }
 
 /** Error codes `ctx.secrets` rejects with (on `err.code`). */
@@ -2244,8 +2288,9 @@ export interface PluginAccount {
   login(): Promise<unknown>
   logout(): Promise<unknown>
   request(path: string, init?: RequestInit): Promise<Response>
-  /** Save through the native Downloads provider when available. */
-  saveDownload?(blob: Blob, name: string): Promise<{ ok: boolean; error?: string }>
+  /** Save through the native Downloads provider when available. On iOS the user picks the place and may close the
+   *  sheet instead: then `ok` is false and `cancelled` is true, which is not an error to report. */
+  saveDownload?(blob: Blob, name: string): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>
   subscribe(listener: (status: PluginAccountStatus) => void): () => void
   /** Does this account hold the entitlement the plugin declares in manifest `requires`? `null` = unknown (offline,
    *  signed out, unreadable reply), which is not `false`. `true` when the plugin declares none. Older hosts lack it. */
@@ -2373,7 +2418,8 @@ export type PluginIconName =
   | 'video' | 'terminal' | 'layout-grid' | 'sparkles' | 'boxes' | 'list-tree' | 'list-todo' | 'server' | 'server-cog'
   | 'pencil' | 'trash-2' | 'download' | 'upload' | 'search' | 'check' | 'x' | 'settings' | 'external-link'
   | 'eraser' | 'hand' | 'highlighter' | 'mouse-pointer-2' | 'pen-line' | 'shapes' | 'sticky-note' | 'type'
-  | 'languages' | 'volume'
+  | 'languages' | 'volume' | 'clipboard' | 'clipboard-paste' | 'smartphone' | 'tablet' | 'laptop' | 'monitor' | 'layers'
+  | 'palette' | 'play' | 'pause'
 
 /** One row of `ctx.ui.contextMenu`. Before 2026-10-26 the host kept only `label` / `run` / `checked` / `disabled` /
  *  `danger` and silently dropped every other field. */
@@ -2776,6 +2822,55 @@ export interface PluginStorage {
   hostPath?(path?: string): Promise<string | null>
 }
 
+/** `ctx.clipboard` (2026-12-24+). Declare `"capabilities": ["clipboard"]`; add `"pasteToApp"` for `pasteToLastApp`.
+ *
+ *  The clipboard holds private things. Start listening from a button the user presses, keep what you store on this
+ *  computer and encrypted, and give people a way to pause and to leave apps out. */
+export interface PluginClipboardApi {
+  status(): Promise<import('../../../../shared/pluginClipboard').ClipboardStatus>
+  /** Get every later copy, made in any app. What is on the clipboard already is not reported, nor is what you `write`.
+   *  The first time, Forsion asks the user — only when you pass `ask: true`, which belongs in a click handler; without
+   *  it the call resolves `{ ok: false, reason: 'needs-permission' }` and shows nothing, so it is safe at startup.
+   *  - Copies an app marks as private (password managers), as temporary or as generated are never read; for private ones
+   *    you get `{ type: 'skipped', reason: 'concealed' }` with no contents.
+   *  - `excludeApps`: app ids (`event.app.id`) whose copies must not reach you. Change it with `setExcludedApps`.
+   *  - Every Forsion window runs your plugin. Each copy goes to **one** of them (the main window when it is open), so
+   *    call `watch` in all of them and share what you store.
+   *  - Text arrives as plain text; images as PNG, at most 20 MB; copied files as paths.
+   *  Listening stops with `stop()`, and when the plugin is disabled. */
+  watch(cb: (event: import('../../../../shared/pluginClipboard').ClipboardEvent) => void, opts?: { ask?: boolean; excludeApps?: readonly string[] }): Promise<{ ok: true; stop(): void } | { ok: false; reason: import('../../../../shared/pluginClipboard').ClipboardWatchFailure }>
+  /** Replace the excluded apps of the running watch. False = not watching, or not a list of strings (nothing changed). */
+  setExcludedApps(apps: readonly string[]): Promise<boolean>
+  /** Put something on the clipboard. `files` are absolute paths, pasted by Finder / Explorer as the files themselves. */
+  write(item: import('../../../../shared/pluginClipboard').ClipboardItem): Promise<boolean>
+  /** Copy, bring back the app the user was in before this Forsion window, and paste there. When it cannot paste, the item
+   *  is still on the clipboard (`copied: true`) — say so instead of reporting a failure. macOS needs Accessibility
+   *  permission (`reason: 'no-permission'`). Call it from a click. Present only with the `pasteToApp` capability. */
+  pasteToLastApp?(item: import('../../../../shared/pluginClipboard').ClipboardItem): Promise<import('../../../../shared/pluginClipboard').ClipboardPasteReply>
+  /** macOS: open the system's Accessibility prompt / settings. Does nothing on Windows. */
+  requestPastePermission?(): void
+}
+
+/** `ctx.files` (2026-12-24+, local desktop only): files from the user's computer, outside the vault. */
+export interface PluginFilesApi {
+  /** Absolute path of a file or folder dropped on your view (an item of `event.dataTransfer.files`), or null when it has
+   *  none — a picture dragged from a web page. Call it inside the drop handler. */
+  pathOf(file: File): string | null
+  /** Up to 200 absolute paths. `missing` = nothing is there; `unknown` = it could not be looked at (permissions, a drive
+   *  error) — don't treat that as deleted. */
+  stat(paths: readonly string[]): Promise<import('../../../../shared/pluginFiles').HostFileInfo[]>
+  /** Preview picture (or the file's icon) as a data URL, `size` 16–512 px, default 96. Null when there is none. */
+  thumbnail(path: string, size?: number): Promise<string | null>
+  /** Start a system drag that carries real files, as if dragged from Finder / Explorer. Call it from `dragstart`, after
+   *  `event.preventDefault()`. Several paths make one drag; paths that are gone are left out and returned in `missing`.
+   *  `data`: bytes that have no file yet — Forsion writes temporary files for the drag and deletes them later.
+   *  `released: true` = the user let go before the drag could begin, so nothing was dragged; stay quiet.
+   *  The originals are never moved. The system does not say whether the user dropped them anywhere. */
+  startDrag(what: { paths: readonly string[] } | { data: ReadonlyArray<{ name: string; bytes: Uint8Array }> }): Promise<import('../../../../shared/pluginFiles').DragReply>
+  /** Show it in Finder / Explorer. */
+  reveal(path: string): Promise<boolean>
+}
+
 type HostKeys = typeof import('./hostContext').hostMembers
 type HostGroup<K extends keyof HostKeys> = Readonly<Pick<PluginContext, HostKeys[K][number]>>
 type HostSurface = NonNullable<PluginContext['ui']>
@@ -2846,6 +2941,12 @@ export interface PluginContext {
   /** Small secrets (third-party API keys) kept in this computer's system keychain (2026-11-24+, desktop only;
    *  see {@link PluginSecretsApi}). Absent on web, mobile and older hosts. */
   secrets?: PluginSecretsApi
+  /** What the user copies, writing back, and pasting into the app they were in (2026-12-24+, macOS and Windows desktop;
+   *  see {@link PluginClipboardApi}). Present only when the manifest declares the `clipboard` capability. */
+  clipboard?: PluginClipboardApi
+  /** Files dropped on your view and dragging real files out of it (2026-12-24+, local desktop only; see
+   *  {@link PluginFilesApi}). Absent on web, mobile, the device page and older hosts. */
+  files?: PluginFilesApi
   /** Files shipped inside your own package, loaded only when you need them (2026-12-18+, desktop only;
    *  see {@link PluginAssetsApi}). Absent on older hosts; returns `null` on web, mobile and the device page. */
   assets?: PluginAssetsApi
@@ -2929,8 +3030,9 @@ export interface PluginContext {
    *  person closes the tab. A collapsed panel keeps its stash. No-op without a workbench; absent on older hosts.
    *  A view the Space pins (`"pinned": true` in the recipe) keeps its last instance in that panel.
    *  `{ collapse: true }` (2026-10-18+): when a side panel holds nothing but this view, fold the panel away instead
-   *  (the view waits in the stash and comes back when the person reopens the panel, or on your next `openView`);
-   *  otherwise it closes as usual. Older hosts ignore the option and leave the placeholder. */
+   *  (the view waits in the stash and comes back when the person reopens the panel, or on your next `openView`).
+   *  A panel that was folded until your `openView` unfolded it is folded again, unless the person has moved on to another
+   *  view in it (hosts after 2.15.14). Otherwise it closes as usual. Older hosts ignore the option and leave the placeholder. */
   closeView?(viewId: string, opts?: { collapse?: boolean }): void
   /** Swap this plugin's view `fromViewId` for `toViewId` where it stands (2026-10-02+): open tabs change in place
    *  (same panel and size, the layout is not rebuilt, the active tab stays where it was), a collapsed panel keeps the
@@ -3439,7 +3541,7 @@ export interface PluginContext {
      *  the top, no unread dot), titles stay as given, and no background job (titles, memory) runs on them. Batches
      *  itself; `onProgress` fires per batch. Times are milliseconds. */
     importSessions?(input: import('./tanguSeam').TanguImportSessionsInput): Promise<import('./tanguSeam').TanguImportSessionsResult>
-    /** Open an existing session in a native chat tab. Does not start a run. */
+    /** Open an existing session in a native chat tab, or switch to the main-area tab already showing it. Does not start a run. */
     openSession?(sessionId: string): Promise<void> | void
     activeModel(): import('./tanguSeam').TanguModelInfo | null
     models(): import('./tanguSeam').TanguModelInfo[]
@@ -3477,13 +3579,18 @@ export interface PluginContext {
      *  The engine half lives in `tangu-plugin.json` → `modes` and is what decides tools, rules and memory; this call
      *  only picks how the chat is drawn, from what the host offers: `process` ('inline' | 'folded'), `prose`
      *  (host blocks 'steps' | 'hint' | 'terms' | 'cite'), `composer.placeholder` / `composer.quick` (up to four
-     *  buttons that only put text in the input box; they never send), `surround.head` ({ kind: 'subject', card })
+     *  buttons that only put text in the input box; they never send), `composer.ticket` (`'above'`: video cards waiting to
+     *  be filmed sit above the input box instead of at the end of the chat; `'view'`: the chat leaves them out while your own view
+     *  shows one, and has them at its end again when the view is closed or hidden), `surround.side` ({ view: '<your view id>' }:
+     *  entering a chat of this mode opens that view on the right with `params.sessionId`; once the user closes it, this
+     *  chat no longer opens it by itself; switching to a chat of another mode takes it away again), `surround.head` ({ kind: 'subject', card })
      *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`; the host rewrites the prefix to the id your cards were registered under (a store install uses `market-…`), so writing your package id works and a reference can only reach your own cards.
      *  Every card the declaration names (head, empty and rail cards) is drawn only for that mode: while plugin modes are
      *  off on this computer, or before the host has confirmed they are on, these cards do not appear in any summary rail.
      *  Head and empty cards never appear in a summary rail. Cards you do not name in any mode show as usual.
      *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
-     *  no session handle. Hosts before 2.15.4 do not have this method. */
+     *  no session handle. Hosts before 2.15.4 do not have this method; hosts up to 2.15.14 ignore `composer.ticket`
+     *  and `surround.side`. */
     registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void
     /** Open a new chat in one of your own modes on this computer (2026-12-19+). `modeId` is the short mode id
      *  from your `tangu-plugin.json` (`study`, not `plugin:…/study`); only modes declared by the engine plugin in
@@ -3511,7 +3618,12 @@ export interface PluginContext {
      *  旧宿主没有:`ctx.tangu?.startChat?.(…)`,缺席时插件自己退化(把提示词复制到剪贴板之类)。 */
     /** True when startChat accepts explicit modelId / thinkingLevel from the native Chat Box. */
     chatSelection?: true
-    startChat?(o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel'] }): Promise<import('./tanguSeam').TanguStartChatResult>
+    startChat?(o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel']
+      /** Pictures to attach (2026-12-24+, check `chatImages`): PNG / JPEG / WebP / GIF, up to 8, 20 MB each. They land in the
+       *  input box next to the prompt, which may then be empty. Always a draft: `send` is ignored when there are images. */
+      images?: ReadonlyArray<{ bytes: Uint8Array; name?: string; mime?: string }> }): Promise<import('./tanguSeam').TanguStartChatResult>
+    /** `startChat` takes `images`, and called from a Mini window it opens the draft in the main window. */
+    chatImages?: true
     /** 把一段引用交给**原生侧栏对话**(2026-11-15+):和笔记划线「问 Tangu」同一个面板 —— 挂成输入框上方的引用卡,
      *  揭开右侧栏的对话,不发送、不动草稿。`text` 是引文本身,出处自己拼在末尾(库里的文件写成 `[[路径]]`,可带 `#page=N`)。
      *  回 `true` = 已送达;回 `false` = 这里没有侧栏对话(独立窗 / Mini / 浮窗、没有对话能力的宿主),插件自己退回
@@ -3684,7 +3796,7 @@ export interface PluginContext {
    *  · `ics`:管理 .ics 订阅(和宿主日历设置里「添加订阅 / 导入」同一处,全局、不分库)。`add(url)` 只收 http(s) / webcal
    *    地址,返回订阅 id(同一个地址已订过就返回那一个);拉取在宿主主进程做(订阅地址都不发 CORS 头),回环 / 私网地址
    *    一律被拒,结果看快照里的 `icsSubscriptions[].error`。`importText(name, text)` 导入一份 .ics 文件内容(≤ 8MB、
-   *    得像日历),返回 id 或 null。`rename` / `remove` 返回是否改了;`refresh(id)` 立刻拉一次,成功 true(导入的快照没地址 → false)。 */
+   *    得像日历),返回 id 或 null;内容更新用 `replaceText(id, text)`,别每次导入新的再删旧的(编号一变,颜色和显隐就丢了)。`rename` / `remove` 返回是否改了;`refresh(id)` 立刻拉一次,成功 true(导入的快照没地址 → false)。 */
   calendar?: {
     /** Shared record clipboard and conditional undo/redo (2026-10-21+). Requires calendar capability.
      *  Paths refer to the current vault; copy/clone/reschedule reject a changed date value.
@@ -3701,6 +3813,12 @@ export interface PluginContext {
     ics?: {
       add(url: string): string | null
       importText(name: string, text: string): string | null
+      /** 原地换掉一份导入件的内容(2026-12-24+):编号、名字、颜色、显隐都不变。`id` 必须是 `importText` 加的那种(`url` 为空),
+       *  `text` 的限制同 `importText`;返回是否换了。旧宿主没有,先判再用:`ctx.calendar?.ics?.replaceText?.(…)`。
+       *  EN (2026-12-24+): replace the content of an imported calendar in place. Its id, name, color and visibility stay the same.
+       *  `id` must belong to an imported calendar (empty `url`); `text` has the same limits as in `importText`. Returns whether the
+       *  content was replaced. Absent on older hosts, so check first: `ctx.calendar?.ics?.replaceText?.(…)`. */
+      replaceText?(id: string, text: string): boolean
       rename(id: string, name: string): boolean
       remove(id: string): boolean
       refresh(id: string): Promise<boolean>
@@ -3856,6 +3974,9 @@ export interface PluginContext {
    *  而且只在本机桌面(网页、手机、设备页、旧宿主上是 undefined —— 先判断再用)。里面的东西跟着宿主内部走,
    *  宿主更新时可能改名、改形状或消失,不算破坏性变更。 */
   internals?: PluginInternals
+  /** Video in chats of a mode your own plugin adds (2026-12-24+). See PluginMediaApi. Only on the desktop app with its local
+   *  engine, where plugin modes run; absent elsewhere and on older hosts, so feature-detect: `ctx.media?.…`. */
+  media?: PluginMediaApi
   /** 演示舞台(2026-11-20+,实验):manifest `capabilities` 声明了 `stage`、且在桌面版里才有(先判断再用)。
    *  起一份装着演示库的隔离 Forsion,按步骤操作它、拍全分辨率截图、录视频;不碰用户的笔记库和插件数据。
    *  每个插件第一次 open 时宿主问用户一次。官方商店里声明了 `stage` 的插件要过审核才装。 */
@@ -3872,6 +3993,112 @@ export interface PluginContext {
    *  there (its package id). An adapter (`extends` with two plugins) uses `ctx.bases["<id>"]` for each side; on a
    *  one-plugin add-on `ctx.bases["<id>"]` is `ctx.base`. Same availability as `base`. */
   bases?: AddonBases
+}
+
+/** A picture for the first or last frame: PNG, JPEG or WebP as a data URL, up to 6 MB. */
+export interface PluginVideoFrame { data: string; name?: string }
+export interface PluginVideoParams { model: string; duration: number; ratio: string; resolution: string; count: number; audio: boolean }
+/** What a model can do. Only choices the user can really use are listed. */
+export interface PluginVideoModel {
+  id: string; name: string
+  duration: { min: number; max: number; default: number }
+  ratios: string[]; defaultRatio: string
+  resolutions: string[]; defaultResolution: string
+  maxCount: number; firstFrame: boolean; lastFrame: boolean
+  /** Whether the soundtrack can be turned off. */
+  audio: boolean
+}
+/** One video card. There is no price, payment source or refusal reason in it: the host shows those on the card it draws. */
+export interface PluginVideo {
+  id: string
+  /** The chat the card belongs to. */
+  sessionId: string
+  /** Takes made from one another ("another take", "film the next part") share it: the id of the first card. */
+  groupId: string
+  state: 'draft' | 'shooting' | 'done' | 'failed' | 'dismissed'
+  prompt: string
+  /** With a first frame `ratio` is `adaptive`: the clip takes the picture's shape. */
+  params: PluginVideoParams
+  modelName: string
+  /** `version` changes with the picture. */
+  frames: { first?: { name: string; version: string }; last?: { name: string; version: string } }
+  clips: Array<{
+    index: number
+    state: 'queued' | 'running' | 'saving' | 'ready' | 'failed' | 'cancelled'
+    startedAt?: string
+    /** Once the clip is saved on this computer; `path` is absolute. */
+    file?: { name: string; path: string; bytes: number }
+  }>
+  createdAt: number
+}
+/** One request to draw: everything the agent made with one `generate_image` / `edit_image` call. */
+export interface PluginPictureBatch {
+  /** Stays the same for as long as the chat exists. */
+  id: string
+  createdAt: number
+  /** What was asked for; empty when the chat no longer says. */
+  prompt: string
+  ratio?: string
+  /** Only when a model was named for this request. */
+  model?: string
+  /** Made from an existing picture. */
+  edited: boolean
+  /** `path` is absolute; pictures of a chat without a folder have none. */
+  pictures: Array<{ id: string; name: string; mime: string; path?: string }>
+}
+export interface PluginPictureForm { sessionId: string; references?: PluginVideoFrame[]; onSent?(ask: { prompt: string; ratio: string; count: number }): void }
+/** `hold: true` keeps Film off while you are still putting something on the card, such as a frame that is being uploaded. */
+export interface PluginVideoPlace { sessionId: string; id: string; hold?: boolean }
+/** `ctx.media` (2026-12-24+, hosts after 2.15.14): make video cards, follow them, list finished clips and drawn pictures.
+ *
+ *  **You never film.** Filming spends the user's quota, points or own API key, so it only happens when the user presses
+ *  Film on a card the host draws; clicks made by a script do not count. Creating or changing a card films nothing, and
+ *  there is no call that does. Prices never reach you either; `mountVideo` shows the user what a card would cost.
+ *
+ *  **Only your own mode.** `sessionId` must be a chat in a mode declared by the engine plugin in your package. Any other
+ *  chat, and cards in other chats, are refused with `code: 'not_your_mode'`.
+ *
+ *  Calls reject with an Error that carries a `code`: `not_your_mode`, `not_draft` (already filmed or put aside),
+ *  `bad_frame`, `prompt_too_long`, `no_model`, `ticket_not_found`, `file_missing`, `unavailable` (no local engine),
+ *  `closed` (your plugin was stopped).
+ *
+ *  **You never draw either.** The agent in your mode makes pictures (`generate_image` / `edit_image`). `mountPicture` puts a
+ *  picture form drawn by the host into your view; when the user presses Draw on it, the host sends what the form says to the
+ *  chat as the user's message. As with Film, only a real press counts. */
+export interface PluginMediaApi {
+  /** Models the user can film with right now. */
+  videoModels(): Promise<{ models: PluginVideoModel[]; defaultModelId: string | null }>
+  /** All cards of a chat, oldest first, finished clips included. */
+  listVideos(sessionId: string): Promise<PluginVideo[]>
+  /** Write a card the user can film. Settings you leave out use the model's defaults; values the model cannot do move to
+   *  the nearest one it can, so read `params` of the result. An empty prompt is allowed: the user fills it in. */
+  createVideo(sessionId: string, draft: { prompt?: string; params?: Partial<PluginVideoParams>; firstFrame?: PluginVideoFrame; lastFrame?: PluginVideoFrame }): Promise<PluginVideo>
+  /** Change a card that has not been filmed. What you leave out stays; a frame set to `null` is removed.
+   *  A last frame needs a first frame, so removing the first removes both. */
+  updateVideo(sessionId: string, id: string, patch: { prompt?: string; params?: Partial<PluginVideoParams>; firstFrame?: PluginVideoFrame | null; lastFrame?: PluginVideoFrame | null }): Promise<PluginVideo>
+  /** Put a card that has not been filmed aside. The user can bring it back. */
+  dismissVideo(sessionId: string, id: string): Promise<void>
+  /** The bytes of a finished clip or of a card's first / last frame. */
+  videoFile(id: string, what: { clip: number } | { frame: 'first' | 'last' }): Promise<Blob>
+  /** Calls back with the chat's cards once they are read and again whenever one changes. Returns a function that stops it;
+   *  the host also stops it when your plugin is disabled or reloaded. */
+  subscribeVideos(sessionId: string, cb: (videos: PluginVideo[]) => void): () => void
+  /** Put a card into your own view. The host draws all of it — description, settings, cost, Film, progress, the finished
+   *  clip — and keeps it in step with the same card in the chat. You choose where it goes; give it a container of its own.
+   *  Nothing is drawn for a card that is not in one of your chats.
+   *  `look: 'form'` is for the input area of your own view: no card background, no first-frame thumbnail, no Not now button; the
+   *  description is always editable and saved while typing. If the agent changes the description of the card the user has
+   *  written on, its text is offered next to the user's own. What the user writes is kept while your view is closed or shows another card. Draw the frames yourself (`updateVideo`, `videoFile`). An empty card
+   *  (`createVideo(sessionId, {})`) gives a blank form; until something is written on it, it appears nowhere else. */
+  mountVideo(el: HTMLElement, at: PluginVideoPlace, opts?: { look?: 'card' | 'form' }): { update(at: PluginVideoPlace): void; dispose(): void }
+  /** Pictures the agent drew in a chat, oldest first, one batch per request. */
+  listPictures(sessionId: string): Promise<PluginPictureBatch[]>
+  /** The bytes of one picture (`id` from `listPictures`). Rejects with `file_missing` when the file is gone or was changed. */
+  pictureFile(sessionId: string, id: string): Promise<Blob>
+  /** Put a picture form into your own view: description, model, shape, number and Draw, all drawn by the host. You give it up to
+   *  four reference pictures, which are attached to the message; show them next to the form. `onSent` tells you the message
+   *  went out, also when the form has moved to another chat by then, so tie it to the chat you gave it for; the pictures appear in `listPictures` once the agent has drawn them. */
+  mountPicture(el: HTMLElement, at: PluginPictureForm): { update(at: PluginPictureForm): void; dispose(): void }
 }
 
 /** `ctx.stage`(2026-11-20+)。失败一律 reject 带 `code` 的 Error:`unsupported` / `invalid` / `denied` / `busy` /

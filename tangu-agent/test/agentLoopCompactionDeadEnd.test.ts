@@ -5,6 +5,7 @@
  * 台架把封顶缩到 40k(env TANGU_CONTEXT_WINDOW_TOKENS,模块加载时读,故 hoisted)、模型自报 1M,同一条路径按比例复现。
  * 真内存 SQLite + 真 loop(enqueueRun),fake llm:摘要调用按系统提示识别,其余按脚本回应。
  */
+import { summaryReply } from './summaryReply.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.hoisted(() => { process.env.TANGU_CONTEXT_WINDOW_TOKENS = '40000'; });
@@ -89,10 +90,10 @@ async function settle(runId: string, ms = 15_000): Promise<any> {
     await new Promise((res) => setTimeout(res, 20));
   }
 }
-async function launch(runId: string, message: string): Promise<any> {
+async function launch(runId: string, message: string, extra: Record<string, unknown> = {}): Promise<any> {
   await createRun({
     id: runId, sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `A-${runId}`,
-    input: { message, userMessageId: `U-${runId}`, attachments: [], agentConfig: { compaction: COMPACTION } },
+    input: { message, userMessageId: `U-${runId}`, attachments: [], agentConfig: { compaction: COMPACTION }, ...extra },
   });
   enqueueRun('S', runId);
   return settle(runId);
@@ -126,7 +127,7 @@ describe('压缩死路:摘要被截断不该让 run 报废', () => {
 
   it('摘要只在 6144 上限内写不完:放宽上限重试一次就成功,走正常摘要而不是兜底裁剪', async () => {
     await seedLongHistory();
-    summarize = (max) => (max <= 6_144 ? 'length' : '## Goal\nWIDE-SUMMARY: keep going');
+    summarize = (max) => (max <= 6_144 ? 'length' : summaryReply('WIDE-SUMMARY: keep going'));
     script = [reply('FINAL-ANSWER')];
     const run = await launch('R1', 'CURRENT-ASK');
     expect(run.status).toBe('done');
@@ -147,10 +148,19 @@ describe('压缩死路:摘要被截断不该让 run 报废', () => {
     expect(await statusEvents('R1', (p) => p.warning === 'context_over_budget')).not.toHaveLength(0);
   });
 
+  it('用户原话后面贴着引擎写的尾部现场时,裁剪保的是用户原话,不是那条尾部', async () => {
+    script = [reply('TURN1 ' + 'w'.repeat(92_000), [call('t1')], 20_000), reply('FINAL-ANSWER', [], 43_000)];
+    const run = await launch('R1', 'BIG-ASK ' + 'q'.repeat(76_000), { origin: 'client' });
+    expect(run.status).toBe('done');
+    const starts = (i: number, text: string) => mainCalls()[i].messages.some((m: any) => String(m.content).startsWith(text));
+    expect(starts(0, '[Opening, not written by the user')).toBe(true); // 前提:尾部真的在
+    expect(starts(1, 'BIG-ASK ')).toBe(true);
+  });
+
   it('裁剪过的 run 里后来的摘要成功了:不落持久检查点(否则下个 run 永远跳过被裁掉的行)', async () => {
     await seedLongHistory();
     let n = 0;
-    summarize = () => (++n <= 2 ? 'length' : '## Goal\nLATER-SUMMARY');
+    summarize = () => (++n <= 2 ? 'length' : summaryReply('LATER-SUMMARY'));
     // 第 1 轮:兜底裁剪后回一大段正文 + 工具调用,实测涨回触发线之上 → 第 2 轮前再压一次,这次摘要成功
     script = [reply('TURN1 ' + 'w'.repeat(60_000), [call('t1')], 39_000), reply('FINAL-ANSWER')];
     const run = await launch('R1', 'CURRENT-ASK');

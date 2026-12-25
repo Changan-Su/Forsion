@@ -121,6 +121,8 @@ registerMessages({
   },
   'settings.amadeusPlugins.internalsDesktopOnly': { zh: '内部接口只在桌面端提供，这里不会给它。', en: 'Internal APIs are only provided on desktop, so it does not get them here.' },
   // 插件桌面小窗(2026-11-26):第一次开时问过的答案,在这里看 / 收回
+  'settings.amadeusPlugins.clipboard.allowed': { zh: '你已允许它记录你复制的内容。', en: 'You allowed it to record what you copy.' },
+  'settings.amadeusPlugins.clipboard.unasked': { zh: '它第一次要记录你复制的内容时会先问你。', en: 'It will ask you before it first records what you copy.' },
   'settings.amadeusPlugins.desktopWindow.allowed': { zh: '你已允许它在桌面上显示小窗。', en: 'You allowed it to show windows on your desktop.' },
   'settings.amadeusPlugins.desktopWindow.denied': { zh: '你没有允许它在桌面上显示小窗，它的小窗会留在 Forsion 窗口里。', en: 'You did not allow it to show windows on your desktop; they stay inside the Forsion window.' },
   'settings.amadeusPlugins.desktopWindow.unasked': { zh: '它第一次要在桌面上显示小窗时会先问你。', en: 'It will ask you the first time it wants to show a window on your desktop.' },
@@ -825,6 +827,24 @@ const InternalsDetail: React.FC<{ t: (k: string, vars?: Record<string, string | 
   )
 }
 
+/** 剪贴板的授权(electron/clipboard/service.ts):收回 = 当场停止记录,下次再问。 */
+const ClipboardGrant: React.FC<{ t: (k: string) => string; p: AmadeusPlugin }> = ({ t, p }) => {
+  const bridge = window.tangu?.pluginClipboard
+  const [granted, setGranted] = useState<boolean | null>(null)
+  useEffect(() => {
+    let live = true
+    void bridge?.status(p.id).then((s) => { if (live) setGranted(s?.supported ? s.granted : null) }).catch(() => {})
+    return () => { live = false }
+  }, [bridge, p.id])
+  if (!bridge || granted === null) return null
+  return (
+    <div data-plugin-clipboard={granted ? 'allow' : 'unasked'} style={{ fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-light)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      <span>{t(granted ? 'settings.amadeusPlugins.clipboard.allowed' : 'settings.amadeusPlugins.clipboard.unasked')}</span>
+      {granted && <button className="btn ghost sm" onClick={() => { void bridge.revoke(p.id).then((ok) => { if (ok) setGranted(false) }).catch(() => {}) }}>{t('settings.amadeusPlugins.desktopWindow.revoke')}</button>}
+    </div>
+  )
+}
+
 /** 桌面小窗的授权(2026-11-26):问过的答案 + 收回 / 下次再问。只在有主进程那座桥的桌面端出;收回 = 关掉它所有的小窗、下次再问。 */
 const DesktopWindowGrant: React.FC<{ t: (k: string) => string; p: AmadeusPlugin }> = ({ t, p }) => {
   const bridge = window.tangu?.desktopWindow
@@ -1128,6 +1148,7 @@ const PluginDetail: React.FC<{
       )}
       {p.capabilities?.includes('internals') && <InternalsDetail t={t} p={p} />}
       {p.capabilities?.includes('desktopWindow') && <DesktopWindowGrant t={t} p={p} />}
+      {p.capabilities?.includes('clipboard') && <ClipboardGrant t={t} p={p} />}
       {!!p.network?.length && (
         <div data-plugin-network style={{ fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-light)', overflowWrap: 'anywhere' }}>
           {t('settings.amadeusPlugins.network', { domains: p.network.join(t('common.listSep')) })}

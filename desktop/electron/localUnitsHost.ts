@@ -11,7 +11,7 @@
 import { BrowserWindow, app, dialog, ipcMain, nativeImage, shell, type IpcMainInvokeEvent } from 'electron'
 import { existsSync, unwatchFile, watch, watchFile } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { LocalUnitChannel, LocalUnitOrg, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
+import type { LocalUnitChannel, LocalUnitOrg, LocalUnitsResult, LocalUnitsSnapshot, OrgLockReason, UnitUnread } from '../shared/localUnits'
 import { LOCAL_UNIT_MARKER, LOCAL_UNIT_REGISTRY } from '../shared/localUnits'
 import { defineMainMessages, mt } from './mainI18n'
 import {
@@ -19,6 +19,7 @@ import {
   lookupLocalUnit, quitLocalUnitsForInstall, readLocalUnitMarker, readLocalUnitRegistry, removeLocalUnit, renameLocalUnit, type LocalUnitsContext,
 } from './localUnits'
 import { orgOfUnit, type EnsureOrgUnitResult } from './orgUnits'
+import { ORG_LOCK_PREFIX, orgLockReason } from './orgLock'
 import type { PathGuard } from './pathOverlap'
 import type { UnitSwitch } from './unitSwitch'
 import { iconPngFromDataUrl, type WindowShortcutResult } from './spaceShortcut'
@@ -83,6 +84,10 @@ export interface LocalUnitsHostDeps {
   /** 组织的 Unit 归不归现在登录的账号;不知道 = undefined(照旧列出)。 */
   orgIsMine?: (org: LocalUnitOrg) => boolean | undefined
   backgroundFailed?: (unitId: string) => boolean
+  /** 组织的 Unit 里有几条等着看(unitCompanion.ts);0 = 没有或不知道。 */
+  unread?: (unitId: string) => UnitUnread | 0
+  /** 去云端问一次这个账号在哪些组织里、把结论写好(只有默认那台有)。 */
+  recheckOrgs?: () => Promise<void>
   /** 渲染层来切换了(handOver 的回音)。 */
   onSwitchAsked?: () => void
 }
@@ -93,7 +98,7 @@ export interface LocalUnitsHost {
   /** 这台肯定没在跑。默认那台没有运行记录,问不出来 = false。 */
   stopped(id: string): boolean
   /** 名册里组织的 Unit(标记读得出、对得上的);名册读不出 = null。 */
-  orgUnits(): Array<{ id: string; name: string; org: LocalUnitOrg }> | null
+  orgUnits(): Array<{ id: string; name: string; org: LocalUnitOrg; locked?: OrgLockReason }> | null
   /** 补上登录,收着窗口拉起来。 */
   startInBackground(id: string, onExit: (code: number | null) => void): boolean
   /** 名册没变、但行上的状态变了:重新核对一次。 */
@@ -105,6 +110,7 @@ const deny = { ok: false as const, code: 'io' as const, detail: 'only the main w
 
 export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
   const ctx: LocalUnitsContext = { registryFile: d.registryFile, channel: d.channel, self: d.self, home: d.home, guard: d.guard, text: (k) => mt(`main.localUnits.${k}`) }
+  const lockOf = (unitId: string, org: LocalUnitOrg): OrgLockReason | null => orgLockReason({ registryFile: d.registryFile, unitId, org })
   /** 找不到标记文件(文件夹或标记没了)就读不出归属,从账本补,面板才能给「重新建一份」。 */
   const snapshot = (): LocalUnitsSnapshot => {
     const s = listLocalUnits({ ...ctx, defaultParent: d.defaultParent })
@@ -112,7 +118,10 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
       const org = u.org ?? (u.state === 'missing' ? orgOfUnit(d.registryFile, u.id) : null)
       if (!org) return [u]
       if (!u.current && d.orgIsMine?.(org) === false) return [] // 别的账号的组织:收起来,文件不动;换回那个账号再列出
-      return [{ ...u, org, ...(d.backgroundFailed?.(u.id) ? { backgroundFailed: true as const } : {}) }]
+      const locked = lockOf(u.id, org)
+      if (locked) return [{ ...u, org, locked }]
+      const unread = d.unread?.(u.id)
+      return [{ ...u, org, ...(d.backgroundFailed?.(u.id) ? { backgroundFailed: true as const } : {}), ...(unread ? { unread } : {}) }]
     }) }
   }
 
@@ -149,7 +158,7 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
   }
   const rewatch = (): void => {
     const want = new Set<string>([dirname(d.registryFile)])
-    watchDir(dirname(d.registryFile), [LOCAL_UNIT_REGISTRY])
+    watchDir(dirname(d.registryFile), [LOCAL_UNIT_REGISTRY, ORG_LOCK_PREFIX])
     const read = readLocalUnitRegistry(d.registryFile)
     if (read.state === 'ok') {
       for (const u of read.registry.units) {
@@ -219,10 +228,18 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
       if (d.self?.id === hit.entry.id) return { ok: true }
       refreshLogin(hit.entry.path, hit.marker.org)
       to = hit.entry.id
+      const { org } = hit.marker
+      // 上次说锁着:先问一次,重新加入了就照常切;还锁着就另开它的锁定窗口,这边不动
+      if (lockOf(to, org)) {
+        if (d.recheckOrgs) await Promise.race([d.recheckOrgs().catch(() => {}), new Promise((r) => setTimeout(r, 5_000))])
+        if (lockOf(to, org)) return d.spawnInstance({ unitId: to }) ? { ok: true } : { ok: false, code: 'io', message: mt('main.localUnits.startFailed'), detail: 'spawn failed' }
+      }
     }
     const r = await d.unitSwitch.switchTo(to, look)
     soon()
     if (r.ok) return r
+    const target = to === 'default' ? null : lookupLocalUnit(ctx, to)
+    if (r.reason === 'refused' && target?.ok && target.marker.org && lockOf(to, target.marker.org)) return { ok: true } // 它启动时核对出来锁了:锁定窗口已经说明原因
     if (r.reason === 'busy') return { ok: false, code: 'cancelled' }
     return { ok: false, code: 'io', message: mt(r.reason === 'timeout' ? 'main.localUnits.switchTimeout' : r.reason === 'refused' ? 'main.localUnits.switchRefused' : 'main.localUnits.startFailed'), detail: r.reason }
   })
@@ -309,7 +326,11 @@ export function createLocalUnitsHost(d: LocalUnitsHostDeps): LocalUnitsHost {
     },
     orgUnits() {
       const s = listLocalUnits({ ...ctx, defaultParent: d.defaultParent })
-      return s.registry === 'ok' ? s.units.flatMap((u) => (u.org && (u.state === 'running' || u.state === 'stopped') ? [{ id: u.id, name: u.name, org: u.org }] : [])) : null
+      return s.registry === 'ok' ? s.units.flatMap((u) => {
+        if (!u.org || (u.state !== 'running' && u.state !== 'stopped')) return []
+        const locked = lockOf(u.id, u.org)
+        return [{ id: u.id, name: u.name, org: u.org, ...(locked ? { locked } : {}) }]
+      }) : null
     },
     startInBackground(id, onExit) {
       const hit = lookupLocalUnit(ctx, id)

@@ -63,6 +63,14 @@ export const CHANNEL_MESSAGES = {
   done: { zh: '完成。', en: 'Done.' },
   taskStopped: { zh: '任务已停止。', en: 'The task was stopped.' },
   taskFailed: { zh: '任务失败:{error}', en: 'The task failed: {error}' },
+  taskNotResumed: {
+    zh: 'Tangu 刚才重启过,你之前的任务中断了,没有继续。如果还需要,请再发一次。',
+    en: 'Tangu restarted and your earlier task was interrupted. It was not continued. Send it again if you still need it.',
+  },
+  resultInDesktop: {
+    zh: '任务已完成,但结果没能完整发到这里,请到 Tangu Desktop 里查看。',
+    en: 'The task finished, but the full result could not be delivered here. Open Tangu Desktop to see it.',
+  },
   untitled: { zh: '未命名', en: 'Untitled' },
 
   // ── 审批 / 询问 ──

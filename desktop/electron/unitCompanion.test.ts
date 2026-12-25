@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppNotice } from './unitCompanion'
 import { createOwnerCompanion, createUnitSideCompanion } from './unitCompanion'
 import { unitLinkAddress } from './unitLink'
+import type { OrgUnitEntry } from './orgBackground'
 import type { UnitSwitch } from './unitSwitch'
 
 const A = '11111111-1111-4111-8111-111111111111'
@@ -26,29 +27,42 @@ function face(visible: boolean) {
   }
   return { w, d, posted }
 }
-async function pair(o: { owner: boolean; units: Record<string, boolean> }) {
+async function pair(o: { owner: boolean; units: Record<string, boolean>; roster?: () => OrgUnitEntry[] }) {
   const me = face(o.owner)
   const owner = createOwnerCompanion({
     ...me.d, address: unitLinkAddress(registryFile, tmpdir()), nameOf: (id) => (id === A ? 'Alpha' : 'Beta'),
     checkOrgs,
-    background: { units: () => [], account: () => 'acc', memberOf: () => null, stopped: () => false, spawn: () => true, onChange: () => {} },
+    background: { units: o.roster ?? (() => []), account: () => 'acc', memberOf: () => null, stopped: () => false, spawn: () => true, onChange: () => {} },
   })
   owner.start()
   cleanup.push(() => owner.quitting())
-  const units: Record<string, ReturnType<typeof face> & { c: ReturnType<typeof createUnitSideCompanion>; quit: ReturnType<typeof vi.fn>; hideMain: ReturnType<typeof vi.fn>; dock: ReturnType<typeof vi.fn>; applyLook: ReturnType<typeof vi.fn> }> = {}
+  const units: Record<string, ReturnType<typeof face> & { c: ReturnType<typeof createUnitSideCompanion>; quit: ReturnType<typeof vi.fn>; hideMain: ReturnType<typeof vi.fn>; dock: ReturnType<typeof vi.fn>; applyLook: ReturnType<typeof vi.fn>; recheckOrg: ReturnType<typeof vi.fn> }> = {}
   await new Promise((r) => setTimeout(r, 30))
   for (const [id, visible] of Object.entries(o.units)) {
     const f = face(visible)
-    const quit = vi.fn(), hideMain = vi.fn(() => { f.w.visible = false }), dock = vi.fn(), applyLook = vi.fn()
-    const c = createUnitSideCompanion({ ...f.d, unitId: id, background: !visible, hideMain, dock, quit, applyLook, idle: async () => id === A })
+    const quit = vi.fn(), hideMain = vi.fn(() => { f.w.visible = false }), dock = vi.fn(), applyLook = vi.fn(), recheckOrg = vi.fn()
+    const c = createUnitSideCompanion({ ...f.d, unitId: id, background: !visible, hideMain, dock, quit, applyLook, recheckOrg, idle: async () => id === A })
     c.start()
     c.setBusinessReady(true)
     cleanup.push(() => c.quitting())
-    units[id] = { ...f, c, quit, hideMain, dock, applyLook }
+    units[id] = { ...f, c, quit, hideMain, dock, applyLook, recheckOrg }
   }
   await vi.waitFor(() => expect(owner.businessReady().size).toBe(Object.keys(units).length))
   return { me, owner, units }
 }
+
+it('a locked organization is told to lock itself, in front or hidden; the others keep running', async () => {
+  const org = { id: 'o', accountId: 'acc' }
+  let locked = false
+  const { owner, units } = await pair({ owner: false, units: { [A]: true, [B]: false }, roster: () => [{ id: A, org, ...(locked ? { locked: 'removed' as const } : {}) }, { id: B, org }] })
+  owner.sync()
+  locked = true
+  owner.sync()
+  await vi.waitFor(() => expect(units[A].recheckOrg).toHaveBeenCalledTimes(1))
+  expect(units[A].quit).not.toHaveBeenCalled()
+  expect(units[B].recheckOrg).not.toHaveBeenCalled()
+  expect(units[B].quit).not.toHaveBeenCalled()
+})
 
 describe('notifications', () => {
   it('Personal posts the organization\'s notice under its name; clicking hands the window over and runs the click there', async () => {
@@ -127,7 +141,7 @@ describe('closing and quitting', () => {
   })
   it('without Personal it closes for real and posts its own notices', () => {
     const f = face(true)
-    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), idle: async () => true })
+    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), recheckOrg: vi.fn(), idle: async () => true })
     c.start(); cleanup.push(() => c.quitting())
     expect(c.closing()).toBe(false)
     c.notify({ title: 't', body: '' })
@@ -136,7 +150,7 @@ describe('closing and quitting', () => {
   it('an organization joined while Personal is away is looked up once it is back', async () => {
     checkOrgs.mockClear()
     const f = face(true)
-    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), idle: async () => true })
+    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), recheckOrg: vi.fn(), idle: async () => true })
     c.start(); cleanup.push(() => c.quitting())
     await c.orgsChanged()
     await pair({ owner: true, units: {} })
@@ -174,4 +188,17 @@ describe('language and appearance', () => {
     await vi.waitFor(() => expect(units[B].applyLook).toHaveBeenCalledTimes(1))
     expect(units[A].applyLook).toHaveBeenCalledTimes(1)
   })
+})
+
+it('an organization\'s unread count reaches Personal, follows it down, and goes with its process', async () => {
+  const { owner, units } = await pair({ owner: true, units: { [A]: false, [B]: false } })
+  units[A].c.setUnread(3)
+  units[B].c.setUnread(true)
+  await vi.waitFor(() => expect([owner.unread(A), owner.unread(B)]).toEqual([3, true]))
+  units[A].c.windowChanged() // the window moving does not lose it
+  units[B].c.setUnread(0)
+  await vi.waitFor(() => expect(owner.unread(B)).toBe(0))
+  expect(owner.unread(A)).toBe(3)
+  units[A].c.quitting()
+  await vi.waitFor(() => expect(owner.unread(A)).toBe(0))
 })

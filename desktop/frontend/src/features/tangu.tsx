@@ -26,7 +26,7 @@ import { hasNativeFeature, tanguProbeAvailable } from './runtime'
 import { quoteInChatPanel } from '../views/chat2/chatPanelQuote'
 import { SessionTabIcon } from '../components/SessionIcon'
 import { chatEngineOf } from '../tangu/agentEngine'
-import { engineRailViewType, subscribeEngineHarness, setTanguChatOutline, setTanguChatViews, setTanguDrafts, setTanguInboxTasks, setTanguIntelligentUi, setTanguMuseStarters, setTanguNewChat, setTanguPrefs, setTanguShell, setTanguSidebarModes, type TanguHost } from '../amadeus/plugins/tanguSeam'
+import { engineRailViewType, subscribeEngineHarness, setTanguChatOutline, setTanguChatViews, setTanguDrafts, setTanguInboxTasks, setTanguIntelligentUi, setTanguMuseStarters, setTanguNewChat, setTanguPrefs, setTanguShell, setTanguSidebarModes, type TanguHost, type TanguVideoCards } from '../amadeus/plugins/tanguSeam'
 import { IntelligentUi, NativeDocument } from '../components/IntelligentUi'
 import { inboxTasks } from '../views/chat2/inboxTasks'
 import { dismissStarter, refreshMuseStarters, useMuseStarters } from '../views/chat2/museStarterStore'
@@ -133,6 +133,12 @@ const splitChat = (): void => {
  *  (模型 / agent / startChat),只是没有对话那几块。排在布局恢复与插件宿主之前:视图要先进注册表,
  *  ctx.tangu 的有无在建 plugin context 那一刻定。 */
 import { installMusePreferences } from '../tangu/musePreferences'
+/** ctx.media 用的视频单子状态和卡片。卡片回头会引到插件宿主,所以用到时再装。 */
+async function videoCards(): Promise<TanguVideoCards> {
+  const [{ quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos }, { mountPluginVideo }, { mountPluginPicture }] = await Promise.all([import('../views/chat2/videoTickets'), import('../views/chat2/videoSurface'), import('../views/chat2/PictureForm')])
+  return { quoteTicket, actOnTicket, takeTicket, videosOf, watchVideos, mount: mountPluginVideo, mountPicture: mountPluginPicture }
+}
+
 export function activateTangu(host: TanguHost): void {
   installMusePreferences(host)
   // store 半身先装(不看档案:宿主的连接 / 换号流程也读写会话字段,automation-only 档案同样要)
@@ -150,7 +156,7 @@ export function activateTangu(host: TanguHost): void {
   registerTanguViews()
   if (tanguProbeAvailable()) {
     // 编辑器「问 Tangu」只在注册了 chat-panel 的宿主上给(与 registerTanguViews 同一个谓词)
-    host.installProbe(hasNativeFeature('tangu') ? { askInChat: quoteInChatPanel } : {})
+    host.installProbe(hasNativeFeature('tangu') ? { askInChat: quoteInChatPanel, videoCards } : {})
   }
   registerTanguCommands()
   // 「到时提醒我」的定时器只在主窗跑(installEngine 每个窗口都走一遍;外观预览窗也是 main,带 #preview)

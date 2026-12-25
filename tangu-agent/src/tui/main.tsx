@@ -8,6 +8,7 @@
  *   → printBanner → render(<App/>)（订阅事件总线渲染）。
  * 大脑（记忆/技能/LLM）走云端 brain-api（httpBrain），故需登录或 --cloud-url + --token。
  */
+import '../core/socketTos.js'; // 排在最前,见该文件
 import { render } from 'ink';
 import { createRequire } from 'node:module';
 import { createTanguModule } from '../index.js';

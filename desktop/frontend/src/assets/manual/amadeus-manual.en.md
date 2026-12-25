@@ -83,6 +83,7 @@ A vault can hold these kinds of things, and each one is a real file on disk:
 | Note | `.md` |
 | Base (database) | `.db` |
 | Drawing board | `.excalidraw.md` |
+| Notebook | `.notebook.md`, with its pages beside it in `notebook-name.notebook.fd/` |
 | Dashboard | `.dashboard.md` |
 | Sub-note | a `NoteName.fd/` folder next to the note |
 
@@ -356,6 +357,7 @@ With several rows selected, the right-click menu offers exactly two batch action
 | A folder | Right-click blank space → "New folder"; right-click a folder → "New subfolder" | Default name "New folder" |
 | A database | Right-click blank space or a folder → "New base" | `Untitled database.db` |
 | A drawing board | Sidebar "New whiteboard", right-click, command palette | `Untitled whiteboard.excalidraw.md` |
+| A notebook | Right-click "New notebook", command palette | `Untitled notebook.notebook.md` plus the matching `.fd/` |
 | A dashboard | Right-click → "New dashboard", command palette | `Untitled dashboard.dashboard.md` |
 
 - The sidebar's top strip has exactly two buttons: "New note" and "New whiteboard". Folders, bases and dashboards can only be created from a context menu (or the command palette).
@@ -432,6 +434,7 @@ There is no hidden database in the vault. Everything is a file, told apart by it
 |---|---|
 | `.md` | A note |
 | `.excalidraw.md` (and `.excalidraw`) | A drawing board |
+| `.notebook.md` | A handwriting notebook |
 | `.dashboard.md` | A dashboard |
 | `.db` | A database / note view |
 | `Note.fd/` | That note's sub-note folder (hidden in the tree; its contents hang off the note's row) |
@@ -1639,7 +1642,7 @@ The first column is the title column: it cannot be deleted, retyped, hidden or m
 | 「修改时间」 | Re-stamped whenever the row's content actually changes |
 | 「人员」 | A person's name |
 
-Select and multi-select share one option pool per column; the input at the bottom of the popover, "Press Enter to add an option…", creates a new option on the spot, and a single select also offers "Clear". An option's colour is derived from its name, so the same name is always the same colour.
+Select and multi-select share one option pool per column; the input at the bottom of the popover, "Press Enter to add an option…", creates a new option on the spot, and a single select also offers "Clear". Colours follow the order of the options. To choose one yourself, click the palette icon at the right of an option: red, orange, yellow, green, teal, blue, purple, pink, gray or brown. "Automatic" goes back to the order-based colour.
 
 Attachments: an empty cell shows a paperclip button labelled "Attachment" ("Upload attachments (multiple allowed)"), a filled cell shows a ＋ ("Add another attachment"). Images render as thumbnails, everything else as a filename button that opens in the system app. Each attachment's ✕ is "Remove this attachment (the file stays)" — it drops the reference only, the file stays on disk.
 
@@ -1662,15 +1665,25 @@ A lookup pulls values along a relation:
 
 - "Forward" follows a relation column on this table and reads one column of the linked row.
 - "Reverse" scans the target table for rows pointing back at this row, then aggregates them.
-- There are exactly five aggregates: "First" (the default), "Count", "Sum", "Average", "Join".
+- The aggregate is "First" by default. Click the row under "Aggregate" to change it; the menu lists the ones that suit the target column:
+  - Any column: "Join", "Join unique values", "Count" (cells that are not empty), "Count unique values", "Count empty", "Percent empty", "Percent not empty". On a multi-select column, unique values are counted per tag.
+  - Number columns: "Sum", "Average", "Median", "Min", "Max".
+  - Date columns: "Earliest date", "Latest date". Both ends of a date range take part.
+  - Checkbox columns: "Count checked", "Count unchecked", "Percent checked", "Percent unchecked".
+- Percentages are taken over all linked rows. With no linked rows the cell stays empty.
 - Lookups do not chain — a lookup that targets another lookup column comes out empty. A reverse lookup scans the whole target table per row, so it slows down on big tables.
 - Switch "Purpose" to projection and the column becomes an editable two-way link: it shows the target rows pointing back at this one, the real value still lives only on the target side, and editing here edits that file. This needs the target table to already have a relation column pointing back; otherwise the menu reads "The target table has no Relation column yet (or it is still loading)", and an unfinished setup shows "Needs setup" in the cell.
 
 A formula is a read-only computed column — evaluated, never stored, never written to disk:
 
 - Write the expression in the column menu's "Formula (reference a column as {column name})" section; `Enter` commits, `Shift + Enter` adds a line.
-- Available functions, case-insensitive: `if and or not empty round floor ceil abs min max len lower upper trim contains replace concat number value text today days format`.
-- Operators: `+ - * / %`, `== != > < >= <=`, `&& || !`, and parentheses. `today()` rolls over at local midnight.
+- Available functions, case-insensitive: `if and or not empty round floor ceil abs min max len lower upper trim contains replace concat number value text today days format`, plus `ifs now dateAdd dateSubtract dateBetween year month date day hour minute`.
+- `ifs(condition1, value1, condition2, value2, …, default)` returns the value for the first condition that holds.
+- Shift a date: `dateAdd({start}, 7, "days")`, `dateSubtract({due}, 1, "months")`. Units: `years quarters months weeks days hours minutes`. Adding months from the end of a month lands on that month's last day, so January 31 plus one month is February 28 or 29.
+- Time between dates: `dateBetween({due}, now(), "days")` is due minus now, in whole units; it is negative when due is earlier.
+- `year month date day hour minute` read one part of a date; `day` is the weekday, Monday 1 to Sunday 7.
+- These date functions use the start of a date range, and return nothing when the date is empty.
+- Operators: `+ - * / %`, `== != > < >= <=`, `&& || !`, and parentheses. `today()` rolls over at local midnight, `now()` updates every minute.
 
 ```
 if({is done}, "✓", {unit price} * {item count})
@@ -2500,13 +2513,14 @@ The ☰ menu at the top left of a board holds Excalidraw's own items — export,
 |---|---|---|
 | Paper | "Infinite" or A4 / A5 / B4 / B5, then "Portrait" or "Landscape" | This board |
 | Page layout | "Top to bottom" (default) or "Left to right" | This board |
+| Paper style | "Lined", "Grid", "Dotted", "Cornell" or "Blank" in one click; to set the spacing yourself, use "Grid" below | This board |
 | Grid | Spacing for "Horizontal" and "Vertical" lines, plus an "Opacity" slider | This board |
 | Properties panel | "Standard" or "Compact" | All boards |
 | Toolbar | "Reset to default order" | All boards |
 
-Once a paper is chosen the page edge is drawn, and panning is held to the page strip so you cannot drift far off into empty space.
+Once a paper is chosen the page edge is drawn, and panning is held to the page strip so you cannot drift far off into empty space. Zooming out stops at one whole page; with two fingers you can pinch further and the page comes back when you let go.
 
-Adding pages: move the pointer into the margin past either end of the page strip and a "+ New page" button fades in. A blank page you added by hand can be removed with the "−" button beside it, tooltip "Delete this blank page"; a page with content on it cannot be removed. Pages also grow on their own to cover whatever you have drawn.
+Adding pages: move the pointer into the margin past either end of the page strip and a "+ New page" button fades in; one click adds one page and the view moves to it. On touch screens you can also keep pulling past the last page and let go. A blank page you added by hand can be removed with the "−" button beside it, tooltip "Delete this blank page"; a page with content on it cannot be removed. Pages also grow on their own to cover whatever you have drawn.
 
 Grid: tick "Horizontal" or "Vertical" and set the spacing (20 px by default), then use "Opacity" for how strong the lines look. The slider is greyed out when both sets of lines are off. Lines that would sit too close together at the current zoom are not drawn at all.
 
@@ -2517,6 +2531,18 @@ The "Toolbar" section is hidden while the order is still the factory one — the
 > [!note] "Properties panel" ships set to "Compact", a narrow strip on the left that folds its groups into popovers. Switch to "Standard" for the full properties island.
 
 > [!note] Paper only holds panning. A stroke started on the page can still be dragged past the page edge.
+
+### Handwriting notebooks
+
+A notebook is a stack of pages you turn one at a time, made for writing with a pen. Right-click an empty spot or a folder and choose "New notebook", or search for it in the command palette. Give it a name, pick a paper ("Lined", "Grid", "Dotted", "Cornell" or "Blank") and a size (A4, A5, B5 or "This screen"), then click "Create".
+
+- Turning pages: swipe sideways, press `←` `→` or `PageUp` `PageDown`, scroll to the end of the page, pause and scroll on, or click the arrows beside the page number. Two fingers and writing never turn a page.
+- Adding pages: on the last page click "Add page", or pull it sideways and let go. An empty last page cannot be pulled into another, and the wheel never adds one.
+- Seeing every page: click the page number. It fills the screen on phones and tablets; on a computer it is the "Pages" tab in the right sidebar. Drag to reorder, duplicate, change the paper or delete there; after deleting, click "Undo" in the notice.
+
+The pen, colour and width are shared by the whole notebook. In the file list a notebook is one row with its page count; renaming, moving and deleting take every page along.
+
+> [!note] Each page is a board file inside `notebook-name.notebook.fd/`, and `.notebook.md` keeps their order. Pages that are in the folder but not in that list appear under "Not in the notebook yet" at the end of "Pages", where you can put them back.
 
 ### Putting a board inside a note
 

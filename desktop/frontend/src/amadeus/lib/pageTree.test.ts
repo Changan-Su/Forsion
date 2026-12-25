@@ -21,6 +21,19 @@ describe('mergeFdNotes(Notion 式 .fd 合并)', () => {
     expect(names(root)).toEqual(['folder:Diary.fd', 'folder:Orphan.fd', 'file:diary.md'])
   })
 
+  it('笔记本是一行:页不列出来,文件夹里别的东西照列', () => {
+    const root = mergeFdNotes(buildTree(
+      ['生物.notebook.md', '生物.notebook.fd/a1.excalidraw.md', '生物.notebook.fd/b2.excalidraw.md', '生物.notebook.fd/图.png'], ['生物.notebook.fd'],
+    ))
+    expect(names(root)).toEqual(['file:生物.notebook.md'])
+    expect(names(find(root, '生物.notebook.md')!)).toEqual(['file:图.png'])
+  })
+
+  it('目录文件没了,页文件夹照普通文件夹显示,页还找得到', () => {
+    const root = mergeFdNotes(buildTree(['生物.notebook.fd/a1.excalidraw.md'], ['生物.notebook.fd']))
+    expect(names(find(root, '生物.notebook.fd')!)).toEqual(['file:a1.excalidraw.md'])
+  })
+
   it('.fd 套 .fd 递归合并', () => {
     const root = mergeFdNotes(
       buildTree(['Diary.md', 'Diary.fd/Sub.md', 'Diary.fd/Sub.fd/deep.md'], ['Diary.fd', 'Diary.fd/Sub.fd']),

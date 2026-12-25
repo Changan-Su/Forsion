@@ -29,7 +29,7 @@ registerMessages({
 })
 
 /** 视图参数里认作「这是哪份文件」的键(amadeus-* 视图是库内相对路径,wsfile / 媒体是 path)。 */
-const FILE_KEYS = ['notePath', 'drawingPath', 'dbPath', 'pdfPath', 'imagePath', 'dashPath', 'filePath', 'path'] as const
+const FILE_KEYS = ['notePath', 'drawingPath', 'notebookPath', 'dbPath', 'pdfPath', 'imagePath', 'dashPath', 'filePath', 'path'] as const
 const isAbsPath = (p: string): boolean => /^(?:[a-zA-Z]:[\\/]|[\\/])/.test(p)
 /** 网页引用把 URL 记在条目路径与视图参数里(ChatWikiLink:deskShowFile(url, browser 视图))—— 那不是文件。 */
 const isUrl = (p: string): boolean => /^[a-z][a-z0-9+.-]+:\/\//i.test(p) && !/^file:/i.test(p)

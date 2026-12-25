@@ -1,5 +1,25 @@
 # Forsion changelog
 
+## Unreleased (2026-12-24)
+
+- **Update source** — “Download from” in Settings → About is now “Update source”. The side you pick is where Forsion looks for new versions and downloads them first. Auto, the default, checks both the website and GitHub and tells you as soon as either has a new version. The current version on each side is shown below. If you had already picked GitHub, you are now told as soon as GitHub has a new version. The Android app has the same setting on its About page.
+- **See what is happening right now** — The line for the current step in a chat says more. A file being written shows its name right away, a running command shows one sentence about what it does (open the line to see the command itself), and with GPT models the thinking line shows the current heading.
+- **Genesis 1.0 theme** — The old Genesis theme has been removed. Anyone still on it, phones included, moves to Genesis 2.0 automatically. The Classic palette changes to the Genesis 2.0 palette; colors you picked yourself stay. To get the old colors back, choose Classic under Settings → Appearance.
+- **Notebooks** — A new kind of file for handwriting page by page. Choose New notebook from the New menu in the note list, pick lined, grid, dotted, Cornell or blank paper, and start writing. Swipe sideways to turn pages; keep swiping on the last page and let go to add one. On a computer, scroll past the edge of the page or use the arrow keys. Tap the page number to open Pages, where you can drag to reorder, insert, duplicate, change paper and delete.
+- **Paper on whiteboards** — On phones a paper board opens at page width with the top of the page below the toolbar. New page adds one page per tap and moves you to it. Changing the paper size or orientation keeps everything on its own page, and undo brings back both the paper and the content.
+- **Whiteboard gestures** — In pen mode, two fingers can now zoom the board as well as move it, and the board stays under your fingers. Ink lands where you touch on a board that slid into place.
+
+## 2.15.15 (2026-12-25)
+
+- **First install** — The built-in engine now also starts for people who skip the first-run guide. Until now, anyone who skipped it and signed in later from the bottom left kept seeing “Connect a backend in settings first” and stayed on the classic home; opening the app after updating fixes this. If you saved an external connection under Settings → General → Connection, it stays external. To use the built-in engine instead, click Change there, pick Managed (built-in), then Switch to managed and start.
+
+## 2.15.14 (2026-12-24)
+
+- **Unread in organizations** — When an organization has messages you have not read, a red dot appears on your avatar at the bottom left in Personal, and that organization's row in the account panel shows how many. Both clear once you read them in the organization. The count needs version 0.5.5 of the Business plugin; earlier versions show only the dot.
+- **Media player** — Run “Open media player” from the command palette to play a local audio or video file, or paste a public HTTPS video URL (m3u8, mp4 or webm). You can choose the quality, audio track and subtitles, and use picture in picture. Online videos play only if the website allows it.
+- **External calendars** — With the calendar open in two windows, an .ics subscription added in one is no longer overwritten by the other.
+- **Error box on Mac** — A suddenly dropped network connection no longer opens “A JavaScript error occurred in the main process” (setTypeOfService EINVAL).
+
 ## 2.15.13 (2026-12-24)
 
 - **Organizations** — When you join an organization, Forsion sets up a separate space for it on this computer, already signed in and stored apart from your personal one. Switch between Personal and the organization from the account panel, or open it in its own window. It runs in the background while Forsion is open, so you still get its messages, and quits when Forsion quits. The account panel also adds “Join or create an organization…”.

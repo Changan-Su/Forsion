@@ -7,10 +7,15 @@
 /* The overlay also covers the tab row's native drag region. Its tools must receive clicks. */
 .forsion-image-viewer { position: fixed; inset: 0; z-index: 10000; display: flex; flex-direction: column; color: var(--text); font-family: var(--font-ui, inherit); outline: none; -webkit-app-region: no-drag; }
 :where(.forsion-image-viewer) .iv-back { position: absolute; inset: 0; background: color-mix(in srgb, var(--bg) 96%, transparent); animation: forsion-image-viewer-fade 220ms ease-out; transition: opacity 160ms; }
+/* 通知挂在这一层里(NotificationHost.tsx),一律落在工具条(高 52)下面。!important:base.css 按外壳算位置的那几条
+   (body:has(.mb-shell…))特异性更高,而看图时原生顶栏收起、--nc-top 归零,照它们算会落到状态栏底下。 */
+.forsion-image-viewer > .ntf-wrap, .forsion-image-viewer > .ntf-banner-wrap { top: calc(env(safe-area-inset-top, 0px) + 58px) !important; bottom: auto; }
 .forsion-image-viewer.is-closing .iv-back, .forsion-image-viewer.is-closing .iv-bar, .forsion-image-viewer.is-closing .iv-hint, .forsion-image-viewer.is-closing .iv-arrow { opacity: 0; transition: opacity 160ms; }
 @keyframes forsion-image-viewer-fade { from { opacity: 0; } }
 
 :where(.forsion-image-viewer) .iv-bar { position: relative; z-index: 2; height: 52px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 12px 0 20px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); animation: forsion-image-viewer-fade 220ms ease-out; }
+/* 「更多」菜单开着时盖过通知(--z-menu),不然第一项被压住点不到 */
+.forsion-image-viewer .iv-bar:has(.iv-menu) { z-index: calc(var(--z-menu) + 1); }
 :where(.forsion-image-viewer) .iv-title { min-width: 0; display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
 :where(.forsion-image-viewer) .iv-title b { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; font-size: var(--ui-font-body, 13px); }
 :where(.forsion-image-viewer) .iv-tools { flex: none; display: flex; align-items: center; gap: 2px; }
@@ -45,7 +50,7 @@
 :where(.forsion-image-viewer) .iv-hint { position: absolute; left: 50%; bottom: 12px; z-index: 2; transform: translateX(-50%); padding: 3px 10px; border-radius: var(--radius-pill); background: var(--bg-card); color: var(--text-muted); font-size: var(--ui-font-caption, 11px); white-space: nowrap; pointer-events: none; }
 
 /* 手机 / 窄窗:顶栏只留名字、计数、「更多」和关闭 */
-.forsion-image-viewer.is-compact .iv-bar { padding: 0 6px 0 14px; }
+.forsion-image-viewer.is-compact .iv-bar { padding: 0 6px 0 14px; margin-top: env(safe-area-inset-top, 0px); }
 :where(.forsion-image-viewer) .iv-more { position: relative; }
 :where(.forsion-image-viewer) .iv-menu { position: absolute; max-height: calc(100dvh / var(--uiz, 1) - 68px - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; right: 0; top: calc(100% + 4px); z-index: 3; min-width: 176px; padding: 4px; border-radius: var(--radius-md, 12px); background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow, 0 6px 22px rgb(0 0 0 / .08)); display: flex; flex-direction: column; }
 :where(.forsion-image-viewer) .iv-menu button { flex: none; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 0; border-radius: var(--radius-sm, 8px); background: none; color: var(--text); font-size: var(--ui-font-body, 13px); text-align: left; cursor: pointer; }

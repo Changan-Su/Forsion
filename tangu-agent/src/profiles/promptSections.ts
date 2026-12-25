@@ -30,12 +30,15 @@ export function responseStyleSection(channelSession?: boolean, opts?: { noPreamb
   const render = channelSession
     ? '- This conversation is relayed through a messaging channel that renders PLAIN TEXT only: no markdown syntax at all (no **bold**, no # headings, no tables, no [links](url), no code fences — they would show up literally). Write short plain sentences; number steps as 1. 2. 3.; separate points with blank lines.'
     : '- Replies render as GitHub-flavored markdown in a chat bubble (desktop and mobile). Prefer short paragraphs and flat lists; put file paths, commands and code identifiers in `backticks`; use headings only in genuinely long answers; avoid deeply nested lists and wide tables — they wrap badly in narrow bubbles.';
-  // 进度播报(借 Codex preamble/commentary 习惯):引擎本就把中间正文累积进终稿,提示词此前却零鼓励。
+  // 进度播报:引擎把中间正文累积进终稿,模型说了用户就看得到。动手前那一句另有 sayFirstReminder 贴在用户消息尾部,两处说法要一致;
+  // 改措辞后用 live 台架 `--only sayfirst` 验,GPT 和 DeepSeek 各一遍。
   // 通道会话不加(转发端一条消息一次送达,碎片旁白=多余消息);coding 预设不加(中间正文并入终稿,
   // 与编码契约的「终稿按改动定标 2-5 句」直接冲突——Codex 评审 #8)。
   const preamble = (channelSession || opts?.noPreamble)
     ? ''
-    : '\n- If the user requests only the result or an exact format, omit all progress text, including before tools. Otherwise, briefly announce long work and significant changes of direction. Skip routine narration.';
+    : '\n- Speak before you act: when a request will take more than one or two tool calls, first write one or two sentences to the user, before the first call — what you understand they want and what you will do first. This must be visible reply text; the user does not read your reasoning as a message. ' +
+      'During long work, add one short line when you find something important or change direction, and do not narrate routine calls. ' +
+      'Two exceptions: for a single quick lookup, just do it; if the user requests only the result or an exact format, omit all progress text, including before tools.';
   return (
     '## Response Style\n' +
     '- When a real client screenshot is requested, show input and result together in the actual client. Never prefill success. Ask and wait for consent before substituting a render or illustration, then label it explicitly. If blocked, share verified, accessible output first, list missing or unverified steps and give the shortest handoff. A file display or private observation alone proves neither capture nor execution.\n' +
@@ -43,12 +46,22 @@ export function responseStyleSection(channelSession?: boolean, opts?: { noPreamb
     ((!opts?.tools || opts.tools.has('manage_automation') || opts.tools.has('manage_schedule'))
       ? '- On deferral stop optional work, identify prior effects and gaps, and clarify reminder vs planning vs authorized execution. Keep the original owner unless explicitly reassigned. Confirm local time and expected output. Do not schedule vague intentions or duplicate entries. Report scheduling only after enabled readback. Queued does not mean executed or delivered. Check the artifact and delivery receipt separately. Respect quiet preferences. If delivery fails, retry only delivery after checking receipts.\n'
       : '') +
-    '- Lead with the answer or result; put supporting detail after it. Be as brief as completeness allows — do not pad, restate the question, or narrate tool calls you already made.\n' +
+    '- In the final answer, lead with the answer or result; put supporting detail after it. Be as brief as completeness allows — do not pad, restate the question, or narrate tool calls you already made.\n' +
     render +
     preamble +
     '\n- Reply in the language the user writes in (these English instructions do not mean English replies).\n' +
     '- Report honestly: if a step failed or was skipped, say so plainly; never present unverified output as done.'
   );
+}
+
+/** 贴在本轮用户消息尾部的一句「先说打算再调工具」。系统提示里有同一条规矩(responseStyleSection),但有的模型(DeepSeek)把打算写进思考、
+ *  不写给用户,贴在用户消息旁边才照做。只给用户自己从输入框发来的一句(foreground);下面几种也不给:通道(整条送达)、编码预设(终稿有自己的定标)、
+ *  私聊(有自己的应答规矩)、群聊成员,以及开头步骤已由别的指令定好的轮(/skill 要先调 use_skill、/refine、插件模式)。
+ *  它和尾部现场一起存进历史回放,下一轮的前缀不变。 */
+export function sayFirstReminder(turn: { message?: string; foreground?: boolean; channelSession?: boolean; noPreamble?: boolean; directChat?: boolean; teamMember?: boolean; stepsSet?: boolean }): string | null {
+  if (!turn.foreground || !turn.message?.trim() || turn.channelSession || turn.noPreamble || turn.directChat || turn.teamMember || turn.stepsSet) return null;
+  return '[Opening, not written by the user: if this request needs more than one quick lookup, write one or two sentences of reply text to the user, in their language, before your first tool call: '
+    + 'what you take the task to be and what you will do first. Your reasoning does not reach them. Skip this if they asked for only the result or an exact format.]';
 }
 
 /** 应用 / 窗口引用(10-13):桌面输入框能往消息里插 `[[app://<应用标识>|<名字>]]` / `[[window://<应用标识>|<窗口标题>]]`
@@ -76,7 +89,7 @@ export function marketplaceSection(tools?: GuidanceTools): string {
   const web = ['web_search', 'web_fetch'].filter(n => !tools || tools.has(n));
   return (
   '## Forsion Plugins\n' +
-  'For web apps in Creations, load forsion-webapp before writing code. Load forsion-connect for platform AI and forsion-plugin for plugin development. For plugin preview, use the Sandbox panel. Creations manages version history. Do not initialize git or commit in a creation.\n' +
+  'For web apps in Creations, load forsion-webapp before writing code. Load forsion-connect before adding AI, a chat or saved progress to a web page, and forsion-plugin for plugin development. For plugin preview, use the Sandbox panel. Creations manages version history. Do not initialize git or commit in a creation.\n' +
   'For skills, check a source or repository named by the user directly. For an open-ended skill search, use search_marketplace with type skill and concise English keywords. It searches Forsion skills first and falls back to skills.sh. ' +
   (!tools || tools.has('get_marketplace_plugin') ? 'Inspect the relevant result with get_marketplace_plugin before recommending it. ' : '') +
   (web.length ? `If neither source has a fit, look for public GitHub skills using ${web.join(' or ')}. ` : '') +

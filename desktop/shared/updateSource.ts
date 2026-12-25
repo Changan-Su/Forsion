@@ -1,11 +1,13 @@
 /**
  * 应用更新的「看谁的版本、从哪儿下」(纯函数)。桌面主进程与移动端更新检查共用。
  *
- * 口径(2026-10-19 用户定,方案页 docs/ToBeImproved/更新渠道方案_2026-10-19/):
- *  · **有没有新版只看官网下载页上本平台安装包的版本**(`GET /api/website/config`)。GitHub 只当下载源,
- *    并钉死同一个 tag;官网没答上才退回看 GitHub。
- *  · **下载来源缺省「自动」按地区**:中国大陆先走官网,其他地区(含港澳台)先走 GitHub;地区查不出先走官网。
- *    选中的那边下不动,自动换另一边一次。
+ * 「更新来源」一个设置管到底:选哪边就看哪边的版本、也先从哪边下。
+ *  · **自动**(缺省):官网和 GitHub 两边都看,取较新的;一边没答上按另一边的结果。两边都有这一版时按地区下:
+ *    中国大陆先走官网,其他地区(含港澳台)先走 GitHub,地区查不出先走官网;只有一边有就从那边下。
+ *  · **官网 / GitHub**:只看选中的那边;那边没答上,这一次改看另一边。
+ *  · 下不动时自动换另一边一次,前提是另一边有同一版。
+ *  · 开了测试版:测试版只在 GitHub 上,选「官网」的人也看 GitHub 的测试版。
+ * 「没答上」和「答了但没有」分开算:GitHub 发了版、但没有这台设备能用的安装包 = 答了但没有。
  * 住 desktop/shared/:web 镜像的构建上下文只带 desktop/shared(见 updateVersion.ts 头注)。
  */
 import { isNewer, isPrerelease, parseReleaseVersion } from './updateVersion'
@@ -19,6 +21,34 @@ export type UpdateSource = 'website' | 'github'
 
 export function parseSourcePref(v: unknown): UpdateSourcePref {
   return v === 'website' || v === 'github' ? v : 'auto'
+}
+
+/** 一边的回答:undefined = 没答上(断网 / 超时),null = 答了但没有能用的版本。 */
+export type SideAnswer<T extends { version: string } = { version: string }> = T | null | undefined
+
+/**
+ * 按更新来源定「最新版本」。返回选中那边给的原对象;null = 没有版本可用,undefined = 两边都没答上。
+ * githubPre = GitHub 上最高的测试版,只在开了测试版、又选了「官网」时给:那时 GitHub 的正式版不算数。
+ * 两边同一版时返回官网那份。
+ */
+export function pickLatest<T extends { version: string }>(
+  pref: UpdateSourcePref, sides: { website: SideAnswer<T>; github: SideAnswer<T>; githubPre?: SideAnswer<T> },
+): SideAnswer<T> {
+  const { website, github, githubPre } = sides
+  const newest = (a: SideAnswer<T>, b: SideAnswer<T>): SideAnswer<T> => (a && b ? (isNewer(b.version, a.version) ? b : a) : a || b || (a === null || b === null ? null : undefined))
+  if (pref === 'github') return github !== undefined ? github : website
+  if (pref === 'website') return website !== undefined ? newest(website, githubPre) : github
+  return newest(website, github)
+}
+
+/** 两边现在各是什么版本(关于页那一行、弹窗底栏的小字用):没答上的那边没有这一格,null = 答了但没有。 */
+export interface SourceVersions { website?: string | null; github?: string | null }
+
+/** 官网答了、但还没有这一版(官网以后会有,所以测试版不算:官网不放测试版)。 */
+export function websiteBehind(version: string | undefined, versions: SourceVersions | undefined): boolean {
+  const site = versions?.website
+  if (!version || site === undefined || isPrerelease(version)) return false
+  return site === null || isNewer(version, site)
 }
 
 /** 下载顺序:第一个先试,下不动换第二个。mainland:true 大陆 / false 其他地区 / null 没探出来。 */

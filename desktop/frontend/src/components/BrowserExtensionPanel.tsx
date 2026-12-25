@@ -250,7 +250,7 @@ export function BrowserExtensionPanel({ cfg, managed = true }: { cfg: TanguDeskt
             control={(
               <div className="settings-inline-actions">
                 {updateAvailable && <button type="button" className="btn ghost sm" onClick={() => void freshClipDir()}>{t('settings.browserExt.repair')}</button>}
-                {/* 原生拖出(fs:startDrag):拖进 Chrome / Edge 扩展页即「加载已解压」,只在开发者模式下生效 */}
+                {/* 原生拖出(startHostDrag):拖进 Chrome / Edge 扩展页即「加载已解压」,只在开发者模式下生效 */}
                 <div
                   className="settings-drag-chip"
                   draggable
@@ -258,8 +258,7 @@ export function BrowserExtensionPanel({ cfg, managed = true }: { cfg: TanguDeskt
                   data-testid="browser-extension-drag"
                   onDragStart={(e) => {
                     e.preventDefault()
-                    if (!updateAvailable) window.tangu?.startHostDrag?.(clipCopy.dir)
-                    else void freshClipDir().then((dir) => { if (dir) window.tangu?.startHostDrag?.(dir) }) // 先换成随包版本再拖(按键还按着,原生拖出照样接得上)
+                    window.tangu?.startHostDrag?.(freshClipDir()) // 旧副本先换成随包版本再拖;换的时候松手了就不拖
                   }}
                 >
                   <GripVertical size={14} className="settings-drag-chip-grip" />

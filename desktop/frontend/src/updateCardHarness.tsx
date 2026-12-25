@@ -16,7 +16,7 @@ import type { UpdaterStatusInfo } from './types'
 
 const params = new URLSearchParams(location.search)
 setLocaleGlobal(params.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', params.get('skin') || 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', params.get('skin') || 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
 
 const status: UpdaterStatusInfo = {
   phase: 'downloaded', version: '2.15.3', source: 'website', manualInstall: false,

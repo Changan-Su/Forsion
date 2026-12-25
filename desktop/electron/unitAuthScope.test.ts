@@ -2,7 +2,7 @@
  * 设备页补登录头的范围(unitAuthScope.ts):判定矩阵 + 绑定处理器。
  */
 import { describe, expect, it, vi } from 'vitest'
-import { adoptFromOpenGrant, createUnitFrameScope, createUnitOpenGrants, grantUrlKey, UNIT_OPEN_GRANT_TTL_MS, handleUnitFrameBind, normalizeCloudBase, shouldInjectUnitAuth, unitAllowedPrefixes, urlInPrefixes, type UnitFrameBinding, type UnitFrameBindDeps } from './unitAuthScope'
+import { adoptFromOpenGrant, cloudUnitsFromDirectory, createUnitFrameScope, createUnitOpenGrants, grantUrlKey, UNIT_OPEN_GRANT_TTL_MS, handleUnitFrameBind, normalizeCloudBase, shouldInjectUnitAuth, unitPageHeaders, unitAllowedPrefixes, urlInPrefixes, type UnitFrameBinding, type UnitFrameBindDeps } from './unitAuthScope'
 
 const CLOUD = 'https://api.example.test'
 const A = '3f2a9c1e-7b4d-4e8a-9c21-5d6e7f8a9b0c'
@@ -173,6 +173,69 @@ describe('handleUnitFrameBind', () => {
   })
 })
 
+describe('handleUnitFrameBind × 自己的云端 Unit', () => {
+  const own = 'cccccccc-0000-4000-8000-000000000003'
+  const url = (id: string): string => `https://${id}.unit.example.com/api/units/${id}/proxy/web/`
+  const row = (over: Record<string, unknown> = {}) => ({ id: own, kind: 'personal-island', name: 'Island', icon: null, platform: null, group: null, role: 'owner', roleLabel: null, access: 'write', status: 'asleep', enter: [{ via: 'frame', webUrl: url(own) }], ...over })
+  const reply = (rows: unknown[], personal = 'ok') => ({ status: 200, json: { v: 1, home: { url: null }, sources: { devices: 'ok', orgs: 'ok', public: 'ok', personal }, rows } })
+  const bindWith = async (res: unknown, over: Partial<UnitFrameBindDeps> = {}, id = own) => {
+    const bind = vi.fn()
+    const r = await handleUnitFrameBind(id, {
+      generation: () => 0, trusted: true, fromMain: true, guestAlive: () => true, accountKey: () => ACCT, cloudBase: () => CLOUD,
+      readRoster: async () => ({ ok: true, units: [{ id: A }] }), readCloudUnits: async () => cloudUnitsFromDirectory(res), bind, ...over,
+    })
+    return { r, bind }
+  }
+
+  it('目录里有、进得去 → 按它自己的子域绑,登录头只给这个子域下它自己的路径', async () => {
+    const { r, bind } = await bindWith(reply([row()]))
+    expect(r).toEqual({ ok: true, url: url(own) })
+    const binding = bind.mock.calls[0][0] as UnitFrameBinding
+    expect(binding.ownCloud).toBe(true)
+    const at = (u: string): boolean => shouldInjectUnitAuth({ url: u, binding, accountKey: ACCT, cloudBase: CLOUD, secFetchSite: 'same-origin' })
+    expect(at(`${url(own)}app.js`)).toBe(true)
+    expect(at(url(A).replace(A, own).replace(`/units/${own}`, `/units/${A}`))).toBe(false)
+    expect(at(`https://${own}.unit.example.com/other`)).toBe(false)
+    expect(at(`${CLOUD}/api/units/${own}/proxy/`)).toBe(false)
+  })
+  it('组织、公共、设备的行带着同样的地址也不从这条路进', async () => {
+    const group = { id: 'org-1', title: { zh: '组', en: 'Org' } }
+    for (const over of [{ kind: 'org-island', role: 'admin', group }, { kind: 'public-island', role: 'visitor' }, { kind: 'device' }]) {
+      const { r, bind } = await bindWith(reply([row(over)]))
+      expect(r).toEqual({ ok: false, code: 'not_found' })
+      expect(bind).not.toHaveBeenCalled()
+    }
+  })
+  it('暂停、停用、没给地址 → 不绑;要的不是它 → 不绑', async () => {
+    for (const over of [{ paused: true }, { blocked: 'not-enabled' }, { enter: [] }]) expect((await bindWith(reply([row(over)]))).r).toEqual({ ok: false, code: 'not_found' })
+    expect((await bindWith(reply([row()]), {}, B)).r).toEqual({ ok: false, code: 'not_found' })
+  })
+  it('地址不是它自己的路径 / 就在云端源上 / 不是 https → 不绑', async () => {
+    for (const webUrl of [url(own).replace(`/units/${own}`, `/units/${A}`), `${CLOUD}/api/units/${own}/proxy/web/`, url(own).replace('https:', 'http:')]) {
+      const { r, bind } = await bindWith(reply([row({ enter: [{ via: 'frame', webUrl }] })]))
+      expect(r).toEqual({ ok: false, code: 'not_enterable' })
+      expect(bind).not.toHaveBeenCalled()
+    }
+  })
+  it('目录没读到 = 不知道,不是没有;老服务端 404 = 没有', async () => {
+    for (const res of [null, { status: 0 }, { status: 500, json: {} }, { status: 200, json: null }, { status: 200, json: { units: [] } }, reply([], 'unavailable'), reply([row({ role: '?' })])]) {
+      expect((await bindWith(res)).r).toEqual({ ok: false, code: 'roster_unavailable' })
+    }
+    expect((await bindWith(null, { readCloudUnits: async () => { throw new Error('net') } })).r).toEqual({ ok: false, code: 'roster_unavailable' })
+    expect((await bindWith({ status: 401, json: null })).r).toEqual({ ok: false, code: 'signed_out' })
+    expect((await bindWith({ status: 404, json: {} })).r).toEqual({ ok: false, code: 'not_found' })
+  })
+  it('不是主窗发起 → 目录都不读;读目录期间换了号 → 不绑', async () => {
+    const readCloudUnits = vi.fn()
+    expect((await bindWith(null, { fromMain: false, readCloudUnits })).r).toEqual({ ok: false, code: 'not_found' })
+    expect(readCloudUnits).not.toHaveBeenCalled()
+    let acct = ACCT
+    const { r, bind } = await bindWith(null, { accountKey: () => acct, readCloudUnits: async () => { acct = 'user-2'; return cloudUnitsFromDirectory(reply([row()])) } })
+    expect(r).toEqual({ ok: false, code: 'account_changed' })
+    expect(bind).not.toHaveBeenCalled()
+  })
+})
+
 describe('handleUnitFrameBind × 世代号', () => {
   it('读名册期间绑定表被清(换号握手开始)→ account_changed,不绑定;账号此刻还没变也一样', async () => {
     const scope = createUnitFrameScope()
@@ -216,6 +279,39 @@ describe('createUnitFrameScope', () => {
     expect(at(10, `${CLOUD}/api/units/${A}/proxy/`)).toBe(false)
     s.clear()
     expect(at(9, `${CLOUD}/api/units/${A}/proxy/`)).toBe(false)
+  })
+})
+
+describe('自己的云端 Unit 的网页留在后台', () => {
+  const own: UnitFrameBinding = { ...bound, webUrl: `https://${A}.unit.example.com/api/units/${A}/proxy/web/`, ownCloud: true }
+  it('每条请求带编号;标了后台才带后台头,取消就没了', () => {
+    const s = createUnitFrameScope()
+    s.bind(5, own)
+    const id = s.get(5)!.pageId!
+    expect(id).toMatch(/^[\w-]{8,64}$/)
+    expect(unitPageHeaders(s.get(5))).toEqual({ 'X-Unit-Page': id })
+    expect(s.setBackground(5, true)).toBe(true)
+    expect(unitPageHeaders(s.get(5))).toEqual({ 'X-Unit-Page': id, 'X-Unit-Background': '1' })
+    expect(s.setBackground(5, false)).toBe(true)
+    expect(unitPageHeaders(s.get(5))).toEqual({ 'X-Unit-Page': id })
+  })
+  it('按 webContents 认:同一台的另一张网页、从它开出去的窗口各有编号,不跟着进后台', () => {
+    const s = createUnitFrameScope()
+    s.bind(5, own)
+    s.setBackground(5, true)
+    s.bind(6, own)
+    s.bind(7, s.get(5)!) // 开窗许可交给新窗口的是整份绑定
+    expect(new Set([5, 6, 7].map((n) => s.get(n)!.pageId)).size).toBe(3)
+    for (const n of [6, 7]) expect(unitPageHeaders(s.get(n))).toEqual({ 'X-Unit-Page': s.get(n)!.pageId })
+  })
+  it('别的设备、共享过来的 Unit、没绑定的网页:标不了,一个头都不带', () => {
+    const s = createUnitFrameScope()
+    s.bind(5, bound)
+    s.bind(6, { ...bound, webUrl: own.webUrl })
+    for (const n of [5, 6, 9]) {
+      expect(s.setBackground(n, true)).toBe(false)
+      expect(unitPageHeaders(s.get(n))).toEqual({})
+    }
   })
 })
 

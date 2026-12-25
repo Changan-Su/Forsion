@@ -39,6 +39,12 @@ type Ack = { scripts: number; audit: boolean }
 interface PendingConfirm { id: string; steps: InstallStep[]; found: Record<string, Ack>; first: boolean; sourceId?: string; sourceTitle: string; card: MarketCard }
 
 export const isMarketplaceTool = (event: ToolEvent) => event.name === MARKETPLACE_RECOMMENDATION_TOOL
+/** 推荐卡说的是哪一个条目;`offer` = Agent 自己想到要提的(引擎在工具结果里标出来)。 */
+export function marketplaceOfferOf(result: string | undefined): { id: string; name: string; offer: boolean } | null {
+  const item = marketplaceItemsOf(result)[0]
+  if (!item) return null
+  try { return { id: item.id, name: item.name, offer: JSON.parse(result || '').offer === true } } catch { return null }
+}
 export function openMarketItem(item: { id: string; name: string }, comments = false): void {
   if (window.tangu?.openFloatingPanel) void window.tangu.openFloatingPanel({ id: 'market', title: item.name, builtin: 'market', params: { itemId: item.id, detailTab: comments ? 'comments' : 'overview', nonce: Date.now() } })
   else useApp.getState().openMarket(undefined, { itemId: item.id, detailTab: comments ? 'comments' : 'overview', nonce: Date.now() })
