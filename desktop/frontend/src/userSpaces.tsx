@@ -113,6 +113,10 @@ export function parkOnStartupFallback(): void {
   const off = useSpaceStore.subscribe((s, p) => { if (s.activeSpaceId !== p.activeSpaceId) { off(); asyncStartupSpaceResolved = true } })
 }
 
+/** 用户点名要进某个 Space(iOS 长按图标的快捷方式):本次启动的补定位作废。手机上插件装完会再补一次,不作废就把人拽回
+ *  「启动时进入」那个 Space。 */
+export function dropStartupLanding(): void { asyncStartupSpaceResolved = true }
+
 function specName(spec: SpaceSpec): () => string {
   return () => {
     if (typeof spec.name === 'string') return spec.name
