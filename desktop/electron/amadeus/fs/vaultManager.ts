@@ -393,19 +393,20 @@ export class VaultManager {
   /** Resolve an attachment ref (page-relative path OR bare basename) to an absolute path, vault-clamped. */
   async resolveAttachment(pagePath: string, ref: string): Promise<string | null> {
     const root = this.requireRoot()
+    // Standalone views and CAS rereads pass the resolved path twice. That is a file
+    // identity, not a reference: take it literally, and never fall back to a
+    // same-named file elsewhere, whose path would then become the write target.
+    if (pagePath && pagePath.replace(/\\/g, '/') === ref.replace(/\\/g, '/')) {
+      return this.checkedAttachment(root, path.resolve(root, ref))
+    }
     const r = ref.replace(/^<|>$/g, '').trim()
     // 文件名可含裸 '%'(如 "100% done.png"),decodeURIComponent 会抛 → 原样回退。
     const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
     let abs: string
     const key = bareAttachmentKey(ref)
     if (key === null) {
-      // Standalone views and CAS rereads pass the resolved path twice. This is
-      // an exact vault identity, even when A/A/file also happens to exist.
-      const pageDirAbs = pagePath.replace(/\\/g, '/') === r.replace(/\\/g, '/')
-        ? root : path.resolve(root, path.dirname(pagePath))
-      abs = path.resolve(pageDirAbs, safeDecode(r))
-      // 页相对解析落空 → 回退按 vault 根解析:dbAggregateStore/独立 db 视图传的是完整 vault 相对路径
-      // (pagePath=dbPath 时页相对会双拼目录,子文件夹 .db 曾因此静默 missing)。
+      abs = path.resolve(root, path.dirname(pagePath), safeDecode(r))
+      // 页相对解析落空 → 回退按 vault 根解析:笔记里也会写完整 vault 相对路径。
       try {
         await fs.access(abs)
       } catch {
