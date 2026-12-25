@@ -340,7 +340,7 @@ async function main() {
         for await (const c of req) chunks.push(c)
         const code = Buffer.concat(chunks).toString()
         if (req.url === '/hub') return res.end(JSON.stringify({ relayed: relayed.slice(-40).map((r) => ({ m: r.m, path: r.path, ticket: tickets.has(r.headers['x-forsion-caller']) })), seen: server.engine.seen.runs.length, aborts: server.engine.seen.aborts, rows: [...rows.values()].map((r) => ({ kind: r.kind, name: r.name })) }))
-        if (req.url === '/run') { server.engine.queue.push(JSON.parse(code)); return res.end('queued\n') }
+        if (req.url === '/run') { server.engine.script(JSON.parse(code)); return res.end('queued\n') }
         try { res.end(JSON.stringify(await page(code)) + '\n') } catch (e) { res.end(`ERROR ${e.message}\n`) }
       }).listen(PORT + 100, '127.0.0.1')
       console.log(`serving ${API}; page code: localhost:${PORT + 100}. Ctrl-C to stop.`)
