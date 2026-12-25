@@ -51,8 +51,10 @@ function typesOf(pb) {
 // with delay() alone frontApp() keeps naming the first app it saw, and copies made in an app the user excluded can get
 // through under that name.
 function rest(seconds) {
+  var end = Date.now() + seconds * 1000
   $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(seconds))
-  delay(0.01)
+  var left = (end - Date.now()) / 1000
+  if (left > 0) delay(Math.min(left, seconds)) // a run loop with nothing to listen to returns at once
 }
 // The app in front now, which is up to about half a second after the copy: whoever copies and switches away faster than
 // that is credited to the new app.
