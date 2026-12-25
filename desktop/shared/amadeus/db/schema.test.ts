@@ -247,7 +247,7 @@ describe('db schema', () => {
       ...SAMPLE,
       views: [{
         id: 'vf', name: '下单表单', type: 'form',
-        form: { required: ['c1', 'c7'], defaults: { c7: '进行中', c2: false, c3: ['红'], c6: 0 }, desc: { c1: '写清楚' }, title: '新任务', submitText: '提交任务', after: 'table' },
+        form: { required: ['c1', 'c7'], defaults: { c7: '进行中', c2: false, c3: ['红'], c6: 0 }, desc: { c1: '写清楚' }, title: '新任务', submitText: '提交任务', after: 'table', fields: ['c7', 'c1'], labels: { c1: '做什么?' }, intro: '一句话说清', layout: { c7: 'menu' }, submitterCol: 'c2' },
       }],
     }
     const r = parseDb(serializeDb(db))

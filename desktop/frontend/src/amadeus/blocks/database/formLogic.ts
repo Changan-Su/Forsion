@@ -1,15 +1,9 @@
 /** 表单视图(view.type='form')纯逻辑:字段集 / 空值判定 / 必填校验 / 提交前清洗。
  *  无 React、无 store —— FormBody 只是它的壳,规则改这里并过 formLogic.test.ts。 */
 import type { CellValue, DbColumn, DbView } from '@amadeus-shared/db/schema'
-import { isComputedCol } from './rowLink'
-import { isStamped } from './propertyTypes'
 
-/** 表单字段集 = columns 序 − view.hidden − 计算列(公式/引用,磁盘无值)− 盖章列(自动编号/创建时间,建行即定)。
- *  这是 required/defaults/desc 三张配置表的合法键域:指向域外的键一律被后面三个函数忽略。 */
-export function formFields(columns: DbColumn[], view: Pick<DbView, 'hidden'>): DbColumn[] {
-  const hidden = new Set(view.hidden ?? [])
-  return columns.filter((c) => !hidden.has(c.id) && !isComputedCol(c.type) && !isStamped(c.type))
-}
+/** 表单字段集:required / defaults / desc 三张配置表的合法键域,指向域外的键一律被后面三个函数忽略。 */
+export { formFields } from '@amadeus-shared/db/formView'
 
 /** 「空」= 缺 / null / 空串 / 全空白串 / 空数组 / false(必填勾选 = 必须勾上)。0 不算空。 */
 export function isBlank(v: CellValue | undefined): boolean {
