@@ -27,7 +27,7 @@ import { normalizeHosts, startNetworkProxy } from './networkProxy.js';
 import { guardRemote, RemoteFailure, rememberFiles, remoteFileTools, type RemoteContext } from './remote.js';
 import { bindWorkspaceRun, workspaceRun, type CommandInput, type WorkspaceDomain, type WorkspaceHandle } from './runs.js';
 import { createTask, FINAL, listTasks, readTask, removeTask, saveTask, taskDir, taskId, taskKnown, type TaskRecord } from './taskStore.js';
-import { clip, remoteSentence, say, stepText, visible, withoutPaths, type Locale } from './taskText.js';
+import { clip, listed, MAX_CARD, MAX_CARD_COMMAND, remoteSentence, say, stepText, visible, withoutPaths, type Locale } from './taskText.js';
 
 const MAX_RUNNING = 3;
 /** Queued and running together. */
@@ -490,10 +490,21 @@ export class WorkspaceTasks {
 
   // ── Asking the owner ─────────────────────────────────────────────────────
 
+  /** A command as people see it on a card. They must be able to read all of it, so a longer one is an error and nobody is asked. */
+  private cardCommand(rec: TaskRecord, command: string): string {
+    if (!command) throw new Error('command is required.');
+    const shown = command.length > MAX_CARD_COMMAND ? command : this.clean(rec, visible(command, true));
+    if (shown.length > MAX_CARD_COMMAND) throw new Error(`the command is too long to be shown in full to the people who decide (${shown.length} characters, at most ${MAX_CARD_COMMAND}). Nobody was asked and nothing was run. Split it into shorter commands.`);
+    return shown;
+  }
+  private cardReason(rec: TaskRecord, reason: string): string[] {
+    return reason ? [say(this.host.locale(), 'reason', { x: clip(this.clean(rec, visible(reason)), 300) })] : [];
+  }
   /** One question, one card; its text is already without the paths of this computer. Whatever happens to the task meanwhile, only an explicit approval of this card is a yes. */
   private async ask(l: Live, card: { toolName: string; args: unknown; preview: string; change?: ChannelTaskChange; action?: 'network'; minutes?: number; approvalId?: string }, signal?: AbortSignal): Promise<'approved' | string> {
     const { rec } = l;
     if (l.ending || signal?.aborted) return 'Error: this task has ended.';
+    if (card.preview.length > MAX_CARD) return 'Error: this is too long to be shown in full to the people who decide, so nobody was asked and nothing was done. Make it shorter or split it into parts.';
     const approvalId = card.approvalId ?? randomUUID();
     const wasRunning = rec.state === 'running';
     this.stopClock(l);
@@ -617,12 +628,12 @@ export class WorkspaceTasks {
         runOnline: alive(async (input) => {
           const { minutes } = input;
           if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_MINUTES) return `Error: minutes must be a whole number from 1 to ${MAX_MINUTES}.`;
-          if (!input.command) return 'Error: command is required.';
+          const shown = this.cardCommand(l.rec, input.command);
           const locale = this.host.locale();
           const approvalId = randomUUID();
           const answer = await this.ask(l, {
             approvalId, action: 'network', minutes, toolName: 'workspace_network_run', args: { command: input.command, minutes },
-            preview: this.clean(l.rec, [say(locale, 'cardNetwork', { x: minutes }), visible(input.command, true), input.reason ? say(locale, 'reason', { x: visible(input.reason) }) : ''].filter(Boolean).join('\n')),
+            preview: [say(locale, 'cardNetwork', { x: minutes }), shown, ...this.cardReason(l.rec, input.reason)].join('\n'),
           }, input.signal);
           if (answer !== 'approved') return answer;
           voidTests();
@@ -642,12 +653,12 @@ export class WorkspaceTasks {
   private async runOnline(l: Live, input: CommandInput & { hosts: unknown; reason: string }): Promise<string> {
     const hosts = normalizeHosts(input.hosts);
     if (!hosts?.length) return 'Error: name the exact public hosts, e.g. ["registry.npmjs.org"], without wildcards, addresses or ports.';
-    if (!input.command) return 'Error: command is required.';
     const { rec } = l;
+    const shown = this.cardCommand(rec, input.command);
     const locale = this.host.locale();
     const answer = await this.ask(l, {
       toolName: 'workspace_run_online', args: { command: input.command, hosts },
-      preview: this.clean(rec, [say(locale, 'cardOnline', { x: hosts.join(', ') }), visible(input.command, true), input.reason ? say(locale, 'reason', { x: visible(input.reason) }) : ''].filter(Boolean).join('\n')),
+      preview: [say(locale, 'cardOnline', { x: hosts.join(', ') }), shown, ...this.cardReason(rec, input.reason)].join('\n'),
     }, input.signal);
     if (answer !== 'approved') return answer;
     const proxy = await startNetworkProxy(hosts);
@@ -711,14 +722,14 @@ export class WorkspaceTasks {
         if (!sha) return 'There is nothing to push: the files are the same as at the start.';
         const message = this.clean(rec, await describeCommits(dir, rec.base!, sha, signal));
         const change: ChannelTaskChange = { ...await describeChange(dir, rec.base!, sha, signal), branch: input.branch, tests: await this.testsOf(rec, sha, signal), remote: target.shown, commit: sha, message };
+        const head = [
+          ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardPush', { x: input.branch }), say(locale, 'cardRemote', { x: target.shown }), say(locale, 'cardCommit', { x: sha }),
+          ...message.split('\n').map((line) => `    ${line}`), say(locale, 'cardFiles', { x: change.files, a: change.added, b: change.removed }),
+          ...this.testLines(rec, change.tests),
+        ].join('\n');
         const answer = await this.ask(l, {
           toolName: 'workspace_push', args: { remote: target.shown, branch: input.branch, commit: sha, message }, change,
-          preview: [
-            ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardPush', { x: input.branch }), say(locale, 'cardRemote', { x: target.shown }), say(locale, 'cardCommit', { x: sha }),
-            ...message.split('\n').map((line) => `    ${line}`), say(locale, 'cardFiles', { x: change.files, a: change.added, b: change.removed }),
-            ...this.testLines(rec, change.tests),
-            ...change.names,
-          ].join('\n'),
+          preview: [head, ...listed(locale, change.names, change.files, MAX_CARD - head.length)].join('\n'),
         }, input.signal);
         if (answer !== 'approved') return answer;
         // The approval is for this commit and this address. If either is another one now, it counts for nothing and the owner sees a new card.
@@ -757,12 +768,12 @@ export class WorkspaceTasks {
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const before = await find();
       const rel = path.relative(root, before.full);
+      const head = [...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardDelete', { x: visible(rel) })].join('\n');
+      const reason = this.cardReason(rec, input.reason);
+      const names = listed(locale, before.names.slice(0, 30).map((name) => `    ${name}`), before.names.length, MAX_CARD - head.length - reason.join('').length - 2);
       const answer = await this.ask(l, {
         toolName: 'workspace_delete', args: { path: rel, entries: before.names.length + 1 },
-        preview: this.clean(rec, [
-          ...(round ? [say(locale, 'cardChanged')] : []), say(locale, 'cardDelete', { x: visible(rel) }), ...before.names.slice(0, 30).map((name) => `    ${name}`),
-          before.names.length > 30 ? `    ${say(locale, 'more', { x: before.names.length - 30 })}` : '', input.reason ? say(locale, 'reason', { x: visible(input.reason) }) : '',
-        ].filter(Boolean).join('\n')),
+        preview: this.clean(rec, [head, ...names, ...reason].join('\n')),
       }, input.signal);
       if (answer !== 'approved') return answer;
       const now = await find();

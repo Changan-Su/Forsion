@@ -133,6 +133,21 @@ describe.skipIf(process.platform === 'win32')('work in a remote workspace', () =
     expect(last('a').result!.pushed).toBeUndefined();
     await until('sleep', () => calls.at(-1) === 'one:sleep');
   });
+  it('a command that is too long for a card is an error: no card, no network, nothing runs', async () => {
+    const { far } = await begin('a');
+    const ask = (command: string) => far.runOnline({ command, minutes: 5, reason: '\u200b'.repeat(2000) });
+    for (const command of [`touch ran #${'x'.repeat(4000)}`, `touch ran #${'\u200b'.repeat(600)}`]) await expect(ask(command)).rejects.toThrow('too long to be shown in full');
+    expect(cards).toHaveLength(0);
+    expect(seen.join()).not.toContain('touch ran');
+    const longest = `echo ${'x'.repeat(3995)}`;
+    const p = ask(longest);
+    await until('card', () => cards.length === 1);
+    expect(cards[0].card.preview.split('\n')[1]).toBe(longest);
+    expect(cards[0].card.preview.length).toBeLessThan(8000);
+    cards[0].respond('reject');
+    await p;
+    expect(calls.some((c) => c.includes('open'))).toBe(false);
+  });
   it('asks before a command goes online, and takes the network back with it', async () => {
     const { handle, far } = await begin('a');
     const declined = far.runOnline({ command: 'echo never', minutes: 5, reason: 'to install' });

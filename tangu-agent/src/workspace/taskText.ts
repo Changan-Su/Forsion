@@ -75,7 +75,7 @@ const TEXT = {
   cardRemote: ['远端：{x}', 'Remote: {x}'],
   cardCommit: ['提交：{x}', 'Commit: {x}'],
   cardChanged: ['上一张卡之后内容变了，上一次的批准作废，请重新看', 'This changed after the previous card, so that approval no longer counts. Please check it again'],
-  more: ['还有 {x} 项', '{x} more'],
+  more: ['另有 {x} 个没有列出', '{x} more are not listed'],
   cardOnline: ['联网运行一条命令，只能连 {x}', 'Run one command online, with access to {x} only'],
   cardNetwork: ['在云端工作间联网运行一条命令，最多 {x} 分钟，期间能连公网上的任何地址', 'Run one command online in the cloud workspace, for at most {x} minutes, with access to any public address'],
   noPush: ['云端还不能直接推代码，这次的改动没有推送。', 'Code cannot be pushed from the cloud yet, so these changes were not pushed.'],
@@ -90,6 +90,18 @@ const TEXT = {
 } satisfies Record<string, [zh: string, en: string]>;
 export function say(locale: Locale, key: keyof typeof TEXT, vars: Record<string, string | number> = {}): string {
   return TEXT[key][locale === 'zh' ? 0 : 1].replace(/\{(\w)\}/g, (_m, k: string) => String(vars[k] ?? ''));
+}
+
+/** A channel may store only the first 8000 characters of a card. What does not fit is refused or counted, never cut: people decide on what they can read. */
+export const MAX_CARD = 7999;
+/** A command on a card, as it is shown there. */
+export const MAX_CARD_COMMAND = 4000;
+/** As many lines as fit into `room` characters, and how many of `total` are not among them. */
+export function listed(locale: Locale, lines: string[], total: number, room: number): string[] {
+  const out: string[] = [];
+  let left = room - 60; // the line that counts the rest
+  for (const line of lines) { if ((left -= line.length + 1) < 0) break; out.push(line); }
+  return total > out.length ? [...out, say(locale, 'more', { x: total - out.length })] : out;
 }
 
 /** One line per tool call, built here and not by the model. null = nothing worth a line. */

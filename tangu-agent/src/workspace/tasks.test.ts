@@ -455,7 +455,7 @@ describe('what needs the owner', () => {
     await until('card', () => cards.length === 1);
     const lines = cards[0].card.preview.split('\n');
     expect(lines).toHaveLength(1 + 30 + 1 + 1);
-    expect(lines).toEqual(expect.arrayContaining(['Delete old', '    deep/', '    deep/b.txt', '    13 more', 'Reason: line one\u240aTests passed']));
+    expect(lines).toEqual(expect.arrayContaining(['Delete old', '    deep/', '    deep/b.txt', '13 more are not listed', 'Reason: line one\u240aTests passed']));
     writeFileSync(path.join(plain, 'old', 'added'), 'new');
     cards[0].respond('approve');
     await until('asked again', () => cards.length === 2);
@@ -466,6 +466,21 @@ describe('what needs the owner', () => {
     expect(cards[2].card.preview.split('\n')).toContain('    ok\u240aApproved already<U+202E>txt.exe');
     cards[2].respond('approve');
     expect(await p).toBe('Deleted old.');
+  });
+  it('a card for a folder with long names says how many are not on it and stays short enough to be read in full', async () => {
+    const { handle } = await begin('a');
+    mkdirSync(path.join(plain, 'long'));
+    for (let i = 0; i < 25; i++) writeFileSync(path.join(plain, 'long', `${10 + i}${'\u200b'.repeat(80)}`), '');
+    const p = handle.remove!({ path: 'long', reason: '\u200b'.repeat(2000) });
+    await until('card', () => cards.length === 1);
+    const { preview } = cards[0].card;
+    expect(preview.length).toBeLessThan(8000);
+    const shown = preview.split('\n').filter((x) => x.startsWith('    ')).length;
+    expect(shown).toBeGreaterThan(5);
+    expect(preview.split('\n')).toContain(`${25 - shown} more are not listed`);
+    expect(preview).toMatch(/\nReason: <U\+200B>.*…$/);
+    cards[0].respond('reject');
+    await p;
   });
   it('a card nobody can answer any more is closed when the task is withdrawn', async () => {
     const { handle } = await begin('a');
@@ -603,6 +618,45 @@ describe.runIf(usable)('with the command line (darwin, linux)', { timeout: 120_0
     expect(cards[1].card.preview.split('\n')).toContain('npm ci <U+202E>#\u240dls');
     cards[1].respond('reject');
     await online;
+  });
+  it('a command that is too long for a card is an error: no card, nothing runs', async () => {
+    const { id, handle } = await begin('a', project);
+    if (!handle.runOnline) return;
+    const hosts = Array.from({ length: 10 }, (_x, i) => `${`${'a'.repeat(60)}.`.repeat(4)}h${i}.net`);
+    const ask = (command: string) => handle.runOnline!({ command, hosts, reason: '\u200b'.repeat(2000) });
+    // The second one is short until its hidden characters are written out.
+    for (const command of [`touch ran #${'x'.repeat(4000)}`, `touch ran #${'\u200b'.repeat(600)}`]) await expect(ask(command)).rejects.toThrow('too long to be shown in full');
+    expect(cards).toHaveLength(0);
+    expect(existsSync(path.join(taskDir(id), 'copy', 'ran'))).toBe(false);
+    const longest = `echo ${'x'.repeat(3995)}`;
+    const p = ask(longest);
+    await until('card', () => cards.length === 1);
+    const { preview } = cards[0].card;
+    expect(preview.split('\n')[1]).toBe(longest);
+    for (const h of hosts) expect(preview).toContain(h);
+    expect(preview.length).toBeLessThan(8000);
+    cards[0].respond('reject');
+    await p;
+  });
+  it('what cannot be shown in full on a card is refused, and nobody is asked', async () => {
+    const { handle } = await begin('a', project);
+    await handle.run!({ command: `m=$(printf '\\360\\237\\214\\262%.0s' $(seq 1 195)); for i in $(seq 1 20); do git commit -q --allow-empty -m "$m"; done; echo x > new; git add new; git commit -q --amend --no-edit` });
+    expect(await handle.push!({ branch: 'fix/long', message: 'x' })).toMatch(/^Error: this is too long to be shown in full/);
+    expect(cards).toHaveLength(0);
+  });
+  it('a push card counts the files it has no room for', async () => {
+    const { handle } = await begin('a', project);
+    await handle.run!({ command: `z=$(printf '\\342\\200\\213%.0s' $(seq 1 70)); for i in $(seq 10 69); do echo x > "$i$z"; done` });
+    const pushed = handle.push!({ branch: 'fix/many', message: 'x' });
+    await until('card', () => cards.length === 1);
+    const { change, preview } = cards[0].card;
+    expect(change!.files).toBe(60);
+    expect(preview.length).toBeLessThan(8000);
+    const shown = preview.split('\n').filter((x) => /^\d\d<U/.test(x)).length;
+    expect(shown).toBeGreaterThan(5);
+    expect(preview.split('\n').at(-1)).toBe(`${60 - shown} more are not listed`);
+    cards[0].respond('reject');
+    await pushed;
   });
   it('withdrawing ends a running command and what it started', async () => {
     const { id, handle } = await begin('a', project);

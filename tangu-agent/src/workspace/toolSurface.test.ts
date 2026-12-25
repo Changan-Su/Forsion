@@ -81,6 +81,30 @@ describe('tools a workspace run sees', () => {
   });
 });
 
+describe('arguments that are too long', () => {
+  it('are an error and are not cut: a part of a command or a path is another one', async () => {
+    const got: unknown[] = [];
+    const take = async (x: unknown) => { got.push(x); return 'taken'; };
+    const at = (over: Partial<WorkspaceDomain>): ToolContext => {
+      const work = domain(over);
+      const ctx = context(work);
+      bindWorkspaceRun('run-1', { domain: work, handle: { start: take, run: take, runOnline: take, push: take, remove: take, changes: take, remote: { runOnline: take, read: take, write: take, handOver: take } } as any });
+      return ctx;
+    };
+    const long = 'x'.repeat(20_001);
+    const plainFolder = { git: false, root: plain }; const far = { root: '', git: false, remote: '/work' };
+    for (const [over, name, args] of [
+      [{}, 'workspace_run', { command: long }], [{}, 'workspace_run_online', { command: long.slice(0, 4001), hosts: ['example.org'], reason: 'r' }], [{}, 'workspace_push', { branch: 'b'.repeat(101), message: 'm' }],
+      [plainFolder, 'workspace_delete', { path: long, reason: 'r' }], [far, 'workspace_network_run', { command: long.slice(0, 4001), minutes: 1, reason: 'r' }],
+      [far, 'workspace_read', { path: long }], [far, 'workspace_write', { path: long, content: '' }], [far, 'workspace_hand_over', { paths: ['a', long] }],
+      [{ role: 'offer', root: '' }, 'start_workspace_task', { title: 't', brief: long }],
+    ] as Array<[Partial<WorkspaceDomain>, string, object]>) expect(await call(at(over), name, args), name).toMatch(/^Error: the .* is too long/);
+    expect(got).toEqual([]);
+    expect(await call(at({}), 'workspace_run', { command: long.slice(1) })).toBe('taken');
+    expect(got).toMatchObject([{ command: long.slice(1) }]);
+  });
+});
+
 describe('work on another computer', () => {
   const far = (over: Partial<WorkspaceDomain> = {}) => domain({ root: '', git: false, remote: '/work', ...over });
   const LOCAL = ['read_file', 'list_dir', 'glob_files', 'search_files', 'write_file', 'edit_file', 'multi_edit', 'apply_patch', 'view_image', 'read_document', 'move_path', 'copy_path', 'delete_path', 'use_skill', 'channel_send_file', 'run_bash'];
