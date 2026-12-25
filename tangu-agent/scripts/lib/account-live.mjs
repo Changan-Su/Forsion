@@ -25,7 +25,7 @@ const MARKET = [
   { id: 'better-pdf', name: 'Better PDF', type: 'plugin', source: 'zip', author: 'Forsion', installSlug: 'better-pdf', latestVersion: '1.2.0', summary: '读 PDF 时划线、摘录，一键存进笔记。', description: 'Highlight PDFs and clip passages into notes.', tags: ['pdf', 'notes'] },
 ];
 
-export async function startFakeCloud(token, { connect } = {}) {
+export async function startFakeCloud(token, { connect, market = MARKET } = {}) {
   const seen = [];
   const apps = new Map(); // Forsion Connect(webpublish 场景):slug → 发布体;形状照 server microserver/connect 的响应
   const connectList = {}; // extra top-level fields of the list response (webpublishcheck: pageStorage)
@@ -52,8 +52,8 @@ export async function startFakeCloud(token, { connect } = {}) {
       const key = `${req.method} ${path}`;
       // 台架自查用:前置收到过几次「发布」(含被拒的)—— 真机那段判「批准前一个字节都没发」看这个
       if (key === 'GET /__harness/connect-posts') return send(200, { n: seen.filter((r) => r.method === 'POST' && r.path === '/api/connect/apps').length });
-      if (key === 'GET /api/market/items') return send(200, { items: MARKET });
-      if (req.method === 'GET' && path.startsWith('/api/market/items/')) { const hit = MARKET.find((i) => i.id === decodeURIComponent(path.slice('/api/market/items/'.length))); return hit ? send(200, hit) : send(404, { detail: 'not found' }); }
+      if (key === 'GET /api/market/items') return send(200, { items: market });
+      if (req.method === 'GET' && path.startsWith('/api/market/items/')) { const hit = market.find((i) => i.id === decodeURIComponent(path.slice('/api/market/items/'.length))); return hit ? send(200, hit) : send(404, { detail: 'not found' }); }
       if (key === 'POST /api/wellness/agent/summary') return send(200, {
         provider: 'xiaomi', days: [{ date: '2025-03-30', steps: 7283, sleepMinutes: null, workouts: 0, workoutSeconds: 0 }],
       });

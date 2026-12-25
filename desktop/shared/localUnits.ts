@@ -70,6 +70,10 @@ export interface LocalUnitRegistry {
  */
 export type LocalUnitState = 'running' | 'stopped' | 'missing' | 'mismatch'
 
+/** 组织的 Unit 为什么打不开(electron/orgLock.ts):removed = 云端说这个账号不在组织里了;unverified = 连续 14 天没核对成功;
+ *  unreadable = 上次的核对结果读不出,要联网核对一次。 */
+export type OrgLockReason = 'removed' | 'unverified' | 'unreadable'
+
 export type UnitUnread = number | true
 /** 别的进程或页面报来的未读;不认识的都当没有。 */
 export const parseUnitUnread = (raw: unknown): UnitUnread | 0 =>
@@ -88,6 +92,8 @@ export interface LocalUnitRow {
   org?: LocalUnitOrg
   /** 组织的 Unit 试了几次都没能在后台跑起来(只有默认那台知道)。 */
   backgroundFailed?: true
+  /** 组织的 Unit 锁着:点它只会打开锁定窗口。 */
+  locked?: OrgLockReason
   /** 组织的 Unit 里等着用户看的条数;true = 有,但不知道几条。没有 / 它没连着 = 不带(只有默认那台知道)。 */
   unread?: UnitUnread
   /** 这一行就是当前这个进程自己。 */

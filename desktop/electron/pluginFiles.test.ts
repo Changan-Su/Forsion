@@ -81,6 +81,14 @@ describe('dragging out', () => {
     expect(drags.begin(w as never, second.ready)).toMatchObject({ started: 0 })
     expect(w.startDrag).toHaveBeenCalledTimes(1)
   })
+  it("Forsion's own rows ask for the file type's icon, plugins get a picture of the contents", async () => {
+    const icon = vi.fn(async () => ({}))
+    const { w, drags } = setup(icon)
+    await drags.prepare(w as never, { paths: ['/a'], icon: 'type' })
+    expect(icon).toHaveBeenLastCalledWith('/a', true)
+    await drags.prepare(w as never, { paths: ['/a'] })
+    expect(icon).toHaveBeenLastCalledWith('/a', false)
+  })
   it('says so when nothing is left to drag', async () => {
     const { w, drags } = setup()
     expect(await drags.prepare(w as never, { paths: ['/gone', 'rel'] })).toEqual({ ready: null, missing: ['/gone', 'rel'] })
