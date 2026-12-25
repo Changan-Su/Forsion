@@ -47,6 +47,17 @@ export function withFields(columns: DbColumn[], view: DbView, fields: string[]):
   const hidden = [...(view.hidden ?? []).filter((id) => !own.has(id)), ...columns.filter((c) => own.has(c.id) && !fields.includes(c.id)).map((c) => c.id)]
   return { ...view, hidden, form: { ...view.form, fields } }
 }
+/** 表里加了列:没进题目清单的,在各张表单里都藏起来。老表单按 hidden 推题目,不藏就会自己跑进去。 */
+export function keepNewColumnsOut(before: DbFile, after: DbFile): DbFile {
+  if (after.columns === before.columns) return after
+  const had = new Set(before.columns.map((c) => c.id))
+  const added = after.columns.filter((c) => !had.has(c.id)).map((c) => c.id)
+  if (!added.length || !after.views?.some((v) => v.type === 'form')) return after
+  return { ...after, views: after.views.map((v) => {
+    const hide = v.type === 'form' ? added.filter((id) => !v.form?.fields?.includes(id) && !v.hidden?.includes(id)) : []
+    return hide.length ? { ...v, hidden: [...(v.hidden ?? []), ...hide] } : v
+  }) }
+}
 /** 改这张问卷之前先把题目清单写死。 */
 export const pinFields = (columns: DbColumn[], view: DbView, keep?: FormKeep | null): DbView => {
   const v = withKeep(view, keep)

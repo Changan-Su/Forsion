@@ -11,6 +11,7 @@ import { orderColumns } from './viewCols'
 import { applyFilters, applySorts, FILTER_OPS } from './viewQuery'
 import { groupValueKey, rowGroupValues, GROUP_TYPES } from './groupRows'
 import { fileRefs } from './fileCell'
+import { publicForm } from './formView'
 import { coerceForDisplay, sortsOf, viewsOf, resolveViewSelector, type CellValue, type ColumnType, type DbColumn, type DbFile, type DbRow, type DbView } from './schema'
 
 const PRIMITIVE = new Set<string>(['text', 'number', 'checkbox', 'date', 'select', 'multiselect', 'url', 'page'])
@@ -222,6 +223,7 @@ export function projectView(db: DbFile, view: DbView, ownPath: string, now: Date
 /** 决定「谁看得到什么」的那几项配置的指纹。发布时客户端带上自己看到的,和云端那份对不上就先不发:
  *  刚藏的列、刚加的筛选还没同步上去时,云端会按旧配置公开。只取两边都认识的字段,键的顺序不影响结果。 */
 export function viewGuard(db: DbFile, view: DbView): string {
+  if (view.type === 'form') return `form-${publicForm(db, view).rev}` // 问卷公开的只有题目
   const text = JSON.stringify([
     view.type, [...(view.hidden ?? [])].sort(), (view.filters ?? []).map((f) => [f.colId, f.op, f.value ?? null]), view.filterMode ?? '',
     view.groupBy ?? '', [...(view.groupHidden ?? [])].sort(), db.columns.map((c) => [c.id, c.type]),

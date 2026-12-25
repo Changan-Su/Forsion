@@ -295,6 +295,10 @@ if (collabPresent) contextBridge.exposeInMainWorld('amadeusCollab', {
   viewPublishes: (path: string) => collabCall('viewPublishes', path),
   publishView: (path: string, viewId: string, guard?: string) => collabCall('publishView', path, viewId, guard),
   revokeViewPublish: (token: string, vaultId?: string) => collabCall('revokeViewPublish', token, vaultId),
+  updateViewPublish: (token: string, patch: Record<string, unknown>, vaultId?: string) => collabCall('updateViewPublish', token, patch, vaultId),
+  pendingResponses: () => collabCall('pendingResponses'),
+  claimResponses: (path: string, device: string) => collabCall('claimResponses', path, device),
+  ackResponses: (ids: string[]) => collabCall('ackResponses', ids),
   heartbeat: (page: string | null) => {
     void collabCall('heartbeat', page)
     if (!hbTimer) hbTimer = setInterval(() => void collabCall('heartbeat', page), 30_000)

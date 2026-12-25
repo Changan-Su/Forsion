@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseDb, serializeDb, type DbFile, type DbView } from './schema'
-import { checkAnswer, checkAnswers, ensureFormColumns, formFields, mergeResponses, pinFields, publicForm, withKeep, type FormResponse } from './formView'
+import { checkAnswer, checkAnswers, ensureFormColumns, formFields, keepNewColumnsOut, mergeResponses, pinFields, publicForm, withKeep, type FormResponse } from './formView'
+import { viewGuard } from './publishView'
 import { isStamped } from '../../../frontend/src/amadeus/blocks/database/propertyTypes'
 import { isFillable } from './formView'
 
@@ -49,6 +50,19 @@ it('公开的问卷:没放进来的列、已有的行、关联列都不出去', 
   ])
 })
 
+describe('新加的列', () => {
+  it('不自动进任何一张表单,老表单也一样;放进清单的照旧', () => {
+    const old = { ...base(), views: [{ id: 'all', name: '全部', type: 'table' }, { id: 'old', name: '老表单', type: 'form' }, { id: 'f', name: '问卷', type: 'form', form: { fields: ['name', 'new2'] } }] } as DbFile
+    const next = keepNewColumnsOut(old, { ...old, columns: [...old.columns, { id: 'new1', name: '新', type: 'text' }, { id: 'new2', name: '新题', type: 'text' }] })
+    expect(next.views!.map((v) => v.hidden ?? [])).toEqual([[], ['new1', 'new2'], ['new1']])
+    expect(keepNewColumnsOut(old, { ...old, name: '改名' }).views).toBe(old.views)
+  })
+  it('发布问卷的指纹只看题目:补了提交时间列不算变', () => {
+    const d = base(), v = pinFields(d.columns, form(d))
+    const more = ensureFormColumns({ ...d, views: d.views!.map((x) => (x.id === 'f' ? v : x)) }, 'f', names)
+    expect(viewGuard(more, more.views!.find((x) => x.id === 'f')!)).toBe(viewGuard(d, v))
+  })
+})
 describe('答案校验', () => {
   it('类型、选项、长度、网址协议', () => {
     expect(checkAnswer({ type: 'select', options: ['上午'] }, '晚上')).toEqual({ problem: 'option' })

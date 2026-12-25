@@ -105,8 +105,10 @@ export function localPathFor(
 ): string | null {
   if (kind === 'shared') return null
   if (!window.amadeusSync || kind === 'online' || kind === 'legacy-mirror') return cloudPath
-  const prefix = `${vaults.find((v) => v.vaultRoot === vaultRoot)?.cloudName}/`
-  return cloudPath.startsWith(prefix) ? cloudPath.slice(prefix.length) : null
+  const rec = vaults.find((v) => v.vaultRoot === vaultRoot)
+  if (!rec || !cloudPath.startsWith(`${rec.cloudName}/`)) return null
+  const path = cloudPath.slice(rec.cloudName.length + 1)
+  return coversPath(rec.entries, rec.exclude, path) ? path : null
 }
 
 /** path 是否落在某条排除项的子树里(开启弹窗据此把上次剔除的子页面显示成未勾选,而不是一律全勾)。 */

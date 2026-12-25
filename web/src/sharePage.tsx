@@ -5,7 +5,8 @@
  * ⚠️ ②必须先于③:shareViewer 的 import 图会拉到 amadeus/api.ts(模块级抓 window.amadeus)与 dbStore(模块级订阅事件),
  *    抓到 undefined 之后再往 window 上补就晚了(与 web/src/main.tsx 主线「先装桥再 import('@/main')」同一条纪律)。
  */
-import { getApiBase } from './webShim'
+import { captureTokenFromUrl, getApiBase, getToken, requireLoginForPage } from './webShim'
+import type { ShareFormAccount } from './shareFormPage'
 import { installShareBridge, type ShareTree } from './amadeus/shareBridge'
 import { registerMessages, translate } from '@/i18n'
 
@@ -28,7 +29,7 @@ function showMessage(text: string): void {
   el.appendChild(d)
 }
 
-async function boot(token: string, api = getApiBase()): Promise<void> {
+async function boot(token: string, api = getApiBase(), account?: () => Promise<ShareFormAccount | null>): Promise<void> {
   const base = `${api}/amadeus/public/shares/${encodeURIComponent(token)}`
   let meta: ShareMeta
   try {
@@ -40,6 +41,15 @@ async function boot(token: string, api = getApiBase()): Promise<void> {
     meta = (await r.json()) as ShareMeta
   } catch {
     showMessage(translate('sharepage.loadFailed'))
+    return
+  }
+  // 这两种页面不启动主应用,开屏只会盖住内容
+  if (meta.mode === 'view') document.getElementById('tangu-splash')?.remove()
+  if (meta.mode === 'view' && meta.kind === 'form') {
+    // 要登录的问卷登录完会带着 ?token= 回到这一页
+    if (!account && !(await captureTokenFromUrl())) return
+    const m = await import('./shareFormPage')
+    m.mountShareFormPage({ token, base, account: account ?? (async () => ({ getToken, request: (url, init) => fetch(url, init), signIn: () => void requireLoginForPage() })) })
     return
   }
   if (meta.mode === 'view') {
@@ -66,8 +76,8 @@ async function boot(token: string, api = getApiBase()): Promise<void> {
   m.mountShareViewer({ token, base, meta, tree, onCurrentChange: (p) => { shared.current = p } })
 }
 
-export function mountSharePage(token: string, options?: { apiBase: string }): void {
-  boot(token, options?.apiBase).catch((e) => {
+export function mountSharePage(token: string, options?: { apiBase: string; account?: () => Promise<ShareFormAccount | null> }): void {
+  boot(token, options?.apiBase, options?.account).catch((e) => {
     console.error('[share] boot failed:', e)
     showMessage(translate('sharepage.loadFailed'))
   })

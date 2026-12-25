@@ -1,0 +1,40 @@
+/* 问卷里一道题的填写控件(FormControl.tsx)。编辑页和公开的填写页同一套,尺寸由外面给的 --fq-pad / --fq-text 决定。 */
+.fq-input {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: calc(1.5em + var(--fq-pad, 7px) * 2);
+  padding: var(--fq-pad, 7px) 12px; border: 0; border-radius: var(--radius-md); outline: none;
+  background: var(--overlay-light); color: var(--text); font: inherit; font-size: var(--fq-text, var(--ui-font-body)); line-height: 1.5;
+  transition: background-color var(--duration-fast), box-shadow var(--duration-fast);
+}
+textarea.fq-input { display: block; resize: none; field-sizing: content; max-height: 16em; }
+.fq-input::placeholder, .fq-input[data-empty] { color: var(--text-muted); }
+.fq-input:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-line); }
+.fq-input:disabled { opacity: 1; -webkit-text-fill-color: currentColor; }
+
+.fq-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(132px, 100%), 1fr)); gap: 6px; }
+.fq-tiles[data-menu] { grid-template-columns: 1fr; max-height: 240px; overflow-y: auto; }
+.fq-tile {
+  display: flex; align-items: center; gap: 9px; min-width: 0; padding: var(--fq-pad, 7px) 12px; border-radius: var(--radius-md); position: relative;
+  background: var(--overlay-light); color: var(--text); font-size: var(--fq-text, var(--ui-font-body)); line-height: 1.5; cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-surface);
+}
+.fq-tile > span { min-width: 0; overflow-wrap: anywhere; }
+.fq-tile > input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.fq-tile:has(> input:disabled) { cursor: inherit; }
+.fq-tile[data-on] { background: var(--accent-wash); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.fq-tile:has(> input:focus-visible) { box-shadow: inset 0 0 0 1px var(--accent-line); }
+.fq-check { width: fit-content; min-width: 132px; box-sizing: border-box; }
+.fq-mark {
+  flex: none; box-sizing: border-box; width: 15px; height: 15px; border: 1.5px solid var(--text-muted); border-radius: 50%; display: grid; place-items: center;
+  transition: background-color var(--duration-fast) var(--ease-surface), border-color var(--duration-fast) var(--ease-surface);
+}
+.fq-mark[data-multi] { border-radius: var(--radius-xs); }
+.fq-mark::after { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--on-action); transform: scale(0); transition: transform var(--duration-fast) var(--ease-surface); }
+.fq-mark[data-multi]::after { width: 7px; height: 3.5px; margin-top: -2px; border-radius: 0; background: none; border: solid var(--on-action); border-width: 0 0 1.5px 1.5px; transform: rotate(-45deg) scale(0); }
+.fq-tile[data-on] > .fq-mark { border-color: var(--action-fill); background: var(--action-fill); }
+.fq-tile[data-on] > .fq-mark::after { transform: scale(1); }
+.fq-tile[data-on] > .fq-mark[data-multi]::after { transform: rotate(-45deg) scale(1); }
+.fq-empty { color: var(--text-muted); font-size: var(--ui-font-meta); padding: var(--fq-pad, 7px) 0; }
+
+@media (hover: hover) {
+  .fq-tile:not([data-on], :has(> input:disabled)):hover, .fq-input:not(:disabled, :focus-visible):hover { background: var(--overlay-medium); }
+}

@@ -8,6 +8,7 @@
  */
 import { useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { CellValue, DbColumn, DbFile, DbRow, DbView } from '@amadeus-shared/db/schema'
+import { formLabel } from '@amadeus-shared/db/formView'
 import { cleanDraft, formDefaults, formFields, missingRequired } from './formLogic'
 import { resolveBaseType } from './propertyTypes'
 import { registerMessages, useI18n } from '../../../i18n'
@@ -18,11 +19,11 @@ registerMessages({
   'dbform.required': { zh: '必填', en: 'Required' },
   'dbform.submit': { zh: '提交', en: 'Submit' },
   'dbform.done': { zh: '已提交 {n} 条', en: '{n} submitted' },
-  'dbform.defaultUnsupported': { zh: '默认值：不支持', en: 'Default value: not supported' },
+  'dbform.defaultUnsupported': { zh: '不支持', en: 'Not supported' },
   'dbform.defaultChecked': { zh: '默认勾选', en: 'Checked by default' },
-  'dbform.defaultValue': { zh: '默认值', en: 'Default value' },
-  'dbform.defaultNone': { zh: '默认值：无', en: 'Default value: none' },
-  'dbform.defaultCsv': { zh: '默认值（逗号分隔）', en: 'Default value (comma-separated)' },
+  'dbform.defaultValue': { zh: '无', en: 'None' },
+  'dbform.defaultNone': { zh: '无', en: 'None' },
+  'dbform.defaultCsv': { zh: '用逗号分隔', en: 'Comma-separated' },
 })
 
 export type FormSetCell = (rowId: string, colId: string, v: CellValue | undefined) => void
@@ -78,13 +79,14 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
   return (
     <div className="amx-db-form" data-view={view.id}>
       <div className="amx-db-form-title">{cfg.title?.trim() || view.name}</div>
+      {cfg.intro?.trim() && <div className="amx-db-form-intro">{cfg.intro.trim()}</div>}
       {fields.map((col) => {
         const bad = errs.has(col.id)
         return (
           <div key={col.id} className="amx-db-form-field" data-col={col.id} data-required={required.has(col.id) || undefined} data-err={bad || undefined}>
             <span className="amx-db-form-label">
               <span className="amx-db-th-icon" aria-hidden>{colIcon(col.type)}</span>
-              {col.name}
+              {formLabel(view, col)}
               {required.has(col.id) && <span className="amx-db-form-req" aria-label={t('dbform.required')}>*</span>}
             </span>
             {cfg.desc?.[col.id] && <span className="amx-db-form-desc">{cfg.desc[col.id]}</span>}

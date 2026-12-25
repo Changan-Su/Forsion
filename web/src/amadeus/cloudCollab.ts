@@ -12,7 +12,8 @@ import { CLOUD_CONTENT_CAPS, cloudLibraryKeys, rememberCloudLibrary, type Librar
 import { cloudAccountIdentity } from '@/services/cloudAccountCache'
 import { libraryDeviceNames } from '@amadeus-shared/libraryDevices'
 import { fileAddress } from '../openTarget'
-import type { AmadeusPageShare, AmadeusViewPublish, CloudLibraryRow } from '@/types'
+import type { FormResponse } from '@amadeus-shared/db/formView'
+import type { AmadeusFormSettings, AmadeusPageShare, AmadeusViewPublish, CloudLibraryRow } from '@/types'
 
 export interface CollabCfg {
   apiBase: string
@@ -223,6 +224,20 @@ export function installCloudCollab(cfg: CollabCfg): void {
     revokeViewPublish: async (token: string, vaultId?: string) => {
       await call('DELETE', `/vaults/${encodeURIComponent(vaultId ?? await vid())}/view-publishes/${encodeURIComponent(token)}`)
     },
+    updateViewPublish: async (token: string, patch: Partial<AmadeusFormSettings>, vaultId?: string) => {
+      const vault = vaultId ?? await vid()
+      return { ...await call<AmadeusViewPublish>('PATCH', `/vaults/${encodeURIComponent(vault)}/view-publishes/${encodeURIComponent(token)}`, patch), vaultId: vault }
+    },
+    pendingResponses: async () => {
+      await vid() // 桥选定活动库以后才认得出哪些路径在当前视图里
+      const r = await call<{ pending: Array<{ vaultId: string; path: string; count: number }>; live: boolean }>('GET', '/form-responses/pending')
+      return { live: r.live, pending: r.pending.flatMap((p) => { const path = activeCloudViewPath(p.path, p.vaultId); return path === null ? [] : [{ path, count: p.count }] }) }
+    },
+    claimResponses: async (path: string, device: string) => {
+      const target = await activeCloudFileLocation(path)
+      return call<{ responses: FormResponse[]; hideIn: string[] }>('POST', '/form-responses/claim', { ...target, device })
+    },
+    ackResponses: (ids: string[]) => call<{ merged: number }>('POST', '/form-responses/ack', { ids }),
     // Public View 跨库撤销:必须显式带 vaultId —— 上面两个默认变体只作用于当前 vault,
     // 拿别的库的 token 去撤会零行更新还假成功(desktop ipc.ts 同款注释)。
     revokePublishIn: async (vaultId: string, token: string) => {
@@ -245,7 +260,7 @@ export function installCloudCollab(cfg: CollabCfg): void {
         } catch { /* 某库不可达则跳过 */ }
         try {
           const vr = await call<{ publishes?: AmadeusViewPublish[] }>('GET', `/vaults/${encodeURIComponent(vt.id)}/view-publishes`)
-          for (const s of vr.publishes || []) publishes.push({ ...s, mode: 'view', vaultId: vt.id, vaultName: vt.name || '' })
+          for (const s of vr.publishes || []) if (s.state !== 'paused') publishes.push({ ...s, mode: 'view', vaultId: vt.id, vaultName: vt.name || '' })
         } catch { /* 旧服务端没有 / 某库不可达则跳过 */ }
         try {
           const ps = await call<any>('GET', `/vaults/${encodeURIComponent(vt.id)}/page-shares?expired=1`)

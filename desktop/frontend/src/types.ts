@@ -1,3 +1,4 @@
+import type { FormKeep, FormResponse } from '@amadeus-shared/db/formView'
 import type { WindowDropPoint, WindowView } from '../../shared/windowDrop'
 import type { CorePluginUpdates } from '../../shared/corePlugins'
 import type { WebsiteRelease } from '../../shared/websiteReleases'
@@ -1497,6 +1498,12 @@ declare global {
       viewPublishes?(path: string): Promise<{ publishes: AmadeusViewPublish[]; quota: AmadeusCollabQuota; used: number }>
       publishView?(path: string, viewId: string, guard?: string): Promise<AmadeusViewPublish>
       revokeViewPublish?(token: string, vaultId?: string): Promise<void>
+      /** 改问卷设置。 */
+      updateViewPublish?(token: string, patch: Partial<AmadeusFormSettings>, vaultId?: string): Promise<AmadeusViewPublish>
+      // 问卷答案并进表(amadeus/store/formIntake.ts)。path = publishes / viewPublishes 用的那种云端路径,只列当前库里的
+      pendingResponses?(): Promise<{ pending: Array<{ path: string; count: number }>; live: boolean }>
+      claimResponses?(path: string, device: string): Promise<{ responses: FormResponse[]; hideIn: string[] }>
+      ackResponses?(ids: string[]): Promise<{ merged: number }>
       /** Public View：跨全部 vault 汇总「我发布的公开链接 + 我创建的页面协作共享」。 */
       listAllShares(): Promise<{
         publishes: Array<{ token: string; mode: string; path: string; createdAt?: string; vaultId: string; vaultName: string }>
@@ -1748,7 +1755,17 @@ export interface AmadeusViewPublish {
   kind: 'read' | 'form'
   createdAt: string
   vaultId?: string
+  // 以下只有问卷有
+  state?: 'open' | 'paused' | 'expired' | 'full'
+  /** 被后台停用。 */
+  blocked?: boolean
+  received?: number
+  settings?: AmadeusFormSettings
+  /** 服务端留的题目清单:表里的被老客户端丢掉时用它补回。 */
+  keep?: FormKeep
 }
+
+export interface AmadeusFormSettings { login: boolean; once: boolean; closesAt: string | null; max: number; thanks: string; notify: boolean }
 
 export interface AmadeusCollabQuota {
   collab: number

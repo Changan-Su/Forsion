@@ -1,0 +1,101 @@
+/* 问卷编辑页(FormEditor.tsx)。中间一栏和填写页同宽,题目设置放右边;装不下时贴在底部。 */
+.amx-fe { position: relative; container: form-editor / inline-size; padding: 14px 8px 28px; }
+.amx-fe-page { box-sizing: border-box; width: min(100%, 580px); margin: 0 auto; display: flex; flex-direction: column; }
+
+.amx-fe-text {
+  box-sizing: border-box; width: 100%; min-width: 0; display: block; margin: 0; padding: 0; border: 0; outline: none; resize: none; overflow: hidden;
+  field-sizing: content; background: none; color: var(--text); font: inherit; line-height: 1.5;
+}
+.amx-fe-text::placeholder { color: var(--text-muted); }
+.amx-fe-text:disabled { opacity: 1; -webkit-text-fill-color: currentColor; }
+.amx-fe-title { padding: 0 12px; font-size: var(--ui-font-display); font-weight: 650; line-height: 1.35; }
+.amx-fe-title::placeholder { color: var(--text); }
+.amx-fe-intro { padding: 2px 12px 0; color: var(--text-muted); font-size: var(--ui-font-body); }
+
+.amx-fe-bar {
+  display: flex; align-items: center; gap: 8px; margin: 10px 0 8px; padding: 7px 12px; border-radius: var(--radius-md); background: var(--overlay-light);
+  color: var(--text-muted); font-size: var(--ui-font-meta); line-height: 1.5;
+}
+.amx-fe-bar > svg { flex: none; }
+.amx-fe-bar-text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; column-gap: 10px; }
+.amx-fe-bar-text b { font-weight: 550; color: var(--text); }
+.amx-fe-bar:is([data-state='expired'], [data-state='full'], [data-state='blocked']) b { color: var(--warning); }
+.amx-fe-bar-btn { flex: none; border: 0; background: none; padding: 2px 4px; border-radius: var(--radius-sm); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.amx-fe-bar-btn:hover { background: var(--overlay-medium); }
+
+.amx-fe-none { padding: 14px 12px; color: var(--text-muted); font-size: var(--ui-font-body); }
+.amx-fe-q { position: relative; padding: 9px 12px 11px; border-radius: var(--radius-md); transition: background-color var(--duration-fast) var(--ease-surface), opacity var(--duration-fast); }
+.amx-fe:not([data-locked]) .amx-fe-q { cursor: pointer; }
+.amx-fe-q[data-on] { background: var(--accent-wash); }
+.amx-fe-q[data-dragging] { opacity: .45; }
+.amx-fe-head { display: flex; align-items: baseline; gap: 5px; }
+.amx-fe-label { width: auto; max-width: calc(100% - 14px); min-width: 1.5em; font-size: var(--ui-font-body); font-weight: 600; }
+.amx-fe-req { color: var(--danger); font-weight: 600; }
+.amx-fe-desc { color: var(--text-muted); font-size: var(--ui-font-meta); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.amx-fe-preview, .amx-fe-q > .fq-tiles, .amx-fe-apponly { margin-top: 5px; }
+.amx-fe-preview { pointer-events: none; }
+.amx-fe-preview .fq-input { color: var(--text-muted); }
+.amx-fe-q[data-on] .fq-input, .amx-fe-q[data-on] .fq-tile { background: var(--bg-card); }
+.amx-fe-apponly { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.amx-fe-apponly svg { flex: none; }
+
+.amx-fe-grip {
+  position: absolute; left: -20px; top: 9px; display: grid; place-items: center; width: 20px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none;
+  color: var(--text-muted); cursor: grab; touch-action: none; opacity: 0; transition: opacity var(--duration-fast);
+}
+.amx-fe-grip:active { cursor: grabbing; }
+.amx-fe-q:hover > .amx-fe-grip, .amx-fe-q[data-on] > .amx-fe-grip, .amx-fe-grip:focus-visible { opacity: 1; }
+.amx-fe-line { height: 2px; margin: -1px 12px; border-radius: 1px; background: var(--signal-line); }
+
+.amx-fe-opt { cursor: default; padding-right: 6px; }
+.amx-fe-opt > span { flex: 1; }
+.amx-fe-opt > button { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-muted); cursor: pointer; }
+.amx-fe-opt > button:hover { background: var(--overlay-medium); color: var(--text); }
+.amx-fe-optnew { color: var(--text-muted); cursor: text; }
+.amx-fe-optnew > svg { flex: none; }
+.amx-fe-optnew > input { position: static; opacity: 1; flex: 1; width: 100%; height: auto; min-width: 0; padding: 0; border: 0; outline: none; background: none; color: var(--text); font: inherit; }
+
+.amx-fe-add {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; margin: 6px 0 0 4px; padding: 6px 8px; border: 0; border-radius: var(--radius-sm); background: none;
+  color: var(--text-muted); font: inherit; font-size: var(--ui-font-body); cursor: pointer; transition: background-color var(--duration-fast), color var(--duration-fast);
+}
+.amx-fe-add:hover:not(:disabled) { background: var(--overlay-light); color: var(--text); }
+.amx-fe-foot { padding: 14px 12px 0; }
+.amx-fe-submit { width: auto; min-width: 5.5em; max-width: 100%; padding: 6px 18px; border-radius: var(--radius-md); background: var(--action-fill); color: var(--on-action); font-size: var(--ui-font-body); font-weight: 550; text-align: center; cursor: text; }
+.amx-fe-submit::placeholder { color: var(--on-action); }
+
+.amx-fe-panel {
+  position: absolute; z-index: var(--z-menu); left: calc(50% + 302px); width: 232px; box-sizing: border-box; padding: 6px; border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--card-shadow);
+  border: var(--border-width) solid var(--border); font-size: var(--ui-font-meta); color: var(--text); animation: amx-fe-in var(--menu-enter-duration) var(--ease-surface);
+}
+@keyframes amx-fe-in { from { opacity: 0; transform: translateX(-6px); } }
+.amx-fe-panel-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 4px 3px 8px; color: var(--text-muted); font-weight: 500; }
+.amx-fe-panel-head > button { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-muted); cursor: pointer; }
+.amx-fe-panel-head > button:hover { background: var(--overlay-light); color: var(--text); }
+.amx-fe-row { display: flex; align-items: center; gap: 9px; min-height: 30px; padding: 0 8px; }
+.amx-fe-row > svg, .amx-fe-remove > svg { flex: none; color: var(--text-muted); }
+.amx-fe-row > span { flex: 1 0 auto; }
+.amx-fe-row > select { min-width: 0; max-width: 118px; padding: 3px 2px; border: 0; border-radius: var(--radius-sm); outline: none; background: none; color: var(--text-muted); font: inherit; text-align: right; text-overflow: ellipsis; cursor: pointer; }
+.amx-fe-row > select:hover { background: var(--overlay-light); color: var(--text); }
+.amx-fe-row > select:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-line); }
+.amx-fe-row[data-wide] { gap: 9px 9px; }
+.amx-fe-row[data-wide] > .amx-db-pop-input { flex: 1 1 0; width: 0; min-width: 0; margin: 0; padding: 4px 7px; border: 0; border-radius: var(--radius-xs); outline: none; background: var(--overlay-light); color: var(--text); font: inherit; }
+.amx-fe-panel-input { margin: 0 6px 6px; width: calc(100% - 12px); padding: 6px 8px; border-radius: var(--radius-sm); background: var(--overlay-light); }
+.amx-fe-panel hr { margin: 5px 8px; border: 0; border-top: var(--border-width) solid var(--border); }
+.amx-fe-remove { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text); font: inherit; text-align: start; cursor: pointer; }
+.amx-fe-remove > svg { margin-top: 2px; }
+.amx-fe-remove:hover { background: var(--overlay-light); }
+.amx-fe-remove small { display: block; color: var(--text-muted); font-size: var(--ui-font-caption); }
+
+/* 右边放得下 232px 的面板才并排;放不下但还有富余时,中间一栏往左让 */
+@container form-editor (max-width: 1080px) {
+  .amx-fe-page { margin: 0; margin-left: max(18px, calc((100% - 580px - 256px) / 2)); }
+  .amx-fe-panel { left: calc(max(18px, (100% - 580px - 256px) / 2) + 592px); }
+}
+@container form-editor (max-width: 859px) {
+  .amx-fe-page { margin: 0 auto; width: min(100% - 36px, 580px); }
+  .amx-fe-panel { position: sticky; top: auto !important; left: auto; bottom: 8px; width: min(100%, 580px); margin: 10px auto 0; animation-name: amx-fe-up; }
+}
+@keyframes amx-fe-up { from { opacity: 0; transform: translateY(8px); } }
+/* 触屏没有悬停,手柄一直在 */
+@media (hover: none) { .amx-fe-grip { opacity: 1; } }

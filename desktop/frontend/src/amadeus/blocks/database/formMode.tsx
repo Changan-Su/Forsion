@@ -1,0 +1,44 @@
+/** 表单视图的「编辑 / 填写」:每张视图记着上次停在哪边。没记过时,有题目清单的从编辑开始,老表单照旧直接能填。 */
+import { useEffect, useRef, useState } from 'react'
+import { useSegDir } from '@lcl/engine'
+import { useSegFlow } from '@lcl/engine/segFlow'
+import type { DbView } from '@amadeus-shared/db/schema'
+import { registerMessages, useI18n } from '../../../i18n'
+
+registerMessages({
+  'dbform.mode': { zh: '编辑还是填写', en: 'Edit or fill in' },
+  'dbform.mode.edit': { zh: '编辑', en: 'Edit' },
+  'dbform.mode.fill': { zh: '填写', en: 'Fill in' },
+})
+
+export type FormMode = 'edit' | 'fill'
+const keyOf = (scope: string, viewId: string): string => `forsion.form.mode:${scope}:${viewId}`
+const saved = (key: string): FormMode | null => {
+  try { const v = localStorage.getItem(key); return v === 'edit' || v === 'fill' ? v : null } catch { return null }
+}
+
+export function useFormMode(scope: string, view: DbView): [FormMode, (m: FormMode) => void] {
+  const key = keyOf(scope, view.id)
+  // 打开那一刻定下来:老表单第一次改过以后就有题目清单了,不能因此自己换边
+  const pick = (): FormMode => saved(key) ?? (view.form?.fields ? 'edit' : 'fill')
+  const [state, setState] = useState(() => ({ key, mode: pick() }))
+  const now = state.key === key ? state : { key, mode: pick() }
+  useEffect(() => { if (now !== state) setState(now) })
+  return [now.mode, (mode) => { try { localStorage.setItem(key, mode) } catch { /* 记不住就下次从缺省开始 */ } setState({ key, mode }) }]
+}
+
+export function FormModeSwitch({ mode, onChange }: { mode: FormMode; onChange: (m: FormMode) => void }) {
+  const { t } = useI18n()
+  const at = mode === 'fill' ? 1 : 0
+  const thumb = useRef<HTMLDivElement>(null)
+  const dir = useSegDir(at)
+  useSegFlow(at, thumb)
+  return (
+    <div className="t2s-vaultseg amx-db-formseg" role="tablist" aria-label={t('dbform.mode')}>
+      <div className="t2s-vaultseg-thumb" ref={thumb} data-dir={dir} style={{ '--seg-i': at } as React.CSSProperties} />
+      {(['edit', 'fill'] as const).map((m) => (
+        <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? 'on' : ''} data-form-mode={m} onClick={() => onChange(m)}>{t(`dbform.mode.${m}`)}</button>
+      ))}
+    </div>
+  )
+}

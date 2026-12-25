@@ -1,0 +1,314 @@
+/**
+ * 问卷的公开填写页(/share/<token>,meta.kind = 'form')。不加载应用,免登录;问卷要求登录时才读登录状态、才带身份。
+ *
+ * 没提交的内容存在这台浏览器里,关掉再打开还在。key 跟着草稿走:提交后断网、再点一次,服务端认得出是同一份。
+ */
+import React, { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { CircleCheck, Lock } from 'lucide-react'
+import '@/styles/base.css'
+import '@/theme/skins.css'
+import { formatDateTime } from '@/format/time'
+import { LocaleProvider, registerMessages, useI18n } from '@/i18n'
+import { answerOf, FormControl } from '@amadeus/blocks/database/FormControl'
+import { checkAnswers, type AnswerProblem, type FormQuestion, type PublicForm } from '@amadeus-shared/db/formView'
+import type { CellValue } from '@amadeus-shared/db/schema'
+
+registerMessages({
+  'shareform.loading': { zh: '加载中…', en: 'Loading…' },
+  'shareform.loadFailed': { zh: '没有加载出来', en: 'This form did not load' },
+  'shareform.gone': { zh: '分享不存在或已撤销', en: 'This share does not exist or has been revoked' },
+  'shareform.retry': { zh: '再试一次', en: 'Try again' },
+  'shareform.closed': { zh: '已经停止收集', en: 'No longer accepting responses' },
+  'shareform.closedHint': { zh: '想补交的话，请联系发给你链接的人。', en: 'If you still want to respond, contact the person who sent you the link.' },
+  'shareform.closesAt': { zh: '{at} 截止', en: 'Closes {at}' },
+  'shareform.login': { zh: '登录后才能填写', en: 'Sign in to fill in this form' },
+  'shareform.loginHint': { zh: '提交时会带上你的 Forsion 账号名。', en: 'Your Forsion account name is sent with your response.' },
+  'shareform.signIn': { zh: '登录', en: 'Sign in' },
+  'shareform.as': { zh: '以「{name}」的身份提交', en: 'Submitting as {name}' },
+  'shareform.answered': { zh: '你已经填过了', en: 'You already responded' },
+  'shareform.answeredHint': { zh: '这份问卷每人只能填一次。', en: 'This form accepts one response per person.' },
+  'shareform.empty': { zh: '这份问卷还没有题目', en: 'This form has no questions yet' },
+  'shareform.submit': { zh: '提交', en: 'Submit' },
+  'shareform.submitting': { zh: '提交中…', en: 'Submitting…' },
+  'shareform.done': { zh: '已收到，谢谢', en: 'Got it, thank you' },
+  'shareform.again': { zh: '再填一份', en: 'Submit another response' },
+  'shareform.fix': { zh: '还有 {n} 题需要看一下', en: '{n} questions need another look' },
+  'shareform.nothing': { zh: '至少填一题再提交', en: 'Answer at least one question first' },
+  'shareform.p.required': { zh: '这题必填', en: 'This question is required' },
+  'shareform.p.number': { zh: '这里要填数字', en: 'Enter a number' },
+  'shareform.p.url': { zh: '这里要填网址', en: 'Enter a web address' },
+  'shareform.p.type': { zh: '格式不对', en: 'This answer is not in the right format' },
+  'shareform.p.long': { zh: '太长了，请缩短一些', en: 'This answer is too long' },
+  'shareform.p.option': { zh: '这个选项已经没有了，请重新选', en: 'That option is no longer available. Choose again' },
+  'shareform.e.offline': { zh: '没有发出去。填的内容还在，请再点一次提交。', en: 'Your response was not sent. Your answers are still here, so submit again.' },
+  'shareform.e.busy': { zh: '提交太频繁，过几分钟再试。填的内容还在。', en: 'Too many submissions. Try again in a few minutes. Your answers are still here.' },
+  'shareform.e.large': { zh: '内容太多，删短一些再提交。', en: 'There is too much text. Shorten your answers and submit again.' },
+  'shareform.privacy': { zh: '填写的内容会交给这份问卷的主人。不要填密码和验证码。', en: 'Your answers go to the owner of this form. Do not enter passwords or verification codes.' },
+  'shareform.report': { zh: '举报', en: 'Report' },
+  'shareform.reportTitle': { zh: '举报这份问卷', en: 'Report this form' },
+  'shareform.r.scam': { zh: '诈骗或冒充', en: 'Scam or impersonation' },
+  'shareform.r.sensitive': { zh: '索要密码或隐私信息', en: 'Asks for passwords or private information' },
+  'shareform.r.spam': { zh: '垃圾广告', en: 'Spam' },
+  'shareform.r.other': { zh: '其他', en: 'Other' },
+  'shareform.reportDetail': { zh: '补充说明（可选）', en: 'Details (optional)' },
+  'shareform.reportSend': { zh: '提交举报', en: 'Send report' },
+  'shareform.reportCancel': { zh: '取消', en: 'Cancel' },
+  'shareform.reported': { zh: '举报已收到', en: 'Report received' },
+  'shareform.reportFailed': { zh: '没有发出去，请再试一次', en: 'Your report was not sent. Try again' },
+})
+
+/** 问卷要求登录时才取:取的过程会读登录状态、收下登录回跳带来的凭据。 */
+export interface ShareFormAccount {
+  getToken(): string
+  request(url: string, init?: RequestInit): Promise<Response>
+  /** 去登录,登录完回到这一页。 */
+  signIn(): void
+}
+interface View {
+  state: 'open' | 'closed'; login: boolean; once: boolean; closesAt?: string; me?: string; answered?: boolean
+  form: Pick<PublicForm, 'title' | 'intro'> & Partial<PublicForm>
+}
+interface Draft { key: string; answers: Record<string, CellValue> }
+type Load = { kind: 'loading' } | { kind: 'failed' } | { kind: 'gone' } | { kind: 'ok'; view: View }
+
+const PAGE_CSS = `
+body { margin: 0; }
+.shf { height: calc(100vh / var(--uiz, 1)); height: calc(100dvh / var(--uiz, 1)); overflow-y: auto; box-sizing: border-box; padding: 56px 20px 40px; background: var(--bg); color: var(--text); font: var(--ui-font-body) / 1.5 var(--font-ui); --fq-pad: 9px; }
+.shf-page { width: min(600px, 100%); margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
+.shf h1 { margin: 0; font-size: 26px; line-height: 1.3; font-weight: 650; overflow-wrap: anywhere; }
+.shf-intro { margin: 6px 0 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.shf-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 8px 0 0; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.shf-q { display: flex; flex-direction: column; gap: 7px; }
+.shf-label { font-size: var(--ui-font-heading, 15px); font-weight: 600; overflow-wrap: anywhere; }
+.shf-label i { margin-left: 4px; color: var(--danger); font-style: normal; }
+.shf-desc { margin-top: -4px; color: var(--text-muted); font-size: var(--ui-font-meta); white-space: pre-wrap; overflow-wrap: anywhere; }
+.shf-q[data-bad] .fq-input { box-shadow: inset 0 0 0 1px var(--danger); }
+.shf-bad { color: var(--danger); font-size: var(--ui-font-meta); }
+.shf-foot { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.shf-btn { min-width: 120px; padding: 10px 26px; border: 0; border-radius: var(--radius-md); background: var(--action-fill); color: var(--on-action); font: 600 var(--ui-font-body) var(--font-ui); cursor: pointer; transition: background-color var(--duration-fast); }
+.shf-btn:hover:not(:disabled) { background: var(--action-fill-hover, var(--action-fill)); }
+.shf-btn:disabled { opacity: .6; cursor: default; }
+.shf-btn[data-soft] { background: var(--overlay-light); color: var(--text); font-weight: 500; }
+.shf-btn[data-soft]:hover:not(:disabled) { background: var(--overlay-medium); }
+.shf-note { margin: 0; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.shf-link { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.shf-state { padding-top: 14vh; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; animation: shf-in var(--duration-slow) var(--ease-surface); }
+.shf-state > svg { color: var(--text-muted); }
+.shf-state[data-ok] > svg { color: var(--action-fill); }
+.shf-state p { margin: 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.shf-state .shf-btn { margin-top: 8px; }
+@keyframes shf-in { from { opacity: 0; transform: translateY(6px); } }
+.shf-report { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; width: 100%; }
+.shf-report .fq-tiles { width: 100%; }
+.shf-row { display: flex; gap: 8px; }
+@media (max-width: 640px) {
+  .shf { padding: 28px 18px 32px; --fq-pad: 12px; --fq-text: 16px; }
+  .shf h1 { font-size: 23px; }
+  .shf .fq-tiles { grid-template-columns: 1fr; gap: 8px; }
+  .shf-foot > .shf-btn { width: 100%; }
+}
+`
+
+const draftKey = (token: string): string => `forsion.form.draft:${token}`
+const newKey = (): string => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''))
+function readDraft(token: string): Draft | null {
+  try {
+    const d = JSON.parse(localStorage.getItem(draftKey(token)) ?? 'null') as Draft | null
+    return d && typeof d.key === 'string' && d.answers && typeof d.answers === 'object' ? d : null
+  } catch { return null }
+}
+const writeDraft = (token: string, d: Draft | null): void => {
+  try { if (d) localStorage.setItem(draftKey(token), JSON.stringify(d)); else localStorage.removeItem(draftKey(token)) } catch { /* 存不下就只留在页面里 */ }
+}
+const defaultsOf = (qs: FormQuestion[]): Record<string, CellValue> => Object.fromEntries(qs.flatMap((q) => (q.value === undefined ? [] : [[q.id, q.value]])))
+
+type AccountSource = () => Promise<ShareFormAccount | null>
+
+function App({ token, base, account }: { token: string; base: string; account: AccountSource }): React.ReactElement {
+  const { t } = useI18n()
+  const [load, setLoad] = useState<Load>({ kind: 'loading' })
+  const [done, setDone] = useState<{ thanks: string } | null>(null)
+  const who = useRef<ShareFormAccount | null>(null)
+  const fetchView = async (): Promise<void> => {
+    try {
+      let view = await getView(base)
+      if (view.login) {
+        who.current ??= await account()
+        if (who.current?.getToken()) view = await getView(base, who.current)
+      }
+      setLoad({ kind: 'ok', view })
+    } catch (e) { setLoad({ kind: (e as { status?: number }).status === 404 ? 'gone' : 'failed' }) }
+  }
+  useEffect(() => { void fetchView() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const title = load.kind === 'ok' ? load.view.form.title : ''
+  useEffect(() => { if (title) document.title = `${title} · Forsion` }, [title])
+
+  let body: React.ReactElement
+  if (load.kind === 'loading') body = <p className="shf-note">{t('shareform.loading')}</p>
+  else if (load.kind === 'gone') body = <StatePage title={t('shareform.gone')} />
+  else if (load.kind === 'failed') body = <StatePage title={t('shareform.loadFailed')}><button className="shf-btn" data-soft="" onClick={() => { setLoad({ kind: 'loading' }); void fetchView() }}>{t('shareform.retry')}</button></StatePage>
+  else {
+    const { view } = load
+    if (done) {
+      body = (
+        <StatePage ok heading={view.form.title} title={done.thanks || t('shareform.done')}>
+          {!(view.login && view.once) && <button className="shf-btn" data-soft="" onClick={() => { setDone(null); setLoad({ kind: 'loading' }); void fetchView() }}>{t('shareform.again')}</button>}
+        </StatePage>
+      )
+    } else if (view.state === 'closed') body = <StatePage heading={view.form.title} title={t('shareform.closed')} hint={t('shareform.closedHint')} />
+    else if (view.login && view.me === undefined) {
+      body = <StatePage heading={view.form.title} intro={view.form.intro} title={t('shareform.login')} hint={t('shareform.loginHint')}><button className="shf-btn" onClick={() => who.current?.signIn()}>{t('shareform.signIn')}</button></StatePage>
+    } else if (view.answered) body = <StatePage ok heading={view.form.title} title={t('shareform.answered')} hint={t('shareform.answeredHint')} />
+    else {
+      body = <Fill key={view.form.rev} token={token} base={base} view={view} who={view.login ? who.current : null} onDone={setDone}
+        onStale={(patch) => { if (patch) setLoad({ kind: 'ok', view: { ...view, ...patch } }); else void fetchView() }} />
+    }
+  }
+  return <div className="shf"><main className="shf-page">{body}{load.kind === 'ok' && <Foot base={base} />}</main></div>
+}
+
+function StatePage({ title, hint, heading, intro, ok, children }: { title: string; hint?: string; heading?: string; intro?: string; ok?: boolean; children?: React.ReactNode }): React.ReactElement {
+  return (
+    <>
+      {heading && <header><h1>{heading}</h1>{intro && <p className="shf-intro">{intro}</p>}</header>}
+      <section className="shf-state" data-ok={ok || undefined} role="status" style={heading ? { paddingTop: 0 } : undefined}>
+        {ok ? <CircleCheck size={26} aria-hidden /> : <Lock size={22} aria-hidden />}
+        <b>{title}</b>
+        {hint && <p>{hint}</p>}
+        {children}
+      </section>
+    </>
+  )
+}
+
+function Fill({ token, base, view, who, onDone, onStale }: {
+  token: string; base: string; view: View; who: ShareFormAccount | null; onDone: (d: { thanks: string }) => void; onStale: (patch?: Partial<View>) => void
+}): React.ReactElement {
+  const { t } = useI18n()
+  const form = view.form as PublicForm
+  const [draft, setDraft] = useState<Draft>(() => {
+    const had = readDraft(token)
+    // 题目换过:草稿里还在的题接着用
+    return { key: had?.key ?? newKey(), answers: { ...defaultsOf(form.questions), ...had?.answers } }
+  })
+  const [bad, setBad] = useState<Record<string, AnswerProblem>>({})
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const page = useRef<HTMLFormElement>(null)
+  const set = (id: string, v: CellValue | undefined): void => {
+    const answers = { ...draft.answers }
+    if (v === undefined) delete answers[id]
+    else answers[id] = v
+    const next = { ...draft, answers }
+    setDraft(next); writeDraft(token, next); setError(null)
+    if (bad[id]) setBad(({ [id]: _drop, ...rest }) => rest)
+  }
+  const show = (problems: Record<string, AnswerProblem>): void => {
+    setBad(problems)
+    const first = form.questions.find((q) => problems[q.id])
+    if (!first) { setError(t('shareform.nothing')); return }
+    setError(t('shareform.fix', { n: Object.keys(problems).length }))
+    const el = page.current?.querySelector<HTMLElement>(`[data-q="${CSS.escape(first.id)}"]`)
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    el?.querySelector<HTMLElement>('input, textarea, select')?.focus({ preventScroll: true })
+  }
+  const submit = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault()
+    if (busy) return
+    const answers = Object.fromEntries(form.questions.flatMap((q) => { const v = answerOf(q, draft.answers[q.id]); return v === undefined ? [] : [[q.id, v]] }))
+    const check = checkAnswers(form.questions, answers)
+    if (!check.ok) { show(check.problems); return }
+    if (!Object.keys(check.cells).length) { show({}); return }
+    setBusy(true); setError(null)
+    try {
+      const r = await send(who, `${base}/responses`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: draft.key, rev: form.rev, asked: form.questions.map((q) => q.id), answers }),
+      })
+      if (r.ok) { writeDraft(token, null); onDone(await r.json() as { thanks: string }); return }
+      const err = await r.json().catch(() => ({})) as { code?: string; problems?: Record<string, AnswerProblem> }
+      if (err.code === 'INVALID') { if (err.problems && !Object.keys(err.problems).every((id) => form.questions.some((q) => q.id === id))) onStale(); else show(err.problems ?? {}) }
+      else if (err.code === 'CLOSED') onStale({ state: 'closed' })
+      else if (err.code === 'ALREADY') onStale({ answered: true })
+      else if (err.code === 'LOGIN_REQUIRED' || r.status === 401) onStale({ login: true, me: undefined })
+      else if (r.status === 404) onStale()
+      else setError(t(r.status === 429 ? 'shareform.e.busy' : r.status === 413 ? 'shareform.e.large' : 'shareform.e.offline'))
+    } catch { setError(t('shareform.e.offline')) } finally { setBusy(false) }
+  }
+  const problemText = (q: FormQuestion, p: AnswerProblem): string => t(`shareform.p.${p === 'type' && (q.type === 'number' || q.type === 'url') ? q.type : p}`)
+  return (
+    <form className="shf-page" ref={page} onSubmit={(e) => void submit(e)} noValidate>
+      <header>
+        <h1>{form.title}</h1>
+        {form.intro && <p className="shf-intro">{form.intro}</p>}
+        {(view.closesAt || view.me !== undefined) && <p className="shf-meta">
+          {view.closesAt && <span>{t('shareform.closesAt', { at: formatDateTime(view.closesAt) })}</span>}
+          {view.me !== undefined && <span>{t('shareform.as', { name: view.me })}</span>}
+        </p>}
+      </header>
+      {!form.questions.length && <p className="shf-note">{t('shareform.empty')}</p>}
+      {form.questions.map((q) => {
+        const id = `q-${q.id}`
+        return (
+          <div key={q.id} className="shf-q" data-q={q.id} data-bad={bad[q.id] ? '' : undefined}>
+            <span className="shf-label" id={id}>{q.label}{q.required && <i aria-hidden>*</i>}</span>
+            {q.desc && <span className="shf-desc">{q.desc}</span>}
+            <FormControl q={q} value={draft.answers[q.id]} labelId={id} onChange={(v) => set(q.id, v)} />
+            {bad[q.id] && <span className="shf-bad" role="alert">{problemText(q, bad[q.id])}</span>}
+          </div>
+        )
+      })}
+      {form.questions.length > 0 && <div className="shf-foot">
+        <button className="shf-btn" type="submit" disabled={busy}>{busy ? t('shareform.submitting') : form.submitText || t('shareform.submit')}</button>
+        {error && <span className="shf-bad" role="alert">{error}</span>}
+      </div>}
+    </form>
+  )
+}
+
+const REASONS = ['scam', 'sensitive', 'spam', 'other'] as const
+function Foot({ base }: { base: string }): React.ReactElement {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState<string>()
+  const [detail, setDetail] = useState('')
+  const [sent, setSent] = useState<'busy' | 'ok' | 'failed' | null>(null)
+  if (sent === 'ok') return <p className="shf-note" role="status">{t('shareform.reported')}</p>
+  if (!open) return <p className="shf-note">{t('shareform.privacy')} <button className="shf-link" onClick={() => setOpen(true)}>{t('shareform.report')}</button></p>
+  const labels = REASONS.map((r) => t(`shareform.r.${r}`))
+  const send = (): void => {
+    setSent('busy')
+    fetch(`${base}/report`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: REASONS[labels.indexOf(reason!)], detail }) })
+      .then((r) => setSent(r.ok ? 'ok' : 'failed'), () => setSent('failed'))
+  }
+  return (
+    <section className="shf-report">
+      <b id="report-title">{t('shareform.reportTitle')}</b>
+      <FormControl q={{ id: 'reason', label: '', type: 'select', options: labels, layout: 'tiles' }} value={reason} labelId="report-title" onChange={(v) => setReason(v as string | undefined)} />
+      <textarea className="fq-input" rows={2} maxLength={1000} value={detail} placeholder={t('shareform.reportDetail')} aria-label={t('shareform.reportDetail')} onChange={(e) => setDetail(e.target.value)} />
+      <div className="shf-row">
+        <button className="shf-btn" data-soft="" disabled={!reason || sent === 'busy'} onClick={send}>{t('shareform.reportSend')}</button>
+        <button className="shf-btn" data-soft="" onClick={() => { setOpen(false); setSent(null) }}>{t('shareform.reportCancel')}</button>
+      </div>
+      {sent === 'failed' && <span className="shf-bad" role="alert">{t('shareform.reportFailed')}</span>}
+    </section>
+  )
+}
+
+const send = (who: ShareFormAccount | null, url: string, init: RequestInit = {}): Promise<Response> =>
+  who ? who.request(url, { ...init, headers: { ...init.headers, Authorization: `Bearer ${who.getToken()}` } }) : fetch(url, init)
+
+async function getView(base: string, who: ShareFormAccount | null = null): Promise<View> {
+  const r = await send(who, `${base}/view`)
+  if (!r.ok) throw Object.assign(new Error(String(r.status)), { status: r.status })
+  return await r.json() as View
+}
+
+export function mountShareFormPage(props: { token: string; base: string; account: AccountSource }): void {
+  const style = document.createElement('style')
+  style.textContent = PAGE_CSS
+  document.head.appendChild(style)
+  const el = document.getElementById('root') ?? document.body.appendChild(document.createElement('div'))
+  createRoot(el).render(<LocaleProvider><App {...props} /></LocaleProvider>)
+}
