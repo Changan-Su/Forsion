@@ -69,7 +69,7 @@ import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
+import { NEW_CHAT_DRAFT, awaitSession, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField, useDraftSending } from './composerDrafts'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -1677,7 +1677,7 @@ export const Composer2: React.FC<{
         : { mentionAgents: mentionAgents.length ? mentionAgents : undefined }
     // 返回这次发送的 promise:实时对话据此判断「上一句还在途中」(键盘/按钮调用方忽略返回值)。
     // 清的是**发出时**那个会话的草稿:新对话的第一句发到一半会话才建出来,输入框那时已经换到新会话上了,
-    // 所以会话一建好,这份草稿就连同「发送中」一起挪过去(heldKey),等确认的几秒里字还在眼前。
+    // 所以会话一建好,这份草稿就连同「发送中」一起挪过去(heldKey),引擎确认之前字还在眼前。
     const sentKey = draftKey
     let heldKey = sentKey
     const known = sentKey === NEW_CHAT_DRAFT || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
@@ -1687,10 +1687,9 @@ export const Composer2: React.FC<{
     const toUpload = sentWs.filter((a) => !isInWorkspace(a)) // 已经传进工作区的不再传
     if (toUpload.length) setSendingFiles(toUpload)
     // 实时转写(override)发的不是输入框里的字,那份草稿留在原处。
-    const unwatch = known && override == null ? useApp.subscribe(({ activeId, sessions }) => {
-      if (heldKey !== sentKey || !activeId || known.has(activeId) || !sessions.some((x) => x.id === activeId)) return
-      heldKey = activeId
-      moveDraftSend(sentKey, activeId)
+    const unwatch = known && override == null ? awaitSession(outgoing, (id) => {
+      heldKey = id
+      moveDraftSend(sentKey, id)
     }) : undefined
     return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => { unwatch?.(); setSendingFiles(null) }).then((accepted) => {
       if (accepted) release([...sentAtts, ...sentWs])

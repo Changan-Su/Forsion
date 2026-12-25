@@ -166,6 +166,16 @@ export async function sendReplyOnce(key: string, send: () => Promise<boolean> | 
   finally { pendingReplies.setState(keys => new Map([...keys].filter(([, holder]) => holder !== mine)), true) }
 }
 
+// First messages whose session does not exist yet, by the exact text handed to the store. The session is matched to its
+// send by that text: other sessions can be created or opened while the request is out.
+const firstSends = new Map<string, (sessionId: string) => void>()
+export function awaitSession(outgoing: string, onCreated: (sessionId: string) => void): () => void {
+  firstSends.set(outgoing, onCreated)
+  return () => { if (firstSends.get(outgoing) === onCreated) firstSends.delete(outgoing) }
+}
+/** Called by the store when a send has created its session, before that session is shown. */
+export function sessionCreatedFor(outgoing: string, sessionId: string): void { firstSends.get(outgoing)?.(sessionId) }
+
 /** The first message of a new chat creates its session partway through the send, and the composer on screen switches to
  *  that session. What is being sent and its lock go along, so the message stays in view until the engine has it. */
 export function moveDraftSend(from: string, to: string): void {

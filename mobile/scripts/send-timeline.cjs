@@ -11,12 +11,12 @@
  *   bubble    the message is in the conversation
  *   request   the app called fetch for POST /agent/runs
  *   arrived   that POST reached the server (request → arrived = connection + preflight + half a trip)
- *   ack       the app has the answer
- *   event     the event stream of the run answered
+ *   ack       the answer to it reached the app (its headers)
+ *   event     the run's event stream opened
  *   answer    the first words of the answer are on screen
  * and for how long the composer on screen was idle and empty while the message was nowhere to be seen (`blank`).
  *
- *   RTT=250   round trip in ms (default 250, what a request to the production gateway took from a fixed line)
+ *   RTT=250   round trip in ms (default 250)
  *   HOLD=0    extra ms the server spends on POST /agent/runs
  *   CPU=4     CPU slowdown (Chromium's own throttling; 4 ≈ a mid-range phone)
  *   RUNS=3    how many times each case is measured (the median is printed)
@@ -101,6 +101,7 @@ async function measure(page, api, text, open) {
   await input.locator('xpath=ancestor::*[contains(@class,"mb-view")]').locator('.t2c-send').filter({ visible: true }).tap()
   await page.waitForFunction(() => window.__send.done, null, { timeout: 25_000 })
   const { t0, at, net, frames } = await page.evaluate(() => window.__send)
+  if (!at.answer) throw new Error(`"${text}" was not answered within 20 s: ${JSON.stringify({ at, net })}`)
   const origin = await page.evaluate(() => performance.timeOrigin)
   const run = net.find((r) => r.what === 'POST runs')
   const create = net.find((r) => r.what === 'POST sessions')

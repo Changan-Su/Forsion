@@ -5,7 +5,7 @@ import '../../tangu/store/standalone'
 import { useApp } from '../../stores/appStore'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { appendCanvasReferences, appendCreationPick, NEW_CHAT_DRAFT, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { appendCanvasReferences, appendCreationPick, NEW_CHAT_DRAFT, sessionCreatedFor, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 
 // 用户报的:在一个会话里打了没发的字,切到别的会话被带了过去。草稿按会话存,输入框只是它的视图。
 let host: HTMLDivElement
@@ -196,8 +196,13 @@ it('a first message keeps its text and its lock when the new session replaces th
     setDraftField(NEW_CHAT_DRAFT, 'text', 'first words')
     await composer(null)
     await act(async () => { button().click() })
+    // another session created and opened meanwhile is not the one this message is creating
+    await act(async () => { useApp.setState((s) => ({ sessions: [{ id: 'other' } as (typeof s.sessions)[number], ...s.sessions], activeId: 'other' })) })
+    await composer('other')
+    expect(shown()).toBe('')
+    expect(button().getAttribute('aria-busy')).toBeNull()
     // what sendNow does once the engine has created the session
-    await act(async () => { useApp.setState((s) => ({ sessions: [{ id: 'fresh' } as (typeof s.sessions)[number], ...s.sessions] })); useApp.setState({ activeId: 'fresh' }) })
+    await act(async () => { sessionCreatedFor('first words', 'fresh') })
     await composer('fresh')
     expect(shown()).toBe('first words')
     expect(button().getAttribute('aria-busy')).toBe('true')

@@ -228,7 +228,7 @@ export function sendFromNewChat(...args: Parameters<NewChatDispatch>): Promise<b
   setActiveSpace('tangu')
   // 老用户的 Tangu 命名布局可能把主 chat 关过;发话就是显式要去聊天,这里保证有一张聊天视图接住新会话。
   useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
-  // 建会话要等一趟网络:先离开上一个会话,这段时间里眼前是新对话和正在发的那句话。
+  // 会话建好之前就离开上一个会话,眼前是新对话和正在发的那句话。
   useApp.getState().setActiveId(null)
   const [text, attachments, workspaceFiles, skillIds, mentions] = args
   return useApp.getState().send(text, attachments, workspaceFiles, skillIds, mentions, null, false, true)

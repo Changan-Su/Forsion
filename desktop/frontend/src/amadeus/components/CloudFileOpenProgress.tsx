@@ -9,8 +9,9 @@ registerMessages({
 
 export type FileOpenProgress = number | 'preparing' | null
 
+/** Stops at 99 while bytes are still coming: the size from the file list can be older than the file. */
 export const downloadPercent = (received: number, total: number | null): number | null =>
-  total === null ? null : Math.min(100, Math.floor(received * 100 / total))
+  total === null ? null : Math.min(99, Math.floor(received * 100 / total))
 
 export function CloudFileOpenProgress({ progress }: { progress: FileOpenProgress }) {
   const { t, locale } = useI18n()
