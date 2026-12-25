@@ -68,7 +68,7 @@ function localize(err: unknown): Error {
 /**
  * 把一个已经 ok 的下载响应交给原生存进「下载」,成功弹「已保存到『下载』: <实际文件名>」。
  * iOS 上用户关掉面板不存 = 不抛也不弹;交给别的 App 或拷贝(`shared`)不等于存下了,也不弹。
- * 失败一律抛本地化的 Error(调用方照旧 toast err.message)。返回实际落下的文件名(系统可能去重成 `x (1).txt`),没存返回 null。
+ * 失败一律抛本地化的 Error(调用方照旧 toast err.message)。返回文件名(系统可能去重成 `x (1).txt`),用户没存返回 null。
  */
 export async function saveResponseNative(save: SaveDownloadFn, name: string, r: Response): Promise<string | null> {
   const declared = Number(r.headers.get('content-length'))

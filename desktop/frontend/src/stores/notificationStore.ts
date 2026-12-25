@@ -286,11 +286,12 @@ interface NtfState {
   resume(): void
 }
 
-/** 手机上每个请求都是出网的:断网时各处把浏览器的原话(`Failed to fetch`)原样、或拼在自己那句后面交过来。
+/** 手机上每个请求都是出网的:断网时各处把浏览器的原话(安卓 `Failed to fetch`,iOS `Load failed` / `The network connection was lost.`)原样、或拼在自己那句后面交过来。
  *  那几个词对用户没有信息量,在出口统一换成一句人话。只在手机上换:桌面连的是本机引擎,连不上不等于没网。 */
+const NETWORK_WORDS = /(?:TypeError:\s*)?(?:[Ff]ailed to fetch|\bLoad failed\b|The network connection was lost\.?)/
 function plainNetworkError(text: string): string {
-  if (typeof window === 'undefined' || !window.tangu?.mobile || !/Failed to fetch/i.test(text)) return text
-  return text.replace(/(?:TypeError:\s*)?Failed to fetch/gi, translate('net.unavailable'))
+  if (typeof window === 'undefined' || !window.tangu?.mobile || !NETWORK_WORDS.test(text)) return text
+  return text.replace(new RegExp(NETWORK_WORDS, 'g'), translate('net.unavailable'))
 }
 
 // 定时器簿记(React/zustand 外):active = {handle,deadline};paused = {handle:null,remaining}。

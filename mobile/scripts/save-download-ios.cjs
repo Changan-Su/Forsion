@@ -32,7 +32,7 @@ function png(width, height) {
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) rows.set([x * 255 / width, y * 255 / height, (x ^ y) & 255], y * (width * 3 + 1) + 1 + x * 3)
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
 }
-/** One page of text, padded over two chunks by a stream nothing draws. */
+/** One page of text, padded over three chunks by a stream nothing draws. */
 function pdf() {
   const text = 'BT /F1 28 Tf 60 700 Td (Forsion save test) Tj ET'
   const pad = Buffer.alloc(3_500_000); for (let i = 0; i < pad.length; i++) pad[i] = (i * 31 + (i >> 8)) & 255

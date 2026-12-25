@@ -84,6 +84,7 @@ private final class CappedTransfer: NSObject, URLSessionDataDelegate {
     private var failure: Failure?
     private var received = 0
     private var total = -1
+    private var encoded = false
     private var redirects = 0
     private var lastSent = Date.distantPast
 
@@ -126,6 +127,8 @@ private final class CappedTransfer: NSObject, URLSessionDataDelegate {
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         total = response.expectedContentLength > 0 ? Int(response.expectedContentLength) : -1
+        // Asked not to, but a server may compress anyway: the length is then not that of the bytes received here
+        encoded = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Encoding").map { $0.lowercased() != "identity" } ?? false
         if failure == nil {
             if !(200..<300).contains(status) {
                 failure = Failure(code: "http", reason: "HTTP \(status)")
@@ -170,6 +173,7 @@ private final class CappedTransfer: NSObject, URLSessionDataDelegate {
                 ? (handle == nil ? Failure(code: "timeout", reason: "timeout") : Failure(code: "stalled", reason: "stalled"))
                 : Failure(code: "io", reason: "io: \(error.localizedDescription)")
         }
+        if failure == nil, total >= 0, !encoded, received != total { failure = Failure(code: "io", reason: "truncated") }
         if failure == nil, handle == nil { failure = Failure(code: "io", reason: "io: no response") }
         if let failure {
             try? FileManager.default.removeItem(at: file)

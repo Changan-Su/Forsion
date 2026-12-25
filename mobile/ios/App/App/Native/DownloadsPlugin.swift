@@ -41,8 +41,10 @@ class DownloadsPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Both only on `io`: chunks stay in order, and disk work stays off the queue every plugin shares.
+    /// Only on `io`: chunks stay in order, and disk work stays off the queue every plugin shares.
     private var open: [String: Pending] = [:]
+    /// Written files whose sheet is up or waiting. They take disk space as well, so they count towards maxOpen.
+    private var asking = 0
     private let io = DispatchQueue(label: "forsion-downloads")
     private let sheet = SaveSheet()
 
@@ -50,10 +52,12 @@ class DownloadsPlugin: CAPPlugin, CAPBridgedPlugin {
         io.async { try? FileManager.default.removeItem(at: Self.root) }
     }
 
-    /// The page is loading again: nobody is left to finish what it was writing. Never answers for the navigation.
+    /// The page is loading again: nobody is left to finish what it was writing, and no sheet should come up for what
+    /// was waiting. The sheet on screen stays the user's to answer. Never answers for the navigation.
     override func shouldOverrideLoad(_ navigationAction: WKNavigationAction) -> NSNumber? {
         if navigationAction.navigationType == .reload, navigationAction.targetFrame?.isMainFrame == true {
             io.async { self.open.keys.forEach(self.drop) }
+            sheet.dropWaiting()
         }
         return nil
     }
@@ -64,7 +68,7 @@ class DownloadsPlugin: CAPPlugin, CAPBridgedPlugin {
         let name = ["", ".", "..", "/"].contains(last) ? "download" : last
         if (call.getDouble("size") ?? 0) > Double(Self.maxBytes) { return tooLarge(call) }
         io.async {
-            guard self.open.count < Self.maxOpen else { return call.reject("Too many unfinished downloads", "busy") }
+            guard self.open.count + self.asking < Self.maxOpen else { return call.reject("Too many unfinished downloads", "busy") }
             let id = UUID().uuidString
             let folder = Self.root.appendingPathComponent(id, isDirectory: true)
             let file = folder.appendingPathComponent(name)
@@ -114,11 +118,15 @@ class DownloadsPlugin: CAPPlugin, CAPBridgedPlugin {
                 self.remove(pending)
                 return call.reject(error.localizedDescription, "not_saved")
             }
+            self.asking += 1
             let name = pending.file.lastPathComponent
             let forPhotos = Self.photosTakes(pending.file)
             DispatchQueue.main.async {
                 self.sheet.save(pending.file, forPhotos: forPhotos, over: self.bridge?.viewController) { outcome in
-                    self.io.async { self.remove(pending) }
+                    self.io.async {
+                        self.asking -= 1
+                        self.remove(pending)
+                    }
                     switch outcome {
                     case .saved(let savedName, let place):
                         call.resolve(["name": savedName ?? name, "size": pending.written, "to": place])
@@ -183,31 +191,44 @@ private final class SaveSheet: NSObject, UIDocumentPickerDelegate, UIAdaptivePre
 
     private var waiting: [Job] = []
     private var current: Job?
+    /// The sheet of `current`. A sheet can report twice (picked, then dismissed): the second must not answer for the next job.
+    private var shown: UIViewController?
 
     func save(_ file: URL, forPhotos: Bool, over page: UIViewController?, done: @escaping (Outcome) -> Void) {
         waiting.append(Job(file: file, forPhotos: forPhotos, page: page, done: done))
         next()
     }
 
+    func dropWaiting() {
+        let dropped = waiting
+        waiting = []
+        dropped.forEach { $0.done(.cancelled) }
+    }
+
     private func next() {
         guard current == nil, !waiting.isEmpty else { return }
         let job = waiting.removeFirst()
         current = job
-        present(job.forPhotos ? shareSheet(job.file) : filesPicker(job.file), over: job.page, tries: 20)
+        let sheet = job.forPhotos ? shareSheet(job.file) : filesPicker(job.file)
+        shown = sheet
+        present(sheet, over: job.page, tries: 20)
     }
 
-    private func settle(_ outcome: Outcome) {
-        guard let job = current else { return }
+    private func settle(_ sheet: UIViewController?, _ outcome: Outcome) {
+        guard let job = current, let sheet, sheet === shown else { return }
         current = nil
+        shown = nil
         job.done(outcome)
         next()
     }
 
     private func present(_ sheet: UIViewController, over page: UIViewController?, tries: Int) {
-        guard var top = page else { return settle(.failed(message: "No window", code: "not_saved")) }
+        let failed = { self.settle(sheet, .failed(message: "Could not open the save sheet", code: "not_saved")) }
+        guard var top = page else { return failed() }
         while let above = top.presentedViewController, !above.isBeingDismissed { top = above }
         // The sheet before this one is still sliding away
-        if top.presentedViewController != nil, tries > 0 {
+        if top.presentedViewController != nil {
+            guard tries > 0 else { return failed() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.present(sheet, over: page, tries: tries - 1) }
             return
         }
@@ -216,7 +237,9 @@ private final class SaveSheet: NSObject, UIDocumentPickerDelegate, UIAdaptivePre
         sheet.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
         sheet.popoverPresentationController?.permittedArrowDirections = []
         top.present(sheet, animated: true)
-        if sheet.presentingViewController == nil { settle(.failed(message: "Could not open the save sheet", code: "not_saved")) }
+        guard sheet.presentingViewController != nil else { return failed() }
+        // Swiping the picker away does not always reach its own delegate. The share sheet always reports.
+        if sheet is UIDocumentPickerViewController { sheet.presentationController?.delegate = self }
     }
 
     // MARK: Files
@@ -224,18 +247,18 @@ private final class SaveSheet: NSObject, UIDocumentPickerDelegate, UIAdaptivePre
     private func filesPicker(_ file: URL) -> UIViewController {
         let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
         picker.delegate = self
-        picker.presentationController?.delegate = self
         return picker
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        settle(urls.isEmpty ? .cancelled : .saved(name: urls[0].lastPathComponent, to: "files"))
+        settle(controller, urls.isEmpty ? .cancelled : .saved(name: urls[0].lastPathComponent, to: "files"))
     }
 
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { settle(.cancelled) }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { settle(controller, .cancelled) }
 
-    /// Swiped away. The picker does not always report that itself.
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { settle(.cancelled) }
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        settle(presentationController.presentedViewController, .cancelled)
+    }
 
     // MARK: Photos
 
@@ -246,13 +269,13 @@ private final class SaveSheet: NSObject, UIDocumentPickerDelegate, UIAdaptivePre
             NSLog("forsion-downloads share: %@ completed=%d error=%@ up=%d", activity?.rawValue ?? "-", completed ? 1 : 0, String(describing: error), sheet?.presentingViewController == nil ? 0 : 1)
             guard let self else { return }
             if activity == .saveToCameraRoll, [.denied, .restricted].contains(PHPhotoLibrary.authorizationStatus(for: .addOnly)) {
-                self.settle(.failed(message: "No access to Photos", code: "photos_denied"))
+                self.settle(sheet, .failed(message: "No access to Photos", code: "photos_denied"))
             } else if let error {
-                self.settle(.failed(message: error.localizedDescription, code: "not_saved"))
+                self.settle(sheet, .failed(message: error.localizedDescription, code: "not_saved"))
             } else if completed {
-                self.settle(.saved(name: nil, to: Self.place(activity)))
+                self.settle(sheet, .saved(name: nil, to: Self.place(activity)))
             } else {
-                self.settle(.cancelled)
+                self.settle(sheet, .cancelled)
             }
         }
         return sheet
