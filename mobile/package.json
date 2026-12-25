@@ -16,6 +16,7 @@
     "test:relaypaths": "node scripts/relay-paths.test.cjs",
     "test:unitrelay": "node scripts/unit-relay.test.cjs",
     "test:unitbridge": "node scripts/unit-bridge.test.cjs",
+    "test:iosunit": "swift test --package-path ios",
     "test:unitssheet": "node scripts/units-sheet-model.test.cjs",
     "test:savedl": "node scripts/save-download.test.cjs",
     "test:plugins": "node scripts/plugin-host.test.cjs",
@@ -69,7 +70,8 @@
     "emu:extend": "FORSION_EXTEND_ACCEPTANCE=1 node scripts/save-download-emu.cjs",
     "sync:android": "node scripts/native-materials.cjs && cap sync android",
     "sync:ios": "cap sync ios",
-    "sim:ios": "node scripts/ios-stage.cjs"
+    "sim:ios": "node scripts/ios-stage.cjs",
+    "sim:iosunit": "node scripts/unit-relay-ios.cjs"
   },
   "dependencies": {
     "@capacitor/android": "7.6.9",

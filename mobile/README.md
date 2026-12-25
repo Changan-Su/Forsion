@@ -79,7 +79,11 @@ open ios/App/App.xcodeproj        # 或 xcodebuild -scheme App;依赖走 Swift �
 
 - `SceneDelegate.swift` 不能删:用 iOS 27 SDK 编的 App 不采用 UIScene 会在启动时被系统终止,登录回跳 `tangu://auth-callback` 也从它进来。
 - `capacitor.config.ts` 里安卓的 `includePlugins` 是点名收的,新加两端都用的 Capacitor 插件要补进去。
-- iOS 还没有的:设备中继(连自己的电脑)、下载保存、分享进来、实时活动与通知、Space 快捷方式、换图标。对应的 JS 模块按 `Capacitor.isPluginAvailable` 早退,补上同名 Swift 插件就接通。手机操控和本机引擎在 iOS 上做不了。
+- 连自己的电脑:`Native/Unit/`。`Core/` 是纯逻辑,与安卓 `Unit*.java` 逐个对应,不许引用 UIKit 和 Capacitor;`npm run test:iosunit` 用 `ios/Package.swift` 单独编译它来测(应用本身不用这个包)。
+  密钥在钥匙串里:只限本机、解锁时可读。iOS 删掉应用后钥匙串还在,重装会接着用原来的身份。在应用里打开电脑页面(安卓的 `openOwnPage`)还没有,走 `openUnitPage`。
+- `Native/MainPageOnly.swift` 不能删:iOS 版 Capacitor 接受任何框架发来的调用,没有它,笔记或对话里嵌的网页就能调用原生插件。安卓的桥自己挡了。
+- 模拟器台架:`npm run sim:iosunit`(假服务,查登记、换票、流、重载、退到后台、换账号),用法见 `scripts/unit-relay-ios.cjs` 文件头。
+- iOS 还没有的:下载保存、分享进来、实时活动与通知、Space 快捷方式、换图标。对应的 JS 模块按 `Capacitor.isPluginAvailable` 早退,补上同名 Swift 插件就接通。手机操控和本机引擎在 iOS 上做不了。
 
 模拟器里用假账号看登录后的界面(不碰真实账号):`npm run sim:ios`,用法见 `scripts/ios-stage.cjs` 文件头。
 

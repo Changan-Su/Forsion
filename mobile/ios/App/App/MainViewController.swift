@@ -7,9 +7,11 @@ class MainViewController: CAPBridgeViewController {
     private var pageColor: NSKeyValueObservation?
 
     override func capacitorDidLoad() {
+        MainPageOnly.install(in: webView)
         // One line each. The files are in Native/: the Xcode project takes in whatever that folder holds.
         let plugins: [CAPPlugin] = [
             NativeBackPlugin(),
+            UnitPlugin(),
         ]
         plugins.forEach { bridge?.registerPluginInstance($0) }
         // The app has its own light / dark choice, so the clock and battery follow the page and not the system. The
