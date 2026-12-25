@@ -141,7 +141,7 @@ describe('closing and quitting', () => {
   })
   it('without Personal it closes for real and posts its own notices', () => {
     const f = face(true)
-    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), idle: async () => true })
+    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), recheckOrg: vi.fn(), idle: async () => true })
     c.start(); cleanup.push(() => c.quitting())
     expect(c.closing()).toBe(false)
     c.notify({ title: 't', body: '' })
@@ -150,7 +150,7 @@ describe('closing and quitting', () => {
   it('an organization joined while Personal is away is looked up once it is back', async () => {
     checkOrgs.mockClear()
     const f = face(true)
-    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), idle: async () => true })
+    const c = createUnitSideCompanion({ ...f.d, unitId: A, background: false, hideMain: vi.fn(), dock: vi.fn(), quit: vi.fn(), applyLook: vi.fn(), recheckOrg: vi.fn(), idle: async () => true })
     c.start(); cleanup.push(() => c.quitting())
     await c.orgsChanged()
     await pair({ owner: true, units: {} })
