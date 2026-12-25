@@ -23,7 +23,8 @@ const SYSTEM_BIN = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
 const BREW_PREFIXES = ['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew'];
 /** Never `etc` or `var`: service configuration and databases live there. */
 const BREW_FOLDERS = ['bin', 'sbin', 'lib', 'libexec', 'opt', 'Cellar', 'share', 'include', 'Frameworks'];
-const BREW_CERTS = ['etc/ca-certificates', 'etc/openssl@3', 'etc/openssl@1.1'];
+/** Public parts of `etc/openssl@<version>`; its `private` folder is for keys. Programs built on it stop when the configuration is refused. */
+const OPENSSL_PUBLIC = ['openssl.cnf', 'cert.pem', 'certs'];
 const NODE_PACKAGES = ['npm', 'corepack', 'pnpm', 'yarn'];
 const TOOLS = ['node', 'npm', 'npx', 'corepack', 'pnpm', 'pnpx', 'yarn', 'python3', 'python', 'pip3', 'pip', 'git', 'bun', 'deno', 'go'];
 
@@ -105,7 +106,17 @@ export function resolveWorkspaceToolchain(pathValue: string, home: string, forbi
     let used = false;
     if (brew) {
       for (const name of BREW_FOLDERS) addDir(path.join(brew, name));
-      for (const name of BREW_CERTS) addDir(path.join(brew, name));
+      addDir(path.join(brew, 'etc', 'ca-certificates'));
+      let settings: string[] = [];
+      try { settings = readdirSync(path.join(brew, 'etc')).filter((name) => name.startsWith('openssl@')); } catch { /* no etc folder */ }
+      for (const name of settings) {
+        for (const part of OPENSSL_PUBLIC) {
+          const at = path.join(brew, 'etc', name, part);
+          addDir(at);
+          addFile(at);
+          for (const link of linkChain(at)) if (!out.links.some((l) => l.path === link.path)) out.links.push(link);
+        }
+      }
       used = true;
     }
     for (const name of TOOLS) {
