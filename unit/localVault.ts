@@ -14,6 +14,9 @@ import { casRejected, registerVaultHandlers, VAULT_WRITE_EVENTS } from '../deskt
 import { fetchLinkMeta, searchImages } from '../desktop/electron/amadeus/linkMeta'
 import type { RuntimeVault } from './runtimeTypes'
 
+const REBUILD_DELAY_MS = 300
+const REBUILD_MAX_DELAY_MS = 15_000
+
 export interface LocalVaultOptions {
   root: string
   /** Private plugin state, outside the files exposed through the vault API. */
@@ -45,6 +48,9 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
   let queue: Promise<unknown> = Promise.resolve()
   let lastPage: string | undefined
   let structureTimer: ReturnType<typeof setTimeout> | null = null
+  let rebuildQueued = false
+  let changedWhileQueued = false
+  let lastRebuildMs = 0
   let extensions: string[] = []
 
   const emit = (channel: string, payload?: unknown, origin: string | null = null): void => {
@@ -117,15 +123,29 @@ export async function createLocalVault(options: LocalVaultOptions): Promise<Loca
   handle(IPC.fetchLinkMeta, (_event, url: string) => fetchLinkMeta(url))
   handle(IPC.searchImages, (_event, query: string) => searchImages(query))
 
+  // A download adds files for minutes. Queueing a full rebuild for every burst made the queue grow faster than it drained,
+  // and every vault call waited behind it. So at most one rebuild is scheduled, and rebuilds take at most a quarter of the time.
+  // A change that arrives once a rebuild has started schedules the next one, so the last change is always indexed.
+  const scheduleRebuild = (): void => {
+    if (closed || structureTimer) return
+    if (rebuildQueued) { changedWhileQueued = true; return }
+    structureTimer = setTimeout(() => {
+      structureTimer = null
+      rebuildQueued = true
+      void run(async () => {
+        changedWhileQueued = false // the rebuild below reads the disk from here on
+        const from = Date.now()
+        try { await index.build() } finally { lastRebuildMs = Date.now() - from }
+        emit(IPC.structureChange)
+      }).catch(report).finally(() => {
+        rebuildQueued = false
+        if (changedWhileQueued) scheduleRebuild()
+      })
+    }, Math.min(REBUILD_MAX_DELAY_MS, Math.max(REBUILD_DELAY_MS, lastRebuildMs * 3)))
+  }
   const watcher = new VaultWatcher(vault,
     (page) => { void run(async () => { if (vault.isPagePath(page)) await index.update(page); emit(IPC.externalChange, page) }).catch(report) },
-    () => {
-      if (closed || structureTimer) return
-      structureTimer = setTimeout(() => {
-        structureTimer = null
-        void run(async () => { await index.build(); emit(IPC.structureChange) }).catch(report)
-      }, 80)
-    },
+    scheduleRebuild,
     (db) => emit(IPC.dbChange, db),
     (file) => emit(IPC.fileChange, file),
     report,
