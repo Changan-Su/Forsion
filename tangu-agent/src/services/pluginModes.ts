@@ -40,9 +40,9 @@ export const MODE_NAMEABLE_HOST_TOOLS: ReadonlySet<string> = new Set([
   'web_search', 'read_document', 'ask_user', 'get_datetime', 'calculator', 'load_tools',
   'remember', 'log_event', 'read_log', 'todo_write', 'todo_read', 'session_status',
 ]);
-/** 只有官方签名的插件能点名的宿主工具。画图不出确认卡,第三方的契约可以让 Agent 一直画、一直扣额度;拍视频只会出卡,一起归在这里。
+/** 只有官方签名的插件能点名的宿主工具。画图不出确认卡,第三方的契约可以让 Agent 一直画、一直扣额度;拍视频只会出卡、改分镜只动那一份文件,一起归在这里。
  *  官方与否由调用方按安装包签名判(plugins/official.ts),这里不看清单里自己写的任何字段。 */
-export const MODE_OFFICIAL_HOST_TOOLS: ReadonlySet<string> = new Set(['generate_image', 'edit_image', 'generate_video']);
+export const MODE_OFFICIAL_HOST_TOOLS: ReadonlySet<string> = new Set(['generate_image', 'edit_image', 'generate_video', 'edit_storyboard']);
 /** 写记忆的两件:模式声明 `memory.write: 'none'` 时即使点名了也拿掉。 */
 export const MODE_MEMORY_WRITE_TOOLS: ReadonlySet<string> = new Set(['remember', 'log_event']);
 /** 契约段能关掉的宿主段;身份、安全、审批说明、记忆规矩这几段关不了。 */

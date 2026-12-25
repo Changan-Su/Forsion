@@ -52,6 +52,8 @@ interface TicketData {
   anchorId: string; openedAt: number; attempt: number; notWaiting?: boolean;
   notice?: { code: string; message: string };
   revised?: VideoTicketField[];
+  /** Agent 用 generate_video 写的(插件界面里建的、从片子派生的都不算)。 */
+  byAgent?: true;
   /** 会话已经删了,等在拍的存好就删这张单。 */
   orphan?: boolean;
   shot?: Shot;
@@ -154,7 +156,7 @@ export function pickVideoModel(catalog: { models: VideoModel[]; defaultModelId?:
 const wanted = (data: TicketData, patch: Partial<VideoParams> = {}) => ({ ...data.params, ...patch, firstFrame: !!data.frames.first, lastFrame: !!data.frames.last });
 const modelName = async (videos: VideosBrain, id: string) => (await videos.models().catch(() => null))?.models.find((m) => m.id === id)?.name ?? id;
 
-export async function createTicket(where: { userId: string; sessionId: string; sourceSessionId: string; cwd: string | null }, draft: TicketDraft, anchorId?: string): Promise<{ row: TicketRow; adjusted: string[] }> {
+export async function createTicket(where: { userId: string; sessionId: string; sourceSessionId: string; cwd: string | null; byAgent?: true }, draft: TicketDraft, anchorId?: string): Promise<{ row: TicketRow; adjusted: string[] }> {
   const videos = videosBrain();
   const prompt = cleanPrompt(draft.prompt);
   const quoted = await videos.quote({ ...draft.params, firstFrame: !!draft.firstFrame, lastFrame: !!draft.lastFrame });
@@ -166,7 +168,7 @@ export async function createTicket(where: { userId: string; sessionId: string; s
       ...(draft.firstFrame ? { first: await storeFrame(id, 'first', draft.firstFrame) } : {}),
       ...(draft.lastFrame ? { last: await storeFrame(id, 'last', draft.lastFrame) } : {}),
     },
-    anchorId: anchorId ?? id, openedAt: now, attempt: 0,
+    anchorId: anchorId ?? id, openedAt: now, attempt: 0, ...(where.byAgent ? { byAgent: true } : {}),
   };
   await query(`INSERT INTO video_tickets (id, user_id, session_id, source_session_id, state, rev, data, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', 1, ?, ?, ?)`,
     [id, where.userId, where.sessionId, where.sourceSessionId, JSON.stringify(data), now, now]);
@@ -217,6 +219,18 @@ export async function editTicket(userId: string, id: string, patch: { prompt?: s
     if (!raced) return { row: saved, quote };
   }
   throw new VideoTicketError(409, 'busy', 'This video card is being changed. Try again.');
+}
+
+/** 只问价,单子一个字都不动:分镜页要给每个镜头隔一阵问一次。云端把参数改到了别的档(模型少了一档)时 quote 是 null ——
+ *  单子上写的已经拍不了,要改得有人打开那张单子(editTicket)。 */
+export async function lookAtPrice(userId: string, id: string): Promise<{ row: TicketRow; quote: VideoQuote | null }> {
+  const videos = videosBrain();
+  const row = await getTicket(userId, id);
+  if (!row) throw missing();
+  asDraft(row);
+  const quote = await videos.quote(wanted(row.data));
+  const kept = (Object.keys(quote.params) as Array<keyof VideoParams>).every((k) => quote.params[k] === row.data.params[k]);
+  return { row, quote: kept ? quote : null };
 }
 
 export async function dismissTicket(userId: string, id: string): Promise<TicketRow> {
@@ -526,6 +540,7 @@ export function ticketView(row: TicketRow, viewedFrom = row.sessionId): VideoTic
     prompt: data.prompt, params: data.params, modelName: data.modelName,
     frames: { ...(data.frames.first ? { first: shownFrame(data.frames.first) } : {}), ...(data.frames.last ? { last: shownFrame(data.frames.last) } : {}) },
     clips: clipsOf(row), ...(data.notWaiting ? { notWaiting: true } : {}), ...(data.notice ? { notice: { ...data.notice, message: noLinks(data.notice.message) } } : {}),
+    ...(row.state === 'shooting' && !data.shot?.shoot ? { unconfirmed: true } : {}),
     ...(row.state === 'shooting' && troubles.has(row.id) ? { trouble: noLinks(troubles.get(row.id)!) } : {}),
     ...(data.revised ? { revised: data.revised } : {}), openedAt: data.openedAt, createdAt: row.createdAt,
   };

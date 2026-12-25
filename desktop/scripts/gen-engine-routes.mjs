@@ -494,6 +494,7 @@ export const CLASSIFICATION = {
   'GET /agent/sessions/:id/pictures': [D, 'pictures drawn in a chat, for the plugin media API; plugin modes only run on this computer'],
   'GET /agent/sessions/:id/pictures/:picture': [D, 'the bytes of one of them, for the plugin media API; plugin modes only run on this computer'],
   'GET /agent/video-models': [D, 'video models for the plugin media API; plugin modes only run on this computer'],
+  'POST /agent/sessions/:id/storyboard': [D, 'a plugin changes the storyboard of a chat of its own mode; plugin modes only run on this computer'],
   'POST /agent/video-tickets/:id/quote': [A, 'change the settings of a video card and price it (the engine refuses LAN and delegated-admin callers)'],
   'POST /agent/video-tickets/:id/shoot': [A, 'the user presses the button on a video card; same account only, the engine refuses LAN and delegated-admin callers'],
   'POST /agent/video-tickets/:id/cancel': [A, 'cancel a queued video or stop waiting for it (same account only, checked by the engine)'],

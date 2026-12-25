@@ -1,13 +1,16 @@
 /**
  * 视频单子(services/videoTickets.ts)。单子由 generate_video 或插件(ctx.media)写,拍不拍由用户在这里点。
- *   GET  /agent/sessions/:id/video-tickets          → { tickets, models, canShoot }
+ *   GET  /agent/sessions/:id/video-tickets          → { tickets, models, canShoot, storyboard? }
  *   POST /agent/video-tickets/:id/quote  { prompt?, params? } → { ticket, quote }  改动先存下再报价;不带改动 = 只重新报价
  *   POST /agent/video-tickets/:id/shoot  { rev, quote_id }    → { ticket, quote? }  唯一会花钱的一条
  *   POST /agent/video-tickets/:id/cancel | dismiss | reopen   → { ticket }
  *   POST /agent/video-tickets/:id/derive { kind, last_frame? } → { ticket }
  *   GET  /agent/video-tickets/:id/frames/:slot、/clips/:index  → 图 / 视频字节
+ *   POST /agent/video-tickets/:id/quote  { look: true } → { ticket, quote | null }  只看价,单子不动
  *   GET  /agent/video-models                          → { models, defaultModelId }
  *   POST /agent/sessions/:id/video-tickets { plugins, prompt?, params?, first_frame?, last_frame? } → { ticket }  插件建单,什么都不拍
+ *   POST /agent/sessions/:id/storyboard { plugins, change } → { storyboard }  改分镜的一步(services/storyboard.ts);对不上时 409 带最新的一份
+ *   POST /agent/sessions/:id/storyboard { plugins, forget: true } → 文件不见了,重新来
  *   GET  /agent/sessions/:id/pictures?plugins=、/pictures/:picture → { batches } / 图片字节  插件看自己模式的对话里 Agent 画过的图,只读
  *
  * 替插件办事的请求带 plugins(它那个包里的引擎插件 id,桌面宿主填):只放行这些插件自己的模式的会话,见 forPlugin。
@@ -25,8 +28,10 @@ import { LlmError } from '../core/types.js';
 import { parseRemoteOrigin, remoteRole } from '../services/remoteOrigin.js';
 import { decodeImage } from '../tools/builtin/imageEdit.js';
 import { rawConfigOwnedBy, storedConfigForAdmission, UNREADABLE } from '../services/pluginModes.js';
+import type { StoryboardChange } from '../contracts/storyboard.js';
+import { changeStoryboard, forgetMissingStoryboard, joinDerived, listedStoryboard, StoryboardError } from '../services/storyboard.js';
 import { listSessionPictures, sessionPictureFile } from '../services/sessionPictures.js';
-import { createTicket, deriveTicket, dismissTicket, editTicket, getTicket, listTickets, pickVideoModel, reopenTicket, shootTicket, stopWaiting, ticketClipFile, ticketFrame, ticketView, videosBrain, VideoTicketError, type TicketDraft } from '../services/videoTickets.js';
+import { createTicket, deriveTicket, dismissTicket, editTicket, getTicket, listTickets, lookAtPrice, pickVideoModel, reopenTicket, shootTicket, stopWaiting, ticketClipFile, ticketFrame, ticketView, videosBrain, VideoTicketError, type TicketDraft } from '../services/videoTickets.js';
 
 const router = Router();
 
@@ -41,7 +46,7 @@ const owner = (req: AuthRequest, res: Response, next: NextFunction) => {
 };
 const refuse = (res: Response, error: any): void => {
   if (res.headersSent) return;
-  if (error instanceof VideoTicketError) return void res.status(error.status).json({ code: error.code, error: error.code, detail: error.message });
+  if (error instanceof VideoTicketError) return void res.status(error.status).json({ code: error.code, error: error.code, detail: error.message, ...(error instanceof StoryboardError && error.latest ? { storyboard: error.latest } : {}) });
   if (error instanceof VideoRefusedError) return void res.status(409).json({ code: error.code, error: error.code, detail: error.message, ...(error.quote ? { quote: error.quote } : {}) });
   const offline = error instanceof LlmError || error?.name === 'TimeoutError' || error instanceof TypeError; // fetch 连不上抛 TypeError
   const code = offline ? 'unreachable' : 'failed';
@@ -74,12 +79,13 @@ router.get('/agent/video-models', authMiddleware, answer(async () => {
 }));
 
 router.get('/agent/sessions/:id/video-tickets', authMiddleware, answer(async (req, res): Promise<VideoTicketList | void> => {
-  const [own] = await query<any[]>(`SELECT id FROM chat_sessions WHERE id = ? AND user_id = ?`, [req.params.id, me(req)]);
+  const [own] = await query<any[]>(`SELECT id, agent_config FROM chat_sessions WHERE id = ? AND user_id = ?`, [req.params.id, me(req)]);
   if (!own) return void res.status(404).json({ detail: 'Session not found', error: 'session_not_found' });
   const plugin = await forPlugin(req, req.params.id);
   const rows = (deps().brain.videos ? await listTickets(me(req), req.params.id) : []).filter((r) => !plugin || r.sessionId === req.params.id);
   const models = rows.length ? (await deps().brain.videos!.models().catch(() => null))?.models ?? [] : [];
-  return { tickets: rows.map((r) => ticketView(r, req.params.id)), models, canShoot: maySpend(req.headers) };
+  const storyboard = await listedStoryboard(me(req), req.params.id, own.agent_config);
+  return { tickets: rows.map((r) => ticketView(r, req.params.id)), models, canShoot: maySpend(req.headers), ...(storyboard ? { storyboard } : {}) };
 }));
 
 const PARAM_TYPES: Record<string, string> = { model: 'string', duration: 'number', ratio: 'string', resolution: 'string', count: 'number', audio: 'boolean' };
@@ -110,6 +116,7 @@ router.post('/agent/sessions/:id/video-tickets', authMiddleware, owner, answer(a
 }));
 router.post('/agent/video-tickets/:id/quote', authMiddleware, owner, ticketForPlugin, answer(async (req) => {
   const body = req.body || {};
+  if (body.look === true) { const { row, quote } = await lookAtPrice(me(req), req.params.id); return { ticket: ticketView(row), quote }; }
   const { row, quote } = await editTicket(me(req), req.params.id, { params: paramsIn(body.params), ...(typeof body.prompt === 'string' ? { prompt: body.prompt } : {}), ...framesIn(body) });
   return { ticket: ticketView(row), quote };
 }));
@@ -125,7 +132,30 @@ router.post('/agent/video-tickets/:id/reopen', authMiddleware, owner, answer(asy
 router.post('/agent/video-tickets/:id/derive', authMiddleware, owner, answer(async (req) => {
   const { kind, last_frame: lastFrame } = req.body || {};
   if (kind !== 'again' && kind !== 'edit' && kind !== 'next') throw new VideoTicketError(400, 'bad_request', 'kind must be again, edit or next.');
-  return { ticket: ticketView(await deriveTicket(me(req), req.params.id, kind, typeof lastFrame === 'string' ? lastFrame : undefined)) };
+  const made = await deriveTicket(me(req), req.params.id, kind, typeof lastFrame === 'string' ? lastFrame : undefined);
+  // 源头在分镜里、新单子却没能排进去:别留一张游离的单子
+  try { await joinDerived(me(req), req.params.id, made, kind); } catch (error) { await dismissTicket(me(req), made.id).catch(() => {}); throw error; }
+  return { ticket: ticketView(made) };
+}));
+
+const text = (v: unknown): v is string => typeof v === 'string';
+const absent = (v: unknown): v is undefined => v === undefined;
+const filmIn = (v: any): boolean => !!v && typeof v === 'object' && ['model', 'ratio', 'resolution'].every((k) => absent(v[k]) || text(v[k]));
+const CHANGES: { [K in StoryboardChange['do']]: (c: any) => boolean } = {
+  add: (c) => (absent(c.name) || text(c.name)) && (absent(c.card) || text(c.card)) && (absent(c.pick) || (text(c.pick) && text(c.card))) && (absent(c.after) || c.after === null || text(c.after)),
+  rename: (c) => text(c.shot) && text(c.name) && text(c.was),
+  move: (c) => text(c.shot) && (c.after === null || text(c.after)),
+  order: (c) => Array.isArray(c.order) && c.order.every(text) && Array.isArray(c.was) && c.was.every(text),
+  remove: (c) => text(c.shot) && Array.isArray(c.cards) && c.cards.every(text),
+  pick: (c) => text(c.shot) && text(c.clip),
+  film: (c) => filmIn(c.set) && filmIn(c.was),
+};
+router.post('/agent/sessions/:id/storyboard', authMiddleware, owner, answer(async (req) => {
+  const { change, forget } = req.body || {};
+  if (!await forPlugin(req, req.params.id)) throw new VideoTicketError(400, 'bad_request', 'plugins is required.');
+  if (forget === true) { await forgetMissingStoryboard(me(req), req.params.id); return {}; }
+  if (!change || !Object.hasOwn(CHANGES, change.do) || !CHANGES[change.do as StoryboardChange['do']](change)) throw new VideoTicketError(400, 'bad_request', 'change is not a storyboard change.');
+  return { storyboard: await changeStoryboard(me(req), req.params.id, change) };
 }));
 
 router.get('/agent/video-tickets/:id/frames/:slot', authMiddleware, ticketForPlugin, answer(async (req, res) => {

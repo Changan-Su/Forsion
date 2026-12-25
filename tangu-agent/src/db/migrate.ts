@@ -198,6 +198,16 @@ export async function runMigration(): Promise<void> {
   await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_session ON video_tickets(session_id)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_video_tickets_source ON video_tickets(source_session_id)`);
 
+  // 写过分镜的对话和那份文件在哪(services/storyboard.ts)。内容只在文件里;这一行用来分清「没写过」和「文件不见了」。本地特性,云端建空表零写入。
+  await query(ddl(`
+    CREATE TABLE IF NOT EXISTS storyboards (
+      session_id VARCHAR(36) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      path TEXT NOT NULL,
+      updated_at BIGINT NOT NULL
+    )
+  `));
+
   // 后台模型额度用完的停摆(services/museQuota.ts):一次停摆一行,state = JSON。界面、那封信里的卡、最近几轮都按 id 读它。
   // 本地特性,云端建空表零写入(同 muse_todos 纪律)。
   await query(ddl(`

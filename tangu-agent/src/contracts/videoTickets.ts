@@ -2,6 +2,8 @@
  * Video cards: what the engine stores for one requested clip and what the clients draw.
  * A card only becomes a paid video through POST /agent/video-tickets/:id/shoot, i.e. a press on the card.
  */
+import type { StoryboardView } from './storyboard.js';
+
 export type VideoResolution = '480p' | '720p' | '768p' | '1080p' | '2k' | '4k';
 /** Low to high; switching model picks the nearest one. */
 export const VIDEO_RESOLUTIONS: readonly VideoResolution[] = ['480p', '720p', '768p', '1080p', '2k', '4k'];
@@ -97,6 +99,8 @@ export interface VideoTicket {
   notice?: { code: string; message: string };
   /** What the agent changed the last time it edited this card. Gone once the user changes something themselves. */
   revised?: VideoTicketField[];
+  /** The user pressed the button and the service has not confirmed yet that it took the request. */
+  unconfirmed?: boolean;
   /** When the card was last put in front of the user (ms). After VIDEO_TICKET_TTL_MS it folds into one line. */
   openedAt: number;
   createdAt: number;
@@ -108,6 +112,8 @@ export interface VideoTicketList {
   models: VideoModel[];
   /** false = this device may only look (paired over the local network, or not signed in to the same account). */
   canShoot: boolean;
+  /** Only when this chat has one. */
+  storyboard?: StoryboardView;
 }
 /** Tool results name the card so that clients can find the message it belongs to. */
 export const VIDEO_TICKET_ID_RE = /\bvt_[0-9a-f]{20}\b/;
