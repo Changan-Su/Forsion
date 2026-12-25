@@ -21,5 +21,5 @@ it('is on until turned off, keeps the rest of the file, and is off when the file
   setStoreSuggestions(true);
   expect(storeSuggestionsOn()).toBe(true);
   rmSync(path.join(h.dir, 'config-backup'), { recursive: true, force: true });
-  for (const broken of ['', '{"store":', '{"store":"x"}']) { writeFileSync(file, broken); expect(storeSuggestionsOn(), broken).toBe(false); }
+  for (const broken of ['', '{"store":', '{"store":"x"}', '{"store":{"suggest":"false"}}', '{"store":{"suggest":null}}']) { writeFileSync(file, broken); expect(storeSuggestionsOn(), broken).toBe(false); }
 });

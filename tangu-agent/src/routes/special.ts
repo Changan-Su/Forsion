@@ -92,7 +92,7 @@ import type { ToolContext } from '../tools/toolTypes.js';
 import { loadSchedule, entriesOf, validateEntryInput, upsertEntry, ensureEntry, removeEntry } from '../services/agentSchedule.js';
 import { MUSE_AGENT_SLUG, ensureMuseAgent, getAgent, listAgents, isValidSlug } from '../agents/agentRegistry.js';
 import { answerOffer, dismissedPlugins, dismissPlugin, offerStates, restorePlugin } from '../services/storeOffers.js';
-import { currentPicks, picksModelId, picksRunning, refreshPicks } from '../services/storePicks.js';
+import { pagePicks, picksModelId, picksRunning, refreshPicks } from '../services/storePicks.js';
 import { setStoreSuggestions, storeSuggestionsOn } from '../services/storeSettings.js';
 import { marketplaceId } from '../shared/marketplace.js';
 import { listApprovals, decideApproval, getApproval } from '../services/pendingApprovals.js';
@@ -1301,9 +1301,9 @@ router.get('/agent/store/picks', authMiddleware, async (req: AuthRequest, res) =
   try {
     const userId = req.user!.userId, on = storeSuggestionsOn();
     const version = String(req.query.version || ''), platform = String(req.query.platform || '');
-    const { picks, madeAt } = await currentPicks(userId, version && platform ? { version, platform } : undefined);
+    const { picks, madeAt } = await pagePicks(userId, version && platform ? { version, platform } : undefined);
     if (on) void refreshPicks(userId);
-    res.json({ on, picks: picks.map(({ id, reason }) => ({ id, reason })), madeAt, making: picksRunning(), model: await picksModelId().catch(() => ''), dismissed: await dismissedPlugins(userId) });
+    res.json({ on, canTurnOn: !parseRemoteOrigin(req.headers), picks, madeAt, making: picksRunning(), model: await picksModelId().catch(() => ''), dismissed: await dismissedPlugins(userId) });
   } catch (e: any) { res.status(500).json({ detail: e?.message || 'store picks failed' }); }
 });
 router.post('/agent/store/picks/refresh', authMiddleware, async (req: AuthRequest, res) => {
@@ -1314,6 +1314,8 @@ router.post('/agent/store/picks/refresh', authMiddleware, async (req: AuthReques
 router.put('/agent/store/suggestions', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   if (typeof req.body?.on !== 'boolean') return res.status(400).json({ detail: 'on must be a boolean' });
+  // 关在哪里都行;打开等于同意发送四类信息,只能在这台电脑上点
+  if (req.body.on && parseRemoteOrigin(req.headers)) return res.status(403).json({ detail: 'turn suggestions on from the computer itself' });
   try { setStoreSuggestions(req.body.on); res.json({ on: storeSuggestionsOn() }); }
   catch (e: any) { res.status(500).json({ detail: e?.message || 'store suggestions failed' }); }
 });

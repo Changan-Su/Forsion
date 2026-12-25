@@ -1249,11 +1249,12 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
 
   const sortCards = useCallback((cards: MarketCard[]): MarketCard[] => {
     const copy = [...cards]
-    if (sort === 'recommended') return copy.sort((a, b) => storeNeedScore(b, needs) - storeNeedScore(a, needs) || rankOf(a) - rankOf(b) || b.downloads - a.downloads || a.id.localeCompare(b.id))
+    const typed = query.trim().toLocaleLowerCase(), named = (c: MarketCard) => Number(!!typed && c.name.toLocaleLowerCase().includes(typed)) // someone typing a name wants that one first
+    if (sort === 'recommended') return copy.sort((a, b) => named(b) - named(a) || storeNeedScore(b, needs) - storeNeedScore(a, needs) || rankOf(a) - rankOf(b) || b.downloads - a.downloads || a.id.localeCompare(b.id))
     if (sort === 'name') return copy.sort((a, b) => a.name.localeCompare(b.name))
     if (sort === 'latest') return copy.sort((a, b) => timeValue(b.updatedAt || b.createdAt) - timeValue(a.updatedAt || a.createdAt))
     return copy.sort((a, b) => b.downloads - a.downloads)
-  }, [sort, needs])
+  }, [sort, needs, query])
 
   /** 从来源装的东西(出处记录):「已安装」页里和商店条目排在一起,带来源角标。 */
   const sourceInstalledCards = useMemo(() => sources.installs.map((r): MarketCard => ((sourceCat?.source.id === r.sourceId ? sourceCat.items : srcCats[r.sourceId]?.items ?? []).find((c) => c.id === r.cardId) as MarketCard | undefined)

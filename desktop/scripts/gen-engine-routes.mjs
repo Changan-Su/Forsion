@@ -440,7 +440,7 @@ export const CLASSIFICATION = {
   'POST /agent/store/offers/:id': [A, 'answer a store plugin offer; a whitelisted enum on one row of the owner'],
   'GET /agent/store/picks': [A, 'the weekly plugin shortlist, whether suggestions are on, and what was turned down'],
   'POST /agent/store/picks/refresh': [A, 'remake the shortlist now; takes no input, and does nothing while suggestions are off'],
-  'PUT /agent/store/suggestions': [A, 'the owner\'s switch for plugin suggestions; one boolean'],
+  'PUT /agent/store/suggestions': [A, 'switch plugin suggestions off; the engine refuses turning them on from a remote device, because that consents to sending'],
   'PUT /agent/store/dismissed/:id': [A, 'turn one plugin down or take that back; a store id and one boolean'],
   'GET /agent/special/muse/cards': [A, 'Muse cards waiting in the direct chat'],
   'GET /agent/special/muse/cards/:id': [A, 'one Muse card'],
