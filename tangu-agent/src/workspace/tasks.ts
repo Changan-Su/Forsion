@@ -268,7 +268,7 @@ export class WorkspaceTasks {
       const text = stepText(this.host.locale(), name, args ?? {});
       if (text) this.step(l.rec, text);
     } else if (ev.type === 'done') {
-      l.finishing ??= this.finish(l, String(ev.payload?.content ?? ''));
+      l.finishing ??= this.finish(l, closingText(ev.payload));
     } else if (ev.type === 'error') {
       if (ev.payload?.interrupted) return; // the engine is exiting; the next start reports it
       if (ev.payload?.aborted) void this.end(l, 'cancelled', say(this.host.locale(), 'cancelled'));
@@ -582,6 +582,13 @@ export class WorkspaceTasks {
 }
 
 // ── Commands ─────────────────────────────────────────────────────────────────
+
+/** What the agent said after its last tool call. The notes it made along the way are the steps, not the result. */
+function closingText(done: any): string {
+  const text = String(done?.content ?? '');
+  const last = Array.isArray(done?.toolOffsets) ? Math.max(0, ...done.toolOffsets.map((t: any) => Number(t?.offset) || 0)) : 0;
+  return text.slice(last).trim() ? text.slice(last) : text;
+}
 
 /** The start and the end of a long text; errors are usually at the end. */
 function clipMiddle(text: string, max = 32_000): string {

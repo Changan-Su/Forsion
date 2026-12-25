@@ -168,6 +168,13 @@ describe('life of a task', () => {
     expect(last('a').state).toBe('cancelled');
     expect(await tasks.cancel('a')).toBe('over');
   });
+  it('the result is what was said after the last tool call', async () => {
+    const said = async (key: string, payload: object): Promise<string> => {
+      const { run } = await begin(key); emit(run.runId, 'done', payload); await until('done', () => last(key).state === 'done'); return last(key).result!.text;
+    };
+    expect(await said('a', { content: 'Let me look.\n\nFixed it.', toolOffsets: [{ id: '1', offset: 0 }, { id: '2', offset: 12 }] })).toBe('Fixed it.');
+    expect(await said('b', { content: 'All in one go.', toolOffsets: [{ id: '1', offset: 14 }] })).toBe('All in one go.');
+  });
   it('a withdrawal that comes when the work is already done leaves it done', async () => {
     makeRepo();
     const { run } = await begin('a', project);
