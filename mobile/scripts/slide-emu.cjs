@@ -97,7 +97,8 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
   const saved = await cdp.eval(`(async () => ({ token: (await Capacitor.Plugins.Preferences.get({ key: 'forsion_token' })).value, onboarding: localStorage.getItem('forsion_tangu_onboarding_done') }))()`)
   let failed = 0
   try {
-    await cdp.eval(`(async () => { await Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: 'e2e-slide.fake.token' }); localStorage.setItem('forsion_tangu_onboarding_done', '1'); localStorage.setItem('tangu_locale', 'zh'); localStorage.setItem('forsion_default_space', 'tangu'); return true })()`)
+    const login = () => cdp.eval(`(async () => { await Capacitor.Plugins.Preferences.set({ key: 'forsion_token', value: 'e2e-slide.fake.token' }); localStorage.setItem('forsion_tangu_onboarding_done', '1'); localStorage.setItem('tangu_locale', 'zh'); localStorage.setItem('forsion_default_space', 'tangu'); return true })()`)
+    await login()
     await installStub(cdp)
     const ROWS = "document.querySelectorAll('.mb-drawer--left .t2s-srow').length"
     /** Up to the list with its sessions. A machine under load loses one start in a few; what was on screen is kept. */
@@ -121,12 +122,15 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
     }
     // Signed out on its first start, the app opened the sign-in page: the browser is in front of it now.
     const front = () => (h.adb('shell', 'dumpsys window | grep mCurrentFocus').match(/ ([\w.]+)\//) || [])[1]
-    for (let i = 0; i < 5 && front() !== PKG; i++) {
-      const other = front()
-      if (other) h.adb('shell', 'am', 'force-stop', other)
-      h.adb('shell', 'am', 'start', '-n', ACTIVITY)
-      await h.pause(1500)
+    const toFront = async () => {
+      for (let i = 0; i < 5 && front() !== PKG; i++) {
+        const other = front()
+        if (other) h.adb('shell', 'am', 'force-stop', other)
+        h.adb('shell', 'am', 'start', '-n', ACTIVITY)
+        await h.pause(1500)
+      }
     }
+    await toFront()
     await boot(1)
     const point = async (expr) => {
       const r = await cdp.eval(`(() => { const el = ${expr}; if (!el) return null; const r = el.getBoundingClientRect(); let z = 1; if (!('currentCSSZoom' in el)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1; return { x: (r.left + r.width / 2) * z, y: (r.top + r.height / 2) * z, dpr: devicePixelRatio } })()`)
@@ -362,11 +366,10 @@ const ROW = (i) => `document.querySelector('.mb-drawer--left .t2s-srow[data-sel-
       const after = h.adb('shell', `pidof ${PKG} || echo gone`).trim()
       cdp.close()
       cdp = await h.connect(PKG, CDP_PORT, 60000)
-      await installStub(cdp) // the new page has none: signed out for real, it would open the browser over itself
-      await cdp.send('Page.reload')
-      h.adb('shell', 'am', 'start', '-n', ACTIVITY)
+      // The new page came up without the stub, was signed out by the real server and opened the browser: signed in again.
+      await installStub(cdp); await login(); await toFront(); await cdp.send('Page.reload'); await h.pause(1500)
       const bad = after === before ? [] : [`the process went from ${before} to ${after}`]
-      if (!(await h.waitPage(cdp, `!!${NAV}`, 60000))) bad.push('no shell after it')
+      if (!(await h.waitPage(cdp, "!!document.querySelector('.shell-host .mb-shell')", 60000))) bad.push('no shell after it')
       else for (let n = 0; n < 6; n++) { const now = await cdp.eval('Capacitor.Plugins.NativeSlide.residue()'); if (!now.active && !now.shifted && !now.covers && !now.held) break; if (n === 5) bad.push(JSON.stringify(now)); await h.pause(500) }
       log.kill()
       const ends = said.split('\n').filter((l) => l.startsWith('by='))
