@@ -1,7 +1,7 @@
 import { parse } from 'yaml';
 import { constants, fsyncSync, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { agentsDir, humanDir } from '../core/tanguHome.js';
 import { withKeyLock } from '../core/keyLock.js';
 
@@ -102,7 +102,7 @@ export function readPreviousHome(name: unknown) {
   return readAt(path,path,'human',name);
 }
 
-function readAt(path: string, original: string, owner: unknown, name: string) {
+function readText(path: string, limit = LIMIT): string | null {
   let fd: number;
   try {
     if (!lstatSync(path).isFile()) throw Error('Invalid file');
@@ -110,18 +110,111 @@ function readAt(path: string, original: string, owner: unknown, name: string) {
   } catch (e) { if (missing(e)) return null; throw e; }
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > LIMIT || stat.nlink !== 1) throw Error('Invalid file');
+    if (!stat.isFile() || stat.size > limit || stat.nlink !== 1) throw Error('Invalid file');
     const bytes = readFileSync(fd);
     const text = bytes.toString('utf8');
     if (!Buffer.from(text).equals(bytes)) throw Error('Invalid text');
-    validate(owner, name, text);
-    return { text, version: versionOf(original, text) };
+    return text;
   } finally { closeSync(fd); }
+}
+function readAt(path: string, original: string, owner: unknown, name: string) {
+  const text = readText(path);
+  if (text === null) return null;
+  validate(owner, name, text);
+  return { text, version: versionOf(original, text) };
+}
+
+// A home handed out by the app keeps the template it was made from next to it, so a later
+// template can be merged without touching what the person changed. Dot files: never listed,
+// never synced. Keyed by the page id inside the file, so a rename keeps the pair together.
+// `after` is the version the last update published; the text before that update is in `.undo-*`.
+export interface HomeBase { template: string; version: number; options: Record<string, boolean>; text: string }
+type StoredBase = HomeBase & { format: 1; after: string | null };
+const BASE_LIMIT = 3 * LIMIT;
+const pageOf = (text: string) => /^---\namadeus_page: ([\w-]+)\n/.exec(text)?.[1] ?? '';
+const sidecar = (dir: string, kind: 'base' | 'undo', page: string) =>
+  join(dir, `.${kind}-${createHash('sha256').update(page).digest('hex')}.${kind === 'base' ? 'json' : 'md'}`);
+
+function checkBase(value: unknown, name: string, page: string): HomeBase {
+  const b = value as HomeBase | null;
+  if (!b || typeof b !== 'object' || typeof b.template !== 'string' || !/^[a-z]{1,32}$/.test(b.template) ||
+    !Number.isSafeInteger(b.version) || b.version < 1 || typeof b.text !== 'string' ||
+    !b.options || typeof b.options !== 'object' || Array.isArray(b.options) || Object.keys(b.options).length > 16 ||
+    !Object.values(b.options).every((v) => typeof v === 'boolean')) throw Error('Invalid base');
+  validate('human', name, b.text);
+  if (!page || pageOf(b.text) !== page) throw Error('Invalid base');
+  return { template: b.template, version: b.version, options: b.options, text: b.text };
+}
+
+/** The template a home was made from. `null` = none recorded; anything unreadable throws. */
+export function readHomeBase(name: unknown) {
+  const home = readHomeDashboard('human', name);
+  const dir = directory('human');
+  if (!home || !dir) return null;
+  const page = pageOf(home.text);
+  const raw = readText(sidecar(dir, 'base', page), BASE_LIMIT);
+  if (raw === null) return null;
+  const stored = JSON.parse(raw) as StoredBase;
+  if (stored?.format !== 1 || !(stored.after === null || typeof stored.after === 'string')) throw Error('Invalid base');
+  const base = checkBase(stored, name as string, page);
+  // Undo is offered only while the file is still exactly what the update published.
+  const before = stored.after === home.version ? readText(sidecar(dir, 'undo', page)) : null;
+  if (before !== null) {
+    validate('human', name as string, before);
+    if (pageOf(before) !== page) throw Error('Invalid undo');
+  }
+  return { ...base, undo: before === null || before === home.text ? null : { text: before, after: home.version } };
+}
+
+function replaceFile(dest: string, text: string) {
+  const temp = join(dirname(dest), '.' + randomUUID() + '.tmp');
+  const fd = openSync(temp, 'wx', 0o600);
+  try {
+    try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(temp, dest);
+  } finally {
+    try { unlinkSync(temp); } catch (e) { if (!missing(e)) throw e; }
+  }
+}
+
+/**
+ * Save a home together with the template it is based on. `from` = the version it replaces, null = create.
+ * Order matters if the process dies in between: a new home gets its base first (a base without a home is
+ * never looked up); an update keeps the old text, then publishes the home, then moves the base. Stopping
+ * before the last step repeats the same merge next time, which changes nothing. The other order would
+ * record cards the file never received, and the next merge would take them for deleted ones.
+ */
+function saveWithBase(name: unknown, text: unknown, from: unknown, value: unknown) {
+  if (!valid(name) || typeof text !== 'string' || !(from === null || typeof from === 'string')) throw Error('Invalid dashboard');
+  validate('human', name, text);
+  const page = pageOf(text);
+  const base = checkBase(value, name, page);
+  const store = (dir: string, after: string | null) =>
+    replaceFile(sidecar(dir, 'base', page), JSON.stringify({ format: 1, ...base, after } satisfies StoredBase));
+  if (from === null) {
+    if (readHomeDashboard('human', name)) return null;
+    store(directory('human', true)!, null);
+    return saveHomeNow('human', name, text, null);
+  }
+  const current = readHomeDashboard('human', name);
+  const dir = directory('human');
+  if (!current || !dir || current.version !== from || pageOf(current.text) !== page) return null;
+  if (current.text === text) {
+    store(dir, null);
+    return { version: current.version };
+  }
+  replaceFile(sidecar(dir, 'undo', page), current.text);
+  const saved = saveHomeNow('human', name, text, from);
+  if (saved) store(dir, saved.version);
+  return saved;
 }
 
 export async function saveHomeDashboard(owner: unknown, name: unknown, text: unknown, expected: unknown) {
   if (owner !== 'human' && owner !== 'muse') throw Error('Invalid owner');
-  return withKeyLock('home-dashboard:' + owner, async () => saveHomeNow(owner,name,text,expected));
+  return withKeyLock('home-dashboard:' + owner, async () =>
+    owner === 'human' && expected !== null && typeof expected === 'object' && 'base' in expected
+      ? saveWithBase(name, text, 'from' in expected ? expected.from : undefined, expected.base)
+      : saveHomeNow(owner,name,text,expected));
 }
 
 // Synchronous CAS for the maintenance transaction. No await between checking

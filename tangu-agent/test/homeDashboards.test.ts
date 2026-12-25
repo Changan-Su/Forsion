@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { listHomeDashboards, readHomeDashboard, saveHomeDashboard } from '../src/services/homeDashboards.js';
+import { listHomeDashboards, readHomeBase, readHomeDashboard, saveHomeDashboard } from '../src/services/homeDashboards.js';
 
 let home: string;
 beforeEach(() => {
@@ -87,4 +87,83 @@ it('guards a first upgrade under the write lock even if an edit restored the sam
   expect(await saveHomeDashboard('human', name, changed, guard)).toBeNull();
   expect(readHomeDashboard('human', name)?.text).toBe(text);
   await expect(saveHomeDashboard('human', name, changed, { untouched: null })).rejects.toThrow();
+});
+
+const baseOf = (value: string, version = 1) => ({ template: 'today', version, options: { calendar: true, muse: false }, text: value });
+const files = () => readdirSync(join(home, 'human/plugins/forsion-home'));
+it('keeps the template beside a home, publishes an update with it, and offers undo until the next edit', async () => {
+  expect(readHomeBase(name)).toBeNull();
+  const created = await saveHomeDashboard('human', name, text, { from: null, base: baseOf(text) });
+  expect(readHomeDashboard('human', name)).toEqual({ text, ...created });
+  expect(readHomeBase(name)).toEqual({ ...baseOf(text), undo: null });
+  expect(listHomeDashboards('human')).toEqual([name]);
+  expect(await saveHomeDashboard('human', name, text, { from: null, base: baseOf(text) })).toBeNull();
+
+  const next = text + 'updated\n';
+  expect(await saveHomeDashboard('human', name, next, { from: 'f'.repeat(64), base: baseOf(next, 2) })).toBeNull();
+  expect(readHomeDashboard('human', name)?.text).toBe(text);
+  expect(readHomeBase(name)).toEqual({ ...baseOf(text), undo: null });
+  const updated = await saveHomeDashboard('human', name, next, { from: created!.version, base: baseOf(next, 2) });
+  expect(readHomeBase(name)).toEqual({ ...baseOf(next, 2), undo: { text, after: updated!.version } });
+
+  // An ordinary save replaces `.last-*`, never the text from before the update.
+  const edited = await saveHomeDashboard('human', name, next + 'mine', updated!.version);
+  expect(readHomeBase(name)).toEqual({ ...baseOf(next, 2), undo: null });
+  await saveHomeDashboard('human', name, next, edited!.version);
+  expect(readHomeBase(name)?.undo?.text).toBe(text);
+});
+it('undo is an ordinary save: the base stays on the version that was declined', async () => {
+  const created = await saveHomeDashboard('human', name, text, { from: null, base: baseOf(text) });
+  const next = text + 'updated\n';
+  const updated = await saveHomeDashboard('human', name, next, { from: created!.version, base: baseOf(next, 2) });
+  await saveHomeDashboard('human', name, readHomeBase(name)!.undo!.text, updated!.version);
+  expect(readHomeDashboard('human', name)?.text).toBe(text);
+  expect(readHomeBase(name)).toEqual({ ...baseOf(next, 2), undo: null });
+});
+it('records a base for a home that had none, and moves it alone when the page does not change', async () => {
+  const old = await saveHomeDashboard('human', name, text, null);
+  const same = await saveHomeDashboard('human', name, text, { from: old!.version, base: baseOf(text, 2) });
+  expect(same).toEqual(old);
+  expect(readHomeBase(name)).toEqual({ ...baseOf(text, 2), undo: null });
+  expect(files().some(f => f.startsWith('.last-') || f.startsWith('.undo-'))).toBe(false);
+});
+it('finds the base again after a rename and never shares it between pages', async () => {
+  await saveHomeDashboard('human', name, text, { from: null, base: baseOf(text) });
+  const dir = join(home, 'human/plugins/forsion-home');
+  renameSync(join(dir, name), join(dir, 'Renamed.dashboard.md'));
+  expect(readHomeBase('Renamed.dashboard.md')?.version).toBe(1);
+  await saveHomeDashboard('human', name, text.replace('pg_test', 'pg_other'), null);
+  expect(readHomeBase(name)).toBeNull();
+});
+it('treats an unreadable base as unknown, not as missing, and refuses one from another page', async () => {
+  const created = await saveHomeDashboard('human', name, text, { from: null, base: baseOf(text) });
+  const other = text.replace('pg_test', 'pg_other');
+  for (const base of [baseOf(other), { ...baseOf(text), version: 0 }, { ...baseOf(text), text: 'x' }, { ...baseOf(text), options: { calendar: 'yes' } }, null])
+    await expect(saveHomeDashboard('human', name, text + 'x', { from: created!.version, base })).rejects.toThrow();
+  await expect(saveHomeDashboard('human', name, text + 'x', { base: baseOf(text) })).rejects.toThrow();
+  await expect(saveHomeDashboard('muse', name, text, { from: null, base: baseOf(text) })).rejects.toThrow();
+  expect(readHomeDashboard('human', name)?.text).toBe(text);
+  const dir = join(home, 'human/plugins/forsion-home');
+  const file = files().find(f => f.startsWith('.base-'))!;
+  for (const broken of ['', '{', '{"format":2}', JSON.stringify({ format: 1, after: null, ...baseOf(other) })]) {
+    writeFileSync(join(dir, file), broken);
+    expect(() => readHomeBase(name)).toThrow();
+  }
+});
+it('a stop between publishing the page and moving the base leaves the old base, so the update can run again', async () => {
+  const created = await saveHomeDashboard('human', name, text, { from: null, base: baseOf(text) });
+  const dir = join(home, 'human/plugins/forsion-home');
+  const file = join(dir, files().find(f => f.startsWith('.base-'))!);
+  // A directory in the way makes the last step fail after the home has been published.
+  const kept = readFileSync(file, 'utf8');
+  unlinkSync(file); mkdirSync(file);
+  const next = text + 'updated\n';
+  await expect(saveHomeDashboard('human', name, next, { from: created!.version, base: baseOf(next, 2) })).rejects.toThrow();
+  expect(readHomeDashboard('human', name)?.text).toBe(next);
+  rmdirSync(file); writeFileSync(file, kept);
+  expect(readHomeBase(name)).toEqual({ ...baseOf(text), undo: null });
+  const again = readHomeDashboard('human', name)!;
+  await saveHomeDashboard('human', name, next, { from: again.version, base: baseOf(next, 2) });
+  expect(readHomeBase(name)).toEqual({ ...baseOf(next, 2), undo: null });
+  expect(files().some(f => f.endsWith('.tmp'))).toBe(false);
 });
