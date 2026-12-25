@@ -137,7 +137,8 @@ function postPaste() {
   $.CGEventPost(0, up)
 }
 // NSWorkspace only learns of an app switch when the run loop runs, so run it before every check: insert() asks several
-// times in one process. One pass is enough and takes about 1 ms.
+// times in one process. One pass takes about 1 ms and picks up every switch the system has reported by then, which
+// measured 6 ms at most after the switch itself.
 function verify(req) {
   runLoop(0)
   var f = front()
@@ -165,7 +166,7 @@ function insert(req) {
     var giveUp = Date.now() + maxWait * 1000
     while (keyIdle() < quiet || modifiersDown()) {
       if (Date.now() >= giveUp) return { outcome: 'still-typing' }
-      runLoopWait(0.05)
+      runLoopWait(0.04)
     }
   }
   // Snapshot can be slow (lazy providers). If the user copies something meanwhile, our snapshot is already stale:
