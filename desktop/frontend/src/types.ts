@@ -786,6 +786,8 @@ declare global {
       configRecoveryNotice?(): Promise<{ at: number; version: number } | null>
       clearConfigRecoveryNotice?(): Promise<void>
       documentTasks?: import('../../shared/documentTasks').DocumentTaskClaimsApi
+      /** 普通网页只在本浏览器保存聊天、生图、后台和识图模型。 */
+      modelConfigOnly?: boolean
       setConfig(patch: Partial<StoredDesktopConfig>): Promise<StoredDesktopConfig>
       cloudRoutes?: {
         get(refresh?: boolean): Promise<import('../../../tangu-agent/src/contracts/cloudServiceRoutes').ServiceRouteState & { extendReady: boolean }>
