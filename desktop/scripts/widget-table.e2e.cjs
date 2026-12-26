@@ -149,8 +149,8 @@ async function main() {
     const cardOf = (name) => chat.locator(`[data-widget-id="${ids[name]}"][data-widget-live]`).last()
     const see = async (name) => { const c = cardOf(name); await c.scrollIntoViewIfNeeded().catch(() => {}); return c }
     const total = () => `¥${db().rows.reduce((a, r) => a + (r.cells.amount || 0), 0).toLocaleString('en-US', { maximumFractionDigits: 1 })}`
-    const totalShown = (name) => until(async () => (await cardOf(name).locator('.iui-stats').innerText()).replace(/,/g, '').includes(total().replace(/,/g, '')))
-    const reads = (name, re, ms) => until(async () => re.test(await cardOf(name).innerText()), ms)
+    const totalShown = (name) => until(async () => (await (await see(name)).locator('.iui-stats').innerText()).replace(/,/g, '').includes(total().replace(/,/g, '')))
+    const reads = (name, re, ms) => until(async () => re.test(await (await see(name)).innerText()), ms) // a message scrolled out of sight has no innerText
 
     await send('W-PLAIN', '做一张喝水卡')
     const plain = dataOf('water')
@@ -170,8 +170,8 @@ async function main() {
     check('A the card follows', await totalShown('ledger'))
     check('A the change card is there', await until(async () => /午饭/.test(await chat.locator('[data-table-card]').last().innerText())))
     await see('ledger'); await shot('a-added')
-    const folder = win.getByText('Dashboards', { exact: true }).first(), board = win.getByText(/^(今天|Today)(\.dashboard)?$/).first()
-    if (!(await board.isVisible().catch(() => false))) { await folder.click(); await win.waitForTimeout(800) }
+    const board = win.locator('.t2s-srow').filter({ hasText: /^(今天|Today)/ }).first()
+    if (!(await board.isVisible().catch(() => false))) { await win.locator('.t2s-folder-row', { hasText: 'Dashboards' }).first().click(); await win.waitForTimeout(800) }
     if (await board.isVisible().catch(() => false)) {
       await board.click()
       const face = win.locator(`.wgt-dash-body [data-widget-id="${ids['ledger']}"]`).first()
