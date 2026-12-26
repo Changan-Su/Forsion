@@ -391,40 +391,42 @@ export interface TriggerOnly {
 export const triggersFile = (): string => join(agentsDir(), MUSE_AGENT_SLUG, 'triggers.json');
 
 export async function loadTriggers(): Promise<MuseTrigger[]> {
-  let raw: string;
   try {
-    raw = await fs.readFile(triggersFile(), 'utf8');
+    return await loadTriggersStrict({ keepBadCopy: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return []; // 无文件 → 空(manage_automation set 时重建)
-  }
-  try {
-    const arr = JSON.parse(raw);
-    if (isMultiAccount() && (!Array.isArray(arr) || arr.some(t => !t || typeof t.id !== 'string' || !t.cond?.type))) throw Error('Invalid rule storage');
-    return Array.isArray(arr) ? arr.filter((t) => t && typeof t.id === 'string' && t.cond?.type) : [];
-  } catch (error) {
-    if (isMultiAccount()) throw error;
-    // 损坏:先把原文挪去备份再空启——否则「读空→下次保存」会把整份规则静默抹成新文件。
-    await fs.rename(triggersFile(), `${triggersFile()}.bad-${Date.now()}`).catch(() => {});
-    return [];
+    console.warn('[muse] Cannot read triggers.json. Automation rule state is unknown.');
+    throw error;
   }
 }
 
-/**
- * 严格读(模板 enable / reset / 同步、带 origin 的保存用):没有文件 = 空;读不出、解析不了、不是数组、条目坏了 =
- * 「不知道」,抛错、**不改名备份**、调用方一律不写回 —— loadTriggers 的「挪去备份再空启」会让下一次保存写出只剩一条的新文件。
- */
-export async function loadTriggersStrict(): Promise<MuseTrigger[]> {
-  let raw: string;
+/** 文件不存在视为尚未创建规则。读取或校验失败就抛错，调用方不能写回。模板和预检默认只读。 */
+export async function loadTriggersStrict({ keepBadCopy = false } = {}): Promise<MuseTrigger[]> {
+  const file = triggersFile();
+  let raw: Buffer;
   try {
-    raw = await fs.readFile(triggersFile(), 'utf8');
+    raw = await fs.readFile(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  const arr: unknown = JSON.parse(raw);
-  if (!Array.isArray(arr) || arr.some((t) => !t || typeof t.id !== 'string' || !t.cond?.type)) throw new Error('Automation rules file is unreadable');
-  return arr as MuseTrigger[];
+  let arr: unknown;
+  try {
+    arr = JSON.parse(raw.toString('utf8'));
+  } catch (error) {
+    if (!keepBadCopy || isMultiAccount()) throw error;
+  }
+  if (Array.isArray(arr) && arr.every((t) => t && typeof t.id === 'string' && t.cond?.type)) return arr as MuseTrigger[];
+  if (keepBadCopy) {
+    if (isMultiAccount()) throw new Error('Invalid rule storage');
+    // 原件留在原位，下一轮才不会误判成首次使用。按原始字节去重，巡检重试只留一份。
+    const bad = `${file}.bad-${createHash('sha256').update(raw).digest('hex')}`;
+    try {
+      await fs.writeFile(bad, raw, { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') console.warn('[muse] Cannot back up unreadable triggers.json.');
+    }
+  }
+  throw new Error('Automation rules file is unreadable');
 }
 
 /** 无副作用的读(HTTP 前置读用):解析不了也不改名备份,返回 undefined = 不知道。 */

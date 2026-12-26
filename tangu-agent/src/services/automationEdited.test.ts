@@ -2,7 +2,7 @@
  * 插件规则的「用户改过的不盖」(edited)与插件 ensure 的回归(随包自动化模板第 1 步)。
  * 落盘走真 TANGU_HOME:upsertTrigger 是整文件读-改-写,mock 掉就等于不测。
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -21,7 +21,7 @@ afterAll(async () => {
 beforeEach(async () => { await fs.rm(path.join(home, 'agents'), { recursive: true, force: true }); });
 
 const mod = () => import('./museTriggers.js');
-async function seedRaw(text: string): Promise<void> {
+async function seedRaw(text: string | Buffer): Promise<void> {
   const { triggersFile } = await mod();
   await fs.mkdir(path.dirname(triggersFile()), { recursive: true });
   await fs.writeFile(triggersFile(), text, 'utf8');
@@ -195,6 +195,105 @@ describe('不变量 3:老规则读写后字节上不多出字段', () => {
     await markTriggersFired([ID, 'w-plain1']);
     const text = await rawFile();
     expect(text).not.toMatch(/"origin"|"edited"/);
+  });
+});
+
+describe('Muse 规则文件读取与保存', () => {
+  beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => {}); });
+  afterEach(() => { vi.restoreAllMocks(); });
+  const copies = async (file: string) => (await fs.readdir(path.dirname(file)))
+    .filter((name) => name.startsWith(path.basename(file) + '.bad-'));
+
+  it('缺文件时读到空列表，有效的空数组允许新建规则', async () => {
+    const { loadTriggers, upsertTrigger } = await mod();
+    expect(await loadTriggers()).toEqual([]);
+    await seed([]);
+    expect(await upsertTrigger(payload(), undefined, { actor: 'user' })).toMatchObject({ ok: true, created: true });
+    expect(await loadTriggers()).toHaveLength(1);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  for (const [label, text] of [['截断', '[{"id":"work"'], ['零字节', ''], ['不是数组', '{}']] as const) {
+    it(`${label}时报告读取失败，重复读取仍拒绝写回且只留一份副本`, async () => {
+      const { loadTriggers, peekTriggers, triggersFile, upsertTrigger } = await mod();
+      await seedRaw(text);
+      const file = triggersFile();
+      expect(await peekTriggers()).toBeUndefined();
+      expect(await copies(file)).toEqual([]);
+      await expect(loadTriggers()).rejects.toThrow('Automation rules file is unreadable');
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('triggers.json'));
+      await expect(upsertTrigger(payload(), ID, { actor: 'plugin-ensure', allowPluginCreate: true })).rejects.toThrow();
+      await expect(loadTriggers()).rejects.toThrow();
+      expect(await rawFile()).toBe(text);
+      const backups = await copies(file);
+      expect(backups).toHaveLength(1);
+      expect(await fs.readFile(path.join(path.dirname(file), backups[0]), 'utf8')).toBe(text);
+    });
+  }
+
+  it('留底保留原始字节，解析失败的内容不进日志和错误消息', async () => {
+    const { loadTriggers, triggersFile } = await mod();
+    const raw = Buffer.from([...Buffer.from('Notes'), 0xff]);
+    const file = triggersFile();
+    await seedRaw(raw);
+    await expect(loadTriggers()).rejects.toThrow(/^Automation rules file is unreadable$/);
+    expect(vi.mocked(console.warn).mock.calls.flat().join(' ')).not.toContain('Notes');
+    const [backup] = await copies(file);
+    expect(await fs.readFile(path.join(path.dirname(file), backup))).toEqual(raw);
+  });
+
+  it('夹有坏条目时拒绝单条保存和触发标记，完整重存后可继续编辑', async () => {
+    const { upsertTrigger, markTriggersFired, saveTriggers, loadTriggers } = await mod();
+    const text = JSON.stringify([base(), { id: 'w-other' }]);
+    await seedRaw(text);
+    await expect(upsertTrigger(payload(), undefined, { actor: 'user' })).rejects.toThrow();
+    await expect(markTriggersFired([ID])).rejects.toThrow();
+    expect(await rawFile()).toBe(text);
+    const other = base({ id: 'w-other', enabled: false });
+    await saveTriggers([base(), other]);
+    expect(await upsertTrigger(payload({ desc: 'Updated' }), ID, { actor: 'user' })).toMatchObject({ ok: true, created: false });
+    expect(await loadTriggers()).toEqual([expect.objectContaining({ desc: 'Updated' }), other]);
+  });
+
+  it('读取出错保留原错误，不把可读性未知的文件当成坏数据备份', async () => {
+    const { loadTriggers, triggersFile } = await mod();
+    await seed([base()]);
+    const error = Object.assign(new Error('Read failed'), { code: 'EIO' });
+    vi.spyOn(fs, 'readFile').mockRejectedValueOnce(error);
+    await expect(loadTriggers()).rejects.toBe(error);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('triggers.json'));
+    expect(await copies(triggersFile())).toEqual([]);
+    expect(await loadTriggers()).toEqual([base()]);
+  });
+
+  it('副本写入失败仍拒绝保存，原件不动', async () => {
+    const { upsertTrigger, triggersFile } = await mod();
+    await seedRaw('[');
+    vi.spyOn(fs, 'writeFile').mockRejectedValueOnce(Object.assign(new Error('Write failed'), { code: 'ENOSPC' }));
+    await expect(upsertTrigger(payload())).rejects.toThrow('Automation rules file is unreadable');
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('back up'));
+    expect(await rawFile()).toBe('[');
+    expect(await copies(triggersFile())).toEqual([]);
+  });
+
+  it('多账号读取仍拒绝坏文件，既不改名也不另存副本', async () => {
+    vi.stubEnv('TANGU_MULTI_ACCOUNT', '1');
+    vi.resetModules();
+    try {
+      const { runWithAccount } = await import('../core/accountScope.js');
+      const { loadTriggers, triggersFile } = await mod();
+      await runWithAccount('work', async () => {
+        for (const text of ['[', '[null]']) {
+          await seedRaw(text);
+          await expect(loadTriggers()).rejects.toThrow();
+          expect(await rawFile()).toBe(text);
+          expect(await copies(triggersFile())).toEqual([]);
+        }
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });
 
