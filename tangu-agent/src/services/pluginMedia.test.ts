@@ -60,7 +60,7 @@ beforeEach(async () => {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
   app.use(videoTicketsRouter); app.use(sessionsRouter);
-  srv = app.listen(0);
+  srv = await new Promise<Server>((up) => { const s = app.listen(0, '127.0.0.1', () => up(s)); }); // 听全部地址时,别的程序可能正占着 127.0.0.1 上同一个端口号,请求会到它那里
   srv.keepAliveTimeout = 60_000; // 缺省 5 秒:机器忙时 fetch 会撞上刚被关掉的复用连接
   base = `http://127.0.0.1:${(srv.address() as any).port}`;
 });

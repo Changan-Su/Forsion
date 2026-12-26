@@ -7,7 +7,7 @@ import type { VideoModel, VideoQuote, VideoTicket } from '../../../../../tangu-a
 
 const api = vi.hoisted(() => ({
   listVideoTickets: vi.fn(), listVideoModels: vi.fn(), createVideoTicket: vi.fn(), quoteVideoTicket: vi.fn(), shootVideoTicket: vi.fn(), actOnVideoTicket: vi.fn(), videoTicketFile: vi.fn(),
-  listSessionPictures: vi.fn(), sessionPictureFile: vi.fn(),
+  listSessionPictures: vi.fn(), sessionPictureFile: vi.fn(), changeStoryboard: vi.fn(), settleStoryboard: vi.fn(),
 }))
 vi.mock('../../services/backendService', async (real) => ({ ...(await real<object>()), ...api }))
 vi.mock('../../services/engine/targets', async (real) => ({ ...(await real<object>()), targetForSession: () => ({ key: 'home', base: '' }) }))
@@ -15,7 +15,7 @@ const { createMediaApi, forPlugin, modelForPlugin } = await import('./mediaApi')
 const { claimHostMount } = await import('@lcl/components')
 const V = await import('../../views/chat2/videoTickets')
 const { setLocaleGlobal } = await import('../../i18n')
-const { mountPluginVideo } = await import('../../views/chat2/videoSurface')
+const { mountPluginVideo, mountStoryboardBar } = await import('../../views/chat2/videoSurface')
 const { mountPluginPicture } = await import('../../views/chat2/PictureForm')
 const { useApp } = await import('../../stores/appStore')
 
@@ -29,7 +29,7 @@ const model = (over: Partial<VideoModel> = {}): VideoModel => ({ id: 'wan', name
 const quote: VideoQuote = { params: ticket().params, adjusted: [], estimate: { source: 'points', points: 12 }, quote: { id: 'q1', expiresAt: '' }, options: { model: [], duration: [], resolution: [], count: [] } }
 
 let live: boolean, offs: Array<() => void>, el: HTMLDivElement
-const make = (engines = ['studio-engine']) => createMediaApi({ cards: async () => ({ ...V, mount: mountPluginVideo, mountPicture: mountPluginPicture }), alive: () => live, engines: () => engines, target: async () => ({ key: 'home', base: '' }) as never, own: (_k, off) => { offs.push(off); return off }, claim: claimHostMount })
+const make = (engines = ['studio-engine']) => createMediaApi({ cards: async () => ({ ...V, mount: mountPluginVideo, mountPicture: mountPluginPicture, mountBar: mountStoryboardBar }), alive: () => live, engines: () => engines, target: async () => ({ key: 'home', base: '' }) as never, own: (_k, off) => { offs.push(off); return off }, claim: claimHostMount })
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -44,7 +44,7 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => { offs.forEach((f) => f()) }); el.remove(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 it('没有开拍、报价、恢复这类口', () => {
-  expect(Object.keys(make()).sort()).toEqual(['createVideo', 'dismissVideo', 'listPictures', 'listVideos', 'mountPicture', 'mountVideo', 'pictureFile', 'subscribeVideos', 'updateVideo', 'videoFile', 'videoModels'])
+  expect(Object.keys(make()).sort()).toEqual(['changeStoryboard', 'createVideo', 'dismissVideo', 'listPictures', 'listVideos', 'mountPicture', 'mountStoryboardBar', 'mountVideo', 'pictureFile', 'settleStoryboard', 'subscribeVideos', 'updateVideo', 'videoFile', 'videoModels'])
 })
 it('单子里没有钱:扣费来源、报价、被拒的原因、重试原因、改动记号、版本号都不给', () => {
   const got = forPlugin(ticket({ state: 'draft', notice: { code: 'insufficient', message: 'no quota' }, trouble: 'x', revised: ['duration'], notWaiting: true, quote, estimate: quote.estimate } as never))
@@ -226,4 +226,63 @@ it('图片单子:发到一半换到别的会话,结果记在按下去的那条�
   expect([send.mock.calls.length, first.mock.calls.length, second.mock.calls.length]).toEqual([1, 1, 0])
   h.update({ sessionId: 'a', onSent: first }); await settle()
   expect(area().value, '发出去了就清空').toBe('')
+})
+
+const SHOT = { id: 'sh_0123456789ab', name: '海面', cards: [ID], pick: `video:${ID}/0` }
+const board = (over = {}) => ({ rev: 3, film: { model: 'wan', ratio: '16:9', resolution: '720p' as const }, shots: [SHOT], ...over })
+it('分镜跟着订阅一起来,只抄列出来的字段;改一步带本包引擎插件的 id,结果马上到订阅里;一条都不拍', async () => {
+  const cb = vi.fn(), m = make()
+  api.listVideoTickets.mockResolvedValue({ tickets: [ticket()], models: [model()], canShoot: true, storyboard: { ...board(), secret: 1, shots: [{ ...SHOT, price: 9 }] } })
+  m.subscribeVideos('s1', cb); await settle(10)
+  expect(cb.mock.calls.at(-1)![1]).toEqual(board())
+  api.changeStoryboard.mockResolvedValue({ storyboard: board({ rev: 4, shots: [{ ...SHOT, name: '日出' }] }) })
+  const change = { do: 'rename', shot: SHOT.id, name: '日出', was: '海面' } as const
+  expect((await m.changeStoryboard('s1', change)).shots[0].name).toBe('日出')
+  expect(api.changeStoryboard.mock.calls[0].slice(1)).toEqual(['s1', ['studio-engine'], change])
+  expect(cb.mock.calls.at(-1)![1].shots[0].name).toBe('日出')
+  api.listVideoTickets.mockResolvedValue({ tickets: [ticket()], models: [model()], canShoot: true, storyboard: { trouble: 'damaged' } })
+  await settle(13_000)
+  expect(cb.mock.calls.at(-1)![1], '读不到照实给,不当成没有').toEqual({ trouble: 'damaged' })
+  expect(api.shootVideoTicket).not.toHaveBeenCalled()
+})
+it('分镜对不上:拒,错误上带最新的一份,订阅也换上;加镜头时新单子和分镜一起到', async () => {
+  const cb = vi.fn(), m = make()
+  m.subscribeVideos('s1', cb); await settle(10)
+  expect(cb.mock.calls.at(-1)![1]).toBeNull()
+  const latest = board({ rev: 7 })
+  api.changeStoryboard.mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'changed', storyboard: latest }))
+  await expect(m.changeStoryboard('s1', { do: 'move', shot: SHOT.id, after: null })).rejects.toMatchObject({ code: 'changed', storyboard: latest })
+  expect(cb.mock.calls.at(-1)![1]).toEqual(latest)
+  const NEW = 'vt_aaaaaaaaaaaaaaaaaaaa', next = board({ rev: 8, shots: [SHOT, { id: 'sh_aaaaaaaaaaaa', name: '', cards: [NEW] }] })
+  api.changeStoryboard.mockResolvedValue({ storyboard: next })
+  api.listVideoTickets.mockResolvedValue({ tickets: [ticket(), ticket({ id: NEW, prompt: '' })], models: [model()], canShoot: true, storyboard: next })
+  await m.changeStoryboard('s1', { do: 'add' })
+  for (const [videos, b] of cb.mock.calls) if (b?.shots?.length === 2) expect(videos).toHaveLength(2)
+  expect(cb.mock.calls.at(-1)![1]).toEqual(next)
+})
+it('镜头卡和主按钮那一行由宿主画:主按钮认得镜头卡摆在页面上;脚本点不拍,真人点才拍;插件撤下就收掉', async () => {
+  api.listVideoTickets.mockResolvedValue({ tickets: [ticket()], models: [model()], canShoot: true, storyboard: board({ shots: [{ ...SHOT, pick: undefined }] }) })
+  api.shootVideoTicket.mockImplementation(async () => ({ ticket: ticket({ rev: 2, state: 'shooting', clips: [{ index: 0, state: 'queued' }] }) }))
+  const bar = document.createElement('div'), m = make(); el.after(bar)
+  m.mountStoryboardBar(bar, { sessionId: 's1' })
+  await settle(500)
+  const main = () => bar.querySelector<HTMLButtonElement>('[data-video-shoot-board]')!
+  expect([main().textContent, main().disabled], '镜头卡还没摆上').toEqual(['先拍第 1 个', true])
+  const shot = m.mountVideo(el, { sessionId: 's1', id: ID }, { look: 'shot' })
+  await settle(50); await settle(500)
+  expect([...el.querySelectorAll('[data-part]')].map((x) => (x as HTMLElement).dataset.part)).toEqual(['text', 'foot'])
+  expect([bar.querySelector('[data-video-board-estimate]')?.textContent, main().disabled]).toEqual(['预计 12 积分', false])
+  shot.update({ sessionId: 's1', id: ID, open: true }); await settle(10)
+  expect(el.querySelector('textarea')).not.toBeNull()
+  shot.update({ sessionId: 's1', id: ID, hold: true }); await settle(10)
+  expect(main().disabled, '首帧还在上传').toBe(true)
+  shot.update({ sessionId: 's1', id: ID }); await settle(500)
+  await act(async () => { main().click() }); await settle()
+  expect(api.shootVideoTicket).not.toHaveBeenCalled()
+  await act(async () => { main().dispatchEvent(Object.defineProperty(new MouseEvent('click', { bubbles: true }), 'isTrusted', { value: true })) }); await settle(100)
+  expect(api.shootVideoTicket.mock.calls.map((c) => c[1])).toEqual([ID])
+  api.changeStoryboard.mockResolvedValue({ storyboard: board({ rev: 4 }) })
+  await act(async () => { offs.forEach((f) => f()) }); await settle()
+  expect([el.textContent, bar.textContent]).toEqual(['', ''])
+  bar.remove()
 })

@@ -8,13 +8,13 @@
  *   ③ 对话右键「在 DSH 工作台里打开」→ 主区开出「DSH 工作台」页签,里面是 DSH 自己的界面,直接落在这场对话上(问和答都在);
  *      在工作台里打字接着说,DSH 回答出来;工作台开着时再右键,页面不重载(只换 # 那段);回到 Forsion 同一场再发一句,
  *      DSH 那边是同一场(上文里有工作台那一句);关掉工作台页签,从 Harness 卡「打开工作台」进,看得到这场并接着说;
- *   ④ 在工作台里装 dsh-genui@0.3.3(DSH 插件页走的那个远程方法):Forsion 先弹体检报告 → 点「装」→ 装上,Harness 卡「DSH 插件」变 1 个;
+ *   ④ 在工作台里装 dsh-genui@0.3.7(DSH 插件页走的那个远程方法):Forsion 先弹体检报告 → 点「装」→ 装上,Harness 卡「DSH 插件」变 1 个;
  *      再在 Forsion 里和 DSH 聊一句,DSH 给模型的系统提示里带上了 genui 那一节(插件对 Forsion 的对话生效);要一张卡,
  *      右键这场在工作台里看,DSH 自己把它画成了卡片;工作台页签在前面时右键另一场,同一个页面里落到那场。
  *   ⑤ 整页重新载入时带着落点(重开工作台、DSH 重启都走这条),在两场之间来回切 8 次,每次都落在要的那场(DSH 自己恢复上次那场
  *      不能把落点盖回去)。
  *
- *   ⑥(--approvals,审批 B)DSH 自己的审批:先在工作台装 @michengai/dsh-skills-manager@1.4.6(要重启 DSH);
+ *   ⑥(--approvals,审批 B)DSH 自己的审批:先在工作台装 @michengai/dsh-skills-manager@1.5.25(要重启 DSH);
  *      Forsion 发的轮里提权写文件、create_skill 都弹 Forsion 的审批卡,批准 / 拒绝都管用;工作台发的轮审批留在工作台,Forsion 的托盘
  *      里什么都没有;两边同时有待批的,各回各的。
  *   ⑦(--approvals-fallback)故意让桥的自检对不上(DSH2FORSION_APPROVAL_EVENT 改事件名):Forsion 的轮不接管,托盘里是
@@ -26,10 +26,14 @@
  *
  *   ⑨(--discover,DSH 自带的「发现」= 自定义插件索引)从 Harness 卡打开工作台 → DSH 插件页里打开「自定义插件索引」(只往
  *      forsion 组合加一行,不过装插件闸)→ Harness 卡「重启 DSH」→ 插件页多出「发现」→ 加本地测试索引(假模型服务的
- *      /market/index.json,只列 dsh-genui@0.3.3)→ 安装 → DSH 自己的确认框(软件包必须是 dsh-genui@0.3.3,否则取消并判失败)
+ *      /market/index.json,只列 dsh-genui@0.3.7)→ 安装 → DSH 自己的确认框(软件包必须是 dsh-genui@0.3.7,否则取消并判失败)
  *      → Forsion 的体检卡 → 「装」→「立即启用」→ 再重启 → 装上的和索引源都还在,Harness 卡「DSH 插件」1 个,Forsion 里的对话用上 genui。
  *      加 --dshgo 时最后再加 DSH Go 的线上索引(go.dshtui.com),只点到 DSH 的确认框就取消,一个包都不装。
  *      ⚠️ 体检会带着包启动一次 DSH:第三方代码在体检时就跑了,不是点「装」之后。别把这里的包换成没征得同意的。
+ *
+ *   ⑩(--catalog,拓展往「发现」页登记目录)打开插件拓展点,把 DSH2Forsion 仓里的拓展 addons/dsh-catalog 装进来(目录地址换成本机假服务端,
+ *      内容就是仓里的 market/index.json)→ Harness 卡提示重启 DSH(不自己重启)→ 重启后「发现」里直接有目录 → 用户自己再加一份目录
+ *      → 从拓展那份里装 GenUI(目录写死的那一版)、启用、重启 → 停用拓展:只撤它那条,装上的插件、用户自己的目录、「发现」页都留着。
  *
  * 假模型:常驻 DSH 由插件起、环境走白名单(不带 provider key),所以地址和 key 写进隔离 DSH 目录的 .env —— 和用户自己配 DSH 是同一层。
  *
@@ -51,14 +55,19 @@ const ROOT = path.resolve(__dirname, '..')
 const argv = process.argv.slice(2)
 const opt = (name) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : '' }
 const PLUGIN = opt('plugin'), RUNTIME = opt('runtime'), ROOT_ARG = opt('root'), HOLD = argv.includes('--hold')
-const MODE = argv.includes('--discover') ? 'discover' : argv.includes('--approvals-fallback') ? 'fallback' : argv.includes('--approvals') ? 'approvals' : 'full'
+const MODE = argv.includes('--catalog') ? 'catalog' : argv.includes('--discover') ? 'discover' : argv.includes('--approvals-fallback') ? 'fallback' : argv.includes('--approvals') ? 'approvals' : 'full'
 const DSHGO = argv.includes('--dshgo')
 const RAIL = argv.includes('--rail')
 const RAIL_FIXTURE = opt('rail-fixture') || path.join(PLUGIN || '.', '..', 'tests', 'fixtures', 'rail-page')
 const RAIL_TYPE = 'plugin:dsh2forsion:rail'
 const RENAMED_EVENT = 'approval/request-renamed-by-e2e'
 if (!PLUGIN || !RUNTIME || !ROOT_ARG) { console.error('用法见文件头'); process.exit(2) }
-if (MODE === 'discover' && RAIL) { console.error('--discover 不和 --rail 一起跑(⑨ 只装同意过的 dsh-genui@0.3.3)'); process.exit(2) }
+// ⑩ 用的拓展和它登记的目录都在 DSH2Forsion 仓里(plugin/ 旁边);目录换成从本机假服务端出来的同一份文件
+const ADDON_SRC = path.join(PLUGIN || '.', '..', 'addons', 'dsh-catalog'), CATALOG_FILE = path.join(PLUGIN || '.', '..', 'market', 'index.json')
+const ADDON = 'dsh2forsion-catalog'
+if (MODE === 'catalog') for (const f of [path.join(ADDON_SRC, 'main.js'), CATALOG_FILE]) if (!fs.existsSync(f)) { console.error(`缺 ${f}`); process.exit(2) }
+if (MODE === 'catalog' && RAIL) { console.error('--catalog 不和 --rail 一起跑'); process.exit(2) }
+if (MODE === 'discover' && RAIL) { console.error('--discover 不和 --rail 一起跑(⑨ 只装同意过的 dsh-genui@0.3.7)'); process.exit(2) }
 for (const f of ['out/main/main.js', '../tangu-agent/dist/standalone/main.js']) if (!fs.existsSync(path.join(ROOT, f))) { console.error(`缺 ${f} —— 先 build`); process.exit(2) }
 if (!fs.existsSync(path.join(PLUGIN, 'tangu-plugins/dsh2forsion/dist/index.js'))) { console.error('--plugin 要指向 DSH2Forsion 构建好的 plugin/'); process.exit(2) }
 fs.mkdirSync(ROOT_ARG, { recursive: true })
@@ -74,8 +83,12 @@ const check = (name, ok, detail = '') => { results.push({ name, ok: !!ok }); con
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(fn, ms, every = 300) { const end = Date.now() + ms; for (;;) { let v = null; try { v = await fn() } catch { v = null } if (v) return v; if (Date.now() > end) return null; await sleep(every) } }
 const START = Date.now()
+let failShot = null // 半路抛错时留一张当时的窗口
 
-const VERSION = fs.readdirSync(path.join(RUNTIME, 'runtime')).find((v) => fs.existsSync(path.join(RUNTIME, 'runtime', v, '.dsh2forsion-ready')))
+// 插件这一版钉死的 DSH;运行时根目录里可以同时装着别的版本
+const DSH_PIN = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'tangu-plugins/dsh2forsion/compat/known.json'), 'utf8')).dsh
+const VERSION = [DSH_PIN].find((v) => fs.existsSync(path.join(RUNTIME, 'runtime', v, '.dsh2forsion-ready')))
+if (!VERSION) { console.error(`${RUNTIME} 里没有装好的 DSH ${DSH_PIN}`); process.exit(2) }
 const NODE = path.join(RUNTIME, 'node', fs.readdirSync(path.join(RUNTIME, 'node'))[0], 'bin', 'node')
 const BIN = path.join(RUNTIME, 'runtime', VERSION, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
 const MARK = `WB-${1000 + Math.floor(Math.random() * 9000)}`
@@ -129,12 +142,16 @@ const server = http.createServer((req, res) => {
     if (req.method === 'POST' && /\/chat\/completions$/.test(p)) {
       const base = { id: 'chatcmpl_1', created: Math.floor(Date.now() / 1000), model: body?.model || 'judge' }
       const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
-      if (!body?.stream) return json({ ...base, object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }], usage })
+      // 这个假模型只替 Forsion 自己干杂活(给对话起标题、判断)。侧栏按首句找对话:提示里带着台架发过的那句就原样回它,当标题
+      const said = JSON.stringify(body?.messages ?? []).match(/Hello DSH[A-Za-z0-9 ,'-]*[.!?]?/)
+      const text = said ? said[0] : 'OK'
+      if (!body?.stream) return json({ ...base, object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }], usage })
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
       const chunk = (delta, finish = null, extra = {}) => res.write(`data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`)
-      chunk({ role: 'assistant', content: 'OK' }); chunk({}, 'stop', { usage }); res.write('data: [DONE]\n\n'); return res.end()
+      chunk({ role: 'assistant', content: text }); chunk({}, 'stop', { usage }); res.write('data: [DONE]\n\n'); return res.end()
     }
     if (req.method === 'GET' && p === '/market/index.json') return json(DISCOVER_INDEX)
+    if (req.method === 'GET' && p === '/market/picks.json') return json(JSON.parse(fs.readFileSync(CATALOG_FILE, 'utf8')))
     if (!(req.method === 'POST' && /\/messages$/.test(p))) { res.writeHead(404, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: `stub: no such route ${p}` } })) }
     const withTools = Array.isArray(body?.tools) && body.tools.length > 0
     if (withTools) stub.calls++
@@ -171,7 +188,8 @@ function prepareHome() {
   fs.mkdirSync(path.join(WS, 'docs'), { recursive: true }); fs.writeFileSync(path.join(WS, 'docs', 'notes.md'), '# Notes\n')
   for (const dir of [D('app', 'userdata'), D('app', 'userdata-dev')]) {
     fs.writeFileSync(path.join(dir, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: VAULT, localVault: VAULT }))
-    fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'managed', sandbox: 'none', browserEnabled: false, unitHostEnabled: false, defaultWorkspaceDir: WS, modelId: 'stubjudge/judge' }))
+    fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'managed', sandbox: 'none', browserEnabled: false, unitHostEnabled: false, defaultWorkspaceDir: WS, modelId: 'stubjudge/judge',
+      ...(MODE === 'catalog' ? { pluginAddonsEnabled: true, pluginAddonPointsEnabled: true } : {}) }))
   }
   // 装 DSH2Forsion:插件包原样拷进 plugins/;引擎半身的数据目录里软链已装好的运行时(省掉 1.1 GB 下载)
   fs.cpSync(PLUGIN, path.join(HOME, 'plugins', 'dsh2forsion'), { recursive: true })
@@ -197,6 +215,13 @@ async function shot(win, name) {
   await win.screenshot({ path: file }).catch(() => {})
 }
 const rosterRow = (win, name) => win.locator('.agents-roster-list .agents-roster-item').filter({ hasText: name }).first()
+/** 名册里点开一个 Agent,切到「配置」页签(「运行在」和插件给的几行在那一页)。 */
+async function openHarnessCard(win, name) {
+  await openAgents(win)
+  await rosterRow(win, name).click()
+  await win.locator('.agent-profile [data-profile-tab="config"]').filter({ visible: true }).first().click()
+  await sleep(1500)
+}
 async function pickAgent(win, name) {
   await win.locator('.agent-select-strip .compact-chat-picker').first().click()
   const row = win.locator('.chat-pick-row', { has: win.locator('.chat-pick-name', { hasText: name }) }).first()
@@ -228,9 +253,9 @@ async function guestType(app, text) {
     return true
   }, text)
 }
-// 按文字找网页里最里层的那个元素,用真实的鼠标事件点它的中心(DSH 侧栏不吃 element.click())
+// 按文字(或 aria-label / title:DSH 左栏窄了只剩图标)找网页里最里层、在视口里的那个元素,用真实的鼠标事件点它的中心(DSH 侧栏不吃 element.click())
 async function guestClickText(app, pattern) {
-  const pt = (await guestEval(app, `(() => { const re = ${pattern}; const hit = [...document.querySelectorAll('body *')].filter((e) => re.test((e.textContent || '').trim()) && e.getClientRects().length).pop(); if (!hit) return null; const b = hit.getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2), tag: hit.tagName } })()`)).value
+  const pt = (await guestEval(app, `(() => { const re = ${pattern}; const hit = [...document.querySelectorAll('body *')].filter((e) => [e.textContent, e.getAttribute('aria-label'), e.getAttribute('title')].some((t) => re.test((t || '').trim())) && e.getClientRects().length).filter((e) => { const b = e.getBoundingClientRect(), x = b.x + b.width / 2, y = b.y + b.height / 2; return x > 0 && y > 0 && x < innerWidth && y < innerHeight }).pop(); if (!hit) return null; const b = hit.getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2), tag: hit.tagName } })()`)).value
   if (!pt) return null
   await app.evaluate(({ webContents, session }, p) => {
     const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition('persist:plugin-surface-dsh2forsion-rail'))
@@ -240,6 +265,14 @@ async function guestClickText(app, pattern) {
     wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 })
   }, pt)
   return pt
+}
+
+/** DSH 左栏的「插件」。工作台很窄时 DSH 把左栏整个收起来,先点它的「打开侧边栏」。 */
+async function clickPluginsNav(app) {
+  const at = await guestClickText(app, '/^(插件|Plugins)$/')
+  if (at || !await guestClickText(app, '/^(打开侧边栏|Open sidebar)$/')) return at
+  await sleep(800)
+  return guestClickText(app, '/^(插件|Plugins)$/')
 }
 
 // 右栏那页 DSH(第 2 档):同样是 <webview>,地址 # 里带 d2f-rail=
@@ -273,10 +306,10 @@ async function clickRightTab(win, type) {
 const railText = async (app) => (await railEval(app, 'document.body.innerText')).value || ''
 
 const AGENT = '浣溪沙'
-const GENUI = 'dsh-genui@0.3.3'
+const GENUI = 'dsh-genui@0.3.7'
 
 // ⑥ / ⑦ 的小工具:Forsion 对话里的审批托盘、工作台(客体网页)里 DSH 自己的审批卡
-const SKILLS_MANAGER = '@michengai/dsh-skills-manager@1.4.6'
+const SKILLS_MANAGER = '@michengai/dsh-skills-manager@1.5.25'
 const sidebarTitle = (win, re) => win.locator('aside, nav, [class*="sidebar"], [class*="side"]').getByText(re).first()
 const trayState = (win) => win.evaluate(() => {
   const b = document.querySelector('.t2c-apv')
@@ -296,7 +329,7 @@ async function sendSure(win, text) {
   return !!(await until(async () => (await count()) > before, 6_000, 300))
 }
 async function decideInTray(win, action) {
-  const btn = win.locator(`.t2c-apv .t2c-apv-body[data-tray-kind="approval"] .btn.${action === 'approve' ? 'primary' : 'danger'}`).first()
+  const btn = win.locator(`.t2c-apv .t2c-apv-body[data-tray-kind="approval"] [data-choice="${action}"]`).first()
   await btn.waitFor({ timeout: 30_000 })
   await sleep(700) // 托盘按钮出现后 350ms 才接收点击(防误点)
   await btn.click()
@@ -363,12 +396,12 @@ async function approvalsWalk(app, win, guestLogs) {
     await guestEval(app, 'window.__d2fInstall = null')
     void guestEval(app, `fetch('/api/pluginManager/installBundle', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: '${reqId}', method: 'pluginManager/installBundle', payload: { args: { spec: '${SKILLS_MANAGER}', options: { enabled: true, requestId: '${reqId}' } } } }) }).then((r) => r.json()).then((j) => { window.__d2fInstall = j; return true })`)
   }
-  // skills-manager 1.4.6 带 koffi 的构建脚本,DSH 0.2.2 的 pnpm 11 不跑没允许过的构建脚本。产品不替用户允许:
+  // skills-manager 1.5.25 带 koffi 的构建脚本,DSH 的 pnpm 11 不跑没允许过的构建脚本。产品不替用户允许:
   // 体检卡写明要跑原生构建脚本、这次会装不上、去 DSH 插件页「允许这些脚本并重试」,装好后可能要「重启 DSH」。这里按「不装」
   await installSkm()
   const needs = await until(async () => { const t = await card.innerText().catch(() => ''); return /要装 /.test(t) ? t : null }, 300_000, 1000)
   await shot(win, '30a-skm-review-needs-build')
-  check('⑥ 前置:体检卡写明要跑 koffi 的原生构建脚本、没允许这次装不上、去 DSH 插件页允许、装好可能要重启 DSH', !!needs && /要跑原生构建脚本: koffi@3\.1\.1/.test(needs) && /允许这些脚本并重试/.test(needs) && /重启 DSH/.test(needs), needs)
+  check('⑥ 前置:体检卡写明要跑 koffi 的原生构建脚本、没允许这次装不上、去 DSH 插件页允许、装好可能要重启 DSH', !!needs && /要跑原生构建脚本: koffi@\d+\.\d+\.\d+/.test(needs) && /允许这些脚本并重试/.test(needs) && /重启 DSH/.test(needs), needs)
   if (needs) await card.locator('[data-act="review-deny"]').click()
   await until(async () => (await guestEval(app, 'window.__d2fInstall || null')).value, 30_000, 500)
   // 和 test:approvals 一样由测试替用户选「不跑它的构建脚本」(koffi 自带预编译;只写在这个临时目录里,不是产品缺省),再装一次
@@ -376,7 +409,7 @@ async function approvalsWalk(app, win, guestLogs) {
   await installSkm()
   const report = await until(async () => { const t = await card.innerText().catch(() => ''); return /要装 /.test(t) && /不跑这些构建脚本/.test(t) ? t : null }, 300_000, 1000)
   await shot(win, '30-skm-review')
-  check('⑥ 前置:工作台里装 skills-manager,Forsion 先给体检报告(写明按组合设置不跑 koffi 的构建脚本)', !!report && /koffi@3\.1\.1/.test(report), report)
+  check('⑥ 前置:工作台里装 skills-manager,Forsion 先给体检报告(写明按组合设置不跑 koffi 的构建脚本)', !!report && /koffi@\d+\.\d+\.\d+/.test(report), report)
   if (report) await card.locator('[data-act="review-allow"]').click()
   const installed = await until(async () => (await guestEval(app, 'window.__d2fInstall || null')).value, 180_000, 1000)
   const application = installed?.result?.value?.application ?? installed?.result?.application
@@ -384,7 +417,7 @@ async function approvalsWalk(app, win, guestLogs) {
   // 重启 DSH:Harness 卡上的「重启 DSH」
   const pidOf = () => dshProcs().filter((l) => l.includes('--profile forsion')).map((l) => l.split(' ')[0]).join(',')
   const oldPid = pidOf()
-  await openAgents(win); await rosterRow(win, AGENT).click(); await sleep(1500)
+  await openHarnessCard(win, AGENT)
   await pluginRow(win, 'runtime').locator('button', { hasText: '重启 DSH' }).first().click()
   const restarted = await until(async () => { const p = pidOf(); return p && p !== oldPid && !p.includes(',') && /在运行/.test(await pluginRow(win, 'runtime').innerText().catch(() => '')) ? p : null }, 90_000, 1000)
   check('⑥ 前置:Harness 卡「重启 DSH」后是新的一个常驻进程', !!restarted, `${oldPid} → ${pidOf()}`)
@@ -546,8 +579,8 @@ const DISCOVER_INDEX = {
   plugins: [{
     name: 'dsh-genui', title: 'GenUI', author: 'probe',
     description: { en: 'Local probe entry (the package the fusion e2e installs)', zh: '本地测试条目(融合台架装的同一个包)' },
-    'dist-tags': { latest: '0.3.3' },
-    versions: [{ version: '0.3.3', publishTimestamp: Math.floor(Date.parse('2026-11-06T06:29:02.830Z') / 1000), source: { type: 'npm' }, engines: { dsh: '>=0.0.1-rc.1 <0.1.0 || >=0.1.0-rc.1 <0.3.0-0' } }],
+    'dist-tags': { latest: '0.3.7' },
+    versions: [{ version: '0.3.7', publishTimestamp: Math.floor(Date.parse('2026-12-25T06:29:46.179Z') / 1000), source: { type: 'npm' }, engines: { dsh: '>=0.0.1-rc.1 <0.1.0 || >=0.1.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.1-0' } }],
   }],
 }
 const DSHGO_INDEX = 'https://go.dshtui.com/market/index.json'
@@ -594,7 +627,7 @@ const profileBundles = () => { try { return JSON.parse(fs.readFileSync(path.join
 const residentPid = () => dshProcs().filter((l) => l.includes('--profile forsion')).map((l) => l.split(' ')[0]).join(',')
 const guestPort = async (app) => (await guestEval(app, 'location.port')).value || ''
 async function openWorkbenchFromCard(app, win) {
-  await openAgents(win); await rosterRow(win, AGENT).click(); await sleep(1500)
+  await openHarnessCard(win, AGENT)
   await pluginRow(win, 'runtime').locator('button', { hasText: '打开工作台' }).first().click()
   const up = await until(async () => (await win.locator('[data-d2f="workbench"] webview').count()) > 0 && (await guestEval(app, 'document.readyState')).value === 'complete', 30_000, 500)
   const notice = await until(async () => (await guestEval(app, `(() => { const b = [...document.querySelectorAll('button')].find((e) => /^(继续|Continue)$/.test((e.textContent || '').trim())); b?.click(); return !!b })()`)).value, 5_000, 500)
@@ -603,21 +636,67 @@ async function openWorkbenchFromCard(app, win) {
 }
 async function restartFromCard(win) {
   const oldPid = residentPid()
-  await openAgents(win); await rosterRow(win, AGENT).click(); await sleep(1500)
+  await openHarnessCard(win, AGENT)
   await pluginRow(win, 'runtime').locator('button', { hasText: '重启 DSH' }).first().click()
   const pid = await until(async () => { const p = residentPid(); return p && p !== oldPid && !p.includes(',') && /在运行/.test(await pluginRow(win, 'runtime').innerText().catch(() => '')) ? p : null }, 90_000, 1000)
   return { oldPid, pid }
 }
 async function toGuestPluginPage(app) {
-  const nav = await guestClickText(app, '/^(插件|Plugins)$/')
+  const nav = await clickPluginsNav(app)
   const t = await until(async () => { const s = (await guestEval(app, 'document.body.innerText')).value || ''; return /实验性插件|Experimental plugins|已安装|Installed/.test(s) ? s : null }, 20_000, 500)
   return { nav, text: t || '' }
 }
 const reviewText = (win) => win.locator('[data-d2f="review"]').first().innerText().catch(() => '')
 
+const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/** 从「发现」页装 GenUI:DSH 自己的确认框(软件包必须正好是 dsh-genui@<version>,否则取消)→ Forsion 的体检卡 → 装 →「立即启用」。全走完回 true。 */
+async function installGenuiFromDiscover(app, win, guestLogs, T, version, pre) {
+  const card = win.locator('[data-d2f="review"]').first()
+  const installPick = `(vis) => {
+    const btns = [...document.querySelectorAll('button')].filter(vis)
+    const byLabel = btns.find((b) => /^(安装|Install) GenUI/.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''))
+    if (byLabel) return byLabel
+    return btns.filter((b) => /^(安装|Install)$/.test((b.textContent || '').trim())).find((b) => { for (let p = b.parentElement, i = 0; p && i < 6; p = p.parentElement, i++) { if (/GenUI/.test(p.textContent || '')) return [...p.querySelectorAll('button')].filter((x) => /^(安装|Install)$/.test((x.textContent || '').trim())).length === 1 } return false }) || null
+  }`
+  const inst = await guestPick(app, installPick)
+  const dialogPick = `(vis) => { const t = [...document.querySelectorAll('body *')].filter((e) => /^(安装「GenUI」？|Install "GenUI"\\?)$/.test((e.textContent || '').trim()) && vis(e)).pop(); if (!t) return null
+    for (let d = t, i = 0; d && i < 10; d = d.parentElement, i++) { const bs = [...d.querySelectorAll('button')].filter(vis).map((b) => (b.textContent || '').trim()); if (bs.some((x) => /^(取消|Cancel)$/.test(x)) && bs.some((x) => /^(安装|Install)$/.test(x))) return d }
+    return null }`
+  const dialogText = await until(async () => (await guestEval(app, `(() => { const vis = ${VIS}; const d = (${dialogPick})(vis); return d ? d.innerText : null })()`)).value, 10_000, 400)
+  await shot(win, `${pre}dsh-confirm`)
+  // 整词比对:dsh-genui@0.3.70、@x/dsh-genui@0.3.7 都不算
+  const pkgOk = !!dialogText && new RegExp(`(?:^|\\s)${esc(`dsh-genui@${version}`)}(?:\\s|$)`).test(dialogText)
+  check(`${T} 点「安装」:DSH 先弹自己的确认框,软件包是 dsh-genui@${version},带信任提示`, !!inst && pkgOk && /以你的权限运行|with your permissions/.test(dialogText), (dialogText || `没弹;按钮 ${await guestButtons(app)}`).replace(/\s+/g, ' ').slice(0, 300))
+  if (!pkgOk) { // 不是同意过的那个包:取消,不往下装
+    await guestPick(app, `(vis) => [...document.querySelectorAll('button')].filter((b) => vis(b) && /^(取消|Cancel)$/.test((b.textContent || '').trim())).pop() || null`)
+    return false
+  }
+  await guestPick(app, `(vis) => { const d = (${dialogPick})(vis); return d ? [...d.querySelectorAll('button')].filter((b) => vis(b) && /^(安装|Install)$/.test((b.textContent || '').trim())).pop() : null }`)
+  const checking = await until(async () => /正在体检/.test(await reviewText(win)), 30_000, 400)
+  await shot(win, `${pre}review-checking`)
+  check(`${T} 确认后被装插件闸停住:Forsion 的体检卡出来,正在体检`, !!checking, await reviewText(win) || (await guestLogs()).slice(-6).join(' | '))
+  const report = await until(async () => { const t = await reviewText(win); return /要装 dsh-genui/.test(t) ? t : null }, 240_000, 1000)
+  await shot(win, `${pre}review-report`)
+  check(`${T} 体检报告出来(要装 dsh-genui ${version},写明提示词多了多少字)`, !!report && report.includes(`dsh-genui ${version}`) && /提示词多了 \d+ 字/.test(report), report)
+  if (!report) return false
+  // 卡片里不该有字面的 null(可选的几段没出现时被当成文字塞进去过:「nullnull」)
+  check(`${T} 体检卡里没有多余的「null」文字`, !/null/.test(report), report.replace(/\s+/g, ' ').slice(0, 300))
+  if (!report.includes(`要装 dsh-genui ${version} 吗`)) { await card.locator('[data-act="review-deny"]').click(); return false } // 不是同意过的那个版本:不装
+  await card.locator('[data-act="review-allow"]').click()
+  const done = await until(async () => { const s = (await guestEval(app, 'document.body.innerText')).value || ''; return /已安装，请重启 DSH 加载它|Installed; restart DSH to load it/.test(s) ? s : null }, 180_000, 1000)
+  const notEnabled = !(profileBundles() || []).includes('dsh-genui')
+  await shot(win, `${pre}installed`)
+  check(`${T} 放行后装上:DSH 说「已安装,请重启加载」,还没启用(组合 bundles 里没有它)`, !!done && notEnabled, JSON.stringify(profileBundles()))
+  const enable = await guestPick(app, buttonPick('/^(立即启用|Enable now)$/'))
+  const enabled = await until(() => (profileBundles() || []).includes('dsh-genui'), 15_000, 500)
+  await sleep(2000)
+  const rev2 = await d2fCall(win, '/reviews')
+  check(`${T} 点「立即启用」:组合 bundles 加上 dsh-genui,这一步不再体检`, !!enable && !!enabled && !/正在体检/.test(await reviewText(win)) && rev2.status === 200 && !(rev2.body?.reviews ?? []).some((r) => r.state === 'checking'), `${enable ? '' : '没找到「立即启用」;'}${JSON.stringify(profileBundles())}`)
+  return !!done && !!enabled
+}
+
 async function discoverWalk(app, win, guestLogs) {
   const T = '⑨'
-  const card = win.locator('[data-d2f="review"]').first()
   // ⑨-1 从 Harness 卡打开工作台,在 DSH 自己的插件页打开「自定义插件索引」
   check(`${T} 从 Harness 卡「打开工作台」进 DSH 工作台`, await openWorkbenchFromCard(app, win), (await guestLogs()).slice(-4).join(' | '))
   const page = await toGuestPluginPage(app)
@@ -681,47 +760,8 @@ async function discoverWalk(app, win, guestLogs) {
   check(`${T} 加本地测试索引:读进来,列出 GenUI`, !!typed && !!addBtn && !!listed, `${typed ? '' : '没找到地址输入框;'}${addBtn ? '' : '没找到「添加」;'}按钮 ${listed ? '' : await guestButtons(app)}`)
   if (!listed) return
 
-  // ⑨-4 安装:DSH 自己的确认框(软件包必须是 dsh-genui@0.3.3)→ Forsion 的体检卡 → 装 →「立即启用」
-  const installPick = `(vis) => {
-    const btns = [...document.querySelectorAll('button')].filter(vis)
-    const byLabel = btns.find((b) => /^(安装|Install) GenUI/.test(b.getAttribute('aria-label') || b.getAttribute('title') || ''))
-    if (byLabel) return byLabel
-    return btns.filter((b) => /^(安装|Install)$/.test((b.textContent || '').trim())).find((b) => { for (let p = b.parentElement, i = 0; p && i < 6; p = p.parentElement, i++) { if (/GenUI/.test(p.textContent || '')) return [...p.querySelectorAll('button')].filter((x) => /^(安装|Install)$/.test((x.textContent || '').trim())).length === 1 } return false }) || null
-  }`
-  const inst = await guestPick(app, installPick)
-  const dialogPick = `(vis) => { const t = [...document.querySelectorAll('body *')].filter((e) => /^(安装「GenUI」？|Install "GenUI"\\?)$/.test((e.textContent || '').trim()) && vis(e)).pop(); if (!t) return null
-    for (let d = t, i = 0; d && i < 10; d = d.parentElement, i++) { const bs = [...d.querySelectorAll('button')].filter(vis).map((b) => (b.textContent || '').trim()); if (bs.some((x) => /^(取消|Cancel)$/.test(x)) && bs.some((x) => /^(安装|Install)$/.test(x))) return d }
-    return null }`
-  const dialogText = await until(async () => (await guestEval(app, `(() => { const vis = ${VIS}; const d = (${dialogPick})(vis); return d ? d.innerText : null })()`)).value, 10_000, 400)
-  await shot(win, '54-discover-dsh-confirm')
-  // 整词比对:dsh-genui@0.3.30、@x/dsh-genui@0.3.3 都不算
-  const pkgOk = !!dialogText && /(?:^|\s)dsh-genui@0\.3\.3(?:\s|$)/.test(dialogText)
-  check(`${T} 点「安装」:DSH 先弹自己的确认框,软件包是 dsh-genui@0.3.3,带信任提示`, !!inst && pkgOk && /以你的权限运行|with your permissions/.test(dialogText), (dialogText || `没弹;按钮 ${await guestButtons(app)}`).replace(/\s+/g, ' ').slice(0, 300))
-  if (!pkgOk) { // 不是同意过的那个包:取消,不往下装
-    await guestPick(app, `(vis) => [...document.querySelectorAll('button')].filter((b) => vis(b) && /^(取消|Cancel)$/.test((b.textContent || '').trim())).pop() || null`)
-    return
-  }
-  await guestPick(app, `(vis) => { const d = (${dialogPick})(vis); return d ? [...d.querySelectorAll('button')].filter((b) => vis(b) && /^(安装|Install)$/.test((b.textContent || '').trim())).pop() : null }`)
-  const checking = await until(async () => /正在体检/.test(await reviewText(win)), 30_000, 400)
-  await shot(win, '55-discover-review-checking')
-  check(`${T} 确认后被装插件闸停住:Forsion 的体检卡出来,正在体检`, !!checking, await reviewText(win) || (await guestLogs()).slice(-6).join(' | '))
-  const report = await until(async () => { const t = await reviewText(win); return /要装 dsh-genui/.test(t) ? t : null }, 240_000, 1000)
-  await shot(win, '56-discover-review-report')
-  check(`${T} 体检报告出来(要装 dsh-genui 0.3.3,写明提示词多了多少字)`, !!report && /dsh-genui 0\.3\.3/.test(report) && /提示词多了 \d+ 字/.test(report), report)
-  if (!report) return
-  // 卡片里不该有字面的 null(可选的几段没出现时被当成文字塞进去过:「nullnull」)
-  check(`${T} 体检卡里没有多余的「null」文字`, !/null/.test(report), report.replace(/\s+/g, ' ').slice(0, 300))
-  if (!/要装 dsh-genui 0\.3\.3 吗/.test(report)) { await card.locator('[data-act="review-deny"]').click(); return } // 不是同意过的那个版本:不装
-  await card.locator('[data-act="review-allow"]').click()
-  const done = await until(async () => { const s = (await guestEval(app, 'document.body.innerText')).value || ''; return /已安装，请重启 DSH 加载它|Installed; restart DSH to load it/.test(s) ? s : null }, 180_000, 1000)
-  const notEnabled = !(profileBundles() || []).includes('dsh-genui')
-  await shot(win, '57-discover-installed')
-  check(`${T} 放行后装上:DSH 说「已安装,请重启加载」,还没启用(组合 bundles 里没有它)`, !!done && notEnabled, JSON.stringify(profileBundles()))
-  const enable = await guestPick(app, buttonPick('/^(立即启用|Enable now)$/'))
-  const enabled = await until(() => (profileBundles() || []).includes('dsh-genui'), 15_000, 500)
-  await sleep(2000)
-  const rev2 = await d2fCall(win, '/reviews')
-  check(`${T} 点「立即启用」:组合 bundles 加上 dsh-genui,这一步不再体检`, !!enable && !!enabled && !/正在体检/.test(await reviewText(win)) && rev2.status === 200 && !(rev2.body?.reviews ?? []).some((r) => r.state === 'checking'), `${enable ? '' : '没找到「立即启用」;'}${JSON.stringify(profileBundles())}`)
+  // ⑨-4 安装
+  if (!await installGenuiFromDiscover(app, win, guestLogs, T, '0.3.7', '54-discover-')) return
 
   // ⑨-5 再重启:装上的、开关、索引源都还在;Harness 卡「DSH 插件」1 个;Forsion 里的对话用上 genui
   const r2 = await restartFromCard(win)
@@ -788,6 +828,122 @@ async function discoverWalk(app, win, guestLogs) {
   check(`${T} DSH Go 条目点「安装」只到 DSH 的确认框,取消后框关了、没体检、没装`, !!pickedGo && !!goDialog && goClosed && rev3.status === 200 && !(rev3.body?.reviews ?? []).some((r) => r.state === 'checking' || r.state === 'ready') && !/正在体检/.test(await reviewText(win)), `${(goDialog || '没弹确认框').replace(/\s+/g, ' ').slice(0, 200)};bundles ${JSON.stringify(profileBundles())}`)
 }
 
+// ── ⑩ 拓展往「发现」页登记目录(--catalog)──────────────────────────────────────────────
+/** 设置 › 插件 › 已安装插件(设置是另一个窗口,没开就开)。 */
+async function pluginSettings(app, win) {
+  const find = () => app.windows().find((w) => { try { const q = new URL(w.url(), 'file:///').searchParams; return q.get('window') === 'floating' && q.get('id') === 'settings' } catch { return false } })
+  if (!find()) await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: '设置', builtin: 'settings', params: { tab: 'amadeus-plugins', n: Date.now() } }))
+  const fl = await until(find, 20_000, 200)
+  if (!fl) return null
+  await fl.locator('.settings-nav-subitem', { hasText: '已安装插件' }).click({ timeout: 20_000 })
+  await fl.locator('.plugin-card[data-plugin-id="dsh2forsion"]').first().waitFor({ timeout: 20_000 })
+  return fl
+}
+const guestBody = async (app) => (await guestEval(app, 'document.body.innerText')).value || ''
+const indexesStatus = async (win) => (await d2fCall(win, '/status')).body?.indexes
+/** 「发现」页:打开它,回它的文字(没有这一页回空串)。 */
+async function openDiscover(app) {
+  await toGuestPluginPage(app)
+  if (!await guestPick(app, buttonPick('/^(发现|Discover)$/'))) return ''
+  await until(async () => !/正在读取索引|Loading/.test(await guestBody(app)), 20_000, 500)
+  await sleep(1200)
+  return guestBody(app)
+}
+/** 索引菜单里列着哪几份目录(菜单按钮的 aria-label 是「切换插件索引,当前为 …」);pick 给了就切过去。 */
+async function indexMenu(app, pick) {
+  const opened = await guestPick(app, buttonPick('/^(切换插件索引|Switch plugin index)/'))
+  await sleep(600)
+  const items = (await guestEval(app, `[...document.querySelectorAll('[role^=menuitem], [role=option]')].filter(${VIS}).map((e) => (e.textContent || '').trim())`)).value || []
+  if (pick) { await guestPick(app, `(vis) => [...document.querySelectorAll('[role^=menuitem], [role=option]')].filter((e) => vis(e) && (e.textContent || '').includes(${JSON.stringify(pick)})).pop() || null`); await sleep(1500) }
+  else if (opened) await guestPick(app, buttonPick('/^(切换插件索引|Switch plugin index)/'))
+  await sleep(400)
+  return items
+}
+const profilePatch = () => { try { return fs.readFileSync(path.join(R, 'dsh/profiles/forsion/cordis.patch.yml'), 'utf8') } catch { return '' } }
+
+async function catalogWalk(app, win, guestLogs) {
+  const T = '⑩'
+  const catalog = JSON.parse(fs.readFileSync(CATALOG_FILE, 'utf8'))
+  const genui = catalog.plugins.find((p) => p.name === 'dsh-genui').versions[0].version
+  const OURS = `${STUB}/market/picks.json`, MINE = `${STUB}/market/index.json`
+  const pid0 = residentPid()
+
+  // ⑩-1 装上拓展:DSH 不自己重启,Harness 卡提示去重启;没装拓展时没有「发现」页
+  await openWorkbenchFromCard(app, win)
+  check(`${T} 装拓展之前,DSH 插件页没有「发现」`, !await openDiscover(app) && !(profileBundles() || []).includes(MARKET_BUNDLE), JSON.stringify(profileBundles()))
+  const dir = path.join(HOME, 'plugins', ADDON)
+  fs.cpSync(ADDON_SRC, dir, { recursive: true })
+  const main = fs.readFileSync(path.join(dir, 'main.js'), 'utf8'), swapped = main.replace(/const CATALOG = '[^']+'/, `const CATALOG = '${OURS}'`)
+  if (swapped === main) throw new Error('拓展里的目录地址没换掉')
+  fs.writeFileSync(path.join(dir, 'main.js'), swapped)
+  let fl = await pluginSettings(app, win)
+  const dev = fl.locator('details.plugin-management-group').filter({ has: fl.locator('summary', { hasText: /^\s*开发工具\s*$/ }) }).first()
+  await dev.evaluate((d) => { d.open = true })
+  await dev.locator('button', { hasText: /^\s*重新加载\s*$/ }).first().click()
+  const sw = () => fl.locator(`.plugin-card[data-plugin-id="${ADDON}"] [data-plugin-switch], [data-setting-anchor="plugin-addon:${ADDON}"] [data-plugin-switch]`).first()
+  const on = await until(async () => (await sw().getAttribute('aria-checked').catch(() => null)) === 'true', 30_000, 500)
+  await sw().scrollIntoViewIfNeeded().catch(() => {}); await sleep(300)
+  await shot(fl, '70-catalog-addon-installed')
+  check(`${T} 设置里装上了拓展「DSH 插件精选」,开着`, !!on)
+  const asked = await until(async () => { const s = await indexesStatus(win); return s?.needsRestart ? s : null }, 40_000, 1000)
+  await openHarnessCard(win, AGENT)
+  const hint = await until(async () => { const t = await pluginRow(win, 'runtime').innerText().catch(() => ''); return /插件目录登记好了/.test(t) ? t : null }, 30_000, 1000)
+  await pluginRow(win, 'runtime').scrollIntoViewIfNeeded().catch(() => {})
+  await shot(win, '71-catalog-restart-hint')
+  check(`${T} 目录登记进来:Harness 卡提示点「重启 DSH」,DSH 没有自己重启`, !!asked && !!hint && residentPid() === pid0 && !(profileBundles() || []).includes(MARKET_BUNDLE), `${JSON.stringify(asked)};${pid0} → ${residentPid()}`)
+
+  // ⑩-2 重启 → 「发现」里直接是这份目录
+  const r1 = await restartFromCard(win)
+  await openWorkbenchFromCard(app, win)
+  const names = catalog.plugins.slice(0, 3).map((p) => p.title)
+  const seen = await until(async () => { const t = await openDiscover(app); return names.every((n) => t.includes(n)) ? t : null }, 40_000, 1500)
+  await shot(win, '72-catalog-discover')
+  check(`${T} 重启后「发现」里直接列着目录里的插件`, !!r1.pid && !!seen, seen ? names.join('、') : `${(await guestBody(app)).replace(/\s+/g, ' ').slice(0, 300)};按钮 ${await guestButtons(app)}`)
+  if (!seen) return
+  check(`${T} 目录是经 DSH 自己的设置存进组合的,DSH 目录顶层的 cordis.patch.yml 没被写`, profilePatch().includes('/market/picks.json') && !(fs.existsSync(path.join(R, 'dsh/cordis.patch.yml')) && fs.readFileSync(path.join(R, 'dsh/cordis.patch.yml'), 'utf8').includes('market')))
+
+  // ⑩-3 用户自己再加一份目录
+  const manageRe = '/^(管理索引源…|Manage .*sources…)$/'
+  await guestPick(app, buttonPick('/^(切换插件索引|Switch plugin index)/')); await sleep(600)
+  await guestPick(app, buttonPick(manageRe))
+  const inputPick = `(vis) => [...document.querySelectorAll('input')].filter((e) => vis(e) && (e.placeholder === 'https://example.com/index.json' || e.type === 'url')).pop() || null`
+  await until(async () => !!(await guestPick(app, inputPick, false)), 8_000, 400)
+  await guestInsert(app, inputPick, MINE); await sleep(400)
+  await guestPick(app, buttonPick('/^(添加|Add)$/', '/^(索引源|Index sources)$/')) || await guestPick(app, buttonPick('/^(添加|Add)$/'))
+  const mineSaved = await until(() => profilePatch().includes('/market/index.json'), 15_000, 500)
+  await shot(win, '73-catalog-own-source')
+  const close = await guestPick(app, buttonPick('/^(关闭|Close)$/'), false); if (close) { await guestMouse(app, close); await sleep(600) }
+  check(`${T} 用户自己加的目录和它并排在一张名单里`, !!mineSaved && profilePatch().includes('/market/picks.json'))
+
+  // ⑩-4 从这份目录里装一个 → 体检 → 装 → 启用 → 重启还在
+  const ourTitle = catalog.title.zh
+  const menu = await indexMenu(app, ourTitle)
+  check(`${T} 索引菜单里两份目录都在`, menu.some((t) => t.includes(ourTitle)) && menu.some((t) => t.includes('探针索引')), menu.join(' · '))
+  if (!await installGenuiFromDiscover(app, win, guestLogs, T, genui, '74-catalog-')) return
+  const r2 = await restartFromCard(win)
+  await openWorkbenchFromCard(app, win)
+  await openDiscover(app); await indexMenu(app, ourTitle)
+  const installedRow = `[...document.querySelectorAll('body *')].filter((e) => (e.textContent || '').trim() === 'GenUI').some((t) => { for (let p = t.parentElement, i = 0; p && i < 5; p = p.parentElement, i++) { const s = p.textContent || ''; if (/已安装|Installed/.test(s)) return !/发现|Discover/.test(s) } return false })`
+  const still = await until(async () => (await guestEval(app, installedRow)).value, 20_000, 600)
+  await shot(win, '75-catalog-after-restart')
+  check(`${T} 再重启:目录还在,GenUI 标着已安装,组合里开着它`, !!r2.pid && !!still && (profileBundles() || []).includes('dsh-genui'), JSON.stringify(profileBundles()))
+
+  // ⑩-5 停用拓展:只撤它那条;装上的插件、用户自己加的目录、「发现」页都留着;重启之后也一样
+  const pid2 = residentPid()
+  fl = await pluginSettings(app, win)
+  await sw().click()
+  const withdrawn = await until(() => !profilePatch().includes('/market/picks.json'), 60_000, 1000)
+  await shot(fl, '76-catalog-addon-off')
+  check(`${T} 停用拓展:它那份目录撤掉,用户自己加的还在;DSH 没有自己重启`, !!withdrawn && profilePatch().includes('/market/index.json') && residentPid() === pid2, `${pid2} → ${residentPid()}`)
+  const r3 = await restartFromCard(win)
+  await openWorkbenchFromCard(app, win)
+  const after = await openDiscover(app)
+  await shot(win, '77-catalog-after-off')
+  const left = await indexMenu(app)
+  check(`${T} 停用再重启:「发现」页还在,只剩用户自己那份目录,GenUI 还装着`, !!r3.pid && /探针索引/.test(after + left.join('')) && !(after + left.join('')).includes(ourTitle) && (profileBundles() || []).includes('dsh-genui') && (profileBundles() || []).includes(MARKET_BUNDLE), `${left.join(' · ')};${JSON.stringify(profileBundles())}`)
+}
+
+
 async function main() {
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   STUB = `http://127.0.0.1:${server.address().port}`
@@ -803,6 +959,7 @@ async function main() {
   const pageErrors = []
   try {
     const win = await app.firstWindow({ timeout: 60_000 })
+    failShot = () => shot(win, '99-failed')
     win.on('pageerror', (e) => pageErrors.push(e.message))
     // 观测:工作台网页的每次导航(整页 / 同页)和控制台,宿主页里插件的提示;失败的那一步把它们带出来(地址里的令牌抹掉)
     const hostLogs = []
@@ -851,8 +1008,7 @@ async function main() {
     }
 
     // ① Harness 卡
-    await openAgents(win)
-    await rosterRow(win, AGENT).click(); await sleep(1200)
+    await openHarnessCard(win, AGENT)
     await win.locator('[data-profile-field="engine"] .profile-model-trigger').first().click()
     await win.locator('[data-profile-field="engine"] [role="option"][data-value="dsh"]').first().click()
     await sleep(500)
@@ -863,7 +1019,7 @@ async function main() {
     await sleep(400)
     await shot(win, '20-harness-rows')
     check('① Harness 卡「运行在」下面有插件给的三行:运行时 / 更新通道 / DSH 插件', rowsUp && (await pluginRow(win, 'channel').count()) && (await pluginRow(win, 'dsh-plugins').count()), runtimeText || hostLogs.filter((l) => /harness rows/.test(l)).join(' | ') || '没有行,宿主也没报错')
-    check('① 运行时一行写着版本、在运行,带「打开工作台」「重启 DSH」', /0\.2\.2-rc\.3/.test(runtimeText) && /打开工作台/.test(runtimeText) && /重启 DSH/.test(runtimeText), runtimeText)
+    check('① 运行时一行写着版本、在运行,带「打开工作台」「重启 DSH」', runtimeText.includes(DSH_PIN) && /打开工作台/.test(runtimeText) && /重启 DSH/.test(runtimeText), runtimeText)
 
     // ② 和它聊一句:连的是常驻那个
     check('前置:进 Tangu', await openTanguChats(win))
@@ -871,7 +1027,8 @@ async function main() {
     await win.getByText('新会话', { exact: true }).first().click(); await sleep(1200)
     await (await pickAgent(win, AGENT)).click(); await sleep(900)
     if (await win.locator('.ui-popover-backdrop').count()) { await win.keyboard.press('Escape'); await sleep(500) }
-    if (MODE === 'discover') await discoverWalk(app, win, guestLogs)
+    if (MODE === 'catalog') await catalogWalk(app, win, guestLogs)
+    else if (MODE === 'discover') await discoverWalk(app, win, guestLogs)
     else if (MODE !== 'full') await approvalsWalk(app, win, guestLogs)
     else {
     const perTurnBefore = dshProcs().filter((l) => l.includes('--profile acp')).length
@@ -934,7 +1091,7 @@ async function main() {
     await win.evaluate(() => [...document.querySelectorAll('.wb-tab')].find((t) => /DSH 工作台/.test(t.querySelector('.wb-tab-name')?.textContent || ''))?.querySelector('.wb-tab-close')?.click())
     await until(async () => (await win.locator('[data-d2f="workbench"] webview').count()) === 0, 5_000, 300)
     const closedTab = (await win.locator('[data-d2f="workbench"] webview').count()) === 0
-    await openAgents(win); await rosterRow(win, AGENT).click(); await sleep(1500)
+    await openHarnessCard(win, AGENT)
     await pluginRow(win, 'runtime').locator('button', { hasText: '打开工作台' }).first().click()
     await until(async () => (await win.locator('[data-d2f="workbench"] webview').count()) > 0, 30_000, 500)
     let seen = await until(async () => { const t = (await guestEval(app, 'document.body.innerText')).value || ''; return t.includes('Back in Forsion') ? 'shown' : null }, 8_000, 600)
@@ -982,14 +1139,14 @@ async function main() {
     const installed = await until(async () => { const r = await guestEval(app, 'window.__d2fInstall || null'); return r.value }, 120_000, 1000)
     check('④ 点「装」后装上了', installed?.result?.ok === true, JSON.stringify(installed?.result?.error || '').slice(0, 200))
     // 工作台里 DSH 自己的插件页(只截图,和第三轮方案图 round3-3 对照):装上的 genui 在列表里
-    const toPlugins = await guestClickText(app, '/^(插件|Plugins)$/')
+    const toPlugins = await clickPluginsNav(app)
     // DSH 的插件页先画骨架再取列表(第 20 轮 2.5 秒时还是骨架):等列表出来
     const pluginPage = (await until(async () => { const t = (await guestEval(app, 'document.body.innerText')).value || ''; return /genui/i.test(t) ? t : null }, 20_000, 500)) || ((await guestEval(app, 'document.body.innerText')).value || '')
     await sleep(500)
     await shot(win, '26b-dsh-plugin-page')
     check('④ 工作台里 DSH 自己的插件页列着刚装的 genui', /genui/i.test(pluginPage), toPlugins ? `点在 ${toPlugins.tag} (${toPlugins.x},${toPlugins.y})` : '没找到「插件」入口')
     // Harness 卡「DSH 插件」变 1 个
-    await openAgents(win); await rosterRow(win, AGENT).click(); await sleep(1500)
+    await openHarnessCard(win, AGENT)
     // --rail 时 ⑧ 的前置先装了一个测试用的右栏页插件,genui 是第 2 个
     const want = RAIL ? 2 : 1
     const count = await until(async () => { const t = await pluginRow(win, 'dsh-plugins').innerText().catch(() => ''); return new RegExp(`${want} 个`).test(t) ? t : null }, 20_000, 800)
@@ -1075,6 +1232,9 @@ async function main() {
       console.log(`HOLD:应用开着,调试口 9334;touch ${path.join(R, 'kick')} 收尾`)
       await until(async () => fs.existsSync(path.join(R, 'kick')), 90 * 60_000, 1000)
     }
+  } catch (e) {
+    await failShot?.().catch(() => {})
+    throw e
   } finally {
     await app.close().catch(() => {})
   }
@@ -1109,7 +1269,7 @@ main().then(({ pageErrors }) => {
           return { id, lines: rows.length, bad: rows.filter((r) => !r).length, turns: n('turn/start'), ended: n('turn/end') }
         } catch (e) { return { id, error: String(e.message).slice(0, 80) } }
       })
-      check('Forsion 退出后 DSH 的会话文件完整(整份解得开、逐行是 JSON、每轮都收了尾)', files.length > 0 && seen.some((s) => s.turns > 0) && seen.every((s) => !s.error && s.bad === 0 && s.turns === s.ended), JSON.stringify(seen))
+      check('Forsion 退出后 DSH 的会话文件完整(整份解得开、逐行是 JSON、每轮都收了尾)', files.length > 0 && (MODE === 'catalog' || seen.some((s) => s.turns > 0)) /* ⑩ 不发对话 */ && seen.every((s) => !s.error && s.bad === 0 && s.turns === s.ended), JSON.stringify(seen))
     }
   }
   check('真实的 ~/.dsh 与 ~/.agents 没被这次运行写过', ['.dsh', '.agents'].every((d) => { try { return fs.statSync(path.join(os.homedir(), d)).mtimeMs < START } catch { return true } }))

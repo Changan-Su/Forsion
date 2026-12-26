@@ -36,7 +36,7 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); delete window.amadeusCollab; vi.unstubAllGlobals() })
-const render = () => act(async () => root.render(React.createElement(DbPublishTab, { path: 'T.db', localPath: 'T.db', toast, fail })))
+const render = () => act(async () => root.render(React.createElement(DbPublishTab, { collab: window.amadeusCollab as never, path: 'T.db', localPath: 'T.db', toast, fail })))
 const sw = (name: string) => host.querySelector<HTMLButtonElement>(`[role=switch][aria-label="${name}"]`)!
 const links = () => [...host.querySelectorAll<HTMLInputElement>('input[readonly]')].map((i) => i.value)
 
@@ -63,6 +63,15 @@ it('视图改成发不了的类型、视图删了:链接仍列出来,关得掉',
   await act(async () => sw('dbpub.orphan').click())
   expect(revokeViewPublish.mock.calls.map((c) => c[0])).toEqual(['t1', 't2'])
   expect(links()).toEqual([])
+})
+it('建链接前停手:原样交给分享卡写原因,不当成同步慢去重试,也不弹没有原因的失败', async () => {
+  const { ShareStopError } = await import('../services/desktopShare')
+  publishView.mockRejectedValueOnce(new ShareStopError('mismatch'))
+  await render()
+  await act(async () => sw('全部').click())
+  expect(publishView).toHaveBeenCalledOnce()
+  expect(fail.mock.calls[0][0]).toBeInstanceOf(ShareStopError)
+  expect(toast).not.toHaveBeenCalled()
 })
 it('读失败不画成没发布;旧服务端说清要更新', async () => {
   viewPublishes.mockRejectedValueOnce(new Error('net'))

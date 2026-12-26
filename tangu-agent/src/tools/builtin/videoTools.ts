@@ -2,24 +2,18 @@
  * generate_video —— 只写单,不拍。拍不拍由用户在卡上点「开拍」定,这里没有任何一条路能走到那一步:
  * 审批档位、用户说「直接拍」都不影响(services/videoShootGate.test.ts)。
  */
-import { isMultiAccount } from '../../core/accountScope.js';
 import { query } from '../../core/db.js';
 import { DEFAULT_AGENT_SLUG } from '../../core/tanguHome.js';
-import { deps } from '../../seams/runtime.js';
 import { VIDEO_RESOLUTIONS, type VideoParams } from '../../contracts/videoTickets.js';
 import { createTicket, editTicket, getTicket, isBlankTicket, listTickets, pickVideoModel, ticketView, videosBrain, type TicketRow } from '../../services/videoTickets.js';
+import { cardsOf, existingShot, placeAgentCard, readStoryboard } from '../../services/storyboard.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
+import type { Tool } from '../../core/types.js';
 import { editInputs, previousOutputs } from './imageEdit.js';
 import { sendInboxMessage } from './inboxSend.js';
-
-const GUI = /^(desktop|web|mobile)\//;
-/** 有卡可点的地方才给:图形客户端里的对话,以及没人在看的场合(卡留着、发通知)。终端 / 命令行没有卡。 */
-const connected = (): boolean => { try { return !!deps().brain?.videos; } catch { return false; } }; // 引擎还没装配好时也会被问到
-function available(ctx: ToolContext): boolean {
-  return !isMultiAccount() && connected() && !ctx.planMode && !(ctx.subAgentDepth && ctx.subAgentDepth >= 1)
-    && (GUI.test(ctx.client || '') || ctx.runOrigin === 'unattended' || ctx.runOrigin === 'channel');
-}
+import { agentEdited, agentWrote, hasStoryboard, tellStoryboard } from './storyboardTool.js';
+import { cardsAvailable } from './videoCards.js';
 
 /** 卡摆在用户正在看的那条对话里:子会话要的摆在它的主会话,Muse 要的摆在它和用户的私聊。 */
 async function shownIn(ctx: ToolContext): Promise<string> {
@@ -89,6 +83,50 @@ async function notify(ctx: ToolContext, row: TicketRow): Promise<void> {
   }).then((r) => { if (!r.ok) console.warn('[generate_video] notice not delivered:', r.error); }, () => {});
 }
 
+/** 新单子按 placeAgentCard 的规则进分镜;返回要告诉 Agent 的那句。 */
+async function intoStoryboard(row: TicketRow, shot: string | undefined): Promise<string> {
+  try {
+    const placed = await placeAgentCard(row, shot);
+    if (!placed) return '';
+    const { board, began } = placed;
+    if (began && board.shots.length > 1) return ` This chat now has a storyboard, because it has more than one shot. ${await tellStoryboard(row.userId, row.sessionId, board)}\n`;
+    agentWrote(row.sessionId, board.rev, row);
+    const at = board.shots.findIndex((s) => s.cards.includes(row.id)), s = board.shots[at];
+    return ` It is ${s.cards.length > 1 ? 'another take of ' : ''}shot ${at + 1} of the storyboard (${s.id}).`;
+  } catch (error) {
+    console.warn('[generate_video] not in the storyboard:', error instanceof Error ? error.message : error);
+    return ` It is not in the storyboard: ${error instanceof Error ? error.message : String(error)} Tell the user.`;
+  }
+}
+
+const definition: Tool = { type: 'function', function: {
+  name: 'generate_video',
+  description:
+    'Prepare a video clip. This only puts a card in front of the user with the description, model, length, shape and resolution; the user presses a button on it to film. You can never start filming yourself, even when the user says to just film it or approvals are off, so never say it is being filmed. ' +
+    'Use it only when the user wants a video; for a still picture or GIF use generate_image. ' +
+    'First frame: unless the user says to skip it, first draw the opening picture with generate_image (same shape as the clip), then pass its file name as first_frame. Pass "none" only when the user said to skip the picture or to film directly; not mentioning a picture is not a reason. ' +
+    'To change a card that has not been filmed yet (length, shape, description, …), call again with its ticket_id and only the fields that change; do not make a second card. ' +
+    'With ticket_id alone it reports the state of that card and the path of finished clips.',
+  parameters: { type: 'object', properties: {
+    prompt: { type: 'string', description: 'What happens in the clip: subject, action, camera movement, light, sound. Write it in the language of the user\'s message, because they read and edit it on the card. Required for a new card.' },
+    ticket_id: { type: 'string', description: 'The card to change or check, as returned earlier (vt_…).' },
+    another: { type: 'boolean', description: 'Set true only when the user wants an additional, separate clip while another card is still waiting.' },
+    first_frame: { type: 'string', description: 'File name of an image made in this conversation by generate_image or edit_image, "attached:1" for the first image attached to the latest user message, or "none".' },
+    last_frame: { type: 'string', description: 'Optional closing picture, same forms as first_frame. Needs a first frame.' },
+    duration: { type: 'integer', description: 'Length in seconds. Omit unless the user asked for a length.' },
+    aspect_ratio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], description: 'Only without a first frame; with one the clip takes its shape.' },
+    resolution: { type: 'string', enum: [...VIDEO_RESOLUTIONS], description: 'Omit unless the user asked for one.' },
+    count: { type: 'integer', minimum: 1, maximum: 4, description: 'How many takes of this same clip. Default 1.' },
+    sound: { type: 'boolean', description: 'false for a silent clip. Default true.' },
+    model: { type: 'string', description: 'Video model id. Omit to use the default.' },
+  } },
+} };
+/** 有分镜的模式里多一个 shot。两份都预先建好:同一个 run 里逐轮取到的定义要一个字节不差。 */
+const withShot: Tool = { ...definition, function: { ...definition.function, parameters: { ...definition.function.parameters, properties: {
+  ...(definition.function.parameters as { properties: object }).properties,
+  shot: { type: 'string', description: 'For a new card, the shot of the storyboard it is: a short name such as "海面" or "Hallway" for a new shot at the end, the id or name of a filmed shot for another take of it, or "none" to keep this clip out of the storyboard. Naming a new shot also means you want an additional card, so "another" is not needed.' },
+} } } };
+
 export const videoProvider: ToolProvider = {
   id: 'builtin:video',
   tools: () => [{
@@ -96,33 +134,13 @@ export const videoProvider: ToolProvider = {
     mode: 'both',
     deferred: true,
     deferHint: 'Prepare a video clip for the user to start: writes or changes a card with the description and settings (nothing is filmed until the user presses the button). Also reports how a clip is going.',
-    isEnabledFor: (_profile, ctx) => available(ctx),
+    isEnabledFor: (_profile, ctx) => cardsAvailable(ctx),
     capabilities: { sideEffect: 'write', parallel: false, defaultTimeoutMs: 120_000 },
-    definition: { type: 'function', function: {
-      name: 'generate_video',
-      description:
-        'Prepare a video clip. This only puts a card in front of the user with the description, model, length, shape and resolution; the user presses a button on it to film. You can never start filming yourself, even when the user says to just film it or approvals are off, so never say it is being filmed. ' +
-        'Use it only when the user wants a video; for a still picture or GIF use generate_image. ' +
-        'First frame: unless the user says to skip it, first draw the opening picture with generate_image (same shape as the clip), then pass its file name as first_frame. Pass "none" only when the user said to skip the picture or to film directly; not mentioning a picture is not a reason. ' +
-        'To change a card that has not been filmed yet (length, shape, description, …), call again with its ticket_id and only the fields that change; do not make a second card. ' +
-        'With ticket_id alone it reports the state of that card and the path of finished clips.',
-      parameters: { type: 'object', properties: {
-        prompt: { type: 'string', description: 'What happens in the clip: subject, action, camera movement, light, sound. Write it in the language of the user\'s message, because they read and edit it on the card. Required for a new card.' },
-        ticket_id: { type: 'string', description: 'The card to change or check, as returned earlier (vt_…).' },
-        another: { type: 'boolean', description: 'Set true only when the user wants an additional, separate clip while another card is still waiting.' },
-        first_frame: { type: 'string', description: 'File name of an image made in this conversation by generate_image or edit_image, "attached:1" for the first image attached to the latest user message, or "none".' },
-        last_frame: { type: 'string', description: 'Optional closing picture, same forms as first_frame. Needs a first frame.' },
-        duration: { type: 'integer', description: 'Length in seconds. Omit unless the user asked for a length.' },
-        aspect_ratio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], description: 'Only without a first frame; with one the clip takes its shape.' },
-        resolution: { type: 'string', enum: [...VIDEO_RESOLUTIONS], description: 'Omit unless the user asked for one.' },
-        count: { type: 'integer', minimum: 1, maximum: 4, description: 'How many takes of this same clip. Default 1.' },
-        sound: { type: 'boolean', description: 'false for a silent clip. Default true.' },
-        model: { type: 'string', description: 'Video model id. Omit to use the default.' },
-      } },
-    } },
+    definition,
+    definitionFor: (ctx) => (hasStoryboard(ctx) ? withShot : definition),
     execute: async (args: Record<string, any>, ctx: ToolContext): Promise<string> => {
       try {
-        if (!available(ctx)) return 'Error: Video cards are not available here. Ask the user to open this conversation in the Forsion app.';
+        if (!cardsAvailable(ctx)) return 'Error: Video cards are not available here. Ask the user to open this conversation in the Forsion app.';
         const videos = videosBrain();
         const noFrame = String(args.first_frame ?? '').trim().toLowerCase() === 'none';
         const noLast = String(args.last_frame ?? '').trim().toLowerCase() === 'none';
@@ -138,26 +156,38 @@ export const videoProvider: ToolProvider = {
           if (!changes) return status(row);
           if (row.state !== 'draft') return `Error: ${status(row)} It can no longer be changed. Make a new card (without ticket_id) if the user wants another version.`;
           const { row: next, quote } = await editTicket(ctx.userId, row.id, { prompt, params, firstFrame: first, lastFrame: last }, 'agent');
+          agentEdited(next);
           return `Updated video card ${next.id}: ${describe(next)}.${adjustedNote(next, quote.adjusted)} ${WAIT}`;
         }
 
         if (prompt === undefined) return 'Error: prompt is required for a new video card.';
+        const shot = typeof args.shot === 'string' && args.shot.trim() ? args.shot.trim() : undefined;
+        const loose = shot?.toLowerCase() === 'none';
+        // 读不到分镜时单子照写,只是进不去,最后告诉 Agent
+        const shots = hasStoryboard(ctx) && !loose;
+        const board = shots ? await readStoryboard(ctx.userId, ctx.sessionId).catch(() => null) : null;
+        const film = board?.film ?? {};
+        if (board && shot) {
+          const same = existingShot(board, await cardsOf(ctx.userId, ctx.sessionId, board.shots.flatMap((s) => s.cards)), shot);
+          if (same?.draft) return `Error: That shot already has a card that has not been filmed. To change it, call again with ticket_id "${same.draft}".`;
+          if (!same && /^sh_[0-9a-f]+$/.test(shot)) return `Error: There is no shot ${shot}. ${await tellStoryboard(ctx.userId, ctx.sessionId, board)}`;
+        }
         const waiting = (await listTickets(ctx.userId, ctx.sessionId)).filter((t) => t.state === 'draft' && t.sourceSessionId === ctx.sessionId && !isBlankTicket(t));
-        if (waiting.length && args.another !== true) {
+        if (waiting.length && args.another !== true && !(board && shot)) {
           return `Error: A video card is already waiting in this conversation. ${waiting.slice(-3).map(status).join(' ')} To change it, call again with its ticket_id. If the user wants an additional clip, call again with another: true.`;
         }
         const catalog = await videos.models(ctx.signal);
-        const pick = params.model || pickVideoModel(catalog, ctx.videoModelId);
+        const pick = params.model || pickVideoModel(catalog, film.model, ctx.videoModelId);
         if (!pick) return 'Error: No video model is available. The user can add one under Settings → Models, or sign in to a Forsion account that offers one.';
         const model = catalog.models.find((m) => m.id === pick);
         if (first === undefined && (model?.capabilities.firstFrame ?? true)) {
           return 'Error: No first_frame was given. Draw the opening picture with generate_image first and pass its file name as first_frame. If the user said to skip the picture or to film it directly, call again with first_frame: "none".';
         }
         const { row, adjusted } = await createTicket(
-          { userId: ctx.userId, sessionId: await shownIn(ctx), sourceSessionId: ctx.sessionId, cwd: ctx.execMode === 'host' && ctx.cwd ? ctx.cwd : null },
-          { prompt, params: { ...params, model: pick }, firstFrame: first, lastFrame: last });
+          { userId: ctx.userId, sessionId: await shownIn(ctx), sourceSessionId: ctx.sessionId, cwd: ctx.execMode === 'host' && ctx.cwd ? ctx.cwd : null, byAgent: true, ...(loose ? { noShot: true as const } : {}) },
+          { prompt, params: { ...(pick === film.model ? film : {}), ...params, model: pick }, firstFrame: first, lastFrame: last });
         await notify(ctx, row);
-        return `Video card ${row.id} is ready: ${describe(row)}.${adjustedNote(row, adjusted)} ${WAIT} To change it, call generate_video with ticket_id "${row.id}".`;
+        return `Video card ${row.id} is ready: ${describe(row)}.${adjustedNote(row, adjusted)}${shots ? await intoStoryboard(row, shot) : ''} ${WAIT} To change it, call generate_video with ticket_id "${row.id}".`;
       } catch (error) {
         if (ctx.signal?.aborted) throw error;
         const message = error instanceof Error ? error.message : String(error);
