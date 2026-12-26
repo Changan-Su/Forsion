@@ -11,7 +11,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readShootPermit } from '../../tangu-agent/src/contracts/shootPermit'
+import { refuseShoot, requireShootPermits, setShootKey } from '../../tangu-agent/src/services/shootPermit'
 
 const H = vi.hoisted(() => ({ dir: '' }))
 H.dir = mkdtempSync(join(tmpdir(), 'forsion-bm-'))
@@ -198,10 +198,11 @@ describe('电脑历史钥匙经 stdin 私有通道交给引擎', () => {
       const first = await waitLines(1)
       expect(first.flag).toBe('1')
       const claim = { kind: 'press' as const, id: 'vt_1', rev: 2, quoteId: 'q' }
-      const permit = m.signShoot(claim)
-      const verifies = (lines: string[]) => !!readShootPermit(Buffer.from(shootKeyIn(lines), 'hex'), claim, permit)
+      requireShootPermits() // 用引擎真的那份来验
+      const verifies = (lines: string[], permit: string | null) => setShootKey(shootKeyIn(lines)) && refuseShoot({}, claim, permit) === null
+      const early = m.signShoot(claim)
       expect(first.lines).toHaveLength(1)
-      expect(verifies(first.lines)).toBe(true)
+      expect(verifies(first.lines, m.signShoot(claim))).toBe(true)
       m.setComputerHistoryKey(KEY)
       const live = await waitLines(2)
       expect(live.pid).toBe(first.pid) // 同一个引擎进程:没有为交钥匙重起
@@ -214,7 +215,7 @@ describe('电脑历史钥匙经 stdin 私有通道交给引擎', () => {
       expect(again.pid).not.toBe(first.pid)
       expect(again.lines.slice(1)).toEqual([JSON.stringify({ computerHistoryKey: KEY })])
       expect(again.envHasKey).toBe(false)
-      expect(verifies(again.lines), '开拍凭证的钥匙每次拉起都换').toBe(false)
+      expect([verifies(again.lines, early), verifies(again.lines, m.signShoot(claim))], '开拍凭证的钥匙每次拉起都换').toEqual([false, true])
       expect(again.secrets).not.toContain(shootKeyIn(again.lines))
     } finally {
       await m.stop()

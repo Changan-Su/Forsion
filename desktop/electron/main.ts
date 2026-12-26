@@ -7585,7 +7585,7 @@ ipcMain.on('pluginSandbox:self', (e) => { e.returnValue = SANDBOX ? { ...SANDBOX
 ipcMain.on('host:role', (e) => { e.returnValue = { machineOwner: MACHINE_OWNER, folderUnit: !!LOCAL_UNIT, orgUnit: !!LOCAL_UNIT?.marker.org, accountSync: accountSyncAllowed() } })
 // 「插件拓展」本次启动的值(同步:渲染层登记第一条插件命令之前就要知道包不包一层)。拨开关不改它,重启才生效。
 pluginHostIdentity.register(ipcMain, isTrustedSender, builtinPluginIds, app)
-// 开拍凭证:只签给宿主自己的界面(views/chat2/videoTickets.ts 的 takePress)。
+// 开拍凭证:只签给宿主自己的界面(amadeus/plugins/hostRuntime.ts 的 takeShootPress)。
 ipcMain.handle(HOST_IPC.signShoot, pluginHostIdentity.hostOnly((_e, id: unknown, rev: unknown, quoteId: unknown) =>
   typeof id === 'string' && Number.isInteger(rev) && (quoteId === null || typeof quoteId === 'string')
     ? backend.signShoot({ kind: 'press', id, rev: rev as number, quoteId }) : null))

@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { duringUserPress } from '@lcl/components'
 import type { AmadeusApi } from '@amadeus-shared/ipc'
 import type { GrantOperations } from '../../../../shared/addonDataAccess'
 import { grantWrites, type DataBridge, type GrantWrite, type HostFactory, type HostUsageSummary, type IssuedBridge, type TakeHostFactory } from '../../../../shared/pluginHostChannels'
@@ -125,8 +126,13 @@ export function hostHandoff(): HandoffCall | null {
   }) as HandoffCall
 }
 
-/** 向主进程要开拍凭证(tangu-agent/src/contracts/shootPermit.ts)。没领到宿主钥匙(网页、手机、设备页)→ null。 */
-export const hostSignShoot = async (id: string, rev: number, quoteId: string | null): Promise<string | null> => (await factory?.signShoot?.(id, rev, quoteId)) ?? null
+/** 用户按着按钮的那一下领走,之后给这一下要拍的每一张签开拍凭证(tangu-agent/src/contracts/shootPermit.ts)。
+ *  没领到宿主钥匙(网页、手机、设备页)→ null。
+ *  只在激活 Tangu 界面时交过去(TanguHost.takeShootPress)。本文件不进共享模块表(coreTangu/sharedModules.generated.ts):那张表插件也读得到。 */
+export function takeShootPress(): HostFactory['signShoot'] | null {
+  if (!duringUserPress()) throw new Error('only a real press on the button films a video')
+  return factory?.signShoot ?? null
+}
 
 export function dataFor(fallback: AmadeusApi, scope?: EffectScope): Partial<DataBridge> {
   const bridge = scope ? activations.get(scope)?.issued : factory?.host

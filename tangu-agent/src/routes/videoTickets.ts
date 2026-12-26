@@ -26,7 +26,7 @@ import { deps } from '../seams/runtime.js';
 import { VideoRefusedError } from '../seams/cloudBrain.js';
 import { LlmError } from '../core/types.js';
 import { parseRemoteOrigin, remoteRole } from '../services/remoteOrigin.js';
-import { takeShootPermit } from '../services/shootPermit.js';
+import { refuseShoot } from '../services/shootPermit.js';
 import { decodeImage } from '../tools/builtin/imageEdit.js';
 import { rawConfigOwnedBy, storedConfigForAdmission, UNREADABLE } from '../services/pluginModes.js';
 import type { StoryboardChange } from '../contracts/storyboard.js';
@@ -127,10 +127,11 @@ router.post('/agent/video-tickets/:id/quote', authMiddleware, owner, ticketForPl
 router.post('/agent/video-tickets/:id/shoot', authMiddleware, owner, answer(async (req) => {
   const { rev, quote_id: quoteId, permit } = req.body || {};
   if (!Number.isInteger(rev) || !(quoteId === null || typeof quoteId === 'string')) throw new VideoTicketError(400, 'bad_request', 'rev and quote_id are required.');
-  if (!takeShootPermit(req.headers, { id: req.params.id, rev, quoteId }, permit)) {
+  const refusal = refuseShoot(req.headers, { id: req.params.id, rev, quoteId }, permit);
+  if (refusal) {
     const now = await getTicket(me(req), req.params.id);
     if (now?.state === 'shooting') return { ticket: ticketView(now) }; // 已经在拍的重发一次不花钱,照样答在拍的那一次
-    throw new VideoTicketError(403, 'press_required', 'Nothing was filmed: a video starts only when the user presses the button in Forsion.');
+    throw new VideoTicketError(403, refusal, refusal === 'app_outdated' ? 'Nothing was filmed: this version of Forsion cannot start videos. Update it.' : 'Nothing was filmed: a video starts only when the user presses the button in Forsion.');
   }
   const { row, quote } = await shootTicket(me(req), req.params.id, { rev, quoteId });
   return { ticket: ticketView(row), ...(quote ? { quote } : {}) };

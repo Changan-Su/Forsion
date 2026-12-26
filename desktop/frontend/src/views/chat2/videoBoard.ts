@@ -60,7 +60,7 @@ const BATCH_MS = 3 * 60_000
 /** 交出去没回音的那张,等它这么久再决定要不要接着交后面的。 */
 const UNSURE_MS = 20_000
 /** 这几种和单子无关,换一张也一样交不了:停下。满 8 条不在这里:云端按条数算,条数更少的那张可能还放得下。 */
-const STOPS = new Set(['signed_out', 'unauthorized', 'forbidden', 'not_allowed', 'quota_unknown', 'storage_unavailable', 'unreachable', 'press_required'])
+const STOPS = new Set(['signed_out', 'unauthorized', 'forbidden', 'not_allowed', 'quota_unknown', 'storage_unavailable', 'unreachable', 'press_required', 'app_outdated'])
 const nap = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go, ms) })
 
 /** 逐张交。只从 VideoBoardBar 上真人按的那一下调。 */

@@ -27,6 +27,7 @@ vi.mock('../../services/engine/targets', async (real) => ({ ...(await real<objec
 const { ApprovalTray } = await import('./ApprovalTray')
 const { VideoTicketCard, VideoTickets, VideoStrip, estimateText, estimateShort } = await import('./VideoCards')
 const V = await import('./videoTickets')
+V.installShootPress({ takeShootPress: (await import('../../amadeus/plugins/hostRuntime')).takeShootPress } as never) // 真的那份:没按着按钮就抛
 const { setLocaleGlobal, translate } = await import('../../i18n')
 
 const S = 's1', ID = 'vt_0123456789abcdef0123'

@@ -11,6 +11,7 @@
  */
 
 import type { TanguSliceModule } from '../../stores/appStore'
+import type { HostFactory } from '../../../../shared/pluginHostChannels'
 import { Fragment, createContext, createElement, type ComponentProps, type ComponentType, type ReactElement, type ReactNode } from 'react'
 import type { BtwSeed } from '@tangu/ui/views/chat2/btwStore'
 import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
@@ -459,6 +460,8 @@ export interface TanguHost {
   installSlice(mod: TanguSliceModule): void
   /** 装 ctx.tangu 探针(宿主 tanguProbe.ts)。`tangu` = Tangu 自己交进去的那几块,Tangu 没激活时为空。 */
   installProbe(tangu: Pick<TanguProbe, 'askInChat' | 'videoCards'>): void
+  /** 开拍前领签凭证的函数(宿主 hostRuntime.ts)。只从这里给,不挂到插件够得着的地方。外壳太旧时没有。 */
+  takeShootPress?(): HostFactory['signShoot'] | null
 }
 
 let probe: TanguProbe | null = null

@@ -20,7 +20,8 @@ import { videoProvider } from '../tools/builtin/videoTools.js';
 import { FAKE_MP4, startFakeVideoServer, type FakeVideoServer } from '../testing/videoBench.js';
 import { createTicket, deleteSessionVideoTickets, resumeVideoTickets, stopVideoTickets, videoTiming } from './videoTickets.js';
 import { setCloudTokenSource } from './cloudAccount.js';
-import { signShootPermit, type ShootClaim } from '../contracts/shootPermit.js';
+import { SHOOT_PERMIT_MS, shootPermitText, type ShootClaim } from '../contracts/shootPermit.js';
+import { createHmac, randomBytes } from 'node:crypto';
 import { startHostChannel } from '../core/hostChannel.js';
 import { resetShootPermitsForTests } from './shootPermit.js';
 import { PassThrough } from 'node:stream';
@@ -102,7 +103,10 @@ describe('桌面拉起的引擎:开拍要一张凭证', () => {
     expect(startHostChannel(stdin as any, { FORSION_HOST_STDIN: '1' })).toBe(true);
     if (key) { stdin.write(`${JSON.stringify({ shootKey: key })}\n`); await new Promise((r) => setImmediate(r)); }
   };
-  const sign = (claim: ShootClaim, key = KEY, now?: number) => signShootPermit(Buffer.from(key, 'hex'), claim, now);
+  const sign = (claim: ShootClaim, key = KEY, now = Date.now()) => {
+    const exp = now + SHOOT_PERMIT_MS, nonce = randomBytes(16).toString('hex');
+    return `${exp}.${nonce}.${createHmac('sha256', Buffer.from(key, 'hex')).update(shootPermitText(claim, exp, nonce)).digest('hex')}`;
+  };
   const send = async (id: string, permit?: string, headers?: Record<string, string>) => {
     const q = (await quote(id, { look: true })).body;
     return call('POST', `/agent/video-tickets/${id}/shoot`, { rev: q.ticket.rev, quote_id: q.quote.quote.id, permit }, headers);
@@ -112,8 +116,7 @@ describe('桌面拉起的引擎:开拍要一张凭证', () => {
   it('没有凭证、钥匙没到:不拍,单子还是没开拍的样子', async () => {
     const id = await card();
     await managed(null);
-    expect(await send(id)).toMatchObject(refused);
-    expect(await send(id, sign({ kind: 'press', id, rev: 1, quoteId: 'q' }))).toMatchObject(refused);
+    expect(await send(id), '桌面太旧,不会交钥匙').toMatchObject({ status: 403, body: { code: 'app_outdated' } });
     await managed();
     expect(await send(id)).toMatchObject(refused);
     expect(await send(id, undefined, tunnel)).toMatchObject(refused);

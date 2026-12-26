@@ -30,7 +30,8 @@ import { amadeusConfigPath } from './amadeus/settings'
 import { COMPUTER_HISTORY_DESKTOP_CONFIG_ENV, COMPUTER_HISTORY_DESKTOP_CONFIG_FILE } from '../shared/computerHistory'
 import { REMOTE_LOCK_FILE, REMOTE_LOCK_FILE_ENV } from '../shared/remoteSafety' // P1-K2
 import { composeEnginePath, pathKeyOf, withBundledGit } from './envPath'
-import { signShootPermit, type ShootClaim } from '../../tangu-agent/src/contracts/shootPermit'
+import type { ShootClaim } from '../../tangu-agent/src/contracts/shootPermit'
+import { signShootPermit } from './shootPermit'
 import { SHUTDOWN_INTENT_FILE, type ShutdownIntentReason } from '../../tangu-agent/src/contracts/shutdownIntent'
 import { accountSyncAllowed, isFolderUnit } from './hostRole'
 import { FOLDER_UNIT_PATH_ENV } from './localUnits'
@@ -255,7 +256,7 @@ export class BackendManager {
   private readonly localEngineToken = randomBytes(32).toString('hex')
   /** 远端来源标记密钥(TANGU_REMOTE_MARK_SECRET):同样每次启动一枚,只在主进程与引擎之间。 */
   private readonly remoteMark = randomBytes(32).toString('hex')
-  /** 开拍凭证的钥匙(contracts/shootPermit.ts)。每次拉起引擎换一把,同样只经 stdin 交。 */
+  /** 开拍凭证的钥匙(tangu-agent/src/contracts/shootPermit.ts)。每次拉起引擎换一把,同样只经 stdin 交。 */
   private shootKey: Buffer | null = null
   /** 电脑历史数据钥匙(hex)。经 stdin 私有通道交给引擎:每次拉起时发一次,钥匙后到(引导里才打开电脑历史)就当场补发 ——
    *  不走 env(要换就得重起引擎,会断掉在跑的会话;env 还会出现在 ps 里),不走 HTTP(本机令牌渲染层 / 设备页反代也有)。 */
