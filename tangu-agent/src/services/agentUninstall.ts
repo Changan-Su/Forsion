@@ -62,6 +62,8 @@ export async function uninstallAgent(userId: string, appId: string, slug: string
     const index = team?.members.findIndex((m) => m.slug === slug) ?? -1;
     if (team && index >= 0) seats.push({ slug: t.slug, member: team.members[index], index, lead: team.lead === slug });
   }
+  // 预览可能没成功，也可能已经过期。移走文件后才发现无法确认关联规则，就不能中止卸载了。
+  await loadTriggers();
   const r = await trashAgent(slug, { alsoTrash: dissolve.map((t) => ({ path: teamDirOf(t.slug), role: `team:${t.slug}` })) });
   if (!r.ok) return r;
   // 文件已经进回收站 = 删成了;后面几步尽力做,哪步失败记一笔接着做(不能让界面报「删除失败」而 Agent 其实已经没了)。

@@ -870,7 +870,8 @@ router.post('/agent/special/automation/kick', authMiddleware, async (req: AuthRe
   if (!ensureLocal(res)) return;
   // 电脑历史每次切 App 都来一下(主进程节流 5s):没有电脑类规则的用户不该为此跑整个 tick。
   if (req.body?.scope === 'computer') {
-    const list = await loadTriggers().catch(() => []);
+    const list = await loadTriggers().catch(() => undefined);
+    if (!list) return void res.status(500).json({ ok: false, error: 'rules-unreadable' });
     if (!list.some((t) => t.enabled && getTriggerSource(t.cond?.type)?.eventSource === 'computer')) { res.json({ ok: true, skipped: true }); return; }
   }
   kickMuse();
@@ -994,8 +995,7 @@ router.post('/agent/special/automation/template-draft', authMiddleware, async (r
   }
 });
 
-// 商店查「添加过没有 / 换新版」用的只读严格列表:只回带商店来源的规则摘要;规则文件读不出来 = 500(界面显示「暂时查不到」),
-// 不走普通列表那条会把坏文件挪走、当成空的宽松读。
+// 商店只查带来源的规则摘要。和普通列表一样，读不出就返回 500，但商店查询只读，单账号也不另存副本。
 router.get('/agent/special/automation/market-rules', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureThisComputer(req, res)) return;
   try {

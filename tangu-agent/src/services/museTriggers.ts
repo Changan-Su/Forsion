@@ -390,6 +390,10 @@ export interface TriggerOnly {
 
 export const triggersFile = (): string => join(agentsDir(), MUSE_AGENT_SLUG, 'triggers.json');
 
+/**
+ * 缺文件返回空列表，其他读取失败记录警告并抛错。单账号遇到坏内容时保留原件并尝试另存副本。
+ * 留底失败也会抛出规则读取错误，调用方不能按空列表继续。
+ */
 export async function loadTriggers(): Promise<MuseTrigger[]> {
   try {
     return await loadTriggersStrict({ keepBadCopy: true });
@@ -399,7 +403,48 @@ export async function loadTriggers(): Promise<MuseTrigger[]> {
   }
 }
 
-/** 文件不存在视为尚未创建规则。读取或校验失败就抛错，调用方不能写回。模板和预检默认只读。 */
+// 只核对落盘类型。插件可能尚未加载，不能按当前注册的触发源筛掉规则。
+function isStoredTrigger(value: unknown): value is MuseTrigger {
+  if (!value || typeof value !== 'object') return false;
+  const t = value as Partial<MuseTrigger>;
+  return typeof t.id === 'string' && !!t.id.trim() && typeof t.desc === 'string'
+    && typeof t.cond?.type === 'string' && !!t.cond.type.trim()
+    && typeof t.enabled === 'boolean' && (t.observe === undefined || typeof t.observe === 'boolean')
+    && Number.isFinite(t.cooldownHours) && typeof t.createdAt === 'string'
+    && (t.lastFiredAt === null || typeof t.lastFiredAt === 'string')
+    && (t.actions === undefined || (Array.isArray(t.actions) && t.actions.length > 0
+      && t.actions.every((a) => typeof a?.type === 'string' && !!a.type.trim())));
+}
+
+async function keepBadTriggerCopy(file: string, raw: Buffer): Promise<void> {
+  const bad = `${file}.bad-${createHash('sha256').update(raw).digest('hex')}`;
+  // 同名文件可能只写了一部分。保留它，完整副本用另一个固定名字，避免每次巡检都追加。
+  for (const dest of [bad, `${bad}.complete`]) {
+    const existing = await fs.lstat(dest).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (existing) {
+      if (existing.isFile() && existing.size === raw.length && (await fs.readFile(dest)).equals(raw)) return;
+      continue;
+    }
+    const tmp = join(path.dirname(file), `.triggers.json.tmp-${randomUUID()}`);
+    const handle = await fs.open(tmp, 'wx', 0o600);
+    try {
+      await fs.writeFile(handle, raw).finally(() => handle.close());
+      // 只发布完整副本。并发读取时不能覆盖另一个进程已经留下的文件。
+      await fs.link(tmp, dest);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if ((await fs.readFile(dest)).equals(raw)) return;
+    } finally {
+      await fs.unlink(tmp);
+    }
+  }
+  throw new Error('Automation rule backup contents differ');
+}
+
+/** 缺文件返回空列表，读盘错误原样抛出。解码、解析或校验失败一律抛错，只有单账号的 keepBadCopy 会尝试留底。 */
 export async function loadTriggersStrict({ keepBadCopy = false } = {}): Promise<MuseTrigger[]> {
   const file = triggersFile();
   let raw: Buffer;
@@ -411,19 +456,17 @@ export async function loadTriggersStrict({ keepBadCopy = false } = {}): Promise<
   }
   let arr: unknown;
   try {
-    arr = JSON.parse(raw.toString('utf8'));
-  } catch (error) {
-    if (!keepBadCopy || isMultiAccount()) throw error;
+    arr = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw));
+  } catch {
+    // 原生解析错误可能带有规则正文，不能交给日志或接口。
   }
-  if (Array.isArray(arr) && arr.every((t) => t && typeof t.id === 'string' && t.cond?.type)) return arr as MuseTrigger[];
+  if (Array.isArray(arr) && arr.every(isStoredTrigger)) return arr;
   if (keepBadCopy) {
     if (isMultiAccount()) throw new Error('Invalid rule storage');
-    // 原件留在原位，下一轮才不会误判成首次使用。按原始字节去重，巡检重试只留一份。
-    const bad = `${file}.bad-${createHash('sha256').update(raw).digest('hex')}`;
     try {
-      await fs.writeFile(bad, raw, { flag: 'wx', mode: 0o600 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') console.warn('[muse] Cannot back up unreadable triggers.json.');
+      await keepBadTriggerCopy(file, raw);
+    } catch {
+      console.warn('[muse] Cannot back up unreadable triggers.json.');
     }
   }
   throw new Error('Automation rules file is unreadable');
