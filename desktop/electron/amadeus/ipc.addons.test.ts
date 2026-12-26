@@ -15,6 +15,9 @@ import { storageVaultKey } from '@amadeus-shared/pluginStorage'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { denyFixtureReads } from '../fsPermissions.testutil'
 
+// 每条都重新加载整个 ipc.ts,机器忙时光加载就可能超过缺省的 5 秒。
+vi.setConfig({ testTimeout: 30_000 })
+
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false, engine: false }))
 vi.mock('electron', () => ({
   app: { getPath: () => env.root, getVersion: () => '9.9.9', once: vi.fn(), removeListener: vi.fn() },
