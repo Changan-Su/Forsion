@@ -22,7 +22,7 @@ import { changeWidgetData, createWidget, deleteRecord, purgeExpiredWidgets, read
 import * as tableStore from '../src/services/tableStore.js';
 import { findLinkedTable, lastMove, linkWidget, moveRecords, planMove, undoMove, unlinkWidget } from '../src/services/widgetTables.js';
 import { kindOf, shownCell } from '../src/services/tableQuery.js';
-import { manageWidgetProvider } from '../src/tools/builtin/manageWidget.js';
+import { manageWidgetProvider, placeOf } from '../src/tools/builtin/manageWidget.js';
 import { widgetTableGate } from '../src/tools/builtin/widgetTable.js';
 
 const T = 'Money/Bills.db';
@@ -190,6 +190,19 @@ describe('set_record on a linked widget', () => {
     expect(await call({ ...args, record_id: 'r2' }, { userConfirmedCall: true })).toMatch(/Not recorded/);
     expect(await widgetTableGate(args, { sessionId: 's1', runId: 'run1' })).toBeNull(); // no place: not asked, so not done
   });
+  it('a widget of a project is asked about like any other, with the rows it would delete', async () => {
+    const dir = path.join(tmp, 'project'), place = { agentSlug: 'tester', projectDir: dir };
+    mkdirSync(dir, { recursive: true });
+    const w = (await createWidget(place, { name: 'ledger', title: 'Ledger', entry: 'widget.json', content: doc })).widget;
+    expect(w.scope).toBe('project');
+    await linkWidget(w, src(), T);
+    const args = { action: 'delete_record', id: w.manifest.id, record_id: 'r1' };
+    expect(await widgetTableGate(args, { sessionId: 's1', runId: 'run1', widgetPlace: placeOf({ agentSlug: 'tester', projectPath: dir, projectScoped: true } as any) })).toMatchObject({ deletes: true });
+    // Asked without the project: it is not found there, and a general yes does not count for the table.
+    expect(await widgetTableGate({ ...args, record_id: 'r2' }, { sessionId: 's1', runId: 'run1', widgetPlace: PLACE })).toBeNull();
+    expect(await call({ ...args, record_id: 'r2' }, { projectPath: dir, projectScoped: true, userConfirmedCall: true })).toMatch(/Not recorded/);
+    expect(get()).toEqual(bills());
+  });
   it('counts towards the rows of the reply, together with the table tools', async () => {
     const w = await linked();
     vi.spyOn(tableStore, 'rowsTouched').mockResolvedValue(20);
@@ -309,6 +322,21 @@ describe('moving the card\'s own records', () => {
     vi.spyOn(tableStore, 'undoChanges').mockResolvedValue({ ok: false, reason: 'unavailable' });
     expect(await undoMove(w)).toEqual({ ok: false, reason: 'unavailable' });
     expect(readWidgetData(w).moved).toHaveLength(3);
+  });
+  it('an undo note that cannot be read just now: nothing is taken out', async () => {
+    const w = await start();
+    await moveRecords(w, src());
+    vi.spyOn(tableStore, 'allJournals').mockResolvedValue([]);
+    expect(await undoMove(w)).toEqual({ ok: false, reason: 'not_found' });
+    expect(get().rows).toHaveLength(5);
+    expect(readWidgetData(w).moved).toHaveLength(3);
+  });
+  it('another table is in its place when the rows are read back: no record counts as moved', async () => {
+    const w = await start();
+    const real = tableStore.changeTable;
+    vi.spyOn(tableStore, 'changeTable').mockImplementation(async (...a) => { await real(...a); put({ ...get(), tableId: 'table-2' }); });
+    await expect(moveRecords(w, src())).rejects.toThrow(/also stay in the card/);
+    expect(readWidgetData(w).rows).toHaveLength(3);
   });
   it('a click made while another table was linked does nothing', async () => {
     const w = await start();
