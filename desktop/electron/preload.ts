@@ -681,7 +681,7 @@ const api = {
     ipcRenderer.on('window:tabTitleBarFullscreen', listener)
     return () => ipcRenderer.removeListener('window:tabTitleBarFullscreen', listener)
   },
-  sampleAmbientPalette: (rect: import('../shared/ambientPalette').AmbientRect): Promise<import('../shared/ambientPalette').AmbientPalette | null> => ipcRenderer.invoke('ui:ambientPalette', rect),
+  sampleAmbientPalette: (rect: import('../shared/ambientPalette').AmbientRect, force?: boolean): Promise<import('../shared/ambientPalette').AmbientPalette | null> => ipcRenderer.invoke('ui:ambientPalette', rect, force),
   // 设置界面「打开文件夹」:agent(slug 缺省=agents 根)/ skills 目录。
   openAgentDir: (slug?: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('agents:openDir', slug),
   openSkillsDir: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('skills:openDir'),

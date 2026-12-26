@@ -985,8 +985,9 @@ declare global {
       /** 登录态变化(桌面登录/登出、CLI `tangu login` 等外部来源)→ 刷新账号卡/authInfo。 */
       onAuthChanged?(cb: (info: { loggedIn: boolean; committed?: boolean }) => void): () => void
       onAuthWillChange?(cb: () => Promise<void>): () => void
+      /** 主内容区的三段平均色。窗口不在前台时返回 null,force = 不在前台也取。 */
+      sampleAmbientPalette?(rect: import('../../shared/ambientPalette').AmbientRect, force?: boolean): Promise<import('../../shared/ambientPalette').AmbientPalette | null>
       /** 截当前窗口的一块视口矩形(Agent Desk 截屏 → 引擎 desk_screenshot);失败返回 null。 */
-      sampleAmbientPalette?(rect: import('../../shared/ambientPalette').AmbientRect): Promise<import('../../shared/ambientPalette').AmbientPalette | null>
       captureRect?(rect: { x: number; y: number; width: number; height: number }): Promise<string | null>
       /** 插件出图 / 录屏(ctx.ui.capture / record,2026-11-19+):原生像素,不压尺寸。旧壳没有。 */
       captureRegion?(req: import('../../shared/pluginCapture').CaptureRegionRequest): Promise<import('../../shared/pluginCapture').CaptureRegionReply>
