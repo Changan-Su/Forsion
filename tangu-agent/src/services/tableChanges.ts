@@ -1,0 +1,407 @@
+/**
+ * Changing a table for the agent, and taking a change back cell by cell. Pure: works on the DbFile the caller just read
+ * under the write lock (or from the online library with its version), so before / after values are always the ones that
+ * were really in the file, never those of an earlier query.
+ *
+ * Undo rule: a cell goes back only if it still holds what the agent wrote. Whatever was typed over it since stays, and
+ * so does everything added since. An added row is taken out only if nobody touched it; a deleted row returns to its place.
+ */
+import { isLinksProjection } from '../contracts/db/backlink.js';
+import { isRealDate, parseCalDate, splitSide } from '../contracts/db/calDate.js';
+import type { CellValue, DbColumn, DbFile, DbRow } from '../contracts/db/types.js';
+import { TABLE_CALL_MAX_ROWS, type TableColumnInfo, type TableRowEdit, type TableRowInfo, type TableRows, type TableUndoResult } from '../contracts/tableChange.js';
+import { dbRowId } from './amadeusDb.js';
+import { emptyTouch, stampNewRow, stampUpdatedRow } from './automationDbAction.js';
+import { TableInputError, baseType, computedRows, findColumn, isComputedCol, isDateish, isLinkCol, kindOf, linkIds, matchOption, noOption, resolveLink, shownCell, type LinkedTables } from './tableQuery.js';
+
+/** A cell the change wrote. A missing `before` / `after` = the cell was not there. */
+export interface CellOp { row: string; col: string; before?: CellValue; after?: CellValue; /** Written by the table itself (modified time, links to a deleted row). */ auto?: true }
+export interface DeletedRow { row: DbRow; prev: string | null; next: string | null; index: number }
+export interface TableOps {
+  added: DbRow[];
+  cells: CellOp[];
+  deleted: DeletedRow[];
+  options: Array<{ col: string; values: string[] }>;
+}
+export const emptyOps = (): TableOps => ({ added: [], cells: [], deleted: [], options: [] });
+/** Rows this change touched, for the per-reply count. */
+export const touchedRows = (ops: TableOps): number =>
+  ops.added.length + ops.deleted.length + new Set(ops.cells.filter((c) => !c.auto).map((c) => c.row)).size;
+
+export type TableAction =
+  | { action: 'add'; rows: Array<Record<string, unknown>>; newOptions: boolean }
+  | { action: 'edit'; edits: Array<{ ids: string[]; set: Record<string, unknown> }>; newOptions: boolean }
+  | { action: 'delete'; ids: string[] };
+
+export interface Applied {
+  ops: TableOps;
+  /** Asked for but no longer in the table (or its id is not unique). */
+  missing: string[];
+  /** Rows the edit named that already held these values. */
+  unchanged: string[];
+}
+
+const cellSame = (a: CellValue | undefined, b: CellValue | undefined): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const isBlank = (v: CellValue | undefined): boolean => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
+const copy = <T,>(v: T): T => structuredClone(v);
+
+function writable(db: DbFile, ref: string): DbColumn {
+  const col = findColumn(db, ref);
+  if (isComputedCol(col) || isLinksProjection(col)) throw new TableInputError('This column is computed by the app and cannot be written.', { column: col.name });
+  if (['autonumber', 'created', 'updated'].includes(col.type)) throw new TableInputError('The app fills this column in by itself; it cannot be written.', { column: col.name });
+  if (col.type === 'page') throw new TableInputError('This column names a note and cannot be written here.', { column: col.name });
+  return col;
+}
+
+/** What the model passed → what goes in the file. `undefined` = clear the cell. Wrong input is an error, never a guess. */
+function cellValue(db: DbFile, col: DbColumn, raw: unknown, links: LinkedTables, newOptions: boolean, options: TableOps['options']): CellValue | undefined {
+  const bad = (what: string): never => { throw new TableInputError(what, { column: col.name, value: raw ?? null }); };
+  if (raw === null || raw === undefined) return undefined;
+  const scalar = typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean';
+  if (!scalar && !(Array.isArray(raw) && raw.every((x) => typeof x === 'string' || typeof x === 'number'))) bad('This value has the wrong shape.');
+  const list = (): string[] => [...new Set((Array.isArray(raw) ? raw.map(String) : String(raw).split(',')).map((x) => x.trim()).filter(Boolean))];
+  const option = (text: string): string => {
+    const hit = matchOption(col, text);
+    if (hit !== undefined) return hit;
+    if (!newOptions) return noOption(col, text);
+    const name = text.trim();
+    col.options = [...(col.options ?? []), name];
+    const entry = options.find((o) => o.col === col.id);
+    if (entry) entry.values.push(name); else options.push({ col: col.id, values: [name] });
+    return name;
+  };
+  if (isLinkCol(col)) {
+    // Titles may contain commas: only an array lists several rows.
+    const ids = (Array.isArray(raw) ? raw.map(String) : [String(raw)]).map((x) => x.trim()).filter(Boolean).map((x) => resolveLink(col, x, links));
+    if (!col.multiple && ids.length > 1) bad('This column holds one linked row.');
+    return ids.length ? (col.multiple ? [...new Set(ids)] : ids[0]) : undefined;
+  }
+  if (col.type === 'calendarDate' || (isDateish(col) && col.type !== 'date')) {
+    const text = String(raw).trim();
+    if (!text) return undefined;
+    const d = parseCalDate(text);
+    const ok = !!d && [d.start, ...(d.end ? [d.end] : [])].every((s) => isRealDate(s)) && text.split('/').length === (d.end ? 2 : 1);
+    if (!ok || Array.isArray(raw)) bad('This column takes YYYY-MM-DD or YYYY-MM-DDTHH:mm, or start/end with a slash.');
+    const time = (side: string): boolean => { const t = splitSide(side).time; return !t || /^([01]\d|2[0-3]):[0-5]\d$/.test(t); };
+    if (![d!.start, ...(d!.end ? [d!.end] : [])].every(time)) bad('The time must be a real one, written HH:mm.');
+    if (d!.end && d!.end < d!.start.slice(0, d!.end.length)) bad('The end is before the start.');
+    return text;
+  }
+  switch (baseType(col.type)) {
+    case 'number': {
+      if (Array.isArray(raw) || typeof raw === 'boolean') bad('This column needs a number.');
+      if (typeof raw === 'string' && !raw.trim()) return undefined;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) bad('This column needs a plain number, without units or separators.');
+      return n;
+    }
+    case 'checkbox': {
+      if (raw === true || raw === 'true') return true;
+      if (raw === false || raw === 'false' || raw === '') return undefined; // the app stores an unticked box as no value
+      return bad('This column needs true or false.');
+    }
+    case 'date': {
+      const text = String(raw).trim();
+      if (!text) return undefined;
+      if (Array.isArray(raw) || !/^\d{4}-\d{2}-\d{2}$/.test(text) || !isRealDate(text)) bad('This column needs a date written as YYYY-MM-DD.');
+      return text;
+    }
+    case 'select': {
+      if (Array.isArray(raw) && raw.length > 1) bad('This column holds one option.');
+      const text = Array.isArray(raw) ? String(raw[0] ?? '') : String(raw);
+      return text.trim() ? option(text) : undefined;
+    }
+    case 'multiselect': {
+      const values = [...new Set(list().map(option))];
+      return values.length ? values : undefined;
+    }
+    default: {
+      if (Array.isArray(raw)) bad('This column takes one piece of text.');
+      // A plugin's own column type may store numbers or booleans; keep whatever kind the column already holds.
+      const known = ['text', 'url', 'relation', 'person', 'file'].includes(col.type);
+      const sample = known ? undefined : db.rows.find((r) => !isBlank(r.cells[col.id]))?.cells[col.id];
+      if (sample !== undefined && typeof sample !== typeof raw) bad(`This column holds ${Array.isArray(sample) ? 'lists' : `${typeof sample} values`}; pass the same kind.`);
+      return raw === '' ? undefined : typeof sample === 'number' || typeof sample === 'boolean' ? (raw as CellValue) : String(raw);
+    }
+  }
+}
+
+const own = (o: unknown): Array<[string, unknown]> => (o && typeof o === 'object' && !Array.isArray(o) ? Object.entries(o as Record<string, unknown>) : []);
+
+/** Reject the call before anything is read or asked: wrong shape, nothing to do, too many rows. */
+export function checkAction(a: TableAction): void {
+  const n = a.action === 'add' ? a.rows.length : a.action === 'edit' ? new Set(a.edits.flatMap((e) => e.ids)).size : a.ids.length;
+  if (!n) throw new TableInputError(a.action === 'add' ? 'No rows given.' : 'No row ids given.');
+  if (n > TABLE_CALL_MAX_ROWS) throw new TableInputError(`One call takes at most ${TABLE_CALL_MAX_ROWS} rows; split the work into batches.`);
+  if (a.action === 'add' && a.rows.some((r) => !own(r).length)) throw new TableInputError('Every row needs at least one column value.');
+  if (a.action === 'edit') {
+    if (a.edits.some((e) => !own(e.set).length)) throw new TableInputError('Every edit needs at least one column to set.');
+    const ids = a.edits.flatMap((e) => [...new Set(e.ids)]);
+    if (new Set(ids).size !== ids.length) throw new TableInputError('The same row appears in two edits; put all of its cells in one.');
+  }
+}
+
+/** Apply to `db` in place. Throws before changing anything the caller will save (the caller drops `db` on a throw). */
+export function applyTableAction(db: DbFile, a: TableAction, links: LinkedTables, selfPath: string, now: Date = new Date()): Applied {
+  checkAction(a);
+  if (db.source) throw new TableInputError('The rows of this table are notes, so rows cannot be added, edited or deleted here. Change the notes instead.');
+  const ops = emptyOps();
+  const seen = new Map<string, number>();
+  for (const r of db.rows) seen.set(r.id, (seen.get(r.id) ?? 0) + 1);
+  const missing: string[] = [];
+  const unchanged: string[] = [];
+  const pick = (id: string): DbRow | null => {
+    if (seen.get(id) !== 1) { missing.push(id); return null; } // a repeated id could hit the wrong row
+    return db.rows.find((r) => r.id === id)!;
+  };
+
+  if (a.action === 'add') {
+    for (const input of a.rows) {
+      const cells: Record<string, CellValue> = stampNewRow(db, now);
+      let filled = false;
+      for (const [key, raw] of own(input)) {
+        const col = writable(db, key);
+        const v = cellValue(db, col, raw, links, a.newOptions, ops.options);
+        if (v === undefined) continue;
+        cells[col.id] = v;
+        filled = true;
+      }
+      if (!filled) throw new TableInputError('Every row needs at least one value that is not blank.');
+      const row: DbRow = { id: dbRowId(), cells };
+      db.rows.push(row);
+      ops.added.push(copy(row));
+    }
+  } else if (a.action === 'edit') {
+    for (const e of a.edits) {
+      // Checked once per edit, not per row: a new option is added once.
+      const values = own(e.set).map(([key, raw]) => { const col = writable(db, key); return { col, v: cellValue(db, col, raw, links, a.newOptions, ops.options) }; });
+      if (new Set(values.map((x) => x.col.id)).size !== values.length) throw new TableInputError('The same column is set twice in one edit.');
+      for (const id of new Set(e.ids)) {
+        const row = pick(id);
+        if (!row) continue;
+        const hit = values.filter(({ col, v }) => !(kindOf(col) === 'checkbox' ? (row.cells[col.id] === true) === (v === true) : cellSame(row.cells[col.id], v)));
+        if (!hit.length) { unchanged.push(id); continue; }
+        for (const { col, v } of hit) {
+          const before = row.cells[col.id];
+          ops.cells.push({ row: id, col: col.id, ...(before === undefined ? {} : { before: copy(before) }), ...(v === undefined ? {} : { after: copy(v) }) });
+          if (v === undefined) delete row.cells[col.id]; else row.cells[col.id] = copy(v);
+        }
+        const stamps = db.columns.filter((c) => c.type === 'updated').map((c) => ({ c, before: row.cells[c.id] }));
+        stampUpdatedRow(db, row, true, now, emptyTouch());
+        for (const { c, before } of stamps) if (!cellSame(before, row.cells[c.id])) ops.cells.push({ row: id, col: c.id, ...(before === undefined ? {} : { before }), after: row.cells[c.id], auto: true });
+      }
+    }
+  } else {
+    const gone = new Set<string>();
+    for (const id of new Set(a.ids)) if (pick(id)) gone.add(id);
+    db.rows.forEach((row, index) => {
+      if (gone.has(row.id)) ops.deleted.push({ row: copy(row), prev: db.rows[index - 1]?.id ?? null, next: db.rows[index + 1]?.id ?? null, index });
+    });
+    db.rows = db.rows.filter((r) => !gone.has(r.id));
+    // Rows that point at a deleted row of the same table (parent tasks) let go of it, as when the app deletes a row.
+    const norm = (p: string): string => p.replace(/\\/g, '/').replace(/^\.\//, '');
+    for (const col of db.columns.filter((c) => c.type === 'rowlink' && c.refDb && norm(c.refDb) === norm(selfPath))) {
+      for (const row of db.rows) {
+        const before = row.cells[col.id];
+        const ids = linkIds(before);
+        if (!ids.some((x) => gone.has(x))) continue;
+        const left = ids.filter((x) => !gone.has(x));
+        const after = left.length ? (Array.isArray(before) ? left : left[0]) : undefined;
+        ops.cells.push({ row: row.id, col: col.id, before: copy(before), ...(after === undefined ? {} : { after }), auto: true });
+        if (after === undefined) delete row.cells[col.id]; else row.cells[col.id] = after;
+      }
+    }
+  }
+  return { ops, missing: [...new Set(missing)], unchanged };
+}
+
+/** Columns the app stamps by itself: a new modified time is not an edit. */
+const autoCols = (columns: DbColumn[]) => (id: string): boolean => columns.find((c) => c.id === id)?.type === 'updated';
+/** The row still holds exactly what was written when it was added. */
+const rowUntouched = (row: DbRow, added: DbRow, auto: (id: string) => boolean): boolean =>
+  !row.body && [...new Set([...Object.keys(row.cells), ...Object.keys(added.cells)])].every((id) => auto(id) || cellSame(row.cells[id], added.cells[id]));
+
+/**
+ * Take changes back, newest first, in place. Returns false in `changed` when the file needs no write.
+ * `kept` counts a cell or row once, however many changes touched it.
+ */
+export function undoTableOps(db: DbFile, newestFirst: TableOps[]): TableUndoResult & { changed: boolean } {
+  const restored = new Set<string>(), kept = new Set<string>();
+  let removed = 0, reinserted = 0, changed = false;
+  const cols = new Map(db.columns.map((c) => [c.id, c]));
+  const auto = autoCols(db.columns);
+  for (const ops of newestFirst) {
+    // Deleted rows first: the links that pointed at them are put back below. A row goes next to a neighbour that is there;
+    // one whose neighbours are both missing waits for the others, and only then falls back to its old position.
+    let waiting = ops.deleted.filter((d) => !db.rows.some((r) => r.id === d.row.id));
+    while (waiting.length) {
+      const spot = (d: TableOps['deleted'][number], last: boolean): number => {
+        const prev = d.prev === null ? -1 : db.rows.findIndex((r) => r.id === d.prev);
+        const next = d.next === null ? -1 : db.rows.findIndex((r) => r.id === d.next);
+        return d.prev === null ? 0 : prev >= 0 ? prev + 1 : next >= 0 ? next : last ? Math.min(d.index, db.rows.length) : -1;
+      };
+      const ready = waiting.find((d) => spot(d, false) >= 0);
+      const d = ready ?? waiting[0];
+      db.rows.splice(spot(d, true), 0, copy(d.row));
+      waiting = waiting.filter((x) => x !== d);
+      reinserted++; changed = true;
+    }
+    const touchedByUser = new Set<string>();
+    for (const c of ops.cells.filter((x) => !(x.auto && auto(x.col)))) {
+      const row = db.rows.find((r) => r.id === c.row);
+      const key = `${c.row}\n${c.col}`;
+      if (row && cols.has(c.col) && cellSame(row.cells[c.col], c.before)) continue; // already as it was
+      if (!row || !cols.has(c.col) || !cellSame(row.cells[c.col], c.after)) {
+        if (!c.auto) { kept.add(row ? key : c.row); restored.delete(key); }
+        touchedByUser.add(c.row);
+        continue;
+      }
+      if (c.before === undefined) delete row.cells[c.col]; else row.cells[c.col] = copy(c.before);
+      if (!c.auto) restored.add(key);
+      changed = true;
+    }
+    // The modified time goes back only when the whole row did.
+    for (const c of ops.cells.filter((x) => x.auto && auto(x.col))) {
+      const row = db.rows.find((r) => r.id === c.row);
+      if (!row || touchedByUser.has(c.row) || !cellSame(row.cells[c.col], c.after)) continue;
+      if (c.before === undefined) delete row.cells[c.col]; else row.cells[c.col] = copy(c.before);
+      changed = true;
+    }
+    for (const a of ops.added) {
+      const i = db.rows.findIndex((r) => r.id === a.id);
+      if (i < 0) continue;
+      const row = db.rows[i];
+      if (!rowUntouched(row, a, auto)) { kept.add(a.id); continue; }
+      db.rows.splice(i, 1);
+      removed++; changed = true;
+    }
+    // An option this change created goes too, unless something uses it by now.
+    for (const o of ops.options) {
+      const col = cols.get(o.col);
+      if (!col?.options) continue;
+      const views = JSON.stringify(db.views ?? []);
+      const left = col.options.filter((v) => !o.values.includes(v) || col.optionColors?.[v] !== undefined || col.optionLabels?.[v] !== undefined || views.includes(JSON.stringify(v)) ||
+        db.rows.some((r) => { const x = r.cells[col.id]; return Array.isArray(x) ? x.includes(v) : x === v; }));
+      if (left.length !== col.options.length) { col.options = left; changed = true; }
+    }
+  }
+  return { restored: restored.size, removed, reinserted, kept: kept.size, changed };
+}
+
+/** The change is in this content: added rows are there, deleted ones are not, edited cells hold the new value. */
+export function changeLanded(db: DbFile, ops: TableOps): boolean {
+  const rows = new Map(db.rows.map((r) => [r.id, r]));
+  return ops.added.every((r) => rows.has(r.id)) && ops.deleted.every((d) => !rows.has(d.row.id)) &&
+    ops.cells.every((c) => c.auto || (rows.has(c.row) && cellSame(rows.get(c.row)!.cells[c.col], c.after)));
+}
+
+/**
+ * `under` was taken back while `later` (a newer change of the agent to the same table) was not. Where `later` started from
+ * what `under` wrote, it now starts from what was there before `under`. In place; true = `later` changed.
+ */
+export function foldInto(later: TableOps, under: TableOps, columns: DbColumn[]): boolean {
+  const auto = autoCols(columns);
+  let changed = false;
+  for (const u of under.cells.filter((x) => !x.auto)) {
+    const on = later.cells.find((c) => c.row === u.row && c.col === u.col);
+    if (on && cellSame(on.before, u.after)) { if (u.before === undefined) delete on.before; else on.before = copy(u.before); changed = true; continue; }
+    const gone = on ? undefined : later.deleted.find((d) => d.row.id === u.row);
+    if (gone && cellSame(gone.row.cells[u.col], u.after)) { if (u.before === undefined) delete gone.row.cells[u.col]; else gone.row.cells[u.col] = copy(u.before); changed = true; }
+  }
+  for (const a of under.added) {
+    const gone = later.deleted.find((d) => d.row.id === a.id);
+    // Written into by the user before it was deleted: taking the deletion back must bring that text back too.
+    if (gone) { if (rowUntouched(gone.row, a, auto)) { later.deleted = later.deleted.filter((d) => d !== gone); changed = true; } }
+    else if (later.cells.some((c) => c.row === a.id)) { later.added.push(copy(a)); changed = true; }
+  }
+  // An option `under` created and `later` still uses goes with `later`.
+  for (const o of under.options) {
+    const has = (v: CellValue | undefined, name: string): boolean => (Array.isArray(v) ? v.includes(name) : v === name);
+    const values = o.values.filter((v) => later.cells.some((c) => c.col === o.col && has(c.after, v)) || later.added.some((r) => has(r.cells[o.col], v)));
+    if (values.length) { later.options.push({ ...o, values }); changed = true; }
+  }
+  return changed;
+}
+
+// ── What a card shows ──────────────────────────────────────────────────────
+
+const CELL_CHARS = 160;
+const CARD_BYTES = 48_000;
+const clipCell = (v: CellValue): CellValue => {
+  const cut = (s: string): string => (s.length > CELL_CHARS ? `${s.slice(0, CELL_CHARS)}…` : s);
+  return typeof v === 'string' ? cut(v) : Array.isArray(v) ? v.slice(0, 12).map((x) => cut(String(x))) : v;
+};
+
+/** Rows for a change card or an approval card. `before` = the table before the change, `after` = after it.
+ *  `whole` (approval): every row and column is there, because the user decides on what the card shows. */
+export function describeOps(before: DbFile, after: DbFile, ops: TableOps, links: LinkedTables, whole = false): TableRows {
+  // A computed column whose source table could not be read has no value to show.
+  const unknown = computedRows({ ...after, rows: [] }, links).unknown;
+  const cols = after.columns.filter((c) => !unknown.has(c.id));
+  const rowIn = (db: DbFile): Map<string, DbRow> => new Map(computedRows(db, links).rows.map((r) => [r.id, r]));
+  const oldRows = ops.deleted.length || ops.cells.length ? rowIn(before) : new Map<string, DbRow>();
+  const newRows = ops.added.length || ops.cells.length ? rowIn(after) : new Map<string, DbRow>();
+  const edits = ops.cells.filter((c) => !c.auto);
+  const changedCols = new Set(edits.map((c) => c.col));
+  const listed: DbRow[] = [
+    ...ops.added.map((r) => newRows.get(r.id) ?? r),
+    ...ops.deleted.map((d) => oldRows.get(d.row.id) ?? d.row),
+  ];
+  // Added / deleted rows: every column with something in it. Edited rows: the changed columns and one date to tell rows apart.
+  const show = new Set<string>(cols.length ? [cols[0].id] : []);
+  for (const c of cols) if (changedCols.has(c.id) || (c.type !== 'updated' && listed.some((r) => !isBlank(r.cells[c.id])))) show.add(c.id);
+  if (!listed.length) { const day = cols.find((c) => isDateish(c) && c.type !== 'created'); if (day) show.add(day.id); }
+  const all = cols.filter((c) => show.has(c.id));
+  // The first column and the changed ones always; the others up to 12 in total.
+  let room = 12 - all.filter((c, i) => i === 0 || changedCols.has(c.id)).length;
+  const columns = all.filter((c, i) => whole || i === 0 || changedCols.has(c.id) || room-- > 0);
+  const cellsOf = (r: DbRow): Record<string, CellValue> =>
+    Object.fromEntries(columns.map((c) => [c.id, clipCell(shownCell(c, r.cells[c.id], links))] as const).filter(([, v]) => !isBlank(v)));
+  const info = (r: DbRow): TableRowInfo => ({ id: r.id, cells: cellsOf(r) });
+  const byRow = new Map<string, CellOp[]>();
+  for (const c of edits) { const a = byRow.get(c.row); if (a) a.push(c); else byRow.set(c.row, [c]); }
+  const colById = new Map(cols.map((c) => [c.id, c]));
+  const out: TableRows = {
+    columns: [],
+    added: ops.added.map((r) => info(newRows.get(r.id) ?? r)),
+    edited: [...byRow].map(([id, list]): TableRowEdit => ({
+      ...info(newRows.get(id) ?? { id, cells: {} }),
+      changed: list.map((c) => {
+        const col = colById.get(c.col)!;
+        return { col: c.col, before: clipCell(shownCell(col, c.before, links)), after: clipCell(shownCell(col, c.after, links)) };
+      }),
+    })),
+    deleted: ops.deleted.map((d) => info(oldRows.get(d.row.id) ?? d.row)),
+    counts: { added: ops.added.length, edited: byRow.size, deleted: ops.deleted.length },
+  };
+  // Stored with the message: cut rows from the end, never the counts.
+  while (!whole && Buffer.byteLength(JSON.stringify([out.added, out.edited, out.deleted]), 'utf8') > CARD_BYTES) {
+    const longest = [out.added, out.edited, out.deleted].sort((a, b) => b.length - a.length)[0];
+    if (longest.length <= 1) break;
+    longest.length = Math.ceil(longest.length / 2);
+  }
+  out.columns = columns.map((c) => columnInfo(c, out));
+  return out;
+}
+
+function columnInfo(c: DbColumn, rows: TableRows): TableColumnInfo {
+  const chips: Record<string, string | number> = {};
+  if (kindOf(c) === 'select' || kindOf(c) === 'multiselect') {
+    const values = [...rows.added, ...rows.deleted, ...rows.edited].map((r) => r.cells[c.id])
+      .concat(rows.edited.flatMap((r) => r.changed.filter((x) => x.col === c.id).flatMap((x) => [x.before, x.after])));
+    for (const v of values.flatMap((x) => (Array.isArray(x) ? x : typeof x === 'string' ? [x] : []))) {
+      const at = c.options?.indexOf(v) ?? -1;
+      const color = c.optionColors?.[v];
+      if (color) chips[v] = color; else if (at >= 0) chips[v] = at;
+    }
+  }
+  return {
+    id: c.id, name: c.name, type: c.type,
+    ...(c.prefix ? { prefix: c.prefix } : {}), ...(c.precision !== undefined ? { precision: c.precision } : {}),
+    ...(c.unitPrefix ? { unitPrefix: c.unitPrefix } : {}), ...(c.unitSuffix ? { unitSuffix: c.unitSuffix } : {}),
+    ...(Object.keys(chips).length ? { chips } : {}),
+  };
+}
+
+/** Rows whose edit replaces something already written. */
+export const overwrittenRows = (ops: TableOps): number => new Set(ops.cells.filter((c) => !c.auto && !isBlank(c.before)).map((c) => c.row)).size;

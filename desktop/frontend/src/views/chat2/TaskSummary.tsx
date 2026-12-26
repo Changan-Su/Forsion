@@ -38,6 +38,7 @@ import { WidgetHost, railShows, useSessionAgentSlug, useWidgetTitle } from '../.
 import { useWidgets } from '../../services/widgetClient'
 import { moveOnBoard, removeFromBoard, setRailScope, useBoardWidgets } from '../../services/widgetPlaces'
 import { currentPlatform } from '../../services/platform'
+import { tableQuestion } from '../../components/ApprovalCard'
 import { BgRow, PROCESS_CAP } from './BackgroundProcs'
 import { useChangesCard } from './changeTrail'
 import { ChangeScopeSeg, ChangesCardBody } from './ChangesCard'
@@ -501,7 +502,7 @@ export function TaskSummary({ sessionId, desk, humanDesk, dmTopics = false, mess
         {f.attention.length > 0 && (
           <button className="t2-tsum-attn" onClick={onJumpToAttention}>
             {f.attention[0].kind === 'approval'
-              ? t('tsum.attention.approval', { name: f.attention[0].text })
+              ? t('tsum.attention.approval', { name: f.attention[0].table ? tableQuestion(f.attention[0].table, t as (k: string, v?: Record<string, unknown>) => string, false) : f.attention[0].text })
               : t('tsum.attention.inquiry')}
             {f.attention.length > 1 && <span className="t2-tsum-count">+{f.attention.length - 1}</span>}
           </button>

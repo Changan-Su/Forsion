@@ -1,11 +1,12 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { readNotebook } from '@amadeus-shared/notebook'
-import { readBoard } from '@amadeus-shared/excalidraw/board'
-import { withSceneJson } from '@amadeus-shared/excalidraw/format'
+import { DEFAULT_BOARD, pageRect, readBoard, writeBoard } from '@amadeus-shared/excalidraw/board'
+import { blankDrawing, parseDrawing, withSceneJson } from '@amadeus-shared/excalidraw/format'
 
 const PATH = '课/生物.notebook.md'
 const DIR = '课/生物.notebook.fd'
+const A4 = { ...DEFAULT_BOARD, paper: 'A4' } as const
 const PAPER = { paper: 'A4', landscape: false, gridH: 32, gridV: 0, pattern: null } as const
 
 const h = vi.hoisted(() => ({ disk: new Map<string, string>(), log: [] as string[], fail: null as null | ((op: string, p: string) => boolean), external: [] as ((p: string) => void)[], gone: [] as ((f: string, k: 'file' | 'prefix', t: string | null) => void)[], before: null as null | (() => void) }))
@@ -227,4 +228,84 @@ it('remembers the page, follows a rename, and steps aside when the page it is on
   h.gone.forEach((f) => f(PATH, 'file', '课/生物二.notebook.md'))
   expect(s.book().books['课/生物二.notebook.md'].pages).toEqual([one])
   expect(s.book().books[PATH]).toBeUndefined()
+})
+
+const BOARD = '课/力学.excalidraw.md'
+const boardText = (n = 2): string => writeBoard(blankDrawing(JSON.stringify({
+  type: 'excalidraw', version: 2, appState: {}, files: {},
+  elements: Array.from({ length: n }, (_, i) => ({ id: `e${i}`, type: 'rectangle', x: 20, y: 20 + i * pageRect(A4, 1)!.y, width: 10, height: 10 })),
+})), A4)
+
+it('turns a paper whiteboard into a notebook beside it and leaves the whiteboard alone', async () => {
+  const text = boardText()
+  h.disk.set(BOARD, text)
+  h.log.length = 0
+  expect(await s.convertBoard(BOARD)).toEqual({ path: '课/力学.notebook.md' })
+  const pages = readNotebook(h.disk.get('课/力学.notebook.md')!)!
+  expect(h.log).toEqual([...pages.map((f) => `write 课/力学.notebook.fd/${f}`), 'write 课/力学.notebook.md'])
+  expect(pages.map((f) => JSON.parse(parseDrawing(h.disk.get(`课/力学.notebook.fd/${f}`)!)!.sceneJson).elements[0].id)).toEqual(['e0', 'e1'])
+  expect(h.disk.get(BOARD)).toBe(text)
+  expect(s.book().books['课/力学.notebook.md']).toEqual({ status: 'ok', pages })
+})
+
+it('numbers the notebook when the name is taken, and never touches the one that has it', async () => {
+  h.disk.set(BOARD, boardText())
+  h.disk.set('课/力学.notebook.md', 'mine')
+  expect(await s.convertBoard(BOARD)).toEqual({ path: '课/力学 2.notebook.md' })
+  expect(h.disk.get('课/力学.notebook.md')).toBe('mine')
+  expect([...h.disk.keys()].filter((p) => p.startsWith('课/力学.notebook.fd/'))).toEqual([])
+})
+
+it('leaves nothing behind when a page or the directory cannot be written', async () => {
+  h.disk.set(BOARD, boardText(3))
+  const before = [...h.disk.keys()]
+  let writes = 0
+  h.fail = (op) => op === 'write' && ++writes === 3
+  expect(await s.convertBoard(BOARD)).toBe('failed')
+  expect([...h.disk.keys()]).toEqual(before)
+  h.fail = (op, p) => op === 'write' && p.endsWith('.notebook.md')
+  expect(await s.convertBoard(BOARD)).toBe('failed')
+  expect([...h.disk.keys()]).toEqual(before)
+})
+
+it('stops when the vault changes half way', async () => {
+  h.disk.set(BOARD, boardText(3))
+  let writes = 0
+  h.before = () => { if (++writes === 2) usePageStore.getState().vaultRoot = '/other' }
+  expect(await s.convertBoard(BOARD)).toBe('failed')
+  expect(h.disk.has('课/力学.notebook.md')).toBe(false)
+})
+
+it('does not convert what it cannot read, or an infinite canvas', async () => {
+  h.disk.set(BOARD, writeBoard(boardText(), DEFAULT_BOARD))
+  const before = [...h.disk.keys()]
+  expect(await s.convertBoard(BOARD)).toBe('unreadable')
+  h.fail = (op) => op === 'read'
+  expect(await s.convertBoard(BOARD)).toBe('unreadable')
+  expect([...h.disk.keys()]).toEqual(before)
+})
+
+it('does not take a directory it cannot read for a free name', async () => {
+  h.disk.set(BOARD, boardText())
+  h.fail = (op, p) => op === 'read' && p === '课/力学.notebook.md'
+  const before = [...h.disk.keys()]
+  expect(await s.convertBoard(BOARD)).toBe('failed')
+  expect([...h.disk.keys()]).toEqual(before)
+})
+
+it('keeps the pages when the directory was written but the answer got lost', async () => {
+  h.disk.set(BOARD, boardText())
+  const bridge = (window as unknown as { amadeus: { writeTextFile(p: string, t: string, o?: object): Promise<unknown> } }).amadeus
+  const write = bridge.writeTextFile
+  bridge.writeTextFile = async (p, t, o) => { const r = await write(p, t, o); if (p.endsWith('.notebook.md')) throw new Error('timeout'); return r }
+  expect(await s.convertBoard(BOARD)).toEqual({ path: '课/力学.notebook.md' })
+  expect(readNotebook(h.disk.get('课/力学.notebook.md')!)!.every((f) => h.disk.has(`课/力学.notebook.fd/${f}`))).toBe(true)
+  // Not even readable afterwards: the pages stay, nothing points at missing files
+  h.disk.delete('课/力学.notebook.md')
+  let sent = false
+  bridge.writeTextFile = async (p, t, o) => { if (p.endsWith('.notebook.md')) sent = true; return sent ? Promise.reject(new Error('timeout')) : write(p, t, o) }
+  h.fail = (op, p) => op === 'read' && sent && p.endsWith('.notebook.md')
+  const had = h.disk.size
+  expect(await s.convertBoard(BOARD)).toBe('failed')
+  expect(h.disk.size).toBeGreaterThan(had)
 })

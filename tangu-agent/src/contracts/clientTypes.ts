@@ -10,6 +10,7 @@
 import type { SendMessageAction } from './automationMessage.js'
 import type { RunErrorKind } from './runErrorKind.js'
 import type { UIStateReceiptCard } from './intelligentUiReceipt.js'
+import type { DbCardParams, TableApproval, TableChange } from './tableChange.js'
 
 /** 运行位置(可持久化、可比较的纯数据)。K7 的 RunLocation ≡ 它(INTEGRATION R-14)。 */
 export type TargetRef = { kind: 'home' } | { kind: 'unit'; unitId: string }
@@ -1080,6 +1081,10 @@ export interface ToolEvent {
   masked?: Array<{ kind: string; ph: string; s: number; e: number; at: 'args' | 'result'; warn?: true }>
   /** web_search 的结果 / web_fetch 读到的那一页(工具结果 metadata.sources,渲染层只从这两个工具上认)。旧消息没有。 */
   sources?: WebSource[]
+  /** 多维表工具改了哪几行(结果 metadata.tableChange,只从那几个写表工具上认):聊天里的改动卡。 */
+  tableChange?: TableChange
+  /** 查表工具看的是哪张表、什么条件(结果 metadata.dbCard):可直接当多维表组件的参数。 */
+  dbCard?: DbCardParams
 }
 
 /** 一条网页来源:引擎在工具结果上另存的结构化一份(metadata.sources),**不进模型上下文** —— 模型那份仍是工具返回的文字,
@@ -1131,6 +1136,8 @@ export interface ApprovalRequest {
   /** 要执行的工具来自拓展(插件二次拓展):包的目录名、生效插件 id、叠在哪几个原插件上(reducer 白名单清洗)。
    *  卡上写「来自拓展 · …」;没有归属的工具不带。旧引擎没有。 */
   addon?: ApprovalAddon
+  /** 改多维表:要加 / 改 / 删的那几行(contracts/tableChange,reducer 清洗)。有它时卡上逐行列出,代替 preview。旧引擎没有。 */
+  table?: TableApproval
 }
 
 /** approval_request.addon:package = 共享 plugins/ 下的目录名;id = 拓展的生效插件 id;extends = 原插件 id。客户端换成显示名。 */

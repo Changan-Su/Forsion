@@ -31,6 +31,7 @@ import type { Tool } from '../core/types.js';
 import { LOCALE_NAMES } from '../services/promptHead.js';
 import type { ToolProvider } from './toolRegistry.js';
 import { checkReadPath, checkWritePath } from './fsPolicy.js';
+import { tableFileRefusal } from './tableFileGuard.js';
 import { standInOf, standInSearchDenied } from '../services/accessDomain.js';
 import { citeHitFor, citeHowFor, citeRefFor, docxText, grepPages, pageFilter, pagesOf, renderPages, type DocPage } from './documentPages.js';
 import { readBetterPdfAnnotations } from './betterPdfAnnotations.js';
@@ -589,6 +590,8 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const abs = resolvePath(ctx, String(args.path ?? ''));
       const guard = checkWritePath(ctx, abs);
       if (guard.hardDeny) return `Error: ${guard.reason}`;
+      const table = tableFileRefusal(ctx, abs);
+      if (table) return `Error: ${table}`;
       const content = String(args.content ?? '');
       // G3-02:模型读过这个文件、之后盘上又变了(用户在编辑器里接着写 / 审批卡挂着时继续改 / 别的会话落盘)
       // → 它手里是旧快照,整篇覆盖会静默抹掉那些改动。拒写,让它重读后在现状上改。没读过 = 不设闸;
@@ -651,6 +654,8 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const abs = resolvePath(ctx, String(args.path ?? ''));
       const guard = checkWritePath(ctx, abs);
       if (guard.hardDeny) return `Error: ${guard.reason}`;
+      const table = tableFileRefusal(ctx, abs);
+      if (table) return `Error: ${table}`;
       const oldStr = String(args.old_string ?? '');
       const newStr = String(args.new_string ?? '');
       if (!oldStr) return 'Error: old_string is required (to create a new file, use write_file)';
@@ -769,6 +774,8 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const abs = resolvePath(ctx, String(args.path ?? ''));
       const guard = checkWritePath(ctx, abs);
       if (guard.hardDeny) return `Error: ${guard.reason}`;
+      const table = tableFileRefusal(ctx, abs);
+      if (table) return `Error: ${table}`;
       if (args.note_columns != null && !(Array.isArray(args.note_columns) && !args.note_columns.length)) return 'Error: Column selection was not prepared. Re-read the note in the main session. File unchanged.';
       const edits = Array.isArray(args.edits) ? args.edits : null;
       if (!edits?.length) return 'Error: edits must be a non-empty array';
