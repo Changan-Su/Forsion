@@ -416,7 +416,8 @@ it('换到同一份订阅的别的模型:允许试一次,没成只更新状态,�
   expect(await pause()).toMatchObject({ modelId: 'codex/gpt-6.2-sol', resetAt: later, startedAt: T0 });
   const rows = await letters();
   expect(rows).toHaveLength(1);
-  expect(rows[0].body_en).toContain('Dec 27');
+  // 信里写的是本地日期,同一时刻在不同时区可能是 27 号或 28 号
+  expect(rows[0].body_en).toContain(`resets on ${new Date(later).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`);
 });
 
 it('没说几点恢复:每小时试一次;停满六小时才发信', async () => {

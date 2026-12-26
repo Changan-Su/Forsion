@@ -1,0 +1,54 @@
+name: engine-late-night
+
+# 每晚在当地时间 23:45–24:00 跑一遍引擎单测,找出跨零点才失败的用例。平时的检查很少落在这段时间,
+# 这类用例会在与改动无关的 PR 和 main 上变红。用真实时钟:平移 Date 会和文件的修改时间对不上,
+# 把写锁当成陈旧锁,误伤一批锁的用例。单个用例的复现仍用 tangu-agent/scripts/shift-clock.cjs。
+# 不是必过检查;红了照失败的用例改测试或代码。
+
+on:
+  schedule:
+    # 准点跑时 UTC 日期和当地日期一起跨零点;GitHub 排队晚了,由下面换时区补到当地 23:45
+    - cron: '32 23 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/engine-late-night.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-late-night-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    # fork 里的定时任务不跑
+    if: github.event_name != 'schedule' || github.repository == 'Changan-Su/Forsion'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    defaults:
+      run:
+        working-directory: tangu-agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: tangu-agent/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      # 等到 45 分(已在 45–47 分之间就直接跑),再选一个此刻是 23 点的整点时区。单测要 7–9 分钟,能在零点前跑完。
+      - name: Wait for 23:45 local time
+        run: |
+          minute=$((10#$(date -u +%M)))
+          if [ "$minute" -lt 45 ] || [ "$minute" -gt 47 ]; then
+            sleep $(( ((45 - minute + 60) % 60) * 60 - 10#$(date -u +%S) ))
+          fi
+          offset=$(( 23 - 10#$(date -u +%H) ))
+          if [ "$offset" -gt 14 ]; then offset=$((offset - 24)); fi
+          # Etc/GMT 的符号是反的:Etc/GMT-3 是 UTC+3
+          if [ "$offset" -gt 0 ]; then zone="Etc/GMT-$offset"; elif [ "$offset" -lt 0 ]; then zone="Etc/GMT+$((-offset))"; else zone=UTC; fi
+          echo "TZ=$zone" >> "$GITHUB_ENV"
+          echo "$zone $(TZ=$zone date '+%F %T')"
+      - run: npm test
