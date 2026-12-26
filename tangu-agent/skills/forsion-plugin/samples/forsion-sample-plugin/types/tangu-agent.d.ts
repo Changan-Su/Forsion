@@ -285,7 +285,10 @@ export interface ChannelSettings {
   appSecret?: string;
   botToken?: string;
 }
-/** 入站消息:peerId 由驱动编码(如 `single:<userid>` / `group:<chatid>`),同一聊天恒定。 */
+/**
+ * 入站消息:peerId 由驱动编码(如 `single:<userid>`),同一聊天恒定。
+ * 没开 multiPeer 的通道,群聊的 peerId 必须以 `group:` 开头(私聊不能用这个前缀):引擎据此拒绝群消息。别为群消息下载附件。
+ */
 export interface ChannelInbound {
   accountId: string;
   peerId: string;

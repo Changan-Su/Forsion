@@ -35,6 +35,11 @@ type Pair = { zh: string; en: string };
 
 export const CHANNEL_MESSAGES = {
   // ── 管线 ──
+  // 群里每个人都看得到:不说怎么认主人,否则等于请别人抢先私聊。
+  groupRefused: {
+    zh: '这里是群聊,我不处理群里的消息。',
+    en: 'This is a group chat. I don’t act on messages sent in groups.',
+  },
   unbound: {
     zh: '这个{channel}聊天尚未绑定 Tangu Agent,请先在 Tangu Desktop 设置 → 通道 里连接。',
     en: 'This {channel} chat is not bound to Tangu Agent yet. Connect it in Tangu Desktop → Settings → Channels first.',
@@ -204,8 +209,8 @@ export const CHANNEL_MESSAGES = {
 
   // ── /approval ──
   approvalShow: {
-    zh: '审批档:{label} — {desc}\n\n通道里不能改审批档:通道消息不带发送者身份,群聊里任何人都能发命令。要改请在 Tangu Desktop 设置 → 通道 里调整,已连接的会话从下一条消息起按新档跑(已在跑的任务不变)。',
-    en: "Approval mode: {label} — {desc}\n\nThe approval mode can't be changed from the chat: channel messages carry no sender identity, so in a group anyone could send the command. Change it in Tangu Desktop → Settings → Channels; connected sessions use the new mode from your next message (a task already running keeps its mode).",
+    zh: '审批档:{label} — {desc}\n\n通道里不能改审批档:能用你这个聊天账号的人都能发命令。要改请在 Tangu Desktop 设置 → 通道 里调整,已连接的会话从下一条消息起按新档跑(已在跑的任务不变)。',
+    en: "Approval mode: {label} — {desc}\n\nThe approval mode can't be changed from the chat, because anyone with access to your chat account could send the command. Change it in Tangu Desktop → Settings → Channels; connected sessions use the new mode from your next message (a task already running keeps its mode).",
   },
 
   // ── /loop ──

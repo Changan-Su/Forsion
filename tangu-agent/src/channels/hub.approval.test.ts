@@ -25,6 +25,7 @@ vi.mock('./service.js', () => ({
     driver: any;
     opts: any;
     constructor(opts: any) { this.kind = opts.kind; this.driver = opts.driver; this.opts = opts; }
+    releaseGroupBindings = vi.fn(async () => {});
     syncApprovalMode = vi.fn(async (mode: string, opts?: any) => {
       if (state.syncFails > 0) { state.syncFails -= 1; throw new Error('db locked'); }
       state.synced.push([this.kind, mode, opts ?? {}]);
@@ -32,7 +33,7 @@ vi.mock('./service.js', () => ({
     releasePending() { state.calls.push(`${this.kind}:releasePending`); }
     receive = vi.fn(async () => '');
     handleInbound = vi.fn(async () => 'should not be used by drivers');
-    activeBinding = vi.fn(async () => null);
+    bindingStatus = vi.fn(async () => ({ binding: null, groupReleased: false }));
     workspaceDir() { return `/ws/${this.kind}bot`; }
   },
 }));
