@@ -14,7 +14,7 @@ export const replyCardParams = (sessionId: string) => ({ sessionId, followActive
 
 /** 这段会话正显示在某块聊天里,哪个 Space 都算。开着预览卡时底下整层是 inert,被盖住的不算;
  *  后台标签页上的量不到尺寸;被同一栏里的 Extend 页盖住的有尺寸、但是 visibility: hidden,也不算。 */
-const onScreen = (sessionId: string): boolean =>
+export const onScreen = (sessionId: string): boolean =>
   [...document.querySelectorAll<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"]`)]
     .some((el) => !el.closest('[inert]') && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden')
 

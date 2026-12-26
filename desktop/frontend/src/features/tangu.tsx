@@ -31,6 +31,7 @@ import { IntelligentUi, NativeDocument } from '../components/IntelligentUi'
 import { tableCardTitle, tableUndoNote } from '../views/chat2/TableChangeCards'
 import { TableRowsView } from '../views/chat2/TableRowsView'
 import { inboxTasks } from '../views/chat2/inboxTasks'
+import { installShootPress } from '../views/chat2/videoTickets'
 import { dismissStarter, refreshMuseStarters, useMuseStarters } from '../views/chat2/museStarterStore'
 import { fillStarter, openSource } from '../views/chat2/MuseStarters'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -143,6 +144,7 @@ async function videoCards(): Promise<TanguVideoCards> {
 
 export function activateTangu(host: TanguHost): void {
   installMusePreferences(host)
+  installShootPress(host)
   // store 半身先装(不看档案:宿主的连接 / 换号流程也读写会话字段,automation-only 档案同样要)
   host.installSlice(TANGU_SLICE)
   // 宿主外壳用的界面件(旁聊、文件树、特殊视图;3d):以前是宿主静态 import 的,任何档案都有 —— 同样不看档案

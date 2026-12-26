@@ -5,6 +5,8 @@ description: Forsion Second Brain 使用文档——知识与记忆、Muse 主�
 
 # Forsion 文档中心
 
+[English](README.en.md)
+
 Forsion（扶桑）是一个**本地优先的 AI 第二大脑**：把材料、想法和成果沉淀在知识库，让 Agent 带着长期记忆与你协作，让 Muse 主动跟进，再通过插件扩展工具与工作方式。新的行动产出回到知识库，成为下一次工作的背景。
 
 **Amadeus** 在本地 Markdown 上提供 Notion 风格的块编辑，连接双链、多维表、白板与研究材料；**Tangu** 提供可编辑记忆、不同人格的 Agent 与并行 TEAM，长期团队用 `TEAM.md` 保存共同约定，Team Desk 展示成员工作；**Muse、自动化与收件箱**把持续工作接起来；**插件、Skills、MCP 与 Space**让这套环境按需扩展。你可以选用云端模型或自己的模型连接，本地笔记和 Agent 记忆可以直接查看、编辑与备份。
@@ -30,9 +32,9 @@ Forsion（扶桑）是一个**本地优先的 AI 第二大脑**：把材料、�
 
 ## 入门
 
-- [Forsion 是什么](getting-started/introduction.md) — 产品家族与设计理念
+- [Forsion 是什么](getting-started/introduction.md) — 产品家族与设计理念（[English](getting-started/introduction.en.md)）
 - [安装与更新](getting-started/installation.md) — macOS / Windows / Linux、更新通道、运行环境
-- [快速上手](getting-started/quickstart.md) — 从项目笔记到记忆、多 Agent、主动跟进与插件
+- [快速上手](getting-started/quickstart.md) — 从项目笔记到记忆、多 Agent、主动跟进与插件（[English](getting-started/quickstart.en.md)）
 - [核心概念](getting-started/concepts.md) — Agent、会话、Space、审批档位这些词各指什么
 - [工作区与界面](getting-started/workspace.md) — Ribbon、标签页、状态栏、通知、内置浏览器与终端
 
@@ -69,33 +71,33 @@ Forsion（扶桑）是一个**本地优先的 AI 第二大脑**：把材料、�
 
 ## 空间(Spaces)
 
-- [Space 总览](spaces/overview.md) — 功能空间的概念与管理
-- [Mini Panel](spaces/mini-panel.md) — Space 紧凑适配、Computer Use 自动会话面板
-- [自动化](spaces/automation.md) — 触发 × 动作链,让 Agent 自己干活
+- [Space 总览](spaces/overview.md) — 功能空间的概念与管理（[English](spaces/overview.en.md)）
+- [Mini Panel](spaces/mini-panel.md) — Space 紧凑适配、Computer Use 自动会话面板（[English](spaces/mini-panel.en.md)）
+- [自动化](spaces/automation.md) — 触发 × 动作链,让 Agent 自己干活（[English](spaces/automation.en.md)）
 - [收件箱](spaces/inbox.md) — Agent 主动发给你的消息
 - [编码空间与发布](spaces/coding.md) — 写网页立即预览,一键发布成网页应用
 
 ## 个性化
 
-- [外观与主题](customization/themes.md) — 设计语言、配色、玻璃、字体三档
-- [插件](customization/plugins.md) — 桌面插件与引擎插件、捆绑包、安装渠道、安全模型
+- [外观与主题](customization/themes.md) — 设计语言、配色、玻璃、字体三档（[English](customization/themes.en.md)）
+- [插件](customization/plugins.md) — 桌面插件与引擎插件、捆绑包、安装渠道、安全模型（[English](customization/plugins.en.md)）
 - [商店](customization/market.md) — 技能 / 插件(含代理与空间)/ 主题 / 网站应用
 - [成就系统](customization/achievements.md) — 边探索边解锁
 
 ## 开发者
 
-- [插件开发](customization/plugin-development.md) — 起步、布局与面板、列表源、审批、宿主零件、卡片与各类扩展点
-- [插件拓展指南](customization/addon-ecosystem.md) — 稳定位置、命令接管、深改确认与换版体检
-- [插件任务 SDK](customization/plugin-tasks.md) — 本地任务、只读外部引擎、隔离 Git 工作区、定时与 Desktop MCP
-- [可复用界面组件](customization/ui-components.md) — Chat Box 与 Markdown 编辑器在 View / 插件中的挂载契约
-- [Mini Panel 开发](customization/mini-panel-development.md) — 插件适配、实体参数交接与自动前台面板契约
-- [Floating Panel 开发](customization/floating-panel-development.md) — 原生悬浮窗口、Web 浮层与插件开放接口
-- [桌面小窗开发](customization/desktop-window-development.md) — 桌宠这类透明、无卡头、浮在其他应用上面的小窗
-- [插件模型来源](customization/plugin-model-providers.md) — 引擎插件把模型接进原生模型目录，历史、工具执行和审批仍由宿主负责
-- [给 Chat 加模式](customization/chat-modes.md) — 插件加的 Chat 模式：声明、能做 / 不能做、卡片、记忆规矩（测试性，默认开启）
-- [插件技能来源](customization/plugin-skill-providers.md) — 引擎插件注册实时、只读的技能来源，接入技能列表与 `use_skill`
-- [笔记阅读渲染器](customization/note-renderers.md) — 替换 Amadeus 的阅读表面，编辑器与写盘仍由宿主持有
-- [向 Agent 开放插件设置](customization/plugin-agent-settings.md) — 用显式的只读字段契约，让 Agent 读到插件设置
+- [插件开发](customization/plugin-development.md) — 起步、布局与面板、列表源、审批、宿主零件、卡片与各类扩展点（[English](customization/plugin-development.en.md)）
+- [插件拓展指南](customization/addon-ecosystem.md) — 稳定位置、命令接管、深改确认与换版体检（[English](customization/addon-ecosystem.en.md)）
+- [插件任务 SDK](customization/plugin-tasks.md) — 本地任务、只读外部引擎、隔离 Git 工作区、定时与 Desktop MCP（[English](customization/plugin-tasks.en.md)）
+- [可复用界面组件](customization/ui-components.md) — Chat Box 与 Markdown 编辑器在 View / 插件中的挂载契约（[English](customization/ui-components.en.md)）
+- [Mini Panel 开发](customization/mini-panel-development.md) — 插件适配、实体参数交接与自动前台面板契约（[English](customization/mini-panel-development.en.md)）
+- [Floating Panel 开发](customization/floating-panel-development.md) — 原生悬浮窗口、Web 浮层与插件开放接口（[English](customization/floating-panel-development.en.md)）
+- [桌面小窗开发](customization/desktop-window-development.md) — 桌宠这类透明、无卡头、浮在其他应用上面的小窗（[English](customization/desktop-window-development.en.md)）
+- [插件模型来源](customization/plugin-model-providers.md) — 引擎插件把模型接进原生模型目录，历史、工具执行和审批仍由宿主负责（[English](customization/plugin-model-providers.en.md)）
+- [给 Chat 加模式](customization/chat-modes.md) — 插件加的 Chat 模式：声明、能做 / 不能做、卡片、记忆规矩（测试性，默认开启）（[English](customization/chat-modes.en.md)）
+- [插件技能来源](customization/plugin-skill-providers.md) — 引擎插件注册实时、只读的技能来源，接入技能列表与 `use_skill`（[English](customization/plugin-skill-providers.en.md)）
+- [笔记阅读渲染器](customization/note-renderers.md) — 替换 Amadeus 的阅读表面，编辑器与写盘仍由宿主持有（[English](customization/note-renderers.en.md)）
+- [向 Agent 开放插件设置](customization/plugin-agent-settings.md) — 用显式的只读字段契约，让 Agent 读到插件设置（[English](customization/plugin-agent-settings.en.md)）
 
 ## 参考
 
@@ -104,8 +106,33 @@ Forsion（扶桑）是一个**本地优先的 AI 第二大脑**：把材料、�
 - [浏览器版与移动端](reference/web-and-mobile.md) — Forsion Web 与 Android 版
 - [数据与隐私](reference/data-and-privacy.md) — 数据存在哪、什么会上云
 - [常见问题](reference/faq.md) — 排障速查
+- [桌面端与引擎的版本号（英文）](reference/release-versions.md)
+- [依赖、发行与性能验证](security-build-contracts.md)
+- [Forsion 宣传主线](showcase/messaging.md)（[English](showcase/messaging.en.md)）
+- [研究笔记示例（英文）](showcase/note-sample.md)
 - [Coding Studio 升级调研](research/coding-studio-upgrade.md) — 能力对照、工作流设计与实际验证范围
 - [Agent 与技能管理方案](research/agent-capabilities-management-ux.md) — 全局技能库、Agent 专属技能与入口安排
+
+## 产品调研与技术记录
+
+- [ChatGPT Space、Notion 与 Forsion 的文档能力对比](research/chatgpt-space-notion-forsion-2026-10-02.md)
+- [Intelligent UI 与 MCP Apps、A2UI 和 AG-UI 的互操作](research/intelligent-ui-mcp-apps-a2ui-2026-12-11.md)
+- [Agent 流式输出期间的界面响应](research/agent-stream-responsiveness-2026-11-08.md)
+- [移动笔记时的末尾输入丢失问题](research/note-move-handoff-2026-10-20.md)
+
+## Windows 验证记录
+
+- [进程执行与清理](research/windows-process-validation-2026-10-04.md)
+- [Space 窗口与 Ribbon](research/windows-space-validation-2026-10-05.md)
+- [树影开屏](research/windows-startup-validation-2026-10-05.md)
+- [电脑历史与 App Dock](research/windows-computer-history-validation-2026-10-06.md)
+- [系统设置与原生交互](research/windows-native-validation-2026-10-06.md)
+- [拖拽与开屏性能](research/windows-pointer-performance-2026-10-06.md)
+- [Windows 问题验证与修复](research/windows-issues-validation-2026-10-20.md)
+- [文件关联与系统打开](research/windows-installed-files-2026-10-21.md)
+- [Mini 窗口拖边复验](research/windows-mini-validation-2026-10-23.md)
+- [三屏环境下的补充验证](research/windows-remaining-validation-2026-10-24.md)
+- [125% 缩放下的双屏验收（英文）](research/windows-acceptance-2026-10-31.md)
 
 ## 还是没找到答案
 

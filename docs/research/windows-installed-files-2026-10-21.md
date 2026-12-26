@@ -1,3 +1,8 @@
+---
+title: Windows 文件关联与系统打开验收
+description: 记录正式版在 Windows Server 2022 上安装和卸载前后的文件关联测试，以及如何核对 PDF 默认应用。
+---
+
 # Windows 文件关联与系统打开验收
 
 ## 实物基线

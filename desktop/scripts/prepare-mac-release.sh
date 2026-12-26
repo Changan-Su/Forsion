@@ -46,6 +46,8 @@ if [[ "$shared" == true ]]; then
   echo "Using $SHELL_ARTIFACT from producer run $GITHUB_RUN_ID"
 else
   echo 'Building the desktop and web bundles on the Mac runner'
+  # The renderer bundle needs more than the default heap (about 2 GB) on a Mac runner.
+  export NODE_OPTIONS=--max-old-space-size=4096
   npm --prefix desktop run build:unitweb
   npm --prefix desktop run build
 fi

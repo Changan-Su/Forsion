@@ -16,7 +16,7 @@ function openSurface(el: Element): Element | null {
   if (el.closest('.t2-chat-view, .agent-desk, .agent-desk-card, .human-desk-card, [data-plugin-view-host]')) return null
   if (el.closest('button, a, input, textarea, [contenteditable]')) return null
   if (el.closest('.wb-home, .newtab, .amx-welcome')) return view
-  return el.matches('.wb-view, .hp-root, .hp-stack, .wsfile-body, .wsmd-edit, .wsmd-scope') ? view : null
+  return el.matches('.wb-view, .wsfile-body, .wsmd-edit, .wsmd-scope') ? view : null
 }
 
 export function installLocalFileOpen(pathForFile: (file: File) => string, open: (paths: string[]) => void): () => void {
