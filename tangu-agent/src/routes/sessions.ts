@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto';
 import { usageSessionKeyOf } from '../core/usageSession.js';
 import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, httpErrorMessage } from '../core/http.js';
 import { getDbType, messageTimeOrder, query } from '../core/db.js';
 import { liveRunStatus } from '../services/runStatus.js';
 import { chatCardRows, chatHistoryPage } from '../services/chatHistoryPage.js';
@@ -1147,7 +1147,8 @@ router.delete('/agent/sessions/:id/asides/:asideId', authMiddleware, async (req:
 });
 
 // 输入建议(services/promptSuggestion.ts):客户端收到 done 后来拉「用户下一句最可能发什么」,显示成输入框里的灰字。
-// JSON { suggestion, usage? };suggestion 为空串 = 没有(没开过快照 / 过期 / 模型说猜不准 / 出错,一律这个形状,不报错)。
+// JSON { suggestion, usage? }。缺少有效快照、模型猜不准或服务已处理生成错误时，suggestion 为空串。
+// 会话查询失败或不属于当前用户时返回 404。建议服务意外抛错时返回 500。
 // 不落库、不进 run 队列。每个 run 的快照取走即删,所以一轮最多真调一次模型,不用另设并发闸。
 router.post('/agent/sessions/:id/suggest', authMiddleware, async (req: AuthRequest, res) => {
   try {
@@ -1164,8 +1165,8 @@ router.post('/agent/sessions/:id/suggest', authMiddleware, async (req: AuthReque
       client: normalizeClientTag(req.body?.client), signal: ac.signal,
     });
     if (!res.writableEnded) res.json(out);
-  } catch (e: any) {
-    if (!res.headersSent && !res.writableEnded) res.status(500).json({ detail: e?.message || L('无法生成输入建议', 'Prompt suggestion failed') });
+  } catch (e) {
+    if (!res.headersSent && !res.writableEnded) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法生成输入建议', 'Prompt suggestion failed') });
   }
 });
 

@@ -64,7 +64,7 @@ import { automationSenderError } from '../services/automationMessage.js';
 import { Router } from 'express';
 import { L } from '../tui/i18n.js';
 import { v4 as uuidv4 } from 'uuid';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, httpErrorMessage } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import { isHistorianBusy } from '../services/localHistorian.js';
@@ -877,8 +877,8 @@ router.post('/agent/special/automation/kick', authMiddleware, async (req: AuthRe
     }
     kickMuse();
     res.json({ ok: true });
-  } catch (e: any) {
-    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法启动自动化检查', 'Failed to start automation check') });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法启动自动化检查', 'Failed to start automation check') });
   }
 });
 
@@ -1098,8 +1098,8 @@ router.get('/agent/special/automation/sources', authMiddleware, async (_req: Aut
         return { id: s.id, group: s.group, name: s.name, params: s.params, requires: s.requires ?? [], eventSource: s.eventSource, defaultCooldownHours: s.defaultCooldownHours, timed: !!s.timed, available: !reason, ...(reason ? { reason } : {}) };
       });
     res.json({ sources });
-  } catch (e: any) {
-    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法读取触发源列表', 'Failed to list trigger sources') });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法读取触发源列表', 'Failed to list trigger sources') });
   }
 });
 
@@ -1211,13 +1211,13 @@ router.delete('/agent/special/schedule/:slug/entries/:id', authMiddleware, async
 // 反馈行(任务卡「在此/新会话/交给 Muse/忽略」等用户动作):与 TODO 处理同一条 [feedback] 通道,下周期 read_log 即见。
 router.post('/agent/special/muse/feedback', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  const text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const text = typeof req.body?.text === 'string' ? req.body.text.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
   if (!text) return res.status(400).json({ detail: 'text required' });
   try {
     await appendMuseFeedback(req.user!.userId, `[feedback] ${text}`);
     res.json({ ok: true });
-  } catch (e: any) {
-    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法保存反馈', 'Failed to save feedback') });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法保存反馈', 'Failed to save feedback') });
   }
 });
 

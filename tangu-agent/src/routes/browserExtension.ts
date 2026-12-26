@@ -3,7 +3,7 @@
  */
 import { Router } from 'express';
 import { L } from '../tui/i18n.js';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, httpErrorMessage } from '../core/http.js';
 import { connectCode, extensionStatus, extensionToken, reloadExtensionClients } from '../services/browserExtension.js';
 import { listSiteGrants, revokeSite, siteOf } from '../services/browserSiteGrants.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
@@ -36,8 +36,8 @@ router.get('/agent/browser-extension/sites', authMiddleware, async (req: AuthReq
     const r = await listSiteGrants();
     if (!r.ok) return res.status(500).json({ detail: r.error, unreadable: true });
     res.json({ sites: r.sites });
-  } catch (e: any) {
-    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法读取网站权限', 'Failed to read site permissions'), unreadable: true });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法读取网站权限', 'Failed to read site permissions'), unreadable: true });
   }
 });
 

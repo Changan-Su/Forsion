@@ -3,11 +3,12 @@
  *
  *   GET /agent/link-preview?url=  → { preview: LinkPreview | null }
  *
- * 认不得 / 取不到一律 200 + null,不报错:渲染端照样出素卡。用的是本机绑定的凭据,远端(unitWeb)不放行。
+ * 服务不识别链接或取不到内容时返回 200 和空预览，渲染端显示素卡。服务意外抛错时返回 500。
+ * 使用本机绑定的凭据，不向远端开放。
  */
 import { Router } from 'express';
 import { L } from '../tui/i18n.js';
-import { authMiddleware, type AuthRequest } from '../core/http.js';
+import { authMiddleware, type AuthRequest, httpErrorMessage } from '../core/http.js';
 import { linkPreview } from '../services/linkPreview.js';
 
 const router = Router();
@@ -17,8 +18,8 @@ router.get('/agent/link-preview', authMiddleware, async (req: AuthRequest, res) 
   if (!url || url.length > 2048) return res.status(400).json({ detail: 'url is required' });
   try {
     res.json({ preview: await linkPreview(req.user!.userId, url) });
-  } catch (e: any) {
-    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法加载链接预览', 'Link preview failed') });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法加载链接预览', 'Link preview failed') });
   }
 });
 

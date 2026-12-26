@@ -16,7 +16,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { currentCloudAccount, accountChanged } from '../services/cloudAccount.js';
 import { createHash } from 'node:crypto';
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, httpErrorMessage } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import { type AgentRun, createRun, getRunForUser, listActiveRunsBySession, listEventsFrom } from '../services/runStore.js';
@@ -449,14 +449,18 @@ router.get('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
 router.get('/agent/runs/:id/events', authMiddleware, async (req: AuthRequest, res) => {
   const userId = req.user!.userId;
   const runId = req.params.id;
-  const fromSeq = parseInt((req.query.fromSeq as string) || '0', 10) || 0;
+  const rawFromSeq = req.query.fromSeq;
+  if (rawFromSeq !== undefined && typeof rawFromSeq !== 'string') {
+    return res.status(400).json({ detail: L('fromSeq 只能传一个事件序号', 'Provide a single event sequence number for fromSeq') });
+  }
+  const fromSeq = parseInt(rawFromSeq || '0', 10) || 0;
 
   let run: AgentRun | null;
   try {
     run = await getRunForUser(runId, userId);
-  } catch (err: any) {
+  } catch (err) {
     if (res.headersSent) return;
-    return res.status(500).json({ detail: err?.message || L('无法读取运行记录', 'Failed to get run') });
+    return res.status(500).json({ detail: httpErrorMessage(err) ?? L('无法读取运行记录', 'Failed to get run') });
   }
   if (!run) return res.status(404).json({ detail: 'Run not found' });
 

@@ -11,6 +11,16 @@ export interface AuthRequest extends Request {
   user?: { userId: string; username?: string; role?: string; [k: string]: any };
 }
 
+/** 下游抛出的值可能带有不可序列化的 message，读取它也可能再次抛错。 */
+export function httpErrorMessage(error: unknown): string | undefined {
+  try {
+    const message = (error as { message?: unknown } | null)?.message;
+    return typeof message === 'string' && message.trim() ? message : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 用户鉴权中间件(lazy → deps().host.authMiddleware)。 */
 export const authMiddleware: RequestHandler = (req, res, next) =>
   runWithRemoteRequest(req.headers['x-forsion-remote'] !== undefined, () => deps().host.authMiddleware(req, res, next));

@@ -75,7 +75,11 @@ router.get('/agent/sync/content-owner/state',authMiddleware,async(req:AuthReques
  *  每次都写(已经是 content 也写,revision +1);回包丢了宿主就抛,重试回同一批。 */
 router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,res)=>{
   const identity=contentOwnerIdentity(req,res);if(!identity)return;
-  const asked=Number(req.body?.waitMs);
+  const rawWaitMs = req.body?.waitMs;
+  if (rawWaitMs !== undefined && typeof rawWaitMs !== 'number' && typeof rawWaitMs !== 'string') {
+    return void res.status(400).json({ detail: L('waitMs 必须是毫秒数', 'Specify waitMs in milliseconds') });
+  }
+  const asked = Number(rawWaitMs);
   const waitMs=Number.isFinite(asked)?Math.min(Math.max(asked,0),120_000):30_000;
   // Cutover §C5: with txId the handover is durable and idempotent (services/humanHandover.ts); without it, unchanged below.
   if(req.body?.txId!==undefined){

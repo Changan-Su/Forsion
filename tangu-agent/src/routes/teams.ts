@@ -12,7 +12,7 @@ import { Router } from 'express';
 import { L } from '../tui/i18n.js';
 import { v4 as uuidv4 } from 'uuid';
 import { mkdirSync } from 'node:fs';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, httpErrorMessage } from '../core/http.js';
 import { query, getDbType } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
 import { isValidSlug, slugify, getAgent } from '../agents/agentRegistry.js';
@@ -52,8 +52,8 @@ router.get('/agent/teams/:slug', authMiddleware, async (req: AuthRequest, res) =
     const team = await getTeam(req.params.slug);
     if (!team) return res.status(404).json({ detail: 'team not found' });
     res.json({ team });
-  } catch (e: any) {
-    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法读取团队信息', 'Failed to get team') });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法读取团队信息', 'Failed to get team') });
   }
 });
 
@@ -169,8 +169,8 @@ router.delete('/agent/teams/:slug', authMiddleware, async (req: AuthRequest, res
     // 历史会话保留但归档(只读口径):它们的 cwd 已经没了,再发消息只会在不存在的目录上失败。
     await query(`UPDATE chat_sessions SET archived = ? WHERE user_id = ? AND app_id = ? AND kind = 'user' AND ${teamSlugPredicate('chat_sessions')}`, [true, userId, appId, team.slug]);
     res.json({ ok: true });
-  } catch (e: any) {
-    if (!res.headersSent) res.status(500).json({ detail: e?.message || 'delete team failed' });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? 'delete team failed' });
   }
 });
 

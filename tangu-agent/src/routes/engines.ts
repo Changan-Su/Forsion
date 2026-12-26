@@ -5,7 +5,7 @@
  */
 import { Router } from 'express';
 import { L } from '../tui/i18n.js';
-import { authMiddleware } from '../core/http.js';
+import { authMiddleware, httpErrorMessage } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { listEngineAssets, importEngineSkill, importEngineMcp } from '../engines/assets.js';
 import { holdEngineConversation } from '../engines/residentHold.js';
@@ -70,8 +70,8 @@ router.post('/agent/engines/:id/hold', authMiddleware, async (req: any, res) => 
     const r = await holdEngineConversation(req.params.id, sessionId, req.user.userId);
     if (r.ok) return res.json({ engineSessionId: r.engineSessionId, state: r.state });
     res.status(r.status).json({ detail: r.detail, ...(r.code ? { code: r.code } : {}) });
-  } catch (e: any) {
-    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法接入引擎会话', 'Failed to hold conversation') });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法接入引擎会话', 'Failed to hold conversation') });
   }
 });
 

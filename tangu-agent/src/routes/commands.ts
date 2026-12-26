@@ -10,7 +10,7 @@
  */
 import { Router } from 'express';
 import { L } from '../tui/i18n.js';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, httpErrorMessage } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { commandsFor } from '../core/commandCatalog.js';
 import { listCustomCommands, getCustomCommand, expandCustomCommand, commandsDir } from '../services/customCommands.js';
@@ -25,8 +25,8 @@ router.get('/agent/commands', authMiddleware, async (_req: AuthRequest, res) => 
       ? listCustomCommands().map((c) => ({ name: c.name, description: c.description, argHint: c.argHint }))
       : [];
     res.json({ builtin: commandsFor('desktop'), custom, dir: localOnly() ? commandsDir() : null });
-  } catch (e: any) {
-    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法读取命令列表', 'Failed to list commands') });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法读取命令列表', 'Failed to list commands') });
   }
 });
 
@@ -42,8 +42,8 @@ router.post('/agent/commands/:name/expand', authMiddleware, async (req: AuthRequ
       return;
     }
     res.json({ text: expandCustomCommand(cmd, String(req.body?.args ?? '')) });
-  } catch (e: any) {
-    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法展开自定义命令', 'Failed to expand command') });
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法展开自定义命令', 'Failed to expand command') });
   }
 });
 
