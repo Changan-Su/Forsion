@@ -207,7 +207,7 @@ const api: AmadeusApi = {
   pluginNetDownloadCancel: (id, vaultSwitch) => ipcRenderer.invoke(IPC.pluginNetDownloadCancel, id, vaultSwitch === true),
   pluginSecrets: (op, pluginId, key, value) => ipcRenderer.invoke(IPC.pluginSecrets, op, pluginId, key, value),
   revealInFileManager: (targetPath) => ipcRenderer.invoke(IPC.revealInFileManager, targetPath),
-  readDatabase: (pagePath, ref) => ipcRenderer.invoke(IPC.dbRead, pagePath, ref),
+  readDatabase: (...args) => ipcRenderer.invoke(IPC.dbRead, ...args),
   writeDatabase: (dbPath, data) => ipcRenderer.invoke(IPC.dbWrite, dbPath, data),
   writeDatabaseCas: (dbPath, data, baseVersion, opts) => ipcRenderer.invoke(IPC.dbWriteCas, dbPath, data, baseVersion, opts),
   findDatabaseByTableId: (tableId, hintPath) => ipcRenderer.invoke(IPC.dbFindByTableId, tableId, hintPath),

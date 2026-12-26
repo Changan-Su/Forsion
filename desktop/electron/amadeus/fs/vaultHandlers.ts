@@ -353,8 +353,8 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
   )
 
   // Database(.db JSON):read 按 ref 解析(与附件同一 basename 语义),write 按 read 返回的精确相对路径。
-  handle(IPC.dbRead, async (_e, pagePath: string, ref: string): Promise<DbReadResult> => {
-    const abs = await vault.resolveAttachment(pagePath, ref)
+  handle(IPC.dbRead, async (_e, pagePath: string, ref: string, lookup?: unknown): Promise<DbReadResult> => {
+    const abs = await vault.resolveAttachment(pagePath, ref, lookup === 'live' ? 'live' : 'indexed')
     if (!abs) return { status: 'missing' }
     const root = vault.getRoot()
     if (!root) return { status: 'missing' }

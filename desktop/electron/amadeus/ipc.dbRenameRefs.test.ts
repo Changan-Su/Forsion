@@ -21,7 +21,20 @@ vi.mock('electron', () => ({
   app: { getPath: () => env.root, once: vi.fn(), removeListener: vi.fn() },
   BrowserWindow: { getAllWindows: () => [] }, dialog: {}, shell: { openPath: async () => '' },
   ipcMain: { handle: (channel: string, fn: (...args: any[]) => any) => env.handlers.set(channel, fn) },
+  ipcRenderer: { invoke: (channel: string, ...args: unknown[]) => invoke(channel, ...args), on: vi.fn(), sendSync: () => [] },
+  contextBridge: { exposeInMainWorld: (key: string, api: unknown) => {
+    if (key === 'amadeusLocal') vi.stubGlobal('window', { amadeus: api })
+  } },
   protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
+}))
+vi.mock('@amadeus/plugins/pluginStore', () => ({ pluginNoteOwnership: () => () => false }))
+vi.mock('@amadeus/unified/viewMemory', () => ({ readNoteLocked: () => false }))
+vi.mock('@amadeus/unified/writeSafety', () => ({ readDraft: () => null }))
+vi.mock('@amadeus/store/dbStore', () => ({ useDbStore: { getState: () => ({ flushAll: async () => {} }) } }))
+vi.mock('@amadeus/store/pageStore', () => ({
+  usePageStore: { getState: () => ({ vaultRoot: vault }) },
+  flushNoteForReplace: async () => {},
+  holdLegacyForReplace: async () => ({ dirty: () => false, release: async () => {} }),
 }))
 vi.mock('../forsionHome', () => ({
   isDevMode: () => false, forsionHomeDir: () => path.join(env.root, 'app-data'), defaultWorkspaceDir: () => path.join(env.root, 'workspace'),
@@ -51,7 +64,12 @@ beforeEach(async () => {
   stop = registerIpc(() => null).stopSync
   await invoke(IPC.restoreVault)
 })
-afterEach(async () => { await stop?.(); await fs.rm(env.root, { recursive: true, force: true }) })
+afterEach(async () => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  await stop?.()
+  await fs.rm(env.root, { recursive: true, force: true })
+})
 
 async function seed(files: Record<string, string>): Promise<void> {
   for (const [p, body] of Object.entries(files)) {
@@ -65,6 +83,51 @@ const embedOf = async (page: string, ref: string): Promise<string | null> => {
   const r = await invoke(IPC.dbRead, page, ref)
   return r.status === 'missing' ? null : r.path
 }
+
+it.each([
+  { rename: 'later', duringSave: false },
+  { rename: 'earlier', duringSave: false },
+  { rename: 'later', duringSave: true },
+])('updates only the $rename table’s view when a duplicate appears (during save: $duringSave)', async ({ rename, duringSave }) => {
+  vi.stubGlobal('location', { search: '' })
+  await import('./preload')
+  const { propagateDbViewRename } = await import('@amadeus/lib/dbViewRename')
+  const { registerUnifiedPipe } = await import('@amadeus/unified/lifecycle')
+  await seed({ 'A/a.md': '', 'B/b.md': '' })
+  const [first, last] = (await fs.readdir(vault)).filter(name => name === 'A' || name === 'B')
+  const cached = `${last}/data.db`
+  const table = JSON.stringify({
+    version: 2, name: 'Data', columns: [], rows: [],
+    views: [{ id: 'v', type: 'table', name: 'New', previousNames: ['Old'] }],
+  })
+  await seed({ [cached]: table, 'Page.md': `![[data.db|Old]]\n\n![[${cached}|Old]]\n` })
+  await invoke(IPC.reindex)
+
+  // A directory can report the same metadata until after the rename finishes.
+  const earlier = path.join(vault, first)
+  const lstat = fs.lstat.bind(fs)
+  const frozen = await lstat(earlier, { bigint: true })
+  vi.spyOn(fs, 'lstat').mockImplementation(((file: string, options?: { bigint: true }) =>
+    file === earlier && options?.bigint ? Promise.resolve(frozen) : lstat(file, options)) as never)
+  expect(await embedOf('Page.md', 'data.db')).toBe(cached)
+  const addTable = () => fs.writeFile(path.join(earlier, 'data.db'), table)
+  if (!duringSave) await addTable()
+  const reads = vi.spyOn(fs, 'readdir')
+  expect(await embedOf('Page.md', 'data.db')).toBe(cached)
+  expect(reads).not.toHaveBeenCalled()
+
+  const unregister = registerUnifiedPipe({
+    path: 'Page.md', flush: async () => {}, retire: () => {}, release: async () => {},
+    hold: async () => { if (duringSave) await addTable() },
+  })
+  try {
+    await propagateDbViewRename(vault, rename === 'earlier' ? `${first}/data.db` : cached, 'v', 'Old')
+    expect(await read('Page.md')).toBe(rename === 'earlier'
+      ? `![[data.db|New]]\n\n![[${cached}|Old]]\n`
+      : `![[data.db|Old]]\n\n![[${cached}|New]]\n`)
+    expect(reads.mock.calls.filter(([dir]) => dir === vault)).toHaveLength(1)
+  } finally { unregister() }
+})
 
 /** 这篇笔记里每条 `.db` 引用(围栏代码块外)此刻指向库里哪份(照编辑器读):独占一段 / 一软行 / 一个表格格的
  *  `![[x.db]]` 是表格嵌入,问主进程 dbRead;双链与混在文字里的 `![[..]]` 渲染成链接,先按笔记名(同名笔记优先)、再按渲染端同款

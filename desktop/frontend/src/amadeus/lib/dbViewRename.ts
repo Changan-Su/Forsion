@@ -37,10 +37,13 @@ export async function propagateDbViewRename(root: string, dbPath: string, id: st
         if (!snapshot?.source || !sameScope()) continue
         const targets = new Set<string>()
         mapViewEmbeds(snapshot.source, oldName, ref => { targets.add(ref); return undefined })
+        if (!targets.size) continue
+        // An earlier match can appear while the editor finishes a pending save.
+        releaseUnified = await holdUnifiedPath(path)
         const selectors = new Map<string, string>()
         for (const ref of targets) {
           if (!sameScope()) return
-          const entry = await amadeus.readDatabase(path, ref)
+          const entry = await amadeus.readDatabase(path, ref, 'live')
           if (entry.status !== 'ok' || entry.path !== dbPath) continue
           const views = viewsOf(entry.data)
           const view = resolveViewSelector(views, oldName)
@@ -48,8 +51,6 @@ export async function propagateDbViewRename(root: string, dbPath: string, id: st
         }
         const next = mapViewEmbeds(snapshot.source, oldName, ref => selectors.get(ref))
         if (next === snapshot.source || !sameScope()) continue
-        releaseUnified = await holdUnifiedPath(path)
-        if (!sameScope()) return
         if (held.dirty() || hasDirtyUnifiedPath(path) || readDraft(root, path, undefined, () => false)) { failed.push(path); continue }
         const result = await amadeus.writeTextFile(path, next, { base: textFingerprint(snapshot.source), expectedRoot: root, expectedFileId: snapshot.fileId, strictExisting: true })
         wrote = !!result?.ok
