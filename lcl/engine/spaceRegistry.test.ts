@@ -1,6 +1,6 @@
 import fc from 'fast-check'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { useSpaceStore, getActiveSpace, spaceLayoutName, setActiveSpaceCold, adoptSpaceLayoutCold, bumpRecent } from './spaceRegistry'
+import { useSpaceStore, getActiveSpace, spaceLayoutName, setActiveSpaceCold, adoptSpaceLayoutCold, bumpRecent, resetSpaceLayouts } from './spaceRegistry'
 import { useWorkspace } from './workspaceStore'
 import { loadLayout, saveLayout, loadNamedLayout, saveNamedLayout, type LayoutBlob } from './layoutPersist'
 import type { SpaceDefinition } from './types'
@@ -166,6 +166,42 @@ describe('adoptSpaceLayoutCold', () => {
   const tagOf = (b: LayoutBlob | null): string | undefined => (b?.dockview as { tag?: string } | undefined)?.tag
   /** 新格式:信封自己记着是给哪个 Space 摆的。 */
   const stamped = (tag: string, space: string): LayoutBlob => ({ ...blob(tag), space })
+
+  it('命名布局表读不出时，冷启动保留当前布局，修复后再交接', () => {
+    const current = stamped('latest', 'work')
+    saveLayout(current)
+    localStorage.setItem('tangu2_named_layouts', '{')
+    adoptSpaceLayoutCold('work', 'notes')
+    expect(loadLayout()).toEqual(current)
+    expect(localStorage.getItem('tangu2_named_layouts')).toBe('{')
+    localStorage.setItem('tangu2_named_layouts', JSON.stringify({ 'space:notes': blob('saved') }))
+    adoptSpaceLayoutCold('work', 'notes')
+    expect(loadNamedLayout('space:work')).toEqual(current)
+    expect(loadLayout()).toEqual(stamped('saved', 'notes'))
+  })
+
+  it('自动重置遇到坏表时，两种壳都保留当前布局和原表', () => {
+    saveLayout(stamped('latest', 'work'))
+    const single = JSON.stringify({ v: 1, space: 'work', main: [], left: [], right: [] })
+    localStorage.setItem('lcl_sc_layout_v1', single)
+    localStorage.setItem('tangu2_named_layouts', '{')
+    localStorage.setItem('lcl_sc_named_layouts_v1', 'null')
+    resetSpaceLayouts('work')
+    resetSpaceLayouts()
+    expect(tagOf(loadLayout())).toBe('latest')
+    expect(localStorage.getItem('lcl_sc_layout_v1')).toBe(single)
+    expect(localStorage.getItem('tangu2_named_layouts')).toBe('{')
+    expect(localStorage.getItem('lcl_sc_named_layouts_v1')).toBe('null')
+  })
+
+  it('冷启动读回的是较早的存档时保留当前布局', () => {
+    saveNamedLayout('space:work', blob('earlier'))
+    saveLayout(stamped('latest', 'work'))
+    const set = localStorage.setItem
+    localStorage.setItem = (key, value) => { if (key !== 'tangu2_named_layouts') set(key, value) }
+    adoptSpaceLayoutCold('work', 'notes')
+    expect(tagOf(loadLayout())).toBe('latest')
+  })
 
   it('同一个 Space:归档进它自己的命名槽,布局键原样留着(重启后照旧还原)', () => {
     saveLayout(blob('now'))

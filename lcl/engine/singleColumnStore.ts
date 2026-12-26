@@ -21,7 +21,7 @@ import { identitySig, label } from './types'
 import { getView } from './viewRegistry'
 import { aliasViewType } from './viewAlias'
 import { navSpaceSwitching, useNav } from './navStore'
-import type { PersistedPanel } from './layoutPersist'
+import { createNamedLayoutStore, type PersistedPanel } from './layoutPersist'
 import { contentStorageKey } from './contentStorageScope'
 import { isLastPinned, isPinned, missingPinned, type PinnedViews } from './pinnedViews'
 import { arrangeRight, groupChanged, planRight, upgradeHead, upgradePlan, rightExtrasFrom, rightGroupFor, type RightRef } from './rightRules'
@@ -52,8 +52,7 @@ function makeId(type: string, existing: Iterable<string>): string {
 
 /* ── 布局持久化 ────────────────────────────────────────────────────────────────
  * 桌面靠 Dockview 的 toJSON/fromJSON,单列这边没有 api —— 三桶 leaf 本身就是纯数据,直接序列化。
- * **不与桌面共用键**:两边的 blob 形状互不兼容,而 layoutPersist 的命名表在写入时会把校验不过的
- * 条目顺手丢掉(同源同 origin 的 web 端可能两种壳都跑过)→ 各用各的键,谁也别踩谁。
+ * 同一来源可能跑过两种壳。两种布局互不兼容，按壳分开存。
  */
 /** 卫星窗(mini 悬浮卡 / detached)按 `?window=` 各自命名空间 —— 与 layoutPersist.computeLayoutKey
  *  同一套语义。不隔离的话:主窗切到 mobile UI 预览时和 mini 卡共用一份存档,两个 realm 各 200ms
@@ -61,14 +60,16 @@ function makeId(type: string, existing: Iterable<string>): string {
  *  —— 那和桌面 LAYOUT_KEY 的天花板一样(没有可区分的窗口 id),不另造。 */
 const SC_LAYOUT_KEY = contentStorageKey(singleColumnKey('lcl_sc_layout_v1'))
 const SC_NAMED_KEY = contentStorageKey(singleColumnKey('lcl_sc_named_layouts_v1'))
+const singleLayouts = createNamedLayoutStore(SC_NAMED_KEY, (value) => isBlob(value) ? value : null,
+  (error) => console.warn('[lcl] 单列布局存盘失败', SC_NAMED_KEY, error))
 
 /** Seed a new document from the main window once, using its current layout only if it belongs
  * to this Space. Subsequent launches restore the document’s own layout. */
 export function seedSingleColumnSpaceWindow(): void {
   if (!WINDOW_SPACE_ID || readJSON(SC_LAYOUT_KEY)) return
   const live = readJSON<unknown>(contentStorageKey('lcl_sc_layout_v1'))
-  const named = readJSON<Record<string, unknown>>(contentStorageKey('lcl_sc_named_layouts_v1'))
-  const source = isBlob(live) && live.space === WINDOW_SPACE_ID ? live : named?.[`space:${WINDOW_SPACE_ID}`]
+  const source = isBlob(live) && live.space === WINDOW_SPACE_ID ? live
+    : singleLayouts.forRestore(`space:${WINDOW_SPACE_ID}`, singleLayouts.read(undefined, contentStorageKey('lcl_sc_named_layouts_v1')))
   if (isBlob(source)) writeJSON(SC_LAYOUT_KEY, { ...source, space: WINDOW_SPACE_ID })
 }
 
@@ -92,16 +93,17 @@ interface SCBlob {
  *  `mainTypes`(那个 Space 的固定主视图)之一,认不出就留着。 */
 export function clearSingleColumnLayouts(only?: { space: string; mainTypes: readonly string[] }): void {
   try {
+    const table = singleLayouts.read()
+    if (!table) return
     const cur = only ? readJSON<SCBlob>(SC_LAYOUT_KEY) : null
     const main = cur?.main
     const stamp = stampOf(cur)
     const mine = !only || (stamp ? stamp === only.space
       : Array.isArray(main) && main.some((leaf) => only.mainTypes.includes((leaf as { type?: string } | null)?.type ?? '')))
+    const names = Object.keys(table.entries).filter((name) => only ? name === `space:${only.space}` : name.startsWith('space:'))
+    for (const name of names) delete table.entries[name]
+    if (names.length && !table.write(table.entries)) return
     if (mine) localStorage.removeItem(SC_LAYOUT_KEY)
-    const all = readJSON<Record<string, unknown>>(SC_NAMED_KEY)
-    if (!all) return
-    for (const name of Object.keys(all)) if (only ? name === `space:${only.space}` : name.startsWith('space:')) delete all[name]
-    localStorage.setItem(SC_NAMED_KEY, JSON.stringify(all))
   } catch { /* 私密模式 */ }
 }
 
@@ -158,7 +160,7 @@ export function setBeforeMainOpenHook(fn: ((type: string) => boolean) | null): v
 export function restoreSingleColumnLayout(): boolean {
   if (useWorkspace.getState().mainLeaves.length) { autoSaveArmed = true; saveSoon(); return true }
   restoredOwner = undefined
-  const raw = readJSON<unknown>(SC_LAYOUT_KEY)
+  const raw = singleLayouts.temporary ? null : readJSON<unknown>(SC_LAYOUT_KEY)
   const ok = applySCBlob(raw)
   if (ok) restoredOwner = stampOf(raw as SCBlob)
   autoSaveArmed = true
@@ -188,7 +190,7 @@ const notLaidOut = (): boolean => !autoSaveArmed && !useWorkspace.getState().mai
  *  还没摆(notLaidOut)时认在用那份自己记的归属:拿画像键去比,补定位抢在挂载之前跑时会把「在用的正是它的现场」
  *  误判成对不上(Codex 评审)。 */
 export const liveLayoutOwner = (): string | null => {
-  if (notLaidOut()) { const b = readJSON<unknown>(SC_LAYOUT_KEY); return isBlob(b) ? stampOf(b) : null }
+  if (notLaidOut() && !singleLayouts.temporary) { const b = readJSON<unknown>(SC_LAYOUT_KEY); return isBlob(b) ? stampOf(b) : null }
   return restoredOwner === undefined ? profileKey : restoredOwner
 }
 
@@ -206,14 +208,20 @@ export function adoptSingleColumnLayoutCold(fromId: string, toId: string, active
   const cur = isBlob(raw) ? raw : null
   const owner = stampOf(cur) ?? fromId
   const slot = `space:${owner}`
-  const named = (): Record<string, unknown> => readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {}
+  let table = singleLayouts.read()
+  const previous = singleLayouts.forRestore(slot, table)
+  if (!table || previous === undefined) return
   const mismatch = owner !== fromId
-  const archive = !!cur && (!mismatch || !isBlob(named()[slot]))
-  if (archive) writeJSON(SC_NAMED_KEY, { ...named(), [slot]: cur })
+  const archive = !!cur && (!mismatch || !previous)
+  if (archive && (IS_TRANSIENT_MINI_PANEL || !table.write({ ...table.entries, [slot]: cur }))) return
   if (owner === toId) return
   if (mismatch && owner === activeId) return
-  if (archive && JSON.stringify(named()[slot]) !== JSON.stringify(cur)) return
-  const next = named()[`space:${toId}`]
+  if (archive) {
+    table = singleLayouts.read()
+    if (JSON.stringify(singleLayouts.forRestore(slot, table)) !== JSON.stringify(cur)) return
+  }
+  const next = singleLayouts.forRestore(`space:${toId}`, table)
+  if (next === undefined) return
   if (isBlob(next)) writeJSON(SC_LAYOUT_KEY, { ...next, space: toId })
   else try { localStorage.removeItem(SC_LAYOUT_KEY) } catch { /* 私密模式 */ }
 }
@@ -336,7 +344,7 @@ export function bootLayoutFellThrough(): boolean { return false }
 export function onLeafClose(_fn: (leaf: { id: string; type: string; params: Record<string, unknown> }) => void): () => void { return () => {} }
 /** 命名槽此刻还原得了吗:存在、成形,引用的视图都已注册(口径同桌面版)。 */
 export function namedLayoutRestorable(name: string): boolean {
-  const b = (readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {})[name]
+  const b = singleLayouts.forRestore(name)
   if (!isBlob(b)) return false
   return allViewsRegistered(b)
 }
@@ -845,29 +853,33 @@ export const useWorkspace = create<WS>((set, get) => {
       // 壳挂上之前(还没有构建器)要的是默认布局:在用的那份是上一个 Space 的(切走时已原样存进它的槽),留着就会被壳还原到
       // 这个 Space 头上。清掉,挂载时落空 → 按它的默认建。只在它确实原样躺在某个槽里时清:存槽失败(配额满)时清掉就是丢了
       // 仅存的一份,宁可让它这一次穿错 Space(Codex 评审)。
-      if (notLaidOut() && !IS_MINI_PANEL) try {
+      if (notLaidOut() && !IS_MINI_PANEL && !singleLayouts.temporary) try {
         const raw = localStorage.getItem(SC_LAYOUT_KEY)
-        if (raw && Object.values(readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {}).some((b) => JSON.stringify(b) === raw)) localStorage.removeItem(SC_LAYOUT_KEY)
+        const table = singleLayouts.read()
+        if (raw && table && Object.values(table.entries).some((b) => JSON.stringify(b) === raw)) localStorage.removeItem(SC_LAYOUT_KEY)
       } catch { /* 私密模式 */ }
       get().refreshTabs()
       afterLayout?.()
     }) },
 
-    saveCurrent() { if (!notLaidOut()) writeJSON(SC_LAYOUT_KEY, snapshot()) }, // 还没摆就存 = 拿空布局盖掉要还原的那份
+    saveCurrent() { if (!notLaidOut() && !singleLayouts.temporary) writeJSON(SC_LAYOUT_KEY, snapshot()) },
     // 命名布局 = spaceRegistry 的每-Space 布局槽(`space:<id>`):切走时存、切回来时还原。
     saveNamed(name) {
+      if (singleLayouts.temporary || IS_TRANSIENT_MINI_PANEL) return
       // 壳还没还原就切 Space(桌面快捷方式 / 补定位抢在挂载之前):这一程的现场还在在用的键里 ——
       // 存它原样,不存空快照(空快照会把冷启动刚归档的现场盖掉)。
       const blob = notLaidOut() ? readJSON<unknown>(SC_LAYOUT_KEY) : snapshot()
       if (!isBlob(blob)) return
-      const all = readJSON<Record<string, SCBlob>>(SC_NAMED_KEY) ?? {}
-      all[name] = blob
-      writeJSON(SC_NAMED_KEY, all)
+      const table = singleLayouts.read()
+      if (table && table.get(name) !== undefined) table.write({ ...table.entries, [name]: blob })
     },
     applyNamed(name) {
-      return applySCBlob((readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {})[name])
+      return applySCBlob(singleLayouts.forRestore(name))
     },
-    namedLayouts() { return Object.keys(readJSON<Record<string, SCBlob>>(SC_NAMED_KEY) ?? {}) },
+    namedLayouts() {
+      const table = singleLayouts.read()
+      return table ? Object.keys(table.entries) : []
+    },
   }
 })
 

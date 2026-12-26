@@ -33,7 +33,7 @@ import { engineTr } from './i18nSeam'
 import { floatPersistence, setFloatLayoutHost } from './floatPersistSeam'
 import { reducedMotion } from './spring'
 import {
-  LAYOUT_KEY, saveLayout, loadLayout, clearLayout, saveNamedLayout, loadNamedLayout, listNamedLayouts, layoutIsBlank,
+  LAYOUT_KEY, saveLayout, loadLayout, clearLayout, saveNamedLayout, desktopLayouts, listNamedLayouts, layoutIsBlank,
   type LayoutEnvelopeV4, type PersistedPanel, type PersistedFloat,
 } from './layoutPersist'
 
@@ -1410,7 +1410,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const floatOwner = opts?.undoable ? liveLayoutOwner() : null
     dismissExtensions()
     try { api.clear() } catch { /* ignore */ }
-    clearLayout()
+    if (!desktopLayouts.temporary) clearLayout()
     // A person's explicit reset includes the remembered sidebar widths / bottom height.
     // Automatic rebuilds preserve preferences; clearing before the builder also covers setSideProfile reloads.
     if (opts?.undoable) {
@@ -1754,16 +1754,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
   saveCurrent() {
     const api = get().api
-    if (api) saveLayout(envelope(api, get()))
+    if (api && !desktopLayouts.temporary) saveLayout(envelope(api, get()))
   },
 
   saveNamed(name) {
     const api = get().api
-    if (api) saveNamedLayout(name, envelope(api, get()))
+    if (api && !desktopLayouts.temporary) saveNamedLayout(name, envelope(api, get()))
   },
 
   applyNamed(name) {
-    const blob = loadNamedLayout(name)
+    const blob = desktopLayouts.forRestore(name)
     // 空白存档当没存过(调用方落到「照默认重建」):已经被写坏的 `space:<id>` 槽靠这条自己好回来,见 layoutIsBlank。
     // 只剩浮层卡的(停靠的全关了)Dockview 图照样重建默认,卡照样开回来 —— 不然下一次存就把它们丢了
     if (get().api && blob && layoutIsBlank(blob)) restoreFloats(blob, liveLayoutOwner() ?? blob.space)
@@ -1917,7 +1917,7 @@ export function tryRestoreLayout(api: DockviewApi): boolean {
 
 /** 命名布局此刻还原得了吗:存在,且引用的视图都已注册(口径同 tryRestoreLayout;applyNamed 自己不查)。 */
 export function namedLayoutRestorable(name: string): boolean {
-  const blob = loadNamedLayout(name)
+  const blob = desktopLayouts.forRestore(name)
   if (!blob) return false
   migrateLayoutBlob(blob)
   return layoutViewsAllRegistered(blob.dockview)
@@ -1934,6 +1934,7 @@ export function savedLayoutRestorable(): boolean {
 
 function restoreLayout(api: DockviewApi): boolean {
   restoredOwner = undefined
+  if (desktopLayouts.temporary) return false
   const layout = loadLayout()
   if (!layout) return false
   migrateLayoutBlob(layout) // 必须先迁移再校验:退役视图(sessions 等)已无注册,迁移前校验会误丢整份布局

@@ -122,7 +122,7 @@ export function isLayoutEnvelopeV4(value: unknown): value is LayoutEnvelopeV4 {
     && isPanelList(v.sidebars.right?.stash)
     // bottom 可选:没有 = 底部面板收起(老布局);有就必须成形。
     && (v.sidebars.bottom === undefined
-      || (typeof v.sidebars.bottom.visible === 'boolean' && isPanelList(v.sidebars.bottom.stash)))
+      || (typeof v.sidebars.bottom?.visible === 'boolean' && isPanelList(v.sidebars.bottom.stash)))
 }
 
 /** v3 只有 Dockview JSON；仅左右栏都在时可无损迁移，否则重建默认布局。 */
@@ -188,52 +188,86 @@ export function clearLayout(kv?: KV): void {
   store?.removeItem(LEGACY_LAYOUT_KEY)
 }
 
-/** 命名布局表。 */
-export function listNamedLayouts(kv?: KV): Record<string, LayoutBlob> {
-  const store = safeKV(kv)
-  if (!store) return {}
+function backUpLayoutTable(store: KV, key: string, raw: string): void {
   try {
-    const raw = store.getItem(NAMED_LAYOUTS_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    const valid: Record<string, LayoutBlob> = {}
-    for (const [name, value] of Object.entries(parsed)) {
-      const layout = isLayoutEnvelopeV4(value) ? value : migrateLegacyLayout(value)
-      if (layout) valid[name] = layout
+    const base = `lcl_layout_backup:${key}`
+    for (let i = 0; ; i++) {
+      const backup = i ? `${base}:${i}` : base
+      const previous = store.getItem(backup)
+      if (previous === raw) return
+      if (previous === null) { store.setItem(backup, raw); return }
     }
-    return valid
-  } catch {
-    return {}
+  } catch { /* 备份失败也保留原键。 */ }
+}
+
+/** 只有键不存在才从空表开始。读出的原表用于局部更新，解码只用于还原和判断目标是否可写。 */
+export function createNamedLayoutStore<T>(key: string, decode: (value: unknown) => T | null, onWriteError?: (error: unknown) => void) {
+  function read(kv?: KV, source = key) {
+    const store = safeKV(kv)
+    if (!store) return null
+    let raw: string | null
+    try { raw = store.getItem(source) } catch { return null }
+    let parsed: unknown
+    try { parsed = raw === null ? {} : JSON.parse(raw) } catch { /* 留存原文。 */ }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      if (raw !== null) backUpLayoutTable(store, source, raw)
+      return null
+    }
+    const entries = parsed as Record<string, unknown>
+    return {
+      entries,
+      // null 表示从未保存，undefined 表示条目存在但读不出。
+      get(name: string): T | null | undefined {
+        return Object.hasOwn(entries, name) ? decode(entries[name]) ?? undefined : null
+      },
+      write(next: Record<string, unknown>): boolean {
+        try {
+          const value = JSON.stringify(next)
+          if (store.getItem(source) !== raw) return false
+          store.setItem(source, value)
+          return true
+        } catch (error) { onWriteError?.(error); return false }
+      },
+    }
   }
+
+  // 读失败后显示的默认布局只留在内存。查询列表或其他窗口修好原表都不能让这份默认布局参与自动保存。
+  let temporary = false
+  function forRestore(name: string, table = read()) {
+    const value = table?.get(name)
+    temporary = value === undefined
+    return value
+  }
+  return { read, forRestore, get temporary() { return temporary } }
+}
+
+export const desktopLayouts = createNamedLayoutStore(NAMED_LAYOUTS_KEY, (value) =>
+  isLayoutEnvelopeV4(value) ? value : migrateLegacyLayout(value))
+
+/** 只列出可显示的布局，不能把这个列表用作写回的底稿。 */
+export function listNamedLayouts(kv?: KV): Record<string, LayoutBlob> {
+  const table = desktopLayouts.read(kv)
+  const valid: Record<string, LayoutBlob> = {}
+  if (table) for (const name of Object.keys(table.entries)) {
+    const layout = table.get(name)
+    if (layout) valid[name] = layout
+  }
+  return valid
 }
 
 export function saveNamedLayout(name: string, blob: LayoutBlob, kv?: KV): void {
-  const store = safeKV(kv)
-  if (!store) return
-  const all = listNamedLayouts(store)
-  all[name] = blob
-  try {
-    store.setItem(NAMED_LAYOUTS_KEY, JSON.stringify(all))
-  } catch {
-    /* ignore */
-  }
+  const table = desktopLayouts.read(kv)
+  if (!table || table.get(name) === undefined) return
+  table.write({ ...table.entries, [name]: blob })
 }
 
 export function loadNamedLayout(name: string, kv?: KV): LayoutBlob | null {
-  const all = listNamedLayouts(kv)
-  return name in all ? all[name] : null
+  return desktopLayouts.read(kv)?.get(name) ?? null
 }
 
 export function deleteNamedLayout(name: string, kv?: KV): void {
-  const store = safeKV(kv)
-  if (!store) return
-  const all = listNamedLayouts(store)
-  if (name in all) {
-    delete all[name]
-    try {
-      store.setItem(NAMED_LAYOUTS_KEY, JSON.stringify(all))
-    } catch {
-      /* ignore */
-    }
-  }
+  const table = desktopLayouts.read(kv)
+  if (!table?.get(name)) return
+  delete table.entries[name]
+  table.write(table.entries)
 }

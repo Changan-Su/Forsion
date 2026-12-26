@@ -11,6 +11,7 @@ import {
   layoutIsBlank,
   LAYOUT_KEY,
   LEGACY_LAYOUT_KEY,
+  NAMED_LAYOUTS_KEY,
   type KV,
 } from './layoutPersist'
 import { nextPanelId } from './dockviewStore'
@@ -107,5 +108,81 @@ describe('layoutPersist', () => {
     deleteNamedLayout('writing', kv)
     expect(loadNamedLayout('writing', kv)).toBeNull()
     expect(Object.keys(listNamedLayouts(kv))).toEqual(['review'])
+  })
+
+  it.each(['{"space:work":', '', 'null', '[]', '"text"', '0'])('命名布局表读不出时保留原文和一份副本 (%j)', (raw) => {
+    const kv = memKV()
+    const writes: string[] = []
+    const set = kv.setItem
+    set(NAMED_LAYOUTS_KEY, raw)
+    kv.setItem = (key, value) => { writes.push(key); set(key, value) }
+    expect(loadNamedLayout('space:work', kv)).toBeNull()
+    saveNamedLayout('space:notes', sampleBlob, kv)
+    deleteNamedLayout('space:work', kv)
+    saveNamedLayout('space:work', sampleBlob, kv)
+    expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe(raw)
+    expect(writes).toEqual([`lcl_layout_backup:${NAMED_LAYOUTS_KEY}`])
+    expect(kv.getItem(writes[0])).toBe(raw)
+  })
+
+  it('存储拒读时不写，恢复后合并最新读到的布局', () => {
+    const kv = memKV()
+    saveNamedLayout('space:work', sampleBlob, kv)
+    const get = kv.getItem
+    kv.getItem = () => { throw Error('unavailable') }
+    saveNamedLayout('space:notes', sampleBlob, kv)
+    kv.getItem = get
+    expect(loadNamedLayout('space:notes', kv)).toBeNull()
+    saveNamedLayout('space:notes', sampleBlob, kv)
+    expect(listNamedLayouts(kv)).toEqual({ 'space:work': sampleBlob, 'space:notes': sampleBlob })
+  })
+
+  it('备份写不进去也不覆盖原表', () => {
+    const kv = memKV()
+    const set = kv.setItem
+    set(NAMED_LAYOUTS_KEY, '{')
+    kv.setItem = (key, value) => {
+      if (key !== NAMED_LAYOUTS_KEY) throw Error('quota')
+      set(key, value)
+    }
+    saveNamedLayout('space:notes', sampleBlob, kv)
+    expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe('{')
+  })
+
+  it('不同的损坏原文分开留存，清除原键后可以重新保存', () => {
+    const kv = memKV()
+    const backup = `lcl_layout_backup:${NAMED_LAYOUTS_KEY}`
+    for (const raw of ['{', '[', '{']) {
+      kv.setItem(NAMED_LAYOUTS_KEY, raw)
+      listNamedLayouts(kv)
+    }
+    expect(kv.getItem(backup)).toBe('{')
+    expect(kv.getItem(`${backup}:1`)).toBe('[')
+    expect(kv.getItem(`${backup}:2`)).toBeNull()
+    kv.removeItem(NAMED_LAYOUTS_KEY)
+    saveNamedLayout('space:work', sampleBlob, kv)
+    expect(loadNamedLayout('space:work', kv)).toEqual(sampleBlob)
+  })
+
+  it('只改可读的目标，保留未识别的条目和其他布局的原格式', () => {
+    const kv = memKV()
+    const broken = { ...sampleBlob, sidebars: { ...sampleBlob.sidebars, bottom: null } }
+    const original = { 'space:other': { version: 7 }, 'space:legacy': dockviewBlob, 'space:work': sampleBlob, 'space:broken': broken }
+    kv.setItem(NAMED_LAYOUTS_KEY, JSON.stringify(original))
+    expect(listNamedLayouts(kv)['space:legacy']?.version).toBe(4)
+    expect(loadNamedLayout('space:other', kv)).toBeNull()
+    saveNamedLayout('space:notes', sampleBlob, kv)
+    expect(JSON.parse(kv.getItem(NAMED_LAYOUTS_KEY)!)).toEqual({ ...original, 'space:notes': sampleBlob })
+    saveNamedLayout('space:other', sampleBlob, kv)
+    deleteNamedLayout('space:other', kv)
+    deleteNamedLayout('space:notes', kv)
+    expect(JSON.parse(kv.getItem(NAMED_LAYOUTS_KEY)!)).toEqual(original)
+  })
+
+  it('序列化时原表变了就放弃这次写入', () => {
+    const kv = memKV()
+    const dockview = { toJSON() { kv.setItem(NAMED_LAYOUTS_KEY, '{'); return dockviewBlob } }
+    saveNamedLayout('space:work', { ...sampleBlob, dockview }, kv)
+    expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe('{')
   })
 })

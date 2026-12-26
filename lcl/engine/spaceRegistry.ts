@@ -7,7 +7,7 @@ import { IS_MINI_PANEL, IS_TRANSIENT_MINI_PANEL, IS_MAIN_WINDOW, WINDOW_SPACE_ID
 import { supportsMiniPanel } from './miniPanel'
 import type { SpaceDefinition } from './types'
 import { useWorkspace, liveLayoutOwner, bootLayoutFellThrough, adoptSingleColumnLayoutCold } from './workspaceStore'
-import { loadLayout, saveLayout, clearLayout, loadNamedLayout, saveNamedLayout, listNamedLayouts, deleteNamedLayout } from './layoutPersist'
+import { loadLayout, saveLayout, clearLayout, desktopLayouts } from './layoutPersist'
 import { clearSingleColumnLayouts } from './singleColumnStore'
 import { onePageRedirect, mainPageLanding } from './pinnedViews'
 import { getView } from './viewRegistry'
@@ -191,7 +191,7 @@ export function setActiveSpaceCold(id: string, persist = true): void {
  *  纯 Storage 搬运(须在 Dockview 就绪之前跑):只读共用的命名槽,只写本窗自己的键。 */
 export function seedSpaceWindowLayout(): void {
   if (!WINDOW_SPACE_ID || loadLayout()) return
-  const seed = loadNamedLayout(spaceLayoutName(WINDOW_SPACE_ID))
+  const seed = desktopLayouts.forRestore(spaceLayoutName(WINDOW_SPACE_ID))
   if (seed) saveLayout({ ...seed, space: WINDOW_SPACE_ID })
 }
 
@@ -220,16 +220,22 @@ export function adoptSpaceLayoutCold(fromId: string, toId: string): void {
   // ponytail: 于是回落 Space 已有存档时,那一程在它里面开的标签只活在布局键里,目标 Space 回来 / 改成固定启动别的 Space
   // 时随之丢掉(期间切过一次 Space 就已由 setActiveSpace 存进槽)。要保住得先能分清「原样的默认」和「用户动过的」。
   const mismatch = owner !== fromId
-  const archive = !!cur && (!mismatch || !loadNamedLayout(slot))
-  if (archive) saveNamedLayout(slot, cur)
+  let table = desktopLayouts.read()
+  const previous = desktopLayouts.forRestore(slot, table)
+  if (!table || previous === undefined) return
+  const archive = !!cur && (!mismatch || !previous)
+  if (archive && !table.write({ ...table.entries, [slot]: cur })) return
   if (owner === toId) return
   // 布局键正是此刻内存里的活动 Space 自己的(目标还没注册 → 活动的是回落 Space,onReady 给它摆)→ 留着原样还原,
   // 目标就位后由 settleAsyncStartupSpace 换过去。目标永远不来(插件已删 / 单品变体存着别家的 id)就一直这样用、照常存。
   if (mismatch && owner === useSpaceStore.getState().activeSpaceId) return
-  // ⚠️ 归档没真落盘(配额满 / 私密模式 —— saveNamedLayout 是吞掉异常的 void)就别再动布局键:
-  // 那是这份布局**仅存的一份**,搬走或清掉即等于直接丢。读回来确认过再往下(Codex 评审抓的 Medium)。
-  if (archive && !loadNamedLayout(slot)) return
-  const next = loadNamedLayout(spaceLayoutName(toId))
+  // 槽里可能还有较早的存档。确认本次归档可读且内容一致后，才能替换当前布局。
+  if (archive) {
+    table = desktopLayouts.read()
+    if (JSON.stringify(desktopLayouts.forRestore(slot, table)) !== JSON.stringify(cur)) return
+  }
+  const next = desktopLayouts.forRestore(spaceLayoutName(toId), table)
+  if (next === undefined) return
   if (next) saveLayout({ ...next, space: toId }) // 槽里的就是 toId 的:归属以槽名为准(老存档没记 / 记的是别人)
   else clearLayout()
 }
@@ -243,6 +249,15 @@ let layoutsResetThisBoot = false
 export const spaceLayoutsWereReset = (): boolean => layoutsResetThisBoot
 
 export function resetSpaceLayouts(only?: string): void {
+  const table = desktopLayouts.read()
+  if (table) {
+    const names = Object.keys(table.entries).filter((name) => (only ? name === spaceLayoutName(only) : name.startsWith('space:')) && table.get(name))
+    for (const name of names) delete table.entries[name]
+    if (!names.length || table.write(table.entries)) {
+      if (!only || (loadLayout()?.space ?? BOOT_ACTIVE_SPACE_ID) === only) clearLayout()
+      if (!only) layoutsResetThisBoot = true
+    }
+  }
   if (only) {
     // 只丢一个 Space 的(它的固定 View 换了边:单例复用不看位置,旧布局还原回来,新位置上那个就开不出来)。命名槽按名字丢。
     // 当前布局要先认清是谁的:两种存档都认自己记的归属,老存档没记时桌面的看「上次退出在哪」;单列的不看那把键 ——
@@ -250,15 +265,10 @@ export function resetSpaceLayouts(only?: string): void {
     // 只有主区里摆着这个 Space 的固定主视图才算它的,认不出就留着 —— 留错了只是那台设备上旧排布多活一阵,删错了丢的是别人的现场。
     // ⚠️不置 layoutsResetThisBoot:那面旗说的是「全部 Space 都重置了」,置了会让无关的异步启动 Space 被当成要重建,
     // 它刚还原的现场被清掉、切走时再把默认布局存进它的槽(Codex 评审)。`only` 自己若是异步注册的 Space,调用方另行处理。
-    deleteNamedLayout(spaceLayoutName(only))
-    if ((loadLayout()?.space ?? BOOT_ACTIVE_SPACE_ID) === only) clearLayout()
     const mainTypes = useSpaceStore.getState().spaces.find((space) => space.id === only)?.pinned?.main?.map((view) => view.type) ?? []
     clearSingleColumnLayouts({ space: only, mainTypes })
     return
   }
-  layoutsResetThisBoot = true
-  for (const name of Object.keys(listNamedLayouts())) if (name.startsWith('space:')) deleteNamedLayout(name)
-  clearLayout()
   clearSingleColumnLayouts()
 }
 

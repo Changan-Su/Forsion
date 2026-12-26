@@ -39,6 +39,40 @@ function mkApi() {
 afterEach(() => { setRibbonActions({ notify: undefined }) })
 
 describe('resetLayout 的撤销', () => {
+  it('命名布局读不出时，自动重建和后续保存保留原有布局', () => {
+    const values = new Map([['tangu2_named_layouts', '{']])
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+      removeItem: (key: string) => { values.delete(key) },
+    })
+    mkApi()
+    const ws = useWorkspace.getState()
+    ws.saveCurrent()
+    const current = values.get('tangu2_layout_v4')
+    expect(current).toBeDefined()
+    const build = vi.fn()
+    ws.setDefaultBuilder(build)
+    try {
+      expect(ws.applyNamed('space:work')).toBe(false)
+      ws.resetLayout()
+      expect(build).toHaveBeenCalledOnce()
+      ws.saveCurrent()
+      expect(values.get('tangu2_layout_v4')).toBe(current)
+      expect(values.get('tangu2_named_layouts')).toBe('{')
+      values.set('tangu2_named_layouts', '{}')
+      ws.saveNamed('space:work')
+      expect(values.get('tangu2_named_layouts')).toBe('{}')
+      expect(ws.applyNamed('space:notes')).toBe(false)
+      ws.resetLayout()
+      ws.saveCurrent()
+      expect(JSON.parse(values.get('tangu2_layout_v4')!).dockview.tag).toBe('cleared')
+    } finally {
+      useWorkspace.setState({ defaultBuilder: ws.defaultBuilder })
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('手动恢复默认清掉当前 Space 的尺寸，撤销还原；自动重建保留用户尺寸', () => {
     const values = new Map<string, string>()
     vi.stubGlobal('localStorage', {

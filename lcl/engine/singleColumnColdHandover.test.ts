@@ -66,6 +66,63 @@ function leaveInTangu(): void {
 }
 
 describe('手机 App 冷启动:单列存档的交接', () => {
+  it('冷启动读不出命名表时只显示目标的默认布局，切换和退出都不写回', () => {
+    leaveInTangu()
+    const current = disk.get(LAYOUT)
+    const raw = '{"space:work":'
+    disk.set(NAMED, raw)
+    boot('tangu', 'home')
+    expect(main()).toEqual(['homev'])
+    quit()
+    setActiveSpace('agents')
+    expect(main()).toEqual(['agentsv'])
+    quit()
+    expect(disk.get(LAYOUT)).toBe(current)
+    expect(disk.get(NAMED)).toBe(raw)
+    expect(disk.get(`lcl_layout_backup:${NAMED}`)).toBe(raw)
+    disk.set(NAMED, '{}')
+    boot('tangu', 'home')
+    expect(slot('tangu')?.main).toHaveLength(2)
+    quit()
+    expect(inUse()?.space).toBe('home')
+  })
+
+  it('切换时存储拒读，恢复后切走不把临时布局写进刚恢复的槽', () => {
+    leaveInTangu()
+    const current = disk.get(LAYOUT)
+    const restored = JSON.stringify({ 'space:home': JSON.parse(current!) })
+    disk.set(NAMED, restored)
+    const get = localStorage.getItem
+    localStorage.getItem = (key) => {
+      if (key === NAMED) throw Error('unavailable')
+      return get(key)
+    }
+    setActiveSpace('home')
+    quit()
+    expect(main()).toEqual(['homev'])
+    expect(disk.get(LAYOUT)).toBe(current)
+    expect(disk.get(NAMED)).toBe(restored)
+    localStorage.getItem = get
+    setActiveSpace('agents')
+    expect(disk.get(NAMED)).toBe(restored)
+    quit()
+    expect(inUse()?.space).toBe('agents')
+  })
+
+  it('单列保存保留未知条目，遇到无法解析的原表时不写', () => {
+    const ws = useWorkspace.getState()
+    const other = { v: 2 }
+    disk.set(NAMED, JSON.stringify({ 'space:other': other }))
+    ws.saveNamed('space:notes')
+    ws.saveNamed('space:other')
+    expect(slot('other')).toEqual(other)
+    expect(slot('notes')?.main).toHaveLength(1)
+    disk.set(NAMED, '[]')
+    ws.saveNamed('space:notes')
+    expect(disk.get(NAMED)).toBe('[]')
+    expect(disk.get(`lcl_layout_backup:${NAMED}`)).toBe('[]')
+  })
+
   it('① 停在 Tangu 退出、启动落在主页:主页是主页自己的;再进 Tangu,上次开着的那条会话还在', () => {
     leaveInTangu()
     boot('tangu', 'home')
