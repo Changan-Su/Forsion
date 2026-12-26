@@ -86,9 +86,10 @@ router.post('/agent/channels/:kind/connect', authMiddleware, async (req: AuthReq
       accountId = channelHub.qqDriver.status()[0]?.accountId || 'qq:bot';
       label = me.username;
     }
-    // 先绑定(连接即新会话),再确保运行时在跑。peer 留空 → 第一个来消息的 peer 认领(TOFU)。
+    // 先绑定(连接即新会话),再确保运行时在跑。peer 留空 → 第一个来私聊的 peer 认领(TOFU)。
     const { sessionId } = await svc.bindAccount({ userId: req.user!.userId, accountId, label });
     await channelHub.applySettings(kind, { enabled: true });
+    await channelHub.resumeStopped(kind);
     res.json({ ok: true, accountId, label, sessionId });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'channel connect failed' });

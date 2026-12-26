@@ -266,9 +266,12 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
                       {t('channels.disconnect')}
                     </button>
                   )}
-                  {bound && !ch.peerBound && <span className="hint" style={{ margin: 0 }}>{t('channels.waitingPeer')}</span>}
+                  {bound && !ch.peerBound && <span className="hint" style={{ margin: 0 }}>
+                    {kind === 'wechat' || ch.plugin?.multiPeer ? t('channels.waitingContact') : t('channels.waitingPeer')}
+                  </span>}
                   {msg[kind] && <span className="hint" style={{ margin: 0 }}>{msg[kind]}</span>}
                 </div>
+                {!bound && ch.groupReleased && <div className="hint">{t('channels.groupReleased')}</div>}
                 {kind === 'wechat' && qr && (
                   <div className="wechat-login-box">
                     <QrImage value={qr.img} size={132} className="wechat-qr" />

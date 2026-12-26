@@ -22,6 +22,8 @@ class ChannelHub {
   private readonly plugins = new Map<string, PluginChannelSpec>();
   private readonly owners = new Map<string, ChannelOwner>();
   private started = false;
+  /** 停过、还没再起来的通道。 */
+  private readonly stopped = new Set<ChannelKind>();
 
   constructor() {
     // 未绑定提示按通道语言从 messages.ts 取(service 内部),这里不再写死中文 / 英文。
@@ -101,6 +103,7 @@ class ChannelHub {
       if (this.plugins.get(kind) !== spec) return;
       this.stopChannel(kind);
       this.services.delete(kind);
+      this.stopped.delete(kind);
       this.plugins.delete(kind);
       this.owners.delete(kind);
     };
@@ -121,11 +124,14 @@ class ChannelHub {
 
   private async bootChannel(kind: ChannelKind): Promise<void> {
     if (!this.available() || !this.services.has(kind)) return;
+    const svc = this.service(kind);
+    await svc.releaseGroupBindings().catch(() => console.warn(`[channels] ${kind} 检查群聊绑定失败`));
+    if (this.services.get(kind) !== svc) return;
     // 修复前改过审批档的老绑定还停在旧档(只在建绑定时写过一次):启动时按设置对齐一次 —— 只收紧不放宽。
     // 启动不是用户动作,设置值还可能来自兜底链(微信 legacy env / 旧段 / 缺省 auto-edit),不能借它把老绑定放宽。
-    await this.service(kind).syncApprovalMode(channelSettings(kind).approvalMode, { narrowOnly: true })
+    await svc.syncApprovalMode(channelSettings(kind).approvalMode, { narrowOnly: true })
       .catch((e: any) => console.warn(`[channels] ${kind} 审批档同步失败:`, e?.message || e));
-    if (channelSettings(kind).enabled && this.services.has(kind)) {
+    if (channelSettings(kind).enabled && this.services.get(kind) === svc) {
       await this.startChannel(kind).catch((e: any) => console.warn(`[channels] ${kind} 启动失败:`, e?.message || e));
     }
   }
@@ -141,6 +147,7 @@ class ChannelHub {
     // receive 立即返回 '':入站按 peer 串行分派后放手,run 回复经 driver.send 推送 —— 不占住驱动的轮询循环
     // (微信 / Telegram 的轮询都 await 这个回调;旧版 await 到 run 出第一条回复,期间的「停止」/status 读不到)。
     await svc.driver.start((msg) => svc.receive(msg));
+    this.stopped.delete(kind);
     svc.startSettling();
   }
 
@@ -158,8 +165,14 @@ class ChannelHub {
     const svc = this.services.get(kind);
     if (!svc) return;
     svc.driver.stop();
+    this.stopped.add(kind);
     if (isProcessExiting()) svc.detachForExit();
     else svc.releasePending();
+  }
+
+  /** 连接之后调:断开只停驱动、不改「启用」,再连接时 applySettings 看不到变化,不会重启它。 */
+  async resumeStopped(kind: ChannelKind): Promise<void> {
+    if (this.stopped.has(kind) && channelSettings(kind).enabled) await this.startChannel(kind);
   }
 
   /**
@@ -208,7 +221,7 @@ class ChannelHub {
       const svc = this.service(kind);
       const plugin = this.plugins.get(kind);
       const st = channelSettings(kind);
-      const binding = await svc.activeBinding(userId).catch(() => null);
+      const { binding, groupReleased } = await svc.bindingStatus(userId).catch(() => ({ binding: null, groupReleased: false }));
       out.push({
         kind,
         enabled: st.enabled,
@@ -232,6 +245,7 @@ class ChannelHub {
         // 活跃绑定的账号 id:断开连接必须用它(iLink 可存多账号,runtime[0] 未必是活跃绑定那个)。
         accountId: binding?.account_id || null,
         peerBound: !!binding?.peer_id,
+        groupReleased,
         workspace: svc.workspaceDir(),
         // 插件通道:设置卡按它画(名称 / 提示 / 凭据字段);内置通道没有这项。
         ...(plugin ? { plugin: { name: plugin.name, hint: plugin.hint ?? null, fields: plugin.fields.map((f) => ({ key: f.key, label: f.label, secret: !!f.secret })), multiPeer: plugin.multiPeer === true, owner: this.owners.get(kind) ?? null } } : {}),
