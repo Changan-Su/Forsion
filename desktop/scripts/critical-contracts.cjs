@@ -102,6 +102,7 @@ const suites = {
     'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
     'frontend/src/stores/appStore.pluginModes.test.ts', 'frontend/src/views/chatModes.test.ts',
+    'frontend/src/views/calendarMonthAnchor.test.ts',
     'frontend/src/components/LocalPluginCheck.test.ts', 'electron/unitWeb.remoteLock.test.ts', 'frontend/src/components/PluginSettingsHost.test.ts', 'frontend/src/amadeus/plugins/pluginLifecycle.test.ts',
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts', 'frontend/src/components/chatFileRefs.test.ts',
     'frontend/src/components/providerModels.test.ts', 'frontend/src/components/modelPill.test.ts', 'frontend/src/views/chat2/AttentionDot.test.ts', 'frontend/src/components/modelPillHub.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
