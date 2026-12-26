@@ -1,6 +1,6 @@
 import { ActivitySide } from './activity/ActivityView'
 import { LibraryBack, LibraryColumn } from './Library'
-import { setActiveSpace, WINDOW_SPACE_ID } from '@lcl/engine'
+import { setActiveSpace, Skeleton, WINDOW_SPACE_ID } from '@lcl/engine'
 import { vaultKindOf, workspaceVaultFilter } from '@amadeus/store/vaultKind'
 import { amadeusAvailable, sessionsAvailable } from '../features/runtime'
 /**
@@ -215,6 +215,7 @@ function WorkspaceContent({ leaf, defaultMode }: ViewProps & { defaultMode?: Wor
   const AutomationDrill = automationSrc ? tangu?.Automation ?? null : null
 
   const vaultRoot = usePageStore((s) => s.vaultRoot)
+  const opening = usePageStore((s) => s.onlineVaultOpening)
   const vaultKind = usePageStore(vaultKindOf)
   const activePage = usePageStore((s) => s.activePage ?? s.activeNotePath) // v4 不设 activePage
   // 编辑器场景的文件模式:定位到笔记所在目录(顶层笔记 → 工作区根,无需展开)。
@@ -227,7 +228,7 @@ function WorkspaceContent({ leaf, defaultMode }: ViewProps & { defaultMode?: Wor
 
   // 左栏胶囊(Local|Cloud):全局切笔记 vault + 过滤会话/文件到对应侧(不混);右栏不显示、不过滤。
   const desktopVaultSwitch = !!window.amadeusSync || !!(window.amadeusLocal && window.tangu?.onCloudVaultEvent)
-  const sideFilter = usePageStore((s) => workspaceVaultFilter(s, desktopVaultSwitch, loc === 'left'))
+  const sideFilter = usePageStore((s) => s.onlineVaultOpening ? undefined : workspaceVaultFilter(s, desktopVaultSwitch, loc === 'left'))
 
   const pluginSrc = mode.startsWith('plugin:')
     ? liveSources.find((o) => `plugin:${o.pluginId}:${o.item.id}` === mode)?.item ?? null
@@ -246,14 +247,14 @@ function WorkspaceContent({ leaf, defaultMode }: ViewProps & { defaultMode?: Wor
     : mode === 'orbits' ? (tangu && <tangu.Orbits sideFilter={sideFilter} />)
     : mode === 'sessions' ? (tangu && <tangu.Sessions sideFilter={sideFilter} />)
     : mode === 'files' ? <FilesBody vaultCtx={vaultCtx} sideFilter={sideFilter} leafId={leaf.id} />
-    : hasNotes ? <AmadeusPagesView />
+    : hasNotes ? (opening ? <Skeleton variant="list" /> : <AmadeusPagesView />)
     : <div className="t2sw-empty">{t('workspace.notesUnavailable')}</div>
 
   const library = loc === 'left' && spaceId === 'amadeus' && mode === 'notes' && (mainType === 'library-shared' || mainType === 'library-work')
   return (
     <div className="t2sw">
       {loc === 'left' && spaceId === 'forsion-penzor' && canReturn && !WINDOW_SPACE_ID && !compact && <LibraryBack back={() => setActiveSpace('amadeus')} />}
-      {loc === 'left' && !library && !Roster && !AutomationDrill && <VaultSideSwitch />}
+      {loc === 'left' && !opening && !library && !Roster && !AutomationDrill && <VaultSideSwitch />}
       <div className="t2sw-body" style={library ? { display: 'none' } : undefined}>{body}</div>
       {library && <LibraryColumn />}
     </div>
@@ -868,6 +869,8 @@ export function OutlineView(props: Partial<ViewProps> = {}) {
   const { t } = useI18n()
   const mainType = useActiveMainType()
   const src = typeof props.params?.sourcePath === 'string' ? props.params.sourcePath : ''
+  const opening = usePageStore((s) => s.onlineVaultOpening)
+  if (opening && (src || mainType === 'amadeus-editor')) return <Skeleton variant="list" />
   if (src && amadeusAvailable()) return <ScopedPageOutline path={src} scope={`${props.leaf?.id ?? 'outline'}::src`} />
   // 对话的会话目录是 Tangu 交出来的(核心插件化 2e-6);没交 → 落到下面的空态
   const ChatOutline = readTanguChatOutline()

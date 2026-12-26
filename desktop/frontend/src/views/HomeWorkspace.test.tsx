@@ -9,10 +9,12 @@ import { boardEvent } from './HomeMaintenance'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { disposePageStoreScope } from '@amadeus/store/pageStore'
 import { useHomeAccount } from './homeAccount'
+import { useHomePlace } from './homeDestination'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const state = vi.hoisted(() => ({ base: vi.fn(), update: vi.fn(), toast: vi.fn(), open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false, unknown: false, asked: false, stores: [] as FakeStore[], briefs: undefined as undefined | (() => Promise<boolean>), options: undefined as unknown }))
 type FakeStore = { id: string; sink?: (...args: unknown[]) => unknown; setState: ReturnType<typeof vi.fn>; pending: boolean; failure: boolean; getState: () => { hasPendingSave: () => boolean; save: () => Promise<void>; flushSave: (strict?: boolean) => Promise<void> } }
+let onlineVaultOpening: Promise<void> | undefined
 vi.mock('@lcl/engine', () => ({ Skeleton: () => <i data-skeleton />, getView: (type: string) => type === 'home-brief' && state.briefs ? {} : undefined, label: String, useWorkspace: { getState: () => ({ openView: state.open, ...state.sidebar() }) }, useNativeChromeSpaces: () => false, useNativeChromeExtras: () => {} }))
 vi.mock('@lcl/engine/uiMode', () => ({ get IS_VIEW_WINDOW() { return state.detached } }))
 vi.mock('../stores/homeCatalog', () => ({ useHomeAgentAvatars: () => ({}) }))
@@ -28,7 +30,7 @@ vi.mock('../stores/appStore', () => {
   return { useApp: Object.assign((select: (s: unknown) => unknown) => select(getState()), { getState }) }
 })
 vi.mock('@amadeus/store/pageStore', () => ({
-  usePageStore: Object.assign((select: (s: unknown) => unknown) => select({ vaultRoot: state.root, files: [] }),
+  usePageStore: Object.assign((select: (s: unknown) => unknown) => select({ vaultRoot: state.root, files: [], onlineVaultOpening }),
     { getState: () => ({ vaultRoot: state.root }) }),
   // Same contract as the real store: an edit queues a save (pending), flushSave runs it through the sink,
   // a failed save is remembered and only a strict flush rethrows it; dispose flushes before letting go.
@@ -62,6 +64,38 @@ vi.mock('../services/backendService', () => ({
   listHomeDashboards: async (_target: string, owner: string) => state.list(owner) ?? (owner === 'muse' ? (state.file ? ['Brief.dashboard.md'] : []) : ['One.dashboard.md', 'Two.dashboard.md']),
   readHomeDashboard: async () => state.read() ?? ({ text: 'private content', version: 'v' }),
 }))
+
+it('does not seed a home or offer a write destination while the online vault is unknown', async () => {
+  Object.assign(state, { root: null, connState: 'ok' })
+  onlineVaultOpening = new Promise(() => {})
+  const key = (root: string | null) => 'forsion.home.default.' + JSON.stringify([state.account, root])
+  const el = document.createElement('div')
+  const main = createRoot(el)
+  const Place = () => <span data-place={useHomePlace().kind}/>
+  const render = () => act(async () => main.render(<><HomeWorkspace account={state.account}/><HomePanel/><HomeChoice commitRef={{ current: null }}/><Place/></>))
+  state.save.mockClear()
+  localStorage.setItem(key('cloud://notes'), JSON.stringify({ owner: 'human', name: 'Work.dashboard.md' }))
+  try {
+    await render()
+    expect(el.querySelectorAll('[data-skeleton]')).toHaveLength(2)
+    expect(el.textContent).toContain('guide.homeWaiting')
+    expect(el.querySelector('[data-place="pending"]')).not.toBeNull()
+    expect(localStorage.getItem(key(null))).toBeNull()
+    expect(state.save).not.toHaveBeenCalled()
+    state.root = 'cloud://notes'
+    onlineVaultOpening = undefined
+    await render()
+    expect(el.textContent).toContain('Work.dashboard.md')
+    expect(state.save).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => main.unmount())
+    onlineVaultOpening = undefined
+    localStorage.removeItem(key(null))
+    localStorage.removeItem(key('cloud://notes'))
+    localStorage.removeItem('forsion.home.starter.' + JSON.stringify(state.account))
+    Object.assign(state, { root: 'first', connState: 'idle' })
+  }
+})
 
 it('keeps a native sidebar selection through folding, separate from the saved default and other vaults', async () => {
   Object.assign(state, { root: 'first', connState: 'idle', muse: false, detached: false })

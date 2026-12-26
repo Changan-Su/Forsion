@@ -84,7 +84,9 @@ try { persistedLang = localStorage.getItem('forsion_theme_lang') } catch { /* pr
 // 白屏且一个报错都没有(4b 实测)。
 // A disposable trial has only the private sample listener. Never bootstrap the installed plug-in inventory.
 if (!window.tangu?.sandbox?.self.deepTrial) void loadTanguEntry().then(async (activateTangu) => {
-  if (!isPreview) await startDesktopOnlineVault().catch((err) => recordError('init', err))
+  if (!isPreview) await new Promise<void>((ready) => {
+    void startDesktopOnlineVault(ready).catch((err) => recordError('init', err)).finally(ready)
+  })
   boot(activateTangu)
 }, (err) => {
   console.error('[tangu] Tangu UI failed to load:', err)

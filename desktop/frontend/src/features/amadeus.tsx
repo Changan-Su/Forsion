@@ -1,5 +1,6 @@
 import { FileText, BookOpen, Database, PenTool, LayoutDashboard, FileImage, FileVideo, Link2, Replace, Search, Hash, Waypoints, Library, LayoutGrid, Notebook } from 'lucide-react'
-import { inSingleColumnShell, registerView } from '@lcl/engine'
+import { inSingleColumnShell, registerView as registerEngineView, Skeleton, type ViewDefinition, type ViewProps } from '@lcl/engine'
+import { usePageStore } from '@amadeus/store/pageStore'
 import { useApp } from '../stores/appStore'
 import { translate } from '../i18n'
 import { AmadeusEditorView, AmadeusBacklinksView, NoteTabIcon } from '../amadeusViews'
@@ -19,6 +20,16 @@ import { VIEW_FILE_MATCH } from '../viewFileMatch'
 import { amadeusAvailable } from './runtime'
 import { installLeafPathFollow } from '../views/followPathGone'
 const app = () => useApp.getState()
+
+// Keep restored tabs in the layout without starting their file reads on the parked local vault.
+function registerOpeningView(def: ViewDefinition): void {
+  const View = def.factory
+  function VaultView(props: ViewProps) {
+    const opening = usePageStore((s) => s.onlineVaultOpening)
+    return opening ? <Skeleton variant={props.leaf.loc === 'main' ? 'document' : 'list'} /> : <View {...props} />
+  }
+  registerEngineView({ ...def, factory: (props) => <VaultView {...props} /> })
+}
 
 /** 右栏主视图规则(lcl rightRules.ts,2026-10-20):这些视图做主区前台时右栏该有的那组,不分 Space。
  *  笔记 = 今天笔记 Space 的右栏那四个;其余文件视图只带侧栏对话(大纲 / 反链 / 关系图对它们是空态),侧栏对话会引用当前这份文件。
@@ -41,6 +52,7 @@ export function registerAmadeusViews(): void {
   // Amadeus 依赖 electron 预载的 window.amadeus 文件系统桥;Tangu Web(无 host)下缺省 → 整个 Space 不注册,
   // 与 market/feedback 的 window.tangu?.X 门控同纪律。否则视图挂载即 deref undefined amadeus 崩溃。
   if (amadeusAvailable()) {
+    const registerView = usePageStore.getState().onlineVaultOpening ? registerOpeningView : registerEngineView
     // 树上改名 / 挪走 / 删除 → 工作区里攥着该路径的文件标签跟随或关掉(含没挂载的:折叠侧栏、单列后台、崩掉的视图)。
     installLeafPathFollow()
     // 笔记库/大纲已并入统一的 workspace/outline 视图(见上);Amadeus 专属侧视图保留。

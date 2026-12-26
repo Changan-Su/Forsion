@@ -12,7 +12,9 @@ import { setLocaleGlobal, translate } from '../i18n'
 import { installTanguSlice, useApp } from '../stores/appStore'
 import { TANGU_SLICE } from '../tangu/store/tanguSlice'
 import { backToChats, openAgentsSpace, trackChatActivations } from './agentProfileNav'
-import { WorkspaceView } from './WorkspaceView'
+import { OutlineView, WorkspaceView } from './WorkspaceView'
+import { usePageStore } from '../amadeus/store/pageStore'
+import * as notes from '../amadeusViews'
 import { showDetails } from '../stores/detailsSubject'
 import { registerOperationsViews } from '../features/operations'
 import { installArtificialViews } from '../builtins/artificial'
@@ -86,6 +88,33 @@ async function renderSidebar(phone = false, mode = 'orbits') {
     ? React.createElement(SingleColumnHost)
     : React.createElement(WorkspaceView, { leaf, params: leaf.params })))
 }
+
+it('keeps chat navigation available and waits for the online vault before mounting the tree or outline', async () => {
+  vi.stubGlobal('React', React)
+  vi.stubGlobal('amadeus', {})
+  const tree = vi.spyOn(notes, 'AmadeusPagesView').mockReturnValue(React.createElement('div', {}, 'Notes'))
+  const outline = vi.spyOn(notes, 'ScopedPageOutline').mockReturnValue(React.createElement('div', {}, 'Outline'))
+  usePageStore.setState({ onlineVaultOpening: new Promise<void>(() => {}), vaultLoading: true })
+  try {
+    await renderSidebar()
+    expect(find(entry)).toBeTruthy()
+    const leaf = { ...ws().leftLeaves[0], params: { mode: 'notes' } }
+    await act(async () => root.render(React.createElement(React.Fragment, {},
+      React.createElement(WorkspaceView, { leaf, params: leaf.params }),
+      React.createElement(OutlineView, { params: { sourcePath: 'Work.md' } }))))
+    expect(host.querySelectorAll('.sk-list')).toHaveLength(2)
+    expect(tree).not.toHaveBeenCalled()
+    expect(outline).not.toHaveBeenCalled()
+    await act(async () => usePageStore.setState({ onlineVaultOpening: undefined, vaultLoading: false, vaultRoot: 'cloud://notes' }))
+    expect(host.textContent).toContain('Notes')
+    expect(host.textContent).toContain('Outline')
+  } finally {
+    await act(async () => root.render(null))
+    tree.mockRestore()
+    outline.mockRestore()
+    usePageStore.setState({ onlineVaultOpening: undefined, vaultLoading: false, vaultRoot: null })
+  }
+})
 
 it('keeps all four creation targets and the saved agent value, with one separate Agents row', async () => {
   localStorage.setItem('forsion_orbits_filter', 'agent')

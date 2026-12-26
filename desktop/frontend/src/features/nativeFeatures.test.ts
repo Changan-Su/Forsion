@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import type { ViewDefinition, ViewProps } from '@lcl/engine'
+import { MAIN_SCOPE, pageStoreFor } from '@amadeus/store/pageStore'
 import { NATIVE_FEATURE_IDS, isNativeFeatureId, nativeFeatureEnabled, nativeFeatureSpaceIds, type NativeFeatureId } from '../../../shared/nativeFeatures'
 
 const state = vi.hoisted(() => ({
@@ -11,7 +14,7 @@ vi.mock('@lcl/engine', () => ({
   addCommand: vi.fn(),
   registerSpace: vi.fn(), unregisterSpace: vi.fn(), addRibbonIcon: vi.fn(), removeRibbonIcon: vi.fn(),
   setActiveSpace: vi.fn(), useSpaceStore: { getState: () => ({ spaces: [] }) }, useWorkspace: { getState: () => ({}) },
-  Skeleton: () => null,
+  Skeleton: ({ variant }: { variant: string }) => variant,
   // features/amadeus picks the whiteboard's right companions by shell form at registration; desktop is not single-column.
   inSingleColumnShell: () => false,
   // registerTanguViews registers the Summary right-panel view only outside the mobile shell.
@@ -20,13 +23,13 @@ vi.mock('@lcl/engine', () => ({
 vi.mock('../stores/appStore', () => ({ useApp: { getState: () => ({ tr: (key: string) => key }), subscribe: () => () => {} } }))
 vi.mock('../components/SpaceButton', () => ({ SpaceButton: () => null }))
 vi.mock('../views/DashboardCompactViews', () => ({ CalendarDashboardCard: () => null, TodoDashboardCard: () => null }))
-vi.mock('../views/ChatView', () => ({ ChatView: () => null }))
+vi.mock('../views/ChatView', () => ({ ChatView: () => 'Chat' }))
 vi.mock('../views/OrbitsView', () => ({ OrbitsView: () => null, AgentsSidebar: () => null, AutomationSidebar: () => null }))
 vi.mock('../views/SessionsView', () => ({ SessionsView: () => null }))
 vi.mock('../views/newChatComposer', () => ({ NewChatComposer: () => null, mountNewChatComposer: vi.fn(), sendFromNewChat: vi.fn(), startNewChatCall: vi.fn() }))
 vi.mock('../views/RightViews', () => ({ MemoryPanelView: () => null, SubchatsView: () => null, SessionFilesView: () => null, TocView: () => null }))
 vi.mock('../views/SpecialViews', () => ({ AgentsDetailSpecialView: () => null, WorkspaceDetailSpecialView: () => null, openSpecial: vi.fn() }))
-vi.mock('../amadeusViews', () => ({ AmadeusEditorView: () => null, AmadeusBacklinksView: () => null, NoteTabIcon: () => null }))
+vi.mock('../amadeusViews', () => ({ AmadeusEditorView: () => 'Notes', AmadeusBacklinksView: () => null, NoteTabIcon: () => null }))
 vi.mock('../views/AmadeusDbView', () => ({ AmadeusDbView: () => null }))
 vi.mock('../views/AmadeusDrawingView', () => ({ AmadeusDrawingView: () => null }))
 vi.mock('../views/DashboardView', () => ({ DashboardView: () => null }))
@@ -66,6 +69,29 @@ beforeEach(() => {
 })
 
 describe('native package contribution boundary', () => {
+  it('shows a skeleton for restored vault tabs while chat can render', () => {
+    state.profile.nativeFeatures = ['amadeus', 'tangu']
+    const render = (type: string) => renderToStaticMarkup((state.views.get(type) as ViewDefinition).factory({
+      leaf: { loc: 'main' }, params: {},
+    } as ViewProps))
+    const page = pageStoreFor(MAIN_SCOPE)
+    // Static rendering asks Zustand for the initial snapshot, before startup has selected a vault.
+    const snapshot = vi.spyOn(page, 'getInitialState').mockImplementation(page.getState)
+    page.setState({ onlineVaultOpening: new Promise<void>(() => {}) })
+    try {
+      register()
+      expect(render('chat')).toBe('Chat')
+      for (const type of ['amadeus-editor', 'amadeus-db', 'amadeus-drawing', 'dashboard', 'amadeus-plugin-file']) {
+        expect(render(type)).toBe('document')
+      }
+      page.setState({ onlineVaultOpening: undefined })
+      expect(render('amadeus-editor')).toBe('Notes')
+    } finally {
+      page.setState({ onlineVaultOpening: undefined })
+      snapshot.mockRestore()
+    }
+  })
+
   it('does not activate any business view from a full product profile or a plugin-data bridge alone', () => {
     register()
     expect([...state.views.keys()]).toEqual([])

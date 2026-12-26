@@ -4,7 +4,7 @@ import type { CloudLibraryState } from '../../../../web/src/amadeus/cloudScope'
 
 const test = vi.hoisted(() => ({
   kind: 'main',
-  state: { vaultRoot: null as string | null },
+  state: { vaultRoot: null as string | null, vaultLoading: false, onlineVaultOpening: undefined as Promise<void> | undefined },
   flush: vi.fn(async () => {}),
   toast: vi.fn(),
   localRestore: vi.fn(async () => {}),
@@ -24,7 +24,10 @@ vi.mock('./store/pageStore', () => ({
   flushAllScopes: test.flush,
   resetAllScopeDocs: vi.fn(),
   invalidateVaultRestore: vi.fn(),
-  usePageStore: { getState: () => ({ ...test.state, restoreVault: test.localRestore, mountVault: test.mount, refreshStructure: test.refresh }) },
+  usePageStore: {
+    getState: () => ({ ...test.state, restoreVault: test.localRestore, mountVault: test.mount, refreshStructure: test.refresh }),
+    setState: (patch: Partial<typeof test.state>) => Object.assign(test.state, patch),
+  },
 }))
 vi.mock('../../../../web/src/amadeus/cloudBridge', () => ({ createCloudAmadeusBridge: (config: unknown) => { test.createBridge(config); return test.bridge } }))
 
@@ -61,6 +64,10 @@ async function setup({
     onActiveVaultChanged: (cb: typeof changed) => { changed = cb; return () => {} },
     restoreVault: restoreLocal,
     listPages: vi.fn(async () => ['local.md']),
+    listVaults: vi.fn(async () => []),
+    listPlugins: vi.fn(async () => []),
+    writeTextFile: vi.fn(async () => {}),
+    vaultSyncActions: () => ({ download: true, create: true, unbind: true }),
     pluginFileExtensions,
     onPluginFileExtensionsChanged: (cb: typeof changeExts) => { changeExts = cb; return () => {} },
     switchLegacyMirror,
@@ -102,9 +109,151 @@ beforeEach(() => {
   vi.clearAllMocks()
   test.kind = 'main'
   test.state.vaultRoot = '/Notes'
-  test.bridge.restoreVault.mockResolvedValue({ root: 'cloud://v', pages: ['a.md'] })
+  test.state.vaultLoading = false
+  test.state.onlineVaultOpening = undefined
+  test.localRestore.mockReset().mockResolvedValue(undefined)
+  test.bridge.restoreVault.mockReset().mockResolvedValue({ root: 'cloud://v', pages: ['a.md'] })
 })
 afterEach(() => vi.unstubAllGlobals())
+
+describe('main window online startup', () => {
+  it.each(['owned', 'shared'])('renders before the %s library list and tree, then starts plugins on the mounted bridge', async (kind) => {
+    test.state.vaultRoot = null
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 }, received: [ref.vaultId] })
+    const render = vi.fn()
+    let list!: () => void
+    let tree!: () => void
+    rt.invoke.mockResolvedValueOnce({ ok: true, value: { mode: 'full' } }).mockImplementationOnce(() => new Promise(resolve => {
+      list = () => resolve({ status: 200, headers: {}, json: { libraries: kind === 'owned' ? [ownLibrary] : [] }, accountGeneration: 'host.1' })
+    }))
+    test.bridge.restoreVault.mockImplementationOnce(() => new Promise(resolve => {
+      tree = () => resolve({ root: 'cloud://v', pages: ['a.md'] })
+    }))
+    const starting = rt.startDesktopOnlineVault(render)
+    await vi.waitFor(() => expect(rt.invoke).toHaveBeenCalledTimes(2))
+    expect(render).toHaveBeenCalledOnce()
+    expect(test.state).toMatchObject({ vaultLoading: true, vaultRoot: null })
+    expect(test.state.onlineVaultOpening).toBeInstanceOf(Promise)
+    expect(document.body.inert).toBe(false)
+    expect(window.amadeus!.vaultSyncActions!().download).toBe(true)
+    const plugin = window.amadeus!.listPlugins().then(() => window.amadeus!.listPages())
+    const registry = window.amadeus!.listVaults!()
+    expect(() => window.amadeus!.listPages()).toThrow('vault-scope-changed')
+    expect(() => Object.getOwnPropertyDescriptor(window.amadeus, 'listPages')!.value()).toThrow('vault-scope-changed')
+    expect(() => window.amadeus!.writeTextFile('Work.md', '')).toThrow('vault-scope-changed')
+    expect(test.bridge.restoreVault).not.toHaveBeenCalled()
+    list()
+    await vi.waitFor(() => expect(test.bridge.restoreVault).toHaveBeenCalledOnce())
+    expect(test.state.vaultLoading).toBe(true)
+    expect(rt.restoreLocal).not.toHaveBeenCalled()
+    expect(test.localRestore).not.toHaveBeenCalled()
+    expect(rt.local.listVaults).not.toHaveBeenCalled()
+    expect(rt.local.listPlugins).not.toHaveBeenCalled()
+    expect(rt.local.listPages).not.toHaveBeenCalled()
+    expect(rt.local.writeTextFile).not.toHaveBeenCalled()
+    expect(rt.opened).not.toHaveBeenCalled()
+    expect(test.mount).not.toHaveBeenCalled()
+    tree()
+    await starting
+    await registry
+    expect(rt.local.listVaults).toHaveBeenCalledOnce()
+    await expect(plugin).resolves.toEqual(['a.md'])
+    expect(rt.invoke.mock.calls.filter(([, , path]) => path === '/amadeus/libraries')).toHaveLength(1)
+    expect(rt.invoke.mock.calls.filter(([, , path]) => path === '/amadeus/shared-with-me')).toHaveLength(kind === 'owned' ? 0 : 1)
+    expect(test.bridge.restoreVault).toHaveBeenCalledOnce()
+    expect(test.flush).toHaveBeenCalledExactlyOnceWith(true)
+    expect(rt.restoreLocal).toHaveBeenCalledExactlyOnceWith(true)
+    expect(rt.opened).toHaveBeenCalledExactlyOnceWith(ref, 3)
+    expect(rt.set).not.toHaveBeenCalled()
+    expect(test.mount).toHaveBeenCalledExactlyOnceWith({ root: 'cloud://v', pages: ['a.md'] }, 'cloud', ref)
+    expect(rt.local.listPlugins).toHaveBeenCalledOnce()
+    expect(test.mount).toHaveBeenCalledBefore(vi.mocked(rt.local.listPlugins))
+    expect(test.state.vaultLoading).toBe(false)
+    expect(test.state.onlineVaultOpening).toBeUndefined()
+    expect(render).toHaveBeenCalledOnce()
+  })
+
+  it('drains earlier writes before changing the bridge without waiting for plugin discovery', async () => {
+    test.state.vaultRoot = null
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 1 } })
+    const { getBridgeShell } = await import('./bridgeShell')
+    const shell = getBridgeShell(window)!
+    let finish!: () => void
+    const write = shell.runLocal(() => new Promise<void>(resolve => { finish = resolve }))
+    const starting = rt.startDesktopOnlineVault()
+    await vi.waitFor(() => expect(test.flush).toHaveBeenCalledOnce())
+    expect(document.body.inert).toBe(false)
+    const inventory = window.amadeus!.listPlugins()
+    expect(() => shell.runLocal(() => rt.local.writeTextFile('Work.md', ''))).toThrow('vault-scope-changed')
+    expect(rt.local.writeTextFile).not.toHaveBeenCalled()
+    expect(rt.opened).not.toHaveBeenCalled()
+    expect(test.mount).not.toHaveBeenCalled()
+    finish()
+    await Promise.all([starting, write, inventory])
+    expect(rt.opened).toHaveBeenCalledExactlyOnceWith(ref, 1)
+    expect(test.mount).toHaveBeenCalledBefore(vi.mocked(rt.local.listPlugins))
+  })
+
+  it('keeps plugins waiting for a newer local selection and discards the old tree', async () => {
+    test.state.vaultRoot = null
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 1 } })
+    let tree!: () => void
+    let attach!: () => void
+    test.bridge.restoreVault.mockImplementationOnce(() => new Promise(resolve => {
+      tree = () => resolve({ root: 'cloud://v', pages: ['a.md'] })
+    }))
+    test.localRestore.mockImplementationOnce(() => new Promise<void>(resolve => {
+      attach = () => { test.state.vaultRoot = '/Work'; resolve() }
+    }))
+    const starting = rt.startDesktopOnlineVault()
+    await vi.waitFor(() => expect(test.bridge.restoreVault).toHaveBeenCalledOnce())
+    rt.change(null)
+    tree()
+    await vi.waitFor(() => expect(test.localRestore).toHaveBeenCalledExactlyOnceWith({ attachOnly: true }))
+    const plugin = window.amadeus!.listPlugins().then(() => window.amadeus!.listPages())
+    expect(test.state.vaultLoading).toBe(true)
+    expect(rt.local.listPlugins).not.toHaveBeenCalled()
+    expect(rt.restoreLocal).not.toHaveBeenCalled()
+    attach()
+    await starting
+    await expect(plugin).resolves.toEqual(['local.md'])
+    expect(test.state.vaultRoot).toBe('/Work')
+    expect(test.state.onlineVaultOpening).toBeUndefined()
+    expect(rt.set).not.toHaveBeenCalled()
+    expect(test.mount).not.toHaveBeenCalled()
+    expect(test.toast).not.toHaveBeenCalled()
+  })
+
+  it.each(['list', 'tree'])('keeps the selected vault and the existing local fallback message on %s failure', async (stage) => {
+    test.state.vaultRoot = null
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 } })
+    if (stage === 'list') rt.invoke.mockResolvedValueOnce({ ok: true, value: { mode: 'full' } }).mockResolvedValueOnce({ status: 503 })
+    else test.bridge.restoreVault.mockRejectedValueOnce(new Error('offline'))
+    test.localRestore.mockImplementationOnce(async () => { test.state.vaultRoot = '/Work' })
+    const render = vi.fn()
+    await rt.startDesktopOnlineVault(render)
+    expect(render).toHaveBeenCalledOnce()
+    expect(test.mount).not.toHaveBeenCalled()
+    expect(rt.set).not.toHaveBeenCalled()
+    expect(rt.opened).toHaveBeenCalledExactlyOnceWith(null)
+    expect(test.localRestore).toHaveBeenCalledExactlyOnceWith({ attachOnly: false })
+    expect(test.toast).toHaveBeenCalledExactlyOnceWith('现在连不上蓬洲云，「Notes」打不开，先打开了这台的「Work」。')
+    expect(test.state.onlineVaultOpening).toBeUndefined()
+    expect(test.state.vaultLoading).toBe(false)
+    expect(await window.amadeus!.listPages()).toEqual(['local.md'])
+  })
+
+  it('does not start a background open or fetch a tree without a saved or migrated vault', async () => {
+    const rt = await setup()
+    const render = vi.fn()
+    await rt.startDesktopOnlineVault(render)
+    expect(render).not.toHaveBeenCalled()
+    expect(rt.invoke).toHaveBeenCalledExactlyOnceWith('vaultsync:get', undefined)
+    expect(test.bridge.restoreVault).not.toHaveBeenCalled()
+    expect(test.localRestore).not.toHaveBeenCalled()
+    expect(test.state.onlineVaultOpening).toBeUndefined()
+  })
+})
 
 describe('desktop online vault lifecycle', () => {
   it('registers no online capability or migration without the relay', async () => {

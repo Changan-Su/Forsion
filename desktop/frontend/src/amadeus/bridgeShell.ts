@@ -35,6 +35,7 @@ interface Subscription {
 interface BridgeShell {
   local: AmadeusApi
   replace(next: AmadeusApi): void
+  holdStartup(ready: Promise<void>): () => void
   hold(): () => void
   runLocal<T>(invoke: () => T): T
   /** Called when a vault switch starts to drain: end long work that must not carry over. Its promise is waited for. */
@@ -52,6 +53,8 @@ export function installBridgeShell(win: ShellWindow): boolean {
   let impl = local
   let gen = 0
   let held = false
+  let startup: { ready: Promise<void>; parked: boolean } | undefined
+  const blocked = () => held || (startup?.parked && impl === local)
   const listeners = new Set<Subscription>()
   const running = new Set<Promise<unknown>>()
   /** Ids of ctx.net.download calls in flight. They can take many minutes, so a vault switch ends them instead of waiting. */
@@ -62,7 +65,7 @@ export function installBridgeShell(win: ShellWindow): boolean {
     const generation = gen
     const subscribe = Reflect.get(impl, entry.key)
     entry.off = typeof subscribe === 'function' ? subscribe.call(impl, (...args: unknown[]) => {
-      if (!held && generation === gen && listeners.has(entry)) entry.callback(...args)
+      if (!blocked() && generation === gen && listeners.has(entry)) entry.callback(...args)
     }) : undefined
   }
   function subscribe(key: PropertyKey, callback: Subscription['callback']): () => void {
@@ -75,7 +78,7 @@ export function installBridgeShell(win: ShellWindow): boolean {
     }
   }
   function runLocal<T>(invoke: () => T): T {
-    if (held) throw new Error('vault-scope-changed')
+    if (blocked()) throw new Error('vault-scope-changed')
     const result = invoke()
     if (result && typeof (result as { then?: unknown }).then === 'function') {
       const promise = Promise.resolve(result)
@@ -95,6 +98,11 @@ export function installBridgeShell(win: ShellWindow): boolean {
     if (typeof original !== 'function') return original
     const generation = gen
     return (...args: unknown[]) => {
+      // Plugin setup can read the vault synchronously. Wait outside the set of calls a switch drains.
+      if (startup && (key === 'listPlugins' || key === 'listVaults')) {
+        return startup.ready.then(() => runLocal(() => Reflect.apply(original, bridge, args)))
+      }
+      if (startup && key === 'vaultSyncActions') return Reflect.apply(original, bridge, args)
       // A callback captured before a switch cannot deliver old relative paths to the next vault.
       if (held || (!localOnly.has(key) && generation !== gen)) throw new Error('vault-scope-changed')
       // Plugin installation is app-scoped. An online request cannot move a folder from the parked local vault.
@@ -118,6 +126,7 @@ export function installBridgeShell(win: ShellWindow): boolean {
     ownKeys: () => [...new Set([...Reflect.ownKeys(impl), ...Reflect.ownKeys(local).filter((key) => localOnly.has(key) || subscriptions.has(key))])],
     getOwnPropertyDescriptor: (_t, key) => {
       const d = Reflect.getOwnPropertyDescriptor(owner(key), key) ?? (subscriptions.has(key) ? Reflect.getOwnPropertyDescriptor(local, key) : undefined)
+      if (startup && d && typeof d.value === 'function') return { ...d, value: value(key), configurable: true }
       return d ? { ...d, configurable: true } : undefined
     },
     set: (_t, key, next) => Reflect.set(owner(key), key, next),
@@ -135,6 +144,14 @@ export function installBridgeShell(win: ShellWindow): boolean {
       for (const entry of listeners) entry.off?.()
       impl = next
       for (const entry of listeners) bind(entry)
+    },
+    holdStartup(ready) {
+      const opening = { ready, parked: true }
+      startup = opening
+      const clear = () => { startup = undefined }
+      void ready.then(clear, clear)
+      // A local fallback needs the bridge before its mount is complete. Plugins still wait for ready.
+      return () => { opening.parked = false }
     },
     hold() {
       held = true

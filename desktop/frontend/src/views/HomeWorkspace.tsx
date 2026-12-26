@@ -359,10 +359,11 @@ const same = (a: Destination | null, b: Destination | null) => !!a?.vault === !!
 
 function useHomeScope(account: string) {
   const vault = usePageStore(s => s.vaultRoot)
+  const opening = usePageStore(s => s.onlineVaultOpening)
   const identity = usePageStore(vaultScopeKey)
   const { scope, pref } = homeScopeKeys(account, vault, identity)
   useEffect(() => { if (getView('amadeus-editor')) ensureAmadeusReady() }, [])
-  return { scope, pref, identity }
+  return { scope, pref, identity, opening }
 }
 
 async function starterDashboard(account: string, template: Starter, title: string, muse: boolean, valid: () => boolean) {
@@ -424,12 +425,12 @@ export function HomeChoice({ commitRef }: { commitRef: React.MutableRefObject<((
   const { t } = useI18n()
   const account = useApp(s => s.authInfo?.accountId)
   const ready = useApp(s => s.authInfo !== null)
-  const { scope, pref } = useHomeScope(account ?? '')
+  const { scope, pref, opening } = useHomeScope(account ?? '')
   const { saved, muse } = useDestination(scope, pref)
   const raw = useSyncExternalStore(subscribeDefault, () => preference(pref))
   const claimed = useHomepageClaimed()
   const connection = useHomeConnection()
-  const canPick = ready && !claimed && connection === 'ok' && raw !== undefined
+  const canPick = !opening && ready && !claimed && connection === 'ok' && raw !== undefined
   const [choice, setChoice] = useState<{ scope: string; pref: string; raw: string | null; value: Starter }>()
   const selected = choice?.scope === scope && choice.pref === pref && choice.raw === raw ? choice.value : undefined
   // Do not retarget a draft to another account, vault or newly saved preference.
@@ -461,6 +462,7 @@ export function HomeChoice({ commitRef }: { commitRef: React.MutableRefObject<((
 /** children = the Home plugin's own page, drawn only while that plugin has taken Home over. */
 export function HomeWorkspace({ account, children }: { account: string; children?: ReactNode }) {
   const context = useHomeScope(account)
+  if (context.opening) return <HomeSkeleton/>
   return <Workspace key={context.scope} {...context} account={account}>{children}</Workspace>
 }
 
@@ -560,6 +562,7 @@ function Workspace({ children, pref, account, scope }: { children?: ReactNode; p
 export function HomePanel() {
   const account = useApp(s => s.authInfo?.accountId)
   const context = useHomeScope(account ?? '')
+  if (context.opening) return <Skeleton variant="list" />
   return <Panel key={context.scope} {...context} account={account}/>
 }
 

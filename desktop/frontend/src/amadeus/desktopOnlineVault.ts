@@ -146,7 +146,8 @@ async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; ve
   const local = shell.local
   const candidate = await prepare(ref)
   const previous = current
-  const unlock = holdInteraction()
+  const startup = main() && opts.version !== undefined
+  const unlock = startup ? undefined : holdInteraction()
   let release: (() => void) | undefined
   let replaced = false
   let registered = false
@@ -155,6 +156,11 @@ async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; ve
     release = shell.hold()
     await shell.drain()
     if (opts.isLatest?.() === false) throw new Error('vault-scope-changed')
+    // Restoring the parked root can create a default vault. Wait for a verified online tree first.
+    if (startup) {
+      await local.restoreVault(true).catch(() => null)
+      if (opts.isLatest?.() === false) throw new Error('vault-scope-changed')
+    }
     const mount = await local.onlineLandingMounted?.(ref)
     if (mount?.state === 'waiting') {
       if (!local.onlineLandingWait) throw new Error('vault-scope-changed')
@@ -192,7 +198,7 @@ async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; ve
     throw error
   } finally {
     release?.()
-    unlock()
+    unlock?.()
   }
 }
 
@@ -301,12 +307,13 @@ export function restoreDesktopOnlineAfterAccountChange({ expected, saved }: { ex
   })
 }
 
-/** Called before plug-in activation and workspace rendering in every desktop window. */
-export async function startDesktopOnlineVault(): Promise<void> {
+/** The main window may render at onOpening. The returned promise still waits for the vault. */
+export async function startDesktopOnlineVault(onOpening?: () => void): Promise<void> {
   const shell = getBridgeShell(window)
   if (installed || !shell?.local.activeVaultGet) return
   installed = true
   const local = shell.local
+  let releaseStartup: (() => void) | undefined
   local.onPluginFileExtensionsChanged?.((extensions) => {
     pluginExtensionsVersion++
     pluginExtensions = extensions
@@ -346,6 +353,10 @@ export async function startDesktopOnlineVault(): Promise<void> {
       if (generation !== changeGeneration) return
       if (!ref) {
         if (current) await installLocal((api) => api.restoreVault(true), 'strict', legacyMirrorRoot)
+        else if (releaseStartup) {
+          releaseStartup()
+          await store().restoreVault({ attachOnly: true })
+        }
       } else if (capable && !sameOnlineLibrary(current?.ref, ref)) {
         const status = await vaultSync.get()
         if (!status.ok || status.value?.mode !== 'full' || generation !== changeGeneration) return
@@ -380,7 +391,7 @@ export async function startDesktopOnlineVault(): Promise<void> {
     }
 
   }
-  await enqueue(async () => {
+  const restore = enqueue(async () => {
     let waitedForSeal = false
     for (;;) {
       const generation = changeGeneration
@@ -402,8 +413,15 @@ export async function startDesktopOnlineVault(): Promise<void> {
             }
           }
           if (requested && (!main() || version !== undefined)) {
-            if (main()) await local.restoreVault(true).catch(() => null)
-            if (await installOnline(requested, { version, isLatest: () => generation === changeGeneration }) === 'mounted') return
+            if (main() && !releaseStartup) {
+              releaseStartup = shell.holdStartup(ready)
+              usePageStore.setState({ onlineVaultOpening: ready, vaultLoading: true })
+              onOpening?.()
+            }
+            if (await installOnline(requested, { version, isLatest: () => generation === changeGeneration }) === 'mounted') {
+              releaseStartup?.()
+              return
+            }
             waitedForSeal = true
             continue
           }
@@ -411,10 +429,24 @@ export async function startDesktopOnlineVault(): Promise<void> {
       } catch { /* The config or online vault could not be read. Local restore owns its strict fallback. */ }
       if (main()) await local.onlineOpened?.(null).catch(() => {})
       if (generation === changeGeneration && (requested || fallbackName || waitedForSeal)) {
+        releaseStartup?.()
         await store().restoreVault({ attachOnly: !main() })
         if (requested || fallbackName) fallbackToast(fallbackName ?? displayRef(requested!), store().vaultRoot, !!fallbackName)
       }
       return
     }
   })
+  const ready: Promise<void> = restore.finally(async () => {
+    if (!releaseStartup) return
+    // A newer selection may already be queued behind this restore. Keep consumers waiting for its mount.
+    let last
+    do {
+      last = queue
+      await last
+    } while (last !== queue)
+    releaseStartup()
+    releaseStartup = undefined
+    usePageStore.setState({ onlineVaultOpening: undefined, vaultLoading: false })
+  })
+  return ready
 }

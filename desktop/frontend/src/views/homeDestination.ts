@@ -103,8 +103,9 @@ const isDesktopHome = (): boolean => !!(window.tangu?.backendStatus && window.ta
 export function useHomePlace(): HomePlace {
   const { account, known } = useHomeAccount()
   const vault = usePageStore(s => s.vaultRoot)
+  const opening = usePageStore(s => s.onlineVaultOpening)
   const identity = usePageStore(vaultScopeKey)
   const { scope, pref } = homeScopeKeys(account, vault, identity)
   const d = useDestination(scope, pref)
-  return homePlaceOf(isDesktopHome(), d, known)
+  return opening ? { kind: 'pending' } : homePlaceOf(isDesktopHome(), d, known)
 }

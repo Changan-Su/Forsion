@@ -44,6 +44,59 @@ afterEach(() => {
 })
 
 describe('pageStore.switchVaultSide 写入泄漏防线', () => {
+  it('shares startup with old and new panes, then rechecks the mounted side before switching', async () => {
+    const { usePageStore: store, pageStoreFor } = await freshStore()
+    const before = pageStoreFor('before')
+    let finish!: () => void
+    const onlineVaultOpening = new Promise<void>(resolve => { finish = resolve })
+    store.setState({ onlineVaultOpening, vaultLoading: true })
+    const after = pageStoreFor('after')
+    for (const pane of [before, after]) {
+      expect(pane.getState().onlineVaultOpening).toBe(onlineVaultOpening)
+      expect(pane.getState().vaultLoading).toBe(true)
+    }
+    const request = after.getState().switchVaultSide('cloud')
+    expect(switchSide).not.toHaveBeenCalled()
+    store.setState({ vaultRoot: 'cloud://notes', vaultSide: 'cloud', pages: ['Work.md'] })
+    store.setState({ onlineVaultOpening: undefined, vaultLoading: false })
+    finish()
+    await request
+    for (const pane of [before, after]) {
+      expect(pane.getState().onlineVaultOpening).toBeUndefined()
+      expect(pane.getState().vaultLoading).toBe(false)
+      expect(pane.getState().pages).toEqual(['Work.md'])
+    }
+    expect(switchSide).not.toHaveBeenCalled()
+    expect(savePage).not.toHaveBeenCalled()
+    before.setState({ vaultLoading: true, pages: [] })
+    expect(after.getState().vaultLoading).toBe(false)
+  })
+
+  it('waits for a local fallback before opening or creating a vault and skips a redundant switch', async () => {
+    const { usePageStore: store } = await freshStore()
+    const open = vi.fn(async () => null)
+    const create = vi.fn(async () => null)
+    const select = vi.fn(async () => null)
+    const get = vi.fn(async () => ({ side: 'local' }))
+    Object.assign(window.amadeus!, { openVault: open, createVault: create, switchVault: select })
+    Object.assign(window.amadeusSync!, { get })
+    let finish!: () => void
+    store.setState({ onlineVaultOpening: new Promise<void>(resolve => { finish = resolve }) })
+    const s = store.getState()
+    const flush = vi.spyOn(s, 'flushSave')
+    const requests = [s.openVault(), s.createLocalVault('Work'), s.switchLocalVault('/Notes'), s.initVaultSide()]
+    const beforeFallback = [get.mock.calls.length, flush.mock.calls.length]
+    store.setState({ onlineVaultOpening: undefined, vaultRoot: '/Notes' })
+    finish()
+    await Promise.all(requests)
+    expect(beforeFallback).toEqual([0, 0])
+    expect(get).toHaveBeenCalledOnce()
+    expect(open).toHaveBeenCalledOnce()
+    expect(create).toHaveBeenCalledExactlyOnceWith('Work')
+    expect(select).not.toHaveBeenCalled()
+    expect(savePage).not.toHaveBeenCalled()
+  })
+
   it('a failed embedded database save cancels the root switch', async () => {
     const { usePageStore: store } = await freshStore()
     const { useDbStore } = await import('./dbStore')

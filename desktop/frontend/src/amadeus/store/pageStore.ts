@@ -287,6 +287,8 @@ interface PageState {
   error: string | null
   /** 启动恢复 Vault 在途(云端首开 GET /vaults+/tree):侧栏树据此显示骨架屏,别把加载态当「未开 Vault」空态。 */
   vaultLoading: boolean
+  /** The main window can render before the online bridge or its local fallback is ready. */
+  onlineVaultOpening?: Promise<void>
   /** 上一次 restoreVault 抛错了(云端冷启动断网:GET /vaults 或 /tree 失败)、没装上库。ensureAmadeusReady 据此在
    *  联网 / 再进笔记时重试;返回 null(本地没选过库)不算失败。 */
   vaultRestoreFailed: boolean
@@ -762,6 +764,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
     mountVault: mountSwitched,
     async openVault() {
       try {
+        if (get().onlineVaultOpening) await get().onlineVaultOpening
         if (get().onlineVault) {
           const { switchFromOnline } = await import('../desktopOnlineVault')
           await switchFromOnline((local) => local.openVault())
@@ -776,6 +779,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
     },
 
     async switchLocalVault(root) {
+      if (get().onlineVaultOpening) await get().onlineVaultOpening
       if (get().onlineVault) {
         const { switchFromOnline } = await import('../desktopOnlineVault')
         await switchFromOnline((local) => local.switchVault!(root))
@@ -786,6 +790,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
     },
 
     async createLocalVault(name) {
+      if (get().onlineVaultOpening) await get().onlineVaultOpening
       if (get().onlineVault) {
         const { switchFromOnline } = await import('../desktopOnlineVault')
         await switchFromOnline((local) => local.createVault!(name))
@@ -856,11 +861,12 @@ function makePageStore(opts: PageStoreOptions = {}) {
           vaultRestoreError: failed && code?.startsWith('amadeus-config-') ? code : null,
         })
       } finally {
-        set({ vaultLoading: false })
+        if (!get().onlineVaultOpening) set({ vaultLoading: false })
       }
     },
 
     async switchVaultSide(side, opts) {
+      if (get().onlineVaultOpening) await get().onlineVaultOpening
       const api = window.amadeusSync
       if (side === 'cloud' && opts?.legacyMirror) {
         try {
@@ -889,6 +895,8 @@ function makePageStore(opts: PageStoreOptions = {}) {
     },
 
     async initVaultSide() {
+      // An attach-only restore has already set the root and calls back here before it can finish.
+      if (get().onlineVaultOpening && !get().vaultRoot) await get().onlineVaultOpening
       const api = window.amadeusSync
       if (!api?.get || get().onlineVault) return
       try {
@@ -2103,10 +2111,16 @@ export function setActivePageScope(id: string): void {
 // **仓库级**(vault 根、页面/文件/文件夹清单、页面图标)全局只有一份真相,必须在面板间镜像:
 // 新面板的 store 生下来是空的,不同步的话它里面的 [[ 补全没有候选、双链全判成未解析(红链)。
 // vaultRestoreFailed 也是仓库级:restoreVault 写进当时的活动面板,ensureAmadeusReady 的重试读的是重试那刻的活动面板(11-09 台架实测两者不同)。
-const VAULT_KEYS = ['vaultRoot', 'vaultSide', 'vaultSurface', 'onlineVault', 'pages', 'folders', 'files', 'filesPendingFor', 'icons', 'vaultRestoreFailed', 'vaultRestoreError'] as const
+const VAULT_KEYS = ['vaultRoot', 'vaultSide', 'vaultSurface', 'onlineVault', 'onlineVaultOpening', 'pages', 'folders', 'files', 'filesPendingFor', 'icons', 'vaultRestoreFailed', 'vaultRestoreError'] as const
 type VaultSlice = Pick<PageState, (typeof VAULT_KEYS)[number]>
-const vaultSlice = (s: PageState): VaultSlice =>
-  ({ vaultRoot: s.vaultRoot, vaultSide: s.vaultSide, vaultSurface: s.vaultSurface, onlineVault: s.onlineVault, pages: s.pages, folders: s.folders, files: s.files, filesPendingFor: s.filesPendingFor, icons: s.icons, vaultRestoreFailed: s.vaultRestoreFailed, vaultRestoreError: s.vaultRestoreError })
+const vaultSlice = (s: PageState, prev?: PageState): VaultSlice & { vaultLoading?: boolean } => ({
+  vaultRoot: s.vaultRoot, vaultSide: s.vaultSide, vaultSurface: s.vaultSurface, onlineVault: s.onlineVault,
+  onlineVaultOpening: s.onlineVaultOpening,
+  // Only the initial online open owns the loading flag across all panes.
+  ...(s.onlineVaultOpening !== prev?.onlineVaultOpening && { vaultLoading: !!s.onlineVaultOpening }),
+  pages: s.pages, folders: s.folders, files: s.files, filesPendingFor: s.filesPendingFor, icons: s.icons,
+  vaultRestoreFailed: s.vaultRestoreFailed, vaultRestoreError: s.vaultRestoreError,
+})
 
 /**
  * 换库(切本地/云端、换根)、改名、移动前:**所有面板**的待存内容先在旧根 / 旧路径落盘。
@@ -2377,10 +2391,10 @@ function liveVaultRoot(): string | null {
 }
 
 let mirroring = false // 防镜像回弹成无限循环
-function mirrorVault(src: PageStoreApi): void {
+function mirrorVault(src: PageStoreApi, prev: PageState): void {
   if (mirroring) return
   mirroring = true
-  const patch = vaultSlice(src.getState())
+  const patch = vaultSlice(src.getState(), prev)
   for (const other of stores.values()) if (other !== src) other.setState(patch)
   mirroring = false
 }
@@ -2402,7 +2416,7 @@ export function pageStoreFor(scope: string, opts?: PageStoreOptions): PageStoreA
   const seed = stores.values().next().value // 任取一个已有的:仓库级字段在它们之间恒等
   if (seed) s.setState(vaultSlice(seed.getState()))
   stores.set(scope, s)
-  s.subscribe((n, p) => { if (VAULT_KEYS.some((k) => n[k] !== p[k])) mirrorVault(s!) })
+  s.subscribe((n, p) => { if (VAULT_KEYS.some((k) => n[k] !== p[k])) mirrorVault(s!, p) })
   return s
 }
 /** 这个作用域(面板 leaf)在本窗是否还在(建过店、还没回收)。草稿分槽认领孤槽用:leaf 还开着 = 那一格有主(G1-02 返修)。 */

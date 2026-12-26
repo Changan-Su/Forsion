@@ -215,7 +215,8 @@ export function ensureAmadeusReady(opts?: { attachOnly?: boolean }): void {
   amadeusBooted = true
   installAmadeusPlugins()
   attachToActiveVault = opts?.attachOnly === true
-  if (usePageStore.getState().vaultRoot == null) trackRestore(usePageStore.getState().restoreVault(opts))
+  const state = usePageStore.getState()
+  if (state.vaultRoot == null) trackRestore(state.onlineVaultOpening ?? state.restoreVault(opts))
   // 云端冷启动断网(GET /vaults、/tree 失败)时库没装上:网络回来自己重开,不用重启 app。
   // 不只靠 online —— 「请求失败但系统仍算在线」时它不会来,所以再进笔记(任一处调 ensureAmadeusReady)、
   // 回到前台也各重试一次。只在上一次 restoreVault 抛错、且至今没有库时才动,装上了的库绝不重开(会顶掉正在看的笔记)。
