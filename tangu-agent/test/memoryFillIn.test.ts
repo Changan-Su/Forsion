@@ -401,8 +401,9 @@ describe('④ 起标题:只看用户发的话', () => {
 
 describe('⑤ Codex 评审后补的钉子', () => {
   it('轮的先后按时刻比,不按字符串:PostgreSQL 给的 Date 跨了星期也排得对;同一秒按第一条事件', () => {
-    const thu = { id: 'R1', created_at: new Date('2026-12-03T23:59:59Z'), first_ev: 1 };
-    const fri = { id: 'R2', created_at: new Date('2026-12-04T00:00:01Z'), first_ev: 2 };
+    // 按本地时间造:String(Date) 输出的是本地时区的星期,写死 UTC 时刻的话换个时区这两个时刻就落在同一天
+    const thu = { id: 'R1', created_at: new Date(2026, 11, 3, 23, 59, 59), first_ev: 1 };
+    const fri = { id: 'R2', created_at: new Date(2026, 11, 4, 0, 0, 1), first_ev: 2 };
     expect(String(fri.created_at) < String(thu.created_at)).toBe(true); // 字符串比会把周五排到周四前面
     expect([fri, thu].sort(byRunOrder).map((r) => r.id)).toEqual(['R1', 'R2']);
     const a = { id: 'Rb', created_at: '2026-12-04 10:00:00', first_ev: 5 };
