@@ -14,13 +14,15 @@ import { parseFmObject, setFmExtraOnSource } from '@amadeus-shared/db/pageFrontm
 import { extractFrontmatterExtra } from '@amadeus-shared/compiler/split'
 import { renameDbMetadata } from '@amadeus-shared/db/renameMetadata'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
-import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
+import { dbRenameBareNames, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
+import { rewriteCloudDbPage } from '../../../web/src/amadeus/cloudDbRename'
 import type { DbFile } from '@amadeus-shared/db/schema'
-import type { AmadeusApi, DbReadResult, LinkMeta, PageProps, TextWriteResult, VaultInfo } from '@amadeus-shared/ipc'
+import type { AmadeusApi, DbReadResult, DbWriteCasOptions, DbWriteCasResult, LinkMeta, PageProps, TextWriteResult, VaultInfo } from '@amadeus-shared/ipc'
 import { VaultManager } from './vaultManager'
 import { VaultIndex } from './vaultIndex'
 import { installLocalAssetUrls } from './localAssets'
-import { createStructureQueue, propagateNoteRenames, queueStructureOps } from '@amadeus-shared/propagateNoteRenames'
+import { createStructureQueue, propagateNoteRenames, queueStructureOps, rewriteExistingFiles, type RenamePropagationIO } from '@amadeus-shared/propagateNoteRenames'
+import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { attachmentRenamePath } from '@amadeus-shared/attachmentRenamePath'
 import { checkStrictTextWrite, textFingerprint } from '@amadeus-shared/writeConflict'
 import { toastRenameRewriteFailed } from '@/amadeus/lib/renameLinksToast'
@@ -30,6 +32,13 @@ import '@/amadeus/lib/bridgeMessages' // amxbridge.* 文案与 web 桥共用一�
 // Switching from cloud back to local can create a second bridge over the same directory.
 const localStructureQueue = createStructureQueue()
 const pathChains = new Map<string, Promise<unknown>>()
+
+// 同源窗口共享本地库。先锁目录结构，再锁文件，避免比对后父目录被移走、写入又把它建回来。
+function withStructureLock<T>(mode: LockMode, run: () => Promise<T>): Promise<T> {
+  if (globalThis.navigator?.locks) return navigator.locks.request('forsion-mobile-vault-structure', { mode }, run)
+  return localStructureQueue(run)
+}
+
 const ROOT = '/vault' // 虚拟绝对根;实际落 Capacitor Data/vault/
 const LAST_PAGE_KEY = 'amadeus_last_page'
 const nowIso = (): string => new Date().toISOString()
@@ -57,13 +66,12 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     await index.build()
     built = true
   }
-  // ---- 同一路径的文本写串行化 + 比对交换写(评审 G2-04 复核 P0)----
-  // 改名重写原先「读盘比对 → 写」之间隔着 await,编辑器恰在其间存盘 → 新正文被旧快照整篇盖掉、还报成功;
-  // writeTextFile 也不认 base。单进程够用:按路径的 promise 链;编辑器保存(writeTextFile / savePage / 外科写 fm)
-  // 与链接重写都经过它,锁内 读 → 比对 → 写(契约同桌面 / web:盘上不是基线 → 不写,交回 { ok:false, current })。
-  // 不可重入:只包最底层那段读改写,锁里别再调会拿锁的东西。
+  // 路径锁不可重入。文本、字节和专用写入口必须共用同一个键，读盘比对后一直持有到写完。
   const withPathLock = <T>(p: string, fn: () => Promise<T>): Promise<T> => {
-    const key = p.replace(/\\/g, '/')
+    const key = path.resolve(ROOT, p.replace(/\\/g, '/'))
+    if (globalThis.navigator?.locks && (/\.db$/i.test(key) || isDrawingPath(key))) {
+      return navigator.locks.request(`forsion-mobile-vault-path:${key}`, fn)
+    }
     const prev = pathChains.get(key) ?? Promise.resolve()
     const run = prev.then(fn, fn)
     const tail = run.catch(() => {})
@@ -71,6 +79,53 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     void tail.then(() => { if (pathChains.get(key) === tail) pathChains.delete(key) })
     return run
   }
+  const withStablePath = <T>(p: string, fn: () => Promise<T>): Promise<T> =>
+    withStructureLock('shared', () => withPathLock(p, async () => {
+      await ensureVault()
+      return fn()
+    }))
+
+  // pathExists 也会吞掉权限等错误。只有 statEntry 确认不存在，才允许按新文件处理。
+  const readExistingText = async (p: string): Promise<string | null> => {
+    const abs = vault.absPath(p)
+    try { return await vault.readTextAbs(abs) }
+    catch (error) {
+      if (await vault.statEntry(p) === null) return null
+      throw error
+    }
+  }
+
+  const writeDb = (p: string, data: DbFile, cas?: DbWriteCasOptions & { version: string }): Promise<DbWriteCasResult> =>
+    withStablePath(p, async (): Promise<DbWriteCasResult> => {
+      const parsed = dbFileSchema.parse(data)
+      const table = cas?.table
+      let raw: string | null
+      try { raw = await readExistingText(p) }
+      catch (error) {
+        if (table) return { ok: false, version: '', table: 'unreadable' }
+        throw error
+      }
+      const version = raw === null ? '' : textFingerprint(raw)
+      const current = raw === null ? null : parseDb(raw)
+      if (current && !current.ok) {
+        if (table) return { ok: false, version, table: 'unreadable' }
+        if (cas) return { ok: false, version }
+        throw new Error(current.error)
+      }
+      const id = current?.data.tableId
+      if (table) {
+        if (!current) return { ok: false, version, table: 'missing' }
+        if (parsed.tableId !== table || (id !== table && !(id === undefined && cas?.claim === true))) {
+          return { ok: false, version, table: 'mismatch' }
+        }
+      }
+      if (cas && cas.version !== version) return { ok: false, version }
+      if (parsed.tableId === undefined && id !== undefined) parsed.tableId = id
+      const text = serializeDb(parsed)
+      await vault.writeTextFile(p, text)
+      return { ok: true, version: textFingerprint(text) }
+    })
+
   /** base 缺省 = 老语义(无条件写,返回 void,可新建)。带 base 而文件已不在 → 不写、{ ok:false, current:null }(同桌面,
    *  Codex 复核 inst P0-2:base 是读到过的那版,没了 = 写发出后被删 / 挪走,照写就重建幽灵文件);existingOnly(改名重写专用)
    *  → 'gone'。 */
@@ -103,23 +158,19 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
   // 本地库没有 watcher:改写过的笔记由这里通知开着它们的编辑器回灌(onExternalChange 原本是空实现)。
   // 没能改写的 → 提示,绝不静默吞。
   const extCbs = new Set<(p: string) => void>()
+  const rewriteIO: RenamePropagationIO = {
+    exists: (f) => vault.pathExists(f),
+    read: async (p) => ((await vault.pathExists(p)) ? vault.readTextAbs(vault.absPath(p)) : null),
+    write: async (p, text, base) => {
+      const r = await writeText(p, text, { base, existingOnly: true })
+      if (r && r !== 'gone' && r.ok) await index.update(p)
+      return r
+    },
+  }
   // 同一趟里重算正文的图片 / 附件相对引用(assets.rebaseFileRefs)。folder = 挪 / 改名文件夹时的 [旧, 新];空文件夹不扫。
   const propagateRenames = async (pairs: Record<string, string>, pagesBefore: string[], moved?: readonly [string, string], filesBefore?: string[]): Promise<void> => {
     const folder = moved && (await vault.listChildren(moved[1])).length ? moved : undefined
-    const res = await propagateNoteRenames(
-      {
-        exists: (f) => vault.pathExists(f),
-        read: async (p) => ((await vault.pathExists(p)) ? vault.readTextAbs(vault.absPath(p)) : null),
-        write: async (p, text, base) => {
-          const r = await writeText(p, text, { base, existingOnly: true })
-          if (r && r !== 'gone' && r.ok) await index.update(p)
-          return r
-        },
-      },
-      pairs,
-      pagesBefore,
-      { folder, filesBefore },
-    )
+    const res = await propagateNoteRenames(rewriteIO, pairs, pagesBefore, { folder, filesBefore })
     for (const p of res.rewritten) for (const cb of [...extCbs]) { try { cb(p) } catch { /* 单回调失败不断链 */ } }
     toastRenameRewriteFailed(res.failed.map((f) => f.path))
   }
@@ -137,6 +188,8 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     return { root: ROOT, pages, folders: await vault.listFolders(), lastPage: lp && pages.includes(lp) ? lp : undefined }
   }
 
+  const loadExistingPage = (p: string) => loadPage(vault.pageIO(p), p, nowIso(), { createIfMissing: false })
+
   // 结构操作(改名 / 移动 / 删除 / 回收站)连同其链接重写走库级有序队列(G2-04 复核 P1,见 queueStructureOps)。
   return queueStructureOps<AmadeusApi>({
     openVault: async () => { await ensureVault(); return vaultInfo() },
@@ -147,8 +200,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     listFolders: async () => { await ensureVault(); return vault.listFolders() },
 
     loadPage: async (pagePath) => {
-      await ensureVault()
-      const page = await loadPage(vault.pageIO(pagePath), pagePath, nowIso())
+      const page = await withStablePath(pagePath, () => loadExistingPage(pagePath))
       rememberPage(pagePath)
       return page
     },
@@ -180,7 +232,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       if (base.toLowerCase().endsWith('.md')) base = base.slice(0, -3)
       const newPath = dir === '.' ? `${base}.md` : `${dir}/${base}.md`
       if (newPath === oldPath) {
-        return { newPath: oldPath, page: await loadPage(vault.pageIO(oldPath), oldPath, nowIso()) }
+        return { newPath: oldPath, page: await loadExistingPage(oldPath) }
       }
       if (await vault.pathExists(newPath)) throw new Error(translate('amxbridge.pageExists'))
       const pagesBefore = await vault.listPages() // 引用重写要的「操作前」快照,须在移动前取
@@ -189,12 +241,11 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       await index.rename(oldPath, newPath)
       rememberPage(newPath)
       await propagateRenames({ [oldPath]: newPath }, pagesBefore) // 先重写再 loadPage:自链接也进返回值(桌面同序)
-      const page = await loadPage(vault.pageIO(newPath), newPath, nowIso())
+      const page = await loadExistingPage(newPath)
       return { newPath, page }
     },
     reconcilePage: async (pagePath) => {
-      await ensureVault()
-      const page = await loadPage(vault.pageIO(pagePath), pagePath, nowIso())
+      const page = await withStablePath(pagePath, () => loadExistingPage(pagePath))
       await index.update(pagePath)
       return page
     },
@@ -302,16 +353,13 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       const root = vault.getRoot()
       if (!abs || !root) return { status: 'missing' }
       const rel = path.relative(root, abs)
-      let text: string
-      try { text = await vault.readTextAbs(abs) } catch { return { status: 'missing' } }
+      const text = await readExistingText(rel)
+      if (text === null) return { status: 'missing' }
       const r = parseDb(text)
-      return r.ok ? { status: 'ok', path: rel, data: r.data } : { status: 'corrupt', path: rel, message: r.error }
+      return r.ok ? { status: 'ok', path: rel, data: r.data, version: textFingerprint(text) } : { status: 'corrupt', path: rel, message: r.error }
     },
-    writeDatabase: async (dbPath, data: DbFile) => {
-      await ensureVault()
-      const parsed = dbFileSchema.parse(data)
-      await vault.writeTextFile(dbPath, serializeDb(parsed))
-    },
+    writeDatabase: async (dbPath, data) => { await writeDb(dbPath, data) },
+    writeDatabaseCas: (dbPath, data, version, opts) => writeDb(dbPath, data, { ...opts, version }),
 
     // ---- 字节读写(PDF 阅读器 getDocument({data}) 等) ----
     saveVaultBytes: (p, bytes) => withPathLock(p, async () => { await ensureVault(); await vault.writeVaultBytes(p, bytes) }),
@@ -326,13 +374,16 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
         (await vault.resolveAttachment(pagePath, ref)) ?? (await vault.resolveAttachment(pagePath, `${ref}.md`))
       const root = vault.getRoot()
       if (!abs || !root) return { status: 'missing' }
-      try {
-        return { status: 'ok', path: path.relative(root, abs), source: await vault.readTextAbs(abs) }
-      } catch {
-        return { status: 'missing' }
-      }
+      const rel = path.relative(root, abs)
+      const source = await readExistingText(rel)
+      return source === null ? { status: 'missing' } : { status: 'ok', path: rel, source }
     },
-    writeDrawing: async (drawingPath, source) => { await ensureVault(); await vault.writeTextFile(drawingPath, source) },
+    writeDrawing: (drawingPath, source, base) => withStablePath(drawingPath, async (): Promise<TextWriteResult> => {
+      const current = await readExistingText(drawingPath)
+      if (base !== undefined && (current === null || textFingerprint(current) !== base)) return { ok: false, current }
+      await vault.writeTextFile(drawingPath, source)
+      return { ok: true }
+    }),
 
     // ---- 插件自定义文件类型的纯文本读写(desktop ipc.ts readTextFile/writeTextFile 同款) ----
     // 越界/不存在一律返回 null:absPath 走 resolveInVault(越界即抛),读不到也抛,catch 兜成 null。
@@ -447,32 +498,10 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
         const next = renameDbMetadata(raw, ref => ref === oldRel ? newPath : ref, base)
         if (next !== raw) await vault.writeTextFile(newPath, next)
       }).catch(e => console.warn('[amadeus] db title update failed', e))
-      // 引用重写(纯函数 rewriteDbRefs;desktop 同款朴素全库扫描,个人 vault 规模足够)
       const plan = { oldRel, newRel: newPath, before: refsBefore, after: await snapshotDbRefs(bareNames, refIo, newPath) }
-      // 写走带锁的比对交换写(同 propagateRenames):读完到写下之间编辑器存了一版 → 拒写、重读重算,不拿旧正文盖掉它。
-      // 改写过的通知开着的编辑器回灌(本地库没有 watcher);三轮都没写成的提示,不静默吞。
-      const rewrittenPages: string[] = []
-      const failed: string[] = []
-      for (const p of await vault.listPages()) {
-        const pRel = norm(p)
-        let settled = false
-        for (let i = 0; i < 3 && !settled; i++) {
-          let raw: string
-          try { raw = await vault.readTextAbs(vault.absPath(p)) } catch { settled = true; break }
-          const next = rewriteDbRefs(raw, pRel, plan)
-          if (next === raw) { settled = true; break }
-          const r = await writeText(p, next, { base: textFingerprint(raw), existingOnly: true })
-          if (r === 'gone') { settled = true; break }
-          if (r && r.ok) {
-            await index.update(p)
-            rewrittenPages.push(p)
-            settled = true
-          }
-        }
-        if (!settled) failed.push(p)
-      }
+      const { rewritten: rewrittenPages, failed } = await rewriteExistingFiles(rewriteIO, plan.after.pages, p => rewriteCloudDbPage(p, plan))
       for (const p of rewrittenPages) for (const cb of [...extCbs]) { try { cb(p) } catch { /* 单回调失败不断链 */ } }
-      toastRenameRewriteFailed(failed)
+      toastRenameRewriteFailed(failed.map(f => f.path))
       return { newPath, rewrittenPages }
     },
 
@@ -521,5 +550,5 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     },
     onDbExternalChange: () => () => { /* 无 watcher */ },
     onStructureChange: () => () => { /* 无 watcher */ },
-  }, localStructureQueue)
+  }, run => withStructureLock('exclusive', run))
 }
