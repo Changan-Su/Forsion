@@ -45,6 +45,14 @@ const SHAPES = [
   { key: 'quote', md: '> 引用 [[乙笔记]]', end: '乙笔记' },
   { key: 'heading', md: '## 标题 [[乙笔记]]', end: '乙笔记' },
 ]
+// 一段占好几行:只查 ⌘← / Home / ⌘→ 停在光标那一行。`plain` 没有双链,是对照:原生就该是对的。
+const ROWS = [
+  { key: 'wrap', md: '折行段落'.repeat(40) + ' [[乙笔记]]', end: '乙笔记', rows: true },
+  { key: 'wrapmid', md: '折行段落'.repeat(40) + ' [[乙笔记]] 的说明', end: '的说明', rows: true },
+  { key: 'break', md: '第一行\\\n第二行 [[甲笔记]]\\\n第三行 [[乙笔记]]', end: '乙笔记', rows: true },
+  { key: 'breakonly', md: '第一行\\\n[[甲笔记]]\\\n[[乙笔记]]', end: '乙笔记', rows: true },
+  { key: 'plain', md: '折行段落'.repeat(40) + ' 乙笔记', end: '乙笔记', rows: true, at: '乙笔记' },
+]
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null
 
 /** 光标所在的那一行:光标后面还剩什么(藏起的源码不算可见字)、光标在不在链接源码里。 */
@@ -67,7 +75,7 @@ const caretInfo = (page) => page.evaluate(() => {
 async function main() {
   const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
   const zooms = (process.env.ZOOMS || '1,1.1').split(',').map(Number)
-  for (const shape of SHAPES) {
+  for (const shape of [...SHAPES, ...ROWS]) {
     if (ONLY && !ONLY.includes(shape.key)) continue
     const md = `# 测试\n\n${LONG}\n\n${shape.md}\n\n${LONG}\n`
     for (const zoom of zooms) {
@@ -95,6 +103,47 @@ async function main() {
       const atEnd = (c) => c.empty && !c.inside && c.after.trim() === '' && c.text.trim().length > 0
       // 先点到上面的长行,再点目标行行尾后面
       const reset = async () => { const g = await geom(); await page.mouse.click(g.above.right - 2, g.above.y); await page.waitForTimeout(150) }
+      // 光标紧跟在最后一条双链后面,按 ⌘← / Home / ⇧⌘←:停在这一视觉行的行首,不跳到这一段前面的行;⌘→ 再回到行尾。
+      const lineKeys = async (keys) => {
+        await page.evaluate((plain) => {
+          const v = window.__upage.probe.view()
+          let at = -1
+          v.state.doc.descendants((n, pos) => {
+            if (!n.isTextblock || !n.textContent.includes(plain || '[[')) return
+            // 段内换行也占一个位置,不能拿 textContent 的下标当位置
+            const t = n.textBetween(0, n.content.size, '\n', '\n')
+            at = pos + 1 + (plain ? t.lastIndexOf(plain) + plain.length : /<\/mark>$/.test(t) ? t.length : t.lastIndexOf(']]') + 2)
+          })
+          v.focus()
+          v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.create(v.state.doc, at)))
+          window.__caretFrom = at
+        }, shape.at)
+        await page.waitForTimeout(120)
+        for (const k of keys) { await page.keyboard.press(k); await page.waitForTimeout(150) }
+        return page.evaluate(() => {
+          const v = window.__upage.probe.view(), { $anchor, $head } = v.state.selection
+          const from = window.__caretFrom, $from = v.state.doc.resolve(from)
+          const block = v.nodeDOM($from.before())
+          const range = document.createRange(); range.selectNodeContents(block)
+          const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0)
+          const last = Math.max(...rects.map((r) => r.bottom))
+          // 落在链接前缘时 PM 的坐标取自藏起的源码(全 0),改量那条链接本身
+          let c = v.coordsAtPos($head.pos, 1)
+          if (!c.bottom) c = [...block.querySelectorAll('.wikilink')].pop().getBoundingClientRect()
+          return { head: $head.pos, anchor: $anchor.pos, from, start: $from.start(), end: $from.end(),
+            lastRow: Math.abs(c.bottom - last) < 10, x: Math.round(c.left - block.getBoundingClientRect().left) }
+        })
+      }
+      for (const keyName of ['Meta+ArrowLeft', 'Home', 'Shift+Meta+ArrowLeft']) {
+        const r = await lineKeys([keyName])
+        const atStart = shape.rows ? r.head > r.start && r.head < r.from && r.lastRow && Math.abs(r.x) < 6 : r.head === r.start
+        check(`${tag} 双链后按 ${keyName} 到本行行首`, atStart && r.anchor === (keyName.startsWith('Shift') ? r.from : r.head), JSON.stringify(r))
+      }
+      {
+        const r = await lineKeys(['Meta+ArrowLeft', 'Meta+ArrowRight'])
+        check(`${tag} ⌘← 后按 ⌘→ 回到行尾`, r.head === r.end && r.anchor === r.end, JSON.stringify(r))
+      }
+      if (shape.rows) { await page.close(); continue }
       let g = await geom()
       for (const [label, dx] of [['紧贴行尾', 10], ['往右', 160], ['正文右缘', null]]) {
         await reset()
