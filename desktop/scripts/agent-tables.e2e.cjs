@@ -272,25 +272,11 @@ async function main() {
     check('C still both, after everything settled', db().rows.filter((r) => /^批量 /.test(r.cells.item)).length === 50 && cells('d9').note === typed)
     await shot('c-both')
 
-    await win.reload({ waitUntil: 'domcontentloaded' })
-    await win.waitForSelector('.rb', { timeout: 45_000 })
-    const back = await until(async () => (await win.locator('[data-table-card]').count()) >= 5, 30_000)
-    if (!back) { // the panel may come back on a blank chat: open the session from the Tangu space
-      await enterSpace(win, 'tangu'); await win.waitForTimeout(1500)
-      await win.locator('.t2s-srow').filter({ hasText: /E2E|OK/ }).first().click().catch(() => {})
-      await until(async () => (await win.locator('[data-table-card]').count()) >= 5, 20_000)
-    }
-    const marks = await until(async () => { const m = await win.locator('[data-table-card]').evaluateAll((els) => els.map((e) => e.hasAttribute('data-undone'))); return m.length >= 5 && m.filter(Boolean).length === 4 ? m : null }, 10_000)
-    check('R after a reload: five cards, four undone, the last can still be taken back', marks && same(marks, [true, true, true, true, false]) && await win.locator('[data-table-card]').last().locator('[data-table-undo]').isVisible(), marks)
-    await shot('r-reloaded')
-
-    if (!(await win.locator('.t2-chat-view:visible').count())) await win.click('.dv-edge-right').catch(() => {})
-    check('T the query card is back after the reload', await until(async () => (await win.locator('.t2-chat-view:visible [data-dbcard="ok"]').count()) >= 1, 15_000))
-    await enterSpace(win, 'amadeus'); await win.waitForTimeout(1200)
-    if (!(await win.locator('.t2-chat-view:visible').count())) { await win.click('.dv-edge-right'); await win.waitForTimeout(1200) }
     const views0 = JSON.stringify(db().views)
     const tq = win.locator('.t2-chat-view:visible [data-dbcard="ok"]').last()
-    check('T the chart card is back too', await until(async () => (await tq.locator('.dash-line-axis span').count()) > 1, 15_000))
+    check('T the chart card is still there', await until(async () => (await tq.locator('.dash-line-axis span').count()) > 1, 15_000))
+    // only a real wheel stops the chat from following its last message
+    { const b = await win.locator('.t2-chat-view:visible').last().boundingBox(); await win.mouse.move(b.x + b.width / 2, b.y + 300); await win.mouse.wheel(0, -200); await win.waitForTimeout(300) }
     await tq.scrollIntoViewIfNeeded()
     await tq.locator('.dbc-tabs [role=tab]').nth(1).click(); await win.waitForTimeout(900)
     check('T switching the tab writes nothing', JSON.stringify(db().views) === views0)
@@ -320,12 +306,16 @@ async function main() {
     await place(EN ? 'Add to cards' : '放进卡片区')
     check('T placed in the cards', await until(() => texts().length > n1 || win.locator('[data-widget-surface="rail"] [data-dbcard="ok"]').count(), 15_000), texts().map((x) => path.basename(x[0])))
     await win.waitForTimeout(1500); await shot('t-rail')
+    // Home has to have been open once in this profile before anything can be put on it
+    await enterSpace(win, 'home', { timeout: 8000 }); await win.waitForTimeout(2500); await enterSpace(win, 'amadeus'); await win.waitForTimeout(1500)
+    check('T the card is still there after a visit to Home', await until(async () => (await tq.locator('.dash-line-axis span').count()) > 1, 15_000))
     await place(EN ? 'Put on Home' : '放到主页')
     await win.waitForTimeout(1500)
     if (pinnedIn) {
       const board = path.basename(pinnedIn[0][0]).replace(/(\.dashboard)?\.md$/, '')
       const rowOf = win.locator('.t2s-srow').filter({ hasText: board }).first()
-      if (await rowOf.isVisible().catch(() => false)) await rowOf.click()
+      if (!(await rowOf.isVisible().catch(() => false))) await win.locator('.t2s-folder-row', { hasText: 'Dashboards' }).first().click()
+      await rowOf.waitFor({ timeout: 5000 }); await rowOf.click()
       const onBoard = await until(async () => (await win.locator('.dash3 [data-dbcard="ok"] .dash-line-axis span, .dash2 [data-dbcard="ok"] .dash-line-axis span').count()) > 1, 15_000)
       check('T drawn on the dashboard', onBoard, board)
       await win.waitForTimeout(500); await shot('t-dashboard')
@@ -333,6 +323,21 @@ async function main() {
     await enterSpace(win, 'home', { timeout: 8000 })
     check('T drawn on Home', await until(async () => (await win.locator('.home-workspace [data-dbcard="ok"]').count()) > 0, 20_000))
     await win.waitForTimeout(500); await shot('t-home')
+    await enterSpace(win, 'amadeus'); await win.waitForTimeout(1000)
+
+    await win.reload({ waitUntil: 'domcontentloaded' })
+    await win.waitForSelector('.rb', { timeout: 45_000 })
+    const back = await until(async () => (await win.locator('[data-table-card]').count()) >= 5, 30_000)
+    if (!back) { // the panel may come back on a blank chat: open the session from the Tangu space
+      await enterSpace(win, 'tangu'); await win.waitForTimeout(1500)
+      await win.locator('.t2s-srow').filter({ hasText: /E2E|OK/ }).first().click().catch(() => {})
+      await until(async () => (await win.locator('[data-table-card]').count()) >= 5, 20_000)
+    }
+    const marks = await until(async () => { const m = await win.locator('[data-table-card]').evaluateAll((els) => els.map((e) => e.hasAttribute('data-undone'))); return m.length >= 5 && m.filter(Boolean).length === 4 ? m : null }, 10_000)
+    check('R after a reload: five cards, four undone, the last can still be taken back', marks && same(marks, [true, true, true, true, false]) && await win.locator('[data-table-card]').last().locator('[data-table-undo]').isVisible(), marks)
+    await shot('r-reloaded')
+
+    check('R the table cards are back too', await until(async () => (await win.locator('[data-dbcard="ok"]').count()) >= 2, 15_000), await win.locator('[data-dbcard]').evaluateAll((els) => els.map((e) => e.dataset.dbcard)))
     check('no renderer errors', !errors.length, errors)
   } catch (e) {
     check(`stopped: ${String(e.message).split('\n')[0]}`, false)

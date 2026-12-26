@@ -2,7 +2,7 @@
  *  与独立白板视图共用;翻到哪一页在 notebookStore,不在视图参数里:右栏的「页面」、链接、最近使用都要能带着翻。
  *  `params.page` 是「打开时停在这一页」(链接预览、拆分、新窗口给的),翻过去就清掉,不然重开会一直回到它。 */
 import { useCallback, useEffect, useState } from 'react'
-import { Notebook } from 'lucide-react'
+import { FileDown, Notebook } from 'lucide-react'
 import { type ViewProps } from '@lcl/engine'
 import { notebookName, notebookPagePath } from '@amadeus-shared/notebook'
 import { openDrawing, openNotebook } from '../amadeusNav'
@@ -15,6 +15,7 @@ import { addPage, useNotebooks } from '@amadeus/store/notebookStore'
 import { PAPERS } from '@amadeus-shared/excalidraw/board'
 import { NotebookPages } from '@amadeus/notebook/NotebookPages'
 import { PageOverview } from '@amadeus/notebook/PageOverview'
+import { askExportPdf } from '@amadeus/notebook/exportPdf'
 import { BoardHead, useBoardShell } from './boardShellHost'
 import { useVaultRelParam } from './vaultRelParam'
 
@@ -25,6 +26,7 @@ registerMessages({
   'notebook.bad': { zh: '这份文件里没有页面目录，已停在只读，不会改它：', en: 'This file has no page list, so it is left untouched: ' },
   'notebook.empty': { zh: '这个笔记本一页都没有。', en: 'This notebook has no pages.' },
   'notebook.open': { zh: '在笔记本中打开', en: 'Open in notebook' },
+  'notebook.pdf': { zh: '导出 PDF', en: 'Export as PDF' },
   'notebook.firstPage': { zh: '加第一页', en: 'Add the first page' },
 })
 
@@ -36,7 +38,10 @@ export function AmadeusNotebookView({ leaf, extendView }: ViewProps) {
   const book = useNotebooks((s) => s.books[path])
   // Desk 磁贴:只看上次停的那一页,要写就「在笔记本中打开」(同白板)
   const preview = leaf.params.preview === true
-  const { shellHost, shell, canvas, root } = useBoardShell({ leaf, extendView, preview })
+  const { shellHost, shell, canvas, root } = useBoardShell({
+    leaf, extendView, preview,
+    rows: () => (book?.pages.length ? [{ id: 'notebook-pdf', label: t('notebook.pdf'), icon: FileDown, run: () => askExportPdf(path) }] : []),
+  })
   const at = useNotebooks((s) => s.at[path])
   const asked = typeof leaf.params.page === 'string' ? leaf.params.page : ''
   // 右栏的「页面」跟着主区前台那一本;主区以外、手机和平板的单列壳用盖满这一页的总览

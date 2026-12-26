@@ -97,3 +97,8 @@ export function loadedXuanAgent(): XuanAgentCore | null | undefined {
 export function loadXuanPages(): Promise<XuanPages | null> {
   return loadXuan().then((r) => (r.pages?.version === 1 ? r.pages : null), () => null)
 }
+/** What a PDF page is drawn from: the ink as SVG paths, and the page picture (it also loads the fonts the page's text uses).
+ *  null = this Xuan build has no notebook pages, or it failed to load. */
+export function loadXuanPrint(): Promise<{ svg: Renderer['pluginBoardToSvg']; image: XuanPages['image'] } | null> {
+  return loadXuan().then((r) => (r.pages?.version === 1 ? { svg: r.pluginBoardToSvg, image: r.pages.image } : null), () => null)
+}

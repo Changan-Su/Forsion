@@ -140,10 +140,14 @@ void (async () => {
 
   function Page() {
     const [pins, setPins] = useState<string[]>([])
-    Object.assign(probe, { showPins: (refs: DbCardParams[]) => setPins(refs.map((r) => componentKey('core-database-views', 'table', r)!)) })
+    const [, again] = useState(0)
+    Object.assign(probe, { rerender: () => again((n) => n + 1), bump: () => vers.set('账单.db', (vers.get('账单.db') ?? 0) + 1), reload: async () => (await import('./amadeus/store/dbStore')).useDbStore.getState().reloadByPath('账单.db'), showPins: (refs: DbCardParams[]) => setPins(refs.map((r) => componentKey('core-database-views', 'table', r)!)) })
     return (
       <div className="t2-chat" style={{ padding: phone ? '14px 16px' : 24, boxSizing: 'border-box', width: width ? width + 48 : '100%' }} data-dbcard-harness>
-        {linkedCard ?? <PluginToolCard event={event} claim={{ pluginId: owned!.pluginId, item: faces.widgetAsRenderer(widget, 'query'), widget }} fallback={<div data-fallback>raw</div>} />}
+        {/* a message in the chat is painted inside its own box (chat2.css), which also clips and moves anything fixed in it */}
+        <div style={{ contentVisibility: 'auto', overflowClipMargin: 40 }}>
+          {linkedCard ?? <PluginToolCard event={event} claim={{ pluginId: owned!.pluginId, item: faces.widgetAsRenderer(widget, 'query'), widget }} fallback={<div data-fallback>raw</div>} />}
+        </div>
         {shared && (
           <div data-shared style={{ marginTop: 20, display: 'grid', gap: 20 }}>
             <PluginToolCard event={event} claim={{ pluginId: 'demo', item: faces.widgetAsRenderer(shared.widget, 'show'), widget: shared.widget }} fallback={<div data-fallback>raw</div>} />

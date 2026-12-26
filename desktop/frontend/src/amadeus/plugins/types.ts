@@ -2419,7 +2419,7 @@ export type PluginIconName =
   | 'pencil' | 'trash-2' | 'download' | 'upload' | 'search' | 'check' | 'x' | 'settings' | 'external-link'
   | 'eraser' | 'hand' | 'highlighter' | 'mouse-pointer-2' | 'pen-line' | 'shapes' | 'sticky-note' | 'type'
   | 'languages' | 'volume' | 'clipboard' | 'clipboard-paste' | 'smartphone' | 'tablet' | 'laptop' | 'monitor' | 'layers'
-  | 'palette' | 'play' | 'pause'
+  | 'palette' | 'play' | 'pause' | 'scissors'
 
 /** One row of `ctx.ui.contextMenu`. Before 2026-10-26 the host kept only `label` / `run` / `checked` / `disabled` /
  *  `danger` and silently dropped every other field. */
@@ -3985,6 +3985,9 @@ export interface PluginContext {
   /** Video in chats of a mode your own plugin adds (2026-12-24+). See PluginMediaApi. Only on the desktop app with its local
    *  engine, where plugin modes run; absent elsewhere and on older hosts, so feature-detect: `ctx.media?.…`. */
   media?: PluginMediaApi
+  /** Hand files to another plugin, or take them (after 2.15.15). See PluginHandoffApi. Only on the desktop app; absent on web,
+   *  mobile and older hosts, so feature-detect: `ctx.handoff?.…`. */
+  handoff?: PluginHandoffApi
   /** 演示舞台(2026-11-20+,实验):manifest `capabilities` 声明了 `stage`、且在桌面版里才有(先判断再用)。
    *  起一份装着演示库的隔离 Forsion,按步骤操作它、拍全分辨率截图、录视频;不碰用户的笔记库和插件数据。
    *  每个插件第一次 open 时宿主问用户一次。官方商店里声明了 `stage` 的插件要过审核才装。 */
@@ -4001,6 +4004,65 @@ export interface PluginContext {
    *  there (its package id). An adapter (`extends` with two plugins) uses `ctx.bases["<id>"]` for each side; on a
    *  one-plugin add-on `ctx.bases["<id>"]` is `ctx.base`. Same availability as `base`. */
   bases?: AddonBases
+}
+
+/** One file to hand over: a finished clip of `offer.sessionId` (that chat must be in a mode your plugin adds), or a file of the
+ *  open library. `title` is what the user reads when it could not be copied, and what the receiver sees. */
+export type PluginHandoffFile = ({ video: string; clip: number } | { path: string }) & { title?: string }
+export interface PluginHandoffOffer {
+  /** The plugin that takes the files, as in manifest `requiresPlugins`. `market`: its install slug in the store. */
+  to: { id: string; name: string; minVersion?: string; market?: string }
+  /** Which of its receivers. */
+  receiver: string
+  /** The chat the clips are from. */
+  sessionId?: string
+  /** In order. Empty = the button is there but cannot be pressed. */
+  files: PluginHandoffFile[]
+  /** Suggested name of what is made from them. Left out = the title of the chat `sessionId`. */
+  title?: string
+  /** Anything else the receiver documents (JSON, up to 64 KB). */
+  data?: unknown
+  /** On the button: a verb, `Edit`. */
+  label: PluginText
+  icon?: PluginIconName
+  /** One line beside the button: what goes along and what is left out. The user reads it before pressing. */
+  note?: PluginText
+  /** 'main' = the filled button, for the one thing to do next. Default 'plain'. */
+  look?: 'main' | 'plain'
+}
+export interface PluginHandoffDelivery {
+  readonly from: { readonly id: string; readonly name: string }
+  readonly title: string
+  readonly data?: unknown
+  /** `name` has the file's extension and can be used as a file name as it is; two files may have the same one. Where a file comes from is not told. */
+  readonly files: ReadonlyArray<{ readonly title: string; readonly name: string }>
+  /** Make a new folder for this delivery (library path; `parent` cannot be the library root). Characters a file system refuses are dropped. When `<parent>/<name>` is taken it becomes `<name> 2`, `<name> 3` …; use the
+   *  returned `name`. Once per delivery. */
+  newFolder(parent: string, name: string): Promise<{ path: string; name: string }>
+  /** Copy file number `index` to `path` inside the new folder (`media/clip.mp4`). The original stays as it is. Never overwrites. */
+  save(index: number, path: string): Promise<{ path: string; bytes: number }>
+  /** The last step: write the document that uses the files, as `<new folder>/<name>`. Refused unless every file was saved and is
+   *  still there, so there is never a document with files missing. Returns its library path. */
+  finish(name: string, text: string): Promise<string>
+}
+export interface PluginHandoffReceiver {
+  /** Lower-case, e.g. `video-project`. */
+  id: string
+  /** Runs after the user pressed the button. Make the folder, save every file, finish, then open what you made. If this throws, or
+   *  returns without `finish`, the host removes what the delivery wrote and tells the user. */
+  open(delivery: PluginHandoffDelivery): void | Promise<void>
+}
+/**
+ * Files one plugin hands to another. The user starts it by pressing a button the host draws; no script and no agent can. The host
+ * copies the files into a new folder of the open library, the receiver writes the document that uses them.
+ */
+export interface PluginHandoffApi {
+  /** Put the button into `el`. It is drawn in two parts: `[data-part="send"]` (your `note` and the button) and `[data-part="said"]`
+   *  (what could not be copied and why, when there is something to say). While the receiving plugin is not installed, switched off
+   *  or too old, the note says so and the button takes the user to where that is solved. */
+  mountButton(el: HTMLElement, offer: PluginHandoffOffer): { update(offer: PluginHandoffOffer): void; dispose(): void }
+  /** Take files from other plugins. Returns an unregister; unloading the plugin also unregisters. */
+  receive(receiver: PluginHandoffReceiver): () => void
 }
 
 /** A picture for the first or last frame: PNG, JPEG or WebP as a data URL, up to 6 MB. */

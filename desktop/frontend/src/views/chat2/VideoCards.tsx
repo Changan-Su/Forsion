@@ -4,7 +4,7 @@
  *
  * 「开拍」是唯一会花钱的按钮:
  *   - 左边写着预计,没报价、正在重新报、余额不够时按不动;换上来或预计变了的头 350ms 也按不动。
- *   - 回车不算点,脚本模拟的点击也不算(lib/userPress)。点下去时带着屏幕上那份报价的 id,云端发现扣法变了会拒绝并给新报价,卡更新后要再点一次。
+ *   - 回车不算点,脚本模拟的点击也不算(@lcl/components 的 userPress)。点下去时带着屏幕上那份报价的 id,云端发现扣法变了会拒绝并给新报价,卡更新后要再点一次。
  *   - 「再来一条」「改一改」「接着拍下一段」都只是再出一张卡。
  *
  * 分镜页里的两样(ctx.media):一个镜头(VideoShot,描述和下面那行由宿主画,画面和标题是插件的),
@@ -21,7 +21,7 @@ import { saveVideoClip, videoTicketFile } from '../../services/backendService'
 import { publishAccountQuota } from '../../services/accountQuota'
 import { targetForSession } from '../../services/engine/targets'
 import { notifyApp } from '../../stores/notificationStore'
-import { useUserPress } from './userPress'
+import { useUserPress } from '@lcl/components'
 import { useQuotaView } from '../../tangu/quotaCap'
 import { pointsAutoDeductAvailable, recoverPointsState, setPointsAutoDeduct } from '../../tangu/pointsAutoDeduct'
 import {

@@ -144,7 +144,7 @@ async function query(args: Record<string, any>, ctx: ToolContext): Promise<strin
     ...(r.stats.length ? { totals: r.stats.map((s) => ({ columnId: plainId(s.col.id) ? s.col.id : '?', stat: s.stat, value: s.value })) } : {}),
     ...(r.groups ? { groupedBy: plainId(r.groups.col.id) ? r.groups.col.id : '?', ...(r.groups.unit ? { groupUnit: r.groups.unit } : {}), groups: r.groups.total, ...(kindOf(r.groups.col) === 'multiselect' ? { note: 'A row with several values counts in each group, so the groups can add up to more than the total.' } : {}) } : {}),
     ...(ids.length ? { rowIds: ids.filter(plainId) } : {}),
-    ...(r.card?.as && r.card.as !== 'table' ? { card: `The user already sees this result as a ${{ chart: 'bar chart', line: 'line chart', calendar: 'calendar', board: 'board' }[r.card.as]} in the chat. Do not draw it again; just answer.` } : {}),
+    ...(r.card?.as && r.card.as !== 'table' && !ctx.remote ? { card: `The user already sees this result as a ${{ chart: 'bar chart', line: 'line chart', calendar: 'calendar', board: 'board' }[r.card.as]} in the chat. Do not draw it again; just answer.` } : {}),
     ...(r.cardNote ? { cardNote: `The card shows a plain table: ${r.cardNote}.` } : {}),
     ...(r.unknown.length ? { warning: 'Some computed columns are left out: the table they read from could not be opened. Say so if the user asks about them.' } : {}),
   };
@@ -366,7 +366,7 @@ export const tablesProvider: ToolProvider = {
       [], READ_CAPS, listTables),
     tool('amadeus_query_table',
       `Read rows of one table with conditions, sorting, grouping and totals. Totals are computed by the app over every matching row: always use stats for sums, averages and counts, never add rows up yourself. Returns up to ${QUERY_ROW_LIMIT} rows and the number that match.`,
-      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you.",
+      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you, shown as a table, chart, calendar or board card in the chat.",
       {
         table: TABLE,
         view: { type: 'string', description: "Optional saved view (name or id): starts from that view's conditions and sorting; filters given here narrow it further." },
@@ -386,7 +386,7 @@ export const tablesProvider: ToolProvider = {
         stats: { type: 'array', items: { type: 'object', required: ['column', 'stat'], properties: { column: { type: 'string' }, stat: { type: 'string', enum: ['sum', 'avg', 'min', 'max', 'count', 'empty', 'checked', 'unchecked'] } } }, description: 'Totals over all matching rows (and per group). count = cells that are filled in.' },
         group_by: { type: 'string', description: 'Optional column: rows and stats per value.' },
         group_unit: { type: 'string', enum: ['month', 'day'], description: 'For a date column in group_by; default month (day with show_as chart).' },
-        show_as: { type: 'string', enum: [...CARD_LOOKS], description: 'Optional: how the card in the chat draws this result. Set it when the user asks for a chart, calendar or board, or when a comparison or trend is the point. chart needs group_by, and stats sum for amounts; board needs group_by on a select column; calendar needs a date column. The app draws it from the table, so this is the whole chart: do not draw the same thing again with sketch or another tool. Leave it out for plain rows or a single total.' },
+        show_as: { type: 'string', enum: [...CARD_LOOKS], description: 'Optional: how the card in the chat draws this result. Set it when the user asks for a chart, calendar or board, or when a comparison or trend is the point. chart needs group_by, and stats sum for amounts; board needs group_by on a select column; calendar needs a date column. The app draws it from the table, so this is the whole chart: do not draw the same thing again with intelligent_ui_html, intelligent_ui or another tool. Leave it out for plain rows or a single total.' },
         columns: { type: 'array', items: { type: 'string' }, description: 'Optional: only these columns in the rows (the first column always comes along).' },
         limit: { type: 'number', description: `Rows to return, at most ${QUERY_ROW_LIMIT} (the default); 0 = only totals and groups.` },
         offset: { type: 'number', description: 'Rows to skip, for the next page.' },
