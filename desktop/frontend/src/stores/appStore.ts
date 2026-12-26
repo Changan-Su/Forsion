@@ -271,15 +271,17 @@ export function defaultModelOf(s: Pick<AppState, 'cfg' | 'modelsResp'> & { focus
     // 回落用这个目标自己的默认,不交给调用方读顶层 modelsResp(焦点在别的设备时那是别人的)。
     const id = s.cfg.modelId
     const cat = sameRef(ref, focusRef()) ? s.modelsResp : catalogFor(targetKeyOf(ref))?.models
+    if (cat?.pluginStartup && id?.startsWith('plugin:')) return id
     const direct = !!id && !!cat?.directProviders?.some((p) => id.startsWith(`${p.providerId}/`) || p.modelIds?.includes(id))
     const gone = !!id && !direct && !!cat?.models?.length && cat.forsion?.status !== 'error' && !cat.models.some((m) => m.id === id)
     return (gone && cat?.defaultModelId) || id || undefined
   }
   // P1-K6 S4:会话可能在一台已经不是焦点的电脑上 —— 用那台的目录缓存与按设备记的模型(顶层 modelsResp / focusModelId 只属于焦点)
   const onFocus = sameRef(ref, focusRef())
-  const models = onFocus ? s.modelsResp?.models : catalogFor(targetKeyOf(ref))?.models?.models
+  const catalog = onFocus ? s.modelsResp : catalogFor(targetKeyOf(ref))?.models
   const remembered = onFocus ? s.focusModelId : readFocusModel(ref)
-  const has = (id: string | undefined): id is string => !!id && !!models?.some((m) => m.id === id)
+  if (catalog?.pluginStartup && remembered?.startsWith('plugin:')) return remembered
+  const has = (id: string | undefined): id is string => !!id && !!catalog?.models?.some((m) => m.id === id)
   if (has(remembered)) return remembered
   return has(s.cfg.modelId) ? s.cfg.modelId : undefined
 }
@@ -480,12 +482,26 @@ export const useApp = create<AppState>((set, get) => ({
       return
     }
     lastOkConnectKey = connectKey(c)
+    const generation = catalogToken()
+    const loadModels = async (key: TargetKey, retry = false): Promise<void> => {
+      const current = () => latest() && generation === catalogToken() && key === focusKey()
+      if (!current()) return
+      try {
+        const models = await api.listModels(target)
+        if (!current()) return
+        set({ modelsResp: models, modelsFailed: false })
+        rememberCatalog(key, { models })
+        if (models.pluginStartup === 'loading') setTimeout(() => void loadModels(key, true), 2000)
+      } catch {
+        if (current() && !retry) set({ modelsResp: null, modelsFailed: true })
+      }
+    }
     if (target.via === 'cloud' && !isDelegatedAdmin()) void probeTodoAdd()
     // 委托管理员只管 Agent:会话 / 项目 / 外部引擎 / 后台 Agent 配置 / 团队都在那台设备的白名单外 —— 不发,只拉 Agent 管理要的三份目录。
     if (isDelegatedAdmin()) {
       connectedOnce = true
       const key = focusKey()
-      void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null, modelsFailed: true }) })
+      void loadModels(key)
       void api.listSkills(target).then((s) => { if (latest()) { set({ skillsList: s }); rememberCatalog(key, { skills: s }) } }).catch(() => { if (latest()) set({ skillsList: null }) })
       get().refreshAgents()
       // 委托管理员不取 authStatus:身份就此问完,主页按未登录照常读
@@ -508,7 +524,7 @@ export const useApp = create<AppState>((set, get) => ({
     void get().refreshCloudProjects(c)
     // 后续三条列表也只认最新代:老 token 的 401 会把 modelsResp/skillsList 置空,盖掉新 token 刚拉到的
     const key = focusKey()
-    void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null, modelsFailed: true }) })
+    void loadModels(key)
     void api.listSkills(target).then((s) => { if (latest()) { set({ skillsList: s }); rememberCatalog(key, { skills: s }) } }).catch(() => { if (latest()) set({ skillsList: null }) })
     // 外部引擎(ACP)远端 deny-remote:unit 焦点不问(targetCaps.externalEngines = false)
     if (onUnit) set({ engines: [] })

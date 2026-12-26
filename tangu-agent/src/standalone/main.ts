@@ -31,7 +31,9 @@ import { applySpecialAgentEnableMigration, loadSpecialAgentsConfig } from '../se
 import { loadTanguEnv, configFile } from '../core/tanguHome.js';
 import { startHostChannel } from '../core/hostChannel.js';
 import { migrateLegacyConfig } from '../core/config.js';
-import { activateAllPlugins } from '../plugins/bootstrap.js';
+import { activateAllPlugins, attachHostRouters } from '../plugins/bootstrap.js';
+import { pluginStartup, pluginsUnavailable, trackPluginStartup, whenPluginsReady } from '../plugins/startup.js';
+import { L } from '../tui/i18n.js';
 import { seedExampleCommand } from '../services/customCommands.js';
 import { seedBuiltinSkills } from '../skills/localSkills.js';
 import { remoteLockGuard } from './remoteLockGuard.js'; // P1-K2
@@ -168,12 +170,7 @@ async function main(): Promise<void> {
     engines,
   });
   // 分发器须在核心路由之后。启用状态和前置依赖确定前,即将休眠的插件不能接到请求。
-  const routers = listenFirst ? { userRouter: express.Router(), dataRouter: express.Router(), adminRouter: express.Router() } : mod;
-  if (listenFirst) {
-    mod.userRouter.use(routers.userRouter);
-    mod.dataRouter.use(routers.dataRouter);
-    mod.adminRouter.use(routers.adminRouter);
-  }
+  if (listenFirst) attachHostRouters(mod);
   const shutdownSignal = new AbortController();
   async function startPlugins(): Promise<void> {
     pluginPhase = 'plugins';
@@ -182,7 +179,7 @@ async function main(): Promise<void> {
       pluginPhase = `plugin:${id}`;
       if (!listenFirst) enterPhase(pluginPhase);
     }, listenFirst ? shutdownSignal.signal : undefined);
-    if (!stopping) mountPluginRoutes(routers);
+    if (!listenFirst && !stopping) mountPluginRoutes(mod);
   }
   if (!listenFirst) await startPlugins();
 
@@ -205,7 +202,6 @@ async function main(): Promise<void> {
   }
 
   const app = express();
-  app.use(express.json({ limit: '25mb' }));
   // CORS:桌面 renderer(dev http://localhost:5173 / 打包 file://)跨源直连本服务。
   // 鉴权靠 Bearer token(无 cookie),放开 origin 无 CSRF 面。
   app.use((req, res, next) => {
@@ -216,12 +212,43 @@ async function main(): Promise<void> {
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
   });
-  let loadingPlugins: Promise<void> | undefined;
-  if (listenFirst) app.use(['/agent/plugins', '/agent/channels'], (_req, res, next) => {
-    // 管理接口要看到完整的插件和通道。等待期间可能关停或锁定,放行时再过下面两道检查。
-    if (!loadingPlugins || stopping) return next();
-    void loadingPlugins.then(() => { if (!res.destroyed) next(); });
+  const waiters = new Set<() => void>();
+  const releaseWaiters = () => { for (const resume of waiters) resume(); };
+  const unavailable = (res: express.Response) => res.status(503).set('Retry-After', '1').json({
+    detail: pluginsUnavailable(), code: 'plugins_unavailable',
   });
+  if (listenFirst) app.use((req, res, next) => {
+    if (!pluginStartup || stopping || !/^\/(?:extensions|agent\/(?:plugins|channels|plugin-modes|plugin-addons|engines|special\/automation))(?:\/|$)/i.test(req.path)) return next();
+    if (pluginStartup.status === 'failed' && /^\/agent\/plugins\/rescan\/?$/i.test(req.path)) return next();
+    // 等待前拒绝无权访问的请求，不缓存已解析的正文。放行后仍由原路由重新鉴权。
+    remoteLockGuard(req, res, () => host.authMiddleware(req, res, () => {
+      const localOnly = /^\/(?:extensions|agent\/(?:plugin-addons|plugins\/(?:external-tools|[^/]+\/runtime)|engines\/[^/]+\/hold|special\/automation\/(?:plugin-templates|template-draft|market-rules|export)))(?:\/|$)/i;
+      if (req.headers['x-forsion-remote'] !== undefined && localOnly.test(req.path)) {
+        res.status(403).json({ detail: L('仅限本机访问。', 'Only on this computer') });
+        return;
+      }
+      if (!pluginStartup || stopping) return next();
+      if (res.destroyed || req.aborted) return;
+      if (pluginStartup.status === 'failed') return unavailable(res);
+      const cancel = () => {
+        clearTimeout(timer);
+        waiters.delete(resume);
+        res.off('close', cancel);
+        req.off('aborted', cancel);
+      };
+      const resume = () => {
+        cancel();
+        if (res.destroyed || req.aborted) return;
+        if (pluginStartup && !stopping) return unavailable(res);
+        next();
+      };
+      const timer = setTimeout(resume, 15_000);
+      waiters.add(resume);
+      res.once('close', cancel);
+      req.once('aborted', cancel);
+    }));
+  });
+  app.use(express.json({ limit: '25mb' }));
   app.use((_req, res, next) => {
     if (stopping) { res.status(503).json({ detail: 'The engine is shutting down' }); return; }
     next();
@@ -240,6 +267,11 @@ async function main(): Promise<void> {
   app.post('/agent/amadeus/cutover/:action', ...amadeusSealRoute);
   app.use('/', mod.userRouter); // /agent/runs、/agent/runs/:id/events、/agent/workspace/*、审批
   app.use('/', mod.dataRouter); // /agent/sessions、/agent/models、/agent/memory、/agent/skills、/agent/tools
+  if (listenFirst) app.use((_req, res, next) => {
+    // registerRoutes 允许自选路径，只有核心路由也没接手才知道它可能还在加载。
+    if (pluginStartup) unavailable(res);
+    else next();
+  });
 
   enterPhase('listen');
   const server = app.listen(cfg.port, cfg.host, () => {
@@ -272,9 +304,11 @@ async function main(): Promise<void> {
       void startMcp().then(logMcpStatus)
         .catch(() => console.warn(`[tangu] ${mcpPhase} 启动失败`))
         .finally(() => { mcpPhase = ''; });
-      loadingPlugins = startPlugins().then(syncPluginTemplates)
-        .catch(() => console.warn(`[tangu] ${pluginPhase} 启动失败`))
-        .finally(() => { pluginPhase = ''; loadingPlugins = undefined; });
+      const activation = startPlugins();
+      trackPluginStartup(activation, shutdownSignal.signal);
+      whenPluginsReady(syncPluginTemplates);
+      void activation.catch(() => console.warn(`[tangu] ${pluginPhase} 启动失败`))
+        .finally(() => { pluginPhase = ''; releaseWaiters(); });
       mod.startBackgroundTasks();
     } else {
       mcpPhase = pluginPhase = '';
@@ -296,6 +330,7 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     shutdownSignal.abort();
+    releaseWaiters();
     const intent = shutdownIntentForSelf();
     // Stop accepting new work without closing the active event streams that report the interruption.
     server.close();

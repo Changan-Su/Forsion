@@ -96,7 +96,7 @@ import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDelive
 import { completionAuditNotice } from './finishNudge.js';
 import { dmSteerResumeNotice, fallbackCardPaths, fileWritesOf, finishedChildIds, settleSkipped, steerLeftovers, steeredSkips, type SkippedCall } from './dmTurnGates.js';
 import { creationCardNudgeNeeded, CREATION_CARD_CHECK, followUpOutcome, hasCreationCard } from './creationCardCheck.js';
-import { declaredPersistPlaceholder } from '../tools/toolRegistry.js';
+import { declaredPersistPlaceholder, waitForVisibleMcp } from '../tools/toolRegistry.js';
 import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
 import type { DisplayFileItem } from '../tools/toolTypes.js';
 import { loadSkillLoadout } from './skillLoadout.js';
@@ -152,6 +152,7 @@ import { describeImages, NO_VISION_NOTE, resolveVisionModelId, shouldDescribeIma
 import { toolImageMessages, type ToolImage } from './toolImages.js';
 import { imageSearchReady } from './imageSearch.js';
 import { PLUGIN_MODEL_PREFIX } from '../llm/pluginModels.js';
+import { pluginStartup, pluginsUnavailable } from '../plugins/startup.js';
 import { dropStaleToolImages } from './toolImageWindow.js';
 import { replayAssistantHistory, replayUserContext, stepLlmResponse, loadReplaySteps, dropCoveredCalls, reasoningAccountKey } from './historyReplay.js';
 import { looksLikeToolCallText, isTextFallbackCall, textToolCallIssue, proseWithoutToolCalls } from '../llm/textToolCalls.js';
@@ -562,7 +563,7 @@ function startRunInAccount(runId: string): void {
   const settledSessionId = runSession.get(runId); // enqueueRun 已登记;收尾时 runSession 早被清掉
   if (settledSessionId) amadeusWorkLifecycle()?.turnStarting(settledSessionId);
   // Reconcile while the admission barrier still observes idle. Register the controller synchronously
-  // afterwards so early aborts work; dispatch waits for this generation to finish connecting.
+  // afterwards so early aborts work. During startup only the selected connections can delay the tool snapshot.
   const mcpReady = deps().mcp?.reloadConfig?.() ?? Promise.resolve();
   const ac = new AbortController();
   abortControllers.set(runId, ac);
@@ -798,6 +799,21 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
         if (ev.type === 'usage' && ev.payload?.phase !== 'muse-keepalive') noteMuseUsage(ev.payload, 'run');
       });
       await onChildRunStart(run.session_id, input, runId).catch(() => {}); // 清「等你」;记下待送的回报;用户自己发的一轮归零自动接着做的计数
+      const readConfig = () => deps().state.getAgentConfig(run.session_id).then(storedConfigForAdmission, () => UNREADABLE);
+      let storedForMode: unknown;
+      let needsPlugin = false;
+      const startup = pluginStartup;
+      if (startup) {
+        storedForMode = await readConfig();
+        const stored = plainObject(storedForMode);
+        needsPlugin = !!(parsePluginMode(stored?.mode) || parsePluginMode(input?.agentConfig?.mode)
+          || run.model_id?.startsWith(PLUGIN_MODEL_PREFIX) || stored?.pluginOwner || input.pluginOwner || input.pluginNotification);
+        if (needsPlugin) {
+          // 等待期间可能被停止、锁定或修改会话配置。放行时再走下面的准入检查。
+          await waitMcpAdmission(startup.settled, ac.signal);
+          storedForMode = undefined;
+        }
+      }
       if (lockedOut(input, runId)) {
         if(input.cloudHeartbeat===true)void takeHeartbeat(runId)?.finish(false);
         abortReasons.set(runId, 'remote_locked');
@@ -823,7 +839,7 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       const facts = await storedSessionFacts(run.session_id);
       // 插件模式统一准入:先于外部引擎分流判。插件不在 / 停用 / 闸关着、存值读不出、或这一轮不是用户在本机输入框发的,一律不起跑,
       // 也绝不交给外部引擎。先把用户这一句落库(同下面 refuse 的口径),重开对话时不丢自己打的字。
-      const storedForMode = await deps().state.getAgentConfig(run.session_id).then(storedConfigForAdmission, () => UNREADABLE);
+      if (storedForMode === undefined) storedForMode = await readConfig();
       const foreground = isForegroundTurn(input, runCategory(input, runId));
       const refuseMode = async (error: string, detail: string): Promise<void> => {
         // 只有本机前台那一句落库(重开对话不丢自己打的字);远端、通道、插件、续跑这些被拒的输入一律不进历史,
@@ -838,6 +854,7 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
         await updateRunStatus(runId, 'failed', { error }).catch(() => {});
         releaseRefusedRun(runId, run.session_id);
       };
+      if (needsPlugin && pluginStartup) return await refuseMode('plugins_unavailable', pluginsUnavailable());
       const modeDenied = modeEntryDenied(storedForMode, foreground ? 'turn' : 'background');
       if (modeDenied) return await refuseMode(modeDenied, modeDenied === 'mode_updated' ? modeUpdatedDetail((storedForMode as { mode?: unknown }).mode) : MODE_UNAVAILABLE_DETAIL);
       // 插件模式(存值或这一轮带的)不交给外部引擎:ACP / 跑在外部引擎上的 Agent 不装 modeFace、契约和审批上限。判定放在分流之前。
@@ -929,6 +946,7 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       }
     }
   } catch (e) {
+    if (e instanceof AbortLikeError && ac.signal.aborted) throw e;
     console.warn(`[agent-core] dispatchRun 回退 runLoop run=${runId}:`, (e as any)?.message || e);
   }
   return runLoop(runId, ac);
@@ -1095,7 +1113,12 @@ async function externalEngineLoop(runId: string, ac: AbortController, run: any, 
     let agentsHome: string | undefined;
     // 融合插件替这个引擎常驻了一个进程(DSH 工作台和对话同一个进程):普通对话改连它;插件任务照旧每轮起一个进程。
     // 插件说现在不该用(对不上上游新版 / 没起来)→ null,这一轮照旧走底层那条路。
-    const residentLink = !storedAgentConfig?.pluginOwner && !allowedBridge.length ? await engines.resident?.(engineId, ac.signal).catch(() => null) ?? null : null;
+    const useResident = !storedAgentConfig?.pluginOwner && !allowedBridge.length;
+    if (useResident && pluginStartup) {
+      await waitMcpAdmission(pluginStartup.settled, ac.signal);
+      if (pluginStartup) throw new Error(pluginsUnavailable());
+    }
+    const residentLink = useResident ? await engines.resident?.(engineId, ac.signal).catch(() => null) ?? null : null;
     let residentHandoff: { instructions: string; key: string; serverName: string } | undefined;
     // 引擎会话此刻的模型(engines.run 的 onModel 报;交接的桥据此问「收不收图」)
     const engineModelNow: { known: boolean; id?: string } = { known: false };
@@ -1490,7 +1513,7 @@ export async function recoverQueuedRuns(): Promise<number> {
     const first = await listPendingRunsForRecovery();
     // ② 持有者已死的 running → aborted(有取消请求)/ interrupted
     for (const r of first) {
-      if (r.status !== 'running' || await alive(r.owner)) continue;
+      if (r.status !== 'running' || runSession.has(r.id) || await alive(r.owner)) continue;
       if (await kindOf(r.session_id) === TEAMWORK_KIND) {
         await updateRunStatus(r.id, 'aborted', { error: 'orphaned teamwork run (engine restart)' }).catch(() => {});
         continue;
@@ -3418,10 +3441,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // agent_config.enabledMcpServers(string[],缺省=全部已连接 server)做会话级过滤。
       // 取在门禁字段之前(11-06):MCP 缺省按需加载,下面拼「Additional Tools」目录时就要知道有哪些 MCP 工具。
       let mcpTools: Map<string, import('../mcp/toolBridge.js').LoadedMcpTool> | undefined;
+      const modeFace = modeSpec ? modeToolFace(modeSpec) : undefined;
       const mcp = deps().mcp;
       if (mcp && !planMode && !automationDraft && ps.externalTools && !standIn) { // 分身不给 MCP
         const enabledMcp = Array.isArray(agentConfig.enabledMcpServers) ? agentConfig.enabledMcpServers : undefined;
-        await mcp.waitForStartup?.(enabledMcp, ac.signal);
+        await waitForVisibleMcp(mcp, { preset, modeFace, execMode, hostSandbox: runHostSandbox,
+          toolsStrict: agentConfig.toolsStrict === true, toolsList }, enabledMcp, ac.signal);
         await mcp.reloadConfig?.();
         const snapshot = mcp.toolsForRun(enabledMcp);
         if (snapshot.size) {
@@ -3460,7 +3485,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         directChat: dmContract ? true : undefined,
         directChatInline: dmContract && directChatWorksInline({ voiceDelegate: input.voiceDelegate, remote, museChat, noNewTask }) ? true : undefined,
         noChildSessions: agentConfig.noChildSessions === true || modeSpec ? true : undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表;插件模式第一版不开子会话
-        modeFace: modeSpec ? modeToolFace(modeSpec) : undefined,
+        modeFace,
         memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
         compactedLookback: topicReplay?.mode !== 'topic' || undefined, // 按话题记忆回放时只该带当前话题,不给查原话

@@ -37,6 +37,7 @@ import path from 'node:path';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { registerToolProvider, unregisterToolProvider, listToolProviders, addonToolReport, toolProviderOrigin, type AddonToolConflict, type ToolAddonAttribution } from '../tools/toolRegistry.js';
 import { engineAgentSettings } from './agentSettings.js';
+import { pluginStartup, pluginsReady } from './startup.js';
 import { registerPlugin, getPluginMeta, pluginsNeedingRestart, setPluginDormant, unregisterPlugin } from './registry.js';
 import * as pluginStore from './settingsStore.js';
 import { wechatRemote } from '../services/wechatRemote.js';
@@ -149,8 +150,9 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false, shut
   const id = d.manifest.id;
   // 后台激活时已有请求在跑。注册仍按拓扑序占位,只有通过启用和依赖检查的实例才会挂上 manifest 贡献。
   const available = () => !shutdown || (inst.extrasAttached === true && !inst.disposed && !shutdown.aborted);
+  let checkingOwnership = false;
   const visibleProvider = (p: import('../tools/toolRegistry.js').ToolProvider) =>
-    shutdown ? { ...p, tools() { return available() ? p.tools.call(this) : []; } } : p;
+    shutdown ? { ...p, tools() { return available() || checkingOwnership ? p.tools.call(this) : []; } } : p;
   const toolAliases = new Map<string, string>();
   const metaAliases = new Map<string, string>();
   const namespace = (raw: string) => d.packageId ? `${id}:${raw}` : raw;
@@ -177,10 +179,18 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false, shut
     console.warn(`[tangu] 拓展 ${addonTag.package} 的引擎插件 ${id} 登记的 provider "${pid}" 已被占用,不登记`);
     return true;
   };
-  const ownedToolNames = () => listToolProviders().filter(p => providerOwner.get(p.id) === id).flatMap(p => p.tools().map(t => t.name));
+  // 只有本实例的同步归属检查能看见自己刚登记的工具。仍经注册表校验定义、归属和拓展重名。
+  const ownedToolNames = (automationOnly = false) => {
+    if (inst.disposed || shutdown?.aborted) return [];
+    checkingOwnership = true;
+    try {
+      return listToolProviders().filter(p => providerOwner.get(p.id) === id)
+        .flatMap(p => p.tools().filter(t => !automationOnly || t.capabilities?.automationSafe).map(t => t.name));
+    } finally { checkingOwnership = false; }
+  };
   const translateTool = (name: string) => { ownedToolNames(); return toolAliases.get(name) || name; };
   const runs = createPluginRuns(id, () => !inst.disposed, off => inst.runtimeDisposers.push(off), ownedToolNames);
-  const automation = createPluginAutomation(id, () => !inst.disposed, () => listToolProviders().filter(p => providerOwner.get(p.id) === id).flatMap(p => p.tools().filter(t => t.capabilities?.automationSafe).map(t => t.name)));
+  const automation = createPluginAutomation(id, () => !inst.disposed, () => ownedToolNames(true));
   /** 本条目注册的通道 kind;通道撤了 service() 会抛,用时先看还在不在。 */
   const ownKinds = new Set<string>();
   const ownTasks = () => channelHub.kinds().filter((kind) => ownKinds.has(kind)).map((kind) => channelHub.service(kind).tasks);
@@ -211,9 +221,7 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false, shut
     },
     registerAgentSettings: (contribution) => {
       if (!live('Agent settings')) return;
-      const read = contribution.read;
-      inst.runtimeDisposers.push(engineAgentSettings.register({ id, name: d.manifest.name, version: d.manifest.version }, shutdown && typeof read === 'function'
-        ? { fields: contribution.fields, read(ctx) { return available() ? read.call(this, ctx) : {}; } } : contribution));
+      inst.runtimeDisposers.push(engineAgentSettings.register({ id, name: d.manifest.name, version: d.manifest.version }, contribution, available));
     },
     registerModelProvider: (provider) => {
       if (!live('模型来源')) return;
@@ -235,9 +243,16 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false, shut
       if (shutdown) {
         const source = host;
         const connect = source.connect.bind(source);
+        const settled = queue;
         host = {
           engineId: source.engineId,
-          connect: signal => available() ? connect(signal) : Promise.resolve(null),
+          async connect(signal) {
+            // 返回 null 会让宿主另起进程。必须等到确认启用或停用完成才能决定。
+            if (!available()) await settled;
+            signal?.throwIfAborted();
+            shutdown.throwIfAborted();
+            return available() ? connect(signal) : null;
+          },
           onSession: event => { if (available()) source.onSession?.(event); },
           modelSeesImages: async (model, signal) => available() ? source.modelSeesImages?.(model, signal) : undefined,
         };
@@ -323,7 +338,7 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false, shut
       if (!live('通道')) return;
       ownKinds.add(spec.driver.kind);
       const owner = { engine: id, bundle: d.bundled ? path.basename(path.dirname(path.dirname(d.dir))) : null };
-      inst.runtimeDisposers.push(channelHub.registerChannel(spec, owner, available() ? undefined : queue.then(available)));
+      inst.runtimeDisposers.push(channelHub.registerChannel(spec, owner, available() ? undefined : { settled: queue, available }));
     },
     channelCapabilities: { multiPeer: true, agentPin: true, sendApproval: true, workspace: true, remoteWorkspace: true },
     channelWorkspace: {
@@ -485,6 +500,7 @@ function resolutionChanged(d: DiscoveredPlugin): boolean {
   return importedScopes.has(d.dir) && (!d.resolutionDigest || importedScopes.get(d.dir) !== d.resolutionDigest);
 }
 let queue: Promise<unknown> = Promise.resolve();
+let lifecycleSignal: AbortSignal | undefined;
 /** 撤掉点名的拓展引擎插件:模块对象留着(按插件目录 + 指纹),再点名时同一份代码直接再 activate —— 不重 import、不占换代号
  *  (换代号进程级封顶 20,宿主每次暂停 / 恢复都会重新点名)。代码变了就作废,走新装的那条路。 */
 const parkedAddons = new Map<string, { fingerprint: string; plugin: TanguPlugin; pluginOfficial?: boolean; gen: number }>();
@@ -495,7 +511,10 @@ const addonMetaOwner = new Map<string, Set<string>>();
 
 /** 生命周期操作串行化。⚠️ 串行体内绝不能再 await 另一个串行操作(会自锁)。 */
 function serial<T>(op: () => Promise<T>): Promise<T> {
-  const run = queue.then(op);
+  const run = queue.then(() => {
+    lifecycleSignal?.throwIfAborted();
+    return op();
+  });
   queue = run.catch(() => {});
   return run;
 }
@@ -603,14 +622,15 @@ async function withDeadline(e: Entry, what: string, ms: number, op: () => unknow
   const busy: Promise<void> = Promise.all([e.busy, run.catch(() => {})]).then(() => {
     if (e.busy !== busy) return;
     e.busy = undefined;
-    void serial(reconcile).catch(() => {});
+    if (!lifecycleSignal?.aborted) void serial(reconcile).catch(() => {});
   });
   e.busy = busy;
   throw new Error(`${what} timed out after ${ms}ms`);
 }
 
 /** 激活一个条目的新实例(复用已 import 的模块;没有才 import)。失败 → 回滚台账、休眠、记 lastError,返回 false。 */
-async function startEntry(e: Entry, shutdown?: AbortSignal): Promise<boolean> {
+async function startEntry(e: Entry, shutdown = lifecycleSignal): Promise<boolean> {
+  if (shutdown?.aborted) return false;
   const id = e.d.manifest.id;
   const inst = newInstance(e.metaIds);
   const loaded = { version: String(e.d.manifest.version ?? ''), code: e.d.codeDigest, resolution: e.d.resolutionDigest };
@@ -695,6 +715,7 @@ async function stopEntry(e: Entry): Promise<void> {
  *  上一次 activate / deactivate 还没落定的(busy)也不在,落定后自会排一轮。 */
 async function reconcile(): Promise<void> {
   for (let round = 0; round < entries.size + 2; round++) {
+    if (lifecycleSignal?.aborted) return;
     const target = new Set<string>();
     for (const id of order) {
       const e = entries.get(id);
@@ -709,6 +730,7 @@ async function reconcile(): Promise<void> {
       }
     }
     for (const id of order) {
+      if (lifecycleSignal?.aborted) return;
       const e = entries.get(id);
       // 前置须**此刻**真在跑:同一轮里前置激活失败,依赖者这轮先不起,下一轮目标集会把它剔掉。
       if (e && !e.inst && target.has(id) && e.d.requiresPlugins.every((r) => entries.get(r.id)?.inst)) {
@@ -728,6 +750,7 @@ async function reconcile(): Promise<void> {
  */
 function attachManifestExtras(): void {
   for (const e of entries.values()) {
+    if (lifecycleSignal?.aborted) return;
     if (e.d.addon) continue; // 拓展的放到最后单独过(attachAddonExtras)
     const inst = e.inst;
     if (!inst?.activated || inst.disposed || inst.extrasAttached) continue;
@@ -741,6 +764,7 @@ function attachManifestExtras(): void {
     ]) if (off) inst.runtimeDisposers.push(off);
   }
   attachAddonExtras();
+  if (lifecycleSignal && hostRouters) for (const [id, e] of entries) if (e.inst?.extrasAttached) mountRoutes(id, e.inst);
 }
 
 /** manifest 里声明的 MCP server 名(消毒后)。 */
@@ -764,6 +788,7 @@ function attachAddonExtras(): void {
   const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   addons.sort((a, b) => cmp(a.d.addon!.folder, b.d.addon!.folder) || cmp(a.d.manifest.id, b.d.manifest.id));
   for (const e of addons) {
+    if (lifecycleSignal?.aborted) return;
     const inst = e.inst;
     if (!inst?.activated || inst.disposed) continue;
     const { id, name, mcpServers, hooks } = e.d.manifest;
@@ -819,6 +844,7 @@ function dropEntry(id: string): void {
 
 /** 活跃实例 + 宿主 router 已知 → 把尚未挂的路由挂载器跑进本实例专属的子 router。 */
 function mountRoutes(id: string, inst: Instance): void {
+  if (lifecycleSignal && (!inst.extrasAttached || lifecycleSignal.aborted)) return;
   if (!hostRouters || inst.disposed || inst.mounted >= inst.routeMounters.length) return;
   inst.routers ??= { userRouter: Router(), dataRouter: Router(), adminRouter: Router() };
   for (; inst.mounted < inst.routeMounters.length; inst.mounted++) {
@@ -852,7 +878,7 @@ function dispatcher(key: keyof PluginRouters) {
 }
 
 /** activateAllPlugins 返回的挂载函数:每组核心 router 末尾(核心路由之后,与旧版同位)装一个分发器,补挂已激活实例的路由。 */
-function attachHostRouters(r: PluginRouters): void {
+export function attachHostRouters(r: PluginRouters): void {
   if (hostRouters) return; // 只装一次
   hostRouters = r;
   r.userRouter.use(dispatcher('userRouter'));
@@ -870,6 +896,7 @@ function attachHostRouters(r: PluginRouters): void {
  */
 export async function activateAllPlugins(onActivate?: (id: string) => void, shutdown?: AbortSignal): Promise<(r: PluginRouters) => void> {
   await serial(async () => {
+    if (shutdown) lifecycleSignal = shutdown;
     if (shutdown?.aborted) return;
     await seedBundleAgents().catch(() => {}); // bundle 内嵌 agent 播种(幂等,永不覆盖已有)
     if (shutdown?.aborted) return;
@@ -966,6 +993,7 @@ export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: stri
       }
     }
     await reconcile();
+    if (pluginStartup?.status === 'failed' && !lifecycleSignal?.aborted) pluginsReady();
     return { addedIds, reloadedIds, removedIds, needsRestart };
   });
 }

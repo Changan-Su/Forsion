@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createMcpManager, type McpManager } from './manager.js';
 import { CatalogClient } from './toolPages.js';
+import { saveUserKey } from './oauth.js';
 import { attachPluginMcp, bindPluginMcp, sanitizePluginMcpServers } from './pluginServers.js';
 
 const FIXTURE = fileURLToPath(new URL('../../test/fixtures/fake-mcp-server.mjs', import.meta.url));
@@ -66,6 +67,104 @@ describe('启动中取工具快照', () => {
     };
     return { connect, list, hold };
   }
+
+  it.each([false, true])('启动中换凭据只发布新连接的工具，先断开 = %s', async (logout) => {
+    const { connect, list } = connections();
+    const url = 'https://example.invalid/mcp?key={userKey}';
+    saveUserKey(url, 'first');
+    let release!: () => void;
+    connect.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const close = vi.spyOn(CatalogClient.prototype, 'close').mockResolvedValue(undefined);
+    list.mockResolvedValue({ tools: [{ name: 'search', description: 'second', inputSchema: { type: 'object' } }] });
+    const m = manager({ notes: { url } }, 1000);
+    const starting = m.start();
+    if (logout) await m.logout('notes');
+    const changed = m.setKey('notes', 'second');
+    await vi.advanceTimersByTimeAsync(0);
+    const attempts = connect.mock.calls.length;
+    release();
+    await Promise.all([starting, changed]);
+    expect(attempts).toBe(2);
+    expect(close).toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(m.listStatus()[0].status).toBe('connected');
+    expect(JSON.stringify(m.toolsForRun().get('mcp__notes__search')!.definition).includes('second')).toBe(false);
+  });
+
+  it('从停用的条目断开也会撤销同地址仍在列工具的连接', async () => {
+    const { hold } = connections();
+    const release = hold();
+    const url = 'https://example.invalid/mcp?key={userKey}';
+    saveUserKey(url, 'first');
+    const m = manager({ notes: { url }, work: { url, enabled: false } }, 1000);
+    const starting = m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await m.logout('work');
+    release('search');
+    await vi.advanceTimersByTimeAsync(1000);
+    await starting;
+    expect(m.listStatus()[0].status).toBe('needs-login');
+    expect(m.toolsForRun().size).toBe(0);
+  });
+
+  it('首轮之后一次重载多个服务，仍会等每个服务完成连接', async () => {
+    const { connect, list } = connections();
+    list.mockResolvedValue({ tools: [{ name: 'read', inputSchema: { type: 'object' } }] });
+    const m = manager({}, 1000);
+    await m.start();
+    await m.waitForStartup!(undefined, new AbortController().signal);
+    writeFileSync(join(dir, 'mcp-0.json'), JSON.stringify({ mcpServers: { a: stdio('a'), b: stdio('b') } }));
+    await m.reloadConfig();
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(toolNames(m)).toEqual(['mcp__a__read', 'mcp__b__read']);
+  });
+
+  it('重载立即撤掉旧工具，首轮不用等旧连接退出或新服务列完工具', async () => {
+    const { hold, connect } = connections();
+    const a = hold(), b = hold(), next = hold();
+    const m = manager({ a: stdio('a'), b: stdio('b') }, 1000);
+    const startup = m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    a('read');
+    await vi.advanceTimersByTimeAsync(0);
+    const old = m.toolsForRun().get('mcp__a__read')!;
+    writeFileSync(join(dir, 'mcp-0.json'), JSON.stringify({ mcpServers: { a: stdio('next') } }));
+    const applied = vi.fn();
+    const settings = m.reloadConfig().then(applied);
+    const run = m.reloadConfig().then(() => m.waitForStartup!(['a'], new AbortController().signal)).then(applied);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(applied).toHaveBeenCalledTimes(2);
+    expect(m.toolsForRun().size).toBe(0);
+    expect((await m.callTool(old, {})).isError).toBe(true);
+    expect(connect).toHaveBeenCalledTimes(3);
+    next('open');
+    b('late');
+    await vi.runAllTimersAsync();
+    await Promise.all([settings, run, startup]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toolNames(m)).toEqual(['mcp__a__open']);
+  });
+
+  it('旧连接退出后，换过地址的前序服务仍有同名工具的优先权', async () => {
+    const { hold } = connections();
+    const old = hold(), fast = hold(), next = hold();
+    const m = manager({ a: stdio('old'), a__b: stdio('fast') }, 1000);
+    const startup = m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    fast('read');
+    writeFileSync(join(dir, 'mcp-0.json'), JSON.stringify({ mcpServers: { a: stdio('next'), a__b: stdio('fast') } }));
+    const reload = m.reloadConfig();
+    old('stale');
+    await vi.advanceTimersByTimeAsync(1000);
+    await startup;
+    await vi.advanceTimersByTimeAsync(0);
+    const early = m.toolsForRun(['a__b']);
+    next('b__read');
+    await reload;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(early.size).toBe(0);
+    expect(m.toolsForRun().get('mcp__a__b__read')?.serverName).toBe('a');
+  });
 
   it('多个慢连接共用首轮的一次等待。快工具先用,迟到的工具只进新快照', async () => {
     const { connect, list, hold } = connections();

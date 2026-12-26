@@ -36,6 +36,7 @@ import teamsRouter from './routes/teams.js';
 import projectContextRouter from './routes/projectContext.js';
 import maskingRouter from './routes/masking.js';
 import pluginsRouter from './routes/plugins.js';
+import { whenPluginsReady } from './plugins/startup.js';
 import specialRouter from './routes/special.js';
 import commandsRouter from './routes/commands.js';
 import hooksRouter from './routes/hooks.js';
@@ -161,14 +162,15 @@ export function createTanguModule(d: TanguDeps): TanguModule {
       const storage = d.state ? undefined : amadeusSessionStorageId(d.host).catch(() => undefined);
       startAmadeusWorkLifecycle(deps().brain.amadeus, id => deps().state.getSessionOwner(id), sessionHasActiveRun, storage);
     }
-    if (opts?.recoverRuns !== false) {
+    // 续跑会认领中断的任务并选择模型。插件目录不完整时不能判定旧模型已下架。
+    if (opts?.recoverRuns !== false) whenPluginsReady(() => {
       recoverQueuedRuns()
         .then((m) => { if (m) console.log(`[tangu] re-enqueued ${m} pending run(s)`); })
         .catch(() => {})
         .then(() => settleOwedChannelReplies()) // 通道里发起的任务续上了:接回卡片与「停止」,跑完把结果发回原联系人
         .then(() => deliverPendingChildReports()) // 上次退出时没送出去的子会话回报(services/childSessions.ts)
         .catch(() => {});
-    }
+    });
 
     // 没拍完的视频接着等(services/videoTickets.ts)。只在会做启动恢复的本机引擎里:TUI 共用同一个库,让桌面那边等。
     if (opts?.recoverRuns !== false && deps().profile.capabilities.hostExec) resumeVideoTickets().catch((e: any) => console.warn('[video] could not resume:', e?.message || e));
@@ -201,7 +203,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
 
     // Muse(本地后台常驻 Special Agent):supervisor 自带 isLocal 闸门——仅 host-exec profile
     //（standalone/desktop/TUI）生效,云端/worker(hostExec=false)为 no-op。不受 opts 控制。
-    if (gates.muse) startMuseSupervisor();
+    if (gates.muse) whenPluginsReady(startMuseSupervisor);
     // 收件箱广播拉取:自带 isLocal + brain.inbox seam 双闸——仅配置了云端连接的本地形态生效,其余 no-op。
     if (gates.inbox) startInboxPull();
     // 多通道(微信/Telegram/QQ):自带 hostExec 闸门,云端/worker no-op。

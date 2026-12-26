@@ -6,7 +6,8 @@
  * loop 级 —— 真 agentLoop:首轮工具面没有 MCP 定义、系统提示里有目录行;load_tools 之后下一轮 MCP 定义追加在末尾。
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -24,6 +25,9 @@ import { query } from '../src/core/db.js';
 import { createRun, getRun } from '../src/services/runStore.js';
 import { enqueueRun } from '../src/services/agentLoop.js';
 import { prepareEngineAgentHandoff } from '../src/services/engineHandoff.js';
+import { createMcpManager } from '../src/mcp/manager.js';
+import * as startup from '../src/plugins/startup.js';
+import { waitForVisibleMcp } from '../src/tools/toolRegistry.js';
 
 const stub: any = new Proxy({}, { get: () => () => { throw new Error('stub'); } });
 const profile = createTanguProfile({ sandboxMode: 'none' });
@@ -187,6 +191,116 @@ describe('loop 级:真 agentLoop 里先 load_tools 再调 MCP', () => {
     expect(waitForStartup).toHaveBeenCalledWith(['notes'], signal);
     expect(toolsForRun).toHaveBeenCalledWith(['notes']);
   });
+
+  it.each([
+    { storedAgentConfig: { preset: 'chat' }, def: {} },
+    { storedAgentConfig: {}, def: { toolsStrict: true, toolsList: ['read_file'] } },
+  ])('交接时没有 MCP 权限不消耗首轮等待 $def $storedAgentConfig', async ({ storedAgentConfig, def }) => {
+    const waitForStartup = vi.fn();
+    const done = new Error('snapshot taken');
+    const toolsForRun = vi.fn(() => { throw done; });
+    configureTangu({ host: stub, brain: stub, billing: stub, profile, mcp: { waitForStartup, toolsForRun } as any });
+    await expect(prepareEngineAgentHandoff({ agent: { slug: 'notes', def }, storedAgentConfig, signal: new AbortController().signal } as any)).rejects.toBe(done);
+    expect(waitForStartup).not.toHaveBeenCalled();
+  });
+
+  it('受限沙箱、插件模式不花等待次数，严格名单只等匹配的服务', async () => {
+    const signal = new AbortController().signal;
+    const waitForStartup = vi.fn();
+    const mcp = { waitForStartup, listStatus: () => [{ name: 'notes' }, { name: 'work' }] } as any;
+    await waitForVisibleMcp(mcp, { hostSandbox: { mode: 'read-only', network: 'deny' } }, undefined, signal);
+    await waitForVisibleMcp(mcp, { modeFace: { plugin: 'notes', host: new Set(), own: new Set() } }, undefined, signal);
+    const strict = { toolsStrict: true, toolsList: [SEARCH.name] };
+    await waitForVisibleMcp(mcp, strict, ['work'], signal);
+    await waitForVisibleMcp(mcp, strict, undefined, signal);
+    expect(waitForStartup).toHaveBeenCalledTimes(1);
+    expect(waitForStartup).toHaveBeenCalledWith(['notes'], signal);
+  });
+
+  it.each([
+    { model: 'm1', config: { mode: 'plugin:notes/read' } },
+    { model: 'plugin:notes/source/model', config: {} },
+  ])('已有插件模式或模型的对话等激活结果，失败时保留输入且不换模型 $model', async ({ model, config }) => {
+    home = mkdtempSync(join(tmpdir(), 'tangu-mcpdefer-'));
+    process.env.TANGU_HOME = home;
+    const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
+    db.exec(toSqliteDDL(STANDALONE_SCHEMA));
+    const resolveModelAndKey = vi.fn();
+    configureTangu({ host, brain: { llm: { resolveModelAndKey } } as any, billing: {} as any, profile });
+    await runMigration();
+    await query("INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, agent_config) VALUES ('Notes','u1','tangu','Notes',?,'user',?)", [model, JSON.stringify(config)]);
+    const id = model === 'm1' ? 'mode' : 'model';
+    await createRun({ id, sessionId: 'Notes', userId: 'u1', appId: 'tangu', modelId: model, assistantMessageId: id + '-a',
+      input: { message: 'Hello', userMessageId: id + '-u', attachments: [], agentConfig: {}, origin: 'client' } });
+    let fail!: () => void;
+    const activating = new Promise<void>((_resolve, reject) => { fail = () => reject(new Error('unavailable')); });
+    startup.trackPluginStartup(activating, new AbortController().signal);
+    try {
+      enqueueRun('Notes', id);
+      await vi.waitFor(async () => expect((await getRun(id))?.status).toBe('running'));
+      expect(resolveModelAndKey).not.toHaveBeenCalled();
+      fail();
+      await vi.waitFor(async () => expect(await getRun(id)).toMatchObject({ status: 'failed', error: 'plugins_unavailable' }));
+      expect(resolveModelAndKey).not.toHaveBeenCalled();
+      expect(await query('SELECT content FROM chat_messages WHERE id = ?', [id + '-u'])).toEqual([{ content: 'Hello' }]);
+    } finally {
+      fail();
+      await startup.pluginStartup?.settled;
+      startup.pluginsReady();
+      db.close();
+    }
+  });
+
+  it('对话准入重载慢服务后，首轮先回答，连接完成后下一轮拿到工具', async () => {
+    home = mkdtempSync(join(tmpdir(), 'tangu-mcpdefer-'));
+    process.env.TANGU_HOME = home;
+    const file = join(home, 'mcp.json');
+    const mcp = createMcpManager(file, { firstRunWaitMs: 50 });
+    const snapshot = vi.spyOn(mcp, 'toolsForRun');
+    const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
+    const sent: string[][] = [];
+    try {
+      db.exec(toSqliteDDL(STANDALONE_SCHEMA));
+      const brain = {
+        llm: {
+          resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test' }, apiModelId: 'm' }),
+          buildProviderPayload: async (o: any) => ({ tools: o.tools, messages: o.messages }),
+          streamProviderCompletion: async (o: any) => {
+            if (o.onToken) sent.push(o.payload.tools?.map((t: any) => t.function.name) ?? []);
+            return { content: 'done', reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' };
+          },
+        },
+        users: { getUserById: async () => ({ id: 'u1' }) },
+        memory: { getMemory: async () => ({ content: '' }) },
+        models: { hasDirectModel: () => false },
+      };
+      const billing = { canConsumeTokenPoints: async () => ({ ok: true }), consumeTokenPoints: async () => ({ ok: true }), calculateCost: async () => 0, logApiUsage: async () => {} };
+      configureTangu({ host, brain, billing, profile, mcp } as any);
+      await runMigration();
+      await query("INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('Notes', 'u1', 'tangu', 'Notes', 'm1', 'user')");
+      const turn = async (id: string) => {
+        await createRun({ id, sessionId: 'Notes', userId: 'u1', appId: 'tangu', modelId: 'm1', assistantMessageId: id + '-a',
+          input: { message: 'Hello', userMessageId: id + '-u', attachments: [], agentConfig: { execMode: 'host', cwd: home, enabledMcpServers: ['notes'] }, origin: 'client' } });
+        enqueueRun('Notes', id);
+        await vi.waitFor(async () => expect((await getRun(id))?.status).toBe('done'), { timeout: 8000 });
+      };
+      await mcp.start();
+      writeFileSync(file, JSON.stringify({ mcpServers: { notes: {
+        command: process.execPath, args: [fileURLToPath(new URL('./fixtures/fake-mcp-server.mjs', import.meta.url))],
+        env: { FAKE_MCP_INIT_DELAY_MS: '2000' }, deferLoading: false,
+      } } }));
+      await turn('first');
+      expect(mcp.listStatus()[0].status).toBe('connecting');
+      expect(sent[0]).not.toContain('mcp__notes__echo');
+      await vi.waitFor(() => expect(mcp.listStatus()[0].status).toBe('connected'), { timeout: 8000 });
+      await turn('second');
+      expect(sent[1]).toContain('mcp__notes__echo');
+      expect(snapshot).toHaveBeenCalledTimes(2);
+    } finally {
+      await mcp.dispose();
+      db.close();
+    }
+  }, 25000);
 
   it.each([
     { connected: true, result: '已连接的工具进目录,load_tools 后定义追加在末尾并能执行' },
