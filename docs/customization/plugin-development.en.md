@@ -216,7 +216,7 @@ The host animates `data-motion="enter"`, `"list"`, `"shake"`, `"collapse"` and `
 - Never block input: keys and clicks work while something is still moving; don't wait for an animation to finish.
 - Only the thing that just happened moves. Ticking a row moves that row, not the page.
 - Animate opacity, `translate`, `scale` and colour, not width, height or margins. To animate a custom property itself (a rolling number, the strength of a tint), register its type with `@property` first.
-- Two animations on one element must not write the same property: the later one replaces the earlier one, they don't add up. The host's `data-motion` values can share an element without replacing each other. An `animation` you write on that element replaces the host's altogether.
+- Two animations on one element must not write the same property: the later one replaces the earlier one, they don't add up. The host's `shake` can run together with the entrance of `enter` or `list`; neither replaces the other. An `animation` you write on that element replaces the host's altogether.
 - No settings for motion strength or for turning motion off. The user picks the motion style in Forsion's appearance settings; a plugin neither reads nor writes `data-motion-theme` and `data-motion-fade` on `<html>`.
 
 ### Two common traps
@@ -257,7 +257,7 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
 } })
 ```
 
-For the same thing changing place (a word sliding from the question to its card), measure once before the redraw and hand it to the host afterwards. It slides from the old position to the new one in 250ms; the host handles interface zoom and reduced motion:
+For the same thing changing place (a word sliding from the question to its card), measure once before the redraw and hand it to the host afterwards. It slides from the old position to the new one in 250ms; the host handles interface zoom and reduced motion. An inline element (`<span>`) needs `display: inline-block` to slide:
 
 ```js
 const was = box.querySelector('.pk-word')?.getBoundingClientRect() // still sliding from last time? this is where it is now, and it goes on from there

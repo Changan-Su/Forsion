@@ -4,6 +4,7 @@
  * 挂载点是一块常驻的 div,先挂再决定放不放进界面:卡 update({ hidden: true }) 时外面整条不占位。
  * 调用方只在卡该出现的时候给 key(空会话卡:有消息 / 画布 / 迷你视图时不给),不出现就卸载,插件的订阅和计时器随之停。
  */
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
 import { ownsCard } from './useModeRender'
@@ -26,6 +27,7 @@ export function useModeCardMount(key: string | null | undefined, sessionId: stri
     let live = true
     let off: void | (() => void)
     try {
+      motionSurface(el)
       off = entry.mount(el, {
         sessionId, cwd: cwd ?? null,
         update: (patch) => { if (live && typeof patch?.hidden === 'boolean') setHidden(patch.hidden) },

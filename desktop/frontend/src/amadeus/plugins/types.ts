@@ -3348,10 +3348,11 @@ export interface PluginContext {
      *  'select' | 'emptyState' | 'webCard' | 'icon', el, props)` → `{ update, dispose }`. Same parts as the calls above; meant for
      *  React / Vue plugins, which mount on a ref and dispose in their effect cleanup. Feature-detect: `ctx.ui?.mount`. */
     mount?<K extends keyof PluginUiParts>(name: K, el: HTMLElement, props: PluginUiParts[K]): PluginUiPartHandle<PluginUiParts[K]>
-    /** EN (2026-12-26+): the same thing changed place: slide `el` from where it was to where it is now (250ms).
+    /** (2026-12-26+) The same thing changed place: slide `el` from where it was to where it is now (250ms).
      *  `from` = the `getBoundingClientRect()` you took before the redraw; `el` = its element after the redraw, the same
      *  node or a new one. The host handles interface zoom and reduced motion. Nothing happens when `from` or `el` is
-     *  missing or it did not move. Feature-detect on older hosts (`ctx.ui?.slideFrom?.(…)`): there it is simply in place. */
+     *  missing or it did not move; an inline element (`<span>`) needs `display: inline-block` to move. Calling it again
+     *  replaces a slide that is still running. Feature-detect on older hosts (`ctx.ui?.slideFrom?.(…)`): there it is simply in place. */
     slideFrom?(el: Element | null | undefined, from: { left: number; top: number } | null | undefined): void
     /** The host tooltip on one of your own elements (2026-10-23+), instead of a native `title` or a hand-made one:
      *  the same tooltip as the host's own buttons and sidebar rows. It appears after 300ms of hovering; moving to a

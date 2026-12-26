@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { slideFrom } from './pluginMotion'
+import { motionSurface, slideFrom } from './pluginMotion'
 import { markPluginSurface } from './pluginSurfaces'
 
 const css = readFileSync(join(__dirname, '../../styles/base.css'), 'utf8')
@@ -13,23 +13,16 @@ const playing = (n: Element, ...names: string[]): void => { (n as HTMLElement).g
 afterEach(() => { document.body.innerHTML = ''; delete document.documentElement.dataset.motionFade })
 
 describe('插件表面', () => {
-  it('登记时挂 data-plugin-surface,撤销时摘掉;换过主人的不动', () => {
-    const v = el(''), off = markPluginSurface(v, 'a')
-    expect(v.hasAttribute('data-plugin-surface')).toBe(true)
-    const off2 = markPluginSurface(v, 'b'); off()
-    expect(v.hasAttribute('data-plugin-surface')).toBe(true)
-    off2(); expect(v.hasAttribute('data-plugin-surface')).toBe(false)
-  })
+  it('登记归属时顺带标成动效表面', () => { const v = el(''); markPluginSurface(v, 'a'); expect(v.hasAttribute('data-plugin-surface')).toBe(true) })
   it('放完摘掉 list / shake:列表等最后一行,别的值留着,还在放的不摘', () => {
     const v = el('<ul data-motion="list mine"><li>1</li><li data-motion="shake">2</li></ul>'), ul = v.firstElementChild!, [a, b] = [...ul.children]
-    const off = markPluginSurface(v, 'a')
+    motionSurface(v); motionSurface(v)
     playing(a); playing(b, 'ui-list-in', 'ui-shake')
     end(a, 'ui-list-in'); expect(ul.getAttribute('data-motion')).toBe('list mine')
     end(b, 'ui-shake'); expect(b.getAttribute('data-motion')).toBe('shake') // 刚重新挂上、又在放
     playing(b)
     end(b, 'ui-list-in'); expect(ul.getAttribute('data-motion')).toBe('mine')
     end(b, 'ui-shake'); expect(b.hasAttribute('data-motion')).toBe(false)
-    off()
   })
 })
 

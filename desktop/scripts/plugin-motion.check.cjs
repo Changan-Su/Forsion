@@ -13,7 +13,9 @@ const { chromium } = require('playwright-core')
 
 const DESKTOP = path.resolve(__dirname, '..')
 const SRC = path.join(DESKTOP, 'frontend/src')
-const CSS = fs.readFileSync(path.join(SRC, 'styles/base.css'), 'utf8')
+const read = (f) => fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n')
+const CSS = read(path.join(SRC, 'styles/base.css'))
+const PARTS = ['engine/skeleton.css', 'components/uploadProgress.css'].map((f) => read(path.join(DESKTOP, '../lcl', f))).join('\n') // 靠延迟防闪的宿主零件
 
 function bundle(patch = (s) => s) {
   return esbuild.buildSync({
@@ -52,6 +54,7 @@ async function suite(browser, { css = CSS, js = bundle() } = {}) {
     const page = await browser.newPage({ viewport: { width: 900, height: 700 }, reducedMotion: reduced ? 'reduce' : 'no-preference' })
     await page.setContent('<!doctype html><body><div id="view" style="height:600px;overflow:auto"></div></body>')
     await page.addStyleTag({ content: css })
+    await page.addStyleTag({ content: PARTS })
     await page.addStyleTag({ content: '.row{height:20px;width:200px} .own{animation:none} .late{animation:ui-fade-in .15s .3s backwards} .kept{animation:ui-fade-in .15s .3s backwards;animation-delay:.3s !important}' })
     await page.addScriptTag({ content: js })
     await page.evaluate(({ zoom, fade }) => { document.body.style.zoom = String(zoom); if (fade) document.documentElement.dataset.motionFade = 'on' }, { zoom, fade })
@@ -64,10 +67,10 @@ async function suite(browser, { css = CSS, js = bundle() } = {}) {
     const list = await page.evaluate(() => {
       t.view.innerHTML = t.rows(8, 'data-motion="list"')
       const rows = [...t.view.querySelectorAll('.row')]
-      return { delays: rows.map((r) => r.getAnimations()[0]?.effect.getTiming().delay).map((v) => +v?.toFixed(3)), ends: rows.map((r) => r.getAnimations()[0]?.effect.getComputedTiming().endTime), first: t.at(rows[0], 0), third: t.at(rows[2], 49), last: t.at(rows[7], 250) }
+      return { delays: rows.map((r) => r.getAnimations()[0]?.effect.getTiming().delay).map((v) => +v?.toFixed(3)), ends: rows.map((r) => Math.round(Number(r.getAnimations()[0]?.effect.getComputedTiming().endTime))), first: t.at(rows[0], 0), third: t.at(rows[2], 49), last: t.at(rows[7], 250) }
     })
     eq(`${z} 列表:每行晚 25ms,第 5 行往后同时`, list.delays, [0, 25, 50, 75, 100, 100, 100, 100])
-    eq(`${z} 列表:第 5 行 250ms 停下`, Math.max(...list.ends.map(Number)), 250)
+    eq(`${z} 列表:每行放 150ms,250ms 全部停下`, list.ends, [150, 175, 200, 225, 250, 250, 250, 250])
     near(`${z} 列表:从下方 8px 上来`, list.first.y, 8); eq(`${z} 列表:从透明开始`, list.first.o, 0)
     eq(`${z} 列表:没轮到的行还看不见`, list.third.o, 0)
     eq(`${z} 列表:最后停在原位`, list.last, { x: 0, y: 0, o: 1 })
@@ -75,11 +78,11 @@ async function suite(browser, { css = CSS, js = bundle() } = {}) {
     const shake = await page.evaluate(() => {
       t.view.innerHTML = '<div class="row" data-motion="shake" style="transform:translateY(30px)">x</div>'
       const el = t.view.firstChild, d = el.getAnimations()[0]?.effect.getTiming().duration
-      return { d, a: t.at(el, 60), b: t.at(el, 180), end: t.at(el, 240) }
+      return { d, top: Math.round((el.getBoundingClientRect().top - t.view.getBoundingClientRect().top) / (el.currentCSSZoom || 1)), a: t.at(el, 60), b: t.at(el, 180), end: t.at(el, 240) }
     })
     near(`${z} 晃动:240ms`, shake.d ?? 0, 240, 0.01)
     near(`${z} 晃动:先左 4px`, shake.a.x, -4); near(`${z} 晃动:再右 4px`, shake.b.x, 4); near(`${z} 晃动:回到原位`, shake.end.x, 0)
-    near(`${z} 晃动:元素自己的 transform 还在`, shake.a.y, 0)
+    near(`${z} 晃动:元素自己的 transform 还在`, shake.top, 30)
 
     const slide = await page.evaluate(async () => {
       const at = (x, y) => { t.view.innerHTML = `<div class="row word" style="position:absolute;left:${x}px;top:${y}px">w</div>`; return t.view.firstChild }
@@ -157,20 +160,19 @@ async function suite(browser, { css = CSS, js = bundle() } = {}) {
       const seen = (sel) => [...document.querySelectorAll(sel)].map((n) => +getComputedStyle(n).opacity)
       const out = {}, delay = (s, k = 'animationDelay') => getComputedStyle(t.view.querySelector(s))[k]
       t.view.innerHTML = t.rows(8, 'data-motion="list"') + '<div class="late">自己写的</div><div class="kept">防闪</div><div style="transition:opacity .2s .4s" class="tr"></div>'
-        + '<div data-host-mount><div class="lcl-upring late2"></div><div class="late inhost">宿主的</div></div>'
+        + '<div data-host-mount><div class="lcl-upring"></div><div class="late incard">插件交给宿主卡片的内容</div></div><div class="up" data-motion="list"><div class="lcl-upbar"></div><div class="sk"></div></div>'
       await t.frame(); await t.frame(); await t.frame()
-      out.rows = seen('.row'); out.late = seen('.late:not(.inhost)')
-      out.kept = delay('.kept'); out.host = delay('.inhost'); out.tr = delay('.tr', 'transitionDelay')
-      const outside = document.body.appendChild(document.createElement('div')); outside.className = 'sk'; out.sk = getComputedStyle(outside).animationName === 'none' ? '-' : getComputedStyle(outside).animationDelay
+      out.rows = seen('.row'); out.late = seen('.late')
+      out.kept = delay('.kept'); out.host = [delay('.lcl-upring'), delay('.lcl-upbar'), delay('.sk')]; out.tr = delay('.tr', 'transitionDelay')
       const bare = document.body.appendChild(document.createElement('div')); bare.className = 'late'; out.outside = getComputedStyle(bare).animationDelay
       t.view.innerHTML = '<div class="row" data-motion="shake">x</div>'; await t.frame(); await t.frame(); out.shake = t.anims(t.view.firstChild)
       const was = { left: 300, top: 300 }; host.slideFrom(t.view.firstChild, was); out.slide = t.anims(t.view.firstChild)
       return out
     })
     eq(`${name}:每一行马上就在`, calm.rows, Array(8).fill(1))
-    eq(`${name}:插件自己写的延迟也去掉`, [calm.late, calm.tr], [[1], '0s'])
+    eq(`${name}:插件自己写的延迟也去掉`, [calm.late, calm.tr], [[1, 1], '0s'])
     eq(`${name}:插件写了 !important 的延迟留着`, calm.kept, '0.3s')
-    eq(`${name}:宿主挂进插件界面的零件延迟不动`, calm.host, '0.3s')
+    eq(`${name}:宿主靠延迟防闪的零件不动(在卡片里、直接当列表的一行都算)`, calm.host, ['0.3s', '0.3s', opts.reduced ? '0s' : '0.15s'])
     eq(`${name}:插件界面之外的延迟不动`, calm.outside, '0.3s')
     eq(`${name}:不晃、不滑`, [calm.shake, calm.slide], [[], []])
     await p.close()
@@ -183,13 +185,13 @@ const drop = (css, re) => { const out = css.replace(re, ''); if (out === css) th
 const swap = (from, to) => { const js = bundle((s) => s.split(from).join(to)); if (js === bundle()) throw new Error(`负对照没改到:${from}`); return js }
 const NEG = {
   '去掉「减少动态效果时去延迟」': () => ({ css: CSS.replaceAll('animation-delay: 0s !important; transition-delay: 0s !important;', '') }),
-  '去掉让开宿主零件': () => ({ css: CSS.replaceAll(':not([data-host-mount], [data-host-mount] *)', '') }),
+  '不放过宿主靠延迟防闪的零件': () => ({ css: CSS.replaceAll(':not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late)', '') }),
   '去掉列表的错开': () => ({ css: drop(CSS, /:where\(\[data-motion~='list'\] > :nth-child\([^)]*\)\) \{[^}]*\}\n/g) }),
   '去掉列表动画': () => ({ css: drop(CSS, /@keyframes ui-list-in [^\n]*\n/) }),
   '去掉晃动': () => ({ css: drop(CSS, /@keyframes ui-shake [^\n]*\n/) }),
   '去掉「进场时晃动」的合写': () => ({ css: drop(CSS, /:where\(\[data-motion~='list'\] > \[data-motion~='shake'\]\) \{[^}]*\}\n/) }),
   '滑动不除界面缩放': () => ({ js: swap('.currentCSSZoom || 1', '.noZoom || 1') }),
-  '放完不摘属性': () => ({ js: swap('surface.addEventListener("animationend", over);', '').replace('surface.addEventListener("animationcancel", over);', '') }),
+  '放完不摘属性': () => ({ js: swap('el.addEventListener("animationend", over, true);', '').replace('el.addEventListener("animationcancel", over, true);', '') }),
 }
 
 ;(async () => {

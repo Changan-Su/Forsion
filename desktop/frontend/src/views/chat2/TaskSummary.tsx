@@ -13,6 +13,7 @@
  * 顺序照旧全局记住(右键卡头有「移到最上 / 最下 / 恢复默认」)。
  * 出现/收起仍是纯 CSS(容器查询 + 过渡,见 chat2.css `.t2-tsum`);窄了整栈收掉,后台进程退到输入框上方那一行。
  */
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDownToLine, ArrowUpToLine, CheckCircle2, ChevronRight, CirclePause, CircleStop, FileText, FolderOpen, Globe, GripVertical, LayoutGrid, MinusCircle, Pencil, Plus, RotateCcw, Search, StepForward, X, XCircle } from 'lucide-react'
 import { createDropIndicator, land, landWhenMoved } from '@lcl/engine'
@@ -301,6 +302,7 @@ function PluginCard({ entry, sessionId, cwd, state, setState, open, onToggle, bo
     let alive = true
     let off: void | (() => void)
     try {
+      motionSurface(el)
       off = entry.mount(el, {
         sessionId,
         cwd,

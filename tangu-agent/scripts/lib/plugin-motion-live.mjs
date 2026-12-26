@@ -214,7 +214,7 @@ export const SAMPLES = {
   replay: { code: sample(STAGGER.replace('.pl-in', '.pl-row'), { rowAttr: `'style="--i:' + i + '"'`, guard: 'true' }), want: { turn: true, replay: true } },
   host: { code: sample('', { listAttr: `move ? 'data-motion="list"' : ''`, keepBar: true }), want: { ticks: true, turn: true, replay: false, late: false, bar: true, long: false } },
   hostReplay: { code: sample('', { listAttr: `'data-motion="list"'`, keepBar: true }), want: { turn: true, replay: true } },
-  handbook: { code: readFileSync(join(ROOT, 'skills/forsion-plugin/references/motion.md'), 'utf8').match(/```js\n(ctx\.addStyle[\s\S]*?)```/)[1], want: { ticks: true, turn: true, replay: false, late: false, bar: true, long: false } },
+  handbook: { code: readFileSync(join(ROOT, 'skills/forsion-plugin/references/motion.md'), 'utf8').match(/```js\r?\n(ctx\.addStyle[\s\S]*?)```/)?.[1] ?? '', want: { ticks: true, turn: true, replay: false, late: false, bar: true, long: false } },
   slow: { code: sample(STAGGER.replace('.pl-in', '.pl-row[data-x]').replace('25ms', '60ms'), { rowAttr: ON }), want: { turn: true, replay: false, late: false, long: true } },
   late: { code: sample(STAGGER.replace('.pl-in', '.pl-row[data-x]') + '.pl-row[data-x]{animation-delay:calc(var(--i)*60ms)!important}', { rowAttr: ON }), want: { turn: true, replay: false, late: true, long: true } },
 };

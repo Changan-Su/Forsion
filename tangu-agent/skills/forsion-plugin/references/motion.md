@@ -26,7 +26,7 @@ The host attributes are described in [host-ui-mounts.md](host-ui-mounts.md), "Mo
 - Never block input while something moves. A new action starts its own motion at once.
 - Only what just happened moves. Ticking a row moves that row, not the page.
 - Animate opacity, `translate`, `scale`, colour. Not width, height, margins. A custom property animates only after `@property` registers its type (rolling numbers, tints).
-- Two animations on one element must not write the same property: the later one replaces the earlier one. The host's `data-motion` values can share an element (`"enter shake"`). An `animation` of your own on that element replaces the host's.
+- Two animations on one element must not write the same property: the later one replaces the earlier one. The host's `shake` can run together with the entrance of `enter` (`"enter shake"`) or `list`. An `animation` of your own on that element replaces the host's.
 - No setting for motion strength or on / off: the user picks that in Settings › Appearance. Don't read or write `data-motion-theme` / `data-motion-fade` on `<html>`; `ctx.app.motion?.()` tells you what you need.
 
 ## Two traps
@@ -67,7 +67,7 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
 } })
 ```
 
-The same thing changing place (a word sliding from the question to its card): measure before the redraw, hand it to the host after. 250ms; interface zoom and reduced motion are taken care of.
+The same thing changing place (a word sliding from the question to its card): measure before the redraw, hand it to the host after. 250ms; interface zoom and reduced motion are taken care of. An inline element (`<span>`) needs `display: inline-block` to slide.
 
 ```js
 const was = box.querySelector('.pk-word')?.getBoundingClientRect() // still sliding from last time? this is where it is now, and it goes on from there

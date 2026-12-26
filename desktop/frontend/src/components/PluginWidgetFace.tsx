@@ -8,6 +8,7 @@
  *  - 没画出来:mount 抛错。
  * 两张脸(2026-12-19+):自绘(mount)和数据(data),按 pickWidgetFace 选 —— 仪表盘 / 主页的 sm 和手机上先用数据脸,别处先用自绘脸。
  */
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { parseComponentKey } from '@amadeus-shared/componentRef'
 import { registerMessages, useI18n } from '../i18n'
@@ -87,6 +88,7 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
     let cleanup: (() => void) | void
     const mc = mountContext({ key: id, item, params: ref.params, surface, size, state: pinnedStateHandle(id, surface) })
     try {
+      motionSurface(el)
       cleanup = item.mount(el, mc.ctx)
     } catch (e) {
       console.error(`[plugin:${ref.pluginId}] 组件 ${ref.widgetId} 挂载失败(${surface})`, e)

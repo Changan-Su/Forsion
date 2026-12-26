@@ -7,6 +7,7 @@
  * 挂载(先跑插件的清理)、在新位置重新 mount,视图状态经 call.state 交还。没有 Desk 的地方(手机、Desk 关着、
  * 画布 / 子会话占着侧边)一律卡片。
  */
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import { requestChatRight } from '../tangu/chatRight'
 import React, { Suspense, createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, LayoutGrid, MessageSquare, PanelRight, Puzzle } from 'lucide-react'
@@ -176,6 +177,7 @@ export function CardMount({ event, claim, surface, onQuote, fallback }: {
     el.textContent = ''
     let cleanup: (() => void) | void
     try {
+      motionSurface(el)
       cleanup = item.mount(el, {
         id: event.id, tool: event.name, args: parseToolArgs(event.arguments), result: event.result ?? '', surface,
         state: cardStateHandle(event.id),

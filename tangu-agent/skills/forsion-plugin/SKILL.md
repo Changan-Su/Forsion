@@ -178,7 +178,7 @@ People have to see what changed. Build motion into the first version without bei
 - **公开类名**:`.btn`(`.primary` / `.ghost` / `.danger` / `.sm`)、`.ctx-menu` 外壳(直接子 `<button>` 是菜单项,`button.danger`、
   `.ctx-separator`、`.ctx-shortcut`、`.ctx-head`、`.ctx-menu-scroll`)、`.empty-state` / `.empty-title`。私有前缀 `.amx-*`(编辑器、数据库浮层、⌘P)、
   `.fc-*`(内置日历)、`.t2-*` 别借;自己的类名用自己的前缀。
-- **公开 token**:色、圆角 `--radius-*`、阴影、菜单尺寸 `--menu-*`、界面字号 `--ui-font-*` / `--ui-line-*`、动效 `--duration-*` / `--ease-*`,
+- **公开 token**:色、圆角 `--radius-*`、阴影、菜单尺寸 `--menu-*`、界面字号 `--ui-font-*` / `--ui-line-*`、动效 `--duration-*` / `--ease-*` / `--collapse-*`,
   外加 `--focus-ring`。契约只列名字不列值:值跟着设计语言 / 主题色 / 背景色走。`--ease-out`、`--ease-spring`、`--ease-apple`、`--dur-*`、`--radius-xl` 已弃用。
 - **圆角按尺寸选档**:短边 ≤ 18px 的小件(徽标、计数、kbd、行内代码、色块)`--radius-xs`;按钮、输入、下拉、菜单项、芯片 `--radius-sm`;
   菜单、浮层、普通卡 `--radius-md`;面板、对话框 `--radius-lg`;胶囊 `--radius-pill`,圆写 `50%`。和外框成对的内圆角写 `calc(var(--radius-md) - 4px)`,

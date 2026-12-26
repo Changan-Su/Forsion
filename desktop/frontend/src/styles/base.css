@@ -529,16 +529,15 @@ a:hover { color: var(--accent-ink); }
   }
 }
 
-/* 减少动态效果 / 只淡入淡出:插件自己画的界面连延迟一起去掉,不然错开出现的行要等延迟走完才冒出来。
-   只管插件表面([data-plugin-surface],markPluginSurface 挂)和 data-motion="list" 的行,不管整个应用:宿主有几处延迟是功能,
-   骨架屏和上传进度晚 150 / 300ms 才现身,快的那次就不闪;它们挂进插件界面时在 [data-host-mount] 里,这里让开。
-   不放进 forsion-guard:插件里同样靠延迟防闪的,写 `animation-delay: 300ms !important` 能留住。 */
+/* 减少动态效果 / 只淡入淡出:插件界面([data-plugin-surface],motionSurface 挂)和 data-motion="list" 的行连延迟一起去掉,
+   不然错开出现的行要等延迟走完才冒出来。不管整个应用。:not() 里是宿主靠延迟防闪的零件(骨架屏晚 150ms、上传进度晚 300ms 才现身),
+   它们会挂进插件界面;新加这类零件要写进来。不放进 forsion-guard:插件自己靠延迟防闪的,写 `animation-delay: 300ms !important` 能留住。 */
 @media (prefers-reduced-motion: reduce) {
-  :where([data-plugin-surface] *:not([data-host-mount], [data-host-mount] *), [data-motion~='list'] > *), :where([data-plugin-surface] *:not([data-host-mount], [data-host-mount] *), [data-motion~='list'] > *)::before,
-  :where([data-plugin-surface] *:not([data-host-mount], [data-host-mount] *), [data-motion~='list'] > *)::after { animation-delay: 0s !important; transition-delay: 0s !important; }
+  :where(:is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late)), :where(:is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late))::before,
+  :where(:is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late))::after { animation-delay: 0s !important; transition-delay: 0s !important; }
 }
-:where(:root[data-motion-fade='on'] :is([data-plugin-surface] *:not([data-host-mount], [data-host-mount] *), [data-motion~='list'] > *)), :where(:root[data-motion-fade='on'] :is([data-plugin-surface] *:not([data-host-mount], [data-host-mount] *), [data-motion~='list'] > *))::before,
-:where(:root[data-motion-fade='on'] :is([data-plugin-surface] *:not([data-host-mount], [data-host-mount] *), [data-motion~='list'] > *))::after { animation-delay: 0s !important; transition-delay: 0s !important; }
+:where(:root[data-motion-fade='on'] :is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late)), :where(:root[data-motion-fade='on'] :is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late))::before,
+:where(:root[data-motion-fade='on'] :is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late))::after { animation-delay: 0s !important; transition-delay: 0s !important; }
 
 /* ─── 应用骨架 ─── */
 .app {
@@ -5945,8 +5944,8 @@ html:root :is(.ctx-menu, .ui-popover, .amx-db-pop, .slash-menu, .wiki-suggest, .
 :where([data-motion~='list'] > :nth-child(4)) { --ui-list-wait: calc(var(--duration-instant) * .75); }
 :where([data-motion~='list'] > :nth-child(n + 5)) { --ui-list-wait: var(--duration-instant); }
 :where([data-motion~='enter']) { animation: ui-enter var(--menu-enter-duration) var(--ease-surface) backwards; }
-/* data-motion="shake":答错时左右轻晃一次,±4px,240ms。写 transform 并叠加在元素自己的 transform 上。
-   两条合写的是「还在进场就晃」:零特异性的 animation 后一条整个换掉前一条,不把进场留在列表里,进场会断,晃完还会再进场一次。 */
+/* data-motion="shake":答错时左右轻晃一次,±4px,240ms。写 transform,接在元素自己的 transform 后面。
+   下面两条合写的规则管「还在进场就晃」,别删:animation 是后一条整个换掉前一条,少了它们进场会断,晃完还会再进场一次。 */
 @keyframes ui-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 :where([data-motion~='shake']) { animation: ui-shake calc(var(--duration-slow) * .96) ease-in-out; animation-composition: add; }
 :where([data-motion~='list'] > [data-motion~='shake']) {
