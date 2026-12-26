@@ -86,8 +86,8 @@ export async function tablesLive({ run, api, rounds, vault, workspace }) {
 
     const looks = (ev) => ev.toolArgs.filter((t) => t.name === 'amadeus_query_table').map((t) => { try { return JSON.parse(t.arguments); } catch { return {}; } });
     leg('查·样子', [...(looks(q).some((a) => ['chart', 'board', 'calendar'].includes(a.show_as)) ? ['只问合计却要了图'] : [])], `show_as=${looks(q).map((a) => a.show_as ?? '-').join('/')}`, q);
-    const dec = base.rows.filter((r) => r.cells.date.startsWith(`${year}-12`));
-    const cats = [...new Set(dec.map((r) => r.cells.cat))].map((c) => [c, Math.round(dec.filter((r) => r.cells.cat === c).reduce((x, r) => x + r.cells.amount, 0) * 100) / 100]);
+    const december = base.rows.filter((r) => r.cells.date.startsWith(`${year}-12`));
+    const cats = [...new Set(december.map((r) => r.cells.cat))].map((c) => [c, Math.round(december.filter((r) => r.cells.cat === c).reduce((x, r) => x + r.cells.amount, 0) * 100) / 100]);
     for (const [n, text, by] of [['按分类画图', '十二月每个分类各花了多少？画个图。', /分类|^cat$/], ['按天画图', '十二月每天花了多少，用图看看走势。', /日期|^date$/]]) {
       const c = await say(sid(n), text);
       const last = looks(c).at(-1) ?? {};
