@@ -1,7 +1,7 @@
 /** 笔记本的页面总览。两种摆法:电脑右栏的「页面」标签(side),手机 / 平板盖满整页(full)。
  *  点一下打开;拖动排序;每页「⋯」或右键:前后插页、复制、换纸、选择、删除(可撤销)。 */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Check, CheckSquare, Copy, FileText, MoreHorizontal, Notebook, PanelBottomClose, PanelTopClose, Plus, Trash2, X } from 'lucide-react'
+import { Check, CheckSquare, Copy, FileDown, FileText, MoreHorizontal, Notebook, PanelBottomClose, PanelTopClose, Plus, Trash2, X } from 'lucide-react'
 import { DndContext, KeyboardSensor, MouseSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable'
 import { openMenu, zoomOf, type SheetMenuItem } from '@lcl/engine'
@@ -14,6 +14,7 @@ import { trashVaultFiles, usePageStore } from '../store/pageStore'
 import { addPage, duplicatePage, looseIn, movePages, paperOfPage, removePages, setPagePaper, takeInPage, useNotebooks } from '../store/notebookStore'
 import { useDrawStore } from '../store/drawingStore'
 import { usePagePicture } from './pagePictures'
+import { askExportPdf } from './exportPdf'
 import './paperNames'
 
 registerMessages({
@@ -29,6 +30,9 @@ registerMessages({
   'pageOverview.paper': { zh: '换这一页的纸', en: 'Change paper for this page' },
   'pageOverview.paperSome': { zh: '换这 {n} 页的纸', en: 'Change paper for {n} pages' },
   'pageOverview.paperAll': { zh: '换整本的纸', en: 'Change paper for the notebook' },
+  'pageOverview.pdf': { zh: '导出 PDF', en: 'Export as PDF' },
+  'pageOverview.pdfOne': { zh: '导出这一页为 PDF', en: 'Export this page as PDF' },
+  'pageOverview.pdfSome': { zh: '导出这 {n} 页为 PDF', en: 'Export {n} pages as PDF' },
   'pageOverview.select': { zh: '选择', en: 'Select' },
   'pageOverview.selected': { zh: '已选 {n} 页', en: '{n} selected' },
   'pageOverview.done': { zh: '完成', en: 'Done' },
@@ -162,6 +166,7 @@ export function PageOverview({ path, layout, onClose }: {
           { items: [
             { id: 'paper', label: many ? t('pageOverview.paperSome', n(batch.length)) : t('pageOverview.paper'), icon: <FileText size={13} />, children: [{ items: papers(batch, many || !own ? undefined : paperKind(own)) }] },
             ...(many || pages.length < 2 ? [] : [{ id: 'paper-all', label: t('pageOverview.paperAll'), icon: <Notebook size={13} />, children: [{ items: papers(pages) }] }]),
+            { id: 'pdf', label: many ? t('pageOverview.pdfSome', n(batch.length)) : t('pageOverview.pdfOne'), icon: <FileDown size={13} />, run: () => askExportPdf(path, batch) },
             ...(picking || pages.length < 2 ? [] : [{ id: 'select', label: t('pageOverview.select'), icon: <CheckSquare size={13} />, run: () => { setPicking(true); if (!many) sel.only(file) } }]),
           ] },
           // 本子里至少留一页
@@ -178,6 +183,8 @@ export function PageOverview({ path, layout, onClose }: {
         <span className="amx-pages-title">{picking ? t('pageOverview.selected', n(picked.length)) : layout === 'full' ? t('pageOverview.title') : t('pageOverview.count', n(pages.length))}</span>
         {layout === 'full' && !picking && <span className="amx-pages-n">{t('pageOverview.count', n(pages.length))}</span>}
         <span className="amx-pages-gap" />
+        <button type="button" className="amx-mode-btn" data-pages-pdf disabled={picking && !picked.length} title={picking ? t('pageOverview.pdfSome', n(picked.length)) : t('pageOverview.pdf')} aria-label={picking ? t('pageOverview.pdfSome', n(picked.length)) : t('pageOverview.pdf')}
+          onClick={() => askExportPdf(path, picking || picked.length > 1 ? picked : [])}><FileDown size={15} /></button>
         {picking && <>
           <button type="button" className="amx-mode-btn" disabled={!picked.length} title={t('pageOverview.paperSome', n(picked.length))} aria-label={t('pageOverview.paperSome', n(picked.length))}
             onClick={(e) => openMenu({ x: 0, y: 0, trigger: e.currentTarget, menu: { sections: [{ items: papers(picked) }] } })}><FileText size={15} /></button>

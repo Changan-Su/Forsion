@@ -14,7 +14,7 @@ import { BLANK_SCENE_JSON, blankDrawing, isDrawingPath } from '@amadeus-shared/e
 import { DEFAULT_BOARD, writeBoard } from '@amadeus-shared/excalidraw/board'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
 import { isNotebookPath, notebookOfPage } from '@amadeus-shared/notebook'
-import { createNotebookFiles, useNotebooks } from '@amadeus/store/notebookStore'
+import { convertBoard, createNotebookFiles, useNotebooks } from '@amadeus/store/notebookStore'
 import { askNewNotebook } from '@amadeus/components/askNewNotebook'
 import { revealRightView } from './views/revealRight'
 import { COMPILER_VERSION, PAGE_SCHEMA, compile, generatePageId, type PageManifest } from '@amadeus-shared/compiler'
@@ -43,6 +43,18 @@ registerMessages({
   'amnav.drawingRenamedSuffixBroken': {
     zh: '已存在同名文件，新建的白板被改名成「{name}」，后缀已破坏。请重命名为 .excalidraw.md 后再打开。',
     en: 'A file with that name already exists, so the new whiteboard was saved as “{name}” and its suffix is broken. Rename it to .excalidraw.md before opening it.',
+  },
+  'amnav.toNotebook.unsaved': {
+    zh: '这块白板还有没存好的笔迹，没有转。等它存好再试。',
+    en: 'This whiteboard still has unsaved ink, so it was not turned into a notebook. Try again once it is saved.',
+  },
+  'amnav.toNotebook.unreadable': {
+    zh: '读不出这块白板，没有转。',
+    en: 'This whiteboard cannot be read, so it was not turned into a notebook.',
+  },
+  'amnav.toNotebook.failed': {
+    zh: '没有转成：笔记本写不下去。原来的白板没有动。',
+    en: 'The notebook could not be written. The whiteboard is unchanged.',
   },
   'amnav.notebookCreateFailed': {
     zh: '新建笔记本失败，没有留下文件。请再试一次。',
@@ -656,6 +668,28 @@ export async function createNotebook(parent: string): Promise<string | null> {
   // 新本子第一次打开就看得见「页面」在哪;以后右栏开不开随用户
   if (!inSingleColumnShell()) revealRightView('notebook-pages')
   return path
+}
+
+/** 正在转的白板:连点两下不出两本。 */
+const converting = new Set<string>()
+/** 白板「⋯」里的「转成笔记本」:在旁边新写一本,转完打开。原来的白板不动。 */
+export async function boardToNotebook(path: string): Promise<string | null> {
+  if (converting.has(path)) return null
+  converting.add(path)
+  const vault = usePageStore.getState().vaultRoot
+  try {
+    const made = await convertBoard(path)
+    if (usePageStore.getState().vaultRoot !== vault) return null // 换到别的库了:不在那边打开
+    if (typeof made === 'string') {
+      window.alert(translate(`amnav.toNotebook.${made}`))
+      return null
+    }
+    act('notebook.create', { f: made.path })
+    openNotebook(made.path)
+    return made.path
+  } finally {
+    converting.delete(path)
+  }
 }
 
 /** 打开全文搜索视图(singleton:已开即激活)。 */

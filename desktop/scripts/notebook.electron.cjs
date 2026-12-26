@@ -7,6 +7,8 @@
  *   E5 重载窗口:回到上次那一页
  *   E6 双链指着其中一页:预览卡和打开后都是这本,停在那一页
  *   E7 删除:目录和页都不在了,没有留下空文件夹
+ *   E8 纸张白板的「⋯」里「转成笔记本」:旁边多一本同名的(重名加数字),按页切开、转完打开,白板文件一个字节不变;无限画布没有这一行
+ *      (桌面的这一行由 Xuan 画,0.2.6 还不认 menuRows:XUAN_TGZ=<npm pack 出来的包> 照自动更新的摆法装上它再跑。不给就用应用自带的,E8 在旧版上会红)
  * 截图落 OUT_DIR(缺省系统临时目录)。
  *
  * 跑(先 `npm run build`):node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="笔记本" --eta=3 -- npm run check:notebook-app
@@ -27,6 +29,11 @@ async function main() {
   for (const d of [userData, `${userData}-dev`]) {
     fs.mkdirSync(d, { recursive: true })
     for (const f of ['amadeus-config.json', 'amadeus-config.dev.json']) fs.writeFileSync(path.join(d, f), JSON.stringify({ lastVault: vault, localVault: vault }))
+  }
+  if (process.env.XUAN_TGZ) {
+    const staged = path.join(temp, 'plugins', '.pending', 'xuan')
+    fs.mkdirSync(staged, { recursive: true })
+    require('child_process').execFileSync('tar', ['-xzf', path.resolve(process.env.XUAN_TGZ), '-C', staged, '--strip-components=1'])
   }
   const app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=zh-CN', DESK], cwd: DESK,
     env: { ...process.env, TANGU_HOME: temp, TANGU_BACKEND_URL: 'http://127.0.0.1:1', TANGU_HARNESS_QUIET: '1', PI_CU_SOCKET_PATH: path.join(temp, 'bridge.sock') } })
@@ -146,6 +153,40 @@ async function main() {
     await settled()
     await win.waitForTimeout(2000)
     await shot('5-dark')
+
+    // ── E8 白板转笔记本 ──
+    const ink = (id, y) => ({ id, type: 'freedraw', x: 120, y, width: 80, height: 10, angle: 0, strokeColor: '#1e1e1e', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 0, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 1, version: 1, versionNonce: 1, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false, points: [[0, 0], [40, 10], [80, 0]], pressures: [], simulatePressure: true })
+    const boardFile = (paper) => `---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n${paper ? 'forsion-paper: A4\nforsion-grid-h: 32\nforsion-page-last: 1\n' : ''}\n---\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n\`\`\`json\n${JSON.stringify({ type: 'excalidraw', version: 2, source: 'test', elements: [ink('a', 200), ink('b', 1500)], appState: {}, files: {} })}\n\`\`\`\n%%\n`
+    fs.writeFileSync(disk('讲义.excalidraw.md'), boardFile(true), 'utf8')
+    fs.writeFileSync(disk('草图.excalidraw.md'), boardFile(false), 'utf8')
+    const openBoard = async (board) => {
+      const name = `${board}\\.excalidraw`
+      await row(name).waitFor({ timeout: 15000 })
+      await win.locator('.t2s-srow-title', { hasText: new RegExp(`^${name}$`) }).last().click()
+      await win.locator('.amx-drawhead [data-board-more]').waitFor({ timeout: 30000 })
+      await win.waitForTimeout(1500)
+      await win.locator('.amx-drawhead [data-board-more]').last().click()
+      await win.locator('.dropdown-menu, .main-menu').first().waitFor({ timeout: 10000 })
+    }
+    const turn = win.locator('[data-host-row="to-notebook"]')
+    await openBoard('草图')
+    check('E8 无限画布没有「转成笔记本」', await turn.count() === 0)
+    await win.keyboard.press('Escape')
+    await openBoard('讲义')
+    await win.waitForTimeout(1200) // 引擎第一次打开会补齐缺的字段,存一次
+    const board = read('讲义.excalidraw.md')
+    await shot('7-board-menu')
+    fs.copyFileSync(disk('植物.notebook.md'), disk('讲义.notebook.md')) // 名字先占上
+    await turn.dblclick({ timeout: 5000 })
+    await win.waitForSelector('.amx-pagepill', { timeout: 30000 })
+    await settled()
+    const cut = order('讲义 2')
+    check('E8 同名旁边一本,重名加数字,只出一本', cut.length === 2 && !fs.existsSync(disk('讲义 3.notebook.md')), fs.readdirSync(vault).join(' '))
+    check('E8 按页切开,各一笔', cut.every((f) => strokes('讲义 2', f) === 1), cut.map((f) => strokes('讲义 2', f)).join(' / '))
+    check('E8 转完直接打开', await front() === cut[0], String(await front()))
+    await win.waitForTimeout(1500)
+    check('E8 白板文件没动', read('讲义.excalidraw.md') === board)
+    await shot('8-converted')
 
     // ── E7 删除 ──
     await row('植物').click({ button: 'right' })
