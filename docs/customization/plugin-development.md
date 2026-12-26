@@ -374,7 +374,7 @@ const cookie = await acc.cookie('bilibili')     // Cookie 请求头;没登录 / 
 ```
 
 - 目前只有 `bilibili`（`platforms()` 列出当前宿主支持的）。平台名单由宿主写死，不能传任意域名。
-- 登录信息只在内置浏览器里（与内置浏览器共用登录状态），不进智库、不随云同步。`pasteCookie(platform, text)` 是给高级用户的兜底，也是写进内置浏览器。`disconnect` 会让内置浏览器退出这个平台，并撤回所有插件的授权。
+- 登录信息只在内置浏览器里（与内置浏览器共用登录状态），不进智库、不参与在线同步。`pasteCookie(platform, text)` 是给高级用户的兜底，也是写进内置浏览器。`disconnect` 会让内置浏览器退出这个平台，并撤回所有插件的授权。
 - 授权按「插件 × 平台」：用户在你的插件里点了连接 / 粘贴即视为同意你的插件使用；没授权过的插件调 `cookie()` 时，宿主先弹框问用户。
 - **登录信息别写进智库、日志、插件数据或提示词。**要交给 Agent 跑的脚本，放进 `POST /agent/runs` 的 `secret_env`（如 `{ "BLUEBIRD_COOKIE": cookie }`）：它只在内存里、只给这次 run 的 `run_bash` 子进程，脚本打印出来也会在交给模型前被替换成 `[REDACTED:名字]`；远程来源的 run 不收。变量名须全大写（`^[A-Z][A-Z0-9_]{2,63}$`），最多 8 个，不能用 `PATH`、`TANGU_*`、`FORSION_*` 等保留名。旧引擎会忽略这个字段（等于不带登录去取）。提示词里只告诉模型「变量已经设好、不要打印」。
 - 只有 `run_bash` 拿得到 `secret_env`，`run_background` 起的后台进程拿不到。Cookie 这种 `a=b; c=d` 的值会逐项打码。打码挡的是无意中打印；变量交给了模型能编程的 shell，存心编码绕得过，所以只交给你信任的脚本要用的东西。
@@ -2262,7 +2262,7 @@ else button.hidden = true
 
 #### 写回原文档：条件提交（2026-12-19 起，桌面本机智库）
 
-往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节、版本（内容的 sha256）和文档身份，提交时带上；宿主在云同步下载用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
+往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节、版本（内容的 sha256）和文档身份，提交时带上；宿主在「在线同步」下载时用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
 
 ```js
 if (!ctx.app.commitBytes || !ctx.app.readVersioned) return showReadOnly()   // 网页 / 手机 / 旧宿主：只读
