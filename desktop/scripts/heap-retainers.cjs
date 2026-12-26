@@ -2,7 +2,7 @@
  * 堆快照里「谁还留着它」:命中的节点到 GC 根的最短留住链,相同的链合并计数。
  *   node --max-old-space-size=6000 scripts/heap-retainers.cjs <文件.heapsnapshot> <名字正则> [--skip=<正则>] [--top=4]
  * 脱离文档的 DOM 节点名字前带「脱离 」,例:'^脱离 .*dv-groupview'。
- * --skip:走链时绕开这些节点。绕开后命中 0 个 = 它就是唯一的留住者。
+ * --skip:走链时绕开这些节点。绕开后命中 0 个 = 不经过这些节点就到不了它(正则别匹配到目标自己,同名节点会一起绕开)。
  * 快照用 perf-footprint.probe.cjs heap --keep-snapshot=<文件> 存。@ 后面是「脚本号:行:列」,行列对应 out/ 里的产物。
  */
 const fs = require('node:fs')

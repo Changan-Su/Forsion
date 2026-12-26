@@ -3,7 +3,7 @@
  *  - 直接 spawn 生产构建(out/)的 Electron,不走 Playwright 的 _electron.launch:那条路带 -r loader,且读不出真实的空闲状态。
  *  - 内存一律看 `footprint` 的 phys_footprint;图形内存的明细走 memory-infra 转储(gpuImages),机器忙时 `vmmap` 要几分钟。
  *  - CPU 看 ps 的累计 CPU 时间之差,不看 %cpu 瞬时值(机器负载高时瞬时值不准)。
- * 只对自己起的进程动手:每个 pid 都由 spawn 出来的主进程往下查。
+ * 只启动、停止自己起的进程:每个 pid 都由 spawn 出来的主进程往下查。只在 macOS 上能用(footprint)。
  */
 const { spawn, execFileSync } = require('node:child_process')
 const fs = require('node:fs')
@@ -78,6 +78,7 @@ async function launch(opts = {}) {
     if (opts.storage) { await app.eval(`Object.entries(${JSON.stringify(opts.storage)}).forEach(([k,v])=>localStorage.setItem(k,v))`); await sleep(opts.settle ?? 500); app.firstSeen = await app.eval('window.__seen').catch(() => null); await app.page.send('Page.reload'); await sleep(1500) }
     for (let i = 0; i < 150 && !(await app.eval(`!!document.querySelector('.shell-host') && !document.querySelector('.ob-shell') && !document.querySelector('#tangu-splash')`)); i++) await sleep(100)
     app.ready = await app.eval(`!!document.querySelector('.shell-host') && !document.querySelector('.ob-shell')`)
+    if (!app.ready) throw new Error('主界面没起来,不量')
   } catch (e) { console.error(fs.readFileSync(path.join(tmp, 'err.log'), 'utf8').slice(-2000)); await app.stop(); throw e }
   return app
 }
@@ -109,7 +110,7 @@ async function cpu(app, sec) {
   // 量的途中有进程退出或换新 = 这一段不是空闲:标出来作废,别拿残缺的差值当读数
   const out = {}, now = procs(app), gone = Object.keys(names).filter((k) => a[k] === undefined || b[k] === undefined)
   for (const k in names) if (!gone.includes(k)) out[names[k]] = +((b[k] - a[k]) / dt * 100).toFixed(2)
-  if (gone.length || now.engine !== p.engine || now.gpu !== p.gpu || now.renderer.length !== p.renderer.length) {
+  if (gone.length || now.engine !== p.engine || now.gpu !== p.gpu || String(now.renderer) !== String(p.renderer) || Object.values(out).some((v) => v < 0)) {
     out.invalid = { gone: gone.map((k) => names[k]), engine: [p.engine, now.engine], renderers: [p.renderer.length, now.renderer.length], errTail: fs.readFileSync(path.join(app.tmp, 'err.log'), 'utf8').slice(-600), outTail: fs.readFileSync(path.join(app.tmp, 'out.log'), 'utf8').slice(-900) }
   }
   return out
@@ -130,9 +131,10 @@ async function gpuImages(app, gpuPid) {
   const ev = []; b.on('Tracing.dataCollected', (d) => ev.push(...d.value))
   const done = new Promise((r) => b.on('Tracing.tracingComplete', r))
   await b.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['disabled-by-default-memory-infra'], excludedCategories: ['*'], memoryDumpConfig: { triggers: [] } } })
-  await b.send('Tracing.requestMemoryDump', { levelOfDetail: 'detailed' }); await b.send('Tracing.end'); await done; b.close()
+  const { success } = await b.send('Tracing.requestMemoryDump', { levelOfDetail: 'detailed' }); await b.send('Tracing.end'); await done; b.close()
   const raw = {}, all = {}
   for (const e of ev) { Object.assign(all, e.args?.dumps?.allocators || {}); if (e.pid === gpuPid) Object.assign(raw, e.args?.dumps?.allocators || {}) }
+  if (!success || !Object.keys(raw).length) throw new Error('GPU 内存转储是空的,别当 0 用')
   const val = (d, k) => d.attrs?.[k]?.value
   // usage 决定用途:RasterWrite = 页面图层的图块;DisplayWrite + Scanout = 合成器自己画的整张(窗口缓冲,或带滤镜的图层);无 Scanout = 滤镜的中间结果
   const images = Object.entries(raw).filter(([n, d]) => n.startsWith('gpu/shared_images/') && val(d, 'dimensions')).map(([name, d]) => {
@@ -181,7 +183,7 @@ const heapDiff = (a, b, top = 25) => Object.keys({ ...a, ...b }).map((k) => [k, 
 const enterSpace = async (app, id) => {
   await app.eval(`(()=>{let b=document.querySelector('.rb-slot[data-id="space:${id}"] .rb-space')||document.querySelector('[data-space-id="${id}"]');if(b)b.click()})()`)
   for (let i = 0; i < 40; i++) { if (await app.eval(`localStorage.getItem('forsion_tangu_active_space')`) === id) return true; await sleep(100) }
-  return false
+  throw new Error(`没切到 Space ${id}`)
 }
 const sum = (s) => +s.reduce((a, x) => a + x.mb, 0).toFixed(1)
 module.exports = { ROOT, sleep, sh, cdp, launch, procs, footprint, cpu, cpuTimes, trace, gpuImages, layers, heap, heapSummary, heapDiff, enterSpace, sum }

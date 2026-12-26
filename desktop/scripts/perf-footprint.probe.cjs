@@ -19,6 +19,7 @@
  *   --space=home      idle / trace 停在哪个 Space   --sec=20   每段量几秒   --reps=3   重复几次
  *   --rounds=10 --idle=60 --snapshot   heap:每批几轮 / 末尾再空闲几秒 / 对比首末两次堆快照(--keep-snapshot=<文件> 存下末次,交给 heap-retainers.cjs)
  *   --no-dockview-cache   heap:不让 dockview 的位置缓存留住旧面板,作对照      --out=<文件>  结果 JSON
+ * 读数里带 invalid 的一段作废:途中有进程退出或换新。堆快照含页面内容,别拿真实数据目录跑,也别提交。
  * 选了哪块屏决定像素倍率;窗口照 TANGU_HARNESS_QUIET 压在普通窗口底下,不抢焦点。
  */
 const fs = require('node:fs')
@@ -132,7 +133,7 @@ async function idle(app, cfg) {
 }
 
 async function heap(app, cfg) {
-  const rounds = +arg('rounds', 10), snapAt = process.argv.includes('--snapshot')
+  const rounds = +arg('rounds', 10), snapAt = process.argv.includes('--snapshot') || !!arg('keep-snapshot')
   const main = P.procs(app).renderer[0]
   const rec = async (label) => { const h = await P.heap(app), f = P.footprint(main); log({ scene, cfg, label, ...h, footprintMB: f.mb, tag16: f.cat['App-Specific Tag 16'], tag14: f.cat['App-Specific Tag 14'] }) }
   await sleep(2000); await rec('刚启动')
@@ -164,10 +165,11 @@ async function trace(app, cfg) {
   log({ scene, cfg, sec: SEC, top: Object.entries(cnt).sort((a, b) => b[1].n - a[1].n).slice(0, 30).map(([k, v]) => `${v.n} 次 ${v.ms.toFixed(1)}ms ${k}`), file: f })
 }
 
-/** 可以单独关掉的东西。css = 注入页面;off / on = 在主进程里执行。
+/** 可以单独关掉的东西。css = 注入页面;media = 模拟系统的「减少动态效果」;off / on = 在主进程里执行。
  *  被盖住的静止窗口不出帧,改了样式也不会重画:只适合量本身在动的东西,静态的模糊层这样量会得到「没有变化」。 */
 const FIX = {
   snowman: { space: 'tangu', css: '.t2-xyra-snowman{display:none!important}' },
+  motion: { space: 'tangu', media: true },
   ambientCapture: { space: 'amadeus', off: `const c=w.webContents;c.__cap??=c.capturePage;c.capturePage=async()=>E.nativeImage.createEmpty()`, on: `const c=w.webContents;if(c.__cap)c.capturePage=c.__cap` },
 }
 async function ab(app, cfg) {
@@ -176,12 +178,13 @@ async function ab(app, cfg) {
     const f = FIX[name]; await P.enterSpace(app, arg('space', f.space)); await sleep(4000)
     for (let r = 0; r < REPS; r++) for (const on of [true, false]) {
       if (f.css) await app.eval(`(()=>{const s=document.getElementById('perf-ab')||document.head.appendChild(Object.assign(document.createElement('style'),{id:'perf-ab'}));s.textContent=${JSON.stringify(on ? '' : f.css)}})()`)
+      else if (f.media) await app.page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: on ? '' : 'reduce' }] })
       else await app.mainEval(W0 + (on ? f.on : f.off))
       await sleep(8000) // 图层资源约 5 秒后才归还
       const cpu = await P.cpu(app, SEC), d = await P.gpuImages(app, pid), m = P.footprint(pid)
       log({ scene, cfg, fix: name, on, rep: r, cpu, gpuMB: m.mb, iosMB: m.cat.IOSurface, ...summary(d) })
     }
-    if (f.css) await app.eval(`document.getElementById('perf-ab')?.remove()`); else await app.mainEval(W0 + f.on)
+    if (f.css) await app.eval(`document.getElementById('perf-ab')?.remove()`); else if (f.on) await app.mainEval(W0 + f.on)
   }
 }
 
