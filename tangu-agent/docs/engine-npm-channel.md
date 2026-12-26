@@ -81,22 +81,22 @@ SIGNATURE        覆盖上面全部文件(pack-engine 必带界面半身;验签�
 
 依赖 / 源码迁移兼容性与引擎版本在发版前由 `scripts/engine-release-gate.mjs` 拦一遍:不满足就不发,免得发出一个没有桌面会收的版本(npm 版本号用掉就收不回)。
 
-## Single-file build and compile cache
+## 单文件打包与编译缓存
 
-Loading about 700 separate files was the slowest step of an engine start. `scripts/bundle-engine.mjs` bundles the
-standalone entry and its pure-JavaScript packages into `dist/bundle/standalone.js`, and the launcher runs it with V8's
-compile cache on. Packages with native code, wasm or files of their own stay in `node_modules` (`EXTERNAL` in that script).
+逐个加载约 700 个文件是引擎启动里最慢的一步。`scripts/bundle-engine.mjs` 把 standalone 入口和它用到的纯 JS 依赖打成
+`dist/bundle/standalone.js`,启动器跑它,并打开 V8 的编译缓存。带原生模块、wasm 或自带文件的依赖(脚本里的 `EXTERNAL`)仍从安装包的
+`node_modules` 加载;打进去的那些依赖,用的是打包时 `package-lock.json` 锁定的版本。
 
-- **Who builds it**: desktop packaging (`desktop/build/beforeBuild.cjs`) and `pack-engine.mjs`. `npm run build` deletes the
-  previous one, so it never outlives the dist it was made from. The phone engine, the worker image and `tangu` in the
-  terminal keep running the separate files, which stay in every package.
-- **Compatibility**: a new launcher runs `dist/standalone/main.js` when an update has no bundle; an older launcher always
-  runs that file and ignores the bundle. The bundle is covered by `SIGNATURE` like any other file.
-- **Compile cache**: `<shared>/engine/compile-cache/<engine version>/`. It is code the engine executes, so it stays under
-  `engine/`, which sandboxed commands cannot write. The desktop removes the versions that can no longer run.
-- **Switches**: `TANGU_ENGINE_BUNDLE=off` runs the separate files, `NODE_DISABLE_COMPILE_CACHE=1` turns the cache off.
-- **Checks**: `node scripts/engine-bundle-parity.mjs` compares both forms route by route; `node scripts/engine-load-bench.mjs
-  [--exe <Electron>] [--full]` measures them (after `npm run build && npm run build:bundle`).
+- **谁来打**:桌面打包(`desktop/build/beforeBuild.cjs`)和 `pack-engine.mjs`。`npm run build` 会删掉上一份,旧打包产物不会配上新代码。
+  手机引擎、worker 镜像、终端 `tangu` 仍跑单个文件,这些文件在每个包里都保留。
+- **建表比对**:`checkOverlay` 比的是 `dist/db` 等单个文件,实际执行的是打进单文件的同一份代码。两者一致靠打包脚本每次都从要签名的 dist 现打。
+- **新旧搭配**:新启动器遇到没有打包产物的热更新包,跑 `dist/standalone/main.js`;旧启动器只认这个入口,不提速。打包产物和别的文件一样在签名表里。
+- **载不起来**:热更新那份记成坏版本;安装包自带的那份改跑单个文件。
+- **编译缓存**在 `<共享域>/engine/compile-cache/<引擎版本>/`。它是引擎会执行的代码,所以放在沙箱命令写不到的 `engine/` 下;
+  不会再跑的版本由桌面启动时清掉。
+- **开关**:`TANGU_ENGINE_BUNDLE=off` 跑单个文件,`NODE_DISABLE_COMPILE_CACHE=1` 只关缓存。
+- **核对与量测**(先 `npm run build && npm run build:bundle`):`node scripts/engine-bundle-parity.mjs` 逐个接口对比两种形态,
+  `node scripts/engine-load-bench.mjs [--exe <Electron>] [--full]` 量加载时间。
 
 ## 发一次引擎热更新
 

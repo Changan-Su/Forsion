@@ -73,6 +73,10 @@ if (skip === 'multi-account') {
   }
 }
 
+/** The module cannot be loaded at all (missing file, syntax error), as opposed to an error the engine throws while running. */
+const isLoadFailure = (e: unknown): boolean => e instanceof SyntaxError
+  || /^(ERR_)?MODULE_NOT_FOUND$|^ERR_(PACKAGE_|UNSUPPORTED_DIR_IMPORT|INVALID_MODULE_SPECIFIER|UNKNOWN_FILE_EXTENSION)/.test((e as NodeJS.ErrnoException)?.code ?? '');
+
 let entryUrl = pathToFileURL(path.join(bundledRoot, ENGINE_ENTRIES[which])).href;
 let usingOverlay = false;
 if (overlay) {
@@ -93,9 +97,11 @@ if (overlay) {
   }
 }
 
+let separateUrl = ''; // set while the bundle runs: the same engine as separate files
 if (which === 'standalone' && process.env.TANGU_ENGINE_BUNDLE !== 'off') {
   const bundleUrl = entryUrl.slice(0, -ENGINE_ENTRIES[which].length) + ENGINE_BUNDLE;
   if (existsSync(fileURLToPath(bundleUrl))) {
+    separateUrl = entryUrl;
     entryUrl = bundleUrl;
     log(`running the single-file build; compile cache ${enableCompileCache()}`);
   }
@@ -122,11 +128,15 @@ try {
   await import(entryUrl);
 } catch (e) {
   // 只把「装不起来」记成坏版本(缺文件、语法错);入口自己运行时抛的错与新版无关,原样往上抛。
-  const code = (e as NodeJS.ErrnoException)?.code ?? '';
-  if (overlay && usingOverlay && (e instanceof SyntaxError || /^(ERR_)?MODULE_NOT_FOUND$|^ERR_(PACKAGE_|UNSUPPORTED_DIR_IMPORT|INVALID_MODULE_SPECIFIER|UNKNOWN_FILE_EXTENSION)/.test(code))) {
+  if (overlay && usingOverlay && isLoadFailure(e)) {
     markBad(engineRoot, overlay.version, `failed to load: ${(e as Error)?.message || e}`);
     log(`${overlay.version} failed to load and will not be used again: ${(e as Error)?.message || e}`, true);
     process.exit(70);
   }
-  throw e;
+  // The installed engine has nothing older to fall back to, except its own separate files.
+  if (separateUrl && isLoadFailure(e)) {
+    log(`the single-file build failed to load, running the separate files: ${(e as Error)?.message || e}`, true);
+    process.argv[1] = fileURLToPath(separateUrl);
+    await import(separateUrl);
+  } else throw e;
 }

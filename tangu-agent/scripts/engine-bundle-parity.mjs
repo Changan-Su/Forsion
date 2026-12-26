@@ -3,29 +3,34 @@
  * Does the single-file engine (dist/bundle) behave like the separate files? Starts each on the same empty home with the
  * same engine plugins and compares every GET route without parameters. Run `npm run build` first; the bundle is rebuilt.
  *
- *   node scripts/engine-bundle-parity.mjs [--exe <Electron binary to use as node>]
+ *   node scripts/engine-bundle-parity.mjs [--exe <Electron binary to use as node>] [--resources <packaged Resources directory>]
  *
+ * --resources checks a packaged app instead: its engine and its bundled plugins, with --exe as its executable.
  * The fixture plugin registers a tool and a model: both must show up in the host's own lists, which only happens when
- * plugins and routes share one copy of the registries.
+ * plugins and routes share one copy of the registries. A stdio MCP server exercises the bundled MCP client.
  */
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const exeArg = process.argv.indexOf('--exe')
-const exe = exeArg > 0 ? process.argv[exeArg + 1] : process.execPath
-execFileSync(process.execPath, [path.join(root, 'scripts', 'bundle-engine.mjs')], { stdio: 'inherit' })
+const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined }
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const resources = arg('--resources')
+const root = resources ? path.resolve(resources, 'tangu-server') : repo
+const exe = arg('--exe') || process.execPath
+if (!resources) execFileSync(process.execPath, [path.join(root, 'scripts', 'bundle-engine.mjs')], { stdio: 'inherit' })
 
-const routes = [...readFileSync(path.join(root, '..', 'desktop', 'electron', 'engineRoutes.generated.ts'), 'utf8')
+const routes = [...readFileSync(path.join(repo, '..', 'desktop', 'electron', 'engineRoutes.generated.ts'), 'utf8')
   .matchAll(/method: 'GET', path: '([^':*]+)'/g)].map((m) => m[1])
 if (routes.length < 50) { console.error(`only ${routes.length} routes found in engineRoutes.generated.ts`); process.exit(1) }
 
 const tmp = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'engine-parity-')))
 const home = path.join(tmp, 'home')
-const plugin = path.join(tmp, 'plugins', 'parity')
+const template = path.join(tmp, 'template') // both starts get a copy of this home
+const shared = path.join(template, '.forsion')
+const plugin = path.join(shared, 'tangu', 'plugins', 'parity')
 mkdirSync(plugin, { recursive: true })
 writeFileSync(path.join(plugin, 'package.json'), '{"type":"module"}')
 writeFileSync(path.join(plugin, 'tangu-plugin.json'), JSON.stringify({ id: 'parity', name: 'Parity', version: '1.0.0', apiVersion: 1, entry: 'index.js' }))
@@ -34,6 +39,16 @@ writeFileSync(path.join(plugin, 'index.js'), `export default { activate(ctx) {
   ctx.registerToolProvider({ id: 'parity-tools', isAvailable: () => true, tools: () => [{ name: 'parity_tool', definition: { type: 'function', function: { name: 'parity_tool', description: 'Fixture.', parameters: { type: 'object', properties: {} } } }, execute: async () => 'ok' }] });
   ctx.registerModelProvider({ id: 'source', listModels: async () => [{ id: 'model', name: 'Parity model' }], resolveModel: async (id) => id === 'model' ? { id, name: 'Parity model' } : null, stream: async () => ({ content: '', reasoning: '', toolCalls: [], usage: {} }) });
 } };\n`)
+cpSync(resources ? path.join(resources, 'bundled-plugins') : path.join(repo, '..', 'extensions'), path.join(shared, 'plugins'), { recursive: true })
+const mcpServer = path.join(tmp, 'mcp-server.mjs')
+writeFileSync(mcpServer, `import { createInterface } from 'node:readline'
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params } = JSON.parse(line)
+  const result = method === 'initialize' ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'parity', version: '1' } }
+    : method === 'tools/list' ? { tools: [{ name: 'parity_mcp_tool', description: 'Fixture.', inputSchema: { type: 'object', properties: {} } }] } : {}
+  if (id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n')
+})\n`)
+writeFileSync(path.join(shared, 'config.json'), JSON.stringify({ mcp: { mcpServers: { parity: { command: process.execPath, args: [mcpServer] } } } }))
 
 /** Volatile values become placeholders: ids, times, ports, sizes that follow time. */
 const normalise = (text) => text
@@ -44,9 +59,10 @@ const normalise = (text) => text
 
 async function snapshot(bundle) {
   rmSync(home, { recursive: true, force: true })
+  cpSync(template, home, { recursive: true })
   const env = {
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home, TANGU_HOME: path.join(home, '.forsion', 'tangu'),
-    TANGU_LOCAL_TOKEN: 'parity', TANGU_PLUGINS_DIR: path.join(tmp, 'plugins'), TANGU_WECHAT_ENABLED: 'false', TANGU_BROWSER_CDP: 'off',
+    TANGU_LOCAL_TOKEN: 'parity', TANGU_WECHAT_ENABLED: 'false', TANGU_BROWSER_CDP: 'off',
     TANGU_BROWSER_EXTENSION: '0', TANGU_ENGINE_OVERLAY: 'off', TANGU_ENGINE_BUNDLE: bundle ? 'on' : 'off', ELECTRON_RUN_AS_NODE: '1',
     TANGU_CLOUD_URL: 'http://127.0.0.1:9', // refuses connections: no account, no network
   }
@@ -64,7 +80,7 @@ async function snapshot(bundle) {
   const answers = {}
   for (const route of routes) {
     try {
-      const r = await fetch(`http://127.0.0.1:${port}${route}`, { headers: { Authorization: 'Bearer parity' }, signal: AbortSignal.timeout(4000) })
+      const r = await fetch(`http://127.0.0.1:${port}${route}`, { headers: { Authorization: 'Bearer parity' }, signal: AbortSignal.timeout(15_000) })
       const body = r.headers.get('content-type')?.includes('event-stream') ? (await r.body?.cancel(), '<stream>') : await r.text()
       answers[route] = `${r.status} ${normalise(body)}`
     } catch (e) { answers[route] = `failed: ${e?.name}` }
@@ -92,5 +108,8 @@ try {
   check(!broken.length, `no route fails in both${broken.length ? `: ${broken.map((r) => `${r} ${single[r].slice(0, 120)}`).join('; ')}` : ''}`)
   check(single['/agent/models'].includes('Parity model'), '/agent/models lists the plugin model')
   check(single['/agent/tools'].includes('parity_tool'), '/agent/tools lists the plugin tool')
+  check(single['/agent/tools'].includes('parity_mcp_tool'), '/agent/tools lists the MCP tool')
+  const plugins = [...single['/agent/plugins'].matchAll(/"id":"([^"]+)"/g)].map((m) => m[1])
+  check(plugins.includes(resources ? 'computer-use' : 'luoshu'), `/agent/plugins lists the real plugins: ${[...new Set(plugins)].join(', ')}`)
 } finally { if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true }) }
 process.exit(failed ? 1 : 0)

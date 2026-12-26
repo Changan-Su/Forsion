@@ -128,7 +128,13 @@ try {
   check(none.version === bundled, `没有新版 → 跑自带的 ${bundled}`, `got ${none.version}\n${none.output.slice(-600)}`)
   check(none.output.includes(oneFile) === shipsBundle, `the installed engine runs from its ${shipsBundle ? 'single-file build' : 'separate files (no single-file build here)'}`, none.output.slice(-600))
 
-  const stage = pack(next, desktop)
+  // An installed bundle that cannot load: the engine still starts, from its separate files.
+  mkdirSync(path.join(installer, 'dist', 'bundle'), { recursive: true })
+  writeFileSync(path.join(installer, 'dist', 'bundle', 'standalone.js'), 'import "./missing.js"\n')
+  const damaged = await boot()
+  check(damaged.version === bundled && damaged.output.includes('failed to load, running the separate files'), 'an installed single-file build that cannot load → its separate files run', damaged.output.slice(-600))
+
+  const stage = pack(next, desktop) // rebuilds the installed bundle too
   const packedManifest = JSON.parse(readFileSync(path.join(stage, 'package.json'), 'utf8'))
   check(existsSync(path.join(stage, 'dist', 'contracts', 'releaseVersion.mjs')), 'signed engine package includes the shared version contract')
   check(packedManifest.repository?.url === 'git+https://github.com/Changan-Su/Forsion.git', 'npm package identifies the repository required by trusted publishing')
