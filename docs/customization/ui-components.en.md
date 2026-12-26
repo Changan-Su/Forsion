@@ -513,7 +513,7 @@ if (!tip) exportBtn.title = '导出'
 tip?.dispose()
 ```
 
-For your own motion, use the host's motion tokens instead of literal durations (the host's `check:motion` enforces this for built-in styles): `--ease-surface` (enter), `--ease-exit` (leave, accelerating away), `--ease-calm`, `--ease-drawer`, `--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow` (100 / 150 / 200 / 250ms), `--collapse-duration` / `--collapse-ease` for collapsing, `--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms, `--tip-enter` / `--tip-exit`, `--hovercard-enter` / `--hovercard-exit`. Leaving is shorter than entering; states that can be interrupted use `transition`, not `keyframes`, as long as the node stays; when every redraw replaces the node it is the other way round (a `transition` has nothing to start from), so use `keyframes` and attach them only when the change has just happened; don't tween width, height, padding or margin (use the collapse below or `transform` for size changes); don't write `transition: all`; things that are created, restored or scrolled into view don't animate in; with reduced motion keep colour and opacity changes, drop translation and scale, and attach nothing that has a delay (the host cuts durations, not delays). Which moments should move, with an example to copy: [Plugin development](./plugin-development.en.md#motion-every-view-you-draw-needs-it-2026-12-24), "Motion".
+For your own motion, use the host's motion tokens instead of literal durations (the host's `check:motion` enforces this for built-in styles): `--ease-surface` (enter), `--ease-exit` (leave, accelerating away), `--ease-calm`, `--ease-drawer`, `--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow` (100 / 150 / 200 / 250ms), `--collapse-duration` / `--collapse-ease` for collapsing, `--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms. Leaving is shorter than entering; states that can be interrupted use `transition`, not `keyframes`, as long as the node stays; when every redraw replaces the node it is the other way round (a `transition` has nothing to start from), so use `keyframes` and attach them only when the change has just happened; don't tween width, height, padding or margin (use the collapse below or `transform` for size changes); don't write `transition: all`; things that are created, restored or scrolled into view don't animate in; with reduced motion keep colour and opacity changes, drop translation and scale, and attach nothing of your own that has a delay (2.15.16 and earlier cut durations, not delays). Which moments should move, with an example to copy: [Plugin development](./plugin-development.en.md#motion-every-view-you-draw-needs-it-2026-12-24), "Motion".
 
 ### Motion the host applies for you (2026-10-25)
 
@@ -528,12 +528,24 @@ The plugin view lives in the same page as the host, so the following get Forsion
 
 - **Native `<dialog>` (`showModal()`) and `popover`**: they open with the same entrance as the command palette (120ms, fading in while scaling from 0.985 to 1), and the backdrop fades in with them.
 - **`data-motion="enter"`**: put it on content that appears because the user just clicked something (a list they opened, a section they expanded, the other version they switched to); it fades in and rises 4px from below when it mounts (180ms). Only for what just happened: not for what is there when the view opens, what is restored from storage, or what scrolls into view. It animates the separate `translate` property, so positioning you do with `transform` is left alone.
+- **`data-motion="list"`** (since 2026-12-26; not in 2.15.16 and earlier): put it on the container and its direct children fade in and rise 8px one after another, each 25ms after the one before, from the sixth on together with the fifth; all of them are at rest within 250ms. Set it when the container just got a new batch of rows (next page, filter results) and clear it on any other redraw.
+- **`data-motion="shake"`** (same version): shakes sideways once for a wrong answer, ±4px, 240ms. It can run together with the entrance of `enter` or `list`, and positioning you do with `transform` is left alone.
+- When `list` or `shake` is over, the host takes that value off `data-motion`: hiding and showing the panel doesn't replay it, and writing it again on the same node plays it again. Hard-coded in a template you redraw it still plays every time, so write it only on the redraw where it just happened. In React, two `"shake"` in a row leave the attribute unchanged and nothing moves the second time: give the element a new `key`.
+- **`ctx.ui.slideFrom(el, from)`** (same version): when the same thing changed place, it slides from the old position to the new one in 250ms. `from` is the `getBoundingClientRect()` taken before the redraw, `el` its element afterwards, the same node or a new one. The host handles interface zoom and reduced motion; without an old position, or when nothing moved, it stays put. An inline element (`<span>`) needs `display: inline-block` to slide.
 - Menus, tooltips, drop indicators and the Chat Box carry their own enter / leave motion when you use the host's components (see above and the next section); don't wrap them in another animation.
 
 ```js
 const more = document.createElement('div')
 more.dataset.motion = 'enter'        // mounted only after the user clicks "Show more"
 list.after(more)
+```
+
+```js
+const was = box.querySelector('.word')?.getBoundingClientRect() // before the redraw
+redraw()
+ctx.ui?.slideFrom?.(box.querySelector('.word'), was)                 // same below: look nodes up after the redraw, the old ones are gone
+box.querySelector('.list').dataset.motion = turnedPage ? 'list' : '' // one after another only when the page just turned
+if (answeredWrong) box.querySelector('.row.wrong').dataset.motion = 'shake'
 ```
 
 ```js
@@ -603,7 +615,7 @@ The lifecycle is the same as the other `ctx.ui.mount*`: the host disposes everyt
 The host class names and CSS custom properties a plugin can rely on are published in the forsion-plugin skill's `tools/plugin-contract.json` (each with its purpose, versioned with `apiVersion`). Host class names and variables outside that list can be renamed or removed at any time.
 
 - Public classes: `.btn` (`.primary` / `.ghost` / `.danger` / `.sm`), the `.ctx-menu` shell (its direct `<button>` children are the items; also `button.danger`, `.ctx-separator`, `.ctx-shortcut`, `.ctx-head` and `.ctx-menu-scroll`), and `.empty-state` / `.empty-title`. Do not borrow host-private classes such as `.amx-*`, `.fc-*` or `.t2-*`.
-- Public tokens: colors, radii `--radius-*`, shadows, menu sizes `--menu-*`, interface type `--ui-font-*` / `--ui-line-*`, motion `--duration-*` / `--ease-*`, and `--focus-ring`. The contract lists names, not values: values follow the design language, accent and background. `--ease-out`, `--ease-spring`, `--ease-apple`, `--dur-*` and `--radius-xl` are deprecated.
+- Public tokens: colors, radii `--radius-*`, shadows, menu sizes `--menu-*`, interface type `--ui-font-*` / `--ui-line-*`, motion `--duration-*` / `--ease-*` / `--collapse-*`, and `--focus-ring`. The contract lists names, not values: values follow the design language, accent and background. `--ease-out`, `--ease-spring`, `--ease-apple`, `--dur-*` and `--radius-xl` are deprecated.
 - Pick a radius by size: small pieces whose short side is 18px or less (badges, counts, kbd, inline code, swatches) use `--radius-xs`; buttons, inputs, selects, menu items and chips use `--radius-sm`; menus, popovers and ordinary cards use `--radius-md`; panels and dialogs use `--radius-lg`; capsules use `--radius-pill`, and circles are `50%`. An inner radius paired with its frame is a calc such as `calc(var(--radius-md) - 4px)`, not a new number. Replace `--radius-xl` with `--radius-lg`.
 - No fallbacks: write `var(--radius-md)`, not `var(--radius-md, 10px)`. Keep a fallback for older hosts only for a token newer than your `minAppVersion` (the contract's `since` table); `--reading-line-height` and `--reading-paragraph-gap` take one by design.
 - No hard-coded colors, shadows or radii: for a light wash use `color-mix()`. A color that is fixed because it belongs to the picture itself (a video letterbox, white text over a frame) is written as a keyword: `black` / `white`.

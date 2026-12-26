@@ -513,7 +513,7 @@ if (!tip) exportBtn.title = '导出'
 tip?.dispose()
 ```
 
-自己写动效时用宿主的动效 token，不写死时长（宿主的 `check:motion` 对内置样式按这条把关）：`--ease-surface`（进场）/ `--ease-exit`（退场，加速离开）/ `--ease-calm` / `--ease-drawer`，`--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow`（100 / 150 / 200 / 250ms），折叠用 `--collapse-duration` / `--collapse-ease`，`--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms，`--tip-enter` / `--tip-exit`，`--hovercard-enter` / `--hovercard-exit`。退场比进场短；节点一直在、会被打断的状态用 `transition` 不用 `keyframes`，节点每次重画都换新的则相反（`transition` 没有起点，不会动），用 `keyframes` 并且只在刚发生时挂；不要补间宽高和内外边距（尺寸变化用下面的折叠或 `transform`）；不要写 `transition: all`；新建、恢复、滚进视口的东西不做入场；减少动态效果时留颜色和透明度、去掉位移和缩放，带延迟的动画整条不挂（宿主只压时长、不压延迟）。哪些时刻该动、可以直接抄的例子见[插件开发](./plugin-development.md#动画自己画的界面都要有2026-12-24-起)「动画」。
+自己写动效时用宿主的动效 token，不写死时长（宿主的 `check:motion` 对内置样式按这条把关）：`--ease-surface`（进场）/ `--ease-exit`（退场，加速离开）/ `--ease-calm` / `--ease-drawer`，`--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow`（100 / 150 / 200 / 250ms），折叠用 `--collapse-duration` / `--collapse-ease`，`--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms。退场比进场短；节点一直在、会被打断的状态用 `transition` 不用 `keyframes`，节点每次重画都换新的则相反（`transition` 没有起点，不会动），用 `keyframes` 并且只在刚发生时挂；不要补间宽高和内外边距（尺寸变化用下面的折叠或 `transform`）；不要写 `transition: all`；新建、恢复、滚进视口的东西不做入场；减少动态效果时留颜色和透明度、去掉位移和缩放，自己写的带延迟的动画整条不挂（2.15.16 和更早的版本只压时长、不压延迟）。哪些时刻该动、可以直接抄的例子见[插件开发](./plugin-development.md#动画自己画的界面都要有2026-12-24-起)「动画」。
 
 ### 宿主自动给的动效 (2026-10-25)
 
@@ -528,12 +528,24 @@ tip?.dispose()
 
 - **原生 `<dialog>`（`showModal()`）和 `popover`**：打开时与命令面板同一档进场（120ms，淡入并从 0.985 放大到 1），遮罩一起淡入。
 - **`data-motion="enter"`**：给「用户刚点了才出现」的那块内容写上这个属性（点开的清单、展开的分区、换出来的另一版），它挂上时淡入并从下方 4px 上来（180ms）。只写在刚发生的东西上：一打开视图就有的、从存档恢复的、滚进视口的不要写。动的是独立的 `translate` 属性，不会打乱你用 `transform` 做的定位。
+- **`data-motion="list"`**（2026-12-26 起，2.15.16 和更早的版本没有）：写在容器上，它的直接子元素依次淡入并从下方 8px 上来，每行比上一行晚 25ms，第 5 行往后和第 5 行同时，250ms 内全部停下。容器里整批换了新行（换页、筛选出结果）时写上，别的重画清空。
+- **`data-motion="shake"`**（同上）：答错时左右轻晃一次，±4px，240ms。和 `enter`、`list` 的进场可以同时放；元素自己的 `transform` 定位不受影响。
+- `list` 和 `shake` 放完，宿主会把这个值从 `data-motion` 上摘掉：面板藏起来再显示不会重放，同一个节点再写一次就再放一次。写死在每次重画的模板里仍然每次都放，只在刚发生的那次写。React 里连着两次都是 `"shake"` 时属性没变，不会再晃，给元素换一个 `key`。
+- **`ctx.ui.slideFrom(el, from)`**（同上）：同一个东西换了位置时，从旧位置滑到新位置，250ms。`from` 是重画前量的 `getBoundingClientRect()`，`el` 是重画后的那个元素，新旧节点都行。界面缩放和减少动态效果由宿主处理；没有旧位置、没挪动就不动。行内元素（`<span>`）要写 `display: inline-block` 才滑得动。
 - 菜单、提示框、落点提示、Chat Box 用宿主的组件就自带进退场（见上文和下一节），不要自己再包一层动画。
 
 ```js
 const more = document.createElement('div')
 more.dataset.motion = 'enter'        // 用户点了「展开」才挂上
 list.after(more)
+```
+
+```js
+const was = box.querySelector('.word')?.getBoundingClientRect() // 重画前
+redraw()
+ctx.ui?.slideFrom?.(box.querySelector('.word'), was)                 // 下面也一样：重画后再查，旧节点已经不在页面上
+box.querySelector('.list').dataset.motion = turnedPage ? 'list' : '' // 只有刚换页的这次依次出现
+if (answeredWrong) box.querySelector('.row.wrong').dataset.motion = 'shake'
 ```
 
 ```js
@@ -603,7 +615,7 @@ list.addEventListener('drop', async (e) => {
 插件可以依赖的宿主类名和 CSS 变量发布在 forsion-plugin 技能的 `tools/plugin-contract.json`（每个带用途，随 `apiVersion` 升级）；清单外的宿主类名和变量随时可能改名或删掉。
 
 - 公开类名：`.btn`（`.primary` / `.ghost` / `.danger` / `.sm`）、`.ctx-menu` 外壳（直接子 `<button>` 是菜单项，另有 `button.danger`、`.ctx-separator`、`.ctx-shortcut`、`.ctx-head`、`.ctx-menu-scroll`）、`.empty-state` / `.empty-title`。不要借用 `.amx-*`、`.fc-*`、`.t2-*` 这些宿主私有类名。
-- 公开 token：色、圆角 `--radius-*`、阴影、菜单尺寸 `--menu-*`、界面字号 `--ui-font-*` / `--ui-line-*`、动效 `--duration-*` / `--ease-*`，以及 `--focus-ring`。只列名字不列值，值跟着设计语言、主题色和背景色变。`--ease-out`、`--ease-spring`、`--ease-apple`、`--dur-*`、`--radius-xl` 已弃用。
+- 公开 token：色、圆角 `--radius-*`、阴影、菜单尺寸 `--menu-*`、界面字号 `--ui-font-*` / `--ui-line-*`、动效 `--duration-*` / `--ease-*` / `--collapse-*`，以及 `--focus-ring`。只列名字不列值，值跟着设计语言、主题色和背景色变。`--ease-out`、`--ease-spring`、`--ease-apple`、`--dur-*`、`--radius-xl` 已弃用。
 - 圆角按尺寸选档：短边 ≤ 18px 的小件（徽标、计数、kbd、行内代码、色块）用 `--radius-xs`；按钮、输入框、下拉、菜单项、芯片用 `--radius-sm`；菜单、浮层和普通卡片用 `--radius-md`；面板和对话框用 `--radius-lg`；胶囊用 `--radius-pill`，圆形写 `50%`。和外框成对的内圆角写成 `calc(var(--radius-md) - 4px)` 这样的算式，不另写数字。`--radius-xl` 换成 `--radius-lg`。
 - 不写兜底：写 `var(--radius-md)`，不写 `var(--radius-md, 10px)`。只有 token 比插件的 `minAppVersion` 新（契约里的 `since` 表）时才给老宿主留兜底；`--reading-line-height` / `--reading-paragraph-gap` 本来就带兜底。
 - 不写死颜色、阴影和圆角：浅底用 `color-mix()`。画面本身要固定的颜色（视频黑边、压在画面上的白字）写关键字 `black` / `white`。

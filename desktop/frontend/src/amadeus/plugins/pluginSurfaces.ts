@@ -7,11 +7,15 @@
  *  挡不住存心绕过的代码。
  *  没登记的表面(工具结果卡、设置页、嵌入渲染器)第一期不算插件自有,截不了 —— 写进了契约。 */
 
+import { motionSurface } from './pluginMotion'
+
 const owners = new WeakMap<Element, string>()
 
-/** 登记 `el` 归 `pluginId`;返回撤销函数(只撤自己这一笔:同一块容器后来换了主人就不动)。 */
+/** 登记 `el` 归 `pluginId`;返回撤销函数(只撤自己这一笔:同一块容器后来换了主人就不动)。
+ *  顺带标成动效表面(motionSurface);撤销登记不摘那个标记。 */
 export function markPluginSurface(el: Element, pluginId: string): () => void {
   owners.set(el, pluginId)
+  motionSurface(el)
   return () => { if (owners.get(el) === pluginId) owners.delete(el) }
 }
 

@@ -192,10 +192,10 @@ In Forsion's own interface, whatever just changed moves a little, so people see 
 
 | Moment | How it moves | Written with |
 |---|---|---|
-| The next page, the next question | the new content fades in and rises 8px; the old one is simply gone | keyframes; `data-motion="enter"` when it arrives as one block (the host's rises 4px) |
-| A list appearing row by row (because of what the user just did) | the same, each row 25ms after the one before; rows after the fifth arrive with the fifth | keyframes plus a delay |
-| Right, wrong, done, failed | the colour fades to its new value and the check mark fades in; a wrong row shakes sideways once (±4px) | keyframes |
-| The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | keyframes plus the distance |
+| The next page, the next question | the new content fades in and rises a little; the old one is simply gone | `data-motion="enter"` when it arrives as one block (4px), `"list"` when it is a list (8px) |
+| A list appearing row by row (because of what the user just did) | the same, each row 25ms after the one before; rows after the fifth arrive with the fifth | `data-motion="list"` on the container |
+| Right, wrong, done, failed | the colour fades to its new value and the check mark fades in; a wrong row shakes sideways once (±4px) | `data-motion="shake"` for the shake, keyframes for the rest |
+| The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | `ctx.ui?.slideFrom?.(el, was)` |
 | Progress | from the previous length to the new one | keep the node, use `transition` |
 | An image or content that arrives late | its place is reserved, then it fades in; nothing around it jumps | `data-motion="enter"` |
 | Opening and closing a block | it expands and collapses | `data-motion="collapse"` and `"chevron"` |
@@ -205,22 +205,24 @@ What stays still: content that is there when the view opens, is restored or scro
 
 ### Use what the host has first
 
-The host animates `data-motion="enter"`, `data-motion="collapse"`, `data-motion="chevron"`, native `<details>` / `<dialog>` / `popover`, and the menus, dialogs, tooltips and segmented controls of `ctx.ui`. How to write them: [Reusable UI components](./ui-components.en.md), "Motion the host applies for you". Write your own keyframes only for what the host lacks: rows arriving one after another, things changing place, right / wrong feedback.
+The host animates `data-motion="enter"`, `"list"`, `"shake"`, `"collapse"` and `"chevron"`, `ctx.ui.slideFrom`, native `<details>` / `<dialog>` / `popover`, and the menus, dialogs, tooltips and segmented controls of `ctx.ui`. How to write them: [Reusable UI components](./ui-components.en.md), "Motion the host applies for you". Write your own keyframes only for what the host lacks: a colour fading to its new value, a check mark fading in, "now playing".
+
+`"list"`, `"shake"` and `ctx.ui.slideFrom` were added on 2026-12-26; 2.15.16 and earlier don't have them. There the view looks the same and these moments simply don't move, so you don't need a second version.
 
 ### Rules for your own motion
 
-- Durations and easings come from the host: `--duration-instant` / `--duration-fast` / `--duration-slow` (100 / 150 / 250ms); `--ease-surface` for appearing, `--ease-exit` for leaving, `--ease-calm` for colour and opacity, `--ease-drawer` for large layout moves.
+- Durations and easings come from the host: `--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow` (100 / 150 / 200 / 250ms); `--ease-surface` for appearing, `--ease-exit` for leaving, `--ease-calm` for colour and opacity, `--ease-drawer` for large layout moves.
 - One change takes at most 250ms from start to rest, delays included. Loops such as "playing" are the exception.
 - Never block input: keys and clicks work while something is still moving; don't wait for an animation to finish.
 - Only the thing that just happened moves. Ticking a row moves that row, not the page.
 - Animate opacity, `translate`, `scale` and colour, not width, height or margins. To animate a custom property itself (a rolling number, the strength of a tint), register its type with `@property` first.
-- Two animations on one element must not write the same property: the later one replaces the earlier one, they don't add up. For a shake that can start while the row is still arriving, let the entrance use `translate` and the shake `transform`, and list both in one `animation`.
+- Two animations on one element must not write the same property: the later one replaces the earlier one, they don't add up. The host's `shake` can run together with the entrance of `enter` or `list`; neither replaces the other. An `animation` you write on that element replaces the host's altogether.
 - No settings for motion strength or for turning motion off. The user picks the motion style in Forsion's appearance settings; a plugin neither reads nor writes `data-motion-theme` and `data-motion-fade` on `<html>`.
 
 ### Two common traps
 
-1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes. The new ones start out in their final state, so the `transition` has nothing to start from. The usual victim is a progress bar: it says `transition: width .3s`, every click redraws the page, and it has never moved. Either build things that change continuously (a progress bar) once, outside the part you redraw, then change only their style and use `transition`; or, where you must redraw, use keyframes and attach them only when the change has just happened. Without that "just happened" check, every later redraw plays the animation again. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative). Don't work it out from a clock: it jumps ahead by a frame.
-2. **Under reduced motion, staggered rows show up late.** When the user turns on the system's reduced motion or Forsion's "Fade only", the host cuts animation durations to almost zero but leaves delays alone, so staggered rows stay invisible until their delay is over. Attach none of it then. Ask `ctx.app.motion?.().reduce` (it covers both switches); on older hosts without it, look at `prefers-reduced-motion`.
+1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes. The new ones start out in their final state, so the `transition` has nothing to start from. The usual victim is a progress bar: it says `transition: width .3s`, every click redraws the page, and it has never moved. Either build things that change continuously (a progress bar) once, outside the part you redraw, then change only their style and use `transition`; or, where you must redraw, use keyframes and attach them only when the change has just happened. The same goes for `data-motion`: hard-coded in the template it lands on new nodes at every redraw, and plays every time. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative). Don't work it out from a clock: it jumps ahead by a frame.
+2. **Under reduced motion, a delay you wrote yourself shows up late.** The host's `data-motion` values and `ctx.ui.slideFrom` take care of it; you don't check anything. It matters only for your own keyframes with a delay: when the user turns on the system's reduced motion or Forsion's "Fade only", 2.15.16 and earlier cut durations to almost zero but leave delays alone, so the content stays invisible until the delay is over. Attach none of it when `ctx.app.motion?.().reduce` is true (it covers both switches; without it, look at `prefers-reduced-motion`). Later versions drop delays in plugin views too. A delay that is there to avoid a flash (a progress ring that appears after 300ms) stays if you write `animation-delay: 300ms !important`.
 
 ### Smallest example
 
@@ -230,8 +232,6 @@ A list with pages, check marks and a progress bar that avoids both traps. Copy i
 ctx.addStyle(`
 .pk-bar { height: 6px; border-radius: var(--radius-pill); background: var(--overlay-medium); overflow: hidden; }
 .pk-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transition: scale var(--duration-slow) var(--ease-surface); }
-@keyframes pk-in { from { opacity: 0; translate: 0 8px; } }
-.pk-row[data-in] { animation: pk-in var(--duration-fast) var(--ease-surface) calc(var(--i) * 25ms) backwards; }
 `)
 ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
   const items = Array.from({ length: 12 }, (_, i) => ({ name: `Item ${i + 1}`, done: false }))
@@ -239,16 +239,15 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
   root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">Next page</button>'
   const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
   let page = 0, just = null                       // just: what has just happened; the next redraw uses it up
-  const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
 
   function draw() {
-    const now = calm() ? null : just; just = null // cleared at once: drawing the same page again replays nothing
-    bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // the bar is always the same node, so a transition is enough
+    const now = just; just = null                 // cleared at once: drawing the same page again replays nothing
+    bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // always the same node, so a transition is enough
     list.innerHTML = items.slice(page * 5, page * 5 + 5)
       .map((x) => `<div class="pk-row"><button class="btn ghost sm">${x.done ? '✓' : '○'}</button> ${x.name}</div>`).join('')
+    list.dataset.motion = now === 'page' ? 'list' : '' // new page: one row after another; any other redraw clears it
     list.querySelectorAll('.pk-row').forEach((row, i) => {
-      if (now === 'page') { row.style.setProperty('--i', Math.min(i, 4)); row.dataset.in = '' } // new page: one row after another
-      if (now === i) row.firstChild.dataset.motion = 'enter' // ticked: only this mark moves, with the host's own motion
+      if (now === i) row.firstChild.dataset.motion = 'enter' // ticked: only this mark
       row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
     })
   }
@@ -258,27 +257,23 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
 } })
 ```
 
-For the same thing changing place (a word sliding from the question to its card), measure before and after the redraw and hand the difference to the keyframes. The interface can be zoomed, so divide the difference by `currentCSSZoom`:
+For the same thing changing place (a word sliding from the question to its card), measure once before the redraw and hand it to the host afterwards. It slides from the old position to the new one in 250ms; the host handles interface zoom and reduced motion. An inline element (`<span>`) needs `display: inline-block` to slide:
 
 ```js
-// CSS: @keyframes pk-move { from { translate: var(--dx) var(--dy); } }
-//      .pk-word[data-move] { animation: pk-move var(--duration-slow) var(--ease-surface); }
-const was = box.querySelector('.pk-word')?.getBoundingClientRect() // still moving from last time? this is where it is now, and it goes on from there
+const was = box.querySelector('.pk-word')?.getBoundingClientRect() // still sliding from last time? this is where it is now, and it goes on from there
 redraw()
-const word = box.querySelector('.pk-word')
-if (was && word && !calm()) {
-  const is = word.getBoundingClientRect(), z = word.currentCSSZoom || 1
-  word.style.setProperty('--dx', `${(was.left - is.left) / z}px`)
-  word.style.setProperty('--dy', `${(was.top - is.top) / z}px`)
-  word.dataset.move = ''
-}
+ctx.ui?.slideFrom?.(box.querySelector('.pk-word'), was)            // does nothing when there is no old place or it did not move
 ```
 
-A shake for a wrong answer, and an icon that pulses while sound plays:
+A shake for a wrong answer, only on the redraw right after it:
+
+```js
+if (now === 'wrong') row.dataset.motion = 'shake' // 4px each way, 240ms; the host takes the attribute off when it is over
+```
+
+An icon that pulses while sound plays has no host version:
 
 ```css
-@keyframes pk-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
-.pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* set it only on the redraw right after the answer */
 @keyframes pk-pulse { 50% { opacity: 0.3; } }
 .pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* remove the attribute when it ends, fails or the page changes */
 ```

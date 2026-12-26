@@ -17,6 +17,7 @@
  *
  * 同一时刻只有一个生效者:**最后注册的那个**(栈顶)。它 dispose 后退回前一个。
  */
+export { motionSurface } from './pluginMotion' // 挂载前标成插件界面;Tangu 界面只经这里拿
 import { create } from 'zustand'
 
 export type DeskCompanionMode = 'always' | 'idle'
