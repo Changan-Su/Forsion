@@ -218,7 +218,7 @@ export const useAttention = create<AttentionState>((set, get) => ({
   },
 }))
 
-/** 主动消息按消息签名通知；待批状态单独通知。同一消息轮询不重复，新消息不会被旧的等待状态吞掉。 */
+/** 主动消息按消息签名通知；待批状态单独通知。awaiting 只来自收尾问句和 Muse 的后台待批;私聊跑到一半停在审批 / 提问上不在里面,由 waitingNotify 报。同一消息轮询不重复，新消息不会被旧的等待状态吞掉。 */
 function notifyNewWaits(prev: Record<string, DmAttention>, next: Record<string, DmAttention>, previousSig: Record<string, string>, sig: Record<string, string>): void {
   const st = useApp.getState()
   for (const [id, d] of Object.entries(next)) {
@@ -238,6 +238,7 @@ function notifyNewWaits(prev: Record<string, DmAttention>, next: Record<string, 
       urgent: newWait || undefined, // 它停着在等人:手机上不受节流
       title: x.title || '', text: st.tr(newWait ? 'ntf.dmWaiting' : 'ntf.dmMessage'),
       action: { label: st.tr('ntf.view'), reply: newMessage && card ? open : undefined, run: open },
+      os: { id: `dm:${id}`, open: () => { void import('./attentionOpen').then((m) => m.openSessionFromApproval(id)) } },
     })
   }
 }

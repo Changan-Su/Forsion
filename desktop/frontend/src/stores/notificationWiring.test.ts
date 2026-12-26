@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { MdMark } from '@amadeus-shared/mdMarks'
 import { pendingReminders, remindKey, takeFreshNominations } from './notificationWiring'
 
-vi.mock('./notificationStore', () => ({ notifyApp: vi.fn() }))
+vi.mock('./notificationStore', async (original) => ({ ...(await original<object>()), notifyApp: vi.fn() }))
 vi.mock('../amadeus/store/mdMarkStore', () => ({
   useMdMarkStore: { getState: () => ({ marks: [], load: async () => {} }), subscribe: () => () => {} },
 }))
@@ -102,6 +102,7 @@ describe('agent 会话结束提醒', () => {
     useApp.setState({ runningBySession: { s2: 'r2' }, messagesBySession: { s2: [streaming('a2')] } } as any)
     useApp.setState({ runningBySession: {}, messagesBySession: { s2: [{ ...streaming('a2'), status: 'done' }] } } as any)
     expect(notifyApp).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(notifyApp).mock.calls[0][0]).toMatchObject({ level: 'success', durationMs: 5000, action: { label: 'ntf.view' }, os: { id: 'done:s2' } })
 
     // 正选中的会话:窗口在前台(结果就在眼前)不报;窗口失焦 / 不可见时照报
     const doc = { focus: true, vis: 'visible' }

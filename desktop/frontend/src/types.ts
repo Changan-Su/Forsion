@@ -1366,7 +1366,14 @@ declare global {
        *  不带的按来源各只留一条,并略过由 Agent 运行状态通知报的「跑完了」。
        *  回话:安卓回 `{ posted }`(这一条真贴出去了没有:没通知权限、渠道被关、App 在前台 → false),拒绝也算没投;
        *  桌面和老安卓壳回 undefined,按投了算(notificationStore 的 osDelivered)。 */
-      notify?(title: string, body: string, meta?: { event?: string; key?: string }): Promise<void | { posted: boolean }>
+      notify?(title: string, body: string, meta?: { event?: string; key?: string; id?: string }): Promise<void | { posted: boolean }>
+      /** 系统通知带了 meta.id 的:点了送回这个编号;closeNotice 按编号收走。仅桌面壳。 */
+      onNoticeClick?(cb: (id: string) => void): () => void
+      closeNotice?(id: string): void
+      /** 本机任务停在审批 / 提问 / 计划上的增减,和此刻在等的那些(stores/waitingNotify.ts)。仅桌面壳。 */
+      onWaitingPrompt?(cb: (c: import('../../shared/waitingPrompt').WaitingPromptChange) => void): () => void
+      sessionInFocus?(sessionId: string): Promise<boolean>
+      waitingPrompts?(): Promise<import('../../shared/waitingPrompt').WaitingPrompt[]>
       setInboxBadge?(count: number): Promise<void>
       onInboxOpen?(cb: () => void): () => void
       // P1-K3
