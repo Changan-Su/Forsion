@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest'
 import {
   initPluginAddons, initPluginAddonFeatures, pluginAddonPointsEnabled, pluginAddonPointSuggestionsEnabled,
-  pluginAddonReplaceEnabled, pluginAddonDeepEnabled, sandboxAddonFeatures,
+  pluginAddonReplaceEnabled, pluginAddonDeepEnabled, preferenceOr, sandboxAddonFeatures,
 } from './pluginAddonsFlag'
 
 const all = {
@@ -32,4 +32,14 @@ it('defaults off, including unreadable config and non-boolean values', () => {
     initPluginAddonFeatures(cfg)
     expect(flags()).toEqual(off)
   }
+})
+
+it('applies a desktop default only to a preference that was never written', () => {
+  const key = 'pluginAddonPointsEnabled'
+  expect(preferenceOr({}, key, true)).toBe(true)
+  expect(preferenceOr({}, key, false)).toBe(false)
+  expect(preferenceOr({ [key]: false }, key, true)).toBe(false)
+  expect(preferenceOr({ [key]: true }, key, false)).toBe(true)
+  for (const value of [null, 1, 'true', {}]) expect(preferenceOr({ [key]: value }, key, true)).toBe(false)
+  expect(preferenceOr(undefined, key, true)).toBe(false) // unreadable config
 })

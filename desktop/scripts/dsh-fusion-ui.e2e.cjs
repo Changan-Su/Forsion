@@ -188,8 +188,7 @@ function prepareHome() {
   fs.mkdirSync(path.join(WS, 'docs'), { recursive: true }); fs.writeFileSync(path.join(WS, 'docs', 'notes.md'), '# Notes\n')
   for (const dir of [D('app', 'userdata'), D('app', 'userdata-dev')]) {
     fs.writeFileSync(path.join(dir, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: VAULT, localVault: VAULT }))
-    fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'managed', sandbox: 'none', browserEnabled: false, unitHostEnabled: false, defaultWorkspaceDir: WS, modelId: 'stubjudge/judge',
-      ...(MODE === 'catalog' ? { pluginAddonsEnabled: true, pluginAddonPointsEnabled: true } : {}) }))
+    fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'managed', sandbox: 'none', browserEnabled: false, unitHostEnabled: false, defaultWorkspaceDir: WS, modelId: 'stubjudge/judge' }))
   }
   // 装 DSH2Forsion:插件包原样拷进 plugins/;引擎半身的数据目录里软链已装好的运行时(省掉 1.1 GB 下载)
   fs.cpSync(PLUGIN, path.join(HOME, 'plugins', 'dsh2forsion'), { recursive: true })
