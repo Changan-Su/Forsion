@@ -68,7 +68,7 @@ function savedProviders(): DirectProvider[] {
 }
 
 function validRoute(p: DirectProvider): boolean {
-  if (typeof p?.providerId !== 'string' || !p.providerId.trim() || p.providerId.includes('/') ||
+  if (typeof p?.providerId !== 'string' || !p.providerId.trim() ||
       typeof p.baseUrl !== 'string' || !/^https?:\/\//i.test(p.baseUrl) ||
       (p.protocol !== undefined && !['openai', 'openai-responses', 'anthropic-messages', 'grok-build'].includes(p.protocol)) ||
       (p.apiKey !== undefined && typeof p.apiKey !== 'string') ||

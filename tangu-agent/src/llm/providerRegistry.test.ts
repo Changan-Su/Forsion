@@ -6,12 +6,17 @@ import express from 'express';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startHostChannel } from '../core/hostChannel.js';
+import * as agents from '../agents/agentRegistry.js';
+import { handleHostMessage, startHostChannel } from '../core/hostChannel.js';
 import { configFile, providerAuthFile, providersFile } from '../core/tanguHome.js';
 import { bindProviderReload, configureTangu, deps, withProviderSnapshot } from '../seams/runtime.js';
 import { startRun, waitForRunSettlement } from '../services/agentLoop.js';
+import { state, updatePreferences } from '../services/superAgent.js';
+import { projectScope } from '../services/superProject.js';
+import { runSuper } from '../services/superRuntime.js';
 import { buildBrain } from '../standalone/assemble.js';
 import type { StandaloneConfig } from '../standalone/config.js';
+import { __channelState, __resetChannels, channelKeyOf, pauseChannel } from './channelGate.js';
 import { createProviderRegistry } from './providerRegistry.js';
 import { OAUTH_PROVIDERS } from './providerOAuth.js';
 
@@ -82,6 +87,7 @@ describe('desktop provider reload', () => {
   let home: string;
   const original = { providerId: 'local', baseUrl: 'https://one.invalid', apiKey: 'first', modelIds: ['alpha'] };
   const next = { ...original, baseUrl: 'https://two.invalid', apiKey: 'second', modelIds: ['beta'] };
+  const connection = { providerId: 'team/local', baseUrl: 'http://localhost:11434/v1' };
   const cfg: StandaloneConfig = {
     cloudUrl: '', token: '', databaseUrl: '', dataDir: 'memory', defaultModelId: '', port: 0, host: '127.0.0.1',
     userId: 'local', sandbox: 'none', providers: [], showHelp: false, showVersion: false, printConfig: false,
@@ -101,6 +107,23 @@ describe('desktop provider reload', () => {
     configureTangu({ brain, profile: { capabilities: {} }, profileStore: {}, state: { claimRunStart } } as any);
     return bindProviderReload(readProviderBrain!);
   }
+  function managedHttp(requireSavedProviders = false) {
+    const { brain, readProviderBrain } = buildBrain(cfg, { managedByDesktop: true, requireSavedProviders });
+    configureTangu({ brain, profile: { capabilities: {} }, profileStore: {}, state: {} } as any);
+    return providerHttp(readProviderBrain!);
+  }
+  function hostReply(reload: () => boolean) {
+    const id = 'b'.repeat(32);
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      handleHostMessage(JSON.stringify({ reloadProviders: id }), undefined, reload);
+      expect(out).toHaveBeenCalledOnce();
+      const line = out.mock.calls[0][0];
+      if (line === `\nTANGU_PROVIDERS ${id} ok\n`) return true;
+      expect(line === `\nTANGU_PROVIDERS ${id} failed\n`).toBe(true);
+      return false;
+    } finally { out.mockRestore(); }
+  }
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'provider-reload-'));
@@ -109,6 +132,8 @@ describe('desktop provider reload', () => {
     save([original]);
   });
   afterEach(() => {
+    __resetChannels();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
@@ -139,19 +164,32 @@ describe('desktop provider reload', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('finishes a stream and its follow-up on the old endpoint while a new request uses the saved credentials', async () => {
-    const { brain, readProviderBrain } = buildBrain(cfg, { managedByDesktop: true });
-    configureTangu({ brain, profile: { capabilities: {} }, profileStore: {}, state: {} } as any);
-    const { app, request, reloadProviders } = providerHttp(readProviderBrain!);
-    expect(await request('/health')).toMatchObject({ hostProviderReload: true });
+  it.each(['reload', 'fallback'])('keeps existing routes ready after saving a connection named team/local (%s)', async mode => {
+    const running = managedHttp();
+    const before = await route();
+    expect(before.first).toBe(true);
+    save([original, connection]);
+    const applied = hostReply(mode === 'fallback' ? () => false : running.reloadProviders);
+    expect(applied).toBe(mode === 'reload');
+    const current = applied ? running : managedHttp(true);
+    expect(await current.request('/health')).toMatchObject({ ok: true, hostProviderReload: true });
+    expect(catalog().map(p => p.providerId)).toEqual([original.providerId, connection.providerId]);
+    expect(await route()).toEqual(before);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('finishes a stream and its follow-up on the old endpoint while a new request uses the saved credentials (extra connection: %s)', async extra => {
+    const { app, request, reloadProviders } = managedHttp();
+    const health = await request('/health');
+    expect(health).toMatchObject({ ok: true, hostProviderReload: true });
     const calls: { url: string; matched: boolean; body: unknown }[] = [];
     vi.mocked(fetch).mockImplementation(async (url, init) => {
       const expected = calls.length < 2 ? original : next;
       calls.push({ url: String(url), matched: new Headers(init?.headers).get('authorization') === `Bearer ${expected.apiKey}`, body: init?.body });
-      return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      return new Response('data: {"choices":[{"delta":{"content":"o"}}]}\n\ndata: {"choices":[{"delta":{"content":"k"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
         { headers: { 'content-type': 'text/event-stream' } });
     });
-    const send = async (onToken?: () => void) => {
+    const send = async (onToken?: (token: string) => void) => {
       const { model, apiModelId, baseUrl, apiKey } = await deps().brain.llm.resolveModelAndKey('local/chat');
       const payload = await deps().brain.llm.buildProviderPayload({ model, apiModelId, messages: [{ role: 'user', content: 'Hello' }], thinkingLevel: 'off' });
       const result = await deps().brain.llm.streamProviderCompletion({ baseUrl, apiKey, payload, onToken });
@@ -159,17 +197,96 @@ describe('desktop provider reload', () => {
     };
     app.get('/stream', async (_req, res, fail) => {
       try {
-        if (!calls.length) await send(() => { save([next]); reloadProviders(); });
+        if (!calls.length) await send(token => {
+          if (token !== 'o') return;
+          save(extra ? [next, connection] : [next]);
+          expect(hostReply(reloadProviders)).toBe(true);
+        });
         await send();
         res.json({ ok: true });
       } catch (e) { fail(e); }
     });
     await request('/stream');
+    expect(await request('/health')).toEqual(health);
     await request('/stream');
     expect(calls.map(c => c.url)).toEqual([original, original, next].map(p => p.baseUrl + '/chat/completions'));
     expect(calls.every(c => c.matched)).toBe(true);
     expect(new Set(calls.map(c => c.body)).size).toBe(1);
   });
+
+  it.each(['deletion', 'another route for the same model', 'address', 'protocol', 'key', 'account', 'unresolved route', 'reload during lookup', 'other provider'])(
+    'checks the active route before sending a queued Super Agent note after %s', async change => {
+      vi.useFakeTimers();
+      vi.stubEnv('FORSION_AMADEUS_CONFIG', '');
+      vi.stubEnv('FORSION_AMADEUS_VAULT', home);
+      vi.stubEnv('FORSION_REMOTE_LOCK_FILE', '');
+      const agent = agents.buildAgentDef('reader', null, { name: 'Reader', systemPrompt: 'Read notes.' });
+      vi.spyOn(agents, 'listAgents').mockResolvedValue([agent]);
+      vi.spyOn(agents, 'getAgent').mockResolvedValue(agent);
+      vi.spyOn(agents, 'isShippedAgent').mockResolvedValue(false);
+      // An account keeps its queue across key changes. A second provider can claim the same bare model ID.
+      const first = { ...original, accountId: 'group' };
+      const other = { ...next, providerId: 'other', modelIds: change === 'another route for the same model' ? ['alpha'] : ['beta'] };
+      save([first, other]);
+      const reload = boot();
+      const note = 'Sample project excerpt';
+      const project = 'Work.md';
+      writeFileSync(join(home, project), note);
+      vi.setSystemTime(Date.now() + 60_000);
+      state(s => {
+        updatePreferences(s, agent.slug, { enabled: true, autonomy: 'work', model: 'alpha', project });
+        s.minds[agent.slug].scope = projectScope(home, project).scope;
+      });
+      const { llm } = deps().brain;
+      const build = vi.spyOn(llm, 'buildProviderPayload');
+      const { model, baseUrl, apiKey } = await llm.resolveModelAndKey('alpha');
+      const channel = channelKeyOf(model, baseUrl, apiKey, 'alpha');
+      const deliveries: { url: string; hasNote: boolean; authorized: boolean }[] = [];
+      vi.mocked(fetch).mockImplementation(async (url, init) => {
+        deliveries.push({ url: String(url), hasNote: String(init?.body).includes(note),
+          authorized: new Headers(init?.headers).get('authorization') === `Bearer ${first.apiKey}` });
+        return new Response('data: {"choices":[{"delta":{"content":"{}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}\n\ndata: [DONE]\n\n',
+          { headers: { 'content-type': 'text/event-stream' } });
+      });
+      pauseChannel(channel, 1000);
+      const pending = withProviderSnapshot(() => runSuper('local', async () => ({ billable: 0, gross: 0 }), async () => true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(__channelState(channel)?.waiting).toBe(1);
+      expect(build.mock.calls[0][0].messages.some(m => String(m.content).includes(note))).toBe(true);
+      expect(state().charges).toMatchObject([{ phase: 'review', pending: true }]);
+      expect(deliveries).toHaveLength(0);
+
+      if (change === 'deletion' || change === 'another route for the same model') save([other]);
+      if (change === 'address') save([{ ...first, baseUrl: next.baseUrl }, other]);
+      if (change === 'protocol') save([{ ...first, protocol: 'anthropic-messages' }, other]);
+      if (change === 'key') save([{ ...first, apiKey: next.apiKey }, other]);
+      if (change === 'account') save([{ ...first, accountId: 'another' }, other]);
+      if (change === 'other provider') save([first, { ...other, baseUrl: 'https://three.invalid' }]);
+      expect(hostReply(reload)).toBe(true);
+      const current = deps().brain.llm;
+      if (change === 'unresolved route') vi.spyOn(current, 'resolveModelAndKey').mockRejectedValueOnce(new Error('Unavailable'));
+      if (change === 'reload during lookup') {
+        const resolve = current.resolveModelAndKey;
+        vi.spyOn(current, 'resolveModelAndKey').mockImplementationOnce(async id => {
+          const found = await resolve(id);
+          save([other]);
+          expect(hostReply(reload)).toBe(true);
+          return found;
+        });
+      }
+      await vi.advanceTimersByTimeAsync(1000);
+      await pending;
+      expect(__channelState(channel)).toBeNull();
+      if (change === 'reload during lookup') expect(catalog().map(p => p.providerId)).toEqual([other.providerId]);
+      if (change === 'other provider') {
+        expect(deliveries).toEqual([{ url: first.baseUrl + '/chat/completions', hasNote: true, authorized: true }]);
+        expect(state().charges).toMatchObject([{ pending: false, tokens: 7 }]);
+      } else {
+        expect(deliveries).toEqual([]);
+        expect(state().charges).toEqual([]);
+      }
+    },
+  );
 
   it('adds the first provider and removes the last without replacing local services', async () => {
     save([]);
@@ -253,6 +370,7 @@ describe('desktop provider reload', () => {
 
   it.each([
     [null], [{ ...original, baseUrl: '/' }], [{ ...original, baseUrl: 'file:///notes' }],
+    [{ ...original, providerId: 1 }], [{ ...original, providerId: ' ' }], [{ ...original, apiKey: {} }],
     [{ ...original, protocol: 'unknown' }], [{ ...original, accountId: [] }],
     [{ ...original, fastTiers: { chat: 1 } }], [{ ...original, modelIds: [''] }],
   ])('rejects broken routes before publishing or reporting a managed restart ready (%#)', item => {
@@ -292,6 +410,8 @@ describe('desktop provider reload', () => {
     const id = 'a'.repeat(32);
     const line = JSON.stringify({ reloadProviders: id }) + '\n';
     const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     startHostChannel(stream, {}, undefined, reload);
@@ -299,13 +419,15 @@ describe('desktop provider reload', () => {
     startHostChannel(stream, { FORSION_HOST_STDIN: '1' }, undefined, reload);
     input.emit('data', '{"reloadProviders":true}\n' + line.slice(0, 12));
     expect(reload).not.toHaveBeenCalled();
-    writeFileSync(configFile(), '{"providers":[{"apiKey":private}]}');
+    writeFileSync(configFile(), '{"providers":[{"apiKey":"fixture-reload-marker",}]}');
     input.emit('data', line.slice(12));
     expect(catalog()[0].baseUrl).toBe(original.baseUrl);
     save([next]);
     input.emit('data', line);
     expect(catalog()[0].baseUrl).toBe(next.baseUrl);
     expect(reload).toHaveBeenCalledTimes(2);
+    expect(err).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
     expect(out.mock.calls).toEqual([[`\nTANGU_PROVIDERS ${id} failed\n`], [`\nTANGU_PROVIDERS ${id} ok\n`]]);
     expect(warn).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();

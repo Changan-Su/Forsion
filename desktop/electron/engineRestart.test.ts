@@ -35,6 +35,7 @@ describe('managed provider changes', () => {
         const line = String(out.mock.calls[0][0])
         stdout.emit('data', 'log' + line.slice(0, 14))
         stdout.emit('data', line.slice(14) + 'more logs')
+        return line
       } finally { out.mockRestore() }
     }
     return { manager, child, write, restart, save, reply, health }
@@ -71,18 +72,48 @@ describe('managed provider changes', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
-  it.each(['failed', 'timeout', 'closed', 'error'])('requests one deferred restart on %s', async reason => {
+  it.each(['failed', 'timeout', 'unsupported', 'closed', 'error'])('requests one restart on %s and waits until idle', async reason => {
     vi.useFakeTimers()
-    const { child, save, reply, restart } = await setup()
+    const { manager, child, reply, health, write } = await setup()
+    if (reason === 'unsupported') await health(false)
     if (reason === 'closed') child.stdin.writable = false
-    const saved = save()
+    const restart = vi.fn(async () => {})
+    const probe = vi.fn().mockResolvedValueOnce('busy').mockResolvedValueOnce('busy').mockResolvedValue('idle')
+    const deferred = createDeferredRestart({ probe, restart })
+    const request = vi.fn(() => { void deferred.request('providers') })
+    const saved = applyProviderChange('managed', manager, request)
     if (reason === 'failed') reply(0, () => false)
     if (reason === 'error') child.stdin.emit('error', new Error('closed'))
-    if (reason === 'timeout') await vi.runAllTimersAsync()
-    await saved
-    expect(restart).toHaveBeenCalledOnce()
+    if (reason === 'timeout') await vi.advanceTimersToNextTimerAsync()
+    expect(await saved).toBe(false)
+    expect(write).toHaveBeenCalledTimes(reason === 'unsupported' || reason === 'closed' ? 0 : 1)
+    expect(request).toHaveBeenCalledOnce()
     expect(child.stdout.listenerCount('data')).toBe(0)
+    await vi.advanceTimersByTimeAsync(RESTART_POLL_MS)
+    expect(deferred.isPending()).toBe(true)
+    expect(restart).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(RESTART_POLL_MS)
+    expect(restart).toHaveBeenCalledOnce()
+    expect(deferred.markCovered()).toBe(true)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps configuration and parse errors out of the reply and managed process logs', async () => {
+    const { manager, child, save, reply, restart } = await setup()
+    child.stdout.on('data', chunk => manager['pushLog'](String(chunk)))
+    const logs = (['log', 'warn', 'error'] as const).map(method => vi.spyOn(console, method).mockImplementation(() => {}))
+    const raw = '{"providers":[{"apiKey":"fixture-reload-marker",}]}'
+    const failed = save()
+    const rejected = reply(0, () => JSON.parse(raw))
+    expect(await failed).toBe(false)
+    const retry = save()
+    const accepted = reply(1, () => true)
+    expect(await retry).toBe(true)
+    expect(restart).toHaveBeenCalledOnce()
+    expect(logs.every(log => log.mock.calls.length === 0)).toBe(true)
+    expect(manager.getLogs().length).toBeGreaterThan(0)
+    const output = [rejected, accepted, ...manager.getLogs()].join('')
+    expect(/fixture-reload-marker|apiKey|providers"|SyntaxError/.test(output)).toBe(false)
   })
 
   it('ignores a late failure from a replaced engine', async () => {
