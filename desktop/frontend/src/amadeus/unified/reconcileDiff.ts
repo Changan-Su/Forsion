@@ -91,8 +91,11 @@ function diffEnd(a: Fragment, b: Fragment, posA: number, posB: number): { a: num
 /** LCS 表的规模上限(中段块数之积):超了就把整个中段当一个区间(仍会在里面做字符级收缩)。 */
 const LCS_MAX_CELLS = 250_000
 
+/** 不同区间 [curFrom, curTo) × [nextFrom, nextTo)(子节点下标)。 */
+type Gap = [number, number, number, number]
+
 /** 顶层对齐:返回按文档序排列的「不同区间」[curFrom, curTo) × [nextFrom, nextTo)(子节点下标)。 */
-function topLevelGaps(cur: ProseNode, next: ProseNode): Array<[number, number, number, number]> {
+function topLevelGaps(cur: ProseNode, next: ProseNode): Gap[] {
   const m = cur.childCount
   const n = next.childCount
   let pre = 0
@@ -113,7 +116,7 @@ function topLevelGaps(cur: ProseNode, next: ProseNode): Array<[number, number, n
         : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1])
     }
   }
-  const gaps: Array<[number, number, number, number]> = []
+  const gaps: Gap[] = []
   let i = 0, j = 0, gi = 0, gj = 0
   while (i < la && j < lb) {
     if (sameNodeLoose(cur.child(a0 + i), next.child(b0 + j)) && dp[i * w + j] === dp[(i + 1) * w + j + 1] + 1) {
@@ -137,7 +140,8 @@ interface Step { from: number; to: number; slice: Slice }
 /** 一段子节点里的最小替换步。curBase / nextBase = 两边父节点内容的起始坐标(顶层 = 0)。 */
 function childSteps(cur: ProseNode, next: ProseNode, root: ProseNode, curBase: number, nextBase: number): Step[] {
   const steps: Step[] = []
-  for (const [ca, cb, na, nb] of topLevelGaps(cur, next)) {
+  const gridParent = isGrid(cur)
+  for (const [ca, cb, na, nb] of topLevelGaps(cur, next).flatMap((gap) => (gridParent ? splitAtSameRows(cur, next, gap) : splitAtTables(cur, next, gap)))) {
     // 分栏行 / 列 / 画布卡这类隔离容器:两边逐个对得上就进到各自里面分别比,替换区间不许跨过容器边界。
     // 开口切片跨过列边界时,PM 会「补结构」多塞出一列。
     if (cb - ca === nb - na && isolatingPairs(cur, next, ca, cb, na)) {
@@ -149,6 +153,11 @@ function childSteps(cur: ProseNode, next: ProseNode, root: ProseNode, curBase: n
     }
     const curFrom = curBase + childStart(cur, ca)
     const nextFrom = nextBase + childStart(next, na)
+    // 表格的行 / 行里的单元格对不上数(增删行列):整行、整格地换。开口切片会让 PM 补出多余的格,或把一张表断成两张。
+    if (gridParent) {
+      steps.push({ from: curFrom, to: curBase + childStart(cur, cb), slice: root.slice(nextFrom, nextBase + childStart(next, nb)) })
+      continue
+    }
     const curFrag = cur.content.cut(curFrom - curBase, childStart(cur, cb))
     const nextFrag = next.content.cut(nextFrom - nextBase, childStart(next, nb))
     const start = diffStart(curFrag, nextFrag, curFrom)
@@ -166,10 +175,59 @@ function childSteps(cur: ProseNode, next: ProseNode, root: ProseNode, curBase: n
   return steps
 }
 
+/** 表格或表格行:子节点只能整个增删,替换区间不许开口在里面。 */
+const isGrid = (node: ProseNode): boolean => node.type.spec.tableRole === 'table' || node.type.spec.tableRole === 'row'
+
+/** 区间里两边表格数相同时,在每对表格处切开:表前表后的段落另成区间,表格单独成对,才能进到行和格里比。
+ *  否则表格旁边的段落一起改了,区间就从段落跨进单元格。 */
+function splitAtTables(cur: ProseNode, next: ProseNode, gap: Gap): Gap[] {
+  const [ca, cb, na, nb] = gap
+  const tables = (node: ProseNode, from: number, to: number): number[] => {
+    const at: number[] = []
+    for (let i = from; i < to; i++) if (node.child(i).type.spec.tableRole === 'table') at.push(i)
+    return at
+  }
+  const a = tables(cur, ca, cb)
+  const b = tables(next, na, nb)
+  if (!a.length || a.length !== b.length) return [gap]
+  const out: Gap[] = []
+  let i = ca, j = na
+  const push = (i1: number, j1: number): void => { if (i < i1 || j < j1) out.push([i, i1, j, j1]) }
+  a.forEach((ta, k) => {
+    push(ta, b[k])
+    out.push([ta, ta + 1, b[k], b[k] + 1])
+    i = ta + 1
+    j = b[k] + 1
+  })
+  push(cb, nb)
+  return out
+}
+
+/** 增删了行的区间:从两头起,首格文字相同、且至少有一个不空的格没变的行单独成对,剩下的整行换。
+ *  配对只决定替换区间和光标落点;结果是否等于 next 由 stepsReach 校验,不等就整块替换。 */
+function splitAtSameRows(cur: ProseNode, next: ProseNode, gap: Gap): Gap[] {
+  const [ca, cb, na, nb] = gap
+  if (cur.type.spec.tableRole !== 'table' || cb - ca === nb - na) return [gap]
+  const same = (i: number, j: number): boolean => {
+    const a = cur.child(i), b = next.child(j)
+    if (a.type !== b.type || a.firstChild?.textContent !== b.firstChild?.textContent) return false
+    for (let k = 0; k < Math.min(a.childCount, b.childCount); k++) {
+      const text = a.child(k).textContent
+      if (text && text === b.child(k).textContent) return true
+    }
+    return false
+  }
+  let i0 = ca, j0 = na, i1 = cb, j1 = nb
+  const head: Gap[] = [], tail: Gap[] = []
+  while (i0 < i1 && j0 < j1 && same(i0, j0)) { head.push([i0, i0 + 1, j0, j0 + 1]); i0++; j0++ }
+  while (i0 < i1 && j0 < j1 && same(i1 - 1, j1 - 1)) { i1--; j1--; tail.unshift([i1, i1 + 1, j1, j1 + 1]) }
+  return [...head, ...(i0 < i1 || j0 < j1 ? [[i0, i1, j0, j1] as Gap] : []), ...tail]
+}
+
 function isolatingPairs(cur: ProseNode, next: ProseNode, ca: number, cb: number, na: number): boolean {
   for (let k = 0; k < cb - ca; k++) {
     const a = cur.child(ca + k)
-    if (!a.type.spec.isolating || a.isTextblock || a.isLeaf || !sameMarkupLoose(a, next.child(na + k))) return false
+    if (!(a.type.spec.isolating || isGrid(a)) || a.isTextblock || a.isLeaf || !sameMarkupLoose(a, next.child(na + k))) return false
   }
   return true
 }

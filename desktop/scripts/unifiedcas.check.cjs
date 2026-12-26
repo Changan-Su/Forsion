@@ -21,6 +21,10 @@
 //   负对照:已落盘后 fire / 没改动时 fire → 照常回灌、零副本零提示
 //   假冲突(返修 B1,盘上没离开本实例基线):D6 打字中 fire 原样内容 · D7 标题回车改名后立刻打正文 ·
 //   D8 在途自写(盘先落 ack 晚回,`__upage.writeLagMs`)的回声 × 接着打字 → 一律零副本零提示、字照常落盘
+//  X 组(回灌 × 表格):外部整篇改写时表格里改到一半的单元格 / 删一行同时改相邻行 —— 替换区间跨单元格时 PM 会补结构,
+//   一张表断成两张、整行右移。每种改法各跑三种页面状态:没动过 / 别处有未落盘的字 / 同一行有未落盘的字
+//   X0 没动过也不打字:盘上逐字节还是外部那版,零写;X1 编辑器里的表格与外部那版逐格一致、每行列数 = 表头;X2 光标在表格未改的格里时不被甩走
+//   X3 回灌后接着打字逼出一次写盘:盘上每张表仍逐格一致
 //  F 组(D-04 写失败):F1 首次失败即提示 + 页面「未保存」条 · F2 退避自动重试 · F3 online 信号立刻补写、条消失
 //   F4 失败中切走 → 草稿进本机、盘上不被覆盖 → 切回出「恢复草稿」条,点了才写 · F5 草稿 = 盘上内容时静默删掉
 //   F6 离开确认只在非 Electron 宿主、且真有写不进去的内容时拦 · F7 失败存草稿后又打字、重试成功 → 旧草稿删掉
@@ -262,6 +266,102 @@ async function groupG9(browser) {
   const n2 = await writeCount(p), c = await copies(p), t = await toasts(p)
   record('G9 失焦后:块不跳回,零写零冲突副本零提示', JSON.stringify(a) === want && n2 === n && c.length === 0 && t.length === 0, JSON.stringify({ a, writes: n2 - n, copies: c.length, toasts: t.length }))
   await p.close()
+}
+
+/** 编辑器 doc 里的全部表格,逐格文字。 */
+const docTables = (p) => p.evaluate(() => {
+  const out = []
+  window.__upage.probe.view().state.doc.descendants((n) => {
+    if (n.type.name !== 'table') return true
+    const rows = []
+    n.forEach((r) => { const cells = []; r.forEach((c) => cells.push(c.textContent)); rows.push(cells) })
+    out.push(rows)
+    return false
+  })
+  return out
+})
+/** markdown 里的全部表格,逐格文字(分隔行不算,夹具里没有转义竖线)。 */
+const mdTables = (md) => {
+  const out = []
+  let cur = null
+  for (const line of md.split('\n')) {
+    if (!line.startsWith('|')) { cur = null; continue }
+    const cells = line.trim().replace(/^\||\|$/g, '').split('|').map((x) => x.trim())
+    if (!cur) out.push(cur = [])
+    if (!cells.every((x) => /^:?-+:?$/.test(x))) cur.push(cells)
+  }
+  return out
+}
+
+async function groupX(browser) {
+  const A = ['| 水果 | 味道 | 产季 |', '|---|---|---|', '| 苹果(红) | 脆甜,耐放 | 【空】 |', '| 香蕉 | 软糯香浓 | 【空】 |', '| 橙子 | 酸甜多汁 | 【空】 |']
+  const B = ['| 鸟名 | 颜色 | 栖息地 | 食物 |', '|---|---|---|---|', '| 【空一】 | 【空二】 | 【空】 | 【空】 |', '| **麻雀** | 褐色 | 屋檐,灌木 | 草籽、小虫 |', '| **翠鸟** | 蓝绿 | 河岸,溪边 | 小鱼、小虾 |']
+  const page = (t, tail = ['紧跟的一段。']) => ['# 表格', '', '开头段。', '', ...t, '', ...tail.flatMap((x) => [x, '']), '## 小节', '', '结尾段。', ''].join('\n')
+  const swap = (t, i, line) => t.map((x, k) => (k === i ? line : x))
+  const kinds = [
+    { name: '改一行两格(格尾加字 + 换整格)', base: A, ext: swap(A, 2, '| 苹果(红) | 脆甜,耐放;适合做派 | 九月 |'), keep: '软糯香', row: '苹果(红)' },
+    { name: '改每行 + 加一行 + 删掉表后那段', base: A, ext: [A[0], A[1], '| 苹果(红) | 脆甜,耐放;适合做派 | 九月 |', '| 香蕉 | 软糯香浓;怕冷 | 全年 |', '| 橙子 | 酸甜多汁 | 冬天 |', '| 柿子 | 涩味要先去掉 | 十月 |'], tail: [], keep: '软糯香', row: '苹果(红)' },
+    { name: '改每行末格', base: A, ext: A.map((l, i) => (i < 2 ? l : l.replace('【空】', `${i} 月`))), keep: '软糯香', row: '苹果(红)' },
+    { name: '删一行 + 改下一行第 2 格', base: B, ext: swap(B, 3, '| **麻雀** | 灰色、褐色 | 屋檐,灌木 | 草籽、小虫 |').filter((_, i) => i !== 2), keep: '河岸', row: '褐色' },
+    { name: '插一行 + 改上一行', base: B, ext: [...swap(B, 3, '| **麻雀** | 灰色 | 屋檐,灌木 | 草籽 |').slice(0, 4), '| **喜鹊** | 黑白 | 高树 | 杂食 |', B[4]], keep: '河岸', row: '褐色' },
+    { name: '加一列', base: A, ext: A.map((l, i) => l + (i === 0 ? ' 备注 |' : i === 1 ? '---|' : ` 注${i} |`)), keep: '软糯香', row: '苹果(红)' },
+    { name: '删一列', base: A, ext: A.map((l) => l.split('|').filter((_, i) => i !== 2).join('|')), keep: '香蕉', row: '苹果(红)' },
+  ]
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const strip = (tables) => tables.map((t) => t.map((r) => r.map((c) => c.replace(/\*\*/g, ''))))
+  // 不传 context 时 open() 给每页单独一个浏览器上下文(localStorage 不共享),可以并行
+  await Promise.all(kinds.map(async (k) => {
+    const EXT = page(k.ext, k.tail)
+    const onDisk = mdTables(EXT) // 盘上连粗体记号一起比;编辑器里比纯文字
+    const want = strip(onDisk)
+    {
+      const p = await open(browser, page(k.base))
+      await caretAfter(p, 0, k.keep)
+      await p.evaluate((t) => window.__upage.fire('Unified.md', t), EXT)
+      await wait(2000)
+      const got = await docTables(p)
+      record(`X1 ${k.name} · 没动过:编辑器里的表与外部那版逐格一致`, same(got, want), same(got, want) ? '' : JSON.stringify(got))
+      // 没人动过的页面不该把外部那版写回去,更不该写回一份改过样的
+      const idle = await disk(p)
+      const n = await writeCount(p)
+      record(`X0 ${k.name} · 没动过也不打字:盘上逐字节还是外部那版,零写`, idle === EXT && n === 0, idle === EXT ? `writes=${n}` : idle)
+      await p.keyboard.type('QQ')
+      await wait(1800)
+      const near = await p.evaluate(() => window.__upage.probe.view().state.selection.$head.parent.textContent)
+      record(`X2 ${k.name} · 没动过:光标留在原来那格`, near.includes(k.keep + 'QQ'), near)
+      const d = await disk(p)
+      const dt = mdTables(d.replace('QQ', ''))
+      record(`X3 ${k.name} · 没动过:接着打字落盘后表格没坏,零副本`, d.includes('QQ') && same(dt, onDisk) && (await copies(p)).length === 0, same(dt, onDisk) ? '' : d)
+      await p.close()
+    }
+    {
+      const p = await open(browser, page(k.base))
+      await typeIn(p, 0, '结尾段。', '本地')
+      await wait(100)
+      await p.evaluate((t) => window.__upage.fire('Unified.md', t), EXT)
+      await wait(3000)
+      const d = await disk(p)
+      const got = await docTables(p)
+      const dt = mdTables(d)
+      record(`X1 ${k.name} · 别处有未落盘的字:编辑器与盘上的表都与外部那版一致,本地的字在,零副本`,
+        same(got, want) && same(dt, onDisk) && d.includes('结尾段。本地') && (await copies(p)).length === 0, same(got, want) && same(dt, onDisk) ? '' : d)
+      await p.close()
+    }
+    {
+      const p = await open(browser, page(k.base))
+      await typeIn(p, 0, k.row, '本地')
+      await wait(100)
+      await p.evaluate((t) => window.__upage.fire('Unified.md', t), EXT)
+      await wait(3000)
+      const d = await disk(p)
+      const c = await copies(p)
+      const mine = mdTables(page(k.base).replace(k.row, k.row + '本地'))
+      const got = await docTables(p)
+      record(`X1 ${k.name} · 同一行有未落盘的字:编辑器与盘上都是完整的本地版,外部那版原样进冲突副本`,
+        same(mdTables(d), mine) && same(got, strip(mine)) && c.length === 1 && c[0][1] === EXT, JSON.stringify({ d, copies: c.map(([n]) => n) }))
+      await p.close()
+    }
+  }))
 }
 
 async function groupC(browser) {
@@ -1254,7 +1354,7 @@ async function groupT(browser) {
 async function main() {
   const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
   try {
-    const groups = { G: async (b) => { await groupG(b); await groupG9(b) }, H: async (b) => { await groupH(b); await groupH7(b) }, C: groupC, D: groupD, F: groupF, L: groupL, V: groupV, W: groupW, T: groupT }
+    const groups = { G: async (b) => { await groupG(b); await groupG9(b) }, H: async (b) => { await groupH(b); await groupH7(b) }, C: groupC, X: groupX, D: groupD, F: groupF, L: groupL, V: groupV, W: groupW, T: groupT }
     for (const [k, fn] of Object.entries(groups)) if (!only.length || only.includes(k)) await fn(browser)
   } finally {
     await browser.close()
