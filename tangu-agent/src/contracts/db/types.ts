@@ -1,5 +1,16 @@
 export type CellValue = string | number | boolean | string[] | null;
 
+/** 单元格的求值类型;自定义列类型由调用方折算成其中一个。 */
+export type ColumnType = 'text' | 'number' | 'checkbox' | 'date' | 'select' | 'multiselect' | 'url' | 'page';
+
+/** 视图筛选条件(op 语义见 viewQuery.ts)。 */
+export interface DbViewFilter {
+  colId: string;
+  op: string;
+  /** empty / notempty / checked / unchecked 不用 value。 */
+  value?: CellValue;
+}
+
 /** 与 desktop/shared/amadeus/db/schema.ts 的 DbColumn 对齐(引擎只认它需要的字段;字段语义见那边)。
  *  计算列(formula/lookup)相关字段给 共享的 lookup/formula物化用;multiple 给 coerceCell。 */
 export interface DbColumn {
