@@ -7,16 +7,12 @@ import { dmTaskParents } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import { translate } from '../../i18n'
 import { openSessionHome } from '../../sessionNav'
 import { useApp } from '../../stores/appStore'
-import { useChildChat } from '../../stores/childChatStore'
+import { sessionOnScreen, useChildChat } from '../../stores/childChatStore'
 
 /** 卡上的聊天视图参数。`replyCard` 让 ChatView 收起卡里放不下的部分,并让卡上的「当前页」切回 Tangu 打开。 */
 export const replyCardParams = (sessionId: string) => ({ sessionId, followActive: false, replyCard: true })
 
-/** 这段会话正显示在某块聊天里,哪个 Space 都算。开着预览卡时底下整层是 inert,被盖住的不算;
- *  后台标签页上的量不到尺寸;被同一栏里的 Extend 页盖住的有尺寸、但是 visibility: hidden,也不算。 */
-export const onScreen = (sessionId: string): boolean =>
-  [...document.querySelectorAll<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"]`)]
-    .some((el) => !el.closest('[inert]') && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden')
+export const onScreen = sessionOnScreen
 
 /** 只收 id:通知上的按钮可能过很久才点,会话和标题按点击当时的列表取;会话已经不在列表里就什么也不做。 */
 export function openReplyCard(sessionId: string): void {

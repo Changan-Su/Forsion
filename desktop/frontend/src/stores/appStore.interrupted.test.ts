@@ -57,13 +57,19 @@ const msg = (id = 'a1'): UiMessage => useApp.getState().messagesBySession[SID].f
 
 describe('失败时最后打开的会话', () => {
   it.each([
-    [false, false, true, true],
-    [true, true, true, true],
-    [true, false, false, true],
-    [true, false, true, false],
-  ])('这条会话的聊天显示着=%s 隐藏=%s 焦点=%s 未读=%s', async (shown, hidden, focused, unread) => {
-    const chat = { isConnected: true, dataset: { sessionId: shown ? SID : 'other' }, getBoundingClientRect: () => ({ width: 40, height: 80 }), getClientRects: () => [{}] }
-    vi.stubGlobal('document', { hidden, hasFocus: () => focused, querySelectorAll: () => [chat] })
+    ['没有画出来', { shown: false }, true],
+    ['窗口藏着', { hidden: true }, true],
+    ['窗口没有焦点', { focused: false }, true],
+    ['压在预览卡底下', { inert: true }, true],
+    ['被别的页盖住', { visibility: 'hidden' }, true],
+    ['就在眼前', {}, false],
+  ] as const)('%s', async (_name, on, unread) => {
+    const { shown = true, hidden = false, focused = true, inert = false, visibility = 'visible' } = on as
+      { shown?: boolean; hidden?: boolean; focused?: boolean; inert?: boolean; visibility?: string }
+    const chat = { closest: () => (inert ? {} : null), getClientRects: () => [{}] }
+    vi.stubGlobal('CSS', { escape: (x: string) => x })
+    vi.stubGlobal('getComputedStyle', () => ({ visibility }))
+    vi.stubGlobal('document', { hidden, hasFocus: () => focused, querySelectorAll: () => (shown ? [chat] : []) })
     const refreshSessions = vi.fn(async () => [])
     useApp.setState({ refreshSessions })
     emit('error', { error: 'network error' })
@@ -72,6 +78,19 @@ describe('失败时最后打开的会话', () => {
     expect(refreshSessions).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(refreshSessions).toHaveBeenCalledOnce()
+  })
+
+  it.each([['done', {}], ['error', { error: 'aborted', aborted: true }]])('这一轮 %s 收尾后，上一轮的失败和问句不再亮回来', (type, payload) => {
+    useApp.setState({ activeId: 'elsewhere', sessions: [
+      { id: SID, awaiting_user: true, last_question: { id: 'old', text: 'Continue?', at: 90 }, last_failure: { run_id: 'previous', at: 100, kind: 'network', error: 'offline' } },
+      { id: 'other', last_failure: { run_id: 'kept', at: 100, kind: 'network', error: 'offline' } },
+    ] } as any)
+    emit(type, payload)
+    const [mine, other] = useApp.getState().sessions
+    expect(mine).toMatchObject({ awaiting_user: false })
+    expect(mine.last_failure ?? mine.last_question).toBeUndefined()
+    expect(other.last_failure?.run_id).toBe('kept')
+    expect(useApp.getState().unread.has(SID)).toBe(true)
   })
 
   it('刷新前不再用旧轮的失败键，旧的全部已读计划不能清掉新失败', async () => {

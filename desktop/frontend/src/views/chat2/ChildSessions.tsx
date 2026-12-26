@@ -17,7 +17,7 @@ import { useApp } from '../../stores/appStore'
 import { useSessionAttention } from '../../stores/attentionStore'
 import { useChildChat } from '../../stores/childChatStore'
 import { listMessages, retryChildSession, type SavedAside } from '../../services/backendService'
-import { whyKey } from './failureReason'
+import { failureWhyKey } from '../../services/engine/messages'
 import { isRunErrorKind, type RunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
 import { inheritChildRows, targetForSession } from '../../services/engine/targets'
 import { openSession, peekSession } from '../../sessionNav'
@@ -201,7 +201,7 @@ function ChildRow({ parentId, fromId, s, status, onSuggest }: { parentId: string
       <span className={`t2-child-state${status === 'wait' ? ' wait' : failed ? ' failed' : ''}`} title={failed ? s.last_failure!.error : undefined}>{ownModel && <ModelChip model={ownModel} />}{t(label)}<StatusMark status={status} inline /></span>
       <span className="t2-child-chev"><ChevronRight size={13} /></span>
       {failed
-        ? <span className="t2-child-sub" title={s.last_failure!.error}>{t(whyKey(s.last_failure!.kind))}</span>
+        ? <span className="t2-child-sub" title={s.last_failure!.error}>{t(failureWhyKey(s.last_failure!.kind))}</span>
         : sub && status !== 'run' && <span className="t2-child-sub">{sub}</span>}
       {failed && (
         <div className="t2-taskcard-actions t2-child-actions">
@@ -464,7 +464,7 @@ function FailedChildItem({ parentId, row }: { parentId?: string; row: ReturnType
   const { retry, busy } = useRetryChild(parentId, row.id)
   return (
     <span className="t2-child-update-item" data-status="failed" title={row.failure?.error}>
-      {row.failure ? t('childs.upd.failedWhy', { title: row.title, why: t(whyKey(row.failure.kind)) }) : t('childs.upd.failed', { title: row.title })}
+      {row.failure ? t('childs.upd.failedWhy', { title: row.title, why: t(failureWhyKey(row.failure.kind)) }) : t('childs.upd.failed', { title: row.title })}
       {parentId && !running && <button type="button" className="t2-child-update-retry" disabled={busy} data-testid="child-update-retry" onClick={retry}><RotateCcw size={11} /> {t('childs.retry')}</button>}
     </span>
   )

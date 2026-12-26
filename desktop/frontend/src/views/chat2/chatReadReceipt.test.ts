@@ -78,10 +78,10 @@ it('a visible ordinary reply cannot acknowledge an unseen proactive message with
   off()
 })
 
-it.each(['user', 'assistant'])('只在末条 %s 消息可见时清除任务失败未读', async role => {
+it('失败那一行看得见才清任务的失败未读', async () => {
   useAttention.setState({ dm: {} })
   useApp.setState({ sessions: [{ id: 'task', last_failure: { kind: 'other', error: 'error' } }],
-    unread: new Set(['task', 'other']), messagesBySession: { task: [{ id: 'm1', role: 'assistant' }, { id: 'last', role }] } } as any)
+    unread: new Set(['task', 'other']), messagesBySession: { task: [{ id: 'm1', role: 'assistant' }, { id: 'last', role: 'assistant', status: 'error' }] } } as any)
   const off = trackChatReadReceipt(viewport, 'task')
   await vi.advanceTimersByTimeAsync(750)
   expect(useApp.getState().unread.has('task')).toBe(true)
@@ -95,10 +95,20 @@ it.each(['user', 'assistant'])('只在末条 %s 消息可见时清除任务失�
   off()
 })
 
+it('历史还停在上一轮的回答时不清新的失败', async () => {
+  useAttention.setState({ dm: {} })
+  useApp.setState({ sessions: [{ id: 'task', last_failure: { kind: 'other', error: 'error' } }],
+    unread: new Set(['task']), messagesBySession: { task: [{ id: 'm1', role: 'assistant', status: 'done' }] } } as any)
+  const off = trackChatReadReceipt(viewport, 'task')
+  await vi.advanceTimersByTimeAsync(750)
+  expect(useApp.getState().unread.has('task')).toBe(true)
+  off()
+})
+
 it.each([{ soloAgentSlug: 'agent' }, { soloEngineId: 'engine' }])('私聊失败沿用私聊回执 %o', async agent_config => {
   useAttention.setState({ dm: {} })
   useApp.setState({ sessions: [{ id: 'chat', agent_config, last_failure: { kind: 'other', error: 'error' } }],
-    unread: new Set(['chat']), messagesBySession: { chat: [{ id: 'm1', role: 'assistant' }] } } as any)
+    unread: new Set(['chat']), messagesBySession: { chat: [{ id: 'm1', role: 'assistant', status: 'error' }] } } as any)
   const off = trackChatReadReceipt(viewport, 'chat')
   await vi.advanceTimersByTimeAsync(750)
   expect(useApp.getState().unread.has('chat')).toBe(true)

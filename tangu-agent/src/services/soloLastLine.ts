@@ -31,7 +31,7 @@ export function plainLine(content: string): string {
 export function questionText(content: string): string {
   const paragraph = stripMarkdown(content).split(/\r?\n\s*\n/).at(-1) || '';
   const starts = [0];
-  for (const m of paragraph.matchAll(/(?:[。！？!?]+|[.](?=\s))["'”’」』)）\]]*\s*|\n+/g)) {
+  for (const m of paragraph.matchAll(/(?:[。！？!?]+|[.](?=\s))["'”’」』)）\]】〉》]*\s*|\n+/g)) {
     const end = m.index! + m[0].length;
     if (end < paragraph.length) starts.push(end);
   }

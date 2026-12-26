@@ -41,7 +41,7 @@ export function useTaskNotes(waits: Waits): Map<string, TaskNote> {
       const note = taskNote(s, app, waits)
       if (note) notes.push([s.id, note])
     }
-    return JSON.stringify(notes)
+    return JSON.stringify(notes.sort((a, b) => (a[0] < b[0] ? -1 : 1))) // 会话列表换序不算变
   })
   return useMemo(() => new Map<string, TaskNote>(JSON.parse(signature)), [signature])
 }

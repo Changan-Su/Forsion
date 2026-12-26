@@ -24,7 +24,7 @@ import { knownTargets, refForSession } from '../../services/engine/targets'
 import { openRemoteSession } from '../../stores/deviceSessionsStore'
 import { openSessionFromApproval } from '../../stores/attentionOpen'
 import { useItemSelect } from '../itemSelect'
-import { whyKey } from '../chat2/failureReason'
+import { failureWhyKey } from '../../services/engine/messages'
 import { isTaskSession, useTaskNotes, type TaskNote } from './taskNotes'
 import { previousRows, retained, settle, type Stay } from './settle'
 import { activityBadge } from './badge'
@@ -355,7 +355,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onPeek, local }: List
   }
   if (!uid && filter !== 'chats') for (const m of messages) {
     const key = 'mail:' + m.id
-    if (filter === 'unread' && m.read_at && !retained(seen, key)) continue
+    if (filter === 'unread' && m.read_at && (m.archived_at || !retained(seen, key))) continue
     const sender = senderOf(m)
     if (query && ![sender, m.title, m.body].some(v => v?.toLowerCase().includes(query))) continue
     const date = parseUtc(m.created_at)?.getTime() ?? 0
@@ -413,7 +413,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onPeek, local }: List
     const priority = n ? 3 : unread ? 2 : 0
     const icon = n ? Bell : note?.kind === 'failed' ? TriangleAlert : note ? MessageCircleQuestion : MessageCircle
     const detail = n ? t('activity.wait', { n })
-      : note?.kind === 'failed' ? t('activity.failed', { why: t(whyKey(note.why)) })
+      : note?.kind === 'failed' ? t('activity.failed', { why: t(failureWhyKey(note.why)) })
       : note ? note.text || t('activity.asked') : snippet?.content.slice(0, 100) || t('activity.latest')
     rows.push({ key, date, priority, note, element:
       <div className="act-session">

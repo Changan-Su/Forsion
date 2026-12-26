@@ -157,9 +157,9 @@ export interface SessionRecord {
   busy?: boolean
   /** 这个会话的模型请求正在通道闸前排队(同一通道撞了限流 / 到了并发上限;列表接口现算,11-23):子会话那行写「排队中」。 */
   queued?: boolean
-  /** 空闲会话最近一轮的失败，归档列表只给子会话。error 是单行原文，at 是失败落库的毫秒时间。 */
+  /** 空闲会话最近一轮的失败，归档列表只给子会话。error 是单行原文，at 是失败落库的毫秒时间，run_id 是失败的那一轮。旧引擎不带后两个。 */
   last_failure?: { kind: RunErrorKind; error: string; at?: number; run_id?: string }
-  /** 等待回复的非私聊会话，取助手消息末句及其已读回执所需的消息 id。 */
+  /** 在等回复的普通会话(非私聊、未归档)结尾那句问话，id 是那条助手消息，写已读回执用。没有 = 不知道，界面写通用的一句。 */
   last_question?: { id: string; text: string; at: number }
   /** Agent 私聊的最后一句人说的话(列表接口现算、只读;左栏私聊行名字下面那行)。没有 = 不知道,不是「没聊过」。 */
   last_line?: { role: 'user' | 'assistant'; text: string; at: number }

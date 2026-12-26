@@ -33,7 +33,8 @@ export function trackChatReadReceipt(viewport: HTMLElement, sessionId: string): 
         .some(el => el.id === `tocmsg-${messageId}` && messageIsVisible(el, viewport))
       const messages = app.messagesBySession[id] || []
       const last = messages.at(-1)
-      if (failed && last && visible(last.id)) app.clearUnread([id])
+      // 只认失败那一行:历史还没追上时末条是上一轮的回答,看见它不算看过这次失败
+      if (failed && last?.status === 'error' && visible(last.id)) app.clearUnread([id])
       if (!dm?.unread && !session?.awaiting_user) continue
       // Unread proactive messages require seeing the proactive message itself. An ordinary
       // reply with an equal/later timestamp cannot acknowledge an unseen proactive message.
