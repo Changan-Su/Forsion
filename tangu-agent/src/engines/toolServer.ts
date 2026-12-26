@@ -31,7 +31,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { declaredPersistPlaceholder, isComputerUseTool, resolveTools, visibleMcpTools } from '../tools/toolRegistry.js';
-import { executeTool, getToolCapabilities, toolAddonOf, toolPluginOwnerOf, toolSourceOf } from '../tools/registry.js';
+import { captureToolStep, executeTool, getToolCapabilities, toolAddonOf, toolPluginOwnerOf, toolSourceOf, toolStepBlock } from '../tools/registry.js';
 import { gateToolCall, type ApprovalDecision } from '../services/approvals.js';
 import { runHooks, type HookRunContext } from '../hooks/index.js';
 import type { ToolContext } from '../tools/toolTypes.js';
@@ -176,6 +176,8 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
   if (ctx.signal?.aborted) life.abort(); else ctx.signal?.addEventListener('abort', onRunAbort, { once: true });
   const live = () => !life.signal.aborted;
   const toolCtx: ToolContext & { runId: string } = { ...ctx, signal: life.signal };
+  // 桥直接列出交接名单中的按需工具。绑定的是交接时的提供者和定义，不能把审批交给后注册的同名工具。
+  const step = captureToolStep({ ...toolCtx, unlockedTools: new Set(names) });
   const hookCtx: HookRunContext = {
     profile: ctx.profile ?? deps().profile, execMode: ctx.execMode, hostSandbox: ctx.hostSandbox, signal: life.signal,
     sessionId: ctx.sessionId, runId: ctx.runId, cwd: ctx.cwd, agentSlug: opts.agentSlug ?? ctx.agentSlug,
@@ -241,8 +243,9 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
         try { return { source, ...toolPluginOwnerOf(name, toolCtx) }; } catch { return { source }; }
       } catch { return { source: 'plugin' }; }
     })();
-    if (opts.cards) {
-      calls.push({ ...call, function: { ...call.function, name: wireName(name) }, ui_content_offset: opts.cards.contentOffset() });
+    const card = opts.cards && { ...call, function: { ...call.function, name: wireName(name) }, ui_content_offset: opts.cards.contentOffset() };
+    if (card && opts.cards) {
+      calls.push(card);
       unsettled.set(id, { name: wireName(name), startedAt, origin });
       opts.cards.publish('tool_call', { id, name: wireName(name), arguments: call.function.arguments, startedAt, ...origin });
     }
@@ -264,6 +267,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
       return { text: capped, isError, ...(images.length ? { images: [...images] } : {}) };
     };
     const caps = (() => { try { return getToolCapabilities(name, toolCtx); } catch { return undefined; } })();
+    const available = () => !toolStepBlock(step, name, toolCtx) && (!toolCtx.mcpTools?.has(name) || allowed().has(name));
     const lane = caps?.concurrencyKey || (caps?.sideEffect === 'browser' ? 'browser' : undefined);
     // Computer Use 只在这一刻的模型看得见时跑:问不到 / 看不见 → 不跑,回一句给模型
     const cuBlocked = async (): Promise<string | undefined> => {
@@ -278,11 +282,12 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
         const early = await cuBlocked();
         if (early) return finish(early, true);
         life.signal.throwIfAborted();
+        if (!available()) return finish('Tool is no longer available.', true);
         onPhase('running');
         const pre = await runHooks('PreToolUse', { ...hookInput, tool_name: name, tool_input: args }, hookCtx);
         life.signal.throwIfAborted();
         if (pre.block) return finish(`Blocked by a PreToolUse hook, so this tool call was NOT run: ${pre.blockReason || 'no reason given.'}`, true);
-        if (!allowed().has(name)) return finish('Tool is no longer available.', true);
+        if (!available()) return finish('Tool is no longer available.', true);
         const requested = pre.updatedInput
           ? { ...call, function: { name, arguments: JSON.stringify(pre.updatedInput) } }
           : call;
@@ -295,7 +300,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
         }, life.signal);
         if (decision.action === 'reject') return finish(decision.rejectReason || BRIDGE_USER_REJECT_REASON, true);
         life.signal.throwIfAborted();
-        if (!allowed().has(name)) return finish('Tool is no longer available.', true);
+        if (!available()) return finish('Tool is no longer available.', true);
         onPhase('running');
         const approved = decision.argsOverride ? { ...requested, function: { name, arguments: JSON.stringify(decision.argsOverride) } } : requested;
         const ran = await inLane(lane, async (): Promise<{ blocked: string } | { result: Awaited<ReturnType<typeof executeTool>> }> => {
@@ -303,20 +308,31 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
           const late = await cuBlocked();
           if (late) return { blocked: late };
           life.signal.throwIfAborted();
-          if (!allowed().has(name)) return { blocked: 'Tool is no longer available.' };
-          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(isTableWrite(name) || name === 'manage_widget' ? { userConfirmedCall: !!decision.userConfirmed, approvedChange: decision.approvedChange } : {}), ...(collectImage ? { collectImage } : {}) }) };
+          if (!available()) return { blocked: 'Tool is no longer available.' };
+          // 实时卡片按 id 更新，历史卡片从 calls 恢复。两处都从调用参数取 HTML。
+          if (card && opts.cards && card.function.arguments !== approved.function.arguments) {
+            card.function.arguments = approved.function.arguments;
+            opts.cards.publish('tool_call', { id, ...card.function, startedAt, ...origin });
+          }
+          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(isTableWrite(name) || name === 'manage_widget' ? { userConfirmedCall: !!decision.userConfirmed, approvedChange: decision.approvedChange } : {}), ...(collectImage ? { collectImage } : {}) }, step) };
         });
         if ('blocked' in ran) return finish(ran.blocked, true);
         const result = ran.result;
         const out = finish(String(result.result), !!result.isError, { metadata: result.metadata, artifactPath: result.artifactPath }, result.resolvedToolOrigin);
-        if (live()) {
+        if (live() && !result.metadata?.notStarted) {
+          // 插件任务没有取票入口。工具已完成时，后置命令只能用本次请求剩余的等待时间。
+          const limit = budget ? undefined : new AbortController();
+          const signal = limit ? AbortSignal.any([life.signal, limit.signal]) : life.signal;
           try {
-            await runHooks('PostToolUse', {
+            const post = runHooks('PostToolUse', {
               ...hookInput, tool_name: result.name, tool_input: JSON.parse(approved.function.arguments),
               tool_response: (!out.isError && (caps?.persistPlaceholder || declaredPersistPlaceholder(result.name))) || out.text,
               is_error: out.isError,
-            }, hookCtx);
+            }, { ...hookCtx, signal });
+            if (limit) await Promise.race([post, sleep(Math.max(0, startedAt + BRIDGE_CALL_BUDGET_MS - Date.now()), signal)]);
+            else await post;
           } catch { /* 已经执行的调用不能因 hook 失败而让引擎重试。 */ }
+          finally { limit?.abort(); }
         }
         return out;
       } catch (e: any) {

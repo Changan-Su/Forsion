@@ -1138,14 +1138,16 @@ export async function disableTriggers(ids: string[], reason?: string): Promise<v
 
 /** 逐条原因不同的批量停用(评估侧的配置性错误:每条规则错的列不一样);整文件只写一次。
  *  返回真正被停用的 id(本来就停用的不重复写)。 */
-export async function disableTriggersWithReasons(reasons: Record<string, string>): Promise<string[]> {
+export async function disableTriggersWithReasons(reasons: Record<string, string>, expectedRevs?: ReadonlyMap<string, string>): Promise<string[]> {
   const ids = Object.keys(reasons);
   if (!ids.length) return [];
   return withTriggersLock(async () => {
-    const list = await loadTriggers();
+    const list = expectedRevs ? await loadTriggersStrict() : await loadTriggers();
     const done: string[] = [];
     for (const t of list) {
       if (!Object.hasOwn(reasons, t.id) || !t.enabled) continue;
+      // 工具检查与拿到写锁之间，用户可能已经换了规则。
+      if (expectedRevs && expectedRevs.get(t.id) !== triggerRev(t)) continue;
       t.enabled = false;
       t.disabledBy = 'engine'; // 同上:配置错误的停用也只能由用户显式启用来解除
       t.disabledReason = String(reasons[t.id] || '').slice(0, 500);

@@ -31,7 +31,7 @@ import { accountChanged, currentCloudAccount } from './cloudAccount.js';
 import { enqueueRun } from './agentLoop.js';
 import { agentCapOf, getAgent, listAgents, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { isWithinActiveHours, loadSpecialAgentsConfig, resolveBackgroundModelId } from './specialAgentsConfig.js';
-import { condSummary, cursorMismatch, disableTrigger, loadTriggers, nextRunAt, triggerEpoch, normalizeVaultRel, replaceKeyPart, sameVault, watchedCols, type MuseTrigger, type ActionSpec, type TriggerContext } from './museTriggers.js';
+import { condSummary, cursorMismatch, disableTriggersWithReasons, loadTriggers, peekTriggers, nextRunAt, triggerEpoch, triggerRev, normalizeVaultRel, replaceKeyPart, sameVault, watchedCols, type MuseTrigger, type ActionSpec, type TriggerContext } from './museTriggers.js';
 import { mutateDb, readDbOrNull } from './amadeusDb.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { loadCursors, setCursors, type DbCursor } from './dbCursors.js';
@@ -40,8 +40,8 @@ import { applyDbAction, emptyTouch, mergeTouch, type DbTouch } from './automatio
 import { loadSchedule, entriesOf, dueHere, markEntryFired, nextScheduleOccurrence, scheduleTime, type ScheduleEntry } from './agentSchedule.js';
 import { executionRevision as revisionOf, failQueuedSchedule, occurrenceKey, scheduleKey, type ScheduleOccurrence } from './agentScheduleExecution.js';
 import { executeTool } from '../tools/registry.js';
-import { declaredApproval, declaredAutomationSafe, declaredPersistPlaceholder } from '../tools/toolRegistry.js';
-import { runHooks, type HookRunContext } from '../hooks/index.js';
+import { canonicalToolName, declaredApproval, declaredAutomationSafe, declaredPersistPlaceholder, resolveTools, type ToolProvider } from '../tools/toolRegistry.js';
+import { runHooks, type HookInput, type HookRunContext } from '../hooks/index.js';
 import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { postMuseDm } from './museDm.js';
 import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../contracts/automationMessage.js';
@@ -243,6 +243,8 @@ export async function launchUnattendedRun(spec: UnattendedSpec): Promise<boolean
 // ── 动作链执行器(tool_call 白名单=内置 curated 集 + 插件 capabilities.automationSafe 正向声明)──
 
 const AUTOMATION_TOOL_ALLOWLIST = new Set(['run_bash', 'write_file', 'web_fetch', 'web_search']);
+// 同一轮巡检串行处理到期规则。只累计这条链等待 hook 的时间，工具本身有各自的超时。
+const AUTOMATION_HOOK_BUDGET_MS = 10_000;
 
 /** 工具是否可作 tool_call 动作(动作目录端点与执行前校验共用)。 */
 export function isAutomationTool(name: string): boolean {
@@ -436,6 +438,23 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
   }
   let error: string | undefined;
   let composeDeadline: number | undefined;
+  let hookRemaining = AUTOMATION_HOOK_BUDGET_MS;
+  const toolHook = async (event: 'PreToolUse' | 'PostToolUse', input: HookInput) => {
+    // 动作链没有独立的 Agent 运行，不能把 execId 作为 runId 发事件。
+    const ctx: HookRunContext = { profile: deps().profile, execMode: 'host', sessionId };
+    if (origin !== 'auto') return runHooks(event, input, ctx);
+    if (hookRemaining <= 0) return;
+    const started = Date.now();
+    const limit = new AbortController();
+    const timer = setTimeout(() => limit.abort(), hookRemaining);
+    try {
+      const timeout = new Promise<undefined>(resolve => limit.signal.addEventListener('abort', () => resolve(undefined), { once: true }));
+      return await Promise.race([runHooks(event, input, { ...ctx, signal: limit.signal }), timeout]);
+    } finally {
+      clearTimeout(timer);
+      hookRemaining = limit.signal.aborted ? 0 : hookRemaining - Math.max(0, Date.now() - started);
+    }
+  };
   for (const a of actions) {
     try {
       // An asynchronous run can still fail. An old rule must not publish its
@@ -487,34 +506,35 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
         // 插件的规则(plugin: id / 模板来源):执行时按这次实际解析到的实现核归属,不是本插件的就当「目标不可用」停用
         const { ruleOwnerPlugin, ruleOwnsProvider } = await import('../plugins/automationTemplates.js');
         const ownerPlugin = ruleOwnerPlugin(t);
+        const rev = triggerRev(t);
+        const disable = async (reason: string) => {
+          const disabled = await disableTriggersWithReasons({ [t.id]: reason }, new Map([[t.id, rev]])).catch(() => undefined);
+          return disabled?.includes(t.id);
+        };
         const notOwned = async (): Promise<void> => {
           steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: `tool "${a.tool}" is not provided by plugin ${ownerPlugin}` });
           error = `tool ${a.tool} unavailable`;
-          await disableTrigger(t.id, `步骤工具 ${a.tool} 不是插件 ${ownerPlugin} 自己的(可能被别的插件同名覆盖或已卸载)`);
+          if (!await disable(`步骤工具 ${a.tool} 不是插件 ${ownerPlugin} 自己的(可能被别的插件同名覆盖或已卸载)`)) return;
           await sendInboxMessage(userId, {
             title: `自动化「${t.desc}」已停用`,
             body: `步骤工具 ${a.tool} 不是插件 ${ownerPlugin} 自己提供的。请在自动化面板检查后重新启用。`,
             senderId: `automation:${t.id}`,
           });
         };
-        // 动作链只有会话和执行记录。把 execId 当作 runId 会把 hook 事件发给不存在的 run。
-        const hookCtx: HookRunContext = { profile: deps().profile, execMode: 'host', sessionId };
         const call = { id: uuidv4(), type: 'function' as const, function: { name: a.tool, arguments: JSON.stringify(a.args || {}) } };
         const input = { session_id: sessionId, tool_name: call.function.name, tool_input: JSON.parse(call.function.arguments) };
-        const pre = isAutomationTool(input.tool_name) ? await runHooks('PreToolUse', input, hookCtx) : null;
-        // 保存规则时只预批了固定参数。无人值守时无法再确认另一组参数。
-        if (pre?.block || (pre?.updatedInput && !isDeepStrictEqual(pre.updatedInput, input.tool_input))) {
-          error = pre.block
-            ? `PreToolUse 拦截了此步骤。PreToolUse blocked this step. ${pre.blockReason || ''}`.trim().slice(0, 300)
-            : 'PreToolUse 改写了预批参数，此步骤未执行。PreToolUse changed the approved arguments. This step did not run.';
+        const pre = isAutomationTool(input.tool_name) ? await toolHook('PreToolUse', input) : null;
+        const current = (await peekTriggers())?.find(rule => rule.id === t.id);
+        if (!current || triggerRev(current) !== rev || (origin !== 'manual' && !current.enabled)) {
+          error = '无法确认规则仍有效，此步骤未执行。Could not verify the current rule. This step did not run.';
           steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: error });
           break;
         }
-        if (!pre || !isAutomationTool(input.tool_name)) {
+        if (pre === null || !isAutomationTool(input.tool_name)) {
           // 不可恢复(工具被卸载/未声明 automationSafe):停用规则防每轮空转,通知用户人工处理。
           steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: `tool "${a.tool}" not available for automation` });
           error = `tool ${a.tool} unavailable`;
-          await disableTrigger(t.id, `步骤工具 ${a.tool} 不可用(未安装或未声明 automationSafe)`);
+          if (!await disable(`步骤工具 ${a.tool} 不可用(未安装或未声明 automationSafe)`)) break;
           await sendInboxMessage(userId, {
             title: `自动化「${t.desc}」已停用`,
             body: `步骤工具 ${a.tool} 不可用(未安装或未声明 automationSafe)。请在自动化面板检查后重新启用。`,
@@ -527,14 +547,26 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: 
           execMode: 'host', approvalMode: 'full-auto', automationOrigin: t.id,
           ...(ownerPlugin ? { automationToolOwner: (providerId: string | undefined) => ruleOwnsProvider(t, providerId) } : {}),
         };
+        const name = canonicalToolName(a.tool);
+        const sources = ownerPlugin ? new Map<string, ToolProvider>() : undefined;
+        const tool = resolveTools(deps().profile, ctx, undefined, undefined, sources).get(name);
+        if (ctx.automationToolOwner && !ctx.automationToolOwner(sources?.get(name)?.id)) { await notOwned(); break; }
+        // 保存规则时只预批了固定参数。无人值守时无法再确认另一组参数。
+        if (!pre || pre.block || (pre.updatedInput && !isDeepStrictEqual(pre.updatedInput, input.tool_input))) {
+          error = !pre ? '等待工具钩子超时，此步骤未执行。Timed out waiting for tool hooks. This step did not run.'
+            : pre.block ? `PreToolUse 拦截了此步骤。PreToolUse blocked this step. ${pre.blockReason || ''}`.trim().slice(0, 300)
+            : 'PreToolUse 改写了预批参数，此步骤未执行。PreToolUse changed the approved arguments. This step did not run.';
+          steps.push({ type: 'tool_call', tool: a.tool, ok: false, summary: error });
+          break;
+        }
+        // 执行期间插件可能卸载。后置命令和执行记录都只能看执行前确定的占位文字。
+        const placeholder = tool?.capabilities?.persistPlaceholder ?? declaredPersistPlaceholder(name);
         const res = await executeTool(call, ctx);
         if (res.metadata?.automationToolNotOwned) { await notOwned(); break; }
         const failed = res.isError || String(res.result).startsWith('Error');
-        const summary = String(res.result).slice(0, 300);
+        const summary = String(res.isError ? res.result : placeholder ?? res.result).slice(0, 300);
         try {
-          await runHooks('PostToolUse', {
-            ...input, tool_name: res.name, tool_response: (!res.isError && declaredPersistPlaceholder(res.name)) || summary, is_error: failed,
-          }, hookCtx);
+          await toolHook('PostToolUse', { ...input, tool_name: res.name, tool_response: summary, is_error: failed });
         } catch { /* 工具已返回，后置 hook 失败不改变步骤结果。 */ }
         steps.push({ type: 'tool_call', tool: a.tool, ok: !failed, summary });
         if (failed) { error = summary; break; }

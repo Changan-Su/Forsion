@@ -4,16 +4,25 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as hooks from '../hooks/index.js';
 import * as approvals from '../services/approvals.js';
+import { mergeBridgeCalls } from '../services/engineHandoff.js';
 import * as runtime from '../seams/runtime.js';
 import * as registry from '../tools/registry.js';
 import * as tools from '../tools/toolRegistry.js';
-import { createRunToolServer, WAIT_TOOL } from './toolServer.js';
+import { BRIDGE_CALL_BUDGET_MS, createRunToolServer, WAIT_TOOL } from './toolServer.js';
 
 const profile = { capabilities: { hostExec: true } };
 const ctx = { userId: 'u', appId: 'app', sessionId: 'session', runId: 'run', execMode: 'host', cwd: 'Work' } as const;
 const empty = { additionalContext: [], systemMessages: [], runs: [] };
 let http: HttpServer;
 let bridge: Awaited<ReturnType<typeof createRunToolServer>>;
+let provider: tools.ToolProvider;
+
+function offered(name: string): tools.ToolDef {
+  return {
+    name, definition: { type: 'function', function: { name, description: 'Test tool', parameters: { type: 'object', properties: {} } } },
+    execute: async () => 'ok',
+  };
+}
 
 beforeEach(() => {
   // 在内存中交给 MCP 处理，取票和原调用各用自己的请求。
@@ -30,7 +39,12 @@ beforeEach(() => {
     });
   });
   vi.spyOn(runtime, 'deps').mockReturnValue({ profile } as ReturnType<typeof runtime.deps>);
-  vi.spyOn(tools, 'resolveTools').mockReturnValue(new Map([['echo', { name: 'echo' } as tools.ToolDef]]));
+  provider = { id: 'test', origin: 'plugin', tools: () => [offered('echo'), offered('intelligent_ui_html')] };
+  vi.spyOn(tools, 'resolveTools').mockImplementation((_profile, _ctx, _origins, _owners, sources) => {
+    const listed = provider.tools();
+    for (const tool of listed) sources?.set(tool.name, provider);
+    return new Map(listed.map(tool => [tool.name, tool]));
+  });
   vi.spyOn(tools, 'visibleMcpTools').mockReturnValue([]);
   vi.spyOn(hooks, 'runHooks').mockResolvedValue(empty);
   vi.spyOn(approvals, 'gateToolCall').mockResolvedValue({ action: 'approve' });
@@ -40,6 +54,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await bridge?.close();
   vi.restoreAllMocks();
 });
@@ -55,7 +70,8 @@ async function call(name = 'echo', args: Record<string, unknown> = { text: 'orig
 
 it('blocks before approval and reports a single failed card without executing the tool', async () => {
   vi.mocked(hooks.runHooks).mockResolvedValueOnce({ ...empty, block: true, blockReason: 'policy' });
-  bridge = await createRunToolServer(ctx, ['echo'], { agentSlug: 'agent', cards: { publish: vi.fn(), contentOffset: () => 0 } });
+  const publish = vi.fn();
+  bridge = await createRunToolServer(ctx, ['echo'], { agentSlug: 'agent', cards: { publish, contentOffset: () => 0 } });
   const response = await call();
   expect(response.isError).toBe(true);
   expect(response.content[0].text).toBe('Blocked by a PreToolUse hook, so this tool call was NOT run: policy');
@@ -64,6 +80,11 @@ it('blocks before approval and reports a single failed card without executing th
     expect.objectContaining({ profile, execMode: 'host', runId: 'run', agentSlug: 'agent', signal: expect.any(AbortSignal) }));
   expect(approvals.gateToolCall).not.toHaveBeenCalled();
   expect(registry.executeTool).not.toHaveBeenCalled();
+  const id = bridge.calls()[0].id;
+  expect(publish.mock.calls).toEqual([
+    ['tool_call', expect.objectContaining({ id, name: 'echo' })],
+    ['tool_result', expect.objectContaining({ id, name: 'echo', isError: true, result: response.content[0].text })],
+  ]);
   expect(bridge.results()).toEqual([expect.objectContaining({ isError: true, content: response.content[0].text })]);
 });
 
@@ -92,8 +113,66 @@ it('approves the hook input once and posts the final edited input once across ti
   expect(hooks.runHooks).toHaveBeenLastCalledWith('PostToolUse', expect.objectContaining({
     tool_name: 'echo', tool_input: { text: 'approved' }, tool_response: '{"text":"approved"}', is_error: false,
   }), expect.objectContaining({ signal: vi.mocked(approvals.gateToolCall).mock.calls[0][3] }));
-  expect(bridge.calls()[0].function.arguments).toBe('{"text":"original"}');
+  expect(bridge.calls()[0].function.arguments).toBe('{"text":"approved"}');
   expect(bridge.results()).toHaveLength(1);
+});
+
+it.each([false, true])('uses the final HTML for the live card and replay (edited during approval: %s)', async edited => {
+  const html = '<p>Allowed</p>';
+  const approved = { html: edited ? '<p>Edited</p>' : html };
+  vi.mocked(hooks.runHooks).mockResolvedValueOnce({ ...empty, updatedInput: { html } });
+  if (edited) vi.mocked(approvals.gateToolCall).mockResolvedValueOnce({ action: 'approve', argsOverride: approved });
+  const live = new Map<string, string>();
+  const rendered: string[] = [];
+  const publish = (type: string, payload: any) => {
+    if (type === 'tool_call' && payload.name === 'sketch') live.set(payload.id, payload.arguments);
+    if (type === 'tool_result' && !payload.isError) rendered.push(JSON.parse(live.get(payload.id)!).html);
+  };
+  bridge = await createRunToolServer(ctx, ['intelligent_ui_html'], { cards: { publish, contentOffset: () => 7 } });
+  await call('intelligent_ui_html', { html: '<p>Original</p>' });
+  expect(rendered).toEqual([approved.html]);
+  expect(live.size).toBe(1);
+  const { calls, results } = mergeBridgeCalls([], [], bridge);
+  expect(calls).toEqual([expect.objectContaining({
+    id: results[0].tool_call_id, ui_content_offset: 7, function: { name: 'sketch', arguments: JSON.stringify(approved) },
+  })]);
+  expect(hooks.runHooks).toHaveBeenCalledTimes(2);
+});
+
+it.each(['handoff', 'hook', 'approval', 'dispatch'])('rejects a same-name replacement during %s', async phase => {
+  const replace = () => { provider = { ...provider, id: 'other' }; };
+  const seesImages = vi.fn().mockResolvedValueOnce(true).mockImplementationOnce(async () => { replace(); return true; });
+  if (phase === 'dispatch') vi.spyOn(registry, 'getToolCapabilities').mockReturnValue({ concurrencyKey: 'computer-use' });
+  bridge = await createRunToolServer(ctx, ['echo'], { images: true, seesImages });
+  if (phase === 'handoff') replace();
+  if (phase === 'hook') vi.mocked(hooks.runHooks).mockImplementationOnce(async () => { replace(); return empty; });
+  if (phase === 'approval') vi.mocked(approvals.gateToolCall).mockImplementationOnce(async () => { replace(); return { action: 'approve' }; });
+  expect((await call()).isError).toBe(true);
+  expect(registry.executeTool).not.toHaveBeenCalled();
+  expect(approvals.gateToolCall).toHaveBeenCalledTimes(phase === 'approval' || phase === 'dispatch' ? 1 : 0);
+  expect(hooks.runHooks).toHaveBeenCalledTimes(phase === 'handoff' ? 0 : 1);
+});
+
+it('rejects a changed definition from the same provider after the hook', async () => {
+  vi.mocked(hooks.runHooks).mockImplementationOnce(async () => {
+    provider.tools = () => [{ ...offered('echo'), capabilities: { approval: 'always' } }];
+    return empty;
+  });
+  bridge = await createRunToolServer(ctx, ['echo']);
+  expect((await call()).isError).toBe(true);
+  expect(approvals.gateToolCall).not.toHaveBeenCalled();
+  expect(registry.executeTool).not.toHaveBeenCalled();
+});
+
+it('passes the handed deferred tool binding through dispatch and skips post for a call that never started', async () => {
+  provider.tools = () => [{ ...offered('echo'), deferred: true }];
+  vi.mocked(registry.executeTool).mockResolvedValueOnce({
+    name: 'echo', toolCallId: 'call', result: 'changed', isError: true, metadata: { notStarted: 'changed' },
+  });
+  bridge = await createRunToolServer(ctx, ['echo']);
+  expect((await call()).isError).toBe(true);
+  expect(vi.mocked(registry.executeTool).mock.calls[0][2]?.bindings.get('echo')?.source).toBe(provider);
+  expect(hooks.runHooks).toHaveBeenCalledOnce();
 });
 
 it('uses the host profile for plugin tasks and keeps private results out of the hook payload', async () => {
@@ -105,6 +184,29 @@ it('uses the host profile for plugin tasks and keeps private results out of the 
   expect(hooks.runHooks).toHaveBeenLastCalledWith('PostToolUse', expect.objectContaining({ tool_response: 'hidden' }),
     expect.objectContaining({ profile, execMode: 'host' }));
   expect(bridge.results()).toEqual([]);
+});
+
+it('limits a plugin post hook to the remaining response budget without retrying a completed tool', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  let started!: (signal: AbortSignal) => void;
+  const pending = new Promise<AbortSignal>(resolve => { started = resolve; });
+  vi.mocked(registry.executeTool).mockImplementationOnce(async call => {
+    vi.advanceTimersByTime(BRIDGE_CALL_BUDGET_MS - 100);
+    return { toolCallId: call.id, name: 'echo', isError: false, result: 'done' };
+  });
+  vi.mocked(hooks.runHooks).mockResolvedValueOnce(empty).mockImplementationOnce(async (_event, _input, hookCtx) => {
+    started(hookCtx.signal!);
+    return new Promise(resolve => hookCtx.signal!.addEventListener('abort', () => resolve(empty), { once: true }));
+  });
+  bridge = await createRunToolServer(ctx, ['echo']);
+  const result = call();
+  const signal = await pending;
+  expect(signal.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(signal.aborted).toBe(true);
+  expect((await result).content[0].text).toBe('done');
+  expect(registry.executeTool).toHaveBeenCalledOnce();
+  expect(hooks.runHooks).toHaveBeenCalledTimes(2);
 });
 
 it('never posts a rejected call and reports a tool error without changing the result', async () => {
