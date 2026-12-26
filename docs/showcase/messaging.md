@@ -1,3 +1,8 @@
+---
+title: Forsion 宣传主线
+description: Forsion 宣传内容已于 2026 年 11 月 10 日对照 v2.14.0 和官网 forsion.net 核对。
+---
+
 # Forsion 宣传主线
 
 2026-11-10 · 按 v2.14.0 与 [forsion.net](https://forsion.net/zh/) 核对。

@@ -54,6 +54,8 @@ export const SUGGEST_INSTRUCTION = [
 
 interface Stashed { runId: string; seed: HistorianForkSeed; at: number; timer: ReturnType<typeof setTimeout> }
 const seeds = new Map<string, Stashed>();
+/** 仅测试用。 */
+export const __hasSuggestionSeedForTest = (sessionId: string): boolean => seeds.has(sessionId);
 
 function drop(sessionId: string): void {
   const s = seeds.get(sessionId);

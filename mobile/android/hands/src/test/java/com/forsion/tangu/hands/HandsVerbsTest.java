@@ -30,6 +30,11 @@ public class HandsVerbsTest {
         assertEquals(3, HandsVerbs.handle(run.args));
         assertEquals(7, HandsVerbs.obs(run.args));
 
+        // 超出 int 的编号按没给处理,不截断成另一个有效编号(4294967303 → 7)
+        HandsVerbs.Cmd wide = HandsVerbs.parse("{\"stage\":\"run\",\"op\":\"tap\",\"args\":{\"x\":4294967303,\"y\":1,\"obs\":4294967303}}");
+        assertEquals(-1, HandsVerbs.obs(wide.args));
+        assertNull(HandsVerbs.intOrNull(wide.args, "x"));
+
         assertNull(HandsVerbs.parse("{\"stage\":\"bogus\"}"));
         assertNull(HandsVerbs.parse("not json"));
         assertNull(HandsVerbs.parse(null));

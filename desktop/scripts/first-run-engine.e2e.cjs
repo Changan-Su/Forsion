@@ -1,7 +1,7 @@
 /**
  * 全新安装、跳过首启引导:内置引擎照样要起来 —— 真 Electron × 真引擎,不预置任何桌面配置。
  *
- *   A  全新配置 → 点「跳过引导」→ 引擎 ready、输入框可用、主页是今日安排(不是「未能打开今日安排」+ 经典主页);
+ *   A  全新配置 → 点「跳过引导」→ 引擎 ready、输入框可用、主页是今日安排(不是「未能打开今日安排」);
  *   B  之后才登录(auth.json 由别的入口写入,走主进程的账号变化链)→ 引擎带着账号重启后仍 ready、输入框仍可用;
  *   C  盘上只有 backendUrl、没有 mode(默认还是外部连接时保存过外部地址的老配置)→ 仍是外部连接,不起内置引擎。
  *
@@ -81,7 +81,7 @@ const planner = (home) => {
     await shot(win, 'A-skipped')
     check('A 跳过引导后内置引擎就绪', s.engine === 'ready', JSON.stringify(s))
     check('A 不标「外部引擎」', !s.external)
-    check('A 主页是今日安排(不是带输入框的经典主页),没有失败提示', !s.failed && s.composer === 'none' && planner(home).length > 0, planner(home).join(','))
+    check('A 主页是今日安排,没有失败提示', !s.failed && s.composer === 'none' && planner(home).length > 0, planner(home).join(','))
     // 今日安排上没有输入框,点「问 Agent」进对话
     if (s.composer === 'none') await win.getByRole('button', { name: /Ask Agent|问 ?Agent/ }).first().click()
     await until(async () => (await look(win)).composer === 'enabled', 15_000)

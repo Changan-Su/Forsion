@@ -2,8 +2,8 @@
 /** 手机引导的步骤序与本机记号(phoneGuide.ts)。界面那半在 OnboardingWizard.test.ts 的 phone 用例里。 */
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
-  GUIDE_DONE_KEY, GUIDE_VERSION_KEY, PHONE_GUIDE_REV, PHONE_GUIDE_REV_KEY, PHONE_GUIDE_STEP_KEY, PHONE_GUIDE_SUGGEST_KEY,
-  clearPhoneSuggest, finishPhoneGuide, notePhoneGuideStep, phoneGuidePlan, phoneSuggestPending, readPhoneGuideKeys, resumePhoneGuideAt,
+  GUIDE_DONE_KEY, GUIDE_VERSION_KEY, PHONE_GUIDE_REV, PHONE_GUIDE_REV_KEY, PHONE_GUIDE_STEP_KEY,
+  finishPhoneGuide, notePhoneGuideStep, phoneGuidePlan, readPhoneGuideKeys, resumePhoneGuideAt,
   type PhoneStep,
 } from './phoneGuide'
 import { ONBOARDING_DISMISS_KEY, ONBOARDING_VERSION_KEY } from '../OnboardingWizard'
@@ -59,17 +59,10 @@ describe('本机记号', () => {
     localStorage.setItem(PHONE_GUIDE_STEP_KEY, 'nonsense')
     expect(resumePhoneGuideAt([...order])).toBe(0)
   })
-  it('finishPhoneGuide:记这一版、清「做到哪」;只有完整引导记主页建议', () => {
+  it('finishPhoneGuide:记这一版、清「做到哪」', () => {
     notePhoneGuideStep('theme')
-    finishPhoneGuide(false)
+    finishPhoneGuide()
     expect(localStorage.getItem(PHONE_GUIDE_REV_KEY)).toBe(String(PHONE_GUIDE_REV))
     expect(localStorage.getItem(PHONE_GUIDE_STEP_KEY)).toBeNull()
-    expect(localStorage.getItem(PHONE_GUIDE_SUGGEST_KEY)).toBeNull()
-    expect(phoneSuggestPending()).toBe(false)
-    finishPhoneGuide(true)
-    expect(phoneSuggestPending()).toBe(true)
-    clearPhoneSuggest()
-    expect(phoneSuggestPending()).toBe(false)
-    expect(localStorage.getItem(PHONE_GUIDE_SUGGEST_KEY)).toBeNull()
   })
 })

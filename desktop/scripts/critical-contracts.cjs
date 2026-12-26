@@ -13,10 +13,10 @@ const suites = {
     // 商店自动化:导出不带私密值、只读严格列表、market 来源只落 w-、换新版保留停用;共用夹具能打开
     'src/plugins/marketAutomation.test.ts', 'src/routes/special.marketAutomation.test.ts', 'test/marketTemplateFixtures.test.ts',
     'src/services/agentLoop.delivery.test.ts', 'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',
-    'src/services/delivery.test.ts', 'src/tools/documentRevision.test.ts',
+    'src/services/delivery.test.ts', 'src/tools/documentRevision.test.ts', 'src/services/phoneScreenRetention.test.ts',
     'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',
     'src/services/checkpoints.changes.test.ts', 'src/tui/approvalPrompt.test.ts',
-    'src/routes/memory.contentOwner.test.ts',
+    'src/routes/memory.contentOwner.test.ts', 'src/routes/routeErrors.test.ts',
     'src/tools/noteColumns.test.ts', 'test/writeFileStale.test.ts', 'test/applyPatch.test.ts', 'test/lineEndings.test.ts',
     'src/profiles/promptSections.test.ts', 'src/services/taskProgressGuard.test.ts', 'src/services/loopNudge.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',
     'src/services/pullReview.test.ts', 'test/repoAgentsDoc.test.ts', 'src/services/thinkingCatalog.test.ts', 'src/llm/effortWire.test.ts',
@@ -27,6 +27,8 @@ const suites = {
     'src/tools/registryCancellation.test.ts', 'src/tools/registrySandbox.test.ts',
     // 工作间命令行:真起进程去读主人的文件、连网、改写目录,都要被拒;没有沙箱就不给命令行
     'src/sandbox/workspaceSandbox.test.ts', 'src/sandbox/workspaceSandbox.selftest.test.ts',
+    // 第三方沙箱:失败不退回 Docker、断不了网不跑、密钥不外传、计费的沙箱不留下
+    'test/remoteSandbox.test.ts',
     // 工作间的活:副本里的 git 配置和钩子不生效,推送只推主人看过的那个提交;同一件活只做一次;模型拿不到工作间以外的工具和文件
     'src/workspace/gitCopy.test.ts', 'src/workspace/tasks.test.ts', 'src/workspace/toolSurface.test.ts',
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
@@ -67,6 +69,7 @@ const suites = {
     // Menu snapshots, clipboard integrity and plugin dismissal order.
     '../lcl/engine/objectMenu.test.ts', '../lcl/engine/objects.test.ts', '../lcl/engine/nativeSheetMenu.test.ts',
     'frontend/src/fileMenuTarget.test.ts', 'frontend/src/objects/note.test.ts', 'frontend/src/views/chat2/businessMenu.test.ts',
+    'frontend/src/amadeus/components/videoEmbed.test.ts',
     // 从其他 AI 导入 MCP:读不出原有配置就不写,原有的 server 一个不丢
     'electron/discovery/importer.test.ts',
     // 插件的剪贴板:排除名单拿不准就不给,等待中的请求作废后什么也不留下
@@ -94,13 +97,14 @@ const suites = {
     // 全部对话停下就不查电脑操作的状态文件,别的对话还在跑就继续查;堆雪人没人看时停、卸载后不再起表
     'electron/miniAutoPanel.test.ts', 'frontend/src/views/chat2/attention.test.ts', 'frontend/src/views/chat2/XyraSnowman.test.tsx',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',
-    'shared/startupAppearance.test.ts', 'frontend/src/changelog.test.ts',
+    'shared/startupAppearance.test.ts', 'electron/startupTiming.test.ts', 'frontend/src/changelog.test.ts',
     'frontend/src/windowsType.test.ts', 'frontend/src/windowsMotion.test.ts',
     'electron/luoshu.test.ts',
     'electron/blankWindowDrag.test.ts',
     'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
     'frontend/src/stores/appStore.pluginModes.test.ts', 'frontend/src/views/chatModes.test.ts',
+    'frontend/src/views/calendarMonthAnchor.test.ts',
     'frontend/src/components/LocalPluginCheck.test.ts', 'electron/unitWeb.remoteLock.test.ts', 'frontend/src/components/PluginSettingsHost.test.ts', 'frontend/src/amadeus/plugins/pluginLifecycle.test.ts',
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts', 'frontend/src/components/chatFileRefs.test.ts',
     'frontend/src/components/providerModels.test.ts', 'frontend/src/components/modelPill.test.ts', 'frontend/src/views/chat2/AttentionDot.test.ts', 'frontend/src/components/modelPillHub.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
@@ -126,7 +130,8 @@ const suites = {
     'shared/amadeus/componentRef.test.ts', 'frontend/src/amadeus/plugins/widgetFaces.test.ts', 'frontend/src/amadeus/plugins/widgetData.test.ts', 'frontend/src/amadeus/plugins/openTargets.test.ts',
     'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
-    'frontend/src/services/cloudBridgeCas.test.ts',
+    'frontend/src/services/cloudBridgeCas.test.ts', 'frontend/src/services/cloudBridgeVaultMoves.test.ts',
+    'frontend/src/services/cloudLibraryNotice.test.ts',
     'frontend/src/services/cloudBridgeRefRootFallback.test.ts', 'frontend/src/services/mobileVaultExactPath.test.ts',
     'frontend/src/views/AgentProfile.sealed.test.ts',
     'frontend/src/stores/agentVisibility.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
@@ -153,6 +158,8 @@ const suites = {
     'electron/amadeus/ipc.unitEvents.test.ts',
     'frontend/src/amadeus/store/fileIdentity.test.ts', 'frontend/src/amadeus/store/drawingCas.test.ts',
     'frontend/src/amadeus/blocks/database/combinedRows.test.ts',
+    'frontend/src/amadeus/blocks/database/dbRowLink.test.ts',
+    'frontend/src/amadeus/blocks/database/dbDraftView.test.ts', 'frontend/src/amadeus/pdf/PdfAnnotator.viewMemory.test.ts',
     'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts',
     'frontend/src/amadeus/store/pageStore.vaultswitch.test.ts',
     'frontend/src/amadeus/store/pageStore.filespending.test.ts',
@@ -220,9 +227,15 @@ function run(project, args) {
 for (const [project, files] of Object.entries(suites)) {
   for (const file of files) if (!fs.existsSync(path.join(root, project, file))) throw new Error(`Missing required contract: ${project}/${file}`);
   if (process.argv.includes('--list')) console.log(project, files);
-  else run(project, ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=2', ...files]);
 }
-if (!process.argv.includes('--list')) {
+if (process.argv[2] === '--list-files') {
+  const project = process.argv[3];
+  if (!Object.hasOwn(suites, project)) throw new Error(`Unknown contract suite: ${project}`);
+  const paths = suites[project].map(file => path.resolve(root, project, file));
+  const invalid = paths.find(file => /[\r\n]|\s$/.test(file));
+  if (invalid) throw new Error(`Invalid contract path: ${JSON.stringify(invalid)}`);
+  for (const file of new Set(paths)) console.log(file);
+} else if (!process.argv.includes('--list')) {
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs',
     'scripts/find-release-candidate.test.cjs', 'scripts/detach-dmg.test.cjs', 'scripts/start-release-candidate.test.cjs']);
   run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs']);

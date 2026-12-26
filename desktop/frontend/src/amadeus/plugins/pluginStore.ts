@@ -13,6 +13,7 @@ import { pushMobileBack } from '../lib/mobileBack'
 import { desktopAccount } from './desktopAccount'
 import { readEntitlement } from './entitlement'
 import { setPluginViewHead, setPluginViewModes } from './pluginViewModes'
+import { slideFrom } from './pluginMotion'
 import { markPluginSurface } from './pluginSurfaces'
 import { captureBridge, captureError, capturePluginElement, checkCaptureArgs, recordPluginElement } from './pluginCapture'
 import { registerFont as registerHostFont } from '../../fontPresets'
@@ -3283,6 +3284,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         const dispose = scope.own('mount', () => { unmark(); h.close() }, 'float')
         return { el: h.el, get anchor() { return h.anchor }, get closed() { return h.closed }, move: (a) => h.move(a), close: dispose }
       },
+      slideFrom: (el, from) => { if (ctxAlive()) slideFrom(el, from) },
       // 提示框:LCL 那一份(hoverSurface.ts),同宿主按钮 / 侧栏行;插件停用 / 重载时统一收掉。同步可用,不走动态 import(很小)。
       attachTooltip: (el, content, opts = {}) => {
         if (!ctxAlive()) return { update() {}, dispose() {} }
