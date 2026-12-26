@@ -443,7 +443,7 @@ export const sameOrigin = (a: TriggerOrigin | undefined, b: TriggerOrigin | unde
 // 全部 read-modify-write 走同一条 promise 链:upsert/remove/markFired 都是整文件回写,
 // 进程内并发交错(tick 评估写回 × HTTP/工具保存)会互相丢更新。
 let writeChain: Promise<unknown> = Promise.resolve();
-function withTriggersLock<T>(fn: () => Promise<T>): Promise<T> {
+export function withTriggersLock<T>(fn: () => Promise<T>): Promise<T> {
   const next = writeChain.then(fn, fn);
   writeChain = next.then(() => undefined, () => undefined);
   return next;
@@ -472,15 +472,16 @@ export async function removeTrigger(id: string, opts: { refuseTemplate?: boolean
 /** 触发后写回 lastFiredAt(仅在动作真正执行后调用);event_seen 规则一并写回消费游标。 */
 export const triggerEpoch = (t: MuseTrigger): string => JSON.stringify([t.createdAt, t.cond]);
 
-export async function markTriggersFired(ids: string[], at = new Date(), cursors?: Record<string, EventCursor>, epochs?: ReadonlyMap<string, string>): Promise<void> {
+export async function markTriggersFired(ids: string[], at = new Date(), cursors?: Record<string, EventCursor>, epochs?: ReadonlyMap<string, string>, revs?: ReadonlyMap<string, string>): Promise<void> {
   if (!ids.length) return;
   await withTriggersLock(async () => {
-    const list = await loadTriggers();
+    const list = await loadTriggersStrict();
     const iso = at.toISOString();
     let changed = false;
     for (const t of list) {
       // A long drafting step can finish after the user has replaced the schedule on this id.
       if (!ids.includes(t.id) || (epochs?.has(t.id) && epochs.get(t.id) !== triggerEpoch(t))) continue;
+      if (revs?.has(t.id) && revs.get(t.id) !== triggerRev(t)) continue;
       changed = true;
       t.lastFiredAt = iso;
       if (cursors?.[t.id]) t.lastEventCursor = cursors[t.id];
@@ -1120,13 +1121,14 @@ export async function disableTrigger(id: string, reason?: string): Promise<void>
 }
 
 /** 批量关停(drain cap 命中时一次停一批,整文件只写一次)。 */
-export async function disableTriggers(ids: string[], reason?: string): Promise<void> {
+export async function disableTriggers(ids: string[], reason?: string, revs?: ReadonlyMap<string, string>, epochs?: ReadonlyMap<string, string>): Promise<void> {
   if (!ids.length) return;
   await withTriggersLock(async () => {
-    const list = await loadTriggers();
+    const list = await loadTriggersStrict();
     let hit = false;
     for (const t of list) {
       if (!ids.includes(t.id) || !t.enabled) continue;
+      if (revs?.has(t.id) && (revs.get(t.id) !== triggerRev(t) || (epochs && epochs.get(t.id) !== triggerEpoch(t)))) continue;
       t.enabled = false;
       t.disabledBy = 'engine'; // 引擎拉的刹车:插件 ensure 的幂等重放不许把它松开(H1)
       if (reason) t.disabledReason = reason.slice(0, 500);
@@ -1138,16 +1140,17 @@ export async function disableTriggers(ids: string[], reason?: string): Promise<v
 
 /** 逐条原因不同的批量停用(评估侧的配置性错误:每条规则错的列不一样);整文件只写一次。
  *  返回真正被停用的 id(本来就停用的不重复写)。 */
-export async function disableTriggersWithReasons(reasons: Record<string, string>, expectedRevs?: ReadonlyMap<string, string>): Promise<string[]> {
+export async function disableTriggersWithReasons(reasons: Record<string, string>, expectedRevs?: ReadonlyMap<string, string>, epochs?: ReadonlyMap<string, string>): Promise<string[]> {
   const ids = Object.keys(reasons);
   if (!ids.length) return [];
   return withTriggersLock(async () => {
-    const list = expectedRevs ? await loadTriggersStrict() : await loadTriggers();
+    const list = await loadTriggersStrict();
     const done: string[] = [];
     for (const t of list) {
       if (!Object.hasOwn(reasons, t.id) || !t.enabled) continue;
       // 工具检查与拿到写锁之间，用户可能已经换了规则。
       if (expectedRevs && expectedRevs.get(t.id) !== triggerRev(t)) continue;
+      if (epochs && epochs.get(t.id) !== triggerEpoch(t)) continue;
       t.enabled = false;
       t.disabledBy = 'engine'; // 同上:配置错误的停用也只能由用户显式启用来解除
       t.disabledReason = String(reasons[t.id] || '').slice(0, 500);
