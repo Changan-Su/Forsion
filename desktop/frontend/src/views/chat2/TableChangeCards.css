@@ -17,4 +17,5 @@
 .tcc-btn:disabled { cursor: default; opacity: 0.6; }
 .tcc-note { padding: 2px 8px 4px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); overflow-wrap: anywhere; }
 .tcc-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding-right: 0; }
+.tcc-line .tcc-btn { margin-inline-start: auto; }
 .tcc .trv-foot { padding-right: 0; }

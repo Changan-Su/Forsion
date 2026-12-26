@@ -128,7 +128,11 @@ async function main() {
     await skipOnboarding(win)
     const ready = await until(async () => (await win.evaluate(() => window.tangu.backendStatus())).state === 'ready', 90_000, 250)
     check('engine is ready', ready)
-    if (process.argv.includes('--dark')) await win.evaluate(() => { document.documentElement.dataset.mode = 'dark' })
+    if (process.argv.includes('--dark')) {
+      await win.evaluate(() => localStorage.setItem('forsion_theme_pref', 'dark'))
+      await win.reload(); await win.waitForSelector('#root', { timeout: 40_000 }); await skipOnboarding(win)
+      check('dark theme is on', !!(await until(async () => (await win.evaluate(() => document.documentElement.dataset.mode)) === 'dark', 20_000, 250)))
+    }
     check('Amadeus space opens', await enterSpace(win, 'amadeus'))
     const start = win.locator('.t2s-srow').filter({ hasText: 'Start' }).first()
     if (!(await start.isVisible().catch(() => false))) await win.locator('.dv-edge-left').click().catch(() => {})
