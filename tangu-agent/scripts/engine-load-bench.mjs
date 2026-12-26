@@ -8,10 +8,11 @@
  * By default each run stops at --version, which loads every module and starts nothing. --full starts the engine until it
  * listens and also reports the `load` figure and the total of its own boot line.
  * Variants alternate and the medians are printed. Read the CPU column first: wall time follows whatever else the machine
- * is doing. Each run uses a throwaway home; plugins, MCP servers and channels are off.
+ * is doing. --full needs macOS or Linux: Windows cannot stop a process gently. All runs share one throwaway home, already
+ * set up by a first start that is not counted; plugins, MCP servers and channels are off.
  */
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -61,12 +62,15 @@ function run(home, bundle) {
 
 const results = { 'separate files': [], 'one file, empty cache': [], 'one file, filled cache': [] }
 try {
-  const plain = path.join(tmp, 'plain')
+  const home = path.join(tmp, 'home')
+  const cache = path.join(home, '.forsion', 'engine', 'compile-cache')
+  await run(home, false)
   for (let i = 0; i < runs; i++) {
-    const bundled = path.join(tmp, `bundled-${i}`)
-    results['separate files'].push(await run(plain, false))
-    results['one file, empty cache'].push(await run(bundled, true))
-    results['one file, filled cache'].push(await run(bundled, true))
+    results['separate files'].push(await run(home, false))
+    rmSync(cache, { recursive: true, force: true })
+    results['one file, empty cache'].push(await run(home, true))
+    if (!readdirSync(cache, { recursive: true }).some((f) => statSync(path.join(cache, f)).size > 500_000)) throw new Error('the bundle was not written to the compile cache')
+    results['one file, filled cache'].push(await run(home, true))
   }
 } finally { rmSync(tmp, { recursive: true, force: true }) }
 const median = (list) => list.sort((a, b) => a - b)[list.length >> 1]

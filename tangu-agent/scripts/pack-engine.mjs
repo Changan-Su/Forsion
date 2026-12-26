@@ -113,7 +113,7 @@ function listFiles(dir, rel = '') {
   })
 }
 const rels = listFiles(stage)
-for (const need of [...Object.values(ENGINE_ENTRIES), ENGINE_BUNDLE, ...SCHEMA_FILES, ...Object.values(UI_FILES)]) {
+for (const need of [...Object.values(ENGINE_ENTRIES), ENGINE_BUNDLE, 'dist/bundle/LICENSES.txt', ...SCHEMA_FILES, ...Object.values(UI_FILES)]) {
   if (!rels.includes(need)) fail(`${need} is not in the package (stale or partial build?).`)
 }
 const files = Object.fromEntries(rels.map((rel) => [rel, createHash('sha256').update(readFileSync(path.join(stage, rel))).digest('hex')]))

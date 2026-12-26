@@ -203,8 +203,9 @@ export async function cleanEngineOverlays(engineRoot: string, bundledRoot: strin
     const bundled = await bundledVersion(bundledRoot)
     // Bytecode the launcher keeps per engine version: only versions that can still run need theirs.
     const cacheRoot = path.join(engineRoot, COMPILE_CACHE_DIR)
-    for (const name of await fs.readdir(cacheRoot).catch(() => [] as string[])) {
-      if (name !== bundled && !keep.has(name)) await fs.rm(path.join(cacheRoot, name), { recursive: true, force: true }).catch(() => {})
+    const isCache = await fs.lstat(cacheRoot).then((s) => s.isDirectory(), () => false) // never clean up through a link
+    for (const name of isCache ? await fs.readdir(cacheRoot) : []) {
+      if (RELEASE_VERSION.test(name) && name !== bundled && !keep.has(name)) await fs.rm(path.join(cacheRoot, name), { recursive: true, force: true }).catch(() => {})
     }
     const live = Object.fromEntries(Object.entries(bad).filter(([v]) => RELEASE_VERSION.test(v) && api.cmpVersion(v, bundled) > 0))
     if (Object.keys(live).length !== Object.keys(bad).length) {

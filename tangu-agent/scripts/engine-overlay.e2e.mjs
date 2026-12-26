@@ -120,6 +120,10 @@ try {
   mkdirSync(path.join(tmp, 'node_modules', 'express'), { recursive: true })
   writeFileSync(path.join(tmp, 'node_modules', 'express', 'package.json'), '{"name":"express","version":"0.0.0","main":"index.js"}')
   writeFileSync(path.join(tmp, 'node_modules', 'express', 'index.js'), 'throw new Error("stray node_modules/express was loaded")')
+  // The bundle contains express; better-sqlite3 is what it still loads from node_modules.
+  mkdirSync(path.join(tmp, 'node_modules', 'better-sqlite3'), { recursive: true })
+  writeFileSync(path.join(tmp, 'node_modules', 'better-sqlite3', 'package.json'), '{"name":"better-sqlite3","version":"0.0.0","main":"index.js"}')
+  writeFileSync(path.join(tmp, 'node_modules', 'better-sqlite3', 'index.js'), 'throw new Error("stray node_modules/better-sqlite3 was loaded")')
   const none = await boot()
   check(none.version === bundled, `没有新版 → 跑自带的 ${bundled}`, `got ${none.version}\n${none.output.slice(-600)}`)
   check(none.output.includes(oneFile) === shipsBundle, `the installed engine runs from its ${shipsBundle ? 'single-file build' : 'separate files (no single-file build here)'}`, none.output.slice(-600))
@@ -212,6 +216,12 @@ try {
   const tampered = await boot()
   check(tampered.version === bundled && /skipped \(signature\).*does not match its signed hash/.test(tampered.output), '改了新版里一个文件 → 退回自带的(签名)', `got ${tampered.version}\n${tampered.output.slice(-600)}`)
   writeFileSync(main, original)
+  const bundleFile = path.join(dir, 'dist', 'bundle', 'standalone.js')
+  const originalBundle = readFileSync(bundleFile)
+  appendFileSync(bundleFile, '\n// tampered\n')
+  const tamperedBundle = await boot()
+  check(tamperedBundle.version === bundled && /skipped \(signature\).*dist\/bundle\/standalone\.js does not match its signed hash/.test(tamperedBundle.output), 'a changed single-file build → the installed engine runs', tamperedBundle.output.slice(-600))
+  writeFileSync(bundleFile, originalBundle)
 
   writeFileSync(path.join(dir, 'dist', 'extra.js'), 'export {}\n')
   const extra = await boot()

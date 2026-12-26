@@ -88,7 +88,9 @@ try {
   const ok = routes.filter((r) => single[r].startsWith('200')).length
   check(!failed, `${routes.length} GET routes answer the same (${ok} with 200)`)
   check(ok > routes.length / 2, 'most routes were really exercised')
-  check(Object.values(single).some((a) => a.includes('Parity model')), 'the plugin model is in the host lists')
-  check(Object.values(single).some((a) => a.includes('parity_tool')), 'the plugin tool is in the host lists')
+  const broken = routes.filter((r) => /^(failed|5(?!02))/.test(single[r])) // 502 = a route that asks the cloud, unreachable here
+  check(!broken.length, `no route fails in both${broken.length ? `: ${broken.map((r) => `${r} ${single[r].slice(0, 120)}`).join('; ')}` : ''}`)
+  check(single['/agent/models'].includes('Parity model'), '/agent/models lists the plugin model')
+  check(single['/agent/tools'].includes('parity_tool'), '/agent/tools lists the plugin tool')
 } finally { if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true }) }
 process.exit(failed ? 1 : 0)

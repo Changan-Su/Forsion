@@ -32,8 +32,9 @@ const dist = path.join(root, 'dist')
 const entry = path.join(dist, 'standalone', 'main.js')
 const outDir = path.join(dist, 'bundle')
 const outFile = path.join(outDir, 'standalone.js')
+// The launcher runs whatever is there, so a failed build leaves nothing behind.
+process.on('exit', (code) => { if (code) rmSync(outDir, { recursive: true, force: true }) })
 const fail = (message) => {
-  rmSync(outDir, { recursive: true, force: true })
   console.error(`::error::${message}`)
   process.exit(1)
 }
@@ -50,7 +51,7 @@ const keepModuleUrl = {
     b.onLoad({ filter: /\.[mc]?js$/ }, (args) => {
       const code = readFileSync(args.path, 'utf8')
       if (!args.path.startsWith(dist + path.sep)) {
-        if (/\bimport\.meta\b|\b__dirname\b|\b__filename\b/.test(code)) pathLookups.push(path.relative(root, args.path))
+        if (/\bimport\.meta\b|\b__dirname\b|\b__filename\b|\brequire\.resolve\(\s*['"`]\./.test(code)) pathLookups.push(path.relative(root, args.path))
         return null
       }
       if (!code.includes('import.meta.url')) return null
