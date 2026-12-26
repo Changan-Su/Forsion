@@ -25,7 +25,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import { v4 as uuidv4 } from 'uuid';
-import { query } from '../core/db.js';
+import { getDbType, query } from '../core/db.js';
 import { withKeyLock } from '../core/keyLock.js';
 import { deps } from '../seams/runtime.js';
 import { createRun, listEventsFrom } from '../services/runStore.js';
@@ -45,6 +45,7 @@ import { resolveReplySegment, splitMessage, segmentDelayMs } from '../services/r
 import { resolveVoiceMessage, synthesizeVoiceWav, VOICE_MESSAGE_PLUGIN_ID } from '../services/voiceMessage.js';
 import { setPluginEnabled, setScopeSettings } from '../plugins/settingsStore.js';
 import { channelSettings, channelWorkspaceDir, saveChannelSettings } from './config.js';
+import { isGroupPeer } from './groupPeer.js';
 import { ChannelCommandCenter, normalizeChannelText, parseChannelCommand, stopReply, type ChannelCommandRuntime, type ChannelUsage } from './commands.js';
 import { CHANNEL_NAME, CHANNEL_REPLY_MAX, channelMsg, clipReply, resolveChannelLocale, type ChannelLocale } from './messages.js';
 import { channelApprovalLadder, tightenChannelApprovalForAgent } from './runApproval.js';
@@ -60,6 +61,8 @@ import { UNREADABLE, rawConfigIsPluginMode, storedConfigForAdmission, storedIsPl
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const RUN_REPLY_TIMEOUT_MS = 180_000;
+const GROUP_NOTICE_INTERVAL_MS = 10 * 60_000;
+const MAX_GROUP_NOTICES = 1024;
 /** 还有欠账时多久再看一次(启动恢复没处理完 / 通道还没连上 / 上次没发出去),逐次翻倍到上限。 */
 const SETTLE_RETRY_MIN_MS = 2_000;
 const SETTLE_RETRY_MAX_MS = 60_000;
@@ -314,6 +317,7 @@ export class ChannelService {
   private readonly opts: ChannelServiceOpts;
   private readonly hostClientTag?: string;
   private readonly commands = new ChannelCommandCenter();
+  private readonly groupNotices = new Map<string, number>();
   /** 正在建的 run(createRun 到 trackRun 之间):补发那边看见库里有这一行也不去接。 */
   private readonly starting = new Set<string>();
   /** 接回来又跑完了的 run:终态事件先于落库,这一小段里别再接一次。 */
@@ -358,7 +362,7 @@ export class ChannelService {
     this.opts = opts;
     this.hostClientTag = normalizeChannelHostClientTag(opts.hostClientTag ?? process.env.TANGU_HOST_CLIENT);
     this.tasks = new WorkspaceTasks({
-      kind: this.kind, driver: this.driver, locale: () => this.locale(),
+      kind: this.kind, driver: this.driver, locale: () => this.locale(), multiPeer: this.multiPeer,
       createSession: ({ userId, modelId, title, cwd, agentSlug }) => this.createChannelSession(userId, modelId, title, { cwd, agentSlug }, WORKSPACE_KIND),
       startRun: async (r) => {
         const cfg = parseJson(await deps().state.getAgentConfig(r.sessionId)) || {};
@@ -381,6 +385,22 @@ export class ChannelService {
   }
 
   get multiPeer(): boolean { return this.opts.multiPeer === true; }
+  private refusesGroup(peerId: string): boolean { return !this.multiPeer && isGroupPeer(this.kind, peerId); }
+
+  private groupNotice(peerId: string, locale: ChannelLocale): string {
+    const now = Date.now();
+    if ((this.groupNotices.get(peerId) ?? 0) > now) return '';
+    if (this.groupNotices.size >= MAX_GROUP_NOTICES) {
+      for (const [id, expires] of this.groupNotices) {
+        if (expires <= now) this.groupNotices.delete(id);
+      }
+      // 不挤掉还在冷却的群，免得轮换群号绕过十分钟的限制。
+      if (this.groupNotices.size >= MAX_GROUP_NOTICES) return '';
+    }
+    this.groupNotices.set(peerId, now + GROUP_NOTICE_INTERVAL_MS);
+    return channelMsg(locale, 'groupRefused');
+  }
+
   settings() { return channelSettings(this.kind); }
   workspaceDir(): string { return channelWorkspaceDir(this.kind); }
   /** 本通道回复语言(设置手选 → TANGU_LOCALE → 系统 → 平台缺省)。每次现算:改设置即时生效。 */
@@ -519,6 +539,7 @@ export class ChannelService {
    * 要到下次改设置才对齐。
    */
   async bindAccount(input: { userId: string; accountId: string; peerId?: string | null; label?: string | null; approvalMode?: ApprovalMode }): Promise<{ sessionId: string }> {
+    if (input.peerId && this.refusesGroup(input.peerId)) throw new Error(channelMsg(this.locale(), 'groupRefused'));
     const st = this.settings();
     const approval = input.approvalMode || st.approvalMode;
     const modeChanged = !!input.approvalMode && input.approvalMode !== st.approvalMode;
@@ -593,6 +614,58 @@ export class ChannelService {
     return { ok: true };
   }
 
+  /** 只作废,不清空联系人:清空的话,下一个来私聊的陌生人就成了主人。没作废成的下次启动再试,入站照样被拦。 */
+  async releaseGroupBindings(): Promise<void> {
+    if (this.multiPeer || this.kind === 'wechat') return;
+    const rows = await query<BindingRow[]>(
+      `SELECT * FROM tangu_wechat_bindings WHERE channel = ? AND is_active = TRUE`, [this.kind],
+    );
+    for (const b of rows) {
+      if (!b.peer_id || !isGroupPeer(this.kind, b.peer_id)) continue;
+      await this.notifyGroupRelease(b, b.peer_id).catch(() => console.warn(`[${this.kind}-channel] 群聊断开通知写入失败`));
+      await query(
+        `UPDATE tangu_wechat_bindings SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND channel = ? AND peer_id = ? AND is_active = TRUE`,
+        [b.id, this.kind, b.peer_id],
+      ).catch(() => console.warn(`[${this.kind}-channel] 群聊绑定作废失败`));
+    }
+  }
+
+  private async notifyGroupRelease(b: BindingRow, peerId: string): Promise<void> {
+    const [session] = await query<{ title: string | null }[]>(
+      `SELECT title FROM chat_sessions WHERE id = ? AND user_id = ?`, [b.session_id, b.user_id],
+    );
+    // 会话名可能是群里的人用 /new 起的,而收件箱按 Markdown 渲染:放进行内代码,链接和图片都不会生效。
+    const title = session?.title?.replace(/[\s\p{Cc}`]+/gu, ' ').trim().slice(0, 60);
+    const name = this.opts.name ?? CHANNEL_NAME[this.kind as BuiltinChannelKind];
+    const zh = name?.zh.trim() || this.opts.sessionTitle;
+    const en = name?.en.trim() || this.opts.sessionTitle;
+    const suffix = peerId.replace(/^(?:group:|-)/, '').slice(-4);
+    const body = `Forsion 的通道现在只接受私聊。之前绑定的是一个群聊，群里每个人都能让 Agent 干活、批准操作，所以这次更新把它断开了。\n\n断开的是：${zh}，群聊编号末尾 ${suffix}${title ? `，对应会话 \`${title}\`` : ''}。会话记录还在。\n\n要重新接上：打开 设置 → 通道 → ${zh}，点「连接」，再用你自己的账号私聊机器人发一条消息。`;
+    const bodyEn = `Forsion channels now accept direct messages only. Anyone in the connected group could give the agent tasks and approve actions, so this update disconnected the group.\n\nThe ${en} group ID ends in ${suffix}.${title ? ` The linked session was \`${title}\`.` : ''} Your session history is still available.\n\nTo reconnect, go to Settings → Channels → ${en}, click Connect, then send the bot a direct message from your own account.`;
+    // 信里有会话信息，只写本地收件箱，不能转发到任何通道。
+    await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, title_en, body_en, sender_kind, sender_id, idempotency_key)
+       VALUES (?, ?, ?, ?, ?, ?, 'system', 'channels', ?)
+       ON CONFLICT (user_id, sender_kind, sender_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING`,
+      [uuidv4(), b.user_id, `${zh} 里绑定的群聊已断开`, body, `Group chat disconnected from ${en}`, bodyEn, `group-released:${b.id}`],
+    );
+  }
+
+  /** 设置卡用:当前绑定,以及最近绑的是不是群。 */
+  async bindingStatus(userId: string): Promise<{ binding: BindingRow | null; groupReleased: boolean }> {
+    if (this.multiPeer || this.kind === 'wechat') return { binding: await this.activeBinding(userId), groupReleased: false };
+    // SQLite 的时间戳只精确到秒，同秒内重连又断开时取最后插入的那条。
+    const tie = getDbType() === 'sqlite' ? ', rowid DESC' : '';
+    const [row] = await query<(BindingRow & { is_active: boolean | number })[]>(
+      `SELECT * FROM tangu_wechat_bindings WHERE user_id = ? AND channel = ?
+       ORDER BY is_active DESC, updated_at DESC, created_at DESC${tie} LIMIT 1`, [userId, this.kind],
+    );
+    // 作废没写成、行还活跃的群也按已断开报:它收发都已被拦,而「连接」要在没有绑定时才出现。
+    const group = !!row?.peer_id && isGroupPeer(this.kind, row.peer_id);
+    return { binding: row?.is_active && !group ? row : null, groupReleased: group };
+  }
+
   /** 当前活跃绑定(含 peer 是否已确认),供状态展示与收件箱转发寻址。 */
   async activeBinding(userId: string): Promise<BindingRow | null> {
     const rows = await query<any[]>(
@@ -629,8 +702,8 @@ export class ChannelService {
       const known = b ?? await this.selfConnect(accountId);
       return known ? this.bindPeer(known, peerId, agentSlug, gone) : null;
     }
-    if (b && !b.peer_id) {
-      // 未绑定联系人的 binding:收第一个发消息的 peer 作为其专属联系人(TOFU)。
+    if (b && !b.peer_id && !isGroupPeer(this.kind, peerId)) {
+      // 未绑定联系人的 binding:收第一个来私聊的 peer 作为其专属联系人(TOFU)。
       await query(`UPDATE tangu_wechat_bindings SET peer_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [peerId, b.id]);
       b.peer_id = peerId;
       return b;
@@ -801,6 +874,7 @@ export class ChannelService {
     const b = rows[0];
     if (!b) return { ok: false, error: 'This session is not connected to a channel (no active binding). The user must connect the channel in Tangu Desktop settings and make this the connected session.' };
     if (!b.peer_id) return { ok: false, error: 'The channel has no contact yet. Ask the user to send a message in the chat first, then retry.' };
+    if (this.refusesGroup(b.peer_id)) return { ok: false, error: 'This channel cannot send media to a group chat.' };
     if (!this.driver.sendMedia) return { ok: false, error: 'This channel does not support sending media.' };
     return this.driver.sendMedia(b.account_id, b.peer_id, buffer, opts, signal);
   }
@@ -812,6 +886,7 @@ export class ChannelService {
     const b = await this.activeBinding(userId);
     if (!b) return { ok: false, error: 'no active binding' };
     if (!b.peer_id) return { ok: false, error: 'peer not established yet' };
+    if (this.refusesGroup(b.peer_id)) return { ok: false, error: 'a group chat cannot own this channel' };
     return this.driver.send(b.account_id, b.peer_id, text);
   }
 
@@ -887,6 +962,8 @@ export class ChannelService {
     // 这里有好几个 await(绑定 / 会话 / 命令 / 存入站文件 / createRun),期间通道完全停止(releasePending)或这个账号被断开
     // (releasePendingFor)的 = 上一代的入站:不许再起一个没人接管的 host run(Codex 三轮),也不许拿新一代的状态办事。
     const channelGone = (): boolean => this.isStaleGen(gen, msg.accountId);
+    if (channelGone()) return '';
+    if (this.refusesGroup(msg.peerId)) return this.groupNotice(msg.peerId, L);
     // 先校验绑定:stop / 批准拒绝 / slash / 普通任务 都要求该 peer 已绑定(防未绑定 peer 绕过执行)。
     // 按账号串行:receive 只按 peer 串行,两个不同 peer 同时给一个还没认主的绑定发消息,不锁的话两边都读到 peer_id 为空、
     // 都认领成功(TOFU 竞态,peer 隔离失守)。旧版整条轮询串行,碰巧没这个窗口(QQ 本来就有)。
@@ -1164,7 +1241,7 @@ export class ChannelService {
     const handle = async (ev: AgentEvent): Promise<void> => {
       if (st.ended) return;
       if (ev.type === 'approval_request' || ev.type === 'inquiry_request') {
-        const bound = await recipientStillBound(owed).catch(() => null); // null = 读不出来
+        const bound = await recipientStillBound(owed, this.multiPeer).catch(() => null); // null = 读不出来
         if (st.ended) return;
         if (!bound || !this.canSendTo(owed.account_id)) {
           this.detachRecovered(st);
@@ -1362,7 +1439,7 @@ export class ChannelService {
     for (const o of await listOwed(this.kind)) {
       if (this.runs.has(o.run_id) || this.starting.has(o.run_id)) continue; // 本进程正跟着,结局走正常的回复
       const out = await resolveOwed(o);
-      if (out.state === 'gone' || !(await recipientStillBound(o))) { await dropReply(o.run_id); continue; }
+      if (out.state === 'gone' || !(await recipientStillBound(o, this.multiPeer))) { await dropReply(o.run_id); continue; }
       if (this.runs.has(out.runId)) continue; // 已经接回来了,跑完会再叫到这里
       if (out.state === 'waiting' || !this.canSendTo(o.account_id)) { left = true; continue; }
       if (out.state === 'live') {
@@ -1381,7 +1458,7 @@ export class ChannelService {
     const text = this.owedText(o, out);
     if (!(await claimReply(o.run_id))) return true; // 别的引擎进程发了,或刚被停止作废
     // 认领之后、发出之前最后核对一遍:上面每一步都有 await,期间联系人可能按了停止、绑定可能断开、通道可能停了或锁了
-    const ok = await stillClaimed(o.run_id).then((mine) => mine && recipientStillBound(o)).catch(() => false);
+    const ok = await stillClaimed(o.run_id).then((mine) => mine && recipientStillBound(o, this.multiPeer)).catch(() => false);
     if (!ok || !this.canSendTo(o.account_id)) { await releaseReply(o, false); return false; }
     if (await this.send(o.account_id, o.peer_id, text)) { await settleReply(o.run_id); return true; }
     await releaseReply(o, true);

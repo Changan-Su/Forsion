@@ -1,7 +1,7 @@
 /**
  * Dev-only visual harness:设置 → 通道 —— 真 ChannelsTab + 生产 CSS,引擎 /agent/channels 是桩。
  * 内置三通道 + 一个插件通道(企业微信,引擎插件 ctx.registerChannel 贡献):卡头名 / 凭据输入 / 提示按插件声明画。
- * ?open(默认展开企业微信卡)/ ?saved(凭据已存:Secret 只显示占位)/ ?connected(已连接)/ ?reject(「连接」返回网关拒绝)/ ?dark / ?lang=en。
+ * ?open(默认展开企业微信卡)/ ?saved(凭据已存:Secret 只显示占位)/ ?connected(已连接)/ ?groupreleased(绑过的群已断开)/ ?reject(「连接」返回网关拒绝)/ ?dark / ?lang=en。
  * __channelsHarness.saves 记录 PUT 的补丁。
  */
 import { createRoot } from 'react-dom/client'
@@ -23,7 +23,7 @@ installEngineHost({ cfg: () => ({ backendUrl: BACKEND, token: 'stub' } as TanguD
 
 const harness = { saves: [] as unknown[] }
 ;(window as unknown as { __channelsHarness: typeof harness }).__channelsHarness = harness
-const saved = params.has('saved') || params.has('connected')
+const saved = params.has('saved') || params.has('connected') || params.has('groupreleased')
 const base = (kind: string, extra: object = {}) => ({
   kind, enabled: false, sessions: true, agentSlug: '', modelId: '', imageModelId: '', ttsModelId: '', ttsVoice: '',
   approvalMode: 'auto-edit', locale: null, inboxForward: { enabled: false, senders: 'all' },
@@ -36,6 +36,7 @@ const wecom = () => base('wecom', {
   runtime: saved ? [{ accountId: 'wecom:aibK3x9QmR2wT7', running: params.has('connected'), label: 'aibK3x9QmR2wT7' }] : [],
   connectedSessionId: params.has('connected') ? 's-wecom' : null,
   peerBound: params.has('connected'),
+  groupReleased: params.has('groupreleased'),
   workspace: '/Users/me/Tangu/wecombot',
   plugin: {
     name: { zh: '企业微信', en: 'WeCom' },
