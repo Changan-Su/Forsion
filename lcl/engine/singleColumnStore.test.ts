@@ -4,7 +4,7 @@
  * Space 都是一张新页**,用户实报「移动端进去每次都是 new 的页面」。
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { useWorkspace, restoreSingleColumnLayout, setAfterLayoutHook, mainOpenCount } from './singleColumnStore'
+import { useWorkspace, adoptSingleColumnLayoutCold, restoreSingleColumnLayout, setAfterLayoutHook, mainOpenCount } from './singleColumnStore'
 import { beginNavSpace, finishNavSpace } from './navStore'
 import { registerView } from './viewRegistry'
 
@@ -25,6 +25,7 @@ beforeEach(() => {
   })
   for (const t of ['chat', 'note', 'files']) registerView({ type: t, displayName: () => t, factory: () => null })
   useWorkspace.setState(EMPTY)
+  adoptSingleColumnLayoutCold('home', 'home', 'home')
 })
 
 /** 造一份「两个主标签,激活第二个」的现场。 */
@@ -71,6 +72,8 @@ describe('单列布局持久化', () => {
     useWorkspace.setState(EMPTY)
     expect(restoreSingleColumnLayout()).toBe(true)
     expect(useWorkspace.getState().mainLeaves.map((r) => r.type)).toEqual(['chat', 'note'])
+    useWorkspace.getState().saveCurrent()
+    expect(JSON.parse(localStorage.getItem('lcl_sc_layout_v1')!).main).toContainEqual(expect.objectContaining({ type: 'ghost' }))
   })
 
   it('激活项指向已剔除的 leaf 时回落到最后一个,不留悬空 id', () => {

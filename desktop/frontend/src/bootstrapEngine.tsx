@@ -588,14 +588,19 @@ export function installEngine(activateTangu: (host: TanguHost) => void, options:
   } })
   addCommand({ id: 'save-layout', title: () => app().tr('command.saveLayout'), keywords: 'layout workspace save 命名布局', run: () => {
     const name = window.prompt(app().tr('layout.namePrompt'))?.trim()
-    if (name) { ws().saveNamed(name); app().toast(app().tr('layout.saved', { name })) }
+    if (name) app().toast(ws().saveNamed(name) ? app().tr('layout.saved', { name }) : app().tr('layout.saveFailed'))
   } })
   addCommand({ id: 'apply-layout', title: () => app().tr('command.applyLayout'), keywords: 'layout workspace restore 命名布局', run: () => {
-    const names = ws().namedLayouts().filter((n) => !n.startsWith('space:')) // 隐藏 Space 内部保留布局
+    const saved = ws().namedLayouts()
+    if (!saved) { app().toast(app().tr('layout.readFailed')); return }
+    const names = saved.filter((n) => !n.startsWith('space:')) // 隐藏 Space 内部保留布局
     if (!names.length) { app().toast(app().tr('layout.none')); return }
     const name = window.prompt(app().tr('layout.applyPrompt', { names: names.join(', ') }), names[0])?.trim()
     // 用户起名存的布局可能是在别的 Space / 固定 View 之前存的:应用后把本 Space 缺的固定项补回
-    if (name && names.includes(name) && ws().applyNamed(name)) ws().ensurePinned()
+    if (name && names.includes(name)) {
+      if (ws().applyNamed(name)) ws().ensurePinned()
+      else app().toast(app().tr('layout.applyFailed'))
+    }
   } })
   // 商店/成就此前**只有 ribbon 图标一个入口**,⌘K 搜不到 —— 这是「用户发现不了」的一半根因。
   if (window.tangu?.marketList) addCommand({ id: 'open-market', icon: Store, title: () => app().tr('market.title'), keywords: 'store market marketplace plugin theme skill agent space 商店 应用市场 应用商店 市场 商店 插件 主题 技能 扩展', run: () => app().openMarket() })

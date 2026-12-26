@@ -117,6 +117,7 @@ const suites = {
     'frontend/src/stores/notificationWiring.sync.test.ts',
     '../lcl/engine/drawerPreview.test.ts', '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/dockviewPositionCache.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/ribbonPinTop.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',
     '../lcl/engine/layoutPersist.test.ts', '../lcl/engine/layoutResetUndo.test.ts', '../lcl/engine/singleColumnColdHandover.test.ts', 'frontend/src/services/cloudAccountCache.test.ts',
+    '../lcl/engine/singleColumnBootRace.test.ts', '../lcl/engine/singleColumnStore.test.ts',
     'frontend/src/views/chat2/ApprovalTray.test.ts',
     'frontend/src/views/chat2/inquiryDrafts.test.ts',
     // Tangu 右栏缺省展开 / 升级补展开一次(改已存布局的开合,12-19)

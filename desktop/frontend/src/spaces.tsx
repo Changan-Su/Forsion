@@ -6,8 +6,9 @@ import { hasNativeFeature, amadeusAvailable, inboxAvailable } from './features/r
  *  Tangu Space = 会话/对话/Agent 管理/主体详情/文件/目录;独立 Agents Space 只给委托管理员。 */
 import { Bot, Inbox, NotebookText, Code2, Workflow, Users } from 'lucide-react'
 import { INBOX_WORKSPACE_MODE } from './views/workspaceMode'
+import { desktopLayouts, readLayout } from '@lcl/engine/layoutPersist'
 import { adoptSingleColumnLayoutCold } from '@lcl/engine/singleColumnStore'
-import { setActiveSpaceCold, adoptSpaceLayoutCold, setActiveSpace, unregisterSpace, removeRibbonIcon, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, getView, deleteNamedLayout, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, loadLayout, loadNamedLayout, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
+import { setActiveSpaceCold, adoptSpaceLayoutCold, setActiveSpace, unregisterSpace, removeRibbonIcon, registerSpace, addRibbonIcon, useSpaceStore, useWorkspace, getView, clearLayout, resetSpaceLayouts, WINDOW_SPACE_ID, spaceLayoutName, BOOT_ACTIVE_SPACE_ID } from '@lcl/engine'
 import type { SpaceDefinition, PersistedPanel, SidebarDefaults } from '@lcl/engine'
 import { SUMMARY_VIEW, summaryAvailable, consumeSummaryFresh, backfillSummaryOpen } from './stores/summaryHost'
 import { useApp } from './stores/appStore'
@@ -100,9 +101,9 @@ export function applyStartupLanding(lastExit: string, narrowWeb = false) {
     return landing
   }
   if (narrowWeb && !followPreference && !page && !(window.tangu?.unitPage && window.tangu.unitLaunchSpace)) return landing
-  setActiveSpaceCold(id, waitingFor === null && !isDelegatedAdmin())
-  if (narrowWeb) adoptSingleColumnLayoutCold(lastExit, id, id)
-  else adoptSpaceLayoutCold(lastExit, id)
+  setActiveSpaceCold(id, false)
+  const ready = narrowWeb ? adoptSingleColumnLayoutCold(lastExit, id, id) : adoptSpaceLayoutCold(lastExit, id)
+  if ((ready || ws().layoutTemporary()) && waitingFor === null && !isDelegatedAdmin()) setActiveSpaceCold(id)
   if (page) openStartupPage(page)
   return landing
 }
@@ -385,6 +386,19 @@ function syncStudioSpaces(): void {
   }
 }
 
+function resetDesktopLayouts(ids: string[]): boolean {
+  const table = desktopLayouts.read()
+  const cur = readLayout()
+  const names = ids.map(spaceLayoutName)
+  if (!table || cur === undefined || names.some(name => table.get(name) === undefined)) return false
+  const owner = cur?.space ?? localStorage.getItem('forsion_tangu_active_space')
+  if (names.some(name => Object.hasOwn(table.entries, name))) {
+    for (const name of names) delete table.entries[name]
+    if (!table.write(table.entries)) return false
+  }
+  return !owner || !ids.includes(owner) || clearLayout()
+}
+
 export function registerSpaces(): void {
   stopWatchingStudios?.()
   stopWatchingStudios = useBuiltins.subscribe((next, prev) => {
@@ -421,8 +435,7 @@ export function registerSpaces(): void {
   // 只在主窗做:卫星窗的 clearLayout 清的是它自己那把键,却会把这面旗子先插上,主窗的当前布局就漏掉了。
   try {
     if (windowKind() === 'main' && localStorage.getItem('forsion_pinned_layout_v1') !== '1') {
-      resetSpaceLayouts()
-      localStorage.setItem('forsion_pinned_layout_v1', '1')
+      if (resetSpaceLayouts()) localStorage.setItem('forsion_pinned_layout_v1', '1')
     }
   } catch { /* ignore */ }
   // 图像工作室改成「项目 + 详情」(2026-10-04):对话的固定位从左栏换到右栏,左栏换成项目导航。此前存下的布局里对话还在
@@ -430,8 +443,7 @@ export function registerSpaces(): void {
   // 只在主窗做(理由同上);别的 Space 的布局不动。只影响 10-03 之后跑过这个 Space 的人:更早的存档已被上面那面旗整份清掉。
   try {
     if (windowKind() === 'main' && localStorage.getItem('forsion_image_studio_layout_v2') !== '1') {
-      resetSpaceLayouts('image-studio')
-      localStorage.setItem('forsion_image_studio_layout_v2', '1')
+      if (resetSpaceLayouts('image-studio')) localStorage.setItem('forsion_image_studio_layout_v2', '1')
     }
   } catch { /* ignore */ }
   // 日历 Space 桌面两侧对调(2026-10-16 用户定方案 B):左 = 小月历 + 日历列表,右 = 待办 / 事件详情。旧存档里左边还是待办、
@@ -439,10 +451,12 @@ export function registerSpaces(): void {
   // (方案页定的「你自己挪过的不动」);认的是最新那份:上次就停在日历 = 布局键,否则 = 它的命名槽。手机的存档不在这把键里,读到 null 不动。
   try {
     if (windowKind() === 'main' && localStorage.getItem('forsion_calendar_layout_v2') !== '1') {
-      const cur = loadLayout()
-      const blob = (cur?.space ?? BOOT_ACTIVE_SPACE_ID) === calendarSpace.id ? cur : loadNamedLayout(spaceLayoutName(calendarSpace.id))
-      if (calendarSidesAreOld(blob)) resetSpaceLayouts(calendarSpace.id)
-      localStorage.setItem('forsion_calendar_layout_v2', '1')
+      const cur = readLayout()
+      const named = desktopLayouts.read()?.get(spaceLayoutName(calendarSpace.id))
+      if (cur !== undefined && named !== undefined) {
+        const blob = (cur?.space ?? BOOT_ACTIVE_SPACE_ID) === calendarSpace.id ? cur : named
+        if (!calendarSidesAreOld(blob) || resetSpaceLayouts(calendarSpace.id)) localStorage.setItem('forsion_calendar_layout_v2', '1')
+      }
     }
   } catch { /* ignore */ }
   // 右栏默认折叠(2026-07-18):旧 Amadeus/Tangu 命名布局是「右栏展开」时存的,会经 applyNamed/tryRestoreLayout
@@ -451,11 +465,7 @@ export function registerSpaces(): void {
   // 不 gate 在 window.amadeus:Tangu 空间在无 amadeus 桥的端(Tangu Web)也存在、也要迁移。
   try {
     if (localStorage.getItem('forsion_rightpanel_collapse_v1') !== '1') {
-      deleteNamedLayout('space:amadeus')
-      deleteNamedLayout('space:tangu')
-      const active = localStorage.getItem('forsion_tangu_active_space')
-      if (active === 'amadeus' || active === 'tangu') clearLayout()
-      localStorage.setItem('forsion_rightpanel_collapse_v1', '1')
+      if (resetDesktopLayouts(['amadeus', 'tangu'])) localStorage.setItem('forsion_rightpanel_collapse_v1', '1')
     }
   } catch { /* ignore */ }
   if (amadeusAvailable() && AMADEUS_ENABLED) {
@@ -463,17 +473,11 @@ export function registerSpaces(): void {
     // 旧 space:amadeus 命名布局没有新加的 搜索/标签/关系图 侧栏 tab → 一次性删除,下次进入按新默认重建。
     try {
       if (localStorage.getItem('amadeus_layout_v2') !== '1') {
-        deleteNamedLayout('space:amadeus')
-        // 上次退出停留在 Amadeus → 当前布局(LAYOUT_KEY)就是旧 Amadeus 布局,启动恢复会绕过命名布局迁移;
-        // 一并清掉,onReady 落空走 buildDefault 按新默认重建(代价=丢一次该空间的布局微调,与命名布局同权衡)。
-        if (localStorage.getItem('forsion_tangu_active_space') === 'amadeus') clearLayout()
-        localStorage.setItem('amadeus_layout_v2', '1')
+        if (resetDesktopLayouts(['amadeus'])) localStorage.setItem('amadeus_layout_v2', '1')
       }
       // v3(2026-08-14):右栏加了「对话」并置于首位。老布局的右栏 stash 里没有它 → 同 v2 一次性重建。
       if (AMADEUS_HAS_CHAT && localStorage.getItem('amadeus_layout_v3') !== '1') {
-        deleteNamedLayout('space:amadeus')
-        if (localStorage.getItem('forsion_tangu_active_space') === 'amadeus') clearLayout()
-        localStorage.setItem('amadeus_layout_v3', '1')
+        if (resetDesktopLayouts(['amadeus'])) localStorage.setItem('amadeus_layout_v3', '1')
       }
     } catch { /* ignore */ }
   }

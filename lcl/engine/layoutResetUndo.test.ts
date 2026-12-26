@@ -10,9 +10,11 @@
  *   ⑥ 重置后用户第一次改了布局结构(新开标签 / 分屏)→ 快照作废、「撤销」提示收回(Codex 第一轮 C-1)
  *   ⑦ 重置后拖了主区分屏的分隔线 → 同样作废;只拖侧栏宽 / 重置自己的沉降不算(Codex 第三轮 H1-3)
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DockviewApi } from 'dockview-react'
-import { useWorkspace } from './dockviewStore'
+import { namedLayoutRestorable, scheduleWorkspaceSave, tryRestoreLayout, useWorkspace } from './dockviewStore'
+import { adoptSpaceLayoutCold, setActiveSpace, useSpaceStore } from './spaceRegistry'
+import { loadLayout, loadNamedLayout, LAYOUT_KEY, NAMED_LAYOUTS_KEY } from './layoutPersist'
 import { setRibbonActions, ribbonActions } from './ribbonRegistry'
 
 function mkApi() {
@@ -38,41 +40,114 @@ function mkApi() {
 
 afterEach(() => { setRibbonActions({ notify: undefined }) })
 
-describe('resetLayout 的撤销', () => {
-  it('命名布局读不出时，自动重建和后续保存保留原有布局', () => {
-    const values = new Map([['tangu2_named_layouts', '{']])
+describe('桌面布局的交接', () => {
+  const active = 'forsion_tangu_active_space'
+  let disk: Map<string, string>
+  let api: ReturnType<typeof mkApi>['api']
+  const ws = useWorkspace.getState()
+  beforeEach(() => {
+    vi.useFakeTimers()
+    disk = new Map([[active, 'work']])
     vi.stubGlobal('localStorage', {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => { values.set(key, value) },
-      removeItem: (key: string) => { values.delete(key) },
+      getItem: (key: string) => disk.get(key) ?? null,
+      setItem: (key: string, value: string) => { disk.set(key, value) },
+      removeItem: (key: string) => { disk.delete(key) },
     })
-    mkApi()
-    const ws = useWorkspace.getState()
+    const spaces = ['work', 'notes', 'other'].map(id => ({ id, name: id, build: vi.fn(), sidebarDefaults: { left: [], right: [] } }))
+    useSpaceStore.setState({ spaces, activeSpaceId: 'work' })
+    adoptSpaceLayoutCold('work', 'work')
+    api = mkApi().api
+    api.panelsJson = { tab: { id: 'tab', params: { label: 'latest' } } }
+    ws.setDefaultBuilder(() => { api.panelsJson = {} })
+    ws.setSideProfile('work', {})
     ws.saveCurrent()
-    const current = values.get('tangu2_layout_v4')
-    expect(current).toBeDefined()
-    const build = vi.fn()
-    ws.setDefaultBuilder(build)
-    try {
-      expect(ws.applyNamed('space:work')).toBe(false)
-      ws.resetLayout()
-      expect(build).toHaveBeenCalledOnce()
-      ws.saveCurrent()
-      expect(values.get('tangu2_layout_v4')).toBe(current)
-      expect(values.get('tangu2_named_layouts')).toBe('{')
-      values.set('tangu2_named_layouts', '{}')
-      ws.saveNamed('space:work')
-      expect(values.get('tangu2_named_layouts')).toBe('{}')
-      expect(ws.applyNamed('space:notes')).toBe(false)
-      ws.resetLayout()
-      ws.saveCurrent()
-      expect(JSON.parse(values.get('tangu2_layout_v4')!).dockview.tag).toBe('cleared')
-    } finally {
-      useWorkspace.setState({ defaultBuilder: ws.defaultBuilder })
-      vi.unstubAllGlobals()
-    }
+  })
+  afterEach(() => {
+    useWorkspace.setState({ defaultBuilder: ws.defaultBuilder, sideProfileKey: null })
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
+  it.each(['corrupt', 'first', 'ignored'])('归档失败后切换和延时保存保留原布局，修好后能回到原标签 (%s)', (failure) => {
+    const current = disk.get(LAYOUT_KEY)
+    const get = localStorage.getItem, set = localStorage.setItem
+    if (failure === 'corrupt') disk.set(NAMED_LAYOUTS_KEY, '{')
+    let once = true
+    localStorage.getItem = key => {
+      if (key === NAMED_LAYOUTS_KEY && failure === 'first' && once) { once = false; throw Error('unavailable') }
+      return get(key)
+    }
+    localStorage.setItem = (key, value) => { if (key !== NAMED_LAYOUTS_KEY || failure !== 'ignored') set(key, value) }
+    setActiveSpace('notes')
+    vi.advanceTimersByTime(200)
+    expect(api.toJSON().tag).toBe('cleared')
+    expect(disk.get(LAYOUT_KEY)).toBe(current)
+    expect(disk.get(active)).toBe('work')
+    localStorage.setItem = set
+    disk.set(NAMED_LAYOUTS_KEY, JSON.stringify({ 'space:notes': { ...JSON.parse(current!), space: 'notes' } }))
+    expect(namedLayoutRestorable('space:notes')).toBe(true)
+    ws.saveCurrent()
+    expect(disk.get(LAYOUT_KEY)).toBe(current)
+    setActiveSpace('other')
+    vi.advanceTimersByTime(200)
+    expect(loadNamedLayout('space:work')).toEqual(JSON.parse(current!))
+    expect(loadNamedLayout('space:notes')?.dockview).toMatchObject({ tag: 'user-layout' })
+    setActiveSpace('work')
+    expect(api.toJSON().tag).toBe('user-layout')
+  })
+
+  it.each(['ignored', 'denied', 'broken'])('冷启动还原落空后，默认构建和延时保存也保留原件 (%s)', (failure) => {
+    if (failure === 'broken') disk.set(LAYOUT_KEY, '{')
+    const current = disk.get(LAYOUT_KEY)
+    const old = { ...loadLayout(), dockview: { tag: 'old' } }
+    disk.set(NAMED_LAYOUTS_KEY, JSON.stringify({ 'space:work': old }))
+    const get = localStorage.getItem, set = localStorage.setItem
+    localStorage.getItem = key => {
+      if (key === LAYOUT_KEY && failure === 'denied') throw Error('unavailable')
+      return get(key)
+    }
+    localStorage.setItem = (key, value) => { if (key !== NAMED_LAYOUTS_KEY || failure !== 'ignored') set(key, value) }
+    adoptSpaceLayoutCold('work', 'notes')
+    ws.setSideProfile('notes', {})
+    expect(tryRestoreLayout(api as unknown as DockviewApi)).toBe(false)
+    api.clear()
+    useWorkspace.getState().defaultBuilder?.()
+    scheduleWorkspaceSave()
+    vi.advanceTimersByTime(200)
+    expect(disk.get(LAYOUT_KEY)).toBe(current)
+    if (failure === 'broken') expect(disk.get(`lcl_layout_backup:${LAYOUT_KEY}`)).toBe(current)
+  })
+
+  it('手动应用失败不阻止原布局继续保存，临时布局须等显式重置后再保存', () => {
+    disk.set(NAMED_LAYOUTS_KEY, '{')
+    expect(ws.applyNamed('Notes')).toBe(false)
+    api.panelsJson = { edit: { id: 'edit' } }
+    ws.saveCurrent()
+    expect(loadLayout()?.dockview).toMatchObject({ panels: api.panelsJson })
+    setActiveSpace('notes')
+    expect(ws.saveNamed('Notes')).toBe(false)
+    expect(ws.namedLayouts()).toBeNull()
+    disk.set(NAMED_LAYOUTS_KEY, '{}')
+    ws.resetLayout({ undoable: true })
+    vi.advanceTimersByTime(200)
+    expect(loadLayout()?.space).toBe('notes')
+    expect(disk.get(active)).toBe('notes')
+    expect(ws.saveNamed('Notes')).toBe(true)
+    expect(loadNamedLayout('space:work')?.dockview).toMatchObject({ panels: { edit: { id: 'edit' } } })
+  })
+
+  it.each(['missing', 'throws'])('目标无法还原时，切走也不覆盖该槽 (%s)', (failure) => {
+    const bad = { ...loadLayout(), space: 'notes', dockview: failure === 'missing' ? undefined : api.toJSON() }
+    disk.set(NAMED_LAYOUTS_KEY, JSON.stringify({ 'space:notes': bad }))
+    api.fromJSON = () => { throw Error('unreadable') }
+    setActiveSpace('notes')
+    vi.advanceTimersByTime(200)
+    setActiveSpace('other')
+    expect(JSON.parse(disk.get(NAMED_LAYOUTS_KEY)!)['space:notes']).toEqual(JSON.parse(JSON.stringify(bad)))
+  })
+})
+
+describe('resetLayout 的撤销', () => {
   it('手动恢复默认清掉当前 Space 的尺寸，撤销还原；自动重建保留用户尺寸', () => {
     const values = new Map<string, string>()
     vi.stubGlobal('localStorage', {

@@ -1,5 +1,6 @@
 import { FLOAT_ONLY_VIEWS } from './views/agentProfileNav'
 import { accountSyncDisabled } from './services/accountSyncOff'
+import { desktopLayouts, readLayout } from '@lcl/engine/layoutPersist'
 import { migrateSingleColumnSpaceWindow } from '@lcl/engine/singleColumnKey'
 import { addSpaceToDesktop } from './spaceShortcut'
 import { windowKind } from './windowKind'
@@ -20,7 +21,7 @@ import {
   registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon, setActiveSpace, useSpaceStore,
   useWorkspace, deleteNamedLayout, clearLayout, getActiveSpace, getView, label, spaceLayoutName,
   setActiveSpaceCold, BOOT_ACTIVE_SPACE_ID, UI_MODE, WINDOW_SPACE_ID,
-  spaceLayoutsWereReset, bootLayoutFellThrough, namedLayoutRestorable, liveLayoutOwner, landOnMainPage, useRibbonStore,
+  spaceLayoutsWereReset, bootLayoutFellThrough, liveLayoutOwner, landOnMainPage, useRibbonStore,
 } from '@lcl/engine'
 import type { Leaf, SpaceDefinition, SpaceIcon, PersistedPanel } from '@lcl/engine'
 import { SpaceButton } from './components/SpaceButton'
@@ -133,28 +134,37 @@ const toPanels = (list: SpacePanelSpec[]): PersistedPanel[] => list.map((p) => (
  *  只在 version 真的变化时动手:用户自己调的布局照常保存,不受影响。 */
 const RECIPE_VER_KEY = 'forsion_space_recipe_ver'
 function migrateRecipeLayout(spec: SpaceSpec): void {
+  if (ws().layoutTemporary()) return
   if (WINDOW_SPACE_ID && window.tangu?.mobile) {
     migrateSingleColumnSpaceWindow(spec.id, spec.version)
     return
   }
   if (windowKind() === 'mini') return // Mini never migrates or resets full workspace layouts.
   if (!spec.version) return // 没声明版本 = 老配方,不介入(丢布局的代价比不更新大)
-  let map: Record<string, string> = {}
-  try { map = JSON.parse(localStorage.getItem(RECIPE_VER_KEY) || '{}') } catch { /* 坏值当空 */ }
-  if (typeof map !== 'object' || !map) map = {}
+  let map: Record<string, string>
+  try { map = JSON.parse(localStorage.getItem(RECIPE_VER_KEY) ?? '{}') } catch { return }
+  if (typeof map !== 'object' || !map || Array.isArray(map)) return
   const prev = map[spec.id]
   if (prev === spec.version) return
   // 首见(prev === undefined)也算「换过」:这份配方此前从没按版本记过,可能正是升级前装的那版。
   // deleteNamedLayout 对空槽幂等；无论有没有命名槽都记 pending，因为上次退出的 Space 还可能只剩
   // 一份「当前布局」并已在插件异步注册前被 WorkspaceHost 恢复。
-  deleteNamedLayout(spaceLayoutName(spec.id))
-  pendingRecipeLayouts.add(spec.id)
+  const current = readLayout()
+  const active = useSpaceStore.getState().activeSpaceId === spec.id
+  const owner = current?.space ?? WINDOW_SPACE_ID ?? BOOT_ACTIVE_SPACE_ID
+  if (current === undefined || (active && current && owner !== spec.id)) return
+  if (!deleteNamedLayout(spaceLayoutName(spec.id))) return
+  // 补定位可能在下一轮插件注册时才发生。先确认这个 Space 的当前键也已清理，再记版本。
+  if (current && owner === spec.id && !clearLayout()) return
   // 已经完整注册且正在使用的普通热更新仍可当场重建。启动期异步 Space 此时通常被暂时
   // 归一到了产品默认 Space，交给 settleAsyncStartupSpace() 在冷定位后再重建。
   // 这个 Space 自己的窗口:本窗布局键里也是旧配方的布局 → 清掉就行,不当场重建 —— 此刻它正处在「旧定义已注销、新定义还没注册」
   // 的空当里,重建没有配方可照;窗口随后因定义换了而整窗重载(DetachedRoot),落空走新配方的默认布局。
-  if (WINDOW_SPACE_ID === spec.id) clearLayout()
-  else if (useSpaceStore.getState().activeSpaceId === spec.id) useWorkspace.getState().resetLayout()
+  if (!WINDOW_SPACE_ID && active) {
+    ws().resetLayout()
+    if (ws().layoutTemporary()) return
+  }
+  pendingRecipeLayouts.add(spec.id)
   map[spec.id] = spec.version
   try { localStorage.setItem(RECIPE_VER_KEY, JSON.stringify(map)) } catch { /* 配额满:下次再试 */ }
 }
@@ -306,7 +316,7 @@ export function settleAsyncStartupSpace(): void {
   // 配方升了版本 → 重建。升级那次的一次性重置(spaces.tsx registerSpaces)同理:当前布局键已清,onReady 摆出来的是
   // **回落 Space** 的默认布局,不是本 Space 的现场 —— 只换活动 id 的话界面标着本 Space、内容却是回落 Space 的,
   // 切走时还会把它存进 space:<本 Space>(Codex 评审)。
-  const migrated = pendingRecipeLayouts.delete(want) || (spaceLayoutsWereReset() && state.activeSpaceId !== want)
+  const migrated = pendingRecipeLayouts.has(want) || (spaceLayoutsWereReset() && state.activeSpaceId !== want)
   const configure = (): void => {
     const space = getActiveSpace()
     if (!space) return
@@ -321,7 +331,19 @@ export function settleAsyncStartupSpace(): void {
   if (migrated && !late) {
     // Clear the current-layout blob too, not only `space:<id>`. If Dockview is already mounted resetLayout
     // replaces the live legacy tree; if it is not, onReady sees the cleared blob and builds the new recipe.
-    clearLayout()
+    if (ws().layoutTemporary() || desktopLayouts.read()?.get(spaceLayoutName(want)) === undefined) return
+    const current = readLayout()
+    if (current === undefined) return
+    if (current && (current.space ?? BOOT_ACTIVE_SPACE_ID) !== want) {
+      // 等候期间另一个 Space 已经存盘，照常切换才能先把它归档。
+      if (state.activeSpaceId === want) return
+      setActiveSpace(want)
+      pendingRecipeLayouts.delete(want)
+      if (final) asyncStartupSpaceResolved = true
+      return
+    }
+    if (!clearLayout()) return
+    pendingRecipeLayouts.delete(want)
     if (state.activeSpaceId !== want) setActiveSpaceCold(want)
     configure()
     ws().resetLayout()
@@ -330,6 +352,7 @@ export function settleAsyncStartupSpace(): void {
     return
   }
 
+  if (late) pendingRecipeLayouts.delete(want)
   if (state.activeSpaceId !== want) {
     if (startupSpacePref() === LAST_EXIT_SPACE && !late) {
       const liveOwner = liveLayoutOwner() // 屏上这份布局是给谁摆的。取在 configure() 之前:它一重设画像,归属就成了 want
@@ -345,7 +368,7 @@ export function settleAsyncStartupSpace(): void {
       // ponytail: 屏上那份回落 Space 的布局不存进它的槽(分不清是原样的默认还是用户动过的,见 adoptSpaceLayoutCold)。
       if (bootLayoutFellThrough() || (liveOwner !== null && liveOwner !== want)) {
         const archived = spaceLayoutName(want)
-        if (namedLayoutRestorable(archived) && ws().applyNamed(archived)) { ws().ensurePinned(); ws().saveCurrent() }
+        if (ws().applyNamed(archived, 'startup')) { ws().ensurePinned(); ws().saveCurrent() }
         else ws().resetLayout()
       } else {
         // onReady 已按回落 Space 的 bottomSpan 摆过还原出来的布局 → 按本 Space 重摆(Dockview 未就绪则 no-op)

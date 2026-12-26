@@ -115,7 +115,11 @@ function isPanelList(value: unknown): value is PersistedPanel[] {
 export function isLayoutEnvelopeV4(value: unknown): value is LayoutEnvelopeV4 {
   if (!value || typeof value !== 'object') return false
   const v = value as Partial<LayoutEnvelopeV4>
-  return v.version === 4 && !!v.sidebars
+  const graph = v.dockview as { panels?: unknown; grid?: unknown } | null
+  const record = (x: unknown): boolean => !!x && typeof x === 'object' && !Array.isArray(x)
+  return v.version === 4 && !!v.sidebars && record(graph) && (v.space === undefined || typeof v.space === 'string')
+    && (graph?.panels === undefined || (record(graph.panels) && Object.values(graph.panels as object).every(record)))
+    && (graph?.grid === undefined || record(graph.grid))
     && typeof v.sidebars.left?.visible === 'boolean'
     && typeof v.sidebars.right?.visible === 'boolean'
     && isPanelList(v.sidebars.left?.stash)
@@ -151,45 +155,59 @@ function safeKV(kv?: KV): KV | null {
   }
 }
 
-/** 存当前布局。 */
-export function saveLayout(blob: LayoutBlob, kv?: KV): void {
+/** null 表示缺键，undefined 表示读不到或无法解码。只有缺键才允许按首次使用处理。 */
+export function readStoredLayout<T>(key: string, decode: (value: unknown) => T | null, kv?: KV): T | null | undefined {
   const store = safeKV(kv)
-  if (!store) return
+  if (!store) return undefined
+  let raw: string | null
+  try { raw = store.getItem(key) } catch { return undefined }
+  if (raw === null) return null
   try {
-    store.setItem(LAYOUT_KEY, JSON.stringify(blob))
-  } catch {
-    /* 配额/私密模式 */
-  }
+    const value = decode(JSON.parse(raw))
+    if (value !== null) return value
+  } catch { /* 保留无法解码的原文。 */ }
+  backUpLayoutTable(store, key, raw)
+  return undefined
 }
 
-/** 取当前布局(无/损坏 → null)。 */
+export function readLayout(kv?: KV, migrate = false): LayoutBlob | null | undefined {
+  const current = readStoredLayout(LAYOUT_KEY, value => isLayoutEnvelopeV4(value) ? value : null, kv)
+  if (current !== null) return current
+  const legacy = readStoredLayout(LEGACY_LAYOUT_KEY, migrateLegacyLayout, kv)
+  if (legacy && migrate) saveLayout(legacy, kv)
+  return legacy
+}
+
+/** 仅用于展示。交接和迁移须用 readLayout 区分缺键和读取失败。 */
 export function loadLayout(kv?: KV): LayoutBlob | null {
-  const store = safeKV(kv)
-  if (!store) return null
-  try {
-    const raw = store.getItem(LAYOUT_KEY)
-    if (raw) {
-      const parsed = JSON.parse(raw) as unknown
-      return isLayoutEnvelopeV4(parsed) ? parsed : null
-    }
-    const legacyRaw = store.getItem(LEGACY_LAYOUT_KEY)
-    if (!legacyRaw) return null
-    const migrated = migrateLegacyLayout(JSON.parse(legacyRaw) as unknown)
-    if (migrated) store.setItem(LAYOUT_KEY, JSON.stringify(migrated))
-    return migrated
-  } catch {
-    return null
-  }
+  return readLayout(kv, true) ?? null
 }
 
-export function clearLayout(kv?: KV): void {
+export function saveLayout(blob: LayoutBlob, kv?: KV): boolean {
   const store = safeKV(kv)
-  store?.removeItem(LAYOUT_KEY)
-  store?.removeItem(LEGACY_LAYOUT_KEY)
+  if (!store || readLayout(store) === undefined) return false
+  try {
+    const value = JSON.stringify(blob)
+    store.setItem(LAYOUT_KEY, value)
+    return store.getItem(LAYOUT_KEY) === value
+  } catch { return false }
+}
+
+export function clearLayout(kv?: KV): boolean {
+  const store = safeKV(kv)
+  if (!store || readLayout(store) === undefined) return false
+  try {
+    store.removeItem(LEGACY_LAYOUT_KEY)
+    if (store.getItem(LEGACY_LAYOUT_KEY) !== null) return false
+    store.removeItem(LAYOUT_KEY)
+    return store.getItem(LAYOUT_KEY) === null
+  } catch { return false }
 }
 
 function backUpLayoutTable(store: KV, key: string, raw: string): void {
-  try {
+  const write = () => {
+    // 排队期间如果源键已被清理，不能把旧账号的内容写回去。
+    if (store.getItem(key) === null) return
     const base = `lcl_layout_backup:${key}`
     for (let i = 0; ; i++) {
       const backup = i ? `${base}:${i}` : base
@@ -197,11 +215,20 @@ function backUpLayoutTable(store: KV, key: string, raw: string): void {
       if (previous === raw) return
       if (previous === null) { store.setItem(backup, raw); return }
     }
+  }
+  try {
+    if (typeof navigator !== 'undefined' && navigator.locks) {
+      void navigator.locks.request(key, write).catch(() => {})
+    } else write()
   } catch { /* 备份失败也保留原键。 */ }
 }
 
 /** 只有键不存在才从空表开始。读出的原表用于局部更新，解码只用于还原和判断目标是否可写。 */
-export function createNamedLayoutStore<T>(key: string, decode: (value: unknown) => T | null, onWriteError?: (error: unknown) => void) {
+export function createNamedLayoutStore<T extends { space?: string }>(
+  key: string, decode: (value: unknown) => T | null,
+  current: { read(): T | null | undefined; replace(value: T | null): boolean },
+  onWriteError?: (error: unknown) => void,
+) {
   function read(kv?: KV, source = key) {
     const store = safeKV(kv)
     if (!store) return null
@@ -216,33 +243,128 @@ export function createNamedLayoutStore<T>(key: string, decode: (value: unknown) 
     const entries = parsed as Record<string, unknown>
     return {
       entries,
-      // null 表示从未保存，undefined 表示条目存在但读不出。
+      // null 表示当前表中无此项，undefined 表示有此项但无法解码。
       get(name: string): T | null | undefined {
-        return Object.hasOwn(entries, name) ? decode(entries[name]) ?? undefined : null
+        if (!Object.hasOwn(entries, name)) return null
+        const value = decode(entries[name])
+        if (!value && raw !== null) backUpLayoutTable(store, source, raw)
+        return value ?? undefined
       },
       write(next: Record<string, unknown>): boolean {
         try {
           const value = JSON.stringify(next)
           if (store.getItem(source) !== raw) return false
           store.setItem(source, value)
-          return true
+          // 存储可能静默忽略写入，读回旧槽不能算本次归档成功。
+          return store.getItem(source) === value
         } catch (error) { onWriteError?.(error); return false }
       },
     }
   }
 
-  // 读失败后显示的默认布局只留在内存。查询列表或其他窗口修好原表都不能让这份默认布局参与自动保存。
+  function save(name: string, blob: T, kv?: KV): boolean {
+    const table = read(kv)
+    return !!table && table.get(name) !== undefined && !!decode(blob)
+      && table.write({ ...table.entries, [name]: blob })
+  }
+
+  // 只有实际换布局才能改变写保护。切换失败时，屏上的默认布局与当前键的主人已经不同。
   let temporary = false
-  function forRestore(name: string, table = read()) {
-    const value = table?.get(name)
+  let pending: (() => boolean) | undefined
+  let deferredOwner: { key: string; id: string } | undefined
+
+  function rememberActive(activeKey: string, id: string): void {
+    deferredOwner = { key: activeKey, id }
+    if (temporary) return
+    const disk = current.read()
+    if (disk !== null && disk?.space !== id) return
+    try { localStorage.setItem(activeKey, id); deferredOwner = undefined } catch { /* 下次存盘重试。 */ }
+  }
+
+  function saveCurrent(blob: T): void {
+    if (temporary || !current.replace(blob)) return
+    if (deferredOwner && blob.space === deferredOwner.id) rememberActive(deferredOwner.key, deferredOwner.id)
+  }
+
+  /** 跳过启动交接的宿主也可能有一份尚未归档的当前布局。只保留原件，不存过滤后的画面。 */
+  function protectCurrent(owner: string | null): void {
+    if (temporary) return
+    temporary = true
+    pending = () => {
+      const blob = current.read()
+      if (!blob) return blob === null
+      const id = blob.space || owner
+      return !!id && save(`space:${id}`, blob)
+    }
+  }
+
+  function retryArchive(): boolean {
+    if (pending && !pending()) { temporary = true; return false }
+    pending = undefined
+    return true
+  }
+
+  /** 只在切走时调用。尚未挂载时从当前键取原件，挂载后保留尚未写入的最新快照。 */
+  function leave(name: string, live: T | null): boolean {
+    if (!temporary) pending = () => {
+      const disk = current.read()
+      if (disk === undefined) return false
+      const blob = live ?? disk
+      return !blob || save(blob.space ? `space:${blob.space}` : name, blob)
+    }
+    return retryArchive()
+  }
+
+  function beginRestore(name: string): T | null | undefined {
+    if (pending) return undefined
+    const value = read()?.get(name)
     temporary = value === undefined
     return value
   }
-  return { read, forRestore, get temporary() { return temporary } }
+
+  /** 启动时没有可用的屏幕快照。归属不一致且原主人已有存档时，保留它，避免把回落布局存进去。 */
+  function adopt(from: string, to: string, active: string): boolean {
+    temporary = true
+    deferredOwner = undefined
+    let owner = from
+    pending = () => {
+      const blob = current.read()
+      if (blob === undefined) return false
+      owner = blob?.space || from
+      if (!blob) return true
+      const name = `space:${owner}`
+      const table = read()
+      const previous = table?.get(name)
+      if (!table || previous === undefined) return false
+      return (owner !== from && !!previous) || table.write({ ...table.entries, [name]: blob })
+    }
+    if (!retryArchive()) return false
+    const keep = owner === to || (owner !== from && owner === active)
+    const next = read()?.get(`space:${keep ? owner : to}`)
+    if (next === undefined || (!keep && !current.replace(next && { ...next, space: to }))) return false
+    temporary = false
+    return true
+  }
+
+  /** 用户只重置屏上这个 Space，不能借此清空整张表或覆盖尚未归档的其他布局。 */
+  function reset(space: string | null): void {
+    if (!retryArchive()) return
+    const table = read()
+    temporary = !table || (!!space && table.get(`space:${space}`) === undefined) || current.read() === undefined
+  }
+
+  function names(): string[] | null {
+    const table = read()
+    return table ? Object.keys(table.entries).filter(name => table.get(name)) : null
+  }
+
+  return { read, save, names, leave, beginRestore, adopt, reset, rememberActive, saveCurrent, protectCurrent,
+    pause() { temporary = true }, get temporary() { return temporary } }
 }
 
 export const desktopLayouts = createNamedLayoutStore(NAMED_LAYOUTS_KEY, (value) =>
-  isLayoutEnvelopeV4(value) ? value : migrateLegacyLayout(value))
+  isLayoutEnvelopeV4(value) ? value : migrateLegacyLayout(value),
+  { read: readLayout, replace: value => value ? saveLayout(value) : clearLayout() })
 
 /** 只列出可显示的布局，不能把这个列表用作写回的底稿。 */
 export function listNamedLayouts(kv?: KV): Record<string, LayoutBlob> {
@@ -255,19 +377,21 @@ export function listNamedLayouts(kv?: KV): Record<string, LayoutBlob> {
   return valid
 }
 
-export function saveNamedLayout(name: string, blob: LayoutBlob, kv?: KV): void {
-  const table = desktopLayouts.read(kv)
-  if (!table || table.get(name) === undefined) return
-  table.write({ ...table.entries, [name]: blob })
+export function saveNamedLayout(name: string, blob: LayoutBlob, kv?: KV): boolean {
+  return desktopLayouts.save(name, blob, kv)
 }
 
+/** 仅用于展示，缺项和读取失败都返回 null。需要区分时用 desktopLayouts.read()?.get(name)。 */
 export function loadNamedLayout(name: string, kv?: KV): LayoutBlob | null {
   return desktopLayouts.read(kv)?.get(name) ?? null
 }
 
-export function deleteNamedLayout(name: string, kv?: KV): void {
+/** 目标不存在也算成功。读写失败或目标无法解码时返回 false，调用方应保留当前布局和升级标记。 */
+export function deleteNamedLayout(name: string, kv?: KV): boolean {
   const table = desktopLayouts.read(kv)
-  if (!table?.get(name)) return
+  const value = table?.get(name)
+  if (!table || value === undefined) return false
+  if (value === null) return true
   delete table.entries[name]
-  table.write(table.entries)
+  return table.write(table.entries)
 }

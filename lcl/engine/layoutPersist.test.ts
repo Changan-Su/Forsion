@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   saveLayout,
   loadLayout,
@@ -147,6 +147,49 @@ describe('layoutPersist', () => {
     }
     saveNamedLayout('space:notes', sampleBlob, kv)
     expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe('{')
+  })
+
+  it('多个窗口备份同一键时在锁内选择空位，保留不同原文', async () => {
+    const kv = memKV()
+    const backup = `lcl_layout_backup:${NAMED_LAYOUTS_KEY}`
+    let queue = Promise.resolve()
+    const request = vi.fn((_key: string, write: () => void) => { queue = queue.then(write); return queue })
+    vi.stubGlobal('navigator', { locks: { request } })
+    try {
+      kv.setItem(NAMED_LAYOUTS_KEY, '{')
+      listNamedLayouts(kv)
+      kv.setItem(NAMED_LAYOUTS_KEY, '[')
+      listNamedLayouts(kv)
+      expect(kv.getItem(backup)).toBeNull()
+      await queue
+      expect(request.mock.calls.map(([key]) => key)).toEqual([NAMED_LAYOUTS_KEY, NAMED_LAYOUTS_KEY])
+      expect(kv.getItem(backup)).toBe('{')
+      expect(kv.getItem(`${backup}:1`)).toBe('[')
+      expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe('[')
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('等待备份时来源已清除，不再补写该账号的原文', async () => {
+    const kv = memKV()
+    let queue = Promise.resolve()
+    vi.stubGlobal('navigator', { locks: { request: (_key: string, write: () => void) => (queue = queue.then(write)) } })
+    try {
+      kv.setItem(NAMED_LAYOUTS_KEY, '{')
+      listNamedLayouts(kv)
+      kv.removeItem(NAMED_LAYOUTS_KEY)
+      await queue
+      expect(kv.getItem(`lcl_layout_backup:${NAMED_LAYOUTS_KEY}`)).toBeNull()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('保存和删除必须读回本次写入，不能凭旧槽报告成功', () => {
+    const kv = memKV()
+    saveNamedLayout('Work', sampleBlob, kv)
+    kv.setItem = () => {}
+    expect(saveNamedLayout('Work', { ...sampleBlob, space: 'notes' }, kv)).toBe(false)
+    expect(deleteNamedLayout('Work', kv)).toBe(false)
+    expect(loadNamedLayout('Work', kv)).toEqual(sampleBlob)
+    expect(deleteNamedLayout('Notes', kv)).toBe(true)
   })
 
   it('不同的损坏原文分开留存，清除原键后可以重新保存', () => {

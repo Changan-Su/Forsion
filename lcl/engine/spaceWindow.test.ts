@@ -21,7 +21,7 @@ async function load(search: string) {
   const calls: string[] = []
   useWorkspace.setState({
     api: null,
-    saveNamed: (n: string) => { calls.push(`saveNamed:${n}`) },
+    saveNamed: (n: string) => { calls.push(`saveNamed:${n}`); return true },
     setSidebarDefaults: () => {}, namedLayouts: () => [] as string[],
     applyNamed: () => true, resetLayout: () => { calls.push('resetLayout') }, saveCurrent: () => {},
   })

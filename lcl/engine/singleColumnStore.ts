@@ -21,7 +21,7 @@ import { identitySig, label } from './types'
 import { getView } from './viewRegistry'
 import { aliasViewType } from './viewAlias'
 import { navSpaceSwitching, useNav } from './navStore'
-import { createNamedLayoutStore, type PersistedPanel } from './layoutPersist'
+import { createNamedLayoutStore, readStoredLayout, type PersistedPanel } from './layoutPersist'
 import { contentStorageKey } from './contentStorageScope'
 import { isLastPinned, isPinned, missingPinned, type PinnedViews } from './pinnedViews'
 import { arrangeRight, groupChanged, planRight, upgradeHead, upgradePlan, rightExtrasFrom, rightGroupFor, type RightRef } from './rightRules'
@@ -60,17 +60,21 @@ function makeId(type: string, existing: Iterable<string>): string {
  *  —— 那和桌面 LAYOUT_KEY 的天花板一样(没有可区分的窗口 id),不另造。 */
 const SC_LAYOUT_KEY = contentStorageKey(singleColumnKey('lcl_sc_layout_v1'))
 const SC_NAMED_KEY = contentStorageKey(singleColumnKey('lcl_sc_named_layouts_v1'))
-const singleLayouts = createNamedLayoutStore(SC_NAMED_KEY, (value) => isBlob(value) ? value : null,
+const readCurrent = () => readStoredLayout(SC_LAYOUT_KEY, decodeBlob)
+const singleLayouts = createNamedLayoutStore(SC_NAMED_KEY, decodeBlob, { read: readCurrent, replace: replaceCurrent },
   (error) => console.warn('[lcl] 单列布局存盘失败', SC_NAMED_KEY, error))
 
 /** Seed a new document from the main window once, using its current layout only if it belongs
  * to this Space. Subsequent launches restore the document’s own layout. */
 export function seedSingleColumnSpaceWindow(): void {
-  if (!WINDOW_SPACE_ID || readJSON(SC_LAYOUT_KEY)) return
-  const live = readJSON<unknown>(contentStorageKey('lcl_sc_layout_v1'))
-  const source = isBlob(live) && live.space === WINDOW_SPACE_ID ? live
-    : singleLayouts.forRestore(`space:${WINDOW_SPACE_ID}`, singleLayouts.read(undefined, contentStorageKey('lcl_sc_named_layouts_v1')))
-  if (isBlob(source)) writeJSON(SC_LAYOUT_KEY, { ...source, space: WINDOW_SPACE_ID })
+  if (!WINDOW_SPACE_ID) return
+  const own = readCurrent()
+  if (own === undefined) singleLayouts.pause()
+  if (own !== null) return
+  const live = readStoredLayout(contentStorageKey('lcl_sc_layout_v1'), decodeBlob)
+  const source = live === undefined || live?.space === WINDOW_SPACE_ID ? live
+    : singleLayouts.read(undefined, contentStorageKey('lcl_sc_named_layouts_v1'))?.get(`space:${WINDOW_SPACE_ID}`)
+  if (source === undefined || (source && !replaceCurrent({ ...source, space: WINDOW_SPACE_ID }))) singleLayouts.pause()
 }
 
 interface SCBlob {
@@ -91,33 +95,27 @@ interface SCBlob {
 /** 丢掉本窗的单列布局存档(当前布局 + 各 Space 的命名槽)。spaceRegistry.resetSpaceLayouts 的单列半身。
  *  给了 `only` 就只丢那一个 Space 的:命名槽按名字丢;当前布局认它自己记的归属,老存档没记才看主区里摆没摆着
  *  `mainTypes`(那个 Space 的固定主视图)之一,认不出就留着。 */
-export function clearSingleColumnLayouts(only?: { space: string; mainTypes: readonly string[] }): void {
-  try {
-    const table = singleLayouts.read()
-    if (!table) return
-    const cur = only ? readJSON<SCBlob>(SC_LAYOUT_KEY) : null
-    const main = cur?.main
-    const stamp = stampOf(cur)
-    const mine = !only || (stamp ? stamp === only.space
-      : Array.isArray(main) && main.some((leaf) => only.mainTypes.includes((leaf as { type?: string } | null)?.type ?? '')))
-    const names = Object.keys(table.entries).filter((name) => only ? name === `space:${only.space}` : name.startsWith('space:'))
-    for (const name of names) delete table.entries[name]
-    if (names.length && !table.write(table.entries)) return
-    if (mine) localStorage.removeItem(SC_LAYOUT_KEY)
-  } catch { /* 私密模式 */ }
+export function clearSingleColumnLayouts(only?: { space: string; mainTypes: readonly string[] }): boolean {
+  const table = singleLayouts.read()
+  const cur = readCurrent()
+  if (!table || cur === undefined) return false
+  const stamp = stampOf(cur)
+  const mine = !only || (stamp ? stamp === only.space : cur?.main.some(leaf => only.mainTypes.includes(leaf.type)))
+  const names = Object.keys(table.entries).filter((name) => only ? name === `space:${only.space}` : name.startsWith('space:'))
+  if (names.some(name => table.get(name) === undefined)) return false
+  for (const name of names) delete table.entries[name]
+  if (names.length && !table.write(table.entries)) return false
+  return !mine || replaceCurrent(null)
 }
 
-function readJSON<T>(key: string): T | null {
+function replaceCurrent(blob: SCBlob | null): boolean {
+  if (IS_TRANSIENT_MINI_PANEL || readCurrent() === undefined) return false
   try {
-    const raw = localStorage.getItem(key)
-    return raw ? (JSON.parse(raw) as T) : null
-  } catch { return null } // 私密模式 / 坏 JSON
-}
-function writeJSON(key: string, value: unknown): void {
-  if (IS_TRANSIENT_MINI_PANEL) return // Automatic panels never overwrite the user's Mini layout.
-  // 出声再吞:配额满 / 私密模式 / 某个 leaf 的 params 塞了循环引用 —— 任一情形都是「布局从此不再持久化」,
-  // 静默失败的话下次只会收到一句「进去又是新页」,查无对证。
-  try { localStorage.setItem(key, JSON.stringify(value)) } catch (e) { console.warn('[lcl] 单列布局存盘失败', key, e) }
+    const value = blob ? JSON.stringify(blob) : null
+    if (value === null) localStorage.removeItem(SC_LAYOUT_KEY)
+    else localStorage.setItem(SC_LAYOUT_KEY, value)
+    return localStorage.getItem(SC_LAYOUT_KEY) === value
+  } catch (e) { console.warn('[lcl] 单列布局存盘失败', SC_LAYOUT_KEY, e); return false }
 }
 
 function isBlob(v: unknown): v is SCBlob {
@@ -127,16 +125,17 @@ function isBlob(v: unknown): v is SCBlob {
 /** blob 自己记的归属(没记 / 手改坏了 = null)。 */
 const stampOf = (b: SCBlob | null): string | null => (typeof b?.space === 'string' && b.space ? b.space : null)
 
-/** 逐个剔除不能用的 leaf:①结构坏的(手改 localStorage、旧版本残留 —— `isBlob` 只查三个桶是不是
- *  数组,桶里塞了 `null` 就会在这炸,而这里没有 catch,壳会进错误边界而不是回落默认布局);
- *  ②视图未注册的(端间差异:Tangu Web 没有 amadeus-*;插件视图可能已卸载)。
- *  桌面那边是「有一个未注册就整份回退」,单列这边逐个剔更稳:剩下的还能用。 */
-const knownLeaves = (arr: LeafRec[]): LeafRec[] =>
-  arr.filter((r): r is LeafRec =>
-    !!r && typeof r === 'object'
-    && typeof r.id === 'string' && typeof r.type === 'string'
-    && !!r.params && typeof r.params === 'object'
-    && !!getView(r.type))
+function validLeaf(r: LeafRec): boolean {
+  return !!r && typeof r === 'object' && typeof r.id === 'string' && typeof r.type === 'string'
+    && !!r.params && typeof r.params === 'object' && !Array.isArray(r.params)
+}
+
+/** 归档只看数据结构。插件注册可能晚于交接，不能据此删掉标签。 */
+function decodeBlob(value: unknown): SCBlob | null {
+  return isBlob(value) && (value.space === undefined || typeof value.space === 'string') && value.main.every(validLeaf) && value.left.every(validLeaf) && value.right.every(validLeaf) ? value : null
+}
+
+const knownLeaves = (arr: LeafRec[]): LeafRec[] => arr.filter(r => validLeaf(r) && !!getView(r.type))
 
 let autoSaveArmed = false
 
@@ -158,11 +157,15 @@ export function setBeforeMainOpenHook(fn: ((type: string) => boolean) | null): v
  *  壳挂上之前已经摆上了布局(异步 Space 的补定位 / 桌面快捷方式抢先换了 Space):照用、返回 true,不拿在用的那份盖它;
  *  发令枪照样要响 —— 以前是壳自己跳过这一步,那一程的改动一个都不落盘(Codex 评审抓的 High)。 */
 export function restoreSingleColumnLayout(): boolean {
+  // 窄屏网页可能直接挂载，未经过冷启动交接。显示时可保留能用的标签，不能把过滤结果写回。
+  const table = singleLayouts.read()
+  if (!table || (profileKey && table.get(`space:${profileKey}`) === undefined)) singleLayouts.protectCurrent(profileKey)
   if (useWorkspace.getState().mainLeaves.length) { autoSaveArmed = true; saveSoon(); return true }
   restoredOwner = undefined
-  const raw = singleLayouts.temporary ? null : readJSON<unknown>(SC_LAYOUT_KEY)
+  const raw = singleLayouts.temporary ? null : readStoredLayout(SC_LAYOUT_KEY, value => isBlob(value) ? value : null)
   const ok = applySCBlob(raw)
-  if (ok) restoredOwner = stampOf(raw as SCBlob)
+  if (raw === undefined || (raw && !allViewsRegistered(raw))) singleLayouts.protectCurrent(profileKey)
+  if (ok && raw) restoredOwner = stampOf(raw)
   autoSaveArmed = true
   return ok
 }
@@ -190,7 +193,7 @@ const notLaidOut = (): boolean => !autoSaveArmed && !useWorkspace.getState().mai
  *  还没摆(notLaidOut)时认在用那份自己记的归属:拿画像键去比,补定位抢在挂载之前跑时会把「在用的正是它的现场」
  *  误判成对不上(Codex 评审)。 */
 export const liveLayoutOwner = (): string | null => {
-  if (notLaidOut() && !singleLayouts.temporary) { const b = readJSON<unknown>(SC_LAYOUT_KEY); return isBlob(b) ? stampOf(b) : null }
+  if (notLaidOut() && !singleLayouts.temporary) { return stampOf(readCurrent() ?? null) }
   return restoredOwner === undefined ? profileKey : restoredOwner
 }
 
@@ -203,27 +206,8 @@ export const liveLayoutOwner = (): string | null => {
  *  from === to 只归档。归属对不上(上一程点名的 Space 没就位,屏上一直是回落 Space)只在主人的槽空着时归档,且布局正是
  *  此刻活动 Space(activeId)自己的就原样留着。归档读回来**逐字**对上之前不动在用的键:那是仅存的一份。
  *  只查形状、不滤视图:插件在这之后才装,滤了就把插件视图丢了。 */
-export function adoptSingleColumnLayoutCold(fromId: string, toId: string, activeId: string): void {
-  const raw = readJSON<unknown>(SC_LAYOUT_KEY)
-  const cur = isBlob(raw) ? raw : null
-  const owner = stampOf(cur) ?? fromId
-  const slot = `space:${owner}`
-  let table = singleLayouts.read()
-  const previous = singleLayouts.forRestore(slot, table)
-  if (!table || previous === undefined) return
-  const mismatch = owner !== fromId
-  const archive = !!cur && (!mismatch || !previous)
-  if (archive && (IS_TRANSIENT_MINI_PANEL || !table.write({ ...table.entries, [slot]: cur }))) return
-  if (owner === toId) return
-  if (mismatch && owner === activeId) return
-  if (archive) {
-    table = singleLayouts.read()
-    if (JSON.stringify(singleLayouts.forRestore(slot, table)) !== JSON.stringify(cur)) return
-  }
-  const next = singleLayouts.forRestore(`space:${toId}`, table)
-  if (next === undefined) return
-  if (isBlob(next)) writeJSON(SC_LAYOUT_KEY, { ...next, space: toId })
-  else try { localStorage.removeItem(SC_LAYOUT_KEY) } catch { /* 私密模式 */ }
+export function adoptSingleColumnLayoutCold(fromId: string, toId: string, activeId: string): boolean {
+  return !IS_TRANSIENT_MINI_PANEL && singleLayouts.adopt(fromId, toId, activeId)
 }
 
 /** 存档里还记着旧名字的 leaf 改成现在的名字(宿主的别名规则,见 viewAlias.ts)。改了的计数;坏条目原样交给 knownLeaves 剔。 */
@@ -337,24 +321,23 @@ export function activeMainPanel(): null { return null }
  *  (UI_MODE 在那里是 'desktop')。单列的还原逐个剔除认不出的视图、剩下的照用,不报桌面那种「整份落空」:还原不了(在用的键
  *  空着,或主区的视图一个都还没注册)屏上就是活动 Space 的默认布局,归属随之是它(liveLayoutOwner)—— 补定位按「归属对不上」
  *  那条路把目标 Space 的归档接回来。
- *  ponytail: 剔掉了一部分(插件视图比还原晚注册)的那份照用、照存,目标 Space 的插件标签这一程就没了;要保住得把
- *  「剔过」也报成落空,让补定位从归档还原。 */
+ *  只还原出部分标签时可以继续显示，自动保存暂停，切走时按未过滤的存档归档。 */
 export function bootLayoutFellThrough(): boolean { return false }
 /** 同 dockviewStore.onLeafClose 的契约;单列宿主(手机)不挂 Desk,没有消费者 → 只登记、不发。 */
 export function onLeafClose(_fn: (leaf: { id: string; type: string; params: Record<string, unknown> }) => void): () => void { return () => {} }
 /** 命名槽此刻还原得了吗:存在、成形,引用的视图都已注册(口径同桌面版)。 */
 export function namedLayoutRestorable(name: string): boolean {
-  const b = singleLayouts.forRestore(name)
+  const b = singleLayouts.read()?.get(name)
   if (!isBlob(b)) return false
   return allViewsRegistered(b)
 }
 function allViewsRegistered(b: SCBlob): boolean {
   const all = [...b.main, ...b.left, ...b.right]
-  return knownLeaves(all).length === all.length
+  return all.every(r => validLeaf(r) && (r.type === 'home' || !!getView(aliasViewType(r.type) ?? r.type)))
 }
 /** Give plugins a chance to register saved tabs before the window restores its layout. */
 export function savedLayoutRestorable(): boolean {
-  const b = readJSON<unknown>(SC_LAYOUT_KEY)
+  const b = readCurrent()
   return !isBlob(b) || [...b.main, ...b.left, ...b.right].every((leaf) =>
     !leaf || typeof leaf.type !== 'string' || !!getView(aliasViewType(leaf.type) ?? leaf.type))
 }
@@ -413,11 +396,13 @@ interface WS {
   adoptViewAliases(): number
   /** 同桌面版:三桶里的 leaf 一个不漏(单列壳只渲染当前那个,后台的视图没挂载、自己收不到任何广播)。 */
   remapLeaves(fn: (type: string, params: Record<string, unknown>) => Record<string, unknown> | null | undefined): void
-  resetLayout(): void
+  resetLayout(opts?: { undoable?: boolean }): void
   saveCurrent(): void
-  saveNamed(name: string): void
-  applyNamed(name: string): boolean
-  namedLayouts(): string[]
+  layoutTemporary(): boolean
+  rememberActive(key: string, id: string): void
+  saveNamed(name: string, leaving?: boolean): boolean
+  applyNamed(name: string, mode?: 'switch' | 'startup'): boolean
+  namedLayouts(): string[] | null
 }
 
 export const useWorkspace = create<WS>((set, get) => {
@@ -838,7 +823,8 @@ export const useWorkspace = create<WS>((set, get) => {
       get().ensurePinned()
     },
 
-    resetLayout() { rebuild(() => {
+    resetLayout(opts) { rebuild(() => {
+      if (opts?.undoable) singleLayouts.reset(profileKey)
       restoredOwner = undefined // 默认布局按当前画像的 Space 建,不再是启动时还原出来的那份
       rightKey = null
       rightRestored = false
@@ -850,36 +836,36 @@ export const useWorkspace = create<WS>((set, get) => {
       useNav.getState().reset() // 同桌面版:布局重建,旧 leaf id 的历史全失效;须在重建之前,重建时记下的栈底要留着
       get().defaultBuilder?.() // = getActiveSpace().build()（切 Space 时 spaceRegistry 已先切 id）
       dockLeftIfWide()
-      // 壳挂上之前(还没有构建器)要的是默认布局:在用的那份是上一个 Space 的(切走时已原样存进它的槽),留着就会被壳还原到
-      // 这个 Space 头上。清掉,挂载时落空 → 按它的默认建。只在它确实原样躺在某个槽里时清:存槽失败(配额满)时清掉就是丢了
-      // 仅存的一份,宁可让它这一次穿错 Space(Codex 评审)。
-      if (notLaidOut() && !IS_MINI_PANEL && !singleLayouts.temporary) try {
-        const raw = localStorage.getItem(SC_LAYOUT_KEY)
-        const table = singleLayouts.read()
-        if (raw && table && Object.values(table.entries).some((b) => JSON.stringify(b) === raw)) localStorage.removeItem(SC_LAYOUT_KEY)
-      } catch { /* 私密模式 */ }
       get().refreshTabs()
       afterLayout?.()
     }) },
 
-    saveCurrent() { if (!notLaidOut() && !singleLayouts.temporary) writeJSON(SC_LAYOUT_KEY, snapshot()) },
-    // 命名布局 = spaceRegistry 的每-Space 布局槽(`space:<id>`):切走时存、切回来时还原。
-    saveNamed(name) {
-      if (singleLayouts.temporary || IS_TRANSIENT_MINI_PANEL) return
-      // 壳还没还原就切 Space(桌面快捷方式 / 补定位抢在挂载之前):这一程的现场还在在用的键里 ——
-      // 存它原样,不存空快照(空快照会把冷启动刚归档的现场盖掉)。
-      const blob = notLaidOut() ? readJSON<unknown>(SC_LAYOUT_KEY) : snapshot()
-      if (!isBlob(blob)) return
-      const table = singleLayouts.read()
-      if (table && table.get(name) !== undefined) table.write({ ...table.entries, [name]: blob })
+    saveCurrent() { if (!notLaidOut() && !singleLayouts.temporary) singleLayouts.saveCurrent(snapshot()) },
+    layoutTemporary: () => singleLayouts.temporary,
+    rememberActive: singleLayouts.rememberActive,
+    saveNamed(name, leaving) {
+      if (IS_TRANSIENT_MINI_PANEL) return false
+      if (leaving) return singleLayouts.leave(name, singleLayouts.temporary || notLaidOut() ? null : snapshot())
+      if (singleLayouts.temporary) return false
+      const blob = notLaidOut() ? readCurrent() : snapshot()
+      return !!blob && singleLayouts.save(name, blob)
     },
-    applyNamed(name) {
-      return applySCBlob(singleLayouts.forRestore(name))
+    applyNamed(name, mode) {
+      if (!mode && singleLayouts.temporary) return false
+      const blob = mode ? singleLayouts.beginRestore(name) : singleLayouts.read()?.get(name)
+      if (!blob) {
+        // 挂载前切到没有存档的 Space，不能让宿主再次还原刚归档的上一个 Space。
+        if (mode === 'switch' && blob === null && !replaceCurrent(null)) singleLayouts.pause()
+        return false
+      }
+      const complete = allViewsRegistered(blob)
+      if (!complete && mode === 'startup') { singleLayouts.pause(); return false }
+      const ok = applySCBlob(blob)
+      if (mode && !complete) singleLayouts.pause()
+      else if (mode === 'switch' && !ok && !replaceCurrent(null)) singleLayouts.pause()
+      return ok
     },
-    namedLayouts() {
-      const table = singleLayouts.read()
-      return table ? Object.keys(table.entries) : []
-    },
+    namedLayouts: singleLayouts.names,
   }
 })
 

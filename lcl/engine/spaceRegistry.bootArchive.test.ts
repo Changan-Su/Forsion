@@ -25,7 +25,7 @@ describe('启动还原落空的空布局不归档', () => {
     const saved: string[] = []
     useWorkspace.setState({
       sideProfileKey: null,
-      saveNamed: (n: string) => { saved.push(n) },
+      saveNamed: (n: string) => { saved.push(n); return true },
       setSidebarDefaults: () => {}, setSideProfile: () => {}, setPinned: () => {},
       namedLayouts: () => [] as string[], resetLayout: () => {},
     })
@@ -42,7 +42,7 @@ describe('启动还原落空的空布局不归档', () => {
     const saved: string[] = []
     useWorkspace.setState({
       sideProfileKey: 'server-admin',
-      saveNamed: (n: string) => { saved.push(n) },
+      saveNamed: (n: string) => { saved.push(n); return true },
       setSidebarDefaults: () => {}, setSideProfile: () => {}, setPinned: () => {},
       namedLayouts: () => [] as string[], resetLayout: () => {},
     })

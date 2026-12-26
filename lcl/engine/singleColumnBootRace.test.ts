@@ -53,6 +53,30 @@ const inUse = (): { space?: string; main: Array<{ type: string }> } | null => JS
 const slot = (id: string): { main: Array<{ type: string }> } | undefined => JSON.parse(disk.get(NAMED) ?? '{}')[`space:${id}`]
 
 describe('手机冷启动:壳挂上之前', () => {
+  it('窄屏直接挂载时也检查命名表，晚到的插件标签不会被默认布局覆盖', async () => {
+    const current = JSON.stringify(blob('work', [leaf('late')]))
+    disk.set(LAYOUT, current)
+    disk.set(NAMED, '{')
+    const sc = await import('./singleColumnStore')
+    const { registerView } = await import('./viewRegistry')
+    registerView({ type: 'note', displayName: 'Note', factory: () => null })
+    const ws = sc.useWorkspace.getState()
+    ws.setSideProfile('work', {})
+    expect(sc.restoreSingleColumnLayout()).toBe(false)
+    ws.openView('note')
+    vi.advanceTimersByTime(300)
+    expect(disk.get(LAYOUT)).toBe(current)
+    expect(disk.get(`lcl_layout_backup:${NAMED}`)).toBe('{')
+    disk.set(NAMED, '{}')
+    vi.doMock('./workspaceStore', async () => sc)
+    const reg = await import('./spaceRegistry')
+    const spaces = ['work', 'notes'].map(id => ({ id, name: id, build: () => {}, sidebarDefaults: { left: [], right: [] } }))
+    reg.useSpaceStore.setState({ spaces, activeSpaceId: 'work' })
+    reg.setActiveSpace('notes')
+    vi.advanceTimersByTime(300)
+    expect(slot('work')?.main).toEqual([leaf('late')])
+  })
+
   it('上次退出在插件 Space U、它在壳挂上之前注册:不误判成对不上,壳照常还原它的现场', async () => {
     disk.set(LAYOUT, JSON.stringify(blob('u', [leaf('note'), leaf('chat', { sessionId: 'x' })])))
     const { reg, sc, def, mount, main } = await launch('u', 'u', ['home', 'tangu']) // 「上次退出」档:U 这一刻还没注册

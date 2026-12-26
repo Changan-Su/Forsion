@@ -33,7 +33,7 @@ import { engineTr } from './i18nSeam'
 import { floatPersistence, setFloatLayoutHost } from './floatPersistSeam'
 import { reducedMotion } from './spring'
 import {
-  LAYOUT_KEY, saveLayout, loadLayout, clearLayout, saveNamedLayout, desktopLayouts, listNamedLayouts, layoutIsBlank,
+  LAYOUT_KEY, loadLayout, clearLayout, saveNamedLayout, desktopLayouts, readLayout, layoutIsBlank,
   type LayoutEnvelopeV4, type PersistedPanel, type PersistedFloat,
 } from './layoutPersist'
 
@@ -689,7 +689,7 @@ function envelope(api: DockviewApi, state: Pick<WorkspaceState, 'leftVisible' | 
  *  shape = 重置刚完成时的布局结构指纹(layoutShape),metrics = 尺寸 / 排列指纹(layoutMetrics,不含侧栏宽度),
  *  settleUntil = 重置自身的布局沉降窗口(这段里的回调只刷新 metrics 基线,不判作废),dismiss = 收回那条「撤销」提示。 */
 let layoutUndo: {
-  env: LayoutEnvelopeV4; api: DockviewApi; profile: string | null; owner: typeof restoredOwner; stashActive: WorkspaceState['stashActive']
+  env: LayoutEnvelopeV4; api: DockviewApi; profile: string | null; owner: typeof restoredOwner; temporary: boolean; stashActive: WorkspaceState['stashActive']
   sideWidths: WorkspaceState['sideWidths']
   shape: string; metrics: LayoutMetrics; settleUntil: number; dismiss?: () => void
 } | null = null
@@ -879,10 +879,14 @@ interface WorkspaceState {
   /** 折叠/展开一个区。左右量宽、bottom 量高;收起前暂存内容,展开时还原。 */
   toggleSidebar(side: DockSide): void
   saveCurrent(): void
-  saveNamed(name: string): void
+  /** 切走时归档失败会保留待存快照。手动另存失败只返回 false。 */
+  saveNamed(name: string, leaving?: boolean): boolean
+  layoutTemporary(): boolean
+  rememberActive(key: string, id: string): void
   /** 应用命名布局。成功 true;缺失/损坏返回 false(调用方可回退 resetLayout)。 */
-  applyNamed(name: string): boolean
-  namedLayouts(): string[]
+  applyNamed(name: string, mode?: 'switch' | 'startup'): boolean
+  /** null 表示无法读取命名布局表。 */
+  namedLayouts(): string[] | null
 }
 
 export const useWorkspace = create<WorkspaceState>((set, get) => ({
@@ -1403,14 +1407,15 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // 只有用户亲手重置才拍;拍不下来就不给撤销,重置照做。自动重置同时作废旧快照。
     let snap: Omit<NonNullable<typeof layoutUndo>, 'shape' | 'metrics' | 'settleUntil' | 'dismiss'> | null = null
     if (opts?.undoable) {
-      try { snap = { env: envelope(api, get()), api, profile: get().sideProfileKey, owner: restoredOwner, stashActive: { ...get().stashActive }, sideWidths: { ...get().sideWidths } } } catch { snap = null }
+      try { snap = { env: envelope(api, get()), api, profile: get().sideProfileKey, owner: restoredOwner, temporary: desktopLayouts.temporary, stashActive: { ...get().stashActive }, sideWidths: { ...get().sideWidths } } } catch { snap = null }
     }
     dropLayoutUndo() // 旧快照(连同它的提示)先作废:自动重置不给撤销,手动重置换一份新的
     // 用户亲手「恢复默认布局」:这个 Space 浮着的卡也是布局的一部分,一起收(快照里记着,撤销会开回来)。自动重置不碰卡
     const floatOwner = opts?.undoable ? liveLayoutOwner() : null
     dismissExtensions()
     try { api.clear() } catch { /* ignore */ }
-    if (!desktopLayouts.temporary) clearLayout()
+    if (opts?.undoable) desktopLayouts.reset(get().sideProfileKey)
+    if (!desktopLayouts.temporary && !clearLayout()) desktopLayouts.pause()
     // A person's explicit reset includes the remembered sidebar widths / bottom height.
     // Automatic rebuilds preserve preferences; clearing before the builder also covers setSideProfile reloads.
     if (opts?.undoable) {
@@ -1464,6 +1469,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           else localStorage.setItem(`lcl.sideWidth2.${u.profile}`, JSON.stringify({ left, right, bottomH: bottom }))
         } catch { /* private mode */ }
       }
+      if (u.temporary) desktopLayouts.pause()
       restoredOwner = u.owner // 撤回来的是重置前那份:归属也回到拍快照那一刻的(画像没变过,上面刚核过)
       set({ stashActive: u.stashActive }) // 信封不带它:不还原的话,展开收起的侧栏会落到第一个视图而不是原来选中的那个
       scheduleWorkspaceSave()
@@ -1754,22 +1760,32 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
   saveCurrent() {
     const api = get().api
-    if (api && !desktopLayouts.temporary) saveLayout(envelope(api, get()))
+    if (api && !desktopLayouts.temporary) desktopLayouts.saveCurrent(envelope(api, get()))
   },
 
-  saveNamed(name) {
+  layoutTemporary: () => desktopLayouts.temporary,
+  rememberActive: desktopLayouts.rememberActive,
+  saveNamed(name, leaving) {
     const api = get().api
-    if (api && !desktopLayouts.temporary) saveNamedLayout(name, envelope(api, get()))
+    const blob = api && !desktopLayouts.temporary ? envelope(api, get()) : null
+    return leaving ? desktopLayouts.leave(name, blob) : !!blob && saveNamedLayout(name, blob)
   },
 
-  applyNamed(name) {
-    const blob = desktopLayouts.forRestore(name)
+  applyNamed(name, mode) {
+    if (!mode && desktopLayouts.temporary) return false
+    const blob = mode ? desktopLayouts.beginRestore(name) : desktopLayouts.read()?.get(name)
+    if (mode === 'startup' && blob) {
+      migrateLayoutBlob(blob)
+      if (!layoutViewsAllRegistered(blob.dockview)) { desktopLayouts.pause(); return false }
+    }
     // 空白存档当没存过(调用方落到「照默认重建」):已经被写坏的 `space:<id>` 槽靠这条自己好回来,见 layoutIsBlank。
     // 只剩浮层卡的(停靠的全关了)Dockview 图照样重建默认,卡照样开回来 —— 不然下一次存就把它们丢了
     if (get().api && blob && layoutIsBlank(blob)) restoreFloats(blob, liveLayoutOwner() ?? blob.space)
     if (!get().api || !blob || layoutIsBlank(blob)) return false
     dropLayoutUndo() // 换了一整份布局(切 Space 走这里):之前的「恢复默认」快照作废
-    return get().applyLayout(blob)
+    const ok = get().applyLayout(blob)
+    if (mode && !ok) desktopLayouts.pause()
+    return ok
   },
 
   applyLayout(blob) {
@@ -1811,7 +1827,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  namedLayouts: () => Object.keys(listNamedLayouts()),
+  namedLayouts: desktopLayouts.names,
 }))
 
 /** 启动时尝试恢复上次布局(给 WorkspaceHost.onReady 用)。成功返回 true。 */
@@ -1908,7 +1924,7 @@ let bootRestored: boolean | null = null
 export const bootLayoutFellThrough = (): boolean => bootRestored === false
 /** 单列 store 的冷启动交接(singleColumnStore 同名导出,手机 App 经 workspaceStore 换到那一份)。桌面的交接就是
  *  spaceRegistry.adoptSpaceLayoutCold 自己那段(layoutPersist),这里什么都不做。 */
-export function adoptSingleColumnLayoutCold(_fromId: string, _toId: string, _activeId: string): void { /* 桌面:no-op */ }
+export function adoptSingleColumnLayoutCold(_fromId: string, _toId: string, _activeId: string): boolean { return true }
 
 export function tryRestoreLayout(api: DockviewApi): boolean {
   bootRestored = restoreLayout(api)
@@ -1917,7 +1933,7 @@ export function tryRestoreLayout(api: DockviewApi): boolean {
 
 /** 命名布局此刻还原得了吗:存在,且引用的视图都已注册(口径同 tryRestoreLayout;applyNamed 自己不查)。 */
 export function namedLayoutRestorable(name: string): boolean {
-  const blob = desktopLayouts.forRestore(name)
+  const blob = desktopLayouts.read()?.get(name)
   if (!blob) return false
   migrateLayoutBlob(blob)
   return layoutViewsAllRegistered(blob.dockview)
@@ -1935,7 +1951,8 @@ export function savedLayoutRestorable(): boolean {
 function restoreLayout(api: DockviewApi): boolean {
   restoredOwner = undefined
   if (desktopLayouts.temporary) return false
-  const layout = loadLayout()
+  const layout = readLayout(undefined, true)
+  if (layout === undefined) desktopLayouts.pause()
   if (!layout) return false
   migrateLayoutBlob(layout) // 必须先迁移再校验:退役视图(sessions 等)已无注册,迁移前校验会误丢整份布局
   // 布局归当前 Space(信封里记的归属 = 画像键,onReady 之前已按活动 Space 设好)时,里面个别视图没注册
@@ -1979,6 +1996,7 @@ function restoreLayout(api: DockviewApi): boolean {
     restoreFloats(layout)
     return true
   } catch {
+    desktopLayouts.pause()
     return false
   }
 }

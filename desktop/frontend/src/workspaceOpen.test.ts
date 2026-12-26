@@ -567,6 +567,29 @@ describe('Space 作用域的卡 × Space 布局(§7 位置记忆)', () => {
     expect(fp().collect('cloud').map((f) => f.key)).toEqual(['b'])
   })
 
+  it('临时布局里的卡在切走后改参数或关闭，不覆盖修复后的存档', async () => {
+    vi.useFakeTimers()
+    try {
+      registerFloatViewRenderer()
+      localStorage.setItem('tangu2_named_layouts', '{')
+      const ws = useWorkspace.getState()
+      ws.applyNamed('space:cloud', 'switch')
+      await workspaceOpen({ type: 'v' }, { layer: { float: 'space' } })
+      const [rec] = floatViewsSnapshot()
+      const restored = { version: 4, space: 'cloud', floats: [card('v')], dockview: { panels: {} },
+        sidebars: { left: { visible: true, stash: [] }, right: { visible: true, stash: [] } } }
+      localStorage.setItem('tangu2_named_layouts', JSON.stringify({ 'space:cloud': restored }))
+      owner = 'notes'
+      ws.applyNamed('space:notes', 'switch')
+      noteFloatParams(rec, { n: 7 })
+      vi.advanceTimersByTime(200)
+      expect(loadNamedLayout('space:cloud')).toEqual(restored)
+      rec.close()
+      vi.advanceTimersByTime(200)
+      expect(loadNamedLayout('space:cloud')).toEqual(restored)
+    } finally { vi.useRealTimers() }
+  })
+
   it('藏着的 Space 的卡变了(插件 close() / 视图改参数):改那个 Space 存着的那份,不存屏上这份;那个 Space 没存过就不建', async () => {
     registerFloatViewRenderer()
     const env = { version: 4 as const, space: 'chat', dockview: { tag: 'chat-layout' }, sidebars: { left: { visible: true, stash: [] }, right: { visible: true, stash: [] } } }

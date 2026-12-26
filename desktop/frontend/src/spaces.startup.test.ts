@@ -22,7 +22,7 @@ import { TANGU_SLICE } from './tangu/store/tanguSlice'
 
 vi.mock('./components/SpaceAppearancePanel', () => ({ SpaceAppearancePanel: () => null }))
 vi.mock('./objects/install', () => ({ installObjectLayer: vi.fn() }))
-vi.mock('./views/agentProfileNav', () => ({ openAgentsSpace: vi.fn() }))
+vi.mock('./views/agentProfileNav', () => ({ openAgentsSpace: vi.fn(), FLOAT_ONLY_VIEWS: new Set() }))
 
 beforeEach(() => {
   localStorage.clear()
@@ -150,6 +150,91 @@ it('does not pull a user back if they already switched away', async () => {
 })
 
 const activeKey = 'forsion_tangu_active_space'
+it('keeps the owner of an unstamped layout until startup finishes the handover', () => {
+  const layout: LayoutBlob = {
+    version: 4, dockview: { panels: { tab: { id: 'tab' } } },
+    sidebars: { left: { visible: true, stash: [] }, right: { visible: false, stash: [] } },
+  }
+  localStorage.setItem(activeKey, 'tangu')
+  localStorage.setItem(DEFAULT_SPACE_KEY, 'home')
+  saveLayout(layout)
+  localStorage.setItem('tangu2_named_layouts', '{')
+  applyStartupLanding(localStorage.getItem(activeKey)!)
+  expect(useSpaceStore.getState().activeSpaceId).toBe('home')
+  expect(localStorage.getItem(activeKey)).toBe('tangu')
+  localStorage.setItem('tangu2_named_layouts', '{}')
+  applyStartupLanding(localStorage.getItem(activeKey)!)
+  expect(loadNamedLayout('space:tangu')).toEqual(layout)
+  expect(localStorage.getItem(activeKey)).toBe('home')
+})
+
+it('retries layout upgrades after a failed read without clearing the current tabs', () => {
+  const flags = ['forsion_pinned_layout_v1', 'forsion_image_studio_layout_v2', 'forsion_calendar_layout_v2',
+    'forsion_rightpanel_collapse_v1', 'tangu_details_layout_v1']
+  for (const key of flags) localStorage.removeItem(key)
+  localStorage.setItem(activeKey, 'tangu')
+  const current = JSON.stringify({
+    version: 4, space: 'tangu', dockview: { panels: { tab: { id: 'tab' } } },
+    sidebars: { left: { visible: true, stash: [] }, right: { visible: false, stash: [] } },
+  })
+  localStorage.setItem('tangu2_layout_v4', current)
+  localStorage.setItem('tangu2_named_layouts', '{')
+  registerSpaces()
+  expect(localStorage.getItem('tangu2_layout_v4')).toBe(current)
+  for (const key of flags) expect(localStorage.getItem(key)).toBeNull()
+  localStorage.setItem('tangu2_named_layouts', '{}')
+  registerSpaces()
+  for (const key of flags) expect(localStorage.getItem(key)).toBe('1')
+})
+
+it('leaves the shared upgrade pending if the single-column archive cannot be read', () => {
+  localStorage.removeItem('forsion_pinned_layout_v1')
+  localStorage.setItem('lcl_sc_named_layouts_v1', '{')
+  registerSpaces()
+  expect(localStorage.getItem('forsion_pinned_layout_v1')).toBeNull()
+  localStorage.setItem('lcl_sc_named_layouts_v1', '{}')
+  registerSpaces()
+  expect(localStorage.getItem('forsion_pinned_layout_v1')).toBe('1')
+})
+
+it('does not mark a recipe as upgraded when its saved layout cannot be removed', async () => {
+  const type = 'work-view'
+  registerView({ type, displayName: 'Work', factory: () => null })
+  const json = JSON.stringify({ id: 'work', name: 'Work', version: '2', layout: { main: [{ type }], left: [], right: [] } })
+  vi.stubGlobal('tangu', { spacesList: async () => [{ slug: 'work', json }], appVersion: async () => '9.9.9' })
+  const versions = JSON.stringify({ work: '1', notes: '3' })
+  localStorage.setItem('forsion_space_recipe_ver', versions)
+  localStorage.setItem('tangu2_named_layouts', '{')
+  await loadUserSpaces()
+  expect(useSpaceStore.getState().spaces.some(s => s.id === 'work')).toBe(true)
+  expect(localStorage.getItem('forsion_space_recipe_ver')).toBe(versions)
+  expect(localStorage.getItem('tangu2_named_layouts')).toBe('{')
+})
+
+it('keeps the recipe version when the current layout of a late Space cannot be cleared', async () => {
+  const type = 'notes-view'
+  registerView({ type, displayName: 'Notes', factory: () => null })
+  const json = JSON.stringify({ id: 'notes', name: 'Notes', version: '2', layout: { main: [{ type }], left: [], right: [] } })
+  vi.stubGlobal('tangu', { spacesList: async () => [{ slug: 'notes', json }], appVersion: async () => '9.9.9' })
+  const versions = JSON.stringify({ notes: '1', work: '3' })
+  localStorage.setItem('forsion_space_recipe_ver', versions)
+  const current = JSON.stringify({
+    version: 4, space: 'notes', dockview: { panels: { tab: { id: 'tab' } } },
+    sidebars: { left: { visible: true, stash: [] }, right: { visible: false, stash: [] } },
+  })
+  localStorage.setItem('tangu2_layout_v4', current)
+  const store = localStorage
+  const removeItem = vi.fn((key: string) => { if (key !== 'tangu2_layout_v4') store.removeItem(key) })
+  vi.stubGlobal('localStorage', {
+    getItem: store.getItem.bind(store), setItem: store.setItem.bind(store), removeItem,
+  })
+  await loadUserSpaces()
+  expect(useSpaceStore.getState().spaces.some(s => s.id === 'notes')).toBe(true)
+  expect(removeItem).toHaveBeenCalledWith('tangu2_layout_v4')
+  expect(localStorage.getItem('tangu2_layout_v4')).toBe(current)
+  expect(localStorage.getItem('forsion_space_recipe_ver')).toBe(versions)
+})
+
 it('archives the latest desktop tabs when startup changes from Agents to Home', async () => {
   const layout = (tabs: string[]): LayoutBlob => ({
     version: 4, space: 'tangu', dockview: { tabs },
