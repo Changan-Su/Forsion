@@ -78,7 +78,7 @@ import { UploadRing } from '@lcl/components'
 import { abandonFailures, forgetUpload, oneSaveAtATime, onBatchSettled, retryUpload, startUpload, uploadBusy, uploadFraction, useUploads } from '../../../services/uploads'
 import { openDb } from '../../../amadeusNav'
 import { newTabOf } from '../../../views/itemSelect'
-import { registerMessages, useI18n } from '../../../i18n'
+import { registerMessages, translate, useI18n } from '../../../i18n'
 import { calendarSettingsSync, useCalendarConfig, memberOf } from '../../store/calendarConfigStore'
 import { HUMAN_CAL } from '../../store/humanCalendarIo'
 import { todoTitleColumn } from './todoTitle'
@@ -391,6 +391,11 @@ registerMessages({
   'dbembed.addCondition': { zh: '添加条件', en: 'Add condition' },
   'dbembed.clearAll': { zh: '清除全部', en: 'Clear all' },
   // 看板 / 日历 / 画廊
+  'amadeus.default.statusColumn': { zh: '状态', en: 'Status' },
+  'amadeus.default.statusTodo': { zh: '待办', en: 'To do' },
+  'amadeus.default.statusInProgress': { zh: '进行中', en: 'In progress' },
+  'amadeus.default.statusDone': { zh: '完成', en: 'Done' },
+  'amadeus.default.dateColumn': { zh: '日期', en: 'Date' },
   'dbembed.kanbanNeedSelect': { zh: '看板按单选列分组，这张表还没有单选列。', en: 'Board view groups by a select column, and this table has none yet.' },
   'dbembed.addStatusCol': { zh: '＋ 添加「状态」单选列', en: '＋ Add a Status select column' },
   'dbembed.newCard': { zh: '新卡片', en: 'New card' },
@@ -476,6 +481,16 @@ const CHART_AGG_KEY: Record<string, string> = { count: 'dbembed.chartAgg.count',
 const isDateish = (c: DbColumn): boolean => resolveBaseType(c.type) === 'date' || c.type === 'calendarDate' || c.type === 'created'
 const firstDateish = (cols: DbColumn[]): DbColumn | undefined =>
   cols.find((c) => isDateish(c) && c.type !== 'created') ?? cols.find(isDateish)
+
+/** 按列名写入时优先匹配 ID，冲突重放时也要避开最新的列名和 ID。 */
+const guideColumnName = (columns: DbColumn[], base: string): string => {
+  const key = (s: string): string => s.trim().toLowerCase()
+  const used = new Set(columns.flatMap((c) => [key(c.name), key(c.id)]))
+  let name = base
+  let n = 1
+  while (used.has(key(name))) name = `${base} ${++n}`
+  return name
+}
 
 /** 列的筛选/统计求值语义(按给定列集解析,本表与关联目标表都用它):日历日期列(基类 text)按 date 求值;
  *  关联表列按 select(单值)/ multiselect(多选)求值(值 = 目标行 id,FiltersPop 给标题 picker);其余走 baseType。 */
@@ -1221,23 +1236,32 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
     setPop({ kind: 'row', rowId, x: r.left, y: r.bottom + 4, anchorTop: r.top })
   }
-  /** 看板/日历引导:一键补齐可分组/可上历的列(笔记视图列 id = frontmatter 键,撞键则不动)。 */
+  /** 笔记视图列 id 是固定的 frontmatter 键。列名和选项在点击时翻译，保存冲突重放时沿用。 */
   const addStatusCol = (): void => {
     if (readOnly) return
     const rid = dbId()
+    const baseName = translate('amadeus.default.statusColumn')
+    const options = [
+      translate('amadeus.default.statusTodo'),
+      translate('amadeus.default.statusInProgress'),
+      translate('amadeus.default.statusDone'),
+    ]
     m((d) => {
       const id = isNoteView ? '状态' : rid
       if (isNoteView && d.columns.some((c) => c.id === id)) return d
-      return { ...d, columns: [...d.columns, { id, name: '状态', type: 'select', options: ['待办', '进行中', '完成'] }] }
+      const name = guideColumnName(d.columns, baseName)
+      return { ...d, columns: [...d.columns, { id, name, type: 'select', options }] }
     })
   }
   const addDateCol = (): void => {
     if (readOnly) return
     const rid = dbId()
+    const baseName = translate('amadeus.default.dateColumn')
     m((d) => {
       const id = isNoteView ? '日期' : rid
       if (isNoteView && d.columns.some((c) => c.id === id)) return d
-      return { ...d, columns: [...d.columns, { id, name: '日期', type: 'calendarDate' }] }
+      const name = guideColumnName(d.columns, baseName)
+      return { ...d, columns: [...d.columns, { id, name, type: 'calendarDate' }] }
     })
   }
 
@@ -4245,10 +4269,11 @@ function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitl
       const v = coerceForDisplay(r.cells[groupCol.id], 'select') as string
       return opt === null ? !v || !opts.includes(v) : v === opt
     })
-  const onDrop = (opt: string | null) => (e: ReactDragEvent): void => {
+  const onDrop = (opt: string | null, lane: DbRow[]) => (e: ReactDragEvent): void => {
     e.preventDefault()
     const id = e.dataTransfer.getData('text/plain')
-    if (id) setCell(id, groupCol.id, opt ?? undefined)
+    // 未分组也包含不在选项中的原值，同组放下不能清空它。
+    if (id && !lane.some((r) => r.id === id)) setCell(id, groupCol.id, opt ?? undefined)
   }
   const shownLanes = compact ? lanes.filter((opt) => laneRows(opt).length).slice(0, compact.lanes) : lanes
   return (
@@ -4257,7 +4282,7 @@ function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitl
         const all = laneRows(opt)
         const cards = compact ? all.slice(0, compact.cards) : all
         return (
-          <div key={opt ?? '__none'} className="amx-db-lane" onDragOver={readOnly ? undefined : (e) => e.preventDefault()} onDrop={readOnly ? undefined : onDrop(opt)}>
+          <div key={opt ?? '__none'} className="amx-db-lane" onDragOver={readOnly ? undefined : (e) => e.preventDefault()} onDrop={readOnly ? undefined : onDrop(opt, all)}>
             <div className="amx-db-lane-head">
               {opt ? <span className={`amx-db-chip ${chipClass(opt, groupCol.options, groupCol.optionColors)}`}>{opt}</span> : <span className="amx-db-lane-none">{t('dbembed.laneNone')}</span>}
               <span className="amx-db-lane-count">{all.length}</span>

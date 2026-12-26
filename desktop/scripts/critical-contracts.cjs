@@ -158,6 +158,7 @@ const suites = {
     'frontend/src/amadeus/store/fileIdentity.test.ts', 'frontend/src/amadeus/store/drawingCas.test.ts',
     'frontend/src/amadeus/blocks/database/combinedRows.test.ts',
     'frontend/src/amadeus/blocks/database/dbRowLink.test.ts',
+    'frontend/src/amadeus/blocks/database/dbDraftView.test.ts', 'frontend/src/amadeus/pdf/PdfAnnotator.viewMemory.test.ts',
     'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts',
     'frontend/src/amadeus/store/pageStore.vaultswitch.test.ts',
     'frontend/src/amadeus/store/pageStore.filespending.test.ts',
