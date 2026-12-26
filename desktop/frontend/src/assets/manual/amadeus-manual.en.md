@@ -2540,6 +2540,8 @@ A notebook is a stack of pages you turn one at a time, made for writing with a p
 - Adding pages: on the last page click "Add page", or pull it sideways and let go. An empty last page cannot be pulled into another, and the wheel never adds one.
 - Seeing every page: click the page number. It fills the screen on phones and tablets; on a computer it is the "Pages" tab in the right sidebar. Drag to reorder, duplicate, change the paper or delete there; after deleting, click "Undo" in the notice.
 
+To save a PDF, click "Export as PDF" at the top of "Pages"; on a phone it is also in the "⋯" menu. Each page of the notebook becomes one page of the PDF and stays sharp when you zoom in, and you can leave out the paper lines. To export only some pages, select them in "Pages" first. The file goes to your downloads folder on a computer and to Downloads on a phone, up to 50 MB at a time.
+
 The pen, colour and width are shared by the whole notebook. In the file list a notebook is one row with its page count; renaming, moving and deleting take every page along.
 
 > [!note] Each page is a board file inside `notebook-name.notebook.fd/`, and `.notebook.md` keeps their order. Pages that are in the folder but not in that list appear under "Not in the notebook yet" at the end of "Pages", where you can put them back.

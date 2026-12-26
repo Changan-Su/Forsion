@@ -17,6 +17,8 @@
 //   N16 读文件慢:翻过去不闪空白(旧画布留到新的画好)
 //   N17 跟屏幕的纸、五种纸:新建对话框给的设置写进第一页
 //   N18 Desk 磁贴:只读预览,没有页码
+//   N19 导出 PDF:一页对一页,大小和纸一样;画出来和整页图对得上;笔迹和纸纹是路径,不是图片
+//   N20 只导出选中的几页、不带纸纹;有一页读不出就不导出,说是第几页
 //
 // 用法:HARNESS_URL=http://localhost:<端口>/harness.html npm run check:notebook(要带翻页的 Xuan,npm 上早于它的版本 N1 起全红)
 //   SHOTS=<目录>:顺手拍图。
@@ -82,6 +84,47 @@ const menu = async (page, name, row) => {
   await cell(page, name).locator('.amx-pg-more').click()
   await page.locator('.ctx-menu button', { hasText: row }).first().click()
   await page.waitForTimeout(350)
+}
+/** 按「导出」,拿回那份 PDF 和每一页的底细。 */
+async function exported(page) {
+  const [got] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), page.locator('[data-pdf=go]').click()])
+  const bytes = fs.readFileSync(await got.path())
+  const { PDFDocument, PDFName, decodePDFRawStream } = require('pdf-lib')
+  const doc = await PDFDocument.load(bytes)
+  const pages = doc.getPages().map((p) => {
+    const text = Buffer.from(decodePDFRawStream(p.node.Contents()).decode()).toString('latin1')
+    const { width: w, height: h } = p.getSize()
+    return { w, h, images: (text.match(/ Do$/gm) ?? []).length, curves: (text.match(/ c$/gm) ?? []).length, size: text.length, multiply: String(p.node.Resources().get(PDFName.of('ExtGState')) ?? '') !== '' && /\/Multiply/.test([...doc.context.enumerateIndirectObjects()].filter(([ref]) => String(p.node.Resources().get(PDFName.of('ExtGState'))).includes(String(ref))).map(([, o]) => String(o)).join()) }
+  })
+  await page.waitForSelector('[data-pdf=go]', { state: 'detached', timeout: 5000 })
+  return { bytes, name: got.suggestedFilename(), pages }
+}
+/** PDF 的这一页和 Xuan 画的整页图比:各自的深色点,在另一张 2 个像素以内(图是 2 倍)找不到的占多少。 */
+async function matches(page, bytes, number, name, save) {
+  const lib = (f) => fs.readFileSync(require.resolve(`pdfjs-dist/build/${f}`), 'utf8')
+  const r = await page.evaluate(async ({ data, number, name, main, worker }) => {
+    const url = (text) => URL.createObjectURL(new Blob([text], { type: 'text/javascript' }))
+    const pdfjs = window.__pdfjs ??= await import(/* @vite-ignore */ url(main))
+    pdfjs.GlobalWorkerOptions.workerSrc ||= url(worker)
+    const bin = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+    const sheet = await (await pdfjs.getDocument({ data: bin }).promise).getPage(number)
+    const view = sheet.getViewport({ scale: 794 * 2 / sheet.getViewport({ scale: 1 }).width })
+    const make = () => { const c = document.createElement('canvas'); c.width = 1588; c.height = Math.round(view.height); const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); return [c, g] }
+    const [a, ga] = make()
+    await sheet.render({ canvasContext: ga, viewport: view }).promise
+    const [b, gb] = make()
+    const img = new Image()
+    img.src = await window.__notebook.picture(name, 1588)
+    await img.decode()
+    gb.drawImage(img, 0, 0, b.width, b.height)
+    const dark = (g) => { const d = g.getImageData(0, 0, a.width, a.height).data; const o = new Uint8Array(a.width * a.height); for (let i = 0; i < o.length; i++) o[i] = d[4 * i] + d[4 * i + 1] + d[4 * i + 2] < 480 ? 1 : 0; return o }
+    const [da, db] = [dark(ga), dark(gb)]
+    const lost = (x, y) => { let n = 0, all = 0; const w = a.width; for (let i = 2 * w + 2; i < x.length - 2 * w - 2; i++) if (x[i]) { all++; let hit = false; for (let dy = -2; dy <= 2 && !hit; dy++) for (let dx = -2; dx <= 2 && !hit; dx++) hit = !!y[i + dy * w + dx]; if (!hit) n++ } return [n / Math.max(1, all), all] }
+    const [missing, all] = lost(db, da)
+    return { missing, extra: lost(da, db)[0], dark: all, a: a.toDataURL('image/png'), b: b.toDataURL('image/png') }
+  }, { data: bytes.toString('base64'), number, name, main: lib('pdf.min.mjs'), worker: lib('pdf.worker.min.mjs') })
+  if (save) for (const k of ['a', 'b']) fs.writeFileSync(`${save}-${k === 'a' ? 'pdf' : 'image'}.png`, Buffer.from(r[k].split(',')[1], 'base64'))
+  return { missing: +r.missing.toFixed(4), extra: +r.extra.toFixed(4), dark: r.dark }
 }
 /** 拿画笔画一笔。 */
 async function draw(page, x, y) {
@@ -283,6 +326,40 @@ const scenarios = {
     await shot(page, 'tile')
     check('N18 Desk 磁贴只看不写', await page.locator('.amx-pagepill, .amx-book-pill').count() === 0 && await file(page, pageName(1)) === before)
     await context.close()
+  },
+  async pdf(browser) {
+    const page = await open(browser, '&pages=5&rich&side', { acceptDownloads: true })
+    await page.locator('[data-pages-pdf]').click()
+    await page.waitForSelector('[data-pdf=go]')
+    await shot(page, 'pdf-dialog')
+    const whole = await exported(page)
+    check('N19 一页对一页,A4 大小', whole.pages.length === 5 && whole.pages.every((p) => Math.abs(p.w - 595.28) < 0.6 && Math.abs(p.h - 841.89) < 0.6), whole.pages.map((p) => [p.w.toFixed(1), p.h.toFixed(1)].join('x')))
+    check('N19 文件名是本子的名字', whole.name === '生物.pdf', whole.name)
+    // 第 1 页:两张图、三行字(箭头上一行、正文两行)、框的名字;别的页一张图片都没有
+    check('N19 笔迹和纸纹是路径,只有图片和文字是位图', whole.pages[0].images === 6 && whole.pages.slice(1).every((p) => p.images === 0) && whole.pages.every((p) => p.curves > 300), whole.pages.map((p) => ({ images: p.images, curves: p.curves })))
+    for (let i = 0; i < 5; i++) {
+      const same = await matches(page, whole.bytes, i + 1, pageName(i + 1), SHOTS && path.join(SHOTS, `pdf-${i + 1}`))
+      check(`N19 第 ${i + 1} 页画出来和整页图一样`, same.missing < 0.03 && same.extra < 0.03 && same.dark > 5000, same)
+    }
+
+    await cell(page, pageName(2)).locator('.amx-pg-open').click({ modifiers: ['Alt'] })
+    await cell(page, pageName(4)).locator('.amx-pg-open').click({ modifiers: ['Alt'] })
+    await page.locator('[data-pages-pdf]').click()
+    await page.locator('[data-pdf=nolines]').click()
+    const picked = await page.locator('[data-pdf=some]').getAttribute('aria-checked')
+    const some = await exported(page)
+    check('N20 选了两页就缺省只导出这两页', picked === 'true' && some.pages.length === 2, { picked, n: some.pages.length })
+    check('N20 不带纸纹', some.pages.every((p, i) => p.curves > 300 && p.size < whole.pages[[1, 3][i]].size && !p.multiply) && whole.pages[1].multiply, some.pages)
+    await page.context().close()
+
+    const bad = await open(browser, '&pages=3&bad=1&side', { acceptDownloads: true })
+    let downloads = 0
+    bad.on('download', () => downloads++)
+    await bad.locator('[data-pages-pdf]').click()
+    await bad.locator('[data-pdf=go]').click()
+    await bad.getByText('第 2 页读不出，没有导出。').first().waitFor({ timeout: 10000 }).catch(() => {})
+    check('N20 有一页读不出:不导出,说是第几页', !downloads && await bad.getByText('第 2 页读不出，没有导出。').count() > 0, { downloads })
+    await bad.context().close()
   },
   async create(browser) {
     const page = await open(browser, '&pages=1')

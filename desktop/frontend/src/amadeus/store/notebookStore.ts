@@ -131,7 +131,7 @@ async function insertText(path: string, text: string, after: string | null | und
 }
 
 /** 把这几页还没存的笔迹写下去。返回没写成的那些。 */
-async function flushPages(path: string, files: readonly string[]): Promise<string[]> {
+export async function flushPages(path: string, files: readonly string[]): Promise<string[]> {
   const pages = files.map((f) => [f, notebookPagePath(path, f)] as const)
   await Promise.all(pages.map(([, page]) => useDrawStore.getState().flush(page).catch(() => {})))
   return pages.filter(([, page]) => drawingUnsaved(page)).map(([f]) => f)
