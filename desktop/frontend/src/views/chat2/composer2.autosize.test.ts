@@ -2,14 +2,19 @@
 import fc from 'fast-check'
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { useWorkspace } from '@lcl/engine'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getView, useNav, useWorkspace } from '@lcl/engine'
+import { installEngine } from '../../bootstrapEngine'
+import { registerTanguViews } from '../../features/tangu'
 import { LocaleProvider } from '../../i18n'
 import type { VoicePreview } from '../../services/voiceInputStream'
 import { useApp } from '../../stores/appStore'
 import '../../tangu/store/standalone'
+import { openSpecial } from '../SpecialViews'
 import { Composer2 } from './Composer2'
 import { NEW_CHAT_DRAFT, clearDraft, setDraftField } from './composerDrafts'
+
+vi.mock('@lcl/engine/workspaceStore', async () => import('@lcl/engine/singleColumnStore'))
 
 vi.mock('../../services/backendService', async (load) => ({
   ...await load<typeof import('../../services/backendService')>(),
@@ -43,7 +48,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(props: Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId'> = {}) {
+async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId' | 'onSend'>> = {}) {
   await act(async () => root.render(createElement(LocaleProvider, null, createElement(Composer2, {
     sessionId: null,
     disabled: false,
@@ -72,24 +77,83 @@ function input(field: HTMLTextAreaElement, value: string) {
 
 const nextFrame = () => act(async () => { vi.advanceTimersToNextFrame() })
 
-it.each([['/historian', 'click'], ['/muse', 'Enter']])('opens background agents for %s via %s and keeps the surrounding draft', async (command, trigger) => {
-  const field = await render()
-  const previous = useApp.getState().activeSpecial
-  const openView = vi.spyOn(useWorkspace.getState(), 'openView').mockReturnValue(null)
-  try {
+describe('background agent commands', () => {
+  const ws = useWorkspace.getState
+  const { activeSpecial, specialEnabled, detailWsKey } = useApp.getState()
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected request')))
+    installEngine(registerTanguViews)
+    vi.stubGlobal('tangu', { backendStatus: vi.fn() })
+    useApp.setState({ specialEnabled: { historian: true, muse: false } })
+  })
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    await act(async () => {
+      useApp.setState({ activeSpecial, specialEnabled, detailWsKey })
+      useWorkspace.setState(useWorkspace.getInitialState(), true)
+      useNav.getState().reset()
+    })
+  })
+
+  async function select(command: string, trigger: 'click' | 'Enter') {
+    const onSend = vi.fn(async () => false)
+    const field = await render({ onSend })
     await act(async () => input(field, `Notes ${command}`))
     expect(host.querySelector('.t2c-menu-cmd')?.textContent).toBe(command)
     await act(async () => {
       if (trigger === 'click') host.querySelector<HTMLButtonElement>('.t2c-menu-item')!.click()
       else field.dispatchEvent(new KeyboardEvent('keydown', { key: trigger, bubbles: true, cancelable: true }))
     })
-    expect(openView).toHaveBeenCalledExactlyOnceWith('agents-detail', {}, 'main')
+    expect(onSend).not.toHaveBeenCalled()
     expect(field.value).toBe('Notes ')
     expect(host.querySelector('.t2c-menu')).toBeNull()
-  } finally {
-    openView.mockRestore()
-    useApp.getState().setActiveSpecial(previous)
   }
+
+  it('requests the shared page for /muse with only Historian enabled and keeps the draft without a local tab', async () => {
+    const openView = vi.spyOn(ws(), 'openView').mockReturnValue(null)
+    await select('/muse', 'Enter')
+    expect(openView).toHaveBeenCalledExactlyOnceWith('agents-detail', {}, 'main')
+    expect(useNav.getState().stacks).toEqual({})
+  })
+
+  it('opens /historian beside a pinned chat with one history entry', async () => {
+    ws().setPinned({ main: [{ type: 'chat', params: {} }] })
+    const chat = ws().openView('chat', { followActive: false, sessionId: 'Notes' }, 'main')!
+    expect(getView('agents-detail')?.singleton).toBe(true)
+    await select('/historian', 'click')
+    const target = ws().getActiveLeaf()!
+    expect(target).toMatchObject({ type: 'agents-detail', loc: 'main' })
+    expect(target.id).not.toBe(chat.id)
+    expect(useNav.getState().stacks[target.id].entries.map(entry => entry.key)).toEqual(['view:agents-detail:{}'])
+  })
+
+  it('opens /muse in place and returns to the chat with one Back action', async () => {
+    useApp.setState({ specialEnabled: { historian: false, muse: true } })
+    const chat = ws().openView('chat', { followActive: false, sessionId: 'Notes' }, 'main')!
+    await select('/muse', 'Enter')
+    expect(ws().getActiveLeaf()).toMatchObject({ id: chat.id, type: 'agents-detail' })
+    expect(useNav.getState().stacks[chat.id].entries.map(entry => entry.key)).toEqual(['chat:Notes', 'view:agents-detail:{}'])
+    await act(async () => useNav.getState().back(chat.id))
+    expect(ws().getActiveLeaf()).toMatchObject({ type: 'chat', params: { sessionId: 'Notes' } })
+  })
+
+  it.each(['/historian', '/muse'])('explains why %s is unavailable without opening a view', async (command) => {
+    if (command === '/historian') vi.stubGlobal('tangu', { cloudWeb: true })
+    else useApp.setState({ specialEnabled: { historian: false, muse: false } })
+    const openView = vi.spyOn(ws(), 'openView')
+    await select(command, 'Enter')
+    expect(openView).not.toHaveBeenCalled()
+    expect(host.querySelector('.t2c-hint')?.textContent).toContain('本地引擎')
+  })
+
+  it('restores the workspace key on back between workspace details', async () => {
+    openSpecial('workspace', 'Notes')
+    openSpecial('workspace', 'Work')
+    const target = ws().getActiveLeaf()!
+    expect(useApp.getState().detailWsKey).toBe('Work')
+    await act(async () => useNav.getState().back(target.id))
+    expect(useApp.getState().detailWsKey).toBe('Notes')
+  })
 })
 
 it('measures committed textarea input once and clears the inline height for an empty draft', async () => {
