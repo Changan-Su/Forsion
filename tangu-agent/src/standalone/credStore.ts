@@ -34,9 +34,21 @@ function readCreds(missingUnknown = false): Creds | null {
 
 const unreadable = (): string => `${file()} is unreadable. Sign in again to replace it, or repair or remove the file.`;
 
-export function loadCreds(): Creds {
+export function sameCloudServer(a: string, b: string): boolean {
+  try {
+    const url = new URL(a);
+    return (url.protocol === 'https:' || url.protocol === 'http:')
+      && url.href.replace(/\/+$/, '') === new URL(b).href.replace(/\/+$/, '');
+  } catch { return false; }
+}
+
+/** 入口传入选定的服务器。空串表示沿用共享登录的地址，来源不明时不补令牌。 */
+export function loadCreds(cloudUrl?: string): Creds {
   const c = readCreds();
   if (!c) console.error(`[auth] ${unreadable()}`);
+  if (c?.token && cloudUrl !== undefined && (!c.cloudUrl || !sameCloudServer(cloudUrl || c.cloudUrl, c.cloudUrl))) {
+    return { ...c, token: undefined };
+  }
   return c ?? {};
 }
 

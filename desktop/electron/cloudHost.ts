@@ -152,7 +152,7 @@ export interface CloudHost {
   accountCommit(creds: Creds, assertCurrent?: () => void, onCommitPoint?: () => void): Promise<void>
   /** 清 token(保留 cloudUrl / model),链同上;不做任何 HTTP(服务端吊销由调用方在 onCommitPoint 里自己发)。 */
   accountClear(assertCurrent?: () => void, onCommitPoint?: () => void): Promise<void>
-  /** 只换 auth.json 不重启(滑动续期),并同步 watcher 的去重快照。 */
+  /** 续期写入同步更新 watcher 的快照，不触发换号。缺少登录标识的旧引擎凭据需要延后重启。 */
   writeCreds(patch: Partial<Creds>): void
   /** auth.json 被别的来源改了(终端 tangu login / logout、手改):watcher 在走传播链之前先调它。 */
   onExternalCredsChange(cb: (change: ExternalCredsChange) => void): void

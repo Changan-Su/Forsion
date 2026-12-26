@@ -125,6 +125,78 @@ describe('startBackendWithRefresh', () => {
     expect(h.deps.saveCreds).not.toHaveBeenCalled()
   })
 
+  it.each(['登出', '换号', '换服务器', '同账号重新登录'])('并行续期期间%s，迟到的回包不能写入或要求重启', async (change) => {
+    const h = harness()
+    const boot = jwt(now + 7 * day)
+    h.setFile({ ...a, token: boot })
+    h.deps.onLegacyRenewal = vi.fn()
+    let finish!: () => void
+    h.core.setRefresher(() => new Promise<void>((resolve) => {
+      finish = () => {
+        h.core.writeCreds({ cloudUrl: a.cloudUrl, token: jwt(now + 14 * day, 'work', 'session', now) })
+        resolve()
+      }
+    }))
+    const done = h.core.startBackendWithRefresh(h.deps.loadCreds, h.deps.ensureBackend)
+    expect(h.order).toEqual(['backend'])
+    h.setFile(change === '登出' ? { cloudUrl: a.cloudUrl }
+      : change === '换服务器' ? { cloudUrl: 'https://other.test', token: boot }
+        : { ...a, token: jwt(now + 7 * day, change === '换号' ? 'other' : 'work', 'another') })
+    const next = h.core.currentAuthKey()
+    finish()
+    await done
+    expect(h.core.currentAuthKey() === next).toBe(true)
+    expect(h.deps.saveCreds).not.toHaveBeenCalled()
+    expect(h.deps.onLegacyRenewal).not.toHaveBeenCalled()
+    expect(h.deps.ensureBackend).toHaveBeenCalledTimes(1)
+  })
+
+  it('缺少登录标识时，离线不重启，续期写入成功后只通知一次，后续同会话续期不重启', async () => {
+    const h = harness()
+    const old = `fixture.${Buffer.from(JSON.stringify({ userId: 'work', iat: now - day, exp: now + 7 * day })).toString('base64url')}.unsigned`
+    const renewed = jwt(now + 15 * day, 'work', 'session', now + day)
+    h.setFile({ ...a, token: old })
+    h.deps.onLegacyRenewal = vi.fn((url: string, token: string) => {
+      expect(url === a.cloudUrl && token === old && h.creds().token === renewed).toBe(true)
+      h.order.push('defer')
+    })
+    h.core.setRefresher(async () => { throw new Error('offline') })
+    await h.core.startBackendWithRefresh(h.deps.loadCreds, h.deps.ensureBackend)
+    expect(h.order).toEqual(['backend'])
+    expect(h.creds().token === old).toBe(true)
+    await vi.advanceTimersByTimeAsync(day * 1000)
+    h.core.setRefresher(async () => h.core.writeCreds({ token: renewed }))
+    await h.core.refresh()
+    h.core.onAuthFileMaybeChanged()
+    await vi.advanceTimersByTimeAsync(day * 1000)
+    h.core.setRefresher(async () => h.core.writeCreds({ token: jwt(now + 16 * day, 'work', 'session', now + 2 * day) }))
+    await h.core.refresh()
+    expect(h.order).toEqual(['backend', 'write', 'defer', 'write'])
+  })
+
+  it('续期写入失败不通知重启，原登录和模型偏好不变', async () => {
+    const h = harness()
+    const old = `fixture.${Buffer.from(JSON.stringify({ userId: 'work' })).toString('base64url')}.unsigned`
+    h.setFile({ ...a, token: old })
+    h.deps.onLegacyRenewal = vi.fn()
+    vi.mocked(h.deps.saveCreds).mockImplementation(() => { throw new Error('unreadable') })
+    h.core.setRefresher(async () => h.core.writeCreds({ token: jwt(now + 14 * day, 'work', 'session', now) }))
+    await expect(h.core.refresh()).rejects.toThrow('unreadable')
+    expect(h.creds().token === old && h.creds().model === a.model).toBe(true)
+    expect(h.deps.onLegacyRenewal).not.toHaveBeenCalled()
+    expect(h.deps.ensureBackend).not.toHaveBeenCalled()
+  })
+
+  it('有登录标识但签发时间不明时，不按缺少标识的旧登录重启', async () => {
+    const h = harness()
+    h.setFile({ ...a, token: jwt(now + 7 * day, 'work', 'session', null) })
+    h.deps.onLegacyRenewal = vi.fn()
+    h.core.setRefresher(async () => h.core.writeCreds({ token: jwt(now + 14 * day, 'work', 'session', now) }))
+    await h.core.startBackendWithRefresh(h.deps.loadCreds, h.deps.ensureBackend)
+    expect(h.order).toEqual(['write', 'backend'])
+    expect(h.deps.onLegacyRenewal).not.toHaveBeenCalled()
+  })
+
   it('未登记续期实现时直接启动，不额外读凭据', async () => {
     const h = harness()
     const read = vi.fn(h.deps.loadCreds)
@@ -163,6 +235,7 @@ describe('startBackendWithRefresh', () => {
     expect(main).toMatch(/void accountCore\.startBackendWithRefresh\(readTanguCredsStrict, \(\) => \{\s*void ensureBackend\('engine_restart'\)\s*\}\)\.then\(\(\) => \{ void orgUnitWatch\?\.check\(\) \}\)/)
     expect(main).not.toMatch(/accountCore\.refresh\(4000\)/)
     expect(main.includes("channel === 'auth:status'") && main.includes('accountCore.readStatus(')).toBe(true)
+    expect(main.includes("if (backend.startedWithCloudCredential(cloudUrl, token)) void ensureBackend('engine_restart', { defer: true })")).toBe(true)
   })
 })
 

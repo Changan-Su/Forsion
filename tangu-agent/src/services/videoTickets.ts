@@ -284,6 +284,7 @@ export async function shootTicket(userId: string, id: string, press: { rev: numb
     if (now.rev !== press.rev) throw new VideoTicketError(409, 'changed', 'The card changed. Check it and press again.');
     if (!now.data.prompt) throw new VideoTicketError(400, 'prompt_missing', 'Describe what to film first.');
     const account = currentCloudAccount();
+    if (press.quoteId && account === '') throw new VideoTicketError(409, 'signed_out', 'not_signed_in');
     await mutate(userId, id, (r) => {
       asDraft(r);
       if (r.rev !== press.rev) throw new VideoTicketError(409, 'changed', 'The card changed. Check it and press again.');
@@ -353,12 +354,16 @@ async function step(userId: string, id: string): Promise<{ end: boolean; quote?:
   const row = await getTicket(userId, id);
   if (!row || row.state !== 'shooting' || !row.data.shot) return { end: true };
   const { shot, params, prompt, frames } = row.data;
-  if (typeof shot.account === 'string' && currentCloudAccount() !== shot.account) throw new Error('signed in to a different account; waiting for the one that started this video');
-  if (await withdraw(row)) return { end: true };
   const save = saver(row);
   const unsure = !!shot.sent; // 前一次交过、没等到回音
   let shoot: VideoShoot;
   try {
+    if (typeof shot.account === 'string') {
+      const account = currentCloudAccount();
+      if (account === '' && !shot.shoot && !unsure) throw new VideoRefusedError('signed_out', 'not_signed_in');
+      if (account !== shot.account) throw new Error('signed in to a different account; waiting for the one that started this video');
+    }
+    if (await withdraw(row)) return { end: true };
     shoot = await videosBrain().advance({
       requestId: shot.requestId, quoteId: shot.quoteId, params, prompt,
       frames: async () => ({

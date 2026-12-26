@@ -5,6 +5,7 @@ import { phoneMode } from '../core/phoneMode.js';
 import type { DirectProvider } from '../llm/providerRegistry.js';
 import { getRawSection } from '../core/config.js';
 import { readTokenFile } from './tokenFile.js';
+import { sameCloudServer } from './credStore.js';
 
 export interface StandaloneConfig {
   cloudUrl: string; // Forsion 云端地址(brain API 所在),如 https://api.forsion.net
@@ -55,9 +56,10 @@ export function parseConfig(argv: string[], opts?: { configFile?: boolean }): St
   const db = (section('database') as any) || {};
   const server = (section('server') as any) || {};
   const sandboxCfg = section('sandbox') as StandaloneConfig['sandbox'] | undefined;
+  let explicitToken = process.env.TANGU_TOKEN;
   const cfg: StandaloneConfig = {
     cloudUrl: process.env.TANGU_CLOUD_URL ?? cloud.url ?? '',
-    token: process.env.TANGU_TOKEN ?? cloud.token ?? '',
+    token: '',
     tokenFile: process.env.TANGU_TOKEN_FILE || (typeof cloud.tokenFile === 'string' && cloud.tokenFile) || undefined,
     localToken: process.env.TANGU_LOCAL_TOKEN || undefined,
     databaseUrl: process.env.TANGU_DATABASE_URL ?? process.env.DATABASE_URL ?? db.url ?? '',
@@ -85,7 +87,7 @@ export function parseConfig(argv: string[], opts?: { configFile?: boolean }): St
   const set = (k: string, v: string): void => {
     switch (k) {
       case '--cloud-url': cfg.cloudUrl = v; break;
-      case '--token': cfg.token = v; break;
+      case '--token': explicitToken = v; break;
       case '--token-file': cfg.tokenFile = v; break;
       case '--db': case '--database-url': cfg.databaseUrl = v; break;
       case '--data-dir': cfg.dataDir = v; break;
@@ -112,6 +114,8 @@ export function parseConfig(argv: string[], opts?: { configFile?: boolean }): St
     if (a.includes('=')) set(a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1));
     else set(a, argv[++i] ?? '');
   }
+  // 独立启动可把共享登录整对迁入配置。参数只改地址时不能把这枚令牌带过去。
+  cfg.token = explicitToken ?? (cloud.url !== undefined && !sameCloudServer(cfg.cloudUrl, cloud.url) ? '' : cloud.token ?? '');
   if (inline.providerId && inline.baseUrl) {
     cfg.providers.push({
       providerId: inline.providerId,

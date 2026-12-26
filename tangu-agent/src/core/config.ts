@@ -280,8 +280,8 @@ export function migrateLegacyConfig(opts: { keepSharedAuth?: boolean } = {}): vo
 
   const auth = readJson(authFile()); // { cloudUrl, token, model }
   if (isCreds(auth)) {
-    // 桌面与 CLI 仍在原处续期。移走文件会被当成登出，复制令牌则可能在下次启动时恢复过期的登录。
-    c.cloud = { url: auth.cloudUrl || '', ...(!opts.keepSharedAuth && { token: auth.token || '' }), defaultModel: auth.model || '' };
+    // 共享登录换服务器时地址和令牌一起变，不能只把地址留在配置里。
+    c.cloud = { ...(!opts.keepSharedAuth && { url: auth.cloudUrl || '', token: auth.token || '' }), defaultModel: auth.model || '' };
   }
 
   const prov = readJson(providersFile()); // 裸数组 或 { providers: [...] }

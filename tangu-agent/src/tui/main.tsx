@@ -105,7 +105,7 @@ async function main(): Promise<void> {
   }
 
   // 未显式给 token / cloud-url → 用 `tangu login` 存的凭证。
-  const creds = loadCreds();
+  const creds = loadCreds(cfg.cloudUrl);
   if (!cfg.token) cfg.token = creds.token || '';
   if (!cfg.cloudUrl) cfg.cloudUrl = creds.cloudUrl || '';
   if (!cfg.defaultModelId) cfg.defaultModelId = creds.model || ''; // 记住的模型；仍可空，进 TUI 后用 /model 选

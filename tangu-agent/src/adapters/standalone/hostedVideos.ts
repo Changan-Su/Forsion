@@ -25,8 +25,14 @@ const toShoot = (job: CloudShoot): VideoShoot => ({
 export function hostedVideos(base: string, headers: () => Record<string, string>): VideosBrain {
   async function call(path: string, body?: unknown, signal?: AbortSignal, timeout = CALL_MS): Promise<any> {
     const timed = AbortSignal.timeout(timeout);
+    let auth: Record<string, string>;
+    try { auth = headers(); } catch (error) {
+      // 只有取请求头时的拒绝能证明本次尚未发送。上次提交的结果仍可能未知。
+      if (path === '/jobs' && error instanceof LlmError && error.status === 401) throw new VideoRefusedError('signed_out', error.message);
+      throw error;
+    }
     const response = await fetch(`${base}/v1/videos${path}`, {
-      method: body === undefined ? 'GET' : 'POST', headers: headers(),
+      method: body === undefined ? 'GET' : 'POST', headers: auth,
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: signal ? AbortSignal.any([signal, timed]) : timed,
     });

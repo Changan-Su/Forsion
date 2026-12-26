@@ -33,6 +33,12 @@ export function forsionTokenUserId(token: string): string | null {
   return (typeof userId === 'string' || typeof userId === 'number') && String(userId).trim() ? String(userId) : null
 }
 
+/** Invalid timestamps alone do not make a token with a session ID a legacy login. */
+export function lacksForsionSessionId(token: string): boolean {
+  const claims = tokenClaims(token)
+  return !!claims && claims.jti === undefined
+}
+
 /** A renewal keeps its login's jti. Times are JWT seconds, never milliseconds. */
 export function forsionSession(token: string): { jti: string; iat: number; exp: number } | null {
   if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) return null

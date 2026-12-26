@@ -22,7 +22,7 @@ import { createServer } from 'node:net'
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync, mkdirSync, chmodSync, renameSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { forsionHomeDir, tanguDataDir, defaultWorkspaceDir, isDevMode } from './forsionHome'
 import { loadTanguCreds } from './forsionAuth'
 import { clipSourceDir } from './clipExtension'
@@ -239,6 +239,7 @@ export class BackendManager {
   private settings: ManagedBackendSettings | null = null
   private listeners = new Set<(st: BackendStatus) => void>()
   private spawnedEntry: string | null = null
+  private spawnedCloudDigest: string | undefined
   private spawnedAt = 0
   /** 引擎热更新的两个动作,由 main 注入(判定的实现在引擎包里,这里不直接碰):下一次拉起会用哪一版、把某一版停用。 */
   private overlay: EngineOverlayControl | null = null
@@ -345,6 +346,12 @@ export class BackendManager {
    *  从结构上不存在了;顺带 forsion_token 不再下发渲染层、不再是本机端点的钥匙。 */
   getToken(): string {
     return this.localEngineToken
+  }
+
+  /** 续期写盘时，尚未拉起或已换过凭据的进程不需要再重启。 */
+  startedWithCloudCredential(cloudUrl: string, token: string): boolean {
+    return !!this.child && this.settings?.cloudUrl.replace(/\/+$/, '') === cloudUrl.replace(/\/+$/, '')
+      && this.spawnedCloudDigest === createHash('sha256').update(token).digest('hex')
   }
 
   /** unitWeb 盖 x-forsion-remote-mark 用的密钥(与 spawn 时的 TANGU_REMOTE_MARK_SECRET 同一枚)。 */
@@ -603,6 +610,7 @@ export class BackendManager {
       this.sendHostMessage(child, { shootKey: this.shootKey.toString('hex') })
       if (this.computerHistoryKeyHex) this.sendHostMessage(child, { computerHistoryKey: this.computerHistoryKeyHex })
       this.spawnedEntry = entry
+      this.spawnedCloudDigest = cloudToken && !env.TANGU_TOKEN_FILE ? createHash('sha256').update(cloudToken).digest('hex') : undefined
       this.spawnedAt = Date.now()
       this.healthHostShutdown = false
       this.child = child

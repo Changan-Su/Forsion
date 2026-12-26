@@ -2,15 +2,23 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { createAccountCore, type AccountCoreDeps } from '../../../desktop/electron/accountCore';
 import { authFile } from '../core/tanguHome.js';
+import { getRawSection, migrateLegacyConfig, saveSection } from '../core/config.js';
+import { loginFlow } from '../cli/login.js';
+import { parseTuiConfig } from '../tui/config.js';
 import { bindRunCloudAccount, enterRunContext, withoutRunContext } from '../seams/runContext.js';
 import * as runtime from '../seams/runtime.js';
-import { buildBrain } from './assemble.js';
+import { buildBrain, setupHost } from './assemble.js';
+import { runMigration } from '../db/migrate.js';
+import { createTicket, getTicket, resumeVideoTickets, shootTicket, stopVideoTickets, videoTiming } from '../services/videoTickets.js';
+import { FAKE_MP4 } from '../testing/videoBench.js';
 import { currentCloudAccount, setCloudTokenSource } from '../services/cloudAccount.js';
 import { parseConfig, type StandaloneConfig } from './config.js';
 import { loadCreds, managedAmadeusCredential, saveCreds, saveModel } from './credStore.js';
 
 vi.mock('../services/muse.js', () => ({ tokensInWindow: async () => null }));
+vi.mock('../utils/openBrowser.js', () => ({ openBrowser: () => {} }));
 
 const BAD = ['', '{"cloudUrl":"https://a.test","token":"t",', '[]', 'null', '{"token":1}'];
 const backups = (): string => join(dirname(authFile()), 'config-backup');
@@ -109,6 +117,86 @@ describe('auth.json 读不出来 ≠ 没有', () => {
     expect(readdirSync(dirname(authFile()))).toEqual(['auth.json']);
   });
 
+  describe('shared login at the two command-line entries', () => {
+    const a = 'https://a.test';
+    const b = 'https://b.test';
+    const destinations: string[] = [];
+    beforeEach(() => {
+      for (const key of ['TANGU_CLOUD_URL', 'TANGU_TOKEN', 'TANGU_TOKEN_FILE', 'TANGU_MODEL']) vi.stubEnv(key, undefined);
+      destinations.length = 0;
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        if (url === b + '/api/auth/cli/start') return Response.json({ verification_uri_complete: b });
+        if (url === b + '/api/auth/cli/poll') return Response.json({ status: 'approved', token: 'second' });
+        if (new Headers(init.headers).get('authorization') === 'Bearer second') destinations.push(new URL(url).origin);
+        return Response.json([]);
+      });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      setCloudTokenSource(null);
+    });
+
+    async function models(cfg: StandaloneConfig) {
+      const creds = loadCreds(cfg.cloudUrl);
+      if (!cfg.token) cfg.token = creds.token || '';
+      if (!cfg.cloudUrl) cfg.cloudUrl = creds.cloudUrl || '';
+      await buildBrain(cfg).brain.models!.listModelsForProject!('tangu');
+    }
+
+    it('keeps the model through desktop migration and sends requests only to the next CLI login server', async () => {
+      saveCreds({ cloudUrl: a, token: 'first', model: 'work' });
+      migrateLegacyConfig({ keepSharedAuth: true });
+      expect(loadCreds().cloudUrl).toBe(a);
+      vi.useFakeTimers();
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+      const login = loginFlow(parseTuiConfig(['login', '--cloud-url', b]).cloudUrl);
+      await vi.runAllTimersAsync();
+      await login;
+      vi.useRealTimers();
+      const tui = parseTuiConfig([]);
+      await models(tui);
+      migrateLegacyConfig();
+      const server = parseConfig([]);
+      await models(server);
+      expect(destinations).toEqual([b, b]);
+      expect([tui.defaultModelId, server.defaultModelId, loadCreds().model]).toEqual(['work', 'work', 'work']);
+      expect(Object.keys(getRawSection('cloud'))).toEqual(['defaultModel']);
+    });
+
+    it.each(['config', 'flag', 'environment', 'standalone migration'])('never sends a shared credential to another server chosen by %s', async (via) => {
+      saveCreds({ cloudUrl: b, token: 'second' });
+      if (via === 'config') saveSection('cloud', { url: a });
+      if (via === 'environment') vi.stubEnv('TANGU_CLOUD_URL', a);
+      const args = via === 'flag' || via === 'standalone migration' ? ['--cloud-url', a] : [];
+      if (via === 'standalone migration') migrateLegacyConfig();
+      for (const cfg of [parseTuiConfig(args), parseConfig(args)]) {
+        await models(cfg);
+        expect(cfg.cloudUrl).toBe(a);
+      }
+      expect(destinations).toEqual([]);
+    });
+
+    it('preserves explicit credentials and requires a known server for a shared token', async () => {
+      saveCreds({ token: 'second' });
+      await models(parseConfig(['--cloud-url', a]));
+      saveCreds({ cloudUrl: b });
+      const explicit = parseTuiConfig(['--cloud-url', b, '--token', 'explicit']);
+      await models(explicit);
+      expect(explicit.token === 'explicit').toBe(true);
+      await models(parseConfig(['--cloud-url', b + '/']));
+      expect(destinations).toEqual([b]);
+    });
+
+    it('matches the server origin and base path, including the default port', async () => {
+      saveCreds({ cloudUrl: b + '/work', token: 'second' });
+      await models(parseConfig(['--cloud-url', 'https://B.test:443/work/']));
+      await models(parseTuiConfig(['--cloud-url', b + '/notes']));
+      expect(destinations).toEqual([b]);
+    });
+  });
+
   describe('desktop cloud requests', () => {
     const cloudUrl = 'https://cloud.test';
     const day = 86_400;
@@ -185,6 +273,122 @@ describe('auth.json 读不出来 ≠ 没有', () => {
       writeFileSync(authFile(), JSON.stringify({ cloudUrl, token: fresh }));
       expect((await brain.cloud!.request(request)).status).toBe(200);
       expect(calls).toBe(1);
+    });
+
+    describe('video quotes across login expiry', () => {
+      const expires = (now + 7 * day) * 1000;
+      const press = { rev: 1, quoteId: 'quote' };
+      const requests: string[] = [];
+      let id: string;
+      let expireOn: 'record' | 'headers' | 'accepted' | undefined;
+      let signIn: () => void;
+
+      beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(expires - 1000);
+        expireOn = undefined;
+        requests.length = 0;
+        const { host, runBaseSchema } = await setupHost(cfg);
+        const deps = vi.spyOn(runtime, 'deps');
+        const connect = (token: string) => {
+          saveCreds({ cloudUrl, token });
+          const { brain } = buildBrain({ ...cfg, token }, { managedByDesktop: true });
+          deps.mockReturnValue({ host, brain } as ReturnType<typeof runtime.deps>);
+        };
+        connect(boot);
+        signIn = () => connect(signedInAgain);
+        await runBaseSchema();
+        await runMigration();
+        await resumeVideoTickets();
+        const query = host.query;
+        vi.spyOn(host, 'query').mockImplementation(async (sql, args) => {
+          const rows = await query(sql, args);
+          if (sql.startsWith('UPDATE video_tickets') && args?.[0] === 'shooting') {
+            const shot = JSON.parse(args[2]).shot;
+            if (expireOn === 'record' || (expireOn === 'headers' && shot.sent)) vi.setSystemTime(expires);
+          }
+          return rows;
+        });
+        vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+          if (url.endsWith('/models')) return Response.json({ models: [] });
+          if (url.endsWith('/quote')) return Response.json({
+            params: { model: 'video', count: 1 }, adjusted: [], quote: { id: press.quoteId, expiresAt: new Date(expires + 60_000).toISOString() },
+          });
+          if (url.endsWith('/clip')) return new Response(FAKE_MP4);
+          if (!url.endsWith('/jobs')) throw new Error('Unexpected request');
+          requests.push(JSON.parse(String(init.body)).request_id);
+          if (expireOn === 'accepted' && requests.length === 1) {
+            vi.setSystemTime(expires);
+            throw new Error('Response lost');
+          }
+          return Response.json({ id: 'job', clips: [{ index: 0, state: 'ready', video: { url: cloudUrl + '/clip' } }] });
+        });
+        id = (await createTicket({ userId: 'local', sessionId: 'work', sourceSessionId: 'work', cwd: null },
+          { prompt: 'A cloud', params: { model: 'video' } })).row.id;
+      });
+      afterEach(() => {
+        stopVideoTickets();
+        vi.useRealTimers();
+      });
+
+      it('refuses an expired login before storing any shot or retrying a still valid quote', async () => {
+        const core = createAccountCore({ loadCreds, saveCreds } as AccountCoreDeps);
+        core.setRefresher(async () => { throw new Error('offline'); });
+        await expect(core.refresh()).rejects.toThrow('offline');
+        vi.setSystemTime(expires);
+        await expect(shootTicket('local', id, press)).rejects.toMatchObject({ code: 'signed_out' });
+        saveCreds({ token: fresh });
+        await vi.advanceTimersByTimeAsync(videoTiming.maxWaitMs);
+        const row = await getTicket('local', id);
+        expect(row).toMatchObject({ state: 'draft', rev: 1, data: { attempt: 0 } });
+        expect(row!.data.shot).toBeUndefined();
+        expect(requests).toHaveLength(0);
+      });
+
+      it.each(['record', 'headers'] as const)('restores the draft if login expires at %s before the first request', async phase => {
+        expireOn = phase;
+        const { row } = await shootTicket('local', id, press);
+        expect(row.state).toBe('draft');
+        expect(row.data.notice?.code).toBe('signed_out');
+        expect(row.data.shot).toBeUndefined();
+        expect(requests).toHaveLength(0);
+        signIn();
+        expect((await shootTicket('local', id, { ...press, rev: row.rev })).row.state).toBe('done');
+        expect(requests).toHaveLength(1);
+      });
+
+      it('keeps a possibly accepted job through expiry and finishes with the original request ID', async () => {
+        expireOn = 'accepted';
+        await shootTicket('local', id, press);
+        await vi.advanceTimersByTimeAsync(videoTiming.maxWaitMs);
+        const pending = await getTicket('local', id);
+        expect(pending).toMatchObject({ state: 'shooting', data: { shot: { sent: true, account: 'work', requestId: requests[0] } } });
+        expect(requests).toHaveLength(1);
+        signIn();
+        await vi.advanceTimersByTimeAsync(videoTiming.maxWaitMs);
+        await vi.waitFor(async () => expect((await getTicket('local', id))?.state).toBe('done'));
+        expect(requests).toEqual([id + '-1', id + '-1']);
+        expect((await getTicket('local', id))?.data.attempt).toBe(1);
+      });
+
+      it('does not require a cloud login for direct filming', async () => {
+        const { brain } = buildBrain({ ...cfg, providers: [{
+          providerId: 'direct', baseUrl: 'https://video.test', apiKey: 'fixture', videoModelIds: ['wan3.0-video'],
+        }] }, { managedByDesktop: true });
+        vi.mocked(runtime.deps).mockReturnValue({ ...runtime.deps(), brain });
+        vi.setSystemTime(expires);
+        const direct = (await createTicket({ userId: 'local', sessionId: 'work', sourceSessionId: 'work', cwd: null },
+          { prompt: 'A cloud', params: { model: 'direct/wan3.0-video' } })).row;
+        const sent: string[] = [];
+        vi.stubGlobal('fetch', async (url: string) => {
+          sent.push(new URL(url).origin);
+          return Response.json({ output: { task_id: 'job', task_status: 'PENDING' } });
+        });
+        stopVideoTickets();
+        const { row } = await shootTicket('local', direct.id, { rev: direct.rev, quoteId: null });
+        expect(row.data.shot?.shoot?.clips[0].taskId).toBe('job');
+        expect(sent).toEqual(['https://video.test']);
+      });
     });
 
     it.each(['/api/market/submit', '/api/market/mine/work/update', '/api/wellness/agent/summary'])(

@@ -6,14 +6,14 @@
  * Forsion Extend 的主进程半身,经 CloudHost 的 account* 接缝调进这里:
  *   · commit(creds) = 换成这份凭据(切号 / 设备码登录成功):同今天的 activateAccount;
  *   · clear() = 清掉 token(登出 / 服务端 401 转登出):同今天登出链里宿主那几步;
- *   · writeCreds(patch) = 只换文件不重启(滑动续期);
+ *   · writeCreds(patch) = 滑动续期，只有缺少登录标识的旧凭据可能需要延后重启引擎。
  *   · onExternalChange(cb) = auth.json 被别的来源(终端 tangu login / logout、手改文件)改了,watcher 先调它再走同一条传播链;
  *   · setRefresher(fn) = Extend 登记续期实现,宿主启动时 / 每 24h 调 refresh()。
  * 五条入口(切号 / 设备码登录 / 登出 / 401 失效 / 外部变化)的宿主侧顺序与抽出前逐字一致;Extend 缺席 = 没有前四条,只剩 watcher。
  */
 import { waitForAccountRenderers } from './accountTransition'
 import type { TanguCreds } from './forsionAuth'
-import { forsionAccountId, forsionSession } from '../shared/forsionAccount'
+import { forsionAccountId, forsionSession, lacksForsionSessionId } from '../shared/forsionAccount'
 
 export interface Creds { cloudUrl: string; token: string }
 export interface ExternalCredsChange { previous: TanguCreds; current: TanguCreds }
@@ -38,6 +38,7 @@ export interface AccountCoreDeps {
   saveConfig(patch: { cloudUrl?: string }): Promise<unknown>
   loadConfig(): Promise<{ mode?: string }>
   ensureBackend(): Promise<void>
+  onLegacyRenewal?(cloudUrl: string, previousToken: string): void
   refreshUnitHost(): Promise<void> | void
   /** 活着、已装载页面的渲染进程(主窗 / mini / 独立窗),握手对象。 */
   renderers(): Renderer[]
@@ -60,7 +61,7 @@ export interface AccountCore {
   commit(creds: Creds, assertCurrent?: () => void, onCommitPoint?: () => void): Promise<void>
   /** 清 token(保留 cloudUrl / model),链同上。 */
   clear(assertCurrent?: () => void, onCommitPoint?: () => void): Promise<void>
-  /** 只换文件不重启(滑动续期),并同步 watcher 的去重快照。 */
+  /** 续期写入同步更新 watcher 的快照，不触发换号。 */
   writeCreds(patch: Partial<Creds>): void
   onExternalChange(cb: (change: ExternalCredsChange) => void): void
   setRefresher(fn: (timeoutMs?: number) => Promise<void>): void
@@ -127,7 +128,12 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
   const hooks: Array<(change: ExternalCredsChange) => void> = []
   let refresher: ((timeoutMs?: number) => Promise<void>) | null = null
   let renewals = 0
-  const refresh = async (timeoutMs?: number): Promise<void> => { if (refresher) await refresher(timeoutMs) }
+  let refreshingKey: string | undefined
+  const refresh = async (timeoutMs?: number): Promise<void> => {
+    if (!refresher || refreshingKey !== undefined) return
+    refreshingKey = currentAuthKey()
+    try { await refresher(timeoutMs) } finally { refreshingKey = undefined }
+  }
   let authWatchTimer: ReturnType<typeof setTimeout> | null = null
 
   return {
@@ -168,9 +174,22 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
       })
     },
     writeCreds(patch) {
-      d.saveCreds({ ...d.loadCreds(), ...patch })
+      const previous = d.loadCreds()
+      const { cloudUrl, token } = previous
+      if (refreshingKey !== undefined && refreshingKey !== credKey(cloudUrl || '', token || '')) return
+      const next = { ...previous, ...patch }
+      d.saveCreds(next)
       updateLastAuth() // 同步更新凭据快照:watcher 随后识别相同即跳过。
       renewals++
+      // 缺少 jti 的引擎无法区分续期和重新登录，只有宿主能确认这次换发来自原登录。
+      if (!d.onLegacyRenewal || refreshingKey === undefined || !cloudUrl || !token || !lacksForsionSessionId(token)
+        || !next.token || !next.cloudUrl || lastAuthKey !== credKey(next.cloudUrl, next.token)) return
+      const account = forsionAccountId(cloudUrl, token)
+      const session = forsionSession(next.token)
+      const now = Date.now() / 1000
+      if (account && account === forsionAccountId(next.cloudUrl, next.token) && session && session.iat <= now && session.exp > now) {
+        d.onLegacyRenewal(cloudUrl, token)
+      }
     },
     async readStatus(query) {
       const before = renewals

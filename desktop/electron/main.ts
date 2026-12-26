@@ -4539,6 +4539,13 @@ app.whenReady().then(async () => {
     loadConfig,
     // 登录 / 登出 / 401 登出 / auth.json 被改写:换了账号,旧引擎不能再拿旧身份接着跑 —— 立即重启,记 account_change(不自动续)
     ensureBackend: () => ensureBackend('account_change'),
+    onLegacyRenewal: (cloudUrl, token) => {
+      if (!backend.startedWithCloudCredential(cloudUrl, token)) return
+      void readHomeConfig().then((home) => {
+        if (isQuitting || home.cloud?.tokenFile) return
+        if (backend.startedWithCloudCredential(cloudUrl, token)) void ensureBackend('engine_restart', { defer: true })
+      }, () => { /* 无法确认引擎是否使用独立令牌文件，保留当前进程。 */ })
+    },
     refreshUnitHost,
     renderers: () => [mainWindow, ...miniWindows(), ...detachedWindows.values()]
       .filter((w): w is BrowserWindow => !!w && !w.isDestroyed())

@@ -106,7 +106,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   });
   // 未显式给 token / cloud-url → 复用 `tangu-chat login` 存的凭证。
-  const creds = loadCreds();
+  const creds = loadCreds(cfg.cloudUrl);
   if (!cfg.token) cfg.token = creds.token || '';
   if (!cfg.cloudUrl) cfg.cloudUrl = creds.cloudUrl || '';
   // 本版本一次性开启仍关闭的后台智能体；迁移标记写入后，用户手动关闭永远优先。
