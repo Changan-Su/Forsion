@@ -4,12 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as React from 'react'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { todayStr } from '@amadeus-shared/db/formula'
 import { emptyDb, emptyNoteView, type DbFile, type DbView } from '@amadeus-shared/db/schema'
 import { HostLocaleProvider, setLocaleGlobal } from '../../../i18n'
 
 const disk = vi.hoisted(() => ({ file: null as unknown as DbFile, version: 1, writes: [] as DbFile[], conflictOnce: null as null | ((d: DbFile) => DbFile) }))
+const writeProps = vi.hoisted(() => vi.fn(async () => {}))
 vi.mock('../../api', () => ({
   amadeus: {
+    setPageFrontmatter: writeProps,
     readDatabase: async (_page: string, path: string) => ({ status: 'ok', path, data: structuredClone(disk.file), version: `v${disk.version}` }),
     writeDatabaseCas: async (_p: string, data: DbFile, base: string) => {
       if (disk.conflictOnce) { disk.file = disk.conflictOnce(structuredClone(disk.file)); disk.version++; disk.conflictOnce = null }
@@ -21,7 +24,8 @@ vi.mock('../../api', () => ({
 }))
 const { DatabaseEmbed } = await import('./DatabaseEmbed')
 const { useDbStore } = await import('../../store/dbStore')
-const { useNoteViewStore } = await import('../../store/noteViewStore')
+const { useNoteViewStore, flushNoteViewProps } = await import('../../store/noteViewStore')
+const { usePageStore } = await import('../../store/pageStore')
 const { DRAFT_VIEW_ID, fileHalf, localView, mergeLocalViews } = await import('./draftViews')
 const g = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean; React: typeof React }
 g.IS_REACT_ACT_ENVIRONMENT = true
@@ -46,6 +50,7 @@ const flush = async (): Promise<void> => { await act(async () => { await useDbSt
 
 beforeEach(() => {
   disk.file = seed(); disk.version = 1; disk.writes = []; disk.conflictOnce = null
+  writeProps.mockClear()
   onViewChange.mockClear()
   useDbStore.setState({ entries: {} })
   el = document.createElement('div'); document.body.append(el)
@@ -140,7 +145,9 @@ describe('看板和日历引导补列', () => {
     const options = locale === 'en' ? ['To do', 'In progress', 'Done'] : ['待办', '进行中', '完成']
     const db = notes ? emptyNoteView('Work', 'Notes') : emptyDb('Work')
     if (notes) {
-      const props = [{ path: 'Notes/Work.md', title: 'Work', fm: { '状态': options[0] } }]
+      const date = new Date()
+      date.setDate(15)
+      const props = [{ path: 'Notes/Work.md', title: 'Work', fm: { '状态': options[0], '日期': todayStr(date) } }]
       useNoteViewStore.setState({ folders: { Notes: { status: 'ok', props } } })
     }
     await showGuides(db)
@@ -149,6 +156,11 @@ describe('看板和日历引导补列', () => {
     if (notes) expect(q('.amx-db-lane:first-child .amx-db-card-title').textContent).toBe('Work')
     await click(byText('.amx-db-viewtab', 'Calendar'))
     await click(q('.amx-db-state .amx-db-linkbtn'))
+    if (notes) {
+      const event = q('.amx-db-cal-day:not(.amx-db-cal-out) .amx-db-ev')
+      expect(event.textContent).toBe('Work')
+      expect(event.closest('.amx-db-cal-day')?.querySelector('.amx-db-cal-num')?.textContent).toBe('15')
+    }
     const added = useDbStore.getState().entries['Work.db'].data!.columns.slice(db.columns.length)
     disk.conflictOnce = (d) => ({ ...d, name: 'Updated' })
     await act(async () => setLocaleGlobal(locale === 'en' ? 'zh' : 'en'))
@@ -158,6 +170,58 @@ describe('看板和日历引导补列', () => {
       ...db.columns,
       { id: notes ? '状态' : added[0].id, name: locale === 'en' ? 'Status' : '状态', type: 'select', options },
       { id: notes ? '日期' : added[1].id, name: locale === 'en' ? 'Date' : '日期', type: 'calendarDate' },
+    ])
+  })
+
+  it('英文看板在未分组内拖放保留笔记的中文状态，跨组才写入或清空', async ({ onTestFinished }) => {
+    const { vaultRoot } = usePageStore.getState()
+    onTestFinished(() => usePageStore.setState({ vaultRoot }))
+    usePageStore.setState({ vaultRoot: 'Work' })
+    const path = 'Notes/Work.md'
+    const props = [{ path, title: 'Work', fm: { '状态': '完成' } }]
+    useNoteViewStore.setState({ folders: { Notes: { status: 'ok', props } } })
+    setLocaleGlobal('en')
+    await showGuides(emptyNoteView('Work', 'Notes'))
+    await click(q('.amx-db-state .amx-db-linkbtn'))
+    const ungrouped = q('.amx-db-lane:last-child')
+    expect(ungrouped.querySelector('.amx-db-card-title')?.textContent).toBe('Work')
+    const drop = async (lane: Element): Promise<void> => {
+      const dataTransfer = new DataTransfer()
+      await act(async () => {
+        q('.amx-db-card').dispatchEvent(Object.assign(new Event('dragstart', { bubbles: true }), { dataTransfer }))
+        lane.dispatchEvent(Object.assign(new Event('drop', { bubbles: true, cancelable: true }), { dataTransfer }))
+      })
+      await flushNoteViewProps()
+    }
+    await drop(ungrouped)
+    expect(useNoteViewStore.getState().folders.Notes.props[0].fm).toEqual({ '状态': '完成' })
+    expect(writeProps).not.toHaveBeenCalled()
+    const todo = q('.amx-db-lane:first-child')
+    await drop(todo)
+    await drop(todo)
+    await drop(ungrouped)
+    expect(writeProps.mock.calls).toStrictEqual([[path, { '状态': 'To do' }, true], [path, { '状态': undefined }, true]])
+  })
+
+  it.each([false, true])('补列和冲突重放时只给重名的新列加序号 (notes=%s)', async (notes) => {
+    const db = notes ? emptyNoteView('Work', 'Notes') : emptyDb('Work')
+    if (notes) useNoteViewStore.setState({ folders: { Notes: { status: 'ok', props: [] } } })
+    db.columns.push({ id: 'stage', name: 'Status', type: 'text' }, { id: 'when', name: ' DATE ', type: 'text' })
+    setLocaleGlobal('en')
+    await showGuides(db)
+    await click(q('.amx-db-state .amx-db-linkbtn'))
+    await click(byText('.amx-db-viewtab', 'Calendar'))
+    await click(q('.amx-db-state .amx-db-linkbtn'))
+    const added = useDbStore.getState().entries['Work.db'].data!.columns.slice(db.columns.length)
+    expect(added.map((c) => c.name)).toEqual(['Status 2', 'Date 2'])
+    const concurrent = [...db.columns, { id: 's2', name: 'status 2 ', type: 'text' }, { id: 'd2', name: 'Date 2', type: 'text' }]
+    disk.conflictOnce = (d) => ({ ...d, columns: concurrent })
+    await act(async () => setLocaleGlobal('zh'))
+    await flush()
+    expect(disk.file.columns).toEqual([
+      ...concurrent,
+      { ...added[0], id: notes ? '状态' : added[0].id, name: 'Status 3' },
+      { ...added[1], id: notes ? '日期' : added[1].id, name: 'Date 3' },
     ])
   })
 
