@@ -43,7 +43,7 @@
 |---|---|---|
 | 规矩 | 加一段契约，宿主放在固定位置，前后标明是哪个插件加的 | 改或关身份、安全、审批说明、记忆规矩这几段；排到它们前面 |
 | 可关的段 | `delivery`（交付契约）、`skills`（技能目录）、`workspace`（项目指令与环境段） | 关别的段 |
-| 工具 | 从宿主可点名清单里挑（只读文件、搜索、读文档、`web_search`、`ask_user`、`remember`、待办、时间计算等），加上本插件自己登记的工具。官方签名的插件另可点名 `generate_image`、`edit_image`、`generate_video` | 写文件、命令行、电脑操作、对外发消息、`web_fetch`；别的插件、MCP、自定义工具 |
+| 工具 | 从宿主可点名清单里挑（只读文件、搜索、读文档、`web_search`、`ask_user`、`remember`、待办、时间计算等），加上本插件自己登记的工具。官方签名的插件另可点名 `generate_image`、`edit_image`、`generate_video`、`edit_storyboard` | 写文件、命令行、电脑操作、对外发消息、`web_fetch`；别的插件、MCP、自定义工具 |
 | 审批 | 把上限往下压（`readonly` 或 `auto-edit`） | 往上抬；「完全放行」不进插件模式 |
 | 开关和入口 | 这一版没有可开的 | 计划、Ultra、多人、外部引擎、自动化、通道、语音、云端 |
 | 记忆 | 声明读这个 Agent 的记忆；写不写（`write: agent` 只写这个 Agent 自己的记忆） | 写项目记忆、画像、按设备记；去掉来源记号 |
@@ -58,13 +58,13 @@
 
 声明、契约全文、插件版本、`tangu-plugin.json` 和入口文件一起算一个指纹，建会话时记在会话上。插件升级后指纹变了，老会话不按新声明接着跑：能看，不能发，提示另开一条这个模式的会话。
 
-官方签名的插件例外（桌面 2.15.14 之后的版本）：输入区的模式按钮写「用新版本继续」，用户点一下，这条对话就改用新版本，历史都在。新版本能用的工具或审批上限比这条对话原来多时，点第一下先列出多了什么，用户再确认一次才换。正在回答时不能换，也不会自动换。
+官方签名的插件例外（桌面 2.15.15 之后的版本）：输入区的模式按钮写「用新版本继续」，用户点一下，这条对话就改用新版本，历史都在。新版本能用的工具或审批上限比这条对话原来多时，点第一下先列出多了什么，用户再确认一次才换。正在回答时不能换，也不会自动换。
 
 ### 画图和拍视频的工具
 
-`generate_image`、`edit_image`、`generate_video` 只给官方签名的插件点名（引擎 2.14.29 之后的版本）。画图不经用户确认，会一直用用户的额度。`generate_video` 只会出一张视频卡，用户在卡上点「开拍」才拍，审批放得再宽也一样。
+`generate_image`、`edit_image`、`generate_video` 只给官方签名的插件点名（引擎 2.14.29 之后的版本）。画图不经用户确认，会一直用用户的额度。`generate_video` 只会出一张视频卡，用户在卡上点「开拍」才拍，审批放得再宽也一样。`edit_storyboard` 同样只给官方签名的插件，它排的是分镜里镜头的顺序和名字，什么都不拍；点了它，`generate_video` 出的卡会排进分镜。
 
-是不是官方，由引擎在每次激活时按安装包的签名判断，契约文件也要在签名里。读不到或验不过，按不是官方处理：点名了这三件工具的模式整条不登记。旧引擎不认识这几个名字，同样整条不登记，所以要写 `minEngine`。
+是不是官方，由引擎在每次激活时按安装包的签名判断，契约文件也要在签名里。读不到或验不过，按不是官方处理：点名了这四件工具的模式整条不登记。旧引擎不认识这几个名字，同样整条不登记，所以要写 `minEngine`。
 
 ### 一条会话的模式
 
@@ -94,14 +94,14 @@ ctx.tangu?.registerChatMode?.({
 ```
 
 - 只收数据：拿不到消息，也拿不到会话句柄。声明当场校验、拷成冻结的纯数据，不合格的字段丢掉，宿主照缺省画。
-- `icon` 写插件图标词表里的名字（和 `ListItem.icon` 同一份），画在模式菜单和输入区的模式按钮上；不认识的名字画缺省图标。桌面 2.15.14 和更早的版本只认 `graduation-cap`。
+- `icon` 写插件图标词表里的名字（和 `ListItem.icon` 同一份），画在模式菜单和输入区的模式按钮上；不认识的名字画缺省图标。桌面 2.15.15 和更早的版本只认 `graduation-cap`。
 - `composer.quick` 最多 4 个，只往输入框填字并聚焦，不发送。
 - `terms(sessionId)` 返回宿主在回复里标出的术语表。读失败就抛错，宿主记下失败、下一条消息后再试，不当成没有术语。
 - 宿主没有这个方法时（旧版本、没有 Tangu 的宿主）要先判断有没有再调；`startChatMode` 也一样。
 
 - `composer.ticket`：还没拍的视频卡放在哪。不写时在对话末尾的卡片堆里。`'above'` 放在输入区上方。`'view'` 表示你的视图里有放卡的地方：视图露在屏上、并且正用 `ctx.media.mountVideo` 摆着这条对话的单子时，对话末尾不再出同一批卡，消息下面只写「视频卡 · 在右边」；视图关着或被挡住时照常出在对话末尾，用户总有地方点「开拍」。
 - `surround.side: { view }`：进入这个模式的会话时，在右侧打开你用 `ctx.registerView` 登记的一个视图，会话号从 `view.getParams().sessionId` 取。换到另一条会话时宿主只改这个值、不重挂视图，要用 `view.onParamsChanged` 跟着换。`view` 写视图短名，只能是自己的。用户关掉它或收起右栏后，这条会话不再自动打开；插件停用时视图一起收掉。换到别的模式的对话时，右侧这份跟着收起，不算用户关的；用户放在主区的不动。手机上不自动打开。
-- 桌面 2.15.14 和更早的版本会忽略这两项，模式的其余部分照常。
+- 桌面 2.15.15 和更早的版本会忽略这两项，模式的其余部分照常。
 
 ### 卡片
 
@@ -118,7 +118,7 @@ ctx.tangu?.registerChatMode?.({
 
 ## 视频和图片：`ctx.media`
 
-桌面 2.15.14 之后的版本才有，只在有本机引擎的桌面上给，先判断再用：`ctx.media?.listVideos(sessionId)`。
+桌面 2.15.15 之后的版本才有，只在有本机引擎的桌面上给，先判断再用：`ctx.media?.listVideos(sessionId)`。
 
 | 方法 | 做什么 |
 |---|---|
@@ -128,8 +128,11 @@ ctx.tangu?.registerChatMode?.({
 | `updateVideo(sessionId, id, patch)` | 改一张还没拍的卡。没写的不动，首尾帧给 `null` 就去掉。尾帧要有首帧才能用，去掉首帧时一起去掉 |
 | `dismissVideo(sessionId, id)` | 收起一张还没拍的卡，用户可以拿回来 |
 | `videoFile(id, { clip } 或 { frame })` | 成片或首尾帧的字节（`Blob`） |
-| `subscribeVideos(sessionId, cb)` | 读到时叫一次，之后每次变化再叫；返回停止函数 |
-| `mountVideo(el, { sessionId, id }, { look })` | 把一张卡放进你的界面，整张由宿主画：描述、参数、预计、开拍、进度、成片。拍过的片子在对话里也有一份，画在建卡之前最近的那条回答下面；那时还没有回答，就画在对话最前面。`look: 'form'` 用在你自己的输入区里，见下文 |
+| `subscribeVideos(sessionId, cb)` | 读到时叫一次，之后每次变化再叫；返回停止函数。第二个参数是分镜，见下文 |
+| `mountVideo(el, { sessionId, id }, { look })` | 把一张卡放进你的界面，整张由宿主画：描述、参数、预计、开拍、进度、成片。拍过的片子在对话里也有一份，画在建卡之前最近的那条回答下面；那时还没有回答，就画在对话最前面。`look: 'form'` 用在你自己的输入区里，`look: 'shot'` 用在分镜页里，见下文 |
+| `changeStoryboard(sessionId, change)` | 改一步分镜，返回改完的分镜 |
+| `settleStoryboard(sessionId)` | 分镜文件不见了、看不懂或是旧的一份时，用户点了头再叫：重新来（看不懂的那份改名留在原处），或者就用旧的这一份 |
+| `mountStoryboardBar(el, { sessionId })` | 分镜页最上面一行，由宿主画：全片的模型、画幅、清晰度，总预计，「先拍第 1 个」「拍剩下的」 |
 | `listPictures(sessionId)` | Agent 在这条会话里画过的图，每次画图一批，旧的在前 |
 | `pictureFile(sessionId, id)` | 一张图的字节（`Blob`）。文件不在了或被改过，报 `file_missing` |
 | `mountPicture(el, { sessionId, references, onSent })` | 把一张图片单子放进你的界面，由宿主画：描述、模型、画幅、张数和「画 N 张」 |
@@ -151,6 +154,19 @@ if (media) {
   const slot = media.mountVideo(el, { sessionId, id: card.id })   // 用户在这张卡上点「开拍」
 }
 ```
+
+### 分镜
+
+几段视频按顺序排成一份分镜，一段是一个镜头。每条会话最多一份，存在会话工作目录的 `generated/storyboard-<会话号>.json`（没有工作目录的会话存在 `~/.tangu/storyboards/`），只由引擎写。会话换了工作目录，下一次改动就写进新的目录，原来那份留在原处。你的界面、Agent（`edit_storyboard`）和别的窗口改的是同一份。用之前先看有没有 `ctx.media.changeStoryboard`。
+
+- **读**：`subscribeVideos` 的第二个参数。`null` 是还没有分镜；`{ trouble }` 是有、但现在读不出来：`no_folder` 会话的工作目录不在了，`missing` 文件不在了，`damaged` 看不懂，`too_new` 是更新的版本写的，`older` 比这里上次写的旧（例如从别处拷回来的文件夹）。这五种都不等于「没有镜头」，照实告诉用户。宿主会接着读，文件回来了就自己好。`no_folder` 和 `too_new` 只有用户自己能解决，`settleStoryboard` 会拒绝。
+- **镜头**：`{ id, name, cards, pick }`。描述、参数和片子都在视频卡上，`cards` 是它的卡，旧的在前；每张卡的每条片子都是这个镜头的一条。`pick` 是用户选中的那条，写成 `video:<卡 id>/<第几条，从 0 数>`；没选过就用最早拍好的那条，再拍的不会自己顶上去。
+- **改**：`changeStoryboard` 一次改一步：`add`、`rename`、`move`、`order`、`remove`、`pick`、`film`。改名、整排、删除、改全片设置要带上你画着的那一版（`was` 或 `cards`）。这期间别人改过同一处，就报 `changed`，什么都不写；`error.storyboard` 是最新的一份，重画后让用户再来。
+- **删镜头**：没拍的卡一起收起，拍好的片子还在对话里。把它的卡用 `{ do: 'add', cards, name, pick, after }` 加回去，就是撤销。
+- **拍**：插件照样不能开拍。镜头用 `mountVideo(el, at, { look: 'shot' })`，最上面一行用 `mountStoryboardBar(el, at)`，按钮和预计都由宿主画。
+- `look: 'shot'` 画两块：`[data-part="text"]`（描述）和 `[data-part="foot"]`（参数、预计、拍这个镜头的按钮、进度、再来一条）。`mountStoryboardBar` 画三块：`[data-part="film"]`、`[data-part="pay"]`、`[data-part="note"]`（有话要说时才有）。容器写 `display: contents`，放进你自己的 grid，再用 `grid-area` 摆位置。标题、画面、每一条的小图由你画。`open: true` 时描述和参数可以改。
+- 最上面那个按钮要拍的镜头，必须都以 `look: 'shot'` 摊在你的页上，按钮才能按。宿主不检查它们有没有被盖住、是不是滚到了外面，要拍什么得让用户看得清。
+- 按一下只在当时花钱，一个一个提交，同时最多 8 条在拍；提交不了的留着，要用户再按一次。按下去之后又改过、或者正在改的镜头跳过不拍；用户换了会话、关了视图，剩下的也不接着拍。
 
 完整类型见 `desktop/frontend/src/amadeus/plugins/types.ts` 的 `PluginMediaApi`。
 

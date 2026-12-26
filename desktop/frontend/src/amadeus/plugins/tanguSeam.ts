@@ -16,9 +16,9 @@ import type { BtwSeed } from '@tangu/ui/views/chat2/btwStore'
 import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
 import type { IntelligentUi, NativeDocument } from '@tangu/ui/components/IntelligentUi'
 import type { SpecialKind } from '@tangu/ui/tangu/store/tanguSlice'
-import type { mountPluginVideo } from '@tangu/ui/views/chat2/videoSurface'
+import type { mountPluginVideo, mountStoryboardBar } from '@tangu/ui/views/chat2/videoSurface'
 import type { mountPluginPicture } from '@tangu/ui/views/chat2/PictureForm'
-import type { actOnTicket, quoteTicket, takeTicket, videosOf, watchVideos } from '@tangu/ui/views/chat2/videoTickets'
+import type { actOnTicket, boardTurnOf, freshVideoTickets, quoteTicket, takeBoard, takeTicket, videosOf, watchVideos } from '@tangu/ui/views/chat2/videoTickets'
 import type { CtxItem } from '../../components/RightPanel'
 import type { ViewProps } from '@lcl/engine'
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -236,7 +236,8 @@ export interface UsageChatMatch {
 /** 视频单子在界面这半的共用状态和卡片(ctx.media,mediaApi.ts):和对话里的卡是同一份。没有开拍。 */
 export interface TanguVideoCards {
   quoteTicket: typeof quoteTicket; actOnTicket: typeof actOnTicket; takeTicket: typeof takeTicket
-  videosOf: typeof videosOf; watchVideos: typeof watchVideos; mount: typeof mountPluginVideo; mountPicture: typeof mountPluginPicture
+  takeBoard: typeof takeBoard; boardTurnOf: typeof boardTurnOf; freshVideoTickets: typeof freshVideoTickets
+  videosOf: typeof videosOf; watchVideos: typeof watchVideos; mount: typeof mountPluginVideo; mountPicture: typeof mountPluginPicture; mountBar: typeof mountStoryboardBar
 }
 export interface TanguProbe {
   usageChats?(keys: readonly string[]): Promise<readonly UsageChatMatch[]>

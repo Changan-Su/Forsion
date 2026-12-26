@@ -59,6 +59,7 @@ import { museInboxProvider } from './builtin/museInbox.js';
 import { museSettingsProvider } from './builtin/museSettings.js';
 import { deskPresentProvider } from './builtin/deskPresent.js';
 import { videoProvider } from './builtin/videoTools.js';
+import { storyboardProvider } from './builtin/storyboardTool.js';
 import { imageGenProvider } from './builtin/imageTools.js';
 import { imageSearchProvider } from './builtin/imageSearch.js';
 import { agentMailProvider } from './builtin/agentMail.js';
@@ -889,3 +890,4 @@ registerToolProvider(museAutomationSuggestionsProvider); // 11-22 自动化首�
 registerToolProvider(documentRevisionProvider);
 registerToolProvider(videoProvider); // both:generate_video 只写视频单,用户在卡上点开拍才拍(deferred;append 末尾,保前缀缓存)
 registerToolProvider(imageSearchProvider); // both:image_search 按文字搜图,有能搜图的源才可见(deferred;append 末尾,保前缀缓存)
+registerToolProvider(storyboardProvider); // 仅点了名的官方插件模式:edit_storyboard 改分镜的次序和引用,不拍(append 末尾,普通 run 不可见)

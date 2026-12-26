@@ -3,7 +3,7 @@
  *
  * 规矩都在代码里卡,不靠提示词(模式体系方案「边界」与「第三方模式能做 / 不能做」):
  * - 声明是纯数据,不认识的键、不在宿主可点名清单里的工具、包外的契约文件一律拒收,整个模式不登记。
- * - 画图、拍视频只给官方签名的插件点名(MODE_OFFICIAL_HOST_TOOLS)。
+ * - 画图、出视频单子、排分镜只给官方签名的插件点名(MODE_OFFICIAL_HOST_TOOLS)。
  * - 工具面只能收窄:见 toolRegistry 的 modeFace 闸(宿主工具只认核心 provider、本插件工具只认 ownerPlugin 是自己的)。
  * - 第一版不许计划、Ultra、多人、外部引擎、后台入口;审批档只能往下压,「完全放行」不进插件模式。
  * - 一条会话存的是插件模式时,只有这里说「能跑」才起跑;插件不在、停用、闸关着,一律不跑:会话能看不能发,
@@ -40,9 +40,9 @@ export const MODE_NAMEABLE_HOST_TOOLS: ReadonlySet<string> = new Set([
   'web_search', 'read_document', 'ask_user', 'get_datetime', 'calculator', 'load_tools',
   'remember', 'log_event', 'read_log', 'todo_write', 'todo_read', 'session_status',
 ]);
-/** 只有官方签名的插件能点名的宿主工具。画图不出确认卡,第三方的契约可以让 Agent 一直画、一直扣额度;拍视频只会出卡,一起归在这里。
+/** 只有官方签名的插件能点名的宿主工具。画图不出确认卡,第三方的契约可以让 Agent 一直画、一直扣额度;拍视频只会出卡、改分镜只动那一份文件,一起归在这里。
  *  官方与否由调用方按安装包签名判(plugins/official.ts),这里不看清单里自己写的任何字段。 */
-export const MODE_OFFICIAL_HOST_TOOLS: ReadonlySet<string> = new Set(['generate_image', 'edit_image', 'generate_video']);
+export const MODE_OFFICIAL_HOST_TOOLS: ReadonlySet<string> = new Set(['generate_image', 'edit_image', 'generate_video', 'edit_storyboard']);
 /** 写记忆的两件:模式声明 `memory.write: 'none'` 时即使点名了也拿掉。 */
 export const MODE_MEMORY_WRITE_TOOLS: ReadonlySet<string> = new Set(['remember', 'log_event']);
 /** 契约段能关掉的宿主段;身份、安全、审批说明、记忆规矩这几段关不了。 */
