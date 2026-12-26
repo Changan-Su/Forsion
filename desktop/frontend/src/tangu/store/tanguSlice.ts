@@ -765,7 +765,13 @@ function waitForAmadeusWorkspace(): Promise<boolean> | undefined {
   if (!implicit()) return
   if (!page.onlineVaultOpening) return Promise.resolve(false)
   const generation = host.authGen()
-  return page.onlineVaultOpening.then(() => generation === host.authGen() && implicit() && !!activeAmadeusRoot())
+  // Once the project is visible, even switching away and back invalidates this send.
+  let changed = false
+  const stop = page.vaultRoot ? usePageStore.subscribe(s => {
+    if (s.vaultRoot !== page.vaultRoot || s.onlineVault !== page.onlineVault) changed = true
+  }) : undefined
+  return page.onlineVaultOpening.finally(stop).then(() =>
+    !changed && generation === host.authGen() && implicit() && !!activeAmadeusRoot())
 }
 
 /** P1-K7a(K7 §3.6 / S6):建在「我的电脑」上的会话,手机本地的这些键一律不带 —— 手机的 Amadeus 根(extraRoots)、云端项目名、

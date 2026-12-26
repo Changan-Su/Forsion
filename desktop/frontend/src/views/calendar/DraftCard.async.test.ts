@@ -9,7 +9,9 @@ const h = vi.hoisted(() => ({ resolve: undefined as undefined | ((v: unknown) =>
 vi.mock('./eventClipboard', () => ({ useCalendarClipboard: () => ({ event: { db: { path: 'Events.db' } } }), pasteCalendarEvent: () => new Promise((resolve) => { h.resolve = resolve }) }))
 vi.mock('./eventActions', () => ({ calendarScope: () => 'scope-A' }))
 vi.mock('./EventCard', () => ({ useCardPlacement: () => ({ ref: { current: null }, style: {} }) }))
-vi.mock('../../amadeus/store/calendarMembers', () => ({ useCalendarMembers: () => [{ db: { path: 'Events.db', name: 'Events', isNoteView: false }, dateCol: 'date' }] }))
+vi.mock('../../amadeus/store/calendarMembers', async original => ({
+  ...await original<object>(), useCalendarMembers: () => [{ db: { path: 'Events.db', name: 'Events', isNoteView: false }, dateCol: 'date' }],
+}))
 vi.mock('../../amadeus/blocks/database/propertyTypes.builtins', () => ({ CalDateFields: () => null }))
 vi.mock('@lcl/engine', async (original) => ({ ...await original<object>(), UI_MODE: 'mobile', useNativeChromeClaim: () => {} }))
 let root: ReturnType<typeof createRoot> | undefined

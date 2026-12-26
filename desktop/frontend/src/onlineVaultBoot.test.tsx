@@ -17,7 +17,6 @@ vi.mock('./Root', async () => {
   </main> }
 })
 vi.mock('./views/DashboardCompactViews', () => ({ TodoDashboardCard: () => <button/>, CalendarDashboardCard: () => null }))
-vi.mock('./amadeus/store/calendarMembers', async original => ({ ...await original<object>(), watchHumanCal: () => () => {} }))
 vi.mock('./amadeusViews', () => ({ AmadeusEditorView: () => <article/>, NoteTabIcon: () => null, AmadeusBacklinksView: () => null }))
 vi.mock('./sync/v2/SyncFocusCapability', () => ({ SyncFocusCapability: () => null }))
 vi.mock('./stores/themeStore', async original => {
@@ -34,6 +33,7 @@ vi.mock('./telemetryReport', () => ({ installTelemetryReport() {} }))
 const ref = { kind: 'online', account: 'a'.repeat(64), vaultId: 'work', libraryId: 'work', prefix: 'Amadeus/', name: 'Work' }
 const read = vi.fn()
 const localPages = vi.fn(async () => ['Local.md'])
+const write = vi.fn()
 const plugins = vi.fn(async () => [{
   id: 'notes', name: 'Notes', apiVersion: 1, version: '1.0.0',
   code: 'ctx.app.listFiles().then(window.captureFiles)',
@@ -41,11 +41,12 @@ const plugins = vi.fn(async () => [{
 const parked = vi.fn(async () => ({ root: '/Notes', pages: [] }))
 const requests: string[] = []
 const waiting = new Map<string, (value: unknown) => void>()
-const invoke = async (channel: string, _method: string, path: string) => {
+const invoke = async (channel: string, method: string, path: string) => {
   if (channel === 'vaultsync:get') return { ok: true, value: { mode: 'full' } }
   if (channel === 'cloudvault:events:open') return { ok: true, subscriptionId: 'events' }
   if (channel === 'cloudvault:asset-url') return { ok: false }
   if (channel !== 'cloudvault:fetch') return { ok: false }
+  if (method !== 'GET') write(method, path)
   if (path.endsWith('/page-props')) return { status: 200, headers: {}, json: {}, accountGeneration: 'host.1' }
   requests.push(path)
   const json = await new Promise(resolve => waiting.set(path, resolve))
@@ -59,6 +60,7 @@ Object.assign(window, {
     activeVaultGet: async () => ({ ref, selectionVersion: 1 }),
     onlineOpened: async () => {}, activeVaultSet: async () => {}, onOpenOnline: () => () => {},
     restoreVault: parked, listPages: localPages, listFiles: localPages, listPlugins: plugins,
+    createVault: write, newPage: write, savePage: write, createFolder: write, writeTextFile: write, writeDatabaseCas: write,
   },
 })
 document.body.innerHTML = '<div id="root"></div>'
@@ -78,6 +80,7 @@ it('mounts the main window before each shared vault request resolves and activat
     expect(plugins).not.toHaveBeenCalled()
     expect(localPages).not.toHaveBeenCalled()
     expect(parked).not.toHaveBeenCalled()
+    expect(write).not.toHaveBeenCalled()
   }
   await pending(list)
   waiting.get(list)!({ libraries: [] })

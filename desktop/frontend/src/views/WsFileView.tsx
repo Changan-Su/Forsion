@@ -465,9 +465,21 @@ function WsFileContent({ leaf }: ViewProps) {
   const fileTypes = usePluginStore((s) => s.fileTypes)
   // 用 claimsFileType 不用 findFileType:后者对库外路径只放行有只读桥的后缀,库外 `.x.md` 插件文件会被当成普通笔记可编辑
   const compound = !!window.amadeusLocal && !!path && /\.[^./\\]+\.md$/i.test(path)
-  const known = React.useSyncExternalStore(compound ? watchFileTypes : noFileTypes, () => !compound || fileTypesReady())
+  // Only the initial open waits for every setup. Later only a matching type can retire this editor.
+  const [opened, setOpened] = useState<PreviewTarget | null>(null)
+  const discovering = compound && target !== opened
+  const known = React.useSyncExternalStore(discovering ? watchFileTypes : noFileTypes, () => !discovering || fileTypesReady())
   const specialMd = !!path && (!known || /\.(excalidraw|mindmap)\.md$/i.test(path) || claimsFileType(fileTypes, path))
   const mdEditable = kind === 'markdown' && !!path && !!window.tangu?.writeHostFile && !specialMd
+  React.useLayoutEffect(() => {
+    if (!compound || !target || target !== loadedRef.current || !data) return
+    if (mdEditable && discovering) setOpened(target)
+    if (specialMd && target === opened) {
+      // The outgoing editor flushes on unmount. The host read waits for that write and its new mtime.
+      setOpened(null)
+      setReloadNonce(n => n + 1)
+    }
+  }, [compound, target, data, mdEditable, discovering, specialMd, opened])
 
   // 文件在当前打开的 Amadeus vault 里 → 原生 view 优先:「在 Amadeus 中打开」交给 openNote 门面
   // (笔记/画板/导图/插件文件类型各自改道,这里不重复判定)。只对 .md 系开这个门,附件类型不进笔记编辑器。

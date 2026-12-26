@@ -12,20 +12,29 @@ import type { PreviewTarget } from '../components/WorkspaceFilePreview'
 let target: PreviewTarget | undefined
 vi.mock('./wsFileNav', () => ({ getTransientTarget: () => target, hostTargetFor: () => target, pendingWrites: new Map() }))
 // 与本测无关的重模块(编辑器 / 笔记库 / 插件)换成桩:只测正文区的失败态
-vi.mock('../amadeus/blocks/markdown/MarkdownBlock', () => ({ PlainMarkdownEditor: () => React.createElement('div', { 'data-editor': true }) }))
+vi.mock('../amadeus/blocks/markdown/MarkdownBlock', () => ({
+  PlainMarkdownEditor: ({ initial, onChange }: { initial: string; onChange: (text: string) => void }) =>
+    React.createElement('textarea', { 'data-editor': true, defaultValue: initial,
+      onInput: (event: React.FormEvent<HTMLTextAreaElement>) => onChange(event.currentTarget.value) }),
+}))
 vi.mock('../stores/appStore', () => ({ useApp: { getState: () => ({ toast: () => {}, tr: (k: string) => k }) } }))
 vi.mock('./chat2/FilesPanel', () => ({ bumpDir: () => {} }))
 vi.mock('@amadeus/store/pageStore', () => ({ usePageStore: (sel: (s: { vaultRoot: null }) => unknown) => sel({ vaultRoot: null }) }))
 let inventory = false, complete = false, settled = false, claimed = false
-let refresh: () => void
+const listeners = new Set<() => void>()
+function subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn) } }
+function refresh() { for (const fn of listeners) fn() }
 vi.mock('../amadeusPlugins', () => ({ whenAmadeusPluginsReady: async () => {} }))
 vi.mock('@amadeus/plugins/pluginStore', () => ({
-  usePluginStore: Object.assign((sel: (s: { fileTypes: [] }) => unknown) => sel({ fileTypes: [] }), {
-    subscribe: (fn: typeof refresh) => { refresh = fn; return () => {} },
+  usePluginStore: Object.assign((sel: (s: { fileTypes: [] }) => unknown) => {
+    React.useSyncExternalStore(subscribe, () => claimed)
+    return sel({ fileTypes: [] })
+  }, {
+    subscribe,
     getState: () => ({ activeIds: ['notes'] }),
   }),
   externalPluginsLoaded: () => inventory, externalInventoryComplete: () => complete,
-  pluginSetupSettled: () => settled, onPluginSetupSettled: (fn: typeof refresh) => { refresh = fn; return () => {} },
+  pluginSetupSettled: () => settled, onPluginSetupSettled: subscribe,
   findFileType: () => null, claimsFileType: () => claimed,
 }))
 vi.mock('../components/WorkspaceFilePreview', async original => ({
@@ -52,7 +61,53 @@ beforeEach(() => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); target = undefined; delete (window as any).tangu; vi.unstubAllGlobals() })
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); target = undefined; delete (window as any).tangu; vi.unstubAllGlobals(); vi.useRealTimers() })
+
+it.each(['before', 'after'])('keeps the same compound Markdown editor when an unrelated plugin starts %s autosave', async timing => {
+  inventory = complete = settled = true
+  claimed = false
+  const path = '/Notes/Report.v2.md'
+  let mtimeMs = 10
+  let body = 'Notes'
+  const load = vi.fn(async () => ({ bytes: new TextEncoder().encode(body), size: body.length, mimeType: 'text/markdown', mtimeMs }))
+  const writeHostFile = vi.fn(async (_path: string, text: string, base: number) => {
+    if (base !== mtimeMs) return { conflict: true }
+    body = text
+    return { mtimeMs: ++mtimeMs }
+  })
+  vi.stubGlobal('amadeusLocal', {})
+  vi.stubGlobal('tangu', { writeHostFile })
+  target = { name: 'Report.v2.md', load }
+  await render({ path })
+  vi.useFakeTimers()
+  const editor = host.querySelector<HTMLTextAreaElement>('[data-editor]')!
+  const edit = (text: string) => act(async () => {
+    editor.value = text
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+    editor.setSelectionRange(2, 4)
+  })
+  const save = () => act(async () => { await vi.runOnlyPendingTimersAsync() })
+  await edit('First edit')
+  if (timing === 'after') await save()
+  for (const ready of [false, true, false, true]) {
+    await act(async () => { settled = ready; refresh() })
+    expect(host.querySelector('[data-editor]')).toBe(editor)
+    expect([editor.value, editor.selectionStart, editor.selectionEnd]).toEqual(['First edit', 2, 4])
+  }
+  expect(writeHostFile).toHaveBeenCalledTimes(timing === 'after' ? 1 : 0)
+  if (timing === 'before') await save()
+  await edit('Second edit')
+  await save()
+  expect(load).toHaveBeenCalledOnce()
+  expect(writeHostFile.mock.calls).toEqual([[path, 'First edit', 10], [path, 'Second edit', 11]])
+  expect(host.querySelector('.wsmd-banner')).toBeNull()
+  await act(async () => { claimed = true; refresh() })
+  expect(host.querySelector('[data-editor]')).toBeNull()
+  expect(host.querySelector('[data-source]')).toBeTruthy()
+  expect(load).toHaveBeenCalledTimes(2)
+  await act(async () => { claimed = false; refresh() })
+  expect(host.querySelector<HTMLTextAreaElement>('[data-editor]')?.value).toBe('Second edit')
+})
 
 it.each([true, false])('keeps compound Markdown read-only through discovery and async setup (claimed %s)', async (claim) => {
   inventory = complete = settled = claimed = false

@@ -21,11 +21,7 @@ import { hasNativeFeature, amadeusAvailable } from '../features/runtime'
 import { Suspense, useEffect, useState, type ReactNode } from 'react'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { vaultFilesPending } from '@amadeus/store/vaultKind'
-import { watchAllDatabases } from '@amadeus/store/dbAggregateStore'
-import { calendarDefaultKnown, calendarSettingsSync, defaultDbPath, useCalendarConfig } from '@amadeus/store/calendarConfigStore'
-import { HUMAN_CAL } from '@amadeus/store/humanCalendarIo'
-import { watchHumanCal } from '@amadeus/store/calendarMembers'
-import { useDbStore } from '@amadeus/store/dbStore'
+import { calendarDefaultKnown, calendarSettingsSync } from '@amadeus/store/calendarConfigStore'
 import { CalendarDays, ListTodo, Settings } from 'lucide-react'
 import {
   registerView, registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon,
@@ -114,28 +110,19 @@ export const calendarSpace: SpaceDefinition = {
  *  Tangu Web / 单品档案没有它 → 插件卡整个不出现,SPACES 里也不带。 */
 export const calendarAvailable = (): boolean => hasNativeFeature('calendar') && amadeusAvailable()
 
-// The personal calendar can load before the vault's starred table. Do not offer it as a fallback yet.
+// Views can load tables independently once the file list and settings belong to the selected vault.
 function CalendarStartup({ children, startup }: { children: ReactNode; startup: { ready: boolean } }) {
   const waiting = usePageStore(vaultFilesPending)
   const vault = usePageStore(s => s.vaultRoot)
   const [ready, setReady] = useState(startup.ready)
   useEffect(() => {
     if (ready || waiting || !vault) return
-    let tablesReady = false
-    let settingsReady = false
-    const check = () => {
+    return calendarSettingsSync.acquire(() => vault, () => {
       const page = usePageStore.getState()
-      if (!settingsReady || !tablesReady || page.vaultRoot !== vault || vaultFilesPending(page) || !calendarDefaultKnown(vault)) return
-      const target = defaultDbPath(vault, useCalendarConfig.getState().byVault)
-      if (target && (target === HUMAN_CAL || page.files.includes(target)) && useDbStore.getState().entries[target]?.status !== 'ok') return
+      if (page.vaultRoot !== vault || vaultFilesPending(page) || !calendarDefaultKnown(vault)) return
       startup.ready = true
       setReady(true)
-    }
-    const human = watchHumanCal()
-    const stop = watchAllDatabases((_, loaded) => { tablesReady = loaded; check() })
-    const unsubscribe = useCalendarConfig.subscribe(check)
-    const release = calendarSettingsSync.acquire(() => vault, () => { settingsReady = true; check() })
-    return () => { human(); stop(); unsubscribe(); release() }
+    })
   }, [vault, waiting, ready, startup])
   return ready || (!waiting && !vault) ? children : <Skeleton variant="list" />
 }

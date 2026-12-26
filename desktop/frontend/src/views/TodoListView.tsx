@@ -27,7 +27,7 @@ import { DropdownMenu, DropdownMenuItem } from '@astryxdesign/core/DropdownMenu'
 import { Check, ChevronRight, Clock, ExternalLink, FileText, List, Plus } from 'lucide-react'
 import { AstryxScope } from '../theme/astryxBridge'
 import { createAggEvent, setAggCell } from '../amadeus/store/dbAggregateStore'
-import { todoRowsOf, useCalendarMembers, type CalMemberDb } from '../amadeus/store/calendarMembers'
+import { calendarCreationDefault, todoRowsOf, useCalendarMembers, type CalMemberDb } from '../amadeus/store/calendarMembers'
 import { patchMark, useMdMarks } from '../amadeus/store/mdMarkStore'
 import type { MdMark } from '@amadeus-shared/mdMarks'
 import { openNoteAtHeading } from '../amadeusNav'
@@ -36,7 +36,7 @@ import { fmtStamp, startOfDay } from './calendar/dateUtils'
 import { parseQuickAdd } from './calendar/nlDate'
 import { TODO_DRAG_MIME } from './calendar/draft'
 import { usePageStore } from '../amadeus/store/pageStore'
-import { colorForDb, useCalendarConfig, defaultDbPath } from '../amadeus/store/calendarConfigStore'
+import { colorForDb, useCalendarConfig } from '../amadeus/store/calendarConfigStore'
 import { useStableCalendarColors } from '../amadeus/store/calendarColors'
 import { EventCard, type Anchor, type CardTarget } from './calendar/EventCard'
 import { rescheduleCalendarRow, rescheduleNoteTask } from './calendar/eventActions'
@@ -264,11 +264,13 @@ export function TodoListView({ params, leaf }: { params?: Record<string, unknown
   // 一个候选都没有就不渲染输入行 —— 建错地方比建不了更糟(症状是「建了但列表里没有」)。
   // 缺省:手选的 > 当前筛到的那张 > 左栏标星的默认日历 > 第一张。
   const addTargets = useMemo(() => sources.filter((m) => !m.db.readonly && !m.db.isNoteView), [sources])
+  const def = calendarCreationDefault(vault, byVault)
   const addTarget = useMemo(() => {
     if (cardSession && draft && addTo) return addTargets.find(m => m.db.path === addTo)
-    const def = defaultDbPath(vault, byVault)
-    return addTargets.find((m) => m.db.path === addTo) ?? addTargets.find((m) => m.db.path === list.db) ?? addTargets.find((m) => m.db.path === def) ?? addTargets[0]
-  }, [addTargets, addTo, list.db, vault, byVault, cardSession, draft])
+    const selected = addTargets.find((m) => m.db.path === addTo) ?? addTargets.find((m) => m.db.path === list.db)
+    if (selected || def === undefined) return selected
+    return addTargets.find((m) => m.db.path === def) ?? addTargets[0]
+  }, [addTargets, addTo, list.db, def, cardSession, draft])
   useLayoutEffect(() => {
     if (!cardSession) return
     cardSession.draft = draft

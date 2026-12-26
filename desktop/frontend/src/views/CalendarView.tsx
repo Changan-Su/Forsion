@@ -40,8 +40,8 @@ import {
   type AggDb,
   type AggRow,
 } from '../amadeus/store/dbAggregateStore'
-import { useCalendarMembers } from '../amadeus/store/calendarMembers'
-import { useCalendarConfig, colorForDb, isHidden, defaultDbPath } from '../amadeus/store/calendarConfigStore'
+import { calendarCreationDefault, useCalendarMembers } from '../amadeus/store/calendarMembers'
+import { useCalendarConfig, colorForDb, isHidden } from '../amadeus/store/calendarConfigStore'
 import { useStableCalendarColors } from '../amadeus/store/calendarColors'
 import { WidgetSession, useCardNavigation } from './widgetSession'
 import { HOUR_PX_DEFAULT, type CalDraft } from '../amadeus/store/calendarNavStore'
@@ -310,9 +310,10 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   const selectedKey = card?.key ?? selection?.key ?? null
   const selected = selectedKey ? events.find((e) => e.key === selectedKey) ?? null : null
   selRef.current = selected
-  const target = pickDraftDb(members, null, defaultDbPath(vault, byVault))
+  const defaultPath = calendarCreationDefault(vault, byVault)
+  const target = pickDraftDb(members, null, defaultPath)
   const colorOf = (dbPath: string | null): string => {
-    const m = pickDraftDb(members, dbPath, defaultDbPath(vault, byVault))
+    const m = pickDraftDb(members, dbPath, defaultPath)
     return m ? colorForDb(vault, byVault, m.db.path, members.indexOf(m)) : 'var(--accent)'
   }
 
@@ -414,8 +415,9 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
     const d = nav.draft
     if (!d) return
     if (d.scope !== calendarScope()) { nav.setDraft(null); return }
+    const m = pickDraftDb(members, d.dbPath, defaultPath)
+    if (!m && defaultPath === undefined) { noTarget(); return }
     nav.setDraft(null)
-    const m = pickDraftDb(members, d.dbPath, defaultDbPath(vault, byVault))
     if (!m) return
     const before = nav.selection
     const epoch = interactionEpoch.current, scope = calendarScope()

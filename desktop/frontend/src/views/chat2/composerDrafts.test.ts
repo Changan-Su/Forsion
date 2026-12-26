@@ -3,8 +3,12 @@ import React, { act } from 'react'
 import { Composer2 } from './Composer2'
 import '../../tangu/store/standalone'
 import { useApp } from '../../stores/appStore'
+import { usePageStore } from '../../amadeus/store/pageStore'
+import { useSpaceStore } from '@lcl/engine/spaceRegistry'
+import * as backend from '../../services/backendService'
+import * as runs from '../../services/agentRunService'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { appendCanvasReferences, appendCreationPick, NEW_CHAT_DRAFT, sessionCreatedFor, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 
 // 用户报的:在一个会话里打了没发的字,切到别的会话被带了过去。草稿按会话存,输入框只是它的视图。
@@ -178,6 +182,68 @@ it('serializes Activity submits by session through rejection and retry', async (
   resolve(false)
   expect(await first).toBe(false)
   expect(await sendReplyOnce('A', async () => true)).toBe(true)
+})
+
+it.each(['A', 'A → B', 'A → B → A'])('keeps the first Work message with the displayed vault while the first note loads (%s)', async route => {
+  const before = useApp.getState()
+  const space = useSpaceStore.getState().activeSpaceId
+  const page = usePageStore.getState()
+  const vaultRoot = 'cloud://work'
+  const file = { name: 'Notes.txt', data: 'YQ==', size: 1, mimeType: 'text/plain' }
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline') }))
+  const create = vi.spyOn(backend, 'createSession').mockImplementation(async (_, init) => ({
+    id: 'work', title: 'Work', archived: false, emoji: null, model_id: 'model', created_at: '', updated_at: '',
+    project_path: init?.project_path, agent_config: init?.agent_config ?? null,
+  }))
+  const upload = vi.spyOn(backend, 'uploadWorkspaceFiles').mockResolvedValue({ success: true, saved: 1, total: 1, errors: [] })
+  const run = vi.spyOn(runs, 'startRun').mockResolvedValue({ runId: 'run', userMessageId: 'question', assistantMessageId: 'answer' })
+  let finish!: () => void
+  try {
+    useSpaceStore.setState({ activeSpaceId: 'amadeus' })
+    usePageStore.setState({ vaultRoot, pendingPage: 'Notes.md', onlineVaultOpening: new Promise(resolve => { finish = resolve }) })
+    useApp.setState({
+      desktopMode: 'managed', defaultWsDir: '/Default', homeDir: '/Home', activeId: null, sessionMode: 'work',
+      newChatWs: null, newChatCfg: {}, ensureProjectSettings: async () => null, subscribeRun: vi.fn(), setActiveId: vi.fn(),
+    })
+    setDraftField(NEW_CHAT_DRAFT, 'text', 'Read this')
+    setDraftField(NEW_CHAT_DRAFT, 'wsFiles', [file])
+    const send = vi.fn((text: string, attachments: typeof file[], files?: typeof file[]) => useApp.getState().send(text, attachments, files))
+    await act(async () => root.render(React.createElement(Composer2, {
+      sessionId: null, disabled: false, running: false, execConfig: { execMode: 'host', cwd: vaultRoot, approvalMode: 'auto-edit' },
+      onExecConfigChange() {}, onStop() {}, onSend: send,
+    })))
+    await act(async () => host.querySelector<HTMLButtonElement>('.t2c-send')!.click())
+    expect(send).toHaveBeenCalledOnce()
+    expect(send.mock.calls[0][2]).toEqual([file])
+    expect(create).not.toHaveBeenCalled()
+    await act(async () => {
+      if (route !== 'A') usePageStore.setState({ vaultRoot: '/Notes' })
+      if (route === 'A → B → A') usePageStore.setState({ vaultRoot })
+      usePageStore.setState({ pendingPage: null, onlineVaultOpening: undefined })
+      finish()
+      await send.mock.results[0].value
+    })
+    if (route === 'A') {
+      expect(create).toHaveBeenCalledOnce()
+      expect(create.mock.calls[0][1]).toMatchObject({ project_path: vaultRoot, agent_config: { cwd: vaultRoot } })
+      expect(upload).toHaveBeenCalledOnce()
+      expect(run).toHaveBeenCalledOnce()
+    } else {
+      expect(create).not.toHaveBeenCalled()
+      expect(upload).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+      expect(shown()).toBe('Read this')
+      expect(useComposerDrafts.getState()[NEW_CHAT_DRAFT].wsFiles).toEqual([file])
+    }
+  } finally {
+    await act(async () => root.render(null))
+    finish()
+    usePageStore.setState(page)
+    useSpaceStore.setState({ activeSpaceId: space })
+    useApp.setState(before, true)
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
 })
 
 it('a first message keeps its text and its lock when the new session replaces the new-chat draft', async () => {

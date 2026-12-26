@@ -820,8 +820,9 @@ function makePageStore(opts: PageStoreOptions = {}) {
         if (stale()) return
         set({ vaultRestoreFailed: false, vaultRestoreError: null })
         if (!info) return
-        set({ vaultRoot: info.root, pages: info.pages, folders: info.folders ?? [], files: [], filesPendingFor: info.root, error: null })
+        // Root subscribers read the selected vault synchronously inside set().
         startup?.published()
+        set({ vaultRoot: info.root, pages: info.pages, folders: info.folders ?? [], files: [], filesPendingFor: info.root, error: null })
         loadFiles(info.root)
         fetchIcons(info.root)
         if (opts?.attachOnly) {

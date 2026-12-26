@@ -155,7 +155,7 @@ const suites = {
     'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts',
     'electron/amadeus/activeVault.test.ts', 'frontend/src/onlineVaultBoot.test.tsx',
     'frontend/src/stores/chatPreset.test.ts', 'frontend/src/deepLinkGate.test.ts', 'frontend/src/views/WsFileView.download.test.ts',
-    'frontend/src/amadeus/store/calendarConfigStore.shared.test.ts',
+    'frontend/src/amadeus/store/calendarConfigStore.shared.test.ts', 'frontend/src/builtins/calendar.startup.test.tsx',
     'frontend/src/amadeus/store/pageStore.vaultswitch.test.ts', 'frontend/src/amadeus/desktopOnlineVault.test.ts',
     'frontend/src/amadeus/store/pageStore.filespending.test.ts',
     'frontend/src/amadeus/unified/lifecycle.hold.test.ts', '../lcl/engine/pinnedViews.test.ts',

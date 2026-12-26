@@ -4,6 +4,10 @@
  *  ① 切根前 flush:待存内容的 savePage 必须发生在 amadeusSync.switchSide 之前;
  *  ② 切根后旧编辑器状态作废(activePage/manifest/blocks 清空),之后不得再有任何 savePage。 */
 import { describe, it, expect, vi, afterEach } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { Window } from 'happy-dom'
+import { addWidgetToBoard } from '@amadeus-shared/widgetBoard'
 
 import type { VaultInfo } from '@amadeus-shared/ipc'
 
@@ -45,7 +49,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function desktopStartup() {
+async function desktopStartup(stage: 'list' | 'tree' = 'tree') {
   vi.resetModules()
   const ref = { kind: 'online', account: 'a'.repeat(64), vaultId: 'work', libraryId: 'work', prefix: 'Amadeus/', name: 'Work' }
   let changed!: (data: { ref: null }) => void
@@ -61,21 +65,27 @@ async function desktopStartup() {
     openVault: vi.fn(async () => null), createVault: vi.fn(async () => null),
     listPages: vi.fn(async () => ['Work.md']), listFiles: vi.fn(async () => ['Work.txt']),
     listMarks: vi.fn(async () => [{ path: 'Work.md' }]),
-    writeTextFile: vi.fn(),
+    readTextFile: vi.fn(async (_path: string): Promise<string | null> => null), writeTextFile: vi.fn(),
   }
   let finish!: () => void
-  const tree = vi.fn(() => new Promise<VaultInfo>(resolve => {
+  let fail!: () => void
+  const tree = vi.fn(() => new Promise<VaultInfo>((resolve, reject) => {
     finish = () => resolve({ root: 'cloud://work', pages: [], folders: [] })
+    fail = () => reject(new Error('offline'))
   }))
   const cloud = { restoreVault: tree, activate: vi.fn(), listFiles: async () => ['Notes.txt'] }
   vi.doMock('../../../../../web/src/amadeus/cloudBridge', () => ({ createCloudAmadeusBridge: () => cloud }))
   vi.doMock('../../windowKind', () => ({ windowKind: () => 'main' }))
-  vi.doMock('../../stores/appStore', () => ({ useApp: { getState: () => ({ toast: vi.fn() }) } }))
+  const toast = vi.fn()
+  vi.doMock('../../stores/appStore', () => ({ useApp: { getState: () => ({ toast }) } }))
   vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
   const invoke = vi.fn(async (channel: string, ..._args: unknown[]) => {
     if (channel === 'vaultsync:get') return { ok: true, value: { mode: 'full', onlineCapable: true } }
     if (channel === 'vaultsync:libraries') return { ok: true, value: { list: { libraries: [{ id: 'notes', kind: 'default' }] } } }
     if (channel === 'vaultsync:openOnline') return { ok: true }
+    if (stage === 'list' && channel === 'cloudvault:fetch') {
+      await new Promise<void>((_, reject) => { fail = () => reject(new Error('offline')) })
+    }
     return { status: 200, headers: {}, json: { libraries: [{ id: 'work', vaultId: 'work', prefix: ref.prefix }] }, accountGeneration: 'host.1' }
   })
   vi.stubGlobal('window', {
@@ -86,10 +96,13 @@ async function desktopStartup() {
   const { usePageStore: store, pageStoreFor } = await import('./pageStore')
   const before = pageStoreFor('before')
   const { startDesktopOnlineVault } = await import('../desktopOnlineVault')
+  const { setLocaleGlobal } = await import('../../i18n')
+  setLocaleGlobal('zh')
   vi.stubGlobal('document', { body: { inert: false }, addEventListener() {}, removeEventListener() {} })
   const ready = startDesktopOnlineVault()
-  await vi.waitFor(() => expect(tree).toHaveBeenCalledOnce())
-  return { before, after: pageStoreFor('after'), ready, store, ref, local, cloud, invoke,
+  await vi.waitFor(() => expect(fail).toBeDefined())
+  expect(tree).toHaveBeenCalledTimes(stage === 'tree' ? 1 : 0)
+  return { before, after: pageStoreFor('after'), ready, store, ref, local, cloud, invoke, toast, fail,
     selectLocal: () => changed({ ref: null }), notify: () => notify(), finish: () => finish() }
 }
 
@@ -98,6 +111,40 @@ describe('desktop vault startup', () => {
     vi.doUnmock('../../../../../web/src/amadeus/cloudBridge')
     vi.doUnmock('../../windowKind')
     vi.doUnmock('../../stores/appStore')
+  })
+
+  it.each(['list', 'tree'] as const)('reads the mounted summary cards on local fallback after a %s failure', async stage => {
+    const rt = await desktopStartup(stage)
+    const { boardPath, useBoardWidgets } = await import('../../services/widgetPlaces')
+    const path = boardPath('rail', 'zh')
+    const board = addWidgetToBoard(null, path, 'Notes', { id: 'w_notes', scope: 'all' })
+    if (!board.ok) throw new Error(board.error)
+    rt.local.readTextFile.mockImplementation(async p => p === path ? board.text : null)
+    const dom = new Window()
+    Object.assign(window, { document: dom.document, HTMLIFrameElement: dom.HTMLIFrameElement })
+    vi.stubGlobal('document', dom.document)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    function Rail() {
+      const state = useBoardWidgets('rail')
+      return state.status === 'ok' ? state.items.map(item => item.ref.id).join() : state.status
+    }
+    try {
+      await act(async () => root.render(createElement(Rail)))
+      expect(container.textContent).toBe('loading')
+      expect(rt.local.readTextFile).not.toHaveBeenCalled()
+      expect(rt.local.restoreVault).not.toHaveBeenCalled()
+      expect(rt.local.writeTextFile).not.toHaveBeenCalled()
+      await act(async () => { rt.fail(); await rt.ready })
+      expect(rt.toast).toHaveBeenCalledExactlyOnceWith('现在连不上蓬洲云，「Work」打不开，先打开了这台的「Notes」。')
+      expect(container.textContent).toBe('w_notes')
+      expect(rt.local.readTextFile.mock.calls.filter(([p]) => p === path)).toHaveLength(1)
+      expect(rt.local.writeTextFile).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => root.unmount())
+      await dom.close()
+    }
   })
 
   it('loads reminders once on the resolved local vault without publishing an empty result', async () => {

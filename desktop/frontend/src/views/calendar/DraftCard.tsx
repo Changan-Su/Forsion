@@ -13,8 +13,8 @@ import { useCardPlacement, type Anchor } from './EventCard'
 import { draftValue, pickDraftDb } from './draft'
 import { eventTimeSummary, addMinutes, toLocalDate, wallDiffMin } from './dateUtils'
 import { useCardNavigation } from '../widgetSession'
-import { useCalendarMembers } from '../../amadeus/store/calendarMembers'
-import { useCalendarConfig, colorForDb, defaultDbPath } from '../../amadeus/store/calendarConfigStore'
+import { calendarCreationDefault, useCalendarMembers } from '../../amadeus/store/calendarMembers'
+import { useCalendarConfig, colorForDb } from '../../amadeus/store/calendarConfigStore'
 import { usePageStore } from '../../amadeus/store/pageStore'
 import { registerMessages, useI18n } from '../../i18n'
 
@@ -75,7 +75,7 @@ export function DraftCard({ rootRef, onPasted }: { rootRef: RefObject<HTMLElemen
 
   if (!draft || (!pos && !mobile)) return null
   const writable = members.filter((m) => !m.db.readonly)
-  const chosen = pickDraftDb(members, draft.dbPath, defaultDbPath(vault, byVault))?.db.path
+  const chosen = pickDraftDb(members, draft.dbPath, calendarCreationDefault(vault, byVault))?.db.path
   const summary = eventTimeSummary(draftValue(draft))
   const pick = (dbPath: string): void => {
     const d = useCalendarNav.getState().draft

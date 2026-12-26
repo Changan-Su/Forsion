@@ -31,10 +31,12 @@ export function draftRange(a: number, b: number, clicked: boolean): [number, num
 /** 新建落进哪张表:草稿上点名的 → 左栏标星的默认 → 第一张经典多维表 → 第一张;只读的不算。
  *  主区提交与右栏草稿面板打勾共用这一份 —— 各算各的,面板上勾的和写进去的就可能不是同一张。 */
 export function pickDraftDb<M extends { db: { path: string; readonly?: boolean; isNoteView?: boolean } }>(
-  members: M[], dbPath: string | null, defaultPath: string | null,
+  members: M[], dbPath: string | null, defaultPath: string | null | undefined,
 ): M | null {
   const w = members.filter((m) => !m.db.readonly)
-  return w.find((m) => m.db.path === dbPath) ?? w.find((m) => m.db.path === defaultPath) ?? w.find((m) => !m.db.isNoteView) ?? w[0] ?? null
+  const selected = w.find((m) => m.db.path === dbPath)
+  if (selected || defaultPath === undefined) return selected ?? null
+  return w.find((m) => m.db.path === defaultPath) ?? w.find((m) => !m.db.isNoteView) ?? w[0] ?? null
 }
 
 /** 待办行拖进日历的载荷类型(TodoListView 发,CalendarView 接):JSON { dbPath, rowId }。 */

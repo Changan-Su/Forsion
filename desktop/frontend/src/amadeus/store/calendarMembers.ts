@@ -4,7 +4,7 @@ import { useEffect, useMemo } from 'react'
 import { usePageStore } from './pageStore'
 import { dbBusy, useDbStore } from './dbStore'
 import { HUMAN_CAL, humanCalLegacy, readHumanCal } from './humanCalendarIo'
-import { useCalendarConfig, memberOf, isMigrated } from './calendarConfigStore'
+import { useCalendarConfig, memberOf, isMigrated, defaultDbPath } from './calendarConfigStore'
 import {
   getAggDb,
   useAllDatabases,
@@ -18,6 +18,14 @@ export interface CalMemberDb {
   db: AggDb
   dateCol: string // 已解析的日期列 id(成员映射优先,列失效则回退首个日期列)
   checkboxCol?: string // 完成/待办勾选列 id(可空;映射失效则清)
+}
+
+/** undefined means the selected table is still listed but unreadable. Only an explicit choice may override it. */
+export function calendarCreationDefault(vault: string, byVault: Parameters<typeof defaultDbPath>[1]): string | null | undefined {
+  const path = defaultDbPath(vault, byVault)
+  if (path && (path === HUMAN_CAL || usePageStore.getState().files.includes(path)) &&
+      useDbStore.getState().entries[path]?.status !== 'ok') return undefined
+  return path
 }
 
 export function useCalendarMembers(): CalMemberDb[] {
