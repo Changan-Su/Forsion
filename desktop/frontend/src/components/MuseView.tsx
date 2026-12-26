@@ -23,7 +23,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { formatDateTime, formatDayTime, formatMessageTime, formatRelative } from '../format/time'
 import { formatRepeat } from '../format/repeat'
 import { agentName } from '../agentName'
-import { useAutomation } from '../stores/automationStore'
+import { automationScope, useAutomation } from '../stores/automationStore'
 import { autoText, openMuseModelMenu, owedText, pauseLine, pauseTitle, triedText, useQuotaTry } from './museQuotaPause'
 import { deleteWithUndo, isPendingDelete } from '../views/automation/automationListSource'
 import { condText as ruleCondText, nextHeartbeatAt, noticeText, onlyText, triggerToUpsert } from '../views/automation/lib'
@@ -143,7 +143,11 @@ export const MuseView: React.FC<{
   const museName = agentName(museDef ?? { name: 'Muse', nameZh: '卜算子', nameEn: 'Muse', slug: 'muse' }, locale)
   const [status, setStatus] = useState<MuseStatusInfo | null>(null)
   const [todos, setTodos] = useState<MuseTodo[]>([])
-  const [triggers, setTriggers] = useState<MuseTriggerInfo[]>([])
+  const scope = useApp((s) => automationScope(cfg, s.authInfo))
+  const [rules, setRules] = useState<{ scope: string; items: MuseTriggerInfo[]; failed: boolean }>()
+  const triggers = rules?.scope === scope ? rules.items : []
+  const setTriggers = (update: (items: MuseTriggerInfo[]) => MuseTriggerInfo[]) =>
+    setRules((prev) => prev?.scope === scope ? { ...prev, items: update(prev.items) } : prev)
   const [approvals, setApprovals] = useState<PendingApprovalInfo[]>([])
   const [tracks, setTracks] = useState<AgentScheduleEntry[]>([])
   const [thinking, setThinking] = useState<string>('')
@@ -169,16 +173,19 @@ export const MuseView: React.FC<{
   const museTriggers = triggers.filter((tg) => (!tg.actions?.length || tg.actions.every((a) => a.type === 'remind')) && (!tg.agentSlug || tg.agentSlug === 'muse') && !isPendingDelete({ kind: 'trigger', triggerId: tg.id }))
   const shownTracks = tracks.filter((e) => !isPendingDelete({ kind: 'schedule', slug: 'muse', rowId: e.id }))
 
-  const load = async (): Promise<void> => {
+  const load = async (current: () => boolean): Promise<void> => {
     const st = await getMuseStatus(homeTarget()).catch(() => null)
     setStatus(st)
-    // 各列表缺省一律补空数组:老引擎 / 外部后端可能回一个不是数组的壳,渲染里的 .filter / .length 会崩掉整个面板。
     if (!manage) {
       const nextTodos = arr<MuseTodo>(await getMuseTodos(homeTarget(), 'pending').catch(() => []))
       setTodos(nextTodos)
       setSel((p) => new Set([...p].filter((id) => nextTodos.some((x) => x.id === id)))) // 已被处理/消失的 TODO 不留在选择集里
     }
-    setTriggers(arr(await getMuseTriggers(homeTarget()).catch(() => [])))
+    if (!current()) return
+    const items = await getMuseTriggers(homeTarget()).catch(() => undefined)
+    if (!current()) return
+    if (Array.isArray(items)) setRules({ scope, items, failed: false })
+    else setRules((prev) => ({ scope, items: prev?.scope === scope ? prev.items : [], failed: true }))
     // 旧引擎无此端点 → 404 → 空列表(读端兜底,面板不红)。
     setApprovals(arr(await listMuseApprovals(homeTarget(), 'pending').catch(() => [])))
     if (!manage) setTracks(await getAgentSchedules(homeTarget()).then((all) => arr<AgentScheduleEntry>(arr<{ slug: string; entries?: AgentScheduleEntry[] }>(all).find((s) => s.slug === 'muse')?.entries).filter((e) => e.auto)).catch(() => []))
@@ -211,13 +218,13 @@ export const MuseView: React.FC<{
     let timer: ReturnType<typeof setTimeout> | null = null
     const loop = async (): Promise<void> => {
       if (!alive) return
-      await load()
+      await load(() => alive)
       if (alive) timer = setTimeout(() => void loop(), 4000)
     }
     void loop()
     return () => { alive = false; if (timer) clearTimeout(timer) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cfg])
+  }, [cfg, scope])
   // 「展开」按实际有没有被截掉来给(六行短句也会被五行截断,按字数判会漏);栏宽一变重新量。展开着时量不出截断,靠 thinkOpen 留住「收起」。
   useLayoutEffect(() => {
     const el = thinkRef.current
@@ -525,7 +532,9 @@ export const MuseView: React.FC<{
               )
             })}
           </div>
-          {museTriggers.length === 0 && <div className="mv-hint">{t('musePanel.rulesEmpty')}</div>}
+          {rules?.scope === scope && (rules.failed
+            ? <div className="mv-hint" role="alert">{t('automation.ux.loadError')}</div>
+            : museTriggers.length === 0 && <div className="mv-hint">{t('musePanel.rulesEmpty')}</div>)}
         </section>
 
         {/* 最近几轮:时间 · 怎么醒的 · 用了多久,下一行写了几个文件 / 提了几条待办(引擎从检查点与待办表数,不让模型另写摘要)。

@@ -3,7 +3,8 @@
  * 落盘走真 TANGU_HOME:upsertTrigger 是整文件读-改-写,mock 掉就等于不测。
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import type { MuseTrigger, ValidatedTrigger, TriggerInput } from './museTriggers.js';
@@ -212,7 +213,9 @@ describe('Muse 规则文件读取与保存', () => {
   it('缺文件时读到空列表，有效的空数组允许新建规则', async () => {
     const { loadTriggers, upsertTrigger } = await mod();
     expect(await loadTriggers()).toEqual([]);
+    expect(await upsertTrigger(payload())).toMatchObject({ ok: true, created: true });
     await seed([]);
+    expect(await loadTriggers()).toEqual([]);
     expect(await upsertTrigger(payload(), undefined, { actor: 'user' })).toMatchObject({ ok: true, created: true });
     expect(await loadTriggers()).toHaveLength(1);
     expect(console.warn).not.toHaveBeenCalled();
@@ -224,6 +227,7 @@ describe('Muse 规则文件读取与保存', () => {
       await seedRaw(text);
       const file = triggersFile();
       expect(await peekTriggers()).toBeUndefined();
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unknown'));
       expect(await copies(file)).toEqual([]);
       await expect(loadTriggers()).rejects.toThrow('Automation rules file is unreadable');
       expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('triggers.json'));
@@ -243,6 +247,7 @@ describe('Muse 规则文件读取与保存', () => {
     const file = triggersFile();
     await seedRaw(raw);
     expect(await peekTriggers()).toBeUndefined();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unknown'));
     expect(await copies(file)).toEqual([]);
     await expect(upsertTrigger(payload({ desc: 'Updated' }), ID, { actor: 'user' })).rejects.toThrow();
     await expect(markTriggersFired([ID])).rejects.toThrow();
@@ -280,8 +285,10 @@ describe('Muse 规则文件读取与保存', () => {
       const text = JSON.stringify([base(), { ...base({ id: 'w-other' }), ...invalid }]);
       await seedRaw(text);
       await expect(loadTriggersStrict()).rejects.toThrow('Automation rules file is unreadable');
+      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unknown'));
       await expect(markTriggersFired([ID])).rejects.toThrow('Automation rules file is unreadable');
       expect(await rawFile()).toBe(text);
+      expect(await copies((await mod()).triggersFile())).toHaveLength(1);
     });
   }
 
@@ -397,22 +404,81 @@ describe('Muse 规则文件读取与保存', () => {
       await link(tmp, dest);
     });
     await expect(loadTriggers()).rejects.toThrow('Automation rules file is unreadable');
+    await Promise.all([loadTriggers(), loadTriggers()].map((read) => expect(read).rejects.toThrow()));
     const saved = await Promise.all((await copies(file)).map((name) => fs.readFile(path.join(path.dirname(file), name), 'utf8')));
     expect(saved.sort()).toEqual([text, '["Other"']);
     expect(await rawFile()).toBe(text);
   });
+
+  for (const stage of ['检查后', '发布时']) for (const kind of ['fifo', 'symlink']) {
+    it.skipIf(process.platform === 'win32')(`${stage}出现同名 ${kind}，跳过该目标并释放排队的保存`, async () => {
+      const { triggersFile, upsertTrigger, loadTriggers } = await mod();
+      const file = triggersFile();
+      const damaged = '["Notes"';
+      await seedRaw(damaged);
+      const other = path.join(home, 'Work');
+      if (stage === '检查后') await expect(loadTriggers()).rejects.toThrow('Automation rules file is unreadable');
+      else await fs.writeFile(other, damaged);
+      let collision = '';
+      const { link, lstat, open, readFile } = fs;
+      const unsafe = vi.fn();
+      // 即使实现退回阻塞读取，测试进程也不能留下等写端的线程。
+      vi.spyOn(fs, 'readFile').mockImplementation(async (src, options) => {
+        if (collision && src === collision) { unsafe(); throw new Error('unsafe path read'); }
+        return readFile(src, options);
+      });
+      vi.spyOn(fs, 'open').mockImplementation(async (src, flags, mode) => {
+        const required = constants.O_NONBLOCK | constants.O_NOFOLLOW;
+        if (collision && src === collision && (typeof flags !== 'number' || (flags & required) !== required)) {
+          unsafe();
+          throw new Error('unsafe open');
+        }
+        return open(src, flags, mode);
+      });
+      const collide = async (dest: string) => {
+        collision = dest;
+        if (kind === 'fifo') execFileSync('mkfifo', [collision]);
+        else await fs.symlink(other, collision);
+        await seed([]);
+      };
+      if (stage === '检查后') {
+        vi.spyOn(fs, 'lstat').mockImplementationOnce(async (src) => {
+          const info = await lstat(src);
+          await fs.rename(src, other);
+          await collide(String(src));
+          return info;
+        });
+      } else {
+        vi.spyOn(fs, 'link').mockImplementationOnce(async (tmp, dest) => {
+          await collide(String(dest));
+          return link(tmp, dest);
+        });
+      }
+      const first = upsertTrigger(payload());
+      const next = upsertTrigger(payload({ desc: 'Saved' }));
+      await expect(first).rejects.toThrow('Automation rules file is unreadable');
+      await expect(next).resolves.toMatchObject({ ok: true, created: true });
+      expect(unsafe).not.toHaveBeenCalled();
+      expect((await fs.lstat(collision))[kind === 'fifo' ? 'isFIFO' : 'isSymbolicLink']()).toBe(true);
+      expect(await fs.readFile(other, 'utf8')).toBe(damaged);
+      expect(await fs.readFile(collision + '.complete', 'utf8')).toBe(damaged);
+      expect(await loadTriggers()).toMatchObject([{ desc: 'Saved' }]);
+      expect(await copies(file)).toHaveLength(2);
+    });
+  }
 
   it('多账号读取仍拒绝坏文件，既不改名也不另存副本', async () => {
     vi.stubEnv('TANGU_MULTI_ACCOUNT', '1');
     vi.resetModules();
     try {
       const { runWithAccount } = await import('../core/accountScope.js');
-      const { loadTriggers, triggersFile } = await mod();
+      const { loadTriggers, triggersFile, upsertTrigger } = await mod();
       await runWithAccount('work', async () => {
-        for (const text of ['["Notes",x]', '[null]']) {
+        for (const text of ['["Notes",x]', '[null]', '', '[', '{}', brokenDescription(), JSON.stringify([base(), { ...base({ id: 'w-other' }), enabled: 'false' }])]) {
           await seedRaw(text);
           await expect(loadTriggers()).rejects.toThrow(/^Invalid rule storage$/);
-          expect(await rawFile()).toBe(text);
+          await expect(upsertTrigger(payload())).rejects.toThrow(/^Invalid rule storage$/);
+          expect(await fs.readFile(triggersFile())).toEqual(Buffer.from(text));
           expect(await copies(triggersFile())).toEqual([]);
         }
         expect(vi.mocked(console.warn).mock.calls.flat().join(' ')).not.toContain('Notes');

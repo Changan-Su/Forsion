@@ -18,6 +18,7 @@ import {
 } from '../services/backendService'
 import type {
   AgentScheduleInfo,
+  AuthStatusInfo,
   AutomationActionCatalogItem,
   AutomationSessionInfo,
   MuseAutomationSuggestion,
@@ -27,7 +28,8 @@ import type {
   SpecialAgentsSummary,
   TanguDesktopConfig,
 } from '../types'
-import { homeTarget } from '../services/engine/targets'
+import { connectionKey, homeTarget } from '../services/engine/targets'
+import { useApp } from './appStore'
 import type { MuseCardInfo } from '../../../../tangu-agent/src/contracts/clientTypes'
 
 /** 左栏选中项:系统自动化(muse/historian)、watch 规则或某条 agent 日程(auto 条目)。 */
@@ -39,6 +41,7 @@ export type AutomationSel =
 
 interface AutomationState {
   loaded: boolean
+  rulesFailed: boolean
   /** 只读开关与两个节奏值:设备页的 home 是那台电脑的引擎,远程来源只拿到这份摘要(P1-K10b);本机拿到的整份结构上同样满足。 */
   specialCfg: SpecialAgentsSummary | null
   museStatus: MuseStatusInfo | null
@@ -64,7 +67,7 @@ interface AutomationState {
   setLeaveGuard(guard: (() => boolean) | null): void
   /** 保存/启停/删除后 bump,右栏 runs 与列表跟着重拉。 */
   refreshNonce: number
-  refresh(cfg: TanguDesktopConfig): Promise<void>
+  refresh(cfg: TanguDesktopConfig): Promise<MuseTriggerInfo[] | undefined>
   setSel(sel: AutomationSel | null): void
   openBuilder(editingId?: string, starter?: Starter): void
   /** 点首页一条 Muse 建议:打开它的草稿(不建规则、不启用)。 */
@@ -119,8 +122,37 @@ export function suggestionDraft(s: MuseAutomationSuggestion): MuseTriggerInfo {
   return { ...s.rule, id: '', desc: s.rule.desc || s.title, enabled: false, lastFiredAt: null, createdAt: '' } as MuseTriggerInfo
 }
 
+/** 连接和登录账号共同决定能否沿用上次读取的规则。仅在内存中比较。 */
+export function automationScope(cfg: TanguDesktopConfig, auth: AuthStatusInfo | null): string {
+  return JSON.stringify([connectionKey(cfg), auth?.cloudUrl, auth?.accountId ?? auth?.username, auth?.loggedIn])
+}
+
+let scope: string | undefined
+let readSeq = 0
+let appliedSeq = 0
+
+// 轮询和单条打开都能更新列表。换账号、保存或更新的请求已经返回后，丢弃迟到的结果。
+function beginRuleRead(owner: string): () => boolean {
+  const seq = ++readSeq
+  if (owner !== scope) {
+    const changed = scope !== undefined
+    scope = owner
+    if (changed) useAutomation.setState((s) => ({ triggers: [], loaded: false, rulesFailed: false, sel: s.sel?.kind === 'trigger' ? null : s.sel }))
+  }
+  const revision = useAutomation.getState().refreshNonce
+  const app = useApp.getState()
+  const initial = automationScope(app.cfg, app.authInfo)
+  return () => {
+    const { cfg, authInfo } = useApp.getState()
+    if (scope !== owner || seq < appliedSeq || useAutomation.getState().refreshNonce !== revision || automationScope(cfg, authInfo) !== initial) return false
+    appliedSeq = seq
+    return true
+  }
+}
+
 export const useAutomation = create<AutomationState>((set, get) => ({
   loaded: false,
+  rulesFailed: false,
   specialCfg: null,
   museStatus: null,
   triggers: [],
@@ -136,7 +168,7 @@ export const useAutomation = create<AutomationState>((set, get) => ({
   refreshNonce: 0,
 
   async refresh(cfg) {
-    const revision = get().refreshNonce
+    const current = beginRuleRead(automationScope(cfg, useApp.getState().authInfo))
     // 六源并发,单源失败不阻断其余(旧引擎无 automation/schedule 端点 → 该项保持旧值/空)。
     // 端点在但响应形状不对(旧引擎 / 桩)时回落旧值,别把 undefined 存进列表字段 —— 列表 .map 会让整个 Space 崩掉。
     const list = <T,>(v: T[] | undefined, prev: T[]): T[] => (Array.isArray(v) ? v : prev)
@@ -144,21 +176,22 @@ export const useAutomation = create<AutomationState>((set, get) => ({
     const [special, status, triggers, autoSessions, schedules, actionsCatalog, suggestions] = await Promise.all([
       getSpecialConfig(homeTarget()).then((r) => r.config).catch(() => get().specialCfg),
       getMuseStatus(homeTarget()).catch(() => get().museStatus),
-      getMuseTriggers(homeTarget()).then((v) => list(v, get().triggers)).catch(() => get().triggers),
+      getMuseTriggers(homeTarget()).catch(() => undefined),
       getAutomationSessions(homeTarget()).then((v) => list(v, get().autoSessions)).catch(() => get().autoSessions),
       getAgentSchedules(homeTarget()).then((v) => list(v, get().schedules)).catch(() => get().schedules),
       getAutomationActions(homeTarget()).then((v) => list(v, get().actionsCatalog)).catch(() => get().actionsCatalog),
       getMuseAutomationSuggestions(homeTarget()).then((v) => list(v, get().suggestions)).catch(() => get().suggestions),
     ])
-    // A poll started before a save must not erase the saved rule or its selection.
-    if (get().refreshNonce !== revision) return
+    if (!current()) return
     // 本次会话里刚 × 掉 / 存成规则的那条:引擎还没收到或轮询拿的是旧快照时别让它闪回来
     const fresh = suggestions.filter((s) => !settledSuggestions.has(s.id))
-    set({ specialCfg: special, museStatus: status, triggers, autoSessions, schedules, actionsCatalog, suggestions: fresh, loaded: true })
+    set({ specialCfg: special, museStatus: status, autoSessions, schedules, actionsCatalog, suggestions: fresh,
+      ...(Array.isArray(triggers) ? { triggers, loaded: true, rulesFailed: false } : { rulesFailed: true }) })
     // 选中的规则/日程被删了 → 清选中
     const sel = get().sel
-    if (sel?.kind === 'trigger' && !triggers.some((t) => t.id === sel.triggerId)) set({ sel: null })
+    if (sel?.kind === 'trigger' && Array.isArray(triggers) && !triggers.some((t) => t.id === sel.triggerId)) set({ sel: null })
     if (sel?.kind === 'schedule' && !schedules.some((s) => s.slug === sel.slug && s.entries.some((e) => e.id === sel.rowId))) set({ sel: null })
+    return Array.isArray(triggers) ? triggers : undefined
   },
 
   setSel(sel) {
@@ -204,10 +237,20 @@ export const useAutomation = create<AutomationState>((set, get) => ({
   async openRule(id) {
     if (get().builder && get().leaveGuard?.() === false) return
     const before = get().builder
-    const triggers = get().triggers.some((t) => t.id === id) ? get().triggers : await getMuseTriggers(homeTarget()).catch(() => [])
+    const { cfg, authInfo } = useApp.getState()
+    const owner = automationScope(cfg, authInfo)
+    let triggers = get().triggers
+    if (scope !== owner || get().rulesFailed || !triggers.some((t) => t.id === id)) {
+      const current = beginRuleRead(owner)
+      const rules = await getMuseTriggers(homeTarget()).catch(() => undefined)
+      if (!current()) return
+      if (!Array.isArray(rules)) { set({ rulesFailed: true }); return }
+      triggers = rules
+      set({ triggers, loaded: true, rulesFailed: false })
+    }
     // 等列表的这段时间用户开了别的画布并动了手:换掉之前再问一次它的离开闸,答「否」就不换
     if (get().builder !== before && get().builder && get().leaveGuard?.() === false) return
-    if (triggers.some((t) => t.id === id)) set({ triggers, builder: { editingId: id } })
+    if (triggers.some((t) => t.id === id)) set({ builder: { editingId: id } })
   },
   acceptSaved(trigger, fromSuggestion) {
     // 草稿来自 Muse 建议:存成了规则 → 那条记 used(写回 Muse 的 LOG),首页不再显示。失败不挡保存,下次轮询会再画出来。

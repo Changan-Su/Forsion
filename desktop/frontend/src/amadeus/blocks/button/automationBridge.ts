@@ -23,12 +23,12 @@ export interface AutomationRunResult {
 }
 
 export interface AutomationBridge {
-  /** 引用的规则是否还在(被删 / 笔记来自别的机器 → null)。 */
+  /** 成功查不到可用的手动规则时返回 null，读取失败抛错。 */
   getRule(triggerId: string): Promise<AutomationRuleInfo | null>
   /** 执行(origin=button;引擎侧只放行 cond=manual 且已启用的规则)。 */
   run(triggerId: string): Promise<AutomationRunResult>
-  /** 打开构建器新建/编辑一条 manual 规则;用户取消 → null。 */
-  editRule(triggerId?: string): Promise<AutomationRuleInfo | null>
+  /** 读取成功、打开构建器前调用 ready。返回 false 可取消迟到的请求。用户取消编辑时返回 null。 */
+  editRule(triggerId?: string, ready?: (rule: AutomationRuleInfo | null) => boolean): Promise<AutomationRuleInfo | null>
 }
 
 let bridge: AutomationBridge | null = null

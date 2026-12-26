@@ -720,6 +720,12 @@ router.delete('/agent/special/muse/triggers/:id', authMiddleware, async (req: Au
   }
 });
 
+async function readPreviousTrigger(id: string): Promise<MuseTrigger | undefined> {
+  const rules = await peekTriggers();
+  if (!rules) throw new Error('Automation rules file is unreadable');
+  return rules.find((rule) => rule.id === id);
+}
+
 // upsert 规则(桌面「自动化」构建器;校验与 manage_automation 工具共用)。HTTP 无 cwd → path 需绝对路径(~ 展开可用)。
 // tool_call 步骤只在这条 UI 通道放行(allowToolCall:保存即人工预批);agent 经工具只能建 notify/agent_run。
 // 插件种子规则(id `plugin:<插件id>:<key>`,宿主 ctx.automation.ensure 下发):**先读 id 再校验**——
@@ -746,7 +752,7 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
       bodyOrigin = po.value;
     }
     // 前置读无副作用(坏文件不改名搬走;是否新建、提交都在 upsertTrigger 的锁里对实际记录判)
-    const prev = id ? (await peekTriggers())?.find((x) => x.id === id) : undefined;
+    const prev = id ? await readPreviousTrigger(id) : undefined;
     if (bodyOrigin?.kind === 'market' && prev) {
       // 「换成新版」:启停沿用原规则(没写 enabled 就不当成「开」);库沿用原绑定,当前库不是它就拒,让用户切回去再换
       if (body.enabled === undefined) body.enabled = prev.enabled;
@@ -1038,7 +1044,7 @@ router.post('/agent/special/automation/plugin-templates/set-enabled', authMiddle
   try {
     if (body.enabled) {
       // 打开 = 让规则更活跃:和规则保存同一套闸(以 Agent 身份发消息的发件人、监听列预检),按现在存着的那份判
-      const prev = (await peekTriggers())?.find((x) => x.id === id);
+      const prev = await readPreviousTrigger(id);
       for (const a of prev?.actions ?? []) {
         if (a.type !== 'send_message') continue;
         const error = await automationSenderError(a);

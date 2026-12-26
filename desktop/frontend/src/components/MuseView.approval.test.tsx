@@ -3,7 +3,6 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { TanguDesktopConfig } from '../types'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const api = vi.hoisted(() => ({ list: vi.fn(), decide: vi.fn() }))
@@ -26,7 +25,7 @@ let host: HTMLDivElement
 let root: Root
 const show = async (...rows: unknown[]): Promise<void> => {
   api.list.mockResolvedValue(rows)
-  await act(async () => { root.render(<MuseView cfg={{} as TanguDesktopConfig} sessions={[]} onInjected={() => {}} />) })
+  await act(async () => { root.render(<MuseView cfg={useApp.getState().cfg} sessions={[]} onInjected={() => {}} />) })
   await vi.waitFor(() => { if (!at('[data-muse-approval]')) throw new Error('no approval yet') })
 }
 const at = (selector: string): HTMLElement | null => host.querySelector<HTMLElement>(selector)

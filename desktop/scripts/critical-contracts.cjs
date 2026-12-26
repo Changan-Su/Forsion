@@ -10,7 +10,7 @@ const suites = {
     'src/adapters/standalone/httpBrain.tts.test.ts', 'src/services/dbRowMerge.test.ts',
     'test/builtinPersonas.test.ts', 'test/agentAvatarFirstAccess.test.ts', 'test/cloudAgentStore.test.ts',
     'test/agentMail.test.ts', 'test/agentHealth.test.ts', 'src/agents/museUpgrade.test.ts',
-    'src/services/automationEdited.test.ts',
+    'src/services/automationEdited.test.ts', 'src/routes/museRuleRead.test.ts',
     // 商店自动化:导出不带私密值、只读严格列表、market 来源只落 w-、换新版保留停用;共用夹具能打开
     'src/plugins/marketAutomation.test.ts', 'src/routes/special.marketAutomation.test.ts', 'test/marketTemplateFixtures.test.ts',
     'src/services/agentLoop.delivery.test.ts', 'src/tools/documentRevisionDocx.test.ts', 'test/museScheduleDelivery.test.ts', 'src/plugins/lifecycle.test.ts',
@@ -90,7 +90,7 @@ const suites = {
     'frontend/src/stores/inboxPeek.test.ts',
     'frontend/src/views/inbox/approvalExplanation.test.ts',
     'frontend/src/views/inbox/ApprovalSummary.test.tsx',
-    'frontend/src/components/MuseView.approval.test.tsx',
+    'frontend/src/components/MuseView.approval.test.tsx', 'frontend/src/components/MuseRuleRead.test.tsx',
     // 全部对话停下就不查电脑操作的状态文件,别的对话还在跑就继续查;堆雪人没人看时停、卸载后不再起表
     'electron/miniAutoPanel.test.ts', 'frontend/src/views/chat2/attention.test.ts', 'frontend/src/views/chat2/XyraSnowman.test.tsx',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',

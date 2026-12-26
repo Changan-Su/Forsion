@@ -48,6 +48,7 @@ registerMessages({
   'btnblock.dialogTitle': { zh: '按钮', en: 'Button' },
   'btnblock.action': { zh: '动作：{desc}', en: 'Action: {desc}' },
   'btnblock.noRule': { zh: '（规则不存在）', en: '(rule not found)' },
+  'btnblock.readFailed': { zh: '无法读取自动化规则，请重试。', en: 'Could not read the automation rule. Please try again.' },
   'btnblock.editActions': { zh: '编辑动作', en: 'Edit actions' },
   'btnblock.fieldName': { zh: '名称', en: 'Name' },
   'btnblock.fieldIcon': { zh: '图标', en: 'Icon' },
@@ -73,31 +74,50 @@ export const ButtonBlock: React.FC<{
   const bridge = getAutomationBridge()
   const [cfgOpen, setCfgOpen] = useState(false)
   const [run, setRun] = useState<RunState>({ k: 'idle' })
-  const [rule, setRule] = useState<AutomationRuleInfo | null | 'loading'>('loading')
+  const [rule, setRule] = useState<AutomationRuleInfo | null | 'loading' | 'error'>('loading')
+  const [editing, setEditing] = useState(false)
+  const query = useRef(0)
   const alive = useRef(true)
-  useEffect(() => () => { alive.current = false }, [])
+  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
 
   // 引用的规则是否还在(被删 / 来自别人的笔记 → 明说,而不是点了没反应)。
   // 刻意不建反向索引:规则那头删除时不知道谁引用了它,运行时按 id 查一次就够。
   const reload = useCallback(() => {
+    const seq = ++query.current
     if (!bridge || !spec.triggerId) { setRule(null); return }
     setRule('loading')
     bridge.getRule(spec.triggerId)
-      .then((r) => { if (alive.current) setRule(r) })
-      .catch(() => { if (alive.current) setRule(null) })
+      .then((r) => { if (alive.current && seq === query.current) setRule(r) })
+      .catch(() => { if (alive.current && seq === query.current) setRule('error') })
   }, [bridge, spec.triggerId])
   useEffect(reload, [reload])
 
   const unconfigured = !spec.triggerId
-  const missing = !unconfigured && rule !== 'loading' && rule === null
-  const off = rule !== 'loading' && rule !== null && !rule.enabled
+  const missing = !!bridge && !unconfigured && rule === null
+  const failed = rule === 'error'
+  const off = typeof rule === 'object' && rule !== null && !rule.enabled
 
   /** 开构建器(新建或改动作链);落地后回写 triggerId + 缺省名。 */
   const openBuilder = async (): Promise<void> => {
-    if (!bridge) return
+    if (!bridge || editing) return
     const wasBlank = !spec.triggerId
-    const r = await bridge.editRule(spec.triggerId)
-    if (!r || !alive.current) return
+    const seq = ++query.current
+    setEditing(true)
+    let r: AutomationRuleInfo | null
+    try {
+      r = await bridge.editRule(spec.triggerId, (current) => {
+        if (!alive.current || query.current !== seq) return false
+        if (!wasBlank) setRule(current)
+        setCfgOpen(false)
+        return true
+      })
+    } catch {
+      if (alive.current && seq === query.current) setRule('error')
+      return
+    } finally {
+      if (alive.current) setEditing(false)
+    }
+    if (!r || !alive.current || seq !== query.current) return
     onChange({ ...spec, triggerId: r.id, label: spec.label.trim() || r.desc })
     setRun({ k: 'idle' })
     reload()
@@ -127,6 +147,7 @@ export const ButtonBlock: React.FC<{
   const onClick = (): void => {
     if (!bridge) return
     if (unconfigured) { if (!readOnly) void openBuilder(); return }
+    if (failed) { reload(); return }
     if (missing || off || run.k === 'running') return
     if (spec.confirm && run.k !== 'confirm') { setRun({ k: 'confirm' }); return }
     void fire()
@@ -136,6 +157,7 @@ export const ButtonBlock: React.FC<{
   // (`t` 的身份随 locale 变,见 i18n.tsx 的 Provider value useMemo)。
   const status = useMemo(() => {
     if (!bridge) return { cls: 'warn', text: t('btnblock.noBridge') }
+    if (failed) return { cls: 'warn', text: t('btnblock.readFailed') }
     if (missing) return { cls: 'warn', text: t('btnblock.missing') }
     if (off) return { cls: 'warn', text: t('btnblock.disabled') }
     if (run.k === 'error') return { cls: 'warn', text: run.msg }
@@ -143,7 +165,7 @@ export const ButtonBlock: React.FC<{
       return { cls: 'ok', text: run.agentStarted ? t('btnblock.doneAgent', { n: run.steps }) : t('btnblock.done', { n: run.steps }) }
     }
     return null
-  }, [bridge, missing, off, run, t])
+  }, [bridge, failed, missing, off, run, t])
 
   return (
     <div className="amx-btnblock">
@@ -173,10 +195,11 @@ export const ButtonBlock: React.FC<{
           // key 钉在 triggerId 上:刚建完规则回弹时,确保表单用的是回写后的新 spec(缺省名=规则描述)
           key={spec.triggerId ?? 'new'}
           spec={spec}
-          ruleDesc={rule && rule !== 'loading' ? rule.desc : null}
+          ruleDesc={!bridge ? t('btnblock.noBridge') : failed ? t('btnblock.readFailed') : rule === 'loading' ? t('common.loading') : rule?.desc ?? t('btnblock.noRule')}
+          editing={editing}
           onChange={onChange}
-          onEditActions={() => { setCfgOpen(false); void openBuilder() }}
-          onClose={() => setCfgOpen(false)}
+          onEditActions={() => void openBuilder()}
+          onClose={() => { if (editing) reload(); setCfgOpen(false) }}
         />
       )}
     </div>
@@ -186,11 +209,12 @@ export const ButtonBlock: React.FC<{
 /** 外观配置(名称/图标/确认文案)+ 一个跳去构建器改动作链的入口。 */
 const ButtonConfig: React.FC<{
   spec: ButtonSpec
-  ruleDesc: string | null
+  ruleDesc: string
+  editing: boolean
   onChange(next: ButtonSpec): void
   onEditActions(): void
   onClose(): void
-}> = ({ spec, ruleDesc, onChange, onEditActions, onClose }) => {
+}> = ({ spec, ruleDesc, editing, onChange, onEditActions, onClose }) => {
   const { t } = useI18n()
   const [label, setLabel] = useState(spec.label)
   const [icon, setIcon] = useState(spec.icon || '')
@@ -210,8 +234,8 @@ const ButtonConfig: React.FC<{
         </div>
       }>
         <div className="dialog-msg">
-          {t('btnblock.action', { desc: ruleDesc || t('btnblock.noRule') })}
-          <button className="btn ghost sm" style={{ marginLeft: 8 }} onClick={onEditActions}>{t('btnblock.editActions')}</button>
+          {t('btnblock.action', { desc: ruleDesc })}
+          <button className="btn ghost sm" style={{ marginLeft: 8 }} disabled={editing} onClick={onEditActions}>{t('btnblock.editActions')}</button>
         </div>
         <div className="amx-btnblock-fields">
           <label>{t('btnblock.fieldName')}<input className="dialog-input" value={label} maxLength={60} placeholder={t('btnblock.namePlaceholder')} onChange={(e) => setLabel(e.target.value)} /></label>

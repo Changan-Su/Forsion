@@ -14,7 +14,7 @@ import { validZone, wallError, wallInstants, wallMinute, uniqueInstant } from '.
  * 该文件不进云同步(agentFileSync 白名单不含它)、不影响 agent 名册缓存(dirStamp 只看 config/SOUL)。
  * 「当…」的校验 / 求值 / 摘要 / 下次时刻都查 triggerRegistry;老七种注册在本文件末尾,新源在 triggerSources.ts。
  */
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import { AUTOMATION_MESSAGE_LIMIT, AUTOMATION_MESSAGE_PROMPT_LIMIT, type SendMessageAction } from '../contracts/automationMessage.js';
 import { randomUUID, createHash } from 'node:crypto';
 import path, { join } from 'node:path';
@@ -395,12 +395,7 @@ export const triggersFile = (): string => join(agentsDir(), MUSE_AGENT_SLUG, 'tr
  * 留底失败也会抛出规则读取错误，调用方不能按空列表继续。
  */
 export async function loadTriggers(): Promise<MuseTrigger[]> {
-  try {
-    return await loadTriggersStrict({ keepBadCopy: true });
-  } catch (error) {
-    console.warn('[muse] Cannot read triggers.json. Automation rule state is unknown.');
-    throw error;
-  }
+  return loadTriggersStrict({ keepBadCopy: true });
 }
 
 // 只核对落盘类型。插件可能尚未加载，不能按当前注册的触发源筛掉规则。
@@ -423,28 +418,38 @@ async function keepBadTriggerCopy(file: string, raw: Buffer): Promise<void> {
     const existing = await fs.lstat(dest).catch((error) => {
       if (error.code !== 'ENOENT') throw error;
     });
-    if (existing) {
-      if (existing.isFile() && existing.size === raw.length && (await fs.readFile(dest)).equals(raw)) return;
-      continue;
+    if (!existing) {
+      const tmp = join(path.dirname(file), `.triggers.json.tmp-${randomUUID()}`);
+      const handle = await fs.open(tmp, 'wx', 0o600);
+      try {
+        await fs.writeFile(handle, raw).finally(() => handle.close());
+        // 只发布完整副本。并发读取时不能覆盖另一个进程已经留下的文件。
+        await fs.link(tmp, dest);
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      } finally {
+        await fs.unlink(tmp);
+      }
     }
-    const tmp = join(path.dirname(file), `.triggers.json.tmp-${randomUUID()}`);
-    const handle = await fs.open(tmp, 'wx', 0o600);
+    // 检查后或发布冲突时，路径可能已被替换成管道或软链接。只信打开的同一个句柄。
+    if (existing && (!existing.isFile() || existing.size !== raw.length)) continue;
+    if (!constants.O_NONBLOCK || !constants.O_NOFOLLOW) continue;
+    const copy = await fs.open(dest, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW).catch(() => null);
+    if (!copy) continue;
     try {
-      await fs.writeFile(handle, raw).finally(() => handle.close());
-      // 只发布完整副本。并发读取时不能覆盖另一个进程已经留下的文件。
-      await fs.link(tmp, dest);
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if ((await fs.readFile(dest)).equals(raw)) return;
+      const stat = await copy.stat();
+      if (stat.isFile() && stat.size === raw.length && (await copy.readFile()).equals(raw)) return;
     } finally {
-      await fs.unlink(tmp);
+      await copy.close();
     }
   }
   throw new Error('Automation rule backup contents differ');
 }
 
-/** 缺文件返回空列表，读盘错误原样抛出。解码、解析或校验失败一律抛错，只有单账号的 keepBadCopy 会尝试留底。 */
+const unreadableWarning = '[muse] Cannot read triggers.json. Automation rule state is unknown.';
+
+/** 缺文件返回空列表，其他失败记录警告并抛错。读盘错误原样抛出，只有单账号的 keepBadCopy 会尝试留底。 */
 export async function loadTriggersStrict({ keepBadCopy = false } = {}): Promise<MuseTrigger[]> {
   const file = triggersFile();
   let raw: Buffer;
@@ -452,6 +457,7 @@ export async function loadTriggersStrict({ keepBadCopy = false } = {}): Promise<
     raw = await fs.readFile(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    console.warn(unreadableWarning);
     throw error;
   }
   let arr: unknown;
@@ -461,6 +467,7 @@ export async function loadTriggersStrict({ keepBadCopy = false } = {}): Promise<
     // 原生解析错误可能带有规则正文，不能交给日志或接口。
   }
   if (Array.isArray(arr) && arr.every(isStoredTrigger)) return arr;
+  console.warn(unreadableWarning);
   if (keepBadCopy) {
     if (isMultiAccount()) throw new Error('Invalid rule storage');
     try {
