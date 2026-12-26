@@ -219,9 +219,13 @@ function run(project, args) {
 for (const [project, files] of Object.entries(suites)) {
   for (const file of files) if (!fs.existsSync(path.join(root, project, file))) throw new Error(`Missing required contract: ${project}/${file}`);
   if (process.argv.includes('--list')) console.log(project, files);
-  else run(project, ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=2', ...files]);
 }
-if (!process.argv.includes('--list')) {
+if (process.argv[2] === '--list-files') {
+  const project = process.argv[3];
+  if (!Object.hasOwn(suites, project)) throw new Error(`Unknown contract suite: ${project}`);
+  const paths = suites[project].map(file => path.resolve(root, project, file));
+  for (const file of new Set(paths)) console.log(file);
+} else if (!process.argv.includes('--list')) {
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs',
     'scripts/find-release-candidate.test.cjs', 'scripts/detach-dmg.test.cjs', 'scripts/start-release-candidate.test.cjs']);
   run('desktop', ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs']);

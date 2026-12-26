@@ -10,12 +10,13 @@
 //   --files            only count test files whose path matches <regex> (default: every file in the report)
 //   --min              require at least <n> passed tests among those files (default 1)
 //   --no-skip          fail if any test in those files was skipped / todo
-//   --expect-files     newline-separated list of test files (paths relative to the package, `../` allowed): every one
-//                      must be in the report with ≥1 passed test, unless it matches --allow-skip-file
+//   --expect-files     newline-separated test paths (absolute for exact matches, or package-relative with `../` allowed).
+//                      Every file must appear in the report. Only --allow-skip-file can waive the ≥1 passed test requirement.
 //   --allow-skip-file  files (regex) that may run with every test skipped, e.g. an opt-in real-machine check
 //   --test             require a passed test in a file matching <file-regex> whose title or full name is exactly
 //                      <exact test title> (repeatable; pins a platform-gated case so a neighbour can't stand in for it)
 import { readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 
 const args = process.argv.slice(2);
 const reportPath = args.shift();
@@ -85,9 +86,10 @@ let expected = [];
 if (expectList !== null) {
   expected = readOrDie(expectList, 'expected file list').split('\n').map((l) => norm(l.trim())).filter(Boolean);
   if (!expected.length) fails.push(`expected file list ${expectList} is empty`);
+  const byPath = new Map(results.map((r) => [r.path, r]));
   for (const want of expected) {
     const tail = '/' + want.replace(/^(\.\.\/)+/, '').replace(/^\.\//, '');
-    const hit = results.find((r) => r.path.endsWith(tail));
+    const hit = isAbsolute(want) ? byPath.get(want) : results.find((r) => r.path.endsWith(tail));
     if (!hit) { fails.push(`expected file not in the report (filter matched nothing / not included): ${want}`); continue; }
     const ok = tests(hit).filter((t) => t.status === 'passed').length;
     if (ok === 0 && !(allowSkip && allowSkip.test(hit.path))) {

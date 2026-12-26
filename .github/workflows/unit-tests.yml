@@ -58,6 +58,13 @@ jobs:
           node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine dist tests' --files '\.dist\.test\.' --min 1 --no-skip \
             --expect-files "$RUNNER_TEMP/dist-tests.txt"
 
+      # gitCopy 需要可用的沙箱，安装 bubblewrap 后另跑。全量报告仍须包含这个文件。
+      - name: Engine contracts in the full test report
+        run: |
+          node ../desktop/scripts/critical-contracts.cjs --list-files tangu-agent > "$RUNNER_TEMP/contracts.txt"
+          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'engine contracts' \
+            --expect-files "$RUNNER_TEMP/contracts.txt" --allow-skip-file '/tangu-agent/src/workspace/gitCopy\.test\.ts$'
+
       # 工作间命令行的反例在 Linux 上要有 bwrap 才会真跑;放在全量之后装,不改变上面那轮的环境。
       # WORKSPACE_SANDBOX_REQUIRED:沙箱起不来就红,不许静默跳过。
       - name: Workspace sandbox (real bubblewrap)
@@ -102,7 +109,13 @@ jobs:
         run: npm ci --no-audit --no-fund
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
-      - run: npm test
+      - run: npm test -- --reporter=default --reporter=json --outputFile.json=vitest-report.json
+      # humanHost 只在 HUMAN_HOST_E2E=1 时执行，全量报告仍须包含这个文件。
+      - name: Desktop contracts in the full test report
+        run: |
+          node scripts/critical-contracts.cjs --list-files desktop > "$RUNNER_TEMP/contracts.txt"
+          node ../scripts/assert-vitest-report.mjs vitest-report.json --label 'desktop contracts' \
+            --expect-files "$RUNNER_TEMP/contracts.txt" --allow-skip-file '/desktop/electron/humanHost\.e2e\.test\.ts$'
 
   # 只在 macOS 上才执行的用例(darwin 分支、Seatbelt 沙箱、菜单栏托盘等):上面两个 job 在 Ubuntu 上会把它们跳过。
   # 选法 = 测试文件里提到 darwin 的那些(自动挑,不维护手写名单)。跑完逐个核对:选中的每个文件都在报告里、至少一条通过
