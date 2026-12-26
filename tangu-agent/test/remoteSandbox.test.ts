@@ -34,6 +34,9 @@ vi.mock('../src/tools/fileWorkspace.js', async () => {
 // Every test starts Python and Node processes; a loaded machine needs far longer than the default 5 seconds.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
+// The local service runs the commands with bash and a Unix socket. A sandbox is always Linux, whatever this machine is.
+const suite = describe.skipIf(process.platform === 'win32');
+
 let dir: string;
 let fake: any;
 let settings: typeof import('../src/sandbox/remoteSettings.js');
@@ -85,7 +88,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await remote.closeAllRemoteSandboxes(); await fake.stop(); vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true }); });
 
-describe('choosing where code runs', () => {
+suite('choosing where code runs', () => {
   it('keeps Docker when nothing was ever set, also for a server that does not know the setting', () => {
     expect(backend.selectedKind()).toBe('docker');
     settings.awaitSandboxSettings({});
@@ -163,7 +166,7 @@ describe('choosing where code runs', () => {
   });
 });
 
-describe('running code', () => {
+suite('running code', () => {
   it('keeps variables between calls, carries files both ways and stores results the usual way', async () => {
     useRemote();
     cloud.files.set('in/数据.csv', 'a,b\n1,2\n');
@@ -335,7 +338,7 @@ describe('running code', () => {
   });
 });
 
-describe('isolation', () => {
+suite('isolation', () => {
   it('refuses a service that leaves the sandbox online, before any user file goes in', async () => {
     useRemote();
     cloud.files.set('private.txt', 'private');
@@ -417,7 +420,7 @@ describe('isolation', () => {
   });
 });
 
-describe('packages and custom tools', () => {
+suite('packages and custom tools', () => {
   const pip = async (command: string, box: any, root: string) => {
     expect(box.online).toBe(true);
     await mkdir(path.join(root, 'a/packages/demo_pkg'), { recursive: true });
@@ -486,7 +489,7 @@ describe('packages and custom tools', () => {
   });
 });
 
-describe('limits and leftovers', () => {
+suite('limits and leftovers', () => {
   it('creates with a lifetime, so a sandbox nobody removes ends by itself', async () => {
     useRemote({ execTimeoutSec: 20, idleSec: 30 });
     await python(key(), 'pass');
@@ -638,7 +641,7 @@ describe('limits and leftovers', () => {
   });
 });
 
-describe('time limits and aborts', () => {
+suite('time limits and aborts', () => {
   // Node drops the link between a signal and a response body when it collects the request object, so both used to be lost.
   it.each([['the time limit', 1_000, undefined], ['an abort', 30_000, 1_000]] as const)('%s ends a running command also after a garbage collection', async (_name, timeoutMs, abortAfter) => {
     const { E2bClient } = await import('../src/sandbox/e2bClient.js');
@@ -655,7 +658,7 @@ describe('time limits and aborts', () => {
   });
 });
 
-describe('trying a configuration', () => {
+suite('trying a configuration', () => {
   it('reports each step, the size and what the template lacks, and leaves nothing running', async () => {
     const r = await settings.testRemoteSandbox(config());
     expect(r.steps.map((s) => [s.step, s.ok])).toEqual([['create', true], ['command', true], ['files', true], ['network', true], ['control', true], ['remove', true]]);
@@ -701,7 +704,7 @@ describe('trying a configuration', () => {
   });
 });
 
-it('uses a stable id for equal settings', () => {
+it.skipIf(process.platform === 'win32')('uses a stable id for equal settings', () => {
   useRemote();
   const id = backend.selectedBackend()!.id;
   useRemote();
