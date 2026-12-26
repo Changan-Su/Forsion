@@ -88,6 +88,8 @@ const suites = {
     'frontend/src/views/inbox/approvalExplanation.test.ts',
     'frontend/src/views/inbox/ApprovalSummary.test.tsx',
     'frontend/src/components/MuseView.approval.test.tsx',
+    // 全部对话停下就不查电脑操作的状态文件,别的对话还在跑就继续查;堆雪人没人看时停、卸载后不再起表
+    'electron/miniAutoPanel.test.ts', 'frontend/src/views/chat2/attention.test.ts', 'frontend/src/views/chat2/XyraSnowman.test.tsx',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',
     'shared/startupAppearance.test.ts', 'frontend/src/changelog.test.ts',
     'frontend/src/windowsType.test.ts', 'frontend/src/windowsMotion.test.ts',
