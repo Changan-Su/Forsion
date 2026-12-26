@@ -87,6 +87,7 @@ const suites = {
     'frontend/src/views/activity/badge.test.ts',
     'frontend/src/views/activity/references.test.ts',
     'frontend/src/stores/activitySource.test.ts',
+    'frontend/src/stores/icsCalendarStore.windows.test.ts', 'frontend/src/amadeus/plugins/pluginCalendar.test.ts',
     'frontend/src/views/activity/readAll.test.ts',
     // Muse 卡收件箱条目:动态小窗按 id 停在那封信,打不开如实退回整页
     'frontend/src/stores/inboxPeek.test.ts',

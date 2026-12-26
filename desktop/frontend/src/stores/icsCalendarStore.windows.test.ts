@@ -193,6 +193,209 @@ describe('读不出来 / 写不进去', () => {
   })
 })
 
+describe('导入和刷新未保存', () => {
+  const blockWrite = (key: string) => {
+    const write = localStorage.setItem.bind(localStorage)
+    return vi.spyOn(localStorage, 'setItem').mockImplementation((k, value) => {
+      if (k === key) throw new DOMException('full', 'QuotaExceededError')
+      write(k, value)
+    })
+  }
+
+  it.each([CACHE, KEY])('导入时 %s 写入失败，返回未保存并提示一次，后续写入仍能补存', async (key) => {
+    const main = await openWindow()
+    const { useNotifications } = await import('./notificationStore')
+    const { setLocaleGlobal } = await import('../i18n')
+    setLocaleGlobal('zh')
+    const blocked = blockWrite(key)
+    expect(main.getState().importText('Other', '<html></html>')).toBeNull()
+    const result = main.getState().importText('Work', cal('Meet'))!
+    expect(result.saved).toBe(false)
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(main.getState().events[result.id][0].summary).toBe('Meet')
+    expect(useNotifications.getState().items).toMatchObject([{ level: 'error', count: 1, text: expect.stringContaining('未能保存导入的日历「Work」') }])
+
+    blocked.mockRestore()
+    expect(main.getState().importText('Notes', cal('Read'))!.saved).toBe(true)
+    expect(useNotifications.getState().items).toHaveLength(0)
+    expect(diskEvents(result.id)).toEqual(['Meet'])
+    expect(JSON.parse(localStorage.getItem(KEY)!)[0]).toEqual({ id: result.id, name: 'Work', url: '' })
+  })
+
+  it('两份数据都没写进去，只补存事件时仍提示，订阅也补存后才撤下', async () => {
+    const main = await openWindow()
+    const { useNotifications } = await import('./notificationStore')
+    const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+    const { id, saved } = main.getState().importText('Work', cal('Meet'))!
+    blocked.mockRestore()
+    expect(saved).toBe(false)
+    expect(useNotifications.getState().items).toMatchObject([{ count: 1 }])
+    const report = vi.fn()
+    expect(main.getState().replaceText(id, cal('Read'), report)).toBe(true)
+    expect(report.mock.calls).toEqual([[false]])
+    expect(diskEvents(id)).toEqual(['Read'])
+    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(useNotifications.getState().items).toHaveLength(1)
+    main.getState().rename(id, 'Notes')
+    expect(diskNames()).toEqual(['Notes'])
+    expect(useNotifications.getState().items).toEqual([])
+  })
+
+  it('刷新时缓存写不进去，保留旧缓存和窗口内的新事件，提示不带订阅地址', async () => {
+    const url = 'https://calendar.example/feed'
+    localStorage.setItem(KEY, JSON.stringify([{ id: 'r', name: url, url }]))
+    localStorage.setItem(CACHE, JSON.stringify({ r: [{ summary: 'Old' }] }))
+    const main = await openWindow()
+    const { useNotifications } = await import('./notificationStore')
+    const { setLocaleGlobal } = await import('../i18n')
+    setLocaleGlobal('en')
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: cal('New') }) }
+    const blocked = blockWrite(CACHE)
+    expect(await main.getState().refresh('r')).toBe(false)
+    expect(main.getState().loading.r).toBe(false)
+    expect(main.getState().errors.r).toBeUndefined()
+    expect(main.getState().events.r[0].summary).toBe('New')
+    expect(diskEvents('r')).toEqual(['Old'])
+    const notices = useNotifications.getState().items
+    expect(notices).toMatchObject([{ level: 'error', sticky: true, text: expect.stringContaining('Couldn’t save the latest updates') }])
+    expect(notices[0].text).toContain('calendar.example')
+    expect(notices[0].text).not.toContain('/feed')
+
+    blocked.mockRestore()
+    expect(await main.getState().refresh('r')).toBe(true)
+    expect(diskEvents('r')).toEqual(['New'])
+    expect(useNotifications.getState().items).toHaveLength(0)
+  })
+
+  it('自动刷新时事件已保存，订阅名写入失败也要提示', async () => {
+    const url = 'https://calendar.example/feed'
+    localStorage.setItem(KEY, JSON.stringify([{ id: 'r', name: url, url }]))
+    const main = await openWindow()
+    const { useNotifications } = await import('./notificationStore')
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: cal('Meet', 'Work') }) }
+    const blocked = blockWrite(KEY)
+    await main.getState().refreshAll()
+    expect(diskEvents('r')).toEqual(['Meet'])
+    expect(diskNames()).toEqual([url])
+    expect(names(main)).toEqual(['Work'])
+    expect(useNotifications.getState().items).toMatchObject([{ level: 'error', text: expect.stringContaining('Work') }])
+    expect(await main.getState().refresh('r')).toBe(false)
+    blocked.mockRestore()
+    expect(await main.getState().refresh('r')).toBe(true)
+    expect(diskNames()).toEqual(['Work'])
+    expect(useNotifications.getState().items).toEqual([])
+  })
+
+  it('订阅名没变，读取订阅表失败不写回，也不把已保存的事件报成失败', async () => {
+    localStorage.setItem(KEY, JSON.stringify([{ id: 'r', name: 'Work', url: 'https://calendar.example/feed' }]))
+    const main = await openWindow()
+    const { useNotifications } = await import('./notificationStore')
+    const read = localStorage.getItem.bind(localStorage)
+    vi.spyOn(localStorage, 'getItem').mockImplementation((key) => {
+      if (key === KEY) throw new Error('denied')
+      return read(key)
+    })
+    const write = vi.spyOn(localStorage, 'setItem')
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: cal('Meet', 'Other') }) }
+    expect(await main.getState().refresh('r')).toBe(true)
+    expect(write).not.toHaveBeenCalledWith(KEY, expect.anything())
+    expect(diskEvents('r')).toEqual(['Meet'])
+    expect(useNotifications.getState().items).toEqual([])
+  })
+
+  it('补写别的日历失败，只保留那本日历的提示', async () => {
+    localStorage.setItem(KEY, JSON.stringify([{ id: 'r', name: 'Work', url: 'https://calendar.example/feed' }]))
+    const main = await openWindow()
+    const { useNotifications } = await import('./notificationStore')
+    const blocked = blockWrite(KEY)
+    const other = main.getState().importText('Notes', cal('Read'))!
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: cal('Meet') }) }
+    expect(await main.getState().refresh('r')).toBe(true)
+    expect(await main.getState().refresh('r')).toBe(true)
+    expect(diskNames()).toEqual(['Work'])
+    expect(diskEvents('r')).toEqual(['Meet'])
+    expect(useNotifications.getState().items).toMatchObject([{ text: expect.stringContaining('Notes') }])
+    blocked.mockRestore()
+    expect(await main.getState().refresh('r')).toBe(true)
+    expect(diskNames()).toEqual(['Work', 'Notes'])
+    expect(diskEvents(other.id)).toEqual(['Read'])
+    expect(useNotifications.getState().items).toEqual([])
+  })
+
+  it('日历名仍是原地址时，刷新无需保存订阅表', async () => {
+    const url = 'https://calendar.example/feed'
+    localStorage.setItem(KEY, JSON.stringify([{ id: 'r', name: url, url }]))
+    const main = await openWindow()
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: cal('Meet', url) }) }
+    const write = blockWrite(KEY)
+    expect(await main.getState().refresh('r')).toBe(true)
+    expect(write).not.toHaveBeenCalledWith(KEY, expect.anything())
+    expect(diskEvents('r')).toEqual(['Meet'])
+  })
+
+  it('本窗口新增的订阅仍未保存，刷新即使没有改名也不能报成功', async () => {
+    const main = await openWindow()
+    const { useNotifications } = await import('./notificationStore')
+    const blocked = blockWrite(KEY)
+    const { id } = main.getState().add('https://calendar.example/feed')
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: cal('Meet') }) }
+    expect(await main.getState().refresh(id)).toBe(false)
+    expect(diskEvents(id)).toEqual(['Meet'])
+    expect(localStorage.getItem(KEY)).toBeNull()
+    expect(useNotifications.getState().items).toMatchObject([{ text: expect.stringContaining('calendar.example') }])
+    blocked.mockRestore()
+    expect(await main.getState().refresh(id)).toBe(true)
+    expect(JSON.parse(localStorage.getItem(KEY)!)[0].id).toBe(id)
+    expect(useNotifications.getState().items).toEqual([])
+  })
+
+  it('成功刷新只撤下本日历排队的错误，保留其余通知', async () => {
+    localStorage.setItem(KEY, JSON.stringify([{ id: 'r', name: 'Work', url: 'https://calendar.example/feed' }]))
+    const main = await openWindow()
+    const { useNotifications } = await import('./notificationStore')
+    for (let i = 0; i < 4; i++) useNotifications.getState().notify({ text: String(i), sticky: true })
+    const others = useNotifications.getState().items
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: cal('Meet') }) }
+    const blocked = blockWrite(CACHE)
+    expect(await main.getState().refresh('r')).toBe(false)
+    expect(useNotifications.getState().queue).toMatchObject([{ text: expect.stringContaining('Work') }])
+    blocked.mockRestore()
+    expect(await main.getState().refresh('r')).toBe(true)
+    expect(useNotifications.getState().queue).toEqual([])
+    expect(useNotifications.getState().items).toEqual(others)
+  })
+
+  it.each(['zh', 'en'] as const)('长日历名不会挤掉刷新未保存和关窗风险提示（%s）', async (locale) => {
+    const url = 'https://calendar.example/feed'
+    localStorage.setItem(KEY, JSON.stringify([{ id: 'r', name: url, url }]))
+    const main = await openWindow()
+    const { useNotifications } = await import('./notificationStore')
+    const { setLocaleGlobal } = await import('../i18n')
+    setLocaleGlobal(locale)
+    const name = 'Work'.repeat(130)
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: cal('Meet', name) }) }
+    blockWrite(CACHE)
+    await main.getState().refresh('r')
+    const message = useNotifications.getState().items[0]?.text
+    expect(message).toMatch(locale === 'zh' ? /^本次刷新未保存.*Work.*关闭此窗口/ : /^Couldn’t save the latest updates.*Work.*close this window/)
+    expect(message.length).toBeLessThan(200)
+    expect(diskNames()).toEqual([name])
+  })
+
+  it('日历名是订阅地址的另一种写法时，通知只显示主机名', async () => {
+    const url = 'webcal://calendar.example/feed?key=sample'
+    localStorage.setItem(KEY, JSON.stringify([{ id: 'r', name: url, url }]))
+    const main = await openWindow()
+    const { useNotifications } = await import('./notificationStore')
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: cal('Meet', url.replace('webcal:', 'https:')) }) }
+    blockWrite(CACHE)
+    await main.getState().refresh('r')
+    const message = useNotifications.getState().items[0]?.text
+    expect(message).toContain('calendar.example')
+    expect(message).not.toMatch(/https:|webcal:|feed|sample/)
+  })
+})
+
 describe('replaceText', () => {
   it('只换内容;有订阅地址的、不在的、不像日历的一律不动', async () => {
     const main = await openWindow()
