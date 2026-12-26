@@ -23,7 +23,7 @@
     "agent-skills"
   ],
   "scripts": {
-    "build": "node node_modules/@typescript/native/bin/tsc && node scripts/copy-release-version.mjs",
+    "build": "node -e \"fs.rmSync('dist/bundle',{recursive:true,force:true})\" && node node_modules/@typescript/native/bin/tsc && node scripts/copy-release-version.mjs",
     "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit && node scripts/sync-plugin-api.mjs --check && node scripts/sync-command-catalog.mjs --check && node scripts/sync-db-shared.mjs --check",
     "sync:plugin-api": "node scripts/sync-plugin-api.mjs",
     "sync:db-shared": "node scripts/sync-db-shared.mjs",
@@ -42,6 +42,7 @@
     "check:dsh": "node scripts/dsh-engine.check.mjs",
     "check:engine-resume": "node scripts/engine-resume.check.mjs",
     "smoke:tuiqueue": "bash scripts/tui-queue.smoke.sh",
+    "build:bundle": "node scripts/bundle-engine.mjs",
     "pack:engine": "node scripts/pack-engine.mjs",
     "e2e:overlay": "node scripts/engine-overlay.e2e.mjs",
     "smoke:tooldefs": "node scripts/tool-definition-validation.smoke.mjs",
@@ -99,6 +100,7 @@
     "@types/uuid": "^9.0.7",
     "@types/ws": "^8.18.1",
     "@typescript/native": "npm:typescript@^7.1.2",
+    "esbuild": "^0.27.7",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vitest": "^3.2.4"
   }

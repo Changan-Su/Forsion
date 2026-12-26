@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -239,6 +239,23 @@ describe('cleanEngineOverlays', () => {
     expect(readdirSync(engineRoot).sort()).toEqual(['2.1.2', '2.1.4', 'bad.json'])
     expect(JSON.parse(readFileSync(path.join(engineRoot, 'bad.json'), 'utf8'))).toEqual({ '2.1.9': 'still newer than bundled' })
     expect(logs.join('\n')).toContain('清掉 2.1.5')
+  })
+
+  it('compile cache: keeps the installed version and the kept updates, removes the rest', async () => {
+    await run(registry('2.1.1', tgz(signedPackage('2.1.1'))))
+    const installed = JSON.parse(readFileSync(path.join(bundledRoot, 'package.json'), 'utf8')).version as string
+    for (const v of [installed, '2.1.1', '1.9.0']) write(path.join(engineRoot, 'compile-cache', v), { x: 'bytecode' })
+    await cleanEngineOverlays(engineRoot, bundledRoot, api, DESKTOP)
+    expect(readdirSync(path.join(engineRoot, 'compile-cache')).sort()).toEqual([installed, '2.1.1'].sort())
+  })
+
+  it('compile cache: a link in its place is not followed', async () => {
+    const elsewhere = path.join(path.dirname(engineRoot), 'elsewhere')
+    write(path.join(elsewhere, '1.9.0'), { x: 'not ours' })
+    mkdirSync(engineRoot, { recursive: true })
+    symlinkSync(elsewhere, path.join(engineRoot, 'compile-cache'), 'junction')
+    await cleanEngineOverlays(engineRoot, bundledRoot, api, DESKTOP)
+    expect(readdirSync(elsewhere)).toEqual(['1.9.0'])
   })
 
   it('记成坏版本的那份不占「留两份」的名额,直接删', async () => {
