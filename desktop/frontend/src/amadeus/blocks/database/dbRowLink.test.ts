@@ -242,10 +242,39 @@ describe('关联表多值 / 反向引用 / 盖章', () => {
       { id: 'o3', cells: { rel: 'p2' } },
     ]
     const parts = partsDb()
-    parts.rows = [{ id: 'p1', cells: { n: 'Zulu', ord: 'o1' } }, { id: 'p2', cells: { n: 'Alpha', ord: 'o2' } }]
+    parts.rows = [
+      { id: 'p1', cells: { n: 'Zulu', ord: 'o1' } },
+      { id: 'p2', cells: { n: 'Alpha', ord: 'o2' } },
+      { id: 'p3', cells: { n: 'Zulu2', ord: 'o3' } },
+    ]
     await mount(db, parts)
     await act(async () => { host().querySelector<HTMLElement>('[data-fold] .amx-db-treecaret')!.click() })
     expect(dataRows().map((r) => r.dataset.row).filter(Boolean)).toEqual(['o3', 'o2', 'o1'])
+  })
+
+  it.each([
+    { scenario: '数字互异', ranks: [2, 3, 1], order: ['o3', 'o1', 'o2'], ids: 0, titles: 0 },
+    { scenario: '两个数字相等', ranks: [2, 2, 1], order: ['o3', 'o2', 'o1'], ids: 3, titles: 2 },
+    { scenario: '两个数字为空', ranks: [null, null, 1], order: ['o1', 'o2', 'o3'], ids: 0, titles: 0 },
+    { scenario: '文本按中文排序规则相等', ranks: ['é', 'e\u0301', ''], order: ['o3', 'o2', 'o1'], ids: 3, titles: 2 },
+  ])('首列$scenario 时只读取排序用到的关联标题', async ({ ranks, order, ids, titles }) => {
+    const db = ordersDb([{
+      id: 'v', name: 'Work', type: 'table', hidden: ['rel'],
+      sorts: [{ colId: 'rank', dir: 'asc' }, { colId: 'rel', dir: 'asc' }],
+    }])
+    const type = typeof ranks[0] === 'string' ? 'text' : 'number'
+    db.columns = [...db.columns.slice(0, 2), { id: 'rank', name: 'Rank', type }]
+    db.rows = ranks.map((rank, i) => ({ id: 'o' + (i + 1), cells: { rank, rel: 'p' + (i + 1) } }))
+    const parts = partsDb()
+    const reads = { ids: 0, titles: 0 }
+    parts.rows = ['Zulu', 'Alpha', 'Middle'].map((title, i) => ({
+      get id() { reads.ids++; return `p${i + 1}` },
+      cells: { get n() { reads.titles++; return title } },
+    }))
+    const meta = Object.fromEntries(db.rows.map((row) => [row.id, { rel: { text: row.id } }]))
+    await mount(db, parts, undefined, meta)
+    expect(dataRows().map((r) => r.dataset.row)).toEqual(order)
+    expect(reads).toEqual({ ids, titles })
   })
 
   it.each([32, 64])('关联排序只读一遍目标行 ID，每个单选格只取一次标题（%i 行）', async (size) => {

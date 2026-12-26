@@ -1382,19 +1382,57 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       const hit = byId.get(id)
       return hit ? linkLabel(target, hit, titleCol) : id
     }
+    const tiedGroups = (rows: DbRow[], keys: Map<DbRow, string | number>): DbRow[][] => {
+      const byKey = new Map<string, DbRow[]>()
+      let hasText = false
+      for (const row of rows) {
+        const key = keys.get(row)!
+        if (typeof key === 'string') hasText = true
+        const label = String(key)
+        const group = byKey.get(label)
+        if (group) group.push(row)
+        else byKey.set(label, [row])
+      }
+      // applySorts 遇到文本时按中文排序规则比较，编码不同的字符串也可能相等。
+      if (hasText) {
+        const labels = [...byKey.keys()].sort((a, b) => a.localeCompare(b, 'zh'))
+        let first = labels[0]
+        for (const label of labels.slice(1)) {
+          if (first.localeCompare(label, 'zh') !== 0) { first = label; continue }
+          const group = byKey.get(first)!
+          for (const row of byKey.get(label)!) group.push(row)
+          byKey.delete(label)
+        }
+      }
+      // 两个空数字相减得到 NaN，applySorts 在这一列停止比较。
+      return [...byKey.values()].filter((group) => group.length > 1 &&
+        group.some((row) => typeof keys.get(row) === 'string' || Number.isFinite(keys.get(row))))
+    }
     const sortRows = (batch: DbRow[]): DbRow[] => {
       if (!linkCols.size || batch.length < 2) return applySorts(batch, sorts, keyOf)
-      const linkKeys = new Map<string, Map<DbRow, string>>()
-      for (const col of linkCols.values()) {
-        const target = targetOf(col)?.db
-        const keys = new Map<DbRow, string>()
-        for (const row of batch) {
-          const ids = rowLinkIds(row.cells[col.id])
-          keys.set(row, ids.map((id) => sortLabel(target, id, col.titleCol)).join(', '))
+      const sortKeys = new Map<string, Map<DbRow, string | number>>()
+      let groups = [batch]
+      let remaining = linkCols.size
+      for (const { colId } of sorts) {
+        if (sortKeys.has(colId)) continue
+        const col = linkCols.get(colId)
+        const target = col && targetOf(col)?.db
+        const keys = new Map<DbRow, string | number>()
+        for (const group of groups) {
+          for (const row of group) {
+            keys.set(row, col
+              ? rowLinkIds(row.cells[colId]).map((id) => sortLabel(target, id, col.titleCol)).join(', ')
+              : keyOf(row, colId))
+          }
         }
-        linkKeys.set(col.id, keys)
+        sortKeys.set(colId, keys)
+        if (col) remaining--
+        if (!remaining) break
+
+        groups = groups.flatMap((group) => tiedGroups(group, keys))
+        if (!groups.length) break
       }
-      return applySorts(batch, sorts, (row, id) => linkKeys.get(id)?.get(row) ?? keyOf(row, id))
+      return applySorts(batch, sorts, (row, id) => sortKeys.get(id)?.get(row) ?? keyOf(row, id))
     }
     if (!foldRule) return sortRows(filtered)
     // 行折叠:排序作用在**折叠单元**上(汇总行的值:数字 = 求和、日期 = 最晚),成员在单元内部按同一排序 ——
