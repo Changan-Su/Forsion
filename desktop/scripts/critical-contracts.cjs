@@ -69,6 +69,7 @@ const suites = {
     // Menu snapshots, clipboard integrity and plugin dismissal order.
     '../lcl/engine/objectMenu.test.ts', '../lcl/engine/objects.test.ts', '../lcl/engine/nativeSheetMenu.test.ts',
     'frontend/src/fileMenuTarget.test.ts', 'frontend/src/objects/note.test.ts', 'frontend/src/views/chat2/businessMenu.test.ts',
+    'frontend/src/amadeus/components/videoEmbed.test.ts',
     // 从其他 AI 导入 MCP:读不出原有配置就不写,原有的 server 一个不丢
     'electron/discovery/importer.test.ts',
     // 插件的剪贴板:排除名单拿不准就不给,等待中的请求作废后什么也不留下
