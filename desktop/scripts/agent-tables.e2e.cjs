@@ -9,6 +9,7 @@
  *   B  26 rows: the approval card shows three, the rest unfolds, rows that lose something are counted; reject changes nothing
  *   C  someone types in the open table while the agent adds 50 rows: both survive on disk
  *   R  after a reload the cards are still there, an undone one still reads as undone
+ *   N  a new chat in the Tangu space, without a note attached, draws the chart too
  *   T  the table card: a chart when asked for one; tabs never write; "open table" stops on the unsaved conditions, a cell typed there is
  *      saved and the views in the file stay; put on the dashboard, in the cards and on Home it is drawn there
  * What the model says is scripted; whether a real model gets there is `live:harness --only tables`.
@@ -341,6 +342,16 @@ async function main() {
     await shot('r-reloaded')
 
     check('R the table cards are back too', await until(async () => (await win.locator('.t2-chat-view:visible .t2-asst [data-dbcard="ok"]').count()) >= 2, 15_000), await win.locator('[data-dbcard]').evaluateAll((els) => els.map((e) => e.dataset.dbcard)))
+    // an ordinary chat in the Tangu space, no note attached: the engine tells the model the chart is on screen, so it has to be
+    await enterSpace(win, 'tangu'); await win.waitForTimeout(1500)
+    await win.locator('[data-act="new-chat"]:visible').first().click(); await win.waitForTimeout(800)
+    const plain = win.locator('.t2-chat-view:visible').first()
+    const box = plain.locator('.t2c-ta').first()
+    await until(() => box.isEnabled(), 20_000)
+    await box.click(); await box.fill(`E2E-CHART ${EN ? 'Chart December by day.' : '十二月每天花了多少，画个图。'}`); await box.press('Enter')
+    const own = plain.locator('.t2-asst [data-dbcard="ok"]')
+    check('N a new chat in the Tangu space draws the chart', await until(async () => (await own.count()) === 1 && (await own.locator('.dash-line-axis span').count()) > 1, 30_000), await plain.innerText().then((x) => x.slice(0, 300)))
+    await win.waitForTimeout(500); await shot('n-tangu')
     check('no renderer errors', !errors.length, errors)
   } catch (e) {
     check(`stopped: ${String(e.message).split('\n')[0]}`, false)
