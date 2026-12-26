@@ -4025,7 +4025,7 @@ try {
     writeFileSync(join(OUT, 'offer-ui.log'), ui.stdout + ui.stderr);
     const path = join(OUT, 'offer-ui.json');
     const checks = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
-    return { ok: checks.length === 7 && checks.every((c) => c.ok), detail: checks.map((c) => `${c.ok ? '✓' : '✗'}${c.name}`).join('; ') || ui.stderr.slice(0, 400), output: ui.stdout + ui.stderr };
+    return { ok: checks.length === 9 && checks.every((c) => c.ok), detail: checks.map((c) => `${c.ok ? '✓' : '✗'}${c.name}`).join('; ') || ui.stderr.slice(0, 400), output: ui.stdout + ui.stderr };
   });
 
   await scenario('storepicksui', 'storepicksui 商店「为你推荐」、推荐设置、日常说法搜索和 Muse 的卡在真窗口里', async () => {
