@@ -118,7 +118,7 @@ async function main() {
   const app = await electron.launch({ args: [`--user-data-dir=${userData}`, `--lang=${EN ? 'en-US' : 'zh-CN'}`, ROOT], cwd: ROOT, env, timeout: 60_000 })
   let win
   const shot = async (name) => { await win.mouse.move(2, 2); await win.waitForTimeout(300); await win.screenshot({ path: path.join(SHOTS, `${name}${EN ? '-en' : ''}.png`) }); console.log(`SHOT ${path.join(SHOTS, name)}`) }
-  const dataFiles = () => { const out = {}; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (e.name !== 'userdata-dev' && e.name !== 'node_modules') walk(p) } else if (e.name === 'data.db' && /widgets/.test(p)) out[path.basename(path.dirname(p))] = p } }; walk(home); return out }
+  const dataFiles = () => { const out = {}; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (e.name !== 'userdata-dev' && e.name !== 'node_modules') walk(p) } else if (e.name === 'data.db' && /WidgetData/.test(p)) out[path.basename(path.dirname(p))] = p } }; walk(home); return out }
   const dataOf = (name) => fs.readFileSync(Object.entries(dataFiles()).find(([d]) => d.includes(ids[name]))?.[1] ?? '/none', 'utf8')
   try {
     win = await app.firstWindow({ timeout: 60_000 })

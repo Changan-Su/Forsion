@@ -21,9 +21,8 @@ import { usePageStore } from '../amadeus/store/pageStore'
 import { openDbAt } from '../amadeusNav'
 import { registerMessages, useI18n } from '../i18n'
 import { WidgetTableError, widgetTable, type WidgetMovePlan, type WidgetOriginal } from '../services/widgetClient'
-import { tableCardTitle, tableUndoNote } from '../views/chat2/TableChangeCards'
-import { TableRowsView } from '../views/chat2/TableRowsView'
-import type { CardTable } from './IntelligentUi'
+import type { CardTable } from '@tangu/ui/components/IntelligentUi'
+import { readTanguIntelligentUi } from '../amadeus/plugins/tanguSeam'
 import { panelToast } from './PanelNotice'
 import { ContextMenu, type CtxItem, type CtxMenu } from './RightPanel'
 import './WidgetTable.css'
@@ -42,7 +41,7 @@ registerMessages({
   'wtable.addFailed': { zh: '没有记上：「{name}」现在写不进去', en: "Not recorded: {name} can't be written right now" },
   'wtable.addUnknown': { zh: '不确定有没有记上，打开「{name}」看一眼再记', en: "Couldn't confirm the record was saved. Check {name} before adding it again" },
   'wtable.bar.gone': { zh: '「{name}」不在了，之前的记录都在那张表里', en: '{name} was deleted, along with the records in it' },
-  'wtable.bar.elsewhere': { zh: '「{name}」在智库「{vault}」里，打开那个智库就能看到', en: '{name} is in the {vault} vault. Open that vault to see it' },
+  'wtable.bar.elsewhere': { zh: '「{name}」在智库「{place}」里，打开那个智库就能看到', en: '{name} is in the {place} vault. Open that vault to see it' },
   'wtable.bar.elsewhereAny': { zh: '「{name}」在另一个智库里，打开那个智库就能看到', en: '{name} is in another vault. Open that vault to see it' },
   'wtable.bar.unread': { zh: '「{name}」现在读不到，可能还没同步过来', en: "{name} can't be read right now. It may not have synced yet" },
   'wtable.bar.column': { zh: '「{names}」这一列不在了', en: 'The {names} column is gone' },
@@ -54,7 +53,7 @@ registerMessages({
   'wtable.restore': { zh: '从回收站恢复', en: 'Restore from trash' },
   'wtable.restoreFailed': { zh: '没能恢复，请到回收站里看看', en: "Couldn't restore it. Look in the trash" },
   'wtable.another': { zh: '换一张表', en: 'Use another table' },
-  'wtable.openVault': { zh: '打开「{vault}」', en: 'Open {vault}' },
+  'wtable.openVault': { zh: '打开「{place}」', en: 'Open {place}' },
   'wtable.retry': { zh: '再读一次', en: 'Try again' },
   'wtable.pickColumn': { zh: '重新选一列', en: 'Choose a column' },
   'wtable.pickView': { zh: '换个视图', en: 'Choose a view' },
@@ -177,8 +176,8 @@ export function WidgetTable({ id, title, link, widget, used, slots, inChat, onVi
     bars.push(bar('gone', t('wtable.bar.gone', { name }), <>
       {trash && amadeus.restoreTrash && act('wtable.restore', t('wtable.restore'), () => void amadeus.restoreTrash!(trash).then(() => usePageStore.getState().refreshStructure()).then(src.retry, (e) => failed(e, 'wtable.restoreFailed')))}{other}</>))
   } else if (src.status === 'elsewhere') {
-    bars.push(bar('elsewhere', link.vaultName ? t('wtable.bar.elsewhere', { name, vault: link.vaultName }) : t('wtable.bar.elsewhereAny', { name }),
-      vault ? act('wtable.openVault', t('wtable.openVault', { vault: vault.name }), () => void usePageStore.getState().switchLocalVault(vault.root).catch(failed)) : other))
+    bars.push(bar('elsewhere', link.vaultName ? t('wtable.bar.elsewhere', { name, place: link.vaultName }) : t('wtable.bar.elsewhereAny', { name }),
+      vault ? act('wtable.openVault', t('wtable.openVault', { place: vault.name }), () => void usePageStore.getState().switchLocalVault(vault.root).catch(failed)) : other))
   } else if (src.status === 'unread') bars.push(bar('unread', t('wtable.bar.unread', { name }), act('wtable.retry', t('wtable.retry'), src.retry)))
   else if (db && rows) {
     const pick = act('wtable.pickColumn', t('wtable.pickColumn'), (el) => setPop({ kind: 'fields', ...under(el) }))
@@ -377,7 +376,7 @@ export function joinChanges(changes: readonly TableChange[]): TableRows & Pick<T
 }
 
 /** The same card as a change the agent made (views/chat2/TableChangeCards), with where the rows came from. */
-function MovedCard({ id, link, title, move, left, open }: { id: string; link: WidgetTableLink; title: string; move: NonNullable<WidgetOriginal['move']>; left: number; open?: () => void }): React.JSX.Element {
+function MovedCard({ id, link, title, move, left, open }: { id: string; link: WidgetTableLink; title: string; move: NonNullable<WidgetOriginal['move']>; left: number; open?: () => void }): React.JSX.Element | null {
   const { t } = useI18n()
   const spec = useMemo(() => joinChanges(move.changes), [move.changes])
   const [busy, setBusy] = useState(false)
@@ -388,16 +387,18 @@ function MovedCard({ id, link, title, move, left, open }: { id: string; link: Wi
       .then((r) => { if (!r.ok) setError(t(`tablecard.failed.${r.reason}`)) }, () => setError(t('tablecard.failed')))
       .finally(() => setBusy(false))
   }
+  const parts = readTanguIntelligentUi()?.tableChange
+  if (!parts) return null
   const from = left ? t('wtable.movedLeft', { title, n: left }) : t('wtable.moved', { title })
   const openButton = open && <button type="button" className="tcc-btn" data-table-open="" onClick={open}>{t('tablecard.open')}</button>
   return <div className="sketch-card plugin-tool-card tcc wtable-moved" data-widget-moved="" data-undone={move.undone ? '' : undefined}>
     <div className="tcc-head">
-      <Table2 size={14} className="tcc-ic" aria-hidden="true" /><span className="tcc-title">{tableCardTitle(spec, t)}</span>
+      <Table2 size={14} className="tcc-ic" aria-hidden="true" /><span className="tcc-title">{parts.title(spec, t)}</span>
       {move.undone ? <span className="tcc-state">{t('tablecard.undone')}</span>
         : <button type="button" className="tcc-btn" data-table-undo="" disabled={busy} onClick={undo}><Undo2 size={13} aria-hidden="true" />{t(busy ? 'tablecard.undoing' : 'tablecard.undo')}</button>}
     </div>
-    {move.undone ? <div className="tcc-note tcc-line"><span>{tableUndoNote(move.undone, t)}</span>{openButton}</div>
-      : <TableRowsView rows={spec} first={5} mode="record" foot={<>{from}{openButton}</>} />}
+    {move.undone ? <div className="tcc-note tcc-line"><span>{parts.undoNote(move.undone, t)}</span>{openButton}</div>
+      : <parts.Rows rows={spec} first={5} mode="record" foot={<>{from}{openButton}</>} />}
     {error && <div className="tcc-note" role="status">{error}</div>}
   </div>
 }

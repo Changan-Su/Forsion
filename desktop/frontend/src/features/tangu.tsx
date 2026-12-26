@@ -28,6 +28,8 @@ import { SessionTabIcon } from '../components/SessionIcon'
 import { chatEngineOf } from '../tangu/agentEngine'
 import { engineRailViewType, subscribeEngineHarness, setTanguChatOutline, setTanguChatViews, setTanguDrafts, setTanguInboxTasks, setTanguIntelligentUi, setTanguMuseStarters, setTanguNewChat, setTanguPrefs, setTanguShell, setTanguSidebarModes, type TanguHost, type TanguVideoCards } from '../amadeus/plugins/tanguSeam'
 import { IntelligentUi, NativeDocument } from '../components/IntelligentUi'
+import { tableCardTitle, tableUndoNote } from '../views/chat2/TableChangeCards'
+import { TableRowsView } from '../views/chat2/TableRowsView'
 import { inboxTasks } from '../views/chat2/inboxTasks'
 import { dismissStarter, refreshMuseStarters, useMuseStarters } from '../views/chat2/museStarterStore'
 import { fillStarter, openSource } from '../views/chat2/MuseStarters'
@@ -207,7 +209,7 @@ export function registerTanguViews(): void {
   setTanguInboxTasks(inboxTasks)
   setTanguPrefs({ chatAvatars: { get: isChatAvatarsOn, set: setChatAvatarsOn }, promptSuggest: { get: isPromptSuggestOn, set: setPromptSuggest } })
   setTanguNewChat({ Composer: NewChatComposer, send: sendFromNewChat, startCall: startNewChatCall, mount: mountNewChatComposer, blank: blankNewChat })
-  setTanguIntelligentUi({ IntelligentUi, NativeDocument }) // 卡片区 / 仪表盘 / 主页上的小组件经它画
+  setTanguIntelligentUi({ IntelligentUi, NativeDocument, tableChange: { title: tableCardTitle, undoNote: tableUndoNote, Rows: TableRowsView } }) // 卡片区 / 仪表盘 / 主页上的小组件经它画
   setTanguDrafts({
     fillBlank: (key, text, account) => {
       stopInboxDraftAccounts ??= watchInboxDraftAccounts(useApp)
