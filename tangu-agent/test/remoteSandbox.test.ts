@@ -235,9 +235,8 @@ suite('running code', () => {
     await until(() => fake.requests.some((r: any) => r.path === '/sandboxes'));
     stop.abort();
     await expect(running).rejects.toThrow();
-    await until(() => fake.ended.length === 1);
+    await until(() => fake.ended.length === 1 && remote.remoteSandboxStatus().active === 0);
     expect(fake.sandboxes.size).toBe(0);
-    expect(remote.remoteSandboxStatus().active).toBe(0);
   });
 
   it('a connection lost while code runs is an error, not a result, and the files that exist come back', async () => {
@@ -575,8 +574,7 @@ suite('limits and leftovers', () => {
       expect(fake.sandboxes.size).toBe(1);
       await vi.advanceTimersByTimeAsync(10_500);
     } finally { vi.useRealTimers(); }
-    await until(() => fake.sandboxes.size === 0);
-    expect(remote.remoteSandboxStatus().active).toBe(0);
+    await until(() => fake.sandboxes.size === 0 && remote.remoteSandboxStatus().active === 0);
     expect((await python(k, "print(open('a.txt').read())")).stdout).toBe('kept\n');
   });
 
