@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { kindOf, linesOf, measure, netLines } from './lib/structure.mjs'
-import { summary, validBaseline } from './structure-report.mjs'
+import { createBaseline, summary, validBaseline } from './structure-report.mjs'
 
 const files = entries => new Map(Object.entries(entries))
 const frontend = 'desktop/frontend/src/'
@@ -22,6 +22,7 @@ test('counts physical and code lines separately across comments, templates and r
   assert.deepEqual(linesOf('note.css', '/*\n */\n.note { color: red }\n'), { lines: 3, code: 1 })
   assert.deepEqual(linesOf('note.kt', '// note\n\nval n = 1'), { lines: 3, code: 1 })
   assert.deepEqual(linesOf('empty.js', ''), { lines: 0, code: 0 })
+  assert.deepEqual(linesOf('note.ts', 'const text = `a\n\nb`\n// note'), { lines: 4, code: 3 })
 })
 
 test('classifies scripts before tests and leaves declarations, archives and generated output out of totals', () => {
@@ -76,6 +77,47 @@ test('startup follows static runtime imports once, including CSS, eager globs, a
   })
 })
 
+test('HTML attribute spacing does not change the entry or its stylesheet', () => {
+  const result = measure(files({
+    'desktop/frontend/index.html': '<link href = "/src/style.css"><script src = "/src/start.ts"></script>',
+    [frontend + 'start.ts']: 'start()',
+    [frontend + 'style.css']: '.note {}',
+  }))
+  assert.deepEqual(result.startup.renderer, { files: 2, code: 2 })
+})
+
+test('glob exclusions apply to all positive patterns in the same call only', () => {
+  const result = measure(files({
+    'desktop/electron/main.ts': [
+      "import.meta.glob(['!./parts/b.ts', './parts/*.ts', './parts/b.*', '!./parts/c.ts'], { eager: true })",
+      "import.meta.glob('./parts/c.ts', { eager: true })",
+    ].join('\n'),
+    'desktop/electron/parts/a.ts': 'a()',
+    'desktop/electron/parts/b.ts': 'b()\nb()',
+    'desktop/electron/parts/c.ts': 'c()',
+  }))
+  assert.deepEqual(result.startup.main, { files: 3, code: 4 })
+})
+
+test('Vite aliases extend and override TypeScript paths without executing the config', () => {
+  const result = measure(files({
+    'desktop/tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["wrong/*"],"@shared/*":["shared/*"]}}}',
+    'desktop/frontend/vite.config.ts': `export default { resolve: { alias: [
+      { find: '@notes', replacement: fileURLToPath(new URL('./src/notes', import.meta.url)) }
+    ] } }`,
+    'desktop/electron.vite.config.ts': `const src = resolve(__dirname, 'frontend/src')
+      throw Error()
+      export default { renderer: { resolve: { alias: { '@': src, '@work': resolve(src, 'work') } } } }`,
+    'desktop/frontend/index.html': '<script src="/src/start.ts"></script>',
+    [frontend + 'start.ts']: "import '@/a'\nimport '@work/b'\nimport '@notes/c'\nimport '@shared/d'",
+    [frontend + 'a.ts']: 'a()',
+    [frontend + 'work/b.ts']: 'b()',
+    [frontend + 'notes/c.ts']: 'c()',
+    'desktop/shared/d.ts': 'd()',
+  }))
+  assert.deepEqual(result.startup.renderer, { files: 5, code: 8 })
+})
+
 test('mobile combines login and bootstrap dependencies and swaps out desktop hosts', () => {
   const result = measure(files({
     'mobile/index.html': '<script src="/src/boot.ts"></script>',
@@ -92,7 +134,7 @@ test('mobile combines login and bootstrap dependencies and swaps out desktop hos
   assert.deepEqual(result.startup.mobile, { files: 6, code: 9 })
 })
 
-test('maximal components stay within each layer and exclude lazy, type-only and test edges', () => {
+test('maximal components exclude lazy, type-only and test edges', () => {
   const result = measure(files({
     [frontend + 'a.ts']: "export * from './b'\nimport './c'\nimport('./later')\nimport './a.test'",
     [frontend + 'b.ts']: "import './a'\nimport { T } from './type'\nlet x: T",
@@ -104,6 +146,41 @@ test('maximal components stay within each layer and exclude lazy, type-only and 
     [engine + 'b.ts']: "import './a.js'",
   }))
   assert.deepEqual(result.cycles, { renderer: 3, engine: 2 })
+})
+
+test('components span directories and belong to the package with the most members', () => {
+  const result = measure(files({
+    [frontend + 'a.ts']: "import '../../shared/bridge'",
+    'desktop/shared/bridge.ts': "import '../frontend/src/b'",
+    [frontend + 'b.ts']: "import './a'",
+    [engine + 'a.ts']: "import '../../lcl/bridge'",
+    'lcl/bridge.ts': "import '../tangu-agent/src/b'",
+    [engine + 'b.ts']: "import './a'",
+    [frontend + 'c.ts']: "import '../../../lcl/one'",
+    'lcl/one.ts': "import './two'",
+    'lcl/two.ts': "import './three'",
+    'lcl/three.ts': "import '../desktop/frontend/src/c'",
+  }))
+  assert.deepEqual(result.cycles, { renderer: 3, engine: 3 })
+  const mainOnly = measure(files({
+    'desktop/electron/main.ts': "import './bridge'",
+    'desktop/electron/bridge.ts': "import './main'",
+  }))
+  assert.equal(mainOnly.cycles.renderer, 0)
+})
+
+test('declarations resolve as type targets without adding runtime dependencies or lines', () => {
+  const input = files({
+    'desktop/frontend/index.html': '<script src="/src/amadeus/a.ts"></script>',
+    [frontend + 'amadeus/a.ts']: "import type { T } from '../model'\nimport type { U } from '../types.js'\nimport '../model'",
+    [frontend + 'model.d.ts']: "import './later'\nexport type T = string",
+    [frontend + 'types.d.ts']: 'export type U = number',
+    [frontend + 'later.ts']: 'start()',
+  })
+  const result = measure(input)
+  assert.deepEqual(result.amadeus, { runtime: 0, typeOnly: 2 })
+  assert.deepEqual(result.startup.renderer, { files: 1, code: 3 })
+  assert.equal(netLines(new Map(), input).src.code, 4)
 })
 
 test('amadeus counts distinct file pairs, with runtime uses taking precedence over types', () => {
@@ -131,11 +208,13 @@ test('large product files include exactly 3000 physical lines and exclude test a
 
 test('summary reports signed changes, threshold crossings and unknown values without assuming zero', () => {
   const now = measure(files({ 'desktop/electron/main.ts': 'run()' }))
-  now.largeFiles = { 'new|note.ts': 3000, 'work.js': 3100 }
+  now.largeFiles = { 'new|note.ts': 3000, 'work.js': 3100, 'note##[warning]work.ts': 3000 }
   const base = { ...now, startup: { main: { files: 2, code: 0 } }, largeFiles: { 'gone.js': 3000, 'work.js': 3000 } }
   const body = summary(now, base, netLines(files({ 'a.ts': 'a' }), new Map()))
   assert.match(body, /Main process \| 1 \| -1 \| 1 \| \+1/)
   assert.match(body, /new%7Cnote.ts.*New/)
+  assert.doesNotMatch(body, /##\[/)
+  assert.match(body, /note.*warning.*work\.ts.*3000/)
   assert.match(body, /gone.js.*Off list/)
   assert.match(body, /work.js.*\+100/)
   assert.match(body, /Product \| -1 \| -1/)
@@ -147,9 +226,87 @@ test('summary reports signed changes, threshold crossings and unknown values wit
   assert.equal(validBaseline({ ...saved, cycles: {} }), false)
 })
 
-test('syntax errors and invalid path maps cannot become empty measurements', () => {
-  assert.throws(() => measure(files({ 'note.ts': 'const =' })), /Invalid source syntax/)
-  assert.throws(() => measure(files({ 'desktop/tsconfig.json': '{' })), /Invalid import paths/)
+test('unresolved local and aliased imports identify affected metrics without inventing zeroes', () => {
+  const now = measure(files({
+    'desktop/tsconfig.json': aliases,
+    'desktop/frontend/index.html': '<script src="/src/start.ts"></script>',
+    [frontend + 'start.ts']: "import '@/missing'",
+    [frontend + 'amadeus/a.ts']: "import type { Note } from '../unknown'",
+    'desktop/electron/main.ts': "import 'external'\nimport './data.json'",
+  }))
+  assert.equal(now.startup.renderer, null)
+  assert.deepEqual(now.startup.main, { files: 1, code: 2 })
+  const body = summary(now, null)
+  assert.match(body, /Renderer \| 未知 \/ Unknown \|/)
+  assert.match(body, /Total \| 未知 \/ Unknown \|/)
+  assert.match(body, /start\.ts.*Main window/)
+  assert.match(body, /amadeus\/a\.ts.*amadeus/)
+})
+
+test('bad syntax and invalid path maps preserve independent measurements and identify the failed file', () => {
+  for (const [file, text] of [
+    ['desktop/electron/main.ts', 'const ='], ['desktop/tsconfig.json', '{'],
+    ['desktop/scripts/fixtures/setup.generated.js', 'const ='],
+  ]) {
+    const input = files({ 'note.ts': 'note()\n'.repeat(3000), 'desktop/electron/main.ts': 'run()', [file]: text })
+    const now = measure(input)
+    const body = summary(now, null, netLines(new Map(), input))
+    assert.ok(body.includes(file))
+    assert.match(body, /note\.ts.*3000/)
+    assert.match(body, /Product \| \+3001 \| \+3001/)
+    if (file.includes('/scripts/')) assert.deepEqual(now.startup.main, { files: 1, code: 1 })
+    else {
+      assert.match(body, /Main process \| 未知 \/ Unknown \|/)
+      assert.match(body, /Renderer \| 未知 \/ Unknown \|/)
+      assert.equal(validBaseline(now), false)
+    }
+  }
+})
+
+test('baseline creation publishes complete files only and never replaces an existing file', () => {
+  const dir = mkdtempSync(join(process.cwd(), '.structure-test-'))
+  const file = join(dir, 'baseline.json')
+  const data = JSON.parse(readFileSync(new URL('./structure-baseline.json', import.meta.url)))
+  try {
+    assert.throws(() => createBaseline(file, { ...data, toJSON() {
+      assert.equal(readdirSync(dir).includes('baseline.json'), false)
+      throw Error('Interrupted')
+    } }), /Interrupted/)
+    assert.deepEqual(readdirSync(dir), [])
+    createBaseline(file, data)
+    assert.throws(() => createBaseline(file, { ...data, largeFiles: {} }), { code: 'EEXIST' })
+    assert.deepEqual(JSON.parse(readFileSync(file)), data)
+    assert.deepEqual(readdirSync(dir), ['baseline.json'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the command appends five sections and compares divergent commits at their merge base', () => {
+  const script = fileURLToPath(new URL('./structure-report.mjs', import.meta.url))
+  const dir = mkdtempSync(join(process.cwd(), '.structure-test-'))
+  const output = join(dir, 'summary.md')
+  try {
+    writeFileSync(output, 'Notes\n')
+    // The base branch alone added 53 script lines. A direct comparison would report -53.
+    const result = spawnSync(process.execPath, [script, '--base', 'f4dc504ac6c33963d502f77f4bb6561bbf59a009',
+      '--head', '03bb71566a219e02c9c6b792f69b688b20e448fc'], {
+      encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: output },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const body = readFileSync(output, 'utf8')
+    assert.match(body, /^Notes\n## .*Structure report/)
+    assert.equal(body.match(/^### /gm)?.length, 5)
+    assert.match(body, /Main window \| 1681 /)
+    assert.match(body, /Renderer \| 89 /)
+    assert.match(body, /Product files .*\(17\)/)
+    assert.match(body, /Total \| 450 /)
+    assert.match(body, /Product \| \+114 \| \+168/)
+    assert.match(body, /Tests \| \+142 \| \+151/)
+    assert.match(body, /Scripts \| 0 \| 0/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('the command exits successfully on an unreadable commit or an unwritable job summary', () => {
@@ -167,8 +324,7 @@ test('the command exits successfully on an unreadable commit or an unwritable jo
       else assert.match(result.stderr, /Summary unavailable/)
     }
   } finally {
-    unlinkSync(output)
-    rmdirSync(dir)
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 

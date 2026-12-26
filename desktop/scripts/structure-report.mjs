@@ -1,11 +1,12 @@
 // node desktop/scripts/structure-report.mjs --base <ref> [--head <ref>]
 // --write-baseline 只创建缺失的基线，普通运行只读 Git 提交和基线文件。
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, closeSync, linkSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const baselineFile = new URL('./structure-baseline.json', import.meta.url)
+const baselineFile = fileURLToPath(new URL('./structure-baseline.json', import.meta.url))
 const cwd = fileURLToPath(new URL('../..', import.meta.url))
 const git = (args, input) => execFileSync('git', args, { cwd, input, maxBuffer: 128 << 20, stdio: ['pipe', 'pipe', 'pipe'] })
 const commit = ref => git(['rev-parse', '--verify', '--end-of-options', ref + '^{commit}']).toString().trim()
@@ -60,7 +61,8 @@ const count = n => Number.isSafeInteger(n) && n >= 0
 const signed = n => n > 0 ? '+' + n : String(n)
 const delta = (n, base) => count(n) && count(base) ? signed(n - base) : unknown
 const format = n => count(n) ? String(n) : unknown
-const cell = file => '`' + file.replace(/[`|\x00-\x1f]/g, encodeURIComponent) + '`'
+// 日志行中间的 ##[ 也可能被 Runner 当成命令前缀。
+const cell = file => '`' + file.replace(/##\[|[`|\x00-\x1f]/g, encodeURIComponent) + '`'
 
 export function validBaseline(data) {
   return Object.keys(entries).every(key => count(data?.startup?.[key]?.files) && count(data?.startup?.[key]?.code))
@@ -68,6 +70,23 @@ export function validBaseline(data) {
     && count(data.amadeus?.runtime) && count(data.amadeus?.typeOnly)
     && data.largeFiles != null && typeof data.largeFiles === 'object' && !Array.isArray(data.largeFiles)
     && Object.values(data.largeFiles).every(n => count(n) && n >= 3000)
+}
+
+export function createBaseline(file, data) {
+  if (!validBaseline(data)) throw new Error('Incomplete baseline')
+  const temp = file + '.' + randomUUID() + '.tmp'
+  const fd = openSync(temp, 'wx')
+  try {
+    try {
+      writeFileSync(fd, JSON.stringify(data, null, 2) + '\n')
+    } finally {
+      closeSync(fd)
+    }
+    // 硬链接只发布完整文件，已有同名文件时会失败。
+    linkSync(temp, file)
+  } finally {
+    unlinkSync(temp)
+  }
 }
 
 export function summary(now, baseline, net) {
@@ -86,7 +105,7 @@ export function summary(now, baseline, net) {
   table('最大静态导入环 / Largest strongly connected component',
     ['范围 / Scope', '文件 / Files', '较基线 / Δ'],
     [['renderer', '渲染层 / Renderer'], ['engine', '引擎 / Engine']].map(([key, label]) =>
-      [label, now.cycles[key], delta(now.cycles[key], baseline?.cycles[key])]))
+      [label, format(now.cycles[key]), delta(now.cycles[key], baseline?.cycles[key])]))
 
   const large = now.largeFiles, old = baseline?.largeFiles
   const rows = Object.entries(large).sort((a, b) => b[1] - a[1]).map(([file, lines]) =>
@@ -101,15 +120,23 @@ export function summary(now, baseline, net) {
   const current = now.amadeus, base = baseline?.amadeus
   table('`amadeus/` 对上层目录的引用 / Imports from `amadeus/` to the rest of `frontend/src/`',
     ['引用 / Imports', '文件对 / File pairs', '较基线 / Δ'], [
-      ['运行时 / Runtime', current.runtime, delta(current.runtime, base?.runtime)],
-      ['纯类型 / Type only', current.typeOnly, delta(current.typeOnly, base?.typeOnly)],
-      ['合计 / Total', total(current), delta(total(current), total(base))],
+      ['运行时 / Runtime', format(current?.runtime), delta(current?.runtime, base?.runtime)],
+      ['纯类型 / Type only', format(current?.typeOnly), delta(current?.typeOnly, base?.typeOnly)],
+      ['合计 / Total', format(total(current)), delta(total(current), total(base))],
     ])
   table('PR 净增行（相对共同祖先） / Net change since the merge base',
     ['类别 / Category', '代码行 / Code lines', '物理行 / Physical lines'],
     [['src', '产品代码 / Product'], ['test', '测试 / Tests'], ['scripts', '台架脚本 / Scripts']].map(([key, label]) =>
       [label, net ? signed(net[key].code) : unknown, net ? signed(net[key].lines) : unknown]))
-  out.push('', '代码行去掉空行和纯注释行，启动量含 CSS。 / Code lines exclude blank and comment-only lines. Startup counts include CSS.')
+  if (now.issues?.length) {
+    const labels = { ...entries, cycles: '最大环 / Cycles', amadeus: '`amadeus/` 引用 / Imports',
+      graph: '启动量、最大环和上层引用 / Startup, cycles and imports' }
+    out.push('', '以下文件的依赖解析不完整，所列指标未知。 / Incomplete dependencies make these measurements unknown.', '')
+    for (const { file, keys } of now.issues) out.push('- ' + cell(file) + ' — ' + keys.map(key => labels[key]).join(', '))
+  }
+  out.push('', '启动量含 CSS。JS/TS 按非注释词元覆盖的行计数，跨行字符串内部的空行也可能计入，上限是全文件非空行数。'
+    + ' / Startup includes CSS. JS/TS counts lines spanned by non-comment tokens, including blank lines inside multiline strings, capped at the number of nonblank lines in the file.')
+  out.push('', '`scripts/` 下的测试文件归入台架脚本。 / Test files under `scripts/` count as scripts.')
   return out.join('\n') + '\n'
 }
 
@@ -132,10 +159,7 @@ async function run() {
   const current = tree(head, metrics.isInput)
   const files = contents(current)
   const now = metrics.measure(files)
-  if (values['write-baseline']) {
-    if (!validBaseline(now)) throw new Error('Incomplete baseline')
-    writeFileSync(baselineFile, JSON.stringify(now, null, 2) + '\n', { flag: 'wx' })
-  }
+  if (values['write-baseline']) createBaseline(baselineFile, now)
   let net
   if (values.base) {
     try {

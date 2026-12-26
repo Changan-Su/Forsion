@@ -3,7 +3,8 @@ import ts from 'typescript'
 
 const script = /\.(?:[jt]sx?|[mc]js)$/i
 const config = /^(desktop|mobile|web|tangu-agent)\/tsconfig\.json$/
-const excluded = /(^|\/)(node_modules|dist|out|coverage|__snapshots__|vendor)\/|^archived\/|\.min\.(js|css)$|\.d\.[mc]?ts$/
+const excluded = /(^|\/)(node_modules|dist|out|coverage|__snapshots__|vendor)\/|^archived\/|\.min\.(js|css)$/
+const declaration = /\.d\.[mc]?ts$/
 const extra = /\.(html|[mc]ts)$/
 const frontend = 'desktop/frontend/src/'
 const amadeus = frontend + 'amadeus/'
@@ -15,7 +16,7 @@ export function isInput(file) {
 }
 
 export function kindOf(file, text) {
-  if (!isInput(file) || config.test(file) || extra.test(file)) return null
+  if (!isInput(file) || config.test(file) || extra.test(file) || declaration.test(file)) return null
   if (/\.generated\.|(^|\/)generated\//.test(file) || text.split('\n').some(line => line.length > 5000)) return 'generated'
   if (/(^|\/)scripts\//.test(file)) return 'scripts'
   if (/\.(test|spec|check|probe|bench|e2e)\.|(^|\/)(__tests__|tests?|e2e|testing)\//.test(file)) return 'test'
@@ -102,13 +103,14 @@ function imports(file, text, product) {
   if (file.endsWith('.css')) {
     const clean = text.replace(/\/\*[\s\S]*?\*\//g, '')
     for (const [, spec] of clean.matchAll(/@import\s+(?:url\(\s*)?['"]?([^'")\s;]+)/g)) {
+      if (/^(?:\w+:|\/\/)/.test(spec)) continue
       add(/^[./@~]/.test(spec) ? spec : './' + spec)
     }
     return edges
   }
   if (file.endsWith('.html')) {
     const clean = text.replace(/<!--[\s\S]*?-->/g, '')
-    for (const [, spec] of clean.matchAll(/<(?:script\b[^>]*\bsrc|link\b[^>]*\bhref)=["']([^"'?#]+)/g)) {
+    for (const [, spec] of clean.matchAll(/<(?:script\b[^>]*\bsrc|link\b[^>]*\bhref)\s*=\s*["']([^"'?#]+)/gi)) {
       if (/\.(m?[jt]sx?|cjs|css)$/.test(spec) && !/^(?:\w+:|\/\/)/.test(spec)) add(/^[./]/.test(spec) ? spec : './' + spec)
     }
     for (const [, body] of clean.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
@@ -159,10 +161,7 @@ function imports(file, text, product) {
         const options = n.arguments[1]?.getText(source) ?? ''
         const eager = !/raw|url/.test(options) && (/eager\s*:\s*true/.test(options) || call.endsWith('Eager'))
         const patterns = arg && ts.isArrayLiteralExpression(arg) ? arg.elements : [arg]
-        for (const pattern of patterns) {
-          const spec = literal(pattern)
-          if (spec && !spec.startsWith('!')) edges.push({ spec, glob: true, kind: eager ? 'static' : 'lazy' })
-        }
+        edges.push({ glob: patterns.map(literal).filter(Boolean), kind: eager ? 'static' : 'lazy' })
       }
     }
     if (ts.isNewExpression(n) && n.expression.getText(source) === 'URL' && n.arguments?.[1]?.getText(source) === 'import.meta.url') {
@@ -190,21 +189,90 @@ function imports(file, text, product) {
   return edges
 }
 
-const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.css']
-const substitutions = { '.js': ['.ts', '.tsx', '.jsx'], '.jsx': ['.tsx'], '.mjs': ['.mts', '.ts'], '.cjs': ['.cts', '.ts'] }
+const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.css', '.d.ts', '.d.mts', '.d.cts']
+const substitutions = { '.js': ['.ts', '.tsx', '.jsx', '.d.ts'], '.jsx': ['.tsx'], '.mjs': ['.mts', '.ts', '.d.mts'], '.cjs': ['.cts', '.ts', '.d.cts'] }
+
+// 只读取路径表达式，不执行 PR 中的配置代码。
+function viteAliases(file, text, pkg) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest)
+  if (source.parseDiagnostics.length) throw new Error('Invalid Vite config')
+  const constants = new Map(), aliases = new Map()
+  const dir = '/' + path.dirname(file)
+  const root = '/' + pkg
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue
+    for (const item of statement.declarationList.declarations) {
+      if (ts.isIdentifier(item.name)) constants.set(item.name.text, item.initializer)
+    }
+  }
+  function value(expr, depth = 0) {
+    if (!expr || depth > 8) return null
+    const read = arg => value(arg, depth + 1)
+    if (ts.isStringLiteralLike(expr)) return expr.text
+    if (ts.isIdentifier(expr)) return expr.text === '__dirname' ? dir : read(constants.get(expr.text))
+    if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr)) return read(expr.expression)
+    if (ts.isBinaryExpression(expr) && [K.BarBarToken, K.QuestionQuestionToken].includes(expr.operatorToken.kind)) return read(expr.right)
+    if (ts.isNewExpression(expr) && expr.expression.getText(source) === 'URL') {
+      const part = read(expr.arguments?.[0])
+      return part === null ? null : path.resolve(dir, part)
+    }
+    if (ts.isCallExpression(expr)) {
+      const name = expr.expression.getText(source).split('.').at(-1)
+      if (name === 'fileURLToPath') return read(expr.arguments[0])
+      if (name === 'resolve' || name === 'join') {
+        const parts = expr.arguments.map(read)
+        if (!parts.includes(null)) return name === 'resolve' ? path.resolve(root, ...parts) : path.join(...parts)
+      }
+    }
+    return null
+  }
+  function add(key, expr) {
+    const target = value(expr)
+    if (key) aliases.set(key, target ? path.resolve(root, target).slice(1) : null)
+  }
+  function visit(node) {
+    if (ts.isPropertyAssignment(node) && node.name.text === 'alias') {
+      const init = node.initializer
+      if (ts.isObjectLiteralExpression(init)) {
+        for (const prop of init.properties) if (ts.isPropertyAssignment(prop)) add(prop.name.text, prop.initializer)
+      } else if (ts.isArrayLiteralExpression(init)) {
+        for (const item of init.elements) {
+          if (!ts.isObjectLiteralExpression(item)) continue
+          const field = key => item.properties.find(prop => prop.name?.text === key)?.initializer
+          add(value(field('find')), field('replacement'))
+        }
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return aliases
+}
 
 function resolver(files, graph) {
   const aliases = new Map()
-  for (const [file, text] of files) {
-    if (!config.test(file)) continue
-    const { config: parsed, error } = ts.parseConfigFileTextToJson(file, text)
-    if (error) throw new Error('Invalid import paths')
-    const { paths = {}, baseUrl = '.' } = parsed.compilerOptions ?? {}
-    const dir = path.dirname(file)
-    const entries = Object.entries(paths).map(([key, [target]]) => [
-      key.replace(/\/\*$/, ''), path.join(dir, baseUrl, target.replace(/\/?\*$/, '')),
-    ])
-    aliases.set(dir, entries.sort(([a], [b]) => b.length - a.length))
+  for (const pkg of ['desktop', 'mobile', 'web', 'tangu-agent']) {
+    const entries = new Map()
+    let file = pkg + '/tsconfig.json'
+    try {
+      if (files.has(file)) {
+        const { config: parsed, error } = ts.parseConfigFileTextToJson(file, files.get(file))
+        if (error) throw new Error('Invalid import paths')
+        const { paths = {}, baseUrl = '.' } = parsed.compilerOptions ?? {}
+        for (const [key, [target]] of Object.entries(paths)) {
+          entries.set(key.replace(/\/\*$/, ''), path.join(pkg, baseUrl, target.replace(/\/?\*$/, '')))
+        }
+      }
+      const configs = pkg === 'desktop' ? ['frontend/vite.config.ts', 'electron.vite.config.ts'] : ['vite.config.ts']
+      for (const name of configs) {
+        file = pkg + '/' + name
+        if (!files.has(file)) continue
+        for (const [key, target] of viteAliases(file, files.get(file), pkg)) entries.set(key, target)
+      }
+    } catch {
+      throw new Error('Invalid import paths', { cause: file })
+    }
+    aliases.set(pkg, [...entries].sort(([a], [b]) => b.length - a.length))
   }
   function probe(name) {
     if (graph.has(name)) return name
@@ -216,57 +284,88 @@ function resolver(files, graph) {
     for (const ext of extensions) if (graph.has(name + ext)) return name + ext
     for (const ext of extensions) if (graph.has(name + '/index' + ext)) return name + '/index' + ext
   }
-  return (from, edge) => {
+  function localPath(from, spec) {
     const pkg = from.split('/')[0]
-    const spec = edge.glob ? edge.spec : edge.spec.replace(/[?#].*$/, '')
-    let name
     if (spec.startsWith('/')) {
       const root = from.endsWith('.html') ? path.dirname(from) : pkg === 'desktop' ? 'desktop/frontend' : pkg
-      name = path.join(root, spec)
-    } else if (spec.startsWith('.')) {
-      name = path.join(path.dirname(from), spec)
-    } else {
-      const paths = aliases.get(pkg) ?? aliases.get('desktop') ?? []
-      const match = paths.find(([key]) => spec === key || spec.startsWith(key + '/'))
-      if (!match) return []
-      name = path.normalize(match[1] + spec.slice(match[0].length))
+      return path.join(root, spec)
     }
-    if (edge.glob) return [...graph.keys()].filter(file => path.matchesGlob(file, name))
-    const direct = probe(name)
-    return [direct || (name.includes('/dist/') ? probe(name.replace('/dist/', '/src/')) : undefined)]
+    if (spec.startsWith('.')) return path.join(path.dirname(from), spec)
+    const paths = aliases.get(pkg) ?? aliases.get('desktop')
+    const match = paths.find(([key]) => spec === key || spec.startsWith(key + '/'))
+    if (!match) return
+    return match[1] === null ? null : path.normalize(match[1] + spec.slice(match[0].length))
+  }
+  return (from, edge) => {
+    if (edge.glob) {
+      const include = [], exclude = []
+      for (const pattern of edge.glob) {
+        const name = localPath(from, pattern.replace(/^!/, ''))
+        if (name === null) return [null]
+        if (name) (pattern.startsWith('!') ? exclude : include).push(name)
+      }
+      return [...graph.keys()].filter(file => include.some(p => path.matchesGlob(file, p))
+        && !exclude.some(p => path.matchesGlob(file, p)))
+    }
+    const name = localPath(from, edge.spec.replace(/[?#].*$/, ''))
+    if (name === undefined) return []
+    if (name === null) return [null]
+    const target = probe(name) || (name.includes('/dist/') ? probe(name.replace('/dist/', '/src/')) : undefined)
+    if (target) return [target]
+    // 绝对路径也可指向公开资源。外部依赖和非源码资源不进图。
+    if (edge.spec.startsWith('/') || excluded.test(name) || (path.extname(name) && !isInput(name))) return []
+    return [null]
   }
 }
 
-function buildGraph(files) {
+function indexFiles(files) {
   const graph = new Map()
   const largeFiles = {}
   for (const [file, text] of files) {
     if (!isInput(file) || config.test(file)) continue
     const kind = kindOf(file, text)
     const product = kind === 'src' || kind === 'generated'
-    const { lines, code } = kind === 'src' || script.test(file) || file.endsWith('.css')
+    const { lines, code } = !declaration.test(file) && (kind === 'src' || script.test(file) || file.endsWith('.css'))
       ? linesOf(file, text) : { lines: 0, code: 0 }
     if (kind === 'src' && lines >= 3000) largeFiles[file] = lines
     if (script.test(file) || file.endsWith('.css') || extra.test(file)) {
       graph.set(file, { product, code, deps: new Set() })
     }
   }
+  return { graph, largeFiles }
+}
+
+function buildGraph(files, graph, issue) {
   const resolve = resolver(files, graph)
   const upward = { runtime: 0, typeOnly: 0 }
   for (const [file, node] of graph) {
+    if (declaration.test(file)) continue
     const parents = new Map()
-    for (const edge of imports(file, files.get(file), node.product)) {
-      for (const to of resolve(file, edge)) {
-        if (!to || to === file) continue
-        if (edge.kind === 'static' && !/\?.*\b(raw|url|worker|sharedworker)\b/.test(edge.spec)) node.deps.add(to)
-        if (node.product && file.startsWith(amadeus) && to.startsWith(frontend) && !to.startsWith(amadeus)) {
-          parents.set(to, parents.get(to) || edge.kind !== 'type')
+    const inAmadeus = node.product && file.startsWith(amadeus)
+    try {
+      for (const edge of imports(file, files.get(file), node.product)) {
+        const eager = edge.kind === 'static' && !/\?.*\b(raw|url|worker|sharedworker)\b/.test(edge.spec)
+        for (const to of resolve(file, edge)) {
+          if (!to) {
+            if (eager) node.incomplete = true
+            if (inAmadeus) issue(file, 'amadeus')
+            continue
+          }
+          if (to === file) continue
+          if (eager && !declaration.test(to)) node.deps.add(to)
+          if (inAmadeus && to.startsWith(frontend) && !to.startsWith(amadeus)) {
+            parents.set(to, parents.get(to) || (edge.kind !== 'type' && !declaration.test(to)))
+          }
         }
       }
+    } catch {
+      node.incomplete = true
+      if (inAmadeus) issue(file, 'amadeus')
     }
+    if (node.incomplete && node.product) issue(file, 'cycles')
     for (const runtime of parents.values()) upward[runtime ? 'runtime' : 'typeOnly']++
   }
-  return { graph, largeFiles, upward }
+  return upward
 }
 
 function mobileTarget(file) {
@@ -275,26 +374,30 @@ function mobileTarget(file) {
   return file
 }
 
-function startup(graph, roots, mobile = false) {
+function startup(graph, roots, key, issue) {
   const seen = new Set(roots)
-  let files = 0, code = 0
+  let files = 0, code = 0, incomplete = false
   for (const file of seen) {
     const node = graph.get(file)
     if (!node) return null
+    if (node.incomplete) {
+      issue(file, key)
+      incomplete = true
+    }
     if (!extra.test(file)) {
       files++
       code += node.code
     }
-    for (const target of node.deps) seen.add(mobile ? mobileTarget(target) : target)
+    for (const target of node.deps) seen.add(key === 'mobile' ? mobileTarget(target) : target)
   }
-  return files ? { files, code } : null
+  return files && !incomplete ? { files, code } : null
 }
 
 // 用显式栈遍历，依赖链增长不会耗尽 JS 调用栈。单文件不计作环。
-function largestCycle(graph, prefix) {
+function largestCycles(graph) {
   const index = new Map(), low = new Map(), active = new Set(), stack = []
-  const included = file => file.startsWith(prefix) && graph.get(file).product
-  let largest = 0
+  const included = file => graph.get(file).product
+  const largest = { renderer: 0, engine: 0 }
   function enter(file) {
     low.set(file, index.size)
     index.set(file, index.size)
@@ -318,32 +421,53 @@ function largestCycle(graph, prefix) {
       const parent = work.at(-1)?.file
       if (parent) low.set(parent, Math.min(low.get(parent), low.get(file)))
       if (low.get(file) !== index.get(file)) continue
-      let size = 0, member
+      const packages = new Map()
+      let size = 0, member, renderer = false, engine = false
       do {
         member = stack.pop()
         active.delete(member)
+        renderer ||= member.startsWith(frontend)
+        engine ||= member.startsWith('tangu-agent/src/')
+        const pkg = member.split('/')[0]
+        packages.set(pkg, (packages.get(pkg) ?? 0) + 1)
         size++
       } while (member !== file)
-      if (size > 1) largest = Math.max(largest, size)
+      if (size < 2) continue
+      const [owner] = [...packages].sort((a, b) => b[1] - a[1])[0]
+      if (renderer && owner === 'desktop') largest.renderer = Math.max(largest.renderer, size)
+      if (engine && owner === 'tangu-agent') largest.engine = Math.max(largest.engine, size)
     }
   }
   return largest
 }
 
 export function measure(files) {
-  const { graph, largeFiles, upward } = buildGraph(files)
-  const mobileEntry = name => graph.has(name + '.tsx') ? name + '.tsx' : name + '.ts'
-  return {
-    startup: {
-      renderer: startup(graph, ['desktop/frontend/index.html']),
-      main: startup(graph, ['desktop/electron/main.ts']),
-      engine: startup(graph, ['tangu-agent/src/standalone/main.ts']),
-      capsule: startup(graph, ['desktop/frontend/dictation.html']),
-      // 登录后的界面要跨过两次动态加载，三个起点的静态依赖只计一次。
-      mobile: startup(graph, ['mobile/index.html', mobileEntry('mobile/src/main'), mobileEntry('mobile/src/mobileEntry')], true),
-    },
-    cycles: { renderer: largestCycle(graph, frontend), engine: largestCycle(graph, 'tangu-agent/src/') },
-    largeFiles,
-    amadeus: upward,
+  const { graph, largeFiles } = indexFiles(files)
+  const now = { startup: {}, cycles: {}, largeFiles, amadeus: null }
+  const issues = new Map(), affected = new Set()
+  function issue(file, key) {
+    if (!issues.has(file)) issues.set(file, new Set())
+    issues.get(file).add(key)
+    affected.add(key)
   }
+  try {
+    const upward = buildGraph(files, graph, issue)
+    const mobileEntry = name => graph.has(name + '.tsx') ? name + '.tsx' : name + '.ts'
+    const roots = {
+      renderer: ['desktop/frontend/index.html'],
+      main: ['desktop/electron/main.ts'],
+      engine: ['tangu-agent/src/standalone/main.ts'],
+      capsule: ['desktop/frontend/dictation.html'],
+      // 登录后的界面要跨过两次动态加载，三个起点的静态依赖只计一次。
+      mobile: ['mobile/index.html', mobileEntry('mobile/src/main'), mobileEntry('mobile/src/mobileEntry')],
+    }
+    for (const [key, paths] of Object.entries(roots)) now.startup[key] = startup(graph, paths, key, issue)
+    if (!affected.has('cycles')) now.cycles = largestCycles(graph)
+    if (!affected.has('amadeus')) now.amadeus = upward
+  } catch (error) {
+    if (typeof error.cause !== 'string') throw error
+    issue(error.cause, 'graph')
+  }
+  if (issues.size) now.issues = [...issues].map(([file, keys]) => ({ file, keys: [...keys] }))
+  return now
 }
