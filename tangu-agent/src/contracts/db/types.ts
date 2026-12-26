@@ -38,10 +38,21 @@ export interface DbColumn {
   lookupKind?: 'links';
   /** type='autonumber':显示前缀(cell 仍存纯数字)。 */
   prefix?: string;
+  /** type='rowlink':目标行用哪一列当标题;缺 = 目标表首列。 */
+  titleCol?: string;
+  /** 选项值 → 显示名 / 颜色名(见 schema.ts)。 */
+  optionLabels?: Record<string, string>;
+  optionColors?: Record<string, string>;
+  /** 数字显示格式(只影响显示)。 */
+  precision?: number;
+  unitPrefix?: string;
+  unitSuffix?: string;
 }
 export interface DbRow {
   id: string;
   cells: Record<string, CellValue>;
+  /** 记录页正文。 */
+  body?: string;
 }
 export interface DbFile {
   version: number;

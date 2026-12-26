@@ -1,4 +1,6 @@
 import { standInOf, type StandInDomain } from './accessDomain.js';
+import { isTableWrite, tableApprovalText, tableCallBrief, tableGate } from '../tools/builtin/tables.js';
+import { TABLE_FREE_ROWS, type TableApproval } from '../contracts/tableChange.js';
 import { waitingOnUser } from './runAdmission.js';
 
 const passThrough = <T>(_runId: string, p: Promise<T>): Promise<T> => p;
@@ -655,6 +657,8 @@ interface ApprovalRequestOptions {
   approvalTurnIsCurrent?: () => boolean;
   /** 要执行的那件工具来自哪个拓展(审批卡写来路;只作展示)。 */
   addon?: ToolAddonAttribution;
+  /** 改多维表的调用:要动哪几行(contracts/tableChange.ts;桌面卡画成表)。 */
+  table?: TableApproval;
 }
 // 审批托盘客户端起的 run(POST /agent/runs 带 approval_tray,agentLoop 登记):桌面把待批卡攒在输入框上方、
 // 按 approvalId 各自兑现,不怕互相顶掉 → 同 run 的审批一起发出去,不再排队。TUI / 通道 / 其它入口照旧串行。
@@ -740,6 +744,7 @@ function requestApprovalNow(
       ...(localOnly ? { localOnly: true } : {}), // P1 · K3;旧客户端忽略
       ...(opts?.browser ? { browser: opts.browser } : {}), // 12-07 按网站放行;旧客户端忽略,照旧三个按钮
       ...(opts?.addon ? { addon: approvalAddonPayload(opts.addon) } : {}), // 工具来自拓展才带(卡上写来路);旧客户端忽略
+      ...(opts?.table ? { table: opts.table } : {}), // 改多维表:逐行列出;旧客户端忽略,照旧显示 preview
       toolCallId: call.id, // 客户端据此把审批挂回对应的工具卡(挂起的调用在卡上显示「等你批准」)
     });
     trackPrompt({ id: approvalId, kind: 'approval', runId, tool: call.function.name, localOnly, origin });
@@ -1149,6 +1154,11 @@ export interface GateCtx {
   addon?: ToolAddonAttribution;
 }
 
+/** 没人能当面点头时,改多维表的调用为什么没做(给模型看;它据此在回答里写明)。 */
+const tableRefusal = (why: string, overLimit: boolean): string =>
+  `Not run: ${overLimit ? `changing more than ${TABLE_FREE_ROWS} rows in one reply` : 'deleting rows'} needs the user to confirm it on the computer where this conversation runs. `
+  + `${why}. Tell the user what was not done and that they can ask for it again there.`;
+
 /** 审批卡上「用户自己的浏览器」那一栏(approval_request 的 browser 字段;旧客户端忽略)。 */
 export interface BrowserApprovalInfo {
   /** 动作此刻会落在的网站(origin);说不准就没有。 */
@@ -1301,12 +1311,17 @@ export async function gateToolCall(
   // 每次都问(capabilities.approval:'always'):花掉用户账号里的东西这类动作。不看执行形态(云端 / sandbox 会话照样过闸 ——
   // 网页与手机的 run 全是非 host)、不看档位(云端的空档、完全通行都问),下面的 custom allow / hook allow / 总允许一律不放行。
   // 必须是发起对话的人当场点头:没人能答的 run(自动化 / Muse 排队与代批)和远程污点 run(按 D1 远端能批自己的卡)直接拒。
-  const alwaysAsk = declaredApproval(name, ctx.profile) === 'always';
+  // 多维表:一条回复里加 / 改累计超过 TABLE_FREE_ROWS 行,从那一次起和删行同一档(contracts/tableChange.ts)。
+  const tableCall = ctx.execMode === 'host' && isTableWrite(name) ? await tableGate(name, parseCallArgs(call), { sessionId: ctx.sessionId, runId }) : null;
+  if (tableCall && 'error' in tableCall) return { action: 'reject', rejectReason: tableCall.error, invalidArgs: true };
+  const alwaysAsk = declaredApproval(name, ctx.profile) === 'always' || !!tableCall?.overLimit;
   if (alwaysAsk && (ctx.unattended || ctx.approvalDeferral)) {
-    return { action: 'reject', rejectReason: 'This action needs the user to confirm it in the conversation, so it cannot run unattended.' };
+    return { action: 'reject', rejectReason: tableCall ? tableRefusal('This run has nobody who can confirm it', tableCall.overLimit)
+      : 'This action needs the user to confirm it in the conversation, so it cannot run unattended.' };
   }
   if (alwaysAsk && remote) {
-    return { action: 'reject', rejectReason: 'This action needs the user to confirm it on the device where this conversation runs; it is not available from a remote session.' };
+    return { action: 'reject', rejectReason: tableCall ? tableRefusal('This is a remote session', tableCall.overLimit)
+      : 'This action needs the user to confirm it on the device where this conversation runs; it is not available from a remote session.' };
   }
   if (nonHost && !name.startsWith('mcp__') && !nonHostControl && !alwaysAsk) return { action: 'approve' };
 
@@ -1418,12 +1433,22 @@ export async function gateToolCall(
     }
   }
 
+  // 多维表的卡列出要动的行:先对着表现在的样子试算一遍。参数不对、行已经没了、表读不出来 → 直接回模型,不拿一张空卡问用户。
+  // 没人当场看卡的 run(排队 / 代批)不读表:表里的字可能是别人写的,不交给代批的模型。
+  let table: TableApproval | undefined;
+  if (tableCall && !ctx.unattended && !ctx.approvalDeferral) {
+    const dry = await tableCall.preview();
+    if (!dry.ok) return { action: 'reject', rejectReason: dry.error, invalidArgs: true };
+    table = dry.approval;
+  }
+
   // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
   // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
   if (editedOnCard && !escalate && !forceAsk && !protectedAsk) return { action: 'approve' };
 
   // 控制面调用因保护配置而问(完全放行档改默认工作目录)时,卡上同样先放引擎自己读到的事实,不只是模型写的那句。
   const base = control || (protectedAsk && isControl) ? await controlPreview(call)
+    : table ? previewText(tableApprovalText(table))
     : name === 'git_commit' || name === 'git_push' || name === 'git_pull' || name === 'git_publish' ? await gitPreview(call, ctx.projectPath, ctx.profile, ctx.extraRoots)
     : approvalPreview(call, { profile: ctx.profile });
   const preview = protectedAsk
@@ -1461,7 +1486,7 @@ export async function gateToolCall(
   const parkedWait = !!ctx.park || !!ctx.parkedWait;
   const decided = requestApproval(runId, call, preview, signal, reason, remote, previewI18n, {
     parked: parkedWait, approvalTurnIsCurrent: ctx.approvalTurnIsCurrent, ...(browserCard ? { browser: browserCard } : {}),
-    ...(ctx.addon ? { addon: ctx.addon } : {}),
+    ...(ctx.addon ? { addon: ctx.addon } : {}), ...(table ? { table } : {}),
   }).then(async (d): Promise<ApprovalDecision> => {
     if (d.action === 'reject') return d;
     let out: ApprovalDecision = { action: 'approve' };
@@ -1493,7 +1518,8 @@ export async function gateToolCall(
     out.userConfirmed = true;
     return out;
   });
-  if (ctx.park) return { action: 'park', decided, preview };
+  // 占位结果会把 preview 说给模型听:多维表的那份里有表的内容,换成引擎自己的一句
+  if (ctx.park) return { action: 'park', decided, preview: table ? tableCallBrief(name) : preview };
   return decided;
 }
 

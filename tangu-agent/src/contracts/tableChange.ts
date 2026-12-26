@@ -1,0 +1,122 @@
+/**
+ * Structured data the table tools (tools/builtin/tables.ts) attach to a tool result as `metadata`. It never reaches the
+ * model: clients draw cards from it, on any device that has the message.
+ *  - `metadata.tableChange`: what one add / edit / delete call did. The change card is a record of that moment.
+ *  - `metadata.dbCard`: where a query looked, ready to be used as the table widget's params.
+ * Every name and value here comes from the user's table (possibly typed by someone else): draw it as plain text.
+ */
+import type { CellValue } from './db/types.js';
+
+export interface TableColumnInfo {
+  id: string;
+  name: string;
+  type: string;
+  prefix?: string;
+  precision?: number;
+  unitPrefix?: string;
+  unitSuffix?: string;
+  /** Chip colour of each option that appears in the rows: a colour name the user picked, else its place in the option list. */
+  chips?: Record<string, string | number>;
+}
+
+export interface TableRowInfo {
+  id: string;
+  /** Column id → value to show. Linked rows are already titles. */
+  cells: Record<string, CellValue>;
+}
+
+export interface TableRowEdit extends TableRowInfo {
+  /** `cells` holds the row after the edit; these are the cells that changed. */
+  changed: Array<{ col: string; before: CellValue; after: CellValue }>;
+}
+
+export interface TableRows {
+  /** The columns worth showing, in table order (the first column of the table is always there). */
+  columns: TableColumnInfo[];
+  added: TableRowInfo[];
+  edited: TableRowEdit[];
+  deleted: TableRowInfo[];
+  /** Real totals: the lists above may be cut. */
+  counts: { added: number; edited: number; deleted: number };
+}
+
+export interface TableChange extends TableRows {
+  v: 1;
+  /** Journal entry on the device that made the change; POST /agent/sessions/:id/table-changes/undo takes it. */
+  changeId: string;
+  /** Vault-relative path. */
+  db: string;
+  /** Online library id; absent for a local vault. */
+  vault?: string;
+  /** Table name at that moment. */
+  name: string;
+  tableId?: string;
+  /** Options this change added to a select column. */
+  newOptions?: Array<{ col: string; name: string; values: string[] }>;
+}
+
+/** The rows an approval card lists before the user agrees (approval_request.table). */
+export interface TableApproval extends TableRows {
+  v: 1;
+  action: 'add' | 'edit' | 'delete';
+  name: string;
+  db: string;
+  /** Rows where the edit replaces something already written. */
+  overwrites: number;
+}
+
+export interface TableUndoResult {
+  /** Cells put back. */
+  restored: number;
+  /** Added rows taken out again. */
+  removed: number;
+  /** Deleted rows put back in place. */
+  reinserted: number;
+  /** Cells and rows left alone because they changed after the agent wrote them. */
+  kept: number;
+}
+
+/** Params of the table widget (core-database-views). Kept flat: component params allow 1 KB and 4 levels. */
+export interface DbCardParams {
+  v: 1;
+  db: string;
+  vault?: string;
+  /** Set when the conditions are exactly those of a saved view; then f / m / s are absent. */
+  view?: string;
+  f?: Array<{ c: string; o: string; v?: string | number | boolean | string[] }>;
+  m?: 'and' | 'or';
+  s?: Array<{ c: string; d: 'asc' | 'desc' }>;
+  as?: 'table' | 'chart' | 'calendar' | 'board';
+  by?: string;
+  sum?: string;
+  was?: { n: number; sum?: number };
+}
+
+export const DB_CARD_MAX_BYTES = 1024;
+
+/** Rows one reply may add or edit before every further change to a table has to be confirmed. */
+export const TABLE_FREE_ROWS = 20;
+/** Rows one call may touch. */
+export const TABLE_CALL_MAX_ROWS = 200;
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** `metadata.tableChange` as read back from a stored message; anything malformed → null. */
+export function parseTableChange(raw: unknown): TableChange | null {
+  if (!isObj(raw) || raw.v !== 1 || typeof raw.changeId !== 'string' || typeof raw.db !== 'string' || typeof raw.name !== 'string') return null;
+  return rowsOk(raw) ? (raw as unknown as TableChange) : null;
+}
+
+export function parseTableApproval(raw: unknown): TableApproval | null {
+  if (!isObj(raw) || raw.v !== 1 || typeof raw.name !== 'string' || !['add', 'edit', 'delete'].includes(String(raw.action))) return null;
+  return rowsOk(raw) ? (raw as unknown as TableApproval) : null;
+}
+
+function rowsOk(raw: Record<string, unknown>): boolean {
+  const list = (v: unknown, extra: (row: Record<string, unknown>) => boolean = () => true): boolean =>
+    Array.isArray(v) && v.every((r) => isObj(r) && typeof r.id === 'string' && isObj(r.cells) && extra(r));
+  return isObj(raw.counts) && [raw.counts.added, raw.counts.edited, raw.counts.deleted].every((n) => typeof n === 'number') &&
+    Array.isArray(raw.columns) && raw.columns.every((c) => isObj(c) && typeof c.id === 'string' && typeof c.name === 'string' && typeof c.type === 'string') &&
+    list(raw.added) && list(raw.deleted) &&
+    list(raw.edited, (r) => Array.isArray(r.changed) && r.changed.every((c) => isObj(c) && typeof c.col === 'string'));
+}

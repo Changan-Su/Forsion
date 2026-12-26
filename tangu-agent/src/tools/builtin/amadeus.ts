@@ -44,7 +44,7 @@ import { phoneMode } from '../../core/phoneMode.js';
 
 type VaultContext = Pick<ToolContext, 'amadeusVault'>;
 
-function selectedVault(ctx?: VaultContext) {
+export function selectedVault(ctx?: VaultContext): AmadeusVault {
   return ctx?.amadeusVault ?? currentRunAmadeusVault() ?? readAmadeusVault(() => cloudAmadeus()?.accountNamespace?.());
 }
 
@@ -226,6 +226,8 @@ interface AmadeusBackend {
   read(rel: string): Promise<{ content: string; seq?: number; fileId?: string; scope?: import('../../core/amadeusWorkProtocol.js').VaultLibraryScope }>;
   /** 写文本;overwrite=无条件覆盖(cloud force),否则带 baseSeq 乐观锁(local 忽略、永不冲突)。 */
   write(rel: string, content: string, opts?: { baseSeq?: number; overwrite?: boolean; expectedFileId?: string }): Promise<void>;
+  /** 库里日历的读-改-写(只有本机):整段在 amadeusDb 的写锁里,和桌面、自动化、多维表工具互斥。没有 = 走 read + write(云端带版本)。 */
+  mutateCalendar?(rel: string, apply: CalMutation): Promise<string>;
   /** 默认日历 + 「库里这份只是它的旧位置」的判定;这里没有默认日历 / 文件坏了 = null(退回全库日历)。 */
   human(): Promise<{ cal: Cal; isMirror(rel: string, db: DbFile): boolean } | null>;
   /** 默认日历的读-改-写;文件还没有时第一次写才建。 */
@@ -264,6 +266,20 @@ function localBackend(root: string | null): AmadeusBackend {
       }
     },
     mutateHuman: (apply) => mutateHumanCal(apply, !!root && existsSync(root)),
+    mutateCalendar: async (rel, apply) => {
+      if (!root) throw new Error('No local Amadeus vault is available');
+      // 动态 import:amadeusDb 静态引用本文件
+      const { mutateDb } = await import('../../services/amadeusDb.js');
+      let msg = '';
+      await mutateDb(rel, (db) => {
+        const cal = toCal(rel, db as DbFile);
+        if (!cal) throw new Error(`"${rel}" no longer has a calendarDate column`);
+        const r = apply(cal);
+        msg = r.msg;
+        return r.ok;
+      }, root);
+      return msg;
+    },
   };
 }
 
@@ -583,7 +599,7 @@ async function mutateHumanCal(apply: CalMutation, mirror: boolean): Promise<stri
   return r.msg;
 }
 /** 默认笔记库根上的 Calendar.db 是 human/ 的旧位置镜像,不算第二本日历(和日历视图的 withHumanCal 同一个口径)。 */
-function isHumanMirror(root: string, rel: string): boolean {
+export function isHumanMirror(root: string, rel: string): boolean {
   const legacy = defaultCalendarFile();
   return !!legacy && path.resolve(legacy) === inVault(root, rel);
 }
@@ -646,7 +662,7 @@ type CalMutation = (cal: Cal) => { ok: boolean; msg: string };
 /**
  * 日历读-改-写:找库 → 变更(apply 就地改 cal.db,ok=false 表「不写直接回话」)→ 回写
  * (cloud 带 baseSeq 乐观锁)。写冲突(409)= 服务端已前进:用冲突携带的最新内容**重放一次**
- * apply(等价重读重试;再冲突则上抛)。local 永不冲突,读写序列与旧版一致。
+ * apply(等价重读重试;再冲突则上抛)。本机走 be.mutateCalendar:锁里重读再改,这里先读的那份只用来定位是哪本。
  */
 async function mutateCalendar(be: AmadeusBackend, nameOrPath: string | undefined, apply: CalMutation): Promise<string> {
   const attempt = async (cal: Cal): Promise<string> => {
@@ -657,6 +673,7 @@ async function mutateCalendar(be: AmadeusBackend, nameOrPath: string | undefined
   };
   const cal = await findCalendar(be, nameOrPath);
   if (cal.rel === HUMAN_CAL) return be.mutateHuman(apply);
+  if (be.mutateCalendar) return be.mutateCalendar(cal.rel, apply);
   try {
     return await attempt(cal);
   } catch (e) {
@@ -1079,6 +1096,11 @@ const AMADEUS_TOOL_GUIDANCE =
   '- Event times are `YYYY-MM-DD` (all-day) or `YYYY-MM-DDTHH:mm` (with a time); an event has a start and an optional end.\n' +
   '- Use these only when the user asks about their own notes, calendar, or to-dos, and prefer the calendar tools over hand-editing `.db` files.';
 
+/** 多维表工具只在桌面(本机库和在线智库)有,云端那段不提。 */
+const AMADEUS_TABLE_GUIDANCE =
+  "- The user's tables (`.db`: expenses, trackers, lists): `amadeus_list_tables` finds them, `amadeus_query_table` reads and totals them, " +
+  '`amadeus_add_rows` / `amadeus_edit_rows` / `amadeus_delete_rows` change rows. Load them with load_tools when a table comes up; reading the raw file misses rows and computed columns.\n';
+
 /**
  * 云端(非 host)系统提示段:云端 amadeus facet 已装配时输出「用户的 Amadeus 云笔记库」指引;
  * 由 promptSections 在 sandbox/云端分支追加(facet 未装配 → null,prompt 零变化)。
@@ -1116,7 +1138,8 @@ export function amadeusPromptSection(ctx?: VaultContext): string | null {
     '- **Some extensions are not plain markdown even though they end in `.md`**: `.mindmap.md` (mind map) — load the ' +
     '`mindmap-format` skill first; `.excalidraw.md` (whiteboard) — never edit its JSON by hand: read it with `board_read` ' +
     'and change it with `board_edit` (load the `forsion-board` skill first); where `board_edit` is not available, ' +
-    'ask the user to change it in the app; `.db` (database) — do not hand-edit at all, ask the user to change them in the app.\n' +
+    'ask the user to change it in the app; `.db` (table) — never edit the file: use the table tools.\n' +
+    AMADEUS_TABLE_GUIDANCE +
     AMADEUS_TOOL_GUIDANCE
   );
 }
