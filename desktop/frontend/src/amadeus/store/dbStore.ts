@@ -89,6 +89,13 @@ function parkOnlineOps(scope: string, entries: Record<string, DbEntry>): void {
  *  (append 类 op 重复应用 = 凭空多一行)。 */
 const inFlight = new Map<string, Promise<void>>()
 
+/** 正在跑的 persist(inFlight 里除去 writePinnedDb 的那部分:它写的是现读的内容,不带 pendingOps,自己还要在写完后重读)。
+ *  和一次保存有重叠的读,读到的内容可能已含、也可能不含那批还没确认的 op,重放与否都可能错,只能等保存有了结果再读。 */
+const saving = new Map<string, Promise<void>>()
+/** 每个 identity 最近一次保存结束时的序号;比读开始时的序号大 = 读的期间有保存结束。 */
+const savedAt = new Map<string, number>()
+let saveSeq = 0
+
 /** 只删**本次真正提交进去**的那些 op(按前缀 ack)。整队列 delete 会把 CAS 等待期间用户新加的
  *  改动一起丢掉 —— 那些 op 还没被写进任何一次提交。 */
 function ackOps(ref: string, committed: ((d: DbFile) => DbFile)[]): void {
@@ -112,8 +119,12 @@ function persist(ref: string): Promise<void> {
   if (existing) return existing // Flush must wait for the real write, not merely observe it.
   const running = persistInner(ref, 0).finally(() => {
     if (inFlight.get(ref) === running) inFlight.delete(ref)
+    if (saving.get(ref) !== running) return // 切库已清场:旧库的保存不碰新库的记录
+    saving.delete(ref)
+    savedAt.set(ref, ++saveSeq)
   })
   inFlight.set(ref, running)
+  saving.set(ref, running)
   return running
 }
 
@@ -143,13 +154,12 @@ async function persistInner(ref: string, attempt: number, gen = useDbStore.getSt
     }
     // 冲突:磁盘上已是别人的新版本。重读 → 把本地这批改动重放上去 → 再写。
     if (attempt >= MAX_CAS_RETRY) { arm(ref); return } // 重试耗尽:重新武装 timer,别把改动困在内存里
-    const loaded = await useDbStore.getState().reload(e.path, e.path)
+    const loaded = await readEntry(e.path, e.path, false, true)
     if (gen !== useDbStore.getState().gen) return
     if (!loaded) { arm(ref); return }
     const fresh = useDbStore.getState().entries[ref]
     if (!fresh || fresh.status !== 'ok' || !fresh.data) return
-    // 重放**当前全部** pending(含等待期间新加的),而不是本批快照 —— 重读已经把内存态换成磁盘版了。
-    set0(ref, (cur) => ({ ...cur, data: applyOps(fresh.data as DbFile, pendingOps.get(ref) ?? []) }))
+    // readEntry 已把**当前全部** pending(含等待期间新加的,不只本批快照)重放到磁盘版上。
     await persistInner(ref, attempt + 1, gen)
   } catch {
     // 主进程校验拒写/磁盘错误:内存态与 pendingOps 都保留,并重新武装 timer
@@ -158,7 +168,7 @@ async function persistInner(ref: string, attempt: number, gen = useDbStore.getSt
   }
 }
 
-/** 这个 ref 还有没落盘 / 正在落盘的改动:外部刷新这时别重读 —— 重读会把已经写进磁盘、还没确认的改动再重放一遍(重复一行)。 */
+/** 这个 ref 还有没落盘 / 正在落盘的改动。 */
 export const dbBusy = (ref: string): boolean => { const key = identityOf(ref); return saveTimers.has(key) || !!pendingOps.get(key)?.length || inFlight.has(key) }
 
 /** What a table-bound write wants to do with the data now on disk: the table it is bound to, whether it may tag a table
@@ -271,6 +281,67 @@ function set0(ref: string, fn: (e: DbEntry) => DbEntry): void {
   })
 }
 
+/** 读一个 .db 并换上条目;还没落盘的改动在同一步里重放到读到的内容上(分两步的话,两次重读交错会重放两遍)。
+ *  inSave:persist 冲突后自己发起的重读。它不能等 saving(等的就是自己),而且那次写入已被拒绝,重放是安全的。 */
+async function readEntry(pagePath: string, ref: string, reuse = false, inSave = false): Promise<boolean> {
+  const { getState: get, setState: set } = useDbStore
+  const gen = get().gen
+  const key = fileReferenceKey(pagePath, ref)
+  const previous = get().entries[key]
+  const startedAt = saveSeq
+  if (!previous) set((s) => ({ entries: { ...s.entries, [key]: { status: 'loading', path: null, data: null } } }))
+  try {
+    const r = ref === HUMAN_CAL ? await readHumanCal() : await amadeus.readDatabase(pagePath, ref)
+    if (gen !== get().gen) return false
+    const reason: HumanCalMissingReason | undefined = r.status === 'missing' && 'reason' in r ? (r as { reason: HumanCalMissingReason }).reason : undefined
+    // 没问到(引擎一时没应答)不等于文件没了:已经读到的那份和没落盘的改动都留着,和下面 catch 那条同一个规矩。
+    // 看的是这次读完时的条目,不是开始时的:并发的另一次读可能已经读到了。
+    const now = get().entries[key]
+    // 读的过程中本机写成功过一次:读到的可能是写之前的,盖上去界面就退回旧内容(那批改动已经确认,不会再重放)。重读一次。
+    if (r.status === 'ok' && previous?.version && now?.version && now.version !== previous.version && r.version !== now.version) return readEntry(pagePath, ref, reuse, inSave)
+    if (reason === 'unknown' && now && now.status !== 'missing' && now.status !== 'loading') return false
+    const existing = r.status !== 'missing' ? Object.values(get().entries).find(e => e.path === r.path && e.identity) : undefined
+    const id = existing?.identity
+    if (r.status === 'ok' && id && !reuse && !inSave) {
+      const running = saving.get(id)
+      if (running) await running // persistInner 自己接住错误,不会 reject
+      if (gen !== get().gen) return false
+      if (running || (savedAt.get(id) ?? 0) > startedAt) {
+        // 等的时候文件被挪走 / 删掉 / 清场:别再去旧路径读,读到的「缺失」会盖到已经改指新路径的条目上。
+        if (get().entries[id]?.path !== r.path && get().entries[key]?.status !== 'loading') return false
+        return readEntry(pagePath, ref, reuse)
+      }
+    }
+    const entry: DbEntry = reuse && existing ? existing : r.status === 'ok'
+      ? { status: 'ok', path: r.path, data: r.data, version: r.version, identity: existing?.identity ?? newFileIdentity() }
+      : r.status === 'corrupt'
+        ? { status: 'corrupt', path: r.path, data: null, message: r.message, identity: existing?.identity ?? newFileIdentity() }
+        : { status: 'missing', path: null, data: null, identity: previous?.identity, ...(reason ? { reason } : {}) }
+    const unsaved = entry !== existing && entry.identity ? pendingOps.get(entry.identity) : undefined
+    if (entry.data && unsaved?.length) entry.data = applyOps(entry.data, unsaved)
+    // Only resolve the online scope when an exact read can recover parked edits.
+    const scope = parkedOps.size > 0 && r.status === 'ok' && r.path === ref
+      ? onlineScope(usePageStore.getState())
+      : null
+    const parked = scope ? parkedOps.get(scope) : undefined
+    const recovered = parked?.get(ref)
+    if (entry.status === 'ok' && entry.identity && entry.data && recovered?.length && !pendingOps.has(entry.identity)) {
+      entry.data = applyOps(entry.data, recovered)
+      pendingOps.set(entry.identity, recovered)
+      parked!.delete(entry.path!)
+      if (!parked!.size) parkedOps.delete(scope!)
+      arm(entry.identity)
+    }
+    set((s) => ({ entries: publishFileEntry(s.entries, key, entry) }))
+    return r.status === 'ok'
+  } catch {
+    if (gen !== get().gen) return false
+    // A transient read failure must not discard a loaded file or pending ops.
+    if (!previous) set((s) => ({ entries: { ...s.entries, [key]: { status: 'missing', path: null, data: null, reason: 'unknown' } } }))
+    return false
+  }
+}
+
 export const useDbStore = create<DbStoreState>((set, get) => ({
   renaming: new Set(),
   entries: {},
@@ -285,65 +356,13 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
     await get().reload(pagePath, ref, true)
   },
 
-  async reload(pagePath, ref, reuse = false) {
-    const gen = get().gen
-    const key = fileReferenceKey(pagePath, ref)
-    const previous = get().entries[key]
-    if (!previous) set((s) => ({ entries: { ...s.entries, [key]: { status: 'loading', path: null, data: null } } }))
-    try {
-      const r = ref === HUMAN_CAL ? await readHumanCal() : await amadeus.readDatabase(pagePath, ref)
-      if (gen !== get().gen) return false
-      const reason: HumanCalMissingReason | undefined = r.status === 'missing' && 'reason' in r ? (r as { reason: HumanCalMissingReason }).reason : undefined
-      // 没问到(引擎一时没应答)不等于文件没了:已经读到的那份和没落盘的改动都留着,和下面 catch 那条同一个规矩。
-      // 看的是这次读完时的条目,不是开始时的:并发的另一次读可能已经读到了(Codex 评审)。
-      const now = get().entries[key]
-      // 读的过程中本机写成功过一次:读到的可能是写之前的,盖上去界面就退回旧内容(那批改动已经确认,不会再重放)。重读一次。
-      if (r.status === 'ok' && previous?.version && now?.version && now.version !== previous.version && r.version !== now.version) return get().reload(pagePath, ref, reuse)
-      if (reason === 'unknown' && now && now.status !== 'missing' && now.status !== 'loading') return false
-      const existing = r.status !== 'missing' ? Object.values(get().entries).find(e => e.path === r.path && e.identity) : undefined
-      const entry: DbEntry = reuse && existing ? existing : r.status === 'ok'
-        ? { status: 'ok', path: r.path, data: r.data, version: r.version, identity: existing?.identity ?? newFileIdentity() }
-        : r.status === 'corrupt'
-          ? { status: 'corrupt', path: r.path, data: null, message: r.message, identity: existing?.identity ?? newFileIdentity() }
-          : { status: 'missing', path: null, data: null, identity: previous?.identity, ...(reason ? { reason } : {}) }
-      // Only resolve the online scope when an exact read can recover parked edits.
-      const scope = parkedOps.size > 0 && r.status === 'ok' && r.path === ref
-        ? onlineScope(usePageStore.getState())
-        : null
-      const parked = scope ? parkedOps.get(scope) : undefined
-      const recovered = parked?.get(ref)
-      if (entry.status === 'ok' && entry.identity && entry.data && recovered?.length && !pendingOps.has(entry.identity)) {
-        entry.data = applyOps(entry.data, recovered)
-        pendingOps.set(entry.identity, recovered)
-        parked!.delete(entry.path!)
-        if (!parked!.size) parkedOps.delete(scope!)
-        arm(entry.identity)
-      }
-      set((s) => ({ entries: publishFileEntry(s.entries, key, entry) }))
-      return r.status === 'ok'
-    } catch {
-      if (gen !== get().gen) return false
-      // A transient read failure must not discard a loaded file or pending ops.
-      if (!previous) set((s) => ({ entries: { ...s.entries, [key]: { status: 'missing', path: null, data: null, reason: 'unknown' } } }))
-      return false
-    }
-  },
+  reload: (pagePath, ref, reuse = false) => readEntry(pagePath, ref, reuse),
 
   async reloadByPath(dbPath) {
-    const gen = get().gen
     // entry.path 是 readDatabase 解析出的确切 vault 相对路径;传它作 pagePath 让 basename ref 也能正确重解析。
-    const refs = [...new Set(Object.values(get().entries).filter(e => e.path === dbPath).map(e => e.identity ?? dbPath))]
-    await Promise.all(refs.map(async (ref) => {
-      const loaded = await get().reload(dbPath, dbPath)
-      if (gen !== get().gen || !loaded) return
-      // 外部改动落地时,本地可能还有没落盘的改动(防抖窗口里)。重读会把它们冲掉 —— 重放回去,
-      // 否则「自动化加了一行」会顺手吃掉用户此刻正在敲的那个格子。
-      const ops = pendingOps.get(ref)
-      const fresh = get().entries[ref]
-      if (ops?.length && fresh?.status === 'ok' && fresh.data) {
-        set0(ref, (cur) => ({ ...cur, data: applyOps(fresh.data as DbFile, ops) }))
-      }
-    }))
+    // 外部改动落地时防抖窗口里没落盘的本地改动由 readEntry 重放,不会被重读冲掉。
+    const known = Object.values(get().entries).some((e) => e.path === dbPath)
+    if (known) await get().reload(dbPath, dbPath)
   },
 
   mutate(ref, fn) {
@@ -424,6 +443,8 @@ useDbStore.subscribe((s, p) => {
   saveTimers.clear()
   pendingOps.clear()
   inFlight.clear()
+  saving.clear()
+  savedAt.clear()
 })
 
 // 树上挪走 / 删除之后(本窗发起,或别的窗口经主进程转来):攥着旧路径的条目别再往那儿写 —— db:write-cas
