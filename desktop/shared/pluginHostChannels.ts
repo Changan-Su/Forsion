@@ -1,4 +1,5 @@
 import type { GrantOperations } from './addonDataAccess'
+import type { HandoffCall } from './pluginHandoff'
 import { IPC, type AmadeusApi } from './amadeus/ipc'
 import type { PluginStorageRequest } from './amadeus/pluginStorage'
 
@@ -49,6 +50,8 @@ export interface HostFactory {
   open(pluginId: string, version: string): IssuedBridge | null
   host: DataBridge
   grant(op: GrantWrite, ...args: unknown[]): Promise<unknown>
+  /** ctx.handoff 的主进程半边。只在这里给,不挂到公开的桥上:插件和宿主同页,公开的桥它也叫得到,那就绕过了「只认真人按」。 */
+  handoff: HandoffCall
   track(url: string, pluginId: string): () => void
   watch(listener: (rows: HostUsageSummary, initial: boolean) => void): void
 }

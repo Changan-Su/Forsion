@@ -93,6 +93,14 @@ export function createHostIdentity() {
       return handler(event, ...args as A)
     }
   }
+  /** 只收宿主自己发的:这一页开头领走的那把钥匙,插件拿不到。别的一律不进 handler。 */
+  function hostOnly<A extends unknown[], R>(handler: (event: Electron.IpcMainInvokeEvent, ...args: A) => R) {
+    return (event: Electron.IpcMainInvokeEvent, ...wire: unknown[]): R => {
+      const [key, stamp, , payload] = wire, doc = current(event)
+      if (wire.length !== 4 || !doc || key !== doc.documentKey || stamp !== doc.host || !Array.isArray(payload)) throw new Error('Host only')
+      return handler(event, ...payload as A)
+    }
+  }
   function observeGrant<A extends unknown[], R>(op: GrantWrite, handler: (e: Electron.IpcMainInvokeEvent, ...args: A) => R) {
     return observe(grantWrites[op].channel, handler)
   }
@@ -120,7 +128,7 @@ export function createHostIdentity() {
     sync(HOST_IPC.close, close)
     ipc.handle(HOST_IPC.usage, e => current(e) ? usage?.summary() ?? [] : [])
   }
-  return { register, observe, observeGrant, list, flush: () => usage?.flush() }
+  return { register, observe, observeGrant, hostOnly, list, flush: () => usage?.flush() }
 }
 
 function matchesPlugin(channel: string, args: unknown[], id: string): boolean {
