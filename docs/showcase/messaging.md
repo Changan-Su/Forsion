@@ -1,6 +1,6 @@
 ---
 title: Forsion 宣传主线
-description: 介绍 Forsion 作为本地优先的第二大脑工作台的定位，内容已按 v2.14.0 和官网核对。
+description: Forsion 宣传内容已于 2026 年 11 月 10 日对照 v2.14.0 和官网 forsion.net 核对。
 ---
 
 # Forsion 宣传主线

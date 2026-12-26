@@ -1,6 +1,6 @@
 ---
 title: Forsion messaging guide
-description: This guide presents Forsion as a local-first second-brain workbench and reflects v2.14.0 and the official website.
+description: The Forsion messaging guide was checked against v2.14.0 and forsion.net on November 10, 2026.
 ---
 
 # Forsion messaging guide
