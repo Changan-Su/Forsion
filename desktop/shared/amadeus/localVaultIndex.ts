@@ -62,7 +62,7 @@ function embedMatches(rawTarget: string, ownerKey: string | null, id: string): b
 }
 
 interface LocalVault {
-  listPages(): Promise<string[]>
+  listPages(skipped?: string[]): Promise<string[]>
   getRoot(): string | null
 }
 
@@ -76,7 +76,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
     return this.sortedPages ??= [...this.entries.keys()].sort()
   }
 
-  private publish(entries: Map<string, Entry>): void {
+  protected publish(entries: Map<string, Entry>): void {
     this.entries = entries
     this.sortedPages = this.legacyBlocks = this.incoming = undefined
   }
@@ -101,15 +101,14 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   private again = false
   // Only in-flight reads need a token. Removing a path or resetting the index
   // invalidates them without retaining the names of every deleted note.
-  protected readonly pending = new Map<string, Promise<Entry | null>>()
-  // A failed incremental read can leave the old entry visible until a later scan.
-  // Readers that require the saved version must not treat it as current.
-  protected readonly unread = new Map<string, symbol>()
+  protected readonly pending = new Map<string, symbol>()
+  // Hosts with a last-known projection keep failed reads separate from the searchable index.
+  protected readonly fallback?: Map<string, Entry | undefined>
+  protected onReadSettled?(): void
 
   protected discardSubtree(root: string): void {
     const removed = (p: string) => p === root || p.startsWith(root + '/')
     for (const p of this.pending.keys()) if (removed(p)) this.pending.delete(p)
-    for (const p of this.unread.keys()) if (removed(p)) this.unread.delete(p)
     // Replacing the map also invalidates a previous scan of the moved paths.
     const kept = new Map(this.entries)
     for (const p of kept.keys()) if (removed(p)) kept.delete(p)
@@ -143,30 +142,29 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
 
   private async rebuild(): Promise<void> {
     const snapshot = this.entries
-    const retry = new Map(this.unread)
+    const fallback = this.fallback
     const touched = (this.touched = new Set<string>())
     try {
+      const skipped: string[] | undefined = fallback && []
       let pages: string[]
       try {
-        pages = await this.vault.listPages()
+        pages = await (skipped ? this.vault.listPages(skipped) : this.vault.listPages())
       } catch {
-        // 只有「还没开库」会抛(扫描逐目录吞掉 fs 错误),此时空表就是对的
-        if (snapshot === this.entries) { this.publish(new Map()); this.unread.clear() }
+        if (snapshot === this.entries && (!fallback || !this.vault.getRoot())) this.publish(new Map())
         return
       }
       if (snapshot !== this.entries) return
       const next = new Map<string, Entry>()
+      const failed = fallback && new Set<string>()
       for (let i = 0; i < pages.length; i += READ_CONCURRENCY) {
         const slice = pages.slice(i, i + READ_CONCURRENCY)
-        if (this.unread.size) for (const p of slice) {
-          const failure = this.unread.get(p)
-          if (failure) retry.set(p, failure)
-        }
+        // A scan can recover a failed update only if its read starts after that failure.
+        if (fallback?.size) for (const p of slice) if (fallback.has(p)) touched.delete(p)
         const read = await Promise.all(slice.map((p) => this.readEntry(p)))
         if (snapshot !== this.entries) return // mobile discarded this scan and queued a fresh one
         for (const [j, e] of read.entries()) {
           if (e) next.set(e.path, e)
-          else retry.delete(slice[j])
+          else failed?.add(slice[j])
         }
       }
       for (const p of touched) {
@@ -174,9 +172,16 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
         if (e) next.set(p, e)
         else next.delete(p)
       }
+      if (fallback && failed) {
+        if (skipped?.length) {
+          for (const p of [...snapshot.keys(), ...fallback.keys()]) {
+            if (skipped.some(dir => !dir || p.startsWith(dir + '/'))) failed.add(p)
+          }
+        }
+        for (const p of fallback.keys()) if (!touched.has(p) && !failed.has(p)) fallback.delete(p)
+        for (const p of failed) if (!touched.has(p) && snapshot.has(p)) fallback.set(p, snapshot.get(p))
+      }
       this.publish(next)
-      // Only a scan that read this path after the failure can clear it.
-      for (const [p, token] of retry) if (this.unread.get(p) === token) this.unread.delete(p)
     } finally {
       this.touched = null
     }
@@ -184,36 +189,36 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
 
   async update(pagePathIn: string): Promise<void> {
     const pagePath = this.relative(pagePathIn)
+    const mine = Symbol()
+    this.pending.set(pagePath, mine)
     const scanning = !!this.touched
     const root = this.vault.getRoot()
-    const mine = this.readEntry(pagePath)
-    this.pending.set(pagePath, mine)
-    let e: Entry | null
-    try { e = await mine }
-    catch (error) {
+    let entry: Entry | null | undefined
+    try { entry = await this.readEntry(pagePath) }
+    finally {
+      // Only the latest read can publish a result or record a failure.
       if (this.pending.get(pagePath) === mine) {
         this.pending.delete(pagePath)
-        if (this.vault.getRoot() === root) this.unread.set(pagePath, Symbol())
+        if (this.vault.getRoot() === root) {
+          if (entry) this.fallback?.delete(pagePath)
+          else if (this.fallback) {
+            if (this.entries.has(pagePath) || this.touched) this.fallback.set(pagePath, this.entries.get(pagePath) ?? this.fallback.get(pagePath))
+            this.touched?.add(pagePath)
+          }
+          // An overlapping scan can still supply a missing entry.
+          if (entry || (entry === null && !scanning && !this.touched)) this.replace(pagePath, entry)
+        }
+        this.onReadSettled?.()
       }
-      throw error
     }
-    // 读盘期间被更晚的 update/remove 取代,或库根换了:旧读不许回写(删掉的页会被塞回来 / 旧库同名页串进新库)
-    if (this.pending.get(pagePath) !== mine) return
-    this.pending.delete(pagePath)
-    if (this.vault.getRoot() !== root) return
-    if (e) this.unread.delete(pagePath)
-    else this.unread.set(pagePath, Symbol())
-    // A failed refresh is not a removal. Let an overlapping scan supply the
-    // entry. Explicit remove() calls still override the scan through touched.
-    if (!e && (scanning || this.touched)) return
-    this.replace(pagePath, e)
   }
 
   remove(pagePathIn: string): void {
     const pagePath = this.relative(pagePathIn)
     this.pending.delete(pagePath)
-    this.unread.delete(pagePath)
+    this.fallback?.delete(pagePath)
     this.replace(pagePath, null)
+    this.onReadSettled?.()
   }
 
   async rename(oldPath: string, newPath: string): Promise<void> {

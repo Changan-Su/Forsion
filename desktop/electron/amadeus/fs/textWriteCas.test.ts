@@ -89,7 +89,7 @@ describe('writeTextFile CAS(G1-01)', () => {
     } finally { read.mockRestore() }
   })
 
-  it('重建时增量读取失败不把旧条目当作保存结果，重建读到新正文后可重试', async () => {
+  it('重建等目录期间先读到旧正文再更新失败，之后读到的新正文可以恢复单篇查询', async () => {
     const h = await setup()
     const note = { vaultRoot: h.root, path: 'Work.md' }
     await h.write(null, note.path, 'Draft')
@@ -97,13 +97,14 @@ describe('writeTextFile CAS(G1-01)', () => {
     const gate = new Promise<void>(resolve => { release = resolve })
     const pages = vi.spyOn(h.vault, 'listPages').mockImplementationOnce(async () => { await gate; return [note.path] })
     const build = h.index.build()
+    await h.index.update(note.path)
     await fs.writeFile(path.join(h.root, note.path), '- [ ] Work @todo')
     const read = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(Error('Offline'))
     const list = h.handlers.get(IPC.listMarks)!
     try {
       await h.index.update(note.path)
       await expect(async () => list(null, note)).rejects.toThrow()
-      await expect(async () => list(null)).rejects.toThrow()
+      await expect.soft(list(null)).resolves.toEqual([])
     } finally {
       read.mockRestore()
       release()
@@ -111,6 +112,96 @@ describe('writeTextFile CAS(G1-01)', () => {
       pages.mockRestore()
     }
     expect(await list(null, note)).toMatchObject([{ text: 'Work' }])
+  })
+
+  it('先发起的重建迟到，不能把失败前的旧正文确认为刚保存的内容', async () => {
+    const { index, write, vault } = await setup()
+    await write(null, 'A.md', '- [ ] Keep @todo')
+    let release!: (text: string) => void
+    const gate = new Promise<string>(resolve => { release = resolve })
+    const pages = vi.spyOn(vault, 'listPages').mockResolvedValueOnce(['A.md'])
+    const read = vi.spyOn(fs, 'readFile').mockImplementationOnce(() => gate).mockRejectedValueOnce(Error('EIO'))
+    try {
+      const scan = index.build()
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+      await index.update('A.md')
+      release('Draft')
+      await scan
+      await expect(index.listMarks('A.md')).rejects.toThrow()
+      expect(index.marks()).toMatchObject([{ text: 'Keep' }])
+    } finally { read.mockRestore(); pages.mockRestore() }
+    await index.update('A.md')
+    expect(await index.listMarks('A.md')).toMatchObject([{ text: 'Keep' }])
+  })
+
+  it('重建读不到文件或目录时沿用该篇的标记，其他笔记照常更新，确认删除才移除', async () => {
+    const { index, root, write } = await setup()
+    const pathA = 'Notes/A.md'
+    await write(null, pathA, '- [ ] Keep @todo')
+    await write(null, 'B.md', 'Draft')
+    await fs.writeFile(path.join(root, 'B.md'), '- [ ] Added @todo')
+    const readFile = fs.readFile.bind(fs)
+    const read = vi.spyOn(fs, 'readFile').mockImplementation(((p: string, enc: BufferEncoding) =>
+      p === path.join(root, pathA) ? Promise.reject(Error('EIO')) : readFile(p, enc)) as typeof fs.readFile)
+    try { await index.build() } finally { read.mockRestore() }
+    expect.soft(index.marks().map(m => m.text)).toEqual(['Added', 'Keep'])
+    await expect(index.listMarks(pathA)).rejects.toThrow()
+    const readdir = fs.readdir.bind(fs)
+    const dirs = vi.spyOn(fs, 'readdir').mockImplementation(((dir: string, options: { withFileTypes: true }) =>
+      dir === path.join(root, 'Notes') ? Promise.reject(Error('EACCES')) : readdir(dir, options)) as typeof fs.readdir)
+    try { await index.build() } finally { dirs.mockRestore() }
+    expect((await index.listMarks()).map(m => m.text)).toEqual(['Added', 'Keep'])
+    await expect(index.listMarks(pathA)).rejects.toThrow()
+    await fs.unlink(path.join(root, pathA))
+    await index.build()
+    expect(index.marks().map(m => m.text)).toEqual(['Added'])
+  })
+
+  it('标记查询限时等待读取，整库沿用旧标记，单篇拒绝，换库可以等完请求', async () => {
+    const { index, write } = await setup()
+    await write(null, 'A.md', '- [ ] Keep @todo')
+    await write(null, 'B.md', '- [ ] Other @todo')
+    const { getBridgeShell, installBridgeShell } = await import('../../../frontend/src/amadeus/bridgeShell')
+    const win: { amadeusLocal: AmadeusApi; amadeus?: AmadeusApi } = {
+      amadeusLocal: { listMarks: (note?: { path: string }) => index.listMarks(note?.path) } as AmadeusApi,
+    }
+    installBridgeShell(win)
+    const shell = getBridgeShell(win)!
+    vi.useFakeTimers()
+    const read = vi.spyOn(fs, 'readFile').mockImplementationOnce(() => new Promise(() => {}))
+    try {
+      void index.update('A.md')
+      const all = vi.fn(), failed = vi.fn(), drained = vi.fn()
+      void win.amadeus!.listMarks!().then(all, all)
+      void win.amadeus!.listMarks!({ vaultRoot: 'Notes', path: 'A.md' }).catch(failed)
+      shell.hold()
+      void shell.drain().then(drained)
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(all).toHaveBeenCalledWith([expect.objectContaining({ text: 'Keep' }), expect.objectContaining({ text: 'Other' })])
+      expect(failed).toHaveBeenCalledOnce()
+      expect(drained).toHaveBeenCalledOnce()
+      expect(index.marks('B.md')).toMatchObject([{ text: 'Other' }])
+    } finally { read.mockRestore(); vi.useRealTimers() }
+  })
+
+  it.each(['替换', '移除', '换库'])('在途读取被%s后，标记查询不再等旧读取', async action => {
+    const { index, write, vault } = await setup()
+    await write(null, 'A.md', 'Draft')
+    vi.useFakeTimers()
+    const read = vi.spyOn(fs, 'readFile').mockImplementationOnce(() => new Promise(() => {}))
+    try {
+      void index.update('A.md')
+      const done = vi.fn(), fail = vi.fn()
+      void index.listMarks('A.md').then(done, fail)
+      if (action === '替换') {
+        read.mockResolvedValueOnce('- [ ] Latest @todo')
+        await index.update('A.md')
+      } else if (action === '移除') index.remove('A.md')
+      else { vault.setRoot(null); await index.build() }
+      await vi.advanceTimersByTimeAsync(0)
+      if (action === '替换') expect(done).toHaveBeenCalledWith([expect.objectContaining({ text: 'Latest' })])
+      else expect(fail).toHaveBeenCalledOnce()
+    } finally { read.mockRestore(); vi.useRealTimers() }
   })
 
   it('笔记写入成功后可单独读取这篇的标记，缺少索引条目时不当成空笔记', async () => {

@@ -7,14 +7,14 @@
  */
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
-import { resolveMark, withChecked, withDue, type MdMark } from '@amadeus-shared/mdMarks'
+import { withChecked, withDue, type MdMark } from '@amadeus-shared/mdMarks'
 import type { NoteMarkQuery } from '@amadeus-shared/ipc'
 import type { CellValue, DbColumn } from '@amadeus-shared/db/schema'
 import { amadeus } from '../api'
 import { usePageStore } from './pageStore'
 import { notifyApp } from '../../stores/notificationStore'
 import { registerMessages, translate, useI18n } from '../../i18n'
-import type { AggDb } from './dbAggregateStore'
+import type { AggDb, AggRow } from './dbAggregateStore'
 
 registerMessages({
   'mdmark.patchFailed': {
@@ -51,6 +51,7 @@ function newReads() {
     issued: 0,
     full: 0,
     notes: new Map<string, number>(),
+    calendarRows: new WeakMap<AggRow, MdMark>(),
     flushing: null as Set<string> | null,
   }
 }
@@ -64,6 +65,19 @@ interface PendingPatch {
 const pending = new Map<string, PendingPatch>()
 const originals = new WeakMap<MdMark, MdMark>()
 
+function matchPending(previous: MdMark[], marks: MdMark[], mark: MdMark): MdMark | undefined {
+  const same = (m: MdMark) => m.path === mark.path && m.text === mark.text
+  const before = previous.filter(same)
+  const after = marks.filter(same)
+  if (before.length !== after.length) return
+  // 整库刷新可能沿用读失败的笔记。同名项全部原样保留时，行号和同文序号仍能区分它们。
+  if (before.length > 1 && before.some((m, i) =>
+    m.line !== after[i].line || m.occ !== after[i].occ || m.raw !== after[i].raw || m.heading !== after[i].heading
+  )) return
+  const next = after[before.indexOf(mark)]
+  return next?.raw === mark.raw && next.isTask === mark.isTask ? next : undefined
+}
+
 /** 行号只在同一份投影里有效。整篇重排时，覆盖和待写操作必须一起跟随唯一的任务。 */
 function publish(marks: MdMark[]): void {
   const previous = useMdMarkStore.getState().marks
@@ -74,8 +88,8 @@ function publish(marks: MdMark[]): void {
   for (const edit of edits) {
     const mark = edit.mark
     if (!marks.includes(mark)) {
-      const next = resolveMark(marks, mark)
-      if (!next || next.isTask !== mark.isTask || resolveMark(previous, mark) !== mark) {
+      const next = matchPending(previous, marks, mark)
+      if (!next) {
         clearTimeout(edit.timer)
         if (edit.timer !== undefined) dropped.push(mark)
         continue
@@ -291,6 +305,14 @@ amadeus?.onStructureChange?.(() => { void useMdMarkStore.getState().load() })
 amadeus?.onPeerNoteSaved?.((note) => { void useMdMarkStore.getState().load(note) })
 
 const MD_CAL_PATH = 'mdnote://vault-notes'
+/** 行号可能被另一条日程占用。换库会丢弃所有旧日历行的关联。 */
+export function currentCalendarMark(row: AggRow): MdMark | undefined {
+  const source = reads.calendarRows.get(row)
+  if (!source) return undefined
+  const mark = findMdMark(row.rowId)
+  return mark && mark.raw === source.raw && mark.occ === source.occ ? mark : undefined
+}
+
 /** 非 React:「笔记」这个日历源此刻在不在(有不带勾选框的 `@` 行才有,同 useMdCalDbs)→ 它的路径;不在 = null。 */
 export const mdCalPathNow = (): string | null =>
   useMdMarkStore.getState().marks.some((m) => !m.isTask && (!m.parentId || m.due)) ? MD_CAL_PATH : null
@@ -320,6 +342,7 @@ export function useMdCalDbs(): AggDb[] {
       name: m.text,
       cells: { name: m.text, date: m.due, note: m.title } as Record<string, CellValue>,
     }))
+    rows.forEach((row, i) => reads.calendarRows.set(row, events[i]))
     return [{
       path: MD_CAL_PATH,
       name: translate('mdmark.calName'),

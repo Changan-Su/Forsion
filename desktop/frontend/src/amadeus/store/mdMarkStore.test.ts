@@ -5,7 +5,9 @@ import { act, createElement, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AmadeusApi, NoteMarkQuery } from '@amadeus-shared/ipc'
-import { parseMdMarks, type MdMark } from '@amadeus-shared/mdMarks'
+import { findMarkLine, parseMdMarks, type MdMark } from '@amadeus-shared/mdMarks'
+import { VaultIndex } from '../../../../electron/amadeus/fs/vaultIndex'
+import { VaultManager } from '../../../../electron/amadeus/fs/vaultManager'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { holdUnifiedPath, registerUnifiedPipe } from '../unified/lifecycle'
 import { getBridgeShell, installBridgeShell } from '../bridgeShell'
@@ -13,7 +15,7 @@ import { getBridgeShell, installBridgeShell } from '../bridgeShell'
 const listMarks = vi.fn<(note?: NoteMarkQuery) => Promise<MdMark[]>>()
 const write = vi.fn()
 const rename = vi.fn()
-const patch = vi.fn(async () => true)
+const patch = vi.fn<NonNullable<AmadeusApi['patchMark']>>(async () => true)
 const warn = vi.fn()
 let peerSaved: ((note: NoteMarkQuery) => void) | undefined
 vi.mock('../api', () => ({ amadeus: {
@@ -89,7 +91,7 @@ describe('v4 笔记保存后的标记投影', () => {
   beforeEach(async () => {
     vi.useFakeTimers()
     write.mockReset().mockResolvedValue({ ok: true })
-    patch.mockClear()
+    patch.mockReset()
     warn.mockClear()
     usePageStore.setState({ vaultRoot: note.vaultRoot, activePage: null, activeNotePath: note.path, flushSave })
     listMarks.mockReset().mockResolvedValueOnce(event)
@@ -407,6 +409,63 @@ describe('v4 笔记保存后的标记投影', () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
+  it.each([{ due: '2026-10-04' }, { checked: true }])('防抖期间同名待办在别的标题下重建，撤回 %j 并提示', async change => {
+    let file = '# A\n- [ ] Work @2026-10-02'
+    listMarks.mockImplementation(async () => parseMdMarks(file, note.path, 'Work'))
+    patch.mockImplementationOnce(async (_, raw, occ, next) => {
+      const at = findMarkLine(file, raw, occ)
+      if (at < 0) return false
+      const lines = file.split('\n')
+      lines[at] = next
+      file = lines.join('\n')
+      return true
+    })
+    const { load } = useMdMarkStore.getState()
+    await load(note)
+    expect(patchMark(findMdMark('Work.md:2')!, change)).toBe(true)
+    const replacement = '# B\n- [ ] Work @2026-10-05'
+    file = replacement
+    await load(note)
+    await vi.advanceTimersByTimeAsync(401)
+    expect(file).toBe(replacement)
+    expect(patch).not.toHaveBeenCalled()
+    expect(useMdMarkStore.getState().overlay).toEqual({})
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ level: 'warning' }))
+  })
+
+  it.each(['', '\n- [ ] Work @2026-10-03'])('一篇读取失败，单篇和整库刷新都保留它已排队的勾选 %j', async extra => {
+    const vault = new VaultManager()
+    vault.setRoot(note.vaultRoot)
+    const read = vi.fn(async () => task[0].raw + extra)
+    const index = new class extends VaultIndex { protected readText = read }(vault)
+    await index.update(note.path)
+    listMarks.mockImplementation(query => index.listMarks(query?.path))
+    const { load } = useMdMarkStore.getState()
+    await load()
+    const before = useMdMarkStore.getState().marks
+    expect(patchMark(findMdMark('Work.md:1')!, { checked: true })).toBe(true)
+    read.mockRejectedValueOnce(Error('EIO'))
+    await index.update(note.path)
+    await load(note)
+    await load()
+    expect(useMdMarkStore.getState().marks).toEqual(before)
+    expect(useMdMarkStore.getState().overlay).toEqual({ 'Work.md:1': { checked: true } })
+    await vi.advanceTimersByTimeAsync(401)
+    expect(patch).toHaveBeenCalledExactlyOnceWith(note.path, task[0].raw, 0, '- [x] Work @2026-10-02')
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('刷新后同一篇出现两条相同原文，撤销无法唯一定位的勾选', async () => {
+    const { load } = useMdMarkStore.getState()
+    listMarks.mockResolvedValueOnce(task).mockResolvedValueOnce(parseMdMarks([task[0].raw, task[0].raw].join('\n'), note.path, 'Work'))
+    await load(note)
+    expect(patchMark(task[0], { checked: true })).toBe(true)
+    await load(note)
+    await vi.advanceTimersByTimeAsync(401)
+    expect(patch).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ level: 'warning' }))
+  })
+
   it('两条待办交换行号后改期仍跟原任务，新勾选不带上别人的日期', async () => {
     const { load } = useMdMarkStore.getState()
     const lines = [task[0].raw, '- [ ] Plan @2026-10-03']
@@ -425,7 +484,56 @@ describe('v4 笔记保存后的标记投影', () => {
     expect(useMdMarkStore.getState().overlay).toEqual({})
   })
 
-  it('提醒只检查当前库已就绪的投影，旧库结果不会占用同名提醒的去重记录', async () => {
+  it.each([
+    ['换行', 'Plan @2026-10-02\nMeeting @2026-10-02', false],
+    ['仅原文变化', '- Meeting @2026-10-02', false],
+    ['原文不变', 'Meeting @2026-10-02', true],
+  ] as const)('月视图按下日程后刷新，%s', async (_, text, allowed) => {
+    const { MonthScroll } = await import('../../views/CalendarView')
+    const { useMdCalDbs } = await import('./mdMarkStore')
+    vi.setSystemTime(new Date(2026, 9, 2, 12))
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    function Calendar() {
+      const [db] = useMdCalDbs()
+      const events = db.rows.map(row => ({
+        db, row, key: row.rowId, raw: String(row.cells.date), title: row.name,
+        start: new Date(2026, 9, 2), end: null, allDay: true, colId: 'date', color: '',
+      }))
+      return createElement(MonthScroll, {
+        events, selectedKey: null, titleRef: { current: null }, canCreate: false,
+        onDismiss: () => false, onDraft: vi.fn(), onCreate: vi.fn(), colorOf: () => '', onPick: vi.fn(),
+      })
+    }
+    const refresh = async (body: string) => {
+      listMarks.mockResolvedValueOnce(parseMdMarks(body, note.path, 'Work'))
+      await act(async () => { await useMdMarkStore.getState().load() })
+    }
+    const point = vi.spyOn(document, 'elementFromPoint')
+    try {
+      await refresh('Meeting @2026-10-02')
+      await act(async () => { root.render(createElement(Calendar)) })
+      const button = host.querySelector<HTMLButtonElement>('[data-key="Work.md:1"]')!
+      button.setPointerCapture = vi.fn()
+      point.mockReturnValue(host.querySelector('.amx-cal-mcell[data-date="2026-10-03"]'))
+      const dispatch = (type: string, clientX: number) => act(async () => {
+        button.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX, button: 0 }))
+      })
+      await dispatch('pointerdown', 0)
+      await refresh(text)
+      expect(host.querySelector('[data-key="Work.md:1"]')).toBe(button)
+      await dispatch('pointerup', 80)
+      await act(async () => { await vi.advanceTimersByTimeAsync(401) })
+      if (allowed) expect(patch).toHaveBeenCalledExactlyOnceWith(note.path, 'Meeting @2026-10-02', 0, 'Meeting @2026-10-03')
+      else expect(patch).not.toHaveBeenCalled()
+    } finally {
+      point.mockRestore()
+      await act(async () => { root.unmount() })
+    }
+  })
+
+  it('提醒只检查当前库已就绪的投影，单篇读错后轮询仍会触发另一篇新增的提醒', async () => {
     const { installNotificationWiring } = await import('../../stores/notificationWiring')
     vi.setSystemTime(new Date(2026, 9, 2, 12))
     const marks = parseMdMarks('Work @remind:2026-10-02T11:30', note.path, 'Work')
@@ -437,5 +545,22 @@ describe('v4 笔记保存后的标记投影', () => {
     expect(warn).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'note.reminder' }))
     useMdMarkStore.setState({ ready: true })
     expect(warn).toHaveBeenCalledWith(expect.objectContaining({ event: 'note.reminder', text: 'Work' }))
+
+    const vault = new VaultManager()
+    vault.setRoot(note.vaultRoot)
+    const read = vi.fn(async () => task[0].raw)
+    const index = new class extends VaultIndex { protected readText = read }(vault)
+    await index.update('A.md')
+    listMarks.mockImplementation(query => index.listMarks(query?.path))
+    await useMdMarkStore.getState().load()
+    read.mockRejectedValueOnce(Error('EIO'))
+    await index.update('A.md')
+    read.mockResolvedValueOnce('Meeting @remind:2026-10-02T12:01')
+    await index.update('B.md')
+    warn.mockClear()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ event: 'note.reminder', text: 'Meeting' }))
+    expect(useMdMarkStore.getState().marks.map(m => m.path)).toEqual(['A.md', 'B.md'])
+    expect(read).toHaveBeenCalledTimes(3)
   })
 })
