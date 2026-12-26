@@ -253,6 +253,21 @@ describe('回收站先挪走、后记元数据:后一步失败也 reject,可条�
 })
 
 describe('路径广播跨窗口转发', () => {
+  it('updates the initiating window after a database rename without sending a second path event', async () => {
+    const m = await setup({ 'Notes.db': DB })
+    Object.assign(m.amadeus, { renameDbFile: async () => {
+      m.disk.set('Work.db', m.disk.get('Notes.db')!)
+      m.disk.delete('Notes.db')
+      return { newPath: 'Work.db', rewrittenPages: [] }
+    } })
+    const { renameDb } = await import('../lib/dbFileOps')
+    const follow = vi.fn()
+    m.onNotePathGone(follow)
+    await expect(renameDb('Notes.db', 'Work')).resolves.toBe('Work.db')
+    expect(follow).toHaveBeenCalledExactlyOnceWith('Notes.db', 'file', 'Work.db')
+    expect(m.amadeus.broadcastPathGone).not.toHaveBeenCalled()
+  })
+
   it('本窗发起的挪动/删除经主进程转给别的窗口,带上库根', async () => {
     const m = await setup({ '1.md': '', '资料/表.db': DB })
     await during(m.usePageStore.getState().movePage('资料/表.db', '归档'))
@@ -272,5 +287,126 @@ describe('路径广播跨窗口转发', () => {
     m.remote.cb!({ from: '资料2/表.db', kind: 'file', to: null, root: '/vault' })
     expect(seen).toEqual([['资料', 'prefix', '资料2'], ['资料2/表.db', 'file', null]])
     expect(m.amadeus.broadcastPathGone).not.toHaveBeenCalled()
+  })
+})
+
+describe('desktop reload with local database edits', () => {
+  async function editing() {
+    const file = 'Notes.db'
+    const m = await setup({ [file]: DB })
+    const host = vi.fn(async () => {})
+    const fallback = vi.fn()
+    Object.assign(window, { tangu: { reloadWindow: host } })
+    vi.stubGlobal('location', { reload: fallback })
+    const { reloadWindow } = await import('../../reloadWindow')
+    const { dbBusy } = await import('./dbStore')
+    const db = m.useDbStore.getState()
+    await db.load(file, file)
+    const edit = (name: string) => db.mutate(file, data => ({ ...data, name }))
+    edit('Work')
+    const write = m.amadeus.writeDatabaseCas
+    const cas = vi.spyOn(m.amadeus, 'writeDatabaseCas')
+    const delay = () => {
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      cas.mockImplementationOnce(async (...args) => { await gate; return write(...args) })
+      return release
+    }
+    const request = async () => { reloadWindow(); await vi.dynamicImportSettled() }
+    const checkRetained = (name: string) => {
+      expect(host).not.toHaveBeenCalled()
+      expect(fallback).not.toHaveBeenCalled()
+      expect(dbBusy(file)).toBe(true)
+      expect(m.useDbStore.getState().entries[file].data?.name).toBe(name)
+    }
+    const read = async () => (await m.amadeus.readDatabase(file, file)).data?.name
+    return { host, fallback, edit, cas, delay, request, checkRetained, read }
+  }
+
+  it.each(['debounced', 'in flight'])('waits for a save (%s) beyond the markdown timeout and reloads once', async phase => {
+    const m = await editing()
+    const release = m.delay()
+    if (phase === 'in flight') await vi.advanceTimersByTimeAsync(500)
+    expect(m.cas).toHaveBeenCalledTimes(phase === 'in flight' ? 1 : 0)
+    const { registerOpenMdEditor } = await import('../../views/openMdEditors')
+    const off = registerOpenMdEditor({ save: () => new Promise<void>(() => {}), saveSync: () => {} })
+    await m.request()
+    await vi.advanceTimersByTimeAsync(6000)
+    await vi.dynamicImportSettled()
+    m.checkRetained('Work')
+    expect(m.cas).toHaveBeenCalledTimes(1)
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(m.host).toHaveBeenCalledTimes(1)
+    expect(m.fallback).not.toHaveBeenCalled()
+    expect(m.cas).toHaveBeenCalledTimes(1)
+    expect(await m.read()).toBe('Work')
+    off()
+  })
+
+  it('keeps an unconfirmed edit on screen and permits a successful retry', async () => {
+    const m = await editing()
+    m.cas.mockRejectedValueOnce(new Error('No acknowledgement'))
+    await m.request()
+    m.checkRetained('Work')
+    expect(m.cas).toHaveBeenCalledTimes(1)
+    await m.request()
+    expect(m.cas).toHaveBeenCalledTimes(2)
+    expect(m.host).toHaveBeenCalledTimes(1)
+    expect(await m.read()).toBe('Work')
+  })
+
+  it('also requires confirmation before using the fallback in a desktop window without a reload handler', async () => {
+    const m = await editing()
+    Object.assign(window, { amadeusLocal: window.amadeus, tangu: {} })
+    m.cas.mockRejectedValueOnce(new Error('Write failed'))
+    await m.request()
+    m.checkRetained('Work')
+    await m.request()
+    expect(m.fallback).toHaveBeenCalledTimes(1)
+    expect(await m.read()).toBe('Work')
+  })
+
+  it('does not fall back after a new edit arrives during a failed host reload', async () => {
+    const m = await editing()
+    m.host.mockImplementationOnce(async () => { m.edit('Later'); throw new Error('Host unavailable') })
+    await m.request()
+    expect(m.host).toHaveBeenCalledTimes(1)
+    expect(m.fallback).not.toHaveBeenCalled()
+    expect(await m.read()).toBe('Work')
+    await m.request()
+    expect(await m.read()).toBe('Later')
+  })
+
+  it('keeps edits made during a CAS and reloads only after a retry saves them', async () => {
+    const m = await editing()
+    const release = m.delay()
+    await m.request()
+    expect(m.cas).toHaveBeenCalledTimes(1)
+    m.edit('Later')
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    m.checkRetained('Later')
+    expect(await m.read()).toBe('Work')
+    await m.request()
+    expect(m.host).toHaveBeenCalledTimes(1)
+    expect(await m.read()).toBe('Later')
+  })
+
+  it('checks again for pending edits when another scope finishes after the database', async () => {
+    const m = await editing()
+    const { registerUnifiedPipe } = await import('../unified/lifecycle')
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const flush = vi.fn(() => gate)
+    const off = registerUnifiedPipe({ path: 'Page.md', flush, retire: () => {} })
+    await m.request()
+    expect(flush).toHaveBeenCalledWith(true)
+    expect(await m.read()).toBe('Work')
+    m.edit('Later')
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    m.checkRetained('Later')
+    off()
   })
 })

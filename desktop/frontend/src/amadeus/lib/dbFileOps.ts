@@ -43,8 +43,7 @@ async function renameSavedDb(oldPath: string, newBase: string, gen: number): Pro
   if (active && rewrittenPages.includes(active)) await usePageStore.getState().reconcileExternal(active)
   const vault = usePageStore.getState().vaultRoot
   if (vault) useCalendarConfig.getState().migratePath(vault, oldPath, newPath)
-  // 已开的独立 db 标签跟着换路径:走与树上移动/删除同一条路径广播(AmadeusDbView 的 useFollowPathGone)。
-  // 原先逐个 navigateLeaf —— 清空全部参数(正在看的视图 view 丢了)还把标签抢到前台,移动端无 api 直接不跟。
-  remapScopePaths(oldPath, newPath, 'file')
+  // 主进程在文件移动成功时就通知了其他窗口。本窗仍要更新标签和视图记忆。
+  remapScopePaths(oldPath, newPath, 'file', { peersNotified: true })
   return newPath
 }

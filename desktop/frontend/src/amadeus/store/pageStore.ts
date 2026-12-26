@@ -2231,7 +2231,7 @@ export async function holdNotePath(path: string, kind: 'file' | 'prefix' = 'file
  * kind='file' 精确匹配一页;kind='prefix' 匹配整棵子树(文件夹改名/移动、.fd 级联)。
  * 发起操作的面板自己已 set 过新路径 → 等值判定天然跳过,重复调用无害。
  */
-export function remapScopePaths(oldP: string, newP: string, kind: 'file' | 'prefix'): void {
+export function remapScopePaths(oldP: string, newP: string, kind: 'file' | 'prefix', opts?: { peersNotified: boolean }): void {
   if (oldP === newP) return
   // 退休与路径广播必须是同一个入口的职责,否则笔记视图等调用者只 remap、漏停旧的 unified 写管线。
   // 带上新路径:实例把还没落盘的字存成新路径的草稿(评审 G2-03 —— 别处改名经 onPathGone 进这里,不许静默丢字)。
@@ -2261,7 +2261,7 @@ export function remapScopePaths(oldP: string, newP: string, kind: 'file' | 'pref
     }
     if (Object.keys(patch).length) s.setState(patch)
   }
-  emitNotePathGone(oldP, kind, newP) // v4 标签自己改指(v3 走效果③,两边写同一个值,幂等)
+  emitNotePathGone(oldP, kind, newP, opts?.peersNotified) // v4 标签自己改指(v3 走效果③,两边写同一个值,幂等)
 }
 
 type PathGoneListener = (from: string, kind: 'file' | 'prefix', to: string | null) => void
@@ -2277,12 +2277,11 @@ export function onNotePathGone(f: PathGoneListener): () => void {
   pathGoneListeners.add(f)
   return () => pathGoneListeners.delete(f)
 }
-function emitNotePathGone(from: string, kind: 'file' | 'prefix', to: string | null): void {
+function emitNotePathGone(from: string, kind: 'file' | 'prefix', to: string | null, peersNotified = false): void {
   for (const f of pathGoneListeners) f(from, kind, to)
-  // 分离窗 / Mini 卡各是独立的 JS realm,这条广播只在本窗里跑;主进程那边只发不带路径的 structureChange。
-  // 经主进程转给其它窗口,那边的标签 / scope / 多维表白板条目才跟得上(见下面的 onPathGone)。
+  // 分离窗和 Mini 卡收不到本窗事件。主进程已通知过的路径变更只在本窗处理。
   const root = usePageStore.getState().vaultRoot
-  if (!relayingRemote && root) amadeus?.broadcastPathGone?.({ from, kind, to, root })
+  if (!peersNotified && !relayingRemote && root) amadeus?.broadcastPathGone?.({ from, kind, to, root })
 }
 
 let relayingRemote = false
