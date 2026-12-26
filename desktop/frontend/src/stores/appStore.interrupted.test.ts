@@ -55,6 +55,55 @@ beforeEach(() => {
 afterEach(async () => { abortAllTanguRuns(); await Promise.resolve(); useApp.setState(initial, true); vi.useRealTimers(); vi.unstubAllGlobals() })
 const msg = (id = 'a1'): UiMessage => useApp.getState().messagesBySession[SID].find((m) => m.id === id)!
 
+describe('失败时最后打开的会话', () => {
+  it.each([
+    [false, false, true, true],
+    [true, true, true, true],
+    [true, false, false, true],
+    [true, false, true, false],
+  ])('这条会话的聊天显示着=%s 隐藏=%s 焦点=%s 未读=%s', async (shown, hidden, focused, unread) => {
+    const chat = { isConnected: true, dataset: { sessionId: shown ? SID : 'other' }, getBoundingClientRect: () => ({ width: 40, height: 80 }), getClientRects: () => [{}] }
+    vi.stubGlobal('document', { hidden, hasFocus: () => focused, querySelectorAll: () => [chat] })
+    const refreshSessions = vi.fn(async () => [])
+    useApp.setState({ refreshSessions })
+    emit('error', { error: 'network error' })
+    expect(useApp.getState().unread.has(SID)).toBe(unread)
+    await vi.advanceTimersByTimeAsync(1499)
+    expect(refreshSessions).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(refreshSessions).toHaveBeenCalledOnce()
+  })
+
+  it('刷新前不再用旧轮的失败键，旧的全部已读计划不能清掉新失败', async () => {
+    const { readAll, UNDO_MS } = await import('../views/activity/readAll')
+    const { taskNote } = await import('../views/activity/taskNotes')
+    const session = { id: SID, last_failure: { run_id: 'previous', at: 100, kind: 'network', error: 'offline' } } as const
+    useApp.setState({ sessions: [session], unread: new Set([SID]) } as any)
+    const key = taskNote(useApp.getState().sessions[0], { ...useApp.getState(), runningBySession: {} }, new Map())!.key
+    readAll({ tasks: [{ id: SID, key }], letters: [], chats: [], discussions: [], more: false, feedUid: null, feedSource: null })
+    await vi.advanceTimersByTimeAsync(UNDO_MS - 1000)
+    emit('error', { error: 'failed again' })
+    expect(useApp.getState().sessions[0].last_failure).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(useApp.getState().unread.has(SID)).toBe(true)
+  })
+
+  it.each([{ soloAgentSlug: 'agent' }, { soloEngineId: 'engine' }])('不为失焦的当前私聊补未读 %o', agent_config => {
+    useApp.setState({ sessions: [{ id: SID, agent_config }] } as any)
+    emit('error', { error: 'offline' })
+    expect(useApp.getState().unread.has(SID)).toBe(false)
+  })
+
+  it.each(['aborted', 'interrupted'])('%s 不补未读或刷新', async error => {
+    const refreshSessions = vi.fn(async () => [])
+    useApp.setState({ refreshSessions })
+    emit('error', { error, aborted: true })
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(refreshSessions).not.toHaveBeenCalled()
+    expect(useApp.getState().unread.has(SID)).toBe(false)
+  })
+})
+
 describe('live interrupted error', () => {
   it('ends the bubble quietly: not a user stop, not a failure; unfinished tool calls become outcome-unknown', async () => {
     emit('token', { delta: 'half of ' })

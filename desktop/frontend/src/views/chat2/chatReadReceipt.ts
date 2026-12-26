@@ -1,4 +1,5 @@
 /** Read receipts belong to rendered chat surfaces, never the global sidebar selection. */
+import { isDmTaskRow } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import { useAttention } from '../../stores/attentionStore'
 import { useApp } from '../../stores/appStore'
 
@@ -23,15 +24,25 @@ export function trackChatReadReceipt(viewport: HTMLElement, sessionId: string): 
     const sessions = new Set([sessionId, ...Array.from(viewport.querySelectorAll<HTMLElement>('[data-read-session-id]')).map((el) => el.dataset.readSessionId!).filter(Boolean)])
     for (const id of sessions) {
       const dm = useAttention.getState().dm[id]
-      if (!dm?.unread && !app.sessions.some((s) => s.id === id && s.awaiting_user)) continue
+      const session = app.sessions.find(s => s.id === id)
+      const config = app.configBySession[id] ?? session?.agent_config
+      const failed = session?.last_failure && app.unread.has(id) && !session.busy && !app.runningBySession[id]
+        && !config?.soloAgentSlug && !config?.soloEngineId && !isDmTaskRow(session)
+      if (!failed && !dm?.unread && !session?.awaiting_user) continue
+      const visible = (messageId: string) => Array.from(viewport.querySelectorAll<HTMLElement>('[id^="tocmsg-"]'))
+        .some(el => el.id === `tocmsg-${messageId}` && messageIsVisible(el, viewport))
+      const messages = app.messagesBySession[id] || []
+      const last = messages.at(-1)
+      if (failed && last && visible(last.id)) app.clearUnread([id])
+      if (!dm?.unread && !session?.awaiting_user) continue
       // Unread proactive messages require seeing the proactive message itself. An ordinary
       // reply with an equal/later timestamp cannot acknowledge an unseen proactive message.
       // Canvas cards/readers carry their own session, independent of the global selection.
-      const message = [...(app.messagesBySession[id] || [])].reverse().find((m) => m.role === 'assistant' && (!dm?.unread || m.origin?.startsWith('proactive')))
+      const question = !dm?.unread && session?.last_question
+      const message = question ? messages.find(m => m.id === question.id && m.role === 'assistant')
+        : [...messages].reverse().find(m => m.role === 'assistant' && (!dm?.unread || m.origin?.startsWith('proactive')))
       if (!message || message.status === 'streaming') continue
-      const visible = Array.from(viewport.querySelectorAll<HTMLElement>('[id^="tocmsg-"]'))
-        .some((el) => el.id === `tocmsg-${message.id}` && messageIsVisible(el, viewport))
-      if (visible) useAttention.getState().markRead(id, message.id)
+      if (visible(message.id)) useAttention.getState().markRead(id, message.id)
     }
   }
   const timer = setInterval(check, 750)

@@ -8,10 +8,10 @@ import { displayAvatar, displayAccountOf } from '../../services/backendService'
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
 import { requestChatRight } from '../chatRight'
-import { dmTaskParents } from '../../../../../tangu-agent/src/contracts/dmTasks'
+import { dmTaskParents, isDmTaskRow } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import type { EnginePluginMode } from '../../views/chatModes'
 import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
-import { useChildChat } from '../../stores/childChatStore'
+import { sessionOnScreen, useChildChat } from '../../stores/childChatStore'
 import { readGroupSpeech, splitDoneMark } from '../../../../../tangu-agent/src/contracts/groupSpeech'
 import { createRunEventBatch } from './runEventBatch'
 import { publishUIArrivals, uiArrivalKey } from './intelligentUiArrivals'
@@ -1501,6 +1501,7 @@ export interface TanguState {
   historyLoading: Record<string, boolean>
   /** A pending run lookup guards the history tail. Known unsuccessful replies are guarded by id. */
   uiRunCheckBySession: Record<string, 'pending' | readonly string[] | undefined>
+  clearUnread(ids: readonly string[]): void
   loadSessionHistory(sessionId: string, options?: { preserveUnread?: boolean }): Promise<void>
   historyTail(sessionId: string): api.ChatPage | undefined
   readTranscriptPage(sessionId: string, cursor: api.ChatPageCursor): Promise<TranscriptPage>
@@ -2444,7 +2445,27 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         }))
         expireRunPrompts(set, sessionId, runId)
         noteRunEnd(get(), sessionId, runId, pl.aborted ? 'aborted' : 'error', pl.aborted ? undefined : String(pl.error || ''))
+        const session = get().sessions.find(x => x.id === sessionId)
+        const cfg = get().configBySession[sessionId] ?? session?.agent_config
+        const failedTask = !aborted && !cfg?.soloAgentSlug && !cfg?.soloEngineId && !(session && isDmTaskRow(session))
+        // 旧轮的已读计划不能在刷新前清掉新失败的未读。
+        if (failedTask && session && (session.last_failure || session.awaiting_user)) {
+          set(s => ({ sessions: s.sessions.map(x => x.id === sessionId ? {
+            ...x, last_failure: x.last_failure?.run_id === runId ? x.last_failure : undefined,
+            awaiting_user: false, last_question: undefined,
+          } : x) }))
+        }
         endRun(set, get, sessionId, runId) // planAutoStart 的作废清理在 endRun 里统一做(含 stop/看门狗路径)
+        if (!aborted) {
+          // 失败状态在事件之后落库，稍后再取原因。
+          setTimeout(() => { void get().refreshSessions(get().cfg).catch(() => {}) }, 1500)
+          // 切到别的 Space 或窗口后，activeId 仍指向最后打开的会话。
+          if (failedTask && !get().unread.has(sessionId) && !sessionOnScreen(sessionId)) {
+            const unread = new Set(get().unread).add(sessionId)
+            saveUnread(unread)
+            set({ unread })
+          }
+        }
         clearSuggestion(sessionId)
         if (!aborted && typeof pl.error === 'string' && /\btoken_quota_exceeded\b/i.test(pl.error)) {
           refreshRunQuota(true)
@@ -3016,16 +3037,20 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
+  clearUnread: (ids) => {
+    const unread = get().unread
+    if (!ids.some(id => unread.has(id))) return
+    const next = new Set(unread)
+    for (const id of ids) next.delete(id)
+    saveUnread(next)
+    set({ unread: next })
+  },
+
   loadSessionHistory: async (sessionId, options) => {
     const generation = host.authGen()
     const t = get().tr
     if (!sessionId || !sessionReachable(get(), sessionId)) return // S4:按会话所在的引擎判,不一律看焦点的连接态
-    if (!options?.preserveUnread && get().unread.has(sessionId)) {
-      const next = new Set(get().unread)
-      next.delete(sessionId)
-      saveUnread(next)
-      set({ unread: next })
-    }
+    if (!options?.preserveUnread) get().clearUnread([sessionId])
     if (loadedHistory.has(sessionId)) return historyInflight.get(sessionId)
     loadedHistory.add(sessionId)
     let landed!: () => void

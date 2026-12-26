@@ -17,6 +17,7 @@ import { useApp } from '../../stores/appStore'
 import { useSessionAttention } from '../../stores/attentionStore'
 import { useChildChat } from '../../stores/childChatStore'
 import { listMessages, retryChildSession, type SavedAside } from '../../services/backendService'
+import { whyKey } from './failureReason'
 import { isRunErrorKind, type RunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
 import { inheritChildRows, targetForSession } from '../../services/engine/targets'
 import { openSession, peekSession } from '../../sessionNav'
@@ -42,12 +43,6 @@ registerMessages({
   'childs.st.failed': { zh: '失败', en: 'Failed' },
   'childs.retry': { zh: '重试', en: 'Retry' },
   'childs.retryFailed': { zh: '没能重试：{e}', en: 'Couldn’t retry: {e}' },
-  'childs.why.rate_limit': { zh: '被限流', en: 'rate limited' },
-  'childs.why.quota': { zh: '额度或余额用完了', en: 'out of quota or credits' },
-  'childs.why.auth': { zh: '登录失效了', en: 'sign-in expired' },
-  'childs.why.network': { zh: '网络不通', en: 'network error' },
-  'childs.why.context': { zh: '对话太长', en: 'conversation too long' },
-  'childs.why.other': { zh: '出错了', en: 'something went wrong' },
   'childs.upd.failedWhy': { zh: '{title} 失败了：{why}', en: '{title} failed: {why}' },
   'childs.reply': { zh: '去回复', en: 'Reply' },
   'childs.letAnswerMsg.dm': { zh: '后台任务「{title}」在等回答，你替我回答它吧。', en: 'The background task "{title}" is waiting for an answer. Please answer it for me.' },
@@ -123,9 +118,6 @@ function useQueuedRefresh(anyQueued: boolean): void {
     return () => clearInterval(id)
   }, [anyQueued])
 }
-
-/** 子会话失败的原因(一个短语)。 */
-const whyKey = (kind: RunErrorKind | undefined): string => `childs.why.${kind || 'other'}`
 
 /** 父会话里「重试」一个失败的子会话:引擎以主会话的名义再发一轮,做完照常回报。 */
 function useRetryChild(parentId: string | undefined, childId: string): { retry: (e?: React.MouseEvent) => void; busy: boolean } {

@@ -70,6 +70,11 @@ export function registerPeekHost(el: HTMLElement, sessionId: string): () => void
 export function visiblePeekHosts(): string[] {
   return peekHosts.filter((h) => shown(h.el)).map((h) => h.sessionId)
 }
+/** 这条会话的聊天正显示在眼前:哪个 Space、侧栏、小窗、手机都算(上面的登记表只收能挂小窗的那几种)。 */
+export function sessionOnScreen(sessionId: string): boolean {
+  if (typeof document === 'undefined' || document.hidden || !document.hasFocus()) return false
+  return [...document.querySelectorAll<HTMLElement>('.t2-chat-view[data-session-id]')].some((el) => el.dataset.sessionId === sessionId && shown(el))
+}
 export function visiblePeekHost(): string | null {
   return visiblePeekHosts().at(-1) ?? null
 }
