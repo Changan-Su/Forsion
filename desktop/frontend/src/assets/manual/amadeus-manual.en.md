@@ -2542,7 +2542,7 @@ A notebook is a stack of pages you turn one at a time, made for writing with a p
 
 To write a small part of the page enlarged, click "Zoom writing" in the toolbar. A large pad opens at the bottom. Pause on the right and it moves on, "New line" goes one line down, and a full page continues on the next. On a computer the button appears once you have used a pen.
 
-To save a PDF, click "Export as PDF" at the top of "Pages"; on a phone it is also in the "⋯" menu. Each page of the notebook becomes one page of the PDF. Ink, shapes and paper lines stay sharp when you zoom in; text and pictures are bitmaps. You can leave out the paper lines. To export only some pages, tick them with "Select" in "Pages" first, or right-click one page and choose "Export as PDF". On a phone the limit is 50 MB at a time.
+To save a PDF, click "Export as PDF" at the top of "Pages"; on a phone it is also in the "⋯" menu. Each page of the notebook becomes one page of the PDF. Ink, shapes and paper lines stay sharp when you zoom in; text and pictures are bitmaps. You can leave out the paper lines. To export only some pages, tick them with "Select" in "Pages" first, or right-click one page and choose "Export this page as PDF". On a phone the limit is 50 MB at a time.
 
 A whiteboard with paper can become a notebook: choose "Turn into a notebook" in the whiteboard's "⋯" menu. It is cut page by page into a new notebook of the same name beside it, with a number added if the name is taken, and the notebook opens. The whiteboard stays. A canvas without paper cannot be turned into one.
 
