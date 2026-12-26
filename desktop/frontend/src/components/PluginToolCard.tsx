@@ -24,7 +24,7 @@ export { useToolCardOf, type ToolCardClaim } from '../amadeus/plugins/toolResult
 import { quoteInMainChat } from '../views/chat2/btwStore'
 import { deskAcceptsFiles } from '../amadeus/plugins/deskCompanion'
 import { UI_MODE } from '@lcl/engine'
-import { LazyWidgetDataFace, pickWidgetFace, planWidgetCards, useWidgetDeleted } from '../amadeus/plugins/widgetFaces'
+import { drawsOwnHead, LazyWidgetDataFace, pickWidgetFace, planWidgetCards, useWidgetDeleted } from '../amadeus/plugins/widgetFaces'
 import { PlaceActions } from './WidgetHost'
 import './PluginToolCard.css'
 
@@ -232,6 +232,13 @@ export function PluginToolCard({ event, claim, onQuote, fallback }: {
         <button type="button" className="plugin-tool-stub-back" data-act="tool-card-back" onClick={() => returnToolCardToChat(deskSid, event.id)}>
           <MessageSquare size={13} />{t('toolCard.backToChat')}
         </button>
+      </div>
+    )
+  }
+  if (claim.widget && drawsOwnHead(claim.widget.pluginId, claim.widget.item.id)) {
+    return (
+      <div className="sketch-card plugin-tool-card" data-plugin-tool-card={event.name}>
+        <CardMount event={event} claim={claim} surface="inline" onQuote={onQuote} fallback={fallback} />
       </div>
     )
   }

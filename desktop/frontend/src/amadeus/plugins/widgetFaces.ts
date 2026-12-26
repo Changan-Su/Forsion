@@ -47,11 +47,16 @@ export function normalizeWidget(def: unknown): WidgetContribution | null {
   }
 }
 
-/** 组件名:函数按当前语言现求,{ zh, en } 按语言取;抛错 / 空 → 组件 id。 */
-export function widgetTitle(item: Pick<WidgetContribution, 'id' | 'title'>, locale: 'zh' | 'en'): string {
+/** 自己画整张卡头(标题、去处)的宿主组件:聊天里宿主不再画标题和「组件 · 去处」那一行,否则有两套,
+ *  而且宿主那套会把聊天里带临时条件的参数固定出去。只给宿主自带的用,不进公开的 WidgetContribution。 */
+const OWN_HEAD = new Set(['core-database-views/table'])
+export const drawsOwnHead = (pluginId: string, widgetId: string): boolean => OWN_HEAD.has(`${pluginId}/${widgetId}`)
+
+/** 组件名:函数按当前语言现求(宿主自带的组件还会拿到这一张的参数,按它报名字),{ zh, en } 按语言取;抛错 / 空 → 组件 id。 */
+export function widgetTitle(item: Pick<WidgetContribution, 'id' | 'title'>, locale: 'zh' | 'en', params?: ComponentParams): string {
   try {
     const t = item.title
-    const s = typeof t === 'function' ? t() : typeof t === 'string' ? t : locale === 'en' && t.en ? t.en : t.zh
+    const s = typeof t === 'function' ? (t as (p?: ComponentParams) => string)(params) : typeof t === 'string' ? t : locale === 'en' && t.en ? t.en : t.zh
     return (typeof s === 'string' && s.trim()) || item.id
   } catch { return item.id }
 }

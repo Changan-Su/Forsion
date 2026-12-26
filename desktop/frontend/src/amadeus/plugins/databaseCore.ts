@@ -1,6 +1,12 @@
-import { createContext } from 'react'
+import { createContext, createElement } from 'react'
 import { create } from 'zustand'
+import { mountHostReact } from '@lcl/components'
+import { UI_MODE } from '@lcl/engine'
 import type { AmadeusPlugin, DatabaseSourceContribution, PluginContext } from './types'
+import { HostLocaleProvider, registerMessages, translate } from '../../i18n'
+import { DB_CARD_WIDGET, readDbCardParams } from '../blocks/database/dbCardParams'
+
+registerMessages({ 'dbcard.widget': { zh: '多维表', en: 'Table' } })
 
 export const InDashboardCard = createContext<string | null>(null)
 
@@ -20,6 +26,29 @@ export const databaseCore: AmadeusPlugin = {
   capabilities: ['databases', 'calendar', 'noteTasks'],
   setup(context) {
     useDatabaseCore.setState({ context })
+    // 聊天里的表格卡。还没绑工具:查询工具的结果接过来之前,只由固定的引用和台架挂它。
+    context.registerWidget({
+      id: DB_CARD_WIDGET,
+      // 固定在别处时卡头写表名;宿主自带的组件拿得到这一张的参数(widgetTitle)
+      title: ((params?: unknown) => readDbCardParams(params)?.db.split('/').pop()?.replace(/\.db$/i, '') || translate('dbcard.widget')) as () => string,
+      sizes: ['md', 'wide', 'lg', 'full'],
+      mount(el, card) {
+        const params = readDbCardParams(card.params)
+        if (!params) throw new Error('unreadable table card params') // 聊天里退回通用记录,固定处画占位;绝不猜着画
+        let off: (() => void) | null = null
+        let alive = true
+        // 卡身按需加载(整套多维表组件很大);先占好高度,到了下面的文字不动
+        const hold = el.appendChild(document.createElement('div'))
+        hold.style.minHeight = UI_MODE === 'mobile' ? '326px' : '266px'
+        void import('../blocks/database/DbCard').then(({ DbCard }) => {
+          if (!alive) return
+          hold.remove()
+          const face = createElement(DbCard, { params, surface: card.surface, state: card.state, onGone: () => card.markDeleted() })
+          off = mountHostReact(el, createElement(HostLocaleProvider, null, face)).dispose // 另起的 React 根,不包就跟不上界面语言
+        }, (e: unknown) => { console.error('[database] table card failed to load', e) })
+        return () => { alive = false; off?.() }
+      },
+    })
     return () => {
       if (useDatabaseCore.getState().context === context) useDatabaseCore.setState({ context: null })
     }

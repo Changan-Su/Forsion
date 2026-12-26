@@ -91,6 +91,19 @@ describe('没存的条件只在本地', () => {
     expect(JSON.stringify(disk.writes)).not.toContain(DRAFT_VIEW_ID)
   })
 
+  it('复制出来的本地视图上拖列宽:文件里一次都不写', async () => {
+    await click(q('.amx-db-viewtab[data-active]'))
+    await click(byText('.amx-db-pop button', '复制'))
+    const grip = q('.amx-db-resize')
+    grip.setPointerCapture = () => {}
+    const wide = (): string => q('.amx-db-grid, .amx-db').outerHTML
+    const before = wide()
+    for (const [type, x] of [['pointerdown', 100], ['pointermove', 180], ['pointerup', 180]] as const) await act(async () => { grip.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, pointerId: 1 })) })
+    expect(wide()).not.toBe(before)
+    await flush()
+    expect(disk.writes).toEqual([])
+  })
+
   it('落盘时撞上别人的改动:重放后别人的视图和行都在,本地视图仍然没进去', async () => {
     disk.conflictOnce = (d) => ({ ...d, rows: [...d.rows, { id: 'r9', cells: { c1: '别人加的', c3: '餐饮' } }], views: [...d.views!, { id: 'v9', name: '别人的视图', type: 'list' }] })
     await click(q('[data-row="r1"] input[type="checkbox"]'))
@@ -108,6 +121,16 @@ describe('拆改动', () => {
     const order = fileHalf((x) => ({ ...x, views: x.views!.map((v) => (v.id === DRAFT_VIEW_ID ? { ...v, order: ['c1', 'c3', 'c2', 'ok'] } : v)) }), local)
     expect(order(d)).toBe(d)
     expect(local.every((v) => v.order && v.widths)).toBe(true)
+  })
+  it('刚新建、还没有列序列宽的本地视图上拖列:先补齐再改,仍然只写本地', () => {
+    const fresh: DbView[] = [...local, { id: 'nv', name: '新的', type: 'table' }]
+    let filled: DbView | undefined
+    const edit = fileHalf((x) => { filled = x.views!.find((v) => v.id === 'nv'); return { ...x, rows: [...x.rows], views: x.views!.map((v) => (v.id === 'nv' ? { ...v, widths: { c1: 320 } } : v)) } }, fresh)
+    const out = edit(d)
+    expect(JSON.stringify(out.views)).toBe(FILE_VIEWS)
+    expect(filled?.order).toEqual(['c1', 'c2', 'c3', 'ok'])
+    expect(filled?.widths).toBeTruthy()
+    expect(out.columns).toBe(d.columns)
   })
   it('文件没有 views 字段时也不给它添上', () => {
     const { views: _v, ...bare } = d

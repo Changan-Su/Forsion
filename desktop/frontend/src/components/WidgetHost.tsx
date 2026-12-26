@@ -94,12 +94,12 @@ function docOf(w: WidgetOriginal): UIDocument | null {
 }
 
 // ── 对话卡头第二行 ──
-function MetaButton({ on, icon, off, onLabel, disabled, onClick }: { on: boolean; icon: React.ReactNode; off: string; onLabel: string; disabled?: boolean; onClick: () => void }): React.JSX.Element {
+function MetaButton({ on, icon, label, disabled, onClick }: { on: boolean; icon: React.ReactNode; label: string; disabled?: boolean; onClick: (el: HTMLElement) => void }): React.JSX.Element {
   const { t } = useI18n()
   return (
     <button type="button" className={`wgt-btn${on ? ' on' : ''}`} aria-pressed={on} aria-disabled={disabled || undefined} title={on ? t('widget.tapRemove') : undefined}
-      onClick={() => { if (!disabled) onClick() }}>
-      {on ? <Check size={13} /> : icon}{on ? onLabel : off}
+      onClick={(e) => { if (!disabled) onClick(e.currentTarget) }}>
+      {on ? <Check size={13} /> : icon}{label}
     </button>
   )
 }
@@ -138,42 +138,15 @@ const PLACE_ERRORS: Record<string, string> = {
  *  按 id 比「在不在」,所以同一组件不同参数是两张。railScope = 菜单里给「卡片区：所有会话都显示」(插件组件没有归属,本来就到处显示)。 */
 export function PlaceActions({ id, disabled, railScope }: { id: string; disabled?: boolean; railScope?: boolean }): React.JSX.Element {
   const { t } = useI18n()
-  const rail = useBoardWidgets('rail')
-  const today = useBoardWidgets('today')
-  const home = useHomeLayout()
-  const place = useHomePlace()
-  const homeFile = useHomeFileWidgets(place)
-  const homeAccount = useHomeAccount().account
   const pages = usePageStore((s) => s.pages)
   const [menu, setMenu] = useState<CtxMenu>(null)
-  const railItem = rail.status === 'ok' ? rail.items.find((w) => w.ref.id === id) : undefined
-  const onDash = today.status === 'ok' && today.items.some((w) => w.ref.id === id)
-  // 主页是哪份就看哪份:内置主页看本机摆放,仪表盘主页看那份文件里有没有这条引用(读不到 = 不亮)
-  const onHome = place.kind === 'layout' ? isOnHome(home, id) : homeFile.status === 'ok' && homeFile.ids.includes(id)
+  const { acts, fail, rail, today, railItem } = usePlaces(id, { disabled })
   const off = !!disabled
-  const fail = (e: unknown): void => {
-    const raw = e instanceof Error ? e.message : String(e)
-    const key = PLACE_ERRORS[raw]
-    panelToast(t('widget.placeFailed', { msg: key ? t(key) : raw }), true)
-  }
-  const toggleHome = (): void => {
-    if (place.kind === 'readonly' || place.kind === 'pending') { panelToast(t(place.kind === 'readonly' ? 'widget.homeReadonly' : 'widget.homePending'), true); return }
-    if (place.kind !== 'layout') { void setOnHomeFile(place, id, !onHome, homeAccount).catch(fail); return }
-    const cur = readHomeLayout()
-    if (isOnHome(cur, id)) { saveHomeLayout(removeFromHome(cur, id)); return }
-    const next = placeOnHome(cur, id)
-    if (!next) { panelToast(t('widget.homeFull'), true); return }
-    saveHomeLayout(next)
-  }
   const boardPaths = new Set([rail, today].flatMap((s) => (s.status === 'ok' ? [s.path] : [])))
   const others = pages.filter((p) => isDashboardPath(p) && !boardPaths.has(p)).slice(0, 8)
   return (
     <span className="wgt-acts" data-widget-place={id}>
-      <MetaButton on={!!railItem} disabled={off} icon={<PanelRight size={13} />} off={t('widget.toRail')} onLabel={t('widget.onRail')}
-        onClick={() => void (railItem ? removeFromBoard('rail', id) : placeOnBoard('rail', { id })).catch(fail)} />
-      <MetaButton on={onDash} disabled={off} icon={<LayoutDashboard size={13} />} off={t('widget.toDash')} onLabel={t('widget.onDash')}
-        onClick={() => void (onDash ? removeFromBoard('today', id) : placeOnBoard('today', { id })).catch(fail)} />
-      <MetaButton on={onHome} disabled={off} icon={<House size={13} />} off={t('widget.toHome')} onLabel={t('widget.onHome')} onClick={toggleHome} />
+      <PlaceActs acts={acts} />
       <button type="button" className="wgt-btn wgt-more" aria-label={t('widget.more')} aria-disabled={off || undefined}
         onClick={(e) => {
           if (off) return
@@ -193,6 +166,65 @@ export function PlaceActions({ id, disabled, railScope }: { id: string; disabled
     </span>
   )
 }
+
+export type PlaceKind = 'rail' | 'dash' | 'home'
+export interface PlaceAct { kind: PlaceKind; on: boolean; icon: React.ReactNode; label: string; disabled: boolean; run: (el?: HTMLElement) => void }
+
+/** 三个去处的状态和动作。id = 要放的那份引用;null = 现在还没有能放的(没存的条件)。
+ *  before:真要放之前先换出最终的 id(先存好视图、等它落盘),回 null = 不放。写入都走这里的同一条路。 */
+export function usePlaces(id: string | null, { disabled, before }: { disabled?: boolean; before?: (kind: PlaceKind, el?: HTMLElement) => Promise<string | null> }) {
+  const { t } = useI18n()
+  const rail = useBoardWidgets('rail')
+  const today = useBoardWidgets('today')
+  const home = useHomeLayout()
+  const place = useHomePlace()
+  const homeFile = useHomeFileWidgets(place)
+  const homeAccount = useHomeAccount().account
+  const railItem = rail.status === 'ok' ? rail.items.find((w) => w.ref.id === id) : undefined
+  const onDash = today.status === 'ok' && today.items.some((w) => w.ref.id === id)
+  // 主页是哪份就看哪份:内置主页看本机摆放,仪表盘主页看那份文件里有没有这条引用(读不到 = 不亮)
+  const onHome = !id ? false : place.kind === 'layout' ? isOnHome(home, id) : homeFile.status === 'ok' && homeFile.ids.includes(id)
+  const off = !!disabled
+  const fail = (e: unknown): void => {
+    const raw = e instanceof Error ? e.message : String(e)
+    const key = PLACE_ERRORS[raw]
+    panelToast(t('widget.placeFailed', { msg: key ? t(key) : raw }), true)
+  }
+  const resolve = (kind: PlaceKind, el?: HTMLElement): Promise<string | null> => (before ? before(kind, el) : Promise.resolve(id))
+  const toggleHome = async (el?: HTMLElement): Promise<void> => {
+    if (place.kind === 'readonly' || place.kind === 'pending') { panelToast(t(place.kind === 'readonly' ? 'widget.homeReadonly' : 'widget.homePending'), true); return }
+    // 先看放不放得下,再去换 id:换 id 可能要往用户的表里存一个视图,存完才说「满了」就晚了
+    if (place.kind === 'layout' && !onHome && !placeOnHome(readHomeLayout(), id ?? 'pw:a/b~e30')) { panelToast(t('widget.homeFull'), true); return }
+    const target = onHome ? id : await resolve('home', el)
+    if (!target) return
+    if (place.kind !== 'layout') { await setOnHomeFile(place, target, !onHome, homeAccount); return }
+    const cur = readHomeLayout()
+    if (isOnHome(cur, target)) { if (onHome) saveHomeLayout(removeFromHome(cur, target)); return }
+    const next = placeOnHome(cur, target)
+    if (!next) { panelToast(t('widget.homeFull'), true); return }
+    saveHomeLayout(next)
+  }
+  const toggleBoard = async (kind: 'rail' | 'dash', on: boolean, el?: HTMLElement): Promise<void> => {
+    const board = kind === 'rail' ? 'rail' : 'today'
+    if (on) { if (id) await removeFromBoard(board, id); return }
+    const target = await resolve(kind, el)
+    if (target) await placeOnBoard(board, { id: target })
+  }
+  const act = (kind: PlaceKind, on: boolean, icon: React.ReactNode, offKey: string, onKey: string, go: (el?: HTMLElement) => Promise<void>): PlaceAct =>
+    ({ kind, on, icon, label: t(on ? onKey : offKey), disabled: off, run: (el) => { if (!off) void go(el).catch(fail) } })
+  const acts = [
+    act('rail', !!railItem, <PanelRight size={13} />, 'widget.toRail', 'widget.onRail', (el) => toggleBoard('rail', !!railItem, el)),
+    act('dash', onDash, <LayoutDashboard size={13} />, 'widget.toDash', 'widget.onDash', (el) => toggleBoard('dash', onDash, el)),
+    act('home', onHome, <House size={13} />, 'widget.toHome', 'widget.onHome', toggleHome),
+  ]
+  return { acts, fail, rail, today, railItem }
+}
+
+function PlaceActs({ acts }: { acts: PlaceAct[] }): React.JSX.Element {
+  return <>{acts.map((a) => <MetaButton key={a.kind} on={a.on} disabled={a.disabled} icon={a.icon} label={a.label} onClick={a.run} />)}</>
+}
+/** 三个去处的一排按钮,不带「更多」(自己画卡头的组件用)。 */
+export const PlaceButtons = ({ acts }: { acts: PlaceAct[] }): React.JSX.Element => <span className="wgt-acts"><PlaceActs acts={acts} /></span>
 
 /** 对话里的 intelligent_ui 调用:存成了小组件的,标题下多一行卡头;同一张改过几版,只有最新那次是活的,之前的压成一行。
  *  生成中与存好后是同一棵树(#1090 07a):结果回来才认出小组件,换一棵树会把生成中改过的值、焦点和选区都扔掉。 */

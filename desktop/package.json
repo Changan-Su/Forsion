@@ -557,6 +557,7 @@
     "check:dropland": "node scripts/drop-land.check.cjs",
     "check:shadowsurface": "node scripts/shadow-surface.check.cjs",
     "check:calendarui": "node scripts/calendar-ui.check.cjs",
+    "check:dbcard": "node scripts/db-card.check.cjs",
     "check:calendar-actions": "node scripts/calendar-actions.check.cjs",
     "e2e:humancal": "node scripts/human-calendar.e2e.cjs",
     "check:astryxscope": "node scripts/astryx-scope.check.cjs",

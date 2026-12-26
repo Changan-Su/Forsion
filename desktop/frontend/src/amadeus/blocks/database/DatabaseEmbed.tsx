@@ -84,7 +84,7 @@ import { HUMAN_CAL } from '../../store/humanCalendarIo'
 import { todoTitleColumn } from './todoTitle'
 import { inlineMarkdownToPlain, parseInlineMarkdown } from '../../../components/chatbox/chatBoxMarkdown'
 import { MemberColPicker } from '../../../views/calendar/MemberColPicker'
-import { monthGridDays, useWeekStart, weekdays } from '../../../views/calendar/dateUtils'
+import { daysRange, monthGridDays, useWeekStart, weekdays } from '../../../views/calendar/dateUtils'
 import { act, actDebounced, shortVal } from '../../../activity/log'
 import { OverlayAt } from '../../lib/clampMenu'
 import { dropAfter, dropAfterX, moveColumn, moveRow, sameOrder } from './rowOrder'
@@ -102,6 +102,8 @@ import { useFormPublish } from './useFormPublish'
 import { GanttBody } from './GanttBody'
 import { ganttDateCols, ganttScaleOf, resolveGanttCols } from './ganttLogic'
 import { keepNewColumnsOut, pinFields } from '@amadeus-shared/db/formView'
+import { DbCompact, type CalendarCompact, type CompactCell, type DbCompactSpec, type KanbanCompact } from './DbCompact'
+import { cardDay } from './dbCardParams'
 import { DRAFT_VIEW_ID, fileHalf, localView, mergeLocalViews } from './draftViews'
 import { CHART_AGGS, CHART_KINDS, chartAggOf, chartKindOf } from '@amadeus-shared/dashboardData'
 import { autoColumnWidths, type AutoWidthSample } from './autoColumnWidth'
@@ -474,7 +476,7 @@ const firstDateish = (cols: DbColumn[]): DbColumn | undefined =>
 
 /** 列的筛选/统计求值语义(按给定列集解析,本表与关联目标表都用它):日历日期列(基类 text)按 date 求值;
  *  关联表列按 select(单值)/ multiselect(多选)求值(值 = 目标行 id,FiltersPop 给标题 picker);其余走 baseType。 */
-const kindOfIn = (cols: DbColumn[]) => (colId: string): ColumnType | null => {
+export const kindOfIn = (cols: DbColumn[]) => (colId: string): ColumnType | null => {
   const c = cols.find((x) => x.id === colId)
   if (!c) return null
   if (c.type === 'rowlink') return c.multiple ? 'multiselect' : 'select'
@@ -619,6 +621,8 @@ interface DbSurfaceProps {
   /** 一份没存的视图(聊天表格卡「打开原表」停在的条件)。给了 = 排在最前、缺省选中,而且这处挂载里**所有**视图配置只在本地,
    *  格子、行、列照常写回文件(draftViews.ts)。 */
   draftView?: DbView
+  /** 紧凑档(聊天表格卡的卡身和卡底):只读、固定高度,行和合计仍走这里同一条管线。 */
+  compact?: DbCompactSpec
   /** 挂上就打开这一行的记录页(换了值再开一次)。 */
   openRowId?: string | null
 }
@@ -681,7 +685,8 @@ function StoreDatabaseEmbed({ target: file, pagePath, initialView, onViewChange,
       </div>
     )
   }
-  return <DbTable {...surface} dbRef={entry.identity ?? fileReferenceKey(pagePath, target)} db={entry.data} pagePath={pagePath} initialView={initialView} onViewChange={onViewChange} />
+  // 换一组条件 = 换一张:本地视图只在挂上时起头。按内容取 key,父组件重渲不会清掉本地改动;没有 draftView 时不给 key,和以前一样
+  return <DbTable key={surface.draftView ? JSON.stringify([target, surface.draftView]) : undefined} {...surface} dbRef={entry.identity ?? fileReferenceKey(pagePath, target)} db={entry.data} pagePath={pagePath} initialView={initialView} onViewChange={onViewChange} />
 }
 
 /** initialSort 只作用在**首个视图**上(内存表恒一个视图;真文件挂只读时也只可能看首个)。 */
@@ -701,7 +706,7 @@ const mergeIncoming = (next: DbFile, prev: DbFile, prevProp: DbFile): DbFile => 
   columns: next.columns.map((c) => ({ ...c, width: prev.columns.find((p) => p.id === c.id)?.width ?? c.width })),
 })
 
-function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange: onViewChangeProp, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions: viewActionsProp, onPublishView: onPublishViewProp, draftView, openRowId }: {
+function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange: onViewChangeProp, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions: viewActionsProp, onPublishView: onPublishViewProp, draftView, openRowId, compact }: {
   dbRef: string
   db: DbFile
   pagePath: string
@@ -717,8 +722,9 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const opts = card?.opts
   const revision = useDbStore(s => opts?.dashRevision ? s.entries[dbRef]?.version : undefined)
   const [writeFailed, setWriteFailed] = useState(false)
-  const localMode = !!memory || !!readOnly || !!opts?.dashRevision
-  const [local, setLocal] = useState<DbFile>(() => applyInitialSort(dbProp, initialSort))
+  // 紧凑档没有任何写手势,直接跟着文件走:存一份本地的话,别处改了视图这张卡就不知道了
+  const localMode = !compact && (!!memory || !!readOnly || !!opts?.dashRevision)
+  const [local, setLocal] = useState<DbFile>(() => applyInitialSort(draftView ? { ...dbProp, views: [draftView, ...viewsOf(dbProp)] } : dbProp, initialSort))
   const lastProp = useRef(dbProp)
   if (lastProp.current !== dbProp) {
     const prevProp = lastProp.current
@@ -765,13 +771,14 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   }, [isNoteView, noteFolder])
 
   const m = (fn: (d: DbFile) => DbFile): void => {
+    if (compact) return
     if (localMode) { setLocal(fn); return } // 内存源 / 只读挂载:视图态写本地,永不落盘
     if (draftMode) {
       const nextViews = viewsOf(fn(db))
       const before = new Map(ownViews.map((v) => [v.id, v]))
       for (const v of nextViews) { if (before.get(v.id) !== v) touchedViews.current.add(v.id); before.delete(v.id) }
       for (const id of before.keys()) touchedViews.current.add(id) // 在这处删掉的
-      setDraftViews((prev) => viewsOf(fn({ ...dbProp, views: prev })))
+      setDraftViews((prev) => viewsOf(fn({ ...dbProp, views: prev })).map((v) => localView(dbProp, v)))
       const half = fileHalf(fn, ownViews)
       // 只动了视图就别排队:mutate 无条件进重放队列,空改动会在冲突后变成一次多余的写。
       if (half(dbProp) !== dbProp) useDbStore.getState().mutate(dbRef, (d) => keepNewColumnsOut(d, half(d)))
@@ -795,10 +802,10 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
 
   // 视图:激活项是本嵌入的局部态(同 db 多处嵌入各看各的,切 tab 不写盘);视图定义存 .db。
   // 激活视图初值:从嵌入语法的视图名(initialView)按名字解析;找不到=null(回退首个视图)。
-  const [viewId, setViewId] = useState<string | null>(() => (draftMode ? DRAFT_VIEW_ID : resolveViewSelector(viewsOf(db), initialView)?.id ?? null))
+  const [viewId, setViewId] = useState<string | null>(() => (draftView ? DRAFT_VIEW_ID : resolveViewSelector(viewsOf(db), initialView)?.id ?? null))
   // External embed changes (including undo) update the view without remounting its React root.
   useEffect(() => {
-    if (draftMode) return
+    if (draftView) return
     setViewId(resolveViewSelector(viewsOf(db), initialView)?.id ?? null)
     // View/data edits must not reset a local tab selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -810,13 +817,13 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     if (!viewsLocal && upgraded && upgraded !== initialView && !card?.opts.dashViewId) onViewChange?.(upgraded)
   }, [viewsLocal, initialView, upgraded, onViewChange, card?.opts.dashViewId])
   const bound = opts?.dashViewId ? views.find(v => v.id === opts.dashViewId) : undefined
-  const view = bound ?? views.find((v) => v.id === viewId) ?? views[0]
+  const view = bound ?? views.find((v) => v.id === (compact ? compact.viewId : viewId)) ?? views[0]
   const formView = view.type === 'form' && !readOnly
   const [formMode, setFormMode] = useFormMode(formScope(dbPath, pagePath), view, formScope(dbPath, pagePath) !== dbPath)
   const formPublish = useFormPublish(formView && !viewsLocal && !opts && !hideTools && formMode === 'edit' ? dbPath : null, view.id, !!view.form?.fields)
   const invalidBinding = opts && (!opts.dashTableId && (!opts.dashRevision || opts.dashRevision !== revision))
     || (opts?.dashViewId && !bound) || (opts?.dashTableId && db.tableId !== opts.dashTableId)
-    || (initialView && !selected && !bound && !draftMode)
+    || (initialView && !selected && !bound && !draftView)
   const pageFilters = useContext(DashFiltersCtx)
   const { locale: cardLocale } = useI18n()
   const inCard = useContext(InDashboardCard)
@@ -1628,6 +1635,34 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             return true
           } } : undefined }))}/></>
   }
+  if (compact) {
+    if (isNoteView && !nvProps) return <div className="dbc-face" aria-busy="true" />
+    const cellOf = (row: DbRow, col: DbColumn): CompactCell => {
+      const raw = row.cells[col.id]
+      const base = resolveBaseType(col.type)
+      if (col.type === 'rowlink' || isLinksProjection(col)) {
+        const target = targetOf(col)
+        return { text: rowLinkIds(raw).flatMap((id) => { const hit = target?.db.rows.find((x) => x.id === id); return hit ? [linkLabel(target!.db, hit, col.titleCol)] : [] }).join(', ') }
+      }
+      if (col.type === 'file') return { text: fileRefs(raw).map((ref) => ref.replace(/\\/g, '/').split('/').pop() || ref).join(', ') }
+      if (isComputed(col.type)) return { text: computedText(raw, col) }
+      if (isDateish(col)) return { text: typeof raw !== 'string' ? '' : col.type === 'calendarDate' && raw.length > 10 ? fmtCalDateL(parseCalDate(raw)) : cardDay(raw) }
+      const v = coerceForDisplay(raw, base)
+      if (base === 'checkbox') return { text: v === true ? '✓' : '' }
+      const chip = (label: string): { label: string; className: string } => ({ label: col.optionLabels?.[label] ?? label, className: chipClass(label, col.options, col.optionColors) })
+      if (base === 'select') return { text: '', chips: v ? [chip(v as string)] : [] }
+      if (base === 'multiselect') return { text: '', chips: (v as string[]).map(chip) }
+      return { text: typeof v === 'number' ? formatNumber(v, col) : Array.isArray(v) ? v.join(', ') : String(v ?? '') }
+    }
+    const open = (rowId: string): void => compact.onOpen(rowId)
+    const shared = { db, rows, view, addRow: () => {}, openRow: (_e: ReactMouseEvent, id: string) => open(id), rowTitle, readOnly: true }
+    return <DbCompact spec={compact} db={db} rows={rows} view={view} visCols={visCols} kindOf={kindOf} rowTitle={rowTitle} cellOf={cellOf} openRow={open}
+      dateCol={db.columns.find((c) => c.id === view.dateCol && isDateish(c)) ?? firstDateish(db.columns)}
+      settled={refPaths.every((_, i) => refDbs[i])}
+      coverOf={(r) => { const fc = visCols.find((c) => c.type === 'file'); return fileRefs(fc ? r.cells[fc.id] : undefined).some((x) => /^https?:/i.test(x)) || (!fc && /^https?:/i.test(firstBodyImage(r.body)?.kind === 'md' ? (firstBodyImage(r.body) as { src: string }).src : '')) ? null : coverOf(r) }}
+      renderKanban={(p) => <KanbanBody {...shared} {...p} visCols={visCols} setCell={() => {}} addStatusCol={() => {}} />}
+      renderCalendar={(p) => <CalendarBody {...shared} {...p} addDateCol={() => {}} />} />
+  }
   const popView = pop?.viewId ? views.find((v) => v.id === pop.viewId) : undefined
 
   return (
@@ -2121,7 +2156,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
               const next = cur.includes(colId) ? cur.filter((x) => x !== colId) : [...cur, colId]
               patchView(popView.id, { hidden: next.length ? next : undefined })
             }}
-            onToggleOwnCols={() => toggleOwnCols(popView.id)}
+            onToggleOwnCols={draftMode ? undefined : () => toggleOwnCols(popView.id)}
             onOpenFilters={() => setPop({ kind: 'filters', x: pop.x, y: pop.y })}
             onOpenGroups={() => { pickView(popView); setPop({ kind: 'groups', x: pop.x, y: pop.y, anchorTop: pop.anchorTop }) }}
             onOpenFold={() => { pickView(popView); setPop({ kind: 'fold', x: pop.x, y: pop.y, anchorTop: pop.anchorTop }) }}
@@ -3608,7 +3643,8 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
   onPickDateCol: (colId: string) => void
   onToggleHidden: (colId: string) => void
   /** 「本视图独立列序/列宽」开关(开 = 拷全局序/宽进视图;关 = 清掉 order/widths)。 */
-  onToggleOwnCols: () => void
+  /** 没给 = 这一档里每份视图本来就各有列序列宽,开关不出。 */
+  onToggleOwnCols?: () => void
   onOpenFilters: () => void
   onOpenGroups: () => void
   onOpenFold: () => void
@@ -3782,12 +3818,12 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
         const own = view.order !== undefined || view.widths !== undefined
         return (
           <>
-            <div className="amx-db-pop-sec">{t('dbembed.ownColsSec')}</div>
+            {onToggleOwnCols && <><div className="amx-db-pop-sec">{t('dbembed.ownColsSec')}</div>
             <button className="amx-db-opt" data-owncols={own ? 'on' : 'off'} data-dim={!own || undefined} onClick={onToggleOwnCols}
               title={own ? t('dbembed.ownColsOn') : t('dbembed.ownColsOff')}>
               {dbIcon('columns')}{t('dbembed.ownCols')}
               {own && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
-            </button>
+            </button></>}
           </>
         )
       })()}
@@ -4045,7 +4081,9 @@ function cellPreview(col: DbColumn, v: CellValue | undefined): ReactNode | null 
 }
 
 /** 看板/画廊共用卡片:可选封面 + 标题 + 前几个非空属性预览。 */
-function RowCard({ db, row, title, onClick, cols, skipColId, max = 3, draggable, onDragStart, cover, attrs }: {
+function RowCard({ db, row, title, onClick, cols, skipColId, max = 3, draggable, onDragStart, cover, attrs, unit }: {
+  /** 数字带上列的单位和小数格式(紧凑档)。 */
+  unit?: boolean
   db: DbFile
   row: DbRow
   title: string
@@ -4066,7 +4104,8 @@ function RowCard({ db, row, title, onClick, cols, skipColId, max = 3, draggable,
   for (const col of (cols ?? db.columns).slice(1)) {
     if (previews.length >= max) break
     if (col.id === skipColId) continue
-    const node = cellPreview(col, row.cells[col.id])
+    const raw = row.cells[col.id]
+    const node = unit && typeof raw === 'number' ? <span className="amx-db-card-text">{formatNumber(raw, col)}</span> : cellPreview(col, raw)
     if (!node) continue
     // 每行前面写列名(走查续六 6.10):「苏 / 8 / 2026-10-28」得知道是哪一列。彩色选项本身就是标签、勾选已写列名,不再加。
     const base = resolveBaseType(col.type)
@@ -4085,7 +4124,10 @@ function RowCard({ db, row, title, onClick, cols, skipColId, max = 3, draggable,
 }
 
 /** 看板:按单选列分组为泳道(选项序 + 未分组),HTML5 拖卡跨道改组值;组内顺序 = 行序。 */
-function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitle, addStatusCol, readOnly, rowAttrs }: {
+function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitle, addStatusCol, readOnly, rowAttrs, compact, valueCol }: {
+  /** 紧凑档:没有卡的列不出,每列只露几张,每张留标题和 valueCol 一格。 */
+  compact?: KanbanCompact
+  valueCol?: DbColumn
   db: DbFile
   rows: DbRow[]
   view: DbView
@@ -4122,15 +4164,17 @@ function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitl
     const id = e.dataTransfer.getData('text/plain')
     if (id) setCell(id, groupCol.id, opt ?? undefined)
   }
+  const shownLanes = compact ? lanes.filter((opt) => laneRows(opt).length).slice(0, compact.lanes) : lanes
   return (
-    <div className="amx-db-kanban">
-      {lanes.map((opt) => {
-        const cards = laneRows(opt)
+    <div className="amx-db-kanban" data-compact={compact ? '' : undefined}>
+      {shownLanes.map((opt) => {
+        const all = laneRows(opt)
+        const cards = compact ? all.slice(0, compact.cards) : all
         return (
           <div key={opt ?? '__none'} className="amx-db-lane" onDragOver={readOnly ? undefined : (e) => e.preventDefault()} onDrop={readOnly ? undefined : onDrop(opt)}>
             <div className="amx-db-lane-head">
               {opt ? <span className={`amx-db-chip ${chipClass(opt, groupCol.options, groupCol.optionColors)}`}>{opt}</span> : <span className="amx-db-lane-none">{t('dbembed.laneNone')}</span>}
-              <span className="amx-db-lane-count">{cards.length}</span>
+              <span className="amx-db-lane-count">{all.length}</span>
             </div>
             <div className="amx-db-lane-cards">
               {cards.map((r) => (
@@ -4139,14 +4183,16 @@ function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitl
                   db={db}
                   row={r}
                   title={rowTitle(r)}
-                  cols={visCols}
+                  cols={compact ? [db.columns[0], ...(valueCol ? [valueCol] : [])] : visCols}
                   skipColId={groupCol.id}
+                  unit={!!compact}
                   attrs={rowAttrs?.(r)}
                   draggable={!readOnly}
                   onDragStart={(e) => { e.dataTransfer.setData('text/plain', r.id); e.dataTransfer.effectAllowed = 'move' }}
                   onClick={(e) => openRow(e, r.id)}
                 />
               ))}
+              {compact && all.length > cards.length && <div className="dbc-lane-more">{compact.more(all.length - cards.length)}</div>}
             </div>
             {!readOnly && (
               <button className="amx-db-lane-add" onClick={() => addRow(opt ? { [groupCol.id]: opt } : undefined)}>
@@ -4165,7 +4211,9 @@ const fmtYmd = (d: Date): string => `${d.getFullYear()}-${pad2(d.getMonth() + 1)
 
 /** 日历:按日期列(date / calendarDate)铺月栅格,周首日与 Calendar Space 同源(dateUtils.weekStart);
  *  区间值逐日铺条;日格 ＋ 新行带当日初值。42 格恒定,月份切换高度不跳。 */
-function CalendarBody({ db, rows, view, addRow, openRow, rowTitle, addDateCol, readOnly, rowAttrs }: {
+function CalendarBody({ db, rows, view, addRow, openRow, rowTitle, addDateCol, readOnly, rowAttrs, compact }: {
+  /** 紧凑档:从 start 起两周,没有月份条(前后翻在卡底),一天只露几条。 */
+  compact?: CalendarCompact
   db: DbFile
   rows: DbRow[]
   view: DbView
@@ -4201,7 +4249,7 @@ function CalendarBody({ db, rows, view, addRow, openRow, rowTitle, addDateCol, r
     return { s, e: e >= s ? e : s }
   }
   // 月格与表头和日历 Space 同源(dateUtils):周首日跟语言 / 日历设置,不再在这里自算一套。
-  const cells = monthGridDays(new Date(ym.y, ym.m, 1))
+  const cells = compact ? daysRange(compact.start, 14) : monthGridDays(new Date(ym.y, ym.m, 1))
   const byDay = new Map<string, DbRow[]>()
   for (const r of rows) {
     const sp = spanOf(r)
@@ -4217,8 +4265,8 @@ function CalendarBody({ db, rows, view, addRow, openRow, rowTitle, addDateCol, r
   }
   const todayK = fmtYmd(new Date())
   return (
-    <div className="amx-db-cal">
-      <div className="amx-db-cal-nav">
+    <div className="amx-db-cal" data-compact={compact ? '' : undefined}>
+      {!compact && <div className="amx-db-cal-nav">
         <button className="amx-db-cal-btn" onClick={() => setYm(({ y, m }) => (m === 0 ? { y: y - 1, m: 11 } : { y, m: m - 1 }))} aria-label="prev month">‹</button>
         <span className="amx-db-cal-title">{t('dbembed.calMonth', { y: ym.y, m: ym.m + 1 })}</span>
         <button className="amx-db-cal-btn" onClick={() => setYm(({ y, m }) => (m === 11 ? { y: y + 1, m: 0 } : { y, m: m + 1 }))} aria-label="next month">›</button>
@@ -4227,7 +4275,7 @@ function CalendarBody({ db, rows, view, addRow, openRow, rowTitle, addDateCol, r
           <span className="amx-db-th-icon" aria-hidden>{colMeta(dateCol.type).icon}</span>
           {dateCol.name}
         </span>
-      </div>
+      </div>}
       <div className="amx-db-cal-grid">
         {weekdays().map((w) => (
           <div className="amx-db-cal-dow" key={w}>{w}</div>
@@ -4235,18 +4283,19 @@ function CalendarBody({ db, rows, view, addRow, openRow, rowTitle, addDateCol, r
         {cells.map((d) => {
           const k = fmtYmd(d)
           const dayRows = byDay.get(k) ?? []
-          const inMonth = d.getMonth() === ym.m
+          const inMonth = !!compact || d.getMonth() === ym.m
           return (
             <div className={`amx-db-cal-day${inMonth ? '' : ' amx-db-cal-out'}${k === todayK ? ' amx-db-cal-today' : ''}`} key={k}>
               <div className="amx-db-cal-dayhead">
                 <span className="amx-db-cal-num">{d.getDate()}</span>
+                {compact && dayRows.length > compact.perDay && <span className="dbc-day-more">+{dayRows.length - compact.perDay}</span>}
                 {!readOnly && (
                   <button className="amx-db-cal-add" onClick={() => addRow({ [dateCol.id]: k })} title={t('dbembed.addOnDay')} aria-label={`add row on ${k}`}>
                     <PlusIcon />
                   </button>
                 )}
               </div>
-              {dayRows.map((r) => (
+              {(compact ? dayRows.slice(0, compact.perDay) : dayRows).map((r) => (
                 <button {...(rowAttrs?.(r) ?? {})} className="amx-db-ev" key={r.id} onClick={(e) => openRow(e, r.id)} title={rowTitle(r)}>{rowTitle(r)}</button>
               ))}
             </div>

@@ -7,7 +7,8 @@
  *  · **颜色只吃 token**:同一支 `--primary` 按透明度分档,明暗两档自动跟随。
  *  · **不引图表库**。
  */
-import { useContext, useMemo } from 'react'
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { registerMessages, useI18n } from '../../../i18n'
 import type { ColumnType, DbColumn, DbFile, DbRow, DbView } from '@amadeus-shared/db/schema'
 import { applyFilters } from '@amadeus-shared/db/viewQuery'
 import {
@@ -16,6 +17,10 @@ import {
 import { resolveBaseType } from './propertyTypes'
 import { DashFiltersCtx, useDashFields } from '../../dashboard/dashFiltersCtx'
 import './chartBody.css'
+
+registerMessages({ 'chartbody.rest': { zh: '其他（{n}）', en: 'Other ({n})' } })
+/** 紧凑档(聊天表格卡)最多画几类,多的并成「其他」。折线不并:它按次序读,把数小的几天抽走并成一个「其他」点,线就是错的。 */
+const COMPACT_GROUPS = 6
 
 /** chart 视图的分组列解析:记的列还在则用之;缺/失效 → 首个单选列 → 首个非身份列 → 首列。
  *  与 kanban 的「缺 = 渲染端自动挑」同一态度;视图菜单的选中态也用这一个函数,别各解各的。 */
@@ -32,7 +37,8 @@ export function resolveChartGroupCol(db: DbFile, view: DbView): DbColumn | null 
 
 /** 多维表 chart 视图体。`rows` 已过视图管线(每视图筛选/搜索/排序);这里再吃仪表盘的
  *  页面级筛选(DashFiltersCtx,非仪表盘宿主恒空),然后交给同源聚合。 */
-export function ChartViewBody({ db, rows, view, kindOf }: {
+export function ChartViewBody({ db, rows, view, kindOf, compact }: {
+  compact?: boolean
   db: DbFile
   rows: DbRow[]
   view: DbView
@@ -44,18 +50,19 @@ export function ChartViewBody({ db, rows, view, kindOf }: {
   const valueCol = view.valueCol ? db.columns.find((c) => c.id === view.valueCol) ?? null : null
   const agg = chartAggOf(view.agg)
   const kind = chartKindOf(view.chartKind)
+  const { t } = useI18n()
 
   const slices = useMemo(() => {
     if (!groupCol) return []
     const scoped = dashFilters.length ? applyFilters(rows, resolveDashFilters(dashFilters, db.columns), kindOf) : rows
-    return computeChartSlices(scoped, groupCol.id, valueCol?.id ?? null, agg)
+    return computeChartSlices(scoped, groupCol.id, valueCol?.id ?? null, agg, { rest: (n) => t('chartbody.rest', { n }), ...(kind === 'line' ? { max: Infinity } : compact ? { max: COMPACT_GROUPS } : {}) })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- kindOf 只依赖 db.columns(已在列)
-  }, [rows, dashFilters, db.columns, groupCol?.id, valueCol?.id, agg])
+  }, [rows, dashFilters, db.columns, groupCol?.id, valueCol?.id, agg, kind, compact, t])
 
   if (!groupCol) return <div className="amx-db-state">没有可分组的列 —— 先添加一列。</div>
   if (!slices.length) return <div className="amx-db-state">没有符合条件的数据。</div>
   return (
-    <div className="amx-db-chartbody">
+    <div className="amx-db-chartbody" data-compact={compact || undefined}>
       {kind === 'donut' ? <Donut slices={slices} /> : kind === 'line' ? <Line slices={slices} /> : <Bars slices={slices} />}
     </div>
   )
@@ -85,6 +92,33 @@ export function Bars({ slices }: { slices: Slice[] }) {
   )
 }
 
+const DAY_KEY = /^(\d{4})-(\d{2})-(\d{2})/
+/** 折线 x 轴上写哪几个标签。日期写成「12/24」(跨年时每年第一个带上年份),宽度只够几个就隔着写,头尾一定在。
+ *  回:标签对应第几个点、写什么。整串日期塞进一格只会截成「2026…」,每个都一样,看不出是哪天。 */
+export function lineAxis(keys: string[], width: number): { i: number; text: string }[] {
+  const days = keys.map((k) => DAY_KEY.exec(k))
+  const dated = days.filter(Boolean).length * 2 > keys.length // 少数几个不是日期的(空、并掉的「其他」)原样写
+  const years = new Set(days.flatMap((d) => (d ? [d[1]] : [])))
+  let lastYear = ''
+  const full = keys.map((k, i) => {
+    const d = dated ? days[i] : null
+    if (!d) return k
+    return `${+d[2]}/${+d[3]}`
+  })
+  const need = dated ? (years.size > 1 ? 68 : 40) : 60
+  const room = Math.max(2, Math.floor((width || 320) / need))
+  const n = keys.length
+  // 隔固定的格数写一个;最后一个一定写,离它不足一步的那个让出来,不然两个日期叠在一起
+  const step = Math.max(1, Math.ceil((n - 1) / (room - 1)))
+  const at = keys.map((_, i) => i).filter((i) => i === n - 1 || (i % step === 0 && n - 1 - i >= step))
+  return at.map((i) => {
+    const y = dated ? days[i]?.[1] ?? '' : ''
+    const text = y && years.size > 1 && y !== lastYear ? `${y}/${full[i]}` : full[i]
+    if (y) lastYear = y
+    return { i, text }
+  })
+}
+
 /** 折线:x 轴是分组。**按 key 排序** —— 折线读的是「沿着某个次序的走势」,拿按值降序的顺序画折线
  *  是在骗人(那条线永远单调下降)。 */
 export function Line({ slices }: { slices: Slice[] }) {
@@ -94,6 +128,19 @@ export function Line({ slices }: { slices: Slice[] }) {
   const span = max - min || 1
   const W = 100
   const H = 46
+  const box = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const read = (): void => setWidth(el.clientWidth)
+    read()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(read)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const axis = lineAxis(pts.map((p) => p.key), width)
   const xy = pts.map((p, i) => [pts.length === 1 ? W / 2 : (i / (pts.length - 1)) * W, H - ((p.value - min) / span) * H] as const)
   const d = xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(2)},${y.toFixed(2)}`).join(' ')
   return (
@@ -102,8 +149,11 @@ export function Line({ slices }: { slices: Slice[] }) {
         <path d={`${d} L${W},${H} L0,${H} Z`} fill="color-mix(in srgb, var(--primary) 14%, transparent)" />
         <path d={d} fill="none" stroke="var(--primary)" strokeWidth="1.4" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
       </svg>
-      <div className="dash-line-axis">
-        {pts.map((p) => <span key={p.key} title={`${p.key}:${fmt(p.value)}`}>{p.key}</span>)}
+      <div className="dash-line-axis" ref={box}>
+        {axis.map(({ i, text }) => {
+          const x = pts.length === 1 ? 50 : (i / (pts.length - 1)) * 100
+          return <span key={pts[i].key} data-edge={pts.length === 1 ? undefined : i === 0 ? 'start' : i === pts.length - 1 ? 'end' : undefined} style={{ left: `${x}%`, maxWidth: `${Math.max(40, (width || 320) / axis.length)}px` }} title={`${pts[i].key}:${fmt(pts[i].value)}`}>{text}</span>
+        })}
       </div>
     </div>
   )

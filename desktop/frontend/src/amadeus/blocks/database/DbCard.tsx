@@ -1,0 +1,323 @@
+/** 聊天里的多维表卡(core-database-views 的 `table` 组件):表名和条件 → 视图页签 + 三个去处 → 卡身 → 行数、合计、打开原表。
+ *  卡是活的:内容每次都从表里读;切视图只记在这张卡上,不写表。固定在卡片区 / 仪表盘 / 主页的那份由所在处画卡头,这里不画页签。
+ *  读不到分三种说:回收站里真有这张表才说「不在了」;换了智库、没同步到、一时没读出来,一律说现在读不到。 */
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { CalendarDays, ChartColumn, Columns3, Ellipsis, Images, List, Table2 } from 'lucide-react'
+import { OverlayAt, UI_MODE } from '@lcl/engine'
+import { componentKey } from '@amadeus-shared/componentRef'
+import { dbId, selectorForView, viewsOf, type DbFile, type DbView } from '@amadeus-shared/db/schema'
+import { registerMessages, translate, useI18n } from '../../../i18n'
+import { panelToast } from '../../../components/PanelNotice'
+import { ContextMenu, type CtxItem, type CtxMenu } from '../../../components/RightPanel'
+import { PlaceButtons, usePlaces, type PlaceKind } from '../../../components/WidgetHost'
+import { openDbAt } from '../../../amadeusNav'
+import { amadeus } from '../../api'
+import { useVisualTheme } from '../../../stores/themeStore'
+import { fileReferenceKey } from '../../store/fileIdentity'
+import { useDbStore } from '../../store/dbStore'
+import { usePageStore } from '../../store/pageStore'
+import type { WidgetMountContext } from '../../plugins/types'
+import { DatabaseEmbed, kindOfIn } from './DatabaseEmbed'
+import { totalColumn, useWasText, type DbCompactSpec } from './DbCompact'
+import { DRAFT_VIEW_ID } from './draftViews'
+import { cardViews, conditionsText, DB_CARD_PLUGIN, DB_CARD_WIDGET, draftOf, draftViewOf, planTabs, sameView, staleCondition, suggestName, type DbCardParams } from './dbCardParams'
+import './dbCard.css'
+
+registerMessages({
+  'dbcard.query': { zh: '这次查的', en: 'This query' },
+  'dbcard.live': { zh: '实时', en: 'Live' },
+  'dbcard.moreViews': { zh: '还有 {n} 个视图', en: '{n} more views' },
+  'dbcard.more': { zh: '更多', en: 'More' },
+  'dbcard.columnGone': { zh: '条件里用到的一列不在了，这次的条件用不了', en: "A column used by this query is gone, so its filters can't be applied" },
+  'dbcard.conditionStale': { zh: '「{name}」换了类型，这次的条件用不了', en: "{name} changed type, so this query's filters can't be applied" },
+  'dbcard.viewGone': { zh: '这个视图不在了', en: 'This view is gone' },
+  'dbcard.gone': { zh: '「{name}」不在了，可以从回收站恢复', en: '{name} is gone. You can restore it from the trash' },
+  'dbcard.unread': { zh: '现在读不到「{name}」', en: "Can't read {name} right now" },
+  'dbcard.unreadHint': { zh: '可能改了名、挪了位置，或者还没同步过来', en: 'It may have been renamed or moved, or not synced yet' },
+  'dbcard.otherVault': { zh: '「{name}」在另一个智库里，切过去就能看', en: '{name} is in another vault. Switch to it to see this' },
+  'dbcard.corrupt': { zh: '「{name}」的内容读不出来', en: "{name} can't be read: its content isn't valid" },
+  'dbcard.retry': { zh: '再读一次', en: 'Try again' },
+  'dbcard.nameTitle': { zh: '给这个视图起个名字', en: 'Name this view' },
+  'dbcard.nameDash': { zh: '会在「{name}」里多一个视图，再放到仪表盘「{board}」。', en: 'Adds a view to {name}, then puts it on the {board} dashboard.' },
+  'dbcard.nameRail': { zh: '会在「{name}」里多一个视图，再放进卡片区。', en: 'Adds a view to {name}, then adds it to cards.' },
+  'dbcard.nameHome': { zh: '会在「{name}」里多一个视图，再放到主页。', en: 'Adds a view to {name}, then puts it on Home.' },
+  'dbcard.cancel': { zh: '取消', en: 'Cancel' },
+  'dbcard.save': { zh: '存好并放上去', en: 'Save and place' },
+  'dbcard.saving': { zh: '正在存…', en: 'Saving…' },
+  'dbcard.saveFailed': { zh: '视图没存进表，也没有放上去，请再试一次', en: "The view wasn't saved and nothing was placed. Try again" },
+})
+
+const base = (p: string): string => (p.split('/').pop() || p).replace(/\.db$/i, '')
+const VIEW_ICON: Record<string, typeof Table2> = { chart: ChartColumn, calendar: CalendarDays, kanban: Columns3, list: List, gallery: Images }
+const viewIcon = (type: string, size = 13): ReactNode => { const I = VIEW_ICON[type] ?? Table2; return <I size={size} /> }
+
+type Source =
+  | { status: 'loading' }
+  | { status: 'ok'; path: string; ref: string; db: DbFile }
+  | { status: 'gone' }
+  | { status: 'unread' | 'otherVault' | 'corrupt'; retry: () => void }
+
+/** 参数里的表 → 现在读到的样子。读到的路径要和参数一致(按文件名找到的同名表不算);带了表编号的,挪了位置也找得到,编号对不上不认。 */
+function useCardSource(p: DbCardParams): Source {
+  const onlineVault = usePageStore((s) => s.onlineVault)
+  const root = usePageStore((s) => s.vaultRoot)
+  const listed = usePageStore((s) => s.files.includes(p.db))
+  const [moved, setMoved] = useState<string | null>(null)
+  const [trashed, setTrashed] = useState<boolean | null>(null)
+  const path = moved ?? p.db
+  const entry = useDbStore((s) => s.entries[fileReferenceKey(path, path)])
+  const gen = useDbStore((s) => s.gen)
+  const here = (onlineVault?.vaultId ?? undefined) === p.vault
+  useEffect(() => { setMoved(null); setTrashed(null) }, [root, p.db, p.t])
+  useEffect(() => { if (root && here) void useDbStore.getState().load(path, path) }, [path, gen, root, here, listed])
+  const mine = entry?.status === 'ok' && entry.path === path && (!p.t || entry.data?.tableId === p.t)
+  const lost = !!root && here && !!entry && entry.status !== 'loading' && entry.status !== 'corrupt' && !mine && entry.reason !== 'unknown'
+  useEffect(() => {
+    if (!lost) { setTrashed(null); return }
+    let alive = true
+    void (async () => {
+      if (p.t && amadeus.findDatabaseByTableId) {
+        const hit = await amadeus.findDatabaseByTableId(p.t, p.db).catch(() => null)
+        const to = hit?.status === 'found' ? hit.path : null
+        if (alive && to && to !== path) { setMoved(to); return }
+      }
+      const list = await amadeus.listTrash?.().catch(() => null)
+      if (alive) setTrashed(!!list?.some((x) => x.original === p.db || (x.dir && p.db.startsWith(x.original.replace(/\/?$/, '/')))))
+    })()
+    return () => { alive = false }
+  }, [lost, p.db, p.t, path, gen, listed])
+  const retry = useCallback(() => { setTrashed(null); setMoved(null); void useDbStore.getState().reload(p.db, p.db) }, [p.db])
+  if (root && !here) return { status: 'otherVault', retry }
+  if (!root) return { status: 'unread', retry }
+  if (mine && entry.data) return { status: 'ok', path, ref: entry.identity ?? fileReferenceKey(path, path), db: entry.data }
+  if (!entry || entry.status === 'loading') return { status: 'loading' }
+  if (entry.status === 'corrupt') return { status: 'corrupt', retry }
+  if (lost && trashed === null) return { status: 'loading' }
+  return lost && trashed ? { status: 'gone' } : { status: 'unread', retry }
+}
+
+/** 把没存的条件存成表里的一个视图,等它真的落了盘才回 id。走 dbStore 的同一条写口(带冲突重放)。 */
+async function saveView(ref: string, view: DbView): Promise<boolean> {
+  const gen = useDbStore.getState().gen
+  useDbStore.getState().mutate(ref, (d) => (viewsOf(d).some((v) => v.id === view.id) ? d : { ...d, views: [...viewsOf(d), view] }))
+  return landed(ref, view.id, gen)
+}
+async function landed(ref: string, viewId: string, gen = useDbStore.getState().gen): Promise<boolean> {
+  try { await useDbStore.getState().flushAll(true) } catch { return false }
+  const s = useDbStore.getState()
+  const e = s.entries[ref]
+  return s.gen === gen && e?.status === 'ok' && !!e.data?.views?.some((v) => v.id === viewId)
+}
+
+export function DbCard({ params, surface, state, onGone }: {
+  params: DbCardParams
+  surface: WidgetMountContext['surface']
+  state: WidgetMountContext['state']
+  onGone: () => void
+}) {
+  const { t, locale } = useI18n()
+  const mode = useVisualTheme((s) => s.mode)
+  const src = useCardSource(params)
+  const inChat = surface === 'chat' || surface === 'desk'
+  const phone = UI_MODE === 'mobile'
+  const wasText = useWasText()
+  const root = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => {
+    const el = root.current
+    if (!el) return
+    const read = (): void => setWidth(el.clientWidth)
+    read()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(read)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const narrow = phone || (width > 0 && width < 340)
+
+  const db = src.status === 'ok' ? src.db : null
+  const draft = useMemo(() => (params.view ? null : draftViewOf(draftOf(params), t('dbcard.query'))), [params, locale]) // eslint-disable-line react-hooks/exhaustive-deps
+  const views = useMemo(() => (db ? cardViews(viewsOf(db)) : []), [db])
+  const same = draft ? sameView(draft, views) : undefined
+  const tabs = draft && !same ? [draft, ...views] : views
+  const home = params.view ?? same?.id ?? DRAFT_VIEW_ID
+  const saved = state.get() as { tab?: string } | undefined
+  const [picked, setPicked] = useState<string | null>(saved?.tab ?? null)
+  const pick = (id: string): void => { setPicked(id); state.set({ tab: id }) }
+  const active = tabs.find((v) => v.id === picked) ?? tabs.find((v) => v.id === home)
+  const kindOf = useMemo(() => kindOfIn(db?.columns ?? []), [db?.columns])
+  const stale = db && active ? staleCondition(active, db, kindOf) : null
+
+  useEffect(() => { if (src.status === 'gone' && !inChat) onGone() }, [src.status, inChat]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 三个去处放的是当前这一格。存好的视图直接放;「这次查的」先起名存进表,落了盘再放,带条件的那份参数绝不固定出去。
+  const pinKey = (viewId: string): string | null => {
+    if (src.status !== 'ok') return null
+    const v = viewsOf(src.db).find((x) => x.id === viewId)
+    const own = v ? totalColumn(src.db, v, undefined) : null
+    return componentKey(DB_CARD_PLUGIN, DB_CARD_WIDGET, {
+      v: 1, db: src.path, view: viewId, ...(params.vault ? { vault: params.vault } : {}), ...(src.db.tableId ? { t: src.db.tableId } : {}),
+      ...(params.sum && !own ? { sum: params.sum } : {}),
+    })
+  }
+  const [naming, setNaming] = useState<{ kind: PlaceKind; at: { x: number; y: number; top: number }; done: (key: string | null) => void } | null>(null)
+  const unsaved = active?.id === DRAFT_VIEW_ID
+  const places = usePlaces(active && !unsaved ? pinKey(active.id) : null, {
+    disabled: src.status !== 'ok' || !active || !!stale,
+    before: async (kind, el) => {
+      if (src.status !== 'ok' || !active) return null
+      if (!unsaved) {
+        if (await landed(src.ref, active.id)) return pinKey(active.id)
+        panelToast(t('dbcard.saveFailed'), true)
+        return null
+      }
+      const r = el?.getBoundingClientRect()
+      return new Promise((done) => setNaming({ kind, at: { x: r?.right ?? 0, y: (r?.bottom ?? 0) + 4, top: (r?.top ?? 0) - 4 }, done }))
+    },
+  })
+  const closeNaming = (key: string | null): void => { naming?.done(key); setNaming(null) }
+  const saveAs = async (name: string): Promise<boolean> => {
+    if (src.status !== 'ok') return false
+    const view = draftViewOf(draftOf(params), name, dbId())
+    if (!(await saveView(src.ref, view))) return false
+    pick(view.id)
+    // 键按参数算,不等下一次渲染读到新视图:合计列已经写在这份视图里,不用再带 sum
+    closeNaming(componentKey(DB_CARD_PLUGIN, DB_CARD_WIDGET, { v: 1, db: src.path, view: view.id, ...(params.vault ? { vault: params.vault } : {}), ...(src.db.tableId ? { t: src.db.tableId } : {}) }))
+    return true
+  }
+
+  const name = db?.name?.trim() || base(params.db)
+  const cond = db && active && !stale ? conditionsText(active, db, kindOf) : ''
+  const open = (rowId?: string): void => {
+    if (src.status !== 'ok') return
+    if (!active || unsaved) openDbAt(src.path, { ...(active && !stale ? { draft: draftOf(params) } : {}), row: rowId })
+    else openDbAt(src.path, { view: selectorForView(viewsOf(src.db), active), row: rowId })
+  }
+  const spec: DbCompactSpec = { viewId: active?.id ?? '', narrow, sumCol: params.sum, was: params.was, onOpen: open }
+  const note = params.was ? <small>{wasText(params.was, db?.columns.find((c) => c.id === params.sum))}</small> : null
+  const message = (text: string, retry?: () => void, hint?: string): ReactNode => (
+    <div className="dbc-face"><div className="dbc-mid" role="status"><span>{text}{hint && <small>{hint}</small>}{note}{retry && <button type="button" className="dbc-link" onClick={retry}>{t('dbcard.retry')}</button>}</span></div></div>
+  )
+  const foot = <div className="dbc-foot"><span className="dbc-sum" /><button type="button" className="dbc-link" data-act="dbcard-open" onClick={() => open()}>{t('dbcard.open')}</button></div>
+
+  let body: ReactNode
+  if (src.status === 'loading') body = <><div className="dbc-face" aria-busy="true"><div className="dbc-skel">{[62, 48, 55].map((w) => <i key={w} style={{ width: `${w}%` }} />)}</div></div><div className="dbc-foot" /></>
+  else if (src.status === 'gone') body = message(t('dbcard.gone', { name }))
+  else if (src.status === 'otherVault') body = message(t('dbcard.otherVault', { name }))
+  else if (src.status === 'corrupt') body = message(t('dbcard.corrupt', { name }), src.retry)
+  else if (src.status === 'unread') body = message(t('dbcard.unread', { name }), src.retry, t('dbcard.unreadHint'))
+  else if (!active) body = <>{message(t('dbcard.viewGone'))}{foot}</>
+  else if (stale) body = <>{message(stale.kind === 'column' ? t('dbcard.columnGone') : t('dbcard.conditionStale', { name: stale.name }))}{foot}</>
+  // 多维表的标签色、暗色档都挂在笔记那层取色壳下;壳本身不占位
+  else body = <div className="am-app tangu-lovable" data-mode={mode} style={{ display: 'contents' }}><DatabaseEmbed target={src.path} pagePath={src.path} readOnly compact={spec} {...(draft ? { draftView: draft } : {})} /></div>
+
+  return (
+    <div className="dbc" ref={root} data-dbcard={src.status} data-narrow={narrow || undefined} data-phone={phone || undefined} data-pinned={!inChat || undefined}>
+      {inChat ? (
+        <div className="dbc-head">
+          <Table2 size={14} aria-hidden /><b>{name}</b>{cond && <span className="dbc-cond" title={cond}>{cond}</span>}
+          {src.status === 'ok' && <span className="dbc-live"><i />{t('dbcard.live')}</span>}
+        </div>
+      ) : active && <div className="dbc-head"><span className="dbc-cond" title={active.name}>{active.name}{cond && cond !== active.name ? ` · ${cond}` : ''}</span></div>}
+      {inChat && src.status === 'loading' && <div className="dbc-bar" aria-hidden />}
+      {inChat && src.status === 'ok' && <CardBar tabs={tabs} active={active?.id ?? ''} onPick={pick} places={phone ? null : places} phone={phone} />}
+      {body}
+      {naming && src.status === 'ok' && active && (
+        <NameView at={naming.at} table={name} kind={naming.kind} initial={suggestName(active, src.db, kindOf, t('dbcard.query'))} onCancel={() => closeNaming(null)} onSave={saveAs} />
+      )}
+    </div>
+  )
+}
+
+/** 页签 + 三个去处,永远一行:先在看不见的一份上量宽,再按 planTabs 决定露哪几格、去处要不要收进「⋯」。 */
+function CardBar({ tabs, active, onPick, places, phone }: { tabs: DbView[]; active: string; onPick: (id: string) => void; places: ReturnType<typeof usePlaces> | null; phone: boolean }) {
+  const { t } = useI18n()
+  const row = useRef<HTMLDivElement>(null)
+  const probe = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState<{ avail: number; widths: number[]; more: number; acts: number } | null>(null)
+  const [menu, setMenu] = useState<CtxMenu>(null)
+  const label = JSON.stringify([tabs.map((v) => [v.id, v.name, v.type]), places?.acts.map((a) => a.label)])
+  useLayoutEffect(() => {
+    const el = row.current
+    const p = probe.current
+    if (!el || !p) return
+    const read = (): void => {
+      const w = [...p.querySelectorAll<HTMLElement>('[data-probe="tab"]')].map((n) => n.offsetWidth)
+      setSize({ avail: el.clientWidth, widths: w, more: p.querySelector<HTMLElement>('[data-probe="more"]')?.offsetWidth ?? 0, acts: p.querySelector<HTMLElement>('.wgt-acts')?.offsetWidth ?? 0 })
+    }
+    read()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(read)
+    ro.observe(el); ro.observe(p)
+    return () => ro.disconnect()
+  }, [label])
+  const lone = tabs.length <= 1
+  const at = Math.max(0, tabs.findIndex((v) => v.id === active))
+  const fits = size && size.widths.length === tabs.length && size.avail > 0
+  const plan = fits ? planTabs({ ...size, widths: lone ? [] : size.widths, active: at })
+    : { shown: tabs.map((_, i) => i).slice(0, 4), hidden: tabs.map((_, i) => i).slice(4), more: tabs.length > 4, actsInline: true }
+  if (lone && !places) return null
+  const openMore = (el: HTMLElement): void => {
+    const r = el.getBoundingClientRect()
+    const items: CtxItem[] = plan.hidden.map((i) => ({ id: tabs[i].id, label: tabs[i].name, icon: viewIcon(tabs[i].type, 14), run: () => onPick(tabs[i].id) }))
+    if (places && !plan.actsInline) places.acts.forEach((a, i) => items.push({ id: a.kind, label: a.label, icon: a.icon, checked: a.on, disabled: a.disabled, separatorBefore: i === 0 && items.length > 0, run: () => a.run(el) }))
+    setMenu({ x: r.left, y: r.bottom + 4, anchorTop: r.top, items })
+  }
+  const tab = (v: DbView, probing = false): ReactNode => (
+    <button key={v.id} type="button" className="dbc-tab" {...(probing ? { 'data-probe': 'tab', tabIndex: -1 } : { role: 'tab', 'aria-selected': v.id === active, title: v.name, onClick: () => onPick(v.id) })}>
+      {viewIcon(v.type)}<span>{v.name}</span>
+    </button>
+  )
+  return (
+    <div className="dbc-bar plugin-tool-card" ref={row} data-phone={phone || undefined}>
+      <div className="dbc-probe" ref={probe} aria-hidden inert>
+        {!lone && tabs.map((v) => tab(v, true))}<button type="button" className="dbc-tab dbc-more" data-probe="more" tabIndex={-1}><Ellipsis size={14} /></button>
+        {places && <span className="wgt-meta"><PlaceButtons acts={places.acts} /></span>}
+      </div>
+      {!lone && <div className="dbc-tabs" role="tablist">{plan.shown.map((i) => tab(tabs[i]))}</div>}
+      {plan.more && (
+        <button type="button" className="dbc-tab dbc-more" data-open={menu ? '' : undefined} aria-haspopup="menu" aria-label={plan.hidden.length ? t('dbcard.moreViews', { n: plan.hidden.length }) : t('dbcard.more')} title={plan.hidden.length ? t('dbcard.moreViews', { n: plan.hidden.length }) : t('dbcard.more')}
+          onClick={(e) => openMore(e.currentTarget)}><Ellipsis size={14} /></button>
+      )}
+      {places && plan.actsInline && <span className="wgt-meta"><PlaceButtons acts={places.acts} /></span>}
+      {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
+    </div>
+  )
+}
+
+function NameView({ at, table, kind, initial, onCancel, onSave }: { at: { x: number; y: number; top: number }; table: string; kind: PlaceKind; initial: string; onCancel: () => void; onSave: (name: string) => Promise<boolean> }) {
+  const { t } = useI18n()
+  const [name, setName] = useState(initial)
+  const [busy, setBusy] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  const setBox = useCallback((el: HTMLDivElement | null) => { box.current = el }, []) // OverlayAt 只收函数式 ref
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => { input.current?.focus({ preventScroll: true }); input.current?.select() }, [])
+  const cancel = useRef(onCancel)
+  cancel.current = busy ? () => {} : onCancel
+  useEffect(() => {
+    const out = (e: PointerEvent): void => { if (!box.current?.contains(e.target as Node)) cancel.current() }
+    const esc = (e: KeyboardEvent): void => { if (e.key === 'Escape') { e.stopPropagation(); cancel.current() } }
+    window.addEventListener('pointerdown', out, true)
+    window.addEventListener('keydown', esc, true)
+    return () => { window.removeEventListener('pointerdown', out, true); window.removeEventListener('keydown', esc, true) }
+  }, [])
+  const save = async (): Promise<void> => {
+    const n = name.trim()
+    if (!n || busy) return
+    setBusy(true)
+    if (!(await onSave(n))) { setBusy(false); panelToast(t('dbcard.saveFailed'), true) }
+  }
+  const text = kind === 'dash' ? t('dbcard.nameDash', { name: table, board: translate('amadeus.default.todayBoard') }) : t(kind === 'rail' ? 'dbcard.nameRail' : 'dbcard.nameHome', { name: table })
+  return (
+    <OverlayAt x={at.x} y={at.y} anchorTop={at.top} alignEnd innerRef={setBox} className="ui-popover dbc-name" role="dialog" aria-label={t('dbcard.nameTitle')}>
+      <b>{t('dbcard.nameTitle')}</b>
+      <input ref={input} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void save() }} aria-label={t('dbcard.nameTitle')} />
+      <p>{text}</p>
+      <div className="dbc-name-acts">
+        <button type="button" className="btn ghost sm" disabled={busy} onClick={onCancel}>{t('dbcard.cancel')}</button>
+        <button type="button" className="btn primary sm" disabled={busy || !name.trim()} onClick={() => void save()}>{t(busy ? 'dbcard.saving' : 'dbcard.save')}</button>
+      </div>
+    </OverlayAt>
+  )
+}
