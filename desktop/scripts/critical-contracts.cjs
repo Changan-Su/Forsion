@@ -115,7 +115,7 @@ const suites = {
     'frontend/src/components/SettingsModal.sync.test.ts', 'frontend/src/services/syncRunFeedback.test.ts', 'frontend/src/components/FeedbackModal.test.ts', 'frontend/src/services/syncSetup.test.ts',
     'frontend/src/sync/syncNotices.test.ts', 'frontend/src/sync/composeVaultSync.test.ts', 'frontend/src/sync/v2/v2.test.ts',
     'frontend/src/stores/notificationWiring.sync.test.ts',
-    '../lcl/engine/drawerPreview.test.ts', '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/ribbonPinTop.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',
+    '../lcl/engine/drawerPreview.test.ts', '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/dockviewPositionCache.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/ribbonPinTop.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',
     'frontend/src/views/chat2/ApprovalTray.test.ts',
     'frontend/src/views/chat2/inquiryDrafts.test.ts',
     // Tangu 右栏缺省展开 / 升级补展开一次(改已存布局的开合,12-19)

@@ -16,6 +16,7 @@ import {
   type DockviewTheme,
 } from 'dockview-react'
 import { SpaceFloatLayer } from './SpaceFloatLayer'
+import { releaseDockviewPositionCache } from './dockviewPositionCache'
 import { X, Plus, Ellipsis, PanelLeft, PanelRight, PanelBottom, RotateCcwSquare, AppWindow, PictureInPicture2, Columns2, Rows2, ListX, ArrowRightToLine, CopyX, SquareArrowOutUpRight } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import 'dockview-react/dist/styles/dockview.css'
@@ -918,6 +919,7 @@ export const WorkspaceHost: React.FC<{
   useEffect(() => () => coordinatorRef.current?.dispose(), [])
 
   const onReady = (e: DockviewReadyEvent): void => {
+    releaseDockviewPositionCache(e.api) // 放在摆布局之前:切 Space 换下来的面板才能被回收
     const ws = useWorkspace.getState()
     ws.setApi(e.api)
     const viewport = viewportRef.current!
