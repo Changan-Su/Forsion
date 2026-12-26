@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request as post } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHttpBrain } from '../adapters/standalone/httpBrain.js';
@@ -8,26 +9,43 @@ import { createMultiBrain } from '../adapters/standalone/multiBrain.js';
 import { createNoopBilling } from '../adapters/standalone/noopBilling.js';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { saveAgent } from '../agents/agentRegistry.js';
+import * as routes from '../contracts/cloudServiceRoutes.js';
 import { query } from '../core/db.js';
 import * as transport from '../core/util/publicHttp.js';
+import * as dns from '../core/util/urlSafety.js';
 import { toSqliteDDL } from '../core/dialectDDL.js';
 import { runMigration } from '../db/migrate.js';
 import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
 import { withOutboundMasking } from '../llm/outboundMask.js';
+import { DIRECT_MARK, PROTOCOL_MARK } from '../llm/openaiCompat.js';
 import { createProviderRegistry } from '../llm/providerRegistry.js';
 import * as oauth from '../llm/providerOAuth.js';
 import * as quota from '../llm/quotaRelay.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { createProfileStore } from '../profiles/profileStore.js';
+import assetsRouter from '../routes/assets.js';
 import * as sandbox from '../sandbox/dockerProvider.js';
 import { bindRunCloudAccount, runWithUserAgentScope } from '../seams/runContext.js';
-import { configureTangu } from '../seams/runtime.js';
+import { configureTangu, deps } from '../seams/runtime.js';
+import { tokenFileSource } from '../standalone/tokenFile.js';
 import { executeCustomTool, loadCustomTools, prefetchCustomToolTable } from '../tools/customTools.js';
 import { captureToolStep, executeTool } from '../tools/registry.js';
 import { enqueueRun, waitForRunSettlement } from './agentLoop.js';
 import { createRun, getRun } from './runStore.js';
 import * as settings from './specialAgentsConfig.js';
 import { runSubAgent } from './subAgent.js';
+import { bindRunToken, createHttpStateStore, currentToken, dropRunToken, refreshRunToken } from './stateStore/httpStateStore.js';
+
+vi.mock('node:https', async original => ({
+  ...await original<typeof import('node:https')>(),
+  request: vi.fn(() => { throw new Error('Unexpected HTTP dispatch'); }),
+}));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
 
 const visible = '/api/brain/custom-tools';
 const forced = visible + '/forced';
@@ -44,6 +62,7 @@ const stream = (...frames: unknown[]) => new Response(frames.map(f => 'data: ' +
 
 let home: string;
 beforeEach(() => {
+  vi.mocked(post).mockClear();
   home = mkdtempSync(join(tmpdir(), 'send-'));
   vi.stubEnv('TANGU_HOME', home);
   vi.spyOn(oauth, 'freshOAuthCred').mockResolvedValue(undefined);
@@ -60,7 +79,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function setup(localBilling = true, blockPersonal = false) {
+async function setup(localBilling = true, blockPersonal = false, token?: () => string, desktopRouteFile?: string) {
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'test', userId: 'local' });
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   const log = vi.spyOn(host, 'log').mockImplementation(() => {});
@@ -85,7 +104,7 @@ async function setup(localBilling = true, blockPersonal = false) {
     order.push('returned');
     return response;
   });
-  const http = createHttpBrain({ cloudUrl: 'https://cloud.invalid', token: () => account.current });
+  const http = createHttpBrain({ cloudUrl: 'https://cloud.invalid', token: token ?? (() => account.current), desktopRouteFile });
   const registry = createProviderRegistry(['key', 'subscription'].map(providerId => ({
     providerId, baseUrl: 'https://provider.invalid', apiKey: 'test', oauth: providerId === 'subscription',
   })));
@@ -122,7 +141,7 @@ async function setup(localBilling = true, blockPersonal = false) {
   const names = () => (JSON.parse(bodies.at(-1)!).tools || []).map((t: any) => t.function.name);
   const stages = () => log.mock.calls.map(([line]) => line).filter(line => line.startsWith('[agent-send]'));
   const bound = <T>(fn: () => Promise<T>) => runWithUserAgentScope('local', 'work', () => {
-    bindRunCloudAccount(cloud!.accountBinding!());
+    bindRunCloudAccount(cloud!.runBinding?.() ?? cloud!.accountBinding!());
     return fn();
   });
   return { run, paths, bodies, order, account, replies, names, stages, log, warn, resolveModel, complete, preflight, profileStore, bound, host, send };
@@ -146,6 +165,74 @@ it('keeps the profile lookup for billing that requires a cloud user', async () =
   expect(await h.run()).toBe('done');
   expect(h.paths.filter(p => p === user)).toHaveLength(1);
   expect(h.preflight).toHaveBeenCalledWith('cloud', 0);
+});
+
+const renewed = (userId: string, exp: number, scope = 'chat') =>
+  'test.' + Buffer.from(JSON.stringify({ userId, scope, exp })).toString('base64url') + '.test';
+
+it.each(['key/m', 'subscription/m', 'managed'])('keeps %s running after same-account renewal with external tools off', async model => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2025-04-10T12:00:00Z'));
+  const control = await setup();
+  expect(await control.run(model, { preset: 'chat' })).toBe('done');
+  const file = join(home, 'access');
+  writeFileSync(file, renewed('local', 100));
+  const h = await setup(true, false, tokenFileSource(file));
+  h.complete.mockImplementationOnce(opts => {
+    writeFileSync(file, renewed('local', 200));
+    return h.send(opts);
+  });
+  expect(await h.run(model, { preset: 'chat' })).toBe('done');
+  expect(h.paths).toEqual(model === 'managed' ? [resolve, user, managed] : [direct]);
+  expect(h.bodies).toEqual(control.bodies);
+});
+
+it.each([['other', 'chat'], ['local', 'different']])('rejects a changed account or scope (%s, %s) before dispatch', async (id, scope) => {
+  const h = await setup();
+  h.account.current = renewed('local', 100);
+  h.complete.mockImplementationOnce(opts => {
+    h.account.current = renewed(id, 200, scope);
+    return h.send(opts);
+  });
+  expect(await h.run('key/m', { preset: 'chat' })).toBe('failed');
+  expect(h.paths).toEqual([]);
+});
+
+it('sends the next managed request on the renewed run credential without inheriting old tool grants', async () => {
+  const id = 'active';
+  bindRunToken(id, 'active-session', 'first');
+  try {
+    const h = await setup(true, false, () => currentToken() ?? '');
+    h.complete.mockImplementationOnce(opts => {
+      refreshRunToken(id, 'next');
+      return h.send(opts);
+    });
+    expect(await h.run('managed', {}, 'local', 'tangu', id)).toBe('done');
+    expect(h.names()).not.toContain('note_read');
+    expect(h.names()).not.toContain('note_count');
+    expect(h.paths.filter(path => path === managed)).toHaveLength(1);
+  } finally { dropRunToken(id); }
+});
+
+it('keeps a valid managed cache hit byte-identical during a pending refresh and resolves both runs', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2025-04-10T12:00:00Z'));
+  const control = await setup();
+  expect(await control.run('managed')).toBe('done');
+  const h = await setup();
+  expect(await h.run('managed', {}, 'local', 'tangu', 'seed')).toBe('done');
+  const pending = deferred<Response>();
+  h.replies[visible] = () => pending.promise;
+  const run = h.run('managed');
+  try {
+    await vi.waitFor(() => expect(h.bodies).toHaveLength(2));
+    expect(h.bodies[1]).toBe(control.bodies[0]);
+    expect(h.paths.filter(path => path === resolve)).toHaveLength(2);
+    expect(h.paths.filter(path => path === visible)).toHaveLength(2);
+  } finally {
+    pending.resolve(new Response(null, { status: 503 }));
+    expect(await run).toBe('done');
+  }
 });
 
 it.each(['subscription/m', 'managed'])('only queries the cloud user for managed image descriptions with %s', async visionModelId => {
@@ -415,6 +502,219 @@ it('drops a stale forced record when it becomes visible but unselected', async (
 const selected = { enabledToolIds: ['note'] };
 const read = (scope = 'work') => loadCustomTools('tangu', selected, prefetchCustomToolTable('tangu', selected, scope));
 const ctx = { userId: 'local', sessionId: 'notes', appId: 'tangu' };
+const action = { ...row('required', 'note_save'), executor: 'http', method: 'POST', url_template: 'https://example.invalid' };
+function approvedPost(tools: Awaited<ReturnType<typeof read>>, turn: AbortController) {
+  const context = {
+    ...ctx, execMode: 'sandbox' as const, userConfirmedCall: true, userTurnSignal: turn.signal,
+    customTools: new Map(tools.map(t => [t.name, t])),
+  };
+  const step = captureToolStep(context, 'turn', turn.signal);
+  expect(step.bindings.has(action.name)).toBe(true);
+  return executeTool({ id: 'save', type: 'function', function: { name: action.name, arguments: '{}' } }, context, step);
+}
+
+it.each(['permission', 'DNS'])('stops an approved POST steered while waiting for %s', async wait => {
+  const h = await setup();
+  const turn = new AbortController();
+  const started = deferred<void>(), resume = deferred<void>();
+  const lookup = vi.spyOn(dns, 'resolvePublicHttpUrl').mockImplementation(async raw => {
+    if (wait === 'DNS') { started.resolve(); await resume.promise; }
+    return { url: new URL(raw), addresses: ['192.0.2.1'] };
+  });
+  await h.bound(async () => {
+    h.replies[forced] = () => Response.json([action]);
+    const tools = await read();
+    h.replies[forced] = async () => {
+      if (wait === 'permission') { started.resolve(); await resume.promise; }
+      return Response.json([action]);
+    };
+    const result = approvedPost(tools, turn);
+    await started.promise;
+    turn.abort();
+    resume.resolve();
+    const outcome = await result;
+    expect(post).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledTimes(wait === 'permission' ? 0 : 1);
+    expect(outcome.metadata?.notStarted).toBe('steered');
+  });
+});
+
+it('does not report an already dispatched POST as unstarted on a steer', async () => {
+  const h = await setup();
+  const turn = new AbortController();
+  const send = vi.spyOn(transport, 'fetchPublic').mockImplementation(async (_, init) => {
+    init.onDispatch?.();
+    turn.abort();
+    throw new Error('Interrupted response');
+  });
+  await h.bound(async () => {
+    h.replies[forced] = () => Response.json([action]);
+    const result = await approvedPost(await read(), turn);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.metadata?.notStarted).toBeUndefined();
+    expect(result.result).toContain('Upstream outcome unknown');
+  });
+});
+
+it('discards an old 200 after eviction and a 403 for another scope', async () => {
+  const h = await setup();
+  const send = vi.spyOn(transport, 'fetchPublic').mockRejectedValue(new Error('Unexpected dispatch'));
+  await h.bound(async () => {
+    h.replies[forced] = () => Response.json([action]);
+    await read();
+    h.replies[forced] = () => new Response(null, { status: 503 });
+    const tools = await read();
+    await vi.waitFor(() => expect(h.warn).toHaveBeenCalledWith(expect.stringContaining('custom tools forced')));
+    const pending = deferred<Response>();
+    const check = vi.fn(() => pending.promise);
+    h.replies[forced] = check;
+    const result = approvedPost(tools, new AbortController());
+    expect(check).toHaveBeenCalledTimes(1);
+    h.replies[forced] = () => Response.json([]);
+    for (let i = 1; i <= 128; i++) await read('scope-' + i);
+    h.replies[forced] = () => new Response(null, { status: 403 });
+    await read('scope-128');
+    await vi.waitFor(() => expect(h.warn.mock.calls.filter(([line]) => line.includes('custom tools forced'))).toHaveLength(2));
+    pending.resolve(Response.json([action]));
+    expect((await result).isError).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+it('revokes the same account across credential renewals without sharing its snapshots', async () => {
+  const h = await setup();
+  const first = renewed('local', 100);
+  h.account.current = first;
+  const tools = await h.bound(() => read());
+  h.account.current = renewed('local', 200);
+  h.replies[forced] = () => new Response(null, { status: 403 });
+  await h.bound(async () => { expect(await read()).toEqual([]); });
+  h.account.current = first;
+  h.replies[forced] = () => Response.json([row('required', 'note_count')]);
+  const run = vi.spyOn(sandbox, 'runNode').mockRejectedValue(new Error('Unexpected execution'));
+  await h.bound(async () => {
+    const context = { ...ctx, execMode: 'sandbox' as const, customTools: new Map(tools.map(t => [t.name, t])) };
+    expect(captureToolStep(context).bindings.has('note_read')).toBe(false);
+    expect(await executeCustomTool(tools[1], {}, ctx)).toMatch(/^Error:/);
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+it('withdraws a loaded grant on a tool catalog denial for the same user and app only', async () => {
+  const h = await setup();
+  const tools = await h.bound(() => read());
+  const context = { ...ctx, execMode: 'sandbox' as const, customTools: new Map(tools.map(t => [t.name, t])) };
+  const available = () => captureToolStep(context).bindings.has('note_read');
+  const route = assetsRouter.stack.find((layer: any) => layer.route?.path === '/agent/tools')!.route!;
+  h.replies[visible] = () => new Response(null, { status: 403 });
+  const list = async (userId: string, appId: string) => {
+    const json = vi.fn();
+    await route.stack.at(-1)!.handle({ query: { appId }, user: { userId } } as never, { json } as never, vi.fn());
+    expect(json).toHaveBeenCalledWith(expect.objectContaining({ custom: [] }));
+  };
+  await list('local', 'work');
+  await list('other', 'tangu');
+  expect(available()).toBe(true);
+  await list('local', 'tangu');
+  expect(available()).toBe(false);
+});
+
+it.each(['openai-responses', 'anthropic-messages'])('filters withdrawn definitions after %s conversion', async protocol => {
+  const h = await setup();
+  await h.bound(async () => {
+    const tools = (await read()).map(t => t.definition);
+    const payload = { model: 'm', [DIRECT_MARK]: true, [PROTOCOL_MARK]: protocol, tools,
+      tool_choice: 'auto', messages: [{ role: 'user', content: 'Go' }] };
+    h.replies[visible] = () => new Response(null, { status: 403 });
+    await read('other');
+    const bodies: string[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      bodies.push(String(init.body));
+      return new Response('Unavailable', { status: 400 });
+    });
+    await expect(h.send({ apiKey: '', baseUrl: 'https://provider.invalid', payload })).rejects.toThrow();
+    expect(bodies).toHaveLength(1);
+    expect(JSON.parse(bodies[0])).not.toHaveProperty('tools');
+    expect(JSON.parse(bodies[0])).not.toHaveProperty('tool_choice');
+  });
+});
+
+it('blocks a direct protocol retry after switching accounts', async () => {
+  const h = await setup();
+  await h.bound(async () => {
+    h.replies[direct] = () => {
+      h.account.current = 'two';
+      return new Response('Invalid reasoning_effort. Supported values: ["low","high"]', { status: 400 });
+    };
+    await expect(h.send({ apiKey: '', baseUrl: 'https://provider.invalid',
+      payload: { model: 'm', [DIRECT_MARK]: true, reasoning_effort: 'max', messages: [] } })).rejects.toThrow();
+    expect(h.bodies).toHaveLength(1);
+  });
+});
+
+it('rechecks the grant after DNS even if the lookup started before a denial', async () => {
+  const h = await setup();
+  const lookup = deferred<{ url: URL; addresses: string[] }>();
+  const resolveUrl = vi.spyOn(dns, 'resolvePublicHttpUrl').mockReturnValue(lookup.promise);
+  await h.bound(async () => {
+    h.replies[forced] = () => Response.json([action]);
+    const result = approvedPost(await read(), new AbortController());
+    await vi.waitFor(() => expect(resolveUrl).toHaveBeenCalledOnce());
+    h.replies[visible] = () => new Response(null, { status: 401 });
+    await read('other');
+    lookup.resolve({ url: new URL(action.url_template), addresses: ['192.0.2.1'] });
+    expect((await result).isError).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  ['key/m', 'before build', 401], ['key/m', 'after build', 403],
+  ['managed', 'before build', 403], ['managed', 'after build', 401],
+  ['managed', 'during routing', 403],
+] as const)('removes cached definitions from %s when denied %s (%i)', async (model, stage, status) => {
+  const h = await setup(true, false, undefined, stage === 'during routing' ? join(home, 'routes') : undefined);
+  expect(await h.run(model)).toBe('done');
+  const original = h.names();
+  expect(original).toContain('note_read');
+  const refresh = deferred<Response>(), denied = deferred<void>();
+  h.replies[forced] = () => refresh.promise;
+  h.warn.mockImplementation(line => { if (line.includes('custom tools forced')) denied.resolve(); });
+  const deny = async () => {
+    refresh.resolve(new Response(null, { status }));
+    await denied.promise;
+  };
+  let copied = false;
+  if (stage === 'before build') {
+    const llm = deps().brain.llm;
+    const build = llm.buildProviderPayload;
+    vi.spyOn(llm, 'buildProviderPayload').mockImplementationOnce(async opts => {
+      copied = !!opts.tools?.some((t: any) => t.function.name === 'note_read');
+      await deny();
+      return build(opts);
+    });
+  } else if (stage === 'during routing') {
+    const route = routes.fetchCloudRoute;
+    vi.spyOn(routes, 'fetchCloudRoute').mockImplementation(async (url, init, read, transport) => {
+      if (url.endsWith(managed)) {
+        copied = true;
+        await deny();
+      }
+      return route(url, init, read, transport);
+    });
+  } else {
+    h.complete.mockImplementationOnce(async opts => {
+      copied = opts.payload.tools.some((t: any) => t.function.name === 'note_read');
+      await deny();
+      return h.send(opts);
+    });
+  }
+  expect(await h.run(model)).toBe('done');
+  expect(copied).toBe(true);
+  expect(h.bodies).toHaveLength(2);
+  expect(h.names()).toEqual(original.filter((name: string) => !['note_read', 'note_count'].includes(name)));
+  expect(h.bodies[1]).not.toContain('Read a note.');
+});
 
 it.each(['"oops"', '{"Accept":42}', '[]', 'null'])('retains HTTP settings and blocks execution with invalid headers %s', async invalid => {
   const h = await setup();
@@ -451,6 +751,49 @@ it('reuses the tool selection across per-message mentions', async () => {
   h.replies[visible] = () => new Response(null, { status: 503 });
   expect(await h.run('key/m', { mentionedProjects: [{ name: 'Notes', path: 'Work' }], requestedSkillIds: ['work'] })).toBe('done');
   expect(h.names()).toContain('note_read');
+});
+
+it('does not read or replace a cached table when the HTTP session configuration is unknown', async () => {
+  const h = await setup();
+  const store = createHttpStateStore({ cloudUrl: 'https://cloud.invalid' });
+  const path = '/api/agent-state/sessions/notes/agent-config';
+  vi.spyOn(deps().state, 'getAgentConfig').mockImplementation(() => store.getAgentConfig('notes'));
+  const agentSlug = 'notes';
+  await saveAgent({ slug: agentSlug, name: 'Notes', systemPrompt: 'Read notes.', tools: ['note'] });
+  const run = () => h.run('key/m', { agentSlug });
+  h.replies[path] = () => Response.json({ agentConfig: null });
+  expect(await run()).toBe('done');
+  expect(h.names()).toContain('note_read');
+  h.replies[visible] = h.replies[forced] = () => Response.json([]);
+  for (const failed of [
+    () => new Response(null, { status: 404 }), () => Response.json({}), () => new Response('{'),
+    ...['', 'null', '{', false, [], 0].map(agentConfig => () => Response.json({ agentConfig })),
+  ]) {
+    h.replies[path] = failed;
+    const sent = h.bodies.length;
+    await run();
+    expect(h.paths.filter(p => p === visible || p === forced)).toHaveLength(2);
+    if (h.bodies.length > sent) {
+      expect(h.names()).not.toContain('note_read');
+      expect(h.names()).not.toContain('note_count');
+    }
+    await expect(store.getAgentConfig('notes')).rejects.toThrow();
+  }
+  h.replies[path] = () => Response.json({ agentConfig: null });
+  vi.spyOn(deps().state, 'countSessionMessages').mockImplementationOnce(async () => {
+    h.replies[path] = () => new Response(null, { status: 404 });
+    return 0;
+  });
+  await run();
+  expect(h.paths.filter(p => p === visible || p === forced)).toHaveLength(2);
+  h.replies[path] = () => Response.json({ agentConfig: null });
+  expect(await run()).toBe('done');
+  expect(h.names()).toContain('note_read');
+  expect(h.paths.filter(p => p === visible || p === forced)).toHaveLength(4);
+  h.replies[path] = () => Response.json({ agentConfig: '{}' });
+  expect(await store.getAgentConfig('notes')).toBe('{}');
+  h.replies['/api/agent-state/sessions/notes/owner'] = () => new Response(null, { status: 404 });
+  expect(await store.getSessionOwner('notes')).toBeNull();
 });
 
 it.each(['tools = [', ''])('refuses cached custom tools when the Agent configuration is unreadable (%j)', async raw => {

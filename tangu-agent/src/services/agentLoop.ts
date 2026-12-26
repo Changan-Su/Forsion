@@ -1985,7 +1985,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 多租户接缝:把本 run 的 {userId, runId} 注入异步子树,供 worker 的 brain/state 适配器取 per-dispatch token。
   // microserver/standalone 的 brain/state 不读此上下文,无副作用。
   enterRunContext(userId, runId);
-  bindRunCloudAccount(deps().brain.cloud?.accountBinding?.());
+  const cloud = deps().brain.cloud;
+  bindRunCloudAccount(cloud?.runBinding?.() ?? cloud?.accountBinding?.());
   let amadeusVault = profile.capabilities.hostExec ? pinAmadeusVault(runId, deps().brain.amadeus) : undefined;
   let amadeusWork: AmadeusWorkingCopy | undefined;
   let amadeusWorkStartError: unknown;
@@ -2102,6 +2103,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let importedSession = false;
   let modeBound = false; // 存值里的模式已绑进 agentConfig(见下面 catch)
   let storedRead = false; // 存值读到并解析成了配置对象(读失败 ≠ 不是插件模式,见下面 catch)
+  let sessionToolScopeKnown = false;
   let storedModeFingerprint: unknown; // 建插件模式会话时记下的声明指纹 // 外部聊天记录导入的会话(agent_config.imported):回放前要先给窗口外老行补摘要,见 hydrate 前
   try {
     const rawStored = await deps().state.getAgentConfig(sessionId);
@@ -2109,6 +2111,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const stored = rawStored ? (typeof rawStored === 'string' ? JSON.parse(rawStored) : rawStored) : null;
     if (stored !== null && (typeof stored !== 'object' || Array.isArray(stored))) throw new Error('Invalid stored session Agent configuration');
     storedRead = true;
+    sessionToolScopeKnown = rawStored === null || stored !== null;
     storedModeFingerprint = stored?.modeFingerprint;
     storedAmadeusRoots = markedAmadeusRoots(stored);
     if (Array.isArray(stored?.amadeusExtraRoots) && Array.isArray(stored.extraRoots)) {
@@ -2168,9 +2171,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 写前现读再合:上面读存值到这儿隔着几次 await(团队会话的 getTeam 是真文件 I/O),期间用户在输入区切的档(PUT)不能被旧对象整份盖回去 —— 审批闸现读的就是它(Codex 09-21 P1)。
       // 现读 → 写之间只剩微任务:本机形态是 better-sqlite3(同步 API 包 Promise),HTTP 处理器(宏任务)插不进来;
       // PG / HTTP 状态层有真异步间隙,但那些形态(服务端 / 云 worker)没有 host 审批闸,不读这个档。
+      sessionToolScopeKnown = false;
       const freshRaw = await deps().state.getAgentConfig(sessionId);
       const fresh = typeof freshRaw === 'string' ? JSON.parse(freshRaw) : freshRaw;
       const freshReadable = fresh && typeof fresh === 'object' && !Array.isArray(fresh);
+      sessionToolScopeKnown = freshRaw === null || !!freshReadable;
       const freshConfig = freshReadable ? fresh : stored || {};
       if (!remoteRun && freshReadable && Array.isArray(freshConfig.extraRoots) && runAmadeusRoots.length) {
         // The host can save just extraRoots on first use of an existing session. Record explicit
@@ -2829,7 +2834,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
     // Only the activated tool selection and permissions define a scope. Per-message mentions do not.
     const customTable = !ac.signal.aborted && !planMode && !automationDraft && ps.externalTools && profile.features.customTools && !standIn
-      && storedRead && !agentReadFailed && !toolConfigUnknown
+      && sessionToolScopeKnown && !agentReadFailed && !toolConfigUnknown
       ? prefetchCustomToolTable(appId, agentConfig, digest(JSON.stringify([
           userId, input.cloudAccount, activeAgentSlug, preset, agentConfig.toolsStrict, agentConfig.toolsMode, agentConfig.toolsList,
           agentConfig.enabledSkillIds, agentConfig.enabledMcpServers, profile.features, profile.capabilities,

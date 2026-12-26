@@ -13,8 +13,8 @@
 import type { Tool, CustomToolRecord } from '../core/types.js';
 import type { AssetsBrain } from '../seams/cloudBrain.js';
 import { deps } from '../seams/runtime.js';
-import { currentRunUserId, runCloudAccount } from '../seams/runContext.js';
-import { toolDefinitionIssue } from './toolDefinitionValidation.js';
+import { currentRunUserId, runCloudAccount, runCloudOwner } from '../seams/runContext.js';
+import { bindToolDefinition, toolDefinitionIssue, toolDefinitionCurrent } from './toolDefinitionValidation.js';
 import { fetchPublic, httpDeadline, readBodyCapped, type FetchedPage } from '../core/util/publicHttp.js';
 import { runNode } from '../sandbox/dockerProvider.js';
 
@@ -25,7 +25,10 @@ export interface CustomToolCtx {
   sessionId: string;
   appId: string;
   signal?: AbortSignal;
+  userTurnSignal?: AbortSignal;
 }
+
+export class CustomToolSteered extends Error {}
 
 export interface LoadedCustomTool {
   name: string;
@@ -139,10 +142,33 @@ interface TableEntry {
   revoked?: boolean;
 }
 
-const tables = new WeakMap<AssetsBrain, Map<string, TableEntry>>();
+const tables = new WeakMap<AssetsBrain, Map<string | symbol, TableEntry>>();
 const MAX_TABLES = 128;
 type CustomToolTable = () => Promise<LoadedCustomTool[]>;
 const grants = new WeakMap<LoadedCustomTool, (ctx: CustomToolCtx) => Promise<boolean>>();
+
+function revokeOnDenial(assets: AssetsBrain, partition: string, error: any): void {
+  if (error?.status !== 401 && error?.status !== 403) return;
+  const cache = tables.get(assets);
+  if (!cache) return;
+  for (const [key, entry] of cache) if (entry.partition === partition) {
+    entry.revoked = true;
+    cache.delete(key);
+  }
+}
+
+/** Catalog reads run outside a conversation. A denial still applies to outstanding grants. */
+export async function listCustomToolCatalog(appId: string, userId: string): Promise<CustomToolRecord[]> {
+  const { assets, cloud } = deps().brain;
+  const binding = cloud?.runBinding?.();
+  const account = binding?.account ?? binding?.credential ?? cloud?.accountBinding?.();
+  try {
+    return await assets.listCustomTools({ appId, visibleOnly: true });
+  } catch (error) {
+    revokeOnDenial(assets, JSON.stringify([account, userId, appId]), error);
+    throw error;
+  }
+}
 
 /**
  * The caller scopes reads to the activated Agent and its effective permissions.
@@ -163,15 +189,18 @@ export function prefetchCustomToolTable(appId: string, agentConfig: any, scope: 
   if (!sameAccount()) { warn('account'); return async () => []; }
   if (!assets) { warn('source'); return async () => []; }
   const wanted = new Set(Array.isArray(agentConfig?.enabledToolIds) ? agentConfig.enabledToolIds : []);
-  const partition = JSON.stringify([binding, owner, appId]);
-  const key = JSON.stringify([partition, scope, [...wanted]]);
-  const cache = tables.get(assets) ?? new Map<string, TableEntry>();
-  const entry: TableEntry = (scope && cache.get(key)) || { partition };
-  if (scope) {
-    tables.set(assets, cache);
-    cache.delete(key);
-    cache.set(key, entry);
-    if (cache.size > MAX_TABLES) cache.delete(cache.keys().next().value!);
+  const partition = JSON.stringify([runCloudOwner(), owner, appId]);
+  // Unscoped reads cannot hit a snapshot, but their outstanding grants must receive denials too.
+  const key = scope ? JSON.stringify([partition, binding, scope, [...wanted]]) : Symbol();
+  const cache = tables.get(assets) ?? new Map<string | symbol, TableEntry>();
+  const entry: TableEntry = cache.get(key) ?? { partition };
+  tables.set(assets, cache);
+  cache.delete(key);
+  cache.set(key, entry);
+  if (cache.size > MAX_TABLES) {
+    const oldest = cache.keys().next().value!;
+    cache.get(oldest)!.revoked = true;
+    cache.delete(oldest);
   }
 
   const read = async (source: Source) => {
@@ -182,14 +211,7 @@ export function prefetchCustomToolTable(appId: string, agentConfig: any, scope: 
       if (!Array.isArray(rows) || !sameAccount()) throw new Error('Unknown custom tool table');
       return rows;
     } catch (error: any) {
-      if (error?.status === 401 || error?.status === 403) {
-        // The denial applies across Agent configurations. An older in-flight read cannot restore a grant.
-        entry.revoked = true;
-        for (const [k, item] of cache) if (item.partition === partition) {
-          item.revoked = true;
-          cache.delete(k);
-        }
-      }
+      revokeOnDenial(assets, partition, error);
       warn(source);
       return undefined;
     }
@@ -237,7 +259,7 @@ export function prefetchCustomToolTable(appId: string, agentConfig: any, scope: 
         });
       }
       next.forced?.forEach((_, id) => next.visible?.delete(id));
-      entry.value = next;
+      if (scope) entry.value = next;
       return next;
     }).finally(() => { entry.pending = undefined; });
   }
@@ -246,9 +268,11 @@ export function prefetchCustomToolTable(appId: string, agentConfig: any, scope: 
     const snapshot = await ready;
     if (!sameAccount() || entry.revoked) { warn('account'); return []; }
     const tools: LoadedCustomTool[] = [];
+    const current = () => !entry.revoked && sameAccount();
     for (const source of ['visible', 'forced'] as const) {
       snapshot[source]?.forEach((value, id) => {
         const tool = structuredClone(value);
+        bindToolDefinition(tool.definition, current);
         // The API has no permission revision. The model can see a cached definition,
         // but execution after approval needs a live grant for this exact implementation.
         grants.set(tool, async ctx => {
@@ -319,12 +343,20 @@ async function execHttp(tool: LoadedCustomTool, args: Record<string, unknown>, c
   let dispatched = false;
   let page: FetchedPage | undefined;
   try {
-    page = await fetchPublic(url, { ...init, signal: deadline.signal, maxRedirects: MAX_REDIRECTS, onDispatch: () => { dispatched = true; } });
+    page = await fetchPublic(url, {
+      ...init, signal: deadline.signal, maxRedirects: MAX_REDIRECTS,
+      beforeDispatch: () => {
+        ctx.userTurnSignal?.throwIfAborted();
+        if (!toolDefinitionCurrent(tool.definition)) throw new Error('Custom tool authorization changed');
+      },
+      onDispatch: () => { dispatched = true; },
+    });
     const { buf, truncated } = await readBodyCapped(page, MAX_HTTP_BYTES, deadline.signal);
     const ok = (page.status >= 200 && page.status < 300) || cfg.allowedStatuses?.includes(page.status);
     const prefix = ok ? '' : `Error: HTTP ${page.status}\n`;
     return (prefix + buf.toString('utf8')).slice(0, MAX_RESULT_CHARS) + (truncated ? '\n[Response truncated]' : '');
   } catch (e: any) {
+    if (!dispatched && ctx.userTurnSignal?.aborted) throw new CustomToolSteered();
     const reason = deadline.signal.aborted ? (deadline.timedOut() ? 'HTTP request timed out' : 'HTTP request cancelled') : String(e?.message || e);
     const state = !dispatched ? 'Request not sent.'
       : !['GET', 'HEAD', 'OPTIONS'].includes(init.method)
@@ -370,9 +402,12 @@ export async function executeCustomTool(
   args: Record<string, unknown>,
   ctx: CustomToolCtx,
 ): Promise<string> {
+  if (ctx.userTurnSignal?.aborted) throw new CustomToolSteered();
   if (tool.source === 'custom_tools') {
     ctx.signal?.throwIfAborted();
-    if (!await grants.get(tool)?.(ctx)) return 'Error: custom tool permission or implementation could not be verified. The tool did not run.';
+    const granted = await grants.get(tool)?.(ctx);
+    if (ctx.userTurnSignal?.aborted) throw new CustomToolSteered();
+    if (!granted || !toolDefinitionCurrent(tool.definition)) return 'Error: custom tool permission or implementation could not be verified. The tool did not run.';
     ctx.signal?.throwIfAborted();
   }
   if (tool.executor === 'http') return execHttp(tool, args, ctx);

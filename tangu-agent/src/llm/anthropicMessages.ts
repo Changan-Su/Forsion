@@ -25,7 +25,6 @@ import { isStreamContextOverflow } from '../services/contextWindowStore.js';
 import { PROTOCOL_MARK, RUN_MARK, SESSION_MARK } from './openaiCompat.js';
 import { buildOpenCodeHeaders, isOpenCodeHost } from './opencodeGo.js';
 import { fetchStream, withStreamIdle, type StreamIdleGuard } from './streamIdle.js';
-import { stringifyWellFormed } from './wellFormedJson.js';
 
 const ANTHROPIC_VERSION = '2023-06-01';
 const DEFAULT_MAX_TOKENS = 8192;
@@ -285,11 +284,8 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
         // OpenCode Go 的 /anthropic/v1 同样要求会话头(缺了 400,见 opencodeGo.ts)
         ...openCodeHeaders,
       },
-      body: stringifyWellFormed(
-        bind ? { ...wire, thinking: { ...wire.thinking, block_binding: { prefix_mismatch_behavior: 'drop_block' } } } : wire,
-      ),
       signal: guard.signal,
-    }));
+    }, bind ? { ...wire, thinking: { ...wire.thinking, block_binding: { prefix_mismatch_behavior: 'drop_block' } } } : wire));
 
   const bound = canBind && bindingEnforced.has(bindKey);
   let response = await send(bound);

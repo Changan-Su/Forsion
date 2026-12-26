@@ -2,6 +2,48 @@ import { LlmError, type Tool } from '../core/types.js';
 
 const object = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 
+// Keep the originating table's grant out of serialized schemas. A request can outlive
+// the table that supplied its definitions while waiting for a channel or a retry.
+const grants = new WeakMap<Tool, () => boolean>();
+export function bindToolDefinition(tool: Tool, current: () => boolean): void {
+  grants.set(tool, current);
+}
+export function toolDefinitionCurrent(tool: Tool): boolean {
+  return grants.get(tool)?.() ?? true;
+}
+export function cloneToolDefinitions(tools: Tool[]): Tool[] {
+  const copy = structuredClone(tools);
+  tools.forEach((tool, index) => {
+    const current = grants.get(tool);
+    if (current) grants.set(copy[index], current);
+  });
+  return copy;
+}
+
+/** Protocol conversion can flatten function definitions. Match only the tool list, never message content. */
+export function currentToolPayload<T>(body: T, definitions: unknown = (body as any)?.tools): T {
+  if (!Array.isArray(definitions) || !object(body) || !Array.isArray(body.tools)) return body;
+  let removed: Set<string> | undefined;
+  let last: (() => boolean) | undefined;
+  let allowed = true;
+  for (const tool of definitions) {
+    const check = grants.get(tool);
+    if (!check) continue;
+    if (check !== last) { last = check; allowed = check(); }
+    if (!allowed) (removed ??= new Set()).add(tool.function.name);
+  }
+  const denied = removed;
+  if (!denied) return body;
+  const tools = body.tools.filter((tool: any) => !denied.has(tool?.function?.name ?? tool?.name));
+  if (tools.length === body.tools.length) return body;
+  if (tools.length) return { ...body, tools };
+  const copy = { ...body };
+  delete copy.tools;
+  delete copy.tool_choice;
+  delete copy.toolChoice;
+  return copy;
+}
+
 /** Check the OpenAI function envelope; provider-specific schema rules stay with the provider. */
 export function toolDefinitionIssue(value: unknown, expectedName?: string): string | undefined {
   if (!object(value)) return 'definition must be an object';

@@ -21,7 +21,6 @@ import { buildGrokBuildHeaders } from './grokBuildCompat.js';
 import { buildOpenCodeHeaders, isOpenCodeHost } from './opencodeGo.js';
 import { fetchStream, withStreamIdle, type StreamIdleGuard } from './streamIdle.js';
 import { assertToolDefinitions } from '../tools/toolDefinitionValidation.js';
-import { stringifyWellFormed } from './wellFormedJson.js';
 
 /** 直连 payload 的私有标记:multiBrain 据此把 stream 分发到本实现而非 httpBrain。 */
 export const DIRECT_MARK = '__tangu_direct';
@@ -333,9 +332,8 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
     ...(opts.rejectRedirects ? { redirect: 'error' as const } : {}),
     method: 'POST',
     headers,
-    body: stringifyWellFormed(wire),
     signal: guard.signal,
-  }));
+  }, wire));
   opts.onResponseStart?.();
 
   if (!response.ok || !response.body) {

@@ -10,10 +10,13 @@ import type { ReadableStreamDefaultReader, ReadableStreamReadResult } from 'node
 import { offlineCauseOf } from './netWait.js';
 import { LlmError } from '../core/types.js';
 import type { StreamOpts } from '../seams/cloudBrain.js';
+import { currentToolPayload } from '../tools/toolDefinitionValidation.js';
+import { stringifyWellFormed } from './wellFormedJson.js';
 
-export function fetchStream(opts: StreamOpts, url: string, init: RequestInit): Promise<Response> {
+export function fetchStream(opts: StreamOpts, url: string, init: RequestInit, wire: unknown): Promise<Response> {
+  const body = stringifyWellFormed(currentToolPayload(wire, opts.payload?.tools));
   if (!init.signal?.aborted) opts.onRequestStart?.();
-  return fetch(url, init);
+  return fetch(url, { ...init, body });
 }
 
 /** 本地看门狗判的静默超时:504 只是借个可读的码,不是服务端回的 HTTP 504(重试链据 localTransport 认「本地传输中断」)。 */

@@ -12,6 +12,8 @@ export interface FetchPublicInit {
   /** Default is same-origin. Public page readers may opt into credential-free GET redirects. */
   crossOrigin?: 'public-read';
   maxRedirects?: number;
+  /** Runs after DNS on every hop, before opening a socket. Throw to withhold the request. */
+  beforeDispatch?: () => void;
   onDispatch?: () => void;
 }
 export interface FetchedPage {
@@ -42,6 +44,7 @@ function requestPinned(url: URL, addresses: string[], method: string, headers: R
   return new Promise((resolve, reject) => {
     init.signal?.throwIfAborted();
     if (!addresses.length) throw new Error('URL hostname could not be resolved');
+    init.beforeDispatch?.();
     const isHttps = url.protocol === 'https:';
     const req = (isHttps ? httpsRequest : httpRequest)(url, {
       method,

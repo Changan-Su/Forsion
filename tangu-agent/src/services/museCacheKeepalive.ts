@@ -6,6 +6,7 @@ import { backgroundClientTag } from '../core/version.js';
 import { DIRECT_MARK, PROTOCOL_MARK } from '../llm/openaiCompat.js';
 import { channelKeyOf, withChannelSlot } from '../llm/channelGate.js';
 import { deps } from '../seams/runtime.js';
+import { cloneToolDefinitions } from '../tools/toolDefinitionValidation.js';
 import { cleanup, drainLocal } from './eventBus.js';
 import { publishBackgroundUsage } from './backgroundUsage.js';
 import type { MuseConfig } from './specialAgentsConfig.js';
@@ -75,7 +76,7 @@ export function rememberMusePrefix(runId: string, modelId: string, resolved: Res
     }
     cycle.prefix = {
       channel: channelKeyOf(model, baseUrl, apiKey, modelId), apiModelId, provider: model.provider, baseUrl,
-      protocol: model[PROTOCOL_MARK], thinkingLevel, system, tools: tools && structuredClone(tools),
+      protocol: model[PROTOCOL_MARK], thinkingLevel, system, tools: tools && cloneToolDefinitions(tools),
     };
   } catch {
     // 第三方工具若带不可克隆的元数据，只放弃延续，不影响原来的周期。

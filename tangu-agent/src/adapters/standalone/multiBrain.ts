@@ -13,7 +13,7 @@ import type { ProviderRegistry } from '../../llm/providerRegistry.js';
 import { freshOAuthCred } from '../../llm/providerOAuth.js';
 import { isAuthExpiredLlmError, isQuotaExhaustedLlmError } from '../../llm/retry.js';
 import { LlmError } from '../../core/types.js';
-import { runCloudAccount } from '../../seams/runContext.js';
+import { matchesRunModelAccount, runCloudAccount } from '../../seams/runContext.js';
 import { loadLocalWebSearchConfig, hasLocalImageSearch, hasLocalSearchProvider, runLocalSearch, searchLocalImages } from './localSearch.js';
 import { buildOpenAiCompatPayload, tuneOpenAiDirectPayload, streamOpenAiCompat, DIRECT_MARK, PROTOCOL_MARK, ACCOUNT_MARK } from '../../llm/openaiCompat.js';
 import { streamAnthropicMessages } from '../../llm/anthropicMessages.js';
@@ -463,6 +463,16 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
         const p = opts.payload as any;
         if (p?.[DIRECT_MARK]) {
           if (heartbeatLease()) throw new Error('heartbeat_model');
+          // Protocols can retry inside a single stream call. Check the account on each dispatch.
+          const onRequestStart = opts.onRequestStart;
+          opts = { ...opts, onRequestStart: () => {
+            const account = runCloudAccount();
+            if (account !== undefined && account !== httpBrain.cloud?.accountBinding?.()) {
+              const current = httpBrain.cloud?.runBinding?.();
+              if (!current || !matchesRunModelAccount(current)) throw new LlmError(409, 'account_changed');
+            }
+            onRequestStart?.();
+          } };
           // 订阅登录的原生端点据协议再分发;缺省 OpenAI 兼容。
           const sendOnce = () => p[PROTOCOL_MARK] === 'anthropic-messages' ? streamAnthropicMessages(opts)
             : p[PROTOCOL_MARK] === 'openai-responses' ? streamOpenAiResponses(opts)
@@ -471,8 +481,6 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
           // 降档会让 Anthropic 那一轮提示缓存整段不命中(两档不共用缓存),比卡住强。Codex 订阅的 priority 不在此列。
           // ponytail: 不记冷却,下一轮仍先试快档(撞 429 只花几百毫秒);频繁撞再加按 retry-after 的冷却。
           const send = async (): Promise<StreamResult> => {
-            const account = runCloudAccount();
-            if (account !== undefined && account !== httpBrain.cloud?.accountBinding?.()) throw new LlmError(409, 'account_changed');
             try { return await sendOnce(); } catch (err) {
               // 快档 429 的 Retry-After 说的是快档自己的容量;降到标准档是另一份容量,照旧当场重发,不按它等
               // (按它等 = 白等或整轮失败,评审 #5 这一处不采纳)。标准档再 429 才交给重试链按 Retry-After 处理。

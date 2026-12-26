@@ -11,10 +11,13 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RunAmadeusVault } from '../core/amadeusVault.js';
+import type { CloudAccountBrain } from './cloudBrain.js';
+
+type RunBinding = ReturnType<NonNullable<CloudAccountBrain['runBinding']>>;
 
 interface RunCtx {
   userId: string;
-  cloudBinding?: string;
+  cloudBinding?: RunBinding;
   runId?: string;
   /** 发起本 run 的客户端面标识(desktop/web/mobile + 版本),供所有派生 LLM 调用统一记账。 */
   clientTag?: string;
@@ -102,12 +105,19 @@ export function currentRunAmadeusVault(): RunAmadeusVault | undefined {
   return als.getStore()?.amadeusVault;
 }
 
-export function bindRunCloudAccount(binding: string | undefined): void {
+export function bindRunCloudAccount(binding: string | RunBinding | undefined): void {
   const run = als.getStore();
-  if (run && run.cloudBinding === undefined) run.cloudBinding = binding;
+  if (run && run.cloudBinding === undefined) run.cloudBinding = typeof binding === 'string' ? { credential: binding } : binding;
 }
 
-export function runCloudAccount(): string | undefined { return als.getStore()?.cloudBinding; }
+export function runCloudAccount(): string | undefined { return als.getStore()?.cloudBinding?.credential; }
+export function runCloudOwner(): string | undefined { return als.getStore()?.cloudBinding?.account ?? runCloudAccount(); }
+
+export function matchesRunModelAccount(now: RunBinding): boolean {
+  const bound = als.getStore()?.cloudBinding;
+  return !bound || bound.credential === now.credential ||
+    (bound.modelScope !== undefined && bound.modelScope === now.modelScope && bound.account === now.account);
+}
 
 /** 当前 run 的 userId(不在 run 上下文内时 undefined)。 */
 export function currentRunUserId(): string | undefined {
