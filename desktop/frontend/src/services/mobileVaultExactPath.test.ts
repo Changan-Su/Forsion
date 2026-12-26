@@ -110,21 +110,23 @@ it('笔记里的引用照旧:带目录的先找页面旁边,裸文件名全库�
 const db = 'Notes/Work.db'
 const board = 'Notes/Board.excalidraw.md'
 const table = (name = 'Work'): DbFile => ({ version: 1, name, columns: [], rows: [] })
+const taggedTable = (name = 'Work'): DbFile => ({ ...table(name), tableId: 'work' })
+const appendLocal = (data: DbFile): DbFile => ({ ...data, rows: [...data.rows, { id: 'local', cells: {} }] })
 
 it('数据库以所读原文为版本，两个桥从同一版本保存只有一个成功', async () => {
-  const raw = JSON.stringify(table())
+  const raw = JSON.stringify(taggedTable())
   put(db, raw)
   put('Notes/' + db, 'other')
   const a = createMobileAmadeusBridge()
   const b = createMobileAmadeusBridge()
   const read = await a.readDatabase(db, db)
-  expect(read).toEqual({ status: 'ok', data: table(), path: db, version: textFingerprint(raw) })
+  expect(read).toEqual({ status: 'ok', data: taggedTable(), path: db, version: textFingerprint(raw) })
   if (read.status !== 'ok') throw new Error('Missing data')
-  const next = serializeDb(table('First'))
+  const next = serializeDb(taggedTable('First'))
   const version = textFingerprint(next)
   expect(await Promise.all([
-    a.writeDatabaseCas!(db, table('First'), read.version!),
-    b.writeDatabaseCas!('./' + db, table('Second'), read.version!),
+    a.writeDatabaseCas!(db, taggedTable('First'), read.version!),
+    b.writeDatabaseCas!('./' + db, taggedTable('Second'), read.version!),
   ])).toEqual([{ ok: true, version }, { ok: false, version }])
   expect(writeFile).toHaveBeenCalledTimes(1)
   expect(files.get(abs(db))).toBe(next)
@@ -138,7 +140,7 @@ it('数据库只有空版本能新建，旧版本不能重建已删除的文件'
   expect(first).toEqual({ ok: true, version: textFingerprint(serializeDb(table())) })
   expect(await bridge.writeDatabaseCas!(db, table('Other'), '')).toEqual({ ok: false, version: first.version })
   await bridge.deletePage(db)
-  expect(await bridge.writeDatabaseCas!(db, table(), first.version)).toEqual({ ok: false, version: '' })
+  await expect(bridge.writeDatabaseCas!(db, table(), first.version)).rejects.toThrow()
   expect(await bridge.readDatabase(db, db)).toEqual({ status: 'missing' })
   expect(files.size).toBe(0)
   expect(writeFile).toHaveBeenCalledTimes(1)
@@ -162,6 +164,7 @@ it.each(['', '{', '{"version":1}'])('损坏的数据库不会被写成空表，�
   put(db, raw)
   expect(await bridge.readDatabase(db, db)).toMatchObject({ status: 'corrupt' })
   expect(await bridge.writeDatabaseCas!(db, table(), textFingerprint(raw))).toMatchObject({ ok: false })
+  await expect(bridge.writeDatabaseCas!(db, taggedTable(), textFingerprint(serializeDb(taggedTable())))).rejects.toThrow()
   await expect(bridge.writeDatabase(db, table())).rejects.toThrow()
   expect(files.get(abs(db))).toBe(raw)
   expect(writeFile).not.toHaveBeenCalled()
@@ -173,6 +176,21 @@ it('数据库拒绝写入不符合格式的数据', async () => {
   put(db, raw)
   await expect(bridge.writeDatabaseCas!(db, { ...table(), version: 0 }, textFingerprint(raw))).rejects.toThrow()
   expect(writeFile).not.toHaveBeenCalled()
+})
+
+it('插件不能把可读的 v4 表写成 v5，拒写后仍能读取并保存 v4', async () => {
+  const { mutateDbCas } = await import('../amadeus/plugins/pluginDb')
+  const bridge = createMobileAmadeusBridge()
+  const data = { ...taggedTable(), version: 4 }
+  const raw = JSON.stringify(data)
+  put(db, raw)
+  await expect(mutateDbCas(bridge, db, d => ({ ...d, version: 5 }))).rejects.toThrow()
+  expect([...files]).toEqual([[abs(db), raw]])
+  expect(writeFile).not.toHaveBeenCalled()
+  expect(await bridge.readDatabase(db, db)).toMatchObject({ status: 'ok', data })
+  expect(await mutateDbCas(bridge, db, appendLocal)).toEqual({ ok: true })
+  expect(await bridge.readDatabase(db, db)).toMatchObject({ status: 'ok', data: appendLocal(data) })
+  expect(writeFile).toHaveBeenCalledTimes(1)
 })
 
 it('画板冲突返回最新原文，文件被移走后返回 null，旧路径不补建', async () => {
@@ -332,7 +350,7 @@ it('落位后备份已变化时不清理它', async () => {
   expect(files.get(abs(db))).toBe(serializeDb(table('Edited')))
 })
 
-it.each(['loadPage', 'reconcilePage', 'renamePage'] as const)('%s 读不到已删除的页面时不补建，显式新建仍能打开', async method => {
+it.each(['loadPage', 'readPage', 'reconcilePage', 'renamePage'] as const)('%s 读不到已删除的页面时不补建，显式新建仍能打开', async method => {
   const bridge = createMobileAmadeusBridge()
   const path = 'Notes/Page.md'
   const { manifest } = await bridge.newPage(path)
@@ -341,12 +359,15 @@ it.each(['loadPage', 'reconcilePage', 'renamePage'] as const)('%s 读不到已�
   vi.mocked(localStorage.setItem).mockClear()
   writeFile.mockClear()
   const read = method === 'loadPage' ? bridge.loadPage(path)
+    : method === 'readPage' ? bridge.readPage(path)
     : method === 'reconcilePage' ? bridge.reconcilePage(path, manifest, {})
     : bridge.renamePage(path, 'Page', manifest, {})
-  await expect(read).rejects.toThrow('Note not found')
+  await expect(read).rejects.toThrow(/note not found/i)
   expect(writeFile).not.toHaveBeenCalled()
   expect(localStorage.setItem).not.toHaveBeenCalled()
   expect(files.size).toBe(0)
+  const created = await bridge.newPage(path)
+  expect((await bridge.readPage(path)).manifest.id).toBe(created.manifest.id)
 })
 
 // 暂停在比对结束、写入尚未完成时，给另一个桥一次完整的事件循环执行改名或删除。
@@ -392,12 +413,12 @@ for (const web of [false, true]) {
     const locks = web ? installWebLocks() : undefined
     const a = createMobileAmadeusBridge()
     const b = createMobileAmadeusBridge()
-    const raw = serializeDb(table())
+    const raw = serializeDb(taggedTable())
     const base = textFingerprint(raw)
     put(path, raw)
     await Promise.all([a.openVault(), b.openVault()])
     const save = (api: AmadeusApi, p: string, name: string) => path === db
-      ? api.writeDatabaseCas!(p, table(name), base) : api.writeDrawing(p, name, base)
+      ? api.writeDatabaseCas!(p, taggedTable(name), base) : api.writeDrawing(p, name, base)
     let reads = 0
     const [first, second] = await overlapWrite(
       () => save(a, path, 'First'),
@@ -414,7 +435,7 @@ for (const web of [false, true]) {
     expect(first).toMatchObject({ ok: true })
     expect(second).toMatchObject({ ok: false })
     expect(writeFile).toHaveBeenCalledTimes(1)
-    expect(files.get(abs(path))).toBe(path === db ? serializeDb(table('First')) : 'First')
+    expect(files.get(abs(path))).toBe(path === db ? serializeDb(taggedTable('First')) : 'First')
   })
 
   it.each(['text', 'bytes'])('插件写入 %s 时，另一桥的删除或父目录改名必须等待，Web Locks ' + web, async kind => {
@@ -505,12 +526,12 @@ it('删除与画板写入串行，较早发出的保存不能让已删除的画�
 it.each([db, board])('%s 与同一路径的文本保存共用锁', async path => {
   const a = createMobileAmadeusBridge()
   const b = createMobileAmadeusBridge()
-  const raw = serializeDb(table())
-  const next = serializeDb(table('Saved'))
+  const raw = serializeDb(taggedTable())
+  const next = serializeDb(taggedTable('Saved'))
   put(path, raw)
   const [first, second] = await overlapWrite(
     () => a.writeTextFile('./' + path, next, { base: textFingerprint(raw) }),
-    () => path === db ? b.writeDatabaseCas!(path, table('Late'), textFingerprint(raw))
+    () => path === db ? b.writeDatabaseCas!(path, taggedTable('Late'), textFingerprint(raw))
       : b.writeDrawing(path, 'late', textFingerprint(raw)),
   )
   expect(first).toEqual({ ok: true })
@@ -568,7 +589,7 @@ it('数据库改名只更新读到的引用，保留并发添加的同名引用�
   expect(files.get(abs(note))).toBe('![[Plan.db]]\n[[Work.db]]\n')
   expect(updated).toHaveBeenCalledExactlyOnceWith(note)
   expect(files.get(abs('Notes/Plan.db'))).toBe(serializeDb(table('Plan')))
-  expect(await bridge.writeDatabaseCas!(db, table('Late'), textFingerprint(serializeDb(table())))).toMatchObject({ ok: false })
+  await expect(bridge.writeDatabaseCas!(db, table('Late'), textFingerprint(serializeDb(table())))).rejects.toThrow()
   expect(files.has(abs(db))).toBe(false)
 })
 
@@ -698,43 +719,236 @@ vi.mock('../amadeus/store/pageStore', () => ({
 vi.mock('../amadeus/store/automationKick', () => ({ kickAutomation: () => {} }))
 vi.mock('../amadeus/api', () => ({ get amadeus() { return window.amadeus } }))
 
-it('同路径换成另一张表时，不重放旧表的新增行，原表回来后仍能保存', async () => {
+it.each([true, false])('同路径换表时不重放旧表的新增行，原表回来后仍能保存，有标识 %s', async tagged => {
   window.amadeus = createMobileAmadeusBridge()
   const { useDbStore, dbBusy } = await import('../amadeus/store/dbStore')
-  const path = 'Notes/Tagged.db'
-  const first = serializeDb({ ...table(), tableId: 'first' })
-  const other = serializeDb({ ...table(), tableId: 'other' })
+  const path = tagged ? 'Notes/Tagged.db' : 'Notes/Plain.db'
+  const data = tagged ? taggedTable() : table()
+  const first = serializeDb(data)
+  const other = JSON.stringify(tagged ? { ...table(), tableId: 'other' } : table('Other'))
   put(path, first)
   await useDbStore.getState().load(path, path)
-  useDbStore.getState().mutate(path, data => ({ ...data, rows: [...data.rows, { id: 'local', cells: {} }] }))
+  useDbStore.getState().mutate(path, appendLocal)
   put(path, other)
   try {
     await expect(useDbStore.getState().flushAll(true)).rejects.toThrow('could not be saved')
     expect(dbBusy(path)).toBe(true)
+    expect(useDbStore.getState().entries[path].data).toEqual(appendLocal(data))
     expect(files.get(abs(path))).toBe(other)
     expect(writeFile).not.toHaveBeenCalled()
     put(path, first)
     await useDbStore.getState().flushAll(true)
-    expect(JSON.parse(files.get(abs(path))!)).toMatchObject({ tableId: 'first', rows: [{ id: 'local' }] })
+    expect(JSON.parse(files.get(abs(path))!)).toEqual(appendLocal(data))
   } finally {
     useDbStore.getState().dropByPath(path)
   }
 })
 
-it('多维表保存遇到新版本时，重读后只重放一次本地新增行', async () => {
+const concurrent = serializeDb({ ...taggedTable(), rows: [{ id: 'other', cells: {} }] })
+
+it('有待写行时，按路径刷新不能把它重放进同名新表', async () => {
   window.amadeus = createMobileAmadeusBridge()
   const { useDbStore, dbBusy } = await import('../amadeus/store/dbStore')
-  put(db, serializeDb(table()))
-  await useDbStore.getState().load(db, db)
-  useDbStore.getState().mutate(db, data => ({ ...data, rows: [...data.rows, { id: 'local', cells: {} }] }))
-  put(db, serializeDb({ ...table(), rows: [{ id: 'other', cells: {} }] }))
-  await useDbStore.getState().flushAll(true)
-  expect(JSON.parse(files.get(abs(db))!).rows.map((r: { id: string }) => r.id)).toEqual(['other', 'local'])
-  expect(writeFile).toHaveBeenCalledTimes(1)
-  expect(dbBusy(db)).toBe(false)
+  const path = 'Notes/Reload.db'
+  const first = serializeDb(taggedTable())
+  const other = serializeDb({ ...table(), tableId: 'other' })
+  put(path, first)
+  await useDbStore.getState().load(path, path)
+  const edit = vi.fn(appendLocal)
+  useDbStore.getState().mutate(path, edit)
+  put(path, other)
+  try {
+    await useDbStore.getState().reloadByPath(path)
+    expect(edit).toHaveBeenCalledTimes(1)
+    await expect(useDbStore.getState().flushAll(true)).rejects.toThrow('could not be saved')
+    expect(files.get(abs(path))).toBe(other)
+    expect(dbBusy(path)).toBe(true)
+    put(path, first)
+    await useDbStore.getState().flushAll(true)
+    expect(JSON.parse(readText(abs(path)))).toEqual(appendLocal(taggedTable()))
+  } finally {
+    useDbStore.getState().dropByPath(path)
+  }
 })
 
-const cell = (value: string): DbFile => ({ ...table(), rows: [{ id: 'row', cells: { text: value } }] })
+it('插件和编辑器共用手机桥，各新增一行时均只保存一次', async () => {
+  const api = window.amadeus = createMobileAmadeusBridge()
+  const { useDbStore, dbBusy } = await import('../amadeus/store/dbStore')
+  const { mutateDbCas } = await import('../amadeus/plugins/pluginDb')
+  const path = 'Notes/Shared.db'
+  put(path, JSON.stringify(taggedTable()))
+  await useDbStore.getState().load(path, path)
+  useDbStore.getState().mutate(path, appendLocal)
+  try {
+    expect(await mutateDbCas(api, path, d => ({ ...d, rows: [...d.rows, { id: 'other', cells: {} }] }))).toEqual({ ok: true })
+    await useDbStore.getState().flushAll(true)
+    expect(JSON.parse(readText(abs(path)))).toEqual(appendLocal(JSON.parse(concurrent)))
+    expect(writeFile).toHaveBeenCalledTimes(2)
+    expect(dbBusy(path)).toBe(false)
+  } finally {
+    useDbStore.getState().dropByPath(path)
+  }
+})
+
+it('两个插件共用手机桥，从同一版本新增的行各保存一次', async () => {
+  const { mutateDbCas } = await import('../amadeus/plugins/pluginDb')
+  const api = createMobileAmadeusBridge()
+  put(db, JSON.stringify(taggedTable()))
+  const write = api.writeDatabaseCas!
+  api.writeDatabaseCas = vi.fn(write).mockImplementationOnce(async (...args) => {
+    await mutateDbCas(api, db, d => ({ ...d, rows: [...d.rows, { id: 'other', cells: {} }] }))
+    return write(...args)
+  })
+  expect(await mutateDbCas(api, db, appendLocal)).toEqual({ ok: true })
+  expect(JSON.parse(readText(abs(db)))).toEqual(appendLocal(JSON.parse(concurrent)))
+  expect(writeFile).toHaveBeenCalledTimes(2)
+})
+
+it('同一张表的两端各新增一行，重读后只重放一次本地新增行', async () => {
+  window.amadeus = createMobileAmadeusBridge()
+  const { useDbStore, dbBusy } = await import('../amadeus/store/dbStore')
+  put(db, serializeDb(taggedTable()))
+  await useDbStore.getState().load(db, db)
+  useDbStore.getState().mutate(db, appendLocal)
+  put(db, concurrent)
+  try {
+    await useDbStore.getState().flushAll(true)
+    expect(JSON.parse(files.get(abs(db))!).rows.map((r: { id: string }) => r.id)).toEqual(['other', 'local'])
+    expect(writeFile).toHaveBeenCalledTimes(1)
+    expect(dbBusy(db)).toBe(false)
+  } finally {
+    useDbStore.getState().dropByPath(db)
+  }
+})
+
+it.each(['replace', 'move'])('同表冲突后重读前文件变化，原表恢复后两行各保存一次，变化 %s', async change => {
+  const api = window.amadeus = createMobileAmadeusBridge()
+  const { useDbStore, dbBusy } = await import('../amadeus/store/dbStore')
+  const path = 'Notes/Retry.db'
+  const other = JSON.stringify({ ...table(), tableId: 'other' })
+  put(path, serializeDb(taggedTable()))
+  await useDbStore.getState().load(path, path)
+  const edit = vi.fn(appendLocal)
+  useDbStore.getState().mutate(path, edit)
+  put(path, concurrent)
+  const write = api.writeDatabaseCas!
+  const save = api.writeDatabaseCas = vi.fn(write).mockImplementationOnce(async (...args) => {
+    const result = await write(...args)
+    if (!result.ok) {
+      if (change === 'move') files.delete(abs(path))
+      else put(path, other)
+    }
+    return result
+  })
+  try {
+    await expect(useDbStore.getState().flushAll(true)).rejects.toThrow('could not be saved')
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(files.get(abs(path))).toBe(change === 'move' ? undefined : other)
+    expect(writeFile).not.toHaveBeenCalled()
+    expect(edit).toHaveBeenCalledTimes(1)
+    expect(dbBusy(path)).toBe(true)
+    expect(useDbStore.getState().entries[path]).toMatchObject({ path, data: appendLocal(taggedTable()) })
+    put(path, concurrent)
+    await useDbStore.getState().flushAll(true)
+    expect(JSON.parse(readText(abs(path)))).toEqual(appendLocal(JSON.parse(concurrent)))
+    expect(writeFile).toHaveBeenCalledTimes(1)
+    expect(dbBusy(path)).toBe(false)
+  } finally {
+    useDbStore.setState(s => ({ entries: {}, gen: s.gen + 1 }))
+  }
+})
+
+it('插件遇到同表冲突后换表，不能对新表调用回调或写入', async () => {
+  const { mutateDbCas } = await import('../amadeus/plugins/pluginDb')
+  const bridge = createMobileAmadeusBridge()
+  const other = JSON.stringify({ ...table(), tableId: 'other' })
+  put(db, serializeDb(taggedTable()))
+  const write = bridge.writeDatabaseCas!
+  bridge.writeDatabaseCas = vi.fn(write).mockImplementationOnce(async (...args) => {
+    put(db, concurrent)
+    const result = await write(...args)
+    if (!result.ok) put(db, other)
+    return result
+  })
+  const edit = vi.fn(appendLocal)
+  expect(await mutateDbCas(bridge, db, edit)).toMatchObject({ ok: false })
+  expect(edit).toHaveBeenCalledTimes(1)
+  expect(files.get(abs(db))).toBe(other)
+  expect(writeFile).not.toHaveBeenCalled()
+  expect(await bridge.readDatabase(db, db)).toMatchObject({ status: 'ok', data: { tableId: 'other' } })
+})
+
+it('两张表都没有标识时，插件不能把新增行重放到同名新表', async () => {
+  const { mutateDbCas } = await import('../amadeus/plugins/pluginDb')
+  const bridge = createMobileAmadeusBridge()
+  const other = JSON.stringify(table('Other'))
+  put(db, serializeDb(table()))
+  const edit = vi.fn((data: DbFile) => { put(db, other); return appendLocal(data) })
+  await expect(mutateDbCas(bridge, db, edit)).rejects.toThrow()
+  expect(edit).toHaveBeenCalledTimes(1)
+  expect(files.get(abs(db))).toBe(other)
+  expect(writeFile).not.toHaveBeenCalled()
+})
+
+const cell = (value: string): DbFile => ({ ...taggedTable(), rows: [{ id: 'row', cells: { text: value } }] })
+const editCell = (data: DbFile): DbFile => ({
+  ...data, rows: data.rows.map(r => r.id === 'row' ? { ...r, cells: { text: 'local' } } : r),
+})
+
+it.each([false, true])('编辑的行已被删除，保留待写内容且不恢复该行，副本写失败 %s', async failCopy => {
+  window.amadeus = createMobileAmadeusBridge()
+  const { useDbStore, dbBusy } = await import('../amadeus/store/dbStore')
+  const path = 'Notes/Row.db'
+  const initial = serializeDb(cell('base'))
+  const removed = JSON.stringify(taggedTable())
+  put(path, initial)
+  await useDbStore.getState().load(path, path)
+  useDbStore.getState().mutate(path, editCell)
+  put(path, removed)
+  if (failCopy) writeFile.mockRejectedValueOnce(new Error('Write failed'))
+  try {
+    await expect(useDbStore.getState().flushAll(true)).rejects.toThrow('could not be saved')
+    expect(files.get(abs(path))).toBe(removed)
+    expect(writeFile).toHaveBeenCalledTimes(1)
+    const copies = [...files].filter(([p]) => p.includes('(conflict ')).map(([, text]) => JSON.parse(text))
+    expect(copies).toEqual(failCopy ? [] : [cell('local')])
+    expect(dbBusy(path)).toBe(true)
+    expect(useDbStore.getState().entries[path].data).toEqual(cell('local'))
+    await expect(useDbStore.getState().flushAll(true)).rejects.toThrow('could not be saved')
+    expect(writeFile).toHaveBeenCalledTimes(failCopy ? 2 : 1)
+    expect([...files.values()]).toContain(serializeDb(cell('local')))
+    expect(files.get(abs(path))).toBe(removed)
+    put(path, initial)
+    await useDbStore.getState().flushAll(true)
+    expect(JSON.parse(readText(abs(path)))).toEqual(cell('local'))
+  } finally {
+    useDbStore.getState().dropByPath(path)
+  }
+})
+
+it('冲突返回时又编辑了对方刚删的行，重读不能丢掉后来的修改', async () => {
+  const api = window.amadeus = createMobileAmadeusBridge()
+  const { useDbStore, dbBusy } = await import('../amadeus/store/dbStore')
+  const path = 'Notes/Pending.db'
+  put(path, serializeDb(cell('base')))
+  await useDbStore.getState().load(path, path)
+  useDbStore.getState().mutate(path, appendLocal)
+  put(path, concurrent)
+  const write = api.writeDatabaseCas!
+  api.writeDatabaseCas = vi.fn(write).mockImplementationOnce(async (...args) => {
+    const result = await write(...args)
+    if (!result.ok) useDbStore.getState().mutate(path, editCell)
+    return result
+  })
+  try {
+    await expect(useDbStore.getState().flushAll(true)).rejects.toThrow('could not be saved')
+    expect(readText(abs(path))).toBe(concurrent)
+    expect(dbBusy(path)).toBe(true)
+    expect(useDbStore.getState().entries[path].data).toEqual(appendLocal(cell('local')))
+  } finally {
+    useDbStore.getState().dropByPath(path)
+  }
+})
 
 it('同一单元格冲突，重放前保留对方原文，撞名换号，同内容只留一份', async () => {
   vi.useFakeTimers()
@@ -899,6 +1113,39 @@ it('另一窗口移走画板后拒绝切库，原文件恢复后仍能保存待�
   await host.amadeusVaultMode.switch('cloud')
   expect(host.amadeusVaultMode.side).toBe('cloud')
   expect(parseDrawing(files.get(abs(board))!)?.sceneJson).toBe(scene)
+})
+
+it('移走多维表后严格保存和切库都拒绝，恢复原文后只写入一次再切库', async () => {
+  const host = await openPhoneProxy('local')
+  const { useDbStore, dbBusy } = await import('../amadeus/store/dbStore')
+  const path = 'Notes/Move.db'
+  const initial = serializeDb(taggedTable())
+  put(path, initial)
+  await useDbStore.getState().load(path, path)
+  const edit = vi.fn(appendLocal)
+  useDbStore.getState().mutate(path, edit)
+  const pending = useDbStore.getState().entries[path]
+  files.delete(abs(path))
+  try {
+    await expect(useDbStore.getState().flushAll(true)).rejects.toThrow('could not be saved')
+    await expect(host.amadeusVaultMode.switch('cloud')).rejects.toThrow('仍在当前智库')
+    expect(host.amadeusVaultMode.side).toBe('local')
+    expect(resetDocs).not.toHaveBeenCalled()
+    expect(files.has(abs(path))).toBe(false)
+    expect(writeFile).not.toHaveBeenCalled()
+    expect(dbBusy(path)).toBe(true)
+    expect(useDbStore.getState().entries[path]).toBe(pending)
+    put(path, initial)
+    await useDbStore.getState().flushAll(true)
+    expect(dbBusy(path)).toBe(false)
+    await host.amadeusVaultMode.switch('cloud')
+    expect(host.amadeusVaultMode.side).toBe('cloud')
+    expect(edit).toHaveBeenCalledTimes(1)
+    expect(writeFile).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(readText(abs(path)))).toEqual(appendLocal(taggedTable()))
+  } finally {
+    useDbStore.setState(s => ({ entries: {}, gen: s.gen + 1 }))
+  }
 })
 
 it('手机切库时未写入的表仍在原库，保存成功后才能换桥', async () => {

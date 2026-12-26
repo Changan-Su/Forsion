@@ -42,6 +42,7 @@ registerMessages({
   'mobilevault.copy': { zh: '两个版本有冲突，已保留副本「{path}」。', en: 'The versions conflict. A copy was saved as “{path}”.' },
   'mobilevault.tableChanged': { zh: '这张表已被替换，修改未保存。', en: 'This database was replaced. Your changes weren’t saved.' },
   'mobilevault.version': { zh: '无法确认本地表的版本，修改未保存。', en: 'Couldn’t verify the local database version. Your changes weren’t saved.' },
+  'mobilevault.format': { zh: '当前应用无法读取要保存的表，文件未写入。', en: 'This app can’t read that database format. The file wasn’t written.' },
   'mobilevault.inactive': { zh: '原智库未打开，请打开后再试。', en: 'Open the original vault and try again.' },
   'mobilevault.switchPending': { zh: '无法确认所有修改都已保存，仍在当前智库。请确认保存成功后再切换。', en: 'Some changes may be unsaved. Check that they’re saved before switching vaults.' },
   'mobilevault.copiesFull': { zh: '同一分钟内的冲突副本已达上限，请稍后再保存。', en: 'Too many conflict copies were created this minute. Try saving again shortly.' },
@@ -163,6 +164,22 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     await withCopyPath(p, backup => vault.replaceTextFile(p, text, current, backup, checkActive))
   }
 
+  // 区分新增和删行需要原文。每条路径保留最近两版和编辑器仍在用的基线，插件提交不能挤掉它。
+  let editor: typeof import('@/amadeus/store/dbStore') | undefined
+  const bases = new Map<string, Map<string, string>>()
+  const rememberDb = (p: string, version: string, text: string): void => {
+    const key = path.resolve(ROOT, p)
+    const open = editor?.useDbStore.getState().entries[path.relative(ROOT, key)]?.version
+    const versions = bases.get(key) ?? new Map<string, string>()
+    const latest = [...versions.keys()].pop()
+    for (const v of versions.keys()) if (v !== open && v !== latest) versions.delete(v)
+    versions.delete(version)
+    versions.set(version, text)
+    bases.set(key, versions)
+  }
+  // 编辑器和插件都会在普通冲突后立即按原路径重读，只能重放到锁内检查过的那一版。
+  const retries = new Map<string, { data: DbFile; version: string }>()
+  const copied = new WeakSet<DbFile>()
   const writeDb = (p: string, data: DbFile, cas?: DbWriteCasOptions & { version: string }): Promise<DbWriteCasResult> =>
     withStablePath(p, async (): Promise<DbWriteCasResult> => {
       checkActive()
@@ -180,7 +197,10 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       const current = raw === null ? null : parseDb(raw)
       if (current && !current.ok) {
         if (table) return { ok: false, version, table: 'unreadable' }
-        if (cas) return { ok: false, version }
+        if (cas) {
+          if (cas.version && cas.version !== version) throw new Error(translate('mobilevault.version'))
+          return { ok: false, version }
+        }
         throw new Error(current.error)
       }
       const id = current?.data.tableId
@@ -190,25 +210,45 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
           return { ok: false, version, table: 'mismatch' }
         }
       }
-      // 普通冲突会让调用方在同一路径重放操作，换了表时只能拒绝本次保存。
-      const stale = cas && cas.version !== '' && cas.version !== version
-      if (!table && current && id !== parsed.tableId && (stale || (parsed.tableId !== undefined && id !== undefined))) {
+      const incomingId = parsed.tableId
+      if (!table && id && incomingId && id !== incomingId) {
         throw new Error(translate('mobilevault.tableChanged'))
-      }
-      if (cas && cas.version !== version) {
-        if (stale && raw !== null && current) {
-          const rows = new Map(parsed.rows.map(row => [row.id, row]))
-          if (current.data.rows.some(row => {
-            const next = rows.get(row.id)
-            return next && (row.body !== next.body || JSON.stringify(row.cells) !== JSON.stringify(next.cells))
-          })) await preserve(p, raw)
-        }
-        return { ok: false, version }
       }
       if (parsed.tableId === undefined && id !== undefined) parsed.tableId = id
       const text = serializeDb(parsed)
+      if (!parseDb(text).ok) throw new Error(translate('mobilevault.format'))
+      if (cas && cas.version !== version) {
+        if (!cas.version) return { ok: false, version }
+        if (!current || raw === null) throw new Error(translate('amxbridge.fileMissing'))
+        if (!table && (!id || incomingId !== id)) throw new Error(translate('mobilevault.version'))
+        const key = path.resolve(ROOT, p)
+        const disk = new Map(current.data.rows.map(row => [row.id, row]))
+        const absent = parsed.rows.filter(row => !disk.has(row.id))
+        if (absent.length) {
+          const source = bases.get(key)?.get(cas.version)
+          if (source === undefined) throw new Error(translate('mobilevault.version'))
+          const original = parseDb(source)
+          if (!original.ok || original.data.tableId !== id) throw new Error(translate('mobilevault.version'))
+          const before = new Map(original.data.rows.map(row => [row.id, row]))
+          if (absent.some(row => before.has(row.id) && JSON.stringify(before.get(row.id)) !== JSON.stringify(row))) {
+            // 自动保存会重试同一份待写数据。已另存过的编辑不重复生成副本。
+            if (!copied.has(data)) {
+              await preserve(p, text)
+              copied.add(data)
+            }
+            throw new Error(translate('mobilevault.version'))
+          }
+        }
+        if (parsed.rows.some(row => {
+          const other = disk.get(row.id)
+          return other && (row.body !== other.body || JSON.stringify(row.cells) !== JSON.stringify(other.cells))
+        })) await preserve(p, raw)
+        return { ok: false, version }
+      }
       await replace(p, text, raw)
-      return { ok: true, version: textFingerprint(text) }
+      const saved = textFingerprint(text)
+      if (parsed.tableId) rememberDb(p, saved, text)
+      return { ok: true, version: saved }
     })
 
   /** base 缺省 = 老语义(无条件写,返回 void,可新建)。带 base 而文件已不在 → 不写、{ ok:false, current:null }(同桌面,
@@ -447,19 +487,41 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     blockBacklinks: async (target) => { await ensureVault(); return index.blockBacklinks(target) },
 
     // .db 数据库块
-    readDatabase: async (pagePath, ref): Promise<DbReadResult> => {
+    readDatabase: async function readDatabase(pagePath, ref): Promise<DbReadResult> {
       checkActive()
-      const file = await readAttachment(pagePath, ref)
-      checkActive()
-      if (!file) return { status: 'missing' }
-      const { path: rel, text } = file
-      const r = parseDb(text)
-      return r.ok ? { status: 'ok', path: rel, data: r.data, version: textFingerprint(text) } : { status: 'corrupt', path: rel, message: r.error }
+      const key = path.resolve(ROOT, ref)
+      const retry = pagePath === ref ? retries.get(key) : undefined
+      try {
+        const file = await readAttachment(pagePath, ref)
+        // 代理安装之后才能加载编辑器。按路径刷新也会重放待写操作，不能绕开写入时的检查。
+        if (typeof window !== 'undefined' && window.amadeus?.readDatabase === readDatabase) {
+          editor ??= await import('@/amadeus/store/dbStore')
+        }
+        checkActive()
+        const version = file ? textFingerprint(file.text) : ''
+        if (retry && version !== retry.version) throw new Error(translate('mobilevault.version'))
+        const target = file?.path ?? ref
+        const pending = editor?.dbBusy(target) && editor.useDbStore.getState().entries[target]
+        // 重读会重放整条队列，期间新增的编辑还没有检查过删行冲突。
+        if (pending && pending.version !== version && pending.data !== retry?.data) throw new Error(translate('mobilevault.version'))
+        if (!file) return { status: 'missing' }
+        const r = parseDb(file.text)
+        if (!r.ok) return { status: 'corrupt', path: file.path, message: r.error }
+        if (r.data.tableId) rememberDb(file.path, version, file.text)
+        return { status: 'ok', path: file.path, data: r.data, version }
+      } finally {
+        if (retry && retries.get(key) === retry) retries.delete(key)
+      }
     },
     writeDatabase: async (dbPath, data) => { await writeDb(dbPath, data) },
     writeDatabaseCas: async (dbPath, data, version, opts) => {
       const result = await writeDb(dbPath, data, { ...opts, version })
-      if (!result.ok) checkActive()
+      if (!result.ok) {
+        checkActive()
+        if (!opts?.table && version && result.version !== version) {
+          retries.set(path.resolve(ROOT, dbPath), { data, version: result.version })
+        }
+      }
       return result
     },
 
