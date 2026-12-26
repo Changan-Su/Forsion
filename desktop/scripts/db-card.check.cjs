@@ -31,7 +31,7 @@ async function open(browser, qs) {
   page.on('pageerror', (e) => page.errors.push(e.message))
   page.setDefaultTimeout(10000)
   await page.goto(`${BASE}?${qs}`, { timeout: 30000 })
-  await page.waitForSelector(/widget=/.test(qs) ? '[data-widget-table]:not([data-widget-table="loading"])' : '[data-dbcard]:not([data-dbcard="loading"])', { timeout: 30000 })
+  await page.waitForSelector(/widget=plain/.test(qs) ? '.iui-table' : /widget=/.test(qs) ? '[data-widget-table]:not([data-widget-table="loading"])' : '[data-dbcard]:not([data-dbcard="loading"])', { timeout: 30000 })
   await page.waitForTimeout(250)
   return page
 }
@@ -48,6 +48,13 @@ const pick = async (page, name) => {
   await page.waitForTimeout(200)
 }
 const opened = (page) => page.evaluate(() => window.__dbcard.opened.at(-1))
+
+/** 数字、日期、短值和表头各占几行;被省略的文字列;表格要不要横着滚。 */
+const lines = (page) => page.evaluate(() => {
+  const count = (n) => { const r = document.createRange(); r.selectNodeContents(n); return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size }
+  const t = document.querySelector('.iui-table'), cells = [...t.querySelectorAll('th, td')]
+  return { broken: cells.filter((n) => !(n.tagName === 'TD' && n.dataset.wide === 'true') && count(n) > 1).map((n) => n.textContent), wide: [...t.querySelectorAll('td[data-wide]')].map(count), scrolls: t.scrollWidth > t.clientWidth + 1, box: [t.clientWidth, t.scrollWidth], heads: [...t.querySelectorAll('th')].length }
+})
 
 const CASES = {
   // 网页、手机聊天里连着表的小组件:表能看、能记一笔,改连接的按钮都不给;读不到就说清楚,不画卡身
@@ -72,6 +79,28 @@ const CASES = {
       const text = await p.locator('.intelligent-ui').innerText()
       check(`读不到:${state}`, re.test(text) && (state === 'col') === /笔数/.test(text) && !(await p.locator('.wtable-acts').count()), text)
       await shot(p, `widget-${state}`)
+      await p.context().close()
+    }
+    // 桌面窄聊天栏(237 宽的卡):一格一行,日期写成改动卡那样
+    for (const w of [237, 300]) {
+      const p = await open(b, `widget=ok&web&w=${w}`)
+      const seen = await lines(p)
+      check(`窄栏 ${w}:数字、日期、分类和表头都是一行,文字列省略成一行`, !seen.broken.length && seen.wide.length > 0 && seen.wide.every((n) => n === 1), seen)
+      check(`窄栏 ${w}:四列都放得下,不用横着滚`, !seen.scrolls && seen.heads === 4, seen)
+      check(`窄栏 ${w}:日期写成「12月24日」`, /12月24日/.test(await p.locator('.iui-table').innerText()) && !/2026-/.test(await p.locator('.iui-table').innerText()))
+      await shot(p, `widget-narrow-${w}`)
+      await p.context().close()
+    }
+    for (const w of [237, 700]) {
+      const p = await open(b, `widget=plain&w=${w}`)
+      const seen = await lines(p)
+      check(`没连表的卡 ${w}:数字、日期和表头不断行,长文字照旧换行、一个字不少`, !seen.broken.length && (w > 600 || seen.wide.some((n) => n > 1)) && /傍晚回来/.test(await p.locator('.iui-table').innerText()), seen)
+      check(`没连表的卡 ${w}:去处${w > 600 ? '露着' : '收进「⋯」'}`, await p.locator('.wgt-acts .wgt-btn').count() === (w > 600 ? 4 : 1))
+      await shot(p, `plain-${w}`)
+      if (w < 600) {
+        await p.locator('.wgt-more').click()
+        check(`没连表的卡 ${w}:「⋯」里有三个去处`, /放进卡片区[\s\S]*存到仪表盘[\s\S]*放到主页/.test(await p.locator('.ctx-menu').innerText()), await p.locator('.ctx-menu').innerText())
+      }
       await p.context().close()
     }
     const en = await open(b, 'widget=ok&web&en&dark')

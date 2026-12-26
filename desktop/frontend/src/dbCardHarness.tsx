@@ -127,14 +127,20 @@ void (async () => {
     const [{ IntelligentUi, NativeDocument }, { setTanguIntelligentUi }] = await Promise.all([import('./components/IntelligentUi'), import('./amadeus/plugins/tanguSeam')])
     setTanguIntelligentUi({ IntelligentUi, NativeDocument })
     const bridge = window as unknown as { tangu?: Record<string, unknown> }
-    bridge.tangu = { ...bridge.tangu, ...(phone ? { mobile: true } : { cloudWeb: true }) }
+    bridge.tangu = { ...bridge.tangu, ...(phone ? { mobile: true } : q.has('web') ? { cloudWeb: true } : {}) }
     if (wt === 'col') { const d = dbs.get('账单.db')!; d.columns = d.columns.filter((c) => c.id !== 'c2') }
     if (wt === 'gone' || wt === 'elsewhere') { dbs.delete('账单.db'); usePageStore.setState({ files: [] }) }
     const doc = { version: 2, id: 'ledger', title: '记账', inputs: [], resources: [], blocks: [
       { id: 's', kind: 'stats', items: [{ label: '一共花了', value: "¥{{format(sum(each(records,'r',r['金额'])),'number',1)}}" }, { label: '笔数', value: '{{count(records)}}' }] },
-      { id: 't', kind: 'table', columns: ['日期', '项目', '金额'], rows: "each(records,'r',[r['日期'],r['项目'],r['金额']])" }] }
+      { id: 't', kind: 'table', columns: ['日期', '项目', '分类', '金额'], rows: "each(records,'r',[r['日期'],r['项目'],r['分类'],r['金额']])" }] }
+    // 没连表的卡:自己写死的行,有一列长文字
+    if (wt === 'plain') {
+      (await import('./stores/appStore')).useApp.setState({ agentDefs: [] } as never)
+      const own = { version: 2, id: 'trips', title: '三条路线', inputs: [], resources: [], blocks: [{ id: 't', kind: 'table', columns: ['出发日期', '路线', '交通', '费用'], rows: [['2026-12-03', '先到海边住一晚，第二天坐早班船上岛，傍晚回来', '船', '1268.5'], ['2026-12-10', '山里两天，走老路上去，坐缆车下来', '大巴', '740'], ['2026-12-17', '市区', '地铁', '96']] }] }
+      return <ChatIntelligentUi event={{ id: 'e3', name: 'intelligent_ui', done: true, arguments: JSON.stringify({ title: own.title, document: JSON.stringify(own) }), result: 'Saved widget "trips" (id w_demo5678, rev 1, saved to you)' } as never} messageEvents={[]} live={false} />
+    }
     const saved = { id: 'e2', name: 'intelligent_ui', done: true, arguments: JSON.stringify({ title: '记账', document: JSON.stringify(doc) }), result: 'Saved widget "ledger" (id w_demo1234, rev 1, saved to you)',
-      widgetLink: { id: 'w_demo1234', link: { v: 1, t: 'tbl-bills', db: '账单.db', name: '账单', vaultName: wt === 'elsewhere' ? '工作' : 'harness', view: 'v2', viewName: '十二月', at: '', fields: [{ f: '项目', c: 'c1', n: '项目' }, { f: '金额', c: 'c2', n: '金额' }, { f: '日期', c: 'c4', n: '日期' }] } } }
+      widgetLink: { id: 'w_demo1234', link: { v: 1, t: 'tbl-bills', db: '账单.db', name: '账单', vaultName: wt === 'elsewhere' ? '工作' : 'harness', view: 'v2', viewName: '十二月', at: '', fields: [{ f: '项目', c: 'c1', n: '项目' }, { f: '金额', c: 'c2', n: '金额' }, { f: '日期', c: 'c4', n: '日期' }, { f: '分类', c: 'c3', n: '分类' }] } } }
     return <ChatIntelligentUi event={saved as never} messageEvents={[saved as never]} live={false} />
   })() : null
 

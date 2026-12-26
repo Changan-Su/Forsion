@@ -1,6 +1,8 @@
 /* 连着多维表的小组件:卡头那颗「连着…」、提示条、搬记录、记一笔。颜色、圆角、字号一律走产品 token。 */
 .wtable-slot { display: contents; }
 .intelligent-ui .wgt-meta .wgt-btn.wtable-chip { height: 24px; margin: 0 -4px; padding: 0 6px; min-width: 0; max-width: 100%; color: var(--text); }
+/* 窄栏里这一格换到下一行,上一行末尾不留一个点 */
+.wgt-meta:has(> .wgt-acts[data-folded]) > .wgt-dot:has(+ .wtable-slot) { visibility: hidden; }
 .wtable-chip:disabled { cursor: default; }
 .wtable-chip > svg { flex: none; }
 .wtable-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

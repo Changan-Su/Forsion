@@ -2,7 +2,7 @@
 // 网页型复用对话和笔记的隔离渲染器。对话以外不接续问。
 // 网页卡的状态按 id 和网页内容共用。
 // 原生界面状态(滑杆、勾选、按钮改过的值)按小组件 id 存本机一份,四处共用、换版本不清;形状变了的字段(数值↔选项、选项集、初值类型)按新版初值显示,不按名沿用(#1091)。
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { SketchCards } from './SketchCard'
 import { reportSketchReceipt, sketchReceiptKey, watchSketchEdit } from './sketchReceipts'
 import { currentPlatform } from '../services/platform'
@@ -192,19 +192,23 @@ export function PlaceActions({ id, disabled, railScope }: { id: string; disabled
   const off = !!disabled
   const boardPaths = new Set([rail, today].flatMap((s) => (s.status === 'ok' ? [s.path] : [])))
   const others = pages.filter((p) => isDashboardPath(p) && !boardPaths.has(p)).slice(0, 8)
+  const root = useRef<HTMLSpanElement>(null)
+  const inline = useActsFit(root, JSON.stringify(acts.map((a) => a.label)))
   return (
-    <span className="wgt-acts" data-widget-place={id}>
-      <PlaceActs acts={acts} />
+    <span className="wgt-acts" data-widget-place={id} data-folded={!inline || undefined} ref={root}>
+      {inline && <PlaceActs acts={acts} />}
       <button type="button" className="wgt-btn wgt-more" aria-label={t('widget.more')} aria-disabled={off || undefined}
         onClick={(e) => {
           if (off) return
-          const r = e.currentTarget.getBoundingClientRect()
+          const el = e.currentTarget
+          const r = el.getBoundingClientRect()
           setMenu({
             x: r.right, y: r.bottom + 4, anchorTop: r.top,
             items: [
+              ...(inline ? [] : acts.map((a) => ({ id: a.kind, label: a.label, icon: a.icon, checked: a.on, disabled: a.disabled, run: () => a.run(el) }))),
               ...(others.length
-                ? others.map((p) => ({ label: t('widget.otherDash', { name: p.split('/').pop()!.replace(/\.dashboard\.md$/i, '') }), icon: <LayoutDashboard size={14} />, run: () => void placeOnDashboard(p, { id }).catch(fail) }))
-                : [{ label: t('widget.noOtherDash'), disabled: true, run: () => {} }]),
+                ? others.map((p, i) => ({ separatorBefore: !inline && i === 0, label: t('widget.otherDash', { name: p.split('/').pop()!.replace(/\.dashboard\.md$/i, '') }), icon: <LayoutDashboard size={14} />, run: () => void placeOnDashboard(p, { id }).catch(fail) }))
+                : [{ separatorBefore: !inline, label: t('widget.noOtherDash'), disabled: true, run: () => {} }]),
               ...(railScope ? [{ label: t('widget.railAll'), icon: <PanelRight size={14} />, separatorBefore: true, disabled: !railItem, checked: railItem?.ref.scope === 'all',
                 run: () => void setRailScope(id, railItem?.ref.scope === 'all' ? undefined : 'all').catch(fail) }] : []),
             ],
@@ -274,6 +278,36 @@ export function usePlaces(id: string | null, { disabled, before }: { disabled?: 
     act('home', onHome, <House size={13} />, 'widget.toHome', 'widget.onHome', toggleHome),
   ]
   return { acts, fail, rail, today, railItem }
+}
+
+/** Whether the three buttons fit on one line with the rest of the head; otherwise they go into the menu, as on table cards.
+ *  They are measured while they are drawn, and that width is kept for when they are folded. */
+function useActsFit(root: React.RefObject<HTMLSpanElement | null>, labels: string): boolean {
+  const [seen, setSeen] = useState({ labels, fits: true })
+  const inline = seen.labels !== labels || seen.fits // new labels: drawn once to be measured, before anything is painted
+  const wide = useRef(0)
+  useLayoutEffect(() => {
+    const el = root.current, head = el?.parentElement
+    if (!el || !head) return
+    const width = (n: Element): number => n.getBoundingClientRect().width
+    const read = (): void => {
+      if (!head.clientWidth) return // not shown: nothing to measure
+      const style = getComputedStyle(head), gap = parseFloat(style.columnGap) || 0
+      const flat = (n: Element): Element[] => (getComputedStyle(n).display === 'contents' ? [...n.children].flatMap(flat) : [n])
+      const buttons = [...el.children]
+      if (buttons.length > 1) wide.current = buttons.reduce((w, n) => w + width(n) + 4, -4)
+      const used = [...head.children].filter((n) => n !== el).flatMap(flat).reduce((w, n) => w + width(n) + gap, wide.current)
+      const fits = used <= head.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) + 1
+      setSeen((was) => (was.labels === labels && was.fits === fits ? was : { labels, fits }))
+    }
+    read()
+    if (typeof ResizeObserver === 'undefined') return
+    const size = new ResizeObserver(read), text = new MutationObserver(read)
+    size.observe(head)
+    text.observe(head, { childList: true, subtree: true, characterData: true })
+    return () => { size.disconnect(); text.disconnect() }
+  }, [root, labels])
+  return inline
 }
 
 function PlaceActs({ acts }: { acts: PlaceAct[] }): React.JSX.Element {

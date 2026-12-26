@@ -182,6 +182,19 @@
 .intelligent-ui th { font-weight: 500; color: var(--text-muted); }
 .intelligent-ui :is(th, td)[data-num] { text-align: right; font-variant-numeric: tabular-nums; }
 .iui-table { margin: 0; }
+/* A narrow card: figures, dates, short values and headers never break. Long text gives way: it wraps, or is cut to one line
+ * when the rows are those of the user's table, which opens in full. What still does not fit scrolls. */
+@container (max-width: 480px) {
+  .intelligent-ui .iui-table { display: grid; grid-template-columns: var(--iui-cols); width: fit-content; border: solid color-mix(in srgb, var(--border) 55%, transparent); border-width: var(--border-width, 1px) 0 0 var(--border-width, 1px); }
+  .iui-table :is(thead, tbody, tr) { display: contents; }
+  .intelligent-ui .iui-table :is(th, td) { min-width: 0; border-width: 0 var(--border-width, 1px) var(--border-width, 1px) 0; white-space: nowrap; overflow-wrap: normal; }
+  .intelligent-ui .iui-table td[data-wide] { white-space: normal; overflow-wrap: anywhere; }
+  .intelligent-ui .iui-table[data-records] td[data-wide] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@container (max-width: 320px) {
+  .intelligent-ui .iui-table { font-size: var(--ui-font-meta); }
+  .intelligent-ui .iui-table :is(th, td) { padding: 5px 7px; }
+}
 /* Computed figures (v2 stats): label over value, a hairline above each, no card face (DESIGN: flat answer). */
 .iui-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px 20px; margin: 0; }
 .iui-stats > div { min-width: 0; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }

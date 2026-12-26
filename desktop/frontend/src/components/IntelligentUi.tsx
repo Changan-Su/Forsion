@@ -10,6 +10,7 @@ import { ChatWebLink } from './ChatWikiLink'
 import { ReadOnlyMarkdown } from './Markdown'
 import { commitUIPicks, deriveChecklist, emptyUIState, formatUIQuantity, handOffUIState, inputValues, noTouches, noteUITouches, readUIState, readUIStateIfKnown, stateVars, subscribeUIState, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
 import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } from './intelligentUiSnapshot'
+import { dateText } from '../views/chat2/TableRowsView'
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
 import { CarryFromLine, CarryHistoryLine, CarryStatusLine, useCardCarry, type CardCarry } from './intelligentUiCarry'
@@ -247,6 +248,9 @@ function cardStateLines(now: UICardState, t: (key: string, vars?: Record<string,
 const contentKey = (text: string): string => { let h = 5381; for (let i = 0; i < text.length; i++) h = (h * 33 + text.charCodeAt(i)) | 0; return (h >>> 0).toString(36) }
 /** Columns whose cells read as numbers are right-aligned. */
 const numericColumns = (rows: string[][], count: number): boolean[] => Array.from({ length: count }, (_, i) => rows.some(r => /^[-+−]?\d/.test(r[i])) && rows.every(r => /^[-+−]?\d/.test(r[i]) || r[i] === '' || r[i] === '—'))
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2})?$/
+/** Rough width in half-width characters. */
+const cellWidth = (text: string): number => [...text].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2e7f ? 2 : 1), 0)
 function Table({ block, env, table }: { block: Extract<UIBlock, { kind: 'table' }>; env: DocumentEnv; table?: CardTable }): React.JSX.Element {
   const { t } = useI18n()
   let rows: string[][] | undefined
@@ -259,10 +263,17 @@ function Table({ block, env, table }: { block: Extract<UIBlock, { kind: 'table' 
   // A real table can hold more rows than a card lists: the newest (or, in a sorted view, the first) are drawn, the rest counted.
   const left = Math.max(0, rows.length - EXPR_LIMITS.rows)
   if (left) rows = table?.sorted ? rows.slice(0, EXPR_LIMITS.rows) : rows.slice(-EXPR_LIMITS.rows)
-  const numeric = numericColumns(rows, block.columns.length)
-  return <div className="iui-table-wrap"><table className="iui-table">
-    <thead><tr>{block.columns.map((col, i) => <th key={i} data-num={numeric[i] || undefined}>{col}</th>)}</tr></thead>
-    <tbody>{rows.map((row, j) => <tr key={j}>{row.map((cell, i) => <td key={i} data-num={numeric[i] || undefined}>{cell}</td>)}</tr>)}</tbody>
+  // Dates of the user's table are written as its change card writes them.
+  const dates = block.columns.map((_, i) => !!table && rows!.some(r => ISO_DATE.test(r[i])) && rows!.every(r => ISO_DATE.test(r[i]) || r[i] === '' || r[i].startsWith('—')))
+  if (dates.some(Boolean)) rows = rows.map(r => r.map((cell, i) => (dates[i] ? dateText(cell) : cell)))
+  const numeric = numericColumns(rows, block.columns.length).map((n, i) => n && !dates[i])
+  // In a narrow card only these columns give way; numbers, dates and short values keep one line (IntelligentUi.css).
+  const wide = block.columns.map((_, i) => !numeric[i] && !dates[i] && rows!.some(r => cellWidth(r[i]) > 10))
+  const attrs = (i: number) => ({ 'data-num': numeric[i] || undefined, 'data-wide': wide[i] || undefined })
+  const cols = wide.map(w => (w ? `minmax(${table ? 5 : 8}em, max-content)` : 'max-content')).join(' ')
+  return <div className="iui-table-wrap"><table className="iui-table" data-records={table ? '' : undefined} style={{ '--iui-cols': cols } as React.CSSProperties}>
+    <thead><tr>{block.columns.map((col, i) => <th key={i} {...attrs(i)}>{col}</th>)}</tr></thead>
+    <tbody>{rows.map((row, j) => <tr key={j}>{row.map((cell, i) => <td key={i} {...attrs(i)} title={table && wide[i] ? cell : undefined}>{cell}</td>)}</tr>)}</tbody>
   </table>{left > 0 && <div className="iui-status">{t(left === 1 ? 'iui.moreRow1' : 'iui.moreRows', { n: left })}</div>}</div>
 }
 
