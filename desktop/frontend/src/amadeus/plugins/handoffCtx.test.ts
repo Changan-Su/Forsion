@@ -146,6 +146,18 @@ it('拷到一半断了:叫停,说清是哪几个、为什么;再按一次从头�
   await press(); await settle()
   expect(part('said')).toBeNull()
 })
+it('没成以后又加进来一个文件:上次那句收掉;只是少了一个,照样留着', async () => {
+  await load(plugin('studio'), plugin('editor')); take(whole)
+  const h = await mount()
+  fail = { save1: { ok: false, code: 'gone', message: 'gone' } }
+  await press(); await settle(100)
+  expect(part('said')).toContain('展厅')
+  const [sea] = offer().files
+  h.update(offer({ files: [sea] })); await settle()
+  expect(part('said')).toContain('展厅')
+  h.update(offer({ files: [sea, { video: 'v3', clip: 0, title: '展名' }] })); await settle()
+  expect(part('said')).toBeNull()
+})
 it('第一段就断了:后面没轮到的也一起说;收的插件自己把错吞了也算没做成', async () => {
   await load(plugin('studio'), plugin('editor')); await mount()
   take(async (d) => { await d.newFolder('P', 'x'); await d.save(0, 'a').catch(() => {}); await d.save(1, 'b').catch(() => {}) })

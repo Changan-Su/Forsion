@@ -101,12 +101,14 @@ function HandoffButton({ host, offer }: { host: ButtonHost; offer: PluginHandoff
   })
   const Icon = vocabIcon(offer.icon)
   const line = state === 'ready' ? pluginText(offer.note) : t(`handoff.${state}`, { name })
-  const said = now.said ? sayFailure(now.said, now.offer ?? offer, name, t)
+  // 上次没成之后又加进来别的文件:那句话说的已经不是现在这一批了。还留着东西的照说
+  const had = (now.offer?.files ?? []).map((f) => JSON.stringify(f)), moved = !now.said?.left && offer.files.some((f) => !had.includes(JSON.stringify(f)))
+  const said = now.said ? moved ? '' : sayFailure(now.said, now.offer ?? offer, name, t)
     : now.cut ? t('handoff.cut', { list: listOf(now.cut.titles, t) }) + (now.cut.left ? t('handoff.left', { folder: now.cut.left }) : '') : ''
   return <>
     <div className="plugin-handoff" data-part="send" data-handoff-state={state}>
       {line && <span className="plugin-handoff-note">{line}</span>}
-      <button ref={press} type="button" className={`plugin-handoff-btn${offer.look === 'main' ? ' main' : ''}`} data-handoff-button="" disabled={state === 'ready' && (busy || empty)} aria-busy={busy || undefined}>
+      <button ref={press} type="button" className={`plugin-handoff-btn${offer.look === 'main' ? ' is-main' : ''}`} data-handoff-button="" disabled={state === 'ready' && (busy || empty)} aria-busy={busy || undefined}>
         {Icon && state === 'ready' && <Icon size={14} />}
         <span>{state !== 'ready' ? t(`handoff.do.${state}`, { name }) : busy ? t('handoff.copying', { n: Math.min(now.step! + 1, now.files!), m: now.files! }) : pluginText(offer.label)}</span>
       </button>
