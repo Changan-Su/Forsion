@@ -649,7 +649,7 @@
     "@forsion/docx-reader": "0.3.0",
     "@forsion/extend": "0.10.34",
     "@forsion/pptx-reader": "0.5.1",
-    "@forsion/tangu-computer-use": "0.7.12",
+    "@forsion/tangu-computer-use": "0.7.13",
     "@forsion/translation": "0.2.0",
     "@forsion/xlsx-reader": "0.5.1",
     "@forsion/xuan": "0.2.7",
