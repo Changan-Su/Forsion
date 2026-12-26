@@ -13,6 +13,9 @@ const WATCHABLE_TEXT = /\.(js|mjs|cjs|json|jsonc|ya?ml|toml|txt|csv|tsv|css|html
 /** 白名单内也设上限:再是文本文件,几十 MB 的 csv/json 也不该每次改动都整份读进主进程。 */
 const WATCHABLE_MAX_BYTES = 2 * 1024 * 1024
 
+/** Folders below the root that are watched; deeper ones are not. */
+const MAX_DEPTH = 12
+
 export class VaultWatcher {
   private watcher: FSWatcher | null = null
 
@@ -35,8 +38,11 @@ export class VaultWatcher {
     this.stop()
     this.watcher = chokidar.watch(root, {
       ignoreInitial: true,
-      depth: 12,
+      // On Windows without `depth` chokidar holds one handle, on the root. With `depth` it holds one per folder, and exFAT keeps
+      // a deleted folder around until its handle closes: the folder cannot be read or created again, nor its parent removed.
+      ...(process.platform === 'win32' ? {} : { depth: MAX_DEPTH }),
       ignored: (p: string) => {
+        if (process.platform === 'win32' && path.relative(root, p).split(/[\\/]/).length > MAX_DEPTH + 1) return true
         const base = path.basename(p)
         // `.tmp-<pid>-<ts>-<n>` = vaultManager.atomicWrite 的自写临时文件:add/unlink 对非 .md 也发
         // structureChange 后,不滤掉它会让每次自动保存都触发全库重索引+左栏刷新(Linux/Win 实测)。
