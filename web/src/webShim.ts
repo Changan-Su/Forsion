@@ -15,6 +15,18 @@ import { createAccountFetch } from './accountFetch'
 import { quotaEntry } from '../../desktop/shared/telemetryKeys'
 
 const TOKEN_KEY = 'forsion_token'
+const MODEL_KEYS = new Set(['modelId', 'imageModelId', 'backgroundModelId', 'visionModelId'])
+
+/** 只有键不存在才允许从空配置开始写。 */
+function readModels(key: string): Record<string, string> | null {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === null) return {}
+    const saved = JSON.parse(raw)
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return null
+    return Object.entries(saved).every(([k, v]) => MODEL_KEYS.has(k) && typeof v === 'string') ? saved : null
+  } catch { return null }
+}
 
 let webAccount: BrowserAccount | undefined
 
@@ -152,13 +164,48 @@ export async function installWebShim(): Promise<boolean> {
     }
   }
 
+  const unsaved = new Map<string, Record<string, string>>()
+  const modelPreferences = (patch?: Record<string, unknown>) => {
+    const userId = account.getIdentity()?.userId
+    if (!userId) return {}
+    const key = 'forsion_web_models:account:' + JSON.stringify([cloudApiBase, userId])
+    const saved = readModels(key)
+    const local: Record<string, string> = unsaved.get(key) ?? {}
+    const current = { ...saved, ...local }
+    if (!patch) return current
+
+    const changes: Record<string, string> = {}
+    for (const [slot, value] of Object.entries(patch)) {
+      if (!MODEL_KEYS.has(slot) || typeof value !== 'string') continue
+      // 整份配置里的空串可能是读取时补的缺省值。只有显式的模型更新才能清掉已选模型。
+      if (slot === 'modelId' && value === '' && Object.hasOwn(patch, 'mode')) continue
+      changes[slot] = value
+    }
+    const slots = Object.keys(changes)
+    if (!slots.length) return current
+    const next = { ...current, ...changes }
+    if (saved) {
+      try {
+        // 只写本次点选的字段，其他字段上未能保存的选择留在当前页面。
+        localStorage.setItem(key, JSON.stringify({ ...saved, ...changes }))
+        for (const slot of slots) delete local[slot]
+        return next
+      } catch { /* 浏览器拒绝写入时仍可在本页切换模型。 */ }
+    }
+    unsaved.set(key, { ...local, ...changes })
+    return next
+  }
+
+  const config = (patch?: Record<string, unknown>) => ({
+    mode: 'external', backendUrl, token: readToken(), modelId: '', ...modelPreferences(patch),
+    cloudUrl: cloudApiBase, cloudApiBase, sandbox: 'none',
+  })
+
   // 3) host 垫片:getConfig + cloudWeb + 账号能力(登录/登出/账号中心跳 Forsion 页,复用共享 token)。
   ;(window as unknown as { tangu: unknown }).tangu = {
     cloudWeb: true,
-    getConfig: async () => ({
-      mode: 'external', backendUrl, token: readToken(), modelId: '',
-      cloudUrl: cloudApiBase, cloudApiBase, sandbox: 'none',
-    }),
+    getConfig: async () => config(),
+    setConfig: async (patch: Record<string, unknown>) => config(patch),
     authStatus,
     forsionLogin: async () => {
       if (account.getToken()) await account.logout()
