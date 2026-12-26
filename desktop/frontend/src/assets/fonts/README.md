@@ -4,7 +4,7 @@
 |---|---|---|
 | `DancingScript-Bold-latin.woff2` | 首启引导的品牌字 | SIL OFL 1.1(`DancingScript-OFL.txt`) |
 
-只取 **latin 子集**(25KB):这句标题是纯拉丁字母,拉丁扩展/越南语两个子集用不上。
+只取 **latin 子集**(25KB):品牌字是纯拉丁字母,拉丁扩展/越南语两个子集用不上。
 `@font-face` 写在 `frontend/src/views/homepage.css`,随视图懒载,不进首屏包。
 
 放 `src/assets/` 而不是 `public/`:让 Vite 接管哈希与 URL 重写 —— 生产是 `file://` 加载,

@@ -11,13 +11,14 @@ import {
 } from '@dnd-kit/core'
 import { SortableContext, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable'
 import { CSS as DndCSS } from '@dnd-kit/utilities'
-import { ChevronLeft, FolderOpen, FolderOutput, FolderPlus, Grid2X2, Search, X } from 'lucide-react'
-import { commandHotkeyText, label, objectContextMenuHandler, useRibbonStore, useSpaceStore, type Place, type SheetMenuItem, type SheetMenuSection, type SpaceDefinition } from '@lcl/engine'
+import { ChevronLeft, FolderMinus, FolderOpen, FolderOutput, FolderPlus, Grid2X2, Pencil, Search, X } from 'lucide-react'
+import { commandHotkeyText, label, objectContextMenuHandler, openMenu, useRibbonStore, useSpaceStore, type Place, type SheetMenuItem, type SheetMenuSection, type SpaceDefinition } from '@lcl/engine'
 import { isImeKeyEvent } from '@lcl/engine/ime'
+import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
 import { askString } from '@amadeus/components/askString'
 import { launchSpace, spaceRef } from '../objects/space'
 import { registerMessages, translate, useI18n } from '../i18n'
-import { shelfAddFolder, shelfMove, shelfMoveIntoFolder, shelfMoveOut, shelfTiles, type ShelfTile } from './homeShelf'
+import { shelfAddFolder, shelfMove, shelfMoveIntoFolder, shelfMoveOut, shelfRemoveFolder, shelfRenameFolder, shelfTiles, type ShelfTile } from './homeShelf'
 import './homepage.css'
 
 registerMessages({
@@ -27,6 +28,9 @@ registerMessages({
   'home.organizer.open': { zh: '打开', en: 'Open' },
   'home.organizer.back': { zh: '返回', en: 'Back' },
   'home.organizer.folderName': { zh: '收纳夹', en: 'Folder' },
+  'home.folderMenu.renameTitle': { zh: '重命名收纳夹', en: 'Rename folder' },
+  'home.folderMenu.rename': { zh: '重命名', en: 'Rename' },
+  'home.folderMenu.dissolve': { zh: '解散收纳夹', en: 'Dissolve folder' },
   'home.organizer.noMatch': { zh: '没有叫这个名字的 Space', en: 'No Space matches' },
 })
 
@@ -43,6 +47,25 @@ export const dockCollision: CollisionDetection = (args) => {
 /** 「移出收纳夹」本处项:收纳面板的夹内视图、主页的收纳夹弹层共用;文案与 Ribbon 收纳夹浮层是同一个键。 */
 export function moveOutItem(itemId: string, after?: () => void): SheetMenuItem {
   return { id: 'move-out', label: translate('lcl.ribbon.moveOut'), icon: <FolderOutput size={13} />, run: () => { shelfMoveOut(itemId); after?.() } }
+}
+
+/** 收纳夹的右键菜单:重命名、解散。独立窗的 Ribbon 只读,不出菜单。 */
+function folderMenu(event: React.MouseEvent, id: string, name: string): void {
+  if (IS_VIEW_WINDOW) return
+  event.preventDefault()
+  event.stopPropagation()
+  openMenu({ x: event.clientX, y: event.clientY, menu: { title: name, sections: [
+    { items: [{
+      id: 'rename', label: translate('home.folderMenu.rename'), icon: <Pencil size={13} />,
+      run: () => {
+        void askString(translate('home.folderMenu.renameTitle'), name).then((v) => {
+          const next = v?.trim()
+          if (next) shelfRenameFolder(id, next)
+        })
+      },
+    }] },
+    { items: [{ id: 'dissolve', danger: true, label: translate('home.folderMenu.dissolve'), icon: <FolderMinus size={13} />, run: () => shelfRemoveFolder(id) }] },
+  ] } })
 }
 
 export function TileVisual({ tile }: { tile: ShelfTile }) {
@@ -69,7 +92,7 @@ export function TileVisual({ tile }: { tile: ShelfTile }) {
 }
 
 export function SortableTile({
-  tile, over, open, sel, current, disabled, onOpen, onLaunch, onMenu, spacePlace, spaceSections,
+  tile, over, open, sel, current, disabled, onOpen, onLaunch, spacePlace, spaceSections,
 }: {
   tile: ShelfTile
   over: boolean
@@ -82,7 +105,6 @@ export function SortableTile({
   disabled?: boolean
   onOpen: (el: HTMLElement, id: string) => void
   onLaunch: (spaceId: string) => void
-  onMenu?: (event: React.MouseEvent, id: string) => void
   /** Space 格子右键出 LCL 对象菜单(和 Ribbon 上右键同一份);这里说「在哪」,给了才接。 */
   spacePlace?: Place
   /** 本处那一节(收纳夹里的「移出收纳夹」…),右键那一刻现取。 */
@@ -114,7 +136,7 @@ export function SortableTile({
         else onLaunch(tile.space.id)
       }}
       onContextMenu={tile.kind === 'folder'
-        ? (onMenu ? (event) => onMenu(event, tile.id) : undefined)
+        ? (event) => folderMenu(event, tile.id, tile.folder.name)
         : spacePlace ? (event) => objectContextMenuHandler(() => ({ refs: [spaceRef(tile.space.id)], place: spacePlace, placeSections: () => spaceSections?.(tile.space.id) ?? [] }))(event) : undefined}
     >
       <TileVisual tile={tile} />

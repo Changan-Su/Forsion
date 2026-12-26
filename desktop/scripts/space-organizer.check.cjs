@@ -141,6 +141,21 @@ async function main() {
     check('4 主页上按 ⌘⇧O 和点「整理」开的是同一块,Esc 收起',
       s4a.open && s4a.host && s4a.keys && !s4b.open && s4c.open && s4c.host && s4c.keys,
       JSON.stringify({ s4a, s4b: s4b.open, s4c }))
+    // 收纳夹右键:重命名、解散
+    await win.locator('.hp-organizer-new').click()
+    await win.locator('.dialog-overlay input, .ask-string input').first().waitFor({ timeout: 5000 })
+    await win.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
+    await win.keyboard.type('夹子一')
+    await win.keyboard.press('Enter')
+    const folder = win.locator('.hp-organizer-grid .hp-folder', { hasText: '夹子一' })
+    await folder.waitFor({ timeout: 5000 })
+    await folder.click({ button: 'right' })
+    const items = win.locator('.ctx-menu button, [data-lcl-menu] button')
+    await items.first().waitFor({ timeout: 5000 })
+    const names = await items.allInnerTexts()
+    await items.filter({ hasText: '解散收纳夹' }).click()
+    await win.waitForTimeout(400)
+    check('4b 收纳夹右键有重命名和解散,解散后夹子没了', names.join() === '重命名,解散收纳夹' && await folder.count() === 0, JSON.stringify(names))
     await win.keyboard.press('Escape')
     await win.waitForTimeout(400)
 

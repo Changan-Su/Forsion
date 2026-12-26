@@ -32,7 +32,7 @@ import { homeIdentityPending, useHomeAccount } from './homeAccount'
 import { useHomeSpacesPref, writeHomeSpacesPref } from './homeSpacesPref'
 import { hasBriefSource } from './briefSource'
 import { returnToHome } from './homeSelection'
-import { homeScopeKeys, isUnset, preference, subscribeDefault, useDestination, useSelection, writeDefault, type Destination } from './homeDestination'
+import { homeScopeKeys, isUnset, preference, subscribeDefault, useDestination, readDefault, useSelection, writeDefault, type Destination } from './homeDestination'
 import './homeWorkspace.css'
 
 registerMessages({
@@ -515,15 +515,14 @@ function Workspace({ children, pref, account, scope }: { children?: ReactNode; p
     void starterDashboard(account, 'today', title, muse, valid).then(name => {
       if (!name || !valid()) return
       ask(false)
-      if (!isUnset(raw)) { setStandIn({ owner: 'human', name }); return }
+      // Only an unset default or a deleted automatic planner is replaced; anything else stays as it is.
+      if (!isUnset(raw) && !readDefault(raw)?.automatic) { setStandIn({ owner: 'human', name }); return }
       writeDefault(pref, { owner: 'human', name, automatic: true })
       if (useSelection.getState().scope === scope) returnToHome()
     }).catch(() => { if (valid()) fail(true) })
     return () => { active = false }
   }, [seeding, canSeed, failed, account, scope, pref, title, muse])
   const openToday = () => {
-    // The automatic planner was deleted: forget it, so a new one becomes the default again.
-    if (saved?.automatic) { try { writeDefault(pref, null) } catch { /* Shown for this visit only. */ } }
     fail(false)
     ask(true)
   }
@@ -532,7 +531,8 @@ function Workspace({ children, pref, account, scope }: { children?: ReactNode; p
     if (connection === 'err') return <HomeNotice text={t('homeFiles.Unavailable')}/>
     if (failed) return <HomeNotice text={t('homeFiles.startFailed')} action={t('homeFiles.retry')} onAction={openToday}/>
     if (!seeding) return <HomeNotice text={t(saved ? 'homeFiles.gone' : 'homeFiles.CannotOpenThisHome')} action={t('homeFiles.openToday')} onAction={openToday}/>
-    if (!canSeed && waited && identity.known && connection === 'ok') return <HomeNotice text={t('homeFiles.noAccount')} action={t('homeFiles.openToday')} onAction={openToday}/>
+    // A click counts as signed out, so it is offered only once the app has an answer about the account.
+    if (!canSeed && waited && connection === 'ok') return <HomeNotice text={t('homeFiles.noAccount')} {...(identity.known ? { action: t('homeFiles.openToday'), onAction: openToday } : {})}/>
     return <HomeSkeleton/>
   }
   const recoveries = useRecoveries()

@@ -3,7 +3,7 @@
  * 欢迎 → 接入 AI → 外观 → 关于你 → 可选插件 → 认识你的 Agents 团队。网页 / 手机只有外观(账号跟着主机走;human/ 与卜算子设置只接受本机写)。
  * - 每屏自己管草稿;「继续」时调用那一屏挂上来的 commitRef(关于你写 human/MEMORY.md),写失败停在这一屏报错。
  *   开始 / 外观即点即生效;团队那一屏在「开始使用」时一起写。「跳过引导」不写当前这一屏,并记下「电脑历史没问到」,
- *   主页输入框下面之后再问一次(computerHistoryAskMark.ts;走完引导清掉)。
+ *   主页内容上方之后再问一次(computerHistoryAskMark.ts;走完引导清掉)。
  * - 已走过的桌面用户只看升级，手动回看不再迁移主题。
  * - 换屏有动效(11-08):外壳 data-nav 记方向,新的一屏从前进方向滑进,旧的那屏留一个替身(useExitGhost)往反方向滑出;
  *   减少动态效果 / 只淡入淡出时由全局规则收成瞬间。引导开着时 html 挂 data-ob-open,把菜单层抬到引导上面(模型选择器的下拉 portal 到 body)。
@@ -110,7 +110,7 @@ function PhoneGate({ host, ...props }: WizardProps & { host: PhoneGuideHost }) {
       if (!live || settled) return
       settled = true
       clearTimeout(timer)
-      // 本机记号读不出来 = 不知道这个人走没走过:不当成新人去走完整的手机引导,也不据此记手机引导的版本和主页建议 ——
+      // 本机记号读不出来 = 不知道这个人走没走过:不当成新人去走完整的手机引导,也不据此记手机引导的版本 ——
       // 落回没登记时的步骤序(只有外观一屏)。正常走不到这里:记号读不了时 appStore 那边根本不会打开引导。
       const keys = readPhoneGuideKeys()
       setRun({ host, ...(keys ? phoneGuidePlan(keys, (s) => host.available(s)) : { mode: 'none' as const, order: [] }) })
@@ -251,7 +251,7 @@ function WizardFlow({ themeLang, themeSkin, themeMode, themeModePref, themeSeed,
         localStorage.setItem(ONBOARDING_VERSION_KEY, version)
       } catch { /* 隐私窗口里可能写不了 */ }
     }
-    // 手机:记下看过这一版手机引导、清掉「做到哪」;走的是完整引导才让主页出那四条建议(老用户补看不出)
+    // 手机:记下看过这一版手机引导、清掉「做到哪」
     if (phoneRun) finishPhoneGuide()
     // 后台去开,不挡收尾。不跳蓬洲云「同步」页(11-08):云端已有数据要用户定的,回主页由首登卡片带着数字问
     if (pick && syncBase && window.remoteSync) {

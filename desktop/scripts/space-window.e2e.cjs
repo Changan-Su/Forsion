@@ -23,6 +23,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { startStubEngine } = require('./lib/stub-engine.cjs')
 
 const ROOT = path.join(__dirname, '..')
 const SHOTS = process.env.SPACEWIN_SHOTS || ''
@@ -57,10 +58,15 @@ async function main() {
     seedSpace(id, id, { zh: `最近使用探针 ${i + 1}`, en: `Recent space probe ${i + 1}` })
   }
 
+  const stub = await startStubEngine({ agents: [], sessions: [] }) // 主页是引擎存的仪表盘
+  for (const dir of ['userdata', 'userdata-dev']) {
+    fs.mkdirSync(path.join(home, dir), { recursive: true })
+    fs.writeFileSync(path.join(home, dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
+  }
   const app = await electron.launch({
     args: [`--user-data-dir=${path.join(home, 'userdata')}`, '--lang=zh-CN', ROOT],
     cwd: ROOT,
-    env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: 'http://127.0.0.1:1' },
+    env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url },
   })
   try {
     const win = await app.firstWindow()
@@ -390,6 +396,7 @@ async function main() {
     } else check('X1 等不到的 Space 的窗口开得出来', false)
   } finally {
     await app.close().catch(() => {})
+    await stub.close()
     fs.rmSync(home, { recursive: true, force: true })
   }
 

@@ -363,6 +363,16 @@ describe('when no home can be drawn', () => {
       expect(JSON.parse(localStorage.getItem(h.key)!)).toMatchObject({ automatic: true })
     } finally { await h.done() }
   })
+  it('a deleted planner stays deleted when making a new one fails', async () => {
+    const pref = JSON.stringify({ owner: 'human', name: '今日安排.dashboard.md', automatic: true })
+    const h = await (async () => { const run = mount('gone-offline', pref); state.read.mockResolvedValueOnce(null); return run })()
+    try {
+      state.save.mockRejectedValueOnce(Error('offline'))
+      await h.click()
+      expect(h.el.textContent).toContain('homeFiles.startFailed')
+      expect(localStorage.getItem(h.key)).toBe(pref)
+    } finally { await h.done() }
+  })
   it('an unparseable preference stays untouched even after the planner is opened', async () => {
     const h = await mount('bad', '{')
     try {

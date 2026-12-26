@@ -80,7 +80,7 @@ async function main() {
     await reload(setPrefs, '{')
     const bad = await notice()
     await win.locator('.home-notice button').click()
-    check('5 解析不了的偏好:能打开今日安排,偏好不改写', !!bad && await planner() && Object.values(await prefs()).every((v) => v === '{'), bad)
+    check('5 解析不了的偏好:能打开今日安排,偏好不改写', !!bad && await planner() && ((v) => v.length > 0 && v.every((x) => x === '{'))(Object.values(await prefs())), bad)
 
     stub.state.noHomes = true
     await reload(setPrefs, 'null')
