@@ -9,6 +9,18 @@ interface VaultIdentity {
   vaultSide?: 'local' | 'cloud'
 }
 
+interface VaultStartup extends VaultIdentity {
+  onlineVaultOpening?: Promise<void>
+  vaultRestoreFailed?: boolean
+  filesPendingFor?: string | null
+}
+
+export const vaultScopePending = (state: VaultStartup): boolean =>
+  !!state.onlineVaultOpening || (!state.vaultRoot && !!state.vaultRestoreFailed)
+
+export const vaultFilesPending = (state: VaultStartup): boolean =>
+  vaultScopePending(state) || !!state.filesPendingFor
+
 /** The old side bit is only authoritative for the desktop compatibility mirror. */
 export function vaultKindOf(state?: VaultIdentity): VaultKind {
   if (state?.onlineVault) return 'online'

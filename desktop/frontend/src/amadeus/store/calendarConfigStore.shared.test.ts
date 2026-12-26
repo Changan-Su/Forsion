@@ -57,7 +57,7 @@ beforeEach(() => {
   account = 'A'
   useRealKey = false
   vi.stubGlobal('crypto', webcrypto)
-  vi.stubGlobal('window', { addEventListener: () => {}, tangu: {
+  vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {}, tangu: {
     authStatus: async () => ({ loggedIn: account !== null }),
     onAuthChanged: (cb: typeof authChanged) => { authChanged = cb },
   } })
@@ -79,6 +79,28 @@ const settle = async (m: Awaited<ReturnType<typeof boot>>): Promise<void> => {
   await vi.runOnlyPendingTimersAsync()
   await m.calendarSettingsSync.tick(V)
 }
+
+it('waits for a confirmed calendar source and wakes on a missing settings file without seeding it', async () => {
+  const m = await boot()
+  const checked = vi.fn()
+  const release = m.calendarSettingsSync.acquire(() => V, checked)
+  try {
+    await settle(m)
+    expect(checked).toHaveBeenCalled()
+    expect(m.calendarDefaultKnown(V)).toBe(false)
+    checked.mockClear()
+    srv.mode = 'ok'
+    await m.calendarSettingsSync.tick(V)
+    expect(checked).toHaveBeenCalledOnce()
+    expect(m.calendarDefaultKnown(V)).toBe(true)
+    expect(write).not.toHaveBeenCalled()
+  } finally {
+    release()
+  }
+  checked.mockClear()
+  await m.calendarSettingsSync.tick(V)
+  expect(checked).not.toHaveBeenCalled()
+})
 
 describe('加载闸(接口不存在 = 旧引擎)', () => {
   it('migrate / 定色播种 / ensureMember / addMember / migratePath / 颜色显隐缺省 都不写共享文件;镜像照写,界面照旧', async () => {

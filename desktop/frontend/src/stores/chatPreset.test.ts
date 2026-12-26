@@ -90,6 +90,55 @@ describe('在 Amadeus Space 里呼出的新对话落在笔记库', () => {
     useSpaceStore.setState({ activeSpaceId: 'tangu' })
     expect(resolveNewSessionWorkspace({ ...base, sessionMode: 'work', newChatWs: null }, 'desktop')).toMatchObject({ key: '/default', isDefault: true })
   })
+  it.each(['work', 'chat', 'explicit', 'changed', 'failed'])('keeps the intended project for the first %s message during restore', async mode => {
+    const initial = useApp.getState()
+    let finish!: () => void
+    usePageStore.setState({ vaultRoot: null, onlineVaultOpening: new Promise(resolve => { finish = resolve }) })
+    useApp.setState({ ...base, sessionMode: mode === 'chat' ? 'chat' : 'work', newChatWs: mode === 'explicit' ? localWs : null,
+      activeId: null, newChatCfg: {}, cfg: { ...initial.cfg, modelId: 'm1' } })
+    createSessionMock.mockReset().mockResolvedValue(null)
+    try {
+      const send = useApp.getState().send('Notes', [])
+      if (mode === 'chat' || mode === 'explicit') {
+        await vi.waitFor(() => expect(createSessionMock).toHaveBeenCalledOnce())
+        expect(createSessionMock.mock.calls[0][1]).toMatchObject(mode === 'chat' ? { projectless: true } : { project_path: localWs.path })
+      } else {
+        await Promise.resolve()
+        expect(createSessionMock).not.toHaveBeenCalled()
+      }
+      if (mode === 'changed') useSpaceStore.setState({ activeSpaceId: 'tangu' })
+      usePageStore.setState({ vaultRoot: mode === 'failed' ? null : 'cloud://work', vaultRestoreFailed: mode === 'failed', onlineVaultOpening: undefined })
+      finish()
+      await send
+      if (mode === 'work') expect(createSessionMock.mock.calls[0][1]).toMatchObject({ project_path: 'cloud://work', agent_config: { cwd: 'cloud://work' } })
+      if (mode === 'changed' || mode === 'failed') expect(createSessionMock).not.toHaveBeenCalled()
+    } finally {
+      finish()
+      usePageStore.setState({ onlineVaultOpening: undefined, vaultRestoreFailed: false })
+      useApp.setState(initial, true)
+    }
+  })
+
+  it('defers implicit new sessions and mode sessions in the notes sidebar', async () => {
+    const initial = useApp.getState()
+    let finish!: () => void
+    const createInWorkspace = vi.fn(async (_workspace: WorkspaceDescriptor) => {})
+    usePageStore.setState({ vaultRoot: null, onlineVaultOpening: new Promise(resolve => { finish = resolve }) })
+    useApp.setState({ ...base, sessionMode: 'work', newChatWs: null, activeId: null, createInWorkspace })
+    try {
+      const sessions = [useApp.getState().newSession(), useApp.getState().newModeSession('work')]
+      expect(createInWorkspace).not.toHaveBeenCalled()
+      usePageStore.setState({ vaultRoot: 'cloud://work', onlineVaultOpening: undefined })
+      finish()
+      await Promise.all(sessions)
+      expect(createInWorkspace).toHaveBeenCalledTimes(2)
+      for (const [workspace] of createInWorkspace.mock.calls) expect(workspace.path).toBe('cloud://work')
+    } finally {
+      usePageStore.setState({ onlineVaultOpening: undefined })
+      useApp.setState(initial, true)
+    }
+  })
+
   it('send() 建出来的会话 cwd 就是库根(不再把库另列进 extraRoots)', async () => {
     const initial = useApp.getState()
     useApp.setState({ ...base, sessionMode: 'work', newChatWs: null, activeId: null, newChatCfg: {}, cfg: { ...initial.cfg, modelId: 'm1' } })

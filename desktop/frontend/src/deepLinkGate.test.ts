@@ -6,6 +6,7 @@ import { registerView, useSpaceStore, useWorkspace } from '@lcl/engine'
 import type { ViewDefinition } from '@lcl/engine'
 import { entityParamsSafe, registerDeepLinkOpener, resolveDeepLink } from './deepLinkInstall'
 import { usePageStore } from '@amadeus/store/pageStore'
+import * as nav from './amadeusNav'
 import { VIEW_FILE_MATCH } from './viewFileMatch'
 
 /** 造一个只带元数据的 ViewDefinition(factory 不会被调用)。 */
@@ -88,6 +89,51 @@ describe('registerDeepLinkOpener', () => {
     expect(open).not.toHaveBeenCalled()
     off()
   })
+})
+
+it('validates a cold note link against the final vault without probing the parked bridge', async () => {
+  const previous = usePageStore.getState()
+  let finish!: () => void
+  const refreshStructure = vi.fn(async () => {})
+  const open = vi.spyOn(nav, 'openNote').mockResolvedValue()
+  const intent = { kind: 'note' as const, ref: 'Work.md', params: {} }
+  usePageStore.setState({ vaultRoot: null, pages: [], files: [], refreshStructure, onlineVaultOpening: new Promise(resolve => { finish = resolve }) })
+  try {
+    const valid = resolveDeepLink(intent, 'cloud://work')
+    const stale = resolveDeepLink(intent, '/Notes')
+    const cold = resolveDeepLink(intent)
+    expect(refreshStructure).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    usePageStore.setState({ vaultRoot: 'cloud://work', pages: ['Work.md'], onlineVaultOpening: undefined })
+    finish()
+    expect(await Promise.all([valid, stale, cold])).toEqual([true, false, true])
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(refreshStructure).not.toHaveBeenCalled()
+  } finally {
+    open.mockRestore()
+    usePageStore.setState({ ...previous, onlineVaultOpening: undefined })
+  }
+})
+
+it('starts the home widget search after the opening vault settles', async () => {
+  const previous = useSpaceStore.getState()
+  const frames = vi.fn()
+  vi.stubGlobal('requestAnimationFrame', frames)
+  let finish!: () => void
+  usePageStore.setState({ onlineVaultOpening: new Promise(resolve => { finish = resolve }) })
+  useSpaceStore.setState({ spaces: [{ id: 'home', name: 'Home', build() {}, sidebarDefaults: { left: [], right: [] } }], activeSpaceId: 'home' })
+  try {
+    const link = resolveDeepLink({ kind: 'widget', ref: 'work', params: {} })
+    expect(frames).not.toHaveBeenCalled()
+    usePageStore.setState({ onlineVaultOpening: undefined })
+    finish()
+    await expect(link).resolves.toBe(true)
+    expect(frames).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+    usePageStore.setState({ onlineVaultOpening: undefined })
+    useSpaceStore.setState(previous)
+  }
 })
 
 it('rejects a mirror-relative note when a same-named note appears in another vault during the refresh', async () => {

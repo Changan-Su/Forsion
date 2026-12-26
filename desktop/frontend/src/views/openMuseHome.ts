@@ -17,7 +17,7 @@ export async function openMuseHome() {
     !spaceOpensElsewhere('home') &&
     !claimedHostView(usePluginStore.getState(), 'homepage')
   ) {
-    selectMuseHome()
+    void selectMuseHome()
     launchSpace('home')
   } else useWorkspace.getState().openView('muse-library', {}, 'main', { newTab: true })
 }

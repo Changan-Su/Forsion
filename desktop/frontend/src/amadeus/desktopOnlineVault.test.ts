@@ -194,6 +194,42 @@ describe('main window online startup', () => {
     expect(test.mount).toHaveBeenCalledBefore(vi.mocked(rt.local.listPlugins))
   })
 
+  it('drops a queued explicit online selection superseded by another window', async () => {
+    test.state.vaultRoot = null
+    const next = { ...ref, libraryId: 'work', vaultId: 'work', name: 'Work' }
+    const rt = await setup({
+      saved: { ref, fallback: null, selectionVersion: 1 },
+      libraries: [ownLibrary, { ...ownLibrary, id: next.libraryId, vaultId: next.vaultId }],
+    })
+    let finish!: () => void
+    test.bridge.restoreVault.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ root: 'cloud://v', pages: [] })
+    })).mockResolvedValueOnce({ root: 'cloud://work', pages: [] })
+    const starting = rt.startDesktopOnlineVault()
+    await vi.waitFor(() => expect(test.bridge.restoreVault).toHaveBeenCalledOnce())
+    rt.ask('next', next)
+    rt.change(null)
+    finish()
+    await starting
+    expect(rt.set).not.toHaveBeenCalled()
+    expect(rt.failed).toHaveBeenCalledExactlyOnceWith({ requestId: 'next', ok: false, code: 'switch_failed' })
+    expect(test.bridge.restoreVault).toHaveBeenCalledOnce()
+    expect(test.mount).not.toHaveBeenCalled()
+    expect(test.localRestore).toHaveBeenCalledOnce()
+  })
+
+  it('rolls back a candidate superseded while confirming the online mount', async () => {
+    const rt = await setup()
+    await rt.startDesktopOnlineVault()
+    rt.opened.mockImplementationOnce(async () => { rt.change(null) })
+    rt.ask()
+    await vi.waitFor(() => expect(rt.failed).toHaveBeenCalledOnce())
+    expect(rt.set).not.toHaveBeenCalled()
+    expect(test.mount).not.toHaveBeenCalled()
+    expect(test.createBridge.mock.calls[0][0].signal.aborted).toBe(true)
+    expect(await window.amadeus!.listPages()).toEqual(['local.md'])
+  })
+
   it('keeps plugins waiting for a newer local selection and discards the old tree', async () => {
     test.state.vaultRoot = null
     const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 1 } })
@@ -209,11 +245,14 @@ describe('main window online startup', () => {
     await vi.waitFor(() => expect(test.bridge.restoreVault).toHaveBeenCalledOnce())
     rt.change(null)
     tree()
-    await vi.waitFor(() => expect(test.localRestore).toHaveBeenCalledExactlyOnceWith({ attachOnly: true }))
+    await vi.waitFor(() => expect(test.localRestore).toHaveBeenCalledOnce())
+    expect(test.localRestore.mock.calls[0]).toContainEqual({ attachOnly: true })
     const plugin = window.amadeus!.listPlugins().then(() => window.amadeus!.listPages())
     expect(test.state.vaultLoading).toBe(true)
     expect(rt.local.listPlugins).not.toHaveBeenCalled()
     expect(rt.restoreLocal).not.toHaveBeenCalled()
+    expect(() => window.amadeus!.listPages()).toThrow('vault-scope-changed')
+    expect(() => window.amadeus!.writeTextFile('Work.md', '')).toThrow('vault-scope-changed')
     attach()
     await starting
     await expect(plugin).resolves.toEqual(['local.md'])
@@ -236,7 +275,8 @@ describe('main window online startup', () => {
     expect(test.mount).not.toHaveBeenCalled()
     expect(rt.set).not.toHaveBeenCalled()
     expect(rt.opened).toHaveBeenCalledExactlyOnceWith(null)
-    expect(test.localRestore).toHaveBeenCalledExactlyOnceWith({ attachOnly: false })
+    expect(test.localRestore).toHaveBeenCalledOnce()
+    expect(test.localRestore.mock.calls[0]).toContainEqual({ attachOnly: false })
     expect(test.toast).toHaveBeenCalledExactlyOnceWith('现在连不上蓬洲云，「Notes」打不开，先打开了这台的「Work」。')
     expect(test.state.onlineVaultOpening).toBeUndefined()
     expect(test.state.vaultLoading).toBe(false)

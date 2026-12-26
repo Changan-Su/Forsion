@@ -7,7 +7,7 @@ import { HomeTransfer } from './HomeTransfer'
 import { HomeMenu } from './HomeMenu'
 import { homeBase, homeHistory, previousHome } from '../services/backendService'
 import { HomeVault } from '@amadeus/blocks/database/linkedCards'
-import { vaultScopeKey } from '@amadeus/store/vaultKind'
+import { vaultScopeKey, vaultScopePending } from '@amadeus/store/vaultKind'
 import { getView, Skeleton, useWorkspace } from '@lcl/engine'
 import { IS_VIEW_WINDOW } from '@lcl/engine/uiMode'
 import { ensureAmadeusReady } from '../amadeusPlugins'
@@ -348,8 +348,13 @@ export function MuseDashboard({ fallback }: { fallback: ReactNode }) {
 }
 
 const BriefFallback = lazy(() => import('./museBrief/MuseBriefView').then(m => ({ default: m.MuseBriefView })))
-export function selectMuseHome() {
-  const scope = JSON.stringify([useApp.getState().authInfo?.accountId ?? '', vaultScopeKey(usePageStore.getState())])
+export async function selectMuseHome() {
+  const account = useApp.getState().authInfo?.accountId
+  const opening = usePageStore.getState().onlineVaultOpening
+  if (opening) await opening
+  const page = usePageStore.getState()
+  if (vaultScopePending(page) || account !== useApp.getState().authInfo?.accountId) return
+  const scope = JSON.stringify([account ?? '', vaultScopeKey(page)])
   useSelection.setState({ scope, value: { owner: 'muse', name: museFile } })
 }
 // A write may outlive its sidebar. Each completion also invalidates a remounted list.
@@ -359,7 +364,7 @@ const same = (a: Destination | null, b: Destination | null) => !!a?.vault === !!
 
 function useHomeScope(account: string) {
   const vault = usePageStore(s => s.vaultRoot)
-  const opening = usePageStore(s => s.onlineVaultOpening)
+  const opening = usePageStore(vaultScopePending)
   const identity = usePageStore(vaultScopeKey)
   const { scope, pref } = homeScopeKeys(account, vault, identity)
   useEffect(() => { if (getView('amadeus-editor')) ensureAmadeusReady() }, [])
@@ -412,9 +417,10 @@ async function starterDashboard(account: string, template: Starter, title: strin
 export function HomeStatus() {
   const { t } = useI18n()
   const account = useApp(s => s.authInfo?.accountId ?? '')
-  const { scope, pref } = useHomeScope(account)
+  const { scope, pref, opening } = useHomeScope(account)
   const { saved, needsDefault } = useDestination(scope, pref)
   const claimed = useHomepageClaimed()
+  if (opening) return <strong>{t('guide.homeWaiting')}</strong>
   const daily = !claimed && (needsDefault || saved?.automatic)
   return <strong>{t(daily ? 'guide.default' : 'guide.saved')}</strong>
 }

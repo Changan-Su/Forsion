@@ -14,7 +14,7 @@ import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron'
 import type { ActiveVaultRead, OnlineVaultRef } from '@amadeus-shared/ipc'
 import { ACTIVE_VAULT_IPC } from './activeVaultKeys'
 import { IPC, onlineVaultRoot } from '@amadeus-shared/ipc'
-import { cloudAccountNamespace, confirmActiveVaultSelection, migrateMirrorActiveVault, onActiveVaultCleared, parseOnlineVaultRef, readActiveVaultSelection, writeActiveVault } from './settings'
+import { activeVaultSelectionVersion, cloudAccountNamespace, confirmActiveVaultSelection, migrateMirrorActiveVault, onActiveVaultCleared, parseOnlineVaultRef, readActiveVaultSelection, writeActiveVault } from './settings'
 import { cloudVaultDir, isManagedCloudVault } from './cloudPaths'
 
 export const OPEN_LIBRARY_TIMEOUT_MS = 30_000
@@ -35,7 +35,7 @@ interface IpcLike {
   on(channel: string, fn: (e: IpcMainEvent, ...args: any[]) => void): void
 }
 /** 一次 openLibrary:绑定发请求时的主窗和它的文档代次(主框架换了文档就作废)。 */
-interface Pending { ref: OnlineVaultRef; wc: WebContents; gen: number; resolve: () => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
+interface Pending { ref: OnlineVaultRef; version: number; wc: WebContents; gen: number; resolve: () => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
 
 const sameRef = (a: OnlineVaultRef, b: OnlineVaultRef): boolean =>
   a.account === b.account && a.libraryId === b.libraryId && a.vaultId === b.vaultId && a.prefix === b.prefix && a.name === b.name
@@ -64,6 +64,7 @@ export function currentOnlineRoot(): string | null {
 export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
   const timeoutMs = deps.timeoutMs ?? OPEN_LIBRARY_TIMEOUT_MS
   const pending = new Map<string, Pending>()
+  let latestRequest: string | undefined
   let capable: WebContents | null = null
   /** 主窗某份文档报过的「换好了」:绑那个 wc 和它当时的文档代次,换文档 / 渲染进程没了就作废。 */
   let opened: { wc: WebContents; gen: number; ref: OnlineVaultRef | null } | null = null
@@ -130,10 +131,16 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
     // 确认 openLibrary 只认:主窗 + 同一个 requestId + 同一个 ref + 发请求时的那份文档
     const p = ref && typeof requestId === 'string' ? pending.get(requestId) : undefined
     const mine = p && p.wc === e.sender && e.sender === deps.mainContents() && p.gen === genOf(p.wc) && sameRef(p.ref, ref!) ? requestId as string : null
-    const assertAccount = (): void => { if (ref && !accountOk(ref)) throw new Error('account_changed') }
+    if (requestId !== undefined && !mine) throw new Error('vault-scope-changed')
+    const assertCurrent = (): void => {
+      if (ref && !accountOk(ref)) throw new Error('account_changed')
+      if (mine && (mine !== latestRequest || pending.get(mine) !== p)) {
+        throw new Error('vault-scope-changed')
+      }
+    }
     try {
-      assertAccount()
-      await writeActiveVault(ref, assertAccount)
+      assertCurrent()
+      await writeActiveVault(ref, assertCurrent, p?.version)
     } catch (err) {
       // 主窗正为 openLibrary 换库、这一写失败:等着的那次当场失败,不干等 30 秒
       if (mine) finish(mine, new Error((err as Error)?.message === 'account_changed' ? 'account_changed' : 'switch_failed'))
@@ -236,7 +243,8 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
           pending.delete(requestId)
           reject(new Error('switch_timeout'))
         }, timeoutMs)
-        pending.set(requestId, { ref, wc, gen: genOf(wc), resolve, reject, timer })
+        latestRequest = requestId
+        pending.set(requestId, { ref, version: activeVaultSelectionVersion(), wc, gen: genOf(wc), resolve, reject, timer })
         try { wc.send(ACTIVE_VAULT_IPC.openOnline, { ref, requestId }) } catch {
           clearTimeout(timer)
           pending.delete(requestId)

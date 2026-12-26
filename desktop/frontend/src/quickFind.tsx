@@ -19,6 +19,7 @@ import { create } from 'zustand'
 import './quickFind.css'
 import { Search, FileText, Database, MessageSquare, File, Plus } from 'lucide-react'
 import { openSession, openSessionHome } from './sessionNav'
+import { vaultFilesPending } from './amadeus/store/vaultKind'
 import { usePageStore } from './amadeus/store/pageStore'
 import { useAllDatabases } from './amadeus/store/dbAggregateStore'
 import { rankNames } from './amadeus/lib/nameSearch'
@@ -279,6 +280,7 @@ function QuickFindInner() {
   useExitGhost(scrimRef) // 关掉(卸载)时留替身放 80ms 退场
   const close = useQuickFind((s) => s.close)
   const pick = useQuickFind((s) => s.pick)
+  const waitingForVault = usePageStore(vaultFilesPending)
   const pages = usePageStore((s) => s.pages)
   const files = usePageStore((s) => s.files)
   const dbs = useAllDatabases()
@@ -317,8 +319,8 @@ function QuickFindInner() {
       emoji: s.emoji ?? undefined,
       open: (o) => openSessionHome(s.id, o),
     }))
-    return [...(amadeusAvailable() ? [...notes, ...dbItems, ...fileItems] : []), ...(sessionsAvailable() ? sess : [])]
-  }, [pages, files, dbs, sessions, t])
+    return [...(!waitingForVault && amadeusAvailable() ? [...notes, ...dbItems, ...fileItems] : []), ...(sessionsAvailable() ? sess : [])]
+  }, [pages, files, dbs, sessions, t, waitingForVault])
 
   const results = useMemo<Item[]>(() => {
     const needle = q.trim()
@@ -353,7 +355,7 @@ function QuickFindInner() {
   // Mini 窗只做找文件(11-03):「新建笔记」靠主窗的 amadeus:navigate-note 监听落地、「对话内容」的跳转目标留在 Mini 自己的 store,
   // 交给主窗都会丢 —— 两样在 Mini 里不给(Codex 评审)。
   const mini = windowKind() === 'mini'
-  const showCreate = !pick && !mini && !!createName && !!vaultRoot && amadeusAvailable() && (cat === 'all' || cat === 'note')
+  const showCreate = !waitingForVault && !pick && !mini && !!createName && !!vaultRoot && amadeusAvailable() && (cat === 'all' || cat === 'note')
     && !pages.some((p) => /\.md$/i.test(p) && pageKey(p) === pageKey(createName))
 
   // 「对话内容」一段(按正文搜会话):排在名称结果与「新建笔记」之后 —— 它是异步到的,排在前面会让
@@ -566,7 +568,7 @@ function QuickFindInner() {
               <span className="amx-qf-sub">{h.updatedAt.startsWith(`${new Date().getFullYear()}-`) ? h.updatedAt.slice(5) : h.updatedAt}</span>
             </button>
           ))}
-          {total === 0 && <div className="amx-qf-empty">{t(q.trim() ? 'quickfind.emptyNoMatch' : pick ? 'quickfind.emptyNoPickable' : 'quickfind.emptyNoRecent')}</div>}
+          {total === 0 && <div className="amx-qf-empty">{t(waitingForVault && cat !== 'session' ? 'common.loading' : q.trim() ? 'quickfind.emptyNoMatch' : pick ? 'quickfind.emptyNoPickable' : 'quickfind.emptyNoRecent')}</div>}
         </div>
         {/* 右栏按选中行出预览:正文命中 = 最后 3 轮 + 高亮;会话名 = 最后 3 轮;笔记 / 多维表 / 文件 = quickFindPreview.tsx(12-11)。
             「新建笔记」行与不能预览的行照样占着栏(不收起,免得上下走一格面板宽度跳一下)。窄于 760px 由 CSS 藏起。 */}

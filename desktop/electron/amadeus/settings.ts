@@ -91,6 +91,7 @@ let cache: StoredConfig | null = null
 let loading: Promise<StoredConfig> | null = null
 let writes: Promise<void> = Promise.resolve()
 let selectionVersion = 0
+export const activeVaultSelectionVersion = (): number => selectionVersion
 /** 宽松读的缓存来自一次读失败(不是 ENOENT,缓存成了 {})。标着的时候每次读都重读一次盘,读得出就换上、清掉;
  *  普通写拿不到读得出的底稿就抛、不写(writeBase)。给旧引擎的遮罩用(contentSyncHost.readMaskedAmadeusConfig):读失败 ≠ 什么都没配。 */
 let looseLoadFailed = false
@@ -1069,16 +1070,23 @@ export function confirmActiveVaultSelection(ref: OnlineVaultRef, version: number
 
 /** 写 / 清当前在线库。和其他写同一条队列、以盘上的为底(严格读,读不了就抛、不写)。
  *  assert 在队列里、落盘之前调(账号核对:排队期间换了账号也拦得住),抛了就不写。 */
-export function writeActiveVault(next: OnlineVaultRef | null, assert?: () => void): Promise<void> {
+export function writeActiveVault(next: OnlineVaultRef | null, assert?: () => void, expectedVersion?: number): Promise<void> {
   const ref = next === null ? null : parseOnlineVaultRef(next)
   if (next !== null && !ref) return Promise.reject(new Error('invalid_ref'))
   const work = writes.then(async () => {
     await settleLoading()
     const out: StoredConfig = { ...(await storedConfigStrict()) }
-    assert?.()
+    const check = () => {
+      assert?.()
+      if (expectedVersion !== undefined && expectedVersion !== selectionVersion) throw new Error('vault-scope-changed')
+      return true
+    }
+    check()
     if (ref) out.activeVault = ref
     else delete out.activeVault
-    await writeStored(out)
+    // A request may expire or be superseded while the temporary file waits for publication.
+    if (expectedVersion !== undefined) await replaceStored(out, check)
+    else await writeStored(out)
     selectionVersion++
   })
   writes = work.catch(() => {})

@@ -20,8 +20,13 @@ import { registerOperationsViews } from '../features/operations'
 import { installArtificialViews } from '../builtins/artificial'
 import { useBuiltins } from '../builtins'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import { runUnitRoute, UnitSwitcher } from '../components/UnitSwitcher'
+import { ChatWikiLink } from '../components/ChatWikiLink'
+import { QuickFind, useQuickFind } from '../quickFind'
+import SharedHomeWidget from './SharedHomeWidget'
 import { AUTOMATION_WORKSPACE_MODE } from './workspaceMode'
 
+vi.mock('../amadeus/api', () => ({ get amadeus() { return window.amadeus } }))
 vi.mock('@lcl/engine/workspaceStore', async () => import('@lcl/engine/singleColumnStore'))
 vi.mock('./AgentStandIns', () => ({ useStandInsByBody: () => new Map(), StandInRosterRows: () => null }))
 vi.mock('../stores/detailsSubject', async (original) => ({ ...await original<object>(), showDetails: vi.fn() }))
@@ -88,6 +93,72 @@ async function renderSidebar(phone = false, mode = 'orbits') {
     ? React.createElement(SingleColumnHost)
     : React.createElement(WorkspaceView, { leaf, params: leaf.params })))
 }
+
+it('shows a pending unit and applies only the last side choice after the online vault opens', async () => {
+  vi.stubGlobal('amadeusLocal', {})
+  const previous = usePageStore.getState()
+  let finish!: () => void
+  const opening = new Promise<void>(resolve => { finish = resolve })
+  const switchVaultSide = vi.fn(async () => {})
+  usePageStore.setState({ vaultRoot: null, vaultSide: 'local', onlineVaultOpening: opening, switchVaultSide })
+  try {
+    await act(async () => root.render(React.createElement(UnitSwitcher, { expanded: true })))
+    expect(find('.unitsw-name')?.textContent).toBe(translate('common.loading'))
+    await act(async () => {
+      runUnitRoute({ kind: 'side', side: 'cloud' })
+      runUnitRoute({ kind: 'side', side: 'local' })
+    })
+    expect(switchVaultSide).not.toHaveBeenCalled()
+    await act(async () => {
+      usePageStore.setState({ vaultRoot: 'cloud://work', onlineVaultOpening: undefined })
+      finish()
+    })
+    expect(switchVaultSide).toHaveBeenCalledExactlyOnceWith('local')
+    expect(find('.unitsw-name')?.textContent).toBe(translate('unit.cloud'))
+  } finally {
+    await act(async () => root.render(null))
+    usePageStore.setState(previous, true)
+  }
+})
+
+it('keeps session search usable and withholds empty file, reference and widget results until the tree arrives', async () => {
+  vi.stubGlobal('React', React)
+  const listFiles = vi.fn(async () => [])
+  vi.stubGlobal('amadeus', { listFiles })
+  const previous = usePageStore.getState()
+  usePageStore.setState({ vaultRoot: null, onlineVaultOpening: new Promise<void>(() => {}), pages: [] })
+  useApp.setState({ sessions: [{ id: 's', title: 'Chat' }] as ReturnType<typeof useApp.getState>['sessions'] })
+  const pick = (filter: string) => useQuickFind.getState().openPicker({ title: 'Notes', accept: kind => kind === filter, onPick: vi.fn() })
+  const pending = () => {
+    expect(find('.amx-qf-empty')?.textContent).toBe(translate('common.loading'))
+    expect(find('.wikilink[aria-busy=true]')).toBeTruthy()
+    expect(find('.wgt-ph')?.textContent).toBe(translate('common.loading'))
+    expect(listFiles).not.toHaveBeenCalled()
+  }
+  try {
+    pick('note')
+    await act(async () => root.render(React.createElement(React.Fragment, null,
+      React.createElement(QuickFind), React.createElement(ChatWikiLink, { inner: 'Work' }),
+      React.createElement(SharedHomeWidget, { token: 'notes' }))))
+    pending()
+    await act(async () => pick('session'))
+    expect(host.textContent).toContain('Chat')
+    await act(async () => {
+      pick('note')
+      usePageStore.setState({ vaultRoot: 'cloud://work', onlineVaultOpening: undefined, filesPendingFor: 'cloud://work' })
+    })
+    pending()
+    await act(async () => usePageStore.setState({ filesPendingFor: null, pages: ['Work.md'] }))
+    expect(find('.amx-qf-empty')).toBeNull()
+    expect(find('.wikilink[aria-busy=true]')).toBeNull()
+    expect(find('.wikilink')?.className).not.toContain('unresolved')
+    expect(listFiles).toHaveBeenCalledOnce()
+  } finally {
+    await act(async () => root.render(null))
+    useQuickFind.getState().close()
+    usePageStore.setState(previous, true)
+  }
+})
 
 it('keeps chat navigation available and waits for the online vault before mounting the tree or outline', async () => {
   vi.stubGlobal('React', React)

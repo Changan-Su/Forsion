@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { amadeus } from '@amadeus/api'
 import { usePageStore } from '@amadeus/store/pageStore'
-import { vaultScopeKey } from '@amadeus/store/vaultKind'
+import { vaultScopeKey, vaultFilesPending } from '@amadeus/store/vaultKind'
 import { readTanguIntelligentUi } from '@amadeus/plugins/tanguSeam'
 import { useI18n } from '../i18n'
 import { parseSharedWidget, widgetFile, latestRevision } from './homeWidgetSync'
@@ -9,6 +9,9 @@ import '../components/WidgetHost.css'
 
 export default function SharedHomeWidget({ token }: { token: string }) {
   const identity = usePageStore(vaultScopeKey)
+  const { t } = useI18n()
+  const waiting = usePageStore(vaultFilesPending)
+  if (waiting) return <div className="wgt-ph">{t('common.loading')}</div>
   return <Original key={identity + token} token={token} identity={identity} />
 }
 function Original({ token, identity }: { token: string; identity: string }) {

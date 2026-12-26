@@ -174,7 +174,10 @@ async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; ve
     if (main()) {
       if (opts.version === undefined) await local.onlineOpened!(ref)
       else await local.onlineOpened!(ref, opts.version)
-      if (opts.requestId) await local.activeVaultSet!(ref, opts.requestId)
+      if (opts.requestId) {
+        if (opts.isLatest?.() === false) throw new Error('vault-scope-changed')
+        await local.activeVaultSet!(ref, opts.requestId)
+      }
     }
     if (opts.isLatest?.() === false) throw new Error('vault-scope-changed')
     refreshDocuments()
@@ -307,13 +310,26 @@ export function restoreDesktopOnlineAfterAccountChange({ expected, saved }: { ex
   })
 }
 
-/** The main window may render at onOpening. The returned promise still waits for the vault. */
+/**
+ * Only the main window with a confirmed online reference calls onOpening, before remote reads.
+ * Without one, callers wait for the normal startup path. A failed online open falls back locally.
+ * The promise settles after restoration and any switches queued during the background open.
+ */
 export async function startDesktopOnlineVault(onOpening?: () => void): Promise<void> {
   const shell = getBridgeShell(window)
   if (installed || !shell?.local.activeVaultGet) return
   installed = true
   const local = shell.local
   let releaseStartup: (() => void) | undefined
+  const restoreLocal = (attachOnly: boolean, generation: number) => {
+    if (!releaseStartup) return store().restoreVault({ attachOnly })
+    // Only the restore itself may reach the parked bridge before the root and pages are published.
+    return store().restoreVault({ attachOnly }, {
+      read: () => local.restoreVault(attachOnly),
+      current: () => generation === changeGeneration,
+      published: releaseStartup,
+    })
+  }
   local.onPluginFileExtensionsChanged?.((extensions) => {
     pluginExtensionsVersion++
     pluginExtensions = extensions
@@ -353,10 +369,7 @@ export async function startDesktopOnlineVault(onOpening?: () => void): Promise<v
       if (generation !== changeGeneration) return
       if (!ref) {
         if (current) await installLocal((api) => api.restoreVault(true), 'strict', legacyMirrorRoot)
-        else if (releaseStartup) {
-          releaseStartup()
-          await store().restoreVault({ attachOnly: true })
-        }
+        else if (releaseStartup) await restoreLocal(true, generation)
       } else if (capable && !sameOnlineLibrary(current?.ref, ref)) {
         const status = await vaultSync.get()
         if (!status.ok || status.value?.mode !== 'full' || generation !== changeGeneration) return
@@ -373,7 +386,12 @@ export async function startDesktopOnlineVault(onOpening?: () => void): Promise<v
   })
   if (main() && capable) {
     local.onOpenOnline!(({ ref, requestId }) => {
-      void enqueue(() => installOnline(ref, { requestId })).catch((e) => {
+      const generation = changeGeneration
+      const isLatest = () => generation === changeGeneration
+      void enqueue(async () => {
+        if (!isLatest()) throw new Error('vault-scope-changed')
+        await installOnline(ref, { requestId, isLatest })
+      }).catch((e) => {
         local.openOnlineResult?.({ requestId, ok: false, code: /\baccount_changed$/.test((e as Error)?.message ?? '') ? 'account_changed' : 'switch_failed' })
       })
     })
@@ -429,9 +447,8 @@ export async function startDesktopOnlineVault(onOpening?: () => void): Promise<v
       } catch { /* The config or online vault could not be read. Local restore owns its strict fallback. */ }
       if (main()) await local.onlineOpened?.(null).catch(() => {})
       if (generation === changeGeneration && (requested || fallbackName || waitedForSeal)) {
-        releaseStartup?.()
-        await store().restoreVault({ attachOnly: !main() })
-        if (requested || fallbackName) fallbackToast(fallbackName ?? displayRef(requested!), store().vaultRoot, !!fallbackName)
+        await restoreLocal(!main(), generation)
+        if (generation === changeGeneration && (requested || fallbackName)) fallbackToast(fallbackName ?? displayRef(requested!), store().vaultRoot, !!fallbackName)
       }
       return
     }

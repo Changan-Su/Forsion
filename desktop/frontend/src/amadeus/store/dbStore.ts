@@ -366,6 +366,8 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
   },
 
   mutate(ref, fn) {
+    // New edits after the startup flush would be discarded when the root changes.
+    if (usePageStore.getState().onlineVaultOpening) throw new Error('vault-scope-changed')
     ref = identityOf(ref)
     const e = get().entries[ref]
     if (!e || e.status !== 'ok' || !e.data) return

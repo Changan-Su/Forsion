@@ -5,7 +5,7 @@ import { useSelection } from './homeSelection'
 export { useSelection } from './homeSelection'
 import { useHomepageClaimed } from '../builtins/homepage'
 import { useBuiltins } from '../builtins'
-import { vaultScopeKey } from '@amadeus/store/vaultKind'
+import { vaultScopeKey, vaultScopePending } from '@amadeus/store/vaultKind'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { museAvailable } from '../features/runtime'
 import type { HomeOwner } from '../services/backendService'
@@ -103,7 +103,7 @@ const isDesktopHome = (): boolean => !!(window.tangu?.backendStatus && window.ta
 export function useHomePlace(): HomePlace {
   const { account, known } = useHomeAccount()
   const vault = usePageStore(s => s.vaultRoot)
-  const opening = usePageStore(s => s.onlineVaultOpening)
+  const opening = usePageStore(vaultScopePending)
   const identity = usePageStore(vaultScopeKey)
   const { scope, pref } = homeScopeKeys(account, vault, identity)
   const d = useDestination(scope, pref)

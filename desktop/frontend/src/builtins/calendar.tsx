@@ -18,7 +18,14 @@ import { hasNativeFeature, amadeusAvailable } from '../features/runtime'
  * 视图一律 lazyRetry:这个模块被 builtins/index 静态引,而 index 要能在 node 单测里导入
  * (CalendarView 那一坨 amadeus store 在 node 里活不下来)。顺带日历那 900 行也不再进首屏包。
  */
-import { Suspense } from 'react'
+import { Suspense, useEffect, useState, type ReactNode } from 'react'
+import { usePageStore } from '@amadeus/store/pageStore'
+import { vaultFilesPending } from '@amadeus/store/vaultKind'
+import { watchAllDatabases } from '@amadeus/store/dbAggregateStore'
+import { calendarDefaultKnown, calendarSettingsSync, defaultDbPath, useCalendarConfig } from '@amadeus/store/calendarConfigStore'
+import { HUMAN_CAL } from '@amadeus/store/humanCalendarIo'
+import { watchHumanCal } from '@amadeus/store/calendarMembers'
+import { useDbStore } from '@amadeus/store/dbStore'
 import { CalendarDays, ListTodo, Settings } from 'lucide-react'
 import {
   registerView, registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon,
@@ -107,9 +114,37 @@ export const calendarSpace: SpaceDefinition = {
  *  Tangu Web / 单品档案没有它 → 插件卡整个不出现,SPACES 里也不带。 */
 export const calendarAvailable = (): boolean => hasNativeFeature('calendar') && amadeusAvailable()
 
+// The personal calendar can load before the vault's starred table. Do not offer it as a fallback yet.
+function CalendarStartup({ children, startup }: { children: ReactNode; startup: { ready: boolean } }) {
+  const waiting = usePageStore(vaultFilesPending)
+  const vault = usePageStore(s => s.vaultRoot)
+  const [ready, setReady] = useState(startup.ready)
+  useEffect(() => {
+    if (ready || waiting || !vault) return
+    let tablesReady = false
+    let settingsReady = false
+    const check = () => {
+      const page = usePageStore.getState()
+      if (!settingsReady || !tablesReady || page.vaultRoot !== vault || vaultFilesPending(page) || !calendarDefaultKnown(vault)) return
+      const target = defaultDbPath(vault, useCalendarConfig.getState().byVault)
+      if (target && (target === HUMAN_CAL || page.files.includes(target)) && useDbStore.getState().entries[target]?.status !== 'ok') return
+      startup.ready = true
+      setReady(true)
+    }
+    const human = watchHumanCal()
+    const stop = watchAllDatabases((_, loaded) => { tablesReady = loaded; check() })
+    const unsubscribe = useCalendarConfig.subscribe(check)
+    const release = calendarSettingsSync.acquire(() => vault, () => { settingsReady = true; check() })
+    return () => { human(); stop(); unsubscribe(); release() }
+  }, [vault, waiting, ready, startup])
+  return ready || (!waiting && !vault) ? children : <Skeleton variant="list" />
+}
+
 /** 三个视图的注册(启动 + 运行时开启共用)。 */
 export function installCalendarViews(): void {
   if (!calendarAvailable()) return
+  const startup = usePageStore.getState().onlineVaultOpening ? { ready: false } : null
+  const content = (children: ReactNode) => startup ? <CalendarStartup startup={startup}>{children}</CalendarStartup> : children
   installHomeCards('calendar')
   // 空闲预热(U-40)。分块的 CSS 会随之提前注入整页:Astryx 重置已收进 @scope(theme/astryxReset.css),
   // 不再作用到日历以外 —— 以前是全局 `:where(*)`,预热会让别处样式跟着变(check:projectdetails 9c 错位 4px)。
@@ -122,24 +157,24 @@ export function installCalendarViews(): void {
   // dashboard: 仪表盘嵌卡契约(尺寸档 + 紧凑卡面)跟着注册点走 —— 视图注册在哪,契约就声明在哪。
   registerView({
     type: 'todo-list', kind: 'collection', embeddable: true,
-    intelligent: { description: 'Live saved Forsion tasks, ordered by due date. Users can mark tasks complete. Does not create tasks.', render: () => <TodoDashboardCard size="lg" /> },
+    intelligent: { description: 'Live saved Forsion tasks, ordered by due date. Users can mark tasks complete. Does not create tasks.', render: () => content(<TodoDashboardCard size="lg" />) },
     displayName: () => app().tr('view.todo'), icon: ListTodo,
     workspaceSource: 'plugin:forsion-calendar:lists',
-    factory: (props) => <CoreViewSlot type="todo-list" {...props} fallback={<Suspense fallback={<Skeleton variant="list" />}><TodoListView params={props.params} leaf={props.leaf} /></Suspense>} />,
-    dashboard: { sizes: ['wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary', factory: (props, ctx) => <TodoDashboardCard size={ctx.size} params={props.params} /> },
+    factory: (props) => content(<CoreViewSlot type="todo-list" {...props} fallback={<Suspense fallback={<Skeleton variant="list" />}><TodoListView params={props.params} leaf={props.leaf} /></Suspense>} />),
+    dashboard: { sizes: ['wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary', factory: (props, ctx) => content(<TodoDashboardCard size={ctx.size} params={props.params} />) },
   })
   registerView({
     type: 'calendar', kind: 'collection', embeddable: true,
     // 右栏主视图规则(lcl rightRules.ts):日历做主区前台时右栏 = 待办 / 事件详情(calendar-side),不分 Space。
     rightCompanions: [{ type: 'calendar-side', params: {} }],
-    intelligent: { description: 'Live Forsion calendar agenda for the next 31 days, including configured calendars. Does not create events.', render: () => <CalendarDashboardCard size="lg" /> },
+    intelligent: { description: 'Live Forsion calendar agenda for the next 31 days, including configured calendars. Does not create events.', render: () => content(<CalendarDashboardCard size="lg" />) },
     displayName: () => app().tr('view.calendar'), icon: CalendarDays,
-    factory: (props) => <CoreViewSlot type="calendar" {...props} fallback={<Suspense fallback={<Skeleton variant="document" />}><CalendarView leafId={props.leaf.id} /></Suspense>} />, singleton: true,
-    dashboard: { sizes: ['wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary', factory: (_props, ctx) => <CalendarDashboardCard size={ctx.size} /> },
+    factory: (props) => content(<CoreViewSlot type="calendar" {...props} fallback={<Suspense fallback={<Skeleton variant="document" />}><CalendarView leafId={props.leaf.id} /></Suspense>} />), singleton: true,
+    dashboard: { sizes: ['wide', 'lg', 'full'], defaultSize: 'lg', surface: 'summary', factory: (_props, ctx) => content(<CalendarDashboardCard size={ctx.size} />) },
   })
   // 日历右栏:待办 ↔ 选中事件的详情 ↔ 新建草稿(见 views/calendar/CalendarSide)。只在日历 Space 的右栏用,不进启动器。
-  registerView({ type: 'calendar-side', kind: 'page', displayName: () => app().tr('view.todo'), icon: ListTodo, factory: (props) => <CoreViewSlot type="calendar-side" {...props} fallback={<Suspense fallback={<Skeleton variant="list" />}><CalendarSide /></Suspense>} />, singleton: true })
-  registerView({ type: 'calendar-config', kind: 'page', displayName: () => app().tr('view.calendarConfig'), icon: Settings, factory: (props) => <CoreViewSlot type="calendar-config" {...props} fallback={<Suspense fallback={<Skeleton variant="list" />}><CalendarConfigView /></Suspense>} />, singleton: true })
+  registerView({ type: 'calendar-side', kind: 'page', displayName: () => app().tr('view.todo'), icon: ListTodo, factory: (props) => content(<CoreViewSlot type="calendar-side" {...props} fallback={<Suspense fallback={<Skeleton variant="list" />}><CalendarSide /></Suspense>} />), singleton: true })
+  registerView({ type: 'calendar-config', kind: 'page', displayName: () => app().tr('view.calendarConfig'), icon: Settings, factory: (props) => content(<CoreViewSlot type="calendar-config" {...props} fallback={<Suspense fallback={<Skeleton variant="list" />}><CalendarConfigView /></Suspense>} />), singleton: true })
 }
 
 /** Space + ribbon 图标(幂等:启动那次由 registerSpaces 按槽位注册过就不重复)。 */

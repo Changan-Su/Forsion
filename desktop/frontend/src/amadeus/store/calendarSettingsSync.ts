@@ -171,6 +171,7 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
   const blocked = new Set<string>()
   let seq = 0
   let lastTs = 0
+  const checked = new Set<(root: string) => void>()
   const keys = new Map<string, SettingsKey>()
   /** 落盘没成功的记录(配额满)、以及没有存储的环境里的全部记录:盖在盘上那份之上,ack 时一起删。 */
   const overlay = new Map<string, OpRecord>()
@@ -501,6 +502,7 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
         if (next === 'poll' && users === 0) next = null
       }
       flights.delete(root)
+      for (const notify of checked) notify(root)
     })()
     return fl.done
   }
@@ -557,7 +559,9 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
     refresh: () => { for (const get of roots) { const root = get(); if (root) void tick(root) } },
     tick: (root: string): Promise<void> => tick(root, 'change'),
     /** 有人在看日历:起定时重读(多处共用,最后一个释放时停;释放函数只生效一次)。currentRoot = 此刻打开的库。 */
-    acquire(currentRoot: () => string | null): () => void {
+    acquire(currentRoot: () => string | null, onChecked?: () => void): () => void {
+      const notify = (root: string) => { if (root === currentRoot()) onChecked?.() }
+      if (onChecked) checked.add(notify)
       roots.add(currentRoot)
       if (++users === 1) stop = start()
       else { const r = currentRoot(); if (r) void tick(r, 'poll') }
@@ -565,10 +569,14 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
       return () => {
         if (released) return
         released = true
+        checked.delete(notify)
         roots.delete(currentRoot)
         if (--users === 0) { stop?.(); stop = null }
       }
     },
+    // A missing settings document is a confirmed result even when there was nothing to merge or publish.
+    sourceKnown: (root: string): boolean => keys.get(root)?.kind === 'local' ||
+      (keys.get(root)?.kind === 'sync' && (!!live.get(root)?.shared || live.get(root)?.read === 'missing')),
     /** 这个库此刻的内存是不是由共享那份投出来的:是的话本机镜像只写不读(别的窗口写的镜像不拿来盖它)。 */
     isShared: (root: string): boolean => !!live.get(root)?.shared,
     projectMirror,

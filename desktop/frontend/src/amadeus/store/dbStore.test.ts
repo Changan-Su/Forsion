@@ -50,6 +50,21 @@ describe('dbStore 写回', () => {
     await useDbStore.getState().reload('T.db', 'T.db')
   })
 
+  it('rejects new edits between the startup flush and publication of the next vault', async () => {
+    const { usePageStore } = await import('./pageStore')
+    const edit = vi.fn((d: DbFile) => d)
+    usePageStore.setState({ onlineVaultOpening: new Promise<void>(() => {}) })
+    try {
+      await useDbStore.getState().flushAll(true)
+      expect(() => useDbStore.getState().mutate('T.db', edit)).toThrow('vault-scope-changed')
+      expect(edit).not.toHaveBeenCalled()
+      expect(writeDatabaseCas).not.toHaveBeenCalled()
+    } finally { usePageStore.setState({ onlineVaultOpening: undefined }) }
+    useDbStore.getState().mutate('T.db', edit)
+    await useDbStore.getState().flushAll(true)
+    expect(edit).toHaveBeenCalledOnce()
+  })
+
   it('无冲突:CAS 写通过,票据前进', async () => {
     useDbStore.getState().mutate('T.db', (d) => ({ ...d, rows: [...d.rows, row('r2', '乙')] }))
     await useDbStore.getState().flushAll()

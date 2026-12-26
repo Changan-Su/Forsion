@@ -7,6 +7,7 @@ import { linkTarget } from '@amadeus-shared/links'
 import { isHostPath, mediaLabel, parseBlockSubpath, parseLineSubpath, parseMediaLinkInner, parsePdfLinkInner, splitLinkInner, webCiteKey, withTextFragment, type LineLoc, type MediaLoc } from '@amadeus-shared/pdfLink'
 import { resolveFileName, resolveVaultPath } from '@amadeus/lib/vaultFiles'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
+import { vaultFilesPending } from '../amadeus/store/vaultKind'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { registerMessages, useI18n } from '../i18n'
 import { splitWiki, wikiLabel } from './wikiChat'
@@ -53,6 +54,7 @@ function NoteWikiLink({ inner: raw }: { inner: string }) {
   const inner = canonical ? raw.replace(target, () => canonical) : raw
   const remotePath = refs && !refs.source.local && isHostPath(target)
   const { t } = useI18n()
+  const waitingForVault = usePageStore(vaultFilesPending)
   const pages = usePageStore((s) => s.pages)
   const files = usePageStore((s) => s.files)
   const root = citationRoot(usePageStore((s) => s.vaultRoot), target, refs)
@@ -220,6 +222,7 @@ function NoteWikiLink({ inner: raw }: { inner: string }) {
       </a>
     )
   }
+  if (!path && waitingForVault) return <span className="wikilink" aria-busy="true" title={t('common.loading')}>{label}</span>
   if (!path) return <span className="wikilink wikilink-unresolved">{label}</span>
   // 无别名的标题引用(read_file 教的 `[[dir/笔记.md#标题]]`)别把整条路径怼进正文:显示「笔记 › 标题」。
   const noteText = !inner.includes('|') && (heading || blockId)

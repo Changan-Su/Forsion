@@ -28,7 +28,7 @@ import { getTransientTarget, hostTargetFor } from './wsFileNav'
 import { registerOpenMdEditor, trackWrite } from './openMdEditors'
 import { useApp } from '../stores/appStore'
 import { usePageStore } from '@amadeus/store/pageStore'
-import { claimsFileType, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { claimsFileType, externalInventoryComplete, externalPluginsLoaded, onPluginSetupSettled, pluginSetupSettled, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { openNote } from '../amadeusNav'
 import { newTabOf } from './itemSelect'
 import type { CtxItem } from '../components/RightPanel'
@@ -252,6 +252,17 @@ const MdFileEditor: React.FC<{ path: string; text: string; mtimeMs?: number; vie
   )
 }
 
+// A compound Markdown extension can be claimed in async setup, after discovery has returned.
+function watchFileTypes(notify: () => void) {
+  const store = usePluginStore.subscribe(notify)
+  const settled = onPluginSetupSettled(notify)
+  void import('../amadeusPlugins').then(m => m.whenAmadeusPluginsReady()).then(notify, notify)
+  return () => { store(); settled() }
+}
+const noFileTypes = () => () => {}
+const fileTypesReady = () => externalPluginsLoaded() && externalInventoryComplete() &&
+  usePluginStore.getState().activeIds.every(pluginSetupSettled)
+
 export function WsFileView(props: ViewProps) {
   const { t } = useI18n()
   const account = React.useSyncExternalStore(onAccountStorageChanged, accountStorageId)
@@ -453,7 +464,9 @@ function WsFileContent({ leaf }: ViewProps) {
   // fileTypes 响应晚注册(插件异步装载期不误放行);已禁用插件的文件回归普通 md,与全 app 判定口径一致。
   const fileTypes = usePluginStore((s) => s.fileTypes)
   // 用 claimsFileType 不用 findFileType:后者对库外路径只放行有只读桥的后缀,库外 `.x.md` 插件文件会被当成普通笔记可编辑
-  const specialMd = !!path && (/\.(excalidraw|mindmap)\.md$/i.test(path) || claimsFileType(fileTypes, path))
+  const compound = !!window.amadeusLocal && !!path && /\.[^./\\]+\.md$/i.test(path)
+  const known = React.useSyncExternalStore(compound ? watchFileTypes : noFileTypes, () => !compound || fileTypesReady())
+  const specialMd = !!path && (!known || /\.(excalidraw|mindmap)\.md$/i.test(path) || claimsFileType(fileTypes, path))
   const mdEditable = kind === 'markdown' && !!path && !!window.tangu?.writeHostFile && !specialMd
 
   // 文件在当前打开的 Amadeus vault 里 → 原生 view 优先:「在 Amadeus 中打开」交给 openNote 门面
@@ -466,7 +479,7 @@ function WsFileContent({ leaf }: ViewProps) {
     const q = norm(path)
     return q.startsWith(r + '/') ? q.slice(r.length + 1) : null
   }, [path, vaultRoot])
-  const amadeusOpen = vaultRel && /\.md$/i.test(vaultRel) ? (e: React.MouseEvent) => void openNote(vaultRel, newTabOf(e)) : undefined
+  const amadeusOpen = known && vaultRel && /\.md$/i.test(vaultRel) ? (e: React.MouseEvent) => void openNote(vaultRel, newTabOf(e)) : undefined
 
   let body: React.ReactNode
   if (!target) body = (

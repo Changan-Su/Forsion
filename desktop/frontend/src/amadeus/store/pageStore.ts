@@ -257,6 +257,12 @@ export type Status = 'idle' | 'loading' | 'ready' | 'saving'
 // 单源在 blocks/registry(2026-08-18 加 'body-enter' 档时两份撞车,这里改成转发别再分叉)。
 export type { FocusPlace }
 
+interface StartupFallback {
+  read(): Promise<VaultInfo | null>
+  current(): boolean
+  published(): void
+}
+
 interface PageState {
   vaultRoot: string | null
   onlineVault: OnlineVaultRef | null
@@ -315,7 +321,7 @@ interface PageState {
   mountVault(info: VaultInfo, side: 'local' | 'cloud', onlineVault?: OnlineVaultRef | null): Promise<void>
   openVault(): Promise<void>
   /** keepOpenNote:有面板已经开着笔记就不再跳到 lastPage —— 断网冷启动后的重开用(这时用户可能早就在看别的笔记了)。 */
-  restoreVault(opts?: { keepOpenNote?: boolean; attachOnly?: boolean }): Promise<void>
+  restoreVault(opts?: { keepOpenNote?: boolean; attachOnly?: boolean }, startup?: StartupFallback): Promise<void>
   /** 本地侧换到清单里的另一个库 / 新建一个库并打开;失败抛给调用方(菜单弹提示),当前库原样不动。 */
   switchLocalVault(root: string): Promise<void>
   createLocalVault(name: string): Promise<void>
@@ -800,20 +806,22 @@ function makePageStore(opts: PageStoreOptions = {}) {
       await switchFlushedVault(() => amadeus.createVault!(name), 'local')
     },
 
-    async restoreVault(opts) {
+    async restoreVault(opts, startup) {
+      if (!startup && get().onlineVaultOpening) return get().onlineVaultOpening
       // 代次:断网重开的这一趟可能挂很久(请求 30 秒超时),期间用户切到本地库 / 换了账号 / 别处又开了库 ——
       // 迟到的结果整份作废,不进店、不 loadPage(经桥代理会落到**现在**那座桥上,本地桥读不到就建空文件,Codex 评审 P1)。
       const gen = ++restoreGen
       const rootAtStart = get().vaultRoot
       const kindAtStart = vaultKindOf(get())
-      const stale = (): boolean => gen !== restoreGen || get().vaultRoot !== rootAtStart || vaultKindOf(get()) !== kindAtStart
+      const stale = (): boolean => startup?.current() === false || gen !== restoreGen || get().vaultRoot !== rootAtStart || vaultKindOf(get()) !== kindAtStart
       set({ vaultLoading: true })
       try {
-        const info = await amadeus.restoreVault(opts?.attachOnly)
+        const info = await (startup ? startup.read() : amadeus.restoreVault(opts?.attachOnly))
         if (stale()) return
         set({ vaultRestoreFailed: false, vaultRestoreError: null })
         if (!info) return
         set({ vaultRoot: info.root, pages: info.pages, folders: info.folders ?? [], files: [], filesPendingFor: info.root, error: null })
+        startup?.published()
         loadFiles(info.root)
         fetchIcons(info.root)
         if (opts?.attachOnly) {

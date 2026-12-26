@@ -92,6 +92,33 @@ describe('native package contribution boundary', () => {
     }
   })
 
+  it('blocks calendar editors, dashboard cards and chat cards until vault identity is known', () => {
+    state.profile.nativeFeatures = ['amadeus', 'calendar']
+    const page = pageStoreFor(MAIN_SCOPE)
+    const snapshot = vi.spyOn(page, 'getInitialState').mockImplementation(page.getState)
+    const props = { leaf: { loc: 'main' }, params: {} } as ViewProps
+    page.setState({ onlineVaultOpening: new Promise<void>(() => {}) })
+    try {
+      register()
+      for (const type of ['todo-list', 'calendar', 'calendar-side', 'calendar-config']) {
+        const view = state.views.get(type) as ViewDefinition
+        expect(renderToStaticMarkup(view.factory(props))).toBe('list')
+        if (type === 'calendar' || type === 'todo-list') {
+          expect(renderToStaticMarkup(view.dashboard!.factory!(props, { size: 'lg' }))).toBe('list')
+          expect(renderToStaticMarkup(view.intelligent!.render())).toBe('list')
+        }
+      }
+      page.setState({ onlineVaultOpening: undefined, vaultRestoreFailed: true })
+      const view = state.views.get('todo-list') as ViewDefinition
+      expect(renderToStaticMarkup(view.intelligent!.render())).toBe('list')
+      page.setState({ vaultRestoreFailed: false })
+      expect(renderToStaticMarkup(view.intelligent!.render())).toBe('')
+    } finally {
+      page.setState({ onlineVaultOpening: undefined, vaultRestoreFailed: false })
+      snapshot.mockRestore()
+    }
+  })
+
   it('does not activate any business view from a full product profile or a plugin-data bridge alone', () => {
     register()
     expect([...state.views.keys()]).toEqual([])

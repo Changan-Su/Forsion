@@ -3,18 +3,19 @@ import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { returnToHome } from './homeSelection'
-import { HomeChoice, HomePanel, HomeWorkspace, MuseDashboard, selectMuseHome } from './HomeWorkspace'
+import { HomeChoice, HomePanel, HomeStatus, HomeWorkspace, MuseDashboard, selectMuseHome } from './HomeWorkspace'
 import { homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
 import { boardEvent } from './HomeMaintenance'
 import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { disposePageStoreScope } from '@amadeus/store/pageStore'
 import { useHomeAccount } from './homeAccount'
-import { useHomePlace } from './homeDestination'
+import { useHomePlace, useSelection } from './homeDestination'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const state = vi.hoisted(() => ({ base: vi.fn(), update: vi.fn(), toast: vi.fn(), open: vi.fn(), sidebar: vi.fn(), history: vi.fn(), claimed:false, list:vi.fn(), read:vi.fn(), root: 'first', account: 'person', connState: 'idle', detached: false, save: vi.fn(), muse: false, file: false, unknown: false, asked: false, stores: [] as FakeStore[], briefs: undefined as undefined | (() => Promise<boolean>), options: undefined as unknown }))
 type FakeStore = { id: string; sink?: (...args: unknown[]) => unknown; setState: ReturnType<typeof vi.fn>; pending: boolean; failure: boolean; getState: () => { hasPendingSave: () => boolean; save: () => Promise<void>; flushSave: (strict?: boolean) => Promise<void> } }
 let onlineVaultOpening: Promise<void> | undefined
+let vaultRestoreFailed = false
 vi.mock('@lcl/engine', () => ({ Skeleton: () => <i data-skeleton />, getView: (type: string) => type === 'home-brief' && state.briefs ? {} : undefined, label: String, useWorkspace: { getState: () => ({ openView: state.open, ...state.sidebar() }) }, useNativeChromeSpaces: () => false, useNativeChromeExtras: () => {} }))
 vi.mock('@lcl/engine/uiMode', () => ({ get IS_VIEW_WINDOW() { return state.detached } }))
 vi.mock('../stores/homeCatalog', () => ({ useHomeAgentAvatars: () => ({}) }))
@@ -30,8 +31,8 @@ vi.mock('../stores/appStore', () => {
   return { useApp: Object.assign((select: (s: unknown) => unknown) => select(getState()), { getState }) }
 })
 vi.mock('@amadeus/store/pageStore', () => ({
-  usePageStore: Object.assign((select: (s: unknown) => unknown) => select({ vaultRoot: state.root, files: [], onlineVaultOpening }),
-    { getState: () => ({ vaultRoot: state.root }) }),
+  usePageStore: Object.assign((select: (s: unknown) => unknown) => select({ vaultRoot: state.root, files: [], onlineVaultOpening, vaultRestoreFailed }),
+    { getState: () => ({ vaultRoot: state.root, onlineVaultOpening, vaultRestoreFailed }) }),
   // Same contract as the real store: an edit queues a save (pending), flushSave runs it through the sink,
   // a failed save is remembered and only a strict flush rethrows it; dispose flushes before letting go.
   pageStoreFor: (id: string, opts?: { sink?: (...args: unknown[]) => unknown }) => {
@@ -65,6 +66,27 @@ vi.mock('../services/backendService', () => ({
   readHomeDashboard: async () => state.read() ?? ({ text: 'private content', version: 'v' }),
 }))
 
+it('applies the Muse selection only to the restored scope', async () => {
+  const previous = useSelection.getState()
+  let finish!: () => void
+  onlineVaultOpening = new Promise(resolve => { finish = resolve })
+  try {
+    const selection = selectMuseHome()
+    expect(useSelection.getState()).toBe(previous)
+    const root = state.root = 'cloud://work'
+    onlineVaultOpening = undefined
+    finish()
+    await selection
+    expect(useSelection.getState()).toMatchObject({
+      scope: JSON.stringify([state.account, vaultScopeKey({ vaultRoot: root })]), value: { owner: 'muse' },
+    })
+  } finally {
+    state.root = 'first'
+    onlineVaultOpening = undefined
+    useSelection.setState(previous, true)
+  }
+})
+
 it('does not seed a home or offer a write destination while the online vault is unknown', async () => {
   Object.assign(state, { root: null, connState: 'ok' })
   onlineVaultOpening = new Promise(() => {})
@@ -72,24 +94,30 @@ it('does not seed a home or offer a write destination while the online vault is 
   const el = document.createElement('div')
   const main = createRoot(el)
   const Place = () => <span data-place={useHomePlace().kind}/>
-  const render = () => act(async () => main.render(<><HomeWorkspace account={state.account}/><HomePanel/><HomeChoice commitRef={{ current: null }}/><Place/></>))
+  const render = () => act(async () => main.render(<><HomeWorkspace account={state.account}/><HomePanel/><HomeStatus/><HomeChoice commitRef={{ current: null }}/><Place/></>))
   state.save.mockClear()
   localStorage.setItem(key('cloud://notes'), JSON.stringify({ owner: 'human', name: 'Work.dashboard.md' }))
   try {
     await render()
     expect(el.querySelectorAll('[data-skeleton]')).toHaveLength(2)
-    expect(el.textContent).toContain('guide.homeWaiting')
+    expect(el.querySelector('strong')?.textContent).toBe('guide.homeWaiting')
+    onlineVaultOpening = undefined
+    vaultRestoreFailed = true
+    await render()
+    expect(el.querySelector('strong')?.textContent).toBe('guide.homeWaiting')
+    expect(el.querySelector('[data-ob-home]')).toBeNull()
     expect(el.querySelector('[data-place="pending"]')).not.toBeNull()
     expect(localStorage.getItem(key(null))).toBeNull()
     expect(state.save).not.toHaveBeenCalled()
     state.root = 'cloud://notes'
-    onlineVaultOpening = undefined
+    vaultRestoreFailed = false
     await render()
     expect(el.textContent).toContain('Work.dashboard.md')
     expect(state.save).not.toHaveBeenCalled()
   } finally {
     await act(async () => main.unmount())
     onlineVaultOpening = undefined
+    vaultRestoreFailed = false
     localStorage.removeItem(key(null))
     localStorage.removeItem(key('cloud://notes'))
     localStorage.removeItem('forsion.home.starter.' + JSON.stringify(state.account))

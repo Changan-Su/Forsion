@@ -505,6 +505,13 @@ export const calendarSettingsSync: CalendarSettingsSync = createCalendarSettings
   },
 })
 
+// A newly activated account can have an empty placeholder until its shared settings arrive.
+export function calendarDefaultKnown(vault: string): boolean {
+  const slot = storageKey(vault)
+  return scopes.has(vault) && !loadFailed.has(slot) &&
+    (rootsAtStart.has(slot) || calendarSettingsSync.sourceKnown(vault))
+}
+
 const SCOPE_WAIT_MS = 10_000
 
 /** Submit against a settled account and vault, without waiting for the settings

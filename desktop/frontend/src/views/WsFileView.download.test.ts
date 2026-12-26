@@ -12,11 +12,25 @@ import type { PreviewTarget } from '../components/WorkspaceFilePreview'
 let target: PreviewTarget | undefined
 vi.mock('./wsFileNav', () => ({ getTransientTarget: () => target, hostTargetFor: () => target, pendingWrites: new Map() }))
 // 与本测无关的重模块(编辑器 / 笔记库 / 插件)换成桩:只测正文区的失败态
-vi.mock('../amadeus/blocks/markdown/MarkdownBlock', () => ({ PlainMarkdownEditor: () => null }))
+vi.mock('../amadeus/blocks/markdown/MarkdownBlock', () => ({ PlainMarkdownEditor: () => React.createElement('div', { 'data-editor': true }) }))
 vi.mock('../stores/appStore', () => ({ useApp: { getState: () => ({ toast: () => {}, tr: (k: string) => k }) } }))
 vi.mock('./chat2/FilesPanel', () => ({ bumpDir: () => {} }))
 vi.mock('@amadeus/store/pageStore', () => ({ usePageStore: (sel: (s: { vaultRoot: null }) => unknown) => sel({ vaultRoot: null }) }))
-vi.mock('@amadeus/plugins/pluginStore', () => ({ usePluginStore: (sel: (s: { fileTypes: [] }) => unknown) => sel({ fileTypes: [] }), findFileType: () => null, claimsFileType: () => false }))
+let inventory = false, complete = false, settled = false, claimed = false
+let refresh: () => void
+vi.mock('../amadeusPlugins', () => ({ whenAmadeusPluginsReady: async () => {} }))
+vi.mock('@amadeus/plugins/pluginStore', () => ({
+  usePluginStore: Object.assign((sel: (s: { fileTypes: [] }) => unknown) => sel({ fileTypes: [] }), {
+    subscribe: (fn: typeof refresh) => { refresh = fn; return () => {} },
+    getState: () => ({ activeIds: ['notes'] }),
+  }),
+  externalPluginsLoaded: () => inventory, externalInventoryComplete: () => complete,
+  pluginSetupSettled: () => settled, onPluginSetupSettled: (fn: typeof refresh) => { refresh = fn; return () => {} },
+  findFileType: () => null, claimsFileType: () => claimed,
+}))
+vi.mock('../components/WorkspaceFilePreview', async original => ({
+  ...await original<object>(), cm: () => React.createElement('div', { 'data-source': true }),
+}))
 vi.mock('../amadeusNav', () => ({ openNote: () => {} }))
 vi.mock('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url', () => ({ default: '' }))
 
@@ -38,7 +52,30 @@ beforeEach(() => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); target = undefined; delete (window as any).tangu })
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); target = undefined; delete (window as any).tangu; vi.unstubAllGlobals() })
+
+it.each([true, false])('keeps compound Markdown read-only through discovery and async setup (claimed %s)', async (claim) => {
+  inventory = complete = settled = claimed = false
+  const writeHostFile = vi.fn()
+  vi.stubGlobal('amadeusLocal', {})
+  vi.stubGlobal('tangu', { writeHostFile })
+  target = { name: 'Work.map.md', load: async () => ({ bytes: new TextEncoder().encode('Notes'), size: 5, mimeType: 'text/markdown' }) }
+  await render({ path: '/Notes/Work.map.md' })
+  const readOnly = () => {
+    expect(host.querySelector('[data-source]')).toBeTruthy()
+    expect(host.querySelector('[data-editor]')).toBeNull()
+  }
+  readOnly()
+  await act(async () => { inventory = true; refresh() })
+  readOnly()
+  await act(async () => { complete = true; refresh() })
+  readOnly()
+  await act(async () => { claimed = claim; settled = true; refresh() })
+  if (claim) readOnly()
+  else expect(host.querySelector('[data-editor]')).toBeTruthy()
+  await act(async () => root.render(null))
+  expect(writeHostFile).not.toHaveBeenCalled()
+})
 
 describe('WsFileView × 瞬态 target 的失败态仍给下载位', () => {
   it('预览超限(tooLarge):正文区有「下载」,点它调 target.download', async () => {

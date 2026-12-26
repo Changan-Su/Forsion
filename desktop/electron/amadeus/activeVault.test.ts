@@ -10,7 +10,7 @@
  * - online-opened(U3a):只认主窗当前文档的报告,换文档 / 渲染进程没了 / 换号作废;插件数据按这份报告判在线,不看盘。
  */
 import { EventEmitter } from 'node:events'
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
@@ -383,11 +383,11 @@ describe('CloudHost.openLibrary / canOpenOnline', () => {
     expect(typeof payload.requestId).toBe('string')
     const id = payload.requestId as string
     let done = false
-    void opening.then(() => { done = true })
-    await t.set(refOf('A', { libraryId: 'lib-2' }), t.state.main, {}, id) // 别的库不算
-    await t.set(refOf('A'), fakeContents(5), {}, id) // 不是主窗发的不算
-    await t.set(refOf('A')) // 不带 requestId 的普通切换不算
-    await t.set(refOf('A'), t.state.main, {}, 'some-other-request') // 别的请求不算
+    void opening.then(() => { done = true }, () => { done = true })
+    await expect(t.set(refOf('A', { libraryId: 'lib-2' }), t.state.main, {}, id)).rejects.toThrow('vault-scope-changed')
+    await expect(t.set(refOf('A'), fakeContents(5), {}, id)).rejects.toThrow('vault-scope-changed')
+    await expect(t.set(refOf('A'), t.state.main, {}, 'some-other-request')).rejects.toThrow('vault-scope-changed')
+    expect((await t.get()).ref).toBeNull()
     await new Promise((r) => setTimeout(r, 10))
     expect(done).toBe(false)
     await t.set(refOf('A'), t.state.main, {}, id)
@@ -395,11 +395,68 @@ describe('CloudHost.openLibrary / canOpenOnline', () => {
     expect((await readCfg()).activeVault).toEqual(refOf('A'))
   })
 
+  it('only commits the latest of two pending online opens', async () => {
+    const t = await setup()
+    t.capable()
+    const first = t.host.openLibrary(refOf('A'))
+    const next = refOf('A', { libraryId: 'work' })
+    const second = t.host.openLibrary(next)
+    await Promise.all([
+      expect(first).rejects.toThrow('switch_failed'),
+      expect(t.set(refOf('A'), t.state.main, {}, t.reqId())).rejects.toThrow('vault-scope-changed'),
+    ])
+    await t.set(next, t.state.main, {}, t.reqId(1))
+    await second
+    expect((await readCfg()).activeVault).toEqual(next)
+  })
+
+  it('keeps a newer local selection when a queued online request reaches the write queue', async () => {
+    const t = await setup()
+    t.capable()
+    await t.set(refOf('A'))
+    const next = refOf('A', { libraryId: 'work', name: 'Work' })
+    const opening = t.host.openLibrary(next)
+    const local = t.set(null, fakeContents(5))
+    const late = t.set(next, t.state.main, {}, t.reqId())
+    await Promise.all([
+      local,
+      expect(late).rejects.toThrow('vault-scope-changed'),
+      expect(opening).rejects.toThrow('switch_failed'),
+    ])
+    expect((await readCfg()).activeVault).toBeUndefined()
+    expect(t.broadcasts.at(-1)?.payload).toEqual({ ref: null })
+  })
+
+  it('does not publish a selection if its request expires while the temporary file is being written', async () => {
+    const t = await setup({ timeoutMs: 100 })
+    t.capable()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const write = fs.writeFile.bind(fs)
+    const spy = vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (...args) => {
+      await write(...args)
+      vi.advanceTimersByTime(100)
+    })
+    try {
+      const opening = t.host.openLibrary(refOf('A'))
+      await Promise.all([
+        expect(opening).rejects.toThrow('switch_timeout'),
+        expect(t.set(refOf('A'), t.state.main, {}, t.reqId())).rejects.toThrow('vault-scope-changed'),
+      ])
+      expect((await t.get()).ref).toBeNull()
+      expect(t.broadcasts).toEqual([])
+    } finally {
+      spy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('times out with switch_timeout when the renderer never sets', async () => {
     const t = await setup({ timeoutMs: 30 })
     t.capable()
     await expect(t.host.openLibrary(refOf('A'))).rejects.toThrow('switch_timeout')
-    await expect(t.set(refOf('A'))).resolves.toBeUndefined() // 晚到的 set 照常写,不炸
+    await expect(t.set(refOf('A'), t.state.main, {}, t.reqId())).rejects.toThrow('vault-scope-changed')
+    expect((await t.get()).ref).toBeNull()
+    await expect(t.set(refOf('A'))).resolves.toBeUndefined()
   })
 
   it('fixed codes: no_main_window, renderer_unsupported, account_changed, invalid_ref — and nothing is sent', async () => {
@@ -444,15 +501,11 @@ describe('CloudHost.openLibrary / canOpenOnline', () => {
     expect(Date.now() - started).toBeLessThan(2_000)
   })
 
-  it('an account switch while the file is being written: no broadcast of the old account’s ref, and the open fails with account_changed', async () => {
-    const t = await setup({ timeoutMs: 5_000 })
+  it('does not broadcast a previous account’s selection if the account changes just after publication', async () => {
+    const t = await setup({ timeoutMs: 5_000, accountId: () => CLOUD + (existsSync(cfgFile()) ? '::B' : '::A') })
     t.capable()
     const opening = t.host.openLibrary(refOf('A'))
-    const realRename = fs.rename.bind(fs)
-    const spy = vi.spyOn(fs, 'rename').mockImplementationOnce(async (a, b) => { login('B'); return realRename(a, b) })
-    try {
-      await expect(t.set(refOf('A'), t.state.main, {}, t.reqId())).rejects.toThrow('account_changed')
-    } finally { spy.mockRestore() }
+    await expect(t.set(refOf('A'), t.state.main, {}, t.reqId())).rejects.toThrow('account_changed')
     await expect(opening).rejects.toThrow('account_changed')
     expect(t.broadcasts).toEqual([])
     expect(await t.get()).toEqual({ ref: null, fallback: { reason: 'account', name: 'Notes' } }) // 盘上那条留着,按账号回 fallback
@@ -530,7 +583,7 @@ describe('CloudHost.openLibrary / canOpenOnline', () => {
     void second.then(() => { done = true }, () => { done = true })
     // 旧文档的迟到 set:旧帧 / 旧 requestId,都不算
     await expect(t.set(refOf('A'), t.state.main, { senderFrame: oldFrame }, firstId)).rejects.toThrow('forbidden')
-    await t.set(refOf('A'), t.state.main, {}, firstId)
+    await expect(t.set(refOf('A'), t.state.main, {}, firstId)).rejects.toThrow('vault-scope-changed')
     t.result({ requestId: t.reqId(1), ok: false }, t.state.main, { senderFrame: oldFrame }) // 旧帧的失败回报也不算
     await new Promise((r) => setTimeout(r, 10))
     expect(done).toBe(false)

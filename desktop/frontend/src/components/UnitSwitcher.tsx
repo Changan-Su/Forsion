@@ -21,7 +21,7 @@ import { vaultRouteSide } from '@amadeus/store/vaultKind'
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
-import { Check, ChevronDown, Cloud, Globe, Laptop, Monitor, MonitorSmartphone, Smartphone, TreePalm, Users, X } from 'lucide-react'
+import { Check, ChevronDown, Cloud, Globe, Laptop, LoaderCircle, Monitor, MonitorSmartphone, Smartphone, TreePalm, Users, X } from 'lucide-react'
 import { SmilePlus, ArrowUpRight } from 'lucide-react'
 import { useApp } from '../stores/appStore'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -612,9 +612,16 @@ export function runUnitRoute(r: UnitRoute): void {
   if (r.kind === 'this-computer') { remote.hide(); return }
   if (r.kind === 'side') {
     remote.hide() // 从设备页切回本机(target 保留 = webview 保活,再切回去免重载)
-    if (r.side === 'cloud' || ((window.amadeusSync || window.amadeusLocal) && vaultRouteSide(usePageStore.getState()) !== r.side)) {
-      void usePageStore.getState().switchVaultSide(r.side).catch((e) => sayUnit(String((e as Error)?.message || e)))
+    const switchSide = () => {
+      if (seq !== routeSeq) return
+      const page = usePageStore.getState()
+      if (r.side === 'cloud' || ((window.amadeusSync || window.amadeusLocal) && vaultRouteSide(page) !== r.side)) {
+        void page.switchVaultSide(r.side).catch((e) => sayUnit(String((e as Error)?.message || e)))
+      }
     }
+    const opening = usePageStore.getState().onlineVaultOpening
+    if (opening) void opening.then(switchSide)
+    else switchSide()
     return
   }
   if (r.kind === 'addr') {
@@ -673,7 +680,7 @@ export function runUnitRoutePayload(payload: string): void {
  *  10-17 用户定:原弹出菜单会被 Ribbon 收回连带关掉,整页搬进设置。 */
 export function UnitSwitcher({ expanded }: { expanded: boolean }): React.ReactElement {
   const { t } = useI18n()
-  const side = usePageStore(vaultRouteSide)
+  const side = usePageStore(s => s.onlineVaultOpening ? null : vaultRouteSide(s))
   useWatchMirrorRetirement()
   const initSide = usePageStore((s) => s.initVaultSide)
   // 原 VaultSideSwitch 桌面分支负责的 vaultSide 初始化,随胶囊迁到这里。
@@ -687,9 +694,11 @@ export function UnitSwitcher({ expanded }: { expanded: boolean }): React.ReactEl
       ? { name: remote.target.name, icon: deviceIcon(remote.target) }
       : retired
         ? { name: t('unit.thisComputer'), icon: <Laptop size={15} /> }
-        : side === 'cloud'
-          ? { name: t('unit.cloud'), icon: <Cloud size={15} /> }
-          : { name: t('unit.local'), icon: <Laptop size={15} /> }
+        : side === null
+          ? { name: t('common.loading'), icon: <LoaderCircle size={15} /> }
+          : side === 'cloud'
+            ? { name: t('unit.cloud'), icon: <Cloud size={15} /> }
+            : { name: t('unit.local'), icon: <Laptop size={15} /> }
 
   return (
     <button
@@ -708,7 +717,7 @@ export function UnitSettings(): React.ReactElement {
   const { t } = useI18n()
   const hostEnabled = useApp((s) => !!s.desktopConfig?.unitHostEnabled)
   const cloudUrl = useApp((s) => s.desktopConfig?.cloudUrl)
-  const side = usePageStore(vaultRouteSide)
+  const side = usePageStore(s => s.onlineVaultOpening ? null : vaultRouteSide(s))
   useWatchMirrorRetirement()
   const initSide = usePageStore((s) => s.initVaultSide)
   const retired = useMirrorRetirement((s) => s.done === true)
@@ -842,7 +851,7 @@ export function UnitSettings(): React.ReactElement {
   // 本机:互联开着认 unitId;关着时 unitId 为 null,退到 selfUnitId(这次运行里读到过配对才有,没有就不滤)
   const selfId = host?.unitId ?? host?.selfUnitId ?? null
   const selfName = units?.find((u) => u.id === selfId)?.name || syncDeviceName
-  const onThisComputer = retired || side !== 'cloud'
+  const onThisComputer = retired || side === 'local'
   const listed = units?.filter((u) => u.id !== selfId && u.kind !== 'phone') ?? []
   const isOffline = (u: UnitInfo): boolean => !u.online && !lanOk[u.id]
   const onlineUnits = listed.filter((u) => !isOffline(u))

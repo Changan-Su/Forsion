@@ -5,6 +5,8 @@
  *  ② 切根后旧编辑器状态作废(activePage/manifest/blocks 清空),之后不得再有任何 savePage。 */
 import { describe, it, expect, vi, afterEach } from 'vitest'
 
+import type { VaultInfo } from '@amadeus-shared/ipc'
+
 const calls: string[] = []
 const savePage = vi.fn(async (path: string) => {
   calls.push(`save:${path}`)
@@ -43,60 +45,169 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('pageStore.switchVaultSide 写入泄漏防线', () => {
-  it('shares startup with old and new panes, then rechecks the mounted side before switching', async () => {
-    const { usePageStore: store, pageStoreFor } = await freshStore()
-    const before = pageStoreFor('before')
-    let finish!: () => void
-    const onlineVaultOpening = new Promise<void>(resolve => { finish = resolve })
-    store.setState({ onlineVaultOpening, vaultLoading: true })
-    const after = pageStoreFor('after')
-    for (const pane of [before, after]) {
-      expect(pane.getState().onlineVaultOpening).toBe(onlineVaultOpening)
+async function desktopStartup() {
+  vi.resetModules()
+  const ref = { kind: 'online', account: 'a'.repeat(64), vaultId: 'work', libraryId: 'work', prefix: 'Amadeus/', name: 'Work' }
+  let changed!: (data: { ref: null }) => void
+  let notify!: () => void
+  const local = {
+    activeVaultGet: async () => ({ ref, selectionVersion: 1 }),
+    onlineOpened: async () => {}, activeVaultSet: vi.fn(), onOpenOnline: () => () => {},
+    onActiveVaultChanged: (fn: typeof changed) => { changed = fn },
+    onStructureChange: (fn: typeof notify) => { notify = fn; return () => {} },
+    restoreVault: vi.fn(async (_attachOnly?: boolean): Promise<VaultInfo> => ({ root: '/Notes', pages: [], folders: [] })),
+    listVaults: async () => [{ root: '/Notes', current: true, exists: true }],
+    switchVault: vi.fn(async (root: string) => ({ root, pages: [], folders: [] })),
+    openVault: vi.fn(async () => null), createVault: vi.fn(async () => null),
+    listPages: vi.fn(async () => ['Work.md']), listFiles: vi.fn(async () => ['Work.txt']),
+    listMarks: vi.fn(async () => [{ path: 'Work.md' }]),
+    writeTextFile: vi.fn(),
+  }
+  let finish!: () => void
+  const tree = vi.fn(() => new Promise<VaultInfo>(resolve => {
+    finish = () => resolve({ root: 'cloud://work', pages: [], folders: [] })
+  }))
+  const cloud = { restoreVault: tree, activate: vi.fn(), listFiles: async () => ['Notes.txt'] }
+  vi.doMock('../../../../../web/src/amadeus/cloudBridge', () => ({ createCloudAmadeusBridge: () => cloud }))
+  vi.doMock('../../windowKind', () => ({ windowKind: () => 'main' }))
+  vi.doMock('../../stores/appStore', () => ({ useApp: { getState: () => ({ toast: vi.fn() }) } }))
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
+  const invoke = vi.fn(async (channel: string, ..._args: unknown[]) => {
+    if (channel === 'vaultsync:get') return { ok: true, value: { mode: 'full', onlineCapable: true } }
+    if (channel === 'vaultsync:libraries') return { ok: true, value: { list: { libraries: [{ id: 'notes', kind: 'default' }] } } }
+    if (channel === 'vaultsync:openOnline') return { ok: true }
+    return { status: 200, headers: {}, json: { libraries: [{ id: 'work', vaultId: 'work', prefix: ref.prefix }] }, accountGeneration: 'host.1' }
+  })
+  vi.stubGlobal('window', {
+    amadeusLocal: local, amadeusSync: { switchSide, get: async () => ({ side: 'local' }) },
+    tangu: { cloudInvoke: invoke, onCloudVaultEvent: () => () => {} }, addEventListener() {}, removeEventListener() {},
+  })
+  await import('../bridgeShell')
+  const { usePageStore: store, pageStoreFor } = await import('./pageStore')
+  const before = pageStoreFor('before')
+  const { startDesktopOnlineVault } = await import('../desktopOnlineVault')
+  vi.stubGlobal('document', { body: { inert: false }, addEventListener() {}, removeEventListener() {} })
+  const ready = startDesktopOnlineVault()
+  await vi.waitFor(() => expect(tree).toHaveBeenCalledOnce())
+  return { before, after: pageStoreFor('after'), ready, store, ref, local, cloud, invoke,
+    selectLocal: () => changed({ ref: null }), notify: () => notify(), finish: () => finish() }
+}
+
+describe('desktop vault startup', () => {
+  afterEach(() => {
+    vi.doUnmock('../../../../../web/src/amadeus/cloudBridge')
+    vi.doUnmock('../../windowKind')
+    vi.doUnmock('../../stores/appStore')
+  })
+
+  it('loads reminders once on the resolved local vault without publishing an empty result', async () => {
+    const rt = await desktopStartup()
+    const { useMdMarkStore } = await import('./mdMarkStore')
+    const first = useMdMarkStore.getState().load()
+    const second = useMdMarkStore.getState().load()
+    await Promise.resolve()
+    expect(useMdMarkStore.getState().ready).toBe(false)
+    expect(rt.local.listMarks).not.toHaveBeenCalled()
+    rt.selectLocal()
+    rt.finish()
+    await Promise.all([rt.ready, first, second])
+    expect(rt.local.listMarks).toHaveBeenCalledOnce()
+    expect(useMdMarkStore.getState()).toMatchObject({ marks: [{ path: 'Work.md' }], ready: true })
+  })
+
+  it('shares the pending mount with both panes and switches from the real online identity to local', async () => {
+    const rt = await desktopStartup()
+    const opening = rt.store.getState().onlineVaultOpening
+    expect(opening).toBeInstanceOf(Promise)
+    for (const pane of [rt.before, rt.after]) {
+      expect(pane.getState().onlineVaultOpening).toBe(opening)
       expect(pane.getState().vaultLoading).toBe(true)
     }
-    const request = after.getState().switchVaultSide('cloud')
-    expect(switchSide).not.toHaveBeenCalled()
-    store.setState({ vaultRoot: 'cloud://notes', vaultSide: 'cloud', pages: ['Work.md'] })
-    store.setState({ onlineVaultOpening: undefined, vaultLoading: false })
-    finish()
-    await request
-    for (const pane of [before, after]) {
-      expect(pane.getState().onlineVaultOpening).toBeUndefined()
-      expect(pane.getState().vaultLoading).toBe(false)
-      expect(pane.getState().pages).toEqual(['Work.md'])
+    const mounts: unknown[] = []
+    const off = rt.store.subscribe((s, p) => { if (s.vaultRoot !== p.vaultRoot) mounts.push([s.vaultRoot, s.onlineVault]) })
+    const request = rt.after.getState().switchVaultSide('local')
+    expect(rt.local.switchVault).not.toHaveBeenCalled()
+    rt.finish()
+    await Promise.all([rt.ready, request])
+    off()
+    expect(mounts).toEqual([['cloud://work', rt.ref], ['/Notes', null]])
+    expect(rt.local.switchVault).toHaveBeenCalledExactlyOnceWith('/Notes')
+    for (const pane of [rt.before, rt.after]) {
+      expect(pane.getState()).toMatchObject({ vaultRoot: '/Notes', onlineVaultOpening: undefined, vaultLoading: false })
     }
-    expect(switchSide).not.toHaveBeenCalled()
-    expect(savePage).not.toHaveBeenCalled()
-    before.setState({ vaultLoading: true, pages: [] })
-    expect(after.getState().vaultLoading).toBe(false)
+    rt.before.setState({ vaultLoading: true })
+    expect(rt.after.getState().vaultLoading).toBe(false)
   })
 
-  it('waits for a local fallback before opening or creating a vault and skips a redundant switch', async () => {
-    const { usePageStore: store } = await freshStore()
-    const open = vi.fn(async () => null)
-    const create = vi.fn(async () => null)
-    const select = vi.fn(async () => null)
-    const get = vi.fn(async () => ({ side: 'local' }))
-    Object.assign(window.amadeus!, { openVault: open, createVault: create, switchVault: select })
-    Object.assign(window.amadeusSync!, { get })
-    let finish!: () => void
-    store.setState({ onlineVaultOpening: new Promise<void>(resolve => { finish = resolve }) })
-    const s = store.getState()
-    const flush = vi.spyOn(s, 'flushSave')
+  it('waits to request the default online library even when another online library is mounting', async () => {
+    const rt = await desktopStartup()
+    const request = rt.store.getState().switchVaultSide('cloud')
+    await Promise.resolve()
+    expect(rt.invoke).not.toHaveBeenCalledWith('vaultsync:libraries', {})
+    rt.finish()
+    await Promise.all([rt.ready, request])
+    expect(rt.store.getState().onlineVault).toEqual(rt.ref)
+    expect(rt.invoke).toHaveBeenCalledWith('vaultsync:openOnline', { libraryId: 'notes' })
+    expect(rt.invoke.mock.calls.filter(([channel]) => channel === 'vaultsync:libraries')).toHaveLength(1)
+  })
+
+  it('keeps the parked bridge private through attach-only restore and ignores a superseded root', async () => {
+    const rt = await desktopStartup()
+    const event = vi.fn()
+    const off = window.amadeus!.onStructureChange!(event)
+    let attach!: () => void
+    rt.local.restoreVault.mockImplementationOnce(() => new Promise(resolve => {
+      attach = () => resolve({ root: '/Stale', pages: [], folders: [] })
+    }))
+    const mounts: string[] = []
+    const stop = rt.store.subscribe((s, p) => { if (s.vaultRoot && s.vaultRoot !== p.vaultRoot) mounts.push(s.vaultRoot) })
+    rt.selectLocal()
+    rt.finish()
+    await vi.waitFor(() => expect(rt.local.restoreVault).toHaveBeenCalledExactlyOnceWith(true))
+    rt.notify()
+    expect(event).not.toHaveBeenCalled()
+    expect(() => window.amadeus!.listPages()).toThrow('vault-scope-changed')
+    expect(() => window.amadeus!.writeTextFile('Notes.md', '')).toThrow('vault-scope-changed')
+    expect(rt.local.writeTextFile).not.toHaveBeenCalled()
+    rt.selectLocal()
+    attach()
+    await rt.ready
+    expect(mounts).toEqual(['/Notes'])
+    expect(rt.store.getState().files).toEqual(['Work.txt'])
+    expect(rt.cloud.activate).not.toHaveBeenCalled()
+    rt.notify()
+    expect(event).toHaveBeenCalledOnce()
+    stop()
+    off()
+  })
+
+  it('waits for the local fallback before opening, creating or reselecting its root', async () => {
+    const rt = await desktopStartup()
+    const s = rt.store.getState()
     const requests = [s.openVault(), s.createLocalVault('Work'), s.switchLocalVault('/Notes'), s.initVaultSide()]
-    const beforeFallback = [get.mock.calls.length, flush.mock.calls.length]
-    store.setState({ onlineVaultOpening: undefined, vaultRoot: '/Notes' })
-    finish()
-    await Promise.all(requests)
-    expect(beforeFallback).toEqual([0, 0])
-    expect(get).toHaveBeenCalledOnce()
-    expect(open).toHaveBeenCalledOnce()
-    expect(create).toHaveBeenCalledExactlyOnceWith('Work')
-    expect(select).not.toHaveBeenCalled()
-    expect(savePage).not.toHaveBeenCalled()
+    expect(rt.local.openVault).not.toHaveBeenCalled()
+    expect(rt.local.createVault).not.toHaveBeenCalled()
+    rt.selectLocal()
+    rt.finish()
+    await Promise.all([rt.ready, ...requests])
+    expect(rt.local.openVault).toHaveBeenCalledOnce()
+    expect(rt.local.createVault).toHaveBeenCalledExactlyOnceWith('Work')
+    expect(rt.local.switchVault).not.toHaveBeenCalled()
   })
 
+  it('keeps an unreadable local configuration unknown after the online open fails', async () => {
+    const rt = await desktopStartup()
+    rt.local.restoreVault.mockRejectedValue(new Error('amadeus-config-unreadable'))
+    window.amadeusLocal!.onlineOpened = vi.fn(async (ref) => { if (ref) throw Error('offline') })
+    rt.finish()
+    await rt.ready
+    expect(rt.store.getState()).toMatchObject({ vaultRoot: null, vaultRestoreFailed: true, vaultRestoreError: 'amadeus-config-unreadable' })
+    expect(rt.local.activeVaultSet).not.toHaveBeenCalled()
+    expect(rt.local.writeTextFile).not.toHaveBeenCalled()
+  })
+})
+
+describe('pageStore.switchVaultSide 写入泄漏防线', () => {
   it('a failed embedded database save cancels the root switch', async () => {
     const { usePageStore: store } = await freshStore()
     const { useDbStore } = await import('./dbStore')

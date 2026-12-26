@@ -752,6 +752,22 @@ export function amadeusLandingRoot(s: Pick<AppState, 'desktopMode' | 'defaultWsD
   return root && root !== (s.defaultWsDir || s.homeDir) ? root : null
 }
 
+// Only a new, implicit Work session in the notes sidebar depends on the opening vault.
+// A queued send must not follow a different account, device or project after the wait.
+function waitForAmadeusWorkspace(): Promise<boolean> | undefined {
+  const page = usePageStore.getState()
+  if (!page.onlineVaultOpening && !page.vaultRestoreFailed) return
+  const implicit = () => {
+    const s = store.get()
+    return !s.newChatWs && newSessionPreset(s.sessionMode, null, currentPlatform()) !== 'chat' &&
+      host.activeSpaceId() === 'amadeus' && focusRef().kind === 'home' && isHostCapable(s)
+  }
+  if (!implicit()) return
+  if (!page.onlineVaultOpening) return Promise.resolve(false)
+  const generation = host.authGen()
+  return page.onlineVaultOpening.then(() => generation === host.authGen() && implicit() && !!activeAmadeusRoot())
+}
+
 /** P1-K7a(K7 §3.6 / S6):建在「我的电脑」上的会话,手机本地的这些键一律不带 —— 手机的 Amadeus 根(extraRoots)、云端项目名、
  *  外部引擎、验证命令、轨道身份。引擎侧(C7 / C8)也会剥 / 拒,这里不依赖它;cwd 只可能是在那台上选的项目(调用方给的 path)。 */
 const REMOTE_DROP_INIT_KEYS = ['extraRoots', 'workspaceProject', 'engineId', 'engineModelId', 'verifyCommand', 'soloAgentSlug', 'teamSlug'] as const
@@ -3383,16 +3399,20 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const modes = await api.listPluginModes(homeTarget()).catch(() => [])
     if (seq === pluginModeRefreshSequence && generation === host.authGen()) set({ pluginModes: modes })
   },
-  newModeSession: (mode) => {
+  newModeSession: async (mode) => {
     const cur = get().sessions.find((x) => x.id === get().activeId)
     const path = cur?.project_path
+    const opening = !path && waitForAmadeusWorkspace()
+    if (opening && !await opening) return
     const ws: WorkspaceDescriptor = path
       ? { key: path, name: cur?.project_name || path.split('/').filter(Boolean).pop() || path, kind: 'local', path }
       : resolveNewSessionWorkspace(get(), currentPlatform())
     return get().createInWorkspace(ws, { here: true, mode })
   },
 
-  newSession: () => {
+  newSession: async () => {
+    const opening = waitForAmadeusWorkspace()
+    if (opening && !await opening) return
     // 「新建会话」(/new、侧栏按钮)没有显式工作区 → 与空态打字同一条模式规则(newSessionPreset,D5):
     // chat → 无根会话;work → 有 host FS 走默认工作区,没有(web/mobile)走默认云项目——与 send() 的落点一致
     // (defaultWorkspace() 在 web 上是 path 为空的 local 描述符,会建出既无项目也非无根的会话;creview 09-07 F4)。
@@ -3859,6 +3879,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // S2:焦点刚切到「我的电脑」时,它的家目录 / 默认工作区还在路上(/unit/config):等一下(≤3s),
       // 否则第一条消息会按「没有 host FS 路径」建出沙箱会话
       if (focusRef().kind === 'unit' && host.focusProfilePending()) await Promise.race([host.focusProfilePending(), delay(3000)])
+      const opening = waitForAmadeusWorkspace()
+      if (opening && !await opening) return false
       // S4:位置与下面的项目目录在同一段同步代码里定下(见 createInWorkspace),回来即绑定
       const loc = focusRef()
       const ws = resolveNewSessionWorkspace(get(), currentPlatform())

@@ -57,11 +57,14 @@ export const useMdMarkStore = create<State>((set, get) => ({
   ready: false,
   overlay: {},
   async load() {
+    const id = ++seq
+    const opening = usePageStore.getState().onlineVaultOpening
+    if (opening) await opening
+    if (id !== seq || usePageStore.getState().vaultRestoreFailed) return
     if (!amadeus?.listMarks) {
       set({ marks: [], ready: true }) // 宿主没有这条接缝(web/mobile 壳)→ 静默降级成「只有多维表待办」
       return
     }
-    const id = ++seq
     const vault = usePageStore.getState().vaultRoot
     try {
       // 先把编辑中的内容落盘,否则刚打的标记要等下一次自动保存才看得见。

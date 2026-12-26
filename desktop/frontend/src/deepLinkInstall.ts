@@ -104,6 +104,11 @@ export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?
       // ⚠️ 必须先确认笔记**真的存在**:pageStore.loadPage 是「存在则解析、不存在则新建」语义,
       // 直接开等于让任意网页用一批唯一文件名往用户库里造文件 —— 违反「只导航不执行」(Codex 评审)。
       // 用现成的结构清单判,不做额外 IO;冷启动清单还空 → 刷一次再判。
+      const opening = usePageStore.getState().onlineVaultOpening
+      if (opening) {
+        await opening
+        if (!usePageStore.getState().vaultRoot) return false
+      }
       const norm = (s: string): string => s.replace(/\\/g, '/')
       const want = norm(intent.ref!)
       const known = (): boolean => {
@@ -140,7 +145,11 @@ export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?
       const where = switchSpace('home')
       if (where === null) return false
       // 系统桌面的「今日待办」(builtin:tasks)落到主页日历的待办卡
-      if (where === 'here' && intent.ref) focusHomeWidget(intent.ref === 'builtin:tasks' ? 'plugin:forsion-calendar/todo' : intent.ref)
+      if (where === 'here' && intent.ref) {
+        const opening = usePageStore.getState().onlineVaultOpening
+        if (opening) await opening
+        focusHomeWidget(intent.ref === 'builtin:tasks' ? 'plugin:forsion-calendar/todo' : intent.ref)
+      }
       return true
     }
     case 'view': {

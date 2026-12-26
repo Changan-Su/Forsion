@@ -150,7 +150,7 @@ export function installBridgeShell(win: ShellWindow): boolean {
       startup = opening
       const clear = () => { startup = undefined }
       void ready.then(clear, clear)
-      // A local fallback needs the bridge before its mount is complete. Plugins still wait for ready.
+      // After publication the store needs file and page reads. Plugins still wait for the last queued switch.
       return () => { opening.parked = false }
     },
     hold() {
