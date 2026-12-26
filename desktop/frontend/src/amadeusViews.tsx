@@ -58,6 +58,8 @@ import { ensureAmadeusReady } from './amadeusPlugins'
 import { AmadeusPropertiesPanel } from './amadeusProperties'
 import { useAmadeusPrefs } from './amadeusPrefs'
 import type { TrashEntry } from '@amadeus-shared/ipc'
+import { TRASH_DAY_CHOICES, trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
+import { SelectField } from './components/SelectField'
 import type { AmadeusSyncStatus } from './types'
 import { revealNoteSubpath, openNote, openDb, createDrawing, createDashboard, createNotebook, openSearch } from './amadeusNav'
 import { openTutorial } from './amadeusTutorial'
@@ -155,6 +157,14 @@ registerMessages({
   'amxv.trash.origin': { zh: '原位置：{path}', en: 'Original location: {path}' },
   'amxv.trash.restore': { zh: '恢复', en: 'Restore' },
   'amxv.trash.confirmDelete': { zh: '彻底删除「{name}」？不可恢复。', en: 'Permanently delete “{name}”? This cannot be undone.' },
+  'amxv.trash.autoClean': { zh: '自动清理', en: 'Automatic cleanup' },
+  'amxv.trash.autoHint': { zh: '到期后彻底删除，不能恢复。这台设备上的所有本机智库都按这个设置。', en: 'Expired items are deleted permanently. This applies to every local vault on this device.' },
+  'amxv.trash.afterDays': { zh: '删除 {n} 天后', en: '{n} days after deletion' },
+  'amxv.trash.never': { zh: '从不', en: 'Never' },
+  'amxv.trash.daysLeft': { zh: '还剩 {n} 天', en: '{n} days left' },
+  'amxv.trash.dayLeft': { zh: '还剩 1 天', en: '1 day left' },
+  'amxv.trash.expiring': { zh: '即将清理', en: 'Clearing soon' },
+  'amxv.trash.saveFailed': { zh: '没能保存自动清理的设置', en: 'Could not save the cleanup setting' },
   'amxv.trash.emptyHint': { zh: '回收站是空的。', en: 'The trash is empty.' },
 
   'amxv.missing.title': { zh: '当前库里没有这篇笔记', en: 'This note is not in the current vault' },
@@ -438,6 +448,7 @@ const dbBaseName = (p: string): string => (p.split(/[\\/]/).pop() || p).replace(
 function TrashSection() {
   const { t } = useI18n()
   const [items, setItems] = useState<TrashEntry[] | null>(null)
+  const [policy, setPolicy] = useState<TrashPolicy | null>(null)
   const [open, setOpen] = useState(false)
   const has = !!amadeus.listTrash
   const refresh = (): void => {
@@ -451,6 +462,20 @@ function TrashSection() {
     return amadeus.onStructureChange(() => refresh()) // 删除入站/恢复出站 → 计数保鲜
   }, [has])
   if (!has) return null
+  // 设置读不出、或这个库不自动清(在线库、云镜像):不画这一项
+  const refreshPolicy = (): void => {
+    if (!amadeus.getTrashPolicy) return setPolicy(null)
+    void amadeus.getTrashPolicy().then(setPolicy, () => setPolicy(null))
+  }
+  const changeDays = (days: number): void => {
+    void amadeus.setTrashDays?.(days).then(setPolicy, () => useApp.getState().toast(t('amxv.trash.saveFailed'), true))
+  }
+  const left = (it: TrashEntry): string | null => {
+    const at = policy && trashExpiry(it.deletedAt, policy)
+    if (!at) return null
+    const days = Math.ceil((at - Date.now()) / 864e5)
+    return days > 1 ? t('amxv.trash.daysLeft', { n: days }) : days === 1 ? t('amxv.trash.dayLeft') : t('amxv.trash.expiring')
+  }
   const n = items?.length ?? 0
   const dirOfOrig = (o: string): string => {
     const i = o.replace(/\\/g, '/').lastIndexOf('/')
@@ -458,7 +483,7 @@ function TrashSection() {
   }
   return (
     <>
-      <button className="t2s-special amx-trash-entry" onClick={() => { refresh(); setOpen(true) }} title={t('amxv.trash.entryTip')}>
+      <button className="t2s-special amx-trash-entry" onClick={() => { refresh(); refreshPolicy(); setOpen(true) }} title={t('amxv.trash.entryTip')}>
         <span className="t2s-special-ic"><Trash2 /></span>
         <span className="t2s-special-title">{t('amxv.trash.title')}{n > 0 ? ` (${n})` : ''}</span>
       </button>
@@ -478,6 +503,14 @@ function TrashSection() {
                 </button>
               )}
             </div>
+            {policy && (
+              <div className="amx-trash-auto">
+                <span className="amx-trash-auto-copy">{t('amxv.trash.autoClean')}<small>{t('amxv.trash.autoHint')}</small></span>
+                <SelectField size="sm" field="trash-days" ariaLabel={t('amxv.trash.autoClean')} value={String(policy.days)}
+                  options={TRASH_DAY_CHOICES.map((d) => ({ value: String(d), label: d ? t('amxv.trash.afterDays', { n: d }) : t('amxv.trash.never') }))}
+                  onChange={(v) => changeDays(Number(v))} />
+              </div>
+            )}
             <div className="amx-trash-list">
               {(items ?? []).map((it) => (
                 <div key={it.name} className="amx-trash-row">
@@ -486,6 +519,7 @@ function TrashSection() {
                     {it.original.split('/').pop() ?? it.name}
                     <span className="amx-trash-orig">{dirOfOrig(it.original)}</span>
                   </span>
+                  {left(it) && <span className="amx-trash-left">{left(it)}</span>}
                   <button
                     className="amx-trash-act"
                     onClick={() => {
