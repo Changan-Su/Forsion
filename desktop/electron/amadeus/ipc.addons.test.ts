@@ -59,7 +59,7 @@ const ADDON = { id: 'flashcards-anki', name: 'Anki', version: '0.1.0', apiVersio
 
 async function register(): Promise<void> {
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void> }
   stop = runtime.stopSync
 }
 
@@ -368,7 +368,7 @@ it('③c Unit 的 /__unit/plugins(不传 addons)开关开着也拿不到拓展�
   await installed('flashcards', BASE)
   await installed('flashcards-anki', ADDON)
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
   stop = runtime.stopSync
   const unit = Object.fromEntries((await runtime.readExternalPlugins()).map((x) => [x.id, x]))
   expect(unit['flashcards-anki']).toMatchObject({ blocked: 'api', code: '' })

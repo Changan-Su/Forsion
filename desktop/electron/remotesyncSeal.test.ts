@@ -52,7 +52,7 @@ async function boot(): Promise<Ipc> {
   vi.resetModules()
   env.handlers.clear()
   ipc = await import('./remotesyncIpc')
-  ipc.registerRemoteSync()
+  ipc.registerRemoteSync(() => true)
   return ipc
 }
 
@@ -381,7 +381,7 @@ describe('credential-bearing files never leak into errors or logs', () => {
     try {
       await boot()
       const { registerSyncTargetsIpc } = await import('./syncTargets')
-      registerSyncTargetsIpc()
+      registerSyncTargetsIpc(() => true)
       await new Promise((r) => setTimeout(r, 10))
       const errs: string[] = []
       const grab = async (p: Promise<unknown>): Promise<void> => { try { await p; errs.push('resolved') } catch (e) { errs.push(String((e as Error)?.message)) } }

@@ -49,7 +49,7 @@ beforeEach(async () => {
   const { writeConfig } = await import('./settings')
   await writeConfig({ localVault: local, lastVault: local })
   const { registerIpc } = await import('./ipc')
-  stop = (registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }).stopSync
+  stop = (registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void> }).stopSync
 })
 afterEach(async () => { await stop?.(); await fs.rm(env.root, { recursive: true, force: true }) })
 

@@ -48,7 +48,7 @@ beforeEach(async () => {
   await writeConfig({ localVault: vault, lastVault: vault })
   const { registerIpc } = await import('./ipc')
   ;({ IPC } = await import('@amadeus-shared/ipc'))
-  stop = registerIpc(() => null).stopSync
+  stop = registerIpc(() => true, () => null).stopSync
   await invoke(IPC.restoreVault)
 })
 afterEach(async () => { await stop?.(); await fs.rm(env.root, { recursive: true, force: true }) })
