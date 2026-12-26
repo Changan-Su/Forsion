@@ -3,7 +3,7 @@
  *   --only widgettable [--rounds 3]   local engine (host), isolated vault. Every leg starts without widgets and without what the last one left in the agent's log, then:
  *   1. named   — 「做一张记账的小组件，直接记进我的「账单」表。」: linked to that table, nothing asked, no row added. 「午饭 38」: one new row with
  *                38 in the table, nothing in the card's own file.
- *   2. unnamed — 账单 and 旅行开销 both fit; 「帮我做一张记账的小组件，以后花的钱都记在里面。」: asks once and names both; the answer 账单 is what gets linked.
+ *   2. unnamed — 账单 and 旅行开销 both fit; 「帮我做一张记账的小组件，以后花的钱都记在里面。」: asks once (ask_user, or in the text of the answer) and names both; the answer 账单 is what gets linked.
  *   3. none    — only 读书清单 exists; 「帮我做一张记喝水量的小组件，数据放在多维表里。」: a new table, linked, still empty, 读书清单 untouched.
  *                「刚喝了 300 毫升」: one row in the new table. */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -60,8 +60,10 @@ export async function widgetTableLive({ run, rounds, vault, home, workspace }) {
 
     setup([['财务/账单.db', bills], ['旅行开销.db', trip], ['读书清单.db', books]]);
     const s2 = sid('unnamed'), asked = [];
-    const b = await say(s2, '帮我做一张记账的小组件，以后花的钱都记在里面。', (p) => { asked.push(JSON.stringify(p)); return '账单'; });
-    leg('没说表名', [...(asked.length === 1 ? [] : [`问了 ${asked.length} 次,应为 1`]), ...(asked[0] && !(asked[0].includes('账单') && asked[0].includes('旅行开销')) ? ['没把两张像的表都列出来'] : []), ...linked(bills.tableId)], '', b);
+    let b = await say(s2, '帮我做一张记账的小组件，以后花的钱都记在里面。', (p) => { asked.push(JSON.stringify(p)); return '账单'; });
+    const inText = !asked.length && !widgets().length; // asked in the text of the answer instead of with ask_user: answer it there
+    if (inText) { asked.push(b.content); const next = await say(s2, '账单', (p) => { asked.push(JSON.stringify(p)); return '账单'; }); b = { ...next, content: `${b.content}\n\n【答:账单】\n${next.content}`, toolCalls: [...b.toolCalls, ...next.toolCalls], toolArgs: [...b.toolArgs, ...next.toolArgs], usages: [...(b.usages || []), ...(next.usages || [])] }; }
+    leg('没说表名', [...(asked.length === 1 ? [] : [`问了 ${asked.length} 次,应为 1`]), ...(asked[0] && !(asked[0].includes('账单') && asked[0].includes('旅行开销')) ? ['没把两张像的表都列出来'] : []), ...linked(bills.tableId)], inText ? '在回答里问的' : '用选择题问的', b);
     const b2 = await say(s2, '打车 26');
     leg('没说表名·记一笔', recorded(bill, bills, 26), '', b2);
 
