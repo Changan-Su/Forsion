@@ -5,7 +5,7 @@
  * 负对照:去掉 connectOnce 里的 `if (!latest()) return` → ① connState 变 err、② 15s 后不再 connect。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AuthStatusInfo } from '../types'
+import type { AuthStatusInfo, ModelsResponse } from '../types'
 
 type ConnResult = { ok: boolean; message: string; authRejected?: boolean }
 const deferreds = new Map<string, { resolve: (r: ConnResult) => void }>()
@@ -24,9 +24,11 @@ vi.mock('../services/agentRunService', async (importOriginal) => ({
   testConnection: (c: any) => testConnection(c),
 }))
 
-const { useApp, BOOT_RETRY_MS } = await import('./appStore')
+const { useApp, BOOT_RETRY_MS, defaultModelOf } = await import('./appStore')
 await import('../tangu/store/standalone')
 const backendApi = await import('../services/backendService')
+const { catalogFor, ensureCatalog, ensureCatalogModels, forgetCatalog, rememberCatalog } = await import('../services/engine/catalog')
+const { useEngineFocus, resetFocusForTests } = await import('../services/engine/targets')
 const initial = useApp.getState()
 
 type St = { state: 'stopped' | 'starting' | 'ready' | 'crashed'; url: string | null; pid: number | null; lastError: string | null }
@@ -36,12 +38,14 @@ const ready: St = { state: 'ready', url: 'http://127.0.0.1:1', pid: 1, lastError
 function arm(authInfo: AuthStatusInfo | null = null) {
   const listeners = new Set<(st: St) => void>()
   const authListeners = new Set<() => void>()
+  const providerListeners = new Set<() => void>()
   let status = ready
   const cfg = { mode: 'managed', backendUrl: 'http://127.0.0.1:1', token: 'old', modelId: '', backendState: { state: 'ready' } }
   const tangu = {
     getConfig: () => new Promise((r) => setTimeout(() => r({ ...cfg }), 0)),
     onBackendStatus: (cb: (st: St) => void) => { listeners.add(cb); return () => listeners.delete(cb) },
     onAuthChanged: (cb: () => void) => { authListeners.add(cb); return () => authListeners.delete(cb) },
+    onProvidersReloaded: (cb: () => void) => { providerListeners.add(cb); return () => providerListeners.delete(cb) },
     backendStatus: () => Promise.resolve(status),
     authStatus: () => Promise.resolve(authInfo),
     listProviders: () => Promise.resolve([]),
@@ -51,7 +55,8 @@ function arm(authInfo: AuthStatusInfo | null = null) {
   const events = new EventTarget()
   ;(globalThis as any).window = { tangu, addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events) }
   useApp.setState({ ...initial, tr: (k: string) => k, toast: () => {} }, true)
-  return { cfg, broadcast: (st: St) => { status = st; listeners.forEach((cb) => cb(st)) }, broadcastAuth: () => authListeners.forEach((cb) => cb()) }
+  return { cfg, broadcast: (st: St) => { status = st; listeners.forEach((cb) => cb(st)) }, broadcastAuth: () => authListeners.forEach((cb) => cb()),
+    reloadProviders: () => providerListeners.forEach(cb => cb()) }
 }
 const tick = (ms = 5) => vi.advanceTimersByTimeAsync(ms)
 
@@ -82,10 +87,98 @@ describe('appStore.connect:代数只认最新', () => {
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} })
   })
   afterEach(() => {
+    forgetCatalog()
+    resetFocusForTests()
     vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
     delete (globalThis as any).window
+  })
+
+  const models = (id: string): ModelsResponse => ({
+    models: [{ id, name: id, source: 'direct', provider: id.split('/')[0] }], defaultModelId: id,
+    directProviders: [{ providerId: id.split('/')[0], modelIds: [id.split('/').at(-1)!] }],
+  })
+
+  it('refreshes only models after a save and drops late connection and catalog responses', async () => {
+    const h = arm()
+    h.cfg.modelId = 'one/chat'
+    const pending: Array<(m: ModelsResponse) => void> = []
+    const list = vi.spyOn(backendApi, 'listModels').mockImplementation(() => new Promise(resolve => pending.push(resolve)))
+    vi.spyOn(backendApi, 'listSessions').mockResolvedValue([])
+    const boot = useApp.getState().boot()
+    await tick()
+    await boot
+    deferreds.get('old')!.resolve({ ok: true, message: 'ok' })
+    await tick()
+    expect(list).toHaveBeenCalledOnce()
+    const full = ensureCatalog('home', { force: true })
+    const partial = ensureCatalogModels('home', 0)
+    h.reloadProviders()
+    expect(list).toHaveBeenCalledTimes(4)
+    pending[3](models('two/chat'))
+    await tick()
+    for (const resolve of pending.slice(0, 3)) resolve(models('one/chat'))
+    await Promise.all([full, partial])
+    await tick()
+    expect(useApp.getState().modelsResp?.defaultModelId).toBe('two/chat')
+    expect(catalogFor('home')?.models?.defaultModelId).toBe('two/chat')
+    expect(defaultModelOf(useApp.getState())).toBe('two/chat')
+    expect(useApp.getState().cfg.modelId).toBe('one/chat')
+    expect(testConnection).toHaveBeenCalledOnce()
+  })
+
+  it('updates the home cache off focus and ignores an earlier save, another account and external mode', async () => {
+    const h = arm()
+    h.cfg.backendState.state = 'starting'
+    const boot = useApp.getState().boot()
+    await tick()
+    await boot
+    const pending: Array<(m: ModelsResponse) => void> = []
+    const list = vi.spyOn(backendApi, 'listModels').mockImplementation(() => new Promise(resolve => pending.push(resolve)))
+    const key = 'unit:work'
+    useEngineFocus.setState({ ref: { kind: 'unit', unitId: 'work' } })
+    useApp.setState({ modelsResp: models('remote') })
+    rememberCatalog(key, { models: models('remote') })
+    h.reloadProviders()
+    h.reloadProviders()
+    expect(list.mock.calls.map(([target]) => target.key)).toEqual(['home', 'home'])
+    pending[1](models('latest'))
+    pending[0](models('stale'))
+    await tick()
+    expect(catalogFor('home')?.models?.defaultModelId).toBe('latest')
+    expect(catalogFor(key)?.models?.defaultModelId).toBe('remote')
+    expect(useApp.getState().modelsResp?.defaultModelId).toBe('remote')
+    h.reloadProviders()
+    const stale = ensureCatalogModels('home', 0)
+    const full = ensureCatalog('home', { force: true })
+    h.broadcastAuth()
+    pending[2](models('other-account'))
+    pending[3](models('other-account'))
+    pending[4](models('other-account'))
+    await Promise.all([stale, full])
+    await tick()
+    expect(catalogFor('home')?.models?.defaultModelId).not.toBe('other-account')
+    expect(useApp.getState().modelsResp).toBeNull()
+    useApp.setState({ desktopMode: 'external' })
+    h.reloadProviders()
+    expect(list).toHaveBeenCalledTimes(5)
+  })
+
+  it('retains the last known catalog when refreshing the new models fails', async () => {
+    const h = arm()
+    h.cfg.backendState.state = 'starting'
+    const boot = useApp.getState().boot()
+    await tick()
+    await boot
+    rememberCatalog('home', { models: models('known') })
+    useApp.setState({ modelsResp: models('known') })
+    const list = vi.spyOn(backendApi, 'listModels').mockRejectedValue(new Error('offline'))
+    h.reloadProviders()
+    await tick()
+    expect(list).toHaveBeenCalledOnce()
+    expect(useApp.getState().modelsResp?.defaultModelId).toBe('known')
+    expect(catalogFor('home')?.models?.defaultModelId).toBe('known')
   })
 
   it('① 新 token 先成功、老 token 的 401 后到 → connState 仍是 ok(老结果作废)', async () => {

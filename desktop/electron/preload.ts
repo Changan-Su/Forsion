@@ -155,6 +155,11 @@ const api = {
     ipcRenderer.on('config:changed', listener)
     return () => { ipcRenderer.removeListener('config:changed', listener) }
   },
+  onProvidersReloaded: (cb: () => void): (() => void) => {
+    const listener = (): void => cb()
+    ipcRenderer.on('providers:reloaded', listener)
+    return () => { ipcRenderer.removeListener('providers:reloaded', listener) }
+  },
   /** 改设置要重启引擎、但正有任务在跑:设置已存,引擎等任务结束再重启(中断任务续跑方案 B 6.6)。渲染层据此提示一句。 */
   onBackendRestartDeferred: (cb: () => void): (() => void) => {
     const listener = (): void => cb()
@@ -1198,7 +1203,7 @@ const AGENT_KEYS = [
   'connectMeta', 'connectList', 'connectPublish', 'connectUnpublish',
   'connectListingApply', 'connectListingWithdraw', 'connectStore',
   'submitFeedback',
-  'listProviders', 'saveProvider', 'deleteProvider', 'scanLocalProviders', 'importLocalProviders',
+  'listProviders', 'saveProvider', 'deleteProvider', 'scanLocalProviders', 'importLocalProviders', 'onProvidersReloaded',
   'readMcpConfig', 'writeMcpConfig', 'importMcpConfig',
   'connectorsList', 'connectorsConnect', 'connectorsRemove',
   'discoveryScan', 'discoveryImportMcp',

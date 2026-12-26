@@ -89,6 +89,8 @@ async function main(): Promise<void> {
   let reloadProviders: (() => boolean) | undefined;
   // 桌面私有 stdin 通道:先消费 env 开关,再加载配置和插件。
   const hostShutdown = startHostChannel(undefined, undefined, () => shutdownFromHost?.(), () => reloadProviders?.() ?? false);
+  const requireSavedProviders = hostShutdown && process.env.FORSION_REQUIRE_SAVED_PROVIDERS === '1';
+  delete process.env.FORSION_REQUIRE_SAVED_PROVIDERS;
   loadTanguEnv(); // ~/.tangu/.env → process.env(不覆盖真实环境);须先于 parseConfig
   migrateLegacyConfig(); // 首启把散落 legacy 配置收进 ~/.tangu/config.json(旧文件→.bak);幂等,须先于 parseConfig
   const cfg = parseConfig(process.argv.slice(2));
@@ -133,7 +135,7 @@ async function main(): Promise<void> {
   enterPhase('sqlite');
   const { host, runBaseSchema, storage } = await setupHost(cfg);
   await runBaseSchema(); // base schema 先于 runMigration(后者对 chat_sessions 做 ALTER)
-  const { brain, providers, readProviderBrain } = buildBrain(cfg, { managedByDesktop: hostShutdown });
+  const { brain, providers, readProviderBrain } = buildBrain(cfg, { managedByDesktop: hostShutdown, requireSavedProviders });
 
   // MCP:启动加载;用户配置只在没有活动 run 时重连,每个 run 的工具快照保持冻结。
   const mcp = createMcpManager(undefined, { canReload: () => activeRunCount() === 0 });

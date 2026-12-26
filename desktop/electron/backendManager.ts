@@ -81,6 +81,7 @@ export interface EngineOverlayControl {
 
 export interface ManagedBackendSettings {
   cloudUrl: string
+  requireSavedProviders?: boolean
   modelId?: string
   sandbox: 'auto' | 'docker' | 'none'
   browserEnabled?: boolean
@@ -536,6 +537,8 @@ export class BackendManager {
       env.TANGU_REMOTE_MARK_SECRET = this.remoteMark
       // stdin 是主进程独占的私有通道(电脑历史和开拍凭证的钥匙,见 sendHostMessage);引擎读完这个开关就从自己的 env 删掉
       env.FORSION_HOST_STDIN = '1'
+      if (s.requireSavedProviders) env.FORSION_REQUIRE_SAVED_PROVIDERS = '1'
+      else delete env.FORSION_REQUIRE_SAVED_PROVIDERS
       const cloudToken = this.cloudToken()
       env.TANGU_TOKEN = cloudToken ?? ''
       // 渲染层直接起的 run 会在请求体自报 desktop/<版本>;微信/TG/QQ 则由引擎后台起 run,

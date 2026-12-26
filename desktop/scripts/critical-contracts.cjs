@@ -34,7 +34,7 @@ const suites = {
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
     // Agent-facing invariants: each failure message states the rule.
     'src/llm/outboundMask.marks.test.ts', 'test/directModelCalls.guard.test.ts', 'test/subscriptionProviders.guard.test.ts',
-    'src/llm/providerRegistry.test.ts',
+    'src/llm/providerRegistry.test.ts', 'src/llm/providerQuota.test.ts',
     // Agent 私聊话题:改名撞车不复活旧名、手动行后台不动
     'src/services/dmTopics.test.ts',
     // 私聊收尾两道闸:插话后被跳过的动作一对一核销、文件卡兜底只挑工作区里像成品的
@@ -72,7 +72,7 @@ const suites = {
     'frontend/src/fileMenuTarget.test.ts', 'frontend/src/objects/note.test.ts', 'frontend/src/views/chat2/businessMenu.test.ts',
     // 从其他 AI 导入 MCP:读不出原有配置就不写,原有的 server 一个不丢
     'electron/discovery/importer.test.ts',
-    'electron/engineRestart.test.ts', 'electron/engineStopReasons.test.ts',
+    'electron/engineRestart.test.ts', 'electron/engineStopReasons.test.ts', 'frontend/src/stores/appStore.connect.test.ts',
     // 插件的剪贴板:排除名单拿不准就不给,等待中的请求作废后什么也不留下
     'electron/clipboard/service.test.ts', 'electron/clipboard/watcher.test.ts',
     'electron/hostClipboard.test.ts', 'electron/amadeus/ipc.move.test.ts', 'frontend/src/noteClipboard.test.ts',

@@ -10,13 +10,22 @@ vi.mock('./amadeus/settings', () => ({ amadeusConfigPath: vi.fn() }))
 describe('managed provider changes', () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
-  function setup() {
+  async function setup() {
     const manager = new BackendManager()
     const write = vi.fn((_line: string) => true)
     const stdin = Object.assign(new EventEmitter(), { writable: true, write })
     const stdout = new EventEmitter()
-    const child = Object.assign(new EventEmitter(), { stdin, stdout })
-    Object.assign(manager, { state: 'ready', child, healthProviderReload: true })
+    const child = Object.assign(new EventEmitter(), { stdin, stdout, exitCode: null, signalCode: null })
+    Object.assign(manager, { child, state: 'starting' })
+    const health = async (supportsReload: boolean) => {
+      const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(supportsReload ? { hostProviderReload: true } : {}))
+      try {
+        expect(await manager['waitHealthy'](child as never, 0)).toBe(true)
+        expect(fetch).toHaveBeenCalledOnce()
+      } finally { fetch.mockRestore() }
+    }
+    await health(true)
+    Object.assign(manager, { state: 'ready' })
     const restart = vi.fn()
     const save = () => applyProviderChange('managed', manager, restart)
     const reply = (index: number, reload: () => boolean) => {
@@ -28,11 +37,11 @@ describe('managed provider changes', () => {
         stdout.emit('data', line.slice(14) + 'more logs')
       } finally { out.mockRestore() }
     }
-    return { manager, child, write, restart, save, reply }
+    return { manager, child, write, restart, save, reply, health }
   }
 
   it('waits for the matching reply with one notification and zero restarts per save', async () => {
-    const { child, save, write, reply, restart } = setup()
+    const { child, save, write, reply, restart } = await setup()
     const done = vi.fn()
     const first = save().then(done)
     const second = save()
@@ -50,10 +59,10 @@ describe('managed provider changes', () => {
   })
 
   it('does nothing for external engines and falls back for older or unavailable managed engines', async () => {
-    const { manager, save, write, restart } = setup()
+    const { manager, save, write, restart, health } = await setup()
     await applyProviderChange('external', manager, restart)
     expect(restart).not.toHaveBeenCalled()
-    Object.assign(manager, { healthProviderReload: false })
+    await health(false)
     await save()
     expect(restart).toHaveBeenCalledOnce()
     Object.assign(manager, { child: null, state: 'starting' })
@@ -64,7 +73,7 @@ describe('managed provider changes', () => {
 
   it.each(['failed', 'timeout', 'closed', 'error'])('requests one deferred restart on %s', async reason => {
     vi.useFakeTimers()
-    const { child, save, reply, restart } = setup()
+    const { child, save, reply, restart } = await setup()
     if (reason === 'closed') child.stdin.writable = false
     const saved = save()
     if (reason === 'failed') reply(0, () => false)
@@ -77,12 +86,54 @@ describe('managed provider changes', () => {
   })
 
   it('ignores a late failure from a replaced engine', async () => {
-    const { manager, save, reply, restart } = setup()
+    const { manager, save, reply, restart } = await setup()
     const saved = save()
     Object.assign(manager, { child: new EventEmitter() })
     reply(0, () => false)
     await saved
     expect(restart).not.toHaveBeenCalled()
+  })
+
+  it('does not restart on a missing reply after a later save on the same engine succeeded', async () => {
+    vi.useFakeTimers()
+    const { save, reply, restart } = await setup()
+    const first = save()
+    const second = save()
+    reply(1, () => true)
+    await second
+    await vi.runAllTimersAsync()
+    await first
+    expect(restart).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('a successful reload clears only the pending provider restart (other settings %s)', async other => {
+    vi.useFakeTimers()
+    const { manager, reply } = await setup()
+    const restart = vi.fn(async () => {})
+    const d = createDeferredRestart({ probe: vi.fn().mockResolvedValueOnce('busy').mockResolvedValue('idle'), restart })
+    const change = async () => {
+      if (await applyProviderChange('managed', manager, () => { void d.request('providers') })) d.providersApplied()
+    }
+    const first = change()
+    reply(0, () => false)
+    await first
+    expect(d.isPending()).toBe(true)
+    if (other) await d.request()
+    const second = change()
+    reply(1, () => true)
+    await second
+    expect(d.isPending()).toBe(other)
+    await vi.advanceTimersByTimeAsync(RESTART_POLL_MS)
+    expect(restart).toHaveBeenCalledTimes(other ? 1 : 0)
+    expect(d.markCovered()).toBe(false)
+  })
+
+  it('requires a saved provider section only for a restart covering a failed provider change', async () => {
+    const d = createDeferredRestart({ probe: async () => 'idle', restart: vi.fn(async () => {}) })
+    await d.request('providers')
+    expect(d.markCovered()).toBe(true)
+    await d.request()
+    expect(d.markCovered()).toBe(false)
   })
 })
 

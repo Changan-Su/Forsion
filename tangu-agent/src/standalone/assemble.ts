@@ -27,6 +27,7 @@ import { setSyncSources } from '../services/memorySyncService.js';
 import { installForsionGit } from '../services/forsionGit.js';
 import { installGithubGit } from '../services/githubGit.js';
 import { createProviderRegistry, type DirectProvider } from '../llm/providerRegistry.js';
+import { readSubscriptionProviders } from '../llm/providerOAuth.js';
 import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
 import { getRawSection } from '../core/config.js';
 import type { StandaloneConfig } from './config.js';
@@ -59,32 +60,46 @@ function configProviders(): DirectProvider[] {
 // Desktop writes the section even when the last provider is deleted. A missing section is
 // therefore a failed reload. Reading here must not restore a backup or consult a legacy file.
 function savedProviders(): DirectProvider[] {
-  const list = JSON.parse(readFileSync(configFile(), 'utf8'))?.providers;
+  let list: unknown;
+  try { list = JSON.parse(readFileSync(configFile(), 'utf8'))?.providers; }
+  catch { throw new Error('Cannot read provider list'); }
   if (!Array.isArray(list)) throw new Error('Missing provider list');
   return list;
+}
+
+function validRoute(p: DirectProvider): boolean {
+  if (typeof p?.providerId !== 'string' || !p.providerId.trim() || p.providerId.includes('/') ||
+      typeof p.baseUrl !== 'string' || !/^https?:\/\//i.test(p.baseUrl) ||
+      (p.protocol !== undefined && !['openai', 'openai-responses', 'anthropic-messages', 'grok-build'].includes(p.protocol)) ||
+      (p.apiKey !== undefined && typeof p.apiKey !== 'string') ||
+      (p.accountId !== undefined && typeof p.accountId !== 'string')) return false;
+  try {
+    const url = new URL(p.baseUrl.replace(/\/+$/, ''));
+    if (!url.hostname || url.username || url.password) return false;
+  } catch { return false; }
+  return [p.modelIds, p.imageModelIds, p.videoModelIds, p.ttsModelIds, p.noVisionModelIds]
+    .every(ids => ids === undefined || (Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.trim()))) &&
+    [p.fastTiers, p.ultrafastTiers].every(tiers => tiers === undefined || (tiers && typeof tiers === 'object' &&
+      !Array.isArray(tiers) && Object.values(tiers).every(value => typeof value === 'string')));
 }
 
 /**
  * 合并直连 provider 各来源,优先级(同 providerId 先到先得):
  *   CLI/env inline > --providers-file > config.json providers 段(desktop Providers 页写入)> OAuth 登录派生。
- * 显式配置永远压过订阅登录;文件读失败仅告警,不阻断启动。
+ * 显式配置永远压过订阅登录。重读和回退启动都要求能读到已保存的列表。
  */
 export function loadProviders(cfg: StandaloneConfig, reload = false): DirectProvider[] {
-  const merged: DirectProvider[] = [
+  const explicit: DirectProvider[] = [
     ...cfg.providers,
     ...(cfg.providersFile ? readProvidersJson(cfg.providersFile, 'providers-file', true, reload) : []),
     ...(reload ? savedProviders() : configProviders()),
-    ...(cfg.oauthProviders ?? []),
   ];
+  // Only the subscription loader can pair a renewable credential with its official endpoint.
+  const merged = explicit.map(p => p?.oauth ? { ...p, oauth: false } : p)
+    .concat(reload ? readSubscriptionProviders() : cfg.oauthProviders ?? []);
   const seen = new Set<string>();
   return merged.filter((p) => {
-    if (reload && (typeof p?.providerId !== 'string' || !p.providerId.trim() ||
-        typeof p.baseUrl !== 'string' || !p.baseUrl.trim() ||
-        (p.apiKey !== undefined && typeof p.apiKey !== 'string') ||
-        [p.modelIds, p.imageModelIds, p.videoModelIds, p.ttsModelIds, p.noVisionModelIds]
-          .some(ids => ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'))))) {
-      throw new Error('Invalid provider configuration');
-    }
+    if (reload && !validRoute(p)) throw new Error('Invalid provider configuration');
     if (!p?.providerId || !p?.baseUrl) return false;
     if (seen.has(p.providerId)) return false;
     seen.add(p.providerId);
@@ -146,7 +161,7 @@ export async function setupHost(
  *     out-of-band 的 memorySync 服务负责(见 services/memorySync.ts),不在热路径。
  * httpBrain 仍构造(供同步服务调用云端 memory/log 端点),但不再是运行时 memory 来源。
  */
-export function buildBrain(cfg: StandaloneConfig, opts: { managedByDesktop?: boolean } = {}): {
+export function buildBrain(cfg: StandaloneConfig, opts: { managedByDesktop?: boolean; requireSavedProviders?: boolean } = {}): {
   brain: CloudBrainServices; providers: DirectProvider[]; readProviderBrain?: () => CloudBrainServices;
 } {
   const credential = cloudCredential(cfg);
@@ -155,7 +170,7 @@ export function buildBrain(cfg: StandaloneConfig, opts: { managedByDesktop?: boo
     desktopRouteFile: opts.managedByDesktop ? process.env.FORSION_DESKTOP_SERVICE_ROUTES : undefined });
   // 建 run 时记下当时的云端账号、恢复时核对(换了账号的不续、旧账号排队的不跑):services/cloudAccount.ts
   setCloudTokenSource(typeof credential === 'function' ? credential : () => credential);
-  const providers = loadProviders(cfg);
+  const providers = loadProviders(cfg, opts.managedByDesktop && opts.requireSavedProviders);
   const localMemory = createLocalMemoryBrain();
   const assets = createLocalAssets(httpBrain.assets);
   const forProviders = (list: DirectProvider[]): CloudBrainServices => {

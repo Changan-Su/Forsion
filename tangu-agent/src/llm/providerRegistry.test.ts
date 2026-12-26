@@ -1,15 +1,51 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
+import express from 'express';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startHostChannel } from '../core/hostChannel.js';
-import { configFile, providersFile } from '../core/tanguHome.js';
+import { configFile, providerAuthFile, providersFile } from '../core/tanguHome.js';
 import { bindProviderReload, configureTangu, deps, withProviderSnapshot } from '../seams/runtime.js';
 import { startRun, waitForRunSettlement } from '../services/agentLoop.js';
 import { buildBrain } from '../standalone/assemble.js';
 import type { StandaloneConfig } from '../standalone/config.js';
 import { createProviderRegistry } from './providerRegistry.js';
+import { OAUTH_PROVIDERS } from './providerOAuth.js';
+
+// Execute the standalone route registration in memory, without opening a port or starting background jobs.
+function providerHttp(readProviderBrain: () => ReturnType<typeof deps>['brain']) {
+  const main = readFileSync(new URL('../standalone/main.ts', import.meta.url), 'utf8');
+  const section = (start: string, end: string) => {
+    const a = main.indexOf(start);
+    const b = main.indexOf(end, a);
+    expect(a).toBeGreaterThan(0);
+    expect(b).toBeGreaterThan(a);
+    return main.slice(a, b);
+  };
+  const mount = new Function('express', 'readProviderBrain', 'bindProviderReload', 'withProviderSnapshot', `
+    const hostShutdown = true, sandboxMode = 'none', phoneMode = () => false, engineVersion = () => 'test';
+    const remoteLockGuard = (_req, _res, next) => next();
+    let reloadProviders;
+    ${section('if (readProviderBrain)', "enterPhase('plugins')")}
+    ${section('let stopping = false;', "app.post('/agent/amadeus/")}
+    return { app, reloadProviders };
+  `);
+  const { app, reloadProviders } = mount(express, readProviderBrain, bindProviderReload, withProviderSnapshot) as {
+    app: express.Express; reloadProviders: () => boolean;
+  };
+  const request = (path: string) => new Promise<unknown>((resolve, reject) => {
+    const req = new IncomingMessage(new Socket()) as express.Request;
+    req.method = 'GET';
+    req.url = path;
+    const res = new ServerResponse(req) as express.Response;
+    res.json = body => { resolve(body); return res; };
+    app(req, res, (err?: unknown) => reject(err ?? new Error('Missing route')));
+  });
+  return { app, request, reloadProviders };
+}
 
 // /agent/models 把直连模型暴露为 `<providerId>/<模型>`(修「与云端托管模型同名被去重吞掉」),
 // 该约定依赖这里的两种解析形式 —— 契约钉死:形式 1 前缀命中(含模型名自带斜杠)、形式 2 裸名精确命中。
@@ -51,6 +87,9 @@ describe('desktop provider reload', () => {
     userId: 'local', sandbox: 'none', providers: [], showHelp: false, showVersion: false, printConfig: false,
   };
   const save = (providers: unknown[]) => writeFileSync(configFile(), JSON.stringify({ providers }));
+  const login = () => writeFileSync(providerAuthFile(), JSON.stringify({
+    codex: { access_token: 'subscription', account_id: 'account', baseUrl: next.baseUrl, modelIds: ['chat'] },
+  }));
   const catalog = () => deps().brain.models.listDirectProviders?.() ?? [];
   const route = async () => {
     const { baseUrl, apiKey } = await deps().brain.llm.resolveModelAndKey('local/chat');
@@ -101,7 +140,10 @@ describe('desktop provider reload', () => {
   });
 
   it('finishes a stream and its follow-up on the old endpoint while a new request uses the saved credentials', async () => {
-    const reload = boot();
+    const { brain, readProviderBrain } = buildBrain(cfg, { managedByDesktop: true });
+    configureTangu({ brain, profile: { capabilities: {} }, profileStore: {}, state: {} } as any);
+    const { app, request, reloadProviders } = providerHttp(readProviderBrain!);
+    expect(await request('/health')).toMatchObject({ hostProviderReload: true });
     const calls: { url: string; matched: boolean; body: unknown }[] = [];
     vi.mocked(fetch).mockImplementation(async (url, init) => {
       const expected = calls.length < 2 ? original : next;
@@ -115,11 +157,15 @@ describe('desktop provider reload', () => {
       const result = await deps().brain.llm.streamProviderCompletion({ baseUrl, apiKey, payload, onToken });
       expect(result.content).toBe('ok');
     };
-    await withProviderSnapshot(async () => {
-      await send(() => { save([next]); reload(); });
-      await send();
+    app.get('/stream', async (_req, res, fail) => {
+      try {
+        if (!calls.length) await send(() => { save([next]); reloadProviders(); });
+        await send();
+        res.json({ ok: true });
+      } catch (e) { fail(e); }
     });
-    await withProviderSnapshot(() => send());
+    await request('/stream');
+    await request('/stream');
     expect(calls.map(c => c.url)).toEqual([original, original, next].map(p => p.baseUrl + '/chat/completions'));
     expect(calls.every(c => c.matched)).toBe(true);
     expect(new Set(calls.map(c => c.body)).size).toBe(1);
@@ -146,22 +192,86 @@ describe('desktop provider reload', () => {
     const file = join(home, 'extra.json');
     const inline = { ...original, providerId: 'inline' };
     const extra = { ...original, providerId: 'extra' };
-    const subscription = { ...original, oauth: true };
+    login();
     writeFileSync(file, JSON.stringify([inline, extra]));
-    const reload = boot({ providers: [inline], providersFile: file, oauthProviders: [subscription] });
+    const reload = boot({ providers: [inline], providersFile: file });
     writeFileSync(file, JSON.stringify({ providers: [{ ...next, providerId: 'inline' }, { ...next, providerId: 'extra' }] }));
-    save([extra, next]);
+    save([extra, { ...next, providerId: 'codex' }]);
     expect(reload()).toBe(true);
     expect(catalog().map(p => [p.providerId, p.baseUrl])).toEqual([
-      ['inline', original.baseUrl], ['extra', next.baseUrl], ['local', next.baseUrl],
+      ['inline', original.baseUrl], ['extra', next.baseUrl], ['codex', next.baseUrl],
     ]);
     save([]);
     expect(reload()).toBe(true);
-    expect(catalog().at(-1)?.baseUrl).toBe(original.baseUrl);
+    expect(catalog().at(-1)?.baseUrl).toBe(OAUTH_PROVIDERS.codex.baseUrl);
     const current = deps().brain;
     writeFileSync(file, '{');
     expect(reload).toThrow();
     expect(deps().brain).toBe(current);
+  });
+
+  it('picks up a new subscription from disk without network or writes and keeps the table on a broken read', async () => {
+    const reload = boot();
+    login();
+    const raw = readFileSync(providerAuthFile(), 'utf8');
+    save([next]);
+    expect(reload()).toBe(true);
+    const p = OAUTH_PROVIDERS.codex;
+    expect(catalog().find(row => row.providerId === p.id)).toMatchObject({ baseUrl: p.baseUrl, protocol: p.protocol, modelIds: ['chat'] });
+    const route = await deps().brain.llm.resolveModelAndKey('codex/chat');
+    expect(route.apiKey === 'subscription' && route.baseUrl === p.baseUrl).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(readFileSync(providerAuthFile(), 'utf8') === raw).toBe(true);
+    const current = deps().brain;
+    for (const broken of ['{', '[]', '{"codex":{}}']) {
+      writeFileSync(providerAuthFile(), broken);
+      expect(reload).toThrow();
+      expect(deps().brain).toBe(current);
+      expect(readFileSync(providerAuthFile(), 'utf8')).toBe(broken);
+    }
+    writeFileSync(providerAuthFile(), '{}');
+    expect(reload()).toBe(true);
+    expect(catalog().map(row => row.providerId)).toEqual(['local']);
+  });
+
+  it.each(['saved', 'file', 'inline'])('never grants %s configuration access to subscription credentials on boot or reload', async source => {
+    login();
+    const custom = { ...original, providerId: 'codex', oauth: true, protocol: 'openai-responses' as const };
+    const file = join(home, 'extra.json');
+    writeFileSync(file, JSON.stringify([custom]));
+    save(source === 'saved' ? [custom] : []);
+    const reload = boot(source === 'inline' ? { providers: [custom] } : source === 'file' ? { providersFile: file } : {});
+    const usesOwnKey = async () => {
+      const resolved = await deps().brain.llm.resolveModelAndKey('codex/chat');
+      return resolved.baseUrl === custom.baseUrl && resolved.apiKey === custom.apiKey;
+    };
+    const initial = await usesOwnKey();
+    expect(reload()).toBe(true);
+    expect([initial, await usesOwnKey()]).toEqual([true, true]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [null], [{ ...original, baseUrl: '/' }], [{ ...original, baseUrl: 'file:///notes' }],
+    [{ ...original, protocol: 'unknown' }], [{ ...original, accountId: [] }],
+    [{ ...original, fastTiers: { chat: 1 } }], [{ ...original, modelIds: [''] }],
+  ])('rejects broken routes before publishing or reporting a managed restart ready (%#)', item => {
+    const reload = boot();
+    const current = deps().brain;
+    save([next, item]);
+    expect(reload).toThrow();
+    expect(deps().brain).toBe(current);
+    expect(() => buildBrain(cfg, { managedByDesktop: true, requireSavedProviders: true })).toThrow();
+  });
+
+  it('distinguishes an explicit deletion from an unreadable list during restart', () => {
+    const restart = () => buildBrain(cfg, { managedByDesktop: true, requireSavedProviders: true });
+    for (const raw of ['{"providers":{}}', '{}', '{']) {
+      writeFileSync(configFile(), raw);
+      expect(restart).toThrow();
+    }
+    save([]);
+    expect(restart().providers).toEqual([]);
   });
 
   it.each(['', '{', '{}', '{"providers":null}', '{"providers":[null]}',
