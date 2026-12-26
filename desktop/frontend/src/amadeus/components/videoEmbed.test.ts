@@ -12,7 +12,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { useBlockSelection } from '../store/blockSelection'
 import { usePageStore } from '../store/pageStore'
-import { BlockHost } from './BlockHost'
+import { BlockHost, BlockSurfaceContext } from './BlockHost'
 import { BookmarkCard, VideoIframe, genCover } from './BookmarkCard'
 import { WebEmbed } from './WebEmbed'
 
@@ -86,27 +86,104 @@ describe('嵌入形态 = 播放器', () => {
   })
 })
 
-it('网页嵌入块右键和点击把手都能打开块菜单', async ({ onTestFinished }) => {
-  const { blocks } = usePageStore.getState()
-  const selection = useBlockSelection.getState()
-  onTestFinished(() => {
-    usePageStore.setState({ blocks })
-    useBlockSelection.setState(selection)
-  })
+describe('网页嵌入块菜单', () => {
   const block = { id: 'web', type: 'markdown', content: '![[https://example.com/]]' }
-  usePageStore.setState({ blocks: { [block.id]: block } })
-  await mount(createElement(BlockHost, { blockId: block.id }))
-
-  const menuButton = () => document.querySelector('.ctx-menu:not([data-lcl-exit]) button')
-  expect(menuButton()).toBeNull()
-  await act(async () => {
-    host().querySelector('.amx-web')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 }))
+  const menu = () => document.querySelector('.ctx-menu:not([data-lcl-exit])')
+  const rightClick = () => act(async () => {
+    host().querySelector('.amx-web')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
   })
-  expect.soft(menuButton(), '右键打开块菜单').not.toBeNull()
-  await act(async () => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
-  expect(menuButton()).toBeNull()
-  await act(async () => host().querySelector<HTMLButtonElement>('.drag-handle')!.click())
-  expect.soft(menuButton(), '点击把手打开块菜单').not.toBeNull()
+  const clickHandle = () => act(async () => host().querySelector<HTMLButtonElement>('.drag-handle')!.click())
+
+  beforeEach(({ onTestFinished }) => {
+    const { blocks, loadNonce, deleteBlock, splitToColumn } = usePageStore.getState()
+    const selection = useBlockSelection.getState()
+    onTestFinished(() => {
+      usePageStore.setState({ blocks, loadNonce, deleteBlock, splitToColumn })
+      useBlockSelection.setState(selection)
+    })
+    usePageStore.setState({
+      blocks: { [block.id]: block },
+      deleteBlock: vi.fn(async () => {}),
+      splitToColumn: vi.fn(),
+    })
+  })
+
+  it('右键和点击把手都能打开块菜单', async () => {
+    await mount(createElement(BlockHost, { blockId: block.id }))
+    expect(menu()).toBeNull()
+    await rightClick()
+    expect.soft(menu()?.querySelectorAll('button').length, '右键打开块菜单').toBe(2)
+    await act(async () => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(menu()).toBeNull()
+    await clickHandle()
+    expect.soft(menu()?.querySelectorAll('button').length, '点击把手打开块菜单').toBe(2)
+  })
+
+  it('交互时右键只开块菜单，退出交互后右键交给卡片', async () => {
+    const card = (readOnly: boolean) => createElement('div', null, createElement(BlockHost, { blockId: block.id, readOnly }))
+    await mount(card(false))
+    const cardMenu = vi.fn((e: Event) => e.preventDefault())
+    host().firstElementChild!.addEventListener('contextmenu', cardMenu)
+    await rightClick()
+    expect(menu()?.querySelector('button.danger')).toBeTruthy()
+    expect(cardMenu).not.toHaveBeenCalled()
+    await act(async () => root!.render(card(true)))
+    await rightClick()
+    expect(menu()).toBeNull()
+    expect(cardMenu).toHaveBeenCalledOnce()
+  })
+
+  it('网格锁定布局时关闭菜单，右键和把手都不能重新打开', async () => {
+    const card = (locked: boolean) => createElement(BlockHost, { blockId: block.id, webEmbedMenuLocked: locked })
+    await mount(card(false))
+    await rightClick()
+    expect(menu()).not.toBeNull()
+    await act(async () => root!.render(card(true)))
+    expect(menu()).toBeNull()
+    await rightClick()
+    expect(menu()).toBeNull()
+    await clickHandle()
+    expect(menu()).toBeNull()
+    await act(async () => root!.render(card(false)))
+    expect(menu()).toBeNull()
+    await rightClick()
+    expect(menu()).not.toBeNull()
+  })
+
+  it('插件接管结构时右键和把手都不挂载空菜单', async () => {
+    await mount(createElement(BlockSurfaceContext.Provider, { value: { insertAfter: noop } },
+      createElement(BlockHost, { blockId: block.id })))
+    await rightClick()
+    expect(menu()).toBeNull()
+    await clickHandle()
+    expect(menu()).toBeNull()
+  })
+
+  it('整页重载后关闭菜单，即使块 ID 和内容相同', async () => {
+    await mount(createElement(BlockHost, { blockId: block.id }))
+    await clickHandle()
+    expect(menu()).not.toBeNull()
+    await act(async () => usePageStore.setState({ loadNonce: {}, blocks: { [block.id]: { ...block } } }))
+    expect(menu()).toBeNull()
+  })
+
+  it.each(['deleteBlock', 'splitToColumn'] as const)('重载与重新渲染之间不能对同 ID 新块执行 %s', async (action) => {
+    await mount(createElement(BlockHost, { blockId: block.id }))
+    const run = usePageStore.getState()[action]
+    const button = () => menu()!.querySelector<HTMLButtonElement>(action === 'deleteBlock' ? 'button.danger' : 'button:not(.danger)')!
+    await rightClick()
+    const old = button()
+    await act(async () => {
+      usePageStore.setState({ loadNonce: {}, blocks: { [block.id]: { ...block, content: '![[https://example.com/new]]' } } })
+      expect(old.isConnected).toBe(true)
+      old.click()
+    })
+    expect(run).not.toHaveBeenCalled()
+    await clickHandle()
+    await act(async () => button().click())
+    expect(run).toHaveBeenCalledOnce()
+    expect(menu()).toBeNull()
+  })
 })
 
 describe('封面位永远在(2026-08-29 用户实报「书签卡没有封面」)', () => {
