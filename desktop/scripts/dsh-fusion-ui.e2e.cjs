@@ -621,11 +621,11 @@ async function guestInsert(app, inputPick, text) {
   }, text)
   return true
 }
-const d2fCall = (win, p, method = 'GET') => win.evaluate(async ({ p, method }) => {
+const d2fCall = (win, p, method = 'GET') => win.evaluate(async ({ p, method, base }) => {
   const c = await window.tangu.getConfig()
-  const r = await fetch(`${c.backendUrl}/extensions/${BASE_ID}/dsh2forsion${p}`, { method, headers: { Authorization: `Bearer ${c.token}`, 'content-type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) })
+  const r = await fetch(`${c.backendUrl}/extensions/${base}/dsh2forsion${p}`, { method, headers: { Authorization: `Bearer ${c.token}`, 'content-type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) })
   return { status: r.status, body: await r.json().catch(() => null) }
-}, { p, method }).catch((e) => ({ status: 0, body: String(e?.message ?? e).slice(0, 200) }))
+}, { p, method, base: BASE_ID }).catch((e) => ({ status: 0, body: String(e?.message ?? e).slice(0, 200) }))
 const profileBundles = () => { try { return JSON.parse(fs.readFileSync(path.join(R, 'dsh/profiles/forsion/package.json'), 'utf8'))?.dsh?.profile?.bundles ?? [] } catch { return null } }
 const residentPid = () => dshProcs().filter((l) => l.includes('--profile forsion')).map((l) => l.split(' ')[0]).join(',')
 const guestPort = async (app) => (await guestEval(app, 'location.port')).value || ''
@@ -1004,11 +1004,11 @@ async function main() {
       const binDir = path.join(path.dirname(BIN), '..', '..', '..', '.bin')
       const add = require('child_process').spawnSync(NODE, [BIN, 'plugin', '--profile', 'forsion', 'add', '--ignore-scripts', `file:${RAIL_FIXTURE}`],
         { env: { ...process.env, ...dshEnv, PATH: `${path.dirname(NODE)}:${binDir}:/usr/bin:/bin` }, encoding: 'utf8' })
-      const restarted = add.status === 0 ? await win.evaluate(async () => {
+      const restarted = add.status === 0 ? await win.evaluate(async (base) => {
         const c = await window.tangu.getConfig()
-        const r = await fetch(`${c.backendUrl}/extensions/${BASE_ID}/dsh2forsion/sidecar/restart`, { method: 'POST', headers: { Authorization: `Bearer ${c.token}`, 'content-type': 'application/json' }, body: '{}' })
+        const r = await fetch(`${c.backendUrl}/extensions/${base}/dsh2forsion/sidecar/restart`, { method: 'POST', headers: { Authorization: `Bearer ${c.token}`, 'content-type': 'application/json' }, body: '{}' })
         return { ok: r.ok, status: r.status, body: (await r.text()).slice(0, 200) }
-      }).catch((e) => ({ ok: false, status: 0, body: String(e?.message ?? e).slice(0, 200) })) : null
+      }, BASE_ID).catch((e) => ({ ok: false, status: 0, body: String(e?.message ?? e).slice(0, 200) })) : null
       const back = restarted?.ok && await until(async () => dshProcs().some((l) => l.includes('--profile forsion')), 60_000, 1000)
       check('前置(⑧):测试用的右栏页插件装进 DSH,常驻 DSH 重启好了', !!back, add.status !== 0 ? (add.stdout + add.stderr).slice(-300) : restarted?.ok ? (back ? '' : '重启后 60 秒内没见到 --profile forsion 进程') : `重启请求 ${restarted?.status}: ${restarted?.body}`)
     }
