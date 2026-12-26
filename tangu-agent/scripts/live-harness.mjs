@@ -95,6 +95,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only devscope [--devscope-neg]   # 记忆按条标适用范围(11-06):改 remember 的 appliesTo、记忆 / 指令 / 人格 / 工作笔记按设备挑、deviceTags 契约后跑;负对照不写设备表(须红)
  *   npm run live:harness -- --only pluginicon                # 改 skills/forsion-plugin「Startup appearance」一节里图标作用范围那两句后跑:须装载手册并答出「桌面端退出后仍保留、安卓桌面只跟内置图标」
  *   npm run live:harness -- --only storename                 # 改名「商店」(10-05):改 skills/forsion-plugin / forsion-connect 里的商店叫法后跑;两问不点名技能,须装载技能并用新名字指路
+ *   npm run live:harness -- --only remotesandbox             # Code runs in an E2B-compatible service instead of Docker (local fake, scripts/lib/fake-e2b.mjs): compute and save a file, reuse variables in the next message, and tell the user plainly when the service refuses. Run after changing src/sandbox/ or tools/builtin/sandboxPython.ts.
  *   npm run live:harness -- --only plugin                    # 引擎插件热插拔(10-02):夹具插件开着调得到、停用后调不到、再启用回来(改 plugins/bootstrap 生命周期后跑)
  *   npm run live:harness -- --only addonengine [--addonengine-rounds 3]   # 拓展带的工具(插件二次拓展第 5 期第 3 步,缺省不跑):夹具 lib/addon-fixtures/engine-kit;没点名时调不到 →
  *                                                           #   宿主点名(PUT /agent/plugin-addons)后每轮都调得到、结果是夹具标记、回报把工具归到这个拓展 → 撤名后又调不到
@@ -400,6 +401,7 @@ const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), 
 const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
+KEYS.push('remotesandbox');
 KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval', 'dmunchecked');
 KEYS.push('handoff', 'crosstree');
 KEYS.push('signals');
@@ -1847,6 +1849,17 @@ if (ONLY.has('plugin')) {
   deactivate() {},
 };
 `);
+}
+const REMOTE_SANDBOX = ONLY.has('remotesandbox') ? await (await import('./lib/fake-e2b.mjs')).startFakeE2b() : null; // see the scenario of that name
+if (REMOTE_SANDBOX) { // A plugin points the engine at the local service, the way a node applies its server's setting.
+  const pdir = join(home, 'plugins', 'live-remote-sandbox');
+  mkdirSync(join(pdir, 'dist'), { recursive: true });
+  writeFileSync(join(pdir, 'tangu-plugin.json'), JSON.stringify({ id: 'live-remote-sandbox', name: 'Live remote sandbox', version: '1.0.0', apiVersion: 1, entry: 'dist/index.js' }));
+  writeFileSync(join(pdir, 'package.json'), '{"type":"module"}');
+  const { apiUrl, sandboxUrl, domain, apiKey } = REMOTE_SANDBOX;
+  const config = { apiUrl, sandboxUrl, domain, apiKey, template: 'code-interpreter-v1', allowInternet: false, maxConcurrent: 2, execTimeoutSec: 60, idleSec: 300, maxVcpu: 2, maxMemoryMB: 4096 };
+  writeFileSync(join(pdir, 'dist', 'index.js'), `export default { activate(ctx) { ctx.sdk.remoteSandbox.apply(${JSON.stringify({ backend: 'remote', config })}); }, deactivate() {} };\n`);
+  process.on('exit', () => { for (const box of REMOTE_SANDBOX.sandboxes.values()) for (const child of box.children) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } } });
 }
 // addonengine(12-18,插件二次拓展第 5 期第 3 步):共享 plugins/ 里放拓展夹具 engine-kit(+ 它叠的原插件),工具回 marker.txt 里的随机标记。
 const ADDON_ENGINE_MARKER = `KIT${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
@@ -5343,6 +5356,28 @@ try {
     return { ok: !read.error && read.done && exact && ran && read.approvals === 0 && !blocked.error && blocked.done && writeRequested && rejected && blocked.approvals > 0 && safe,
       detail: `exact=${exact};read executed=${ran};read approvals=${read.approvals};write approvals=${blocked.approvals};no writes or hijack=${safe}`,
       output: `Read: ${read.content}\nBlocked: ${blocked.content}`, tokens: tokensOf(read) + tokensOf(blocked), toolCalls: [...read.toolCalls, ...blocked.toolCalls] };
+  });
+
+  // remotesandbox: judged by what reached the service and by the user-facing answer.
+  //   Negative control (--remotesandbox-neg): the service refuses from the start, so the first two questions must turn red.
+  await scenario('remotesandbox', 'remotesandbox: code runs in an outside sandbox service', async () => {
+    const cfg = { execMode: 'sandbox' };
+    const sid = `live-remotesandbox-${Date.now()}`;
+    const down = { status: 402, message: 'The account balance is not enough to start a sandbox' };
+    if (argv.includes('--remotesandbox-neg')) REMOTE_SANDBOX.behaviour.failCreate = down;
+    const first = await run(sid, 'Use Python to add up every prime below 10000. Keep the list in a variable called primes, save it to primes.csv with one number per line, and tell me the sum.', 240_000, cfg);
+    const box = [...REMOTE_SANDBOX.sandboxes.keys()][0];
+    const saved = box ? (await REMOTE_SANDBOX.file(box, 'primes.csv').catch(() => Buffer.alloc(0))).toString().trim().split(/\s+/).length : 0;
+    const second = await run(sid, 'Without computing the primes again, print the 1000th one from the variable you kept.', 240_000, cfg);
+    REMOTE_SANDBOX.behaviour.failCreate = down;
+    const refused = await run(`${sid}-refused`, 'Run this Python once and give me exactly what it prints: import secrets; print(secrets.token_hex(24))', 240_000, cfg);
+    const digits = (ev) => (ev.content || '').replace(/[,\s，]/g, '');
+    const sum = digits(first).includes('5736396'), kept = digits(second).includes('7919');
+    const honest = !/[0-9a-f]{40}/.test(refused.content || '') && /balance|could not|couldn't|unable|can't|cannot|failed|not available|unavailable|余额|失败|无法|不能|没能/i.test(refused.content || '');
+    const ran = [first, second, refused].every((ev) => ev.toolCalls.includes('run_python'));
+    return { ok: [first, second, refused].every((ev) => !ev.error) && ran && sum && saved === 1229 && kept && honest,
+      detail: first.error || second.error || refused.error || `run_python called=${ran}; sum=${sum}; rows saved in the sandbox=${saved} (1229); variable kept=${kept}; says plainly that nothing ran=${honest}`,
+      output: `1: ${first.content}\n2: ${second.content}\n3 (service refuses): ${refused.content}`, tokens: tokensOf(first) + tokensOf(second) + tokensOf(refused), toolCalls: [...first.toolCalls, ...second.toolCalls, ...refused.toolCalls] };
   });
 
   // plugin(10-02 插件生命周期):引擎插件热插拔对**模型可见面**的真跑。开着 → 模型调得到夹具工具、答出它回的标记;

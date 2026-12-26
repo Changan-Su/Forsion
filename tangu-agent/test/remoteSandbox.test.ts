@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 // @ts-expect-error plain JS helper shared with scripts
 import { startFakeE2b } from '../scripts/lib/fake-e2b.mjs';
 
@@ -436,6 +438,23 @@ describe('limits and leftovers', () => {
     useRemote();
     await until(() => fake.ended.length === 1);
     expect([...fake.sandboxes.keys()].sort()).toEqual([other.sandboxID, foreign.sandboxID].sort());
+  });
+});
+
+describe('time limits and aborts', () => {
+  // Node drops the link between a signal and a response body when it collects the request object, so both used to be lost.
+  it.each([['the time limit', 1_000, undefined], ['an abort', 30_000, 1_000]] as const)('%s ends a running command also after a garbage collection', async (_name, timeoutMs, abortAfter) => {
+    const { E2bClient } = await import('../src/sandbox/e2bClient.js');
+    setFlagsFromString('--expose_gc');
+    const collect = runInNewContext('gc') as () => void;
+    const box = await new E2bClient(config()).create({ template: 't', timeoutSec: 60, allowInternet: false, metadata: {} });
+    const stop = new AbortController();
+    if (abortAfter) setTimeout(() => stop.abort(), abortAfter);
+    const timer = setInterval(collect, 50);
+    const from = Date.now();
+    try { await expect(box.run('sleep 20', { timeoutMs, signal: stop.signal })).rejects.toMatchObject(abortAfter ? { name: 'AbortError' } : { code: 'timeout' }); }
+    finally { clearInterval(timer); }
+    expect(Date.now() - from).toBeLessThan(15_000);
   });
 });
 

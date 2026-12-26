@@ -11,7 +11,6 @@
  * Nothing here knows about sessions, Python or the workspace.
  */
 import { createWriteStream, openAsBlob } from 'node:fs';
-import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 const ENVD_PORT = 49983;
@@ -66,9 +65,36 @@ export function assertServiceUrl(value: string, label: string): URL {
   return url;
 }
 
-function combine(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+/**
+ * Holds a request to its time limit and to the caller's signal until the whole body is read.
+ *
+ * Handing a signal to fetch does not do that: once the headers are in, Node may garbage-collect the request object that
+ * links the signal to the body, and from then on neither a timeout nor an abort ends the read. A command that sleeps
+ * would then run past its limit. So the limit is kept here, and it also wins over a read that never returns.
+ */
+class Deadline {
+  private readonly controller = new AbortController();
+  private readonly ended: Promise<never>;
+  private readonly timer: NodeJS.Timeout;
+  timedOut = false;
+
+  constructor(private readonly outer: AbortSignal | undefined, timeoutMs: number) {
+    this.ended = new Promise<never>((_, reject) => this.controller.signal.addEventListener('abort', () => reject(this.controller.signal.reason), { once: true }));
+    this.ended.catch(() => {});
+    this.timer = setTimeout(() => { this.timedOut = true; this.controller.abort(new DOMException('The operation timed out', 'TimeoutError')); }, timeoutMs);
+    if (outer?.aborted) this.follow(); else outer?.addEventListener('abort', this.follow, { once: true });
+  }
+  private readonly follow = (): void => this.controller.abort(this.outer!.reason);
+
+  get signal(): AbortSignal { return this.controller.signal; }
+  race<T>(work: Promise<T>): Promise<T> { work.catch(() => {}); return Promise.race([work, this.ended]); }
+  async *chunks(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+    const reader = body.getReader();
+    try {
+      for (;;) { const { done, value } = await this.race(reader.read()); if (done) return; yield value; }
+    } finally { void reader.cancel().catch(() => {}); }
+  }
+  dispose(): void { clearTimeout(this.timer); this.outer?.removeEventListener('abort', this.follow); }
 }
 
 /** Service messages can echo request headers. Remove every credential this client holds before anything leaves it. */
@@ -107,13 +133,13 @@ export class E2bClient {
 
   private async control<T>(method: string, path: string, what: string, opts: { body?: unknown; signal?: AbortSignal; timeoutMs?: number; missingOk?: boolean } = {}): Promise<{ data: T | null; headers: Headers }> {
     const secrets = [this.connection.apiKey];
-    let res: Response;
-    try {
-      res = await fetch(`${this.api}${path}`, {
+    const deadline = new Deadline(opts.signal, opts.timeoutMs ?? REQUEST_TIMEOUT_MS);
+    const request = async (): Promise<{ data: T | null; headers: Headers }> => {
+      const res = await fetch(`${this.api}${path}`, {
         method,
         headers: { 'X-API-KEY': this.connection.apiKey, ...(opts.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
         ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
-        signal: combine(opts.signal, opts.timeoutMs ?? REQUEST_TIMEOUT_MS),
+        signal: deadline.signal,
         redirect: 'error', // a redirect would carry the key to an address nobody configured
       });
       if (!res.ok) {
@@ -122,7 +148,10 @@ export class E2bClient {
       }
       const text = await res.text();
       return { data: text ? JSON.parse(text) as T : null, headers: res.headers };
-    } catch (error) { throw networkFailure(what, error, opts.signal, secrets); }
+    };
+    try { return await deadline.race(request()); }
+    catch (error) { throw networkFailure(what, error, opts.signal, secrets); }
+    finally { deadline.dispose(); }
   }
 
   /** Body fields follow the official SDK so a compatible service sees the request it was built for. */
@@ -225,8 +254,7 @@ export class E2bSandbox {
   /** Runs a shell command to completion. Aborting drops the connection only; the process keeps running in the sandbox. */
   async run(command: string, opts: { user?: string; cwd?: string; timeoutMs: number; maxOutputBytes?: number; signal?: AbortSignal }): Promise<E2bCommandResult> {
     const limit = opts.maxOutputBytes ?? 64_000;
-    const timedOut = AbortSignal.timeout(opts.timeoutMs);
-    const signal = opts.signal ? AbortSignal.any([opts.signal, timedOut]) : timedOut;
+    const deadline = new Deadline(opts.signal, opts.timeoutMs);
     const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
     const size = { stdout: 0, stderr: 0 };
     let truncated = false;
@@ -241,13 +269,13 @@ export class E2bSandbox {
     try {
       const payload = Buffer.from(JSON.stringify({ process: { cmd: '/bin/bash', args: ['-l', '-c', command], ...(opts.cwd ? { cwd: opts.cwd } : {}) }, stdin: false }));
       const head = Buffer.alloc(5); head.writeUInt32BE(payload.length, 1);
-      const res = await fetch(`${this.base}/process.Process/Start`, {
-        method: 'POST', signal, redirect: 'error', body: Buffer.concat([head, payload]),
+      const res = await deadline.race(fetch(`${this.base}/process.Process/Start`, {
+        method: 'POST', signal: deadline.signal, redirect: 'error', body: Buffer.concat([head, payload]),
         headers: { ...this.headers(opts.user ?? 'user'), 'Content-Type': 'application/connect+json', 'Connect-Protocol-Version': '1',
           'Connect-Timeout-Ms': String(opts.timeoutMs), 'Keepalive-Ping-Interval': '50' },
-      });
-      if (!res.ok || !res.body) throw new E2bError(redact(`Running a command failed: HTTP ${res.status} ${await bodyMessage(res)}`.trim(), this.secrets), res.status);
-      for await (const message of connectMessages(res.body, limit * 2 + 1_000_000)) {
+      }));
+      if (!res.ok || !res.body) throw new E2bError(redact(`Running a command failed: HTTP ${res.status} ${await deadline.race(bodyMessage(res))}`.trim(), this.secrets), res.status);
+      for await (const message of connectMessages(deadline.chunks(res.body), limit * 2 + 1_000_000)) {
         if (message.end) {
           if (message.body?.error) throw new E2bError(redact(`Running a command failed: ${message.body.error.message || message.body.error.code}`, this.secrets), undefined, message.body.error.code);
           break;
@@ -260,22 +288,26 @@ export class E2bSandbox {
       }
       if (!end) throw new E2bError('The connection to the sandbox was lost while a command was running', undefined, 'disconnected');
     } catch (error) {
-      if (timedOut.aborted && !opts.signal?.aborted) throw new E2bError(`The command did not finish within ${Math.round(opts.timeoutMs / 1000)} seconds`, undefined, 'timeout');
+      if (deadline.timedOut && !opts.signal?.aborted) throw new E2bError(`The command did not finish within ${Math.round(opts.timeoutMs / 1000)} seconds`, undefined, 'timeout');
       const failure = networkFailure('Running a command', error, opts.signal, this.secrets);
       throw failure instanceof E2bError && failure.code === 'network'
         ? new E2bError(`The connection to the sandbox was lost while a command was running (${failure.message})`, undefined, 'disconnected') : failure;
-    }
+    } finally { deadline.dispose(); }
     return { stdout: Buffer.concat(chunks.stdout).toString('utf8'), stderr: Buffer.concat(chunks.stderr).toString('utf8'), exitCode: end.exitCode, truncated };
   }
 
-  private async files(method: 'GET' | 'POST', path: string, user: string, what: string, init: { body?: FormData; signal?: AbortSignal; timeoutMs?: number }): Promise<Response> {
+  private async files<T>(method: 'GET' | 'POST', path: string, what: string, opts: { body?: FormData; user?: string; signal?: AbortSignal; timeoutMs?: number },
+    use: (body: AsyncIterable<Uint8Array>) => Promise<T>): Promise<T> {
+    const deadline = new Deadline(opts.signal, opts.timeoutMs ?? 60_000);
     try {
-      const res = await fetch(`${this.base}/files?${new URLSearchParams({ path, username: user })}`, {
-        method, headers: this.headers(user), body: init.body, redirect: 'error', signal: combine(init.signal, init.timeoutMs ?? 60_000),
-      });
-      if (!res.ok) throw new E2bError(redact(`${what} failed: HTTP ${res.status} ${await bodyMessage(res)}`.trim(), this.secrets), res.status);
-      return res;
-    } catch (error) { throw networkFailure(what, error, init.signal, this.secrets); }
+      const user = opts.user ?? 'user';
+      const res = await deadline.race(fetch(`${this.base}/files?${new URLSearchParams({ path, username: user })}`, {
+        method, headers: this.headers(user), body: opts.body, redirect: 'error', signal: deadline.signal,
+      }));
+      if (!res.ok) throw new E2bError(redact(`${what} failed: HTTP ${res.status} ${await deadline.race(bodyMessage(res))}`.trim(), this.secrets), res.status);
+      return await use(res.body ? deadline.chunks(res.body) : (async function* () {})());
+    } catch (error) { throw networkFailure(what, error, opts.signal, this.secrets); }
+    finally { deadline.dispose(); }
   }
 
   /** `data` is the content, or `{ file }` to stream a local file. */
@@ -283,40 +315,34 @@ export class E2bSandbox {
     const form = new FormData();
     const blob = typeof data === 'object' && 'file' in data ? await openAsBlob(data.file) : new Blob([data as any]);
     form.append('file', blob, path.split('/').pop() || 'file');
-    const res = await this.files('POST', path, opts.user ?? 'user', 'Sending a file to the sandbox', { body: form, signal: opts.signal, timeoutMs: opts.timeoutMs });
-    await res.body?.cancel();
+    await this.files('POST', path, 'Sending a file to the sandbox', { ...opts, body: form }, async (body) => { for await (const _ of body) { /* the answer carries nothing we need */ } });
   }
 
   /** Throws when the content is larger than `maxBytes`; the size the sandbox reported earlier is not trusted. */
   async read(path: string, opts: { maxBytes: number; user?: string; signal?: AbortSignal; timeoutMs?: number }): Promise<Buffer> {
-    const res = await this.files('GET', path, opts.user ?? 'user', 'Reading a file from the sandbox', opts);
-    const chunks: Buffer[] = []; let size = 0;
-    try {
-      for await (const chunk of res.body as any as AsyncIterable<Uint8Array>) {
-        size += chunk.length;
-        if (size > opts.maxBytes) throw new E2bError(`Reading a file from the sandbox failed: larger than ${opts.maxBytes} bytes`, undefined, 'too-large');
-        chunks.push(Buffer.from(chunk));
-      }
-    } catch (error) { throw networkFailure('Reading a file from the sandbox', error, opts.signal, this.secrets); }
-    return Buffer.concat(chunks);
+    return this.files('GET', path, 'Reading a file from the sandbox', opts, async (body) => {
+      const chunks: Buffer[] = []; let size = 0;
+      for await (const chunk of body) { size += chunk.length; checkSize(size, opts.maxBytes); chunks.push(Buffer.from(chunk)); }
+      return Buffer.concat(chunks);
+    });
   }
 
   async download(path: string, target: string, opts: { maxBytes: number; user?: string; signal?: AbortSignal; timeoutMs?: number }): Promise<void> {
-    const res = await this.files('GET', path, opts.user ?? 'user', 'Reading a file from the sandbox', opts);
-    let size = 0;
-    const limit = new Transform({ transform(chunk, _encoding, done) {
-      size += chunk.length;
-      done(size > opts.maxBytes ? new E2bError(`Reading a file from the sandbox failed: larger than ${opts.maxBytes} bytes`, undefined, 'too-large') : null, chunk);
-    } });
-    try { await pipeline(Readable.fromWeb(res.body as any), limit, createWriteStream(target, { mode: 0o600 })); }
-    catch (error) { throw networkFailure('Reading a file from the sandbox', error, opts.signal, this.secrets); }
+    await this.files('GET', path, 'Reading a file from the sandbox', opts, async (body) => {
+      let size = 0;
+      await pipeline(async function* () { for await (const chunk of body) { size += chunk.length; checkSize(size, opts.maxBytes); yield chunk; } }, createWriteStream(target, { mode: 0o600 }));
+    });
   }
 }
 
+function checkSize(size: number, maxBytes: number): void {
+  if (size > maxBytes) throw new E2bError(`Reading a file from the sandbox failed: larger than ${maxBytes} bytes`, undefined, 'too-large');
+}
+
 /** Connect streaming: 1 flag byte, 4 length bytes (big endian), JSON body; flag 0x02 marks the closing message. */
-async function* connectMessages(body: ReadableStream<Uint8Array>, maxMessageBytes: number): AsyncGenerator<{ end: boolean; body: any }> {
+async function* connectMessages(body: AsyncIterable<Uint8Array>, maxMessageBytes: number): AsyncGenerator<{ end: boolean; body: any }> {
   let buffer: Buffer = Buffer.alloc(0);
-  for await (const chunk of body as any as AsyncIterable<Uint8Array>) {
+  for await (const chunk of body) {
     buffer = buffer.length ? Buffer.concat([buffer, chunk]) : Buffer.from(chunk);
     while (buffer.length >= 5) {
       const length = buffer.readUInt32BE(1);
