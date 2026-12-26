@@ -138,7 +138,7 @@
     "yaml": "^2.9.0",
     "zod": "^4.4.3",
     "zustand": "^5.0.2",
-    "@forsion/xuan": "0.2.6"
+    "@forsion/xuan": "0.2.7"
   },
   "devDependencies": {
     "@capacitor/assets": "^3.0.5",
