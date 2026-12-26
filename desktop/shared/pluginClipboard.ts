@@ -50,7 +50,8 @@ export type ClipboardPasteFailure =
 export type ClipboardPasteReply = { ok: true; app?: string } | { ok: false; reason: ClipboardPasteFailure; copied: boolean }
 
 const APP_ID_MAX = 256
-/** App ids to leave out (compared case-insensitively). Anything that is not a list of strings → null = "don't know". */
+/** App ids to leave out (compared case-insensitively). Anything that is not a list of strings → null = "don't know";
+ *  so is a list with nothing but blanks in it, which is a damaged list and not an empty one. */
 export function normalizeExcludedApps(raw: unknown): string[] | null {
   if (raw === undefined || raw === null) return []
   if (!Array.isArray(raw) || raw.length > 500) return null
@@ -60,6 +61,7 @@ export function normalizeExcludedApps(raw: unknown): string[] | null {
     const id = v.trim().toLowerCase().slice(0, APP_ID_MAX)
     if (id && !out.includes(id)) out.push(id)
   }
+  if (raw.length && !out.length) return null
   return out
 }
 

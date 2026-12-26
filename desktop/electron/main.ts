@@ -5861,13 +5861,13 @@ app.whenReady().then(async () => {
   })
   // 全局语音输入(LCL 表面规范第四期):快捷键、语音胶囊(桌面作用域浮层)、往别的应用写字都在 electron/dictation/,这里只接线。
   // 插件的剪贴板(ctx.clipboard)与真实文件(ctx.files):规矩分别在 electron/clipboard/service.ts、electron/pluginFiles.ts
-  registerPluginClipboard({
+  const pluginClipboard = registerPluginClipboard({
     isTrustedSender, userData: app.getPath('userData'), enabled: !SANDBOX,
     isMainWindow: (id) => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.id === id,
     installed: (id) => findInstalledPlugin(forsionHomeDir(), id),
   })
   registerPluginFiles({ isTrustedSender })
-  registerDictation({ isTrustedSender, globalHotkeyPause, machineOwner: MACHINE_OWNER, dirname: __dirname, rendererUrl: process.env.ELECTRON_RENDERER_URL, userData: app.getPath('userData') })
+  registerDictation({ isTrustedSender, globalHotkeyPause, borrowClipboard: pluginClipboard.borrow, machineOwner: MACHINE_OWNER, dirname: __dirname, rendererUrl: process.env.ELECTRON_RENDERER_URL, userData: app.getPath('userData') })
 
   ipcMain.handle('asr:transcribe', async (_e, req: { audioBase64: string; dictation?: boolean; mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string; timestamps?: boolean }) =>
     runTranscribe(Buffer.from(req?.audioBase64 || '', 'base64'), req || {}))

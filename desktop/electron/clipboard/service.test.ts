@@ -75,6 +75,51 @@ describe('who may listen', () => {
   })
 })
 
+describe('the question on screen', () => {
+  const asked = () => {
+    const answers: Array<(v: boolean | null) => void> = [], from: number[] = []
+    const x = setup({ confirm: (id) => new Promise((r) => { from.push(id); answers.push(r) }) })
+    return { ...x, answers, from, shown: (n: number) => vi.waitFor(() => expect(answers).toHaveLength(n)) }
+  }
+  const no = { ok: false, reason: 'needs-permission' }
+  it('"Allow" to a question from before the permission was taken back does nothing; a new one is asked', async () => {
+    const x = asked(), old = x.s.watch(1, 'pocket', { ask: true })
+    await x.shown(1)
+    x.s.revoke('pocket')
+    const next = x.s.watch(1, 'pocket', { ask: true })
+    await x.shown(2)
+    x.answers[0](true)
+    expect(await old).toEqual(no)
+    expect(x.s.status('pocket')).toMatchObject({ granted: false })
+    expect(x.watcher.start).not.toHaveBeenCalled()
+    x.answers[1](true)
+    expect(await next).toEqual({ ok: true })
+  })
+  it('shared by two windows, it still counts for the one that stays', async () => {
+    const x = asked(), a = x.s.watch(1, 'pocket', { ask: true }), b = x.s.watch(2, 'pocket', { ask: true })
+    await x.shown(1)
+    x.s.release(1); x.answers[0](true)
+    expect([await a, await b]).toEqual([no, { ok: true }])
+    expect(x.s._leases).toEqual([{ senderId: 2, pluginId: 'pocket' }])
+  })
+  it('closed with its window and not answered, it is asked again over the window that stays', async () => {
+    const x = asked(), a = x.s.watch(1, 'pocket', { ask: true }), b = x.s.watch(2, 'pocket', { ask: true })
+    await x.shown(1)
+    x.s.release(1); x.answers[0](null)
+    await x.shown(2)
+    expect(x.from).toEqual([1, 2])
+    x.answers[1](true)
+    expect([await a, await b]).toEqual([no, { ok: true }])
+  })
+  it('"Allow" with nobody left waiting is not remembered', async () => {
+    const x = asked(), a = x.s.watch(1, 'pocket', { ask: true })
+    await x.shown(1)
+    x.s.release(1); x.answers[0](true)
+    expect(await a).toEqual(no)
+    expect(fs.existsSync(grants())).toBe(false)
+  })
+})
+
 describe('delivery', () => {
   it('each copy goes to one window per plugin: the main one, else the first; a closed window hands over', async () => {
     const { s, got, change, watcher } = setup()
@@ -123,6 +168,14 @@ describe('delivery', () => {
     /** What a copy made in the excluded app turns into. */
     const leaks = (x: ReturnType<typeof setup>): boolean => { x.change(text('secret', 'com.bank.app')); return x.got.at(-1)![2].type === 'text' }
     const slow = () => { const answers: Array<(v: boolean) => void> = []; return { answers, confirm: () => new Promise<boolean>((r) => { answers.push(r) }) } }
+    /** Holds the next look at the manifest; `then` = what it finds instead. */
+    const gate = (x: ReturnType<typeof setup>, then?: null) => {
+      let open!: () => void
+      const held = new Promise<void>((r) => { open = r }), installed = x.d.installed
+      let calls = 0
+      x.d.installed = async (id) => { if (calls++) return installed(id); await held; return then === null ? null : installed(id) }
+      return { open }
+    }
     it('a list set while watch is still waiting for the user is kept', async () => {
       const q = slow(), x = setup({ confirm: q.confirm })
       const w = x.s.watch(1, 'pocket', { ask: true, exclude: [] })
@@ -161,6 +214,55 @@ describe('delivery', () => {
       await x.s.watch(3, 'pocket', { exclude: [] })
       expect(leaks(x)).toBe(true)
     })
+    it('a list set by a window that is only waiting counts once that window is let in, not before', async () => {
+      const x = setup()
+      await x.s.watch(1, 'pocket', { ask: true, exclude: bank })
+      const wait = gate(x)
+      const w = x.s.watch(2, 'pocket')
+      expect(x.s.setExclude(2, 'pocket', [])).toBe(true)
+      expect(leaks(x)).toBe(false)
+      wait.open(); await w
+      expect(leaks(x)).toBe(true)
+      const y = setup()
+      await y.s.watch(1, 'pocket', { ask: true, exclude: bank })
+      const never = gate(y, null), no = y.s.watch(2, 'pocket')
+      expect(y.s.setExclude(2, 'pocket', [])).toBe(true)
+      never.open()
+      expect(await no).toEqual({ ok: false, reason: 'undeclared' })
+      expect(leaks(y)).toBe(false)
+    })
+    it('a window that closed, reloaded or stopped while waiting changes nothing and does not listen', async () => {
+      for (const leave of ['release', 'unwatch'] as const) {
+        const x = setup()
+        await x.s.watch(1, 'pocket', { ask: true, exclude: bank })
+        const wait = gate(x), w = x.s.watch(2, 'pocket', { exclude: [] })
+        if (leave === 'release') x.s.release(2); else x.s.unwatch(2, 'pocket')
+        expect(x.s.setExclude(2, 'pocket', [])).toBe(false)
+        wait.open()
+        expect(await w).toEqual({ ok: false, reason: 'needs-permission' })
+        expect(leaks(x)).toBe(false)
+        expect(x.s._leases).toHaveLength(1)
+      }
+    })
+    it('the request of a page that is gone leaves the new page listening', async () => {
+      const x = setup()
+      await x.s.watch(9, 'pocket', { ask: true }); x.s.release(9)
+      const wait = gate(x), old = x.s.watch(2, 'pocket', { exclude: [] })
+      x.s.release(2)
+      expect(await x.s.watch(2, 'pocket', { exclude: bank })).toEqual({ ok: true })
+      wait.open()
+      expect(await old).toEqual({ ok: false, reason: 'needs-permission' })
+      expect(x.s._leases).toEqual([{ senderId: 2, pluginId: 'pocket' }])
+      expect(leaks(x)).toBe(false)
+    })
+    it('after dispose, a waiting request does not start the watcher', async () => {
+      const x = setup()
+      await x.s.watch(1, 'pocket', { ask: true }); x.s.release(1); x.watcher.start.mockClear()
+      const wait = gate(x), w = x.s.watch(1, 'pocket')
+      x.s.dispose(); wait.open()
+      expect(await w).toEqual({ ok: false, reason: 'needs-permission' })
+      expect(x.watcher.start).not.toHaveBeenCalled()
+    })
     it('ends with the last window, or with a watch that was refused', async () => {
       const x = setup()
       await x.s.watch(1, 'pocket', { ask: true, exclude: bank })
@@ -184,6 +286,31 @@ describe('delivery', () => {
     await s.watch(1, 'pocket', { ask: true })
     change({ type: 'skipped', reason: 'concealed' }); change({ type: 'skipped', reason: 'transient' }); change({ type: 'skipped', reason: 'generated' })
     expect(got.map(([, , e]) => e)).toEqual([{ type: 'skipped', reason: 'concealed', at: 1000 }])
+  })
+  it('says nothing about what Forsion does to the clipboard while it borrows it, and a little after', async () => {
+    let at = 1000
+    const { s, got, change } = setup({ now: () => at })
+    await s.watch(1, 'pocket', { ask: true })
+    let done!: () => void
+    const run = s.borrow(() => new Promise<string>((r) => { done = () => r('x') }))
+    change(text('dictated')); change({ type: 'skipped', reason: 'concealed' })
+    at = 60_000; change(text('still running'))
+    done()
+    expect(await run).toBe('x')
+    at += 1400; change(text('put back'))
+    expect(got).toEqual([])
+    at += 200; change(text('a'))
+    await expect(s.borrow(async () => { throw new Error('boom') })).rejects.toThrow('boom')
+    change(text('put back')); at += 1600; change(text('b'))
+    expect(got.map(([, , e]) => e.type === 'text' && e.text)).toEqual(['a', 'b'])
+  })
+  it('a list of nothing but blanks is not an empty list', async () => {
+    const { s, got, change } = setup()
+    expect(await s.watch(1, 'pocket', { ask: true, exclude: ['', '  '] })).toMatchObject({ ok: false })
+    await s.watch(1, 'pocket', { ask: true, exclude: ['com.bank.app', ' '] })
+    expect(s.setExclude(1, 'pocket', [' '])).toBe(false)
+    change(text('secret', 'com.bank.app'))
+    expect(got.map(([, , e]) => e.type)).toEqual(['skipped'])
   })
   it('does not report its own writes, once', async () => {
     const { s, got, change } = setup()
@@ -231,6 +358,12 @@ describe('writing and pasting', () => {
     watcher.lastFront.mockReturnValue({ pid: 77, window: 5 })
     await s.paste(1, 'pocket', { text: 'a' })
     expect(paste.mock.calls).toEqual([[1, null], [1, { pid: 77, window: 5 }]])
+  })
+  it('the app it pastes into is the last one at the click, not after a slow write', async () => {
+    const { s, paste, watcher } = setup({ writeFiles: async () => { watcher.lastFront.mockReturnValue({ pid: 88 }); return true } })
+    watcher.lastFront.mockReturnValue({ pid: 77 })
+    await s.paste(1, 'pocket', { files: ['/a'] })
+    expect(paste.mock.calls).toEqual([[1, { pid: 77 }]])
   })
   it('a Forsion window underneath gets the paste itself, never the app behind it', async () => {
     const own = vi.fn(async () => false)

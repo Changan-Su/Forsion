@@ -72,8 +72,10 @@ function frontApp() {
   return current
 }
 function tell(app) { if (app && app.pid !== told) { told = app.pid; emit({ t: 'front', pid: told }) } }
+// By id as well: an app that is still starting can be seen without one first, and only the id matches the user's list.
 function distinct(apps) {
-  return apps.filter(function (a, i) { return apps.findIndex(function (b) { return (a && a.pid) === (b && b.pid) }) === i })
+  function key(a) { return a ? a.pid + ' ' + a.id : '' }
+  return apps.filter(function (a, i) { return apps.findIndex(function (b) { return key(a) === key(b) }) === i })
 }
 function filesOf(pb) {
   var items = pb.pasteboardItems, paths = []
@@ -94,7 +96,7 @@ function read(pb, arg, base, from) {
   for (var m in MARKERS) if (types[m]) return [Object.assign(base, { t: 'skip', reason: MARKERS[m] })]
   if (Number(pb.accessBehavior) === 3) return [Object.assign(base, { t: 'skip', reason: 'blocked' })]
   if (types['com.apple.is-remote-clipboard']) base.remote = true
-  else base.from = distinct(from)
+  else base.from = from
   if (types['public.file-url']) {
     var files = filesOf(pb)
     if (files.length) return [Object.assign(base, { t: 'files', files: files })]
@@ -123,34 +125,38 @@ function run(argv) {
   var pb = arg.pasteboard ? $.NSPasteboard.pasteboardWithName($(arg.pasteboard)) : $.NSPasteboard.generalPasteboard
   // The app in front is always looked up before the counter. A counter that has not moved then means: a copy made from
   // here on was made in that app, or in one the user switched to later.
-  var before = frontApp(), now = Number(pb.changeCount), last = arg.since >= 0 ? arg.since : now
+  var app = frontApp(), start = Number(pb.changeCount), last = arg.since >= 0 ? arg.since : start
   emit({ t: 'ready', count: last })
-  tell(before)
-  if (now !== last) before = null // copied while no watcher was running: nobody saw where
-  var tries = 0, from = []
+  tell(app)
+  // recent: the apps seen in front since the counter was last known not to have moved again, for the next change.
+  // from: the same for the change being read, kept over its retries. A counter that moves meanwhile is another copy.
+  var recent = [start === last ? app : null] // null: copied while no watcher was running, nobody saw where
+  var tries = 0, noticed = last, from = []
   while ($.getppid() === parent) {
     rest(arg.intervalMs / 1000)
-    var app = frontApp(), count = Number(pb.changeCount)
+    app = frontApp()
+    var count = Number(pb.changeCount)
     tell(app)
-    if (count === last) { before = app; continue }
-    // Kept over the retries below: by then the poll before is no longer the one before the copy.
-    if (!from.length) from.push(before)
-    from.push(app)
+    if (count === last) { recent = [app]; continue }
+    if (count !== noticed) { noticed = count; tries = 0; from = recent }
     // The counter moves when the writer clears the pasteboard, not when it finishes writing: text and its "concealed"
     // marker can land in separate calls. Let the writer settle, and only trust a read whose types did not change under it.
     rest(SETTLE)
-    from.push(before = frontApp())
+    var later = frontApp()
+    tell(later)
+    from = distinct(from.concat([app, later]))
+    recent = [app, later]
     var res = null
     try {
       var types = signature(pb)
       res = read(pb, arg, { count: count }, from)
-      if (Number(pb.changeCount) !== count) { tries = 0; continue }
+      if (Number(pb.changeCount) !== count) continue
+      recent = [later]
       if (signature(pb) !== types) res = null
     } catch (e) { res = null }
     // Nothing usable yet: the writer may still be at it. Look again for a while, then give up on this change.
     if (!res && ++tries < 6) continue
     tries = 0
-    from = []
     last = count
     if (res) emit(res[0], res[1])
     else emit({ t: 'none', count: count })

@@ -23,10 +23,14 @@ import type { ClipboardWatcher, FrontApp, RawChange } from './watcher'
 
 export const GRANTS_FILE = 'plugin-clipboard-grants.json'
 const OWN_WRITE_MS = 5_000
+/** Long enough for the watcher to notice the last change, let it settle and read it. */
+const BORROW_TAIL_MS = 1_500
 
 interface Lease { senderId: number; pluginId: string }
 /** `at`: when the list arrived here, as a counter. 0 = nobody gave one. */
 interface Excluded { at: number; apps: string[] }
+/** A `watch` that is still looking at the manifest or waiting for the user. Its list concerns nobody until it is let in. */
+interface Request { senderId: number; pluginId: unknown; list: Excluded | null; cancelled: boolean }
 interface GrantsFile { version: 1; grants: Record<string, 'allow'> }
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
@@ -37,8 +41,8 @@ export interface ClipboardServiceDeps {
   enabled: boolean
   /** Capabilities and name from the plugin's manifest on disk; null = not installed. */
   installed(pluginId: string): Promise<{ name: string; capabilities: string[] } | null>
-  /** The first-time question, drawn over the window that asked. */
-  confirm(senderId: number, plugin: { id: string; name: string }): Promise<boolean>
+  /** The first-time question, drawn over the window that asked. Null = that window closed before the user answered. */
+  confirm(senderId: number, plugin: { id: string; name: string }): Promise<boolean | null>
   isMainWindow(senderId: number): boolean
   deliver(senderId: number, pluginId: string, event: ClipboardEvent): void
   createWatcher(onChange: (c: RawChange) => void): ClipboardWatcher
@@ -65,9 +69,10 @@ export function createClipboardService(d: ClipboardServiceDeps) {
   /** One list per plugin, for all of its windows. `watch` can wait for the user for minutes, so lists take effect in the
    *  order they arrived, not the order the calls finish. */
   const excluded = new Map<string, Excluded>()
-  const waiting = new Set<{ senderId: number; pluginId: unknown }>()
+  const waiting = new Set<Request>()
   let arrivals = 0
-  const asking = new Map<string, Promise<boolean>>()
+  const asking = new Map<string, Promise<boolean | null>>()
+  let borrowing = 0, quietUntil = 0
   let own: { match(c: RawChange): boolean; until: number } | null = null
 
   // ── grants ──
@@ -116,6 +121,7 @@ export function createClipboardService(d: ClipboardServiceDeps) {
   function onChange(c: RawChange): void {
     if (own && now() > own.until) own = null
     if (own?.match(c)) { own = null; return }
+    if (borrowing || now() < quietUntil) return
     const at = now()
     for (const pluginId of new Set(leases.map((l) => l.pluginId))) {
       const to = receiver(pluginId)!
@@ -135,7 +141,8 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     for (const id of excluded.keys()) if (!leases.some((l) => l.pluginId === id) && ![...waiting].some((w) => w.pluginId === id)) excluded.delete(id)
     if (leases.length) watcher.start(); else watcher.stop()
   }
-  const drop = (test: (l: Lease) => boolean): void => {
+  const drop = (test: (l: { senderId: number; pluginId: unknown }) => boolean): void => {
+    for (const r of waiting) if (test(r)) { r.cancelled = true; waiting.delete(r) }
     for (let i = leases.length - 1; i >= 0; i--) if (test(leases[i])) leases.splice(i, 1)
     settle()
   }
@@ -145,23 +152,33 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     const exclude = normalizeExcludedApps(opts.exclude)
     // Without a list of its own it keeps the one in effect: a second window must not clear what the first one set.
     const at = opts.exclude === undefined || opts.exclude === null ? 0 : ++arrivals
-    const me = { senderId, pluginId }
-    if (exclude) waiting.add(me)
-    try { return await admit(senderId, pluginId, opts.ask === true, exclude, at) } finally { waiting.delete(me); settle() }
+    const me: Request = { senderId, pluginId, list: exclude && { at, apps: exclude }, cancelled: false }
+    waiting.add(me)
+    try { return await admit(me, opts.ask === true) } finally { waiting.delete(me); settle() }
   }
-  async function admit(senderId: number, pluginId: unknown, ask: boolean, exclude: string[] | null, at: number): Promise<ClipboardWatchReply> {
-    const plugin = await declares(pluginId, 'clipboard')
+  async function admit(me: Request, ask: boolean): Promise<ClipboardWatchReply> {
+    const { senderId } = me
+    const plugin = await declares(me.pluginId, 'clipboard')
+    if (me.cancelled) return { ok: false, reason: 'needs-permission' }
     if (!plugin) return { ok: false, reason: 'undeclared' }
-    if (!exclude) return { ok: false, reason: 'needs-permission' } // a list we cannot read must not turn into "exclude nothing"
+    if (!me.list) return { ok: false, reason: 'needs-permission' } // a list we cannot read must not turn into "exclude nothing"
     if (!granted(plugin.id)) {
       if (!ask) return { ok: false, reason: 'needs-permission' }
-      const already = asking.get(plugin.id) ?? d.confirm(senderId, plugin).catch(() => false).finally(() => asking.delete(plugin.id))
-      asking.set(plugin.id, already)
+      let answer: boolean | null
+      do {
+        let open = asking.get(plugin.id)
+        if (!open) {
+          const mine = open = d.confirm(senderId, plugin).catch(() => false).finally(() => { if (asking.get(plugin.id) === mine) asking.delete(plugin.id) })
+          asking.set(plugin.id, mine)
+        }
+        answer = await open
+        if (me.cancelled) return { ok: false, reason: 'needs-permission' }
+      } while (answer === null)
       // "No" is not stored: the plugin only asks when the user pressed its button, and pressing it again is asking again.
-      if (!(await already)) return { ok: false, reason: 'denied' }
+      if (!answer) return { ok: false, reason: 'denied' }
       if (!writeGrant(plugin.id, 'allow')) d.log?.('[clipboard] allowed for this run only')
     }
-    setList(plugin.id, at, exclude)
+    setList(plugin.id, me.list.at, me.list.apps)
     if (!leases.some((l) => l.senderId === senderId && l.pluginId === plugin.id)) leases.push({ senderId, pluginId: plugin.id })
     return { ok: true }
   }
@@ -190,13 +207,16 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     watch,
     unwatch(senderId: number, pluginId: unknown): void { drop((l) => l.senderId === senderId && l.pluginId === pluginId) },
     /** The window reloaded, crashed or closed. */
-    release(senderId: number): void { if (leases.some((l) => l.senderId === senderId)) drop((l) => l.senderId === senderId) },
+    release(senderId: number): void { drop((l) => l.senderId === senderId) },
     setExclude(senderId: number, pluginId: unknown, raw: unknown): boolean {
       const exclude = Array.isArray(raw) ? normalizeExcludedApps(raw) : null
       const mine = (l: { senderId: number; pluginId: unknown }): boolean => l.senderId === senderId && l.pluginId === pluginId
-      if (!exclude || typeof pluginId !== 'string' || !(leases.some(mine) || [...waiting].some(mine))) return false
-      setList(pluginId, ++arrivals, exclude)
-      return true
+      if (!exclude || typeof pluginId !== 'string') return false
+      const list = { at: ++arrivals, apps: exclude }
+      if (leases.some(mine)) { setList(pluginId, list.at, list.apps); return true }
+      const requests = [...waiting].filter((r) => r.list && mine(r))
+      for (const r of requests) r.list = list
+      return requests.length > 0
     },
     status(pluginId: unknown): ClipboardStatus {
       return { supported, granted: typeof pluginId === 'string' && granted(pluginId), canPaste: supported && d.canPaste() }
@@ -206,17 +226,29 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     },
     async paste(senderId: number, pluginId: unknown, raw: unknown): Promise<ClipboardPasteReply> {
       if (!supported) return { ok: false, reason: 'unsupported', copied: false }
+      const last = watcher.lastFront() // at the click: writing files can take long enough for the user to move on
       if (!(await declares(pluginId, 'pasteToApp'))) return { ok: false, reason: 'undeclared', copied: false }
       if (!(await write(raw))) return { ok: false, reason: 'failed', copied: false }
       if (!d.canPaste()) return { ok: false, reason: 'no-permission', copied: true }
-      const r = await d.pasteLast(senderId, watcher.lastFront()).catch((e): PasteLastResult => { d.log?.(`[clipboard] paste failed: ${e}`); return { outcome: 'paste-failed' } })
+      const r = await d.pasteLast(senderId, last).catch((e): PasteLastResult => { d.log?.(`[clipboard] paste failed: ${e}`); return { outcome: 'paste-failed' } })
       if (r.outcome === 'pasted') return { ok: true, ...(r.app ? { app: r.app } : {}) }
       if (r.outcome === 'self') return (await d.pasteIntoOwn(r.window).catch(() => false)) ? { ok: true } : { ok: false, reason: 'no-field', copied: true }
       return { ok: false, reason: r.outcome === 'paste-failed' ? 'failed' : r.outcome, copied: true }
     },
     requestPaste: () => d.requestPaste(),
-    revoke(pluginId: string): boolean { drop((l) => l.pluginId === pluginId); return writeGrant(pluginId, null) },
-    dispose(): void { leases.length = 0; excluded.clear(); watcher.stop() },
+    /** Forsion puts something on the clipboard for a moment and then puts back what was there (dictation). The copy put
+     *  back looks like a new one made in the app now in front, so one that was left out earlier would get through.
+     *  Whatever the user copies in those seconds is missed too: the two can't be told apart. */
+    async borrow<T>(run: () => Promise<T>): Promise<T> {
+      borrowing++
+      try { return await run() } finally { borrowing--; quietUntil = now() + BORROW_TAIL_MS }
+    },
+    revoke(pluginId: string): boolean {
+      asking.delete(pluginId) // a question still on screen is from before; a later request asks anew
+      drop((l) => l.pluginId === pluginId)
+      return writeGrant(pluginId, null)
+    },
+    dispose(): void { drop(() => true) },
     _leases: leases,
   }
 }

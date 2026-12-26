@@ -6,7 +6,7 @@
  * `CanIncludeInClipboardHistory` with value 0, and `Clipboard Viewer Ignore` (KeePass). They are looked up by name
  * before anything is read.
  *
- * Windows does not say that a copy came from another device (cloud clipboard), so there is no `remote` here.
+ * A copy synced from another device is not recognised: it is reported like any other, with the app in front here.
  */
 import type { WatchArgs } from './macWatch'
 
@@ -71,8 +71,8 @@ function Get-App([int]$p) {
     return @{ id = $proc.ProcessName + '.exe'; name = $name; pid = $p }
   } catch { return $null }
 }
-# Names of the apps this change may have come from. Forgotten after each change: Windows gives a process id to a new
-# program once the old one is gone.
+# The apps this change may have come from, kept over its retries, and their names. Forgotten at the next change: Windows
+# gives a process id to a new program once the old one is gone.
 $from = @(); $names = @{}
 function Add-From([int]$p) {
   if ($script:names.ContainsKey($p)) { return }
@@ -127,32 +127,41 @@ $parent = $null
 try { $parent = Get-Process -Id ([int]$cfg.parent) } catch {}
 # The process in front is always looked up before the counter; see macWatch.ts.
 $h = [ForsionClipboardWatch]::GetForegroundWindow()
-$before = [ForsionClipboardWatch]::Pid($h)
+$app = [ForsionClipboardWatch]::Pid($h)
 $now = Seq
 $last = if ([int64]$cfg.since -ge 0) { [uint32]$cfg.since } else { $now }
 Send @{ t = 'ready'; count = $last } $null
 [void](Front)
-if ($now -ne $last) { $before = 0 } # copied while no watcher was running: nobody saw where
+# The apps seen in front since the counter was last known not to have moved again, for the next change.
+$recent = @($app)
+if ($now -ne $last) { $recent = @(0) } # copied while no watcher was running: nobody saw where
 $tries = 0
+$noticed = $last
 while ($null -ne $parent -and -not $parent.HasExited) {
   Start-Sleep -Milliseconds ([int]$cfg.intervalMs)
   $app = Front
   $count = Seq
-  if ($count -eq $last) { $before = $app; continue }
-  # Kept over the retries below: by then the poll before is no longer the one before the copy.
-  if (-not $from.Count) { Add-From $before }
+  if ($count -eq $last) { $recent = @($app); continue }
+  if ($count -ne $noticed) {
+    # Another copy, also when the one before could not be read yet.
+    $noticed = $count
+    $tries = 0
+    $from = @(); $names = @{}
+    foreach ($p in $recent) { Add-From $p }
+  }
   Add-From $app
   Start-Sleep -Milliseconds 120
-  $before = Front
-  Add-From $before
+  $later = Front
+  Add-From $later
+  $recent = @($app, $later)
   $res = $null
   try { $res = Read-Clip $count } catch {}
   # The clipboard moved on while it was being read: what was read may be a mix. Look again.
-  if ((Seq) -ne $count) { $tries = 0; continue }
+  if ((Seq) -ne $count) { continue }
+  $recent = @($later)
   if ($null -eq $res) { $tries += 1; if ($tries -lt 6) { continue } }
   $tries = 0
   $last = $count
-  $from = @(); $names = @{}
   if ($null -ne $res) { Send $res.event $res.data } else { Send @{ t = 'none'; count = $count } $null }
 }
 `

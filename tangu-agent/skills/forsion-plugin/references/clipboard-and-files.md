@@ -23,12 +23,14 @@ Events: `{ type: 'text', text, title?, app, at }`, `{ type: 'image', png, width,
 - Copies marked private, temporary or generated (password managers) are not read by Forsion, so no plugin sees them.
 - `excludeApps` holds app ids. `setExcludedApps(list)` changes a running watch; `false` means nothing changed. If your
   saved list can't be read, don't start recording: an unreadable list is not an empty one.
-- Unsure means excluded: with a list that isn't empty, a copy is `skipped` / `excluded` when any app in front around that
-  moment is on it, or when Forsion can't tell the app. With an empty list it arrives, `app` null if unknown.
-- A copy from another device (phone, tablet) arrives on macOS with `app` null and is not subject to the list. Windows can't
-  tell, so there it counts as unknown.
+- The source app is inferred: Forsion looks at the app in front about every 0.4 s and takes those seen around the copy as
+  possible sources (`app` = the earliest). One of them on the list, or one it can't tell while the list isn't empty →
+  `skipped` / `excluded`. An app visited and left between two looks is not seen; don't promise users the list is airtight.
+- A copy from another device (phone, tablet) arrives on macOS with `app` null and is not subject to the list. On Windows it
+  counts as made in the app in front.
 - One list for all windows; the latest given counts. `watch` without `excludeApps` keeps the current one. It is gone when
-  the last window stops, so pass it with every `watch`.
+  the last window stops, so pass it with every `watch`. Changed while `watch` still waits, it counts once that succeeds.
+- Copies made while Forsion's voice input is writing into another app (a second or two) are not reported.
 - Each Forsion window runs its own plugin instance, and a copy goes to one of them (the main window when open). Call
   `watch` in every window; guard shared data with `navigator.locks` and re-read it before writing.
 - Plain text only, images up to 20 MB as PNG. Nothing already on the clipboard is reported, nor what you `write`.
@@ -40,8 +42,9 @@ Events: `{ type: 'text', text, title?, app, at }`, `{ type: 'image', png, width,
 
 `pasteToLastApp?.(item)` (add capability `pasteToApp`): copies, brings back the app the user was in before this Forsion
 window, pastes. `{ ok: true, app? }` or `{ ok: false, reason, copied }`. With `copied: true` tell the user it is on the
-clipboard. `target-changed` = the app or window they were in is minimized or closed, or the front changed meanwhile;
-Forsion never pastes into the app behind it instead. `no-permission` = macOS Accessibility is off; `requestPastePermission()` opens the setting. `no-field` = the
+clipboard. `target-changed` = the window order leads to another app than the one last seen in front (minimized,
+closed), or the front changed meanwhile. That comparison needs a plugin that is watching; without one only the window order
+is used. An app the system brought forward after a minimize counts as the last one. `no-permission` = macOS Accessibility is off; `requestPastePermission()` opens the setting. `no-field` = the
 window behind is Forsion's own and has nothing to type into.
 
 ## `ctx.files` (no capability needed)
