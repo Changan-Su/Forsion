@@ -31,7 +31,7 @@
  *      加 --dshgo 时最后再加 DSH Go 的线上索引(go.dshtui.com),只点到 DSH 的确认框就取消,一个包都不装。
  *      ⚠️ 体检会带着包启动一次 DSH:第三方代码在体检时就跑了,不是点「装」之后。别把这里的包换成没征得同意的。
  *
- *   ⑩(--catalog,拓展往「发现」页登记目录)打开插件拓展点,把 DSH2Forsion 仓里的拓展 addons/dsh-catalog 装进来(目录地址换成本机假服务端,
+ *   ⑩(--catalog,拓展往「发现」页登记目录)不写插件拓展点的开关,按桌面缺省走;把 DSH2Forsion 仓里的拓展 addons/dsh-catalog 装进来(目录地址换成本机假服务端,
  *      内容就是仓里的 market/index.json)→ Harness 卡提示重启 DSH(不自己重启)→ 重启后「发现」里直接有目录 → 用户自己再加一份目录
  *      → 从拓展那份里装 GenUI(目录写死的那一版)、启用、重启 → 停用拓展:只撤它那条,装上的插件、用户自己的目录、「发现」页都留着。
  *
@@ -39,7 +39,8 @@
  *
  * 用法:先 npm run build(桌面)+ tangu-agent 的 npm run build + DSH2Forsion 的 npm run build;
  *   npm run e2e:dshfusion -- --plugin … 或 node scripts/dsh-fusion-ui.e2e.cjs --plugin <DSH2Forsion 的 plugin/ 目录> --runtime <装好运行时的根目录:node/ 与 runtime/>
- *        --root <全新目录,不在系统临时目录下> [--hold]
+ *        --root <全新目录,不在系统临时目录下> [--hold] [--store]
+ * --store:把 DSH2Forsion 装在商店给的目录名(market-<uuid>)下,核对它按商店安装的身份也走得通。
  * --hold:跑完不关应用,开 9334 调试口,等 <root>/kick 出现再收(用来对照方案图逐页截图)。截图在 <root>/shots(只留本机)。
  */
 const fs = require('fs')
@@ -59,7 +60,10 @@ const MODE = argv.includes('--catalog') ? 'catalog' : argv.includes('--discover'
 const DSHGO = argv.includes('--dshgo')
 const RAIL = argv.includes('--rail')
 const RAIL_FIXTURE = opt('rail-fixture') || path.join(PLUGIN || '.', '..', 'tests', 'fixtures', 'rail-page')
-const RAIL_TYPE = 'plugin:dsh2forsion:rail'
+// --store:DSH2Forsion 装在商店给的目录名下(plugins/market-<uuid>)。那时插件的运行身份是目录名,不是清单里的 id;引擎半身的名字和数据目录不变
+const BASE_ID = argv.includes('--store') ? 'market-0d5b2f0a-6c1e-4b7e-9a53-3f1c2d4e5a60' : 'dsh2forsion'
+const RAIL_TYPE = `plugin:${BASE_ID}:rail`
+const RAIL_PARTITION = `persist:plugin-surface-${BASE_ID}-rail`
 const RENAMED_EVENT = 'approval/request-renamed-by-e2e'
 if (!PLUGIN || !RUNTIME || !ROOT_ARG) { console.error('用法见文件头'); process.exit(2) }
 // ⑩ 用的拓展和它登记的目录都在 DSH2Forsion 仓里(plugin/ 旁边);目录换成从本机假服务端出来的同一份文件
@@ -191,7 +195,7 @@ function prepareHome() {
     fs.writeFileSync(path.join(dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'managed', sandbox: 'none', browserEnabled: false, unitHostEnabled: false, defaultWorkspaceDir: WS, modelId: 'stubjudge/judge' }))
   }
   // 装 DSH2Forsion:插件包原样拷进 plugins/;引擎半身的数据目录里软链已装好的运行时(省掉 1.1 GB 下载)
-  fs.cpSync(PLUGIN, path.join(HOME, 'plugins', 'dsh2forsion'), { recursive: true })
+  fs.cpSync(PLUGIN, path.join(HOME, 'plugins', BASE_ID), { recursive: true })
   for (const base of [HOME, path.join(HOME, 'tangu')]) {
     const data = path.join(base, 'plugin-data', 'dsh2forsion'); fs.mkdirSync(data, { recursive: true })
     for (const sub of ['node', 'runtime']) if (!fs.existsSync(path.join(data, sub))) fs.symlinkSync(path.join(RUNTIME, sub), path.join(data, sub), 'dir')
@@ -236,14 +240,14 @@ const pluginRow = (win, id) => win.locator(`[data-plugin-row="${id}"]`).first()
 // 工作台里的 DSH 页面:<webview> 的客体网页(主进程里拿它的 webContents)
 async function guestEval(app, code) {
   return app.evaluate(async ({ webContents, session }, src) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition('persist:plugin-surface-dsh2forsion-rail'))
+    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition(globalThis.__railPartition))
     if (!wc) return { none: true }
     return { value: await wc.executeJavaScript(src, true) }
   }, code)
 }
 async function guestType(app, text) {
   return app.evaluate(async ({ webContents, session }, t) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition('persist:plugin-surface-dsh2forsion-rail'))
+    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition(globalThis.__railPartition))
     if (!wc) return false
     wc.focus()
     wc.insertText(t)
@@ -257,7 +261,7 @@ async function guestClickText(app, pattern) {
   const pt = (await guestEval(app, `(() => { const re = ${pattern}; const hit = [...document.querySelectorAll('body *')].filter((e) => [e.textContent, e.getAttribute('aria-label'), e.getAttribute('title')].some((t) => re.test((t || '').trim())) && e.getClientRects().length).filter((e) => { const b = e.getBoundingClientRect(), x = b.x + b.width / 2, y = b.y + b.height / 2; return x > 0 && y > 0 && x < innerWidth && y < innerHeight }).pop(); if (!hit) return null; const b = hit.getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2), tag: hit.tagName } })()`)).value
   if (!pt) return null
   await app.evaluate(({ webContents, session }, p) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition('persist:plugin-surface-dsh2forsion-rail'))
+    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition(globalThis.__railPartition))
     if (!wc) return
     wc.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y })
     wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 })
@@ -277,7 +281,7 @@ async function clickPluginsNav(app) {
 // 右栏那页 DSH(第 2 档):同样是 <webview>,地址 # 里带 d2f-rail=
 async function railEval(app, code) {
   return app.evaluate(async ({ webContents, session }, src) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && w.session === session.fromPartition('persist:plugin-surface-dsh2forsion-rail'))
+    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && w.session === session.fromPartition(globalThis.__railPartition))
     if (!wc) return { none: true }
     return { value: await wc.executeJavaScript(src, true) }
   }, code)
@@ -286,7 +290,7 @@ async function railClick(app, selectorJs) {
   const pt = (await railEval(app, `(() => { const e = (${selectorJs})(); if (!e) return null; const r = e.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } })()`)).value
   if (!pt) return null
   await app.evaluate(({ webContents, session }, p) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && w.session === session.fromPartition('persist:plugin-surface-dsh2forsion-rail'))
+    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && w.session === session.fromPartition(globalThis.__railPartition))
     if (!wc) return
     wc.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y })
     wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 })
@@ -522,7 +526,7 @@ async function railWalk(app, win) {
   const filesShown = railUp && await until(async () => (/README\.md/.test(await railText(app)) ? true : null), 20_000, 700)
   await sleep(800); await shot(win, '31-rail-files')
   const railPartition = await win.locator('[data-d2f="rail"] webview').first().getAttribute('partition').catch(() => '')
-  check('⑧ 点开:是 DSH 右侧栏的文件页(这场对话的工作区),开在右栏自己的分区里', !!filesShown && /dsh2forsion-rail$/.test(railPartition || ''),
+  check('⑧ 点开:是 DSH 右侧栏的文件页(这场对话的工作区),开在右栏自己的分区里', !!filesShown && (railPartition || '') === RAIL_PARTITION,
     `${railPartition} | ${(await railText(app)).replace(/\s+/g, ' ').slice(0, 160)} | ${(await win.locator('[data-d2f="rail"]').innerText().catch(() => '')).slice(0, 120)}`)
   // 插件页:像用户那样在 DSH 自己那排页签点「+」(DSH 0.2.2 的标签是「新标签页」),在引导页里点测试插件那一项(或在「更多工具」里)
   const visible = 'b.getBoundingClientRect().width > 0'
@@ -587,7 +591,7 @@ const MARKET_BUNDLE = '@deepseek-ai/dsh-experimental-plugin-market-bundle'
 const VIS = `(e) => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0`
 async function guestMouse(app, p) {
   await app.evaluate(({ webContents, session }, p) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition('persist:plugin-surface-dsh2forsion-rail'))
+    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition(globalThis.__railPartition))
     if (!wc) return
     wc.sendInputEvent({ type: 'mouseMove', x: p.x, y: p.y })
     wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 })
@@ -612,14 +616,14 @@ async function guestInsert(app, inputPick, text) {
   const ok = (await guestEval(app, `(() => { const vis = ${VIS}; const e = (${inputPick})(vis); if (!e) return false; e.focus(); return document.activeElement === e })()`)).value
   if (!ok) return false
   await app.evaluate(({ webContents, session }, t) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition('persist:plugin-surface-dsh2forsion-rail'))
+    const wc = webContents.getAllWebContents().find((w) => w.getType() === 'webview' && /^http:\/\/127\.0\.0\.1:\d+\//.test(w.getURL()) && w.session !== session.fromPartition(globalThis.__railPartition))
     wc?.focus(); wc?.insertText(t)
   }, text)
   return true
 }
 const d2fCall = (win, p, method = 'GET') => win.evaluate(async ({ p, method }) => {
   const c = await window.tangu.getConfig()
-  const r = await fetch(`${c.backendUrl}/extensions/dsh2forsion/dsh2forsion${p}`, { method, headers: { Authorization: `Bearer ${c.token}`, 'content-type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) })
+  const r = await fetch(`${c.backendUrl}/extensions/${BASE_ID}/dsh2forsion${p}`, { method, headers: { Authorization: `Bearer ${c.token}`, 'content-type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) })
   return { status: r.status, body: await r.json().catch(() => null) }
 }, { p, method }).catch((e) => ({ status: 0, body: String(e?.message ?? e).slice(0, 200) }))
 const profileBundles = () => { try { return JSON.parse(fs.readFileSync(path.join(R, 'dsh/profiles/forsion/package.json'), 'utf8'))?.dsh?.profile?.bundles ?? [] } catch { return null } }
@@ -835,7 +839,7 @@ async function pluginSettings(app, win) {
   const fl = await until(find, 20_000, 200)
   if (!fl) return null
   await fl.locator('.settings-nav-subitem', { hasText: '已安装插件' }).click({ timeout: 20_000 })
-  await fl.locator('.plugin-card[data-plugin-id="dsh2forsion"]').first().waitFor({ timeout: 20_000 })
+  await fl.locator(`.plugin-card[data-plugin-id="${BASE_ID}"]`).first().waitFor({ timeout: 20_000 })
   return fl
 }
 const guestBody = async (app) => (await guestEval(app, 'document.body.innerText')).value || ''
@@ -861,6 +865,8 @@ async function indexMenu(app, pick) {
 const profilePatch = () => { try { return fs.readFileSync(path.join(R, 'dsh/profiles/forsion/cordis.patch.yml'), 'utf8') } catch { return '' } }
 
 async function catalogWalk(app, win, guestLogs) {
+  check('⑩ 配置里没写过插件拓展点的开关,桌面缺省是开的', !('pluginAddonPointsEnabled' in JSON.parse(fs.readFileSync(path.join(HOME, 'userdata', 'tangu-desktop-config.json'), 'utf8')))
+    && await win.evaluate(() => window.tangu.pluginAddonPointsEnabled()) === true)
   const T = '⑩'
   const catalog = JSON.parse(fs.readFileSync(CATALOG_FILE, 'utf8'))
   const genui = catalog.plugins.find((p) => p.name === 'dsh-genui').versions[0].version
@@ -954,6 +960,7 @@ async function main() {
       TANGU_PROVIDER_ID: 'stubjudge', TANGU_PROVIDER_BASE_URL: `${STUB}/v1`, TANGU_PROVIDER_API_KEY: 'stub-not-a-real-key', TANGU_PROVIDER_MODELS: 'judge',
       ...(MODE === 'fallback' ? { DSH2FORSION_APPROVAL_EVENT: RENAMED_EVENT } : {}) },
   })
+  await app.evaluate((_electron, partition) => { globalThis.__railPartition = partition }, RAIL_PARTITION)
   APP = app
   const pageErrors = []
   try {
@@ -999,7 +1006,7 @@ async function main() {
         { env: { ...process.env, ...dshEnv, PATH: `${path.dirname(NODE)}:${binDir}:/usr/bin:/bin` }, encoding: 'utf8' })
       const restarted = add.status === 0 ? await win.evaluate(async () => {
         const c = await window.tangu.getConfig()
-        const r = await fetch(`${c.backendUrl}/extensions/dsh2forsion/dsh2forsion/sidecar/restart`, { method: 'POST', headers: { Authorization: `Bearer ${c.token}`, 'content-type': 'application/json' }, body: '{}' })
+        const r = await fetch(`${c.backendUrl}/extensions/${BASE_ID}/dsh2forsion/sidecar/restart`, { method: 'POST', headers: { Authorization: `Bearer ${c.token}`, 'content-type': 'application/json' }, body: '{}' })
         return { ok: r.ok, status: r.status, body: (await r.text()).slice(0, 200) }
       }).catch((e) => ({ ok: false, status: 0, body: String(e?.message ?? e).slice(0, 200) })) : null
       const back = restarted?.ok && await until(async () => dshProcs().some((l) => l.includes('--profile forsion')), 60_000, 1000)
@@ -1051,7 +1058,7 @@ async function main() {
     const wv = await until(async () => (await win.locator('[data-d2f="workbench"] webview').count()) > 0, 30_000, 500)
     check('③ 主区开出 DSH 工作台,里面是受控网页容器', !!wv)
     const partition = await win.locator('[data-d2f="workbench"] webview').first().getAttribute('partition').catch(() => '')
-    check('③ 容器在插件自己的分区里', /^persist:plugin-surface-dsh2forsion/.test(partition || ''), partition)
+    check('③ 容器在插件自己的分区里', (partition || '').startsWith(`persist:plugin-surface-${BASE_ID}`), partition)
     // DSH 自己第一次打开时的「预览版说明」:像用户一样点「继续」(工作台不藏 DSH 的任何界面)
     const notice = await until(async () => (await guestEval(app, `(() => { const b = [...document.querySelectorAll('button')].find((e) => /^(继续|Continue)$/.test((e.textContent || '').trim())); b?.click(); return !!b })()`)).value, 15_000, 600)
     if (notice) await sleep(800)
