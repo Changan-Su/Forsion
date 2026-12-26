@@ -17,6 +17,7 @@ export function watchForeground(onChange: () => void): { active(): boolean; stop
       if (document.hidden) return
       set(document.hasFocus()) // 焦点在内嵌页里也是 true
       // 焦点在内嵌页里时,切走和切回本页都收不到事件,只能隔一会儿看一次
+      // webhost-ok: 只看焦点在不在内嵌页里,这里不创建内嵌页
       if (document.activeElement?.localName === 'iframe') timer = setTimeout(read, 2000)
     }
     const soon = (): void => { clearTimeout(timer); timer = setTimeout(read, 0) } // blur 那一刻焦点还没落到内嵌页上
