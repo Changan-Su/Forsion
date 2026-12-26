@@ -70,7 +70,6 @@ import {
   dowLabel,
   addDays,
   addMinutes,
-  coversDay,
   daysRange,
   diffDays,
   eventBox,
@@ -827,6 +826,11 @@ function DraftBlock({ hourPx, colorOf }: { hourPx: number; colorOf: GridProps['c
 }
 
 // ── 时间网格(横向连续日列条)────────────────────────────────────────────────
+function timeGridZoneKey(): string | symbol {
+  // 当前偏移相同的时区，夏令时规则也可能不同。取不到时区时不复用分组。
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || Symbol() } catch { return Symbol() }
+}
+
 interface TimeProps extends GridProps {
   n: number
   /** 「周」模式整周可见时 = 周首日(0/1):首列、「今天」与跳转都对齐到这一天(W-74);其余模式 null,按天滚动。 */
@@ -834,7 +838,7 @@ interface TimeProps extends GridProps {
   /** 手机:双击当场建。 */
   onCreate: (day: Date, min: number | null, at: Anchor) => void
 }
-const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekStartDow, events, selectedKey, cutKey, onPick, canCreate, onDismiss, onDraft, colorOf, onTodoDrop, onCreate, titleRef, onGesture }, ref) {
+export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekStartDow, events, selectedKey, cutKey, onPick, canCreate, onDismiss, onDraft, colorOf, onTodoDrop, onCreate, titleRef, onGesture }, ref) {
   const useCalendarNav = useCardNavigation()
   const { t } = useI18n()
   const wrap = useRef<HTMLDivElement>(null)
@@ -1361,9 +1365,20 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
     try { onTodoDrop(JSON.parse(e.dataTransfer.getData(TODO_DRAG_MIME)), slot.value) } catch { /* 载荷坏了就不动 */ }
   }
 
-  // 全天行:跨天事件占同一行(贪心分道;先开始的、长的在上),只有日期的待办不进来。
-  const allDay = useMemo(() => {
-    const list = events.filter((e) => e.allDay && !dateOnlyTodo(e)).sort((a, b) =>
+  const timeZone = timeGridZoneKey()
+  const { columns, lane } = useMemo(() => {
+    const dates = days.map((d) => +startOfDay(d))
+    const byDay = new Map<number, { timed: CalEvent[]; allDay: CalEvent[] }>()
+    for (const date of dates) byDay.set(date, { timed: [], allDay: [] })
+    const list: CalEvent[] = []
+    for (const e of events) {
+      if (!e.allDay) byDay.get(+startOfDay(e.start))?.timed.push(e)
+      else if (!dateOnlyTodo(e)) list.push(e)
+    }
+    for (const { timed } of byDay.values()) timed.sort(byStart)
+
+    // 窗口外的事件也会影响跨入首列的条占哪一行。分道看完整列表，铺条只走窗口内的本地日期。
+    list.sort((a, b) =>
       +startOfDay(a.start) - +startOfDay(b.start) || +startOfDay(b.end ?? b.start) - +startOfDay(a.end ?? a.start))
     const ends: number[] = []
     const lane = new Map<string, number>()
@@ -1373,9 +1388,13 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
       if (i < 0) i = ends.length
       ends[i] = +startOfDay(e.end ?? e.start)
       lane.set(e.key, i)
+      const end = Math.min(ends[i], dates[dates.length - 1])
+      for (let day = new Date(Math.max(s, dates[0])); +day <= end; day = addDays(day, 1)) {
+        byDay.get(+day)?.allDay.push(e)
+      }
     }
-    return { list, lane }
-  }, [events])
+    return { columns: dates.map((date) => byDay.get(date)!), lane }
+  }, [events, days, timeZone])
   const draftCovers = (d: Date): boolean => !!draftAt && draftAt[2] === 'null' && iso(d) >= draftAt[0] && iso(d) <= draftAt[1]
 
   return (
@@ -1418,10 +1437,9 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
             <span className="amx-cal-tdate">{d.getMonth() + 1}/{d.getDate()}</span>
           </div>
         ))}
-        {days.map((d) => {
-          const here = allDay.list.filter((e) => coversDay(e.start, e.end, d))
+        {days.map((d, index) => {
           const rows: Array<CalEvent | null> = []
-          for (const e of here) rows[allDay.lane.get(e.key) ?? 0] = e
+          for (const e of columns[index].allDay) rows[lane.get(e.key) ?? 0] = e
           return (
             <div key={+d} className="amx-cal-allday2" data-date={iso(d)} onClick={DESK ? undefined : (ce) => {
               if ((ce.target as HTMLElement).closest('.amx-cal-chip-ev') || onDismiss()) return
@@ -1447,7 +1465,7 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
             </div>
           )
         })}
-        {days.map((d) => (
+        {days.map((d, index) => (
           <div
             key={+d}
             className="amx-cal-daycol2"
@@ -1462,7 +1480,7 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
             }}
           >
             {(() => {
-              const dayEvents = events.filter((e) => !e.allDay && sameDay(e.start, d)).sort(byStart) // 后开始的画在上面
+              const dayEvents = columns[index].timed
               const layouts = layoutTimedEvents(dayEvents)
               return dayEvents.map((e) => {
                 const box = eventBox(e.start, e.end, hourPx)
