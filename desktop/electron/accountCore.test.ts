@@ -47,6 +47,88 @@ function harness(opts: { prepareFails?: boolean; managed?: boolean; credsUnreada
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers() })
 
+describe('startBackendWithRefresh', () => {
+  const day = 24 * 3600
+  const now = 1_800_000_000
+  const jwt = (exp: unknown, userId = 'work') => `fixture.${Buffer.from(JSON.stringify({ userId, exp })).toString('base64url')}.unsigned`
+  beforeEach(() => { vi.setSystemTime(now * 1000) })
+
+  it('超过两天的凭据可立即拉起引擎，续期完成和文件通知都不会再拉一次', async () => {
+    const h = harness()
+    h.setFile({ ...a, token: jwt(now + 2 * day + 1) })
+    let finish!: () => void
+    const pending = new Promise<void>((resolve) => { finish = resolve })
+    const refresh = vi.fn(async () => {
+      await pending
+      h.core.writeCreds({ token: jwt(now + 14 * day) })
+    })
+    h.core.setRefresher(refresh)
+    const check = vi.fn()
+    const done = h.core.startBackendWithRefresh(h.deps.loadCreds, h.deps.ensureBackend).then(check)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(check).not.toHaveBeenCalled()
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(refresh).toHaveBeenCalledWith(4000)
+    expect(h.deps.ensureBackend).toHaveBeenCalledTimes(1)
+    expect(h.deps.saveCreds).not.toHaveBeenCalled()
+    finish()
+    await done
+    h.core.onAuthFileMaybeChanged()
+    await vi.advanceTimersByTimeAsync(301)
+    expect(check).toHaveBeenCalledTimes(1)
+    expect(h.order).toEqual(['backend', 'write'])
+    expect(h.deps.ensureBackend).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['刚好两天', jwt(now + 2 * day)],
+    ['临近过期', jwt(now + 1)],
+    ['已过期', jwt(now - 1)],
+    ['缺有效期', jwt(undefined)],
+    ['字符串有效期', jwt(String(now + 7 * day))],
+    ['毫秒有效期', jwt((now + 7 * day) * 1000)],
+    ['账号不明', jwt(now + 7 * day, '')],
+    ['格式不明', 'invalid'],
+  ])('%s时等续期写完，启动只取新凭据', async (_label, token) => {
+    const h = harness()
+    h.setFile({ ...a, token })
+    const fresh = jwt(now + 14 * day)
+    let finish!: () => void
+    h.core.setRefresher(() => new Promise<void>((resolve) => {
+      finish = () => { h.core.writeCreds({ token: fresh }); resolve() }
+    }))
+    const start = vi.fn(() => h.creds().token === fresh)
+    const done = h.core.startBackendWithRefresh(h.deps.loadCreds, start)
+    expect(start).not.toHaveBeenCalled()
+    finish()
+    await done
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(start).toHaveReturnedWith(true)
+  })
+
+  it.each(['有效', '已过期', '地址不明', '读失败'])('%s时续期失败也只启动一次，不清凭据', async (state) => {
+    const h = harness()
+    const token = jwt(state === '已过期' ? now - 1 : now + 7 * day)
+    h.setFile(state === '地址不明' ? { token } : { ...a, token })
+    h.core.setRefresher(async () => { throw new Error('offline') })
+    const read = state === '读失败' ? () => { throw new Error('unreadable') } : h.deps.loadCreds
+    const done = h.core.startBackendWithRefresh(read, h.deps.ensureBackend)
+    expect(h.deps.ensureBackend).toHaveBeenCalledTimes(state === '有效' ? 1 : 0)
+    await done
+    expect(h.order).toEqual(['backend'])
+    expect(h.creds().token === token).toBe(true)
+    expect(h.deps.saveCreds).not.toHaveBeenCalled()
+  })
+
+  it('未登记续期实现时直接启动，不额外读凭据', async () => {
+    const h = harness()
+    const read = vi.fn(h.deps.loadCreds)
+    await h.core.startBackendWithRefresh(read, h.deps.ensureBackend)
+    expect(read).not.toHaveBeenCalled()
+    expect(h.order).toEqual(['backend'])
+  })
+})
+
 describe('accountCore', () => {
   it('commit:握手 → 停同步 → 写 cloudUrl → 写 auth.json(合并 model)→ 引擎 → 设备互联 → 起同步 → 广播;assertCurrent 三处关口', async () => {
     const h = harness()

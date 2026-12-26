@@ -156,7 +156,7 @@ export interface CloudHost {
   writeCreds(patch: Partial<Creds>): void
   /** auth.json 被别的来源改了(终端 tangu login / logout、手改):watcher 在走传播链之前先调它。 */
   onExternalCredsChange(cb: (change: ExternalCredsChange) => void): void
-  /** 登记滑动续期实现;宿主启动时(4s 封顶,排在引擎启动之前)与之后每 24h 调一次。 */
+  /** 宿主启动时传入 4 秒超时，之后每 24 小时按默认超时续期。凭据有效期充足时引擎可并行启动。 */
   setTokenRefresher(fn: (timeoutMs?: number) => Promise<void>): void
   // ── 0.4 起(Amadeus 云同步 + collab:引擎与 11 个通道住在 Extend,宿主在 registerAmadeusIpc 里 vault 建好后调工厂)──
   setAmadeusSyncFactory(factory: AmadeusSyncFactory): void

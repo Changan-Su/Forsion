@@ -39,6 +39,23 @@ export function loadCreds(): Creds {
   return c ?? {};
 }
 
+/** A running desktop engine may follow renewals, never a different account or server.
+ * A failed read keeps the last credential. A confirmed sign-out or switch retires it. */
+export function managedCloudCredential(cloudUrl: string, bootToken: string): string | (() => string) {
+  const account = forsionAccountId(cloudUrl, bootToken);
+  if (!account) return bootToken;
+  let last = bootToken;
+  return () => {
+    if (!last) return '';
+    const current = readCreds();
+    if (!current) return last;
+    const { token, cloudUrl: url } = current;
+    if (token === last && (!url || url === cloudUrl)) return last;
+    last = token && url && forsionAccountId(url, token) === account ? token : '';
+    return last;
+  };
+}
+
 /** Desktop refreshes the shared auth file while the managed engine stays alive. */
 export function managedAmadeusCredential(cloudUrl: string, bootToken: string) {
   const account = forsionAccountId(cloudUrl, bootToken);

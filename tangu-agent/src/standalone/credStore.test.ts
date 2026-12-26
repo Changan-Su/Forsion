@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { authFile } from '../core/tanguHome.js';
+import { localHostCredential } from '../core/phoneMode.js';
+import { currentCloudAccount, setCloudTokenSource } from '../services/cloudAccount.js';
+import type { StandaloneConfig } from './config.js';
 import { loadCreds, managedAmadeusCredential, saveCreds, saveModel } from './credStore.js';
 
 const BAD = ['', '{"cloudUrl":"https://a.test","token":"t",', '[]', 'null', '{"token":1}'];
@@ -100,6 +103,79 @@ describe('auth.json 读不出来 ≠ 没有', () => {
     expect(statSync(authFile()).ino).not.toBe(before);
     if (process.platform !== 'win32') expect(statSync(authFile()).mode & 0o777).toBe(0o600);
     expect(readdirSync(dirname(authFile()))).toEqual(['auth.json']);
+  });
+
+  describe('desktop cloud requests', () => {
+    const cloudUrl = 'https://cloud.test';
+    const jwt = (userId: string, exp: number) => `fixture.${Buffer.from(JSON.stringify({ userId, exp })).toString('base64url')}.unsigned`;
+    const boot = jwt('work', 2_000_000_000);
+    const fresh = jwt('work', 2_001_000_000);
+    const cfg: StandaloneConfig = {
+      cloudUrl, token: boot, localToken: 'local', providers: [], sandbox: 'none', dataDir: 'memory', databaseUrl: '',
+      host: '127.0.0.1', port: 0, userId: 'local', defaultModelId: '', showHelp: false, showVersion: false, printConfig: false,
+    };
+    const request = { path: '/api/usage/stats' };
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      setCloudTokenSource(null);
+    });
+
+    it('uses a late renewal on the next request without changing local authentication', async () => {
+      const { buildBrain } = await import('./assemble.js');
+      saveCreds({ cloudUrl, token: boot });
+      const { brain } = buildBrain(cfg, { managedByDesktop: true });
+      const seen: string[] = [];
+      vi.stubGlobal('fetch', async (_url: URL, init: RequestInit) => {
+        const auth = new Headers(init.headers).get('authorization');
+        seen.push(auth === `Bearer ${boot}` ? 'boot' : auth === `Bearer ${fresh}` ? 'renewed' : 'unexpected');
+        return new Response('{}');
+      });
+      await brain.cloud!.request(request);
+      saveCreds({ cloudUrl: cloudUrl + '/', token: fresh });
+      await brain.cloud!.request(request);
+      writeFileSync(authFile(), '{');
+      await brain.cloud!.request(request);
+      expect(seen).toEqual(['boot', 'renewed', 'renewed']);
+      expect(currentCloudAccount()).toBe('work');
+      expect(localHostCredential(cfg) === cfg.localToken).toBe(true);
+      expect(readFileSync(authFile(), 'utf8')).toBe('{');
+    });
+
+    it.each([
+      ['logout', { cloudUrl }],
+      ['a different account', { cloudUrl, token: jwt('other', 2_001_000_000) }],
+      ['a different server', { cloudUrl: 'https://other.test', token: fresh }],
+      ['a new credential without a server', { token: fresh }],
+    ] as const)('stops using the old session after %s, even if a renewal appears later', async (_label, next) => {
+      const { buildBrain } = await import('./assemble.js');
+      saveCreds({ cloudUrl, token: boot });
+      const { brain } = buildBrain(cfg, { managedByDesktop: true });
+      let calls = 0;
+      vi.stubGlobal('fetch', async () => { calls++; return new Response('{}'); });
+      writeFileSync(authFile(), JSON.stringify(next));
+      expect((await brain.cloud!.request(request)).status).toBe(401);
+      expect(currentCloudAccount()).toBe('');
+      saveCreds({ cloudUrl, token: fresh });
+      expect((await brain.cloud!.request(request)).status).toBe(401);
+      expect(calls).toBe(0);
+    });
+
+    it('preserves explicit token files, standalone credentials and signed-out desktop capabilities', async () => {
+      const { buildBrain } = await import('./assemble.js');
+      saveCreds({ cloudUrl, token: fresh });
+      const file = join(home, 'Work');
+      writeFileSync(file, jwt('other', 2_001_000_000));
+      buildBrain({ ...cfg, tokenFile: file }, { managedByDesktop: true });
+      expect(currentCloudAccount()).toBe('other');
+      buildBrain(cfg);
+      writeFileSync(authFile(), '{}');
+      expect(currentCloudAccount()).toBe('work');
+      const { brain } = buildBrain({ ...cfg, token: '' }, { managedByDesktop: true });
+      expect(brain.inbox).toBeUndefined();
+      expect(brain.git).toBeUndefined();
+      expect(brain.github).toBeUndefined();
+    });
   });
 
   it('P-18 rejects managed online library credentials after logout, account change, host change or a failed read', () => {

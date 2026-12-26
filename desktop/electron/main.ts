@@ -6897,7 +6897,7 @@ app.whenReady().then(async () => {
 
   // ~/.forsion/auth.json 是登录态唯一真源(桌面与 CLI `tangu login` 共写)。watch 它:任何来源的凭证
   // 变化(终端 tangu login / logout、手工改文件)也走与桌面登录同一条传播链——广播渲染层 + managed
-  // 后端带新 token 重启(token 经 env 快照注入,重启是唯一传播手段)+ 踢 Amadeus 云同步(accountCore.ts)。
+  // 后端按新账号重启 + 踢 Amadeus 云同步(accountCore.ts)。同账号续期已更新去重快照，不走换号流程。
   // 桌面自己的登录/登出(Extend 的 auth:* 通道经 accountCommit / accountClear)已先行处理并更新去重快照,watcher 比对相同即跳过,不会二次重启。
   try {
     mkdirSync(forsionHomeDir(), { recursive: true })
@@ -7469,11 +7469,10 @@ app.whenReady().then(async () => {
   if (PRODUCT.agentBackend && !SANDBOX) approvalDelivery.start() // P1-K3:订阅本机引擎待批流(引擎未就绪时 idle,ready 后自连)
   if (PRODUCT.agentBackend && !SANDBOX) void remoteSafety.start() // P1-K2:读锁文件(跨重启)→ 注册急停热键 ⌃⌥⇧.(失败托盘 / 设置页可见)→ 订引擎活动流
 
-  // 启动即续期(2 周滑动窗口),且**必须先于 ensureBackend**:后端 token 走 env 快照,而本地端点鉴权
-  // 是**逐字比对**那枚快照 —— 续期把 auth.json 换成新的、引擎手上还是旧串,渲染层(getConfig 实时读
-  // auth.json)一连就整片 401,表现为「本地会话列表加载失败 + 假的『登录已过期』」。开窗不等这条
-  // (4s 封顶,离线不拖启动);无需续期时(1h 内换过)立即落到 finally,后端照常即刻起。
-  void accountCore.refresh(4000).catch(() => {}).finally(() => { void ensureBackend('engine_restart'); void orgUnitWatch?.check() }) // 首次拉起:手里没有引擎,原因用不上
+  // 本机鉴权独立于云端续期。引擎启动后从共享凭据读取同账号的新令牌，组织检查仍等续期结束。
+  void accountCore.startBackendWithRefresh(readTanguCredsStrict, () => {
+    void ensureBackend('engine_restart')
+  }).then(() => { void orgUnitWatch?.check() })
   setInterval(() => { void accountCore.refresh().catch(() => {}) }, 24 * 3600_000) // 一直开着不关的也算「在用软件」;auth.json 坏了写回被拒,旧 token 照用
   // MCP 服务常驻、随 App 启动(引擎的 ASR 桥要用);外部面按设置「高级」开关(默认关)。开关值在 lifecycle 队列里现读:
   // 若先读到旧值、用户又在读完前切了开关,旧值作废(见 createMcpLifecycle)。不依赖后端就绪,工具调用时现取引擎地址。

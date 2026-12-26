@@ -1,6 +1,6 @@
 /**
  * 账号编排(宿主侧,2026-09-28 从 main.ts 抽出):凭据文件 auth.json + 渲染层握手(auth:will-change / auth:ready)
- * + 停 / 起 Amadeus 云同步 + managed 引擎重启(token 走 env 快照,重启是唯一传播手段)+ 设备互联通道重建 + 广播 auth:changed。
+ * + 停 / 起 Amadeus 云同步 + 换账号时重启托管引擎 + 设备互联通道重建 + 广播 auth:changed。
  *
  * Forsion 云端那半 —— device flow / whoami / 滑动续期 / 多账号记忆(auth-accounts.json)/ 服务端吊销 / auth:* 通道 —— 住在
  * Forsion Extend 的主进程半身,经 CloudHost 的 account* 接缝调进这里:
@@ -13,6 +13,7 @@
  */
 import { waitForAccountRenderers } from './accountTransition'
 import type { TanguCreds } from './forsionAuth'
+import { forsionAccountId } from '../shared/forsionAccount'
 
 export interface Creds { cloudUrl: string; token: string }
 export interface ExternalCredsChange { previous: TanguCreds; current: TanguCreds }
@@ -63,8 +64,10 @@ export interface AccountCore {
   writeCreds(patch: Partial<Creds>): void
   onExternalChange(cb: (change: ExternalCredsChange) => void): void
   setRefresher(fn: (timeoutMs?: number) => Promise<void>): void
-  /** Extend 登记了续期就跑,没有 = 立即完成(启动那次 4s 封顶,由调用点排在 ensureBackend 之前)。 */
+  /** 没有登记续期实现时立即完成。 */
   refresh(timeoutMs?: number): Promise<void>
+  /** 引擎只拉起一次。返回的 Promise 等续期结束，供依赖续期结果的账号检查使用。 */
+  startBackendWithRefresh(readCredsStrict: () => TanguCreds, start: () => void): Promise<void>
   /** auth.json 目录 watcher 的入口(300ms 防抖)。 */
   onAuthFileMaybeChanged(): void
   /** 当前 auth.json 的去重键(`cloudUrl\u0000token`);测试与 Extend 的竞态复核用。 */
@@ -72,6 +75,17 @@ export interface AccountCore {
 }
 
 export const credKey = (url: string, tok: string): string => `${url.replace(/\/+$/, '')}\u0000${tok}`
+
+// 只用本地声明安排启动顺序，凭据仍由服务端校验。留出两次每日续期的余量。
+function canRefreshInParallel(readCreds: () => TanguCreds): boolean {
+  try {
+    const { cloudUrl, token } = readCreds()
+    if (!cloudUrl || !token || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token) || !forsionAccountId(cloudUrl, token)) return false
+    const { exp } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
+    // JWT 的 exp 按秒计，误填的毫秒时间戳按有效期未知处理。
+    return Number.isSafeInteger(exp) && exp < 10_000_000_000 && exp * 1000 - Date.now() > 2 * 24 * 3600_000
+  } catch { return false }
+}
 
 export function createAccountCore(d: AccountCoreDeps): AccountCore {
   // 登录态变更处理的去重锚:桌面登录/登出 IPC 与 auth.json watcher 都会触发「广播 + 重启后端」,
@@ -110,6 +124,7 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
   }
   const hooks: Array<(change: ExternalCredsChange) => void> = []
   let refresher: ((timeoutMs?: number) => Promise<void>) | null = null
+  const refresh = async (timeoutMs?: number): Promise<void> => { if (refresher) await refresher(timeoutMs) }
   let authWatchTimer: ReturnType<typeof setTimeout> | null = null
 
   return {
@@ -155,7 +170,14 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
     },
     onExternalChange(cb) { hooks.push(cb) },
     setRefresher(fn) { refresher = fn },
-    refresh: (timeoutMs) => (refresher ? refresher(timeoutMs) : Promise.resolve()),
+    refresh,
+    async startBackendWithRefresh(readCredsStrict, start) {
+      const wait = !!refresher && !canRefreshInParallel(readCredsStrict)
+      const refreshed = refresh(4000).catch(() => {})
+      if (wait) await refreshed
+      start()
+      return refreshed
+    },
     onAuthFileMaybeChanged() {
       if (authWatchTimer) clearTimeout(authWatchTimer)
       authWatchTimer = setTimeout(() => {
