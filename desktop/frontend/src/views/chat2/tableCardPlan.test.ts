@@ -46,6 +46,8 @@ describe('planTableQueries', () => {
   })
   it('the same path in two libraries is two tables', () => {
     expect(ids([ask('1', 'a.db'), ask('2', 'a.db', { dbCard: { v: 1, db: 'a.db', vault: 'x' } })])).toEqual(['1', '2'])
+    // the last query has no card: an earlier one with other conditions does not stand in for it
+    expect(ids([ask('1', 'a.db'), ask('2', 'a.db', { dbCard: { v: 1, db: 'a.db', none: true } }), ask('3', 'b.db')])).toEqual(['3'])
   })
   it('a table the message also changed keeps only its change card', () => {
     const c = change('c1', { added: [add('r1', 'x', 1)] }, 'a.db')

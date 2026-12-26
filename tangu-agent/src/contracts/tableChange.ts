@@ -81,7 +81,7 @@ export interface DbCardParams {
   v: 1;
   db: string;
   vault?: string;
-  /** Set when the conditions are exactly those of a saved view; then f / m / s are absent. */
+  /** The query named this saved view and added nothing to it; then f / m / s are absent. */
   view?: string;
   f?: Array<{ c: string; o: string; v?: string | number | boolean | string[] }>;
   m?: 'and' | 'or';
@@ -91,8 +91,10 @@ export interface DbCardParams {
   by?: string;
   sum?: string;
   was?: { n: number; sum?: number };
-  /** The table's own id (DbFile.tableId). Only references pinned outside the chat carry it; the query tool does not. */
+  /** The table's own id (DbFile.tableId), when it has one: another table at the same path is not drawn. */
   t?: string;
+  /** The query worked, but its conditions do not fit a card: no card for this table, not an earlier one either. */
+  none?: true;
 }
 
 export const DB_CARD_MAX_BYTES = 1024;
@@ -131,11 +133,19 @@ export const TABLE_QUERY_TOOL = 'amadeus_query_table';
 /** Added to a turn that asks for a visual: figures from the user's own table are drawn by the table card. */
 export const TABLE_CHART_NOTE = 'Exception: a chart, calendar or board of rows in one of the user\'s tables is drawn by `amadeus_query_table` with show_as (load the table tools if needed). That card is the visual that was asked for: do not add another one for the same figures.';
 
-/** A query result that the chat already draws as a chart, calendar or board. */
-export const tableChartShown = (results: Array<{ name?: string; isError?: boolean; metadata?: unknown }>): boolean => results.some((r) => {
-  const as = r?.name && !r.isError ? tableResultMeta(r.name, r.metadata).dbCard?.as : undefined;
-  return !!as && as !== 'table';
-});
+/** The chat ends up with a table drawn as a chart, calendar or board. Same rule as the client (tableCardPlan.ts): one card per
+ *  table, the last query wins, and a table that was also changed has its change card instead. */
+export function tableChartShown(results: Array<{ name?: string; isError?: boolean; metadata?: unknown }>): boolean {
+  const last = new Map<string, DbCardParams['as']>();
+  const changed = new Set<string>();
+  for (const r of results) {
+    if (!r?.name || r.isError) continue;
+    const { dbCard, tableChange } = tableResultMeta(r.name, r.metadata);
+    if (dbCard) last.set(`${dbCard.vault ?? ''}|${dbCard.db}`, dbCard.none ? undefined : dbCard.as);
+    if (tableChange) changed.add(`${tableChange.vault ?? ''}|${tableChange.db}`);
+  }
+  return [...last].some(([key, as]) => !!as && as !== 'table' && !changed.has(key));
+}
 
 /** What a client keeps of a table tool's result metadata. Only the table tools are read: any other tool (a plugin, an MCP
  *  server) naming its metadata the same way gets nothing. */

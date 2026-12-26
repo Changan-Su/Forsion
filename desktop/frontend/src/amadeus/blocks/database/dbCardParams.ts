@@ -3,6 +3,7 @@
 import type { ColumnType, DbColumn, DbFile, DbView, DbViewFilter } from '@amadeus-shared/db/schema'
 import { sortsOf } from '@amadeus-shared/db/schema'
 import { FILTER_OPS, UNARY_OPS, resolveDateBound } from '@amadeus-shared/db/viewQuery'
+import { chartKindOf } from '@amadeus-shared/dashboardData'
 import type { DbCardParams } from '../../../../../../tangu-agent/src/contracts/tableChange'
 import { DRAFT_VIEW_ID } from './draftViews'
 import { registerMessages, translate } from '../../../i18n'
@@ -10,7 +11,7 @@ import { registerMessages, translate } from '../../../i18n'
 export const DB_CARD_PLUGIN = 'core-database-views'
 export const DB_CARD_WIDGET = 'table'
 
-/** 查询工具的结果和这张卡之间的约定,类型在引擎那边:工具把它原样放进结果元数据。t 只由固定到卡片区 / 仪表盘 / 主页的引用带。 */
+/** 查询工具的结果和这张卡之间的约定,类型在引擎那边:工具把它原样放进结果元数据。t = 表编号,表有编号就带。 */
 export type { DbCardParams }
 /** 「打开原表」带过去的那部分:没存的条件。 */
 export type DbCardDraft = Pick<DbCardParams, 'f' | 'm' | 's' | 'as' | 'by' | 'sum'>
@@ -89,7 +90,7 @@ const filterKey = (f: DbViewFilter): string => JSON.stringify([f.colId, f.op, UN
 const viewKey = (v: DbView): string => JSON.stringify([
   v.type, (v.filters ?? []).map(filterKey).sort(), (v.filters?.length ?? 0) > 1 && v.filterMode === 'or',
   sortsOf(v).map((s) => [s.colId, s.dir]),
-  v.type === 'chart' ? [v.chartKind === 'line', v.groupBy ?? null, v.agg ?? 'count', v.agg && v.agg !== 'count' ? v.valueCol ?? null : null] : v.type === 'kanban' ? v.groupBy ?? null : v.type === 'calendar' ? v.dateCol ?? null : null,
+  v.type === 'chart' ? [chartKindOf(v.chartKind), v.groupBy ?? null, v.agg ?? 'count', v.agg && v.agg !== 'count' ? v.valueCol ?? null : null] : v.type === 'kanban' || v.type === 'table' ? v.groupBy ?? null : v.type === 'calendar' ? v.dateCol ?? null : null,
 ])
 /** 条件正好等于某个存好的视图 → 那个视图。样子、条件、排序、按哪列分都要一样;隐藏列、列宽这些不算。 */
 export const sameView = (draft: DbView, views: readonly DbView[]): DbView | undefined => {

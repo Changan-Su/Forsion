@@ -165,11 +165,14 @@ async function main() {
     const live = chat.locator('[data-dbcard="ok"]')
     const foot = await until(async () => { const t = await live.first().locator('.dbc-foot').innerText(); return t.includes('¥') ? t : null })
     check('Q the table card shows the same total', !!foot && foot.replace(/,/g, '').includes(`¥${Math.round(sum * 100) / 100}`), foot)
-    check('Q the process line stays', (await chat.locator('.t2-toolgroup, [data-tool-group], .t2-proc').count()) > 0 || /账单|table|查/i.test(await chat.innerText()))
+    check('Q the process line stays', (await chat.locator('.t2-asst .tool-group').count()) > 0)
     await shot('q-card')
     await send(`E2E-CHART ${EN ? 'Chart December by day.' : '十二月每天花了多少，画个图。'}`)
     const chart = chat.locator('[data-dbcard="ok"]').last()
     check('Q asked for a chart: a line, dates readable', await until(async () => { const x = await chart.locator('.dash-line-axis span').allInnerTexts(); return x.length > 1 && x.every((d) => /^\d+\/\d+$/.test(d)) }, 30_000))
+    const month = Math.round(seed().rows.filter((r) => r.cells.date.startsWith(`${Y}-12`)).reduce((n, r) => n + r.cells.amount, 0) * 100) / 100
+    const under = (await chart.locator('.dbc-foot').innerText()).replace(/,/g, '')
+    check('Q the chart adds up to the month', under.includes(`¥${month}`), under)
     await win.waitForTimeout(500); await shot('q-chart')
 
     const before = db()
@@ -337,7 +340,7 @@ async function main() {
     check('R after a reload: five cards, four undone, the last can still be taken back', marks && same(marks, [true, true, true, true, false]) && await win.locator('[data-table-card]').last().locator('[data-table-undo]').isVisible(), marks)
     await shot('r-reloaded')
 
-    check('R the table cards are back too', await until(async () => (await win.locator('[data-dbcard="ok"]').count()) >= 2, 15_000), await win.locator('[data-dbcard]').evaluateAll((els) => els.map((e) => e.dataset.dbcard)))
+    check('R the table cards are back too', await until(async () => (await win.locator('.t2-chat-view:visible .t2-asst [data-dbcard="ok"]').count()) >= 2, 15_000), await win.locator('[data-dbcard]').evaluateAll((els) => els.map((e) => e.dataset.dbcard)))
     check('no renderer errors', !errors.length, errors)
   } catch (e) {
     check(`stopped: ${String(e.message).split('\n')[0]}`, false)

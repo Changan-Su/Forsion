@@ -3235,7 +3235,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // A request for real capture must not trigger a competing HTML illustration prompt.
     // The table card can be the chart that was asked for (query tool, show_as): say so where the turn asks for a visual tool.
     const tableCharts = <S extends { kind: string; section: string } | undefined>(signal: S): S =>
-      signal?.kind === 'explicit' && promptTools.has(TABLE_QUERY_TOOL) && !remote ? { ...signal, section: `${signal.section}\n${TABLE_CHART_NOTE}` } : signal;
+      signal?.kind === 'explicit' && promptTools.has(TABLE_QUERY_TOOL) && !effectiveRemote({ remote, runId }) ? { ...signal, section: `${signal.section}\n${TABLE_CHART_NOTE}` } : signal;
     let sketchTurnSignal = tracker.requiresCapture ? undefined : tableCharts(answerTurnSignalFor({
       ...formGates, message: String(input.message || ''), uiState: uiState.seen,
       machine: !!(input.childReport || input.fromSession || input.trigger === 'recovery' || input.backgroundUpdate),
@@ -5883,7 +5883,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // Compare all eligible gates at the same boundary. The original gates below
         // still own the decision, order, restore behavior and individual budgets.
         const planCandidate = planMode && !planNudged && !lastIter && !allToolCalls.some((c) => c.function.name === 'exit_plan_mode');
-        const visualCandidate = sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !(sketchTurnSignal.pictureFits && turnImages.length) && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !(!remote && tableChartShown(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui');
+        const visualCandidate = sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !(sketchTurnSignal.pictureFits && turnImages.length) && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !(!effectiveRemote({ remote, runId }) && tableChartShown(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui');
         const actionCandidate = !actionNudged && !usedTools && !planMode && iteration < maxIterations - 2 && !deferBypass
           && actionDeliveryNudgeNeeded(actionAskText, res.content || '');
         const creationCandidate = !creationNudged && creationCardNudgeNeeded({
