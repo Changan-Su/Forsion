@@ -92,3 +92,14 @@ it('keeps the record when a delete fails silently', async () => {
   expect(await vault.purgeExpiredTrash(() => ({ days: 30, since: LONG_AGO }))).toBe(0)
   expect(Object.keys(JSON.parse(await nodeFs.readFile(meta(), 'utf8')))).toEqual(['old.md'])
 })
+
+it('a ledger cut off mid-write is read from its backup', async () => {
+  await trash('a.md')
+  await nodeFs.writeFile(path.join(root, 'b.md'), 'b')
+  await vault.trashEntry('b.md')
+  await nodeFs.writeFile(meta(), '{"a.md": {"orig')
+  expect(await names()).toEqual(['a.md', 'b.md'])
+  await nodeFs.writeFile(path.join(root, 'c.md'), 'c')
+  await vault.trashEntry('c.md')
+  expect(Object.keys(JSON.parse(await nodeFs.readFile(meta(), 'utf8'))).sort()).toEqual(['a.md', 'b.md', 'c.md'])
+})

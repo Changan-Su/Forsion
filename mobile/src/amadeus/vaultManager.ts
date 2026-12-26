@@ -283,18 +283,22 @@ export class VaultManager {
     return path.join(this.trashDir(), name)
   }
 
+  /** 账本写到一半应用被系统杀掉会留下半份,所以先写一份备份;主文件读不出时读备份。 */
   private async readTrashMeta(): Promise<Record<string, { original: string; deletedAt: number }>> {
-    try {
-      const raw = JSON.parse(await fs.readFile(path.join(this.trashDir(), '.meta.json'), 'utf8')) as unknown
-      return raw && typeof raw === 'object' ? (raw as Record<string, { original: string; deletedAt: number }>) : {}
-    } catch {
-      return {}
+    for (const file of ['.meta.json', '.meta.json.bak']) {
+      try {
+        const raw = JSON.parse(await fs.readFile(path.join(this.trashDir(), file), 'utf8')) as unknown
+        if (raw && typeof raw === 'object') return raw as Record<string, { original: string; deletedAt: number }>
+      } catch { /* 换备份 */ }
     }
+    return {}
   }
 
   private async writeTrashMeta(meta: Record<string, { original: string; deletedAt: number }>): Promise<void> {
     await fs.mkdir(this.trashDir(), { recursive: true })
-    await fs.writeFile(path.join(this.trashDir(), '.meta.json'), `${JSON.stringify(meta, null, 2)}\n`)
+    const text = `${JSON.stringify(meta, null, 2)}\n`
+    await fs.writeFile(path.join(this.trashDir(), '.meta.json.bak'), text)
+    await fs.writeFile(path.join(this.trashDir(), '.meta.json'), text)
   }
 
   /** 撞名找空位:在扩展名前追加 " (N)"。probe 返回 true = 已占用。 */
@@ -336,7 +340,7 @@ export class VaultManager {
     const meta = await this.readTrashMeta()
     const out: TrashEntry[] = []
     for (const e of entries) {
-      if (e.name === '.meta.json') continue
+      if (e.name.startsWith('.meta.json')) continue
       // 无 meta 的孤儿(外部塞进来的)也可见可恢复,原位视为 vault 根同名
       out.push({ name: e.name, original: meta[e.name]?.original ?? e.name, deletedAt: meta[e.name]?.deletedAt ?? 0, dir: e.isDirectory(), ...(await trashedTable(e.name, () => fs.readFile(this.trashItemAbs(e.name), 'utf8'))) })
     }
@@ -399,7 +403,7 @@ export class VaultManager {
         // 文件已经不在的记录一起清掉:留着的话,以后放进来的同名文件会被当成它、提前删掉。
         if (!present.has(name)) { delete meta[name]; changed = true; continue }
         const at = trashExpiry(rec.deletedAt, policy)
-        if (at === null || now < at || name === '.meta.json') continue
+        if (at === null || now < at || name.startsWith('.meta.json')) continue
         try { await fs.rm(this.trashItemAbs(name), { recursive: true, force: true }); expired.push(name) } catch { /* 下一轮再删 */ }
       }
       // fsAdapter 的 rm 带 force 时把错误全吞了,删没删成要再看一眼;没删掉的留着记录

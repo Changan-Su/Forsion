@@ -77,6 +77,9 @@ async function main() {
     check('选「从不」写进设置,行上不再写天数', days() === 0 && !(await row('没到期的').innerText()).includes('还剩'), String(days()))
     await pick('30')
     check('改回 30 天', days() === 30, String(days()))
+    check('从「从不」改回来重新计时', (await row('没到期的').innerText()).includes('还剩 30 天'), await row('没到期的').innerText())
+    // 换成早就开始清理的库,等开库后的那一次清理
+    fs.writeFileSync(settings, JSON.stringify({ days: 30, since: { [vault]: now - 100 * DAY } }))
     check('开库后没有马上删', fs.existsSync(path.join(trash, 'a1')), `打开后 ${Date.now() - early} ms`)
     for (let i = 0; i < 90 && fs.existsSync(path.join(trash, 'a1')); i++) await win.waitForTimeout(500)
     check('到期的自动删掉', !fs.existsSync(path.join(trash, 'a1')))
