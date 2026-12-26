@@ -3,28 +3,15 @@
 import type { ColumnType, DbColumn, DbFile, DbView, DbViewFilter } from '@amadeus-shared/db/schema'
 import { sortsOf } from '@amadeus-shared/db/schema'
 import { FILTER_OPS, UNARY_OPS, resolveDateBound } from '@amadeus-shared/db/viewQuery'
+import type { DbCardParams } from '../../../../../../tangu-agent/src/contracts/tableChange'
 import { DRAFT_VIEW_ID } from './draftViews'
 import { registerMessages, translate } from '../../../i18n'
 
 export const DB_CARD_PLUGIN = 'core-database-views'
 export const DB_CARD_WIDGET = 'table'
 
-/** 查询工具的结果和这张卡之间的约定:工具把它原样放进结果元数据。t 只由固定到卡片区 / 仪表盘 / 主页的引用带。 */
-export interface DbCardParams {
-  v: 1
-  db: string
-  vault?: string
-  view?: string
-  f?: { c: string; o: string; v?: string | number | boolean | string[] }[]
-  m?: 'and' | 'or'
-  s?: { c: string; d: 'asc' | 'desc' }[]
-  as?: 'table' | 'chart' | 'calendar' | 'board'
-  by?: string
-  sum?: string
-  was?: { n: number; sum?: number }
-  /** 表自己的编号(DbFile.tableId):表改名、挪位置之后还认得它。 */
-  t?: string
-}
+/** 查询工具的结果和这张卡之间的约定,类型在引擎那边:工具把它原样放进结果元数据。t 只由固定到卡片区 / 仪表盘 / 主页的引用带。 */
+export type { DbCardParams }
 /** 「打开原表」带过去的那部分:没存的条件。 */
 export type DbCardDraft = Pick<DbCardParams, 'f' | 'm' | 's' | 'as' | 'by' | 'sum'>
 
@@ -63,7 +50,7 @@ export function readDbCardParams(raw: unknown): DbCardParams | null {
     }
   }
   if (raw.m !== undefined) { if (raw.m !== 'and' && raw.m !== 'or') return null; p.m = raw.m }
-  if (raw.as !== undefined) { if (!['table', 'chart', 'calendar', 'board'].includes(raw.as as string)) return null; p.as = raw.as as DbCardParams['as'] }
+  if (raw.as !== undefined) { if (!['table', 'chart', 'line', 'calendar', 'board'].includes(raw.as as string)) return null; p.as = raw.as as DbCardParams['as'] }
   if (raw.was !== undefined) {
     const w = raw.was
     if (!isObj(w) || typeof w.n !== 'number' || (w.sum !== undefined && typeof w.sum !== 'number')) return null
@@ -78,7 +65,7 @@ export const draftOf = (p: DbCardParams): DbCardDraft => ({
   ...(p.f ? { f: p.f } : {}), ...(p.m ? { m: p.m } : {}), ...(p.s ? { s: p.s } : {}), ...(p.as ? { as: p.as } : {}), ...(p.by ? { by: p.by } : {}), ...(p.sum ? { sum: p.sum } : {}),
 })
 
-const TYPE = { table: 'table', chart: 'chart', calendar: 'calendar', board: 'kanban' } as const
+const TYPE = { table: 'table', chart: 'chart', line: 'chart', calendar: 'calendar', board: 'kanban' } as const
 
 /** 条件 → 一份没存的视图。name / id 由调用方给:显示时是「这次查的」,存下来时是用户起的名字和新 id。 */
 export function draftViewOf(d: DbCardDraft, name: string, id: string = DRAFT_VIEW_ID): DbView {
@@ -92,6 +79,7 @@ export function draftViewOf(d: DbCardDraft, name: string, id: string = DRAFT_VIE
     ...(sorts.length ? { sorts, sort: sorts[0] } : {}),
     ...(d.by && (type === 'chart' || type === 'kanban') ? { groupBy: d.by } : {}),
     ...(d.by && type === 'calendar' ? { dateCol: d.by } : {}),
+    ...(d.as === 'line' ? { chartKind: 'line' } : {}),
     ...(type === 'chart' && d.sum ? { agg: 'sum', valueCol: d.sum } : {}),
     ...(type !== 'chart' && d.sum ? { stats: { [d.sum]: 'sum' } } : {}),
   }
@@ -101,7 +89,7 @@ const filterKey = (f: DbViewFilter): string => JSON.stringify([f.colId, f.op, UN
 const viewKey = (v: DbView): string => JSON.stringify([
   v.type, (v.filters ?? []).map(filterKey).sort(), (v.filters?.length ?? 0) > 1 && v.filterMode === 'or',
   sortsOf(v).map((s) => [s.colId, s.dir]),
-  v.type === 'chart' ? [v.groupBy ?? null, v.agg ?? 'count', v.agg && v.agg !== 'count' ? v.valueCol ?? null : null] : v.type === 'kanban' ? v.groupBy ?? null : v.type === 'calendar' ? v.dateCol ?? null : null,
+  v.type === 'chart' ? [v.chartKind === 'line', v.groupBy ?? null, v.agg ?? 'count', v.agg && v.agg !== 'count' ? v.valueCol ?? null : null] : v.type === 'kanban' ? v.groupBy ?? null : v.type === 'calendar' ? v.dateCol ?? null : null,
 ])
 /** 条件正好等于某个存好的视图 → 那个视图。样子、条件、排序、按哪列分都要一样;隐藏列、列宽这些不算。 */
 export const sameView = (draft: DbView, views: readonly DbView[]): DbView | undefined => {

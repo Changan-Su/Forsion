@@ -138,6 +138,8 @@ export interface TableQueryInput {
   stats?: Array<{ column: string; stat: string }>;
   groupBy?: string;
   groupUnit?: 'day' | 'month';
+  /** How the card in the chat should draw the result (CARD_LOOKS). */
+  showAs?: string;
   limit?: number;
   offset?: number;
 }
@@ -258,6 +260,29 @@ export interface TableQueryResult {
   /** Columns left out because the table they read from could not be opened. */
   unknown: DbColumn[];
   card?: DbCardParams;
+  /** Why the card does not have the look that was asked for. */
+  cardNote?: string;
+}
+
+export const CARD_LOOKS = ['table', 'chart', 'calendar', 'board'] as const;
+export type CardLook = typeof CARD_LOOKS[number];
+
+/** The look the card can really have. A look that would draw something else than the numbers in the answer is refused with a
+ *  reason, and the card stays a table: the query itself is fine, so this is never an error. */
+function lookOf(db: DbFile, look: CardLook | undefined, group: { col?: DbColumn; unit: 'day' | 'month' }, stats: Array<{ col: DbColumn; stat: string }>): { as?: DbCardParams['as']; by?: DbColumn; note?: string } {
+  const plain = (c: DbColumn): boolean => !isLinkCol(c) && !isComputedCol(c);
+  if (!look || look === 'table') return look ? { as: 'table' } : {};
+  if (look === 'calendar') {
+    const by = group.col && kindOf(group.col) === 'date' ? group.col : db.columns.find((c) => kindOf(c) === 'date' && plain(c));
+    return by ? { as: 'calendar', by } : { note: 'a calendar needs a date column' };
+  }
+  const col = group.col;
+  if (look === 'board') return col && kindOf(col) === 'select' && plain(col) ? { as: 'board', by: col } : { note: 'a board needs group_by on a select column' };
+  if (!col) return { note: 'a chart needs group_by' };
+  if (!plain(col) || kindOf(col) === 'multiselect') return { note: 'a chart cannot group by this kind of column' };
+  if (kindOf(col) === 'date' && (col.type !== 'date' || group.unit !== 'day')) return { note: 'a chart over dates shows one point per day: use a date column and group_unit day' };
+  if (stats.length && !stats.some((s) => (s.stat === 'sum' && kindOf(s.col) === 'number') || s.stat === 'count')) return { note: 'a chart shows sums or numbers of rows' };
+  return { as: kindOf(col) === 'date' ? 'line' : 'chart', by: col };
 }
 
 export function queryTable(
@@ -275,6 +300,10 @@ export function queryTable(
     : view ? sortsOf(view).filter((s) => kinds(s.colId)) : [];
   const stats = (input.stats ?? []).map((s) => ({ col: findColumn(db, s?.column), stat: String(s?.stat ?? '').trim() }));
   const groupCol = input.groupBy ? findColumn(db, input.groupBy) : undefined;
+  const look = CARD_LOOKS.find((l) => l === String(input.showAs ?? '').trim().toLowerCase());
+  // A chart over dates has one point per day, so that is the default there: the groups the model reads are the points the user sees.
+  const unit = input.groupUnit === 'day' || (look === 'chart' && !input.groupUnit) ? 'day' as const : 'month' as const;
+  const shape = lookOf(db, look, { col: groupCol, unit }, stats);
 
   const { rows, unknown } = computedRows(db, links);
   const used = [...viewFilters.map((f) => f.colId), ...own.map((f) => f.colId), ...sorts.map((s) => s.colId), ...stats.map((s) => s.col.id), ...(groupCol ? [groupCol.id] : [])];
@@ -310,7 +339,6 @@ export function queryTable(
 
   let groups: TableQueryResult['groups'];
   if (groupCol) {
-    const unit = input.groupUnit === 'day' ? 'day' as const : 'month' as const;
     const by = new Map<string | number | boolean | null, DbRow[]>();
     for (const r of hits) for (const k of groupKeys(groupCol, r.cells[groupCol.id], unit, links)) { const a = by.get(k); if (a) a.push(r); else by.set(k, [r]); }
     const order = groupCol.options ?? [];
@@ -333,7 +361,8 @@ export function queryTable(
   return {
     total: hits.length, offset, rows: hits.slice(offset, offset + limit), columns, stats: statValues, ...(groups ? { groups } : {}),
     unknown: db.columns.filter((c) => unknown.has(c.id)),
-    card: cardOf(db, where, { view, viewFilters, viewMatch, own, match, sorts, total: hits.length, stats: statValues, groupCol }),
+    card: cardOf(db, where, { view, viewFilters, viewMatch, own, match, sorts, total: hits.length, stats: statValues, groupCol, shape }),
+    ...(shape.note ? { cardNote: shape.note } : {}),
   };
 }
 
@@ -342,7 +371,7 @@ const canonFilters = (list: DbViewFilter[], mode: string, sorts: Array<{ colId: 
 
 function cardOf(db: DbFile, where: { db: string; vault?: string }, q: {
   view?: SavedView; viewFilters: DbViewFilter[]; viewMatch: 'and' | 'or'; own: DbViewFilter[]; match: 'and' | 'or';
-  sorts: Array<{ colId: string; dir: 'asc' | 'desc' }>; total: number; stats: Array<{ col: DbColumn; stat: string; value: string }>; groupCol?: DbColumn;
+  sorts: Array<{ colId: string; dir: 'asc' | 'desc' }>; total: number; stats: Array<{ col: DbColumn; stat: string; value: string }>; groupCol?: DbColumn; shape: { as?: DbCardParams['as']; by?: DbColumn };
 }): DbCardParams | undefined {
   const sum = q.stats.find((s) => s.stat === 'sum' && kindOf(s.col) === 'number');
   const card: DbCardParams = { v: 1, db: where.db, ...(where.vault ? { vault: where.vault } : {}) };
@@ -350,21 +379,28 @@ function cardOf(db: DbFile, where: { db: string; vault?: string }, q: {
   const both = q.viewFilters.length > 0 && q.own.length > 0;
   const single = (n: number, mode: string): boolean => mode === 'and' || n < 2;
   if (both && !(single(q.viewFilters.length, q.viewMatch) && single(q.own.length, q.match))) return undefined;
-  const filters = [...q.viewFilters, ...q.own];
+  // "contains" with nothing typed in lets every row through. Next to other "and" conditions it can go; the card takes no condition without a value.
+  const empty = (f: DbViewFilter): boolean => !UNARY_OPS.has(f.op) && (f.value === undefined || f.value === null || f.value === '' || (Array.isArray(f.value) && !f.value.length));
+  const all = [...q.viewFilters, ...q.own];
   const mode = both ? 'and' : q.own.length ? q.match : q.viewMatch;
-  const same = canonFilters(filters, mode, q.sorts);
+  const filters = mode === 'and' ? all.filter((f) => !(empty(f) && ['contains', 'notcontains'].includes(f.op))) : all;
+  const same = canonFilters(all, mode, q.sorts);
   const views = q.view ? [q.view, ...savedViews(db)] : savedViews(db);
   const kinds = kindById(db);
-  const saved = (filters.length || q.sorts.length || q.view) ? views.find((v) => !v.combined && v.type !== 'form' && canonFilters(
+  // Asked for in another look, the same conditions are no longer that view.
+  const saved = (!q.shape.as || q.shape.as === 'table') && (all.length || q.sorts.length || q.view) ? views.find((v) => !v.combined && v.type !== 'form' && (!q.shape.as || !v.type || v.type === 'table') && canonFilters(
     (v.filters ?? []).filter((f) => { const k = kinds(f.colId); return !!k && FILTER_OPS[k].includes(f.op); }),
     v.filterMode === 'or' ? 'or' : 'and', sortsOf(v).filter((s) => kinds(s.colId))) === same) : undefined;
   if (saved) card.view = saved.id;
   else {
+    if (filters.some(empty)) return undefined;
     if (filters.length) card.f = filters.map((f) => ({ c: f.colId, o: f.op, ...(f.value !== undefined && f.value !== null ? { v: f.value } : {}) }));
     if (filters.length > 1 && mode === 'or') card.m = 'or';
     if (q.sorts.length) card.s = q.sorts.map((s) => ({ c: s.colId, d: s.dir }));
   }
-  if (q.groupCol) card.by = q.groupCol.id;
+  if (q.shape.as) card.as = q.shape.as;
+  const by = q.shape.by ?? q.groupCol;
+  if (by) card.by = by.id;
   if (sum) card.sum = sum.col.id;
   card.was = { n: q.total, ...(sum && Number.isFinite(Number(sum.value)) ? { sum: Number(sum.value) } : {}) };
   return Buffer.byteLength(JSON.stringify(card), 'utf8') <= DB_CARD_MAX_BYTES ? card : undefined;

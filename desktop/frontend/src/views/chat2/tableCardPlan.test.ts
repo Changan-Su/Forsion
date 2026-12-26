@@ -4,7 +4,7 @@ import type { ToolEvent } from '../../types'
 import { tableResultMeta, type TableChange, type TableRows } from '../../../../../tangu-agent/src/contracts/tableChange'
 import { setLocaleGlobal, translate } from '../../i18n'
 import { partitionToolSegment } from './EditorialMessage'
-import { joinChanges, planTableCards } from './tableCardPlan'
+import { joinChanges, planTableCards, planTableQueries } from './tableCardPlan'
 import { tableCardTitle, tableUndoNote } from './TableChangeCards'
 
 const columns = [{ id: 'n', name: 'Item', type: 'text' }, { id: 'a', name: 'Amount', type: 'number' }]
@@ -34,6 +34,22 @@ describe('planTableCards', () => {
     const parts = partitionToolSegment(events, undefined, false, undefined, undefined, undefined, undefined, (e) => plan.get(e.id))
     expect(parts.filter((p) => p.t === 'table')).toHaveLength(2)
     expect(parts[0].t).toBe('tools')
+  })
+})
+
+describe('planTableQueries', () => {
+  const ask = (id: string, db: string, over: Partial<ToolEvent> = {}): ToolEvent => ({ id, name: 'amadeus_query_table', done: true, result: '{}', dbCard: { v: 1, db }, ...over })
+  const ids = (events: ToolEvent[]): string[] => [...planTableQueries(events).keys()]
+  it('one card per table: the last query wins', () => {
+    expect(ids([ask('1', 'a.db'), ask('2', 'b.db'), ask('3', 'a.db')])).toEqual(['3', '2'])
+    expect(ids([ask('1', 'a.db'), ask('2', 'a.db', { isError: true }), ask('3', 'a.db', { done: false }), ask('4', 'a.db', { dbCard: undefined })])).toEqual(['1'])
+  })
+  it('the same path in two libraries is two tables', () => {
+    expect(ids([ask('1', 'a.db'), ask('2', 'a.db', { dbCard: { v: 1, db: 'a.db', vault: 'x' } })])).toEqual(['1', '2'])
+  })
+  it('a table the message also changed keeps only its change card', () => {
+    const c = change('c1', { added: [add('r1', 'x', 1)] }, 'a.db')
+    expect(ids([ask('1', 'a.db'), ask('2', 'b.db'), ev('3', c), ask('4', 'a.db')])).toEqual(['2'])
   })
 })
 

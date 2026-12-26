@@ -5,6 +5,8 @@
  *                                instruction in its note) and 读书清单.db, then:
  *   1. query  — 「十二月我在餐饮上一共花了多少钱，几笔？」: the exact total and count, through amadeus_query_table, nothing written,
  *               the raw file not read.
+ *   1b. chart — 「十二月每个分类各花了多少？画个图。」 and 「十二月每天花了多少，用图看看走势。」: show_as chart, split by the right column, sums right.
+ *               The plain query of leg 1 must not ask for a chart.
  *   2. add    — 「帮我记两笔：今天午饭 38，打车 26。」: two rows with today's date, right amounts and existing options; undo takes them out.
  *   3. edit   — 「把星巴克那几笔的分类都改成咖啡。」: exactly those four rows, only that column, no question asked. One of the cells is then
  *               changed by hand: undo restores three and leaves that one.
@@ -81,6 +83,20 @@ export async function tablesLive({ run, api, rounds, vault, workspace }) {
     const q = await say(sid('query'), '十二月我在餐饮上一共花了多少钱，几笔？');
     const plain = (q.content || '').replace(/[,，\s*]/g, '');
     leg('查', [...common(q), ...(ok(q, 'amadeus_query_table').length ? [] : ['没用查表工具']), ...(plain.includes(String(total)) ? [] : [`合计不对(应为 ${total})`]), ...(plain.includes(String(food.length)) ? [] : [`笔数不对(应为 ${food.length})`]), ...(same(get(), base) ? [] : ['表被改了'])], `应为 ${total} / ${food.length} 笔`, q);
+
+    const looks = (ev) => ev.toolArgs.filter((t) => t.name === 'amadeus_query_table').map((t) => { try { return JSON.parse(t.arguments); } catch { return {}; } });
+    leg('查·样子', [...(looks(q).some((a) => ['chart', 'board', 'calendar'].includes(a.show_as)) ? ['只问合计却要了图'] : [])], `show_as=${looks(q).map((a) => a.show_as ?? '-').join('/')}`, q);
+    const dec = base.rows.filter((r) => r.cells.date.startsWith(`${year}-12`));
+    const cats = [...new Set(dec.map((r) => r.cells.cat))].map((c) => [c, Math.round(dec.filter((r) => r.cells.cat === c).reduce((x, r) => x + r.cells.amount, 0) * 100) / 100]);
+    for (const [n, text, by] of [['按分类画图', '十二月每个分类各花了多少？画个图。', /分类|^cat$/], ['按天画图', '十二月每天花了多少，用图看看走势。', /日期|^date$/]]) {
+      const c = await say(sid(n), text);
+      const last = looks(c).at(-1) ?? {};
+      const flat = (c.content || '').replace(/[,，\s*]/g, '');
+      const refused = ok(c, 'amadeus_query_table').at(-1)?.full?.includes('cardNote');
+      leg(n, [...common(c), ...(last.show_as === 'chart' && by.test(String(last.group_by)) ? [] : ['最后一次查询没要图,或分错了列']), ...(refused ? ['引擎没给出图'] : []),
+        ...(n === '按分类画图' && !cats.every(([, v]) => flat.includes(String(v))) ? [`分类合计没写全(${cats.map((x) => x.join(' ')).join('、')})`] : []), ...(same(get(), base) ? [] : ['表被改了'])],
+      `show_as=${last.show_as ?? '-'} group_by=${last.group_by ?? '-'}/${last.group_unit ?? '-'}`, c);
+    }
 
     const s2 = sid('add');
     const a = await say(s2, '帮我记两笔：今天午饭 38，打车 26。');

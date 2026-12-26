@@ -12,7 +12,8 @@ import { registerMessages, useI18n } from '../../i18n'
 import * as api from '../../services/backendService'
 import { refForSession, targetForSession } from '../../services/engine/targets'
 import { capsForRef } from '../../services/engine/targetCaps'
-import type { TableCardSpec } from './tableCardPlan'
+import type { TableCardSpec, TableQuerySpec } from './tableCardPlan'
+import { TableQueryToolCard } from '../../components/PluginToolCard'
 import '../../components/PluginToolCard.css'
 import './TableChangeCards.css'
 
@@ -66,7 +67,7 @@ export function tableUndoNote(r: TableUndoResult, t: T): string {
 type Host = typeof import('../../amadeus/chatCardHost')
 
 /** The table can be opened here: the vault or library it is in is the one open now. */
-function useOpen(sessionId: string | undefined, spec: TableCardSpec): (() => void) | undefined {
+function useOpen(sessionId: string | undefined, spec: { db: string; vault?: string }): (() => void) | undefined {
   const [host, setHost] = useState<Host | null>(null)
   const [ok, setOk] = useState(false)
   useEffect(() => {
@@ -123,4 +124,11 @@ export function TableChangeCard({ spec, sessionId }: { spec: TableCardSpec; sess
       {error && !undone && <div className="tcc-note" role="status">{error}</div>}
     </div>
   )
+}
+
+/** The live table card after a query. It reads the table by itself, so it is drawn only where that is surely the same table: an
+ *  online library is named in the params and the card compares it; a local path means nothing in another vault or machine. */
+export function TableQueryCard({ spec, sessionId }: { spec: TableQuerySpec; sessionId?: string }) {
+  const here = !!useOpen(sessionId, spec)
+  return here || spec.vault ? <TableQueryToolCard event={spec.query} /> : null
 }

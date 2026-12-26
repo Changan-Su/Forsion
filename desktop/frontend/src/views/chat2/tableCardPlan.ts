@@ -1,5 +1,5 @@
 /**
- * Which table change card goes after which tool call (pure; drawn by TableChangeCards). One card per table per message,
+ * Which table card goes after which tool call (pure; drawn by TableChangeCards). Queries: planTableQueries. Changes: One card per table per message,
  * after the last call that changed it, holding everything the message did to that table. The rows come from the
  * structured half of the tool result (`metadata.tableChange`), so they are what was written at that moment.
  */
@@ -16,6 +16,9 @@ export interface TableCardSpec extends TableRows {
   /** Change ids in the order they were made: what the undo call takes. */
   ids: string[]
 }
+
+/** The live card after a query: where it looked is in event.dbCard, the rows are read by the card itself. */
+export interface TableQuerySpec { key: string; query: ToolEvent; db: string; vault?: string }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
@@ -102,4 +105,18 @@ export function planTableCards(events: ToolEvent[] | undefined): Map<string, Tab
     const now = changes[changes.length - 1]
     return [last, { key, db: now.db, ...(now.vault ? { vault: now.vault } : {}), name: now.name, ids: changes.map((c) => c.changeId), ...joinChanges(changes) }]
   }))
+}
+
+/** Tool call id → the query card drawn after it. One card per table per message: the last query wins (the earlier ones were
+ *  tries), and a table the message also changed has its change card instead. */
+export function planTableQueries(events: ToolEvent[] | undefined): Map<string, TableQuerySpec> {
+  const changed = new Set([...planTableCards(events).values()].map((c) => c.key))
+  const byTable = new Map<string, TableQuerySpec>()
+  for (const ev of events ?? []) {
+    const c = ev.dbCard
+    if (!c || !ev.done || ev.isError || ev.parked || isInflightTool(ev)) continue
+    const key = `${c.vault ?? ''}|${c.db}`
+    if (!changed.has(key)) byTable.set(key, { key, query: ev, db: c.db, ...(c.vault ? { vault: c.vault } : {}) })
+  }
+  return new Map([...byTable.values()].map((s) => [s.query.id, s]))
 }

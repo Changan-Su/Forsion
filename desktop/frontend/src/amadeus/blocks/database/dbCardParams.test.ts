@@ -56,6 +56,12 @@ describe('没存的视图', () => {
     expect(sameView(d, [{ ...saved, filters: [d.filters![0]] }])).toBeUndefined()
     expect(sameView(d, [{ ...saved, filterMode: 'or' }])).toBeUndefined()
   })
+  it('按天的折线:没存的视图是折线,不当成同条件的柱状图', () => {
+    const d = draftViewOf({ as: 'line', by: 'c4', sum: 'c2' }, '名')
+    expect(d).toMatchObject({ type: 'chart', chartKind: 'line', groupBy: 'c4', agg: 'sum', valueCol: 'c2' })
+    expect(sameView(d, [{ ...d, id: 'bar', chartKind: 'bar' }])).toBeUndefined()
+    expect(sameView(d, [{ ...d, id: 'l' }])?.id).toBe('l')
+  })
   it('表单不出页签', () => expect(cardViews(db.views!).map((v) => v.id)).toEqual(['v1']))
   it('列没了、或条件不适合这一列:先拦下,不当成没有条件', () => {
     const v = (f: DbView['filters']): DbView => ({ id: 'x', name: 'x', type: 'table', filters: f })

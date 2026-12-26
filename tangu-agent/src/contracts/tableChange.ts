@@ -86,10 +86,13 @@ export interface DbCardParams {
   f?: Array<{ c: string; o: string; v?: string | number | boolean | string[] }>;
   m?: 'and' | 'or';
   s?: Array<{ c: string; d: 'asc' | 'desc' }>;
-  as?: 'table' | 'chart' | 'calendar' | 'board';
+  /** line = a chart whose groups are days. */
+  as?: 'table' | 'chart' | 'line' | 'calendar' | 'board';
   by?: string;
   sum?: string;
   was?: { n: number; sum?: number };
+  /** The table's own id (DbFile.tableId). Only references pinned outside the chat carry it; the query tool does not. */
+  t?: string;
 }
 
 export const DB_CARD_MAX_BYTES = 1024;
