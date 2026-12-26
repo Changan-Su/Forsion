@@ -154,7 +154,7 @@ async function main() {
     const clickForsion = async () => assert.equal((await user.op('click', { x: 750, y: 240 })).front, windows.pid, 'the Forsion window did not come to the front')
     const paste = async (text) => {
       if (text) await app.evaluate(({ clipboard }, t) => clipboard.writeText(t), text)
-      return app.evaluate((_e, w) => globalThis.clipPaste.pasteLast(w.pid, w.front), windows)
+      return app.evaluate((_e, w) => globalThis.clipPaste.pasteLast(w.pid, w.front, globalThis.clipWatcher.lastFront()), windows)
     }
     await check('Ctrl+C in Notepad reports the text and Notepad as the app', async () => {
       await clickNotepad(); await clear()
@@ -185,20 +185,20 @@ async function main() {
       assert.deepEqual(r, { outcome: 'self', window: windows.own })
       await app.evaluate(() => { globalThis.clipOwn.hide() })
     })
-    // Which window counts as "last" is read from the stacking order at paste time, so a minimized app is passed over and
-    // the one behind it is used. The note says where the text went.
-    await check('the last app was minimized: it gets nothing', async () => {
+    // The stacking order at paste time passes over a minimized window; the watcher still knows it was the last one in front.
+    await check('the last app was minimized: neither it nor the one behind it gets the text', async () => {
       const otherFile = path.join(home, 'other.txt')
       fs.writeFileSync(otherFile, '')
       const other = await user.op('notepad', { file: otherFile, x: 20, y: 380, w: 460, h: 300 })
       try {
-        await user.op('click', { x: 250, y: 580 }); await clickNotepad(); await clickForsion()
+        await user.op('click', { x: 250, y: 580 }); await clickNotepad(); await delay(1000); await clickForsion()
         await user.op('minimize', { window: notepad.window }); await clickForsion()
         const before = (await user.op('editText', { window: notepad.window })).text
         const r = await paste('meant for the minimized app')
         await delay(500)
         assert.equal((await user.op('editText', { window: notepad.window })).text, before)
-        return `${JSON.stringify(r)}, the app behind it has ${JSON.stringify((await user.op('editText', { window: other.window })).text)}`
+        assert.equal((await user.op('editText', { window: other.window })).text, '')
+        assert.deepEqual(r, { outcome: 'target-changed' })
       } finally { process.kill(other.pid) }
     })
     await check('files put on the clipboard paste in Explorer as real copies, originals stay', async () => {

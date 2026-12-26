@@ -5,7 +5,8 @@
  *    Listening also needs the user's answer to a dialog drawn here, asked once per plugin and only when the plugin says
  *    the user just asked for it (`ask`). A grants file that cannot be read means "not granted", and is not written over.
  *  - Marked copies (password managers) are dropped by the watcher process before their contents are read; excluded apps
- *    are dropped here, before the contents cross into the renderer.
+ *    are dropped here, before the contents cross into the renderer. A copy is dropped when any app it may have come from is
+ *    excluded or unknown: the list is a promise to the user, a missed copy is not.
  *  - One window per plugin gets each copy. Every Forsion window runs its own instance of a plugin, so delivering to all
  *    of them would record everything twice. The main window wins, otherwise whoever asked first.
  *  - Nothing runs while nobody listens.
@@ -15,15 +16,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   normalizeClipboardItem, normalizeExcludedApps,
-  type ClipboardEvent, type ClipboardItem, type ClipboardPasteReply, type ClipboardStatus, type ClipboardWatchReply,
+  type ClipboardEvent, type ClipboardItem, type ClipboardPasteReply, type ClipboardSourceApp, type ClipboardStatus, type ClipboardWatchReply,
 } from '../../shared/pluginClipboard'
 import type { PasteLastResult } from '../dictation/macDriver'
-import type { ClipboardWatcher, RawChange } from './watcher'
+import type { ClipboardWatcher, FrontApp, RawChange } from './watcher'
 
 export const GRANTS_FILE = 'plugin-clipboard-grants.json'
 const OWN_WRITE_MS = 5_000
 
-interface Lease { senderId: number; pluginId: string; exclude: string[] }
+interface Lease { senderId: number; pluginId: string }
+/** `at`: when the list arrived here, as a counter. 0 = nobody gave one. */
+interface Excluded { at: number; apps: string[] }
 interface GrantsFile { version: 1; grants: Record<string, 'allow'> }
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
@@ -45,8 +48,9 @@ export interface ClipboardServiceDeps {
   writeFiles(paths: string[]): Promise<boolean>
   canPaste(): boolean
   requestPaste(): void
-  /** Brings back the app behind the sender's window and presses paste there. */
-  pasteLast(senderId: number): Promise<PasteLastResult>
+  /** Brings back the app behind the sender's window and presses paste there. `last`: the app in front before Forsion;
+   *  when the window behind belongs to another one, nothing is pasted. Null = not known. */
+  pasteLast(senderId: number, last: FrontApp | null): Promise<PasteLastResult>
   /** The window underneath is ours: paste into it. False = no text field has the caret there. */
   pasteIntoOwn(nativeWindow: number): Promise<boolean>
   now?: () => number
@@ -58,6 +62,11 @@ export function createClipboardService(d: ClipboardServiceDeps) {
   const supported = d.enabled && (d.platform === 'darwin' || d.platform === 'win32')
   const file = path.join(d.userDataDir, GRANTS_FILE)
   const leases: Lease[] = []
+  /** One list per plugin, for all of its windows. `watch` can wait for the user for minutes, so lists take effect in the
+   *  order they arrived, not the order the calls finish. */
+  const excluded = new Map<string, Excluded>()
+  const waiting = new Set<{ senderId: number; pluginId: unknown }>()
+  let arrivals = 0
   const asking = new Map<string, Promise<boolean>>()
   let own: { match(c: RawChange): boolean; until: number } | null = null
 
@@ -96,6 +105,14 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     const mine = leases.filter((l) => l.pluginId === pluginId)
     return mine.find((l) => d.isMainWindow(l.senderId)) ?? mine[0]
   }
+  const setList = (pluginId: string, at: number, apps: string[]): void => {
+    const was = excluded.get(pluginId)
+    if (!was || at > was.at) excluded.set(pluginId, { at, apps })
+  }
+  const isExcluded = (pluginId: string, from: ReadonlyArray<ClipboardSourceApp | null>): boolean => {
+    const apps = excluded.get(pluginId)!.apps
+    return apps.length > 0 && from.some((a) => !a || apps.includes(a.id.toLowerCase()) || apps.includes(a.name.toLowerCase()))
+  }
   function onChange(c: RawChange): void {
     if (own && now() > own.until) own = null
     if (own?.match(c)) { own = null; return }
@@ -106,7 +123,7 @@ export function createClipboardService(d: ClipboardServiceDeps) {
       if (c.type === 'skipped') {
         if (c.reason !== 'concealed' && c.reason !== 'too-large') continue // transient / generated: not the user's copy
         event = { type: 'skipped', reason: c.reason, at }
-      } else if (c.app && [c.app.id, c.app.name].some((v) => to.exclude.includes(v.toLowerCase()))) event = { type: 'skipped', reason: 'excluded', at }
+      } else if (isExcluded(pluginId, c.from)) event = { type: 'skipped', reason: 'excluded', at }
       else if (c.type === 'text') event = { type: 'text', text: c.text, ...(c.title ? { title: c.title } : {}), app: c.app, at }
       else if (c.type === 'image') event = { type: 'image', png: c.png, width: c.width, height: c.height, app: c.app, at }
       else event = { type: 'files', paths: c.paths, app: c.app, at }
@@ -114,7 +131,10 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     }
   }
   const watcher = d.createWatcher(onChange)
-  const settle = (): void => { if (leases.length) watcher.start(); else watcher.stop() }
+  const settle = (): void => {
+    for (const id of excluded.keys()) if (!leases.some((l) => l.pluginId === id) && ![...waiting].some((w) => w.pluginId === id)) excluded.delete(id)
+    if (leases.length) watcher.start(); else watcher.stop()
+  }
   const drop = (test: (l: Lease) => boolean): void => {
     for (let i = leases.length - 1; i >= 0; i--) if (test(leases[i])) leases.splice(i, 1)
     settle()
@@ -122,22 +142,27 @@ export function createClipboardService(d: ClipboardServiceDeps) {
 
   async function watch(senderId: number, pluginId: unknown, opts: { ask?: unknown; exclude?: unknown } = {}): Promise<ClipboardWatchReply> {
     if (!supported) return { ok: false, reason: 'unsupported' }
+    const exclude = normalizeExcludedApps(opts.exclude)
+    // Without a list of its own it keeps the one in effect: a second window must not clear what the first one set.
+    const at = opts.exclude === undefined || opts.exclude === null ? 0 : ++arrivals
+    const me = { senderId, pluginId }
+    if (exclude) waiting.add(me)
+    try { return await admit(senderId, pluginId, opts.ask === true, exclude, at) } finally { waiting.delete(me); settle() }
+  }
+  async function admit(senderId: number, pluginId: unknown, ask: boolean, exclude: string[] | null, at: number): Promise<ClipboardWatchReply> {
     const plugin = await declares(pluginId, 'clipboard')
     if (!plugin) return { ok: false, reason: 'undeclared' }
-    const exclude = normalizeExcludedApps(opts.exclude)
     if (!exclude) return { ok: false, reason: 'needs-permission' } // a list we cannot read must not turn into "exclude nothing"
     if (!granted(plugin.id)) {
-      if (opts.ask !== true) return { ok: false, reason: 'needs-permission' }
+      if (!ask) return { ok: false, reason: 'needs-permission' }
       const already = asking.get(plugin.id) ?? d.confirm(senderId, plugin).catch(() => false).finally(() => asking.delete(plugin.id))
       asking.set(plugin.id, already)
       // "No" is not stored: the plugin only asks when the user pressed its button, and pressing it again is asking again.
       if (!(await already)) return { ok: false, reason: 'denied' }
       if (!writeGrant(plugin.id, 'allow')) d.log?.('[clipboard] allowed for this run only')
     }
-    const mine = leases.find((l) => l.senderId === senderId && l.pluginId === plugin.id)
-    if (mine) mine.exclude = exclude
-    else leases.push({ senderId, pluginId: plugin.id, exclude })
-    settle()
+    setList(plugin.id, at, exclude)
+    if (!leases.some((l) => l.senderId === senderId && l.pluginId === plugin.id)) leases.push({ senderId, pluginId: plugin.id })
     return { ok: true }
   }
 
@@ -167,10 +192,10 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     /** The window reloaded, crashed or closed. */
     release(senderId: number): void { if (leases.some((l) => l.senderId === senderId)) drop((l) => l.senderId === senderId) },
     setExclude(senderId: number, pluginId: unknown, raw: unknown): boolean {
-      const exclude = normalizeExcludedApps(raw)
-      if (!exclude || !leases.some((l) => l.senderId === senderId && l.pluginId === pluginId)) return false
-      // Every window's lease: whichever receives next must follow the same list.
-      for (const l of leases) if (l.pluginId === pluginId) l.exclude = exclude
+      const exclude = Array.isArray(raw) ? normalizeExcludedApps(raw) : null
+      const mine = (l: { senderId: number; pluginId: unknown }): boolean => l.senderId === senderId && l.pluginId === pluginId
+      if (!exclude || typeof pluginId !== 'string' || !(leases.some(mine) || [...waiting].some(mine))) return false
+      setList(pluginId, ++arrivals, exclude)
       return true
     },
     status(pluginId: unknown): ClipboardStatus {
@@ -184,14 +209,14 @@ export function createClipboardService(d: ClipboardServiceDeps) {
       if (!(await declares(pluginId, 'pasteToApp'))) return { ok: false, reason: 'undeclared', copied: false }
       if (!(await write(raw))) return { ok: false, reason: 'failed', copied: false }
       if (!d.canPaste()) return { ok: false, reason: 'no-permission', copied: true }
-      const r = await d.pasteLast(senderId).catch((e): PasteLastResult => { d.log?.(`[clipboard] paste failed: ${e}`); return { outcome: 'paste-failed' } })
+      const r = await d.pasteLast(senderId, watcher.lastFront()).catch((e): PasteLastResult => { d.log?.(`[clipboard] paste failed: ${e}`); return { outcome: 'paste-failed' } })
       if (r.outcome === 'pasted') return { ok: true, ...(r.app ? { app: r.app } : {}) }
       if (r.outcome === 'self') return (await d.pasteIntoOwn(r.window).catch(() => false)) ? { ok: true } : { ok: false, reason: 'no-field', copied: true }
       return { ok: false, reason: r.outcome === 'paste-failed' ? 'failed' : r.outcome, copied: true }
     },
     requestPaste: () => d.requestPaste(),
     revoke(pluginId: string): boolean { drop((l) => l.pluginId === pluginId); return writeGrant(pluginId, null) },
-    dispose(): void { leases.length = 0; watcher.stop() },
+    dispose(): void { leases.length = 0; excluded.clear(); watcher.stop() },
     _leases: leases,
   }
 }

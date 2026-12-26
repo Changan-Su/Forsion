@@ -12,6 +12,12 @@
  *   4. `changeCount` and the list of types must still be what they were in step 1. Otherwise the read may belong to a
  *      later copy, or to a writer that has not added its marker yet: drop it and look again on the next tick.
  *
+ * A copy is noticed up to `intervalMs` after it was made, and by then the user may be in another app. `from` lists the app
+ * in front at the poll before, when the change was noticed, and when it was read: the app copied in is normally the first.
+ * null = could not be told. `remote: true` instead = the copy was made on another device.
+ *
+ * `{ t: 'front', pid }` says which app is in front, once at the start and then at each change.
+ *
  * Output framing: one JSON line per event; when it has `bytes: N`, exactly N raw bytes (PNG) follow. Images go through
  * the pipe, never through a temporary file.
  *
@@ -56,12 +62,18 @@ function rest(seconds) {
   var left = (end - Date.now()) / 1000
   if (left > 0) delay(Math.min(left, seconds)) // a run loop with nothing to listen to returns at once
 }
-// The app in front now, which is up to about half a second after the copy: whoever copies and switches away faster than
-// that is credited to the new app.
+// Asked at every poll, so the names are only looked up when another app has come to the front.
+var workspace = $.NSWorkspace.sharedWorkspace, current = null, told = 0
 function frontApp() {
-  var a = $.NSWorkspace.sharedWorkspace.frontmostApplication
+  var a = workspace.frontmostApplication
   if (!has(a)) return null
-  return { id: ObjC.unwrap(a.bundleIdentifier) || '', name: ObjC.unwrap(a.localizedName) || '', pid: Number(a.processIdentifier) }
+  var pid = Number(a.processIdentifier)
+  if (!current || current.pid !== pid || !current.id) current = { id: ObjC.unwrap(a.bundleIdentifier) || '', name: ObjC.unwrap(a.localizedName) || '', pid: pid }
+  return current
+}
+function tell(app) { if (app && app.pid !== told) { told = app.pid; emit({ t: 'front', pid: told }) } }
+function distinct(apps) {
+  return apps.filter(function (a, i) { return apps.findIndex(function (b) { return (a && a.pid) === (b && b.pid) }) === i })
 }
 function filesOf(pb) {
   var items = pb.pasteboardItems, paths = []
@@ -77,11 +89,12 @@ function filesOf(pb) {
 }
 var SETTLE = 0.12
 function signature(pb) { return Object.keys(typesOf(pb)).sort().join('|') }
-function read(pb, arg, base) {
+function read(pb, arg, base, from) {
   var types = typesOf(pb)
   for (var m in MARKERS) if (types[m]) return [Object.assign(base, { t: 'skip', reason: MARKERS[m] })]
   if (Number(pb.accessBehavior) === 3) return [Object.assign(base, { t: 'skip', reason: 'blocked' })]
-  base.app = types['com.apple.is-remote-clipboard'] ? null : frontApp()
+  if (types['com.apple.is-remote-clipboard']) base.remote = true
+  else base.from = distinct(from)
   if (types['public.file-url']) {
     var files = filesOf(pb)
     if (files.length) return [Object.assign(base, { t: 'files', files: files })]
@@ -108,26 +121,36 @@ function read(pb, arg, base) {
 function run(argv) {
   var arg = JSON.parse(argv[0]), parent = $.getppid()
   var pb = arg.pasteboard ? $.NSPasteboard.pasteboardWithName($(arg.pasteboard)) : $.NSPasteboard.generalPasteboard
-  var last = arg.since >= 0 ? arg.since : Number(pb.changeCount)
+  // The app in front is always looked up before the counter. A counter that has not moved then means: a copy made from
+  // here on was made in that app, or in one the user switched to later.
+  var before = frontApp(), now = Number(pb.changeCount), last = arg.since >= 0 ? arg.since : now
   emit({ t: 'ready', count: last })
-  var tries = 0
+  tell(before)
+  if (now !== last) before = null // copied while no watcher was running: nobody saw where
+  var tries = 0, from = []
   while ($.getppid() === parent) {
     rest(arg.intervalMs / 1000)
-    var count = Number(pb.changeCount)
-    if (count === last) continue
+    var app = frontApp(), count = Number(pb.changeCount)
+    tell(app)
+    if (count === last) { before = app; continue }
+    // Kept over the retries below: by then the poll before is no longer the one before the copy.
+    if (!from.length) from.push(before)
+    from.push(app)
     // The counter moves when the writer clears the pasteboard, not when it finishes writing: text and its "concealed"
     // marker can land in separate calls. Let the writer settle, and only trust a read whose types did not change under it.
     rest(SETTLE)
+    from.push(before = frontApp())
     var res = null
     try {
-      var before = signature(pb)
-      res = read(pb, arg, { count: count })
+      var types = signature(pb)
+      res = read(pb, arg, { count: count }, from)
       if (Number(pb.changeCount) !== count) { tries = 0; continue }
-      if (signature(pb) !== before) res = null
+      if (signature(pb) !== types) res = null
     } catch (e) { res = null }
     // Nothing usable yet: the writer may still be at it. Look again for a while, then give up on this change.
     if (!res && ++tries < 6) continue
     tries = 0
+    from = []
     last = count
     if (res) emit(res[0], res[1])
     else emit({ t: 'none', count: count })

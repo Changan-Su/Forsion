@@ -7,6 +7,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { pasteLastResult, type PasteLastResult } from '../dictation/macDriver'
+import type { FrontApp } from './watcher'
 
 export const WIN_PASTE_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -63,6 +64,8 @@ function Invoke-PasteLast($req) {
   if ($h -eq [IntPtr]::Zero) { return @{ outcome = 'no-target' } }
   $target = [ForsionPaste]::Pid($h)
   if ($target -eq [int]$req.self) { return @{ outcome = 'self'; window = $h.ToInt64() } }
+  # The window the user was in was minimized or closed: the one behind it is not where they expect the text.
+  if ($req.last -and ($target -ne [int]$req.last.pid -or ($req.last.window -and $h.ToInt64() -ne [int64]$req.last.window))) { return @{ outcome = 'target-changed' } }
   if ([ForsionPaste]::Elevated($target)) { return @{ outcome = 'no-permission' } }
   $name = ''
   try { $proc = Get-Process -Id $target; $name = $proc.ProcessName; if ($proc.MainModule.FileVersionInfo.FileDescription) { $name = $proc.MainModule.FileVersionInfo.FileDescription } } catch {}
@@ -99,8 +102,9 @@ while ($true) {
 `
 
 export interface WinPaste {
-  /** `skip`: the caller's own window handle. */
-  pasteLast(self: number, skip: number): Promise<PasteLastResult>
+  /** `skip`: the caller's own window handle. `last`: the window that was in front before Forsion, when known; if another
+   *  one is found instead, nothing is pressed. */
+  pasteLast(self: number, skip: number, last?: FrontApp | null): Promise<PasteLastResult>
   copyFiles(paths: string[]): Promise<boolean>
   dispose(): void
 }
@@ -152,7 +156,7 @@ export function createWinPaste(spawnPs: () => ChildProcessWithoutNullStreams = (
     c.stdin.write(JSON.stringify({ ...payload, id }) + '\n', 'utf8')
   })
   return {
-    pasteLast: async (self, skip) => pasteLastResult(await call({ op: 'pasteLast', self, skip, deadline: Date.now() + 12_000 }, 15_000)),
+    pasteLast: async (self, skip, last) => pasteLastResult(await call({ op: 'pasteLast', self, skip, ...(last ? { last } : {}), deadline: Date.now() + 12_000 }, 15_000)),
     copyFiles: async (paths) => (await call({ op: 'copyFiles', paths }, 15_000)).ok === true,
     dispose: stop,
   }

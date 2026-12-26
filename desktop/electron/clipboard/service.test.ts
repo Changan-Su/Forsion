@@ -7,15 +7,20 @@ import type { PasteLastResult } from '../dictation/macDriver'
 import { createClipboardService, GRANTS_FILE, type ClipboardServiceDeps } from './service'
 import type { RawChange } from './watcher'
 
-const text = (t: string, app = 'com.apple.TextEdit'): RawChange => ({ type: 'text', text: t, title: '', app: { id: app, name: 'TextEdit' } })
+type From = RawChange extends infer C ? C extends { from: infer F } ? F : never : never
+const named = (id: string): { id: string; name: string } => ({ id, name: 'TextEdit' })
+const text = (t: string, ...ids: Array<string | null>): RawChange => {
+  const from: From = (ids.length ? ids : ['com.apple.TextEdit']).map((id) => (id ? named(id) : null))
+  return { type: 'text', text: t, title: '', app: from[0], from }
+}
 let dir: string
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clip-svc-')) })
 
 const setup = (over: Partial<ClipboardServiceDeps> = {}) => {
   const got: Array<[number, string, ClipboardEvent]> = []
   let change!: (c: RawChange) => void
-  const watcher = { start: vi.fn(), stop: vi.fn(), running: () => true }
-  const paste = vi.fn(async (): Promise<PasteLastResult> => ({ outcome: 'pasted', app: 'Notes' }))
+  const watcher = { start: vi.fn(), stop: vi.fn(), running: () => true, lastFront: vi.fn((): { pid: number; window?: number } | null => null) }
+  const paste = vi.fn(async (_id: number, _last: { pid: number; window?: number } | null): Promise<PasteLastResult> => ({ outcome: 'pasted', app: 'Notes' }))
   const d: ClipboardServiceDeps = {
     platform: 'darwin', userDataDir: dir, enabled: true, now: () => 1000,
     installed: async (id) => (id === 'pocket' ? { name: 'Pocket', capabilities: ['clipboard', 'pasteToApp'] } : id === 'watch-only' ? { name: 'W', capabilities: ['clipboard'] } : id === 'plain' ? { name: 'P', capabilities: [] } : null),
@@ -87,7 +92,7 @@ describe('delivery', () => {
     change(text('secret', 'com.bank.App'))
     expect(JSON.stringify(got)).not.toContain('secret')
     expect(got[0][2]).toMatchObject({ type: 'skipped', reason: 'excluded' })
-    expect(s.setExclude(2, 'pocket', [1])).toBe(false)
+    for (const bad of [[1], undefined, null, 'com.bank']) expect(s.setExclude(2, 'pocket', bad)).toBe(false)
     change(text('still', 'com.bank.App'))
     expect(JSON.stringify(got)).not.toContain('still')
     expect(s.setExclude(3, 'pocket', [])).toBe(false) // not listening: may not loosen it for those who are
@@ -96,6 +101,83 @@ describe('delivery', () => {
     expect(s.setExclude(2, 'pocket', [])).toBe(true) // any window may change it, for all of them
     change(text('ok', 'com.bank.App'))
     expect(got.at(-1)![2]).toMatchObject({ type: 'text', text: 'ok' })
+  })
+  it('a copy that may have come from an excluded app is dropped, whichever of the apps in front it was', async () => {
+    const { s, got, change } = setup()
+    await s.watch(1, 'pocket', { ask: true, exclude: ['com.bank.app'] })
+    change(text('secret 1', 'com.bank.app', 'com.notes')); change(text('secret 2', 'com.notes', 'com.bank.app')); change(text('secret 3', 'com.a', 'com.b', 'com.bank.app'))
+    change(text('fine', 'com.a', 'com.b'))
+    expect(got.map(([, , e]) => (e.type === 'skipped' ? e.reason : e))).toEqual(['excluded', 'excluded', 'excluded', { type: 'text', text: 'fine', app: named('com.a'), at: 1000 }])
+  })
+  it('an unknown app counts as excluded while the list has anything on it; another device is not unknown', async () => {
+    const { s, got, change } = setup()
+    const phone: RawChange = { type: 'text', text: 'from the phone', title: '', app: null, from: [] }
+    await s.watch(1, 'pocket', { ask: true, exclude: ['com.bank.app'] })
+    change(text('secret 1', null)); change(text('secret 2', 'com.a', null)); change(phone)
+    s.setExclude(1, 'pocket', [])
+    change(text('no list', null))
+    expect(got.map(([, , e]) => (e.type === 'text' ? [e.text, e.app] : e.type === 'skipped' && e.reason))).toEqual(['excluded', 'excluded', ['from the phone', null], ['no list', null]])
+  })
+  describe('the newest list wins', () => {
+    const bank = ['com.bank.app']
+    /** What a copy made in the excluded app turns into. */
+    const leaks = (x: ReturnType<typeof setup>): boolean => { x.change(text('secret', 'com.bank.app')); return x.got.at(-1)![2].type === 'text' }
+    const slow = () => { const answers: Array<(v: boolean) => void> = []; return { answers, confirm: () => new Promise<boolean>((r) => { answers.push(r) }) } }
+    it('a list set while watch is still waiting for the user is kept', async () => {
+      const q = slow(), x = setup({ confirm: q.confirm })
+      const w = x.s.watch(1, 'pocket', { ask: true, exclude: [] })
+      expect(x.s.setExclude(1, 'pocket', bank)).toBe(true)
+      expect(x.s.setExclude(2, 'pocket', [])).toBe(false) // that window is not waiting
+      expect(x.s.setExclude(1, 'watch-only', [])).toBe(false)
+      expect(x.s.setExclude(1, 'pocket', [1])).toBe(false)
+      await vi.waitFor(() => expect(q.answers).toHaveLength(1)); q.answers[0](true)
+      expect(await w).toEqual({ ok: true })
+      expect(leaks(x)).toBe(false)
+    })
+    it('a watch that finishes late does not bring its older list back, in either window', async () => {
+      const x = setup()
+      await x.s.watch(1, 'pocket', { ask: true, exclude: [] })
+      const again = x.s.watch(1, 'pocket', { exclude: [] })
+      expect(x.s.setExclude(1, 'pocket', bank)).toBe(true)
+      await again
+      expect(leaks(x)).toBe(false)
+      let first!: () => void
+      const y = setup()
+      const wait = new Promise<void>((r) => { first = r }), installed = y.d.installed
+      let calls = 0
+      y.d.installed = async (id) => { if (!calls++) await wait; return installed(id) }
+      const old = y.s.watch(1, 'pocket', { exclude: [] })
+      await y.s.watch(2, 'pocket', { exclude: bank })
+      first(); await old
+      expect(leaks(y)).toBe(false)
+    })
+    it('a window that watches with a newer list changes it for every window; one without a list changes nothing', async () => {
+      const x = setup()
+      await x.s.watch(1, 'pocket', { ask: true, exclude: [] })
+      await x.s.watch(2, 'pocket', { exclude: bank })
+      expect(leaks(x)).toBe(false)
+      await x.s.watch(3, 'pocket')
+      expect(leaks(x)).toBe(false)
+      await x.s.watch(3, 'pocket', { exclude: [] })
+      expect(leaks(x)).toBe(true)
+    })
+    it('ends with the last window, or with a watch that was refused', async () => {
+      const x = setup()
+      await x.s.watch(1, 'pocket', { ask: true, exclude: bank })
+      x.s.unwatch(1, 'pocket')
+      expect(x.s.setExclude(1, 'pocket', bank)).toBe(false)
+      await x.s.watch(1, 'pocket')
+      expect(leaks(x)).toBe(true)
+      fs.rmSync(grants())
+      const q = slow(), y = setup({ confirm: q.confirm })
+      const no = y.s.watch(1, 'pocket', { ask: true })
+      y.s.setExclude(1, 'pocket', bank)
+      await vi.waitFor(() => expect(q.answers).toHaveLength(1)); q.answers[0](false)
+      expect(await no).toEqual({ ok: false, reason: 'denied' })
+      const yes = y.s.watch(1, 'pocket', { ask: true })
+      await vi.waitFor(() => expect(q.answers).toHaveLength(2)); q.answers[1](true); await yes
+      expect(leaks(y)).toBe(true)
+    })
   })
   it('says a private copy was skipped, says nothing about temporary ones', async () => {
     const { s, got, change } = setup()
@@ -108,8 +190,8 @@ describe('delivery', () => {
     await s.watch(1, 'pocket', { ask: true })
     await s.write('pocket', { text: 'mine\nx' }); change(text('mine\r\nx')); change(text('mine\nx'))
     expect(got).toHaveLength(1)
-    await s.write('pocket', { files: ['/a', '/b'] }); change({ type: 'files', paths: ['/a', '/b'], app: null })
-    await s.write('pocket', { image: new Uint8Array([1]) }); change({ type: 'image', png: new Uint8Array([9]), width: 4, height: 3, app: null })
+    await s.write('pocket', { files: ['/a', '/b'] }); change({ type: 'files', paths: ['/a', '/b'], app: null, from: [null] })
+    await s.write('pocket', { image: new Uint8Array([1]) }); change({ type: 'image', png: new Uint8Array([9]), width: 4, height: 3, app: null, from: [null] })
     expect(got).toHaveLength(1)
   })
 })
@@ -142,6 +224,13 @@ describe('writing and pasting', () => {
     const noAx = setup({ canPaste: () => false })
     expect(await noAx.s.paste(1, 'pocket', { text: 'a' })).toEqual({ ok: false, reason: 'no-permission', copied: true })
     expect(noAx.paste).not.toHaveBeenCalled()
+  })
+  it('hands on which app was in front last, or that nobody knows', async () => {
+    const { s, paste, watcher } = setup()
+    await s.paste(1, 'pocket', { text: 'a' })
+    watcher.lastFront.mockReturnValue({ pid: 77, window: 5 })
+    await s.paste(1, 'pocket', { text: 'a' })
+    expect(paste.mock.calls).toEqual([[1, null], [1, { pid: 77, window: 5 }]])
   })
   it('a Forsion window underneath gets the paste itself, never the app behind it', async () => {
     const own = vi.fn(async () => false)

@@ -81,10 +81,10 @@ export function registerPluginClipboard(h: {
       try { if (systemPreferences.isTrustedAccessibilityClient(true)) return } catch { /* open the pane below */ }
       void shell.openExternal(ACCESSIBILITY_PANE)
     },
-    async pasteLast(senderId) {
+    async pasteLast(senderId, last) {
       if (testBoard) return { outcome: 'no-target' }
       const w = windowOf(senderId), skip = w ? nativeId(w) : 0
-      return mac ? mac.pasteLast(process.pid, skip) : win ? win.pasteLast(process.pid, skip) : { outcome: 'no-target' }
+      return mac ? mac.pasteLast(process.pid, skip, last?.pid) : win ? win.pasteLast(process.pid, skip, last) : { outcome: 'no-target' }
     },
     async pasteIntoOwn(id) {
       const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && nativeId(x) === id)
