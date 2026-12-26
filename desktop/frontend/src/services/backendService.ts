@@ -346,8 +346,8 @@ export const createVideoTicket = (t: EngineTarget, sessionId: string, plugins: r
 /** look = 只问价,单子一个字不动;参数要先挪一档才拍得了时 quote 是 null。 */
 export const quoteVideoTicket = (t: EngineTarget, id: string, patch: VideoTicketPatch & { plugins?: readonly string[]; look?: true }) =>
   ticketPost<{ ticket: VideoTicket; quote: VideoQuote | null }>(t, id, 'quote', patch)
-export const shootVideoTicket = (t: EngineTarget, id: string, rev: number, quoteId: string | null) =>
-  ticketPost<{ ticket: VideoTicket; quote?: VideoQuote }>(t, id, 'shoot', { rev, quote_id: quoteId })
+export const shootVideoTicket = (t: EngineTarget, id: string, rev: number, quoteId: string | null, permit: string | null) =>
+  ticketPost<{ ticket: VideoTicket; quote?: VideoQuote }>(t, id, 'shoot', { rev, quote_id: quoteId, ...(permit ? { permit } : {}) })
 export const actOnVideoTicket = (t: EngineTarget, id: string, act: 'cancel' | 'dismiss' | 'reopen', plugins?: readonly string[]) =>
   ticketPost<{ ticket: VideoTicket }>(t, id, act, plugins ? { plugins } : {})
 export const deriveVideoTicket = (t: EngineTarget, id: string, kind: 'again' | 'edit' | 'next', lastFrame?: string) =>

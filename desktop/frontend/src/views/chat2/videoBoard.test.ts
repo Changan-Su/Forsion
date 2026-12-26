@@ -16,10 +16,15 @@ import type { VideoEstimate, VideoTicket } from '../../../../../tangu-agent/src/
 const api = vi.hoisted(() => ({
   listVideoTickets: vi.fn(), quoteVideoTicket: vi.fn(), shootVideoTicket: vi.fn(), actOnVideoTicket: vi.fn(), deriveVideoTicket: vi.fn(), videoTicketFile: vi.fn(),
 }))
+/** 单子在哪台电脑上;宿主钥匙签的凭证。 */
+const at = vi.hoisted(() => ({ via: 'local' }))
+const signShoot = vi.fn(async (id: string, rev: number, quoteId: string | null) => `permit:${id}:${rev}:${quoteId}`)
+Object.assign(window, { takePluginHost: () => ({ signShoot, watch: () => {} }) })
 vi.mock('../../services/backendService', async (real) => ({ ...(await real<object>()), ...api }))
-vi.mock('../../services/engine/targets', async (real) => ({ ...(await real<object>()), targetForSession: () => ({ key: 'home', base: '' }) }))
+vi.mock('../../services/engine/targets', async (real) => ({ ...(await real<object>()), targetForSession: () => ({ key: 'home', base: '', via: at.via }) }))
 const { VideoShot, VideoBoardBar, totalText } = await import('./VideoCards')
 const V = await import('./videoTickets')
+V.installShootPress({ takeShootPress: (await import('../../amadeus/plugins/hostRuntime')).claimShootPress() } as never) // 真的那份:没按着按钮就抛
 const B = await import('./videoBoard')
 const { setLocaleGlobal, translate } = await import('../../i18n')
 
@@ -93,6 +98,7 @@ it('② 一条没拍过:只拍第 1 个;它在拍时等着;拍好以后是剩下
   expect([main().textContent, total(), main().disabled]).toEqual(['拍剩下的 2 个', '预计用本周额度的 30%', false])
   await press(main()); await settle(500)
   expect(shot().map((c) => c[0])).toEqual([1, 2, 3].map(idOf))
+  expect(api.shootVideoTicket.mock.calls.map((c) => c[4]), '每张各有各的凭证').toEqual([1, 2, 3].map((n) => `permit:${idOf(n)}:1:q-${idOf(n)}-1`))
   expect([q('[data-video-shoot-board]'), note()], '全交上了,什么都不用说').toEqual([null, undefined])
 })
 it('② 没写描述的不算;第 1 个没写就先拍写了的那个;拍过的镜头里等着的另一条不算进剩下的', async () => {
@@ -188,7 +194,7 @@ it('③ 拍着的工夫里用户正在改后面的:字正在存、参数在路�
 it('③ 正在交的那张先不能改;途中单独拍了后面的,不当成没拍', async () => {
   open = 2
   let writable: boolean | undefined
-  await midway(async () => { writable = !q<HTMLTextAreaElement>('[data-n="2"] textarea')!.disabled; await V.shootTicket(S, idOf(3), 1, `q-${idOf(3)}-1`) })
+  await midway(async () => { writable = !q<HTMLTextAreaElement>('[data-n="2"] textarea')!.disabled; await V.shootTicket(async () => 'permit', S, idOf(3), 1, `q-${idOf(3)}-1`) })
   expect([writable, note()]).toEqual([false, undefined])
 })
 it('③ 途中换了对话、关了视图:剩下的不接着交;后来单独拍掉了,那句话也跟着没了', async () => {
