@@ -142,10 +142,12 @@ export function installNotebookHarness(): void {
     count: (file: string) => (JSON.parse(parseDrawing(files.get(notebookPagePath(BOOK, file)) ?? '')?.sceneJson ?? '{"elements":[]}') as { elements: { isDeleted?: boolean }[] }).elements.filter((e) => !e.isDeleted).length,
     loaded: () => Object.keys(useDrawStore.getState().entries).filter((k) => k.endsWith('.md')),
     create: () => createNotebook(''),
-    /** 那一页的整页图(连纸带线),和导出的 PDF 对照用。 */
+    /** 那一页的整页图(连纸带线),和导出的 PDF 对照用。垫一个看不见的大方块:Xuan 0.2.7 及更早的整页图不算框的名字有多高,框在最顶上时整页会往下偏。 */
     picture: async (file: string, width: number) => {
       const text = files.get(notebookPagePath(BOOK, file))!
-      const blob = await (await loadXuanPages())!.image(JSON.parse(parseDrawing(text)!.sceneJson), readBoard(text), { width, lines: true })
+      const scene = JSON.parse(parseDrawing(text)!.sceneJson) as { elements: object[] }
+      const under = { ...richScene().elements[0], id: 'under', x: -400, y: -400, width: 1600, height: 1900, angle: 0, strokeColor: 'transparent', backgroundColor: 'transparent' }
+      const blob = await (await loadXuanPages())!.image({ ...scene, elements: [...scene.elements, under] } as never, readBoard(text), { width, lines: true })
       return new Promise<string>((resolve) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.readAsDataURL(blob!) })
     },
     external: (path: string, text: string) => { files.set(path, text); if (path === BOOK) void useNotebooks.getState().load(BOOK); else for (const fn of listeners) fn(path) },

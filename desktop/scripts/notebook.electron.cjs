@@ -8,7 +8,7 @@
  *   E6 双链指着其中一页:预览卡和打开后都是这本,停在那一页
  *   E7 删除:目录和页都不在了,没有留下空文件夹
  *   E8 纸张白板的「⋯」里「转成笔记本」:旁边多一本同名的(重名加数字),按页切开、转完打开,白板文件一个字节不变;无限画布没有这一行
- *      (桌面的这一行由 Xuan 画,0.2.6 还不认 menuRows:新版发布前先把它的 assets/ 拷进 out/renderer/excalidraw/)
+ *      (桌面的这一行由 Xuan 画,0.2.6 还不认 menuRows:XUAN_TGZ=<npm pack 出来的包> 照自动更新的摆法装上它再跑。不给就用应用自带的,E8 在旧版上会红)
  * 截图落 OUT_DIR(缺省系统临时目录)。
  *
  * 跑(先 `npm run build`):node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="笔记本" --eta=3 -- npm run check:notebook-app
@@ -29,6 +29,11 @@ async function main() {
   for (const d of [userData, `${userData}-dev`]) {
     fs.mkdirSync(d, { recursive: true })
     for (const f of ['amadeus-config.json', 'amadeus-config.dev.json']) fs.writeFileSync(path.join(d, f), JSON.stringify({ lastVault: vault, localVault: vault }))
+  }
+  if (process.env.XUAN_TGZ) {
+    const staged = path.join(temp, 'plugins', '.pending', 'xuan')
+    fs.mkdirSync(staged, { recursive: true })
+    require('child_process').execFileSync('tar', ['-xzf', path.resolve(process.env.XUAN_TGZ), '-C', staged, '--strip-components=1'])
   }
   const app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=zh-CN', DESK], cwd: DESK,
     env: { ...process.env, TANGU_HOME: temp, TANGU_BACKEND_URL: 'http://127.0.0.1:1', TANGU_HARNESS_QUIET: '1', PI_CU_SOCKET_PATH: path.join(temp, 'bridge.sock') } })
@@ -154,7 +159,8 @@ async function main() {
     const boardFile = (paper) => `---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n${paper ? 'forsion-paper: A4\nforsion-grid-h: 32\nforsion-page-last: 1\n' : ''}\n---\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n\`\`\`json\n${JSON.stringify({ type: 'excalidraw', version: 2, source: 'test', elements: [ink('a', 200), ink('b', 1500)], appState: {}, files: {} })}\n\`\`\`\n%%\n`
     fs.writeFileSync(disk('讲义.excalidraw.md'), boardFile(true), 'utf8')
     fs.writeFileSync(disk('草图.excalidraw.md'), boardFile(false), 'utf8')
-    const openBoard = async (name) => {
+    const openBoard = async (board) => {
+      const name = `${board}\\.excalidraw`
       await row(name).waitFor({ timeout: 15000 })
       await win.locator('.t2s-srow-title', { hasText: new RegExp(`^${name}$`) }).last().click()
       await win.locator('.amx-drawhead [data-board-more]').waitFor({ timeout: 30000 })
