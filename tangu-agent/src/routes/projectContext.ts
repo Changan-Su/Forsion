@@ -50,7 +50,7 @@
  */
 import { Router, type Response } from 'express';
 import { L } from '../tui/i18n.js';
-import { authMiddleware, AuthRequest, httpErrorMessage } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import {
@@ -496,7 +496,7 @@ router.get('/agent/project-context/git/reviews', authMiddleware, async (req: Aut
     if (!(await projectDirOf(req, res, req.query.sessionId))) return;
     res.json({ reviews: await Promise.resolve(forsionGit()?.reviewRequests() ?? null).catch(() => null) });
   } catch (e) {
-    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法读取待处理的合并请求', 'Git review lookup failed') });
+    sendInternalError(res, e, L('无法读取待处理的合并请求', 'Git review lookup failed'));
   }
 });
 

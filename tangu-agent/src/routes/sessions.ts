@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto';
 import { usageSessionKeyOf } from '../core/usageSession.js';
 import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
-import { authMiddleware, AuthRequest, httpErrorMessage } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { getDbType, messageTimeOrder, query } from '../core/db.js';
 import { liveRunStatus } from '../services/runStatus.js';
 import { chatCardRows, chatHistoryPage } from '../services/chatHistoryPage.js';
@@ -1166,7 +1166,7 @@ router.post('/agent/sessions/:id/suggest', authMiddleware, async (req: AuthReque
     });
     if (!res.writableEnded) res.json(out);
   } catch (e) {
-    if (!res.headersSent && !res.writableEnded) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法生成输入建议', 'Prompt suggestion failed') });
+    sendInternalError(res, e, L('无法生成输入建议', 'Prompt suggestion failed'));
   }
 });
 

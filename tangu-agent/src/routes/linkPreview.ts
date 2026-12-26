@@ -8,7 +8,7 @@
  */
 import { Router } from 'express';
 import { L } from '../tui/i18n.js';
-import { authMiddleware, type AuthRequest, httpErrorMessage } from '../core/http.js';
+import { authMiddleware, type AuthRequest, sendInternalError } from '../core/http.js';
 import { linkPreview } from '../services/linkPreview.js';
 
 const router = Router();
@@ -19,7 +19,7 @@ router.get('/agent/link-preview', authMiddleware, async (req: AuthRequest, res) 
   try {
     res.json({ preview: await linkPreview(req.user!.userId, url) });
   } catch (e) {
-    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法加载链接预览', 'Link preview failed') });
+    sendInternalError(res, e, L('无法加载链接预览', 'Link preview failed'));
   }
 });
 

@@ -12,7 +12,7 @@ import { Router } from 'express';
 import { L } from '../tui/i18n.js';
 import { v4 as uuidv4 } from 'uuid';
 import { mkdirSync } from 'node:fs';
-import { authMiddleware, AuthRequest, httpErrorMessage } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { query, getDbType } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
 import { isValidSlug, slugify, getAgent } from '../agents/agentRegistry.js';
@@ -53,7 +53,7 @@ router.get('/agent/teams/:slug', authMiddleware, async (req: AuthRequest, res) =
     if (!team) return res.status(404).json({ detail: 'team not found' });
     res.json({ team });
   } catch (e) {
-    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法读取团队信息', 'Failed to get team') });
+    sendInternalError(res, e, L('无法读取团队信息', 'Failed to get team'));
   }
 });
 
@@ -170,7 +170,7 @@ router.delete('/agent/teams/:slug', authMiddleware, async (req: AuthRequest, res
     await query(`UPDATE chat_sessions SET archived = ? WHERE user_id = ? AND app_id = ? AND kind = 'user' AND ${teamSlugPredicate('chat_sessions')}`, [true, userId, appId, team.slug]);
     res.json({ ok: true });
   } catch (e) {
-    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? 'delete team failed' });
+    sendInternalError(res, e, 'delete team failed');
   }
 });
 

@@ -11,7 +11,7 @@
  */
 import { Router } from 'express';
 import { L } from '../tui/i18n.js';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { resolveTools, isMcpDeferred, mcpCatalogHint } from '../tools/toolRegistry.js';
@@ -297,8 +297,8 @@ router.post('/agent/mcp/probe', authMiddleware, async (req: AuthRequest, res) =>
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg) || (!cfg.command && !cfg.url)) return res.status(400).json({ detail: 'config needs a command or url' });
   try {
     res.json(await mcp.probe(cfg));
-  } catch {
-    if (!res.headersSent) res.status(500).json({ detail: L('MCP 连接测试失败', 'MCP probe failed') });
+  } catch (e) {
+    sendInternalError(res, e, L('MCP 连接测试失败', 'MCP probe failed'), { fixedDetail: true });
   }
 });
 

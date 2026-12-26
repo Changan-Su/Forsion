@@ -5,7 +5,7 @@
 import { listPluginModes, modeGrant, pluginModesEnabled } from '../services/pluginModes.js';
 import { Router } from 'express';
 import { L } from '../tui/i18n.js';
-import { authMiddleware, AuthRequest, httpErrorMessage } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { listPluginMetas, getPluginMeta, pluginsNeedingRestart } from '../plugins/registry.js';
 import type { PluginStatus } from '../plugins/bootstrap.js';
@@ -60,9 +60,9 @@ router.get('/agent/plugins/external-tools',authMiddleware,async(req:AuthRequest,
   try {
     const { pluginExternalTools } = await import('../plugins/externalTools.js');
     res.json({ tools: pluginExternalTools(req.user!.userId).map(t => t.definition.function) });
-  } catch {
+  } catch (e) {
     // 外部 MCP 会转发 detail，枚举时未对外开放的工具也可能抛错。
-    if (!res.headersSent) res.status(500).json({ detail: L('无法读取插件工具列表', 'Failed to list plugin tools') });
+    sendInternalError(res, e, L('无法读取插件工具列表', 'Failed to list plugin tools'), { fixedDetail: true });
   }
 });
 router.post('/agent/plugins/external-tools/call',authMiddleware,async(req:AuthRequest,res)=>{
@@ -79,7 +79,7 @@ router.get('/agent/plugins/:id/runtime', authMiddleware, async (req: AuthRequest
     const { pluginRuntime } = await lifecycle();
     res.set('Cache-Control', 'no-store').json({ runtime: pluginRuntime(String(req.params.id)) });
   } catch (e) {
-    if (!res.headersSent) res.status(500).json({ detail: httpErrorMessage(e) ?? L('无法读取插件运行状态', 'Failed to read plugin runtime') });
+    sendInternalError(res, e, L('无法读取插件运行状态', 'Failed to read plugin runtime'));
   }
 });
 

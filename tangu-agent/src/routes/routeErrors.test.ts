@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { Router } from 'express';
 import { setUiLocale } from '../tui/i18n.js';
 import assets from './assets.js';
@@ -20,17 +20,22 @@ const stub = vi.hoisted(() => {
   const reject = async (): Promise<unknown> => fail();
   return {
     query: vi.fn(reject), hold: vi.fn(reject), getTeam: vi.fn(reject),
-    getRunForUser: vi.fn(reject), reviewRequests: vi.fn(reject), deleteTeam: vi.fn(),
+    getRunForUser: vi.fn(reject), listEventsFrom: vi.fn(), reviewRequests: vi.fn(reject), deleteTeam: vi.fn(),
     setContentSyncOwnership: vi.fn(), contentSyncOwnership: vi.fn(), probe: vi.fn(reject),
     listSiteGrants: vi.fn(reject), listCustomCommands: vi.fn(fail), getCustomCommand: vi.fn(fail),
     linkPreview: vi.fn(reject), markHumanLibrary: vi.fn(), drainHumanSync: vi.fn(reject),
     agentSyncDefault: vi.fn(fail), pluginRuntime: vi.fn(fail), suggestNextPrompt: vi.fn(reject),
-    kickMuse: vi.fn(fail), listTriggerSources: vi.fn(fail), appendMuseFeedback: vi.fn(reject),
+    kickMuse: vi.fn(fail), listTriggerSources: vi.fn<() => unknown[]>(fail), appendMuseFeedback: vi.fn(reject),
     loadTriggers: vi.fn(reject), isEnabledFor: vi.fn(() => { throw new Error('Notes/Work'); }),
   };
 });
 afterAll(() => { setUiLocale(null); vi.unstubAllEnvs(); });
-beforeEach(() => { setUiLocale('en'); vi.clearAllMocks(); });
+beforeEach(() => {
+  setUiLocale('en');
+  vi.clearAllMocks();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => { vi.restoreAllMocks(); });
 
 vi.mock('../seams/runtime.js', () => ({
   deps: () => ({
@@ -45,8 +50,8 @@ vi.mock('../seams/runtime.js', () => ({
         }] }],
       },
     },
-    brain: {}, host: { query: stub.query },
-    state: { getRunForUser: stub.getRunForUser }, mcp: { probe: stub.probe },
+    brain: {}, host: { query: stub.query, authMiddleware: (_req: unknown, _res: unknown, next: () => void) => next() },
+    state: { getRunForUser: stub.getRunForUser, listEventsFrom: stub.listEventsFrom }, mcp: { probe: stub.probe },
   }),
 }));
 vi.mock('../services/agentLoop.js', () => ({}));
@@ -77,15 +82,16 @@ vi.mock('../services/triggerRegistry.js', async (original) => ({
 vi.mock('../services/museCards.js', () => ({ appendMuseFeedback: stub.appendMuseFeedback }));
 vi.mock('../agents/teamRegistry.js', () => ({ getTeam: stub.getTeam, deleteTeam: stub.deleteTeam }));
 
-// Await the registered handler directly so an escaped rejection fails the case without a socket timeout.
+// Run the registered auth middleware to establish request origin, and await the handler without a socket.
 async function invoke(router: Router, method: string, path: string, request = {}, state: { headersSent?: boolean; writableEnded?: boolean } = {}) {
   const route = router.stack.find((layer: any) => layer.route?.path === path && layer.route.methods[method])!.route!;
-  const req = { user: { userId: 'reader' }, params: { id: 'item', name: 'note', slug: 'team' }, headers: {}, query: {}, body: {}, ...request };
+  const req = { user: { userId: 'reader' }, params: { id: 'item', name: 'note', slug: 'team' }, headers: {}, query: {}, body: {}, on: vi.fn(), ...request };
   const res = {
     status: vi.fn().mockReturnThis(), json: vi.fn((body: unknown) => JSON.stringify(body)), set: vi.fn().mockReturnThis(),
-    setHeader: vi.fn(), write: vi.fn(), on: vi.fn(), ...state,
+    setHeader: vi.fn(), write: vi.fn(), end: vi.fn(), on: vi.fn(), ...state,
   };
-  await route.stack.at(-1)!.handle(req as never, res as never, vi.fn());
+  const [auth, handler] = route.stack;
+  await auth.handle(req as never, res as never, () => handler.handle(req as never, res as never, vi.fn()));
   return res;
 }
 
@@ -151,8 +157,76 @@ describe.each(cases)('%s %s', (method, path, router, target, args, fallback, req
   }
 });
 
-describe('Invalid request parameters', () => {
+describe('Request origin', () => {
+  const message = 'connect ENOENT /Notes/Work';
+
+  it.each([
+    { origin: 'remote', headers: { 'x-forsion-remote': 'tunnel' }, detail: 'Failed to get run' },
+    { origin: 'local', headers: {}, detail: message },
+  ])('returns the appropriate run lookup error to a $origin caller', async ({ headers, detail }) => {
+    stub.getRunForUser.mockRejectedValueOnce(new Error(message));
+    const res = await invoke(runs, 'get', events, { headers });
+    expect(stub.getRunForUser).toHaveBeenCalledExactlyOnceWith('item', 'reader');
+    expect(res.status).toHaveBeenCalledExactlyOnceWith(500);
+    expect(res.json).toHaveBeenCalledExactlyOnceWith({ detail });
+    expect(res.write).not.toHaveBeenCalled();
+    expect(vi.mocked(console.error).mock.calls.flat()).toContain(message);
+  });
+
+  it('hides trigger serialization errors even when the remote header is empty', async () => {
+    const toJSON = vi.fn(() => { throw new Error(message); });
+    stub.listTriggerSources.mockReturnValueOnce([{ id: 'test', params: { toJSON } }]);
+    const res = await invoke(special, 'get', '/agent/special/automation/sources', { headers: { 'x-forsion-remote': '' } });
+    expect(toJSON).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledExactlyOnceWith(500);
+    expect(res.json).toHaveLastReturnedWith(JSON.stringify({ detail: 'Failed to list trigger sources' }));
+    expect(vi.mocked(console.error).mock.calls.flat()).toContain(message);
+  });
+
+  it('still sends a fixed remote error if the local logger throws', async () => {
+    vi.mocked(console.error).mockImplementationOnce(() => { throw new Error('Log unavailable'); });
+    const res = await invoke(commands, 'get', '/agent/commands', { headers: { 'x-forsion-remote': 'lan' } });
+    expect(stub.listCustomCommands).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledExactlyOnceWith(500);
+    expect(res.json).toHaveBeenCalledExactlyOnceWith({ detail: 'Failed to list commands' });
+  });
+});
+
+describe('Request parameter conversion', () => {
   const nested = { toString: 0 };
+
+  it('resumes after sequence 7 for fromSeq[]=7', async () => {
+    stub.getRunForUser.mockResolvedValueOnce({ status: 'running' });
+    const done = { seq: 8, type: 'done', payload: {} };
+    stub.listEventsFrom.mockResolvedValueOnce([{ seq: 7, type: 'delta' }, done]);
+    const res = await invoke(runs, 'get', events, { query: { fromSeq: ['7'] } });
+    expect(stub.listEventsFrom).toHaveBeenCalledExactlyOnceWith('item', 7);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.write).toHaveBeenCalledTimes(2);
+    expect(res.write).toHaveBeenLastCalledWith(`data: ${JSON.stringify(done)}\n\n`);
+    expect(res.end).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { waitMs: null, expected: 0 },
+    { waitMs: '150000', expected: 120_000 },
+  ])('waits $expected ms for a handover with waitMs=$waitMs', async ({ waitMs, expected }) => {
+    stub.drainHumanSync.mockResolvedValueOnce({ drained: true, uncertain: [] });
+    stub.contentSyncOwnership.mockReturnValueOnce({ human: true, agents: false });
+    const res = await invoke(memory, 'post', handover, { body: { waitMs } });
+    expect(stub.drainHumanSync).toHaveBeenCalledExactlyOnceWith('local', expected);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledExactlyOnceWith({ ok: true, human: true, agents: false, drained: true, uncertain: [] });
+  });
+
+  it('appends numeric feedback as text', async () => {
+    stub.appendMuseFeedback.mockResolvedValueOnce(undefined);
+    const res = await invoke(special, 'post', feedback, { body: { text: 42 } });
+    expect(stub.appendMuseFeedback).toHaveBeenCalledExactlyOnceWith('reader', '[feedback] 42');
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledExactlyOnceWith({ ok: true });
+  });
 
   it('rejects a nested fromSeq before looking up the run or opening the stream', async () => {
     const res = await invoke(runs, 'get', events, { query: { fromSeq: nested } });
@@ -234,7 +308,8 @@ describe('Handled responses', () => {
     expect(res.json).toHaveBeenCalledExactlyOnceWith({ preview: null });
   });
 
-  it('skips a computer check when the rules cannot be loaded', async () => {
+  it('skips a computer check when the rules list is empty', async () => {
+    stub.loadTriggers.mockResolvedValueOnce([]);
     const res = await invoke(special, 'post', '/agent/special/automation/kick', { body: { scope: 'computer' } });
     expect(stub.loadTriggers).toHaveBeenCalledTimes(1);
     expect(stub.kickMuse).not.toHaveBeenCalled();
@@ -284,15 +359,6 @@ describe('Handled responses', () => {
     const res = await invoke(plugins, 'get', '/agent/plugins/external-tools', { headers: { 'x-forsion-remote': 'tunnel' } });
     expect(res.status).toHaveBeenCalledExactlyOnceWith(403);
     expect(stub.isEnabledFor).not.toHaveBeenCalled();
-  });
-
-  it('keeps numeric wait strings and the handover time limit', async () => {
-    stub.drainHumanSync.mockResolvedValueOnce({ drained: true, uncertain: [] });
-    stub.contentSyncOwnership.mockReturnValueOnce({ human: true, agents: false });
-    const res = await invoke(memory, 'post', handover, { body: { waitMs: '150000' } });
-    expect(stub.drainHumanSync).toHaveBeenCalledExactlyOnceWith('local', 120_000);
-    expect(res.status).not.toHaveBeenCalled();
-    expect(res.json).toHaveBeenCalledExactlyOnceWith({ ok: true, human: true, agents: false, drained: true, uncertain: [] });
   });
 
   it('preserves an engine conflict and its code', async () => {

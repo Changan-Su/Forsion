@@ -8,7 +8,7 @@
  */
 import { Router } from 'express';
 import { L } from '../tui/i18n.js';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { syncNow, getSyncStatus } from '../services/memorySyncService.js';
 import { runWithAgentSlug } from '../seams/runContext.js';
@@ -75,11 +75,12 @@ router.get('/agent/sync/content-owner/state',authMiddleware,async(req:AuthReques
  *  每次都写(已经是 content 也写,revision +1);回包丢了宿主就抛,重试回同一批。 */
 router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,res)=>{
   const identity=contentOwnerIdentity(req,res);if(!identity)return;
-  const rawWaitMs = req.body?.waitMs;
-  if (rawWaitMs !== undefined && typeof rawWaitMs !== 'number' && typeof rawWaitMs !== 'string') {
+  let asked: number;
+  try {
+    asked = Number(req.body?.waitMs);
+  } catch {
     return void res.status(400).json({ detail: L('waitMs 必须是毫秒数', 'Specify waitMs in milliseconds') });
   }
-  const asked = Number(rawWaitMs);
   const waitMs=Number.isFinite(asked)?Math.min(Math.max(asked,0),120_000):30_000;
   // Cutover §C5: with txId the handover is durable and idempotent (services/humanHandover.ts); without it, unchanged below.
   if(req.body?.txId!==undefined){
@@ -95,9 +96,8 @@ router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,re
   let drain;
   try {
     drain = await drainHumanSync(identity.scope, waitMs);
-  } catch {
-    if (!res.headersSent) res.status(500).json({ detail: L('内容同步交接失败', 'Content sync handover failed') });
-    return;
+  } catch (e) {
+    return sendInternalError(res, e, L('内容同步交接失败', 'Content sync handover failed'), { fixedDetail: true });
   }
   const { drained, uncertain } = drain;
   let owns;
@@ -228,8 +228,8 @@ router.get('/agent/sync/default', authMiddleware, async (req: AuthRequest, res) 
   try {
     const scope = agentSyncScope(deps().brain.agentFiles, req.user!.userId);
     res.json({ enabled: agentSyncDefault(scope), agents: (await listAgents().catch(() => [])).length, available: !!scope, sealed: AGENT_SYNC_SEALED });
-  } catch {
-    if (!res.headersSent) res.status(500).json({ detail: L('无法读取内容同步设置', 'Content sync settings unreadable') });
+  } catch (e) {
+    sendInternalError(res, e, L('无法读取内容同步设置', 'Content sync settings unreadable'), { fixedDetail: true });
   }
 });
 router.put('/agent/sync/default', authMiddleware, (req: AuthRequest, res) => {
