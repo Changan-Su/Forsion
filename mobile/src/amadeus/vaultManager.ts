@@ -37,12 +37,12 @@ export class VaultManager {
     return abs
   }
 
-  private async collectFiles(pred: (name: string) => boolean): Promise<string[]> {
+  private async collectFiles(pred: (name: string) => boolean, strict = false): Promise<string[]> {
     const root = this.requireRoot()
     const out: string[] = []
     const walk = async (dir: string): Promise<void> => {
       let entries: Dirent[]
-      try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return }
+      try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch (error) { if (strict) throw error; return }
       for (const e of entries) {
         if (e.name.startsWith('.') || e.name === 'node_modules') continue
         const abs = path.join(dir, e.name)
@@ -62,9 +62,9 @@ export class VaultManager {
     const lower = n.toLowerCase()
     return n.endsWith('.md') && !isDrawingPath(n) && !this.pluginExts().some((ext) => lower.endsWith(ext))
   }
-  async listPages(): Promise<string[]> { return this.collectFiles((n) => this.isPagePath(n)) }
+  async listPages(strict = false): Promise<string[]> { return this.collectFiles((n) => this.isPagePath(n), strict) }
   /** 笔记以外的全部文件(附件 / .db / 白板 / 插件文件类型),给文件树用:插件文件挪出 pages 之后还得在树上看得见。 */
-  async listFiles(): Promise<string[]> { return this.collectFiles((n) => !this.isPagePath(n)) }
+  async listFiles(strict = false): Promise<string[]> { return this.collectFiles((n) => !this.isPagePath(n), strict) }
 
   wasSelfWrite(abs: string, content: string): boolean { return this.lastWritten.get(abs) === content }
 
@@ -81,6 +81,49 @@ export class VaultManager {
 
   async writeTextFile(rel: string, text: string): Promise<void> {
     await this.atomicWrite(this.resolveInVault(rel), text)
+  }
+
+  // 调用方持有目标和备份的路径锁。原生改名可能先删除目标，只往确认空闲的位置移动。
+  // 换名期间中断，旧文件仍能以冲突副本的名字打开。重启后不能据此推断原路径应该存在。
+  async replaceTextFile(rel: string, text: string, previous: string | null, backup: string | undefined, checkActive: () => void): Promise<void> {
+    const abs = this.resolveInVault(rel)
+    const tmp = path.join(path.dirname(rel), '.save-' + crypto.randomUUID())
+    const staged = this.resolveInVault(tmp)
+    if (await this.statEntry(tmp)) throw new Error('Temporary file already exists')
+    checkActive()
+    let discardStaged = true
+    try {
+      await fs.writeFile(staged, text)
+      if (await this.readTextAbs(staged) !== text) throw new Error('Incomplete file write')
+      if (previous === null) {
+        if (await this.statEntry(rel)) throw new Error('File already exists')
+        checkActive()
+        await fs.rename(staged, abs)
+      } else {
+        if (!backup || await this.statEntry(backup)) throw new Error('Backup path is occupied')
+        const saved = this.resolveInVault(backup)
+        if (await this.readTextAbs(abs) !== previous) throw new Error('File changed during save')
+        checkActive()
+        await fs.rename(abs, saved)
+        try {
+          if (await this.statEntry(rel)) throw new Error('File already exists')
+          checkActive()
+          await fs.rename(staged, abs)
+        } catch (error) {
+          discardStaged = false
+          if (await this.statEntry(rel) === null && await this.readTextAbs(saved) === previous) {
+            await fs.rename(saved, abs)
+            discardStaged = true
+          }
+          throw error
+        }
+        if (await this.readTextAbs(saved).catch(() => null) === previous) await fs.unlink(saved).catch(() => {})
+      }
+      discardStaged = false
+      this.lastWritten.set(abs, text)
+    } finally {
+      if (discardStaged) await fs.unlink(staged).catch(() => {})
+    }
   }
 
   async writeAsset(pagePath: string, fileName: string, bytes: Uint8Array): Promise<string> {
@@ -134,16 +177,12 @@ export class VaultManager {
       const pageDirAbs = path.resolve(root, path.dirname(pagePath))
       abs = path.resolve(pageDirAbs, safeDecode(r))
       // 页相对落空 → 回退按 vault 根解析(桌面 vaultManager 同款):笔记里也会写完整 vault 相对路径。
-      try {
-        await fs.access(abs)
-      } catch {
+      const pageRel = path.relative(root, abs)
+      if (pageRel.startsWith('..') || path.isAbsolute(pageRel)) return null
+      if (await this.statEntry(pageRel) === null) {
         const rootAbs = path.resolve(root, safeDecode(r))
-        try {
-          await fs.access(rootAbs)
-          abs = rootAbs
-        } catch {
-          /* 两处都不存在:保留页相对语义,由调用方按 missing 处理 */
-        }
+        const rootRel = path.relative(root, rootAbs)
+        if (rootAbs !== abs && !rootRel.startsWith('..') && !path.isAbsolute(rootRel) && await this.statEntry(rootRel)) abs = rootAbs
       }
     } else {
       const found = await this.findByBasename(root, r)
@@ -168,8 +207,8 @@ export class VaultManager {
   private async findByBasename(root: string, basename: string): Promise<string | null> {
     const target = basename.toLowerCase()
     const walk = async (dir: string): Promise<string | null> => {
-      let entries: Dirent[]
-      try { entries = await fs.readdir(dir, { withFileTypes: true }) } catch { return null }
+      // 裸名取遍历遇到的第一份。跳过读不到的目录可能把另一份同名文件当成写回地址。
+      const entries: Dirent[] = await fs.readdir(dir, { withFileTypes: true })
       for (const e of entries) {
         if (e.name.startsWith('.') || e.name === 'node_modules') continue
         const abs = path.join(dir, e.name)
