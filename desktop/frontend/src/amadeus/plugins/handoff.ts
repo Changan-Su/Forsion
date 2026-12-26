@@ -2,11 +2,13 @@
  * ctx.handoff 的逻辑半边:登记能收文件的插件、判断要给的那个插件接不接得住、跑一次交接。按钮在 handoffButton.tsx,拷贝在主进程(electron/pluginHandoff.ts)。
  *
  * 必须一直成立:
- * - 只有用户在宿主画的按钮上真按了一下才开始(useUserPress)。这里没有给插件调的「开始」,也不进命令表,Agent 够不着。
+ * - 只有用户在宿主画的按钮上真按了一下才开始(useUserPress)。这里没有给插件调的「开始」,也不进命令表,Agent 够不着;
+ *   run 在按钮的 props 里,脚本顺着 React 挂在节点上的东西取得到,所以它自己也只认正按着的那一下。
  * - 交出去的文件由主进程自己去读:片子只认那条对话里的、而且那条对话是交出方自己的模式;收的插件拿不到来源路径。
  * - 收的插件没写到 finish 就算没做成,主进程把这次写的收回去;有一个文件没过去,finish 也过不了。
  */
 import type { PluginDependency } from '@amadeus-shared/ipc'
+import { duringUserPress } from '@lcl/components'
 import { HANDOFF_MAX_FILES, plainName, type HandoffCall, type HandoffCode, type HandoffReply, type HandoffSource } from '../../../../shared/pluginHandoff'
 import type { ButtonHost } from './handoffButton'
 import { isPluginText } from './pluginText'
@@ -176,10 +178,13 @@ export function createHandoffApi(o: {
     watch: (cb) => { const offs = [o.watchPlugins(cb), watchReceivers(cb)]; return () => offs.forEach((f) => f()) },
     solve: (offer, state) => o.solve(offer.to, o.idOf(offer.to.id), state),
     interrupted: (offer) => o.call('interrupted', o.pluginId, scopeOf(offer)),
-    run: (offer, onStep) => runHandoff({ call: o.call, root: o.root, titleOf: o.titleOf }, {
-      from: { id: o.pluginId, name: o.name(), engines: o.engines(), alive: o.alive },
-      target: o.idOf(offer.to.id), offer, scope: scopeOf(offer), onStep,
-    }),
+    run: async (offer, onStep) => {
+      if (!duringUserPress()) throw new Error('only a real press on the button starts a handoff')
+      return runHandoff({ call: o.call, root: o.root, titleOf: o.titleOf }, {
+        from: { id: o.pluginId, name: o.name(), engines: o.engines(), alive: o.alive },
+        target: o.idOf(offer.to.id), offer, scope: scopeOf(offer), onStep,
+      })
+    },
   }
   return {
     receive(receiver) {

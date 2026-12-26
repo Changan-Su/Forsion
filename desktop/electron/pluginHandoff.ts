@@ -63,7 +63,7 @@ const idOf = (st: BigIntStats, kind: Mark['kind']): string => kind === 'temp' ? 
 const markOf = (at: string, kind: Mark['kind'], st: BigIntStats): Mark => ({ path: at, kind, id: idOf(st, kind) })
 /** null = 不在了;undefined = 读不出来。 */
 const look = (at: string): Promise<BigIntStats | null | undefined> => fs.lstat(at, { bigint: true }).catch((e) => (missing(e) ? null : undefined))
-const same = (st: BigIntStats | null | undefined, m: Mark): boolean => !!st && idOf(st, m.kind) === m.id && (m.kind !== 'temp' || TEMP_NAME.test(path.basename(m.path))) && (m.kind === 'folder' ? st.isDirectory() : st.isFile())
+const same = (st: BigIntStats | null | undefined, m: Mark, root: string): boolean => !!st && idOf(st, m.kind) === m.id && (m.kind !== 'temp' || (path.dirname(m.path) === path.resolve(root) && TEMP_NAME.test(path.basename(m.path)))) && (m.kind === 'folder' ? st.isDirectory() : st.isFile())
 
 /** 收回自己写的。文件夹只删得掉空的。返回可能还剩没剩东西;那个新文件夹自己不见了也算:多半是被用户挪走了,片子跟着它。 */
 async function tidy(marks: readonly Mark[], folder: string | null, root: string): Promise<boolean> {
@@ -72,7 +72,7 @@ async function tidy(marks: readonly Mark[], folder: string | null, root: string)
   for (const m of [...marks].reverse()) {
     const now = await look(m.path)
     if (now === null) { if (m.path === dir && marks.some((x) => x.kind === 'file')) left = true; continue }
-    if (!same(now, m)) { left = true; continue }
+    if (!same(now, m, root)) { left = true; continue }
     await (m.kind === 'folder' ? fs.rmdir(m.path) : fs.rm(m.path, { maxRetries: 3, retryDelay: 100 })).catch((e) => { if (!missing(e)) left = true })
   }
   return left
@@ -206,7 +206,7 @@ export function createPluginHandoffs(deps: HandoffDeps) {
     const close = async (): Promise<void> => { const closed = handle.close().catch(() => {}); if (!j.ctl.signal.aborted) await closed }
     try {
       const st = await patient(j, handle.stat({ bigint: true }))
-      if (!st.isFile() || !(await deps.vault.resolvesInside(j.root, abs))) throw new HandoffError('refused', 'this file is outside the library')
+      if (!st.isFile() || !(await patient(j, deps.vault.resolvesInside(j.root, abs)))) throw new HandoffError('refused', 'this file is outside the library')
       // 前后都从打开的这份上看:Windows 上按路径看到的设备号不一定一样
       const done = async (): Promise<void> => { if (idOf(await patient(j, handle.stat({ bigint: true })), 'file') !== idOf(st, 'file')) throw new HandoffError('changed', 'the file changed while it was being copied') }
       return { body: chunksOf(handle), size: Number(st.size), done, close }
@@ -259,7 +259,7 @@ export function createPluginHandoffs(deps: HandoffDeps) {
     }
   }
   const folderStill = async (j: Job): Promise<void> => {
-    if (!same(await look(j.dir!.path), j.dir!)) throw new HandoffError('changed', 'the new folder was moved or removed')
+    if (!same(await look(j.dir!.path), j.dir!, j.root)) throw new HandoffError('changed', 'the new folder was moved or removed')
   }
 
   async function folder(j: Job, parent: unknown, name: unknown): Promise<{ path: string; name: string }> {
@@ -334,7 +334,7 @@ export function createPluginHandoffs(deps: HandoffDeps) {
     await put(j, (async function* () { yield bytes })(), bytes.byteLength, target, async () => {
       await folderStill(j)
       const odd: number[] = []
-      for (const [i, s] of j.saved) if (!same(await look(s.mark.path), s.mark)) odd.push(i)
+      for (const [i, s] of j.saved) if (!same(await look(s.mark.path), s.mark, j.root)) odd.push(i)
       if (odd.length) throw new HandoffError('changed', 'a copied file was changed or removed', odd)
     }, { closing: true }, () => {
       // 文档在了:从这里起都算做成了。趁还没放开换库就说,晚了会说到新打开的那个库上

@@ -93,6 +93,15 @@ it('脚本点不动:click()、自己造的事件、从节点上取 React 的 onC
   await settle(100)
   expect(calls.filter((c) => c[0] !== 'interrupted')).toEqual([])
 })
+it('宿主的 run 在按钮的 props 里,脚本取得到:没有真的按着,它不动', async () => {
+  await load(plugin('studio'), plugin('editor')); take(whole); await mount()
+  let fiber = Object.entries(button()).find(([k]) => k.startsWith('__reactFiber$'))![1] as { return: never; memoizedProps?: { host?: { run(...a: unknown[]): Promise<unknown> } } }
+  while (!fiber.memoizedProps?.host) fiber = fiber.return
+  await expect(fiber.memoizedProps.host.run(offer({ sessionId: 'someone-else' }), () => {})).rejects.toThrow('real press')
+  expect(calls.filter((c) => c[0] !== 'interrupted')).toEqual([])
+  await press(); await settle(100)
+  expect(calls.filter((c) => c[0] === 'start'), '真人按一下照常').toHaveLength(1)
+})
 it('一个文件都没有:按不动,也先不提缺哪个插件;有了一个才说', async () => {
   await load(plugin('studio')); const h = await mount(offer({ files: [], note: '还没有拍好的镜头' }))
   expect([part('send'), button().disabled]).toEqual(['还没有拍好的镜头去剪辑', true])
