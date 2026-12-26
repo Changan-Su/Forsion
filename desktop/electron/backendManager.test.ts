@@ -178,8 +178,9 @@ describe('电脑历史钥匙经 stdin 私有通道交给引擎', () => {
       "const fs = require('node:fs')",
       `const out = ${JSON.stringify(out)}`,
       "const st = { pid: process.pid, flag: process.env.FORSION_HOST_STDIN ?? null, envHasKey: Object.values(process.env).some((v) => typeof v === 'string' && v.includes('ab'.repeat(32))), secrets: [...Object.values(process.env), ...process.argv].join('\\n'), lines: [] }",
-      // 先写临时文件再改名：测试进程每 30 毫秒读一次这个文件，原地覆盖时会读到写了一半的 JSON
-      "const save = () => { fs.writeFileSync(out + '.tmp', JSON.stringify(st)); fs.renameSync(out + '.tmp', out) }",
+      // 先写临时文件再改名：测试进程每 30 毫秒读一次这个文件，原地覆盖时会读到写了一半的 JSON。
+      // Windows 上目标文件正被读时改名可能被拒，这时退回原地覆盖。
+      "const save = () => { const data = JSON.stringify(st); fs.writeFileSync(out + '.tmp', data); try { fs.renameSync(out + '.tmp', out) } catch { fs.writeFileSync(out, data) } }",
       "save()",
       "let buf = ''",
       "process.stdin.setEncoding('utf8')",
