@@ -7,7 +7,7 @@ import { unitJsonReader, unitWebServices, type UnitWebServices } from './unitWeb
  */
 
 import type { UnitCloudCapabilities } from './unitCloudTransport'
-import { registerMessages, translate } from '@/i18n'
+import { currentLocale, registerMessages, translate } from '@/i18n'
 import { UNIT_TOKEN_PLACEHOLDER, unitAuthHeader } from '@/services/unitToken'
 import { listModelsVia } from '@/services/engine/targets'
 import { createUnitAuthErrorHandler } from './unitAuthReload'
@@ -62,12 +62,12 @@ registerMessages({
   'unit.pair.connect': { zh: '连接「{name}」', en: 'Connect to “{name}”' },
   'unit.pair.requesting': { zh: '正在请求配对…', en: 'Sending pairing request…' },
   'unit.pair.busy': { zh: '稍等一下', en: 'Please wait' },
-  'unit.pair.busyHint': { zh: '对方还有一个待确认的配对请求,请稍后重试。', en: 'The other device has a pending pairing request. Try again later.' },
+  'unit.pair.busyHint': { zh: '对方还有一个待确认的配对请求，请稍后重试。', en: 'The other device has a pending pairing request. Try again later.' },
   'unit.pair.failed': { zh: '连接失败', en: 'Connection failed' },
-  'unit.pair.failedHint': { zh: '联系不上对方设备,确认它开着 Forsion 并启用了互联。', en: 'Couldn’t reach the other device. Make sure Forsion is running there with “Allow other devices to connect” turned on.' },
+  'unit.pair.failedHint': { zh: '联系不上对方设备，确认它开着 Forsion 并启用了互联。', en: 'Couldn’t reach the other device. Make sure Forsion is running there with “Allow other devices to connect” turned on.' },
   'unit.pair.confirm': { zh: '在「{name}」上确认', en: 'Confirm on “{name}”' },
-  'unit.pair.confirmHint': { zh: '对方屏幕会弹出同一组配对码,核对一致后点「允许」:', en: 'Compare this code with the one on the other device. Select “Allow” there only if the codes match.' },
-  'unit.pair.waiting': { zh: '等待对方确认…(2 分钟内有效)', en: 'Waiting for confirmation… The code is valid for 2 minutes.' },
+  'unit.pair.confirmHint': { zh: '对方屏幕会弹出同一组配对码，核对一致后点「允许」：', en: 'Compare this code with the one on the other device. Select “Allow” there only if the codes match.' },
+  'unit.pair.waiting': { zh: '等待对方确认…（2 分钟内有效）', en: 'Waiting for confirmation… The code is valid for 2 minutes.' },
   'unit.pair.denied': { zh: '对方拒绝了连接', en: 'Connection declined' },
   'unit.pair.expired': { zh: '配对超时', en: 'Pairing timed out' },
   'unit.pair.again': { zh: '重新配对', en: 'Pair again' },
@@ -81,7 +81,10 @@ async function pairFlow(meta: UnitMeta): Promise<string | null> {
   card.setAttribute('style', 'max-width:380px;padding:32px;border-radius:16px;background:#fff;box-shadow:0 8px 40px rgba(0,0,0,.08);text-align:center')
   root.appendChild(card)
   document.body.appendChild(root)
-  const render = (html: string): void => { card.innerHTML = html }
+  const render = (html: string): void => {
+    card.lang = currentLocale() === 'zh' ? 'zh-CN' : 'en'
+    card.innerHTML = html
+  }
   const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string))
 
   try {
@@ -108,7 +111,7 @@ async function pairFlow(meta: UnitMeta): Promise<string | null> {
       }
       render(`<h3 style="margin:0 0 8px">${translate('unit.pair.confirm', { name: esc(meta.name) })}</h3>
         <p style="color:#777;font-size:13px">${translate('unit.pair.confirmHint')}</p>
-        <div style="font-size:34px;letter-spacing:8px;font-weight:700;margin:16px 0">${esc(req.code)}</div>
+        <div id="up-code" style="font-size:34px;letter-spacing:8px;font-weight:700;margin:16px 0">${esc(req.code)}</div>
         <p style="color:#aaa;font-size:12px">${translate('unit.pair.waiting')}</p>`)
       for (;;) {
         await new Promise((r) => setTimeout(r, 1500))

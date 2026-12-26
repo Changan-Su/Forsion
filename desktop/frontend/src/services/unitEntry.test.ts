@@ -39,13 +39,14 @@ it.each([
 it.each(['zh', 'en'] as const)('shows Unit pairing and retries in the selected language (%s)', async (locale) => {
   const page = new Window({ url: 'https://unit.test/web/' })
   const name = 'Work <Desk> & Notes'
+  page.document.documentElement.lang = 'zh-CN'
+  page.localStorage.setItem('tangu_locale', locale)
   vi.stubGlobal('window', Object.assign(page, { __FORSION_UNIT_PAGE__: { instanceId: 'unit', name, version: '1' } }))
   vi.stubGlobal('document', page.document)
   vi.stubGlobal('localStorage', page.localStorage)
   vi.stubGlobal('navigator', { language: locale === 'zh' ? 'en-US' : 'zh-CN' })
+  vi.resetModules() // 测试环境已把语言设为中文，需让 i18n 在加载时重新读取浏览器偏好。
   const { installUnitShim } = await import('../../../../web/src/unitShim')
-  const { setLocaleGlobal } = await import('../i18n')
-  setLocaleGlobal(locale)
 
   const zh = locale === 'zh'
   const heading = () => document.querySelector('h3')?.textContent
@@ -75,21 +76,23 @@ it.each(['zh', 'en'] as const)('shows Unit pairing and retries in the selected l
       JSON.stringify({ name: '来访设备' }),
     ])
     expect(heading()).toBe(zh ? '稍等一下' : 'Please wait')
-    expect(detail()).toContain(zh ? '待确认的配对请求' : 'pending pairing request')
+    expect(detail()).toContain(zh ? '待确认的配对请求，请稍后重试。' : 'pending pairing request')
     expect(retry().textContent).toBe(zh ? '重试' : 'Retry')
 
     retry().click()
     await vi.advanceTimersByTimeAsync(0)
     expect(heading()).toBe(zh ? '连接失败' : 'Connection failed')
-    expect(detail()).toContain(zh ? '启用了互联' : 'Allow other devices to connect')
+    expect(detail()).toContain(zh ? '联系不上对方设备，确认它开着 Forsion 并启用了互联。' : 'Allow other devices to connect')
     expect(retry().textContent).toBe(zh ? '重试' : 'Retry')
 
     retry().click()
     await vi.advanceTimersByTimeAsync(0)
     expect(heading()).toBe(zh ? `在「${name}」上确认` : `Confirm on “${name}”`)
-    expect(detail()).toContain(zh ? '「允许」' : '“Allow”')
-    expect(document.body.textContent).toContain('012345')
-    expect(document.body.textContent).toContain(zh ? '2 分钟内有效' : '2 minutes')
+    expect(detail()).toContain(zh ? '配对码，核对一致后点「允许」：' : '“Allow”')
+    expect(document.querySelector('h3')?.parentElement?.lang).toBe(zh ? 'zh-CN' : 'en')
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(document.getElementById('up-code')?.textContent).toBe('012345')
+    expect(document.body.textContent).toContain(zh ? '（2 分钟内有效）' : '2 minutes')
 
     for (const title of [zh ? '对方拒绝了连接' : 'Connection declined', zh ? '配对超时' : 'Pairing timed out']) {
       await vi.advanceTimersToNextTimerAsync()
