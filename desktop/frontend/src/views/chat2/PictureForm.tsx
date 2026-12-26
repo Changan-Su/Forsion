@@ -12,7 +12,7 @@ import { HostLocaleProvider, registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { Chip } from './VideoCards'
 import { kept } from './kept'
-import { useUserPress } from './userPress'
+import { useUserPress } from '@lcl/components'
 
 registerMessages({
   'picture.prompt': { zh: '描述', en: 'Description' },

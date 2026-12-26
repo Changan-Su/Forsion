@@ -130,6 +130,23 @@ it('rejects a foreign frame and a different window', async () => {
   expect(f.business).not.toHaveBeenCalled()
 })
 
+it('a host-only channel answers the claimed factory and nobody else', async () => {
+  const f = await fixture()
+  const seen = vi.fn((_e: unknown, ...args: unknown[]) => args)
+  const only = f.identity.hostOnly(seen)
+  const wires: unknown[][] = []
+  const preload = createHostPreload({ sendSync: f.sync, on() {}, invoke: (_c: string, ...wire: unknown[]) => { wires.push(wire); return Promise.resolve() } } as unknown as Electron.IpcRenderer)
+  expect(preload.take(() => [url])).toBeNull() // taken once per document
+  f.sender.emit('did-navigate')
+  const host = createHostPreload({ sendSync: f.sync, on() {}, invoke: (_c: string, ...wire: unknown[]) => { wires.push(wire); return Promise.resolve() } } as unknown as Electron.IpcRenderer).take(() => [url])!
+  await host.handoff('stop', 'one')
+  const event = f.event as unknown as Electron.IpcMainInvokeEvent
+  expect(only(event, ...wires[0])).toEqual(['stop', 'one'])
+  const [key, stamp, , args] = wires[0]
+  for (const forged of [['stop', 'one'], [key, null, null, args], [key, 'x', null, args], ['plugin-host/v1:x', stamp, null, args], [key, stamp, null, 'stop']]) expect(() => only(event, ...forged)).toThrow('Host only')
+  expect(() => only({ ...f.event, senderFrame: {} } as unknown as Electron.IpcMainInvokeEvent, ...wires[0])).toThrow('Host only')
+  expect(seen).toHaveBeenCalledOnce()
+})
 it('rejects mismatched self-reports only on the signed route', async () => {
   const f = await fixture()
   const bridge = f.factory.open('reader', '1')!

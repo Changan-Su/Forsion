@@ -3,6 +3,7 @@ import type { AmadeusApi } from '@amadeus-shared/ipc'
 import type { GrantOperations } from '../../../../shared/addonDataAccess'
 import { grantWrites, type DataBridge, type GrantWrite, type HostFactory, type HostUsageSummary, type IssuedBridge, type TakeHostFactory } from '../../../../shared/pluginHostChannels'
 import { pluginFrames } from '../../../../shared/legacyCaller'
+import type { HandoffCall } from '../../../../shared/pluginHandoff'
 import { getBridgeShell } from '../bridgeShell'
 import { registerMessages, translate } from '../../i18n'
 import { recordDevLog } from './devRecords'
@@ -106,6 +107,22 @@ function localBridge(bridge: DataBridge): DataBridge {
     writePluginData: (id, text, options) => shell.runLocal(() => bridge.writePluginData(id, text, options)),
     peekPluginData: (id, addon) => shell.runLocal(() => bridge.peekPluginData(id, addon)),
   }
+}
+
+let handoff: HandoffCall | null | undefined
+/** ctx.handoff 的主进程半边。没领到钥匙(网页、手机、设备页、旧外壳)→ null。 */
+export function hostHandoff(): HandoffCall | null {
+  if (handoff !== undefined) return handoff
+  const send = factory?.handoff as ((op: string, ...args: unknown[]) => Promise<unknown>) | undefined
+  if (!send) return handoff = null
+  const shell = getBridgeShell(window), moving = new Set<unknown>()
+  // 拷大文件要一阵:换库时叫停,不干等它拷完
+  shell?.onDrain(() => { const ids = [...moving]; moving.clear(); return Promise.allSettled(ids.map((id) => send('stop', id, 'library'))) })
+  return handoff = (async (op: string, ...args: unknown[]) => {
+    if (op === 'stop') { moving.delete(args[0]); return send(op, ...args) } // 换库时别的都挡着,只有它放行:它就是来收拾的
+    if (op === 'start') moving.add(args[0])
+    return shell ? shell.runLocal(() => send(op, ...args)) : send(op, ...args)
+  }) as HandoffCall
 }
 
 export function dataFor(fallback: AmadeusApi, scope?: EffectScope): Partial<DataBridge> {

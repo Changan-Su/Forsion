@@ -65,6 +65,7 @@ export const CODING_PRESET_DEFERRED: ReadonlySet<string> = new Set([
   'browser_task', 'browser_tabs', 'web_search', 'web_fetch',
   'amadeus_list_notes', 'amadeus_list_calendars', 'amadeus_list_events',
   'amadeus_create_event', 'amadeus_edit_event', 'amadeus_delete_event',
+  'amadeus_list_tables', 'amadeus_query_table', 'amadeus_add_rows', 'amadeus_edit_rows', 'amadeus_delete_rows',
   'inbox_send', 'agent_mail', 'display_file', 'read_session', 'search_sessions', 'read_document',
   'remember', 'log_event', 'read_log', 'read_computer_history',
   // 10-04 起 manage_harness 在 work 面常驻;coding 面保持按需(与此前逐字节一致):同一份取证里 log_event 被反射式调了 80 次,
@@ -89,6 +90,7 @@ export const CHAT_PRESET_RESIDENT: ReadonlySet<string> = new Set([
 export const CHAT_PRESET_DEFERRED: ReadonlySet<string> = new Set([
   'search_sessions', 'read_session', 'todo_write', 'todo_read', 'search_files', 'glob_files',
   'amadeus_list_notes', 'amadeus_read_note', 'amadeus_list_calendars', 'amadeus_list_events',
+  'amadeus_list_tables', 'amadeus_query_table',
   'calculator', 'generate_image', 'edit_image', 'recover_image', 'read_log', 'log_event',
   'image_search', // 图随消息保存,不碰用户磁盘,所以不进 CHAT_HOST_DISK_HIDDEN
   'read_plugin_settings', // Explicit read-only plugin fields; source capability is checked independently.
@@ -136,11 +138,11 @@ export const DIRECT_CHAT_FACE: ReadonlySet<string> = new Set([
   'get_datetime', 'calculator', 'web_search', 'image_search', 'web_fetch', 'read_file', 'list_files', 'list_dir', 'glob_files', 'search_files',
   'read_document', 'view_image', 'view_video', 'transcribe_audio', 'read_tool_output', 'read_activity', 'read_computer_history',
   'forsion_account', 'forsion_guide', 'search_marketplace', 'get_marketplace_plugin', 'recommend_marketplace_plugin', 'review_loadout',
-  'amadeus_list_notes', 'amadeus_read_note', 'amadeus_list_calendars', 'amadeus_list_events', 'board_read', 'board_look', 'git_status',
+  'amadeus_list_notes', 'amadeus_read_note', 'amadeus_list_calendars', 'amadeus_list_events', 'amadeus_list_tables', 'amadeus_query_table', 'board_read', 'board_look', 'git_status',
   'list_processes', 'read_process_output',
   // 一步到位的设置、日程、提醒、管理
   'manage_schedule', 'manage_automation', 'manage_agent', 'manage_skill', 'manage_mcp', 'add_muse_todo', 'kill_process',
-  'amadeus_create_event', 'amadeus_edit_event', 'amadeus_delete_event', 'forsion_account_action',
+  'amadeus_create_event', 'amadeus_edit_event', 'amadeus_delete_event', 'amadeus_add_rows', 'amadeus_edit_rows', 'amadeus_delete_rows', 'forsion_account_action',
   'list_ui_commands', 'run_ui_command', 'set_ui_setting', 'app_settings', 'update_app_settings', 'session_settings', 'update_session_settings',
   'read_plugin_settings', 'propose_muse_settings', 'propose_muse_cloud', 'propose_muse_routine', 'propose_muse_config',
   'set_next_wake', 'set_chat_starters', 'set_automation_suggestions',

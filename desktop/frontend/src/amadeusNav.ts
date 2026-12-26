@@ -14,7 +14,7 @@ import { BLANK_SCENE_JSON, blankDrawing, isDrawingPath } from '@amadeus-shared/e
 import { DEFAULT_BOARD, writeBoard } from '@amadeus-shared/excalidraw/board'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
 import { isNotebookPath, notebookOfPage } from '@amadeus-shared/notebook'
-import { createNotebookFiles, useNotebooks } from '@amadeus/store/notebookStore'
+import { convertBoard, createNotebookFiles, useNotebooks } from '@amadeus/store/notebookStore'
 import { askNewNotebook } from '@amadeus/components/askNewNotebook'
 import { revealRightView } from './views/revealRight'
 import { COMPILER_VERSION, PAGE_SCHEMA, compile, generatePageId, type PageManifest } from '@amadeus-shared/compiler'
@@ -43,6 +43,18 @@ registerMessages({
   'amnav.drawingRenamedSuffixBroken': {
     zh: '已存在同名文件，新建的白板被改名成「{name}」，后缀已破坏。请重命名为 .excalidraw.md 后再打开。',
     en: 'A file with that name already exists, so the new whiteboard was saved as “{name}” and its suffix is broken. Rename it to .excalidraw.md before opening it.',
+  },
+  'amnav.toNotebook.unsaved': {
+    zh: '这块白板还有没存好的笔迹，没有转。等它存好再试。',
+    en: 'This whiteboard still has unsaved ink, so it was not turned into a notebook. Try again once it is saved.',
+  },
+  'amnav.toNotebook.unreadable': {
+    zh: '读不出这块白板，没有转。',
+    en: 'This whiteboard cannot be read, so it was not turned into a notebook.',
+  },
+  'amnav.toNotebook.failed': {
+    zh: '没有转成：笔记本写不下去。原来的白板没有动。',
+    en: 'The notebook could not be written. The whiteboard is unchanged.',
   },
   'amnav.notebookCreateFailed': {
     zh: '新建笔记本失败，没有留下文件。请再试一次。',
@@ -302,6 +314,21 @@ export function openDb(dbPath: string, opts?: OpenWhere): void {
     return
   }
   ws.openView('amadeus-db', { dbPath }, 'main', viewOpts(opts))
+}
+
+/** 打开多维表并停在一个视图上:view = 存好的视图(选择符),draft = 没存的条件(只在那个标签里有效,见 DatabaseEmbed 的 draftView);
+ *  row = 顺手打开那条记录。已经有停在同一处的标签就激活它;别的标签不动 —— 不替用户把正开着的表换到别的视图。 */
+export function openDbAt(dbPath: string, at: { view?: string; draft?: object; row?: string; table?: string }, opts?: OpenWhere): void {
+  const ws = useWorkspace.getState()
+  const api = (ws as unknown as { api?: { panels: PanelLike[] } }).api
+  const draft = at.draft // 空对象也算:没有条件的「这次查的」不等于表里带筛选的第一个视图
+  const same = (p: PanelLike): boolean => p.params?.__type === 'amadeus-db' && p.params?.dbPath === dbPath && (!p.params?.requiredTable || p.params.requiredTable === at.table) &&
+    (p.params?.view ?? undefined) === (draft ? undefined : at.view) && JSON.stringify(p.params?.draft ?? null) === JSON.stringify(draft ?? null)
+  const hit = at.row || opts?.newTab ? undefined : api?.panels.find(same)
+  if (hit) { ws.activateLeaf(hit.id); return }
+  actThrottled('view.open', { f: dbPath }, `view.open|${dbPath}`)
+  countTelemetry('openDatabase')
+  ws.openView('amadeus-db', { dbPath, ...(draft ? { draft } : at.view ? { view: at.view } : {}), ...(at.row ? { row: at.row } : {}), ...(at.table ? { requiredTable: at.table } : {}) }, 'main', viewOpts(opts))
 }
 
 /** 打开内置 PDF 阅读器(只读):已有认领该文件的 tab → 激活(带页号则广播跳页);否则主区打开。page = 1-based。 */
@@ -641,6 +668,28 @@ export async function createNotebook(parent: string): Promise<string | null> {
   // 新本子第一次打开就看得见「页面」在哪;以后右栏开不开随用户
   if (!inSingleColumnShell()) revealRightView('notebook-pages')
   return path
+}
+
+/** 正在转的白板:连点两下不出两本。 */
+const converting = new Set<string>()
+/** 白板「⋯」里的「转成笔记本」:在旁边新写一本,转完打开。原来的白板不动。 */
+export async function boardToNotebook(path: string): Promise<string | null> {
+  if (converting.has(path)) return null
+  converting.add(path)
+  const vault = usePageStore.getState().vaultRoot
+  try {
+    const made = await convertBoard(path)
+    if (usePageStore.getState().vaultRoot !== vault) return null // 换到别的库了:不在那边打开
+    if (typeof made === 'string') {
+      window.alert(translate(`amnav.toNotebook.${made}`))
+      return null
+    }
+    act('notebook.create', { f: made.path })
+    openNotebook(made.path)
+    return made.path
+  } finally {
+    converting.delete(path)
+  }
 }
 
 /** 打开全文搜索视图(singleton:已开即激活)。 */

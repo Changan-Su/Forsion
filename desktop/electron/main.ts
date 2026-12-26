@@ -210,7 +210,7 @@ import { createSampler, nativeProbe } from './activeWindow'
 import {
   ADDON_FEATURE_KEYS, initPluginAddonEngine, initPluginAddonFeatures, initPluginAddons, pluginAddonEngineEnabled,
   pluginAddonsEnabled, pluginAddonPointsEnabled, pluginAddonPointSuggestionsEnabled, pluginAddonReplaceEnabled,
-  pluginAddonDeepEnabled, readAddonFeatures, sandboxAddonFeatures,
+  pluginAddonDeepEnabled, preferenceOr, readAddonFeatures, sandboxAddonFeatures,
 } from './pluginAddonsFlag'
 import { KNOWN_APPS } from '../shared/knownApps'
 import { bindRecipeToPlugin, effectivePluginId } from '../shared/products'
@@ -1025,6 +1025,8 @@ interface TanguStoredConfig {
   /** 「拓展带自己的工具和技能」:开 = 拓展包可以带 tangu-plugins/、skills/,主窗口按拓展状态把在跑的点名给引擎。**缺省关**,
    *  设置页没有这个开关;只在「插件拓展」也开着时算开。启动时读一次(pluginAddonsFlag.ts),拨了要重启才生效。 */
   pluginAddonEngineEnabled: boolean
+  /** 「稳定位置」:原插件用 `ctx.ext` 登记位置、拓展用 `ctx.base.point()` 接上。桌面缺省开,设置页没有这个开关;
+   *  下面三项缺省关。都只在「插件拓展」也开着时算开,启动时读一次。 */
   pluginAddonPointsEnabled: boolean
   pluginAddonPointSuggestionsEnabled: boolean
   pluginAddonReplaceEnabled: boolean
@@ -1117,6 +1119,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   pluginAddonsEnabled: true,
   pluginAddonEngineEnabled: false,
   ...readAddonFeatures(),
+  pluginAddonPointsEnabled: true,
   keepAwakeWhileRunning: false,
   autoResumeInterrupted: true,
   closeAction: 'ask',
@@ -1327,12 +1330,11 @@ async function loadConfig(): Promise<TanguStoredConfig> {
     ...DEFAULT_CONFIG,
     ...shell, // 旧 desktop 文件:既给 shell 键,也作未迁移段的回落
     // Only a known, unset preference gets the desktop default. Sandbox launchers opt in explicitly.
-    pluginAddonsEnabled: !!shell && (shell.pluginAddonsEnabled === undefined
-      ? !SANDBOX && DEFAULT_CONFIG.pluginAddonsEnabled
-      : shell.pluginAddonsEnabled === true),
+    pluginAddonsEnabled: preferenceOr(shell, 'pluginAddonsEnabled', !SANDBOX && DEFAULT_CONFIG.pluginAddonsEnabled),
     // 只认字面量 true:缺省关,没写 / 读不到 = 关
     pluginAddonEngineEnabled: !!shell && shell.pluginAddonEngineEnabled === true,
     ...readAddonFeatures(shell),
+    pluginAddonPointsEnabled: preferenceOr(shell, 'pluginAddonPointsEnabled', !SANDBOX && DEFAULT_CONFIG.pluginAddonPointsEnabled),
     ...(home.cloud !== undefined ? { cloudUrl: cloud.url || '', modelId: cloud.defaultModel || '' } : {}),
     ...(home.sandbox !== undefined ? { sandbox: home.sandbox } : {}),
     hostSandbox: normalizeHostSandboxConfig(home.hostSandbox),
@@ -7536,7 +7538,8 @@ app.whenReady().then(async () => {
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 第三个参数:同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
   const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
-    (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost)
+    (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost,
+    async () => { const c = await effectiveConfig(); return c.backendUrl ? { url: c.backendUrl.replace(/\/+$/, ''), token: c.token } : null })
   drainLocalLandingWrites = drainLocalWrites
   closeAmadeusWatcher = closeWatcher
   amadeusReadPlugins = readExternalPlugins

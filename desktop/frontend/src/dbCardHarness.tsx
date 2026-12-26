@@ -1,0 +1,146 @@
+// 多维表卡(core-database-views 的 `table` 组件)的台架:真 PluginToolCard / WidgetHost / DbCard / dbStore,桥是内存里的一个库。
+// 查询工具还没接过来,参数在这里写死。?state= 选状态,?view= 先切到哪个视图,?w= 卡片宽,?ui=mobile 手机,?dark ?skin= ?en ?web ?shared。
+// window.__dbcard:files(库里的文本)、dbs(表)、writes(每次写表)、opened(打开原表的去向)、showPins(按引用画出固定处的那份)、failWrites(写表失败)。
+import './harnessBridge'
+import { createRoot } from 'react-dom/client'
+import { useState } from 'react'
+import './styles/base.css'
+import './theme/skins.css'
+import './theme/themes/genesis-2/theme.css'
+import './amadeus-host.css'
+import './views/chat2/chat2.css'
+import './components/IntelligentAppCard.css'
+import './i18n.generated'
+import { LocaleProvider, setLocaleGlobal } from './i18n'
+import { applyTheme } from './theme/loader'
+import { UI_MODE } from '@lcl/engine'
+import type { DbFile, DbView } from '@amadeus-shared/db/schema'
+import { componentKey } from '@amadeus-shared/componentRef'
+import type { DbCardParams } from './amadeus/blocks/database/dbCardParams'
+
+const q = new URLSearchParams(location.search)
+const state = q.get('state') ?? 'query'
+const dark = q.has('dark')
+
+const CATS = ['餐饮', '咖啡', '交通', '购物', '居家', '娱乐']
+const D: [string, number, string, number][] = [
+  ['和林夏吃火锅', 268, '餐饮', 24], ['打车回家', 41, '交通', 24], ['星巴克 冰美式', 32, '餐饮', 23], ['盒马 买菜', 126.5, '居家', 23], ['午饭 轻食', 35, '餐饮', 22], ['地铁月卡', 100, '交通', 21],
+  ['《三体》展门票', 128, '娱乐', 20], ['星巴克 拿铁', 36, '餐饮', 20], ['洗衣液', 45.9, '居家', 19], ['午饭 牛肉面', 29, '餐饮', 18], ['星巴克 拿铁', 36, '餐饮', 17], ['羽绒服', 899, '购物', 16],
+  ['请方舟吃饭', 186, '餐饮', 15], ['打车 机场', 118, '交通', 14], ['午饭 食堂', 18, '餐饮', 12], ['星巴克 燕麦拿铁', 39, '餐饮', 11], ['电费', 156.2, '居家', 10], ['电影票', 49, '娱乐', 8], ['午饭 寿司', 58, '餐饮', 7], ['键盘清洁套装', 39.9, '购物', 5], ['早餐', 12, '餐饮', 3],
+]
+const N: [string, number, string, number][] = [['周末聚餐', 312, '餐饮', 22], ['高铁票', 553, '交通', 15], ['咖啡豆', 88, '咖啡', 9]]
+const rowsOf = (list: typeof D, mon: string, p: string) => list.map(([a, b, c, d], i) => ({ id: p + i, cells: { c1: a, c2: b, c3: c, c4: `2026-${mon}-${String(d).padStart(2, '0')}` } }))
+const dec = [{ colId: 'c4', op: 'gte', value: '2026-12-01' }]
+const byDay: Pick<DbView, 'sorts' | 'sort'> = { sorts: [{ colId: 'c4', dir: 'desc' }], sort: { colId: 'c4', dir: 'desc' } }
+const bills = (): DbFile => ({
+  version: 2, name: '账单', tableId: 'tbl-bills',
+  columns: [
+    { id: 'c1', name: '项目', type: 'text' }, { id: 'c2', name: '金额', type: 'number', unitPrefix: '¥' },
+    { id: 'c3', name: '分类', type: 'select', options: CATS, optionColors: { 餐饮: 'orange', 咖啡: 'brown', 交通: 'blue', 购物: 'yellow', 居家: 'green', 娱乐: 'purple' } },
+    { id: 'c4', name: '日期', type: 'date' }, { id: 'c5', name: '备注', type: 'text' },
+  ],
+  rows: [...rowsOf(D, '12', 'd'), ...rowsOf(N, '11', 'n')],
+  views: [
+    { id: 'v1', name: '全部', type: 'table', ...byDay, stats: { c2: 'sum' } },
+    { id: 'v2', name: '十二月', type: 'table', filters: dec, ...byDay, stats: { c2: 'sum' } },
+    { id: 'v3', name: '按分类', type: 'chart', groupBy: 'c3', chartKind: 'bar', agg: 'sum', valueCol: 'c2', filters: dec },
+    { id: 'v4', name: '日历', type: 'calendar', dateCol: 'c4', filters: dec, stats: { c2: 'sum' } },
+    { id: 'v5', name: '看板', type: 'kanban', groupBy: 'c3', filters: dec, ...byDay, stats: { c2: 'sum' } },
+    { id: 'v6', name: '每天', type: 'chart', groupBy: 'c4', chartKind: 'line', agg: 'sum', valueCol: 'c2', filters: dec },
+    { id: 'v7', name: '填一笔', type: 'form' },
+  ],
+})
+const base: DbCardParams = { v: 1, db: '账单.db', f: [{ c: 'c3', o: 'eq', v: '餐饮' }, { c: 'c4', o: 'gte', v: '2026-12-01' }], s: [{ c: 'c4', d: 'desc' }], sum: 'c2', was: { n: 11, sum: 749 } }
+const PARAMS: Record<string, DbCardParams> = {
+  none: { ...base, f: [{ c: 'c3', o: 'eq', v: '咖啡' }, base.f![1]], was: { n: 0, sum: 0 } },
+  col: { ...base, f: [{ c: 'gone', o: 'eq', v: '餐饮' }] },
+  chart: { ...base, f: [base.f![1]], as: 'chart', by: 'c3', was: { n: 21, sum: 2452.5 } },
+  same: { ...base, view: 'v2', f: undefined, s: undefined } as DbCardParams,
+  vault: { ...base, vault: 'v-elsewhere' },
+  gone: { ...base, t: 'tbl-bills' },
+  dup: { ...base, t: 'tbl-bills' },
+}
+const params: DbCardParams = JSON.parse(JSON.stringify(PARAMS[state] ?? base)) as DbCardParams
+
+const dbs = new Map<string, DbFile>()
+const vers = new Map<string, number>()
+const first = bills()
+if (state === 'since') first.rows.push({ id: 'new', cells: { c1: '午饭', c2: 38, c3: '餐饮', c4: '2026-12-25' } })
+if (state === 'one') first.views = [{ id: 'v1', name: '全部', type: 'table' }]
+if (!['gone', 'dup', 'unread', 'load'].includes(state)) dbs.set('账单.db', first)
+const probe = { dbs, writes: [] as { path: string; data: DbFile }[], opened: [] as unknown[], failWrites: false, files: (window as unknown as { __vault: Map<string, string> }).__vault }
+Object.assign(window, { __dbcard: probe })
+const files = new Map<string, string>()
+probe.files = files
+Object.assign((window as unknown as { amadeus: Record<string, unknown> }).amadeus, {
+  readTextFile: async (p: string) => files.get(p) ?? null,
+  writeTextFile: async (p: string, text: string) => { files.set(p, text); return { ok: true } },
+  readDatabase: async (_p: string, ref: string) => {
+    if (state === 'load') await new Promise(() => {})
+    const d = dbs.get(ref)
+    return d ? { status: 'ok', path: ref, data: structuredClone(d), version: String(vers.get(ref) ?? 0) } : { status: 'missing' }
+  },
+  // ?web = 网页 / 手机的桥:没有按表编号找文件、按编号写的能力
+  ...(q.has('web') ? {} : { findDatabaseByTableId: async (id: string) => { const hit = [...dbs].find(([, d]) => d.tableId === id); return hit ? { status: 'found', path: hit[0], version: String(vers.get(hit[0]) ?? 0) } : { status: state === 'dup' ? 'ambiguous' : 'none' } } }),
+  writeDatabaseCas: async (p: string, data: DbFile, ver: string, bind?: { table: string }) => {
+    if (bind && dbs.get(p)?.tableId !== bind.table) return { ok: false, table: dbs.has(p) ? 'mismatch' : 'missing' }
+    if (probe.failWrites) throw new Error('disk full')
+    if (ver !== String(vers.get(p) ?? 0)) return { ok: false, version: String(vers.get(p) ?? 0) }
+    dbs.set(p, structuredClone(data)); vers.set(p, (vers.get(p) ?? 0) + 1); probe.writes.push({ path: p, data: structuredClone(data) })
+    return { ok: true, version: String(vers.get(p)) }
+  },
+  listTrash: async () => (['gone', 'dup'].includes(state) ? [{ name: '账单.db', original: '账单.db', deletedAt: 1, dir: false }] : []),
+})
+
+void (async () => {
+  setLocaleGlobal(q.has('en') ? 'en' : 'zh')
+  await applyTheme(q.get('lang') ?? 'genesis-2', q.get('skin') ?? 'genesis2', q.get('skin') ?? 'genesis2', dark ? 'dark' : 'light')
+  const [{ usePageStore }, { databaseCore }, { usePluginStore }, faces, { PluginToolCard }, { WidgetHost }, { useWorkspace }] = await Promise.all([
+    import('./amadeus/store/pageStore'), import('./amadeus/plugins/databaseCore'), import('./amadeus/plugins/pluginStore'), import('./amadeus/plugins/widgetFaces'),
+    import('./components/PluginToolCard'), import('./components/WidgetHost'), import('@lcl/engine'),
+  ])
+  useWorkspace.setState({ openView: ((type: string, p: unknown) => { probe.opened.push({ type, params: p }); return null }) as never })
+  usePageStore.setState({ vaultRoot: '/harness', status: 'ready', pages: [], files: [...dbs.keys()] })
+  const demo = { id: 'demo', name: '示例', builtin: true, version: '1.0.0', setup: (ctx: { registerWidget(d: unknown): void }) => { ctx.registerWidget({ id: 'note', title: (sep = '') => `示例组件${sep}`, mount: (el: HTMLElement) => { el.textContent = '普通小组件的内容' } }) } }
+  usePluginStore.getState().init([databaseCore, ...(q.has('shared') ? [demo as never] : [])])
+  await new Promise((r) => setTimeout(r, 50))
+  const owned = faces.findWidget(usePluginStore.getState().widgetFaces, 'core-database-views', 'table')
+  if (!owned) throw new Error('table widget not registered')
+  const key = componentKey('core-database-views', 'table', params)!
+  const widget = { pluginId: owned.pluginId, item: owned.item, key, params: params as unknown as Record<string, unknown> }
+  const event = { id: 'e1', name: 'query', arguments: '{}', result: '', status: 'done' } as never
+  const phone = UI_MODE === 'mobile'
+  const width = Number(q.get('w')) || (phone ? 0 : 712)
+
+  // ?shared:和这张卡共用代码的几处 —— 普通小组件的卡头和去处、完整的折线视图、仪表盘折线卡
+  const shared = q.has('shared') ? await (async () => {
+    const [{ DatabaseEmbed }, { ChartCard }] = await Promise.all([import('./amadeus/blocks/database/DatabaseEmbed'), import('./views/dashDataCards')])
+    const own = faces.findWidget(usePluginStore.getState().widgetFaces, 'demo', 'note')!
+    return { DatabaseEmbed, ChartCard, widget: { pluginId: 'demo', item: own.item, key: componentKey('demo', 'note', { a: 1 })!, params: { a: 1 } } }
+  })() : null
+
+  function Page() {
+    const [pins, setPins] = useState<string[]>([])
+    const [, again] = useState(0)
+    Object.assign(probe, { rerender: () => again((n) => n + 1), bump: () => vers.set('账单.db', (vers.get('账单.db') ?? 0) + 1), reload: async () => (await import('./amadeus/store/dbStore')).useDbStore.getState().reloadByPath('账单.db'), showPins: (refs: DbCardParams[]) => setPins(refs.map((r) => componentKey('core-database-views', 'table', r)!)) })
+    return (
+      <div className="t2-chat" style={{ padding: phone ? '14px 16px' : 24, boxSizing: 'border-box', width: width ? width + 48 : '100%' }} data-dbcard-harness>
+        {/* a message in the chat is painted inside its own box (chat2.css), which also clips and moves anything fixed in it */}
+        <div style={{ contentVisibility: 'auto', overflowClipMargin: 40 }}>
+          <PluginToolCard event={event} claim={{ pluginId: owned!.pluginId, item: faces.widgetAsRenderer(widget, 'query'), widget }} fallback={<div data-fallback>raw</div>} />
+        </div>
+        {shared && (
+          <div data-shared style={{ marginTop: 20, display: 'grid', gap: 20 }}>
+            <PluginToolCard event={event} claim={{ pluginId: 'demo', item: faces.widgetAsRenderer(shared.widget, 'show'), widget: shared.widget }} fallback={<div data-fallback>raw</div>} />
+            <div className="am-app tangu-lovable" data-mode={dark ? 'dark' : 'light'} style={{ height: 'auto', display: 'block' }}><shared.DatabaseEmbed target="账单.db" pagePath="账单.db" initialView="每天" /></div>
+            <div className="am-app tangu-lovable" data-mode={dark ? 'dark' : 'light'} style={{ height: 200, width: 260 }} data-dash-line><shared.ChartCard filters={[]} opts={{ source: '账单.db', group: '日期', value: '金额', agg: 'sum', chart: 'line', kind: 'line' }} /></div>
+          </div>
+        )}
+        <p data-after style={{ margin: '14px 0', color: 'var(--text)', font: 'var(--ui-font-body, 14px)/1.7 var(--font-ui)' }}>十二月餐饮一共 ¥749，11 笔。最大的一笔是平安夜的火锅，¥268。</p>
+        {pins.map((id) => <div key={id} data-pin style={{ width: Number(q.get('pw')) || 420, padding: 12, background: 'var(--bg-card)', borderRadius: 12 }}><WidgetHost id={id} surface="dashboard" size="wide" /></div>)}
+      </div>
+    )
+  }
+  Object.assign(document.body.style, { margin: '0', background: 'var(--bg)', fontFamily: 'var(--font-ui)' })
+  createRoot(document.getElementById('root')!).render(<LocaleProvider><Page /></LocaleProvider>)
+})()

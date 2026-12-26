@@ -67,6 +67,8 @@ import { workspaceToolsProvider } from './builtin/workspaceTools.js';
 import { inboxSendProvider } from './builtin/inboxSend.js';
 import { browserUseProvider } from './builtin/browserUse.js';
 import { amadeusProvider } from './builtin/amadeus.js';
+import { isTableWrite, TABLE_CARD_TOOLS, tablesProvider } from './builtin/tables.js';
+import type { DbCardParams, TableChange } from '../contracts/tableChange.js';
 import { readActivityProvider } from './builtin/readActivity.js';
 import { readComputerHistoryProvider } from './builtin/readComputerHistory.js';
 import { readSessionProvider } from './builtin/readSession.js';
@@ -676,6 +678,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     // (否则任何插件工具都能直调它绕过中央闸)。⚠️ 这一行被 clientCapabilityGate.test.ts 的执行侧用例覆盖。
     // 结构化来源(web_search / web_fetch):收集器每次调用一份、只挂给这两个内置工具 —— 并行搜索互不串,别的工具(含插件)看不到它。
     let webSources: WebSource[] | undefined;
+    let tableResult: { tableChange?: TableChange; dbCard?: DbCardParams } | undefined;
     let credentialReadDenied = false;
     let shellExitFailed = false;
     let shellTimedOut = false;
@@ -706,7 +709,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
       if (reportOpen && !boundCtx.signal?.aborted && !reportedOutcome) reportedOutcome = sanitizeComputerUseOutcome(receipt);
     };
     const scopedCtx: ToolContext = computerUseOwner ? { ...boundCtx, reportComputerUseOutcome }
-      : WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } } : boundCtx;
+      : WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } }
+      : TABLE_CARD_TOOLS.has(name) ? { ...boundCtx, noteTableResult: (d) => { tableResult = d; } } : boundCtx;
     const executionMetadata = (other?: ToolResult['metadata']): Pick<ToolResult, 'metadata' | 'resolvedToolOrigin'> => {
       const metadata = computerUseOwner && reportedOutcome && !scopedCtx.signal?.aborted && !ctx.userTurnSignal?.aborted
         ? { ...other, computerUse: reportedOutcome } : other;
@@ -776,12 +780,13 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
       // 内置工具**用返回串表达失败**(不抛),此前一律标 isError:false —— 于是真失败在 SSE/hooks/
       // 持久化里都是「成功」。与下面自定义工具分支(早就按 'Error:' 判)口径统一。
       const isError = shellTimedOut || text.startsWith('Error:');
-      if (!isError && name === 'amadeus_write_note') ctx.amadeusWork?.noteSaved();
+      if (!isError && (name === 'amadeus_write_note' || isTableWrite(name))) ctx.amadeusWork?.noteSaved();
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
       const metadata = credentialReadDenied ? { credentialReadDenied: true as const }
         : shellTimedOut ? { shellTimedOut: true as const }
         : shellRunning ? { shellRunning: true as const }
-        : !isError && webSources?.length ? { sources: webSources } : undefined;
+        : !isError && webSources?.length ? { sources: webSources }
+        : !isError && tableResult ? tableResult : undefined;
       return { toolCallId: call.id, name, result: text, isError, ...executionMetadata(metadata) };
     } catch (e: any) {
       if (e instanceof DockerCleanupError) throw e;
@@ -891,3 +896,4 @@ registerToolProvider(documentRevisionProvider);
 registerToolProvider(videoProvider); // both:generate_video 只写视频单,用户在卡上点开拍才拍(deferred;append 末尾,保前缀缓存)
 registerToolProvider(imageSearchProvider); // both:image_search 按文字搜图,有能搜图的源才可见(deferred;append 末尾,保前缀缓存)
 registerToolProvider(storyboardProvider); // 仅点了名的官方插件模式:edit_storyboard 改分镜的次序和引用,不拍(append 末尾,普通 run 不可见)
+registerToolProvider(tablesProvider); // host-only:多维表 找表 / 查 / 加 / 改 / 删行(整组按需装载;append 末尾,保前缀缓存)

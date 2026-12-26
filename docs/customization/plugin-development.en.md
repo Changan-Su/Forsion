@@ -683,6 +683,56 @@ card.addEventListener('dragstart', (e) => {
 - `stat(paths)` takes up to 200 paths. `state` is `ok`, `missing` (nothing is there) or `unknown` (no permission or a disk error); **don't treat `unknown` as a deleted file**.
 - `thumbnail(path, size?)` returns a preview or the file's icon as a data URL, and `reveal(path)` shows it in Finder / Explorer.
 
+### Hand files to another plugin: `ctx.handoff`
+
+Available in desktop versions after 2.15.15; check first: `ctx.handoff?.…`. Absent on web, mobile and older versions.
+
+One plugin makes some files and another takes them further, such as finished clips going to an editor. The user presses a button the host draws, the host copies the files into a new folder of the open library, and the receiving plugin writes the document that uses them and opens it. Only the user can start it: there is no method that starts it, a script clicking the button does nothing, and the agent cannot reach it.
+
+**The sender** places the button:
+
+```js
+const send = ctx.handoff?.mountButton(el, {
+  to: { id: 'my-editor', name: 'My Editor', minVersion: '1.2.0', market: 'market-…' }, // as in requiresPlugins in the manifest
+  receiver: 'video-project',
+  sessionId,                                        // the chat the clips are in; leave it out for library files only
+  files: [{ video: ticketId, clip: 0, title: 'Sea' }, { path: 'Trips/map.png', title: 'Map' }],
+  title: 'Tidal hours',
+  data: { width: 1920, height: 1080 },              // whatever the receiver documents: JSON, up to 64 KB
+  label: { zh: '去剪辑', en: 'Edit' }, icon: 'scissors', look: 'main',
+  note: { zh: '带 2 个镜头，跳过 1 个', en: '2 shots, 1 skipped' },
+})
+send?.update(next); send?.dispose()
+```
+
+- `files` takes up to 200 entries of two kinds: a finished clip from `ctx.media` (its chat must be in a mode your plugin adds), or a file of the open library. A clip of another chat or a file outside the library is refused, and nothing is written. With no files the button is there but cannot be pressed, and a missing plugin is not mentioned yet.
+- `title` is the name for what is made; without one the title of that chat is used.
+- Use `note` to say what goes along and what is left out. The user should see it before pressing.
+- The button is drawn in two parts: `[data-part="send"]` (the `note` and the button) and `[data-part="said"]` (when it did not work: which files, and why).
+- While the other plugin is not installed, turned off, too old, or has no such `receiver`, the note says what is missing and the button takes the user to the plugin store or to that plugin's settings page. You need no check of your own. Do not list the plugin in `requiresPlugins`: your whole plugin would not run without it.
+
+**The receiver** registers in `setup`:
+
+```js
+ctx.handoff?.receive({
+  id: 'video-project',
+  open: async (delivery) => {
+    const { name } = await delivery.newFolder(ctx.app.workFolder(), delivery.title || 'Untitled')
+    for (const [i, f] of delivery.files.entries()) await delivery.save(i, `media/${i + 1}-${f.name}`)
+    const path = await delivery.finish(`${name}.myedit.md`, projectText(delivery))
+    ctx.app.openFile(path)
+  },
+})
+```
+
+- `newFolder(parent, name)` always makes a new folder. Characters a file system refuses are dropped and a taken name gets a number, so use the returned `name`. `parent` cannot be the library root and is made when missing. Call it once per delivery; after that you can only write inside the new folder.
+- `save(index, relativePath)` copies one file; the original stays as it is. `files[i].name` can be used as a file name as it is, but two files may have the same one. Where a file came from is not told.
+- `finish(fileName, text)` writes the document last; `text` cannot be empty. The handoff is over once it is written, and an error while you open your view does not undo it. It refuses when a file was not copied or a copy has been changed since, so there is never a document with files missing.
+- If `open` throws, returns before `finish`, or takes no step for 60 seconds, the host removes what this delivery wrote and tells the user. Files that were in the library before, and anything that may not be from this delivery, stay. If the app quits halfway, that happens at the next start.
+- Online libraries are not supported; the button says so.
+
+In your README, name the `receiver`, the files it takes and what it reads from `data`, so senders can fill it in.
+
 ## Templates and new notes (2026-11-16+)
 
 Forsion has templates of its own: the notes in the vault's `templates/` folder, with `{{date}}`, `{{date:format}}`, `{{time}}` and `{{title}}` filled in on insert (formats from `.obsidian/templates.json`); the daily note's folder, name and template come from Settings or `.obsidian/daily-notes.json`. A Templater-style plugin, or one that gives new notes in a folder a template, should plug into these rather than ship a second template picker.

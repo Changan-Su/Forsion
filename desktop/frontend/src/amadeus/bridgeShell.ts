@@ -37,6 +37,8 @@ interface BridgeShell {
   replace(next: AmadeusApi): void
   hold(): () => void
   runLocal<T>(invoke: () => T): T
+  /** Called when a vault switch starts to drain: end long work that must not carry over. Its promise is waited for. */
+  onDrain(stop: () => Promise<unknown>): void
   drain(): Promise<void>
 }
 const shells = new WeakMap<ShellWindow, BridgeShell>()
@@ -54,6 +56,7 @@ export function installBridgeShell(win: ShellWindow): boolean {
   const running = new Set<Promise<unknown>>()
   /** Ids of ctx.net.download calls in flight. They can take many minutes, so a vault switch ends them instead of waiting. */
   const downloads = new Set<string>()
+  const stops: Array<() => Promise<unknown>> = []
   const owner = (key: PropertyKey) => localOnly.has(key) ? local : impl
   const bind = (entry: Subscription) => {
     const generation = gen
@@ -137,9 +140,11 @@ export function installBridgeShell(win: ShellWindow): boolean {
       held = true
       return () => { held = false }
     },
+    onDrain(stop) { stops.push(stop) },
     async drain() {
       for (const id of downloads) void local.pluginNetDownloadCancel?.(id, true).catch(() => {}) // each settles once its temporary file is gone
-      await Promise.allSettled([...running])
+      const stopped = stops.map((stop) => stop())
+      await Promise.allSettled([...running, ...stopped])
     },
   })
   return true

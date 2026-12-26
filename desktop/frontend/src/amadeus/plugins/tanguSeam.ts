@@ -245,6 +245,8 @@ export interface TanguProbe {
   createAgent?(input: TanguCreateAgentInput, alive: () => boolean): Promise<TanguCreateAgentResult>
   importSessions?(input: TanguImportSessionsInput, alive: () => boolean): Promise<TanguImportSessionsResult>
   openSession?(sessionId: string, alive?: () => boolean): Promise<void> | void
+  /** 一条对话的标题(ctx.handoff 起名用),不在列表里、还没起过名 → ''。不随 ctx.tangu 交给插件。 */
+  sessionTitle?(sessionId: string): string
   /** True only when the active engine executes against this host filesystem. */
   hostExecution?(): boolean
   /** hostExecution() 为假时的原因(11-23,插件请求被拒时给开发者留诊断用):

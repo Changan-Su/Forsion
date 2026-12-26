@@ -6,6 +6,7 @@
  * 认领同结果卡片(toolResultCards.ts):只认本插件捆绑包引擎半身此刻名下的工具,名单没拉到一律不认。组件先于旧的结果卡片认领;
  * 旧的 registerToolResultRenderer 照旧,视作「只有自绘脸、只去聊天」的组件(没有参数,不去重、不折叠、不能固定)。
  */
+import { DB_CARD_PLUGIN, DB_CARD_WIDGET, readDbCardParams } from '../blocks/database/dbCardParams'
 import { lazy } from 'react'
 import { create } from 'zustand'
 import { componentKey, parseComponentKey, paramsJson, readParamsJson, COMPONENT_ID_RE, type ComponentParams } from '@amadeus-shared/componentRef'
@@ -47,11 +48,16 @@ export function normalizeWidget(def: unknown): WidgetContribution | null {
   }
 }
 
-/** 组件名:函数按当前语言现求,{ zh, en } 按语言取;抛错 / 空 → 组件 id。 */
-export function widgetTitle(item: Pick<WidgetContribution, 'id' | 'title'>, locale: 'zh' | 'en'): string {
+/** 自己画整张卡头(标题、去处)的宿主组件:聊天里宿主不再画标题和「组件 · 去处」那一行,否则有两套,
+ *  而且宿主那套会把聊天里带临时条件的参数固定出去。只给宿主自带的用,不进公开的 WidgetContribution。 */
+const OWN_HEAD = new Set(['core-database-views/table'])
+export const drawsOwnHead = (pluginId: string, widgetId: string): boolean => OWN_HEAD.has(`${pluginId}/${widgetId}`)
+
+/** 组件名:函数按当前语言现求(宿主自带的组件还会拿到这一张的参数,按它报名字),{ zh, en } 按语言取;抛错 / 空 → 组件 id。 */
+export function widgetTitle(item: Pick<WidgetContribution, 'id' | 'title'>, locale: 'zh' | 'en', params?: ComponentParams): string {
   try {
     const t = item.title
-    const s = typeof t === 'function' ? t() : typeof t === 'string' ? t : locale === 'en' && t.en ? t.en : t.zh
+    const s = typeof t === 'function' ? params ? (t as (p?: ComponentParams) => string)(params) : t() : typeof t === 'string' ? t : locale === 'en' && t.en ? t.en : t.zh
     return (typeof s === 'string' && s.trim()) || item.id
   } catch { return item.id }
 }
@@ -85,6 +91,14 @@ export function claimWidget(
 /** 按 pluginId / 组件 id 找注册(主页、仪表盘画固定的那张时用)。 */
 export const findWidget = (widgets: readonly OwnedWidget[], pluginId: string, widgetId: string): OwnedWidget | undefined =>
   widgets.find((w) => w.pluginId === pluginId && w.item.id === widgetId)
+
+/** 查询多维表的结果元数据 → 宿主自带的表格卡。不合约定、组件没在运行 = undefined(过程行照留)。 */
+export function claimTableCard(widgets: readonly OwnedWidget[], raw: unknown): WidgetClaim | undefined {
+  const own = findWidget(widgets, DB_CARD_PLUGIN, DB_CARD_WIDGET)
+  const params = own && readDbCardParams(raw)
+  const key = params ? componentKey(DB_CARD_PLUGIN, DB_CARD_WIDGET, params) : null
+  return own && key ? { pluginId: own.pluginId, item: own.item, key, params: parseComponentKey(key)!.params } : undefined
+}
 
 // ── 「已删除」:插件自己读到原对象没了才报(markDeleted);记的是哪一份注册报的 —— 插件重载换了注册就不算数,
 //    新的那份重读再报。只在内存,重启后由插件重读再报 ──
