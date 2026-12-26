@@ -34,7 +34,7 @@ async function cdp(wsUrl) {
   }
 }
 
-/** opts: { env, storage: {localStorage 键值}, vault: (dir)=>void, config: {} } */
+/** opts: { env(对象,或按临时目录算出来的函数), storage: {localStorage 键值}, vault: (dir)=>void, config: {} } */
 async function launch(opts = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-perf-'))
   const userData = path.join(tmp, 'userdata'), vault = path.join(tmp, 'ws', 'Amadeus')
@@ -49,7 +49,7 @@ async function launch(opts = {}) {
   const bin = require(path.join(ROOT, 'node_modules/electron'))
   const child = spawn(bin, [`--user-data-dir=${userData}`, `--remote-debugging-port=${port}`, '--remote-allow-origins=*', `--inspect=127.0.0.1:${inspect}`, '--use-mock-keychain', '--lang=zh-CN', ...(opts.args || []), ROOT, '-ApplePersistenceIgnoreState', 'YES'], {
     cwd: ROOT, stdio: ['ignore', fs.openSync(path.join(tmp, 'out.log'), 'w'), fs.openSync(path.join(tmp, 'err.log'), 'w')],
-    env: { ...process.env, TANGU_HOME: path.join(tmp, 'tangu'), FORSION_WORKSPACE_DIR: path.join(tmp, 'ws'), FORSION_CLIP_ENTRANCE: '0', TANGU_BROWSER_CDP: 'off', FORSION_TELEMETRY: 'off', TANGU_HARNESS_QUIET: '1', ...opts.env },
+    env: { ...process.env, TANGU_HOME: path.join(tmp, 'tangu'), FORSION_WORKSPACE_DIR: path.join(tmp, 'ws'), FORSION_CLIP_ENTRANCE: '0', TANGU_BROWSER_CDP: 'off', FORSION_TELEMETRY: 'off', TANGU_HARNESS_QUIET: '1', ...(typeof opts.env === 'function' ? opts.env(tmp) : opts.env) },
   })
   const app = { tmp, vault, child, pid: child.pid, port }
   app.stop = async () => {

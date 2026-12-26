@@ -820,6 +820,8 @@ declare global {
       unitsPageBackground?(input: { webContentsId: number; background: boolean }): Promise<boolean>
       /** 这扇窗口重新拿到焦点(主进程 browser-window-focus;webview 占着焦点时渲染层自己的 focus 事件不可靠)。 */
       onWindowFocused?(cb: () => void): () => void
+      /** 这扇窗口在不在前台:订阅后先异步给一次现状(问不到报 true),之后得焦 / 失焦各报一次。旧 preload 没有。 */
+      onWindowActive?(cb: (active: boolean) => void): () => void
       onViewNavigation?(cb: (direction: 'back' | 'forward') => void): () => void
       unitsShowMain?(): void
       /** 本机多 Unit(这台电脑上的文件夹 Unit):只在主窗、有本机引擎、不是插件沙箱时存在。不依赖登录或云端扩展。 */

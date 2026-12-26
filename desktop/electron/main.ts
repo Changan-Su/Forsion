@@ -6056,6 +6056,8 @@ app.whenReady().then(async () => {
   app.on('browser-window-focus', () => contentFlush.focus())
   // 窗口重新拿到焦点转告它的渲染层(设备页的 webview 占着焦点时,宿主页自己的 focus 事件等不来;共享 Unit 的名册复核用)
   app.on('browser-window-focus', (_e, w) => { if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('window:focused') })
+  app.on('browser-window-blur', (_e, w) => { if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('window:blurred') })
+  ipcMain.handle('window:isActive', (e) => isTrustedSender(e) && !!BrowserWindow.fromWebContents(e.sender)?.isFocused())
   // 按下快捷键时那扇窗口的截图(附进输入框,同 ChatGPT)。只截这次运行里经手过的窗口(按快捷键 / 列候选时记下的);
   // macOS 由助手截(屏幕录制权限在它身上;没授权就没有图,绝不为此弹框),Windows 用系统自带的窗口截图。截不到 → null,只挂引用。
   ipcMain.handle('appRefs:snapshot', async (e, raw: unknown) => {
@@ -7455,14 +7457,16 @@ app.whenReady().then(async () => {
       hasForsionFocus: () => { const w = BrowserWindow.getFocusedWindow(); return !!w && w !== autoMiniWindow },
       manualMiniVisible: () => liveMinis().some((m) => m.win.isVisible()),
       session: computerSession,
+      active: () => computerChats.size > 0 || !!computerSession().runId,
       open: openAutoMini, close: closeAutoMini, restore: returnToConversation,
     })
     app.on('web-contents-created', (_event, contents) => {
       contents.once('destroyed', () => {
         for (const [id, source] of computerChats) if (source.window.isDestroyed() || source.window.webContents === contents) computerChats.delete(id)
         if (computerChat && (computerChat.window.isDestroyed() || computerChat.window.webContents === contents)) {
-          computerChat = null; miniAutoPanel?.refresh()
+          computerChat = null
         }
+        miniAutoPanel?.refresh()
       })
     })
     app.on('browser-window-focus', (_e, w) => { if (w !== autoMiniWindow) lastFocusedWindow = w; miniAutoPanel?.refresh() })

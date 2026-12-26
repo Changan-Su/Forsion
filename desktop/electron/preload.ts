@@ -260,6 +260,16 @@ const api = {
     ipcRenderer.on('window:focused', listener)
     return () => ipcRenderer.removeListener('window:focused', listener)
   },
+  /** 这扇窗口在不在前台:先异步给一次现状(问不到报 true,调用方只剩可见性可看),之后得焦 / 失焦各报一次。 */
+  onWindowActive: (cb: (active: boolean) => void): (() => void) => {
+    let told = false // 现状回来之前已经变过,就以那次为准
+    const focused = (): void => { told = true; cb(true) }
+    const blurred = (): void => { told = true; cb(false) }
+    ipcRenderer.on('window:focused', focused)
+    ipcRenderer.on('window:blurred', blurred)
+    void ipcRenderer.invoke('window:isActive').then((active: boolean) => { if (!told) cb(active) }).catch(() => { if (!told) cb(true) })
+    return () => { told = true; ipcRenderer.removeListener('window:focused', focused); ipcRenderer.removeListener('window:blurred', blurred) }
+  },
   onViewNavigation: (cb: (direction: 'back' | 'forward') => void): (() => void) => {
     const listener = (_event: unknown, direction: 'back' | 'forward'): void => cb(direction)
     ipcRenderer.on('window:view-navigation', listener)
