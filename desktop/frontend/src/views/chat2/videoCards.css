@@ -88,3 +88,21 @@ textarea.t2v-prompt::placeholder { color: var(--text-muted); }
   .t2v-foot > .t2v-btn.fill { flex: 1; justify-content: center; }
   .t2v .inline-set-link { min-height: 32px; }
 }
+
+/* 分镜页(look: 'shot' 和主按钮那一行):外层不占格子,[data-part] 直接落进插件的网格,摆哪由插件定 */
+.t2v-shot, .t2v-bar { display: contents; }
+.t2v-shot-text { min-width: 0; }
+/* 收起时这段就是要拍的内容:不截断,太长就在里面滚 */
+.t2v-shot-prompt { margin: 0; max-height: 10.9em; overflow-y: auto; color: var(--text-sec); font-size: var(--ui-font-body); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.t2v-shot-prompt[data-empty] { color: var(--text-muted); }
+.t2v-shot-text > .t2v-theirs { margin-top: 8px; }
+.t2v-shot-foot { min-width: 0; }
+.t2v-shot-foot > .t2v-note, .t2v-shot-foot > .t2v-fail { margin: 0 0 8px; }
+.t2v-shot-foot > .t2v-foot { flex-wrap: wrap; min-height: 30px; margin-top: 0; }
+.t2v-shot-foot > .t2v-foot > .t2v-chips { flex: 0 1 auto; }
+.t2v-shot .t2v-chips .t2v-btn, .t2v-bar .t2v-chips .t2v-btn { height: 28px; padding: 0 6px 0 9px; }
+.t2v-shot-meta { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-variant-numeric: tabular-nums; }
+.t2v-bar > .t2v-chips { min-width: 0; margin-left: -9px; }
+.t2v-bar > .t2v-chips > .t2v-btn:not(:hover, [aria-expanded='true']) { background: none; }
+.t2v-bar > .t2v-pay { margin-left: 0; font-size: var(--ui-font-meta); color: var(--text-muted); }
+.t2v-bar > .t2v-note { margin: 0; color: var(--text-sec); }
