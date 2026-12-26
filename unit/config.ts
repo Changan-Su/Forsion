@@ -1,7 +1,8 @@
-import { readFile, writeFile, rename, mkdir, realpath } from 'node:fs/promises'
+import { readFile, mkdir, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { UnitConfig, PluginInstallation } from './host'
+import { replaceWithSyncedFile, syncMemberEntry } from './memberDurability'
 
 export async function readConfig(file: string): Promise<UnitConfig> {
   const path = resolve(file), root = dirname(path)
@@ -16,10 +17,12 @@ export async function readConfig(file: string): Promise<UnitConfig> {
   return config
 }
 export async function writeConfig(file: string, config: UnitConfig): Promise<void> {
-  await mkdir(dirname(resolve(file)), { recursive: true, mode: 0o700 })
+  const dir = dirname(resolve(file))
+  await mkdir(dir, { recursive: true, mode: 0o700 })
   const temp = `${file}.${randomUUID()}.tmp`
-  await writeFile(temp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 })
-  await rename(temp, file)
+  await replaceWithSyncedFile(temp, file, JSON.stringify(config, null, 2) + '\n')
+  // Rejecting after rename would let install remove the package the new config references.
+  await syncMemberEntry(file, dir).catch(() => {})
 }
 export const installations = (config: UnitConfig) => config.plugins as PluginInstallation[]
 

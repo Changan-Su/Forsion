@@ -1,12 +1,13 @@
 /** Unit-owned jobs survive Server worker replacement. No arbitrary paths or commands over HTTP. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createWriteStream } from 'node:fs'
-import { mkdir, readFile, writeFile, rename, rm, realpath } from 'node:fs/promises'
+import { mkdir, readFile, rm, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID, createPublicKey } from 'node:crypto'
 import type { BackendAccount } from './backendTypes'
 import { validId } from './packages'
 import { OperationError } from './errors'
+import { replaceWithSyncedFile, syncMemberEntry } from './memberDurability'
 import { listReleases, resolveRelease, stageRelease, validReleaseId, releaseSignature, UNTRUSTED_RELEASE, type ReleaseSignature } from './releases'
 import { extractPackageZip, PackageArchiveError } from '../desktop/electron/unitReleaseZip'
 
@@ -98,7 +99,9 @@ export async function createManagement(options: {
     const next = saving.then(async () => {
       await mkdir(options.dataDir, { recursive: true, mode: 0o700 })
       const temporary = file + '.' + randomUUID()
-      await writeFile(temporary, payload, { mode: 0o600 }); await rename(temporary, file)
+      await replaceWithSyncedFile(temporary, file, payload)
+      // Once the journal is visible, prepare must not revert the in-memory queue.
+      await syncMemberEntry(file, options.dataDir).catch(() => {})
     })
     saving = next.catch(() => {})
     return next

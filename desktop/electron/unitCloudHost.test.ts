@@ -1,15 +1,51 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { boundVaultRoot, createConfigStore, createCredentialStore, readJson, watchResume } from '../../unit/cloudHost'
+import type { UnitHubHostDeps } from './unitHubSeam'
+
+const disk = vi.hoisted(() => ({ fail: false, steps: [] as string[] }))
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>()
+  return {
+    ...fs,
+    fsyncSync(fd: number) {
+      const info = fs.fstatSync(fd)
+      disk.steps.push(info.isDirectory() ? 'directory' : info.size ? 'file' : 'empty')
+      if (disk.fail && info.isFile()) throw new Error('File sync failed')
+      fs.fsyncSync(fd)
+    },
+    renameSync(...args: Parameters<typeof fs.renameSync>) {
+      disk.steps.push('rename')
+      fs.renameSync(...args)
+    },
+  }
+})
 
 let dir: string
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'unit-cloud-host-')) })
-afterEach(async () => { vi.useRealTimers(); await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => {
+  disk.fail = false
+  disk.steps.length = 0
+  vi.useRealTimers()
+  await rm(dir, { recursive: true, force: true })
+})
 
 describe('Unit cloud files: a read failure is unknown, never empty', () => {
+  it('flushes credentials synchronously and preserves the last copy on failure', async () => {
+    const store = createCredentialStore(dir, () => {})
+    const file = join(dir, 'auth.json')
+    store.save({ model: 'first' })
+    expect(disk.steps).toEqual(process.platform === 'win32' ? ['file', 'rename'] : ['file', 'rename', 'directory'])
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
+    disk.fail = true
+    expect(() => store.save({ model: 'second' })).toThrow('File sync failed')
+    expect(await readFile(file, 'utf8')).toBe(JSON.stringify({ model: 'first' }, null, 2))
+    expect(await readdir(dir)).toEqual(['auth.json'])
+  })
+
   it('tells a missing file from an unreadable one', async () => {
     const file = join(dir, 'x.json')
     expect(readJson(file)).toEqual({ state: 'ok', value: null })
@@ -207,9 +243,23 @@ describe('Unit relay caps features', () => {
     const runtime = await createCloudRuntime({ packageDir: pkg, dataDir: data, workspaceDir: join(dir, 'ws'), version: '9.9.9', relay: true, syncVault: false,
       vault: () => null, engine: () => undefined, web: () => ({ url: 'http://127.0.0.1:1', internalSecret: 's', proxyCallerKey: 'k' }), log: () => {}, ...(capsFeatures ? { capsFeatures } : {}) },
       { pkg: '@forsion/extend', id: 'forsion-extend', platforms: ['darwin', 'win32', 'linux'], desktop: { entry: 'dist/desktop.mjs', signingKey: key.publicKeyPem } } as never)
-    const deps = (globalThis as { __unitHubDeps?: { capsFeatures?: () => readonly string[] } }).__unitHubDeps
+    const deps = (globalThis as { __unitHubDeps?: UnitHubHostDeps }).__unitHubDeps
     return { deps, close: () => runtime.close() }
   }
+
+  it('keeps the active pairing and its file when flushing a replacement fails', async () => {
+    const { deps, close } = await boot()
+    const home = join(dir, 'data', 'cloud'), file = join(home, 'unit-pairing.json')
+    try {
+      await deps!.savePairing({ unitId: 'device', secret: 'test' })
+      const saved = await readFile(file, 'utf8'), files = await readdir(home)
+      disk.fail = true
+      await expect(deps!.clearPairing()).rejects.toThrow('File sync failed')
+      expect(deps!.getPairing()?.unitId).toBe('device')
+      expect(await readFile(file, 'utf8')).toBe(saved)
+      expect(await readdir(home)).toEqual(files)
+    } finally { await close() }
+  })
 
   it('hands the switch to the relay as a feature, and an empty list when it is off', async () => {
     let on = true

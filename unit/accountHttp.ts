@@ -1,10 +1,11 @@
 /** Account authority comes from a backend provider; the Unit owns visitor storage. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { BackendAccount } from './backendTypes'
 import { accessRefusal } from './remoteAccount'
+import { replaceWithSyncedFile, syncMemberEntry } from './memberDurability'
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 class AccountChanged extends Error {}
@@ -31,8 +32,8 @@ export function createAccountHttp(options: {
     const job = (writes.get(path) || Promise.resolve()).catch(() => {}).then(async () => {
       await guard()
       const value = update(await read(path)), temporary = path + '.' + randomUUID()
-      try { await writeFile(temporary, JSON.stringify(value), { mode: 0o600 }); await guard(); await rename(temporary, path) }
-      finally { await rm(temporary, { force: true }) }
+      await replaceWithSyncedFile(temporary, path, JSON.stringify(value), guard)
+      await syncMemberEntry(path, options.dataDir)
       return value
     })
     writes.set(path, job)
