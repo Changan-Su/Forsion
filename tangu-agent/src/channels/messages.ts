@@ -35,6 +35,10 @@ type Pair = { zh: string; en: string };
 
 export const CHANNEL_MESSAGES = {
   // ── 管线 ──
+  groupRefused: {
+    zh: '这里是群聊。Forsion 只接受主人的私聊，群里的消息不会执行。请私聊我。',
+    en: 'This is a group chat. Forsion only acts on direct messages from the owner. Please message me privately.',
+  },
   unbound: {
     zh: '这个{channel}聊天尚未绑定 Tangu Agent,请先在 Tangu Desktop 设置 → 通道 里连接。',
     en: 'This {channel} chat is not bound to Tangu Agent yet. Connect it in Tangu Desktop → Settings → Channels first.',

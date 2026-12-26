@@ -1014,6 +1014,7 @@ export interface ChannelStatus {
   /** 活跃绑定的账号 id(断开连接用;runtime[0] 未必是活跃绑定的账号)。 */
   accountId: string | null
   peerBound: boolean
+  groupReleased?: boolean
   workspace: string
   /** 插件通道(引擎插件 ctx.registerChannel)的卡片声明:显示名 / 提示 / 凭据字段。内置通道没有。 */
   plugin?: {

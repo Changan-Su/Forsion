@@ -121,11 +121,14 @@ class ChannelHub {
 
   private async bootChannel(kind: ChannelKind): Promise<void> {
     if (!this.available() || !this.services.has(kind)) return;
+    const svc = this.service(kind);
+    await svc.releaseGroupBindings().catch(() => console.warn(`[channels] ${kind} 检查群聊绑定失败`));
+    if (this.services.get(kind) !== svc) return;
     // 修复前改过审批档的老绑定还停在旧档(只在建绑定时写过一次):启动时按设置对齐一次 —— 只收紧不放宽。
     // 启动不是用户动作,设置值还可能来自兜底链(微信 legacy env / 旧段 / 缺省 auto-edit),不能借它把老绑定放宽。
-    await this.service(kind).syncApprovalMode(channelSettings(kind).approvalMode, { narrowOnly: true })
+    await svc.syncApprovalMode(channelSettings(kind).approvalMode, { narrowOnly: true })
       .catch((e: any) => console.warn(`[channels] ${kind} 审批档同步失败:`, e?.message || e));
-    if (channelSettings(kind).enabled && this.services.has(kind)) {
+    if (channelSettings(kind).enabled && this.services.get(kind) === svc) {
       await this.startChannel(kind).catch((e: any) => console.warn(`[channels] ${kind} 启动失败:`, e?.message || e));
     }
   }
@@ -208,7 +211,7 @@ class ChannelHub {
       const svc = this.service(kind);
       const plugin = this.plugins.get(kind);
       const st = channelSettings(kind);
-      const binding = await svc.activeBinding(userId).catch(() => null);
+      const { binding, groupReleased } = await svc.bindingStatus(userId).catch(() => ({ binding: null, groupReleased: false }));
       out.push({
         kind,
         enabled: st.enabled,
@@ -232,6 +235,7 @@ class ChannelHub {
         // 活跃绑定的账号 id:断开连接必须用它(iLink 可存多账号,runtime[0] 未必是活跃绑定那个)。
         accountId: binding?.account_id || null,
         peerBound: !!binding?.peer_id,
+        groupReleased,
         workspace: svc.workspaceDir(),
         // 插件通道:设置卡按它画(名称 / 提示 / 凭据字段);内置通道没有这项。
         ...(plugin ? { plugin: { name: plugin.name, hint: plugin.hint ?? null, fields: plugin.fields.map((f) => ({ key: f.key, label: f.label, secret: !!f.secret })), multiPeer: plugin.multiPeer === true, owner: this.owners.get(kind) ?? null } } : {}),
