@@ -35,6 +35,7 @@ import { insertTemplate, listTemplates } from './amadeusTemplates'
 import { templateFolders } from '@amadeus/plugins/templateHooks'
 import { openTagView } from './amadeusPanels'
 import { registerMessages, useI18n } from './i18n'
+import { useIcsSaveToast } from './stores/icsCalendarStore'
 import { useNotifications } from './stores/notificationStore'
 import { windowKind } from './windowKind'
 import type { AmadeusToastDetail } from '@amadeus/unified/writeSafety'
@@ -319,6 +320,12 @@ function TemplatePicker({ ctx }: { ctx: TemplateCtx }) {
       </div>
     </ViewportLayer>
   )
+}
+
+/** 插件能在没有全局浮层的窗口导入日历。只接收本窗口未能通过通知栈显示的保存错误。 */
+export function IcsSaveToast() {
+  const text = useIcsSaveToast()
+  return text ? <BottomToast key={text} text={text} /> : null
 }
 
 /** 底部居中的轻吐司:进退场是 base.css 的 data-motion="toast"(走查续八 8.5 A),卸载时留替身放完退场。 */
