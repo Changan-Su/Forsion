@@ -1,6 +1,5 @@
 /**
- * 近况卡上那一行(从 HomepageView 搬出,2026-10-18 主页插件化 S4):内置主页的卡片和插件经 `ctx.spaces.mountStatus`
- * 拿到的是同一份 —— 只说手头就有的事实(最近的会话 / 最近打开的笔记 / 下一条日程 / 未读 / 已装插件 / 成就),拿不到就不写。
+ * 近况卡上那一行:插件经 `ctx.spaces.mountStatus` 拿到 —— 只说手头就有的事实(最近的会话 / 最近打开的笔记 / 下一条日程 / 未读 / 已装插件 / 成就),拿不到就不写。
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'

@@ -116,7 +116,7 @@ import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../to
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
 import { fileChangeSection, wrapMidRunFileChanges } from '../tools/fileChangeNotice.js';
 import { loadCustomTools, type LoadedCustomTool } from '../tools/customTools.js';
-import { snapshotSession, refreshSessionWorkspace } from '../sandbox/sessionSandbox.js';
+import { beginSessionRun, endSessionRun, snapshotSession, refreshSessionWorkspace } from '../sandbox/sessionSandbox.js';
 import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { listFilesLocal, sanitizeProjectName } from '../tools/fileWorkspace.js';
@@ -2772,6 +2772,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   };
 
   try {
+    beginSessionRun(sessKey, runId); // 这个 run 用哪种沙箱到这里定下,后台中途改设置从下一个 run 起算;finally 里解除
     if (approvalTray) setApprovalTray(runId, true);
     runHostSandbox = execMode === 'host' ? resolveHostSandboxPolicy() : undefined;
     await updateRunStatus(runId, 'running');
@@ -6476,6 +6477,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     for (const id of liveMarked) unmarkLiveRow(id); // 本 run 的段不再算「在跑」:之后回放按三分法说
     // 兜底 snapshot（失败/中止路径未走到成功段时）；会话沙箱保持温，由空闲 TTL reaper 回收。
     await flush();
+    endSessionRun(sessKey, runId);
     parkAc.abort(); // 没等到拍板的挂起审批一并撤掉(登记表清空 → 事后点批准回 410)
     setApprovalTray(runId, false);
     unregisterLiveRun(runId);

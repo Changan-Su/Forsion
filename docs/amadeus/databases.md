@@ -119,9 +119,9 @@ description: 类 Notion 的表格数据库:多种列类型、多视图、筛选�
 
 属性菜单通过「更改类型」进入完整类型列表，选定后返回配置；按 Escape 也可返回，焦点回到原入口。
 
-开发规范见仓根 [DESIGN.md](../../../DESIGN.md#database-阅读与编辑排版)，
+开发规范是 `DESIGN.md` 的「Database 阅读与编辑排版」一节，
 数值集中在 `desktop/frontend/src/styles/base.css` 的 `--db-*` token，
-实现说明见 [genesis-database-ui skill](../../../.claude/skills/genesis-database-ui/SKILL.md)。
+实现说明是 genesis-database-ui skill；这两份文档不在本仓库里。
 视觉验收：在 `desktop` 先构建，再运行 `npm run e2e:dbvisual`，查看中英混排、深浅色和窄窗口截图。
 
 ## 下一步

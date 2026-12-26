@@ -27,6 +27,8 @@ const suites = {
     'src/tools/registryCancellation.test.ts', 'src/tools/registrySandbox.test.ts',
     // 工作间命令行:真起进程去读主人的文件、连网、改写目录,都要被拒;没有沙箱就不给命令行
     'src/sandbox/workspaceSandbox.test.ts', 'src/sandbox/workspaceSandbox.selftest.test.ts',
+    // 第三方沙箱:失败不退回 Docker、断不了网不跑、密钥不外传、计费的沙箱不留下
+    'test/remoteSandbox.test.ts',
     // 工作间的活:副本里的 git 配置和钩子不生效,推送只推主人看过的那个提交;同一件活只做一次;模型拿不到工作间以外的工具和文件
     'src/workspace/gitCopy.test.ts', 'src/workspace/tasks.test.ts', 'src/workspace/toolSurface.test.ts',
     'src/tools/registryArgs.test.ts', 'test/taskOutcomes.test.ts',
@@ -67,6 +69,7 @@ const suites = {
     // Menu snapshots, clipboard integrity and plugin dismissal order.
     '../lcl/engine/objectMenu.test.ts', '../lcl/engine/objects.test.ts', '../lcl/engine/nativeSheetMenu.test.ts',
     'frontend/src/fileMenuTarget.test.ts', 'frontend/src/objects/note.test.ts', 'frontend/src/views/chat2/businessMenu.test.ts',
+    'frontend/src/amadeus/components/videoEmbed.test.ts',
     // 从其他 AI 导入 MCP:读不出原有配置就不写,原有的 server 一个不丢
     'electron/discovery/importer.test.ts',
     // 插件的剪贴板:排除名单拿不准就不给,等待中的请求作废后什么也不留下
@@ -100,6 +103,7 @@ const suites = {
     'frontend/src/theme/spaceAppearance.test.ts',
     'electron/cloudServiceRoutes.test.ts',
     'frontend/src/stores/appStore.pluginModes.test.ts', 'frontend/src/views/chatModes.test.ts',
+    'frontend/src/views/calendarMonthAnchor.test.ts',
     'frontend/src/components/LocalPluginCheck.test.ts', 'electron/unitWeb.remoteLock.test.ts', 'frontend/src/components/PluginSettingsHost.test.ts', 'frontend/src/amadeus/plugins/pluginLifecycle.test.ts',
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts', 'frontend/src/components/chatFileRefs.test.ts',
     'frontend/src/components/providerModels.test.ts', 'frontend/src/components/modelPill.test.ts', 'frontend/src/views/chat2/AttentionDot.test.ts', 'frontend/src/components/modelPillHub.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
@@ -125,7 +129,8 @@ const suites = {
     'shared/amadeus/componentRef.test.ts', 'frontend/src/amadeus/plugins/widgetFaces.test.ts', 'frontend/src/amadeus/plugins/widgetData.test.ts', 'frontend/src/amadeus/plugins/openTargets.test.ts',
     'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
-    'frontend/src/services/cloudBridgeCas.test.ts',
+    'frontend/src/services/cloudBridgeCas.test.ts', 'frontend/src/services/cloudBridgeVaultMoves.test.ts',
+    'frontend/src/services/cloudLibraryNotice.test.ts',
     'frontend/src/services/cloudBridgeRefRootFallback.test.ts', 'frontend/src/services/mobileVaultExactPath.test.ts',
     'frontend/src/views/AgentProfile.sealed.test.ts',
     'frontend/src/stores/agentVisibility.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
@@ -152,6 +157,7 @@ const suites = {
     'electron/amadeus/ipc.unitEvents.test.ts',
     'frontend/src/amadeus/store/fileIdentity.test.ts', 'frontend/src/amadeus/store/drawingCas.test.ts',
     'frontend/src/amadeus/blocks/database/combinedRows.test.ts',
+    'frontend/src/amadeus/blocks/database/dbRowLink.test.ts',
     'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts',
     'frontend/src/amadeus/store/pageStore.vaultswitch.test.ts',
     'frontend/src/amadeus/store/pageStore.filespending.test.ts',

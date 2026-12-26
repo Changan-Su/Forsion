@@ -37,7 +37,7 @@ Use `handle.update({ elevation: 'low' })` to keep the current rows and listeners
 
 `ctx.ui?.mountChatBox` mounts into your plugin's own View and needs no React. It currently supports text input, model selection, thinking level and keyboard submission, plus three slots: a toolbar, suggestions and text insertion. Attachments, commands, approvals and run controls belong to the session orchestrator; behaviour that isn't wired up is not shown.
 
-For the whole "new chat" composer (the Home one: attachments, mode, project bar, run location, voice, calls), use `ctx.tangu?.mountComposer`. The host component is `NewChatComposer` in `desktop/frontend/src/views/newChatComposer.tsx`; the built-in Home and plugin mounts use the same one, and sending always has the host create the session and switch to Tangu.
+For the whole "new chat" composer (attachments, mode, project bar, run location, voice, calls), use `ctx.tangu?.mountComposer`. The host component is `NewChatComposer` in `desktop/frontend/src/views/newChatComposer.tsx`; the clock card on Home uses it too, and sending always has the host create the session and switch to Tangu.
 
 ```js
 ctx.registerView({

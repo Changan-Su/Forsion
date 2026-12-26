@@ -1,3 +1,8 @@
+---
+title: Adding a Chat mode (experimental)
+description: Add a mode to Tangu Chat alongside the built-in modes. Use the same mode ID to link its engine rules and interface.
+---
+
 # Adding a Chat mode (experimental)
 
 [中文](chat-modes.md)

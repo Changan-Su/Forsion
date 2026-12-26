@@ -2,6 +2,7 @@
 
 ## Unreleased (2026-12-26)
 
+- **Home** — The classic home, the page with the large clock, wallpaper and chat box, has been removed. Home now opens Daily planner on computers, on the web and on phones. If you had picked the classic home you are moved over automatically; any other home you picked stays. To change the cards, choose Edit layout at the top right. ⇧⌘O (Ctrl+Shift+O on Windows) still opens the Space organizer.
 - **Switching Spaces no longer keeps using more memory** — The pages you switch away from are now released. Before, memory use kept growing the more you switched back and forth.
 
 ## 2.15.16 (2026-12-26)

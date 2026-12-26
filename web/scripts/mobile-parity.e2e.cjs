@@ -305,23 +305,16 @@ async function main() {
         await guardSettled(true)
         assert.equal(await page.locator(notesList).count(), 1, 'Back closed the search and stayed on the notes list')
       })
-      // Home's Continue opens a conversation straight at its page; Back from there is Home again, not that Space's list.
-      await check('Today is the default and Classic Home Continue returns to Home on Back', async () => {
+      // Home opens the note itself; Back from there is Home again, not the notes list.
+      await check('Today is the default Home, and a note opened from it returns to Home on Back', async () => {
         await page.locator('.bmc-dock [data-space="home"]').click()
         const picker = page.locator('.mb-shell[data-space="home"] .home-portable-picker')
         assert.equal(await picker.inputValue(), 'today')
-        await picker.selectOption('classic')
-        await page.waitForSelector('.mb-shell[data-space="home"] .hp-continue-row[data-continue^="chat:"]')
-        assert.equal(await page.locator('.hp-card').count(), 0, 'no cards on the classic phone home')
-        await page.locator('.hp-continue-row[data-continue^="chat:"]').first().click()
-        await page.waitForSelector('.mb-shell[data-space="tangu"][data-nav="detail"]')
-        await guardSettled(true)
-        await page.goBack()
-        await page.waitForSelector('.mb-shell[data-space="home"]')
-        // a note row (the Note check opened one): the note itself, and Back is Home again
-        const noteRow = page.locator('.hp-continue-row[data-continue^="note:"]').first()
-        assert.equal(await noteRow.count(), 1, 'no note in Continue')
-        await noteRow.click()
+        assert.equal(await picker.locator('option[value="classic"]').count(), 0, 'the classic home is still offered')
+        // the Note check opened one
+        const note = page.locator('.mb-shell[data-space="home"] [data-card="recent"] .hc-file').first()
+        await note.waitFor({ timeout: 5000 })
+        await note.click()
         await page.waitForSelector('.mb-shell[data-space="amadeus"][data-nav="detail"]')
         await guardSettled(true)
         await page.goBack()
