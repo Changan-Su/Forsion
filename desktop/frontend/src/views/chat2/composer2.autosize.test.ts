@@ -3,6 +3,7 @@ import fc from 'fast-check'
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { observeStartupUi } from '../../../../electron/startupTimingPreload'
 import { LocaleProvider } from '../../i18n'
 import type { VoicePreview } from '../../services/voiceInputStream'
 import '../../tangu/store/standalone'
@@ -41,7 +42,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(props: Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId'> = {}) {
+async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId' | 'disabled'>> = {}) {
   await act(async () => root.render(createElement(LocaleProvider, null, createElement(Composer2, {
     sessionId: null,
     disabled: false,
@@ -69,6 +70,50 @@ function input(field: HTMLTextAreaElement, value: string) {
 }
 
 const nextFrame = () => act(async () => { vi.advanceTimersToNextFrame() })
+
+it.each([true, false])('reports typing only after the splash and an editable visible composer (splash %s)', async splashShown => {
+  const mark = vi.fn()
+  const observed = new Set<Element>()
+  let report!: (entries: Partial<IntersectionObserverEntry>[]) => void
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: typeof report) { report = callback }
+    observe(el: Element) { observed.add(el) }
+    unobserve(el: Element) { observed.delete(el) }
+    disconnect() { observed.clear() }
+  })
+  vi.stubGlobal('tangu', { mainPanelReady: vi.fn() })
+  host.id = 'root'
+  document.documentElement.dataset.window = 'main'
+  const splash = document.createElement('div')
+  splash.id = 'tangu-splash'
+  if (splashShown) document.body.prepend(splash)
+  try {
+    const field = await render({ disabled: !splashShown })
+    Object.defineProperty(field, 'checkVisibility', { value: () => true })
+    observeStartupUi(mark)
+    if (splashShown) {
+      expect(mark).not.toHaveBeenCalled()
+      splash.remove()
+      await vi.waitFor(() => expect(mark).toHaveBeenCalledWith('clickable'))
+    } else {
+      expect(observed.size).toBe(0)
+      await render({ disabled: false })
+    }
+    expect(observed.has(field)).toBe(true)
+    report([{ target: field, isIntersecting: false }])
+    expect(mark.mock.calls).toEqual([['clickable']])
+    field.readOnly = true
+    report([{ target: field, isIntersecting: true }])
+    expect(mark).toHaveBeenCalledTimes(1)
+    field.readOnly = false
+    report([{ target: field, isIntersecting: true }])
+    expect(mark.mock.calls).toEqual([['clickable'], ['inputReady']])
+    expect(observed.size).toBe(0)
+  } finally {
+    splash.remove()
+    delete document.documentElement.dataset.window
+  }
+})
 
 it('measures committed textarea input once and clears the inline height for an empty draft', async () => {
   const field = await render()

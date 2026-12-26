@@ -1,5 +1,6 @@
 import { showModeReview } from './modeReview'
 import { installBlankWindowDrag } from './blankWindowDrag'
+import { observeStartupUi } from './startupTimingPreload'
 import { createDragOut } from './dragOut'
 import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
@@ -49,6 +50,12 @@ const appearanceListeners = new Set<(value: StartupAppearance) => void>()
 ipcRenderer.on('appearance:changed', (_event, value: StartupAppearance) => {
   currentAppearance = value
   for (const listener of appearanceListeners) listener(value)
+})
+
+ipcRenderer.once('window:observeStartup', () => {
+  observeStartupUi(stage => {
+    try { ipcRenderer.send('window:startupStage', stage) } catch { /* 重载期间允许丢失本次采样 */ }
+  })
 })
 
 const openVoiceInput: OpenVoiceInput = (modelId, listener) => {

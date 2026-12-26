@@ -20,6 +20,7 @@ import { installAmbientPalette } from './ambientPalette'
 import { installPluginCapture } from './pluginCapture'
 import { unitConfigFace } from './unitConfigFace'
 import { registerStartupAppearance } from './startupAppearance'
+import { createStartupTiming } from './startupTiming'
 import { MCP_NAME_RESERVED, newReservedMcpNames } from '../shared/mcpNames'
 import { createConnectorCatalog } from './connectorCatalog'
 import { buildUnitScopeGuard, openUnitHostRegularFile, withVerifiedUnitPath } from './unitHostScope'
@@ -1524,6 +1525,7 @@ async function migrateCloudTokenToAuthJson(): Promise<void> {
 
 const backend = new BackendManager()
 let mainWindow: BrowserWindow | null = null
+const startupTiming = createStartupTiming(samples => writePrivateJson(join(app.getPath('userData'), 'startup-timing.json'), samples))
 // 插件桌面小窗(2026-11-26,electron/pluginDesktopWindows.ts):第一次用时才建(userData 路径要等启动时改完)
 let pluginDesktop: PluginDesktopWindows | null = null
 function desktopWindows(): PluginDesktopWindows {
@@ -2625,6 +2627,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     show: false,
     webPreferences: satelliteWebPreferences(),
   })
+  startupTiming.mark('windowCreated')
   watchTabTitleBar(mainWindow)
   attachViewNavigation(mainWindow)
   sinkForHarness(mainWindow)
@@ -2632,6 +2635,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
   // An explicit shortcut has a short-lived Windows foreground source. Hand it off once the HWND exists.
   presentEarly?.(created)
   created.once('ready-to-show', () => {
+    startupTiming.mark('firstFrame')
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
@@ -6885,6 +6889,7 @@ app.whenReady().then(async () => {
   })
 
   backend.onStatus((st) => {
+    if (st.state === 'ready') startupTiming.mark('engineReady')
     for (const w of BrowserWindow.getAllWindows()) {
       w.webContents.send('backend:status', st)
     }
@@ -7236,11 +7241,17 @@ app.whenReady().then(async () => {
     if (mainPanelReady && mainWindow) mainWindow.webContents.send('window:chatHandoff', draft)
     else pendingChatHandoffs.push(draft)
   })
+  ipcMain.on('window:startupStage', (e, stage: unknown) => {
+    if (!mainPanelReady || !isTrustedSender(e) || e.sender !== mainWindow?.webContents) return
+    if (stage === 'clickable' || stage === 'inputReady') startupTiming.mark(stage)
+  })
   ipcMain.on('window:mainPanelReady', (e) => {
     if (!isTrustedSender(e) || e.sender !== mainWindow?.webContents) return
     mainPanelReady = true
     for (const draft of pendingChatHandoffs.splice(0)) e.sender.send('window:chatHandoff', draft)
     if (pendingMainPanelTarget) { e.sender.send('window:mainPanelTarget', pendingMainPanelTarget); pendingMainPanelTarget = null }
+    const win = mainWindow
+    if (win) startupTiming.panelReady(win, () => win === mainWindow && mainPanelReady)
   })
   ipcMain.on('window:mainAction', (e, rawAction: unknown, rawPayload: unknown) => {
     const req = isTrustedSender(e) ? normalizeMainAction(rawAction, rawPayload) : undefined
