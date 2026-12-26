@@ -94,7 +94,7 @@ Read the matching `references/` file before using an API listed below or followi
 - [references/clipboard-and-files.md](references/clipboard-and-files.md): `ctx.clipboard` (capabilities `clipboard`, `pasteToApp`), `ctx.files`, `ctx.handoff` (desktop only): the user's copies, pasting into their app, dropped files, dragging files out, files to another plugin.
 - [references/host-data-sources.md](references/host-data-sources.md): where each host surface and mount reads its data, its side effects, whether it exists in the plugin sandbox and the demo stage and how to seed demo data, and which APIs need the local managed engine (`ctx.tangu.request`, host paths, channels). Read it while writing the plan.
 - [references/contribution-points.md](references/contribution-points.md): `ctx.workspace.open` 链接默认预览与 `mode`、`registerCommand` … `registerFont`、`notify`、`loadData`、manifest `events` / `onboarding` / `widgets` / `guide`、`view.extendView`、`invoke`、`checked`。
-- [references/motion.md](references/motion.md): motion in views you draw: which moments move, host attributes, code to copy, full redraws, reduced motion.
+- [references/motion.md](references/motion.md): motion in views you draw: when, how, code to copy.
 - [references/view-runtime-rules.md](references/view-runtime-rules.md): behaviour with no open vault (per method), following the appearance switches, the dispose contract of host mounts, self-drawn floats / HUDs, pointer math under host zoom.
 - [references/vault-and-assets.md](references/vault-and-assets.md): read-only vault queries (`listPages` / `listFiles` / `searchVault` / `vaultRoot` / `reveal` / `platformAccounts` / `trash`), `ctx.app.onVaultEvent`, choosing a folder and listing local vaults (`pickFolder` / `vaults`, desktop only), binary assets and bundling third-party libraries, the working folder and automatic upgrade of old data, templates and new notes. Treat a `vaults()` rejection as an unknown list, including while recovery is pending after startup quarantines damaged settings.
 - [references/manifest-declarations.md](references/manifest-declarations.md): `onboarding.requires` and `registerReadiness`, `requiresPlugins` and the setup / dispose lifecycle, bilingual labels and icons, `guide` tips, home widgets (`widgets` + `ctx.widgets`).
@@ -162,13 +162,13 @@ Signatures and details: [references/host-ui-mounts.md](references/host-ui-mounts
 
 ### Motion: required in every view you draw (2026-12-24+)
 
-People have to see what changed. Build motion into the first version without being asked. Read [references/motion.md](references/motion.md) before writing the view: when, how, code to copy.
+People have to see what changed. Build motion into the first version without being asked. Read [references/motion.md](references/motion.md) before writing the view.
 
 - **Moves**: a new page or question, a list that arrives after an action, a result (right / wrong / done), one thing changing place, progress, late images or content, playing / processing. **Stays still**: what is there when the view opens, is restored or scrolls in; the view root.
-- **Host first**: `data-motion="enter"` (one block), `"list"` (rows one after another), `"shake"` (wrong), `"collapse"` / `"chevron"`, `ctx.ui.slideFrom` (changed place) and `ctx.ui` parts. Write the attribute only on the redraw where it just happened. Your own keyframes only for the rest: `--duration-*` and `--ease-*`, at most 250ms with delays, never blocking input, no motion setting.
-- **Redrawing with `innerHTML`**: a `transition` on a replaced node never runs. Build the progress bar once, outside the part you redraw. Redrawn rows get `data-motion` or keyframes only when it just happened, so a redraw replays nothing.
-- **Reduced motion**: host motion handles it. Your own keyframes with a delay: attach none when `ctx.app.motion?.().reduce`.
-- **Before handing over**: go through every handler that changes what is shown (previous, next, filter, tick, data arriving): each has its motion, and ticking one row moves no other. `--style` only sees whether there is any motion at all.
+- **Host first**: `data-motion="enter"` (one block), `"list"` (rows one after another), `"shake"` (wrong), `"collapse"` / `"chevron"`, `ctx.ui.slideFrom` (changed place), `ctx.ui` parts. Own keyframes only for the rest: host tokens, at most 250ms with delays, never blocking input, no motion setting.
+- **Redrawing with `innerHTML`**: a `transition` on a replaced node never runs. Build the progress bar once, outside the part you redraw. Set `data-motion` or keyframes only on the redraw where it just happened; in the template they replay every time.
+- **Reduced motion**: only your own delayed keyframes need care: none when `ctx.app.motion?.().reduce`.
+- **Before handing over**: go through every handler that changes what is shown (previous, next, filter, tick, data arriving): each has its motion, and ticking one row moves no other. `--style` can't see that.
 
 ### 样式契约:能依赖的宿主类名与 token(2026-10-26 起)
 
