@@ -68,6 +68,14 @@ async function main() {
     await ask(CASES.offer)
     check('ordinary work: one offered card with Not interested', await card.count() === 1 && await no.count() === 1)
     const below = await win.evaluate(() => { const c = document.querySelector('.mk-chat-card'), text = [...document.querySelectorAll('.t2-content')].at(-1); return c.getBoundingClientRect().top >= text.getBoundingClientRect().bottom })
+    // 商店里有图标的条目画它自己的图标,没有的画类型字形
+    const icon = await card.first().evaluate(async (el) => {
+      const id = el.dataset.marketplaceItem, has = (await window.tangu.marketList()).items.some((i) => i.id === id && i.iconUrl)
+      for (let i = 0; has && i < 50 && !el.querySelector('.mk-chat-icon img[data-ready="true"]'); i++) await new Promise((r) => setTimeout(r, 100))
+      return { has, own: !!el.querySelector('.mk-chat-icon img[data-ready="true"]'), glyph: !!el.querySelector('.mk-chat-icon svg') }
+    })
+    console.log('icon', JSON.stringify(icon))
+    check('the card shows the listing\'s own icon', icon.has ? icon.own && !icon.glyph : icon.glyph)
     check('the offered card comes after the whole reply', below); await shot('1-offer', card.first())
     await no.click(); await off.waitFor()
     check('Not interested folds the card into one line', await card.count() === 0); await shot('2-dismissed', off)
