@@ -42,10 +42,6 @@ const copy = (text) => execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '
 const rest = (ms) => new Promise((r) => setTimeout(r, ms))
 async function until(ms, f) { for (const end = Date.now() + ms; ;) { const v = await f(); if (v || Date.now() > end) return v; await rest(50) } }
 
-const copyAndLeave = (text, pid) => execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit')
-  const pb = $.NSPasteboard.pasteboardWithName($('${BOARD}')); pb.clearContents; pb.setStringForType($('${text}'), $.NSPasteboardTypeString)
-  $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}).activateWithOptions(2); ''`], { timeout: 15000 })
-const toFront = (pid) => execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}).activateWithOptions(2); ''`], { timeout: 15000 })
 // Older revisions name one app per copy (`app`), newer ones every app it may have come from (`from`), likeliest first.
 const listen = async (intervalMs) => {
   const seen = new Map()
@@ -59,7 +55,7 @@ let copies = 0
 ;(async () => {
   let bad = 0, unanswered = 0
   const { seen, watcher } = await listen(400)
-  const SLOW = 2000, slow = await listen(SLOW) // looks rarely, so that there is time to switch in between
+  const SLOW = 4000, slow = await listen(SLOW) // looks rarely, so that there is time to switch in between
   const check = async (label, app) => {
     const inFront = async () => (await front()) === app.pid
     for (let n = 0; n < 3; n++) {
@@ -77,22 +73,27 @@ let copies = 0
     unanswered++
     console.log(`NONE  ${label}: the window did not stay in front, or the copy was not reported`)
   }
-  const checkLeaving = async (label, a, b) => {
+  const checkLeaving = async (label) => {
     for (let n = 0; n < 5; n++) {
-      toFront(a.pid)
-      if (!(await until(8000, async () => (await front()) === a.pid))) continue
-      await rest(SLOW + 200)
-      if ((await front()) !== a.pid) continue
-      const text = `copy ${++copies}`
-      copyAndLeave(text, b.pid)
-      const left = await until(1500, async () => (await front()) === b.pid)
-      if (!left || slow.seen.has(text)) continue // the watcher looked before the switch was over
-      const from = await until(8000, () => slow.seen.get(text))
-      if (!from) continue
-      const ok = from[0]?.pid === a.pid
-      if (!ok) bad++
-      console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}: copied in ${a.pid}, then ${b.pid} came to the front, reported ${from.map((x) => x?.pid ?? 'unknown').join(', ')}`)
-      return
+      // New windows each time: macOS lets a program come forward when it opens, not again later.
+      const a = open(200)
+      let b = null
+      try {
+        if (!(await until(8000, async () => (await front()) === a.pid))) continue
+        await rest(SLOW + 200)
+        if ((await front()) !== a.pid) continue
+        const text = `copy ${++copies}`
+        copy(text)
+        b = open(560)
+        const left = await until(SLOW, async () => (await front()) === b.pid)
+        if (!left || slow.seen.has(text)) continue // the watcher looked before the switch was over
+        const from = await until(8000, () => slow.seen.get(text))
+        if (!from) continue
+        const ok = from[0]?.pid === a.pid
+        if (!ok) bad++
+        console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}: copied in ${a.pid}, then ${b.pid} came to the front, reported ${from.map((x) => x?.pid ?? 'unknown').join(', ')}`)
+        return
+      } finally { if (b) stop(b); stop(a) }
     }
     unanswered++
     console.log(`NONE  ${label}: the windows did not switch in time, or the copy was not reported`)
@@ -104,10 +105,8 @@ let copies = 0
     await check(`${i} in B`, b)
     stop(b)
     await check(`${i} back in A`, a)
-    const c = open(560)
-    await until(8000, async () => (await front()) === c.pid)
-    await checkLeaving(`${i} in A, leaving at once`, a, c)
-    stop(c); stop(a)
+    stop(a)
+    await checkLeaving(`${i} in A, leaving at once`)
     await rest(300)
   }
   const cpu = execFileSync('ps', ['-o', 'time=,rss=', '-p', String(watcher.pid)], { encoding: 'utf8' }).trim().split(/\s+/)

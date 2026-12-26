@@ -15,7 +15,16 @@ const cut = (s, from, to) => { if (s.split(from).length !== 2) throw new Error(`
 const driver = createMacDriver((script, input, ms) => runOsascript(cut(cut(script,
   "if (target.self) return { outcome: 'self', window: target.self }\n  if (!$.AXIsProcessTrusted())", "if (target.self) return { outcome: 'self', window: target.self }\n  if (false)"),
   "postPaste()\n  return { outcome: 'pasted', app: target.name }", "return { outcome: 'pasted', app: target.name }"), input, ms))
-// One floating window stands in for a Forsion Mini; ordinary ones for the apps behind it. Each is its own process.
+// The apps the user was in: real app bundles, because macOS refuses to bring a bare osascript process forward again.
+const APP = (x) => `ObjC.import('AppKit')
+var w
+function run() {
+  w = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(${x}, 200, 320, 200), 1, 2, false)
+  w.makeKeyAndOrderFront(null); $.NSApplication.sharedApplication.activateIgnoringOtherApps(true)
+}`
+const bundle = (name, x) => { const at = path.join(dir, `${name}.app`); execFileSync('/usr/bin/osacompile', ['-l', 'JavaScript', '-s', '-o', at, '-e', APP(x)]); return at }
+const pidOf = (at) => { try { return Number(execFileSync('/usr/bin/pgrep', ['-f', at], { encoding: 'utf8' }).trim().split('\n')[0]) || 0 } catch { return 0 } }
+// One floating window stands in for a Forsion Mini, in its own process.
 const open = (x, level) => spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit')
 function run() {
   const app = $.NSApplication.sharedApplication; app.setActivationPolicy(0)
@@ -25,12 +34,21 @@ function run() {
 // Off the screen, still running: what minimizing its only window leaves of an app.
 const hide = (pid) => execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}).hide; ''`])
 const rest = (ms) => new Promise((r) => setTimeout(r, ms))
-const kids = new Set()
-process.on('exit', () => { for (const c of kids) c.kill() })
+const kids = new Set(), apps = new Set()
+const quit = () => { for (const pid of apps) try { process.kill(pid) } catch { /* gone */ } apps.clear() }
+process.on('exit', () => { for (const c of kids) c.kill(); quit() })
 ;(async () => {
   let bad = 0
   const say = (ok, label, r) => { if (!ok) bad++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}: ${JSON.stringify(r)}`) }
   const front = async () => (await driver.front())?.pid
+  const launch = async (at) => {
+    execFileSync('/usr/bin/open', ['-n', at])
+    for (let n = 0; !pidOf(at) || (await front()) !== pidOf(at); n++) { if (n === 40) throw new Error('an app did not come forward'); await rest(200) }
+    await rest(600) // one poll of the watcher
+    const pid = pidOf(at)
+    apps.add(pid)
+    return pid
+  }
   const start = async (x, level) => {
     // A new one each time: macOS lets a program come forward when it opens, not again later.
     const c = open(x, level)
@@ -39,14 +57,14 @@ process.on('exit', () => { for (const c of kids) c.kill() })
     await rest(600) // one poll of the watcher
     return c.pid
   }
-  const stop = () => { for (const c of kids) if (c !== watcher) { c.kill(); kids.delete(c) } }
-  const fronts = []
+  const stop = () => { for (const c of kids) if (c !== watcher) { c.kill(); kids.delete(c) } quit() }
+  const fronts = [], BEHIND = bundle('Behind', 560), LAST = bundle('Last', 120)
   const watcher = spawn(...macWatchCommand({ since: -1, maxImageBytes: 1e6, maxTextChars: 1e4, intervalMs: 400, pasteboard: `net.forsion.check.paste.${process.pid}` }), { stdio: ['ignore', 'pipe', 'inherit'] })
   kids.add(watcher)
   watcher.stdout.on('data', createFrameReader(1e6, (f) => { if (f.t === 'front') fronts.push(f.pid) }, (why) => { throw new Error(why) }))
   try {
     for (let i = 1; i <= rounds; i++) {
-      const behind = await start(560, 0), app = await start(120, 0), mini = await start(300, 3)
+      const behind = await launch(BEHIND), app = await launch(LAST), mini = await start(300, 3)
       const last = (self) => fronts.filter((pid) => pid !== self).at(-1)
       say(last(mini) === app, `${i} the watcher names the app the user was in`, { app, named: last(mini) })
       const there = await driver.pasteLast(mini, 0, last(mini))
