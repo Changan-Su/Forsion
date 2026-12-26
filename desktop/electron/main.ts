@@ -1526,6 +1526,7 @@ async function migrateCloudTokenToAuthJson(): Promise<void> {
 const backend = new BackendManager()
 let mainWindow: BrowserWindow | null = null
 const startupTiming = createStartupTiming(samples => writePrivateJson(join(app.getPath('userData'), 'startup-timing.json'), samples))
+startupTiming.watchEngine(PRODUCT.agentBackend && !SANDBOX ? backend : null)
 // 插件桌面小窗(2026-11-26,electron/pluginDesktopWindows.ts):第一次用时才建(userData 路径要等启动时改完)
 let pluginDesktop: PluginDesktopWindows | null = null
 function desktopWindows(): PluginDesktopWindows {
@@ -2303,6 +2304,7 @@ function ensureBackend(reason: EngineStopReason, opts?: { defer?: boolean }): Pr
     // 「允许其他设备连接本机」开着时引擎必须常驻:本机 UI 切去别的 Unit(mode≠managed)
     // 也不能停 —— 停了 = 别的设备那头断服(设备通道与局域网面的转发目标就是这个引擎)。
     if (stored.mode !== 'managed' && !stored.unitHostEnabled) {
+      startupTiming.noEngine()
       telemetryStartup.noEngine()
       return
     }
@@ -2325,6 +2327,7 @@ function ensureBackend(reason: EngineStopReason, opts?: { defer?: boolean }): Pr
       defaultWorkspaceDir,
     }, reason)
   }).catch((e) => {
+    startupTiming.noEngine()
     console.error('[tangu-desktop] ensureBackend failed:', e)
   })
   deferredEngineRestart.track(ensureChain) // 这次进行中:期间来的「改设置重启」先等它,已被带上的不再排第二次
@@ -2627,7 +2630,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     show: false,
     webPreferences: satelliteWebPreferences(),
   })
-  startupTiming.mark('windowCreated')
+  startupTiming.watchWindow(mainWindow, () => mainWindow, isTrustedSender)
   watchTabTitleBar(mainWindow)
   attachViewNavigation(mainWindow)
   sinkForHarness(mainWindow)
@@ -2635,7 +2638,6 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
   // An explicit shortcut has a short-lived Windows foreground source. Hand it off once the HWND exists.
   presentEarly?.(created)
   created.once('ready-to-show', () => {
-    startupTiming.mark('firstFrame')
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
@@ -6889,7 +6891,6 @@ app.whenReady().then(async () => {
   })
 
   backend.onStatus((st) => {
-    if (st.state === 'ready') startupTiming.mark('engineReady')
     for (const w of BrowserWindow.getAllWindows()) {
       w.webContents.send('backend:status', st)
     }
@@ -7241,17 +7242,11 @@ app.whenReady().then(async () => {
     if (mainPanelReady && mainWindow) mainWindow.webContents.send('window:chatHandoff', draft)
     else pendingChatHandoffs.push(draft)
   })
-  ipcMain.on('window:startupStage', (e, stage: unknown) => {
-    if (!mainPanelReady || !isTrustedSender(e) || e.sender !== mainWindow?.webContents) return
-    if (stage === 'clickable' || stage === 'inputReady') startupTiming.mark(stage)
-  })
   ipcMain.on('window:mainPanelReady', (e) => {
     if (!isTrustedSender(e) || e.sender !== mainWindow?.webContents) return
     mainPanelReady = true
     for (const draft of pendingChatHandoffs.splice(0)) e.sender.send('window:chatHandoff', draft)
     if (pendingMainPanelTarget) { e.sender.send('window:mainPanelTarget', pendingMainPanelTarget); pendingMainPanelTarget = null }
-    const win = mainWindow
-    if (win) startupTiming.panelReady(win, () => win === mainWindow && mainPanelReady)
   })
   ipcMain.on('window:mainAction', (e, rawAction: unknown, rawPayload: unknown) => {
     const req = isTrustedSender(e) ? normalizeMainAction(rawAction, rawPayload) : undefined

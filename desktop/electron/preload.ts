@@ -52,10 +52,17 @@ ipcRenderer.on('appearance:changed', (_event, value: StartupAppearance) => {
   for (const listener of appearanceListeners) listener(value)
 })
 
-ipcRenderer.once('window:observeStartup', () => {
-  observeStartupUi(stage => {
-    try { ipcRenderer.send('window:startupStage', stage) } catch { /* 重载期间允许丢失本次采样 */ }
-  })
+document.addEventListener('forsion:single-column-ready', () => {
+  try { ipcRenderer.send('window:singleColumnReady') } catch { /* 页面可能已退出 */ }
+}, { once: true })
+let stopStartupUi: (() => void) | undefined
+ipcRenderer.on('window:observeStartup', (_event, request: number | null) => {
+  stopStartupUi?.()
+  const report = (stage: string) => {
+    if (stage === 'inputReady') stopStartupUi = undefined
+    try { ipcRenderer.send('window:startupStage', stage, request) } catch { /* 重载期间允许丢失本次采样 */ }
+  }
+  stopStartupUi = request === null ? undefined : observeStartupUi(report, blocked => report(blocked ? 'inputBlocked' : 'inputPending'))
 })
 
 const openVoiceInput: OpenVoiceInput = (modelId, listener) => {
