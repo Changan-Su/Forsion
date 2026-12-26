@@ -62,8 +62,9 @@ import { configVisible } from '../services/museConfigProposal.js';
 import { clearMuseCache } from '../services/museCacheKeepalive.js';
 import { automationSenderError } from '../services/automationMessage.js';
 import { Router } from 'express';
+import { L } from '../tui/i18n.js';
 import { v4 as uuidv4 } from 'uuid';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import { isHistorianBusy } from '../services/localHistorian.js';
@@ -868,13 +869,17 @@ router.post('/agent/special/automation/triggers/:id/fire', authMiddleware, async
  */
 router.post('/agent/special/automation/kick', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  // 电脑历史每次切 App 都来一下(主进程节流 5s):没有电脑类规则的用户不该为此跑整个 tick。
-  if (req.body?.scope === 'computer') {
-    const list = await loadTriggers().catch(() => []);
-    if (!list.some((t) => t.enabled && getTriggerSource(t.cond?.type)?.eventSource === 'computer')) { res.json({ ok: true, skipped: true }); return; }
+  try {
+    // 电脑历史每次切 App 都来一下(主进程节流 5s):没有电脑类规则的用户不该为此跑整个 tick。
+    if (req.body?.scope === 'computer') {
+      const list = await loadTriggers().catch(() => []);
+      if (!list.some((t) => t.enabled && getTriggerSource(t.cond?.type)?.eventSource === 'computer')) { res.json({ ok: true, skipped: true }); return; }
+    }
+    kickMuse();
+    res.json({ ok: true });
+  } catch (e) {
+    sendInternalError(res, e, L('无法启动自动化检查', 'Failed to start automation check'));
   }
-  kickMuse();
-  res.json({ ok: true });
 });
 
 router.post('/agent/special/automation/plugin-triggers', authMiddleware, (req: AuthRequest, res) => {
@@ -1084,14 +1089,18 @@ router.post('/agent/special/automation/plugin-templates/resume', authMiddleware,
 // 触发源目录(自动化画布的类型菜单直接从这里出)。电脑那组:本平台没有电脑历史 = 不给(Linux);关着 = 给但 available:false,界面灰掉。
 router.get('/agent/special/automation/sources', authMiddleware, async (_req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  const supported = process.platform === 'darwin' || process.platform === 'win32';
-  const sources = listTriggerSources()
-    .filter((s) => supported || !s.requires?.includes('computer_history'))
-    .map((s) => {
-      const reason = triggerUnmet({ cond: { type: s.id } as MuseTrigger['cond'] });
-      return { id: s.id, group: s.group, name: s.name, params: s.params, requires: s.requires ?? [], eventSource: s.eventSource, defaultCooldownHours: s.defaultCooldownHours, timed: !!s.timed, available: !reason, ...(reason ? { reason } : {}) };
-    });
-  res.json({ sources });
+  try {
+    const supported = process.platform === 'darwin' || process.platform === 'win32';
+    const sources = listTriggerSources()
+      .filter((s) => supported || !s.requires?.includes('computer_history'))
+      .map((s) => {
+        const reason = triggerUnmet({ cond: { type: s.id } as MuseTrigger['cond'] });
+        return { id: s.id, group: s.group, name: s.name, params: s.params, requires: s.requires ?? [], eventSource: s.eventSource, defaultCooldownHours: s.defaultCooldownHours, timed: !!s.timed, available: !reason, ...(reason ? { reason } : {}) };
+      });
+    res.json({ sources });
+  } catch (e) {
+    sendInternalError(res, e, L('无法读取触发源列表', 'Failed to list trigger sources'));
+  }
 });
 
 // 动作目录:tool_call 步骤选择器的数据源(白名单内置 + automationSafe 插件工具;参数 JSON schema 供表单生成)。
@@ -1202,10 +1211,19 @@ router.delete('/agent/special/schedule/:slug/entries/:id', authMiddleware, async
 // 反馈行(任务卡「在此/新会话/交给 Muse/忽略」等用户动作):与 TODO 处理同一条 [feedback] 通道,下周期 read_log 即见。
 router.post('/agent/special/muse/feedback', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  const text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  let text: string | undefined;
+  try {
+    text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  } catch {
+    text = undefined;
+  }
   if (!text) return res.status(400).json({ detail: 'text required' });
-  await appendMuseFeedback(req.user!.userId, `[feedback] ${text}`);
-  res.json({ ok: true });
+  try {
+    await appendMuseFeedback(req.user!.userId, `[feedback] ${text}`);
+    res.json({ ok: true });
+  } catch (e) {
+    sendInternalError(res, e, L('无法保存反馈', 'Failed to save feedback'));
+  }
 });
 
 // ── 新对话页的开场建议(muse_starters;方案 docs/ToBeImproved/Muse预制提示词方案_2026-10-25) ──

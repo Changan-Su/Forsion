@@ -7,7 +7,8 @@
  *   POST /agent/log { text }          → { date, time }
  */
 import { Router } from 'express';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { L } from '../tui/i18n.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { syncNow, getSyncStatus } from '../services/memorySyncService.js';
 import { runWithAgentSlug } from '../seams/runContext.js';
@@ -74,7 +75,12 @@ router.get('/agent/sync/content-owner/state',authMiddleware,async(req:AuthReques
  *  每次都写(已经是 content 也写,revision +1);回包丢了宿主就抛,重试回同一批。 */
 router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,res)=>{
   const identity=contentOwnerIdentity(req,res);if(!identity)return;
-  const asked=Number(req.body?.waitMs);
+  let asked: number;
+  try {
+    asked = Number(req.body?.waitMs);
+  } catch {
+    return void res.status(400).json({ detail: L('waitMs 必须是毫秒数', 'Specify waitMs in milliseconds') });
+  }
   const waitMs=Number.isFinite(asked)?Math.min(Math.max(asked,0),120_000):30_000;
   // Cutover §C5: with txId the handover is durable and idempotent (services/humanHandover.ts); without it, unchanged below.
   if(req.body?.txId!==undefined){
@@ -87,7 +93,13 @@ router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,re
   }
   try{await markHumanLibrary();setContentSyncOwnership(identity.scope,{human:true},{abort:false});}
   catch(e){return void res.status(500).json({detail:'Content sync ownership failed'});}
-  const {drained,uncertain}=await drainHumanSync(identity.scope,waitMs);
+  let drain;
+  try {
+    drain = await drainHumanSync(identity.scope, waitMs);
+  } catch (e) {
+    return sendInternalError(res, e, L('内容同步交接失败', 'Content sync handover failed'), { fixedDetail: true });
+  }
+  const { drained, uncertain } = drain;
   let owns;
   try{owns=contentSyncOwnership(identity.scope);}catch(e){return void res.status(500).json({detail:'Content sync ownership unreadable'});}
   res.json({ok:true,...owns,drained,uncertain});
@@ -213,8 +225,12 @@ router.get('/agent/sync/status', authMiddleware, (req: AuthRequest, res) => {
 // sealed = Agents 同步先封着(AGENT_SYNC_SEALED):enabled 照实返回存着的值(human/ 的同意靠它),界面据 sealed 锁住开关。
 router.get('/agent/sync/default', authMiddleware, async (req: AuthRequest, res) => {
   if (!deps().profile.capabilities.hostExec) return void res.json({ enabled: null, agents: 0, available: false, sealed: AGENT_SYNC_SEALED });
-  const scope = agentSyncScope(deps().brain.agentFiles, req.user!.userId);
-  res.json({ enabled: agentSyncDefault(scope), agents: (await listAgents().catch(() => [])).length, available: !!scope, sealed: AGENT_SYNC_SEALED });
+  try {
+    const scope = agentSyncScope(deps().brain.agentFiles, req.user!.userId);
+    res.json({ enabled: agentSyncDefault(scope), agents: (await listAgents().catch(() => [])).length, available: !!scope, sealed: AGENT_SYNC_SEALED });
+  } catch (e) {
+    sendInternalError(res, e, L('无法读取内容同步设置', 'Content sync settings unreadable'), { fixedDetail: true });
+  }
 });
 router.put('/agent/sync/default', authMiddleware, (req: AuthRequest, res) => {
   if (!deps().profile.capabilities.hostExec) return void res.status(404).json({ detail: 'Agent sync is only available on desktop.' });
