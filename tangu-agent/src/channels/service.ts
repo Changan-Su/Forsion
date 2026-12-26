@@ -302,11 +302,11 @@ export function inquiryAnswerFor(answers: string[], text: string): string {
 export const REMOTE_LOCKED_CHANNEL_REPLY = '这台电脑已锁定远程访问，请在电脑上解锁后再试。\nRemote access to this computer is locked. Unlock it on the computer and try again.';
 const lockedNow = (): boolean => { try { return remoteLocked(); } catch { return true; } };
 
-const LOCAL_ONLY_EN = 'This touches protected configuration and can only be approved on the computer running it. Once you approve it there, the result will be sent here.';
+const LOCAL_ONLY_EN = 'This can only be approved on the computer running it. Once you approve it there, the result will be sent here.';
 function localOnlyPrompt(preview: string): string {
-  return `⚠️ 这个操作涉及受保护的配置,只能在电脑上批准:\n${preview}\n\n在电脑上批准后,结果会发到这里;回复「拒绝」取消,或「停止」结束任务。\n\n${LOCAL_ONLY_EN} Reply "reject" to cancel or "stop" to end the task.`;
+  return `⚠️ 这个操作只能在电脑上批准:\n${preview}\n\n在电脑上批准后,结果会发到这里;回复「拒绝」取消,或「停止」结束任务。\n\n${LOCAL_ONLY_EN} Reply "reject" to cancel or "stop" to end the task.`;
 }
-const LOCAL_ONLY_REFUSAL = `此操作涉及受保护的配置,只能在电脑上批准;在电脑上批准后,结果会发到这里。回复「拒绝」可取消。\n${LOCAL_ONLY_EN} Reply "reject" to cancel.`;
+const LOCAL_ONLY_REFUSAL = `此操作只能在电脑上批准;在电脑上批准后,结果会发到这里。回复「拒绝」可取消。\n${LOCAL_ONLY_EN} Reply "reject" to cancel.`;
 
 export class ChannelService {
   readonly kind: ChannelKind;

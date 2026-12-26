@@ -293,6 +293,8 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'POST', path: '/agent/sessions/:id/read', access: 'allow', src: 'routes/sessions.ts', why: 'mark a session read (only moves last_read_at)' },
   { method: 'GET', path: '/agent/sessions/:id/status', access: 'allow', src: 'routes/sessions.ts', why: 'live run status (context / tokens / steps)' },
   { method: 'POST', path: '/agent/sessions/:id/suggest', access: 'allow', src: 'routes/sessions.ts', why: 'next-message suggestion for the input box (reads a one-shot in-memory snapshot of the run that just ended; writes nothing)' },
+  { method: 'GET', path: '/agent/sessions/:id/table-changes', access: 'deny-remote', src: 'routes/sessions.ts', why: 'whether table changes can be undone; the undo journal belongs to this machine' },
+  { method: 'POST', path: '/agent/sessions/:id/table-changes/undo', access: 'deny-remote', src: 'routes/sessions.ts', why: 'writes user tables back from this machine\'s undo journal' },
   { method: 'POST', path: '/agent/sessions/:id/team-members/:slug', access: 'allow', src: 'routes/sessions.ts', why: 'open a team member child session (taint propagates, C5)' },
   { method: 'GET', path: '/agent/sessions/:id/timeline', access: 'allow', src: 'routes/sessions.ts', why: 'session timeline' },
   { method: 'GET', path: '/agent/sessions/:id/usage', access: 'allow', src: 'routes/sessions.ts', why: 'session usage' },

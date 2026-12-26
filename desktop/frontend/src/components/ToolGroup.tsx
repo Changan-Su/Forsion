@@ -262,6 +262,8 @@ function streamedPatch(raw: string): string {
   const text = ['patch', 'input', 'diff'].map((k) => extractStreamingString(head, k)).find(Boolean)?.value ?? head
   return text.slice(0, text.lastIndexOf('\n') + 1)
 }
+const TABLE_VERB: Record<string, string> = { amadeus_add_rows: 'tool.verb.addedRows', amadeus_edit_rows: 'tool.verb.editedRows', amadeus_delete_rows: 'tool.verb.deletedRows' }
+const tableName = (v: unknown): string => baseName(typeof v === 'string' ? v : '').replace(/\.db$/i, '')
 const oneLine = (v: unknown): string | undefined => (typeof v === 'string' ? v.trim().split('\n')[0].replace(/[\s.。…]+$/, '') : '') || undefined
 
 /** 把一次工具调用描述成「动作 + 目标(+增/-删)」,供分组摘要与逐行展示。
@@ -336,6 +338,13 @@ export function describeTool(ev: ToolEvent, pluginName?: (tool: string) => strin
       return { kind: 'run', verbKey: 'tool.verb.gitPull', target: '', isFile: false }
     case 'git_publish':
       return { kind: 'run', verbKey: 'tool.verb.gitPublish', target: typeof a.name === 'string' ? a.name : '', isFile: false }
+    // 多维表(引擎 tools/builtin/tables.ts)
+    case 'amadeus_list_tables':
+      return { kind: 'search', verbKey: 'tool.verb.listedTables', target: String(a.query ?? ''), isFile: false }
+    case 'amadeus_query_table':
+      return { kind: 'search', verbKey: 'tool.verb.queriedTable', target: tableName(a.table), isFile: false }
+    case 'amadeus_add_rows': case 'amadeus_edit_rows': case 'amadeus_delete_rows':
+      return { kind: 'other', verbKey: TABLE_VERB[ev.name], target: tableName(a.table), isFile: false }
     case COMPUTER_HISTORY_TOOL:
       return { kind: 'read', verbKey: 'tool.verb.readComputerHistory', target: String(a.query ?? a.app ?? ''), isFile: false }
     default: {

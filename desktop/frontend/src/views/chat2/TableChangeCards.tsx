@@ -1,0 +1,126 @@
+/**
+ * The change card under a reply that wrote to a table: what was added, edited or deleted, one card per table per message
+ * (tableCardPlan). It is a record of that moment and does not follow the table. "Undo" shows only when the engine this
+ * session runs on still has the undo record; it puts back cell by cell and leaves alone what was changed since.
+ */
+import { useEffect, useState } from 'react'
+import { Table2, Undo2 } from 'lucide-react'
+import type { TableUndoResult } from '../../../../../tangu-agent/src/contracts/tableChange'
+import { TableRowsView } from './TableRowsView'
+import { cleanTableText } from '../../approvalReason'
+import { registerMessages, useI18n } from '../../i18n'
+import * as api from '../../services/backendService'
+import { refForSession, targetForSession } from '../../services/engine/targets'
+import { capsForRef } from '../../services/engine/targetCaps'
+import type { TableCardSpec } from './tableCardPlan'
+import '../../components/PluginToolCard.css'
+import './TableChangeCards.css'
+
+registerMessages({
+  'tablecard.added': { zh: '加了 {n} 行', en: 'added {n} rows' },
+  'tablecard.addedOne': { zh: '加了 1 行', en: 'added 1 row' },
+  'tablecard.edited': { zh: '改了 {n} 行', en: 'changed {n} rows' },
+  'tablecard.editedOne': { zh: '改了 1 行', en: 'changed 1 row' },
+  'tablecard.deleted': { zh: '删了 {n} 行', en: 'deleted {n} rows' },
+  'tablecard.deletedOne': { zh: '删了 1 行', en: 'deleted 1 row' },
+  'tablecard.same': { zh: '没有留下改动', en: 'nothing left changed' },
+  'tablecard.sep': { zh: '，', en: ', ' },
+  'tablecard.open': { zh: '打开原表', en: 'Open table' },
+  'tablecard.undo': { zh: '撤销', en: 'Undo' },
+  'tablecard.undoing': { zh: '正在撤销…', en: 'Undoing…' },
+  'tablecard.undone': { zh: '已撤销', en: 'Undone' },
+  'tablecard.undone.removed': { zh: '移除了 {n} 行新加的', en: 'removed {n} added rows' },
+  'tablecard.undone.removedOne': { zh: '移除了 1 行新加的', en: 'removed 1 added row' },
+  'tablecard.undone.restored': { zh: '还原了 {n} 处', en: 'restored {n} cells' },
+  'tablecard.undone.restoredOne': { zh: '还原了 1 处', en: 'restored 1 cell' },
+  'tablecard.undone.reinserted': { zh: '放回了 {n} 行', en: 'put back {n} rows' },
+  'tablecard.undone.reinsertedOne': { zh: '放回了 1 行', en: 'put back 1 row' },
+  'tablecard.undone.kept': { zh: '{n} 处之后又改过，保留未动', en: 'left {n} that changed since' },
+  'tablecard.undone.none': { zh: '没有可撤销的：这些内容之后都改过了', en: 'Nothing to undo: all of it has changed since' },
+  'tablecard.undone.already': { zh: '表里已经是改动之前的样子', en: 'The table was already as before' },
+  'tablecard.failed': { zh: '没能撤销，稍后再试', en: 'Could not undo. Try again later' },
+  'tablecard.failed.table_gone': { zh: '没有撤销：这张表不在了', en: 'Not undone: the table is gone' },
+  'tablecard.failed.table_replaced': { zh: '没有撤销：这个位置现在是另一张表', en: 'Not undone: another table is in its place now' },
+  'tablecard.failed.unavailable': { zh: '没有撤销：现在连不上在线智库', en: 'Not undone: the online library cannot be reached right now' },
+  'tablecard.failed.not_found': { zh: '没有撤销：找不到这次改动的记录', en: 'Not undone: the record of this change was not found' },
+})
+
+type T = (key: string, vars?: Record<string, string | number>) => string
+const counted = (t: T, key: string, n: number): string => (n === 0 ? '' : n === 1 ? t(`${key}One`) : t(key, { n }))
+const join = (t: T, parts: string[]): string => parts.filter(Boolean).join(t('tablecard.sep'))
+
+/** `账单 · 加了 2 行，改了 1 行`. */
+export function tableCardTitle(spec: Pick<TableCardSpec, 'name' | 'counts'>, t: T): string {
+  const { added, edited, deleted } = spec.counts
+  const what = join(t, [counted(t, 'tablecard.added', added), counted(t, 'tablecard.edited', edited), counted(t, 'tablecard.deleted', deleted)])
+  return `${cleanTableText(spec.name)} · ${what || t('tablecard.same')}`
+}
+
+export function tableUndoNote(r: TableUndoResult, t: T): string {
+  const done = [counted(t, 'tablecard.undone.removed', r.removed), counted(t, 'tablecard.undone.restored', r.restored), counted(t, 'tablecard.undone.reinserted', r.reinserted)]
+  if (!done.some(Boolean)) return t(r.kept ? 'tablecard.undone.none' : 'tablecard.undone.already')
+  const text = join(t, [...done, r.kept ? t('tablecard.undone.kept', { n: r.kept }) : ''])
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+type Host = typeof import('../../amadeus/chatCardHost')
+
+/** The table can be opened here: the vault or library it is in is the one open now. */
+function useOpen(sessionId: string | undefined, spec: TableCardSpec): (() => void) | undefined {
+  const [host, setHost] = useState<Host | null>(null)
+  const [ok, setOk] = useState(false)
+  useEffect(() => {
+    let live = true
+    import('../../amadeus/chatCardHost').then((h) => { if (live) setHost(h) }, () => {})
+    return () => { live = false }
+  }, [])
+  useEffect(() => {
+    if (!host) return
+    const check = (): void => setOk(host.tableOpenable(sessionId, spec.vault))
+    check()
+    return host.watchNoteOpenable(check)
+  }, [host, sessionId, spec.vault])
+  return host && ok ? () => host.openTable(spec.db) : undefined
+}
+
+export function TableChangeCard({ spec, sessionId }: { spec: TableCardSpec; sessionId?: string }) {
+  const { t } = useI18n()
+  const open = useOpen(sessionId, spec)
+  const [status, setStatus] = useState<{ for: string; known: boolean; undone?: TableUndoResult } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const idKey = spec.ids.join(',')
+  // The undo record is on the machine that made the change; a remote page may not write to its tables.
+  const here = !!sessionId && !capsForRef(refForSession(sessionId)).remoteApprover
+  useEffect(() => {
+    if (!here || !sessionId) return
+    let live = true
+    api.tableChangesStatus(targetForSession(sessionId), sessionId, idKey.split(',')).then((s) => { if (live) setStatus({ for: idKey, ...s }) }, () => {})
+    return () => { live = false }
+  }, [here, sessionId, idKey])
+  const now = status?.for === idKey ? status : null
+  const undone = now?.undone
+  const undo = (): void => {
+    if (!sessionId || busy) return
+    setBusy(true); setError('')
+    api.undoTableChanges(targetForSession(sessionId), sessionId, spec.ids)
+      .then((r) => { if (r.ok) setStatus({ for: idKey, known: true, undone: r.result }); else setError(t(`tablecard.failed.${r.reason}`)) }, () => setError(t('tablecard.failed')))
+      .finally(() => setBusy(false))
+  }
+  const openButton = open && <button type="button" className="tcc-btn" data-table-open="" onClick={open}>{t('tablecard.open')}</button>
+  const empty = !spec.added.length && !spec.edited.length && !spec.deleted.length
+  return (
+    <div className="sketch-card plugin-tool-card tcc" data-table-card={spec.db} data-undone={undone ? '' : undefined}>
+      <div className="tcc-head">
+        <Table2 size={14} className="tcc-ic" aria-hidden="true" />
+        <span className="tcc-title">{tableCardTitle(spec, t)}</span>
+        {undone ? <span className="tcc-state">{t('tablecard.undone')}</span>
+          : now?.known ? <button type="button" className="tcc-btn" data-table-undo="" disabled={busy} onClick={undo}><Undo2 size={13} aria-hidden="true" />{t(busy ? 'tablecard.undoing' : 'tablecard.undo')}</button>
+          : null}
+      </div>
+      {undone || empty ? <div className="tcc-note tcc-line"><span>{undone ? tableUndoNote(undone, t) : ''}</span>{openButton}</div>
+        : <TableRowsView rows={spec} first={5} mode="record" foot={openButton} />}
+      {error && !undone && <div className="tcc-note" role="status">{error}</div>}
+    </div>
+  )
+}

@@ -11,6 +11,7 @@ import { parsePatch, applyHunksToContent } from '../applyPatch.js';
 import { resolvePath, withWriteLock } from '../hostExec.js';
 import { forgetRead, noteAgentWrite } from '../readState.js';
 import { checkWritePath } from '../fsPolicy.js';
+import { tableFileRefusal } from '../tableFileGuard.js';
 import { getSessionDir, markSessionDirty } from '../../sandbox/sessionSandbox.js';
 import { readFileRawLocal, writeFileLocal, writeFile, readWorkspaceFileRaw, scopeOf } from '../fileWorkspace.js';
 import type { ToolContext } from '../toolTypes.js';
@@ -140,6 +141,8 @@ export const applyPatchProvider: ToolProvider = {
           for (const p of [...writes.keys(), ...deletes]) {
             const guard = checkWritePath(ctx, resolvePath(ctx, p));
             if (guard.hardDeny) return `Error: ${guard.reason}`;
+            const table = tableFileRefusal(ctx, resolvePath(ctx, p));
+            if (table) return `Error: ${table}`;
           }
         }
 
