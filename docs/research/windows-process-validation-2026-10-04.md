@@ -1,3 +1,8 @@
+---
+title: Windows 进程执行修复与验证
+description: 记录 Windows 控制台弹窗、进程清理、桌面启动和开发环境问题的修复与验证。
+---
+
 # Windows 进程执行修复与验证（2026-10-04）
 
 对应 [Issue #3](https://github.com/Changan-Su/Forsion/issues/3)。接入 `fix/win-console-popup` 分支的修复和控制台探针，并补齐 Windows 进程清理、桌面启动及开发环境问题。

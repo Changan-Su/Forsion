@@ -1,6 +1,5 @@
 /** 手机主页「继续」的取数(homeContinue.tsx):对话和笔记混排、按时间新的在前,最多三项。 */
 import { describe, expect, it } from 'vitest'
-import { trayStop } from './phoneHomeTray'
 import { continueRows } from './homeContinue'
 
 const iso = (ms: number): string => new Date(ms).toISOString()
@@ -44,17 +43,7 @@ describe('home Continue rows', () => {
   })
 })
 
-describe('phone tray stops', () => {
-  it('distinguishes a short swipe, a cross-tray swipe and reversing before release', () => {
-    expect(trayStop('mid', 68, 358, 290)).toBe('high')
-    expect(trayStop('mid', -60, 230, 290)).toBe('closed')
-    expect(trayStop('mid', 6, 296, 290)).toBe('mid')
-    expect(trayStop('high', -62, 610, 290)).toBe('mid')
-    expect(trayStop('high', -500, 172, 290)).toBe('closed')
-    expect(trayStop('closed', 100, 210, 290)).toBe('mid')
-    expect(trayStop('closed', 300, 410, 290)).toBe('high')
-  })
-
+describe('beyond the first three', () => {
   it('expands past the first three, keeping the same filtering, order and identities', () => {
     const src = { ...base, sessions: [session('a', 1), session('b', 30), session('c', 50), session('old', 12, { archived: true })],
       recents: [], prefsRecents: ['plan.md', 'plan.md', 'gone.md', 'old.md'] }

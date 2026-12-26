@@ -81,12 +81,6 @@ async function main() {
       }
       return
     }
-    const bg = await point('.hp-root')
-    await drag(bg, 3, 1, false)
-    await drag(bg, 42, 18, true)
-    await page.mouse.click(bg.x, bg.y, { button: 'right' })
-    await page.locator('.ctx-menu:visible').first().waitFor({ timeout: 2500 })
-    await page.keyboard.press('Escape')
     await space('tangu')
     await drag(await point('.t2s-scroll'), 30, 20, true)
     await drag(await point('.t2-stream, .t2-stream-inner'), -32, -17, true)

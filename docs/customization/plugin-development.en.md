@@ -2015,7 +2015,7 @@ ctx.summary?.registerCard({ id, title: { zh, en }, defaultCollapsed, mount(el, h
 
 ## Home widgets (since 2026-11-07)
 
-Home has widgets in its left and right columns and in the row under the chat box. A plugin can add its own cards: the plugin declares the card in its manifest and supplies the data, and the host draws it in the same style as the built-in Inbox and Recent notes cards. People add cards from Home → right-click → Edit Home → Add, where plugin cards sit in the Plugins group. When a plugin is turned off, its card shows a placeholder; when it is uninstalled, the card is not drawn (the placement is kept and comes back if the plugin does).
+Home is a dashboard that holds widgets. A plugin can add its own cards: the plugin declares the card in its manifest and supplies the data, and the host draws it in the same style as the built-in Inbox and Recent notes cards. People add cards from Home → Edit layout → Add widget, where plugin cards sit in the Content group. When a plugin is turned off, its card shows a placeholder; when it is uninstalled, the card is not drawn (the placement is kept and comes back if the plugin does).
 
 This version supports **list cards** only: each row has a time or a checkbox on the left, a title, and a short note on the right, rows can be grouped (for example "Tomorrow"), and there can be a footer line. Cards are read-only. Clicking the header or a row opens the Space you declare; the first version cannot check items off or write back.
 
@@ -2052,14 +2052,14 @@ ctx.widgets?.invalidate('today') // data changed: ask the host to fetch again
 
 ### Small, medium and large, and on dashboards (since 2026-12-19)
 
-Cards can also go on dashboards, including a dashboard used as Home: edit the dashboard → Add widget, in the Content group. On a dashboard the card asks for one of three sizes: `sm` is small, `md` / `wide` is medium, and `lg` / `full` is large. The classic Home has no sizes in this version: it asks for medium and draws the whole list.
+Cards can also go on dashboards, including a dashboard used as Home: edit the dashboard → Add widget, in the Content group. On a dashboard the card asks for one of three sizes: `sm` is small, `md` / `wide` is medium, and `lg` / `full` is large. A Home drawn by a plugin has no sizes: it asks for medium and draws the whole list.
 
 The first argument of the `provide` callback is `{ size, surface }`. `size` is `'s'`, `'m'` or `'l'`; `surface` is `'home'` or `'dashboard'`. When the same card is in two places or at two sizes, the host calls once for each and keeps each result separately. Older hosts pass `{}`: treat that as medium.
 
 ```js
 ctx.widgets?.provide('today', async ({ size = 'm', surface } = {}, { signal }) => {
   const events = await readToday(signal)
-  // The classic Home (surface 'home', or none on older hosts) draws the whole list: shape rows by size only on dashboards
+  // A Home drawn by a plugin (surface 'home', or none on older hosts) draws the whole list: shape rows by size only on dashboards
   if (surface !== 'dashboard') return { rows: events }
   if (size === 's') return { rows: events.slice(0, 1), footer: `${Math.max(0, events.length - 1)} more` }
   return { rows: events.slice(0, size === 'l' ? 12 : 4) }

@@ -239,7 +239,7 @@ async function main() {
      *  要看输入框顶上的提示条 → 点主页上的 Tangu 进对话视图。已经在对话视图里就不动。 */
     const openTanguChat = async () => {
       if (await page.$('.t2-target-health')) return
-      const tile = page.locator('.hp-tile', { hasText: 'Tangu' }).first()
+      const tile = page.locator('.bmc-dock [data-space="tangu"]').first()
       if (await tile.count()) await tile.click().catch(() => {})
       await page.waitForSelector('.t2-target-health', { timeout: 10_000 }).catch(() => {})
     }

@@ -305,9 +305,7 @@
     "items": [
       ".hp-drag-overlay | accent-raw: border-color: var(--accent)",
       ".hp-folder[data-over] .hp-tile-icon | hand-mix: background: color-mix(in srgb, var(--accent) 16%, var(--overlay-light))",
-      ".hp-pinned-zone[data-over='true'] | hand-mix: box-shadow: color-mix(in srgb, var(--accent-ink) 12%, transparent)",
       ".hp-root | hand-mix: --hp-glass-sheen: color-mix(in srgb, var(--accent-ink) 4%, transparent)",
-      ".hp-theme-presets button.on | hand-mix: border-color: color-mix(in srgb, var(--accent-ink) 72%, var(--border))",
       ".hp-tile[data-over] | accent-raw: border-color: var(--accent)",
       ".hp-tile[data-over] | accent-raw: box-shadow: 0 0 0 0.5px var(--accent)",
       ".hpw-moon | hand-mix: background: color-mix(in srgb, var(--accent-ink) var(--hpw-halo), transparent)",

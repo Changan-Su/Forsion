@@ -1,6 +1,6 @@
 // 「放到主页」写进用户实际看到的那份主页(落点见 views/homeDestination 的 homePlaceOf):
 // 智库仪表盘走 widgetPlaces 的 CAS;引擎对象库里人的主页走 home-dashboards 的版本号(409 = 别处改过 → 重读重放)。
-// 两条路都:读不到 = 不知道,拒绝写,绝不当空板新建或覆盖。内置主页(layout)仍写本机 homeLayout,不经这里。
+// 两条路都:读不到 = 不知道,拒绝写,绝不当空板新建或覆盖。主页插件的摆放(layout)写本机 homeWidgets,不经这里。
 import { useEffect, useSyncExternalStore } from 'react'
 import { addWidgetToBoard, readBoardWidgets, removeWidgetFromBoard } from '@amadeus-shared/widgetBoard'
 import { amadeus } from '../amadeus/api'
