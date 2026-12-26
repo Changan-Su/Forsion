@@ -23,7 +23,8 @@ function withLinearLookups<T>(run: () => T): T {
   const resolve = (name: string, pages: readonly string[], source?: string) =>
     resolvePageName(name, pages as string[], source)
   const page = vi.spyOn(pageLookup, 'resolveSnapshotPage').mockImplementation(resolve)
-  const href = vi.spyOn(noteHref, 'noteLinkTarget').mockImplementation((raw, source, pages = []) => {
+  const href = vi.spyOn(noteHref, 'noteLinkTarget').mockImplementation((raw, source, input = []) => {
+    const pages = Array.isArray(input) ? input : input.snapshot
     let path = raw.trim().replace(/[?#].*$/, '')
     try { path = decodeURIComponent(path) } catch { /* Keep the literal path. */ }
     path = path.replace(/\\/g, '/')
@@ -117,6 +118,25 @@ it('matches the linear rewrite when generated moves change the order of same-nam
     const expected = withLinearLookups(rewrite)
     expect(rewrite()).toEqual(expected)
   }), { seed: 4171, numRuns: 32 })
+})
+
+it('resolves an implicit Markdown path against the current contents of a mutable page list', () => {
+  const pages = ['Work/Host.md', 'Sub/Item.md']
+  const target = () => noteHref.noteLinkTarget('Sub/Item.md', 'Work/Host.md', pages)
+  expect(target()).toBe('Sub/Item.md')
+  pages.push('Work/Sub/Item.md')
+  expect(target()).toBe('Work/Sub/Item.md')
+  pages[2] = 'Work/Sub/Item .md'
+  expect(target()).toBe('Sub/Item.md')
+  expect(noteHref.noteLinkTarget('Sub/Item%20.md', 'Work/Host.md', pages)).toBe('Work/Sub/Item .md')
+})
+
+it('rechecks root Markdown paths when same-name pages change order in place', () => {
+  const pages = ['Item.md', 'Notes/Item.md', 'Work/Host.md']
+  const target = () => noteHref.noteLinkTarget('/Item.md', 'Work/Host.md', pages)
+  expect(target()).toBe('Item.md')
+  pages.reverse()
+  expect(target()).toBe('/Item.md')
 })
 
 it('keeps lookup counts fixed and never rescans a warmed page snapshot as the vault grows', () => {

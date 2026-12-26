@@ -19,7 +19,7 @@ export function rewriteMarkdownNoteLinks(source: string, src: string, dst: strin
   if (!source.includes('](') && !source.includes(']:')) return source
   const edits: { start: number; end: number; value: string }[] = []
   const resolve = (href: string, host: string, pages: readonly string[]) =>
-    resolveSnapshotPage(noteLinkTarget(href, host, pages), pages, host)
+    resolveSnapshotPage(noteLinkTarget(href, host, { snapshot: pages }), pages, host)
   const visit = (node: Root | RootContent): void => {
     if (node.type !== 'link' && node.type !== 'definition') {
       if ('children' in node) for (const child of node.children) visit(child)

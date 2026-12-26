@@ -1,3 +1,4 @@
+import { resolvePageName } from './links'
 import { resolveSnapshotPage } from './pageLookup'
 
 /** 允许出现在 `<a href>` 里的 scheme(小写)。其余带 scheme 的一律拒绝。
@@ -66,11 +67,14 @@ const relativePaths = new WeakMap<readonly string[], Set<string>>()
  * 库内笔记链接 → openWikiLink 吃的目标(L-07)。解码 `%20`、去掉 `#` / `?` 尾巴;
  * `./` `../` 按源笔记所在目录解析(标准 md 相对链接语义);带 `/` 但不带 `./` 的先按源目录找,找不到当库根路径;
  * 裸名原样(openWikiLink 先找同目录、再 .fd 子笔记、再全库,与 `[[ ]]` 同口径)。
+ * 直接传入的页面数组可能原地更新。只有内容和顺序都固定的页面表才能用 snapshot 复用索引。
  */
-export function noteLinkTarget(raw: string, sourcePath?: string | null, pages: readonly string[] = []): string {
+export function noteLinkTarget(raw: string, sourcePath?: string | null, pages: string[] | { snapshot: readonly string[] } = []): string {
   const p = safeDecode(stripQueryHash(raw.trim())).replace(/\\/g, '/')
   const exact = (path: string): string => {
-    const candidate = resolveSnapshotPage(path, pages, sourcePath ?? undefined)
+    const candidate = Array.isArray(pages)
+      ? resolvePageName(path, pages, sourcePath ?? undefined)
+      : resolveSnapshotPage(path, pages.snapshot, sourcePath ?? undefined)
     return !path.includes('/') && candidate && candidate.toLowerCase() !== path.toLowerCase() ? '/' + path : path
   }
   if (p.startsWith('/')) return exact(p.replace(/^\/+/, ''))
@@ -85,11 +89,13 @@ export function noteLinkTarget(raw: string, sourcePath?: string | null, pages: r
   const joined = out.join('/')
   if (p.startsWith('./') || p.startsWith('../')) return exact(joined)
   const key = (x: string): string => x.replace(/\.md$/i, '').toLowerCase()
-  let paths = relativePaths.get(pages)
+  const target = key(joined)
+  if (Array.isArray(pages)) return pages.some(q => key(q.replace(/\\/g, '/')) === target) ? joined : p
+  let paths = relativePaths.get(pages.snapshot)
   if (!paths) {
     paths = new Set<string>()
-    for (const q of pages) paths.add(key(q.replace(/\\/g, '/')))
-    relativePaths.set(pages, paths)
+    for (const q of pages.snapshot) paths.add(key(q.replace(/\\/g, '/')))
+    relativePaths.set(pages.snapshot, paths)
   }
-  return paths.has(key(joined)) ? joined : p
+  return paths.has(target) ? joined : p
 }
