@@ -17,7 +17,7 @@ Required for every view a plugin draws itself. Data-only themes, plugins that on
 
 Stays still: content that is there when the view opens, is restored or scrolls in; the view root (the host fades views in); menus, tooltips and dialogs of the host (they have their own motion).
 
-The host attributes are described in [host-ui-mounts.md](host-ui-mounts.md), "Motion the host applies for you". Use them before writing keyframes. `"list"`, `"shake"` and `ctx.ui.slideFrom` were added on 2026-12-26; app 2.15.15 and earlier don't have them: there the view looks the same and these moments don't move. Don't write a second version for that.
+The host attributes are described in [host-ui-mounts.md](host-ui-mounts.md), "Motion the host applies for you". Use them before writing keyframes. `"list"`, `"shake"` and `ctx.ui.slideFrom` were added on 2026-12-26; app 2.15.16 and earlier don't have them: there the view looks the same and these moments don't move. Don't write a second version for that.
 
 ## Rules
 
@@ -32,7 +32,7 @@ The host attributes are described in [host-ui-mounts.md](host-ui-mounts.md), "Mo
 ## Two traps
 
 1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes, and the new ones start in their final state: a progress bar with `transition: width .3s` in a page that is redrawn on every click has never moved. Build what changes continuously (a progress bar) once, outside the part you redraw, and change only its style; where you redraw, use keyframes and attach them only when the change has just happened. The same goes for `data-motion`: hard-coded in the template it plays at every redraw. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative), not a clock of your own.
-2. **Under reduced motion, a delay you wrote yourself shows up late.** `data-motion` and `ctx.ui.slideFrom` need no check. For your own keyframes with a delay: app 2.15.15 and earlier cut durations to almost zero but leave delays alone, so the content stays invisible until the delay is over. Attach none of it when `ctx.app.motion?.().reduce` is true (it covers the system's reduced motion and Forsion's "Fade only"; older hosts: `prefers-reduced-motion`). Later versions drop delays in plugin views; a delay that avoids a flash (a progress ring after 300ms) stays with `animation-delay: 300ms !important`.
+2. **Under reduced motion, a delay you wrote yourself shows up late.** `data-motion` and `ctx.ui.slideFrom` need no check. For your own keyframes with a delay: app 2.15.16 and earlier cut durations to almost zero but leave delays alone, so the content stays invisible until the delay is over. Attach none of it when `ctx.app.motion?.().reduce` is true (it covers the system's reduced motion and Forsion's "Fade only"; older hosts: `prefers-reduced-motion`). Later versions drop delays in plugin views; a delay that avoids a flash (a progress ring after 300ms) stays with `animation-delay: 300ms !important`.
 
 ## Copy this
 
