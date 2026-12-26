@@ -224,6 +224,8 @@ if (process.argv[2] === '--list-files') {
   const project = process.argv[3];
   if (!Object.hasOwn(suites, project)) throw new Error(`Unknown contract suite: ${project}`);
   const paths = suites[project].map(file => path.resolve(root, project, file));
+  const invalid = paths.find(file => /[\r\n]|\s$/.test(file));
+  if (invalid) throw new Error(`Invalid contract path: ${JSON.stringify(invalid)}`);
   for (const file of new Set(paths)) console.log(file);
 } else if (!process.argv.includes('--list')) {
   run('desktop', ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs',

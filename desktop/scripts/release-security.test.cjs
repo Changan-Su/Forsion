@@ -40,40 +40,83 @@ test('critical contracts check files and launch only the two Node test batches',
   runContracts();
   assert.equal(spawn.mock.callCount(), 2);
   const batches = spawn.mock.calls.map(call => call.arguments[1]);
-  assert.deepEqual(batches.map(args => args[0]), ['--test', '--test']);
-  assert.equal(new Set(batches.flatMap(args => args.slice(1))).size, 9);
+  assert.deepEqual(batches, [
+    ['--test', 'build/runtime-policy.test.cjs', 'scripts/dependency-security.test.cjs', 'scripts/release-security.test.cjs',
+      'scripts/find-release-candidate.test.cjs', 'scripts/detach-dmg.test.cjs', 'scripts/start-release-candidate.test.cjs'],
+    ['--test', 'scripts/lib/intelligent-ui-probes.test.cjs', 'scripts/lib/palette-axes.test.cjs', 'scripts/lib/color-role.test.cjs'],
+  ]);
 
   t.mock.method(fs, 'existsSync', () => false);
   assert.throws(() => runContracts(), /Missing required contract/);
   assert.equal(spawn.mock.callCount(), 2);
 });
 
+function requiredCommands(step) {
+  assert.ok(step);
+  assert.equal(step.if, undefined);
+  assert.equal(step['continue-on-error'], undefined);
+  assert.equal(step['working-directory'], undefined);
+  assert.equal(step.shell, undefined);
+  return step.run.trim().replace(/\\\n[ \t]*/g, '').split('\n');
+}
+
 test('each full test job gets every registered path once without launching tests', t => {
   const spawn = t.mock.method(childProcess, 'spawnSync', () => ({ status: 0 }));
   const log = t.mock.method(console, 'log', () => {});
   runContracts('--list');
   const suites = Object.fromEntries(log.mock.calls.map(call => call.arguments));
-  const jobs = workflow('unit-tests.yml').jobs;
+  const { on, jobs } = workflow('unit-tests.yml');
+  assert.equal(on.pull_request, null);
   assert.deepEqual(Object.keys(suites).sort(), ['desktop', 'tangu-agent']);
   for (const [project, files] of Object.entries(suites)) {
     log.mock.resetCalls();
     runContracts('--list-files', project);
     const expected = [...new Set(files.map(file => path.resolve(root, project, file)))];
     assert.deepEqual(log.mock.calls.map(call => call.arguments[0]), expected);
-    const job = project === 'desktop' ? jobs.desktop : jobs.engine;
-    assert.equal(job.defaults.run['working-directory'], project);
-    const steps = job.steps.map(step => step.run || '');
-    const full = steps.filter(run => run.startsWith('npm test'));
+    const key = project === 'desktop' ? 'desktop' : 'engine';
+    const job = jobs[key];
+    assert.equal(job.if, undefined);
+    assert.equal(job['continue-on-error'], undefined);
+    assert.deepEqual(job.defaults.run, { 'working-directory': project });
+    const full = job.steps.filter(step => step.run?.startsWith('npm test'));
     assert.equal(full.length, 1);
-    assert.match(full[0], /--reporter=json .*--outputFile\.json=vitest-report\.json/);
-    const check = steps.find(run => run.includes(`critical-contracts.cjs --list-files ${project}`));
-    assert.ok(steps.indexOf(check) > steps.indexOf(full[0]));
-    assert.match(check, /assert-vitest-report\.mjs vitest-report\.json[\s\S]*--expect-files/);
-    const allowSkip = new RegExp(check.match(/--allow-skip-file '([^']+)'/)[1]);
+    assert.deepEqual(requiredCommands(full[0]), ['npm test -- --reporter=default --reporter=json --outputFile.json=vitest-report.json']);
+    const check = job.steps.find(step => step.run?.includes('critical-contracts.cjs --list-files'));
+    assert.ok(job.steps.indexOf(check) > job.steps.indexOf(full[0]));
+    const script = key === 'engine' ? '../desktop/scripts/critical-contracts.cjs' : 'scripts/critical-contracts.cjs';
+    const skip = key === 'engine' ? '/tangu-agent/src/workspace/gitCopy\\.test\\.ts$' : '/desktop/electron/humanHost\\.e2e\\.test\\.ts$';
+    const list = '"$RUNNER_TEMP/contracts.txt"';
+    assert.deepEqual(requiredCommands(check), [
+      `node ${script} --list-files ${project} > ${list}`,
+      `node ../scripts/assert-vitest-report.mjs vitest-report.json --label '${key} contracts' --expect-files ${list} --allow-skip-file '${skip}'`,
+    ]);
+    const allowSkip = new RegExp(skip);
     assert.equal(expected.filter(file => allowSkip.test(file.replaceAll('\\', '/'))).length, 1);
   }
   assert.throws(() => runContracts('--list-files', 'unknown'), /Unknown contract suite/);
   assert.equal(spawn.mock.callCount(), 0);
+});
+
+test('the Linux sandbox run requires a passing gitCopy test in its own report', () => {
+  const { steps } = workflow('unit-tests.yml').jobs.engine;
+  const sandbox = steps.find(step => step.run?.includes('WORKSPACE_SANDBOX_REQUIRED=1'));
+  const commands = requiredCommands(sandbox);
+  assert.deepEqual(commands.slice(-3), [
+    'WORKSPACE_SANDBOX_REQUIRED=1 npx vitest run src/sandbox/workspaceSandbox src/workspace --reporter=default --reporter=json --outputFile.json=workspace-report.json',
+    "printf '%s\\n' \"$PWD/src/workspace/gitCopy.test.ts\" > \"$RUNNER_TEMP/git-copy.txt\"",
+    "node ../scripts/assert-vitest-report.mjs workspace-report.json --label 'workspace git copy' --expect-files \"$RUNNER_TEMP/git-copy.txt\"",
+  ]);
+});
+
+test('contract exports reject line breaks and trailing whitespace in a path', t => {
+  const resolve = path.resolve;
+  t.mock.method(console, 'log', () => {});
+  for (const file of ['sample.test.ts ', 'a\nb.test.ts', 'a\rb.test.ts']) {
+    const mock = t.mock.method(path, 'resolve', (...args) =>
+      args[0] === root && args[1] === 'desktop' ? resolve(root, 'desktop', file) : resolve(...args));
+    assert.throws(() => runContracts('--list-files', 'desktop'), /Invalid contract path/);
+    mock.mock.restore();
+  }
 });
 
 test('a missing or entirely skipped contract fails even when other tests passed', t => {
@@ -99,6 +142,14 @@ test('a missing or entirely skipped contract fails even when other tests passed'
   const missing = check(path.join(dir, 'Notes', file), 'passed', ...allow);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /expected file not in the report/);
+  const otherPaths = [file + ' '];
+  if (path.sep === '/') otherPaths.push(path.join(dir, 'Work\\sample.test.ts'));
+  for (const other of otherPaths) {
+    fs.writeFileSync(list, file + '\n' + other + '\n');
+    const distinct = check(file, 'passed');
+    assert.equal(distinct.status, 1);
+    assert.match(distinct.stderr, /expected file not in the report/);
+  }
   fs.writeFileSync(list, '../Work/sample.test.ts\n');
   assert.equal(check(file, 'passed').status, 0);
 });

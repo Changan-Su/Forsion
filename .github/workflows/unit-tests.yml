@@ -71,7 +71,11 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          WORKSPACE_SANDBOX_REQUIRED=1 npx vitest run src/sandbox/workspaceSandbox src/workspace
+          WORKSPACE_SANDBOX_REQUIRED=1 npx vitest run src/sandbox/workspaceSandbox src/workspace \
+            --reporter=default --reporter=json --outputFile.json=workspace-report.json
+          printf '%s\n' "$PWD/src/workspace/gitCopy.test.ts" > "$RUNNER_TEMP/git-copy.txt"
+          node ../scripts/assert-vitest-report.mjs workspace-report.json --label 'workspace git copy' \
+            --expect-files "$RUNNER_TEMP/git-copy.txt"
 
       # 三端功能同步闸:mobile 重写了一份 desktop 的 main.tsx/Root.tsx,desktop 那边新加一行
       # 移动端不会自动跟上(typecheck 与 boot smoke 都抓不到——不是类型错、也不崩,只是静默少功能)。纯 fs 读文件。

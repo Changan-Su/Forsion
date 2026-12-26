@@ -84,9 +84,12 @@ if (noSkip && skipped.length) fails.push(`${skipped.length} skipped:\n    ${skip
 
 let expected = [];
 if (expectList !== null) {
-  expected = readOrDie(expectList, 'expected file list').split('\n').map((l) => norm(l.trim())).filter(Boolean);
+  // On POSIX a backslash is part of the filename, even in an absolute path.
+  const exactPath = (p) => process.platform === 'win32' ? norm(p) : p;
+  expected = readOrDie(expectList, 'expected file list').split(/\r?\n/)
+    .map(line => isAbsolute(line) ? exactPath(line) : norm(line.trim())).filter(Boolean);
   if (!expected.length) fails.push(`expected file list ${expectList} is empty`);
-  const byPath = new Map(results.map((r) => [r.path, r]));
+  const byPath = new Map(results.map((r) => [exactPath(r.name), r]));
   for (const want of expected) {
     const tail = '/' + want.replace(/^(\.\.\/)+/, '').replace(/^\.\//, '');
     const hit = isAbsolute(want) ? byPath.get(want) : results.find((r) => r.path.endsWith(tail));
