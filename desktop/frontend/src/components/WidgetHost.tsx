@@ -61,6 +61,7 @@ registerMessages({
   'widget.err.otherVault': { zh: '这个主页属于另一个智库，没有改动它', en: 'This Home belongs to another vault. It was left unchanged' },
   'widget.err.gone': { zh: '主页文件已被删除，没有改动', en: 'The Home file was deleted. Nothing was changed' },
   'widget.err.save': { zh: '没能写进主页，请再试一次', en: "Couldn't save to Home. Try again" },
+  'widget.err.switched': { zh: '中途换了智库，没有放上去', en: 'The vault changed partway. Nothing was placed' },
   'widget.owner.user': { zh: '所有 Agent', en: 'All agents' },
   'widget.owner.project': { zh: '这个项目', en: 'This project' },
   'widget.deleted.title': { zh: '这张卡已删除', en: 'This widget was deleted' },
@@ -132,6 +133,7 @@ const PLACE_ERRORS: Record<string, string> = {
   'home belongs to another vault': 'widget.err.otherVault',
   'home is gone': 'widget.err.gone',
   'home save failed': 'widget.err.save',
+  'vault switched': 'widget.err.switched',
 }
 
 /** 卡头那一排去处:放进卡片区 / 存到仪表盘 / 放到主页 / 更多。id = 小组件 id(w_…)或插件组件的引用键(pw:…);
@@ -190,7 +192,15 @@ export function usePlaces(id: string | null, { disabled, before }: { disabled?: 
     const key = PLACE_ERRORS[raw]
     panelToast(t('widget.placeFailed', { msg: key ? t(key) : raw }), true)
   }
-  const resolve = (kind: PlaceKind, el?: HTMLElement): Promise<string | null> => (before ? before(kind, el) : Promise.resolve(id))
+  const resolve = async (kind: PlaceKind, el?: HTMLElement): Promise<string | null> => {
+    if (!before) return id
+    // 起名、等落盘要一会儿,中间可能换了智库:后面的写入认的是当时打开的那个库,对不上就不放
+    const scope = (): string => { const s = usePageStore.getState(); return JSON.stringify([s.vaultRoot, s.onlineVault?.vaultId ?? null]) }
+    const from = scope()
+    const target = await before(kind, el)
+    if (target && scope() !== from) throw new Error('vault switched')
+    return target
+  }
   const toggleHome = async (el?: HTMLElement): Promise<void> => {
     if (place.kind === 'readonly' || place.kind === 'pending') { panelToast(t(place.kind === 'readonly' ? 'widget.homeReadonly' : 'widget.homePending'), true); return }
     // 先看放不放得下,再去换 id:换 id 可能要往用户的表里存一个视图,存完才说「满了」就晚了

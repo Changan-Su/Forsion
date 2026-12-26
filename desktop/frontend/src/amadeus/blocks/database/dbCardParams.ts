@@ -9,7 +9,7 @@ import { registerMessages, translate } from '../../../i18n'
 export const DB_CARD_PLUGIN = 'core-database-views'
 export const DB_CARD_WIDGET = 'table'
 
-/** 和查询工具之间的约定(docs/ToBeImproved/多维表给Agent用方案_2026-12-25/实现任务.md)。t 只由固定出去的那份带。 */
+/** 查询工具的结果和这张卡之间的约定:工具把它原样放进结果元数据。t 只由固定到卡片区 / 仪表盘 / 主页的引用带。 */
 export interface DbCardParams {
   v: 1
   db: string
@@ -34,9 +34,12 @@ const scalar = (v: unknown): boolean => typeof v === 'string' || typeof v === 'n
 /** 库内相对路径:不许绝对路径、盘符、`..`。 */
 const relDb = (p: unknown): p is string => str(p) && /\.db$/i.test(p) && !/^([\\/]|[a-z]:)/i.test(p) && !p.split(/[\\/]/).includes('..')
 
+const KEYS = new Set(['v', 'db', 'vault', 'view', 'f', 'm', 's', 'as', 'by', 'sum', 'was', 't'])
+const blank = (v: unknown): boolean => v === undefined || v === '' || (Array.isArray(v) && !v.length)
 /** 参数可能来自同步过来的仪表盘文件:一项不认得就整份不认,绝不猜 —— 丢掉一条读不懂的条件会让卡显示成「全部行」。 */
 export function readDbCardParams(raw: unknown): DbCardParams | null {
-  if (!isObj(raw) || raw.v !== 1 || !relDb(raw.db)) return null
+  if (!isObj(raw) || raw.v !== 1 || !relDb(raw.db) || Object.keys(raw).some((k) => !KEYS.has(k))) return null
+  if (raw.view !== undefined && (raw.f !== undefined || raw.m !== undefined || raw.s !== undefined)) return null // 停在存好的视图就不带条件;两样都有,不知道该听谁的
   const p: DbCardParams = { v: 1, db: raw.db.replace(/\\/g, '/') }
   for (const k of ['vault', 'view', 'by', 'sum', 't'] as const) {
     if (raw[k] === undefined) continue
@@ -47,7 +50,7 @@ export function readDbCardParams(raw: unknown): DbCardParams | null {
     if (!Array.isArray(raw.f)) return null
     p.f = []
     for (const x of raw.f) {
-      if (!isObj(x) || !str(x.c) || !str(x.o) || (x.v !== undefined && !scalar(x.v))) return null
+      if (!isObj(x) || !str(x.c) || !str(x.o) || (x.v !== undefined && !scalar(x.v)) || (!UNARY_OPS.has(x.o) && blank(x.v))) return null // 缺值的条件会放行全部行
       p.f.push({ c: x.c, o: x.o, ...(x.v === undefined ? {} : { v: x.v as string }) })
     }
   }

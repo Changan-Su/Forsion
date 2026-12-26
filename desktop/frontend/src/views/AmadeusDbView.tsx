@@ -16,6 +16,7 @@ import '@amadeus/blocks' // 属性类型/块注册 side-effect,独立挂载时�
 
 registerMessages({
   'amxdbview.noFile': { zh: '未指定多维表文件。', en: 'No database file specified.' },
+  'amxdbview.badDraft': { zh: '这一页带的条件读不懂，没有打开。可以从文件列表重新打开这张表。', en: "This page's filters couldn't be read, so the table wasn't opened. Open it again from the file list." },
   'amxdbview.query': { zh: '这次查的', en: 'This query' },
   'amxdbview.share': { zh: '共享 / 发布', en: 'Share / publish' },
 })
@@ -28,13 +29,14 @@ export function AmadeusDbView({ leaf }: ViewProps) {
    *  仪表盘卡经 ViewCard.setParams 落进围栏,独立 tab 随布局持久化;都是免费的。 */
   const viewName = typeof leaf.params.view === 'string' && leaf.params.view ? leaf.params.view : null
   const { t } = useI18n()
+  const inCard = useContext(InDashboardCard)
   // 从聊天的表格卡过来:停在一组没存的条件上。条件只在标签参数里,不进表
   const draftJson = leaf.params.draft ? JSON.stringify(leaf.params.draft) : ''
   const draftView = useMemo(() => { const d = draftJson ? readDraft(JSON.parse(draftJson)) : null; return d ? draftViewOf(d, t('amxdbview.query')) : undefined }, [draftJson]) // eslint-disable-line react-hooks/exhaustive-deps
   // 顺手打开的那条记录只认一次:从参数里拿掉,重启还原布局时不再弹出来
   const [openRowId, setOpenRowId] = useState<string | null>(null)
   const row = typeof leaf.params.row === 'string' ? leaf.params.row : ''
-  useEffect(() => { if (row) { setOpenRowId(row); leaf.setParams({ ...leaf.params, row: undefined }) } }, [row]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (row && !inCard) { setOpenRowId(row); leaf.setParams({ ...leaf.params, row: undefined }) } }, [row, inCard]) // eslint-disable-line react-hooks/exhaustive-deps
   const mode = useTheme((s) => s.mode)
   const wrongTable = useDbStore(s => {
     const entry = s.entries[dbPath]
@@ -48,7 +50,6 @@ export function AmadeusDbView({ leaf }: ViewProps) {
   }, [dbPath, gen])
   // 和笔记同一个入口、同一张卡;仪表盘卡片里不放(分不清分享的是仪表盘还是表)
   const sharable = useCanShare()
-  const inCard = useContext(InDashboardCard)
   const canShare = sharable && !inCard && /\.db$/i.test(dbPath)
   const [share, setShare] = useState<{ x: number; y: number; viewId: string; tab?: 'publish' } | null>(null)
   // navigateLeaf 会把标题重置为 displayName,挂载/参数/名称变化后设回 db 名(WsFileView 同款)。
@@ -56,6 +57,8 @@ export function AmadeusDbView({ leaf }: ViewProps) {
     if (dbPath) leaf.setTitle(name || dbBase(dbPath))
   }, [dbPath, name]) // eslint-disable-line react-hooks/exhaustive-deps
   if (wrongTable) return <div className="amx-db amx-db-state">{t('dbembed.missing')}{dbPath}</div>
+  // 条件读不懂时不能退成普通的表:那样改筛选、拖列宽都会写进文件
+  if (draftJson && !draftView) return <div className="amx-db amx-db-state" role="alert">{t('amxdbview.badDraft')}</div>
   if (!dbPath) return <div className="amx-db amx-db-state">{t('amxdbview.noFile')}</div>
   return (
     /* 编辑器同款契约域(.am-app+bridge 取色,镜像 mode/flat),外层滚动由 .amx-dbview 管 */
@@ -66,6 +69,7 @@ export function AmadeusDbView({ leaf }: ViewProps) {
         initialView={viewName}
         draftView={draftView}
         openRowId={openRowId}
+        onRowOpened={() => setOpenRowId(null)}
         // 全量传参:仪表盘卡(ViewCard.setParams)是整份替换,漏了 dbPath 卡就废;
         // 独立 tab(Dockview)是合并,view: undefined 恰好把键清掉(布局序列化时被丢弃)。
         onViewChange={(name) => leaf.setParams({ ...leaf.params, view: name ?? undefined })}

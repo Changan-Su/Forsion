@@ -92,7 +92,7 @@ export function Bars({ slices }: { slices: Slice[] }) {
   )
 }
 
-const DAY_KEY = /^(\d{4})-(\d{2})-(\d{2})/
+const DAY_KEY = /^(\d{4})-(\d{2})-(\d{2})$/ // 带时刻的不缩:同一天的两个点会写成一样
 /** 折线 x 轴上写哪几个标签。日期写成「12/24」(跨年时每年第一个带上年份),宽度只够几个就隔着写,头尾一定在。
  *  回:标签对应第几个点、写什么。整串日期塞进一格只会截成「2026…」,每个都一样,看不出是哪天。 */
 export function lineAxis(keys: string[], width: number): { i: number; text: string }[] {
@@ -123,8 +123,9 @@ export function lineAxis(keys: string[], width: number): { i: number; text: stri
  *  是在骗人(那条线永远单调下降)。 */
 export function Line({ slices }: { slices: Slice[] }) {
   const pts = [...slices].sort((a, b) => a.key.localeCompare(b.key))
-  const max = Math.max(...pts.map((p) => p.value), 1)
-  const min = Math.min(...pts.map((p) => p.value), 0)
+  // 折线不并组,点可能很多:展开成参数会超过引擎的上限
+  const max = pts.reduce((a, p) => Math.max(a, p.value), 1)
+  const min = pts.reduce((a, p) => Math.min(a, p.value), 0)
   const span = max - min || 1
   const W = 100
   const H = 46

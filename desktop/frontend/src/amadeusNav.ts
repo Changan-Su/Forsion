@@ -306,17 +306,17 @@ export function openDb(dbPath: string, opts?: OpenWhere): void {
 
 /** 打开多维表并停在一个视图上:view = 存好的视图(选择符),draft = 没存的条件(只在那个标签里有效,见 DatabaseEmbed 的 draftView);
  *  row = 顺手打开那条记录。已经有停在同一处的标签就激活它;别的标签不动 —— 不替用户把正开着的表换到别的视图。 */
-export function openDbAt(dbPath: string, at: { view?: string; draft?: object; row?: string }, opts?: OpenWhere): void {
+export function openDbAt(dbPath: string, at: { view?: string; draft?: object; row?: string; table?: string }, opts?: OpenWhere): void {
   const ws = useWorkspace.getState()
   const api = (ws as unknown as { api?: { panels: PanelLike[] } }).api
-  const draft = at.draft && Object.keys(at.draft).length ? at.draft : undefined
-  const same = (p: PanelLike): boolean => p.params?.__type === 'amadeus-db' && p.params?.dbPath === dbPath &&
+  const draft = at.draft // 空对象也算:没有条件的「这次查的」不等于表里带筛选的第一个视图
+  const same = (p: PanelLike): boolean => p.params?.__type === 'amadeus-db' && p.params?.dbPath === dbPath && (!p.params?.requiredTable || p.params.requiredTable === at.table) &&
     (p.params?.view ?? undefined) === (draft ? undefined : at.view) && JSON.stringify(p.params?.draft ?? null) === JSON.stringify(draft ?? null)
   const hit = at.row || opts?.newTab ? undefined : api?.panels.find(same)
   if (hit) { ws.activateLeaf(hit.id); return }
   actThrottled('view.open', { f: dbPath }, `view.open|${dbPath}`)
   countTelemetry('openDatabase')
-  ws.openView('amadeus-db', { dbPath, ...(draft ? { draft } : at.view ? { view: at.view } : {}), ...(at.row ? { row: at.row } : {}) }, 'main', viewOpts(opts))
+  ws.openView('amadeus-db', { dbPath, ...(draft ? { draft } : at.view ? { view: at.view } : {}), ...(at.row ? { row: at.row } : {}), ...(at.table ? { requiredTable: at.table } : {}) }, 'main', viewOpts(opts))
 }
 
 /** 打开内置 PDF 阅读器(只读):已有认领该文件的 tab → 激活(带页号则广播跳页);否则主区打开。page = 1-based。 */

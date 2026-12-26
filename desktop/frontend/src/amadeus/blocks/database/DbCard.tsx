@@ -14,7 +14,7 @@ import { openDbAt } from '../../../amadeusNav'
 import { amadeus } from '../../api'
 import { useVisualTheme } from '../../../stores/themeStore'
 import { fileReferenceKey } from '../../store/fileIdentity'
-import { useDbStore } from '../../store/dbStore'
+import { dbBusy, pinnedWritesSupported, useDbStore, writePinnedDb } from '../../store/dbStore'
 import { usePageStore } from '../../store/pageStore'
 import type { WidgetMountContext } from '../../plugins/types'
 import { DatabaseEmbed, kindOfIn } from './DatabaseEmbed'
@@ -64,6 +64,7 @@ function useCardSource(p: DbCardParams): Source {
   const listed = usePageStore((s) => s.files.includes(p.db))
   const [moved, setMoved] = useState<string | null>(null)
   const [trashed, setTrashed] = useState<boolean | null>(null)
+  const [again, setAgain] = useState(0)
   const path = moved ?? p.db
   const entry = useDbStore((s) => s.entries[fileReferenceKey(path, path)])
   const gen = useDbStore((s) => s.gen)
@@ -80,13 +81,15 @@ function useCardSource(p: DbCardParams): Source {
         const hit = await amadeus.findDatabaseByTableId(p.t, p.db).catch(() => null)
         const to = hit?.status === 'found' ? hit.path : null
         if (alive && to && to !== path) { setMoved(to); return }
+        // 没找成(读不了、有两份同编号)不等于没有:只有确定库里没有这张表,才去看回收站
+        if (hit?.status !== 'none') { if (alive) setTrashed(false); return }
       }
       const list = await amadeus.listTrash?.().catch(() => null)
       if (alive) setTrashed(!!list?.some((x) => x.original === p.db || (x.dir && p.db.startsWith(x.original.replace(/\/?$/, '/')))))
     })()
     return () => { alive = false }
-  }, [lost, p.db, p.t, path, gen, listed])
-  const retry = useCallback(() => { setTrashed(null); setMoved(null); void useDbStore.getState().reload(p.db, p.db) }, [p.db])
+  }, [lost, p.db, p.t, path, gen, listed, again])
+  const retry = useCallback(() => { setTrashed(null); setMoved(null); setAgain((n) => n + 1); void useDbStore.getState().reload(p.db, p.db) }, [p.db])
   if (root && !here) return { status: 'otherVault', retry }
   if (!root) return { status: 'unread', retry }
   if (mine && entry.data) return { status: 'ok', path, ref: entry.identity ?? fileReferenceKey(path, path), db: entry.data }
@@ -96,17 +99,32 @@ function useCardSource(p: DbCardParams): Source {
   return lost && trashed ? { status: 'gone' } : { status: 'unread', retry }
 }
 
-/** 把没存的条件存成表里的一个视图,等它真的落了盘才回 id。走 dbStore 的同一条写口(带冲突重放)。 */
-async function saveView(ref: string, view: DbView): Promise<boolean> {
-  const gen = useDbStore.getState().gen
-  useDbStore.getState().mutate(ref, (d) => (viewsOf(d).some((v) => v.id === view.id) ? d : { ...d, views: [...viewsOf(d), view] }))
-  return landed(ref, view.id, gen)
+type Table = Extract<Source, { status: 'ok' }>
+/** 把没存的条件存成表里的一个视图,确认落了盘才回 true。没成就不留:表里不多视图,也不会过一会儿自己写进去。
+ *  view.id 由调用方定,重试用同一个,上一次其实写成了也不会多出第二份。 */
+async function saveView(src: Table, view: DbView): Promise<boolean> {
+  const table = src.db.tableId
+  const add = (d: DbFile): DbFile => (viewsOf(d).some((v) => v.id === view.id) ? d : { ...d, views: [...viewsOf(d), view] })
+  if (table && pinnedWritesSupported()) {
+    // 只写给编号对得上、还在原处的那张表:普通写口撞上缺文件会重建,撞上换过的文件会把视图加给别的表
+    const r = await writePinnedDb(src.path, (d) => (d.tableId === table ? { table, next: add(d) } : null), Date.now() + 8000)
+    if (r.status === 'ok') return true
+    if (r.status !== 'unknown') return false
+    await useDbStore.getState().reloadByPath(src.path)
+    return landed(src, view.id)
+  }
+  useDbStore.getState().mutate(src.ref, (d) => (d.tableId === table ? add(d) : d))
+  if (await landed(src, view.id)) return true
+  useDbStore.getState().mutate(src.ref, (d) => (d.views?.some((v) => v.id === view.id) ? { ...d, views: d.views.filter((v) => v.id !== view.id) } : d))
+  return false
 }
-async function landed(ref: string, viewId: string, gen = useDbStore.getState().gen): Promise<boolean> {
-  try { await useDbStore.getState().flushAll(true) } catch { return false }
+/** 这个视图已经在盘上了吗。只看这一张表:别的表有没写完的改动不拦这里。 */
+async function landed(src: Table, viewId: string): Promise<boolean> {
+  const gen = useDbStore.getState().gen
+  await useDbStore.getState().flushAll()
   const s = useDbStore.getState()
-  const e = s.entries[ref]
-  return s.gen === gen && e?.status === 'ok' && !!e.data?.views?.some((v) => v.id === viewId)
+  const e = s.entries[src.ref]
+  return s.gen === gen && !dbBusy(src.ref) && e?.status === 'ok' && !!e.data && viewsOf(e.data).some((v) => v.id === viewId)
 }
 
 export function DbCard({ params, surface, state, onGone }: {
@@ -154,35 +172,43 @@ export function DbCard({ params, surface, state, onGone }: {
   const pinKey = (viewId: string): string | null => {
     if (src.status !== 'ok') return null
     const v = viewsOf(src.db).find((x) => x.id === viewId)
-    const own = v ? totalColumn(src.db, v, undefined) : null
+    const own = v ? totalColumn(src.db, v, undefined, kindOf) : null
     return componentKey(DB_CARD_PLUGIN, DB_CARD_WIDGET, {
       v: 1, db: src.path, view: viewId, ...(params.vault ? { vault: params.vault } : {}), ...(src.db.tableId ? { t: src.db.tableId } : {}),
-      ...(params.sum && !own ? { sum: params.sum } : {}),
+      ...(params.sum && own?.id !== params.sum ? { sum: params.sum } : {}),
     })
   }
-  const [naming, setNaming] = useState<{ kind: PlaceKind; at: { x: number; y: number; top: number }; done: (key: string | null) => void } | null>(null)
+  const [naming, setNaming] = useState<{ kind: PlaceKind; at: { x: number; y: number; top: number }; id: string; done: (key: string | null) => void } | null>(null)
   const unsaved = active?.id === DRAFT_VIEW_ID
   const places = usePlaces(active && !unsaved ? pinKey(active.id) : null, {
     disabled: src.status !== 'ok' || !active || !!stale,
     before: async (kind, el) => {
       if (src.status !== 'ok' || !active) return null
       if (!unsaved) {
-        if (await landed(src.ref, active.id)) return pinKey(active.id)
+        if (await landed(src, active.id)) return pinKey(active.id)
         panelToast(t('dbcard.saveFailed'), true)
         return null
       }
       const r = el?.getBoundingClientRect()
-      return new Promise((done) => setNaming({ kind, at: { x: r?.right ?? 0, y: (r?.bottom ?? 0) + 4, top: (r?.top ?? 0) - 4 }, done }))
+      return new Promise((done) => setNaming({ kind, at: { x: r?.right ?? 0, y: (r?.bottom ?? 0) + 4, top: (r?.top ?? 0) - 4 }, id: dbId(), done }))
     },
   })
   const closeNaming = (key: string | null): void => { naming?.done(key); setNaming(null) }
+  // 起名时表读不到了、条件用不了了、换了智库,或者这张卡没了:当作取消,不留一个等不到结果的动作
+  const usable = src.status === 'ok' && !stale
+  useEffect(() => { if (!usable) closeNaming(null) }, [usable]) // eslint-disable-line react-hooks/exhaustive-deps
+  const waiting = useRef(naming)
+  waiting.current = naming
+  useEffect(() => () => waiting.current?.done(null), [])
   const saveAs = async (name: string): Promise<boolean> => {
-    if (src.status !== 'ok') return false
-    const view = draftViewOf(draftOf(params), name, dbId())
-    if (!(await saveView(src.ref, view))) return false
+    if (src.status !== 'ok' || !naming || stale) return false
+    const view = draftViewOf(draftOf(params), name, naming.id)
+    // 键按参数算,不等下一次渲染读到新视图:合计列已经写在这份视图里,不用再带 sum。先算好:路径太长拼不出引用时,别往表里留视图
+    const key = componentKey(DB_CARD_PLUGIN, DB_CARD_WIDGET, { v: 1, db: src.path, view: view.id, ...(params.vault ? { vault: params.vault } : {}), ...(src.db.tableId ? { t: src.db.tableId } : {}) })
+    if (!key || !(await saveView(src, view))) return false
+    if (waiting.current?.id !== naming.id) return true
     pick(view.id)
-    // 键按参数算,不等下一次渲染读到新视图:合计列已经写在这份视图里,不用再带 sum
-    closeNaming(componentKey(DB_CARD_PLUGIN, DB_CARD_WIDGET, { v: 1, db: src.path, view: view.id, ...(params.vault ? { vault: params.vault } : {}), ...(src.db.tableId ? { t: src.db.tableId } : {}) }))
+    closeNaming(key)
     return true
   }
 
@@ -190,10 +216,10 @@ export function DbCard({ params, surface, state, onGone }: {
   const cond = db && active && !stale ? conditionsText(active, db, kindOf) : ''
   const open = (rowId?: string): void => {
     if (src.status !== 'ok') return
-    if (!active || unsaved) openDbAt(src.path, { ...(active && !stale ? { draft: draftOf(params) } : {}), row: rowId })
-    else openDbAt(src.path, { view: selectorForView(viewsOf(src.db), active), row: rowId })
+    if (!active || unsaved) openDbAt(src.path, { ...(active && !stale ? { draft: draftOf(params) } : {}), row: rowId, table: src.db.tableId })
+    else openDbAt(src.path, { view: selectorForView(viewsOf(src.db), active), row: rowId, table: src.db.tableId })
   }
-  const spec: DbCompactSpec = { viewId: active?.id ?? '', narrow, sumCol: params.sum, was: params.was, onOpen: open }
+  const spec: DbCompactSpec = { viewId: active?.id ?? '', narrow, sumCol: params.sum, was: active?.id === home ? params.was : undefined, onOpen: open }
   const note = params.was ? <small>{wasText(params.was, db?.columns.find((c) => c.id === params.sum))}</small> : null
   const message = (text: string, retry?: () => void, hint?: string): ReactNode => (
     <div className="dbc-face"><div className="dbc-mid" role="status"><span>{text}{hint && <small>{hint}</small>}{note}{retry && <button type="button" className="dbc-link" onClick={retry}>{t('dbcard.retry')}</button>}</span></div></div>
@@ -205,7 +231,7 @@ export function DbCard({ params, surface, state, onGone }: {
   else if (src.status === 'gone') body = message(t('dbcard.gone', { name }))
   else if (src.status === 'otherVault') body = message(t('dbcard.otherVault', { name }))
   else if (src.status === 'corrupt') body = message(t('dbcard.corrupt', { name }), src.retry)
-  else if (src.status === 'unread') body = message(t('dbcard.unread', { name }), src.retry, t('dbcard.unreadHint'))
+  else if (src.status !== 'ok') body = message(t('dbcard.unread', { name }), src.retry, t('dbcard.unreadHint'))
   else if (!active) body = <>{message(t('dbcard.viewGone'))}{foot}</>
   else if (stale) body = <>{message(stale.kind === 'column' ? t('dbcard.columnGone') : t('dbcard.conditionStale', { name: stale.name }))}{foot}</>
   // 多维表的标签色、暗色档都挂在笔记那层取色壳下;壳本身不占位
@@ -306,7 +332,8 @@ function NameView({ at, table, kind, initial, onCancel, onSave }: { at: { x: num
     const n = name.trim()
     if (!n || busy) return
     setBusy(true)
-    if (!(await onSave(n))) { setBusy(false); panelToast(t('dbcard.saveFailed'), true) }
+    const ok = await onSave(n).catch((e: unknown) => { console.error('[database] saving the view failed', e); return false })
+    if (!ok) { setBusy(false); panelToast(t('dbcard.saveFailed'), true) }
   }
   const text = kind === 'dash' ? t('dbcard.nameDash', { name: table, board: translate('amadeus.default.todayBoard') }) : t(kind === 'rail' ? 'dbcard.nameRail' : 'dbcard.nameHome', { name: table })
   return (

@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { DbFile, DbView } from '@amadeus-shared/db/schema'
 import { componentKey, parseComponentKey } from '@amadeus-shared/componentRef'
+import { computeChartSlices } from '@amadeus-shared/dashboardData'
 import { setLocaleGlobal } from '../../../i18n'
 import { cardViews, conditionsText, draftOf, draftViewOf, planTabs, queryColumns, readDbCardParams, readDraft, sameView, staleCondition, suggestName, type DbCardParams } from './dbCardParams'
 import { kindOfIn } from './DatabaseEmbed'
@@ -24,7 +25,7 @@ describe('参数', () => {
     expect(readDbCardParams(parseComponentKey(componentKey('core-database-views', 'table', base)!)?.params)).toEqual(base)
   })
   it('有一项不认得就整份不认,不丢掉那一条条件接着画', () => {
-    for (const bad of [null, { ...base, v: 2 }, { ...base, db: '../a.db' }, { ...base, db: '/a.db' }, { ...base, db: 'C:\\a.db' }, { ...base, db: 'a.md' }, { ...base, f: [{ c: 'c3', o: 'eq', v: { x: 1 } }] }, { ...base, f: [{ o: 'eq' }] }, { ...base, f: 'x' }, { ...base, m: 'xor' }, { ...base, as: 'gantt' }, { ...base, was: { n: '1' } }]) expect(readDbCardParams(bad), JSON.stringify(bad)).toBeNull()
+    for (const bad of [null, { ...base, v: 2 }, { ...base, db: '../a.db' }, { ...base, db: '/a.db' }, { ...base, db: 'C:\\a.db' }, { ...base, db: 'a.md' }, { ...base, f: [{ c: 'c3', o: 'eq', v: { x: 1 } }] }, { ...base, f: [{ o: 'eq' }] }, { ...base, f: 'x' }, { ...base, view: 'v1' }, { ...base, extra: 1 }, { ...base, f: [{ c: 'c1', o: 'contains' }] }, { ...base, f: [{ c: 'c1', o: 'contains', v: '' }] }, { ...base, m: 'xor' }, { ...base, as: 'gantt' }, { ...base, was: { n: '1' } }]) expect(readDbCardParams(bad), JSON.stringify(bad)).toBeNull()
   })
   it('标签参数里的 draft 同样收紧', () => {
     expect(readDraft(draftOf(base))).toMatchObject(draftOf(base))
@@ -65,6 +66,11 @@ describe('没存的视图', () => {
   })
 })
 
+it('平均值并进「其他」时按条数重算,不把几个平均加起来', () => {
+  const rows = ['a', 'b', 'c', 'c'].map((k, i) => ({ id: String(i), cells: { g: k, n: [30, 10, 4, 1][i] } }))
+  expect(computeChartSlices(rows, 'g', 'n', 'avg', { max: 2, rest: () => 'rest' })).toEqual([{ key: 'a', value: 30 }, { key: 'rest', value: 5 }])
+})
+
 describe('页签排一行', () => {
   const w = [82, 58, 70, 70, 58, 58, 58]
   const used = (p: ReturnType<typeof planTabs>, more: number, acts: number): number => p.shown.reduce((a, i) => a + w[i] + 2, 0) + (p.more ? more : 0) + (p.actsInline && acts ? acts + 16 : 0)
@@ -94,6 +100,7 @@ describe('折线日期和两周日历', () => {
   it('跨年时每年第一个带年份;不是日期的照原样写', () => {
     expect(lineAxis(['2025-12-31', '2026-01-01', '2026-01-02'], 600).map((x) => x.text)).toEqual(['2025/12/31', '2026/1/1', '1/2'])
     expect(lineAxis(['甲', '乙'], 600).map((x) => x.text)).toEqual(['甲', '乙'])
+    expect(lineAxis(['2026-12-24T09:00', '2026-12-24T18:00'], 600).map((x) => x.text)).toEqual(['2026-12-24T09:00', '2026-12-24T18:00'])
     expect(lineAxis([], 600)).toEqual([])
     expect(lineAxis(['2026-12-01'], 600)).toEqual([{ i: 0, text: '12/1' }])
   })

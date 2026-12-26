@@ -103,7 +103,7 @@ import { GanttBody } from './GanttBody'
 import { ganttDateCols, ganttScaleOf, resolveGanttCols } from './ganttLogic'
 import { keepNewColumnsOut, pinFields } from '@amadeus-shared/db/formView'
 import { DbCompact, type CalendarCompact, type CompactCell, type DbCompactSpec, type KanbanCompact } from './DbCompact'
-import { cardDay } from './dbCardParams'
+import { cardDay, staleCondition } from './dbCardParams'
 import { DRAFT_VIEW_ID, fileHalf, localView, mergeLocalViews } from './draftViews'
 import { CHART_AGGS, CHART_KINDS, chartAggOf, chartKindOf } from '@amadeus-shared/dashboardData'
 import { autoColumnWidths, type AutoWidthSample } from './autoColumnWidth'
@@ -372,6 +372,8 @@ registerMessages({
   'dbembed.colVisSec': { zh: '显示属性', en: 'Visible properties' },
   'dbembed.sortViewSec': { zh: '排序优先级', en: 'Sort order' },
   'dbembed.sortViewHint': { zh: '点击属性依次切换升序、降序和取消；支持多列排序。', en: 'Click a property to cycle through ascending, descending and off. Multiple sorts are supported.' },
+  'dbembed.notesUnread': { zh: '现在读不到这个文件夹里的笔记', en: "Can't read the notes in this folder right now" },
+  'dbembed.draftStale': { zh: '有条件用不了，现在列出的不是这次查的结果', en: "Some filters can't be applied, so these aren't the query's results" },
   'dbembed.draftNote': { zh: '条件没存', en: 'Unsaved filters' },
   'dbembed.draftHint': { zh: '这里的筛选、排序和视图设置只在这一页有效，不会存进表；改格子照常保存。', en: 'Filters, sorting and view settings here apply to this page only and are not saved to the table. Cell edits are saved as usual.' },
   'dbembed.filterMore': { zh: '筛选…', en: 'Filter…' },
@@ -625,6 +627,8 @@ interface DbSurfaceProps {
   compact?: DbCompactSpec
   /** 挂上就打开这一行的记录页(换了值再开一次)。 */
   openRowId?: string | null
+  /** 那条记录已经打开:调用方把 openRowId 清掉,重挂时才不会再弹,下次点同一条也还能开。 */
+  onRowOpened?: () => void
 }
 
 /** 分发器:内存源直挂 DbTable,其余走 store 四态分支。
@@ -685,7 +689,7 @@ function StoreDatabaseEmbed({ target: file, pagePath, initialView, onViewChange,
       </div>
     )
   }
-  // 换一组条件 = 换一张:本地视图只在挂上时起头。按内容取 key,父组件重渲不会清掉本地改动;没有 draftView 时不给 key,和以前一样
+  // 换一组条件 = 换一张:本地视图只在挂上时起头。按内容取 key,父组件重渲不会清掉本地改动;没有 draftView 时不给 key,文件内容怎么变都不重挂
   return <DbTable key={surface.draftView ? JSON.stringify([target, surface.draftView]) : undefined} {...surface} dbRef={entry.identity ?? fileReferenceKey(pagePath, target)} db={entry.data} pagePath={pagePath} initialView={initialView} onViewChange={onViewChange} />
 }
 
@@ -706,7 +710,7 @@ const mergeIncoming = (next: DbFile, prev: DbFile, prevProp: DbFile): DbFile => 
   columns: next.columns.map((c) => ({ ...c, width: prev.columns.find((p) => p.id === c.id)?.width ?? c.width })),
 })
 
-function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange: onViewChangeProp, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions: viewActionsProp, onPublishView: onPublishViewProp, draftView, openRowId, compact }: {
+function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange: onViewChangeProp, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions: viewActionsProp, onPublishView: onPublishViewProp, draftView, onRowOpened, openRowId, compact }: {
   dbRef: string
   db: DbFile
   pagePath: string
@@ -766,6 +770,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const peekTitleCol = db.columns[0] && resolveBaseType(db.columns[0].type) === 'text' ? db.columns[0].id : undefined
   const nv = (): ReturnType<typeof useNoteViewStore.getState> => useNoteViewStore.getState()
   const nvProps = useNoteViewStore((s) => (isNoteView ? s.folders[noteFolder as string]?.props : undefined))
+  const noteViewFailed = useNoteViewStore((s) => isNoteView && s.folders[noteFolder as string]?.status === 'error' && !s.folders[noteFolder as string]?.props.length)
   useEffect(() => {
     if (isNoteView) void useNoteViewStore.getState().load(noteFolder as string)
   }, [isNoteView, noteFolder])
@@ -1602,12 +1607,13 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     const w = liveWidths[c.id] ?? (autoSize ? autoWidths[c.id] : widthOf(c))
     return w === undefined ? 'minmax(140px, 1fr)' : `${clampW(w)}px`
   }
+  const draftStale = draftMode && view.id === DRAFT_VIEW_ID && !!staleCondition(view, db, kindOf)
   const gridCols = `28px ${visCols.map(colW).join(' ')} 36px`
   const popCol = pop ? db.columns.find((c) => c.id === pop.colId) : undefined
   // 从合成后的 rows 找(而非 db.rows):笔记视图的行 id = 笔记路径,db.rows 恒空,
   // 旧写法让笔记视图的 select 选项弹层永远开不出来。
   useEffect(() => {
-    if (openRowId) setPop({ kind: 'row', rowId: openRowId, x: 0, y: 0 })
+    if (openRowId) { setPop({ kind: 'row', rowId: openRowId, x: 0, y: 0 }); onRowOpened?.() }
   }, [openRowId])
   const popRow = pop?.rowId ? compRows.find((r) => r.id === pop.rowId) : undefined
   if (invalidBinding || invalidField) return <div className="amx-db-state" role="status">
@@ -1637,6 +1643,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   }
   if (compact) {
     if (isNoteView && !nvProps) return <div className="dbc-face" aria-busy="true" />
+    if (noteViewFailed) return <div className="dbc-face"><div className="dbc-mid" role="status">{t('dbembed.notesUnread')}</div></div>
     const cellOf = (row: DbRow, col: DbColumn): CompactCell => {
       const raw = row.cells[col.id]
       const base = resolveBaseType(col.type)
@@ -1656,10 +1663,15 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     }
     const open = (rowId: string): void => compact.onOpen(rowId)
     const shared = { db, rows, view, addRow: () => {}, openRow: (_e: ReactMouseEvent, id: string) => open(id), rowTitle, readOnly: true }
-    return <DbCompact spec={compact} db={db} rows={rows} view={view} visCols={visCols} kindOf={kindOf} rowTitle={rowTitle} cellOf={cellOf} openRow={open}
+    return <DbCompact key={view.id} spec={compact} db={db} rows={displayRows} view={view} visCols={visCols} kindOf={kindOf} rowTitle={rowTitle} cellOf={cellOf} openRow={open}
       dateCol={db.columns.find((c) => c.id === view.dateCol && isDateish(c)) ?? firstDateish(db.columns)}
       settled={refPaths.every((_, i) => refDbs[i])}
-      coverOf={(r) => { const fc = visCols.find((c) => c.type === 'file'); return fileRefs(fc ? r.cells[fc.id] : undefined).some((x) => /^https?:/i.test(x)) || (!fc && /^https?:/i.test(firstBodyImage(r.body)?.kind === 'md' ? (firstBodyImage(r.body) as { src: string }).src : '')) ? null : coverOf(r) }}
+      coverOf={(r) => { // 封面在外网的不画:聊天里翻到这张卡,不该替用户去请求外面的地址
+        const fc = visCols.find((c) => c.type === 'file')
+        const files = fileRefs(fc ? r.cells[fc.id] : undefined)
+        const inBody = files.length ? undefined : firstBodyImage(r.body)
+        return [...files, inBody?.kind === 'md' ? inBody.src : ''].some((x) => /^https?:/i.test(x)) ? null : coverOf(r)
+      }}
       renderKanban={(p) => <KanbanBody {...shared} {...p} visCols={visCols} setCell={() => {}} addStatusCol={() => {}} />}
       renderCalendar={(p) => <CalendarBody {...shared} {...p} addDateCol={() => {}} />} />
   }
@@ -1724,7 +1736,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           </button>
         )}
         </div>
-        {draftMode && <span className="amx-db-draftnote" title={t('dbembed.draftHint')}>{t('dbembed.draftNote')}</span>}
+        {draftMode && <span className="amx-db-draftnote" title={t('dbembed.draftHint')} role={draftStale ? 'alert' : undefined}>{t(draftStale ? 'dbembed.draftStale' : 'dbembed.draftNote')}</span>}
         {!combined && <div className="amx-db-viewtools">
         {formView ? <FormModeSwitch mode={formMode} onChange={setFormMode} /> : <>
         <button

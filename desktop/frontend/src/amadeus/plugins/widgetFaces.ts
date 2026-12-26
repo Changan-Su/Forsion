@@ -56,7 +56,7 @@ export const drawsOwnHead = (pluginId: string, widgetId: string): boolean => OWN
 export function widgetTitle(item: Pick<WidgetContribution, 'id' | 'title'>, locale: 'zh' | 'en', params?: ComponentParams): string {
   try {
     const t = item.title
-    const s = typeof t === 'function' ? (t as (p?: ComponentParams) => string)(params) : typeof t === 'string' ? t : locale === 'en' && t.en ? t.en : t.zh
+    const s = typeof t === 'function' ? params ? (t as (p?: ComponentParams) => string)(params) : t() : typeof t === 'string' ? t : locale === 'en' && t.en ? t.en : t.zh
     return (typeof s === 'string' && s.trim()) || item.id
   } catch { return item.id }
 }

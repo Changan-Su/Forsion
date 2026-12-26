@@ -67,7 +67,7 @@ const CASES = {
     const p = await open(b, 'state=query')
     await p.locator('[data-act="dbcard-open"]').click()
     const a = await opened(p)
-    check('「打开原表」带着没存的条件', a.type === 'amadeus-db' && a.params.dbPath === '账单.db' && a.params.draft?.f?.length === 2 && !a.params.view, a)
+    check('「打开原表」带着没存的条件', a.type === 'amadeus-db' && a.params.dbPath === '账单.db' && a.params.draft?.f?.length === 2 && !a.params.view && a.params.requiredTable === 'tbl-bills', a)
     await tab(p, '十二月').click()
     await p.locator('[data-act="dbcard-open"]').click()
     const c = await opened(p)
@@ -111,12 +111,33 @@ const CASES = {
     await p.context().close()
   },
   async pinFails(b) {
+    for (const bridge of ['', '&web']) {
+      const name = bridge ? '网页的写口' : '桌面的写口'
+      const p = await open(b, `state=query${bridge}`)
+      await p.evaluate(() => { window.__dbcard.failWrites = true })
+      await act(p, '存到仪表盘').click()
+      await p.locator('.dbc-name .btn.primary').click()
+      await p.waitForTimeout(1200)
+      check(`${name}:表没写成,起名框还在,什么都没放`, await p.locator('.dbc-name').count() === 1 && !/core-database-views/.test(await board(p)), await board(p))
+      await p.locator('.dbc-name button', { hasText: '取消' }).click()
+      await p.evaluate(() => { window.__dbcard.failWrites = false })
+      await p.waitForTimeout(2500)
+      const names = await p.evaluate(() => window.__dbcard.dbs.get('账单.db').views.map((v) => v.name))
+      check(`${name}:失败后取消,磁盘好了也不会自己多出视图`, names.length === 7 && await tab(p, '这次查的').count() === 1, names)
+      await act(p, '存到仪表盘').click()
+      await p.locator('.dbc-name input').fill('再试')
+      await p.locator('.dbc-name .btn.primary').click()
+      await p.waitForSelector('.dbc-name', { state: 'detached' })
+      check(`${name}:再试一次就成,只多一份`, (await p.evaluate(() => window.__dbcard.dbs.get('账单.db').views.length)) === 8, null)
+      await p.context().close()
+    }
     const p = await open(b, 'state=query')
-    await p.evaluate(() => { window.__dbcard.failWrites = true })
     await act(p, '存到仪表盘').click()
+    await p.waitForSelector('.dbc-name')
+    await p.evaluate(() => { window.__dbcard.dbs.get('账单.db').tableId = 'tbl-other' })
     await p.locator('.dbc-name .btn.primary').click()
-    await p.waitForTimeout(1500)
-    check('表没写成:起名框还在,什么都没放', await p.locator('.dbc-name').count() === 1 && !/core-database-views/.test(await board(p)), await board(p))
+    await p.waitForTimeout(800)
+    check('起名时那个位置换成了别的表:不往里写', await writes(p) === 0 && !/core-database-views/.test(await board(p)), await writes(p))
     await p.context().close()
   },
   async narrow(b) {
@@ -153,7 +174,7 @@ const CASES = {
     await p.context().close()
   },
   async states(b) {
-    for (const [s, st, want] of [['gone', 'gone', /不在/], ['unread', 'unread', /读不/], ['vault', 'otherVault', /智库/], ['none', 'ok', /没有/], ['col', 'ok', /一列不在了/]]) {
+    for (const [s, st, want] of [['gone', 'gone', /不在/], ['unread', 'unread', /读不/], ['dup', 'unread', /读不/], ['vault', 'otherVault', /智库/], ['none', 'ok', /没有/], ['col', 'ok', /一列不在了/]]) {
       const p = await open(b, `state=${s}`)
       await p.waitForFunction((x) => document.querySelector('[data-dbcard]').dataset.dbcard === x, st, { timeout: 5000 }).catch(() => {})
       const g = await p.evaluate(() => ({ st: document.querySelector('[data-dbcard]').dataset.dbcard, text: document.querySelector('.dbc').innerText }))

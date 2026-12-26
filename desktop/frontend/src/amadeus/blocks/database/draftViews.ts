@@ -5,7 +5,7 @@ import { viewsOf, type DbFile, type DbView } from '@amadeus-shared/db/schema'
 
 export type DbEdit = (d: DbFile) => DbFile
 
-/** 没存的那一份视图的 id 前缀;文件里不该出现它。 */
+/** 没存的那一份视图的保留 id;文件里不该出现它。 */
 export const DRAFT_VIEW_ID = '__draft'
 
 /** 本地视图带上自己的列序和列宽:不带的话,拖列序 / 拖列宽会写到全表共用的 columns 上,也就写进了文件。 */

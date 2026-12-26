@@ -1,5 +1,5 @@
 // 多维表卡(core-database-views 的 `table` 组件)的台架:真 PluginToolCard / WidgetHost / DbCard / dbStore,桥是内存里的一个库。
-// 查询工具还没接过来,参数在这里写死。?state= 选状态,?view= 先切到哪个视图,?w= 卡片宽,?ui=mobile 手机,?dark ?skin= ?en。
+// 查询工具还没接过来,参数在这里写死。?state= 选状态,?view= 先切到哪个视图,?w= 卡片宽,?ui=mobile 手机,?dark ?skin= ?en ?web。
 // window.__dbcard:files(库里的文本)、dbs(表)、writes(每次写表)、opened(打开原表的去向)、showPins(按引用画出固定处的那份)、failWrites(写表失败)。
 import './harnessBridge'
 import { createRoot } from 'react-dom/client'
@@ -57,6 +57,8 @@ const PARAMS: Record<string, DbCardParams> = {
   chart: { ...base, f: [base.f![1]], as: 'chart', by: 'c3', was: { n: 21, sum: 2452.5 } },
   same: { ...base, view: 'v2', f: undefined, s: undefined } as DbCardParams,
   vault: { ...base, vault: 'v-elsewhere' },
+  gone: { ...base, t: 'tbl-bills' },
+  dup: { ...base, t: 'tbl-bills' },
 }
 const params: DbCardParams = JSON.parse(JSON.stringify(PARAMS[state] ?? base)) as DbCardParams
 
@@ -65,7 +67,7 @@ const vers = new Map<string, number>()
 const first = bills()
 if (state === 'since') first.rows.push({ id: 'new', cells: { c1: '午饭', c2: 38, c3: '餐饮', c4: '2026-12-25' } })
 if (state === 'one') first.views = [{ id: 'v1', name: '全部', type: 'table' }]
-if (!['gone', 'unread', 'load'].includes(state)) dbs.set('账单.db', first)
+if (!['gone', 'dup', 'unread', 'load'].includes(state)) dbs.set('账单.db', first)
 const probe = { dbs, writes: [] as { path: string; data: DbFile }[], opened: [] as unknown[], failWrites: false, files: (window as unknown as { __vault: Map<string, string> }).__vault }
 Object.assign(window, { __dbcard: probe })
 const files = new Map<string, string>()
@@ -78,13 +80,16 @@ Object.assign((window as unknown as { amadeus: Record<string, unknown> }).amadeu
     const d = dbs.get(ref)
     return d ? { status: 'ok', path: ref, data: structuredClone(d), version: String(vers.get(ref) ?? 0) } : { status: 'missing' }
   },
-  writeDatabaseCas: async (p: string, data: DbFile, ver: string) => {
+  // ?web = 网页 / 手机的桥:没有按表编号找文件、按编号写的能力
+  ...(q.has('web') ? {} : { findDatabaseByTableId: async (id: string) => { const hit = [...dbs].find(([, d]) => d.tableId === id); return hit ? { status: 'found', path: hit[0], version: String(vers.get(hit[0]) ?? 0) } : { status: state === 'dup' ? 'ambiguous' : 'none' } } }),
+  writeDatabaseCas: async (p: string, data: DbFile, ver: string, bind?: { table: string }) => {
+    if (bind && dbs.get(p)?.tableId !== bind.table) return { ok: false, table: dbs.has(p) ? 'mismatch' : 'missing' }
     if (probe.failWrites) throw new Error('disk full')
     if (ver !== String(vers.get(p) ?? 0)) return { ok: false, version: String(vers.get(p) ?? 0) }
     dbs.set(p, structuredClone(data)); vers.set(p, (vers.get(p) ?? 0) + 1); probe.writes.push({ path: p, data: structuredClone(data) })
     return { ok: true, version: String(vers.get(p)) }
   },
-  listTrash: async () => (state === 'gone' ? [{ name: '账单.db', original: '账单.db', deletedAt: 1, dir: false }] : []),
+  listTrash: async () => (['gone', 'dup'].includes(state) ? [{ name: '账单.db', original: '账单.db', deletedAt: 1, dir: false }] : []),
 })
 
 void (async () => {

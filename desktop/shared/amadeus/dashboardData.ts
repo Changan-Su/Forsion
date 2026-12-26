@@ -240,15 +240,16 @@ export function computeChartSlices(rows: DbRow[], groupColId: string, valueColId
     buckets.set(key, b)
   }
 
-  const all: Slice[] = [...buckets].map(([key, b]) => ({
-    key,
+  const all = [...buckets].map(([key, b]) => ({
+    key, b,
     value: counting ? b.n : agg === 'sum' ? b.sum : b.n ? b.sum / b.n : 0,
   }))
   all.sort((a, b) => b.value - a.value || a.key.localeCompare(b.key))
-  if (all.length <= max) return all
-  const head = all.slice(0, max - 1)
+  const plain = (s: Slice[]): Slice[] => s.map(({ key, value }) => ({ key, value }))
+  if (all.length <= max) return plain(all)
+  const head = plain(all.slice(0, max - 1))
   const tail = all.slice(max - 1)
-  head.push({ key: opts.rest?.(tail.length) ?? `其他(${tail.length})`, value: tail.reduce((a, s) => a + s.value, 0) })
+  head.push({ key: opts.rest?.(tail.length) ?? `其他(${tail.length})`, value: agg === 'avg' && !counting ? tail.reduce((a, s) => a + s.b.sum, 0) / Math.max(1, tail.reduce((a, s) => a + s.b.n, 0)) : tail.reduce((a, s) => a + s.value, 0) }) // 平均要按每组多少条重算,不能把几个平均加起来
   return head
 }
 
@@ -269,7 +270,7 @@ export function computeChartCard(
   const viewed = scopeByView(rows, views, spec.view, kindOf)
   if (viewed.error) return { slices: [], error: viewed.error }
   const scoped = applyFilters(viewed.rows, resolveDashFilters(dashFilters, columns), kindOf)
-  return { slices: computeChartSlices(scoped, groupCol.id, valueCol?.id ?? null, spec.agg) }
+  return { slices: computeChartSlices(scoped, groupCol.id, valueCol?.id ?? null, spec.agg, spec.kind === 'line' ? { max: Infinity } : {}) } // 折线按次序连点,「其他」不在这个次序里
 }
 
 // ─────────────────── 页面级筛选的 frontmatter 读写 ───────────────────

@@ -54,11 +54,11 @@ const useCounts = () => {
 const numberIn = (rows: DbRow[], colId: string): number => Number(computeStat(rows, colId, 'number', 'sum'))
 
 /** 合计哪一列:参数点名的,其次视图自己在合计的。不是数字的列不算。 */
-export function totalColumn(db: DbFile, view: DbView, sumCol: string | undefined): DbColumn | null {
+export function totalColumn(db: DbFile, view: DbView, sumCol: string | undefined, kindOf: (id: string) => ColumnType | null): DbColumn | null {
   const stat = Object.entries(view.stats ?? {}).find(([, s]) => s === 'sum')?.[0]
   for (const id of [sumCol, view.type === 'chart' && view.agg !== 'count' ? view.valueCol : undefined, stat]) {
     const c = id ? db.columns.find((x) => x.id === id) : undefined
-    if (c) return c
+    if (c && kindOf(c.id) === 'number') return c
   }
   return null
 }
@@ -97,9 +97,10 @@ export function DbCompact({ spec, db, rows, view, visCols, dateCol, settled, kin
 }) {
   const { t } = useI18n()
   const counts = useCounts()
-  const total = totalColumn(db, view, spec.sumCol)
+  const total = totalColumn(db, view, spec.sumCol, kindOf)
   const query = view.id === DRAFT_VIEW_ID
-  const sum = total ? numberIn(rows, total.id) : null
+  // 合计列要靠别的表算、那张表还没读到:先不写合计,不拿偏小的数充数
+  const sum = total && (settled || total.type === 'number') ? numberIn(rows, total.id) : null
   const type = view.type
   const cols = useMemo(
     () => (query ? queryColumns(view, db, total?.id, kindOf) : visCols.slice(0, CARD_COLS)),
@@ -107,7 +108,7 @@ export function DbCompact({ spec, db, rows, view, visCols, dateCol, settled, kin
   )
 
   // 日历:一次露两周,脚注里前后翻
-  useWeekStart()
+  const firstDow = useWeekStart()
   const [shift, setShift] = useState(0)
   const start = useMemo(() => {
     if (type !== 'calendar' || !dateCol) return null
@@ -120,10 +121,10 @@ export function DbCompact({ spec, db, rows, view, visCols, dateCol, settled, kin
       return [{ s, e: e >= s ? e : s }]
     })
     return calendarStart(days, new Date())
-  }, [type, dateCol?.id, rows]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [type, dateCol?.id, rows, firstDow]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const groupCol = type === 'chart' ? resolveChartGroupCol(db, view) : null
-  const groups = groupCol ? computeChartSlices(rows, groupCol.id, view.valueCol && chartAggOf(view.agg) !== 'count' ? view.valueCol : null, chartAggOf(view.agg), { max: Infinity }).length : 0
+  const groups = groupCol ? computeChartSlices(rows, groupCol.id, view.valueCol && db.columns.some((c) => c.id === view.valueCol) && chartAggOf(view.agg) !== 'count' ? view.valueCol : null, chartAggOf(view.agg), { max: Infinity }).length : 0
   const kanbanCol = type === 'kanban' ? db.columns.find((c) => c.id === view.groupBy && kindOf(c.id) === 'select' && c.type !== 'rowlink') ?? db.columns.find((c) => kindOf(c.id) === 'select' && c.type !== 'rowlink') : undefined
   const laneCount = kanbanCol ? new Set(rows.map((r) => { const v = r.cells[kanbanCol.id]; return typeof v === 'string' && (kanbanCol.options ?? []).includes(v) ? v : '' })).size : 0
   const maxLanes = spec.narrow ? Infinity : 5
@@ -186,7 +187,7 @@ export function DbCompact({ spec, db, rows, view, visCols, dateCol, settled, kin
     if (more > 0) left = <button type="button" className="dbc-link" onClick={() => spec.onOpen()}>{more === 1 ? t('dbcard.moreRow1') : t('dbcard.moreRows', { n: more })}</button>
   }
 
-  const was = query && settled && spec.was && (spec.was.n !== rows.length || (spec.was.sum !== undefined && sum !== null && Math.abs(spec.was.sum - sum) > 0.005)) ? spec.was : null
+  const was = settled && spec.was && (spec.was.n !== rows.length || (spec.was.sum !== undefined && sum !== null && Math.abs(spec.was.sum - sum) > 0.005)) ? spec.was : null
   const money = (n: number): string => formatNumber(n, total ?? undefined)
   return (
     <>
