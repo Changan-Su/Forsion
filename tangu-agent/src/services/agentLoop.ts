@@ -150,7 +150,7 @@ import { stashSuggestionSeed } from './promptSuggestion.js';
 import { fitUserImages, normalizeImageAttachments, toImageParts } from './imageAttachments.js';
 import { describeImages, NO_VISION_NOTE, resolveVisionModelId, shouldDescribeImages, whyNoImages, type NoImagesReason } from './visionService.js';
 import { toolImageMessages, type ToolImage } from './toolImages.js';
-import { hasPhoneScreen, withoutPhoneScreen } from './phoneScreenText.js';
+import { carriesPhoneScreen, hasPhoneScreen, withoutPhoneScreen } from './phoneScreenText.js';
 import { imageSearchReady } from './imageSearch.js';
 import { PLUGIN_MODEL_PREFIX } from '../llm/pluginModels.js';
 import { dropStaleToolImages } from './toolImageWindow.js';
@@ -4609,7 +4609,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         : await formatToolOutput(executionContext, result.name, result.result,
           result.isError ? 'data' : outputKind);
       const elapsedMs = Date.now() - startedAt;
-      const artifactPath = artifactPathFromText(result.name, capped, result.artifactPath);
+      // 产物路径会随事件落库:屏幕上碰巧有「文件 /xxx」这样的字不能被当成路径抄出去。
+      const artifactPath = artifactPathFromText(result.name, withoutPhoneScreen(capped), result.artifactPath);
       // 落库面(tool_result 事件 → agent_run_events、toolResult → agent_steps / chat_messages)与模型面(下面的 toolMessage)
       // 在这里分叉:声明了 persistPlaceholder 的工具(read_computer_history)只落占位,全文只进本轮 workingMessages。
       // 出错结果不含数据,照常落库;手机屏幕文字(withoutPhoneScreen)例外,成功和出错都换占位。占位查询不走 ctx 门禁(见 declaredPersistPlaceholder)。
@@ -6354,7 +6355,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 输入建议(services/promptSuggestion.ts):快照要在 done 发出**之前**就位 —— 客户端收到 done 立刻来拉,晚一步就是空。
     // 只存引用、不发请求;团队成员的会话没有人在里面打字,不存。强制收尾的那一轮也不存:那一发请求没带工具头、
     // 多了一条收尾说明,而快照恒带工具头 —— 前缀对不上那一发写下的缓存,这句建议就不止「多读一次缓存」的价了。
-    if (!isTeamMember && !finalTurnNoTools && !safetyStopped && !modeSpec) stashSuggestionSeed(sessionId, runId, historianSeed); // 插件模式不出建议
+    // 读过手机屏幕的 run 不出建议:快照会在 run 结束后把整屏内容再发一次给模型。
+    if (!isTeamMember && !finalTurnNoTools && !safetyStopped && !modeSpec && !workingMessages.some(carriesPhoneScreen)) stashSuggestionSeed(sessionId, runId, historianSeed); // 插件模式不出建议
     // toolOffsets = 本条落库消息的工具锚点(同 ui_content_offset)。客户端在 done 时据此按终稿重排直播段,
     // 与重开会话一致:否则引擎丢掉的流式正文(末轮手写成 DSML 的工具调用)一直挂在屏上,
     // 收尾才追加的停止说明/耗尽提示反而看不见(09-15 用户截图)。

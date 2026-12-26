@@ -22,6 +22,12 @@ const SCREENSHOT_RE = new RegExp(`${literal(SCREENSHOT_PREFACE)}\\n<untrusted_im
 
 export const hasPhoneScreen = (text: string): boolean => text.includes(`${SCREEN_PREFACE}\n<phone_data>`);
 
+/** 这条消息带着屏幕文字、截图或截图转写。 */
+export function carriesPhoneScreen(m: { content?: unknown }): boolean {
+  const texts = typeof m.content === 'string' ? [m.content] : Array.isArray(m.content) ? m.content.map((p: any) => String(p?.text ?? '')) : [];
+  return texts.some((t) => hasPhoneScreen(t) || t.includes(SCREENSHOT_PREFACE));
+}
+
 /** 屏幕文字与截图转写 → 占位;其余原样(「点了哪一个」、失败原因都保留)。幂等。 */
 export function withoutPhoneScreen(text: string): string {
   return text.replace(SCREEN_RE, () => SCREEN_NOT_KEPT).replace(SCREENSHOT_RE, () => SCREEN_NOT_KEPT);

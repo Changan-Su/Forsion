@@ -16,7 +16,7 @@ final class LeaseState {
     private long until;   // 0 = 无租约
     private String acct;  // 租约属主(授权键)
     private long gen;     // 撤销代数
-    private long lapsedGen = -1; // 最近一次**到点**结束的租约的代数;被停止 / 撤销的不记
+    private long lapsedGen = Long.MIN_VALUE; // 最近一次**到点**结束的租约的代数;被停止 / 撤销的不记
 
     /** 租约在期且属于 acct。acct 为空一律不认(fail closed)。 */
     synchronized boolean valid(long now, String acct) {

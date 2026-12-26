@@ -31,6 +31,8 @@ public class ObsGuardTest {
         g.record(8, SCREEN, 3);
         assertFalse(g.current(7, SCREEN, 3));
         assertTrue(g.current(8, SCREEN, 3));
+        g.clear();
+        assertFalse("a new grant starts without any observation", g.current(8, SCREEN, 3));
     }
 
     /** obs 仍是最新,但窗口已经换了(别的指令打开了 App、来了弹窗、分屏焦点变了)。 */

@@ -236,6 +236,10 @@ public final class HandsBridgeService extends Service {
         if (!lease.grantIf(gen, after, cmd.deadline, cmd.acct)) {
             return after >= cmd.deadline ? expired() : leaseJson(false, false, "lease_declined");
         }
+        // 观察编号跟着授权走:上一份授权(可能属于另一个对话)里看到的屏幕,这份授权不能拿来点。
+        currentObs = -1;
+        obsHistory.clear();
+        obsGuard.clear();
         applyLeaseEffects();
         return leaseJson(true, true, null); // 首次同意:主包随后 commit 再执行
     }
@@ -250,8 +254,7 @@ public final class HandsBridgeService extends Service {
         String g = gate(cmd, gen);
         if (g != null) return g;
         try {
-            if ("observe".equals(op)) return observe(cmd, svc, gen);
-            return mutate(cmd, svc, gen);
+            return withholdIfEnded(cmd, gen, "observe".equals(op) ? observe(cmd, svc, gen) : mutate(cmd, svc, gen));
         } catch (RuntimeException e) {
             Log.w(TAG, "run " + op + " failed: " + e.getClass().getSimpleName());
             return err("error", "The screen action hit an unexpected error.");
@@ -273,6 +276,25 @@ public final class HandsBridgeService extends Service {
                 : err("lease_declined", "Screen control was stopped, so nothing was done.");
         }
         return null;
+    }
+
+    /**
+     * 读屏、等界面稳定都要时间,期间授权可能被停止或到点:这时读到的屏幕不交出去。
+     * 只读的 observe → 回授权已结束;变更类 op 可能已经做了,结果码照实回,只去掉屏幕内容。
+     */
+    private String withholdIfEnded(HandsVerbs.Cmd cmd, long gen, String result) {
+        long now = SystemClock.elapsedRealtime();
+        if (lease.valid(now, cmd.acct, gen)) return result;
+        dropShot();
+        if ("observe".equals(cmd.op)) return now >= cmd.deadline ? expired() : gate(cmd, gen);
+        try {
+            JSONObject out = new JSONObject(result);
+            out.remove("text");
+            out.remove("image_pending");
+            return out.toString();
+        } catch (JSONException e) {
+            return err("error", "The screen action hit an unexpected error.");
+        }
     }
 
     /** gate 的布尔版(输入链每一步用)。 */
@@ -388,13 +410,14 @@ public final class HandsBridgeService extends Service {
                     }
                     int obs = HandsVerbs.obs(cmd.args);
                     if (obs < 0) return err("invalid_args", "x/y needs the obs number of the observation it came from.");
-                    if (!obsGuard.current(obs, snap.keys(), snap.front.id)) {
+                    Win at = GestureGuard.receiver(snap.wins, x, y);
+                    if (!snap.listed || at == null || !obsGuard.current(obs, snap.keys(), snap.front.id)) {
                         JSONObject out = errObj("stale_handle", "Those coordinates are from an earlier screen; here is a fresh one.");
                         put(out, "text", capture(svc, snap).text);
                         return out.toString();
                     }
                     if (overlay.isInsidePill(x, y)) return err("refused", "That point is on Tangu's own control, so it was ignored.");
-                    expectWin = -1; // 坐标点:派发前按落点所在的最上层窗口判
+                    expectWin = at.id; // 派发前那次重判里,接住触摸的必须还是这个窗口
                 }
                 if (actor != null) {
                     String g = gate(cmd, gen);
@@ -509,6 +532,7 @@ public final class HandsBridgeService extends Service {
         Snap snap = snapshot(svc);
         JSONObject out = ok();
         if (Policy.observeBlock(snap.front.policy.pkg) != null) {
+            obsGuard.clear();
             put(out, "text", "app: (" + snap.front.policy.pkg + ") · hidden");
             return out.toString();
         }
@@ -562,7 +586,8 @@ public final class HandsBridgeService extends Service {
         TreeSerializer.Result r = serialize(svc, snap, obs);
         currentObs = obs;
         obsHistory.put(obs, r.sigs);
-        obsGuard.record(obs, snap.keys(), snap.front.id);
+        if (snap.listed) obsGuard.record(obs, snap.keys(), snap.front.id);
+        else obsGuard.clear(); // 窗口列不全,之后没法核对坐标
         return r;
     }
 
@@ -627,7 +652,7 @@ public final class HandsBridgeService extends Service {
     }
 
     /**
-     * 撤租约(cancelAll / 急停 / 到期 / 服务销毁,任意线程):状态当场撤(推进撤销代数)、在途的同意当场按拒绝了结
+     * 撤租约(cancelAll / 急停 / 服务销毁,任意线程;到点走 expireLease):状态当场撤(推进撤销代数)、在途的同意当场按拒绝了结
      * (等浮层的 binder 线程立刻返回,执行道放行);药丸 / 事件订阅 / 定时在主线程撤 —— 与 applyLeaseEffects 同一队列,不会乱序。
      */
     private void revokeLease() {
@@ -636,7 +661,13 @@ public final class HandsBridgeService extends Service {
         hideLeaseEffects();
     }
 
+    private void dropShot() {
+        lastShotToken = null;
+        lastShot = null;
+    }
+
     private void hideLeaseEffects() {
+        dropShot(); // 截好还没取走的图随授权一起作废
         main.post(() -> {
             if (lease.active(SystemClock.elapsedRealtime())) return; // 期间又经新的同意开了租约:效果归它
             main.removeCallbacks(leaseExpiry);

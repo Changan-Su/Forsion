@@ -51,7 +51,7 @@ final class HandsClient {
     private volatile Integer cachedProto;
     private volatile String configureJson; // 最近一次 T2 文案(绑定成功后补推)
     /**
-     * 最近一条驱动手机的 run(急停 abort 用)。claim 成功即记,**不随单条 op 清掉**:用户多半在两步之间(模型思考时)点停止,
+     * 最近一条驱动手机的 run(急停 abort 用)。屏幕操作排到执行道时记,**不随单条 op 清掉**:用户多半在两步之间(模型思考时)点停止,
      * 按「只在 op 执行中才有」的旧口径那时拿不到 run、abort 根本不发(09-26 评审 P1)。对已结束的 run 发 abort 无害。
      */
     private volatile Driver driver;
@@ -306,7 +306,7 @@ final class HandsClient {
         }
     }
 
-    /** 记下正在驱动手机的 run(每条 claim 成功的指令都记;见 driver)。 */
+    /** 记下正在驱动手机的 run(见 driver)。 */
     void noteRun(String runId, boolean local) {
         driver = new Driver(runId, local);
     }

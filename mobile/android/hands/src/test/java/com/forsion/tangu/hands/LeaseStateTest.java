@@ -75,6 +75,7 @@ public class LeaseStateTest {
     public void lapsedIsNotStopped() {
         long end = LeaseState.LEASE_MS;
         LeaseState l = new LeaseState();
+        assertFalse("never granted", l.lapsed(end, l.gen()));
         assertTrue(l.grantIf(l.gen(), 0, 60_000, A));
         long op = l.gen();
         assertFalse(l.expire(end - 1));          // 没到点:不动

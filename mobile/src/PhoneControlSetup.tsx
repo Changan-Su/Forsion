@@ -76,12 +76,12 @@ registerMessages({
   },
   // 不写具体分钟数:租约时长以原生为准(浮层里经 {minutes} 填),这里写死会静默漂移。
   'phone.setup.limits.lease': {
-    zh: '每个对话开始操作前都会先征得你同意，到时间自动失效，屏幕边缘的按钮随时可以结束。',
-    en: 'Each conversation asks for your permission first, the permission ends automatically after a set time, and the button at the edge of the screen ends it at any time.',
+    zh: 'Tangu 在每个对话里操作屏幕前都会先征得你同意，到时间自动失效，屏幕边缘的按钮随时可以结束。',
+    en: 'Tangu asks for permission before using your screen in each conversation. The permission ends automatically after a set time, and the button at the edge of the screen ends it at any time.',
   },
   'phone.setup.limits.cloud': {
-    zh: '屏幕内容会发送给 AI 模型，不会原样保存在对话记录里；Tangu 在回复里提到的内容会保留。',
-    en: 'Screen content is sent to the AI model and is not stored as is in the conversation; anything Tangu mentions in its replies is.',
+    zh: '屏幕内容会经 Forsion 云端发送给 AI 模型，不会原样保存在对话记录里；Tangu 在回复里提到的内容会保留。',
+    en: 'Screen content is sent through Forsion cloud to the AI model and is not stored as is in the conversation; anything Tangu mentions in its replies is.',
   },
 })
 

@@ -684,12 +684,13 @@ async function runT2Gated() {
     // G-coord-commit · 同一颗按钮按坐标点:在接住触摸的窗口的整棵树里命中测试(09-26 二轮评审 P1 #2),同样交还用户
     c = issue('observe', {}); await exec(c); r = await waitResult(c.ackId, 12000)
     const sendObs = Number((((r && r.text) || '').split('\n')[0].match(/· obs (\d+)$/) || [])[1])
-    c = issue('tap', { x: Number(sendLine[3]), y: Number(sendLine[4]), obs: sendObs }); await exec(c); r = await waitResult(c.ackId, 12000)
-    check('tap the Send/发送 target by coordinates → commit_target', r && r.code === 'commit_target', { code: r && r.code, at: [sendLine[3], sendLine[4]] })
+    const sendAt = (r && r.text || '').match(/\[(\d+)\][^\n]*(发送|Send)[^\n]*\((\d+),(\d+)\)/) || sendLine
+    c = issue('tap', { x: Number(sendAt[3]), y: Number(sendAt[4]), obs: sendObs }); await exec(c); r = await waitResult(c.ackId, 12000)
+    check('tap the Send/发送 target by coordinates → commit_target', r && r.code === 'commit_target', { code: r && r.code, at: [sendAt[3], sendAt[4]] })
     // G-coord-obs · 坐标不带 obs / 带旧 obs → 什么都不点
-    c = issue('tap', { x: Number(sendLine[3]), y: Number(sendLine[4]) }); await exec(c); r = await waitResult(c.ackId, 12000)
+    c = issue('tap', { x: Number(sendAt[3]), y: Number(sendAt[4]) }); await exec(c); r = await waitResult(c.ackId, 12000)
     check('coordinates without obs → invalid_args', r && r.code === 'invalid_args', { code: r && r.code })
-    c = issue('tap', { x: Number(sendLine[3]), y: Number(sendLine[4]), obs: sendObs - 1 }); await exec(c); r = await waitResult(c.ackId, 12000)
+    c = issue('tap', { x: Number(sendAt[3]), y: Number(sendAt[4]), obs: sendObs - 1 }); await exec(c); r = await waitResult(c.ackId, 12000)
     check('coordinates with an older obs → stale_handle with fresh tree', r && r.code === 'stale_handle' && /· obs \d+/.test(r.text || ''), { code: r && r.code })
   } else {
     skip('commit_target refusal', 'no Send/发送 target visible in the SMS compose screen')

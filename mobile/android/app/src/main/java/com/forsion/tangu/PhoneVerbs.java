@@ -647,13 +647,13 @@ final class PhoneVerbs {
 
     /**
      * T2 租约的**授权键**(契约 §9.5 / §9.7):伴随包的租约认它,另一个账号、另一个对话的第一条 T2 op 一定重新弹同意。
-     * 取「当前登录 token + 对话号」的域分离 sha256,截 32 位 hex —— 伴随包永不见 token 本身(它不联网、不持 token,§9.1)。
+     * 本机引擎与云端各存各的对话,同一个对话号在两边算两个对话。取「登录 token + 哪台引擎 + 对话号」的域分离 sha256,截 32 位 hex —— 伴随包永不见 token 本身(它不联网、不持 token,§9.1)。
      * 没登录 / 没有对话号 → null(调用方 fail closed)。token 续期换新也会换键,与 HandsClient 的 tokenWatch 撤租约同一口径。
      */
-    static String leaseKey(String token, String sessionId) {
+    static String leaseKey(String token, boolean local, String sessionId) {
         if (token == null || token.isEmpty() || sessionId == null || sessionId.isEmpty()) return null;
         // 先各自摘要再拼:两段都是定长,token 与对话号的边界不会混。
-        return sha256Hex("forsion-hands-lease-v2\n" + sha256Hex(token) + "\n" + sha256Hex(sessionId)).substring(0, 32);
+        return sha256Hex("forsion-hands-lease-v2\n" + sha256Hex(token) + "\n" + (local ? "local" : "cloud") + "\n" + sha256Hex(sessionId)).substring(0, 32);
     }
 
     /**

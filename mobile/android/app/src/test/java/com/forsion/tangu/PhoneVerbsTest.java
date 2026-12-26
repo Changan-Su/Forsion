@@ -522,19 +522,20 @@ public class PhoneVerbsTest {
     @Test
     public void leaseKey_isStableHexAndNeverTheToken() {
         String t1 = "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InVfMSJ9.sig1";
-        String k1 = PhoneVerbs.leaseKey(t1, "s1");
+        String k1 = PhoneVerbs.leaseKey(t1, false, "s1");
         assertNotNull(k1);
         assertTrue(k1.matches("^[0-9a-f]{32}$")); // 伴随包 HandsVerbs.acct 只收这个格式
-        assertEquals(k1, PhoneVerbs.leaseKey(t1, "s1"));
-        assertFalse("another conversation needs its own consent", k1.equals(PhoneVerbs.leaseKey(t1, "s2")));
-        assertFalse(k1.equals(PhoneVerbs.leaseKey(t1 + "x", "s1")));   // 换号 / 换 token → 换键 → 伴随包重新弹同意
+        assertEquals(k1, PhoneVerbs.leaseKey(t1, false, "s1"));
+        assertFalse("another conversation needs its own consent", k1.equals(PhoneVerbs.leaseKey(t1, false, "s2")));
+        assertFalse("same id on the on-device engine is another conversation", k1.equals(PhoneVerbs.leaseKey(t1, true, "s1")));
+        assertFalse(k1.equals(PhoneVerbs.leaseKey(t1 + "x", false, "s1")));   // 换号 / 换 token → 换键 → 伴随包重新弹同意
         assertFalse(k1.contains("eyJ"));
         assertFalse(PhoneVerbs.sha256Hex(t1).startsWith(k1));    // 域分离:不是裸 sha256(token)
-        assertNull(PhoneVerbs.leaseKey(null, "s1"));
-        assertNull(PhoneVerbs.leaseKey("", "s1"));
-        assertNull(PhoneVerbs.leaseKey(t1, null));
-        assertNull(PhoneVerbs.leaseKey(t1, ""));
-        assertFalse(PhoneVerbs.leaseKey("a", "b\nc").equals(PhoneVerbs.leaseKey("a\nb", "c"))); // 两段的边界不会混
+        assertNull(PhoneVerbs.leaseKey(null, false, "s1"));
+        assertNull(PhoneVerbs.leaseKey("", false, "s1"));
+        assertNull(PhoneVerbs.leaseKey(t1, false, null));
+        assertNull(PhoneVerbs.leaseKey(t1, false, ""));
+        assertFalse(PhoneVerbs.leaseKey("a", false, "b\nc").equals(PhoneVerbs.leaseKey("a\nb", false, "c"))); // 两段的边界不会混
     }
 
     /** 对话号只从引擎签发的 body 里取;缺失 / 类型不对 → null(屏幕操作据此拒),不影响其余指令。 */

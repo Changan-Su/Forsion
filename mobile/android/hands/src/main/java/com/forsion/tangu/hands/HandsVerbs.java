@@ -124,15 +124,15 @@ final class HandsVerbs {
 
     /** obs 序号;缺省 → -1(表示「按当前 obs」)。 */
     static int obs(JSONObject a) {
-        Object v = a.opt("obs");
-        if (v instanceof Integer || v instanceof Long) return (int) ((Number) v).longValue();
-        return -1;
+        Integer v = intOrNull(a, "obs");
+        return v == null || v < 0 ? -1 : v;
     }
 
     static Integer intOrNull(JSONObject a, String key) {
         Object v = a.opt(key);
-        if (v instanceof Integer || v instanceof Long) return (int) ((Number) v).longValue();
-        return null;
+        if (!(v instanceof Integer || v instanceof Long)) return null;
+        long n = ((Number) v).longValue(); // 超出 int 的按没给处理,不能截断成另一个有效的数
+        return n < Integer.MIN_VALUE || n > Integer.MAX_VALUE ? null : (Integer) (int) n;
     }
 
     static boolean boolArg(JSONObject a, String key) {

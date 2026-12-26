@@ -311,9 +311,13 @@ app: 设置 (com.android.settings) · screen 1080x2400 · obs 7
   引擎侧参数校验:给了 `node` 或 `x`/`y` 就必须带 `obs`(否则拒,不发往手机);`type.text` 超 5000 字符直接拒、不截断。
 - **屏幕内容只给当前 run 的模型看,不落盘**(`services/phoneScreenText.ts`):`tool_result` 事件、`chat_messages`、`agent_steps`、
   压缩摘要、派生会话的种子、PostToolUse hook、超长结果的另存文件里,屏幕文本树(含 `stale_handle` 这类出错结果附的)与截图的视觉转写
-  一律换成一句占位,动作结果与失败原因保留。下一轮或压缩之后模型看不到旧屏幕,要重新 `phone_observe`。工具卡上也只有占位。
+  一律换成一句占位,动作结果与失败原因保留。下一轮或被压缩掉的部分里没有旧屏幕,要重新 `phone_observe`;同一 run 里还没被压缩的最近几条照旧看得到。
+  读过屏幕的 run 结束后不出输入建议(它要把整段上下文再发一次)。工具卡上也只有占位。
   按固定前言 + 围栏认,改前言或围栏标签要同步改那个文件(`phoneScreenRetention.test.ts` 会红)。
-  不在范围内:模型自己写进回复的内容、`phone_type` 的参数,以及升级前已经落库的旧记录(之后再压缩时不会被抄进摘要)。
+  不在范围内:模型自己写进回复的内容、`phone_type` 的参数,`self_brainstorm` 等工具里模型自己的复述,出站脱敏日志(命中规则的值只记前四个字符),
+  以及升级前已经落库的旧记录(之后再压缩时不会被抄进摘要)。
+  ⚠️ 这条由引擎保证:旧引擎配新 App 时仍会照旧保存屏幕文字,所以要先部署云端、发布 Android 引擎并抬高
+  `mobile/android/local-engine/lock.json` 的最低版本,再发 App。
 
 ### 9.4 策略(伴随包内,硬防线;不经 JS、不经引擎)
 
@@ -357,15 +361,16 @@ app: 设置 (com.android.settings) · screen 1080x2400 · obs 7
   药丸用 `pillLabel` / `pillStop`)。拒绝 → `lease_declined`。
   一次同意从点「允许」起**总共 10 分钟,操作不顺延**;到点后下一条指令重新弹浮层。
 - 租约期间屏幕边缘常驻一枚「Tangu 正在操作 · 停止」药丸;点停止 → 撤销租约 → 经 `IHandsListener.onStop` 通知主包 →
-  主包原生**用自持 token 直接 POST** 那台引擎的 `/agent/runs/:runId/abort`(不依赖 JS 活着)。abort 的是**最近一条驱动手机的 run**
-  (主包每条 claim 成功的指令都记下,不随单条 op 清掉 —— 用户多半在两步之间、模型思考时点停止)。
+  主包原生**用自持 token 直接 POST** 那台引擎的 `/agent/runs/:runId/abort`(不依赖 JS 活着)。abort 的是**最近一条排到执行道的屏幕操作所属的 run**
+  (只领取了指令、或只用 T1 的 run 不算;不随单条 op 清掉 —— 用户多半在两步之间、模型思考时点停止)。
   药丸窗口 `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCH_MODAL`:它之外的触摸与返回键照常到达下层 App(同意浮层刻意保持模态)。
 - 伴随包 run 阶段**自己认租约**:执行前与每个副作用前一刻现查,租约到点 → `lease_expired`(不是用户拒绝,模型可以再请求一次);
   已撤 / 不属本账号本对话 / 本条 op 开始后被撤过(撤销代数变了)→ `lease_declined`,什么都不做 —— abort 是异步 POST,可能输给 commit,不能只靠它。`type` 的输入链(聚焦 / 点击 / 清空 / 重试 /
-  写剪贴板 / 粘贴)**每一步之前**都过这道闸,写剪贴板那一步在主线程里再过一次;中途停下 → `lease_declined` / `lease_expired`(输入框可能已填了一部分),
+  写剪贴板 / 粘贴)**每一步之前**都过这道闸,写剪贴板那一步在主线程里再过一次;中途停下 → `lease_declined` / `lease_expired`(输入框可能已填了一部分);读屏或等界面稳定期间授权结束的,屏幕内容不回传,
   过了期限 → 不回执。
-- **租约认账号 + 对话**:主包每条 `lease` / `run` 都带授权键 `acct`(`PhoneVerbs.leaseKey`:当前 token 与 `sessionId` 的域分离 sha256
-  截 32 位 hex,伴随包看不到 token 也看不到会话号);`sessionId` 取自 claim 核过 digest 的 body,缺失 → 不执行(`error`)。
+- **租约认账号 + 对话**:主包每条 `lease` / `run` 都带授权键 `acct`(`PhoneVerbs.leaseKey`:领取时的 token、哪台引擎与 `sessionId` 的域分离 sha256
+  截 32 位 hex,伴随包看不到 token 也看不到会话号);`sessionId` 取自 claim 核过 digest 的 body,缺失 → 不执行(`error`);
+  排队期间换了账号 → 不执行(`error`)。新授权开始时旧的观察编号全部作废。
   在期的租约属于别的账号或别的对话 → 先撤再重新弹同意;缺 `acct` → `lease` 回 `code:"error"`、`run` 回 `lease_declined`。
 - 租约到点由伴随包自撤(撤药丸、关事件订阅,`status().leased` 同步变 false)。主包在关开关(`setEnabled(false)`)与
   `CapacitorStorage` 的 `forsion_token` 变化(登出 / 换号 / 启动续期)时调 `cancelAll()`:另一个账号不能沿用这份同意。
