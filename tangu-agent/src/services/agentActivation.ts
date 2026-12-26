@@ -6,7 +6,7 @@
  * agentConfig(就地修改,会话值优先),返回记忆/日志作用域 slug。无 agentSlug / 两路都未命中 / 出错 → 默认。
  */
 import { DEFAULT_AGENT_SLUG } from '../core/tanguHome.js';
-import { agentCapOf, agentEngineOf, builtinAgentDef, resolveActiveSlug, resolveMemorySlug, upgradeAriosoPersona, type NormalAgentDef } from '../agents/agentRegistry.js';
+import { agentCapOf, agentEngineOf, builtinAgentDef, resolveActiveSlug, resolveMemorySlug, unreadableToolConfig, upgradeAriosoPersona, type NormalAgentDef } from '../agents/agentRegistry.js';
 import { clampApprovalMode, type CapMode } from './remoteOrigin.js';
 
 export interface AgentActivation {
@@ -20,6 +20,7 @@ export interface AgentActivation {
   agentApprovalMode?: string;
   /** 读 Agent 定义时抛错了(区别于「没有这个 Agent」/「没设档」):不知道它设了什么档。通道 run 据此按只读收紧,不当成没设。 */
   agentReadFailed?: true;
+  toolConfigUnknown?: true;
   /** 这个 Agent 由别的程序来跑(定义里的 engine,如 'dsh')。Tangu 自己的循环拿到它必须明确失败,不能用它的名字和人设替它答
    *  (见 agentLoop 激活之后那道闸)。正常情况下 dispatchRun 已经把这类 run 交给了外部引擎,走到这里的是团队成员、委派之类还没接的路。 */
   engine?: string;
@@ -68,18 +69,20 @@ export async function applyAgentActivation(
   let profile: AgentProfile | undefined;
   let agentApprovalMode: string | undefined;
   let agentReadFailed = false;
+  let toolConfigUnknown = false;
   if (!agentConfig || !agentConfig.agentSlug) return { activeAgentSlug, memScopeSlug };
   try {
     let def = await localGet(String(agentConfig.agentSlug)).catch((e) => { agentReadFailed = true; throw e; });
     // 云端运行水合:worker 的 ~/.tangu/agents 是空的 → 从云端读人格。软失败 → null,回落默认行为。
     if (!def && agentsBrain) {
-      def = await agentsBrain.getAgent(userId, String(agentConfig.agentSlug)).catch(() => null);
+      def = await agentsBrain.getAgent(userId, String(agentConfig.agentSlug)).catch(() => { toolConfigUnknown = true; return null; });
       // 内置预设兜底(与 cloudAgentStore 列表的虚拟条目同源):web Picker 选的预设不落库,
       // 云端 tangu_agent_files 里没有它 → 用内置定义注入人格。仅云端形态(有 agentsBrain)兜底,
       // 本地删过的 agent 保持今天的降级行为。
       if (!def) def = builtinAgentDef(String(agentConfig.agentSlug));
     }
     if (def) {
+      if (def[unreadableToolConfig]) toolConfigUnknown = true;
       agentApprovalMode = def.approvalMode || undefined; // 先记下:后面任何一步抛了也不丢(通道收紧靠它)
       const engine = agentEngineOf(def);
       if (engine) return { activeAgentSlug: resolveActiveSlug(agentConfig.agentSlug), memScopeSlug: resolveMemorySlug(def), engine, ...(agentApprovalMode ? { agentApprovalMode } : {}) };
@@ -125,7 +128,8 @@ export async function applyAgentActivation(
       if (agentConfig.compaction == null && def.compaction) agentConfig.compaction = def.compaction;
     }
   } catch {
-    /* 加载失败不阻断 run */
+    toolConfigUnknown = true;
   }
-  return { activeAgentSlug, memScopeSlug, profile, ...(agentApprovalMode ? { agentApprovalMode } : {}), ...(agentReadFailed ? { agentReadFailed: true as const } : {}) };
+  return { activeAgentSlug, memScopeSlug, profile, ...(agentApprovalMode ? { agentApprovalMode } : {}),
+    ...(agentReadFailed ? { agentReadFailed: true as const } : {}), ...(toolConfigUnknown ? { toolConfigUnknown: true as const } : {}) };
 }

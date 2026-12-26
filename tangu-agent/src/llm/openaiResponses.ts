@@ -18,7 +18,7 @@ import { isOverloadedLlmError, providerErrorMessage, withRetryAfter } from './re
 import { isStreamContextOverflow } from '../services/contextWindowStore.js';
 import { ACCOUNT_MARK, RUN_MARK, SESSION_MARK } from './openaiCompat.js';
 import { buildOpenCodeHeaders, isOpenCodeHost } from './opencodeGo.js';
-import { withStreamIdle, type StreamIdleGuard } from './streamIdle.js';
+import { fetchStream, withStreamIdle, type StreamIdleGuard } from './streamIdle.js';
 import { stringifyWellFormed } from './wellFormedJson.js';
 
 // —— 逆向所得常量(易碎,集中于此)——
@@ -227,7 +227,7 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
   // OpenCode Go 的 /responses 同样要求会话头(缺了 400,见 opencodeGo.ts):导入的 Codex 配置可能把它挂成 openai-responses。
   if (isOpenCodeHost(baseUrl)) Object.assign(headers, buildOpenCodeHeaders((payload as any)?.[SESSION_MARK] || runId));
 
-  const response = await sendWithEffort('responses', baseUrl, apiKey, body, wire => fetch(`${baseUrl}/responses`, {
+  const response = await sendWithEffort('responses', baseUrl, apiKey, body, wire => fetchStream(opts, `${baseUrl}/responses`, {
     method: 'POST',
     headers,
     body: stringifyWellFormed(wire),

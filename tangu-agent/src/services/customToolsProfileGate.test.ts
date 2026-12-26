@@ -181,7 +181,7 @@ describe('具名子代理:def.tools 重载分支同闸', () => {
     const profile = await setup(true);
     await runNamedSub('RS-on', profile);
     expect(loadSpy).toHaveBeenCalledTimes(1);
-    expect(loadSpy).toHaveBeenCalledWith('tangu', { enabledToolIds: ['ct1'] });
+    expect(loadSpy).toHaveBeenCalledWith('tangu', { enabledToolIds: ['ct1'] }, expect.any(Function));
     expect(payloads.length).toBeGreaterThanOrEqual(2);
     expect(toolNames(payloads[0])).toContain(PROBE);
     expect(execSpy).toHaveBeenCalledTimes(1);

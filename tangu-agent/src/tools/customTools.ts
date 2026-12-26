@@ -13,7 +13,7 @@
 import type { Tool, CustomToolRecord } from '../core/types.js';
 import type { AssetsBrain } from '../seams/cloudBrain.js';
 import { deps } from '../seams/runtime.js';
-import { runCloudAccount } from '../seams/runContext.js';
+import { currentRunUserId, runCloudAccount } from '../seams/runContext.js';
 import { toolDefinitionIssue } from './toolDefinitionValidation.js';
 import { fetchPublic, httpDeadline, readBodyCapped, type FetchedPage } from '../core/util/publicHttp.js';
 import { runNode } from '../sandbox/dockerProvider.js';
@@ -84,15 +84,24 @@ function makeJs(name: string, description: string, parameters: any, code: string
   };
 }
 
+function objectField(value: unknown, fallback: Record<string, any>): Record<string, any> {
+  if (value == null) return fallback;
+  const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid custom tool field');
+  return parsed;
+}
+
 function fromCustomToolRow(r: CustomToolRecord): LoadedCustomTool | null {
   if (!r || !r.name || !r.executor) return null;
-  const parameters = parseJsonMaybe(r.parameters, defaultParams());
+  const parameters = objectField(r.parameters, defaultParams());
   if (r.executor === 'http') {
-    if (!r.url_template) return null;
-    return makeHttp(r.name, r.description || '', parameters, r.url_template, r.method || 'GET', r.headers, undefined, 'custom_tools');
+    if (typeof r.url_template !== 'string' || !r.url_template.trim()) return null;
+    const headers = objectField(r.headers, {});
+    if (Object.values(headers).some(value => typeof value !== 'string')) return null;
+    return makeHttp(r.name, r.description || '', parameters, r.url_template, r.method || 'GET', headers, undefined, 'custom_tools');
   }
   if (r.executor === 'javascript') {
-    if (!r.code) return null;
+    if (typeof r.code !== 'string' || !r.code.trim()) return null;
     return makeJs(r.name, r.description || '', parameters, r.code, 'custom_tools');
   }
   return null;
@@ -117,19 +126,34 @@ function fromSkillTool(t: any, skillId: string): LoadedCustomTool | null {
   return null; // builtin / mcp / 未知 → 此处不处理
 }
 
+type Source = 'visible' | 'forced';
+type ToolsById = Map<string, LoadedCustomTool>;
+interface Snapshot {
+  visible?: ToolsById;
+  forced?: ToolsById;
+}
 interface TableEntry {
-  value?: LoadedCustomTool[];
-  pending?: Promise<LoadedCustomTool[]>;
+  partition: string;
+  value?: Snapshot;
+  pending?: Promise<Snapshot>;
+  revoked?: boolean;
 }
 
 const tables = new WeakMap<AssetsBrain, Map<string, TableEntry>>();
 const MAX_TABLES = 128;
 type CustomToolTable = () => Promise<LoadedCustomTool[]>;
+const grants = new WeakMap<LoadedCustomTool, (ctx: CustomToolCtx) => Promise<boolean>>();
 
-/** Start both reads now. Without a known permission scope, use only live data. */
+/**
+ * The caller scopes reads to the activated Agent and its effective permissions.
+ * A complete snapshot is returned immediately while both lists refresh. Wait for missing
+ * lists on first use or after eviction. Without a scope, read once without caching.
+ * Failed reads retain known definitions only. An account change or denial invalidates access.
+ */
 export function prefetchCustomToolTable(appId: string, agentConfig: any, scope: string | undefined): CustomToolTable {
   const { brain: { assets, cloud }, host } = deps();
   const binding = runCloudAccount();
+  const owner = currentRunUserId();
   const sameAccount = () => {
     try { return binding === cloud?.accountBinding?.(); } catch { return false; }
   };
@@ -139,84 +163,120 @@ export function prefetchCustomToolTable(appId: string, agentConfig: any, scope: 
   if (!sameAccount()) { warn('account'); return async () => []; }
   if (!assets) { warn('source'); return async () => []; }
   const wanted = new Set(Array.isArray(agentConfig?.enabledToolIds) ? agentConfig.enabledToolIds : []);
-  const read = (source: 'visible' | 'forced'): Promise<LoadedCustomTool[]> => {
-    let entry: TableEntry = {};
-    if (scope) {
-      const key = JSON.stringify([binding, appId, scope, source]);
-      let cache = tables.get(assets);
-      if (!cache) {
-        cache = new Map();
-        tables.set(assets, cache);
-      }
-      entry = cache.get(key) ?? entry;
-      cache.delete(key);
-      cache.set(key, entry);
-      if (cache.size > MAX_TABLES) cache.delete(cache.keys().next().value!);
-    }
-    const previous = entry.value;
-    if (!entry.pending) {
-      entry.pending = (async () => {
-        const rows = source === 'visible'
-          ? await assets.listCustomTools({ appId, visibleOnly: true })
-          : await assets.listForcedCustomTools(appId);
-        // A missing endpoint can return null. Only a successful array can withdraw tools.
-        if (!Array.isArray(rows) || !sameAccount()) throw new Error('Unknown custom tool table');
-        const tools: LoadedCustomTool[] = [];
-        for (const row of rows) {
-          if (!row || typeof row.id !== 'string') throw new Error('Invalid custom tool row');
-          if (source === 'visible' && !wanted.has(row.id)) continue;
-          // Do not cache the parser's defaults for unreadable parameters or headers.
-          const tool = fromCustomToolRow({
-            ...row,
-            parameters: typeof row.parameters === 'string' ? JSON.parse(row.parameters) : row.parameters,
-            headers: row.executor === 'http' && typeof row.headers === 'string' ? JSON.parse(row.headers) : row.headers,
-          });
-          if (!tool || toolDefinitionIssue(tool.definition)) throw new Error('Invalid custom tool definition');
-          tools.push(tool);
+  const partition = JSON.stringify([binding, owner, appId]);
+  const key = JSON.stringify([partition, scope, [...wanted]]);
+  const cache = tables.get(assets) ?? new Map<string, TableEntry>();
+  const entry: TableEntry = (scope && cache.get(key)) || { partition };
+  if (scope) {
+    tables.set(assets, cache);
+    cache.delete(key);
+    cache.set(key, entry);
+    if (cache.size > MAX_TABLES) cache.delete(cache.keys().next().value!);
+  }
+
+  const read = async (source: Source) => {
+    try {
+      const rows = source === 'visible'
+        ? await assets.listCustomTools({ appId, visibleOnly: true })
+        : await assets.listForcedCustomTools(appId);
+      if (!Array.isArray(rows) || !sameAccount()) throw new Error('Unknown custom tool table');
+      return rows;
+    } catch (error: any) {
+      if (error?.status === 401 || error?.status === 403) {
+        // The denial applies across Agent configurations. An older in-flight read cannot restore a grant.
+        entry.revoked = true;
+        for (const [k, item] of cache) if (item.partition === partition) {
+          item.revoked = true;
+          cache.delete(k);
         }
-        entry.value = tools;
-        return tools;
-      })().catch(() => {
-        warn(source);
-        return previous ?? [];
-      }).finally(() => { entry.pending = undefined; });
+      }
+      warn(source);
+      return undefined;
     }
-    return previous ? Promise.resolve(previous) : entry.pending;
   };
-  const ready = Promise.all([read('visible'), read('forced')]);
+
+  const previous = entry.value;
+  if (!entry.pending) {
+    entry.pending = Promise.all([read('visible'), read('forced')]).then(([visible, forced]) => {
+      if (entry.revoked || !sameAccount()) return {};
+      // Publish both lists together. A new record also supersedes a stale record in the
+      // other list, including a forced tool that is now visible but not selected.
+      const freshIds = new Set<string>();
+      const freshNames = new Set<string>();
+      const stale = new Set<LoadedCustomTool>();
+      const collect = (source: Source, rows?: CustomToolRecord[]) => {
+        const prior = previous?.[source];
+        const tools: ToolsById = new Map();
+        const keep = (id: string, tool = prior?.get(id)) => {
+          if (tool && !tools.has(id)) { tools.set(id, tool); stale.add(tool); }
+        };
+        let unknownId = !rows;
+        let damaged = false;
+        for (const row of rows ?? []) {
+          if (!row || typeof row.id !== 'string' || !row.id.trim()) { unknownId = damaged = true; continue; }
+          if (source === 'visible' && !wanted.has(row.id)) { freshIds.add(row.id); continue; }
+          try {
+            const tool = fromCustomToolRow(row);
+            if (!tool || toolDefinitionIssue(tool.definition)) throw new Error('Invalid custom tool');
+            freshIds.add(row.id);
+            freshNames.add(tool.name);
+            tools.set(row.id, tool);
+          } catch {
+            damaged = true;
+            keep(row.id);
+          }
+        }
+        if (damaged) warn(source);
+        if (unknownId || (damaged && !tools.size)) prior?.forEach((tool, id) => keep(id, tool));
+        return !tools.size && !prior && (damaged || !rows) ? undefined : tools;
+      };
+      const next = { visible: collect('visible', visible), forced: collect('forced', forced) };
+      for (const tools of [next.visible, next.forced]) {
+        tools?.forEach((tool, id) => {
+          if (stale.has(tool) && (freshIds.has(id) || freshNames.has(tool.name))) tools.delete(id);
+        });
+      }
+      next.forced?.forEach((_, id) => next.visible?.delete(id));
+      entry.value = next;
+      return next;
+    }).finally(() => { entry.pending = undefined; });
+  }
+  const ready = previous?.visible && previous.forced ? previous : entry.pending;
   return async () => {
-    const [visible, forced] = await ready;
-    if (!sameAccount()) { warn('account'); return []; }
-    // Run bindings use object identity. Neither a refresh nor another run may mutate this snapshot.
-    return structuredClone([...visible, ...forced]);
+    const snapshot = await ready;
+    if (!sameAccount() || entry.revoked) { warn('account'); return []; }
+    const tools: LoadedCustomTool[] = [];
+    for (const source of ['visible', 'forced'] as const) {
+      snapshot[source]?.forEach((value, id) => {
+        const tool = structuredClone(value);
+        // The API has no permission revision. The model can see a cached definition,
+        // but execution after approval needs a live grant for this exact implementation.
+        grants.set(tool, async ctx => {
+          if (ctx.appId !== appId || (owner && ctx.userId !== owner) || currentRunUserId() !== owner
+            || runCloudAccount() !== binding || entry.revoked || !sameAccount()) return false;
+          const rows = await read(source);
+          if (!rows || entry.revoked || !sameAccount()) return false;
+          const matches = rows.filter(r => r?.id === id);
+          if (matches.length !== 1) return false;
+          try {
+            const current = fromCustomToolRow(matches[0]);
+            return !!current && JSON.stringify(current) === JSON.stringify(tool);
+          } catch { warn(source); return false; }
+        });
+        tools.push(tool);
+      });
+    }
+    return tools;
   };
 }
 
-/**
- * 加载本次 run 可用的自定义工具（按名去重，custom_tools 优先于技能自带；
- * 与内置工具同名的留给调用方在 registry 层过滤）。
- */
+/** Merge the selected and forced tools before skill tools, keeping the first definition by name.
+ * Omitting the prefetched table waits for an uncached read with the same failure and account checks. */
 export async function loadCustomTools(appId: string, agentConfig: any, table?: CustomToolTable): Promise<LoadedCustomTool[]> {
-  const enabledToolIds: string[] = Array.isArray(agentConfig?.enabledToolIds) ? agentConfig.enabledToolIds : [];
   const enabledSkillIds: string[] = Array.isArray(agentConfig?.enabledSkillIds) ? agentConfig.enabledSkillIds : [];
   const byName = new Map<string, LoadedCustomTool>();
-  if (table) {
-    for (const t of await table()) if (!byName.has(t.name)) byName.set(t.name, t);
-  } else {
-    // Named subagents select their own tools independently of the parent run.
-    try {
-      const wanted = new Set(enabledToolIds);
-      const { assets } = deps().brain;
-      const [visible, forced] = await Promise.all([
-        assets.listCustomTools({ appId, visibleOnly: true }).catch(() => []),
-        assets.listForcedCustomTools(appId).catch(() => []),
-      ]);
-      for (const row of [...visible.filter(r => wanted.has(r.id)), ...forced]) {
-        const t = fromCustomToolRow(row);
-        if (t && !byName.has(t.name)) byName.set(t.name, t);
-      }
-    } catch { /* Skill tools remain available without the table. */ }
-  }
+  const selected = table ?? prefetchCustomToolTable(appId, agentConfig, undefined);
+  for (const t of await selected()) if (!byName.has(t.name)) byName.set(t.name, t);
 
   // ② 技能自带工具
   if (enabledSkillIds.length) {
@@ -310,6 +370,11 @@ export async function executeCustomTool(
   args: Record<string, unknown>,
   ctx: CustomToolCtx,
 ): Promise<string> {
+  if (tool.source === 'custom_tools') {
+    ctx.signal?.throwIfAborted();
+    if (!await grants.get(tool)?.(ctx)) return 'Error: custom tool permission or implementation could not be verified. The tool did not run.';
+    ctx.signal?.throwIfAborted();
+  }
   if (tool.executor === 'http') return execHttp(tool, args, ctx);
   if (tool.executor === 'javascript') return execJs(tool, args, ctx);
   return `Error: unsupported executor`;

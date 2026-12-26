@@ -60,7 +60,11 @@ export type ApprovalMode = 'readonly' | 'auto-edit' | 'full-auto' | 'custom' | '
 /** 显示哪个名字:'auto' = 跟随界面语言(落盘时省略)。 */
 export type AgentNamePref = 'auto' | 'zh' | 'en';
 
+/** Survives in-process copies of the definition without becoming part of its JSON or TOML. */
+export const unreadableToolConfig = Symbol('unreadableToolConfig');
+
 export interface NormalAgentDef {
+  [unreadableToolConfig]?: true;
   slug: string;
   /** 当前显示名,留给老版本与引擎内部读;只由 resolveAgentNames 算,真源是下面两个名字。 */
   name: string;
@@ -312,6 +316,7 @@ export function parseAgentConfig(slug: string, tomlRaw: string, soul: string): N
   const nameZh = str(meta.name_zh).trim();
   const nameEn = str(meta.name_en).trim();
   return {
+    ...(unparsed || !tomlRaw.trim() ? { [unreadableToolConfig]: true as const } : {}),
     slug,
     name,
     ...(nameZh || nameEn ? { nameZh, nameEn } : legacyAgentNames(slug, name)),

@@ -221,6 +221,7 @@ export function withPluginModelProviders(brain: CloudBrainServices): CloudBrainS
             if (!finished && !signal.aborted && active(r)) cb(...args);
           }) as T;
           try {
+            if (!signal.aborted) opts.onRequestStart?.();
             return validateResult(await r.provider.stream({ ...structuredClone(opts.payload.request), signal,
               context, // Always override any similarly named field in a supplied payload.
               onToken: guard(opts.onToken), onReasoning: guard(opts.onReasoning),

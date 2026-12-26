@@ -2263,7 +2263,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const agentMailboxKey = mailSlug && profile.capabilities.hostExec && !inlineMemberDef && runCategory(input) === 'local' && !remote
     ? await import('./agentMailbox.js').then(m => m.mailboxKey(userId, mailSlug)).catch(() => undefined)
     : undefined;
-  const { activeAgentSlug, memScopeSlug, profile: agentProfile, agentApprovalMode, agentReadFailed, engine: agentEngine } = await applyAgentActivation(
+  const { activeAgentSlug, memScopeSlug, profile: agentProfile, agentApprovalMode, agentReadFailed, toolConfigUnknown, engine: agentEngine } = await applyAgentActivation(
     agentConfig,
     userId,
     inlineMemberDef ? async (slug: string) => (slug === inlineMemberDef.slug ? inlineMemberDef : getAgent(slug)) : getAgentForRun, // 分身:人设白名单从本体现读
@@ -2779,11 +2779,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let previousMs = 0;
     const timed = new Set<string>();
     const markSend = (stage: 'running' | 'tools_ready' | 'request' | 'first_text') => {
-      if (timed.has(stage)) return;
+      if (!deps().host.localSendTiming || timed.has(stage)) return;
       timed.add(stage);
       const elapsedMs = Math.round(performance.now() - started);
       try {
-        deps().host.log(`[agent-send] run=${runId} stage=${stage} elapsedMs=${elapsedMs} segmentMs=${elapsedMs - previousMs}`);
+        deps().host.log(`[agent-send] stage=${stage} elapsedMs=${elapsedMs} segmentMs=${elapsedMs - previousMs}`);
       } catch { /* A failed log must not interrupt the stream. */ }
       previousMs = elapsedMs;
     };
@@ -2827,12 +2827,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       return;
     }
 
-    // Freeze the effective permissions after Agent activation. A failed config read cannot identify a cache entry.
+    // Only the activated tool selection and permissions define a scope. Per-message mentions do not.
     const customTable = !ac.signal.aborted && !planMode && !automationDraft && ps.externalTools && profile.features.customTools && !standIn
-      ? prefetchCustomToolTable(appId, agentConfig, storedRead && !agentReadFailed ? digest(JSON.stringify([
-          userId, input.cloudAccount, activeAgentSlug, agentConfig, profile.features, profile.capabilities,
+      && storedRead && !agentReadFailed && !toolConfigUnknown
+      ? prefetchCustomToolTable(appId, agentConfig, digest(JSON.stringify([
+          userId, input.cloudAccount, activeAgentSlug, preset, agentConfig.toolsStrict, agentConfig.toolsMode, agentConfig.toolsList,
+          agentConfig.enabledSkillIds, agentConfig.enabledMcpServers, profile.features, profile.capabilities,
           profile.toolLoadout.builtins, execMode, runHostSandbox, approvalMode, remoteCap, !!remote, modeSpec?.fingerprint,
-        ])) : undefined)
+        ])))
       : undefined;
 
     // 有界重试:这一步在托管面是真实 HTTP,一次秒级 fetch failed 此前会让 run 还没开跑就报废。
@@ -5279,8 +5281,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             const {meterMuse}=await import('./superBudget.js');
             metering=await meterMuse(modelId,Math.min(requestBytes,Math.ceil(musePrompt*1.25)+128)+(museLimit||8192),'cycle',sampling.signal,model,museScheduledOnly);
           }
-          markSend('request');
           res = await streamProviderCompletion({
+            onRequestStart: () => markSend('request'),
             apiKey,
             baseUrl,
             payload,

@@ -35,7 +35,7 @@ import { publishBackgroundUsage } from './backgroundUsage.js';
 import { assistantTurnOf, compactContext, compactionThreshold, estimateMessagesTokens, modelContextWindow } from './contextBudget.js';
 import { compactWorkingMessages, messageSource } from './compaction.js';
 import { compactionSettingsFor } from './compactionSettings.js';
-import { agentEngineHereError, agentEngineOf, getAgent, listAgents, resolveActiveSlug, resolveMemorySlug } from '../agents/agentRegistry.js';
+import { agentEngineHereError, agentEngineOf, getAgent, listAgents, resolveActiveSlug, resolveMemorySlug, unreadableToolConfig } from '../agents/agentRegistry.js';
 import { getAgentForRun } from '../agents/standIn.js';
 import { agentIdentitySection } from './agentActivation.js';
 import { runWithAgentSlug, currentAgentSlug } from '../seams/runContext.js';
@@ -43,7 +43,7 @@ import { runHooks, type HookRunContext, type HookVerdict } from '../hooks/index.
 import { projectDocSection } from './projectDoc.js';
 import { buildProjectMemoryContext } from './projectMemory.js';
 import { loadSkillLoadout, type SkillLoadout } from './skillLoadout.js';
-import { loadCustomTools } from '../tools/customTools.js';
+import { loadCustomTools, prefetchCustomToolTable } from '../tools/customTools.js';
 import { amadeusOnlinePromptSection } from '../tools/builtin/amadeus.js';
 import { AUTONOMY_SECTION, TOOL_FAILURE_SECTION, hostEnvSection } from '../profiles/promptSections.js';
 import type { ChatMessage, ThinkingLevel } from '../core/types.js';
@@ -414,12 +414,21 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
   // 内置工具仍随 profile(与主 loop 跑该 agent 时一致);MCP 同主 loop 不受 agent.tools 收窄。
   // profile.features.customTools=false → 不重载(主 loop 同闸,父 ctx 本就没有 customTools,继承即空)。
   // profile 取法同 registry.currentProfile:父 run 冻结的那份优先。
-  let subCustomTools = parentCtx.customTools;
-  if (def && def.tools.length && (parentCtx.profile ?? deps().profile).features.customTools) {
-    try {
-      const loaded = await loadCustomTools(parentCtx.appId, { enabledToolIds: def.tools });
-      subCustomTools = new Map(loaded.map((t) => [t.name, t]));
-    } catch { /* 失败回退父工具集 */ }
+  const profile = parentCtx.profile ?? deps().profile;
+  const unknownTools = p.agentSlug && (!def || def[unreadableToolConfig]);
+  let subCustomTools = unknownTools ? undefined : parentCtx.customTools;
+  let resolved;
+  if (def && !unknownTools && def.tools.length && profile.features.customTools && !parentCtx.standIn) {
+    const config = { enabledToolIds: def.tools };
+    const table = prefetchCustomToolTable(parentCtx.appId, config, JSON.stringify([
+      'delegate', parentCtx.userId, skillSlug, def.toolsStrict, def.toolsMode, def.toolsList, def.approvalMode,
+      def.enabledSkillIds, def.enabledMcpServers, parentCtx.agentSlug, parentCtx.preset, parentCtx.toolsStrict,
+      parentCtx.toolsMode, parentCtx.toolsList, parentCtx.execMode, parentCtx.hostSandbox, parentCtx.approvalMode,
+      !!effectiveRemote(parentCtx), p.grantTools, profile.features, profile.capabilities, profile.toolLoadout.builtins,
+    ]));
+    resolved = await llm.resolveModelAndKey(effModelId);
+    const loaded = await loadCustomTools(parentCtx.appId, config, table);
+    subCustomTools = new Map(loaded.map((t) => [t.name, t]));
   }
 
   // 子代理有**自己**的解锁面:从父集合的**拷贝**起步(父已解锁的按需工具直接可用,不必再花一轮),
@@ -498,7 +507,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     .filter((s): s is string => !!s)
     .join('\n\n---\n');
 
-  const { model, apiKey, baseUrl, apiModelId } = await llm.resolveModelAndKey(effModelId);
+  const { model, apiKey, baseUrl, apiModelId } = resolved ?? await llm.resolveModelAndKey(effModelId);
 
   // Lifecycle hook 派发上下文(与 agentLoop 的 hookCtx 同形;host-only 闸在 runHooks 顶部)。
   const hookAgentSlug = skillSlug || parentCtx.agentSlug || currentAgentSlug();

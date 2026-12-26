@@ -103,6 +103,12 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     'Content-Type': 'application/json',
     ...origin,
   });
+  const checkedHeaders = (account: string | undefined) => {
+    // Use the same credential for comparison and transmission, including retries.
+    const token = tokenNow();
+    if (account !== undefined && account !== bindingOf(String(token || '').trim())) throw new LlmError(409, 'account_changed');
+    return authHeaders(token);
+  };
 
   /** 云端音色接口:错误保留状态码(409 = 到上限),引擎路由原样转给界面。 */
   const voicesCall = async <T = any>(method: string, path: string, body: unknown, timeoutMs: number): Promise<T> => {
@@ -239,12 +245,14 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   // 运行中 agent 的记忆作用域 slug(非默认才带;无 run 上下文 → ''=全局)。
   const scopedSlug = (): string => { const s = currentAgentSlug(); return s && s !== DEFAULT_AGENT_SLUG ? s : ''; };
 
-  async function postJson<T>(path: string, body: any, signal?: AbortSignal, floorMs = 0): Promise<T> {
+  async function postJson<T>(path: string, body: any, signal?: AbortSignal, floorMs = 0, onRequestStart?: () => void): Promise<T> {
     const raw = stringifyWellFormed(body);
     const bytes = Buffer.byteLength(raw, 'utf-8'); // 不是 raw.length:JSON 不转义非 ASCII,中文按 UTF-16 数会低估 3 倍
+    const headers = path.startsWith('/api/brain/llm/') ? checkedHeaders(runCloudAccount()) : authHeaders();
+    if (!signal?.aborted) onRequestStart?.();
     const r = await serviceFetch(`${base}${path}`, {
       method: 'POST',
-      headers: authHeaders(),
+      headers,
       body: raw,
       signal: reqSignal(signal, bytes, floorMs),
     }).catch((e) => { throw netError(e, path, bytes, floorMs); });
@@ -258,12 +266,12 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   let imageSearchKnown: { token: string; ok: boolean; until: number } | undefined;
 
   async function getJson<T>(path: string, signal?: AbortSignal, account?: string): Promise<T> {
-    const token = tokenNow();
-    // Check the credential used for this read even if the account switches back before the response.
-    if (account !== undefined && account !== bindingOf(String(token || '').trim())) throw new Error('account_changed');
-    const r = await serviceFetch(`${base}${path}`, { headers: authHeaders(token), signal: reqSignal(signal) })
+    const r = await serviceFetch(`${base}${path}`, { headers: checkedHeaders(account), signal: reqSignal(signal) })
       .catch((e) => { throw netError(e, path, 0); });
     if (r.status === 404) return null as unknown as T;
+    if ((r.status === 401 || r.status === 403) && path.startsWith('/api/brain/custom-tools')) {
+      throw new LlmError(r.status, `brain ${path} ${r.status}`);
+    }
     if (!r.ok) throw new Error(`brain ${path} ${r.status}`);
     return (await r.json()) as T;
   }
@@ -328,7 +336,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     let payload = opts.payload;
     if (lazy) {
       const { [LAZY_MARK]: _mark, usageSessionKey: _usageKey, ...body } = lazy;
-      payload = (await postJson<{ payload: any }>('/api/brain/llm/build-payload', body, opts.signal)).payload;
+      payload = (await postJson<{ payload: any }>('/api/brain/llm/build-payload', body, opts.signal, 0, opts.onRequestStart)).payload;
     }
     const modelId = String((payload as any)?.__forsion_model_id ?? lazy?.modelId ?? '');
     return await brainStream('/api/brain/llm/stream', { modelId, payload, usageSessionKey: lazy?.usageSessionKey }, opts, false) as StreamResult;
@@ -379,9 +387,11 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       sizedTimeoutMs(bytes),
     );
     try {
+      const headers = checkedHeaders(runCloudAccount());
+      if (!guard.signal.aborted) opts.onRequestStart?.();
       const r = await serviceFetch(`${base}${path}`, {
         method: 'POST',
-        headers: authHeaders(),
+        headers,
         body: raw,
         signal: AbortSignal.any([guard.signal, upload.signal]),
       }).catch((e) => { throw netError(e, path, bytes); });
@@ -503,7 +513,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       fimCompletion,
     },
     users: {
-      getUserById: async (_id: string) => getJson<any>('/api/brain/users/me'),
+      getUserById: async (_id: string) => getJson<any>('/api/brain/users/me', undefined, runCloudAccount()),
     },
     // 记忆/日志按运行中 agent slug 作用域(B):非默认 agent 带 slug → server 路由到 per-agent 行;
     // 默认 xyra / 无 run 上下文 → 不带 slug → 旧全局(AI Studio 网页行为不变)。

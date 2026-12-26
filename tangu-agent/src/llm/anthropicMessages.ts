@@ -24,7 +24,7 @@ import { providerErrorMessage, withRetryAfter } from './retry.js';
 import { isStreamContextOverflow } from '../services/contextWindowStore.js';
 import { PROTOCOL_MARK, RUN_MARK, SESSION_MARK } from './openaiCompat.js';
 import { buildOpenCodeHeaders, isOpenCodeHost } from './opencodeGo.js';
-import { withStreamIdle, type StreamIdleGuard } from './streamIdle.js';
+import { fetchStream, withStreamIdle, type StreamIdleGuard } from './streamIdle.js';
 import { stringifyWellFormed } from './wellFormedJson.js';
 
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -273,7 +273,7 @@ async function runAnthropicStream(opts: StreamOpts, guard: StreamIdleGuard): Pro
   const openCodeHeaders = isOpenCodeHost(url) ? buildOpenCodeHeaders(payload?.[SESSION_MARK] || payload?.[RUN_MARK]) : {};
   const bindKey = `${url}\n${apiKey}\n${body.model}`; // 带上端点:同一个 key 换到别的代理,那边没点名要过
   const send = (bind: boolean): Promise<Response> =>
-    sendWithEffort('messages', baseUrl, apiKey, body, wire => fetch(url, {
+    sendWithEffort('messages', baseUrl, apiKey, body, wire => fetchStream(opts, url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

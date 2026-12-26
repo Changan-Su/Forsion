@@ -88,6 +88,8 @@ export interface StreamResult {
 }
 
 export interface StreamOpts {
+  /** Local observer at transport dispatch, after privacy checks and serialization. Never part of the payload. */
+  onRequestStart?: () => void;
   /** Strict local Chat Completions requests must not leave the selected endpoint. */
   rejectRedirects?: boolean;
   apiKey: string;

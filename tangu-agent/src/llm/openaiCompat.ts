@@ -19,7 +19,7 @@ import { parseTextToolCalls } from './textToolCalls.js';
 import { applyThinking, clampThinkingLevel, isClaudeAdaptiveModel, normalizeThinkingLevel, resolveModelCapability } from './modelCapabilities.js';
 import { buildGrokBuildHeaders } from './grokBuildCompat.js';
 import { buildOpenCodeHeaders, isOpenCodeHost } from './opencodeGo.js';
-import { withStreamIdle, type StreamIdleGuard } from './streamIdle.js';
+import { fetchStream, withStreamIdle, type StreamIdleGuard } from './streamIdle.js';
 import { assertToolDefinitions } from '../tools/toolDefinitionValidation.js';
 import { stringifyWellFormed } from './wellFormedJson.js';
 
@@ -329,7 +329,7 @@ async function runOpenAiCompatStream(opts: StreamOpts, guard: StreamIdleGuard): 
   // OpenCode Go 没有这个头一律 400(先于鉴权);后台阶段没传会话键时用 run id 兜底。
   if (isOpenCodeHost(baseUrl)) Object.assign(headers, buildOpenCodeHeaders(sessionMark || runMark));
 
-  const response = await sendWithEffort('chat', baseUrl, apiKey, streamPayload, wire => fetch(`${baseUrl}/chat/completions`, {
+  const response = await sendWithEffort('chat', baseUrl, apiKey, streamPayload, wire => fetchStream(opts, `${baseUrl}/chat/completions`, {
     ...(opts.rejectRedirects ? { redirect: 'error' as const } : {}),
     method: 'POST',
     headers,
