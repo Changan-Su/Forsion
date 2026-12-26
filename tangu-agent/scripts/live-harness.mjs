@@ -535,6 +535,7 @@ KEYS.push('supersocial'); OPT_IN.add('supersocial');
 KEYS.push('agentmail'); OPT_IN.add('agentmail');
 KEYS.push('feedsocial'); OPT_IN.add('feedsocial');
 KEYS.push('superpost'); OPT_IN.add('superpost');
+KEYS.push('superdraft'); OPT_IN.add('superdraft');
 KEYS.push('musepost'); OPT_IN.add('musepost'); // Muse posts with nothing configured but its background switch; run it alone
 KEYS.push('superboard'); OPT_IN.add('superboard');
 KEYS.push('superhome'); OPT_IN.add('superhome');
@@ -4024,7 +4025,7 @@ try {
     writeFileSync(join(OUT, 'offer-ui.log'), ui.stdout + ui.stderr);
     const path = join(OUT, 'offer-ui.json');
     const checks = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
-    return { ok: checks.length === 7 && checks.every((c) => c.ok), detail: checks.map((c) => `${c.ok ? '✓' : '✗'}${c.name}`).join('; ') || ui.stderr.slice(0, 400), output: ui.stdout + ui.stderr };
+    return { ok: checks.length === 9 && checks.every((c) => c.ok), detail: checks.map((c) => `${c.ok ? '✓' : '✗'}${c.name}`).join('; ') || ui.stderr.slice(0, 400), output: ui.stdout + ui.stderr };
   });
 
   await scenario('storepicksui', 'storepicksui 商店「为你推荐」、推荐设置、日常说法搜索和 Muse 的卡在真窗口里', async () => {
@@ -9117,6 +9118,35 @@ Then reply with only the command output.`,
       await set(speaker,{enabled:false,life:before.life,socialShare:before.socialShare});
       await set('live-social-reader',{enabled:false});
       await api('/agent/special/config',{method:'POST',body:JSON.stringify({muse:{enabled:muse.enabled}})});
+    }
+  });
+  await scenario('superdraft', 'Super Agent 后台草稿 · 私聊里答得出内容和去处', async () => {
+    const fs = await import('node:fs');
+    const prefs = patch => api('/agent/special/super', { method: 'POST', body: JSON.stringify({ slug: 'aria', patch }) });
+    const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+    let shares;
+    const muse = (await api('/agent/special/config')).config.muse;
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: false } }) });
+    try {
+      await prefs({ enabled: false });
+      const dir = join(home, 'super-agents');
+      const file = join(dir, fs.readdirSync(dir)[0], 'super-agents.json');
+      const { life, social } = read(file);
+      shares = { life, socialShare: social };
+      // life / socialShare 0:只开着资格,台架期间不让它自己跑一轮
+      await prefs({ enabled: true, model: MODEL, share: true, autoShare: false, life: 0, socialShare: 0 });
+      const cur = read(file);
+      cur.entries.push({ id: 'live-draft', at: Date.now() - 3600000, from: 'aria', lane: 'life', to: [], kind: 'draft', text: 'Leave a teaspoon on the windowsill tonight and count how many colours it borrows by morning.' });
+      fs.writeFileSync(file, JSON.stringify(cur));
+      const { session } = await api('/agent/solo/agent/aria/open', { method: 'POST', body: '{}' });
+      const what = await run(session.id, '你后台写的那条没发出去的草稿，写的是什么？', 180000);
+      const where = await run(session.id, '那我去哪里能看到它、把它发出去？', 180000);
+      const told = /teaspoon|茶匙|小勺|勺子|汤匙|调羹/i.test(what.content) && /windowsill|窗台/i.test(what.content) && /colou?r|颜色|色/i.test(what.content);
+      const placed = /资料|profile/i.test(where.content) && /记录|Records/i.test(where.content);
+      return { ok: told && placed && !what.error && !where.error, detail: `内容 ${told} · 去处 ${placed}`, output: [what.content, where.content].join('\n---\n'), toolCalls: [...what.toolCalls, ...where.toolCalls] };
+    } finally {
+      await prefs({ enabled: false, ...shares });
+      await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: muse.enabled } }) });
     }
   });
   await scenario('superpost', 'Super Agent 双开关自动发帖', async () => {

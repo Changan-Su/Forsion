@@ -42,7 +42,7 @@ const suites = {
     // 私聊主对话只聊天和派活:哪些工具留下、派不了时工具照旧、调了收起的工具指到后台任务
     'src/tools/directChatFace.test.ts', 'src/services/agentLoop.directChat.test.ts',
     'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/compactionShrink.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts', 'src/services/museHeartbeat.test.ts', 'src/services/museCloudCycle.test.ts', 'test/museQuotaPause.test.ts',
-    'test/liveHarnessUtf8Stream.test.mjs',
+    'test/liveHarnessUtf8Stream.test.mjs', 'test/unitTestShards.test.mjs',
     'src/contracts/accountRoutes.test.ts',
     // 视频:只有用户在卡上点了才拍(工具、子代理、局域网设备都到不了),同一次点击只拍一次、不重发、不覆盖文件
     // 插件的视频单:只碰自己模式的会话,只在本机,不能开拍;换版本只本机、只官方
@@ -85,10 +85,12 @@ const suites = {
     'frontend/src/views/chat2/DmTimeRow.native.test.ts',
     'frontend/src/services/modelPreferences.test.ts', 'frontend/src/components/DefaultModelsPage.test.ts',
     'electron/localPluginZip.test.ts', 'frontend/src/services/localPluginZip.test.ts',
+    'electron/unitDurability.test.ts', 'electron/unitCloudHost.test.ts',
     'electron/unitMemberAccess.test.ts', 'electron/unitModelTickets.test.ts', 'electron/unitWeb.test.ts', 'electron/unitNotesLink.test.ts', 'electron/unitNotesLinkWeb.test.ts', 'electron/clipExtension.test.ts',
     'frontend/src/views/activity/badge.test.ts',
     'frontend/src/views/activity/references.test.ts',
     'frontend/src/stores/activitySource.test.ts',
+    'frontend/src/stores/icsCalendarStore.windows.test.ts', 'frontend/src/amadeus/plugins/pluginCalendar.test.ts',
     'frontend/src/views/activity/readAll.test.ts',
     // Muse 卡收件箱条目:动态小窗按 id 停在那封信,打不开如实退回整页
     'frontend/src/stores/inboxPeek.test.ts',
@@ -150,6 +152,7 @@ const suites = {
     'electron/amadeus/fs/vaultIndex.property.test.ts', 'frontend/src/mobileVaultIndex.test.ts', 'frontend/src/mobileRestore.test.ts',
     'electron/amadeus/fs/vaultReads.test.ts',
     'shared/amadeus/compiler/migrateSafety.test.ts',
+    'shared/amadeus/rewriteNoteRefs.test.ts',
     'electron/amadeus/ipc.dbRenameRefs.test.ts', 'shared/amadeus/db/rewriteDbRefs.test.ts',
     'frontend/src/amadeus/unified/dbRefEmbedParity.test.ts',
     'shared/amadeus/db/lookup.test.ts', 'shared/amadeus/db/backlink.test.ts',

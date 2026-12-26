@@ -2,9 +2,12 @@
 
 ## Unreleased (2026-12-26)
 
+- **Agents remember the posts they did not publish** — In a private chat on your computer, ask a Super Agent about posts it wrote in the background but did not publish. It can tell you what the latest three say and where to read and publish them: its profile, then Super Agent, then Records.
 - **Home** — The classic home, the page with the large clock, wallpaper and chat box, has been removed. Home now opens Daily planner on computers, on the web and on phones. If you had picked the classic home you are moved over automatically; any other home you picked stays. To change the cards, choose Edit layout at the top right. ⇧⌘O (Ctrl+Shift+O on Windows) still opens the Space organizer.
 - **Switching Spaces no longer keeps using more memory** — The pages you switch away from are now released. Before, memory use kept growing the more you switched back and forth.
+- **Web pages in Luoshu show right away** — HTML in a post no longer needs a click, and the feed shows a preview too (posts with a cover photo keep the photo). The preview is as tall as its content, so a short page no longer pushes the comments away. Long pages scroll inside the preview, and pages over 512 KB still need a click. Scripts and external resources stay disabled.
 - **Phone screen control permission** — Each permission now covers the current conversation only and ends after ten minutes. Allow it again to continue. Screen content is no longer stored as is in the conversation. Install Forsion and Forsion Hands from the same release to keep using screen control.
+- **Folders on Windows** — While Forsion is open, a folder in your vault that has subfolders can now be renamed and moved in File Explorer; before, Windows said it was in use. In a vault on an exFAT drive, a deleted folder no longer leaves behind an empty folder that cannot be opened.
 
 ## 2.15.16 (2026-12-26)
 

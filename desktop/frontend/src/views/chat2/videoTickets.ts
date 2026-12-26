@@ -65,6 +65,8 @@ function absorb(sessionId: string, ticket: VideoTicket, quote?: VideoQuote): voi
     if (quote) { quotes.set(ticket.id, { rev: ticket.rev, at: Date.now(), quote }); unpriced.delete(ticket.id) }
   }
   emit()
+  // 引擎只在对话里有单子时才给模型列表:第一张单子进来时手上还是空的,画幅改不了、模型只有 id
+  if (!h && !s.models.length) void freshVideoTickets(sessionId)
 }
 
 /** 晚到的旧一版分镜(连着改两步、回包次序颠倒)不盖新的。 */

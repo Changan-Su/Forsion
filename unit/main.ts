@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { startBasicUnit, type UnitConfig, type PluginInstallation } from './host'
-import { readConfig, writeConfig, installations } from './config'
+import { readConfigSnapshot, writeConfig, installations } from './config'
 import { readPackage, validId } from './packages'
 import { localOwnerToken } from './localWorkspace'
 import { installPackage } from './install'
@@ -72,7 +72,7 @@ async function run() {
     print({ config: path, instanceId: config.instanceId }); return
   }
   if (action === 'install') { if (!args[0]) throw new Error('A plugin package directory is required'); print(await installPackage(file, resolve(args[0]), { reference })); return }
-  const config = await readConfig(file)
+  const { config, original } = await readConfigSnapshot(file)
   config.workerFile ||= resolve(dist, 'backendWorker.mjs')
   if (action === 'stage') { print(await stageRelease(config.dataDir!, resolve(args[0]), config.version)); return }
   if (action === 'update') {
@@ -104,7 +104,7 @@ async function run() {
       print({ running: false, instanceId: config.instanceId, plugins: await Promise.all(installations(config).map(async (p) => ({ id: (await readPackage(p.path)).manifest.id, enabled: p.enabled !== false }))) }); return
     }
     const entry = await findInstallation(config, args[0])
-    if (action === 'enable' || action === 'disable') { entry.enabled = action === 'enable'; await writeConfig(file, config); print({ id: args[0], enabled: entry.enabled }); return }
+    if (action === 'enable' || action === 'disable') { entry.enabled = action === 'enable'; await writeConfig(file, config, original); print({ id: args[0], enabled: entry.enabled }); return }
     if (action === 'restart') throw new Error('Unit is not running')
     const pack = await readPackage(entry.path, config.version)
     if (!pack.backendEntry) throw new Error('Plugin has no backend migration')

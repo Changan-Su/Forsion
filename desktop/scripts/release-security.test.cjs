@@ -67,16 +67,16 @@ test('critical contracts check files and launch only the two Node test batches',
   assert.equal(spawn.mock.callCount(), 2);
 });
 
-function requiredCommands(step) {
+function requiredCommands(step, { condition, shell } = {}) {
   assert.ok(step);
-  assert.equal(step.if, undefined);
+  assert.equal(step.if, condition);
   assert.equal(step['continue-on-error'], undefined);
   assert.equal(step['working-directory'], undefined);
-  assert.equal(step.shell, undefined);
+  assert.equal(step.shell, shell);
   return step.run.trim().replace(/\\\n[ \t]*/g, '').split('\n');
 }
 
-test('each full test job gets every registered path once without launching tests', t => {
+test('each merged test report is checked for every registered path without launching tests', t => {
   const spawn = t.mock.method(childProcess, 'spawnSync', () => ({ status: 0 }));
   const log = t.mock.method(console, 'log', () => {});
   runContracts('--list');
@@ -91,32 +91,29 @@ test('each full test job gets every registered path once without launching tests
     assert.deepEqual(log.mock.calls.map(call => call.arguments[0]), expected);
     const key = project === 'desktop' ? 'desktop' : 'engine';
     const job = jobs[key];
-    assert.equal(job.if, undefined);
+    assert.equal(job.if, '${{ !cancelled() }}');
     assert.equal(job['continue-on-error'], undefined);
-    assert.deepEqual(job.defaults.run, { 'working-directory': project });
-    const full = job.steps.filter(step => step.run?.startsWith('npm test'));
-    assert.equal(full.length, 1);
-    assert.deepEqual(requiredCommands(full[0]), ['npm test -- --reporter=default --reporter=json --outputFile.json=vitest-report.json']);
+    assert.equal(job.defaults, undefined);
+    const shards = jobs[key + '-shards'].strategy.matrix.shard;
+    const download = job.steps.findIndex(step => step.uses?.startsWith('actions/download-artifact@'));
     const check = job.steps.find(step => step.run?.includes('critical-contracts.cjs --list-files'));
-    assert.ok(job.steps.indexOf(check) > job.steps.indexOf(full[0]));
-    const script = key === 'engine' ? '../desktop/scripts/critical-contracts.cjs' : 'scripts/critical-contracts.cjs';
-    const skip = key === 'engine' ? '/tangu-agent/src/workspace/gitCopy\\.test\\.ts$' : '/desktop/electron/humanHost\\.e2e\\.test\\.ts$';
+    assert.ok(download >= 0 && job.steps.indexOf(check) > download);
+    const skip = key === 'engine' ? 'tangu-agent/src/workspace/gitCopy.test.ts' : 'desktop/electron/humanHost.e2e.test.ts';
     const list = '"$RUNNER_TEMP/contracts.txt"';
-    assert.deepEqual(requiredCommands(check), [
-      `node ${script} --list-files ${project} > ${list}`,
-      `node ../scripts/assert-vitest-report.mjs vitest-report.json --label '${key} contracts' --expect-files ${list} --allow-skip-file '${skip}'`,
+    assert.deepEqual(requiredCommands(check, { shell: 'bash' }), [
+      `node desktop/scripts/critical-contracts.cjs --list-files ${project} > ${list}`,
+      `node scripts/assert-vitest-report.mjs "$RUNNER_TEMP"/reports/${key}-{${shards}}.json --label '${key} contracts' --expect-files ${list} --allow-skip-file '${skip}'`,
     ]);
-    const allowSkip = new RegExp(skip);
-    assert.equal(expected.filter(file => allowSkip.test(file.replaceAll('\\', '/'))).length, 1);
+    assert.ok(expected.includes(path.join(root, skip)));
   }
   assert.throws(() => runContracts('--list-files', 'unknown'), /Unknown contract suite/);
   assert.equal(spawn.mock.callCount(), 0);
 });
 
 test('the Linux sandbox run requires a passing gitCopy test in its own report', () => {
-  const { steps } = workflow('unit-tests.yml').jobs.engine;
+  const { steps } = workflow('unit-tests.yml').jobs['engine-shards'];
   const sandbox = steps.find(step => step.run?.includes('WORKSPACE_SANDBOX_REQUIRED=1'));
-  const commands = requiredCommands(sandbox);
+  const commands = requiredCommands(sandbox, { condition: 'matrix.shard == 1' });
   assert.deepEqual(commands.slice(-3), [
     'WORKSPACE_SANDBOX_REQUIRED=1 npx vitest run src/sandbox/workspaceSandbox src/workspace --reporter=default --reporter=json --outputFile.json=workspace-report.json',
     "printf '%s\\n' \"$PWD/src/workspace/gitCopy.test.ts\" > \"$RUNNER_TEMP/git-copy.txt\"",
@@ -168,6 +165,35 @@ test('a missing or entirely skipped contract fails even when other tests passed'
   }
   fs.writeFileSync(list, '../Work/sample.test.ts\n');
   assert.equal(check(file, 'passed').status, 0);
+});
+
+test('registered paths are found in whichever shard ran them, and only at the same place in the repository', t => {
+  const dir = fs.mkdtempSync(path.join(__dirname, 'report-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const list = path.join(dir, 'files.txt');
+  const work = 'desktop/electron/Work.test.ts';
+  const notes = 'lcl/engine/Notes.test.ts';
+  const check = (files, wanted, ...args) => {
+    const reports = files.map(([name, status], index) => {
+      const report = path.join(dir, index + '.json');
+      fs.writeFileSync(report, JSON.stringify({ success: true, testResults: [
+        { name, status: 'passed', assertionResults: [{ status }] }] }));
+      return report;
+    });
+    fs.writeFileSync(list, wanted.join('\n'));
+    return childProcess.spawnSync(process.execPath, [path.join(root, 'scripts/assert-vitest-report.mjs'),
+      ...reports, '--expect-files', list, ...args], { encoding: 'utf8' });
+  };
+  const wanted = [work, notes].map(file => path.join(root, file));
+  const complete = check([[work, 'passed'], [notes, 'passed']], wanted);
+  assert.equal(complete.status, 0, complete.stderr);
+  assert.equal(check([[work, 'passed'], [notes, 'skipped']], wanted).status, 1);
+  assert.equal(check([[work, 'passed'], [notes, 'skipped']], wanted, '--allow-skip-file', notes).status, 0);
+  for (const other of [path.join(root, 'web', notes), path.join(path.dirname(root), notes), root]) {
+    const missing = check([[work, 'passed'], [notes, 'passed']], [wanted[0], other], '--allow-skip-file', notes);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /expected file not in the report/);
+  }
 });
 
 test('release input policy freezes installs and limits write permissions to publishing', () => {
