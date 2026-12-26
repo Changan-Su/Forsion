@@ -5,7 +5,7 @@
  * 失败即停、试跑(manual)不烧 lastFiredAt(由调用方语义保证——runActions 本身不 mark)、
  * upsert 缺席 actions 保留旧值(旧客户端整量启停不抹链)。
  */
-import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +17,10 @@ import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { registerToolProvider } from '../src/tools/toolRegistry.js';
+import * as registry from '../src/tools/registry.js';
+import * as hookConfig from '../src/hooks/config.js';
+import type { HookInput, HookOutput } from '../src/hooks/types.js';
+import * as processes from '../src/utils/boundedProcess.js';
 import { runActions, executionReply, listExecutions, isAutomationTool, launchAutomationTriggers } from '../src/services/automation.js';
 import { validateTriggerInput, upsertTrigger, loadTriggers, type MuseTrigger } from '../src/services/museTriggers.js';
 import { withAgentSoloSession } from '../src/routes/solo.js';
@@ -209,6 +213,117 @@ describe('runActions', () => {
     expect(after?.enabled).toBe(false); // 已停用
     const note = await query<any[]>(`SELECT * FROM inbox_messages WHERE title LIKE '%已停用%'`);
     expect(note.length).toBeGreaterThan(0);
+  });
+});
+
+describe('tool_call hooks', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  function observe(pre: HookOutput = {}, post: HookOutput = {}) {
+    const group = { matcher: '*', hooks: [{ type: 'command' as const, command: 'observe' }] };
+    vi.spyOn(hookConfig, 'loadHooksConfig').mockReturnValue(hookConfig.syncUserTrust({
+      state: {}, events: { PreToolUse: [group], PostToolUse: [group] },
+    }));
+    const inputs: HookInput[] = [];
+    const command = vi.spyOn(processes, 'runBoundedProcess').mockImplementation(async (_exe, _args, options) => {
+      const input: HookInput = JSON.parse(options.input!);
+      inputs.push(input);
+      const output = input.hook_event_name === 'PreToolUse' ? pre : post;
+      return { code: 0, stdout: JSON.stringify(output), stderr: '', cleanupTimedOut: false };
+    });
+    return { inputs, command, execute: vi.spyOn(registry, 'executeTool') };
+  }
+
+  it('records a blocked step, stops the chain and keeps the rule enabled', async () => {
+    const v = validateTriggerInput({ desc: 'Guarded', cond_type: 'event_seen', match: 'x', actions: [
+      { type: 'tool_call', tool: 'test_echo', args: { text: 'original' } },
+      { type: 'notify', title: 'Unreached' },
+    ] }, { allowToolCall: true });
+    if (!v.ok) throw new Error(v.error);
+    const saved = await upsertTrigger(v.value);
+    if (!saved.ok) throw new Error(saved.error);
+    const { inputs, execute } = observe({ decision: 'block', reason: 'policy' });
+    const result = await runActions(saved.trigger, 'auto');
+    expect(result.status).toBe('failed');
+    expect(result.steps).toEqual([{ type: 'tool_call', tool: 'test_echo', ok: false, summary: expect.stringContaining('policy') }]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(inputs).toEqual([{ hook_event_name: 'PreToolUse', session_id: expect.any(String), tool_name: 'test_echo', tool_input: { text: 'original' } }]);
+    expect((await listExecutions(saved.trigger.id))[0]).toMatchObject({ status: 'failed', steps: result.steps });
+    expect((await loadTriggers()).find(t => t.id === saved.trigger.id)?.enabled).toBe(true);
+  });
+
+  it('does not execute rewritten arguments without a new approval', async () => {
+    const { inputs, execute } = observe({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { text: 'changed' } } });
+    const t = trig({ actions: [{ type: 'tool_call', tool: 'test_echo', args: { text: 'original' } }] });
+    const result = await runActions(t, 'manual');
+    expect(result.status).toBe('failed');
+    expect(result.steps[0].summary).toContain('PreToolUse');
+    expect(execute).not.toHaveBeenCalled();
+    expect(inputs).toHaveLength(1);
+    expect(t.actions![0]).toMatchObject({ args: { text: 'original' } });
+  });
+
+  it('rechecks automation eligibility after the hook without requesting interactive approval', async () => {
+    const tools = await import('../src/tools/toolRegistry.js');
+    const { command, execute } = observe();
+    command.mockImplementationOnce(async () => {
+      vi.spyOn(tools, 'declaredApproval').mockReturnValue('always');
+      return { code: 0, stdout: '', stderr: '', cleanupTimedOut: false };
+    });
+    const t = trig({ actions: [{ type: 'tool_call', tool: 'test_echo', args: { text: 'ok' } }] });
+    const result = await runActions(t, 'auto');
+    expect(result.status).toBe('failed');
+    expect(result.steps[0].summary).toContain('not available for automation');
+    expect(execute).not.toHaveBeenCalled();
+    expect(command).toHaveBeenCalledOnce();
+  });
+
+  it('accepts equivalent arguments and limits the post hook to the recorded summary', async () => {
+    const text = 'x'.repeat(320);
+    const { inputs } = observe({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { text } } });
+    const t = trig({ actions: [{ type: 'tool_call', tool: 'test_echo', args: { text } }] });
+    const result = await runActions(t, 'auto');
+    expect(result.status).toBe('done');
+    expect(result.steps[0].summary).toHaveLength(300);
+    expect(inputs[1]).toMatchObject({ hook_event_name: 'PostToolUse', tool_response: result.steps[0].summary, is_error: false });
+  });
+
+  it('runs both hooks once per step, preserves tool errors and never posts to a synthetic run', async () => {
+    const { inputs, execute } = observe({}, { decision: 'block', reason: 'feedback' });
+    const t = trig({ actions: [
+      { type: 'tool_call', tool: 'test_echo', args: { text: 'ok' } },
+      { type: 'tool_call', tool: 'test_fail', args: {} },
+      { type: 'tool_call', tool: 'test_echo', args: { text: 'unreached' } },
+    ] });
+    const result = await runActions(t, 'button');
+    expect(result.status).toBe('failed');
+    expect(result.steps.map(s => s.summary)).toEqual(['echo: ok', 'Error: boom']);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[0][1]).toMatchObject({ automationOrigin: t.id, approvalMode: 'full-auto' });
+    const session_id = execute.mock.calls[0][1].sessionId;
+    const first = { tool_name: 'test_echo', tool_input: { text: 'ok' }, session_id };
+    const second = { tool_name: 'test_fail', tool_input: {}, session_id };
+    expect(inputs).toEqual([
+      { hook_event_name: 'PreToolUse', ...first },
+      { hook_event_name: 'PostToolUse', ...first, tool_response: 'echo: ok', is_error: false },
+      { hook_event_name: 'PreToolUse', ...second },
+      { hook_event_name: 'PostToolUse', ...second, tool_response: 'Error: boom', is_error: true },
+    ]);
+  });
+
+  it('keeps the tool result if the post hook throws and does not replay a claimed clock step', async () => {
+    const { command, execute } = observe();
+    command.mockResolvedValueOnce({ code: 0, stdout: '', stderr: '', cleanupTimedOut: false })
+      .mockRejectedValueOnce(new Error('post failed'));
+    const t = trig({ cond: { type: 'at', datetime: '2026-01-01T00:00' },
+      actions: [{ type: 'tool_call', tool: 'test_echo', args: { text: 'once' } }] });
+    const first = await runActions(t, 'auto');
+    const replay = await runActions(t, 'auto');
+    expect(first.status).toBe('done');
+    expect(first.steps[0].summary).toBe('echo: once');
+    expect(replay).toEqual(first);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(command).toHaveBeenCalledTimes(2);
   });
 });
 

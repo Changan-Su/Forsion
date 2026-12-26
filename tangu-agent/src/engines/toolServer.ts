@@ -30,9 +30,10 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { isComputerUseTool, resolveTools, visibleMcpTools } from '../tools/toolRegistry.js';
+import { declaredPersistPlaceholder, isComputerUseTool, resolveTools, visibleMcpTools } from '../tools/toolRegistry.js';
 import { executeTool, getToolCapabilities, toolAddonOf, toolPluginOwnerOf, toolSourceOf } from '../tools/registry.js';
 import { gateToolCall, type ApprovalDecision } from '../services/approvals.js';
+import { runHooks, type HookRunContext } from '../hooks/index.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { deps } from '../seams/runtime.js';
 import { enterRunContext, setRunAmadeusVault, setRunCwd } from '../seams/runContext.js';
@@ -175,6 +176,11 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
   if (ctx.signal?.aborted) life.abort(); else ctx.signal?.addEventListener('abort', onRunAbort, { once: true });
   const live = () => !life.signal.aborted;
   const toolCtx: ToolContext & { runId: string } = { ...ctx, signal: life.signal };
+  const hookCtx: HookRunContext = {
+    profile: ctx.profile ?? deps().profile, execMode: ctx.execMode, hostSandbox: ctx.hostSandbox, signal: life.signal,
+    sessionId: ctx.sessionId, runId: ctx.runId, cwd: ctx.cwd, agentSlug: opts.agentSlug ?? ctx.agentSlug,
+  };
+  const hookInput = { session_id: ctx.sessionId, run_id: ctx.runId, cwd: ctx.cwd, agent_slug: hookCtx.agentSlug };
   // 交出去的工具:内置 / 插件工具(resolveTools)+ 这一轮看得见的 MCP 工具(不在 resolveTools 里,单独一类,executeTool 兜底去调)
   type Listed = { name: string; definition: { function: { description?: string; parameters?: any } } };
   const allowed = (): Map<string, Listed> => {
@@ -271,7 +277,17 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
         // 先问一次(不让用户批一个跑不了的调用);排完队、真要跑之前再问一次(等审批 / 排队期间可能换了模型)
         const early = await cuBlocked();
         if (early) return finish(early, true);
-        const decision: ApprovalDecision = await gateToolCall(ctx.runId, call, {
+        life.signal.throwIfAborted();
+        onPhase('running');
+        const pre = await runHooks('PreToolUse', { ...hookInput, tool_name: name, tool_input: args }, hookCtx);
+        life.signal.throwIfAborted();
+        if (pre.block) return finish(`Blocked by a PreToolUse hook, so this tool call was NOT run: ${pre.blockReason || 'no reason given.'}`, true);
+        if (!allowed().has(name)) return finish('Tool is no longer available.', true);
+        const requested = pre.updatedInput
+          ? { ...call, function: { name, arguments: JSON.stringify(pre.updatedInput) } }
+          : call;
+        onPhase('approval');
+        const decision: ApprovalDecision = await gateToolCall(ctx.runId, requested, {
           sessionId: ctx.sessionId, userId: ctx.userId, execMode: 'host', cwd: ctx.cwd, approvalMode: ctx.approvalMode,
           // 交接的桥照 Tangu 循环:只有输入框发的轮才按会话现档读(approvalModeSessionId);插件任务那条路照旧跟会话
           modeSessionId: opts.cards ? ctx.approvalModeSessionId : ctx.sessionId, profile: ctx.profile, agentSlug: opts.agentSlug, projectPath: ctx.projectPath, widgetPlace: placeOf(toolCtx),
@@ -281,17 +297,28 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
         life.signal.throwIfAborted();
         if (!allowed().has(name)) return finish('Tool is no longer available.', true);
         onPhase('running');
-        const approved = decision.argsOverride ? { ...call, function: { ...call.function, arguments: JSON.stringify(decision.argsOverride) } } : call;
+        const approved = decision.argsOverride ? { ...requested, function: { name, arguments: JSON.stringify(decision.argsOverride) } } : requested;
         const ran = await inLane(lane, async (): Promise<{ blocked: string } | { result: Awaited<ReturnType<typeof executeTool>> }> => {
           life.signal.throwIfAborted();
           const late = await cuBlocked();
           if (late) return { blocked: late };
           life.signal.throwIfAborted();
+          if (!allowed().has(name)) return { blocked: 'Tool is no longer available.' };
           return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(isTableWrite(name) || name === 'manage_widget' ? { userConfirmedCall: !!decision.userConfirmed, approvedChange: decision.approvedChange } : {}), ...(collectImage ? { collectImage } : {}) }) };
         });
         if ('blocked' in ran) return finish(ran.blocked, true);
         const result = ran.result;
-        return finish(String(result.result), !!result.isError, { metadata: result.metadata, artifactPath: result.artifactPath }, result.resolvedToolOrigin);
+        const out = finish(String(result.result), !!result.isError, { metadata: result.metadata, artifactPath: result.artifactPath }, result.resolvedToolOrigin);
+        if (live()) {
+          try {
+            await runHooks('PostToolUse', {
+              ...hookInput, tool_name: result.name, tool_input: JSON.parse(approved.function.arguments),
+              tool_response: (!out.isError && (caps?.persistPlaceholder || declaredPersistPlaceholder(result.name))) || out.text,
+              is_error: out.isError,
+            }, hookCtx);
+          } catch { /* 已经执行的调用不能因 hook 失败而让引擎重试。 */ }
+        }
+        return out;
       } catch (e: any) {
         const stopped = life.signal.aborted;
         return finish(stopped ? STOPPED_TEXT : `Error: ${e?.message || e}`, true);
