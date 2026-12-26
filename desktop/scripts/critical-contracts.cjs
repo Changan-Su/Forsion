@@ -16,7 +16,7 @@ const suites = {
     'src/services/delivery.test.ts', 'src/tools/documentRevision.test.ts',
     'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',
     'src/services/checkpoints.changes.test.ts', 'src/tui/approvalPrompt.test.ts',
-    'test/agentLoopCompaction.test.ts',
+    'test/agentLoopCompaction.test.ts', 'src/tui/events.test.ts',
     'src/routes/memory.contentOwner.test.ts',
     'src/tools/noteColumns.test.ts', 'test/writeFileStale.test.ts', 'test/applyPatch.test.ts', 'test/lineEndings.test.ts',
     'src/profiles/promptSections.test.ts', 'src/services/taskProgressGuard.test.ts', 'src/services/loopNudge.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',

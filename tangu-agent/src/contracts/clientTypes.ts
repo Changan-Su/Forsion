@@ -1235,7 +1235,8 @@ export interface TeamWork {
 }
 
 export interface LiveWait {
-  /** describing = 主模型没有图像输入,工具截图 / 附件图正在转成文字(引擎 status:describing_images 的 start → done)。 */
+  /** describing 表示工具截图或附件图正在转写，对应 status 的 describing_images 阶段。
+   * checkpoint_wait 表示回放历史前正在等后台摘要。两者都在 start 显示，done 只清除仍匹配的阶段。 */
   phase: 'queued' | 'sending' | 'accepted' | 'describing' | 'checkpoint_wait'
   bytes?: number
   uploadMs?: number

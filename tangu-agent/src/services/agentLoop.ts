@@ -126,9 +126,9 @@ import {
   ContextUsageTracker, CompactionAttemptGuard, assistantTurnOf, markLossy, HISTORY_MSG_MAX_CHARS,
 } from './contextBudget.js';
 import {
-  getLatestSummary, compactWorkingMessages, compactSession, summaryMessage, isSummaryMessage, rowCoverage, idleCompactionDue,
+  getLatestSummary, readLatestSummary, compactWorkingMessages, compactSession, summaryMessage, isSummaryMessage, rowCoverage, idleCompactionDue,
   tagMessageSource, messageSource, messageEvidence, persistCheckpoint, messageTimestamp, summaryChunkBudget, normalizePeerIds, type CompactBoundary, type CompactWorkingResult,
-  type MessageSource,
+  PEER_IDS_MAX, type Checkpoint, type MessageSource,
 } from './compaction.js';
 import { compactionSettingsFor, globalCompactionLayer, type CompactionSettings } from './compactionSettings.js';
 import { lookbackHint, withLookbackHint } from './sessionLookback.js';
@@ -1706,6 +1706,16 @@ const lazyTopicMemory = new Map<string, Promise<void>>();
 const TOPIC_MEMORY_WAIT_MS = 10_000;
 const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+async function waitForCheckpoint(task: Promise<void>, ms: number, signal?: AbortSignal): Promise<void> {
+  const timer = new AbortController();
+  const waitSignal = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
+  try {
+    await Promise.race([task, sleepOrAbort(ms, waitSignal)]);
+  } finally {
+    timer.abort();
+  }
+}
+
 /** 本进程有在飞 / 排队 run 的会话(会话列表的「在跑」、子会话回报的「主会话空闲」判定用;services/childSessions.ts)。 */
 export function activeSessionIds(): Set<string> {
   if (isMultiAccount()) {
@@ -1726,11 +1736,10 @@ export function sessionHasActiveRun(sessionId: string): boolean {
 }
 
 /**
- * run 收尾后的惰性检查点(借 pi 在 agent_end 时机做压缩):下个 run 的 hydrate 窗口(最近 HYDRATE_MAX 行,
- * 块对齐)之外若还有未被检查点覆盖的老行,先给它们做一份**持久**摘要 —— 此前这些行只是静默不进上下文,
- * 一场几十轮的长对话在第 51 行起就开始「失忆」,除非用户手动 /compact。fire-and-forget,不占下个 run 的
- * 首帧;窗口起点每 HYDRATE_BLOCK 行才挪一次,所以约每 5 个 run 才多一次摘要调用(增量,带上一检查点)。
- * 分步回放(agent_steps)与 hydrate 同源,故窗口算术只数 DB 行。无 run 上下文 → 用量台账静默跳过(与手动 /compact 同)。
+ * 收尾时为下一轮窗口外尚未覆盖的行生成增量摘要。窗口按消息行数对齐，分步回放不另计行数。
+ * 下一轮能用旧摘要和原文接齐历史时直接回放。首份摘要尚未完成且能回放全部原文时最多等 3 秒，
+ * 无法确认能补齐时最多等 45 秒。等过后重新读检查点，回放途中落库的摘要可供轮内压缩或后续轮次使用。
+ * 没有运行上下文时不记用量，与手动 /compact 相同。
  */
 export async function checkpointRowsOutsideWindow(
   sessionId: string, modelId: string, appId: string, settings: CompactionSettings, runThinking: ThinkingLevel,
@@ -1861,17 +1870,21 @@ export async function hydrateHistory(
   contextImages?: { images: ReturnType<typeof normalizeImageAttachments>; rowId: string; ts: number };
 }> {
   const inflight = waitCheckpoint ? lazyCheckpoints.get(sessionId) : undefined;
-  // 窗口起点和逐行去重必须使用同一份检查点。回放途中落库的摘要留给下一轮。
+  // 窗口起点和逐行去重必须使用同一份检查点。
   const readWindow = async (checkFloor: boolean) => {
     const checkpoint = await getLatestSummary(sessionId);
     const n = await deps().state.countSessionMessages(sessionId);
     let start = n > HYDRATE_MAX ? Math.ceil((n - HYDRATE_MAX) / HYDRATE_BLOCK) * HYDRATE_BLOCK : 0;
     const floor = Math.max(0, start - HYDRATE_EXTEND_MAX);
     while (checkpoint && start > 0 && (start > floor || checkFloor)) {
-      const [prev] = await deps().state.listSessionMessagesWindow(sessionId, 1, start - 1);
-      if (!prev) break;
-      // 同毫秒里可能还有没进摘要的邻行。到达扩展上限也要查前一行，才能确定可以跳过等待。
-      if (rowCoverage(prev, checkpoint) === 'covered' && Number(prev.timestamp) < checkpoint.throughTimestamp) {
+      // 到扩展上限时，除锚点和邻行外多查一行，确认同毫秒里没有更早的未覆盖行。只核对，不扩大回放。
+      const take = start === floor ? Math.min(start, PEER_IDS_MAX + 2, (checkpoint.throughPeerIds?.length ?? 0) + 2) : 1;
+      const before = await deps().state.listSessionMessagesWindow(sessionId, take, start - take);
+      if (before.length !== take) break;
+      const complete = start === take || Number(before[0].timestamp) < checkpoint.throughTimestamp
+        || (start === floor && !checkpoint.throughMessageId);
+      if (complete && before.every(r => Number(r.timestamp) > 0 && Number(r.timestamp) <= checkpoint.throughTimestamp
+        && rowCoverage(r, checkpoint) === 'covered')) {
         return { checkpoint, n, start, complete: true };
       }
       if (start === floor) break;
@@ -1885,13 +1898,10 @@ export async function hydrateHistory(
       const canReplayAll = !snapshot.checkpoint && snapshot.start <= HYDRATE_EXTEND_MAX;
       const runId = currentRunId();
       const since = Date.now();
-      const timer = new AbortController();
-      const waitSignal = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
       if (runId) void publish(runId, 'status', { phase: 'checkpoint_wait', stage: 'start' });
       try {
-        await Promise.race([inflight, sleepOrAbort(canReplayAll ? FIRST_CHECKPOINT_WAIT_MS : LAZY_CHECKPOINT_WAIT_MS, waitSignal)]);
+        await waitForCheckpoint(inflight, canReplayAll ? FIRST_CHECKPOINT_WAIT_MS : LAZY_CHECKPOINT_WAIT_MS, signal);
       } finally {
-        timer.abort();
         if (runId) void publish(runId, 'status', { phase: 'checkpoint_wait', stage: 'done', elapsedMs: Date.now() - since });
       }
     }
@@ -1902,7 +1912,7 @@ export async function hydrateHistory(
   if (topicInflight) await Promise.race([topicInflight, sleepMs(TOPIC_MEMORY_WAIT_MS)]);
   const { checkpoint, n, start: windowStart } = snapshot ?? await readWindow(false);
   const through = checkpoint?.throughTimestamp || 0;
-  // 首份摘要超时或失败时补回窗口外的原文。未发起摘要的会话沿用原窗口。
+  // 仅在回放开始时还有摘要任务、等过仍没有首份摘要时，才尝试从首行补齐。
   const start = inflight && !checkpoint && windowStart <= HYDRATE_EXTEND_MAX ? 0 : windowStart;
   // 显式 LIMIT(=窗口剩余条数)而非裸 OFFSET:SQLite 不允许无 LIMIT 的 OFFSET(PG 允许);
   // 取 [start, n) 区间,n/start 已知,两方言皆合法。
@@ -2995,6 +3005,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 设置页的全局关闭是最终开关:会话 / Agent 层的 true 压不过它(Codex 12-19 #18)
     const topicMemoryGloballyOn = (): boolean => (globalCompactionLayer() as any)?.topicMemory !== false;
     const dmTopicMemoryOn = isAgentDmConfig(agentConfig) && compactionCfg.enabled && compactionCfg.topicMemory && topicMemoryGloballyOn();
+    // 任务落库后会移出队列。轮内压缩时仍须核对回放期间在途的这一份。
+    let replayTask = lazyCheckpoints.get(sessionId);
+    const replayRevision = historyRevision(sessionId);
+    const replayDeadline = Date.now() + FIRST_CHECKPOINT_WAIT_MS;
     const { messages: history, currentUserIndex, checkpointThrough, contextImages, topicReplay } = await hydrateHistory(
       sessionId, run.assistant_message_id || '', describeUserImages,
       typeof input.userMessageId === 'string' ? input.userMessageId : undefined,
@@ -3673,6 +3687,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         tools: [...promptTools.tools.keys()].filter(name => name !== 'use_skill' || skillLoadout.enabledSkillIds.length) });
     }
     ctxMark('plan');
+    const historyStart = workingMessages.length;
     workingMessages.push(...history);
 
     // ── run 内压缩的检查点账本(09-15 自动压缩持久化)────────────────────────────
@@ -4943,10 +4958,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         void publish(runId, 'status', { phase: 'compaction_skipped', reason: 'hook', iteration });
         return false;
       }
-      const measured = contextUsage.measured(workingMessages);
+      let measured = contextUsage.measured(workingMessages);
       // compactWorkingMessages splices only this detached candidate. Skip may resume the run
       // while an abort-ignoring provider finishes; it never receives the live array.
-      const candidate = workingMessages.slice();
+      let candidate = workingMessages.slice();
+      let reused: Checkpoint | undefined;
       // 私聊话题段先换回线性摘要:压出来的检查点要见过全部话题,不能只见过当前话题(话题记忆规矩第 3 条)
       swapTopicSegmentForLinear(candidate, topicReplay);
       return runCompactionOperation({
@@ -4956,20 +4972,61 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           // Persist/forward start before the provider call, so reconnect also sees it.
           if (payload.phase === 'compacting') await drain(runId);
         },
-        prepare: async (signal): Promise<CompactWorkingResult> => compactionCfg.enabled
-          ? compactWorkingMessages(candidate, callModelId, appId, signal, {
+        prepare: async (signal): Promise<CompactWorkingResult & { deferred?: boolean }> => {
+          if (!compactionCfg.enabled) return { ok: false, reason: 'llm compaction disabled' };
+          if (replayTask) {
+            // 只有真正触发压缩才合用在途的摘要。回放已等过的时间不能再等一次。
+            const remaining = replayDeadline - Date.now();
+            if (remaining > 0 && lazyCheckpoints.get(sessionId) === replayTask) {
+              await waitForCheckpoint(replayTask, remaining, signal);
+            }
+            if (lazyCheckpoints.get(sessionId) === replayTask) return { ok: false, deferred: true, reason: 'checkpoint still pending' };
+            const latest = await readLatestSummary(sessionId).catch(() => undefined);
+            signal.throwIfAborted();
+            if (latest === undefined || historyRevision(sessionId) !== replayRevision || (latest?.throughTimestamp ?? 0) < checkpoint.throughTs
+              || (latest && (!(latest.throughTimestamp > 0) || typeof latest.summary !== 'string' || !latest.summary.trim()))) {
+              return { ok: false, deferred: true, reason: 'cannot verify replay checkpoint' };
+            }
+            if (latest && !latest.throughToolCallId) {
+              // 只替换回放时读到的整行，保留同毫秒的未覆盖行、本轮提问及运行中追加的消息。
+              const replayed = new Set(history);
+              const kept = candidate.filter(m => {
+                const src = messageSource(m);
+                return !src || !replayed.has(m) || src.id === input.userMessageId
+                  || rowCoverage({ id: src.id, timestamp: src.ts }, latest) !== 'covered';
+              });
+              const covered = candidate.length - kept.length;
+              if (covered || latest.throughTimestamp > checkpoint.throughTs) {
+                kept.splice(historyStart, checkpoint.throughTs && isSummaryMessage(kept[historyStart]) ? 1 : 0, summaryMessage(latest.summary));
+                candidate = kept;
+                reused = latest;
+                measured = undefined;
+                const tokens = contextUsage.estimate(candidate, toolsOverhead);
+                if ((reason === 'threshold' && tokens <= compactAt)
+                  || (reason === 'idle' && !idleCompactionDue(candidate, compactionCfg, tokens, Date.now(), input.userMessageId))) {
+                  return { ok: true, summary: latest.summary, summarizedCount: covered };
+                }
+              }
+            }
+          }
+          return compactWorkingMessages(candidate, callModelId, appId, signal, {
             beforeRequest: input.background === 'muse' && !museScheduledOnly
               ? async (model, signal) => (await import('./superQuota.js')).checkMuseSummary(model, signal)
               : undefined,
             settings: compactionCfg, runThinking: thinkingLevel, windowTokens: ctxWindowTokens, force: reason !== 'idle',
             overheadTokens: toolsOverhead,
             measuredTokens: reason === 'overflow' ? Math.max(measured ?? 0, ctxWindowTokens) : measured,
-          })
-          : { ok: false, reason: 'llm compaction disabled' },
+          });
+        },
         commit: async (cr): Promise<CompactionCommitResult> => {
           ac.signal.throwIfAborted();
           let changed = false;
           let receipt: CompactionCommitResult = { phase: 'compaction_failed', changed: false, continuing: reason === 'idle' };
+          // 摘要仍在途或无法核实，且原文仍放得下时，避免仅因等候超时就裁掉刚补回的历史。
+          if (cr.deferred && reason === 'threshold' && beforeTokens < ctxWindowTokens) {
+            compactionGuard.record(beforeTokens, ctxWindowTokens, workingMessages, compactAt);
+            return { ...receipt, continuing: true };
+          }
           if (reason === 'idle' && !(cr.ok && cr.summary)) {
             // Idle optimization is optional. The normal input-budget gate still runs afterwards.
             console.warn(`[agent-core] run=${runId} idle compaction failed: ${cr.reason}`);
@@ -4996,7 +5053,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             workingMessages.splice(0, workingMessages.length, ...candidate);
             changed = true;
             contextUsage.invalidate();
-            const persisted = await recordBoundary(cr.summary, cr.boundary);
+            replayTask = undefined;
+            if (reused) Object.assign(checkpoint, {
+              throughTs: reused.throughTimestamp, throughRowId: reused.throughMessageId, partial: false, peerIds: reused.throughPeerIds ?? [],
+            });
+            const persisted = reused && !cr.boundary ? true : await recordBoundary(cr.summary, cr.boundary);
             receipt = { phase: 'compacted', changed, persisted, summarized: cr.summarizedCount };
             // 摘要请求缩小后可能只覆盖了较早一段。主请求被拒后的重试每 run 只有一次,用掉之后再被拒 run 就直接失败:
             // 这次重试要让余下部分放得下;之后的越线压缩仍在线上时也不再赌。检查点已在上面按摘要的边界落了,
@@ -6399,7 +6460,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (pendingStop) judgeSignals.unshift(pendingStop);
     const runRemote = !!(remote || effectiveRemote({ runId }));
     if (!workRun) void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
-    // 惰性检查点:下个 run 的 hydrate 窗口之外若还有未被摘要覆盖的老行,现在(不占下个 run 首帧)做一份。
+    // 收尾任务独立于下一轮，是否需要等它由历史覆盖范围决定。
     if (!modeSpec) { // 插件模式:收尾后另起的这次压缩请求不在模式的准入里,不做(run 内按阈值 / 溢出的压缩照常)
       const task: Promise<void> = checkpointRowsOutsideWindow(sessionId, callModelId, appId, compactionCfg, thinkingLevel)
         .catch((e) => console.warn(`[agent-core] session=${sessionId} 窗口外老行压缩失败:`, e?.message || e))

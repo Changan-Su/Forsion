@@ -250,7 +250,7 @@ export async function getLatestSummary(sessionId: string): Promise<Checkpoint | 
 }
 
 // A failed read must never authorize a replacement checkpoint.
-async function readLatestSummary(sessionId: string): Promise<Checkpoint | null> {
+export async function readLatestSummary(sessionId: string): Promise<Checkpoint | null> {
   const remote = deps().state?.compaction;
   if (remote) {
     const cp = await remote.latest(sessionId);

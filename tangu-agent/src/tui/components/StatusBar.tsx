@@ -75,7 +75,8 @@ export function StatusBar({
   queued?: number;
 }): ReactElement {
   const spin = useSpinner(busy);
-  const phase = status.phase ? ` ${status.phase}` : '';
+  const label = status.phase === 'checkpoint_wait' ? L('正在整理前面的对话', 'Summarizing earlier messages') : status.phase;
+  const phase = label ? ` ${label}` : '';
   const stateText = busy ? `${status.state}${status.iteration ? ` ·${L(`第${status.iteration + 1}轮`, `step ${status.iteration + 1}`)}` : ''}${phase}` : 'idle';
   const ctx = typeof ctxPct === 'number' && ctxPct > 0 ? ` · ctx ${Math.min(100, Math.round(ctxPct))}%` : '';
   const sep = <Text color={theme.dim}> · </Text>;
