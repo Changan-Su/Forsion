@@ -71,6 +71,21 @@ const CASES = {
       await p.locator('[data-act="wtable.add"]').click(); await p.waitForTimeout(700)
       const row = await p.evaluate(() => ({ last: window.__dbcard.dbs.get('账单.db').rows.at(-1), opened: window.__dbcard.opened.at(-1) }))
       check(`${n}:记一笔 = 表里新的一行,日期按视图的条件填好,并打开它`, /^\d{4}-\d\d-\d\d$/.test(row.last.cells.c4 || '') && row.opened?.params.row === row.last.id, row)
+      // 手机的桥写文件不比对版本:别处刚加的行要留着;位置上换成了另一张表,就一个字也不写
+      await p.evaluate(() => {
+        const { dbs } = window.__dbcard, d = structuredClone(dbs.get('账单.db'))
+        window.amadeus.writeDatabaseCas = undefined
+        window.amadeus.writeDatabase = async (path, data) => { dbs.set(path, structuredClone(data)) }
+        d.rows.push({ id: 'elsewhere', cells: { c1: '别处加的' } }); dbs.set('账单.db', d)
+      })
+      const ids = () => p.evaluate(() => window.__dbcard.dbs.get('账单.db').rows.map((r) => r.id))
+      const count = (await ids()).length
+      await p.locator('[data-act="wtable.add"]').click(); await p.waitForTimeout(700)
+      const both = await ids()
+      check(`${n}:记一笔不盖掉别处刚加的行`, both.includes('elsewhere') && both.length === count + 1, both.slice(-3))
+      const other = await p.evaluate(() => { const { dbs } = window.__dbcard, d = { ...structuredClone(dbs.get('账单.db')), tableId: 'tbl-other', rows: [{ id: 'theirs', cells: {} }] }; dbs.set('账单.db', d); return JSON.stringify(d) })
+      await p.locator('[data-act="wtable.add"]').click(); await p.waitForTimeout(700)
+      check(`${n}:位置上换成了另一张表,一个字也不写`, await p.evaluate(() => JSON.stringify(window.__dbcard.dbs.get('账单.db'))) === other)
       check(`${n}:没有页面错误`, !p.errors.length, p.errors)
       await p.context().close()
     }

@@ -196,6 +196,12 @@ describe('set_record on a linked widget', () => {
     expect(readWidgetData(w).rows).toEqual([]);
     expect(get()).toEqual(db);
   });
+  it('the card never shows the rows of another table that took the place of the linked one', async () => {
+    const w = await linked();
+    const gate = await widgetTableGate({ action: 'delete_record', id: w.manifest.id, record_id: 'r1' }, { sessionId: 's1', runId: 'run1', widgetPlace: PLACE });
+    put({ ...bills(), tableId: 'table-2' });
+    expect(await (gate as any).preview()).toMatchObject({ ok: false });
+  });
   it('changing the link while the write waits its turn stops it', async () => {
     const w = await linked();
     const real = tableStore.changeTable;
