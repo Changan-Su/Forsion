@@ -87,7 +87,12 @@ it('runs each static check once, builds before testing and isolates the sandbox 
 
 const file = (name, ...statuses) => ({ name, status: 'passed', assertionResults: statuses.map(status => ({ status, title: 'Work' })) });
 
-it.each(suites)('checks every file in the %s Vitest config with the workflow command', (suite, ids) => {
+// These tests run the workflow's own Bash commands. A machine without Bash skips them, but Linux CI must have it.
+const hasBash = spawnSync('bash', ['-c', 'exit 0']).status === 0;
+const requiresBash = Boolean(process.env.CI) && process.platform === 'linux';
+
+it.skipIf(!hasBash && !requiresBash).each(suites)('checks every file in the %s Vitest config with the workflow command', (suite, ids) => {
+  if (!hasBash) throw new Error('Linux CI needs Bash to check the workflow commands');
   const pkg = suite === 'desktop' ? 'desktop' : 'tangu-agent';
   // The engine job has no desktop dependencies, so read the literal include lists without loading desktop.
   const config = readFileSync(join(root, pkg, 'vitest.config.ts'), 'utf8');
