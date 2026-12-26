@@ -2,6 +2,7 @@
  *  卡是活的:内容每次都从表里读;切视图只记在这张卡上,不写表。固定在卡片区 / 仪表盘 / 主页的那份由所在处画卡头,这里不画页签。
  *  读不到分三种说:回收站里真有这张表才说「不在了」;换了智库、没同步到、一时没读出来,一律说现在读不到。 */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { CalendarDays, ChartColumn, Columns3, Ellipsis, Images, List, Table2 } from 'lucide-react'
 import { OverlayAt, UI_MODE } from '@lcl/engine'
 import { componentKey } from '@amadeus-shared/componentRef'
@@ -336,7 +337,8 @@ function NameView({ at, table, kind, initial, onCancel, onSave }: { at: { x: num
     if (!ok) { setBusy(false); panelToast(t('dbcard.saveFailed'), true) }
   }
   const text = kind === 'dash' ? t('dbcard.nameDash', { name: table, board: translate('amadeus.default.todayBoard') }) : t(kind === 'rail' ? 'dbcard.nameRail' : 'dbcard.nameHome', { name: table })
-  return (
+  // 挂到 body：聊天里每条消息有 content-visibility，框里 fixed 的东西会按消息定位、被消息裁掉
+  return createPortal(
     <OverlayAt x={at.x} y={at.y} anchorTop={at.top} alignEnd innerRef={setBox} className="ui-popover dbc-name" role="dialog" aria-label={t('dbcard.nameTitle')}>
       <b>{t('dbcard.nameTitle')}</b>
       <input ref={input} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void save() }} aria-label={t('dbcard.nameTitle')} />
@@ -345,6 +347,7 @@ function NameView({ at, table, kind, initial, onCancel, onSave }: { at: { x: num
         <button type="button" className="btn ghost sm" disabled={busy} onClick={onCancel}>{t('dbcard.cancel')}</button>
         <button type="button" className="btn primary sm" disabled={busy || !name.trim()} onClick={() => void save()}>{t(busy ? 'dbcard.saving' : 'dbcard.save')}</button>
       </div>
-    </OverlayAt>
+    </OverlayAt>,
+    document.body,
   )
 }
