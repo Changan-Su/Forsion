@@ -13,7 +13,7 @@
  *
  *  恢复(restorePageHistory)在同篇写锁内:比对 base → 给现文**强制**补一份快照(只跳过时间窗,内容相同仍不存)→ 原子写回。
  *  补快照失败就中止恢复:保存路径的快照失败可以只记日志,恢复不行 —— 没留底就覆盖,那一版就真没了。 */
-import { constants, createReadStream, promises as fs, type BigIntStats } from 'node:fs'
+import { promises as fs, type BigIntStats } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { IPC, type PageHistoryEntry, type TextWriteResult } from '@amadeus-shared/ipc'
@@ -22,7 +22,7 @@ import { defineMainMessages, mt } from '../../mainI18n'
 import type { VaultManager } from './vaultManager'
 import type { VaultIndex } from './vaultIndex'
 import { writeVaultText } from './pageWrite'
-import { renameOnce, syncCopiedFile, writeFileDurable } from './renameAtomic'
+import { renameOnce, writeFileDurable } from './renameAtomic'
 
 defineMainMessages({
   'main.pageHistory.invalidIndex': { zh: '无法识别这篇笔记的版本历史索引', en: 'The version history index for this note is invalid' },
@@ -266,21 +266,9 @@ export function createPageHistory(opts: PageHistoryOptions): PageHistory {
     const have = new Set(dIdx.entries.map((e) => e.id))
     const moved: StoredEntry[] = []
     for (const e of sIdx.entries) {
-      const copy = path.join(dst, `${e.id}.md`)
-      if (!have.has(e.id)) {
-        try { await fs.copyFile(path.join(src, `${e.id}.md`), copy, constants.COPYFILE_EXCL) }
-        catch (err) { if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err }
-        moved.push(e)
-      }
-      // 重试可能遇到已复制但未登记的文件。确认内容后才能删源目录。
-      await syncCopiedFile(copy)
-      const hash = createHash('sha1')
-      let size = 0
-      for await (const chunk of createReadStream(copy)) {
-        size += chunk.length
-        hash.update(chunk)
-      }
-      if (size !== e.size || hash.digest('hex').slice(0, 16) !== e.hash) throw new Error('History copy does not match its index')
+      if (have.has(e.id)) continue
+      await fs.copyFile(path.join(src, `${e.id}.md`), path.join(dst, `${e.id}.md`))
+      moved.push(e)
     }
     const merged: IndexFile = { v: 1, path: keyRel(to), entries: [...dIdx.entries, ...moved].sort((a, b) => a.at - b.at) }
     const extra = merged.entries.length > maxPerFile ? merged.entries.slice(0, merged.entries.length - maxPerFile) : []

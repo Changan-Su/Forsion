@@ -394,16 +394,70 @@ describe('importFromVault', () => {
     await fs.writeFile(path.join(vault, 'Plugins', 'demo', 'drafts', 'sub', 'b.png'), 'B')
   })
 
-  it('does not publish a copy or record completion if flushing the copy fails', async () => {
+  it('imports read-only and writable files on Windows without reopening a copy for writing', async () => {
+    const h = host()
+    const from = 'Plugins/demo/Notes'
+    const dir = path.join(vault, from)
+    const a = path.join(dir, 'a.json')
+    const b = path.join(dir, 'b.json')
+    await fs.mkdir(dir)
+    await fs.writeFile(a, '{"a":1}')
+    await fs.chmod(a, 0o444)
+    await fs.writeFile(b, '{"b":2}')
+    const modes = async () => Promise.all([a, b].map(async file => (await fs.stat(file)).mode))
+    const before = await modes()
+    expect(before[0] & 0o222).toBe(0)
+    expect(before[1] & 0o200).toBeTruthy()
+
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const open = fs.open
+    const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      if (path.basename(String(args[0])).startsWith('a.json.tmp-') && args[1] === 'r+') {
+        throw Object.assign(new Error('Read-only copy'), { code: 'EACCES' })
+      }
+      return open(...args)
+    })
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      expect(await h.handle(imp({ from }))).toEqual({ status: 'complete', copied: 2, skipped: [] })
+      expect(await h.handle(imp({ from }))).toEqual({ status: 'already-done', copied: 2, skipped: [] })
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      spy.mockRestore()
+    }
+    expect(await modes()).toEqual(before)
+    for (const [file, text] of [[a, '{"a":1}'], [b, '{"b":2}']]) {
+      expect(await fs.readFile(file, 'utf8')).toBe(text)
+      expect(await fs.readFile(path.join(h.pluginRoot('demo'), 'drafts', path.basename(file)), 'utf8')).toBe(text)
+    }
+    const log = path.join(h.pluginRoot('demo'), 'vaults', storageVaultKey(vault), '.forsion-imports', 'drafts-v1.json')
+    expect(JSON.parse(await fs.readFile(log, 'utf8'))).toMatchObject({ status: 'complete', from, copied: 2 })
+  })
+
+  it('does not publish a copy or record completion if syncing the creating handle fails', async () => {
     const h = host()
     const source = 'Plugins/demo/drafts/a.json'
     const request = imp({ from: source, to: 'notes.json' })
-    const synced = watchTempSync().mockImplementationOnce(() => { throw new Error('fsync failed') })
-    await expect(h.handle(request)).rejects.toThrow('fsync failed')
-    expect(synced).toHaveBeenCalledWith(expect.stringContaining('notes.json.tmp-'), Buffer.from('A'))
+    const error = Object.assign(new Error('fsync failed'), { code: 'EIO' })
+    const open = fs.open
+    const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args)
+      if (args[1] === 'wx' && path.basename(String(args[0])).startsWith('notes.json.tmp-')) {
+        handle.sync = async () => {
+          expect(await fs.readFile(args[0], 'utf8')).toBe('A')
+          throw error
+        }
+      }
+      return handle
+    })
+    try {
+      await expect(h.handle(request)).rejects.toBe(error)
+    } finally { spy.mockRestore() }
     expect(await fs.readdir(h.pluginRoot('demo'))).toEqual([])
     expect(await fs.readFile(path.join(vault, source), 'utf8')).toBe('A')
     expect(await h.handle(request)).toEqual({ status: 'complete', copied: 1, skipped: [] })
+    expect(await fs.readFile(path.join(h.pluginRoot('demo'), 'notes.json'), 'utf8')).toBe('A')
+    expect(await h.handle(request)).toMatchObject({ status: 'already-done' })
   })
 
   it('retries an import when syncing its completion record fails', async () => {

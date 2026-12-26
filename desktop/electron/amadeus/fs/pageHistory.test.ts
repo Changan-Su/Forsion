@@ -278,38 +278,37 @@ describe('存储:改名 / 移动', () => {
     expect(await h.read(root, 'Work.md', source.id)).toBe('source')
   })
 
-  it.each(['sync', 'content'])('合并时副本刷盘或校验失败保留两边历史 (%s)', async (fault) => {
-    const root = await tmp('amx-hist-')
-    const { h } = store(root)
-    await h.snapshot(root, 'Work.md', 'source')
-    await h.snapshot(root, 'Notes.md', 'target')
-    const [source] = await h.list(root, 'Work.md')
-    const [target] = await h.list(root, 'Notes.md')
+  it('合并不需要重新打开历史副本，同名新笔记不能读取或恢复迁出的版本', async () => {
+    const t = await setup()
+    await t.h.snapshot(t.root, 'Notes.md', 'target')
+    t.clock.t += MIN
+    await t.h.snapshot(t.root, 'Work.md', 'source')
+    const [source] = await t.h.list(t.root, 'Work.md')
+    await t.put('Work.md', 'current')
+
+    const copies = vi.spyOn(fs, 'copyFile')
     const open = fs.open
-    let flushed = 0
     const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
-      const handle = await open(...args)
-      if (path.basename(String(args[0])) === `${source.id}.md`) {
-        const sync = handle.sync.bind(handle)
-        handle.sync = async () => {
-          flushed++
-          if (fault === 'sync') throw new Error('fsync failed')
-          await fs.writeFile(args[0], 'broken')
-          await sync()
-        }
-      }
-      return handle
+      if (copies.mock.calls.some(([, dest]) => dest === args[0])) throw new Error('Cannot reopen history copy')
+      return open(...args)
     })
-    try { await h.move(root, { 'Work.md': 'Notes.md' }) } finally { spy.mockRestore() }
-    expect(flushed).toBe(1)
-    expect(await h.read(root, 'Work.md', source.id)).toBe('source')
-    expect(await h.list(root, 'Notes.md')).toEqual([target])
-    expect(await h.read(root, 'Notes.md', target.id)).toBe('target')
-    if (fault === 'sync') {
-      await h.move(root, { 'Work.md': 'Notes.md' })
-      expect(await h.read(root, 'Notes.md', source.id)).toBe('source')
-      expect(await h.list(root, 'Work.md')).toEqual([])
+    try {
+      expect(await t.call(IPC.renamePageFile, null, 'Work.md', 'Notes')).toBe('Notes.md')
+      await t.h.settle()
+      expect(copies).toHaveBeenCalledOnce()
+    } finally {
+      spy.mockRestore()
+      copies.mockRestore()
     }
+    expect(await t.disk('Notes.md')).toBe('current')
+    expect.soft(await t.versions('Notes.md')).toEqual(['source', 'target'])
+
+    await t.put('Work.md', 'new note')
+    expect.soft(await t.call(IPC.listPageHistory, null, 'Work.md')).toEqual([])
+    expect.soft(await t.call(IPC.readPageHistory, null, 'Work.md', source.id)).toBeNull()
+    await expect.soft(t.call(IPC.restorePageHistory, null, 'Work.md', source.id, textFingerprint('new note')))
+      .rejects.toThrow('This version is no longer available')
+    expect(await t.disk('Work.md')).toBe('new note')
   })
 
   it('历史跟着走;目标已有历史 = 合并(按时间排、按上限截),源目录清掉', async () => {

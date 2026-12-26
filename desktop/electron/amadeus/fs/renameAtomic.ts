@@ -21,12 +21,6 @@ export const renameOnce: Publish = async (tmp, destination) => {
   return true
 }
 
-/** Windows 刷盘需要可写句柄，打开副本时不能截断。 */
-export async function syncCopiedFile(file: string): Promise<void> {
-  const handle = await fs.open(file, process.platform === 'win32' ? 'r+' : 'r')
-  try { await handle.sync() } finally { await handle.close() }
-}
-
 /** 临时文件用 wx 独占创建。调用方提供的名字要能让文件监听器认出自写，重名时抛 EEXIST。
  *  写完后先刷盘再关闭，避免断电后留下长度正常、内容全零的文件。父目录不刷盘，最近一次改名仍可能丢失。
  *  默认用 renameAtomic。传入 publish 时由它负责最后核对和改名，改名成功必须返回 true，放弃则返回 false。
