@@ -16,7 +16,8 @@
  * in front at the poll before, when the change was noticed, and when it was read: the app copied in is normally the first.
  * null = could not be told. `remote: true` instead = the copy was made on another device.
  *
- * `{ t: 'front', pid }` says which app is in front, once at the start and then at each change.
+ * `{ t: 'front', pid }` says which app is in front, once at the start and then at each change. `{ t: 'noticed' }` goes out as
+ * soon as a change is seen: reading it can take seconds (a large picture), and the reader needs to know when it happened.
  *
  * Output framing: one JSON line per event; when it has `bytes: N`, exactly N raw bytes (PNG) follow. Images go through
  * the pipe, never through a temporary file.
@@ -138,7 +139,7 @@ function run(argv) {
     var count = Number(pb.changeCount)
     tell(app)
     if (count === last) { recent = [app]; continue }
-    if (count !== noticed) { noticed = count; tries = 0; from = recent }
+    if (count !== noticed) { noticed = count; tries = 0; from = recent; emit({ t: 'noticed' }) }
     // The counter moves when the writer clears the pasteboard, not when it finishes writing: text and its "concealed"
     // marker can land in separate calls. Let the writer settle, and only trust a read whose types did not change under it.
     rest(SETTLE)

@@ -148,6 +148,7 @@ while ($null -ne $parent -and -not $parent.HasExited) {
     $tries = 0
     $from = @(); $names = @{}
     foreach ($p in $recent) { Add-From $p }
+    Send @{ t = 'noticed' } $null
   }
   Add-From $app
   Start-Sleep -Milliseconds 120

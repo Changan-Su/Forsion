@@ -23,7 +23,7 @@ import type { ClipboardWatcher, FrontApp, RawChange } from './watcher'
 
 export const GRANTS_FILE = 'plugin-clipboard-grants.json'
 const OWN_WRITE_MS = 5_000
-/** Long enough for the watcher to notice the last change, let it settle and read it. */
+/** Long enough for the watcher to notice the last change. Reading it may take longer. */
 const BORROW_TAIL_MS = 1_500
 
 interface Lease { senderId: number; pluginId: string }
@@ -45,7 +45,7 @@ export interface ClipboardServiceDeps {
   confirm(senderId: number, plugin: { id: string; name: string }): Promise<boolean | null>
   isMainWindow(senderId: number): boolean
   deliver(senderId: number, pluginId: string, event: ClipboardEvent): void
-  createWatcher(onChange: (c: RawChange) => void): ClipboardWatcher
+  createWatcher(onChange: (c: RawChange, noticed?: number) => void): ClipboardWatcher
   writeText(text: string): void
   /** Writes the image and returns its size in pixels, or null when the bytes are not an image. */
   writeImage(png: Uint8Array): { width: number; height: number } | null
@@ -118,10 +118,10 @@ export function createClipboardService(d: ClipboardServiceDeps) {
     const apps = excluded.get(pluginId)!.apps
     return apps.length > 0 && from.some((a) => !a || apps.includes(a.id.toLowerCase()) || apps.includes(a.name.toLowerCase()))
   }
-  function onChange(c: RawChange): void {
+  function onChange(c: RawChange, noticed = now()): void {
     if (own && now() > own.until) own = null
     if (own?.match(c)) { own = null; return }
-    if (borrowing || now() < quietUntil) return
+    if (borrowing || noticed < quietUntil) return
     const at = now()
     for (const pluginId of new Set(leases.map((l) => l.pluginId))) {
       const to = receiver(pluginId)!

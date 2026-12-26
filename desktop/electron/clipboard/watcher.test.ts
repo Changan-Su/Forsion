@@ -61,9 +61,9 @@ describe('the watcher process', () => {
   afterEach(() => { vi.useRealTimers() })
   const setup = () => {
     const kids: Array<EventEmitter & { stdout: EventEmitter; kill: ReturnType<typeof vi.fn>; since: number }> = []
-    const changes: RawChange[] = [], log: string[] = []
+    const changes: RawChange[] = [], times: number[] = [], log: string[] = []
     const w = createClipboardWatcher({
-      platform: 'darwin', self: 500, onChange: (c) => changes.push(c), log: (m) => log.push(m),
+      platform: 'darwin', self: 500, onChange: (c, noticed) => { changes.push(c); times.push(noticed) }, log: (m) => log.push(m),
       spawnWatch: (_cmd, args) => {
         const kid = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kill: vi.fn(), since: JSON.parse(args.at(-1)!).since as number })
         kids.push(kid)
@@ -71,7 +71,7 @@ describe('the watcher process', () => {
       },
     })
     const say = (i: number, o: object, data?: Buffer): void => { kids[i].stdout.emit('data', Buffer.concat([Buffer.from(JSON.stringify(o) + '\n'), data ?? Buffer.alloc(0)])) }
-    return { w, kids, changes, log, say }
+    return { w, kids, changes, times, log, say }
   }
   it('restarts after a crash from the last counter it saw, and not after stop()', () => {
     const { w, kids, say, changes } = setup()
@@ -123,6 +123,14 @@ describe('the watcher process', () => {
     expect(w.lastFront()).toBeNull()
     expect(changes).toEqual([])
     expect(log.join()).not.toMatch(/4[1-4]/)
+  })
+  it('says when a change was noticed, however long reading it took', () => {
+    const { w, say, times } = setup()
+    w.start(); say(0, { t: 'ready', count: 7 })
+    const seen = Date.now()
+    say(0, { t: 'noticed' }); vi.advanceTimersByTime(4000)
+    say(0, { t: 'image', bytes: 2, count: 8 }, Buffer.from([1, 2]))
+    expect(times).toEqual([seen])
   })
   it('is replaced after a number of images, keeping the counter', () => {
     const { w, kids, say, changes } = setup()

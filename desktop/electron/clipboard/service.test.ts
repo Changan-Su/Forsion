@@ -18,7 +18,7 @@ beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clip-svc-')) })
 
 const setup = (over: Partial<ClipboardServiceDeps> = {}) => {
   const got: Array<[number, string, ClipboardEvent]> = []
-  let change!: (c: RawChange) => void
+  let change!: (c: RawChange, noticed?: number) => void
   const watcher = { start: vi.fn(), stop: vi.fn(), running: () => true, lastFront: vi.fn((): { pid: number; window?: number } | null => null) }
   const paste = vi.fn(async (_id: number, _last: { pid: number; window?: number } | null): Promise<PasteLastResult> => ({ outcome: 'pasted', app: 'Notes' }))
   const d: ClipboardServiceDeps = {
@@ -30,7 +30,7 @@ const setup = (over: Partial<ClipboardServiceDeps> = {}) => {
     writeText: vi.fn(), writeImage: () => ({ width: 4, height: 3 }), writeFiles: vi.fn(async () => true),
     canPaste: () => true, requestPaste: vi.fn(), pasteLast: paste, pasteIntoOwn: async () => true, ...over,
   }
-  return { s: createClipboardService(d), d, got, watcher, paste, change: (c: RawChange) => change(c) }
+  return { s: createClipboardService(d), d, got, watcher, paste, change: (c: RawChange, noticed?: number) => change(c, noticed) }
 }
 const grants = (): string => path.join(dir, GRANTS_FILE)
 
@@ -298,6 +298,8 @@ describe('delivery', () => {
     done()
     expect(await run).toBe('x')
     at += 1400; change(text('put back'))
+    const seen = at
+    at += 5000; change({ type: 'image', png: new Uint8Array([1]), width: 1, height: 1, app: null, from: [null] }, seen) // slow to read
     expect(got).toEqual([])
     at += 200; change(text('a'))
     await expect(s.borrow(async () => { throw new Error('boom') })).rejects.toThrow('boom')

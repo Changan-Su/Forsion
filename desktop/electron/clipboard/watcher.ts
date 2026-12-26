@@ -62,7 +62,8 @@ export interface ClipboardWatcher {
 
 export function createClipboardWatcher(d: {
   platform: NodeJS.Platform
-  onChange(c: RawChange): void
+  /** `noticed`: when the process saw the change. Reading it may have taken seconds since. */
+  onChange(c: RawChange, noticed: number): void
   pasteboard?: string
   /** Forsion's own process id. */
   self?: number
@@ -73,6 +74,7 @@ export function createClipboardWatcher(d: {
   const self = d.self ?? process.pid
   let child: ChildProcess | null = null
   let front: FrontApp | null = null
+  let noticed = 0
   let wanted = false
   let since = -1
   let images = 0
@@ -87,6 +89,7 @@ export function createClipboardWatcher(d: {
     const c = child
     child = null
     front = null
+    noticed = 0
     try { c?.kill() } catch { /* already gone */ }
   }
   const again = (): void => {
@@ -108,8 +111,9 @@ export function createClipboardWatcher(d: {
       if (typeof frame.count === 'number' && Number.isFinite(frame.count)) since = frame.count
       if (frame.t === 'ready') { failures = 0; if (ready) { clearTimeout(ready); ready = null } return }
       if (frame.t === 'front') { if (positive(frame.pid) && frame.pid !== self) front = { pid: frame.pid, ...(positive(frame.window) ? { window: frame.window } : {}) }; return }
+      if (frame.t === 'noticed') { noticed = Date.now(); return }
       const change = frameToChange(frame, data)
-      if (change) d.onChange(change)
+      if (change) d.onChange(change, noticed || Date.now())
       if (data && ++images >= RECYCLE_IMAGES) { drop(); open() }
     }, lost)
     c.stdout?.on('data', feed)
