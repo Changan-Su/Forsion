@@ -219,9 +219,12 @@ function lastTarget(req) {
 function runLoop(seconds) { $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(seconds)) }
 function runLoopWait(seconds) { runLoop(seconds); delay(0.01) }
 // Paste what is on the clipboard into that app. The clipboard is left alone.
+// req.last: the app that was in front before Forsion, when known. Minimized or closed, it has no window for lastTarget to
+// find, and the window behind it belongs to an app the user was not in.
 function pasteLast(req) {
   var target = lastTarget(req)
   if (!target) return { outcome: 'no-target' }
+  if (target.pid && req.last && target.pid !== req.last) return { outcome: 'target-changed' }
   if (target.self) return { outcome: 'self', window: target.self }
   if (!$.AXIsProcessTrusted()) return { outcome: 'no-permission' }
   var ws = $.NSWorkspace.sharedWorkspace, frontPid = function () { var a = ws.frontmostApplication; return a && !a.isNil() ? Number(a.processIdentifier) : 0 }
@@ -302,8 +305,9 @@ export interface MacDriver {
   probe(): Promise<{ ax: boolean; secure: boolean }>
   /** 把这个进程的应用切回前台(不需要辅助功能授权)。给了 onlyIfFront:仅当那个进程仍在前台时才切(同一次调用里核)。 */
   activate(pid: number, onlyIfFront?: number): Promise<boolean>
-  /** Bring back the app the user was in before Forsion and press ⌘V there. `skip`: the window number of the caller. */
-  pasteLast(self: number, skip: number): Promise<PasteLastResult>
+  /** Bring back the app the user was in before Forsion and press ⌘V there. `skip`: the window number of the caller.
+   *  `last`: that app's process, when known; if another app's window is found instead, nothing is pressed. */
+  pasteLast(self: number, skip: number, last?: number): Promise<PasteLastResult>
   /** Put file references on the clipboard, as Finder's Copy does. */
   copyFiles(paths: string[], pasteboard?: string): Promise<boolean>
 }
@@ -353,7 +357,7 @@ export function createMacDriver(run: RunJxa = runOsascript): MacDriver {
       const r = await call({ op: 'activate', pid, ...(onlyIfFront !== undefined ? { from: onlyIfFront } : {}) }, 5_000)
       return r.ok === true
     },
-    pasteLast: async (self, skip) => pasteLastResult(await call({ op: 'pasteLast', self, skip }, 8_000)),
+    pasteLast: async (self, skip, last) => pasteLastResult(await call({ op: 'pasteLast', self, skip, ...(last ? { last } : {}) }, 8_000)),
     copyFiles: async (paths, pasteboard) => (await call({ op: 'copyFiles', paths, ...(pasteboard ? { pasteboard } : {}) }, 5_000)).ok === true,
   }
 }

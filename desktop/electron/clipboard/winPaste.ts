@@ -7,16 +7,17 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { pasteLastResult, type PasteLastResult } from '../dictation/macDriver'
+import type { FrontApp } from './watcher'
 
 export const WIN_PASTE_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
-Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class ForsionPaste {
   [StructLayout(LayoutKind.Sequential)] private struct RECT { public int L, T, R, B; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -35,6 +36,36 @@ public static class ForsionPaste {
   [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
   [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+  [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr h);
+  [DllImport("user32.dll")] private static extern bool CloseClipboard();
+  [DllImport("user32.dll")] private static extern bool EmptyClipboard();
+  [DllImport("user32.dll")] private static extern IntPtr SetClipboardData(uint format, IntPtr mem);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterClipboardFormat(string name);
+  [DllImport("kernel32.dll")] private static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+  [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr mem);
+  [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr mem);
+  [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr mem);
+  private static bool Put(uint format, byte[] data) {
+    var mem = GlobalAlloc(2, (UIntPtr)data.Length);
+    Marshal.Copy(data, 0, GlobalLock(mem), data.Length);
+    GlobalUnlock(mem);
+    if (SetClipboardData(format, mem) != IntPtr.Zero) return true;
+    GlobalFree(mem);
+    return false;
+  }
+  // Written without .NET's Clipboard: that leaves this process as the owner, and Explorer pastes nothing from an owner
+  // that does not answer window messages. This one waits for its next line of input.
+  public static bool Files(string[] paths) {
+    if (!OpenClipboard(IntPtr.Zero)) return false;
+    try {
+      EmptyClipboard();
+      var names = Encoding.Unicode.GetBytes(string.Join("\0", paths) + "\0\0");
+      var drop = new byte[20 + names.Length]; // DROPFILES: where the names start, a point, not in use, wide characters
+      drop[0] = 20; drop[16] = 1;
+      names.CopyTo(drop, 20);
+      return Put(15, drop) && Put(RegisterClipboardFormat("Preferred DropEffect"), new byte[] { 1, 0, 0, 0 }); // CF_HDROP; copy, not move
+    } finally { CloseClipboard(); }
+  }
   public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
   public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
   // An elevated app silently drops keys sent from here. PROCESS_QUERY_INFORMATION is refused across that line.
@@ -63,6 +94,8 @@ function Invoke-PasteLast($req) {
   if ($h -eq [IntPtr]::Zero) { return @{ outcome = 'no-target' } }
   $target = [ForsionPaste]::Pid($h)
   if ($target -eq [int]$req.self) { return @{ outcome = 'self'; window = $h.ToInt64() } }
+  # The window the user was in was minimized or closed: the one behind it is not where they expect the text.
+  if ($req.last -and ($target -ne [int]$req.last.pid -or ($req.last.window -and $h.ToInt64() -ne [int64]$req.last.window))) { return @{ outcome = 'target-changed' } }
   if ([ForsionPaste]::Elevated($target)) { return @{ outcome = 'no-permission' } }
   $name = ''
   try { $proc = Get-Process -Id $target; $name = $proc.ProcessName; if ($proc.MainModule.FileVersionInfo.FileDescription) { $name = $proc.MainModule.FileVersionInfo.FileDescription } } catch {}
@@ -79,9 +112,7 @@ function Invoke-PasteLast($req) {
   return @{ outcome = 'pasted'; app = $name }
 }
 function Set-Files($paths) {
-  $list = New-Object System.Collections.Specialized.StringCollection
-  foreach ($one in $paths) { [void]$list.Add([string]$one) }
-  for ($i = 0; $i -lt 10; $i++) { try { [System.Windows.Forms.Clipboard]::SetFileDropList($list); return $true } catch { Start-Sleep -Milliseconds 30 } }
+  for ($i = 0; $i -lt 30; $i++) { if ([ForsionPaste]::Files([string[]]@($paths))) { return $true }; Start-Sleep -Milliseconds 30 }
   return $false
 }
 while ($true) {
@@ -99,8 +130,9 @@ while ($true) {
 `
 
 export interface WinPaste {
-  /** `skip`: the caller's own window handle. */
-  pasteLast(self: number, skip: number): Promise<PasteLastResult>
+  /** `skip`: the caller's own window handle. `last`: the window that was in front before Forsion, when known; if another
+   *  one is found instead, nothing is pressed. */
+  pasteLast(self: number, skip: number, last?: FrontApp | null): Promise<PasteLastResult>
   copyFiles(paths: string[]): Promise<boolean>
   dispose(): void
 }
@@ -152,7 +184,7 @@ export function createWinPaste(spawnPs: () => ChildProcessWithoutNullStreams = (
     c.stdin.write(JSON.stringify({ ...payload, id }) + '\n', 'utf8')
   })
   return {
-    pasteLast: async (self, skip) => pasteLastResult(await call({ op: 'pasteLast', self, skip, deadline: Date.now() + 12_000 }, 15_000)),
+    pasteLast: async (self, skip, last) => pasteLastResult(await call({ op: 'pasteLast', self, skip, ...(last ? { last } : {}), deadline: Date.now() + 12_000 }, 15_000)),
     copyFiles: async (paths) => (await call({ op: 'copyFiles', paths }, 15_000)).ok === true,
     dispose: stop,
   }

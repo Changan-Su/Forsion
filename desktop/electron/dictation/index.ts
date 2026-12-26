@@ -29,6 +29,8 @@ import { createWinDriver } from './winDriver'
 export interface DictationHostDeps {
   isTrustedSender(e: IpcMainEvent | IpcMainInvokeEvent): boolean
   globalHotkeyPause: GlobalHotkeyPause
+  /** 写字要借用剪贴板再放回:这期间的变化不是用户复制的,别报给插件(electron/clipboard/service.ts)。 */
+  borrowClipboard<T>(run: () => Promise<T>): Promise<T>
   /** 这台电脑的主人(hostRole.isMachineOwner;插件沙箱与文件夹 Unit 都不是):只有它注册听写的全局键。 */
   machineOwner: boolean
   /** main 的 __dirname(找 preload / renderer 产物)。 */
@@ -108,9 +110,9 @@ export function registerDictation(h: DictationHostDeps): DictationController | n
     async insert(target, text) {
       if (target.kind === 'self') return insertIntoSelf(target.webContentsId, text)
       const tgt = { pid: target.pid, ...(target.window ? { window: target.window } : {}) }
-      const r = mac ? await mac.insert({ text, target: tgt, ...(testBoard ? { pasteboard: testBoard } : {}) })
-        : win ? await win.insert({ text, target: tgt })
-        : { outcome: 'unsupported' as const }
+      const r = await h.borrowClipboard(async () => (mac ? mac.insert({ text, target: tgt, ...(testBoard ? { pasteboard: testBoard } : {}) })
+        : win ? win.insert({ text, target: tgt })
+        : { outcome: 'unsupported' as const }))
       if (r.outcome === 'pasted') return { ok: true, restored: r.restored === true }
       return { ok: false, failure: r.outcome }
     },

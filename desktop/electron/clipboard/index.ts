@@ -57,7 +57,14 @@ export function registerPluginClipboard(h: {
         defaultId: 0, cancelId: 1, noLink: true,
       }
       const parent = windowOf(senderId)
-      return (parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts)).response === 0
+      if (!parent) return (await dialog.showMessageBox(opts)).response === 0
+      // The dialog goes with its window, and may report that as "Don't allow".
+      let onClosed!: () => void
+      const closed = new Promise<{ response: number }>((r) => { onClosed = () => r({ response: -1 }) })
+      parent.once('closed', onClosed)
+      const { response } = await Promise.race([dialog.showMessageBox(parent, opts), closed]).finally(() => { parent.removeListener('closed', onClosed) })
+      if (response === 1) await new Promise((r) => { setTimeout(r, 50) })
+      return response === 0 ? true : response < 0 || parent.isDestroyed() ? null : false
     },
     deliver(senderId, pluginId, event) {
       const wc = webContents.fromId(senderId)
@@ -81,10 +88,10 @@ export function registerPluginClipboard(h: {
       try { if (systemPreferences.isTrustedAccessibilityClient(true)) return } catch { /* open the pane below */ }
       void shell.openExternal(ACCESSIBILITY_PANE)
     },
-    async pasteLast(senderId) {
+    async pasteLast(senderId, last) {
       if (testBoard) return { outcome: 'no-target' }
       const w = windowOf(senderId), skip = w ? nativeId(w) : 0
-      return mac ? mac.pasteLast(process.pid, skip) : win ? win.pasteLast(process.pid, skip) : { outcome: 'no-target' }
+      return mac ? mac.pasteLast(process.pid, skip, last?.pid) : win ? win.pasteLast(process.pid, skip, last) : { outcome: 'no-target' }
     },
     async pasteIntoOwn(id) {
       const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && nativeId(x) === id)
@@ -98,26 +105,23 @@ export function registerPluginClipboard(h: {
     log: (m) => console.warn(m),
   })
 
-  /** Pages seen per window. A page that went away while the dialog was open must not end up with a watch. */
-  const pages = new Map<number, number>()
-  const gone = (id: number): void => { if (pages.has(id)) { pages.set(id, pages.get(id)! + 1); service.release(id) } }
+  /** Windows that asked to listen. When the page in one goes away, so do its watches and the requests still waiting. */
+  const pages = new Set<number>()
+  const gone = (id: number): void => { if (pages.has(id)) service.release(id) }
   app.on('render-process-gone', (_e, wc) => gone(wc.id))
   const track = (wc: Electron.WebContents): void => {
     if (pages.has(wc.id)) return
     const id = wc.id
-    pages.set(id, 0)
+    pages.add(id)
     wc.once('destroyed', () => { gone(id); pages.delete(id) })
     wc.on('did-start-navigation', (_e, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) gone(id) })
   }
   const C = CLIPBOARD_CHANNELS
   ipcMain.handle(C.status, (e, pluginId: unknown) => (h.isTrustedSender(e) ? service.status(pluginId) : null))
-  ipcMain.handle(C.watch, async (e, pluginId: unknown, opts: unknown) => {
+  ipcMain.handle(C.watch, (e, pluginId: unknown, opts: unknown) => {
     if (!h.isTrustedSender(e)) return { ok: false, reason: 'unsupported' }
     track(e.sender)
-    const id = e.sender.id, page = pages.get(id)
-    const reply = await service.watch(id, pluginId, opts && typeof opts === 'object' ? opts : {})
-    if (reply.ok && pages.get(id) !== page) service.unwatch(id, pluginId)
-    return reply
+    return service.watch(e.sender.id, pluginId, opts && typeof opts === 'object' ? opts : {})
   })
   ipcMain.on(C.unwatch, (e, pluginId: unknown) => { if (h.isTrustedSender(e)) service.unwatch(e.sender.id, pluginId) })
   ipcMain.handle(C.exclude, (e, pluginId: unknown, apps: unknown) => h.isTrustedSender(e) && service.setExclude(e.sender.id, pluginId, apps))

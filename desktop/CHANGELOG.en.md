@@ -18,6 +18,7 @@
 - **Colors from content use less power** — The shell no longer samples colors every second while the page is unchanged or the window is in the background, so an idle computer does less work. While a video plays, the shell updates its colors at most about every 5 seconds.
 - **Xyra and her snowman** — Xyra stops building the snowman in a new chat when you switch to another window or leave the keyboard and mouse alone for a minute, so an idle computer does less work. Come back and move the mouse, and she carries on from where she stopped.
 - **Share and publish on desktop** — Notes and databases can now be shared, published and unpublished on your computer, both in cloud vaults opened online and in local vaults with full sync. For a fully synced vault, Forsion syncs first and creates the link only when the cloud copy is the one you are looking at. If you cannot share yet, it says why and what to do next.
+- **Clipboard plugins (Windows)** — Files a clipboard plugin puts back on the clipboard now paste in File Explorer; often nothing was pasted before. Content marked as not to be recorded, such as from password managers, stays out even while another program has the clipboard open. The list of apps to leave out now works for apps from the Microsoft Store.
 
 ## 2.15.15 (2026-12-25)
 
