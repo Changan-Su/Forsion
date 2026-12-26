@@ -10,16 +10,15 @@
  *    two calls may have passed the gate side by side.
  *  - Cards are drawn from result metadata (contracts/tableChange.ts), never from the text for the model.
  */
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { AppProfile } from '../../seams/appProfile.js';
 import { deps, isConfigured } from '../../seams/runtime.js';
 import { phoneMode } from '../../core/phoneMode.js';
 import type { DbColumn, DbFile } from '../../contracts/db/types.js';
 import { TABLE_CALL_MAX_ROWS, TABLE_FREE_ROWS, type TableApproval, type TableChange, type TableRowEdit, type TableRowInfo, type TableRows } from '../../contracts/tableChange.js';
-import { applyTableAction, changeLanded, checkAction, describeOps, overwrittenRows, touchedRows, type Applied, type TableAction, type TableOps } from '../../services/tableChanges.js';
+import { approvedChange, applyTableAction, changeLanded, checkAction, describeOps, overwrittenRows, touchedRows, type Applied, type TableAction, type TableOps, withinApproved, type ApprovedChange } from '../../services/tableChanges.js';
 import { CARD_LOOKS, isComputedCol, kindOf, queryTable, QUERY_ROW_LIMIT, savedViews, shownCell, TableInputError, type TableQueryInput } from '../../services/tableQuery.js';
-import { changeTable, dropJournal, newChangeId, oneAtATime, readLinked, readTable, rowsTouched, saveJournal, storedSource, tablePath, TableGoneError, tableSource, UnconfirmedWriteError, type TableSource } from '../../services/tableStore.js';
+import { changeTable, dropJournal, listDbFiles, newChangeId, oneAtATime, readLinked, readTable, rowsTouched, saveJournal, storedSource, tablePath, TableGoneError, tableSource, UnconfirmedWriteError, type TableSource } from '../../services/tableStore.js';
 import type { ToolDef, ToolProvider } from '../toolRegistry.js';
 import type { ToolCapabilities, ToolContext } from '../toolTypes.js';
 import { fenceWebText } from '../webFence.js';
@@ -35,8 +34,8 @@ const WRITES: Record<string, TableAction['action']> = { amadeus_add_rows: 'add',
 export const TABLE_CARD_TOOLS: ReadonlySet<string> = new Set(['amadeus_query_table', ...Object.keys(WRITES)]);
 export const isTableWrite = (name: string): boolean => Object.hasOwn(WRITES, name);
 
-const fence = (data: Record<string, unknown>): string => fenceWebText(JSON.stringify(data, null, 1), { source: "content of the user's table" });
-const failText = (e: unknown): string => {
+export const fence = (data: Record<string, unknown>): string => fenceWebText(JSON.stringify(data, null, 1), { source: "content of the user's table" });
+export const failText = (e: unknown): string => {
   if (e instanceof TableInputError) return `Error: ${e.message}${e.data ? `\n${fence(e.data)}` : ''}`;
   if (e instanceof TableGoneError) return 'Error: There is no table at that path. Use amadeus_list_tables to find it.';
   throw e;
@@ -44,36 +43,14 @@ const failText = (e: unknown): string => {
 /** Ids come from the file: only plain ones are printed outside the fence. */
 const plainId = (id: string): boolean => /^[A-Za-z0-9_:.-]{1,64}$/.test(id);
 
-function sourceFor(ctx?: Pick<ToolContext, 'amadeusVault'>): TableSource {
+export function sourceFor(ctx?: Pick<ToolContext, 'amadeusVault'>): TableSource {
   const src = tableSource(selectedVault(ctx));
   if (!src) throw new TableInputError('No library is available for tables right now.');
   return src;
 }
 
-/** Every .db file in the vault. A folder that cannot be opened is reported, not skipped in silence. */
-async function listDbFiles(src: TableSource): Promise<{ paths: string[]; unreadable: string[] }> {
-  if (src.kind === 'online') return { paths: (await src.notes.list()).map((f) => f.path).filter((p) => /\.db$/i.test(p)).sort(), unreadable: [] };
-  const paths: string[] = [], unreadable: string[] = [];
-  const walk = async (dir: string): Promise<void> => {
-    let entries;
-    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch (e) {
-      if (dir === src.root) throw new Error(`The library folder could not be opened (${(e as NodeJS.ErrnoException)?.code ?? 'unknown error'}).`);
-      unreadable.push(`${path.relative(src.root, dir).split(path.sep).join('/')}/`);
-      return;
-    }
-    for (const e of entries) {
-      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
-      const abs = path.join(dir, e.name);
-      if (e.isDirectory()) await walk(abs);
-      else if (e.isFile() && /\.db$/i.test(e.name)) paths.push(path.relative(src.root, abs).split(path.sep).join('/'));
-    }
-  };
-  await walk(src.root);
-  return { paths: paths.sort(), unreadable };
-}
-
 /** The calendar in the vault root is a copy of the user's default calendar: rows written there would be overwritten. */
-async function isDefaultCalendarCopy(src: TableSource, rel: string): Promise<boolean> {
+export async function isDefaultCalendarCopy(src: TableSource, rel: string): Promise<boolean> {
   if (src.kind === 'local') return isHumanMirror(src.root, rel);
   if (!/^[^/]+\.db$/i.test(rel) || !/calendar/i.test(rel) || !isConfigured()) return false;
   // Not known is not "no": without an answer the table stays closed.
@@ -82,7 +59,7 @@ async function isDefaultCalendarCopy(src: TableSource, rel: string): Promise<boo
 }
 
 /** `table` as given (path, else a name that only one table has) → vault path. */
-async function resolveTable(src: TableSource, raw: unknown): Promise<string> {
+export async function resolveTable(src: TableSource, raw: unknown): Promise<string> {
   const asked = String(raw ?? '').trim();
   if (!asked) throw new TableInputError('table is required: the path from amadeus_list_tables.');
   const refuseCalendar = async (rel: string): Promise<string> => {
@@ -227,26 +204,33 @@ const askedRows = (a: TableAction): number => (a.action === 'add' ? a.rows.lengt
 export interface TableGate {
   /** This call takes the reply over the free row count, or the count is unknown: ask whatever the approval mode. */
   overLimit: boolean;
+  /** This call deletes a row, whatever its tool is called: ask every time. */
+  deletes?: boolean;
   /** Dry run against the table as it is now: what the approval card lists. */
-  preview(): Promise<{ ok: true; approval: TableApproval } | { ok: false; error: string }>;
+  preview(): Promise<{ ok: true; approval: TableApproval; approved: ApprovedChange } | { ok: false; error: string }>;
 }
 
 export async function tableGate(name: string, args: Record<string, any>, ctx: { sessionId: string; runId: string }): Promise<TableGate | { error: string }> {
   let action: TableAction;
   try { action = tableActionOf(name, args); } catch (e) { return { error: failText(e) }; }
+  return gateAction(action, async () => { const src = sourceFor(); return { src, rel: await resolveTable(src, args.table) }; }, ctx);
+}
+/** The gate for one action on one table, however the call names them (a widget that records into a table: manage_widget). */
+export async function gateAction(action: TableAction, locate: () => Promise<{ src: TableSource; rel: string }>, ctx: { sessionId: string; runId: string }, tableId?: string): Promise<TableGate> {
   const before = await rowsTouched(ctx.sessionId, ctx.runId).catch(() => Number.POSITIVE_INFINITY);
   return {
     overLimit: action.action !== 'delete' && before + askedRows(action) > TABLE_FREE_ROWS,
+    deletes: action.action === 'delete',
     async preview() {
       try {
-        const src = sourceFor();
-        const rel = await resolveTable(src, args.table);
+        const { src, rel } = await locate();
         const { db } = await readTable(src, rel);
+        if (tableId && db.tableId !== tableId) throw new TableGoneError();
         const links = await readLinked(src, db);
         const after = structuredClone(db);
         const { ops } = applyTableAction(after, action, links, rel);
         if (!touchedRows(ops)) return { ok: false, error: nothingText(action, { ops, missing: [], unchanged: [] }) };
-        return { ok: true, approval: { v: 1, action: action.action, name: db.name, db: rel, overwrites: overwrittenRows(ops), ...describeOps(db, after, ops, links, true), ...newOptionsOf(after, ops) } };
+        return { ok: true, approved: approvedChange(db, rel, action, ops), approval: { v: 1, action: action.action, name: db.name, db: rel, overwrites: overwrittenRows(ops), ...describeOps(db, after, ops, links, true), ...newOptionsOf(after, ops) } };
       } catch (e) {
         try { return { ok: false, error: failText(e) }; } catch { return { ok: false, error: `Error: ${e instanceof Error ? e.message : String(e)}` }; }
       }
@@ -273,7 +257,7 @@ export function tableApprovalText(a: TableApproval): string {
 }
 const rowsOf = (r: TableRows): Array<TableRowInfo & Partial<TableRowEdit>> => [...r.added, ...r.edited, ...r.deleted];
 /** The same call without any text from the table: what the model is told about a card that is still waiting. */
-export const tableCallBrief = (name: string): string => `${WRITES[name]} rows in a table`;
+export const tableCallBrief = (name: string): string => `${WRITES[name] ?? 'change'} rows in a table`;
 
 // ── Writing ────────────────────────────────────────────────────────────────
 
@@ -285,7 +269,13 @@ function nothingText(a: TableAction, r: Applied): string {
 async function write(name: string, args: Record<string, any>, ctx: ToolContext): Promise<string> {
   const action = tableActionOf(name, args);
   const src = sourceFor(ctx);
-  const rel = await resolveTable(src, args.table);
+  return writeRows(src, await resolveTable(src, args.table), action, ctx);
+}
+
+/** The only way a tool changes rows: limit per reply, journal for undo, change card. `widget`: write only if this is still the
+ *  table it is linked to; `check` throws when the link changed. Both, and what the user approved, are checked again under the
+ *  write lock. Text starting with "Error" = nothing was written. */
+export async function writeRows(src: TableSource, rel: string, action: TableAction, ctx: ToolContext, widget?: { tableId: string; check(): void }): Promise<string> {
   const { sessionId } = ctx;
   const runId = ctx.runId || 'no-run';
   return oneAtATime(`${sessionId}\n${runId}`, async () => {
@@ -306,8 +296,13 @@ async function write(name: string, args: Record<string, any>, ctx: ToolContext):
     try {
       await changeTable(src, rel, (db) => {
         change = undefined; // may be the second run, after a conflict
+        if (widget && db.tableId !== widget.tableId) throw new TableGoneError();
+        widget?.check();
         const before = structuredClone(db);
         applied = applyTableAction(db, action, links, rel);
+        if (ctx.userConfirmedCall && ctx.approvedChange && !withinApproved(approvedChange(before, rel, action, applied.ops), ctx.approvedChange)) {
+          throw new TableInputError('The table or these rows changed after the user was asked. Call this tool again; the user will see the current rows.');
+        }
         if (!touchedRows(applied.ops)) return false;
         const { ops } = applied;
         change = {

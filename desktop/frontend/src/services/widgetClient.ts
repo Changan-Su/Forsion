@@ -5,6 +5,8 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { engineFetch, homeTarget } from './engine/targets'
 import { currentPlatform } from './platform'
 import { looksLikeComponentKey } from '@amadeus-shared/componentRef'
+import type { WidgetTableLink } from '../../../../tangu-agent/src/contracts/widgetLink'
+import type { TableChange, TableUndoResult } from '../../../../tangu-agent/src/contracts/tableChange'
 
 export interface WidgetRecordRow { id: string; cells: Record<string, unknown> }
 export interface WidgetOriginal {
@@ -21,7 +23,13 @@ export interface WidgetOriginal {
   summary?: string
   content: string
   records: { status: 'ok'; rows: WidgetRecordRow[] } | { status: 'none' } | { status: 'error'; error: string }
+  /** 连着一张多维表:记录是那张表的行,由界面从表里读(components/WidgetTable)。own = 还留在卡里的旧记录条数;move = 上次搬进去的改动。 */
+  link?: WidgetTableLink
+  own?: number
+  move?: { changes: TableChange[]; undone?: TableUndoResult } | null
 }
+/** 卡上的行属于哪个小组件、哪张表、哪个视图:对不上的不画。 */
+export const viewKey = (id: string, link: WidgetTableLink): string => `${id} ${link.t} ${link.view ?? ''}`
 export type WidgetListItem = Omit<WidgetOriginal, 'content' | 'records'>
 export type WidgetState =
   | { status: 'loading' }
@@ -143,6 +151,33 @@ export async function restoreWidget(id: string): Promise<void> {
   const r = await engineFetch(homeTarget(), `/agent/widgets/${encodeURIComponent(id)}/restore${query(id)}`, { method: 'POST' }, { timeoutMs: 10_000 })
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
   invalidateWidgets()
+}
+
+/** 卡头那个菜单和「搬不搬」对连着的表做的事。code = TABLE_GONE / TABLE_ELSEWHERE / TABLE_UNREAD / TABLE_REFUSED / 别的。 */
+export class WidgetTableError extends Error { constructor(readonly code: string, detail: string, readonly trash?: string) { super(detail) } }
+export interface WidgetMovePlan {
+  records: number
+  fields: Array<{ f: string; c: string | null }>
+  empty: string[]
+  unfit: { n: number; field: string; column: string } | null
+  /** 表里已有这一行、内容却不一样的;映射到的字段全空的。两种都留在卡里。 */
+  differ: number
+  bare: number
+  columns: Array<{ id: string; name: string; type: string }>
+}
+export type WidgetTableCall =
+  | { op: 'link'; table: string; view?: string; fields?: Record<string, string>; expect: { root?: string; vault?: string } }
+  // t / at = 点的时候卡上是哪张表、哪次搬:别的窗口中途换过就什么也不做(TABLE_CHANGED)
+  | { op: 'plan' | 'move'; t: string; fields?: Record<string, string | null>; expect: { root?: string; vault?: string } }
+  | { op: 'keep'; t: string } | { op: 'undo'; t: string; at?: string } | { op: 'unlink' }
+export async function widgetTable<T = { ok: true }>(id: string, call: WidgetTableCall): Promise<T> {
+  try {
+    const r = await engineFetch(homeTarget(), `/agent/widgets/${encodeURIComponent(id)}/table${query(id)}`,
+      { method: 'POST', body: JSON.stringify(call) }, { timeoutMs: call.op === 'move' || call.op === 'undo' ? 120_000 : 20_000 })
+    const body = (await r.json().catch(() => ({}))) as { error?: string; detail?: string; trash?: string }
+    if (!r.ok) throw new WidgetTableError(body.error || `HTTP ${r.status}`, body.detail || '', body.trash)
+    return body as T
+  } finally { if (call.op !== 'plan') invalidateWidgets() }
 }
 
 export function placeableWidget(w: WidgetListItem): boolean {

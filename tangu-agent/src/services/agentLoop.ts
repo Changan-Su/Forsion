@@ -109,7 +109,7 @@ import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automatio
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
 import { MODE_EXTERNAL_ENGINE_DETAIL, MODE_UNAVAILABLE_DETAIL, modeUpdatedDetail, UNREADABLE, pluginModesEnabled, releaseModeRun, trackModeRun, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
-import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
+import { placeOf, WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
 import { TABLE_CHART_NOTE, TABLE_QUERY_TOOL, tableChartShown } from '../contracts/tableChange.js';
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
@@ -4461,6 +4461,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const decision = await gateToolCall(runId, effCall, {
         sessionId, execMode, approvalMode, modeSessionId, cwd: toolScope.cwd, extraRoots: toolScope.extraRoots, profile,
         browserSessionId: toolCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
+        widgetPlace: placeOf(toolCtx),
         approvalTurnIsCurrent: () => approvalTurn !== undefined && approvalTurn === activeUserTurn(),
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。
@@ -4498,7 +4499,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 放行之后的执行段:执行 → 封顶 → tool_result → PostToolUse。常规调用与「挂起后被批准」的调用共用这一条路。
     // writeProtect:闸门按 known-safe 放行的 git 读命令(没人看过卡)→ 这一次在写拒绝 profile 里跑(G5 方案 B,macOS、宿主沙箱关)。
     const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, request: ToolStep, decision: ApprovalDecision, ptc?: { parentCallId: string; signal: AbortSignal }): Promise<ExecutedToolCall> => {
-      const { writeProtect, expectSite, userConfirmed } = decision;
+      const { writeProtect, expectSite, userConfirmed, approvedChange } = decision;
       const blocked = toolStepBlock(request, execCall.function.name, toolCtx, userConfirmed);
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
       if (changedColumnPlan(call, execCall)) return mkRejected(call, startedAt, parallelGroup, changedPlan);
@@ -4529,7 +4530,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 「已开始」没落上库(评审 #4):有副作用的不执行,如实告诉模型没跑 —— 崩了也不会被说成「没开始」而其实已经生效
         if (!started) return mkRejected(call, startedAt, parallelGroup, CALL_NOT_STARTED_RESULT, undefined, 'progress');
       }
-      const executionContext = { ...toolCtx, runReadOnlyTool: readOnlyBridge(request), userTurnId: request.turn, userTurnSignal: request.signal, userConfirmedCall: !!userConfirmed, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
+      const executionContext = { ...toolCtx, runReadOnlyTool: readOnlyBridge(request), userTurnId: request.turn, userTurnSignal: request.signal, userConfirmedCall: !!userConfirmed, approvedChange, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       // Shorter defaults only for trusted, single-command probes, after approval and argument rewrites.
       const command = !ptc && taskProgress.editingNote && execCall.function.name === 'run_bash'
         ? safeParse(execCall.function.arguments)?.command : undefined;

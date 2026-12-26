@@ -133,6 +133,7 @@ export const CLASSIFICATION = {
   'GET /agent/widgets': [D, 'host widget originals list (the route itself also refuses remote origin)'],
   'GET /agent/widgets/:id': [D, 'host widget original + records (the route itself also refuses remote origin)'],
   'POST /agent/widgets/:id/restore': [D, 'undo a widget soft delete on the host (the route itself also refuses remote origin)'],
+  'POST /agent/widgets/:id/table': [D, 'link a widget to a table, move its records there (the route itself also refuses remote origin)'],
 
   // ── workspace.ts ──
   'GET /agent/workspace/list': [A, 'session workspace listing'],

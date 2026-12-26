@@ -422,6 +422,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/widgets', access: 'deny-remote', src: 'routes/widgets.ts', why: 'host widget originals list (the route itself also refuses remote origin)' },
   { method: 'GET', path: '/agent/widgets/:id', access: 'deny-remote', src: 'routes/widgets.ts', why: 'host widget original + records (the route itself also refuses remote origin)' },
   { method: 'POST', path: '/agent/widgets/:id/restore', access: 'deny-remote', src: 'routes/widgets.ts', why: 'undo a widget soft delete on the host (the route itself also refuses remote origin)' },
+  { method: 'POST', path: '/agent/widgets/:id/table', access: 'deny-remote', src: 'routes/widgets.ts', why: 'link a widget to a table, move its records there (the route itself also refuses remote origin)' },
   { method: 'GET', path: '/agent/projects', access: 'allow', src: 'routes/workspace.ts', why: 'list cloud workspace projects' },
   { method: 'POST', path: '/agent/projects', access: 'deny-remote', src: 'routes/workspace.ts', why: 'create cloud workspace project (design appendix C)' },
   { method: 'POST', path: '/agent/workspace/delete', access: 'deny-remote', src: 'routes/workspace.ts', why: 'destructive workspace delete (design appendix C)' },

@@ -23,10 +23,10 @@ export type UICardState = Pick<UIStateSnapshot, 'title' | 'inputs' | 'checklists
 
 const valueText = (v: UIValue): string => { try { return uiText(v) } catch { return JSON.stringify(v) } }
 
-export function uiCardState(doc: UIDocument, state: UIUserState, locale: Locale, records?: readonly UIRecordRow[]): UICardState {
+export function uiCardState(doc: UIDocument, state: UIUserState, locale: Locale, records?: readonly UIRecordRow[], table = false): UICardState {
   const values = inputValues(doc, state)
   const vars = stateVars(doc, state)
-  const env = documentEnv(doc, values, vars, locale, records)
+  const env = documentEnv(doc, values, vars, locale, records, table)
   const inputs: UICardState['inputs'] = []
   const rawInputs: [string, UIValue][] = []
   for (const i of doc.inputs) {

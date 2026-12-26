@@ -2,7 +2,7 @@ import { DatabaseDirectory } from './DatabaseDirectory'
 import { useWorkspace } from '@lcl/engine'
 import { CombinedView } from './CombinedView'
 import { writePinnedDb } from '../../store/dbStore'
-import { cellText, Projection, scopedRows, useBinding } from './linkedCards'
+import { Binding, cellText, Projection, scopedRows, useBinding } from './linkedCards'
 import { DashFiltersCtx, useDashFields } from '../../dashboard/dashFiltersCtx'
 import { resolveDashFilters } from '@amadeus-shared/dashboardData'
 import { basePair } from './combinedRows'
@@ -94,6 +94,7 @@ import {
   DatabaseListViewIcon, DatabaseTableViewIcon,
   FilterIcon, FolderIcon, PlusIcon,
 } from '../../components/icons'
+import { LostSource } from './LostSource'
 import { ChartViewBody, resolveChartGroupCol } from './ChartBody'
 import { FormBody } from './FormBody'
 import { FormEditor } from './FormEditor'
@@ -654,6 +655,7 @@ function StoreDatabaseEmbed({ target: file, pagePath, initialView, onViewChange,
   onViewChange?: (viewName: string | null) => void
 } & Omit<DbSurfaceProps, 'db'>) {
   const { t } = useI18n()
+  const card = useContext(Binding)
   // 公开分享页按视图取表:同一张表嵌两个视图是两份内容
   const target = initialView && amadeus.hostCaps?.dbViewRefs ? `${file}|${initialView}` : file
   const entry = useDbStore((s) => s.entries[fileReferenceKey(pagePath, target)])
@@ -669,6 +671,7 @@ function StoreDatabaseEmbed({ target: file, pagePath, initialView, onViewChange,
     return <div className="amx-db amx-db-state">{t('dbembed.loading')}</div>
   }
   if (entry.status === 'missing') {
+    if (card) return <LostSource path={file} table={card.opts.dashTableId} card />
     return (
       <div className="amx-db amx-db-state">
         {t('dbembed.missing')}<code>{target}</code>
@@ -1616,9 +1619,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     if (openRowId) { setPop({ kind: 'row', rowId: openRowId, x: 0, y: 0 }); onRowOpened?.() }
   }, [openRowId])
   const popRow = pop?.rowId ? compRows.find((r) => r.id === pop.rowId) : undefined
-  if (invalidBinding || invalidField) return <div className="amx-db-state" role="status">
-    {cardLocale === 'zh' ? '来源未连接，请重新选择多维表与视图。' : 'Source unavailable. Choose a database and view again.'}
-  </div>
+  if (invalidBinding || invalidField) {
+    if (opts?.dashTableId && db.tableId !== opts.dashTableId) return <LostSource path={dbPath} table={opts.dashTableId} card />
+    const gone = invalidBinding ? opts && !opts.dashTableId ? 'dblost.changed' : 'dblost.view' : 'dblost.column'
+    return <div className="amx-db-state" role="status" data-db-lost={gone.slice(7)}>{t(gone, { name: db.name })}</div>
+  }
   if (opts && isNoteView && !nvProps) return <div className="amx-db-state">{t('dbembed.loading')}</div>
   if (projected && !combined) {
     const check = !localMode && db.columns.find(c => c.id === opts?.dashCheck && c.type === 'checkbox')

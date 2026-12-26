@@ -7,16 +7,16 @@
  * Journal: <checkpoints>/<sessionId>/tables/<runId>/<changeId>.json. It goes away with the session.
  */
 import { promises as fs } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { checkpointsDir } from '../core/tanguHome.js';
 import { VaultCutoverWriteError, validVaultPath } from '../core/amadeusWorkProtocol.js';
 import { parseOnlineVaultRef, type AmadeusVault, type OnlineVaultRef } from '../core/amadeusVault.js';
 import { AmadeusConflictError, AmadeusNotFoundError, type AmadeusBrain, type AmadeusNotes } from '../seams/cloudBrain.js';
 import type { DbFile } from '../contracts/db/types.js';
-import type { TableUndoResult } from '../contracts/tableChange.js';
+import type { TableChange, TableUndoResult } from '../contracts/tableChange.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
-import { mutateDb, readDb, serializeDb } from './amadeusDb.js';
+import { inVaultDb, mutateDb, readDb, serializeDb } from './amadeusDb.js';
 import { TABLE_JOURNALS } from './checkpoints.js';
 import { linkedPaths, TableInputError, type LinkedTables } from './tableQuery.js';
 import { changeLanded, foldInto, touchedRows, undoTableOps, type TableOps } from './tableChanges.js';
@@ -85,6 +85,28 @@ export async function readTable(src: TableSource, rel: string): Promise<ReadTabl
   }
 }
 
+/** Every .db file of the vault; `unreadable` = folders that could not be opened. */
+export async function listDbFiles(src: TableSource): Promise<{ paths: string[]; unreadable: string[] }> {
+  if (src.kind === 'online') return { paths: (await src.notes.list()).map((f) => f.path).filter((p) => /\.db$/i.test(p)).sort(), unreadable: [] };
+  const paths: string[] = [], unreadable: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    let entries;
+    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch (e) {
+      if (dir === src.root) throw new Error(`The library folder could not be opened (${(e as NodeJS.ErrnoException)?.code ?? 'unknown error'}).`);
+      unreadable.push(`${path.relative(src.root, dir).split(path.sep).join('/')}/`);
+      return;
+    }
+    for (const e of entries) {
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const abs = path.join(dir, e.name);
+      if (e.isDirectory()) await walk(abs);
+      else if (e.isFile() && /\.db$/i.test(e.name)) paths.push(path.relative(src.root, abs).split(path.sep).join('/'));
+    }
+  };
+  await walk(src.root);
+  return { paths: paths.sort(), unreadable };
+}
+
 /** Tables linked from this one. One that cannot be read is null: callers must not treat it as empty. */
 export async function readLinked(src: TableSource, db: DbFile): Promise<LinkedTables> {
   const out = new Map<string, DbFile | null>();
@@ -146,6 +168,34 @@ export async function changeTable(
   }
 }
 
+/** A new table file. Never over an existing one: the name is taken → TableInputError. */
+export async function createTableFile(src: TableSource, rel: string, db: DbFile, runId?: string): Promise<void> {
+  const taken = (): TableInputError => new TableInputError('There is already a file with that name. Use another name, or link that table.', { path: rel });
+  if (src.kind === 'local') {
+    const abs = await inVaultDb(rel, src.root);
+    const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${randomInt(1e9)}`; // digits only: the desktop's file watcher knows such names as temporary
+    await fs.writeFile(tmp, serializeDb(db), { encoding: 'utf8', flag: 'wx' });
+    // link() fails when the name exists, also when it appeared a moment ago; a volume without hard links falls back to wx.
+    try { await fs.link(tmp, abs); } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST') throw taken();
+      await fs.writeFile(abs, serializeDb(db), { encoding: 'utf8', flag: 'wx' }).catch((x) => { throw x?.code === 'EEXIST' ? taken() : x; });
+    } finally { await fs.rm(tmp, { force: true }); }
+    return;
+  }
+  const lifecycle = amadeusWorkLifecycle();
+  const observe = lifecycle?.observeWrite(src.ref);
+  const publish = lifecycle?.writeBarrier(src.ref, undefined, runId);
+  let observed = false;
+  try {
+    const done = await src.notes.write(rel, serializeDb(db), { baseSeq: 0, ...(publish ? { publish } : {}), ...(observe ? { observe: (...args: Parameters<typeof observe>) => { observed = true; observe(...args); } } : {}) });
+    if (!observed) observe?.(rel, done.receipt ? { seq: done.seq, ...done.receipt } : null);
+  } catch (e) {
+    if (e instanceof AmadeusConflictError) throw taken();
+    throw e;
+  }
+}
+
 /** The save got no answer and the table could not be read back: it may or may not have gone through. */
 export class UnconfirmedWriteError extends Error {
   constructor() { super('The online library did not confirm this change, so it may or may not have been saved. Do not repeat the call: query the table first and see whether the rows are already as asked.'); }
@@ -165,6 +215,8 @@ export interface TableJournal {
   rows: number;
   ops: TableOps;
   undone?: TableUndoResult & { at: number };
+  /** What the change card shows, for a change that is in no message (records moved out of a widget). */
+  change?: TableChange;
 }
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -203,7 +255,7 @@ const runsWithTables = (sessionId: string): Promise<string[]> =>
   fs.readdir(tablesDir(sessionId)).catch((e) => { if (e?.code === 'ENOENT') return [] as string[]; throw e; });
 
 /** Every readable entry of the session. Only for finding later changes to fold into; what cannot be read is left out. */
-async function allJournals(sessionId: string): Promise<TableJournal[]> {
+export async function allJournals(sessionId: string): Promise<TableJournal[]> {
   const out: TableJournal[] = [];
   for (const run of await runsWithTables(sessionId)) {
     const dir = path.join(tablesDir(sessionId), run);
@@ -249,7 +301,7 @@ export function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
 
 // ── Undo ───────────────────────────────────────────────────────────────────
 
-export type UndoFailure = 'not_found' | 'table_gone' | 'table_replaced' | 'unavailable';
+export type UndoFailure = 'not_found' | 'table_gone' | 'table_replaced' | 'table_unread' | 'unavailable';
 export type UndoReply = { ok: true; result: TableUndoResult } | { ok: false; reason: UndoFailure };
 
 /** State of the changes behind a card: all known here, and whether they were taken back. */
@@ -265,6 +317,12 @@ const sum = (list: TableUndoResult[]): TableUndoResult => list.reduce((a, b) => 
 /** Take back the changes one card stands for (one reply, one table). `library` opens the online library again. */
 export function undoChanges(
   sessionId: string, ids: string[], library?: (ref: OnlineVaultRef) => Promise<AmadeusNotes | null | undefined>,
+  only: {
+    /** Which added rows may be taken out again. */
+    mayRemove?: (rowId: string) => boolean;
+    /** Where the table is now, by its id, for changes whose table may have been renamed since. */
+    find?: (src: TableSource, tableId: string, last: string) => Promise<{ rel: string } | 'gone' | 'unread'>;
+  } = {},
 ): Promise<UndoReply> {
   return oneAtATime(`undo:${sessionId}`, async () => {
     // Later calls first; two calls in the same millisecond keep the order the message has them in.
@@ -273,7 +331,8 @@ export function undoChanges(
     if (!all.length || all.some((j) => !j)) return { ok: false, reason: 'not_found' };
     const list = (all as TableJournal[]).sort((a, b) => b.at - a.at || order.get(b.id)! - order.get(a.id)!);
     const [first] = list;
-    const same = (j: TableJournal): boolean => j.db === first.db && JSON.stringify(j.source) === JSON.stringify(first.source);
+    const { mayRemove, find } = only;
+    const same = (j: TableJournal): boolean => (find && first.tableId ? j.tableId === first.tableId : j.db === first.db) && JSON.stringify(j.source) === JSON.stringify(first.source);
     if (!list.every(same)) return { ok: false, reason: 'not_found' };
     const open = list.filter((j) => !j.undone);
     if (!open.length) return { ok: true, result: sum(list.map((j) => j.undone!)) };
@@ -284,19 +343,26 @@ export function undoChanges(
       if (!notes) return { ok: false, reason: 'unavailable' };
       src = { kind: 'online', ref: first.source.ref, notes };
     }
+    let at = first.db;
+    if (find && first.tableId) {
+      const now = await find(src, first.tableId, list[0]!.db);
+      if (typeof now === 'string') return { ok: false, reason: now === 'gone' ? 'table_gone' : 'table_unread' };
+      at = now.rel;
+    }
+    const opsOf = (j: TableJournal): TableJournal['ops'] => (mayRemove ? { ...j.ops, added: j.ops.added.filter((r) => mayRemove(r.id)) } : j.ops);
     let result: TableUndoResult = { restored: 0, removed: 0, reinserted: 0, kept: 0 };
     let replaced = false;
     let columns: DbFile['columns'] = [];
     try {
-      await changeTable(src, first.db, (db) => {
+      await changeTable(src, at, (db) => {
         replaced = !!first.tableId && db.tableId !== first.tableId;
         if (replaced) return false;
         columns = db.columns;
-        const { changed, ...counts } = undoTableOps(db, open.map((j) => j.ops));
+        const { changed, ...counts } = undoTableOps(db, open.map(opsOf));
         result = counts;
         return changed;
         // A save whose answer was lost went through if nothing is left to take back.
-      }, undefined, undefined, (db) => !undoTableOps(db, open.map((j) => j.ops)).changed);
+      }, undefined, undefined, (db) => !undoTableOps(db, open.map(opsOf)).changed);
     } catch (e) {
       if (e instanceof TableGoneError) return { ok: false, reason: 'table_gone' };
       throw e;
@@ -311,9 +377,9 @@ export function undoChanges(
       if (under.some(Boolean)) await saveJournal(sessionId, l).catch((e) => console.warn('[tables] could not update a later undo record:', e instanceof Error ? e.message : e));
     }
     // The table is already back. If this note cannot be saved the card offers undo again; that pass compares cell by cell too.
-    const at = Date.now();
+    const when = Date.now();
     for (const [i, j] of open.entries()) {
-      await saveJournal(sessionId, { ...j, undone: { at, ...(i === 0 ? result : { restored: 0, removed: 0, reinserted: 0, kept: 0 }) } })
+      await saveJournal(sessionId, { ...j, undone: { at: when, ...(i === 0 ? result : { restored: 0, removed: 0, reinserted: 0, kept: 0 }) } })
         .catch((e) => console.warn('[tables] could not record the undo:', e instanceof Error ? e.message : e));
     }
     return { ok: true, result };

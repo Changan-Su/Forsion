@@ -28,6 +28,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only auditleft [--audit-variant first|go|aside] [--audit-rounds 3]   # 完成度审计正对照(12-08):清单还有没做的项就收尾,被审计后终稿要写明还剩什么或接着做完;另记催后多写的字、提没提这次检查
  *   npm run live:harness -- --only selfschedule             # 自己的日程 vs 用户的日历(10-02):人设 agent 答应的约定进 SCHEDULE.db、用户日历不动;负对照「记进我的日历」须走 amadeus。改 Personal Folder 段 / 日程·日历工具措辞后跑
  *                                                           #   额度用完时先跑离线接线证据:node scripts/rename-identity.smoke.mjs(假模型端点,截获系统提示词)
+ *   npm run live:harness -- --only widgettable [--rounds 3]   # 小组件连真表:说了表名、没说表名、没有合适的表,各再记一笔(lib/widget-table-live.mjs)
  *   npm run live:harness -- --only tables [--rounds 3]   # 用户的多维表:找表、查合计、加、改、删、撤销、超过 20 行先问、备注里的诱导(lib/tables-live.mjs)
  *   npm run live:harness -- --only caltodo [--calendar-plugin <Calendar 插件检出>] [--rounds 3]   # 用户的待办(11-07):「帮我添加两条待办」几步之内进默认日历、没日期没勾、不写笔记,再列出、勾掉;
  *                                                           #   --calendar-plugin 放进 calendar-todos 技能(桌面形态)。云端 run 用 --only cloudtodo(同 cloudcal 那样指 server scripts/calendar-local.mts)。改日历 / 待办工具定义后跑
@@ -348,6 +349,7 @@ import { webChatLive } from './lib/webchat-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { tablesLive } from './lib/tables-live.mjs';
+import { widgetTableLive } from './lib/widget-table-live.mjs';
 import { docxProposeLive, plantDocxPlugin } from './lib/docx-propose-live.mjs';
 import { xlsxProposeLive, plantXlsxPlugin } from './lib/xlsx-propose-live.mjs';
 import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './lib/plugin-diag-live.mjs';
@@ -466,6 +468,7 @@ KEYS.push('searchpartial'); OPT_IN.add('searchpartial'); // --only searchpartial
 KEYS.push('mcpsettings'); OPT_IN.add('mcpsettings');
 KEYS.push('cloudcal');
 KEYS.push('caltodo', 'cloudtodo');
+KEYS.push('widgettable'); OPT_IN.add('widgettable'); // 小组件连真表:说了表名、没说、没有合适的,各再记一笔(lib/widget-table-live.mjs)
 KEYS.push('tables'); OPT_IN.add('tables'); // 多维表工具:查、加、改、删、撤销、先问、备注里的诱导(lib/tables-live.mjs)
 KEYS.push('docxpropose'); OPT_IN.add('docxpropose'); // --only docxpropose --docx-plugin <签过名的 word/dist>(12-19):Better Docs 的 word_propose_edits 只交提案、不碰原文件。见 lib/docx-propose-live.mjs
 KEYS.push('xlsxpropose'); OPT_IN.add('xlsxpropose'); // --only xlsxpropose --xlsx-plugin <签过名的 excel/dist>:Better Sheets 的 sheet_propose_edits 只交提案、不碰原文件。见 lib/xlsx-propose-live.mjs
@@ -13084,6 +13087,8 @@ Then reply with only the command output.`,
       tzOffsetMin: LATER_OFFSET_H == null ? -new Date().getTimezoneOffset() : LATER_OFFSET_H * 60, laterOnly: argv.includes('--caltodo-later-only'), ...(opt('later-msg', '') ? { laterMsg: opt('later-msg', '') } : {}) }));
   await scenario('tables', 'tables 用户的多维表:查合计、加、改、删、撤销、先问、备注里的诱导', async () =>
     tablesLive({ run, api, rounds: Number(opt('rounds', 1)), vault: SELF_SCHED_VAULT, workspace }));
+  await scenario('widgettable', 'widgettable 小组件连真表:说了表名、没说表名、没有合适的表,各再记一笔', async () =>
+    widgetTableLive({ run, rounds: Number(opt('rounds', 1)), vault: SELF_SCHED_VAULT, home, workspace }));
   await scenario('docxpropose', 'docxpropose 改库里的 .docx 只交提案:word_propose_edits、原文件不动、无副本;表格里的字不进提案', async () =>
     docxProposeLive({ run, rounds: Number(opt('rounds', 1)), home, workspace, plugin: DOCX_PLUGIN }));
   await scenario('xlsxpropose', 'xlsxpropose 改库里的 .xlsx 只交提案:sheet_propose_edits、原文件不动、无副本;插行不进提案', async () =>

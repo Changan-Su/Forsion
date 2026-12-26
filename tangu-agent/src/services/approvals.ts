@@ -1,5 +1,7 @@
 import { standInOf, type StandInDomain } from './accessDomain.js';
 import { isTableWrite, tableApprovalText, tableCallBrief, tableGate } from '../tools/builtin/tables.js';
+import { widgetTableGate } from '../tools/builtin/widgetTable.js';
+import type { WidgetPlace } from './widgetStore.js';
 import { TABLE_FREE_ROWS, type TableApproval } from '../contracts/tableChange.js';
 import { waitingOnUser } from './runAdmission.js';
 
@@ -82,6 +84,8 @@ export interface ApprovalDecision {
   action: ApprovalAction;
   /** Set only when the user approves an interactive card. */
   userConfirmed?: true;
+  /** With userConfirmed, for a call that changes a table: what the card showed. The write compares it with the table. */
+  approvedChange?: import('./tableChanges.js').ApprovedChange;
   /** 插件参数校验没过(缺必填参数 / 顶层类型明显错 / 官方插件 preflight 回了错误):拒绝来自引擎,
    *  rejectReason 是给模型的 `Error: Not run — …`。调用方据此别记成「用户拒绝」。 */
   invalidArgs?: true;
@@ -1126,6 +1130,8 @@ export interface GateCtx {
   sessionId: string; execMode?: string; approvalMode?: ApprovalMode; cwd?: string; extraRoots?: string[]; profile?: AppProfile;
   /** 会话所属项目的目录(git_* 的审批说明按它读,和执行同一个目录)。 */
   projectPath?: string;
+  /** Where this run looks for widgets (tools/builtin/manageWidget placeOf), so that the question is about the widget the call will use. */
+  widgetPlace?: WidgetPlace;
   /** 审批档跟这个会话**此刻**存的设置走(run 中途在输入区切档当场生效;团队成员 = 团队会话);没存才用 approvalMode 快照。
    *  只给「档位本就来自会话设置」的 run(见 agentLoop.approvalModeSessionId),通道 / Muse / 自动化各自定档,不给。 */
   modeSessionId?: string;
@@ -1313,9 +1319,12 @@ export async function gateToolCall(
   // 网页与手机的 run 全是非 host)、不看档位(云端的空档、完全通行都问),下面的 custom allow / hook allow / 总允许一律不放行。
   // 必须是发起对话的人当场点头:没人能答的 run(自动化 / Muse 排队与代批)和远程污点 run(按 D1 远端能批自己的卡)直接拒。
   // 多维表:一条回复里加 / 改累计超过 TABLE_FREE_ROWS 行,从那一次起和删行同一档(contracts/tableChange.ts)。
-  const tableCall = ctx.execMode === 'host' && isTableWrite(name) ? await tableGate(name, parseCallArgs(call), { sessionId: ctx.sessionId, runId }) : null;
+  const tableCall = ctx.execMode !== 'host' ? null
+    : isTableWrite(name) ? await tableGate(name, parseCallArgs(call), { sessionId: ctx.sessionId, runId })
+    // 连着多维表的小组件,记一笔 / 删一条就是改那张表:同一套先问(tools/builtin/widgetTable.ts)。没连的回 null,照旧。
+    : name === 'manage_widget' ? await widgetTableGate(parseCallArgs(call), { ...ctx, runId }) : null;
   if (tableCall && 'error' in tableCall) return { action: 'reject', rejectReason: tableCall.error, invalidArgs: true };
-  const alwaysAsk = declaredApproval(name, ctx.profile) === 'always' || !!tableCall?.overLimit;
+  const alwaysAsk = declaredApproval(name, ctx.profile) === 'always' || !!tableCall?.overLimit || !!tableCall?.deletes;
   if (alwaysAsk && (ctx.unattended || ctx.approvalDeferral)) {
     return { action: 'reject', rejectReason: tableCall ? tableRefusal('This run has nobody who can confirm it', tableCall.overLimit)
       : 'This action needs the user to confirm it in the conversation, so it cannot run unattended.' };
@@ -1437,15 +1446,18 @@ export async function gateToolCall(
   // 多维表的卡列出要动的行:先对着表现在的样子试算一遍。参数不对、行已经没了、表读不出来 → 直接回模型,不拿一张空卡问用户。
   // 没人当场看卡的 run(排队 / 代批)不读表:表里的字可能是别人写的,不交给代批的模型。
   let table: TableApproval | undefined;
+  let approvedChange: ApprovalDecision['approvedChange'];
   if (tableCall && !ctx.unattended && !ctx.approvalDeferral) {
     const dry = await tableCall.preview();
     if (!dry.ok) return { action: 'reject', rejectReason: dry.error, invalidArgs: true };
     table = dry.approval;
+    approvedChange = dry.approved;
   }
 
   // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
   // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
-  if (editedOnCard && !escalate && !forceAsk && !protectedAsk) return { action: 'approve' };
+  // 多维表里每次都要问的(删行、超过行数):改过的参数动的是另外几行,卡上没列过,重新问。
+  if (editedOnCard && !escalate && !forceAsk && !protectedAsk && !tableCall?.deletes && !tableCall?.overLimit) return { action: 'approve', ...(approvedChange ? { approvedChange } : {}) };
 
   // 控制面调用因保护配置而问(完全放行档改默认工作目录)时,卡上同样先放引擎自己读到的事实,不只是模型写的那句。
   const base = control || (protectedAsk && isControl) ? await controlPreview(call)
@@ -1499,7 +1511,7 @@ export async function gateToolCall(
       const edited: ToolCall = { ...call, function: { ...call.function, arguments: JSON.stringify(d.argsOverride) } };
       const again = await gateToolCall(runId, edited, { ...ctx, park: false, parkedWait }, signal, true);
       if (again.action === 'reject') return again;
-      out = { action: 'approve', argsOverride: again.argsOverride ?? d.argsOverride };
+      out = { action: 'approve', argsOverride: again.argsOverride ?? d.argsOverride, ...(again.approvedChange ? { approvedChange: again.approvedChange } : {}) };
     }
     // 「总允许」在重闸**之后**才记:先记的话,重闸那一趟被 isAlwaysAllowed 提前放行,改后的参数就绕过了 PermissionRequest hook(Codex 09-27)。
     // 越界写、custom 的 ask 规则都不进「总允许」:前者每次都确认,后者是用户写死的「永远问我」。
@@ -1516,6 +1528,7 @@ export async function gateToolCall(
     }
     // 卡上写给用户看的网站 = 这次批准管的网站:执行前再核一次,标签已经不在这个网站就不动手
     if (browserCard?.site) out.expectSite = browserCard.site;
+    if (!d.argsOverride && approvedChange) out.approvedChange = approvedChange;
     out.userConfirmed = true;
     return out;
   });

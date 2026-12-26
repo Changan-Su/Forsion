@@ -1251,6 +1251,8 @@ export interface TrashEntry {
   original: string
   deletedAt: number
   dir: boolean
+  /** 多维表的编号。同一个原位置可以先后是两张表,认表看它,不看路径。 */
+  tableId?: string
 }
 
 export interface TagCount {

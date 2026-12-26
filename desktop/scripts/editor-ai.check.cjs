@@ -1331,8 +1331,13 @@ async function groupG(browser) {
       console.log('Card receipts', await page.evaluate(() => [window.__reports, document.querySelector('.harness-chat')?.innerText]))
       throw e
     })
+    // 这一栏放不下三个去处,它们在「⋯」里
+    await page.locator('.wgt-meta .wgt-more').click()
+    const places = await page.locator('.ctx-menu .ctx-item').allInnerTexts()
+    await page.keyboard.press('Escape')
     check('G2a 局部修改在对话中加载完成，旧版折叠，三个摆放入口可用', (await source('html2')).includes('Generate 2') &&
-      await page.locator('.wgt-old').count() === 1 && await page.locator('.wgt-meta .wgt-btn:not([aria-disabled])').count() === 4 &&
+      await page.locator('.wgt-old').count() === 1 && await page.locator('.wgt-meta .wgt-btn:not([aria-disabled])').count() === 1 &&
+      /放进卡片区|Add to cards/.test(places[0]) && /存到仪表盘|Save to dashboard/.test(places[1]) && /放到主页|Put on Home/.test(places[2]) &&
       await page.evaluate(id => window.__widgets.projectOf(id) === '/harness', id))
     rev = 3
     await page.evaluate(() => window.__update(3))

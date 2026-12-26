@@ -1,12 +1,12 @@
 /**
  * 小组件只读接口(routes/widgets.ts):仪表盘 / 卡片区 / 主页没有会话,按 id 读原件和记录。真 express + 真文件。
  * 钉:本机才有、远端 403;data.db 坏了卡照样回(records 标 error);找不到时带上读不了的个数;两份 409;项目级要给 ?project=;
- * 唯一的写接口是 restore(撤销软删除),记录不经这里写。
+ * 写接口只有 restore(撤销软删除)和 table(连着哪张表、搬旧记录),记一笔不经这里。
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../src/seams/runtime.js';
@@ -151,5 +151,55 @@ describe('boundary', () => {
       expect((await get('/agent/widgets/w_x')).status).toBe(404);
       expect((await fetch(`${base}/agent/widgets/w_x/restore`, { method: 'POST', headers: { Authorization: 'Bearer x' } })).status).toBe(404);
     } finally { local(); }
+  });
+});
+
+describe('POST /agent/widgets/:id/table', () => {
+  let vault = '';
+  const post = async (id: string, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
+    const r = await fetch(`${base}/agent/widgets/${id}/table`, { method: 'POST', headers: { Authorization: 'Bearer x', 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  const bills = { version: 2, name: 'Bills', tableId: 't1', columns: [{ id: 'c1', name: 'item', type: 'text' }, { id: 'c2', name: 'amount', type: 'number' }], rows: [{ id: 'r1', cells: { c1: 'Tea', c2: 3 } }], views: [{ id: 'v1', name: 'All', type: 'table' }] };
+  const read = () => JSON.parse(readFileSync(join(vault, 'Bills.db'), 'utf8'));
+  beforeEach(() => { vault = mkdtempSync(join(tmpdir(), 'tangu-widget-routes-vault-')); process.env.FORSION_AMADEUS_VAULT = vault; writeFileSync(join(vault, 'Bills.db'), JSON.stringify(bills)); });
+  afterEach(() => { delete process.env.FORSION_AMADEUS_VAULT; rmSync(vault, { recursive: true, force: true }); });
+  const start = async (): Promise<string> => {
+    const { widget } = await createWidget({ agentSlug: 'tester' }, { name: 'ledger', entry: 'widget.json', content: doc });
+    await setRecord({ agentSlug: 'tester' }, widget.manifest.id, { item: 'lunch', amount: 38 });
+    return widget.manifest.id;
+  };
+
+  it('links, plans, moves, undoes and unlinks; the card is told what is where', async () => {
+    const id = await start(), expect_ = { root: vault };
+    expect(await post(id, { op: 'link', table: 'Bills.db', expect: expect_ })).toMatchObject({ status: 200, body: { own: 1, link: { t: 't1', view: 'v1' } } });
+    expect((await get(`/agent/widgets/${id}`)).body.widget).toMatchObject({ link: { t: 't1' }, own: 1, move: null, records: { status: 'ok' } });
+    expect((await post(id, { op: 'plan', t: 't1', expect: expect_ })).body.plan).toMatchObject({ records: 1, unfit: null });
+    expect(await post(id, { op: 'move', t: 't1', expect: expect_ })).toMatchObject({ status: 200, body: { moved: 1, left: 0 } });
+    expect(read().rows).toHaveLength(2);
+    const { widget } = (await get(`/agent/widgets/${id}`)).body;
+    expect(widget).toMatchObject({ own: 0, move: { changes: [{ counts: { added: 1 } }] } });
+    expect(await post(id, { op: 'undo', t: 't1', at: widget.link.move.at })).toMatchObject({ status: 200, body: { ok: true, result: { removed: 1 } } });
+    expect(read().rows).toEqual(bills.rows);
+    expect((await post(id, { op: 'unlink' })).status).toBe(200);
+    expect((await get(`/agent/widgets/${id}`)).body.widget.link).toBeUndefined();
+  });
+  it('says which of the three it is, and does nothing for a click on something that changed', async () => {
+    const id = await start(), expect_ = { root: vault };
+    expect(await post(id, { op: 'link', table: 'Bills.db', expect: { root: '/another' } })).toMatchObject({ status: 409, body: { error: 'TABLE_UNREAD' } });
+    expect(await post(id, { op: 'link', table: '../outside.db', expect: expect_ })).toMatchObject({ status: 422, body: { error: 'TABLE_REFUSED' } });
+    await post(id, { op: 'link', table: 'Bills.db', expect: expect_ });
+    expect(await post(id, { op: 'move', t: 'another', expect: expect_ })).toMatchObject({ status: 409, body: { error: 'TABLE_CHANGED' } });
+    expect(read()).toEqual(bills);
+    mkdirSync(join(vault, '.trash'));
+    renameSync(join(vault, 'Bills.db'), join(vault, '.trash', 'Bills 1.db'));
+    expect(await post(id, { op: 'plan', t: 't1', expect: expect_ })).toMatchObject({ status: 409, body: { error: 'TABLE_GONE', trash: 'Bills 1.db' } });
+    rmSync(join(vault, '.trash'), { recursive: true });
+    expect(await post(id, { op: 'plan', t: 't1', expect: expect_ })).toMatchObject({ status: 409, body: { error: 'TABLE_UNREAD' } });
+    expect((await post(id, { op: 'dance', expect: expect_ })).status).toBe(400);
+  });
+  it('is refused away from this computer', async () => {
+    const id = await start();
+    expect((await post(id, { op: 'unlink' }, { 'x-forsion-remote': '1' })).status).toBe(403);
   });
 });

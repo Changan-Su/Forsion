@@ -3,6 +3,7 @@
  * 避免值模块间的循环依赖——本文件零运行时依赖)。
  */
 import type { DbCardParams, TableChange } from '../contracts/tableChange.js';
+import type { WidgetCardLink } from '../contracts/widgetLink.js';
 import type { Tool } from '../core/types.js';
 import type { LoadedCustomTool } from './customTools.js';
 import type { LoadedMcpTool } from '../mcp/toolBridge.js';
@@ -31,6 +32,8 @@ export interface ToolContext {
   userTurnSignal?: AbortSignal;
   /** Set on this call only after its mandatory interactive approval in the same turn. */
   userConfirmedCall?: boolean;
+  /** With userConfirmedCall, for a call that changes a table: what the approval card showed. */
+  approvedChange?: import('../services/tableChanges.js').ApprovedChange;
   runId?: string;
   /** 客户端面标识(input.client,经 routes/runs 白名单:desktop|web|mobile|cli|tui/版本)。
    *  GUI 门禁工具(sketch)据此判定;TUI/通道/自动化/子代理 run 无 tag → 缺省即不可见(default-deny)。 */
@@ -280,8 +283,8 @@ export interface ToolContext {
   /** Optional outcome self-report scoped to the registered Computer Use act_ui call. */
   reportComputerUseOutcome?: (receipt: import('./computerUseOutcome.js').ComputerUseOutcomeReceipt) => void;
   noteWebSources?: (sources: WebSource[]) => void;
-  /** 只在执行多维表工具时由 executeTool 挂上:卡片数据(contracts/tableChange.ts)落进 ToolResult.metadata,不进模型那份文字。 */
-  noteTableResult?: (data: { tableChange?: TableChange; dbCard?: DbCardParams }) => void;
+  /** 只在执行多维表工具和会连多维表的小组件工具时由 executeTool 挂上:卡片数据(contracts/tableChange.ts)落进 ToolResult.metadata,不进模型那份文字。 */
+  noteTableResult?: (data: { tableChange?: TableChange; dbCard?: DbCardParams; widgetLink?: WidgetCardLink }) => void;
   /** Set only on a direct host read. The current run may construct an exact column diff from this snapshot. */
   onNoteRead?: (abs: string, text: string) => void;
   /** Only the native column writer supplies the exact committed text to the checkpoint. */

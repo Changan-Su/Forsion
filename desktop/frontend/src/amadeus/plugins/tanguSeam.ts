@@ -15,6 +15,8 @@ import { Fragment, createContext, createElement, type ComponentProps, type Compo
 import type { BtwSeed } from '@tangu/ui/views/chat2/btwStore'
 import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
 import type { IntelligentUi, NativeDocument } from '@tangu/ui/components/IntelligentUi'
+import type { tableCardTitle, tableUndoNote } from '@tangu/ui/views/chat2/TableChangeCards'
+import type { TableRowsView } from '@tangu/ui/views/chat2/TableRowsView'
 import type { SpecialKind } from '@tangu/ui/tangu/store/tanguSlice'
 import type { mountPluginVideo, mountStoryboardBar } from '@tangu/ui/views/chat2/videoSurface'
 import type { mountPluginPicture } from '@tangu/ui/views/chat2/PictureForm'
@@ -538,7 +540,12 @@ export function readTanguDrafts(): TanguDrafts | null {
 }
 
 /** 小组件的渲染件(小组件第 3 步):卡怎么画在 Tangu 里,宿主的 WidgetHost(卡片区、仪表盘、主页)经这里取。没交 → 画「读不到」占位。 */
-export interface TanguIntelligentUi { IntelligentUi: typeof IntelligentUi; NativeDocument: typeof NativeDocument }
+export interface TanguIntelligentUi {
+  IntelligentUi: typeof IntelligentUi
+  NativeDocument: typeof NativeDocument
+  /** 改动卡的零件:小组件把旧记录搬进多维表之后,用的是和 Agent 改表同一张卡(components/WidgetTable) */
+  tableChange?: { title: typeof tableCardTitle; undoNote: typeof tableUndoNote; Rows: typeof TableRowsView }
+}
 let intelligentUi: TanguIntelligentUi | null = null
 export function setTanguIntelligentUi(p: TanguIntelligentUi | null): void {
   intelligentUi = p

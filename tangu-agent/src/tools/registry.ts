@@ -68,7 +68,8 @@ import { inboxSendProvider } from './builtin/inboxSend.js';
 import { browserUseProvider } from './builtin/browserUse.js';
 import { amadeusProvider } from './builtin/amadeus.js';
 import { isTableWrite, TABLE_CARD_TOOLS, tablesProvider } from './builtin/tables.js';
-import type { DbCardParams, TableChange } from '../contracts/tableChange.js';
+import { WIDGET_LINK_TOOLS, type DbCardParams, type TableChange } from '../contracts/tableChange.js';
+import type { WidgetCardLink } from '../contracts/widgetLink.js';
 import { readActivityProvider } from './builtin/readActivity.js';
 import { readComputerHistoryProvider } from './builtin/readComputerHistory.js';
 import { readSessionProvider } from './builtin/readSession.js';
@@ -678,7 +679,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     // (否则任何插件工具都能直调它绕过中央闸)。⚠️ 这一行被 clientCapabilityGate.test.ts 的执行侧用例覆盖。
     // 结构化来源(web_search / web_fetch):收集器每次调用一份、只挂给这两个内置工具 —— 并行搜索互不串,别的工具(含插件)看不到它。
     let webSources: WebSource[] | undefined;
-    let tableResult: { tableChange?: TableChange; dbCard?: DbCardParams } | undefined;
+    let tableResult: { tableChange?: TableChange; dbCard?: DbCardParams; widgetLink?: WidgetCardLink } | undefined;
     let credentialReadDenied = false;
     let shellExitFailed = false;
     let shellTimedOut = false;
@@ -710,7 +711,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     };
     const scopedCtx: ToolContext = computerUseOwner ? { ...boundCtx, reportComputerUseOutcome }
       : WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } }
-      : TABLE_CARD_TOOLS.has(name) ? { ...boundCtx, noteTableResult: (d) => { tableResult = d; } } : boundCtx;
+      : TABLE_CARD_TOOLS.has(name) || WIDGET_LINK_TOOLS.has(name) ? { ...boundCtx, noteTableResult: (d) => { tableResult = d; } } : boundCtx;
     const executionMetadata = (other?: ToolResult['metadata']): Pick<ToolResult, 'metadata' | 'resolvedToolOrigin'> => {
       const metadata = computerUseOwner && reportedOutcome && !scopedCtx.signal?.aborted && !ctx.userTurnSignal?.aborted
         ? { ...other, computerUse: reportedOutcome } : other;

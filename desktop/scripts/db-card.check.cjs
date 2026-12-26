@@ -31,7 +31,7 @@ async function open(browser, qs) {
   page.on('pageerror', (e) => page.errors.push(e.message))
   page.setDefaultTimeout(10000)
   await page.goto(`${BASE}?${qs}`, { timeout: 30000 })
-  await page.waitForSelector('[data-dbcard]:not([data-dbcard="loading"])', { timeout: 30000 })
+  await page.waitForSelector(/widget=plain/.test(qs) ? '.iui-table' : /widget=/.test(qs) ? '[data-widget-table]:not([data-widget-table="loading"])' : '[data-dbcard]:not([data-dbcard="loading"])', { timeout: 30000 })
   await page.waitForTimeout(250)
   return page
 }
@@ -49,7 +49,91 @@ const pick = async (page, name) => {
 }
 const opened = (page) => page.evaluate(() => window.__dbcard.opened.at(-1))
 
+/** 数字、日期、短值和表头各占几行;被省略的文字列;表格要不要横着滚。 */
+const lines = (page) => page.evaluate(() => {
+  const count = (n) => { const r = document.createRange(); r.selectNodeContents(n); return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size }
+  const t = document.querySelector('.iui-table'), cells = [...t.querySelectorAll('th, td')]
+  return { broken: cells.filter((n) => !(n.tagName === 'TD' && n.dataset.wide === 'true') && count(n) > 1).map((n) => n.textContent), wide: [...t.querySelectorAll('td[data-wide]')].map(count), scrolls: t.scrollWidth > t.clientWidth + 1, box: [t.clientWidth, t.scrollWidth], heads: [...t.querySelectorAll('th')].length }
+})
+
 const CASES = {
+  // 网页、手机聊天里连着表的小组件:表能看、能记一笔,改连接的按钮都不给;读不到就说清楚,不画卡身
+  async widget(b) {
+    for (const [ui, n] of [['web', 'web'], ['web&ui=mobile', 'phone']]) {
+      const p = await open(b, `widget=ok&${ui}`)
+      const text = await p.locator('.intelligent-ui').innerText()
+      check(`${n}:卡头写着哪张表和哪个视图,合计是那个视图的`, /连着「账单」 · 十二月/.test(text) && /笔数\s*21/.test(text), text)
+      check(`${n}:不撑破`, await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), await p.evaluate(() => [document.documentElement.scrollWidth, innerWidth]))
+      await shot(p, `widget-${n}`)
+      await p.locator('.wtable-chip').click()
+      check(`${n}:菜单里只有打开`, (await p.locator('.ctx-menu .ctx-item').allInnerTexts()).join('|') === '打开「账单」', await p.locator('.ctx-menu').innerText())
+      await p.keyboard.press('Escape')
+      await p.locator('[data-act="wtable.add"]').click(); await p.waitForTimeout(700)
+      const row = await p.evaluate(() => ({ last: window.__dbcard.dbs.get('账单.db').rows.at(-1), opened: window.__dbcard.opened.at(-1) }))
+      check(`${n}:记一笔 = 表里新的一行,日期按视图的条件填好,并打开它`, /^\d{4}-\d\d-\d\d$/.test(row.last.cells.c4 || '') && row.opened?.params.row === row.last.id, row)
+      // 手机的桥写文件不比对版本:别处刚加的行要留着;位置上换成了另一张表,就一个字也不写
+      await p.evaluate(() => {
+        const { dbs } = window.__dbcard, d = structuredClone(dbs.get('账单.db'))
+        window.amadeus.writeDatabaseCas = undefined
+        window.amadeus.writeDatabase = async (path, data) => { dbs.set(path, structuredClone(data)) }
+        d.rows.push({ id: 'elsewhere', cells: { c1: '别处加的' } }); dbs.set('账单.db', d)
+      })
+      const ids = () => p.evaluate(() => window.__dbcard.dbs.get('账单.db').rows.map((r) => r.id))
+      const count = (await ids()).length
+      await p.locator('[data-act="wtable.add"]').click(); await p.waitForTimeout(700)
+      const both = await ids()
+      check(`${n}:记一笔不盖掉别处刚加的行`, both.includes('elsewhere') && both.length === count + 1, both.slice(-3))
+      const other = await p.evaluate(() => { const { dbs } = window.__dbcard, d = { ...structuredClone(dbs.get('账单.db')), tableId: 'tbl-other', rows: [{ id: 'theirs', cells: {} }] }; dbs.set('账单.db', d); return JSON.stringify(d) })
+      await p.locator('[data-act="wtable.add"]').click(); await p.waitForTimeout(700)
+      check(`${n}:位置上换成了另一张表,一个字也不写`, await p.evaluate(() => JSON.stringify(window.__dbcard.dbs.get('账单.db'))) === other)
+      check(`${n}:没有页面错误`, !p.errors.length, p.errors)
+      await p.context().close()
+    }
+    for (const [state, re] of [['col', /「金额」这一列不在了[\s\S]*—[\s\S]*21/], ['gone', /「账单」现在读不到，可能还没同步过来/], ['elsewhere', /「账单」在智库「工作」里，打开那个智库就能看到/]]) {
+      const p = await open(b, `widget=${state}&web`)
+      const text = await p.locator('.intelligent-ui').innerText()
+      check(`读不到:${state}`, re.test(text) && (state === 'col') === /笔数/.test(text) && !(await p.locator('.wtable-acts').count()), text)
+      await shot(p, `widget-${state}`)
+      await p.context().close()
+    }
+    // 桌面窄聊天栏(237 宽的卡):一格一行,日期写成改动卡那样
+    for (const w of [237, 300]) {
+      const p = await open(b, `widget=ok&web&w=${w}`)
+      const seen = await lines(p)
+      check(`窄栏 ${w}:数字、日期、分类和表头都是一行,文字列省略成一行`, !seen.broken.length && seen.wide.length > 0 && seen.wide.every((n) => n === 1), seen)
+      check(`窄栏 ${w}:四列都放得下,不用横着滚`, !seen.scrolls && seen.heads === 4, seen)
+      check(`窄栏 ${w}:日期写成「12月24日」`, /12月24日/.test(await p.locator('.iui-table').innerText()) && !/2026-/.test(await p.locator('.iui-table').innerText()))
+      await shot(p, `widget-narrow-${w}`)
+      const cut = p.locator('.iui-table tbody tr').first(), long = cut.locator('td[data-wide]').first()
+      await cut.click()
+      const whole = await long.evaluate((n) => n.scrollWidth <= n.clientWidth + 1 && getComputedStyle(n).whiteSpace === 'normal')
+      await cut.click()
+      check(`窄栏 ${w}:点一行看全文,再点收回`, whole && await long.evaluate((n) => getComputedStyle(n).whiteSpace === 'nowrap'))
+      await p.context().close()
+    }
+    for (const lang of ['', '&en']) {
+      const p = await open(b, `widget=ok&web&w=237&longhead${lang}`)
+      const over = await p.locator('.iui-table th').evaluateAll((l) => l.filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent))
+      check(`窄栏长表头${lang}:不压到隔壁那一列`, !over.length, over)
+      await shot(p, `widget-longhead${lang ? '-en' : ''}`)
+      await p.context().close()
+    }
+    for (const w of [237, 700]) {
+      const p = await open(b, `widget=plain&w=${w}`)
+      const seen = await lines(p)
+      check(`没连表的卡 ${w}:数字、日期和表头不断行,长文字照旧换行、一个字不少`, !seen.broken.length && (w > 600 || seen.wide.some((n) => n > 1)) && /傍晚回来/.test(await p.locator('.iui-table').innerText()), seen)
+      check(`没连表的卡 ${w}:去处${w > 600 ? '露着' : '收进「⋯」'}`, await p.locator('.wgt-acts .wgt-btn').count() === (w > 600 ? 4 : 1))
+      await shot(p, `plain-${w}`)
+      if (w < 600) {
+        await p.locator('.wgt-more').click()
+        check(`没连表的卡 ${w}:「⋯」里有三个去处`, /放进卡片区[\s\S]*存到仪表盘[\s\S]*放到主页/.test(await p.locator('.ctx-menu').innerText()), await p.locator('.ctx-menu').innerText())
+      }
+      await p.context().close()
+    }
+    const en = await open(b, 'widget=ok&web&en&dark')
+    check('英文', /Linked to 账单/.test(await en.locator('.intelligent-ui').innerText()) && /Add a record/.test(await en.locator('.wtable-add').innerText()))
+    await shot(en, 'widget-en-dark'); await en.context().close()
+  },
   async tabs(b) {
     const p = await open(b, 'state=query')
     const h = await height(p)

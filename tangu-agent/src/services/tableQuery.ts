@@ -157,6 +157,13 @@ export const savedViews = (db: DbFile): SavedView[] =>
   (Array.isArray(db.views) ? db.views : []).filter((v): v is SavedView => !!v && typeof v === 'object' && typeof (v as SavedView).id === 'string');
 const sortsOf = (v: SavedView): Array<{ colId: string; dir: 'asc' | 'desc' }> => (v.sorts?.length ? v.sorts : v.sort ? [v.sort] : []);
 
+/** Rows in the order a saved view shows them; sorts on columns that are gone are left out, as the app does. */
+export function inViewOrder(db: DbFile, view: SavedView | undefined, rows: DbRow[], links: LinkedTables): { rows: DbRow[]; sorted: boolean } {
+  const byId = new Map(db.columns.map((c) => [c.id, c]));
+  const sorts = view ? sortsOf(view).filter((s) => byId.has(s.colId)) : [];
+  return { rows: applySorts(rows, sorts, (r, id) => sortKey(byId.get(id)!, r.cells[id], links)), sorted: sorts.length > 0 };
+}
+
 function findView(db: DbFile, ref: string): SavedView {
   const views = savedViews(db);
   const want = ref.trim();

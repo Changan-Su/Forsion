@@ -22,6 +22,7 @@
  * 图只回给模型,不进卡片、不落库(落库的仍是文字)。
  */
 import { isTableWrite } from '../tools/builtin/tables.js';
+import { placeOf } from '../tools/builtin/manageWidget.js';
 import { createServer } from 'node:http';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -273,7 +274,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
         const decision: ApprovalDecision = await gateToolCall(ctx.runId, call, {
           sessionId: ctx.sessionId, userId: ctx.userId, execMode: 'host', cwd: ctx.cwd, approvalMode: ctx.approvalMode,
           // 交接的桥照 Tangu 循环:只有输入框发的轮才按会话现档读(approvalModeSessionId);插件任务那条路照旧跟会话
-          modeSessionId: opts.cards ? ctx.approvalModeSessionId : ctx.sessionId, profile: ctx.profile, agentSlug: opts.agentSlug, projectPath: ctx.projectPath,
+          modeSessionId: opts.cards ? ctx.approvalModeSessionId : ctx.sessionId, profile: ctx.profile, agentSlug: opts.agentSlug, projectPath: ctx.projectPath, widgetPlace: placeOf(toolCtx),
           ...(() => { try { const a = toolAddonOf(name, toolCtx); return a ? { addon: a } : {}; } catch { return {}; } })(), // 来自拓展的工具:审批卡写来路(只作展示)
         }, life.signal);
         if (decision.action === 'reject') return finish(decision.rejectReason || BRIDGE_USER_REJECT_REASON, true);
@@ -286,7 +287,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
           const late = await cuBlocked();
           if (late) return { blocked: late };
           life.signal.throwIfAborted();
-          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(isTableWrite(name) ? { userConfirmedCall: !!decision.userConfirmed } : {}), ...(collectImage ? { collectImage } : {}) }) };
+          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(isTableWrite(name) || name === 'manage_widget' ? { userConfirmedCall: !!decision.userConfirmed, approvedChange: decision.approvedChange } : {}), ...(collectImage ? { collectImage } : {}) }) };
         });
         if ('blocked' in ran) return finish(ran.blocked, true);
         const result = ran.result;
