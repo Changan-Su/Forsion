@@ -564,7 +564,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   const emitState = (st: CloudLibraryState): void => {
     if (!isActive()) return
     if (cfg.transport) cfg.onLibraryState?.(st)
-    else emitCloudLibraryState(st)
+    else emitCloudLibraryState(st, libraryKeys)
   }
   if (cfg.signal && !cfg.transport) setRoster([])
 
@@ -902,6 +902,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   }
 
   function activate(): void {
+    // 换桥后到首次打开之间，界面不能补发上一个智库的状态。
+    if (!cfg.transport && !isActive()) emitCloudLibraryState(null)
     activeBridge = binding
     installCloudAssetUrls({
     apiBase: cfg.apiBase,

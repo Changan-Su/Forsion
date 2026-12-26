@@ -1,13 +1,14 @@
 /** Amadeus 全局浮层(Root 级挂载):左栏折叠会卸载面板,浮层不能住在面板/侧栏里。
  *  复用 engine 命令面板的 cmd-* 外观;cmd-row/cmd-path 两个补充类在 amadeus-host.css。
  *  组件随 overlay 状态整体卸载 → 每次打开都是干净的输入态,无需重置。 */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { followLink } from './linkNavigation'
 import type { LinkRequest } from '@amadeus/lib/linkRequest'
 import { chatToastDock } from './lib/chatToastDock'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useUiStore } from '@amadeus/store/uiStore'
+import { watchCloudLibraryNotices } from '@amadeus/lib/cloudLibraryNotice'
 import { ConfirmDialog, ViewportLayer } from '@amadeus/components/Dialogs'
 import { WikiHoverPreview } from '@amadeus/components/WikiHoverPreview'
 import { AskStringHost } from '@amadeus/components/askString'
@@ -65,6 +66,12 @@ registerMessages({
 const baseName = (p: string): string => (p.split(/[\\/]/).pop() ?? p).replace(/\.md$/i, '')
 
 export function AmadeusOverlays() {
+  const vaultSurface = usePageStore((s) => s.vaultSurface)
+  // 手机换云桥时，转发壳和 vaultSurface 都可能保持不变。
+  const [bridgeVersion, refreshBridge] = useReducer((version: number) => version + 1, 0)
+  useEffect(() => {
+    if (vaultSurface !== 'local') return watchCloudLibraryNotices(refreshBridge)
+  }, [vaultSurface, bridgeVersion])
   const overlay = useUiOverlay((s) => s.overlay)
   const templateCtx = useUiOverlay((s) => s.templateCtx)
   const toast = useUiStore((s) => s.toast) // 插件 notify / 字数统计等的全局吐司(自动 2.6s 消失)

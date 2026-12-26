@@ -27,6 +27,18 @@ registerMessages({
   'amxbridge.fileMissing': { zh: '目标文件已不存在', en: 'The file no longer exists' },
   // ── 云端桥(web)────────────────────────────────────────────────────────────
   'amxbridge.desktopOnly': { zh: '此操作仅桌面端可用', en: 'This action is only available in the desktop app' },
+  'amxbridge.vaultDeleted': {
+    zh: '这个智库已删除，之后的改动不会保存。请先复制未保存的内容。',
+    en: 'This vault was deleted. Further changes won’t be saved. Copy any unsaved work.',
+  },
+  'amxbridge.vaultMoved': {
+    zh: '这个智库已移走，之后的改动不会保存。请先复制未保存的内容，再重新打开智库。',
+    en: 'This vault has moved. Further changes won’t be saved. Copy any unsaved work before reopening the vault.',
+  },
+  'amxbridge.vaultRedirected': {
+    zh: '这个智库已移走，之后的改动会保存到新位置。',
+    en: 'This vault has moved. Further changes will be saved in the new location.',
+  },
   'amxbridge.conflictReloaded': { zh: '云端已有更新，已加载最新版本（本次未保存的修改被覆盖）', en: 'A newer version was in the cloud, so it was loaded (your unsaved edits were overwritten)' },
   'amxbridge.renamedElsewhere': { zh: '这篇笔记已在别处改名为「{name}」，本次修改已保存到新名字', en: 'This note was renamed to “{name}” elsewhere; your edits were saved under the new name' },
   'amxbridge.deletedElsewhere': { zh: '这篇笔记已在别处被删除或移走，本次修改没有写到云端（请另存为新笔记）', en: "This note was deleted or moved elsewhere, so your edits weren't saved to the cloud (save them as a new note)" },
