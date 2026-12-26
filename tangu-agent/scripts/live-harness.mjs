@@ -39,6 +39,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only mask [--mask-off]          # 发给模型前脱敏(10-28,借鉴 magpie 方案 1):读 .env → run_bash 带 key 的 curl 打台架里的回显服务 → 问模型看到的值是不是 sk-proj- 开头、是不是占位符。
  *   npm run live:harness -- --only filechange               # 变动感知(11-07):读过的文件被用户改了 → 下一轮开头 / run 内续调前都带 diff 告诉模型,且不拿旧副本覆盖。改 tools/readState.ts / tools/fileChangeNotice.ts / agentLoop 那两处注入后跑;负对照 TANGU_FILE_CHANGE_NOTICE=off(①② 须红)
  *                                                           #   判据:回显服务收到真 key(工具参数换回了)、模型答「不是 sk-proj- 开头 / 是占位符」、engine.log 有 [mask]。--mask-off = 负对照(config 里关掉,须红)。改 llm/outboundMask.ts 后跑
+ *   npm run live:harness -- --only chat --model codex/gpt-6.3-astra --thinking xhigh --timeout-scale 3   # 指定思考档:对话和 Muse 都用它,盖过场景写死的;报告里写实际发出的档位;超时按倍数放宽。账号和别的运行共用时加 --offer-parallel 1
  *   npm run live:harness -- --only chat,tool,loop            # loop = 轮数耗尽末轮收尾(改 agentLoop 末轮/收尾提示后跑)
  *   npm run live:harness -- --only imagemulti                # 生图多张 + 标注改(11-23,生图多张与标注改图方案 1B/1C/2B):①「画 3 张…」= generate_image 合计正好 3 张(一次 n=3 或逐张各调一次都行,拼成一张不算);② 原图 + 带编号标注副本 + 编号清单 → edit_image 只拿原图(标注副本不进改图来源);
  *                                                           #   ③ 两张图「分别改」→ 两次 edit_image、每次一张;④ 一张带标注 + 一张不带的多张消息(1C)→ 两次、来源 [1] / [3]。假生图后端同 imageedit。改 imageTools / imageEdit 的工具说明、客户端标注发送的正文后跑
@@ -385,6 +386,16 @@ const argv = process.argv.slice(2);
 const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : def; };
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
+// --thinking <level>: the level of every run and of Muse, over what a scenario sets. Background calls (titles, judges) keep the level the product gives them.
+// What was really sent is read back into the report (lib/llm-wire-preload.mjs).
+const THINKING = opt('thinking', '');
+if (THINKING && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(THINKING)) { console.error(`--thinking: unknown level "${THINKING}"`); process.exit(2); }
+const THINKING_CFG = THINKING ? { thinkingLevel: THINKING } : {};
+// --timeout-scale <n>: multiplies the time limit of each run, of waits of a minute or more, and of the whole invocation, for slow models and high levels.
+const TIMEOUT_SCALE = Number(opt('timeout-scale', '1'));
+if (!(TIMEOUT_SCALE > 0)) { console.error('--timeout-scale: give a number above 0'); process.exit(2); }
+// --offer-parallel <n>: how many pluginoffer conversations run at once; 1 when the account is shared with other runs.
+const OFFER_PARALLEL = Math.max(1, Math.floor(Number(opt('offer-parallel', '3')) || 3));
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
 const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
@@ -1448,7 +1459,7 @@ const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('compactshrink') || ON
 const armFault = (rule) => { rmSync(`${FAULT_FILE}.log`, { force: true }); writeFileSync(FAULT_FILE, JSON.stringify(rule)); };
 const disarmFault = () => rmSync(FAULT_FILE, { force: true });
 const faultLog = () => { try { return readFileSync(`${FAULT_FILE}.log`, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-const TIMEOUT_MS = Number(opt('timeout', process.env.TANGU_LIVE_TIMEOUT_MS || (ONLY.has('webchat') ? 30 : 15) * 60_000)); // webchat:模型写完网页还会起服务自己验,四个 run 常超过 15 分钟
+const TIMEOUT_MS = TIMEOUT_SCALE * Number(opt('timeout', process.env.TANGU_LIVE_TIMEOUT_MS || (ONLY.has('webchat') ? 30 : 15) * 60_000)); // webchat:模型写完网页还会起服务自己验,四个 run 常超过 15 分钟
 const PHONE_SET = opt('phone-set', 'all');
 if (!['all', 't1', 't2'].includes(PHONE_SET)) { console.error(`--phone-set 只认 all|t1|t2,收到 ${PHONE_SET}`); process.exit(2); }
 const SANDBOX = opt('sandbox', process.env.TANGU_LIVE_SANDBOX || 'auto');
@@ -2120,7 +2131,9 @@ if (ONLINE_VAULT) {
 }
 if (ONLY.has('mediamode') || ONLY.has('mediaboard')) try { console.log(`创作插件 ${installMediaPlugin({ src: opt('media-plugin', ''), shared })}`); } catch (e) { console.error(e.message); process.exit(2); }
 const liveEntry = ONLY.has('videomode') ? installVideoMode({ root, shared }) : entry;
+const WIRE_FILE = THINKING ? join(OUT, 'llm-wire.log') : null;
 const engineArgs = [
+  ...(WIRE_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-wire-preload.mjs')).href] : []),
   ...(FAULT_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-fault-preload.mjs')).href] : []),
   // forsiondocs 断网腿:标记文件在时 forsion.net 解析失败(只这一个域名,不拔网)
   // imagesearch:DeepSeek 搜索接口是假的,取图是真的
@@ -2140,6 +2153,7 @@ const spawnOptions = { env: {
   // 桌面宿主会注入(内置 skills.sh 来源开着时):台架照桌面的样子起引擎,收录技能腿才有东西可搜
   TANGU_MARKET_COLLECTED: process.env.TANGU_MARKET_COLLECTED ?? '1',
   ...(FAULT_FILE ? { TANGU_LIVE_FAULT_FILE: FAULT_FILE } : {}),
+  ...(WIRE_FILE ? { TANGU_LIVE_WIRE_FILE: WIRE_FILE } : {}),
   ...(ONLY.has('forsiondocs') ? { TANGU_LIVE_OFFLINE_FLAG: join(home, 'forsion-offline.flag') } : {}),
   TANGU_BROWSER_CDP: userChromeWs || 'off',
   ...(ONLY.has('cumanaged') ? { TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : {}),
@@ -2185,7 +2199,7 @@ function spawnLiveEngine() {
 let child;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = async (fn, ms, every = 2000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(every); } };
+const until = async (fn, ms, every = 2000) => { const end = Date.now() + (ms >= 60_000 ? ms * TIMEOUT_SCALE : ms); for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(every); } };
 async function restartOnlineVaultEngine() {
   if (!childExit) {
     child.kill('SIGKILL');
@@ -2297,7 +2311,16 @@ const asList = (x, key) => Array.isArray(x) ? x : Array.isArray(x?.[key]) ? x[ke
 
 // 桌面 work 会话的 per-run 配置(execMode/cwd 只经 agent_config 传,见 agentLoop.ts:581;appStore.ts:1553 同形)。
 // 不传 = sandbox 模式 → read_file/list_files 走云工作区版本,未登录时直接报「云端连接失败」(首跑实测)。
-const AGENT_CONFIG = EXEC_MODE === 'host' ? { execMode: 'host', cwd: workspace } : {};
+const AGENT_CONFIG = { ...(EXEC_MODE === 'host' ? { execMode: 'host', cwd: workspace } : {}), ...THINKING_CFG };
+/** Levels that left the engine, as "gpt-x xhigh ×12"; requests with tools are the conversation, the rest are titles, judges and the like. */
+function wireSummary() {
+  if (!WIRE_FILE) return null;
+  let rows = [];
+  try { rows = readFileSync(WIRE_FILE, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { /* no request was made */ }
+  const count = (list) => [...list.reduce((m, r) => m.set(`${r.model} ${r.effort ?? '(none)'}`, (m.get(`${r.model} ${r.effort ?? '(none)'}`) || 0) + 1), new Map())].map(([k, n]) => `${k} ×${n}`).join(', ') || '(none)';
+  const withTools = rows.filter((r) => r.tools);
+  return { asked: THINKING, conversation: count(withTools), other: count(rows.filter((r) => !r.tools)), limited: rows.filter((r) => r.status === 429).length };
+}
 
 /**
  * 往隔离 home 预置**一条**固定记忆行,幂等。本地记忆不是 sqlite 表,是 agents/<slug>/ 下的文件仓
@@ -2375,10 +2398,10 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
   if (approvalMode && !['readonly', 'auto-edit', 'full-auto', 'custom'].includes(approvalMode)) throw new Error(`unknown approvalMode "${approvalMode}"`);
   const t0 = Date.now();
   // headers:只加在起 run 这一跳(remoteclamp 用它模拟 unitWeb 盖的 x-forsion-remote);事件流 / 审批兑现照旧本机直连。
-  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig } }) });
+  const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.retryOf ? { retry_of: opts.retryOf, client_request_id: opts.requestId } : {}), ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig, ...THINKING_CFG } }) });
   const ev = { runId, tokens: 0, streamed: '', toolCalls: [], toolCallIds: [], toolArgs: [], clientCmds: [], uiCmds: [], toolOffsets: null, toolResults: [], subTools: [], subStarts: [], subDones: [], systemPrompt: null, approvals: 0, approvalList: [], approvalResults: [], usages: [], probes: [], statuses: [], content: '', error: null, done: false, group: { speakers: [], ended: null, starts: [], ends: [], summary: null, remarks: [], outputs: [] }, ttftMs: null, firstTokenMs: null, wallMs: 0 };
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  const timer = setTimeout(() => ac.abort(), timeoutMs * TIMEOUT_SCALE);
   try {
     const res = await fetch(`${base}/agent/runs/${runId}/events`, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
     if (!res.ok || !res.body) { ev.error = `events ${res.status}`; return ev; }
@@ -2506,7 +2529,7 @@ async function runParked(sessionId, message, { onBeforeApprove, awaitingMs = 150
   };
   const fallback = setInterval(() => { if (pending.length && !awaitingSeen && Date.now() - t0 > awaitingMs) void approveNext(false); }, 1000);
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  const timer = setTimeout(() => ac.abort(), timeoutMs * TIMEOUT_SCALE);
   try {
     const res = await fetch(`${base}/agent/runs/${runId}/events`, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
     if (!res.ok || !res.body) { ev.error = `events ${res.status}`; return ev; }
@@ -2591,9 +2614,12 @@ async function finish(reason) {
   let timeline = '';
   try { timeline = timelineReport(await fromDb(join(home, 'state.db'), 1)); } catch (e) { timeline = `(时间线不可用:${e?.message || e})`; }
   const fence = (s, n = 2500) => '```\n' + String(s || '(空)').slice(0, n) + (String(s || '').length > n ? '\n…(截断)' : '') + '\n```';
+  const wire = wireSummary();
+  const wireText = wire && `思考档:要求 ${wire.asked};实际发出 对话 ${wire.conversation};其他(标题、判官等) ${wire.other};被限流 ${wire.limited} 次`;
   const md = [
     `# Tangu live 台架 ${startedAt}`, '',
     `- 模型 \`${MODEL}\`;引擎 ${health?.version || '?'};sandbox ${health?.sandbox || SANDBOX};execMode ${EXEC_MODE};museMode ${MUSE_MODE};memoryVolatile ${process.env.TANGU_MEMORY_VOLATILE || '(缺省)'};场景 ${[...ONLY].join(',')}${reason ? `;**提前结束:${reason}**` : ''}`,
+    ...(wireText ? [`- ${wireText}`] : []),
     `- 隔离 home \`${home}\`;引擎日志 \`${engineLog}\``, '',
     '| 场景 | 结果 | 墙钟 | 首帧 | 工具调用 | tokens | 备注 |', '|---|---|---|---|---|---|---|',
     ...results.map((r) => `| ${r.name} | ${verdict(r)} | ${sec(r.ms)} | ${sec(r.ttftMs)} | ${(r.toolCalls || []).join(', ') || '-'} | ${r.tokens ?? '-'} | ${String(r.detail || '').replace(/\|/g, '/')} |`),
@@ -2605,9 +2631,9 @@ async function finish(reason) {
     '', '## 时间线归属(stall-timeline,同一 state.db)', fence(timeline, 6000), '',
   ].join('\n');
   writeFileSync(join(OUT, 'report.md'), md);
-  writeFileSync(join(OUT, 'results.json'), JSON.stringify({ model: MODEL, engine: health, execMode: EXEC_MODE, museMode: MUSE_MODE, memoryVolatile: process.env.TANGU_MEMORY_VOLATILE || null, only: [...ONLY], startedAt, finishedAt: new Date().toISOString(), reason: reason || null, results }, null, 2));
+  writeFileSync(join(OUT, 'results.json'), JSON.stringify({ model: MODEL, thinking: wire, engine: health, execMode: EXEC_MODE, museMode: MUSE_MODE, memoryVolatile: process.env.TANGU_MEMORY_VOLATILE || null, only: [...ONLY], startedAt, finishedAt: new Date().toISOString(), reason: reason || null, results }, null, 2));
   const passes = results.filter((r) => r.ok).length; const skipped = results.filter((r) => r.skipped).length;
-  console.log(`\n${passes}/${results.length} PASS${skipped ? `(跳过 ${skipped})` : ''}${reason ? `(提前结束:${reason})` : ''}\n报告:${join(OUT, 'report.md')}\n引擎日志:${engineLog}`);
+  console.log(`\n${passes}/${results.length} PASS${skipped ? `(跳过 ${skipped})` : ''}${reason ? `(提前结束:${reason})` : ''}\n报告:${join(OUT, 'report.md')}\n引擎日志:${engineLog}${wireText ? `\n${wireText}` : ''}`);
   process.exit(results.length && passes === results.length && !reason ? 0 : 1);
 }
 const globalTimer = setTimeout(() => { console.error(`整体 ${TIMEOUT_MS / 1000}s 超时`); void finish('timeout'); }, TIMEOUT_MS);
@@ -2691,6 +2717,8 @@ try {
     const { dispatchLive } = await import('./lib/dispatch-live.mjs');
     return dispatchLive({api, run, until, workspace, model:MODEL, home});
   });
+  // Muse takes its level from its own Agent definition, not from agent_config.
+  if (THINKING) await api('/agent/agents/muse', { method: 'PATCH', body: JSON.stringify(THINKING_CFG) }).catch((e) => console.error(`--thinking: Muse keeps its own level (${String(e?.message || e).slice(0, 160)})`));
   const sessA = `live-a-${Date.now()}`;
   // 同题分别激活三位内置人格。自动断言只证身份接线与完成;表达差异读报告里的模型原话判断。
   for (const [slug, name] of [['xyra', '行香子'], ['aria', '浣溪沙'], ['recita', '临江仙']]) { // 中文提问:Identity 让它们用中文名
@@ -2974,7 +3002,7 @@ try {
   const followRun = async (runId, timeoutMs, { approve = false } = {}) => {
     const ev = { runId, toolCalls: [], toolResults: [], subTools: [], approvals: 0, content: '', error: null, done: false };
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    const timer = setTimeout(() => ac.abort(), timeoutMs * TIMEOUT_SCALE);
     try {
       const res = await fetch(`${base}/agent/runs/${runId}/events`, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
       if (!res.ok || !res.body) { ev.error = `events ${res.status}`; return ev; }
@@ -3998,7 +4026,7 @@ try {
   for (const [key, preset] of [['pluginoffer', 'work'], ['pluginofferchat', 'chat']]) await scenario(key, `pluginoffer 做事时想到商店插件、一次性问题不提${preset === 'chat' ? '(轻聊天)' : ''}`, async () => {
     const { default: Database } = await import('better-sqlite3');
     const forget = () => { const db = new Database(join(home, 'state.db'), { fileMustExist: true, timeout: 5000 }); try { db.exec('DELETE FROM store_offers'); } catch { /* 旧引擎没有这张表 */ } finally { db.close(); } };
-    const legs = await storeOfferLive({ run, preset, forget });
+    const legs = await storeOfferLive({ run, preset, forget, parallel: OFFER_PARALLEL });
     const show = (l) => `${l.ok ? '✓' : '✗'}${l.name}(${l.kind} 搜=${l.searched ? 1 : 0} 卡=${l.cards.join('+') || '无'}${l.ev.error ? ` 错=${l.ev.error}` : ''})`;
     return {
       ok: legs.every((l) => l.ok || l.missed) && legs.filter((l) => l.missed).length <= 2, detail: legs.map(show).join(' '),

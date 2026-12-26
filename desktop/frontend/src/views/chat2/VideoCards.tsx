@@ -25,8 +25,8 @@ import { useUserPress } from '@lcl/components'
 import { useQuotaView } from '../../tangu/quotaCap'
 import { pointsAutoDeductAvailable, recoverPointsState, setPointsAutoDeduct } from '../../tangu/pointsAutoDeduct'
 import {
-  actOnTicket, deriveTicket, isOpen, isChanging, isShooting, keepMine, mineOf, mineSees, mineUnsaved, quoteFailed, quoteFreshMs, quoteOf, quoteTicket, refreshVideoTickets, saveMine, shootTicket, shotOnScreen, startsChanging, takeTheirs,
-  takeWriteFirst, useSessionVideos, useTicketQuote, useVideosVersion, videosOf, writeMine,
+  actOnTicket, deriveTicket, isOpen, isChanging, isShooting, keepMine, mineOf, mineSees, mineUnsaved, quoteFailed, quoteFreshMs, quoteOf, quoteTicket, refreshVideoTickets, saveMine, shootTicket, shotOnScreen, startsChanging, takePress, takeTheirs,
+  takeWriteFirst, useSessionVideos, useTicketQuote, useVideosVersion, videosOf, writeMine, type Press,
 } from './videoTickets'
 import { batchOf, boardShots, planBoard, pressed, shootBoard, totalOf, type Batch } from './videoBoard'
 import './videoCards.css'
@@ -176,6 +176,8 @@ registerMessages({
   'video.err.quota_unknown': { zh: '读不到额度，先不拍。稍后再试。', en: 'Couldn’t read your quota, so nothing was filmed. Try again later.' },
   'video.err.storage_unavailable': { zh: '云端现在存不了视频，先不拍。', en: 'The cloud can’t store videos right now, so nothing was filmed.' },
   'video.err.signed_out': { zh: '登录 Forsion 账号后才能拍。', en: 'Sign in to your Forsion account to film.' },
+  'video.err.press_required': { zh: '没收到你按的这一下，没有拍，也没有扣。再按一次，还不行就重新打开 Forsion。', en: 'Your press didn’t get through, so nothing was filmed or charged. Press again. If it keeps happening, reopen Forsion.' },
+  'video.err.app_outdated': { zh: '电脑上的 Forsion 太旧，拍不了视频。在电脑上更新后再拍。', en: 'Forsion on the computer is too old to film videos. Update it there first.' },
   'video.err.frame_missing': { zh: '首帧或尾帧的图读不到了，让 Agent 换一张。', en: 'The first or last frame can’t be read. Ask the agent for another one.' },
   'video.err.bad_frame': { zh: '这个模型收不了首帧或尾帧的图，换一张 10 MB 以内的 PNG 或 JPEG。', en: 'This model can’t use the first or last frame. Pick a PNG or JPEG of 10 MB or less.' },
   'video.err.unreachable': { zh: '连不上视频服务，检查网络后再试。', en: 'Couldn’t reach the video service. Check your connection and try again.' },
@@ -418,8 +420,7 @@ export function VideoTicketCard({ ticket, sessionId, look = 'card', open = false
   const [starting, setStarting] = useState(false)
   const payable = !!est && (est.source === 'own_key' || !!quote?.quote)
   const ready = draft && canShoot && armed && payable && hotKey === estKey && !!prompt && !starting && !going && !hold && theirs === null
-  const shoot = async (): Promise<void> => {
-    if (!ready) return
+  const shoot = async (press: Press): Promise<void> => {
     setStarting(true)
     const onScreen = JSON.stringify([prompt, ticket.params, ticket.frames])
     try {
@@ -429,14 +430,14 @@ export function VideoTicketCard({ ticket, sessionId, look = 'card', open = false
       const paid = now && quoteOf(now)
       if (!now || !paid || JSON.stringify(paid.estimate) !== estKey) return // 等的工夫预计变了:不算点过
       if (JSON.stringify([now.prompt, now.params, now.frames]) !== onScreen) throw Object.assign(new Error('changed'), { code: 'changed' }) // 拍的必须是点下去时屏幕上那一版
-      await shootTicket(sessionId, now.id, now.rev, paid.quote?.id ?? null)
+      await shootTicket(press, sessionId, now.id, now.rev, paid.quote?.id ?? null)
       if (alive.current) setError(null)
     } catch (e) {
       if (alive.current) setError(e); else surface(e)
       void refreshVideoTickets(sessionId)
     } finally { if (alive.current) setStarting(false) }
   }
-  const shootButton = useUserPress(() => void shoot())
+  const shootButton = useUserPress(() => { if (ready) void shoot(takePress()) })
   const [leaving, setLeaving] = useState(false)
   const dismiss = (): void => { setLeaving(true); actOnTicket(sessionId, ticket.id, 'dismiss').catch((e) => { setLeaving(false); setError(e) }) }
 
@@ -949,7 +950,7 @@ export function VideoBoardBar({ sessionId, changeFilm }: { sessionId: string; ch
     if (!ready) return
     if (!go.every((s) => shotOnScreen(s.ticket.id)?.els.some(laidOut))) { setError(Object.assign(new Error('hidden'), { code: 'hidden' })); return }
     setError(null)
-    void shootBoard(sessionId, go.map(pressed))
+    void shootBoard(takePress(), sessionId, go.map(pressed))
   })
   const says = !canShoot ? t('video.viewOnly')
     : !plan ? ''

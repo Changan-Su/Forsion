@@ -85,7 +85,7 @@ async function boot(distDir: string | null = null, vaultRoot?: string, p2pAnswer
     root: () => vaultRoot || null,
   }
   const deps: UnitWebDeps = {
-    getEngine: () => ({ url: engine.url, token: 'ENGINE_TOKEN', remoteMark: 'REMOTE_MARK' }),
+    getEngine: () => ({ url: engine.url, token: 'ENGINE_TOKEN', remoteMark: 'REMOTE_MARK', signShoot: (id) => `signed:${id}` }),
     confirmPair: () => new Promise<boolean>((r) => { approveFn = r }),
     pairedDevices: { list: () => paired, add: async (d) => { paired.push(d) } },
     readPlugins: async () => [{ id: 'demo' }],
@@ -753,6 +753,25 @@ describe('unitWeb', () => {
       expect(b.engine.seen.at(-1)!.path).toBe('/agent/Sessions?limit=5&q=a%2Fb') // 判的与转的是同一串;query 原样
       const head = await raw(b.base, 'HEAD', '/engine/agent/sessions', h)
       expect(head.status).toBe(200)
+    } finally { b.close() }
+  })
+
+  it('开拍凭证:只给隧道和 P2P 来的开拍请求签,局域网不签;入站带来的不透传', async () => {
+    const b = await boot(null, undefined, undefined, { remoteAccess: { ...fakeGate({ enabled: true }).gate, gateEngine: () => ({ ok: true }) } })
+    try {
+      const HEADER = 'x-forsion-shoot-permit', shoot = '/engine/agent/video-tickets/vt_0123456789abcdef0123/shoot'
+      const lan = { Authorization: `Bearer ${await pairUp(b)}` }, tunnel = { 'x-unit-internal': b.handle.internalSecret }, p2p = { 'x-unit-p2p': b.handle.p2pSecret }
+      const permitOf = async (path: string, headers: Record<string, string>, method = 'POST') => {
+        const before = b.engine.seen.length
+        const r = await fetch(b.base + path, { method, headers: { [HEADER]: 'forged', ...headers }, ...(method === 'POST' ? { body: '{}' } : {}) })
+        expect([b.engine.seen.length - before, r.status], await r.text()).toEqual([1, 200])
+        return b.engine.seen.at(-1)!.headers[HEADER]
+      }
+      expect(await permitOf(shoot, tunnel)).toBe('signed:vt_0123456789abcdef0123')
+      expect(await permitOf(`${shoot}/?x=1`, p2p)).toBe('signed:vt_0123456789abcdef0123')
+      expect(await permitOf(shoot, lan)).toBeUndefined()
+      expect(await permitOf(shoot.replace('/shoot', '/quote'), tunnel)).toBeUndefined()
+      expect(await permitOf('/engine/agent/sessions', tunnel, 'GET')).toBeUndefined()
     } finally { b.close() }
   })
 

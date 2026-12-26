@@ -9,9 +9,11 @@
  *    不出现在 ps / 工具子进程环境里。
  * 引擎自己起的子进程默认各有各的 stdin 管道(没有 stdio:'inherit' 的服务端路径),拿不到这条。
  *
- * 消息:{"computerHistoryKey":"<64 位 hex>"} 下发钥匙;{"shutdown":true} 请求关停。认不出的行忽略。
+ * 消息:{"computerHistoryKey":"<64 位 hex>"} 下发电脑历史的钥匙;{"shootKey":"<64 位 hex>"} 下发开拍凭证的钥匙(contracts/shootPermit.ts);
+ * {"shutdown":true} 请求关停。认不出的行忽略。
  */
 import { setComputerHistoryKey } from '../services/computerHistoryCrypto.js';
+import { requireShootPermits, setShootKey } from '../services/shootPermit.js';
 
 export const HOST_STDIN_ENV = 'FORSION_HOST_STDIN';
 /** 单行上限:正常消息不到 200 字节;超了说明对端不是桌面主进程,整段丢掉。 */
@@ -27,6 +29,7 @@ export function handleHostMessage(line: string, onShutdown?: () => void): void {
   if ('computerHistoryKey' in m && !setComputerHistoryKey(m.computerHistoryKey)) {
     console.warn('[tangu] host channel: ignored a malformed computer history key');
   }
+  if ('shootKey' in m && !setShootKey(m.shootKey)) console.warn('[tangu] host channel: ignored a malformed shoot key');
   if (m.shutdown === true) onShutdown?.();
 }
 
@@ -34,6 +37,7 @@ export function handleHostMessage(line: string, onShutdown?: () => void): void {
 export function startHostChannel(input: Input = process.stdin as Input, env: NodeJS.ProcessEnv = process.env, onShutdown?: () => void): boolean {
   if (env[HOST_STDIN_ENV] !== '1') return false;
   delete env[HOST_STDIN_ENV];
+  requireShootPermits();
   let buf = '';
   input.setEncoding?.('utf8');
   input.on('data', (chunk: string | Buffer) => {

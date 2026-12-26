@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { markUserGesture } from '@lcl/engine/userGesture'
 import { holdNativeSheetUp } from '@lcl/engine/nativeSheet'
-import { PHONE, eventLevel, notifyApp, resetNotificationThrottle, useNotifications } from './notificationStore'
+import { PHONE, eventLevel, notifyApp, openOsNotice, resetNotificationThrottle, useNotifications, withdrawOsNotice } from './notificationStore'
 
 const reset = (): void => {
   useNotifications.getState().setBanner(false)
@@ -73,6 +73,28 @@ describe('notificationStore', () => {
       expect(id).not.toBeNull()
       expect(useNotifications.getState().items.map((n) => n.text)).toEqual(['restored'])
       expect(os).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('系统通知点了去哪(os):卡收了照样能点,只跑一次;settle 换字不重发、不出 ×N;收走后点了没反应', () => {
+    const notify = vi.fn(), closeNotice = vi.fn(), open = vi.fn()
+    vi.stubGlobal('window', { tangu: { notify, closeNotice } })
+    vi.stubGlobal('document', { hasFocus: () => false })
+    try {
+      const card = { event: 'agent.waiting', title: '整理访谈录音', dedupeKey: 'wait:s1', durationMs: 8000 }
+      const id = notifyApp({ ...card, text: '在等你批准', os: { id: 'wait:s1', open } })!
+      expect(notify).toHaveBeenCalledWith('整理访谈录音', '在等你批准', { event: 'agent.waiting', id: 'wait:s1' })
+      notifyApp({ ...card, text: '有 2 项在等你', settle: true })
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect(useNotifications.getState().items).toMatchObject([{ id, count: 1, text: '有 2 项在等你' }])
+      vi.advanceTimersByTime(8000)
+      expect(useNotifications.getState().items).toEqual([])
+      openOsNotice('wait:s1'); openOsNotice('wait:s1')
+      expect(open).toHaveBeenCalledTimes(1)
+      notifyApp({ ...card, text: '在等你批准', os: { id: 'wait:s1', open } })
+      withdrawOsNotice('wait:s1'); openOsNotice('wait:s1')
+      expect(closeNotice).toHaveBeenCalledWith('wait:s1')
+      expect(open).toHaveBeenCalledTimes(1)
     } finally { vi.unstubAllGlobals() }
   })
 

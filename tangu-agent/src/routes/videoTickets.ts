@@ -3,7 +3,7 @@
  *   GET  /agent/sessions/:id/video-tickets          → { tickets, models, canShoot, storyboard? }  分镜只给这台电脑上的界面
  *   POST /agent/video-tickets/:id/quote  { prompt?, params? } → { ticket, quote }  改动先存下再报价;不带改动 = 只重新报价
  *   POST /agent/video-tickets/:id/quote  { look: true }       → { ticket, quote | null }  只看价,单子不动
- *   POST /agent/video-tickets/:id/shoot  { rev, quote_id }    → { ticket, quote? }  唯一会花钱的一条
+ *   POST /agent/video-tickets/:id/shoot  { rev, quote_id, permit? } → { ticket, quote? }  唯一会花钱的一条;桌面拉起的引擎另要一张开拍凭证(services/shootPermit.ts)
  *   POST /agent/video-tickets/:id/cancel | dismiss | reopen   → { ticket }
  *   POST /agent/video-tickets/:id/derive { kind, last_frame? } → { ticket }
  *   GET  /agent/video-tickets/:id/frames/:slot、/clips/:index  → 图 / 视频字节
@@ -26,6 +26,7 @@ import { deps } from '../seams/runtime.js';
 import { VideoRefusedError } from '../seams/cloudBrain.js';
 import { LlmError } from '../core/types.js';
 import { parseRemoteOrigin, remoteRole } from '../services/remoteOrigin.js';
+import { refuseShoot } from '../services/shootPermit.js';
 import { decodeImage } from '../tools/builtin/imageEdit.js';
 import { rawConfigOwnedBy, storedConfigForAdmission, UNREADABLE } from '../services/pluginModes.js';
 import type { StoryboardChange } from '../contracts/storyboard.js';
@@ -124,8 +125,14 @@ router.post('/agent/video-tickets/:id/quote', authMiddleware, owner, ticketForPl
   return { ticket: ticketView(row), quote };
 }));
 router.post('/agent/video-tickets/:id/shoot', authMiddleware, owner, answer(async (req) => {
-  const { rev, quote_id: quoteId } = req.body || {};
+  const { rev, quote_id: quoteId, permit } = req.body || {};
   if (!Number.isInteger(rev) || !(quoteId === null || typeof quoteId === 'string')) throw new VideoTicketError(400, 'bad_request', 'rev and quote_id are required.');
+  const refusal = refuseShoot(req.headers, { id: req.params.id, rev, quoteId }, permit);
+  if (refusal) {
+    const now = await getTicket(me(req), req.params.id);
+    if (now && now.state !== 'draft') return { ticket: ticketView(now) }; // 同一个请求重发时单子可能已经在拍、已经拍完:交回它现在的样子,别说没拍
+    throw new VideoTicketError(403, refusal, refusal === 'app_outdated' ? 'Nothing was filmed: the Forsion app on the computer is too old to start videos. Update it there.' : 'Nothing was filmed: a video starts only when the user presses the button in Forsion.');
+  }
   const { row, quote } = await shootTicket(me(req), req.params.id, { rev, quoteId });
   return { ticket: ticketView(row), ...(quote ? { quote } : {}) };
 }));
