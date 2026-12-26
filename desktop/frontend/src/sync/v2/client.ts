@@ -14,6 +14,7 @@ import {
   type BindingScope, type BindingView, type Cadence, type CadenceSetting, type HeldAction, type HeldRef, type HumanAction, type HumanRecoveryArgs, type HumanRecoveryResult, type RecoveryEventView, type ResolveNameResult,
   type RemoteDirHolder, type VaultSyncApplyArgs, type VaultSyncGet, type VaultSyncPreview, type VaultSyncPreviewArgs, type VaultSyncResolveAllResult, type VaultSyncStatus,
   type CreateArgs, type CreateOk, type DownloadCheckOk, type DownloadOk, type LibrariesValue, type UnbindArgs, type UnbindOk,
+  type ShareTargetRequest, type ShareTargetResult,
 } from './types'
 
 /** 第 4 步失败时引擎另带的字段(逐个核类型,不对就丢):
@@ -112,6 +113,7 @@ export async function call<T>(channel: string, ...args: unknown[]): Promise<VsRe
 export const vaultSync = {
   get: (locale?: 'zh' | 'en') => call<VaultSyncGet>(CH.get, locale),
   status: () => call<VaultSyncStatus>(CH.status),
+  shareTarget: (args: ShareTargetRequest) => call<ShareTargetResult>(CH.shareTarget, args),
   resolveName: (root: string) => call<ResolveNameResult>(CH.resolveName, { root }),
   preview: (args: VaultSyncPreviewArgs) => call<VaultSyncPreview>(CH.preview, args),
   apply: (args: VaultSyncApplyArgs) => call<BindingView | { bindingId: string }>(CH.apply, args),

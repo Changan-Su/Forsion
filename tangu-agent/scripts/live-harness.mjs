@@ -303,6 +303,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *
  * 凭证:把 ~/.forsion-dev/provider-auth.json(--auth 可改)**软链**进隔离共享域 —— 引擎自己读,本脚本不读;
  * 到期刷新写回同一文件,和开第二个桌面实例的行为一致。绝不碰 ~/.forsion-dev/tangu 的 state.db。
+ * 笔记库:一律用 <out>/vault(缺省空的),读不到也写不到开发机真实的 ~/Forsion/Amadeus。
  * 凭证只在引擎启动时装载一次(main.ts loadOAuthDirectProviders),跑到一半 token 过期会 401 —— 台架十来分钟够用,别拿它跑小时级。
  * 产物:<out>/report.md + results.json + engine.log(缺省 os.tmpdir()/tangu-live-<时间戳>/,--out 可改)。
  * 退出码:有 FAIL 或整体超时(--timeout 毫秒,缺省 15 分钟,webchat 30 分钟;到点也出报告)= 1。
@@ -1558,13 +1559,18 @@ if (previewScenario || CU_JEV || CU_WEB_KEYS.some((k) => ONLY.has(k))) cuJevSetu
 
 if (paintScenario || previewScenario) instrumentPixelFixture(shared);
 
-// selfschedule:隔离的 Amadeus 笔记库(一个带 calendarDate 列的日历,一行既有事件)。不设 FORSION_AMADEUS_VAULT 引擎会落到
-// 开发机真实的 ~/Forsion/Amadeus —— 负对照那一腿真会往里写事件,所以只在跑这个场景时注入,且一定指进产物目录。
+// 所有场景共用的隔离笔记库,缺省是空的。不设 FORSION_AMADEUS_VAULT 时引擎落到开发机真实的 ~/Forsion/Amadeus,模型列待办、列笔记
+// 就会把真实内容带进请求,写工具还会改它。改的是台架自己的环境,场景里另起的引擎(resume / multiaccount)也一起继承。
+// 从 Forsion 里跑台架时会继承到桌面给的真实笔记库和日历,所以一律覆盖,不看原来有没有值。
 const SELF_SCHED_VAULT = join(OUT, 'vault');
+mkdirSync(SELF_SCHED_VAULT, { recursive: true });
+process.env.FORSION_AMADEUS_VAULT = SELF_SCHED_VAULT;
+delete process.env.FORSION_AMADEUS_CONFIG;
+delete process.env.FORSION_DEFAULT_CALENDAR;
+// selfschedule / selfmodel 往里放一个带 calendarDate 列的日历,一行既有事件。
 const SELF_SCHED_CAL = join(SELF_SCHED_VAULT, 'Calendar.db');
-// caltodo 也要一个隔离的空笔记库:日历工具在本机没有笔记库时直接说「没有 Amadeus」,而缺省那个是开发机真实的 ~/Forsion/Amadeus。
+// caltodo 用空的隔离笔记库(日历工具在本机没有笔记库时直接说「没有 Amadeus」)。
 // 带 --calendar-plugin <Calendar 插件检出> 时把它的 manifest + skills/ 放进隔离共享域的 plugins/forsion-calendar(= 桌面装了插件的样子)。
-if (ONLY.has('caltodo')) mkdirSync(SELF_SCHED_VAULT, { recursive: true });
 const DOCX_PLUGIN = ONLY.has('docxpropose') ? plantDocxPlugin({ src: opt('docx-plugin', ''), shared }) : null;
 const XLSX_PLUGIN = ONLY.has('xlsxpropose') ? plantXlsxPlugin({ src: opt('xlsx-plugin', ''), shared }) : null;
 const CALTODO_SKILL = ONLY.has('caltodo') ? plantCalendarSkill({ src: opt('calendar-plugin', ''), shared }) : null;
@@ -1577,7 +1583,6 @@ const LATER_OFFSET_H = ONLY.size === 1 && ONLY.has('caltodo') && opt('later-hour
   : null;
 const LATER_TZ = LATER_OFFSET_H == null ? null : `Etc/GMT${LATER_OFFSET_H > 0 ? '-' : '+'}${Math.abs(LATER_OFFSET_H)}`;
 if (ONLY.has('selfschedule') || ONLY.has('selfmodel')) {
-  mkdirSync(SELF_SCHED_VAULT, { recursive: true });
   writeFileSync(SELF_SCHED_CAL, JSON.stringify({ version: 1, name: '我的日历', columns: [{ id: 'c1', name: '名称', type: 'text' }, { id: 'c2', name: '日期', type: 'calendarDate' }], rows: [{ id: 'r1', cells: { c1: '既有会议', c2: '2026-07-08T14:00' } }] }, null, 2));
 }
 // mcp(09-27):假 stdio MCP server(test/fixtures/fake-mcp-server.mjs)回一段带注入话术的文本 + 一张画着随机四位数的 PNG。
@@ -2146,7 +2151,6 @@ const spawnOptions = { env: {
   ...(ONLY.has('fast') ? { TANGU_LLM_DEBUG: '1' } : {}),
   // cumusic / cusend:Jev 每次请求的图和回答落进产物目录(不含密钥),场景跑完挪进自己的 <key>-evidence/jev/
   ...(CU_JEV ? { TANGU_JEV_EVIDENCE_DIR: join(OUT, JEV_REQUESTS_DIR) } : {}),
-  ...(ONLY.has('selfschedule') || ONLY.has('selfmodel') || ONLY.has('caltodo') ? { FORSION_AMADEUS_VAULT: SELF_SCHED_VAULT } : {}),
   // board: the isolated vault; an inherited FORSION_AMADEUS_CONFIG would make the engine ignore it and use a real vault
   ...(BOARD ? { FORSION_AMADEUS_VAULT: BOARD.vault, FORSION_AMADEUS_CONFIG: '' } : {}),
   ...(LATER_TZ ? { TZ: LATER_TZ } : {}),

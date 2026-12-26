@@ -1485,6 +1485,8 @@ declare global {
       // 参与者
       sharedWithMe(): Promise<AmadeusSharedItem[]>
       leaveShare(id: string, vaultId?: string): Promise<void>
+      /** 桌面:重取链接的网址前缀,之后 inviteUrl / publishUrl / fileUrl 用新的。 */
+      linkBase?(): Promise<string>
       inviteUrl(token: string): string
       // 发布(公开只读链接)
       publishes(path?: string): Promise<{ shares: Array<{ token: string; mode: string; path: string; createdAt: string; vaultId?: string }>; quota: AmadeusCollabQuota; target?: { vaultId: string; path: string } }>

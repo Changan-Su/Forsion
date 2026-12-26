@@ -462,3 +462,15 @@ it.each(['same engine', 'restarted engine', 'unknown at tracking'] as const)('G4
     await call(ch.release, main, sealed.id)
   }
 })
+
+it('a share lookup that runs a sync round revokes a checked commit guard; a status-only lookup does not', async () => {
+  const { host, call, main, peer, event } = fixture()
+  const seal: OnlineLandingSeal = await call(ch.seal, main, own)
+  const guard = await host.commitGuard(event(main), { id: seal.id, ref: own, binding: currentBinding, round })
+  const share = host.wrap('vaultsync:shareTarget', async () => ({ ok: true }))
+  await share(event(peer), { root: currentBinding.root, path: 'Note.md' })
+  expect(guard?.()).toBe(true)
+  await share(event(peer), { root: currentBinding.root, path: 'Note.md', sync: true })
+  expect(guard?.()).toBe(false)
+  call(ch.release, main, seal.id)
+})
