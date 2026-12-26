@@ -29,6 +29,14 @@ registerMessages({
   'ics.errUnsupported': { zh: '当前端不支持订阅外部日历', en: 'This client cannot subscribe to external calendars' },
   'ics.errFetchFailed': { zh: '拉取失败', en: 'Fetch failed' },
   'ics.errNotCalendar': { zh: '返回的不是日历文件（地址可能已失效）', en: 'The response is not a calendar file (the address may no longer be valid)' },
+  'ics.importNotSaved': {
+    zh: '未能保存导入的日历「{name}」。关闭此窗口后，导入的日程可能会丢失。',
+    en: 'Couldn’t save the imported calendar “{name}”. You may lose the imported events when you close this window.',
+  },
+  'ics.refreshNotSaved': {
+    zh: '日历「{name}」本次刷新未保存。关闭此窗口后，更新可能会丢失。',
+    en: 'Couldn’t save the latest updates to the calendar “{name}”. You may lose them when you close this window.',
+  },
   'ics.untitledEvent': { zh: '（无标题）', en: '(untitled)' },
 })
 
@@ -75,6 +83,13 @@ export function displayName(sub: IcsSub): string {
   }
 }
 
+function notifyUnsaved(sub: IcsSub, key: 'ics.importNotSaved' | 'ics.refreshNotSaved'): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent('amadeus:toast', {
+    detail: { level: 'error', text: translate(key, { name: displayName(sub) }), dedupeKey: `${key}:${sub.id}` },
+  }))
+}
+
 /**
  * localStorage 里的一份 JSON,所有窗口共用。每次改动都在**刚读的盘**上重放再写回,不拿本窗口内存整份覆盖 ——
  * 日历可以开在独立窗口,内存里那份可能不知道别的窗口刚加了什么。
@@ -115,18 +130,19 @@ function sharedSlot<T extends object>(key: string, parse: (v: unknown) => { valu
     forget(id: string): void {
       pending = pending.filter((p) => p.id !== id)
     },
-    /** 落一次改动,返回该放进内存的那份。op 没改任何东西时要原样返回入参;连同没写进去的改动一起都没变化才不写盘。
+    /** 返回内存应采用的值和保存结果。op 没改任何东西时要原样返回入参;连同没写进去的改动一起都没变化才不写盘。
      *  supersedes:这次改动完全取代同一 id 之前没写进去的那些(整份换内容),免得写不进去时越攒越多。 */
-    commit(memory: T, op: Op, supersedes?: string): T {
+    commit(memory: T, op: Op, supersedes?: string): { value: T; saved: boolean } {
       if (supersedes !== undefined) pending = pending.filter((p) => p.id !== supersedes)
       const disk = read()
       const base = disk.ok ? disk.value : memory
       const next = op(disk.ok ? replay(base) : base)
-      if (next === base) return next
+      if (next === base) return { value: next, saved: disk.ok }
       const mayWrite = (disk.ok && disk.intact) || (disk.raw !== null && write(`${key}.unreadable`, disk.raw))
-      if (mayWrite && write(key, JSON.stringify(next))) pending = []
+      const saved = mayWrite && write(key, JSON.stringify(next))
+      if (saved) pending = []
       else pending.push({ op, id: supersedes })
-      return next
+      return { value: next, saved }
     },
   }
 }
@@ -171,10 +187,11 @@ interface IcsState {
   add(url: string): IcsSub
   rename(id: string, name: string): void
   remove(id: string): void
-  refresh(id: string): Promise<void>
+  /** 应用刷新结果后返回是否已保存。未应用新内容时不返回保存结果。 */
+  refresh(id: string): Promise<boolean | void>
   refreshAll(): Promise<void>
-  /** 本地 .ics 文件内容 → 直接当成一个订阅源(url 为空,不会被自动刷新)。 */
-  importText(name: string, text: string): IcsSub | null
+  /** 无效内容返回 null。有效导入在当前窗口可用，事件和订阅都已保存时 saved 才为 true。 */
+  importText(name: string, text: string): (IcsSub & { saved: boolean }) | null
   /** 把一份导入件的内容整份换掉,编号不变(名字 / 颜色 / 显隐都按编号记,跟着不变)。
    *  不是日历、编号不在、或它有订阅地址 → false,什么都不动。 */
   replaceText(id: string, text: string): boolean
@@ -195,20 +212,20 @@ export const useIcsCalendars = create<IcsState>((set, get) => ({
   add(url) {
     const u = url.trim()
     const sub: IcsSub = { id: newId(), name: u, url: u } // 名字先占位;首拉拿到 X-WR-CALNAME 会替换
-    set({ subs: subsSlot.commit(get().subs, addSub(sub)) })
+    set({ subs: subsSlot.commit(get().subs, addSub(sub)).value })
     void get().refresh(sub.id)
     return sub
   },
 
   rename(id, name) {
     const next = name.trim()
-    set({ subs: subsSlot.commit(get().subs, patchSub(id, (s) => (next && next !== s.name ? { ...s, name: next } : s))) })
+    set({ subs: subsSlot.commit(get().subs, patchSub(id, (s) => (next && next !== s.name ? { ...s, name: next } : s))).value })
   },
 
   remove(id) {
     const { [id]: _r, ...errors } = get().errors
-    const subs = subsSlot.commit(get().subs, dropSub(id))
-    const events = eventsSlot.commit(get().events, dropEvents(id), id)
+    const subs = subsSlot.commit(get().subs, dropSub(id)).value
+    const events = eventsSlot.commit(get().events, dropEvents(id), id).value
     set({ subs, events, errors })
   },
 
@@ -232,10 +249,15 @@ export const useIcsCalendars = create<IcsState>((set, get) => ({
     if (!looksLikeIcs(res.text)) return fail(translate('ics.errNotCalendar'))
     // 名字还是占位的地址 → 用日历自己报的 X-WR-CALNAME(用户手动改过就不动)
     const calName = icsCalendarName(res.text)
-    const subs = subsSlot.commit(get().subs, patchSub(id, (x) => (calName && x.name === x.url ? { ...x, name: calName } : x)))
-    if (!subs.some((x) => x.id === id)) return settle({ subs }) // 拉取期间被删了(可能是别的窗口删的):别把事件写回去
+    const { value: subs, saved: subsSaved } = subsSlot.commit(get().subs, patchSub(id, (x) => (calName && x.name === x.url ? { ...x, name: calName } : x)))
+    const current = subs.find((x) => x.id === id)
+    if (!current) return settle({ subs }) // 拉取期间被删了(可能是别的窗口删的):别把事件写回去
     const { [id]: _drop, ...errors } = get().errors
-    settle({ errors, subs, events: eventsSlot.commit(get().events, putEvents(id, parseIcs(res.text)), id) })
+    const { value: events, saved: eventsSaved } = eventsSlot.commit(get().events, putEvents(id, parseIcs(res.text)), id)
+    settle({ errors, subs, events })
+    const saved = subsSaved && eventsSaved
+    if (!saved) notifyUnsaved(current, 'ics.refreshNotSaved')
+    return saved
   },
 
   async refreshAll() {
@@ -252,17 +274,19 @@ export const useIcsCalendars = create<IcsState>((set, get) => ({
     // 留空则由 displayName() 每次按当前语言给回退名(url 也为空,不会被当成占位地址)。
     const sub: IcsSub = { id: newId(), name: name.trim(), url: '' }
     // 先写事件再写订阅:事件写得进去时,别的窗口看到这条订阅就读得到它的事件
-    const events = eventsSlot.commit(get().events, putEvents(sub.id, parseIcs(text)), sub.id)
-    const subs = subsSlot.commit(get().subs, addSub(sub))
+    const { value: events, saved: eventsSaved } = eventsSlot.commit(get().events, putEvents(sub.id, parseIcs(text)), sub.id)
+    const { value: subs, saved: subsSaved } = subsSlot.commit(get().subs, addSub(sub))
     set({ subs, events })
-    return sub
+    const saved = eventsSaved && subsSaved
+    if (!saved) notifyUnsaved(sub, 'ics.importNotSaved')
+    return { ...sub, saved }
   },
 
   replaceText(id, text) {
     if (!looksLikeIcs(text)) return false
     const sub = syncIcsSubs().find((s) => s.id === id) // 别的窗口可能刚删了它
     if (!sub || sub.url) return false
-    set({ events: eventsSlot.commit(get().events, putEvents(id, parseIcs(text)), id) })
+    set({ events: eventsSlot.commit(get().events, putEvents(id, parseIcs(text)), id).value })
     return true
   },
 }))

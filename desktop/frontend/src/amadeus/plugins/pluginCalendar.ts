@@ -214,9 +214,9 @@ export function createCalendarApi(scope: DataScope): CalendarApi {
       refresh: async (id) => {
         const sub = scope.alive() ? syncIcsSubs().find((x) => x.id === id) : undefined
         if (!sub?.url) return false // 导入的快照没有地址,刷不了
-        await useIcsCalendars.getState().refresh(sub.id)
+        const saved = await useIcsCalendars.getState().refresh(sub.id)
         const { subs, errors } = useIcsCalendars.getState()
-        return scope.alive() && !errors[sub.id] && subs.some((x) => x.id === sub.id) // 拉取期间被删 = 没成
+        return saved !== false && scope.alive() && !errors[sub.id] && subs.some((x) => x.id === sub.id) // 拉取期间被删 = 没成
       },
     },
   }

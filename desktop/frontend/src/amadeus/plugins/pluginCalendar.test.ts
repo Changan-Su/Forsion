@@ -341,6 +341,18 @@ describe('ctx.calendar.ics:订阅管理的信任边界', () => {
     expect(useIcsCalendars.getState().subs.some((x) => x.id === bad)).toBe(false)
   })
 
+  it('写入失败时有效导入仍有可用的编号，刷新返回 false，恢复写入后刷新成功', async () => {
+    const api = createCalendarApi(fakeScope())
+    const remote = api.ics.add('https://calendar.example/feed')!
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: ICS_TEXT }) }
+    const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+    const imported = api.ics.importText('Work', ICS_TEXT)!
+    const saved = await api.ics.refresh(remote).finally(() => blocked.mockRestore())
+    await expect(api.ics.refresh(remote)).resolves.toBe(true)
+    expect(saved).toBe(false)
+    expect(useIcsCalendars.getState().events[imported]).toHaveLength(1)
+  })
+
   it('replaceText:连换五次,编号 / 名字 / 颜色 / 显隐都不变,自动色不多留记录;只认导入件、≤ 8MB、得像日历', async () => {
     human = table('我的日历', [{ id: 'date', name: '日期', type: 'calendarDate' }]) // 默认日历答了才会给来源定色
     const api = createCalendarApi(fakeScope())
