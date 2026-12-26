@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getView, useNav, useWorkspace } from '@lcl/engine'
 import { installEngine } from '../../bootstrapEngine'
 import { registerTanguViews } from '../../features/tangu'
+import { observeStartupUi } from '../../../../electron/startupTimingPreload'
 import { LocaleProvider } from '../../i18n'
 import type { VoicePreview } from '../../services/voiceInputStream'
 import { useApp } from '../../stores/appStore'
@@ -48,7 +49,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId' | 'onSend'>> = {}) {
+async function render(props: Partial<Pick<ComponentProps<typeof Composer2>, 'seedText' | 'sentHistory' | 'sessionId' | 'onSend' | 'disabled'>> = {}) {
   await act(async () => root.render(createElement(LocaleProvider, null, createElement(Composer2, {
     sessionId: null,
     disabled: false,
@@ -154,6 +155,78 @@ describe('background agent commands', () => {
     await act(async () => useNav.getState().back(target.id))
     expect(useApp.getState().detailWsKey).toBe('Notes')
   })
+})
+
+it.each(['splash', 'disabled', 'onboarding', 'modal', 'focus trap'])('reports typing only after an editable composer is accessible (%s)', async scenario => {
+  const splashShown = scenario === 'splash'
+  const mark = vi.fn()
+  const blocked = vi.fn()
+  const observed = new Set<Element>()
+  const observe = vi.fn((el: Element) => { observed.add(el) })
+  let report!: (entries: Partial<IntersectionObserverEntry>[]) => void
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: typeof report) { report = callback }
+    observe = observe
+    unobserve(el: Element) { observed.delete(el) }
+    disconnect() { observed.clear() }
+  })
+  vi.stubGlobal('tangu', { mainPanelReady: vi.fn() })
+  host.id = 'root'
+  document.documentElement.dataset.window = 'main'
+  const splash = document.createElement('div')
+  splash.id = 'tangu-splash'
+  if (splashShown) document.body.prepend(splash)
+  const hit = vi.spyOn(document, 'elementFromPoint')
+  try {
+    const field = await render({ disabled: scenario === 'disabled' })
+    const shell = host.firstElementChild as HTMLElement
+    shell.classList.add('shell-host')
+    const backdrop = document.createElement('div')
+    if (scenario === 'onboarding') shell.style.visibility = 'hidden'
+    if (scenario === 'modal' || scenario === 'focus trap') {
+      backdrop.className = 'u-backdrop'
+      const dialog = backdrop.appendChild(document.createElement('div'))
+      dialog.setAttribute('aria-modal', 'true')
+      host.appendChild(backdrop)
+      if (scenario === 'focus trap') dialog.appendChild(document.createElement('button')).focus()
+    }
+    hit.mockImplementation(() => scenario === 'modal' && backdrop.isConnected ? backdrop : field)
+    Object.defineProperty(field, 'checkVisibility', { value: () => shell.style.visibility !== 'hidden' })
+    const entry = { target: field, isIntersecting: true, intersectionRect: new DOMRect(4, 8, 80, 24) }
+    observeStartupUi(mark, blocked)
+    if (splashShown) {
+      expect(mark).not.toHaveBeenCalled()
+      splash.remove()
+      await vi.waitFor(() => expect(mark).toHaveBeenCalledWith('clickable'))
+    } else if (scenario === 'disabled') {
+      expect(observed.size).toBe(0)
+      await render({ disabled: false })
+    }
+    expect(observed.has(field)).toBe(true)
+    report([{ target: field, isIntersecting: false }])
+    expect(mark.mock.calls).toEqual([['clickable']])
+    field.readOnly = true
+    report([entry])
+    expect(mark).toHaveBeenCalledTimes(1)
+    field.readOnly = false
+    if (scenario === 'onboarding' || backdrop.isConnected) {
+      report([entry])
+      expect(mark.mock.calls).toEqual([['clickable']])
+      expect(blocked.mock.calls).toEqual([[true]])
+      shell.style.removeProperty('visibility')
+      backdrop.remove()
+      await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(2))
+      expect(blocked.mock.calls).toEqual([[true], [false]])
+    }
+    report([entry])
+    expect(hit).toHaveBeenLastCalledWith(44, 20)
+    expect(mark.mock.calls).toEqual([['clickable'], ['inputReady']])
+    expect(observed.size).toBe(0)
+  } finally {
+    hit.mockRestore()
+    splash.remove()
+    delete document.documentElement.dataset.window
+  }
 })
 
 it('measures committed textarea input once and clears the inline height for an empty draft', async () => {

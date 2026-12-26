@@ -20,6 +20,7 @@ import { installAmbientPalette } from './ambientPalette'
 import { installPluginCapture } from './pluginCapture'
 import { unitConfigFace } from './unitConfigFace'
 import { registerStartupAppearance } from './startupAppearance'
+import { createStartupTiming } from './startupTiming'
 import { MCP_NAME_RESERVED, newReservedMcpNames } from '../shared/mcpNames'
 import { createConnectorCatalog } from './connectorCatalog'
 import { buildUnitScopeGuard, openUnitHostRegularFile, withVerifiedUnitPath } from './unitHostScope'
@@ -1525,6 +1526,8 @@ async function migrateCloudTokenToAuthJson(): Promise<void> {
 
 const backend = new BackendManager()
 let mainWindow: BrowserWindow | null = null
+const startupTiming = createStartupTiming(samples => writePrivateJson(join(app.getPath('userData'), 'startup-timing.json'), samples))
+startupTiming.watchEngine(PRODUCT.agentBackend && !SANDBOX ? backend : null)
 // 插件桌面小窗(2026-11-26,electron/pluginDesktopWindows.ts):第一次用时才建(userData 路径要等启动时改完)
 let pluginDesktop: PluginDesktopWindows | null = null
 function desktopWindows(): PluginDesktopWindows {
@@ -2302,6 +2305,7 @@ function ensureBackend(reason: EngineStopReason, opts?: { defer?: boolean }): Pr
     // 「允许其他设备连接本机」开着时引擎必须常驻:本机 UI 切去别的 Unit(mode≠managed)
     // 也不能停 —— 停了 = 别的设备那头断服(设备通道与局域网面的转发目标就是这个引擎)。
     if (stored.mode !== 'managed' && !stored.unitHostEnabled) {
+      startupTiming.noEngine()
       telemetryStartup.noEngine()
       return
     }
@@ -2324,6 +2328,7 @@ function ensureBackend(reason: EngineStopReason, opts?: { defer?: boolean }): Pr
       defaultWorkspaceDir,
     }, reason)
   }).catch((e) => {
+    startupTiming.noEngine()
     console.error('[tangu-desktop] ensureBackend failed:', e)
   })
   deferredEngineRestart.track(ensureChain) // 这次进行中:期间来的「改设置重启」先等它,已被带上的不再排第二次
@@ -2626,6 +2631,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     show: false,
     webPreferences: satelliteWebPreferences(),
   })
+  startupTiming.watchWindow(mainWindow, () => mainWindow, isTrustedSender)
   watchTabTitleBar(mainWindow)
   attachViewNavigation(mainWindow)
   sinkForHarness(mainWindow)

@@ -800,6 +800,11 @@ export const Composer2: React.FC<{
     })
   }, draftKey)
   const voiceActive = voice.recording || voice.busy
+  useEffect(() => {
+    if (!disabled && !voiceActive && window.tangu?.mainPanelReady && document.documentElement.dataset.window === 'main') {
+      taRef.current?.dispatchEvent(new Event('forsion:composer-ready', { bubbles: true }))
+    }
+  }, [disabled, voiceActive])
   // 麦克风 → 录音条:从麦克风那颗圆钮拉开,录完倒放缩回(11-16 Chat Box 水滴方案 3.3)
   const voiceFlow = useVoiceBarFlow(voiceActive, cardRef)
   const pendingVoice = voice.preview?.pending || ''
