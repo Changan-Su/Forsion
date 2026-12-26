@@ -13,6 +13,7 @@
 - **Whiteboard gestures** — In pen mode, two fingers can now zoom the board as well as move it, and the board stays under your fingers. Ink lands where you touch on a board that slid into place.
 - **Android page transition** — Moving between the session list and a chat is now animated by Android itself, so it stays smoother while the page is busy, and swiping back from the screen edge follows your finger (Android 14 and later). Swiping back from the middle of the page works as before. Needs the new Android package.
 - **Table cards in chat** — Ask Tangu about a table and that table appears next to the answer, showing its current data. Switch between the conditions of this question and the views the table already has. For a chart, a calendar or a board, just say so, for example “chart what I spent each day”. Open table opens what the card is showing. On a computer, Save to dashboard, Add to cards and Put on Home keep it around.
+- **Share and publish on desktop** — Notes and databases can now be shared, published and unpublished on your computer, both in cloud vaults opened online and in local vaults with full sync. For a fully synced vault, Forsion syncs first and creates the link only when the cloud copy is the one you are looking at. If you cannot share yet, it says why and what to do next.
 
 ## 2.15.15 (2026-12-25)
 
