@@ -255,7 +255,10 @@ describe('ctx.noteTasks.subscribe', () => {
 
 describe('ctx.noteTasks.update', () => {
   const mark = (over: Partial<MdMark> = {}): MdMark => ({ path: 'n.md', title: 'n', heading: '', text: '交周报', isTask: true, checked: false, due: '2026-10-20', line: 3, raw: '- [ ] 交周报 @2026-10-20', occ: 0, ...over })
-  beforeEach(() => { useMdMarkStore.setState({ marks: [mark(), mark({ line: 5, isTask: false, raw: '交周报 @2026-10-20' })], overlay: {}, ready: true }) })
+  beforeEach(() => {
+    usePageStore.setState({ vaultRoot: 'Notes' })
+    useMdMarkStore.setState({ marks: [mark(), mark({ line: 5, isTask: false, raw: '交周报 @2026-10-20' })], overlay: {}, ready: true })
+  })
 
   it('只认得到的 id、真任务才能勾、日期必须是真实存在的日子', () => {
     const api = createNoteTasksApi(scope)
@@ -287,9 +290,8 @@ describe('ctx.noteTasks.update', () => {
   it('防抖期间换了库:排着的改动丢掉,不写到新库同位置的另一条上', async () => {
     vi.useFakeTimers()
     try {
-      usePageStore.setState({ vaultRoot: '/A' })
       expect(createNoteTasksApi(scope).update('n.md:3', { checked: true })).toBe(true)
-      usePageStore.setState({ vaultRoot: '/B' })
+      usePageStore.setState({ vaultRoot: 'Work' })
       await vi.advanceTimersByTimeAsync(500)
       expect(patchMarkIpc).not.toHaveBeenCalled()
       expect(useMdMarkStore.getState().overlay['n.md:3']).toBeUndefined()

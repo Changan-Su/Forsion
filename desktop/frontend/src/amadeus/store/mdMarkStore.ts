@@ -32,31 +32,68 @@ registerMessages({
 interface MarkPatch { due?: string; checked?: boolean }
 
 interface State {
+  vaultRoot: string | null
   marks: MdMark[]
   ready: boolean
   /** 乐观覆盖,key = `路径:行号`。拖动与勾选立刻上屏,不等磁盘往返(拖动是每帧调用的)。 */
   overlay: Record<string, MarkPatch>
   load(saved?: NoteMarkQuery): Promise<void>
   /** 改一条标记行:先覆盖上屏,防抖 400ms 后按内容回写那一行 markdown。 */
-  patch(m: MdMark, p: MarkPatch): void
+  patch(m: MdMark, p: MarkPatch): boolean
 }
 
 /** 覆盖表的键。行号在两次 load 之间稳定,而 `raw` 会随回写变(`- [ ]`→`- [x]`),所以不能用 raw。 */
 const markKey = (m: Pick<MdMark, 'path' | 'line'>): string => `${m.path}:${m.line}`
 
-const timers = new Map<string, number>()
-let inflight = 0
-let loadedVault: string | null = null
-/** 最近一次落定(成功或失败)的 load 拉的是哪个库 —— 插件订阅的 ready 看它(watchMdMarks)。
- *  不复用 loadedVault:那个还管着换库时清乐观覆盖,失败分支里动它会把上一个库的覆盖套到新库上。 */
-let settledVault: string | null | undefined
+// 每次换库都新建一份，即使切回同一目录也不能复用上一次的请求。
+function newReads() {
+  return {
+    issued: 0,
+    full: 0,
+    notes: new Map<string, number>(),
+    flushing: null as Set<string> | null,
+  }
+}
+let reads = newReads()
 
-// 等 v3 落盘时尚未读索引，接下来的查询会包含刚保存的 v4 笔记。
-// 已发出的整库查询可能返回旧快照，须重新读取。只有完整快照能合入单篇结果。
-interface FullRead { vault: string | null; phase: 'flushing' | 'reading' | 'ready' }
-let fullRead: FullRead | null = null
-const noteReads = new Map<string, symbol>()
+interface PendingPatch {
+  mark: MdMark
+  patch: MarkPatch
+  timer?: number
+}
+const pending = new Map<string, PendingPatch>()
+const originals = new WeakMap<MdMark, MdMark>()
+
+/** 行号只在同一份投影里有效。整篇重排时，覆盖和待写操作必须一起跟随唯一的任务。 */
+function publish(marks: MdMark[]): void {
+  const previous = useMdMarkStore.getState().marks
+  const overlay: State['overlay'] = {}
+  const edits = [...pending.values()]
+  pending.clear()
+  const dropped: MdMark[] = []
+  for (const edit of edits) {
+    const mark = edit.mark
+    if (!marks.includes(mark)) {
+      const next = resolveMark(marks, mark)
+      if (!next || next.isTask !== mark.isTask || resolveMark(previous, mark) !== mark) {
+        clearTimeout(edit.timer)
+        if (edit.timer !== undefined) dropped.push(mark)
+        continue
+      }
+      edit.mark = next
+    }
+    const key = markKey(edit.mark)
+    pending.set(key, edit)
+    overlay[key] = edit.patch
+  }
+  useMdMarkStore.setState({ marks, ready: true, overlay })
+  for (const mark of dropped) {
+    notifyApp({ event: 'system.generic', level: 'warning', text: translate('mdmark.patchFailed', { name: mark.text }) })
+  }
+}
+
 export const useMdMarkStore = create<State>((set, get) => ({
+  vaultRoot: usePageStore.getState().vaultRoot,
   marks: [],
   ready: false,
   overlay: {},
@@ -64,121 +101,119 @@ export const useMdMarkStore = create<State>((set, get) => ({
     const vault = usePageStore.getState().vaultRoot
     if (saved && saved.vaultRoot !== vault) return
     if (!amadeus?.listMarks) {
-      if (saved) return
-      fullRead = null
-      noteReads.clear()
-      set({ marks: [], ready: true }) // 宿主没有这条接缝(web/mobile 壳)→ 静默降级成「只有多维表待办」
+      if (!saved) set({ marks: [], ready: true })
       return
     }
-    if (saved && fullRead?.vault === vault && fullRead.phase === 'flushing') return
-    if (saved && fullRead?.vault === vault && fullRead.phase === 'ready') {
+    if (!vault) return
+    const batch = reads
+    if (saved && batch.flushing) {
+      batch.flushing.add(saved.path)
+      return
+    }
+    if (saved && get().ready) {
       const { path } = saved
-      const token = Symbol()
-      noteReads.set(path, token)
-      try {
-        const result = await amadeus.listMarks(saved)
-        if (noteReads.get(path) !== token || usePageStore.getState().vaultRoot !== vault) return
-        // 旧宿主会忽略参数，返回全库标记。
-        const next = result.filter(m => m.path === path)
-        const current = get().marks
-        if (!next.length && !current.some(m => m.path === path)) return
-        const marks = current.filter(m => m.path !== path).concat(next)
-        set({ marks: marks.sort((a, b) => a.path.localeCompare(b.path)) })
-      } catch {
-        // 未读到该篇的索引时保留已知标记，等下一次刷新。
-      } finally {
-        if (noteReads.get(path) === token) noteReads.delete(path)
-      }
+      const id = ++batch.issued
+      let result: MdMark[]
+      try { result = await amadeus.listMarks(saved) }
+      catch { return } // 未确认该篇内容，保留已知标记，下一次保存或整库刷新时重试。
+      if (!Array.isArray(result) || batch !== reads || id <= batch.full || id <= (batch.notes.get(path) ?? 0)) return
+      // 即使两次都是空，也不能让迟到的整库快照复活已删的标记。
+      batch.notes.set(path, id)
+      const next = result.filter(m => m.path === path) // 旧宿主可能返回全库
+      const current = get().marks
+      if (!next.length && !current.some(m => m.path === path)) return
+      publish(current.filter(m => m.path !== path).concat(next).sort((a, b) => a.path.localeCompare(b.path)))
       return
     }
-    const request: FullRead = { vault, phase: 'flushing' }
-    fullRead = request
-    try {
-      // v4 写入回执已等过索引更新，当前面板此时可能在编辑另一篇。
-      if (!saved) await usePageStore.getState().flushSave().catch(() => {})
-      if (fullRead !== request) return
-      request.phase = 'reading'
-      noteReads.clear()
-      const marks = await amadeus.listMarks()
-      // 迟到的结果不许污染新库(换 vault 后旧请求可能才回来)。
-      if (fullRead === request && usePageStore.getState().vaultRoot === vault) {
-        // 换了库:上一个库排着的乐观覆盖与回写一并作废(key 是「路径:行号」,会套到新库同位置的另一条上)
-        if (vault !== loadedVault) { for (const t of timers.values()) clearTimeout(t); timers.clear(); set({ overlay: {} }) }
-        loadedVault = vault
-        settledVault = vault
-        request.phase = 'ready'
-        set({ marks, ready: true })
-      }
-    } catch {
-      if (fullRead !== request) return
-      fullRead = null
-      if (!saved) { settledVault = vault; set({ marks: [], ready: true }) }
+
+    // 等 v3 落盘时先记下收到的路径。接下来的全库读取失败时，仍能逐篇刷新。
+    const queued = new Set<string>(batch.flushing)
+    if (!saved) {
+      batch.flushing = queued
+      await usePageStore.getState().flushSave().catch(() => {})
+      if (batch !== reads || batch.flushing !== queued) return
+      batch.flushing = null
     }
+    const id = ++batch.issued
+    let marks: MdMark[] | undefined
+    try { marks = await amadeus.listMarks() }
+    catch { /* 查询失败时保留同库快照。 */ }
+    if (batch !== reads || id <= batch.full) return
+    if (!Array.isArray(marks)) {
+      // 尚无快照时，第一条通知就会重读全库。
+      const retry = get().ready ? [...queued] : [...queued].slice(0, 1)
+      await Promise.all(retry.map(path => get().load({ vaultRoot: vault, path })))
+      return
+    }
+    // 只淘汰已被成功快照覆盖的单篇读取。保留快照发出之后才保存的笔记，包括空结果。
+    batch.full = id
+    for (const [path, version] of batch.notes) if (version <= id) batch.notes.delete(path)
+    if (batch.notes.size) {
+      const newer = get().marks.filter(m => batch.notes.has(m.path))
+      marks = marks.filter(m => !batch.notes.has(m.path)).concat(newer).sort((a, b) => a.path.localeCompare(b.path))
+    }
+    publish(marks)
   },
 
   patch(m, p) {
-    const key = markKey(m)
-    set((s) => ({ overlay: { ...s.overlay, [key]: { ...s.overlay[key], ...p } } }))
-    const prev = timers.get(key)
-    if (prev) clearTimeout(prev)
-    const vault = usePageStore.getState().vaultRoot
-    // 防抖:日历拖动每帧都会调进来,不能每帧写一次盘。
-    timers.set(key, window.setTimeout(() => { timers.delete(key); void flush(key, m, vault) }, 400))
+    const mark = originals.get(m) ?? m
+    const st = get()
+    if (!st.ready || !st.vaultRoot || st.vaultRoot !== usePageStore.getState().vaultRoot) return false
+    const key = markKey(mark)
+    const prev = pending.get(key)
+    if (prev?.mark !== mark && !st.marks.includes(mark)) return false
+    clearTimeout(prev?.timer)
+    const edit: PendingPatch = { mark, patch: { ...st.overlay[key], ...p } }
+    edit.timer = window.setTimeout(() => { void flush(edit) }, 400)
+    pending.set(key, edit)
+    set({ overlay: { ...st.overlay, [key]: edit.patch } })
+    return true
   },
 }))
 
-/** 把覆盖表里那条改动真正写回 markdown。失败**只报不猜** —— 退回「去笔记里改」。 */
-async function flush(key: string, fallback: MdMark, vault: string | null): Promise<void> {
-  const st = useMdMarkStore.getState()
-  const o = st.overlay[key]
-  if (!o || !amadeus?.patchMark) return
-  // 改动是在别的库里排的队:key 只是「路径:行号」,换库后同一个 key 指向另一条任务 —— 丢掉,别写过去。
-  if (usePageStore.getState().vaultRoot !== vault) {
-    useMdMarkStore.setState((s) => { const rest = { ...s.overlay }; delete rest[key]; return { overlay: rest } })
-    return
-  }
-  // 用**最近一次 load 的**那一行原文当基准:它才是磁盘上此刻的样子。
-  const cur = st.marks.find((x) => markKey(x) === key) ?? fallback
-  // 排队期间笔记重排过(插 / 删 / 换了行):这个「路径:行号」上已经是别的任务了 → 丢掉这笔,别写到别人头上。
-  if (resolveMark([cur], fallback) !== cur) {
-    useMdMarkStore.setState((s) => { const rest = { ...s.overlay }; delete rest[key]; return { overlay: rest } })
-    notifyApp({ event: 'system.generic', level: 'warning', text: translate('mdmark.patchFailed', { name: fallback.text }) })
-    return
-  }
+usePageStore.subscribe((next, prev) => {
+  if (next.vaultRoot === prev.vaultRoot && next.onlineVault?.account === prev.onlineVault?.account) return
+  reads = newReads()
+  for (const edit of pending.values()) clearTimeout(edit.timer)
+  pending.clear()
+  useMdMarkStore.setState({ vaultRoot: next.vaultRoot, marks: [], overlay: {}, ready: false })
+})
+
+async function flush(edit: PendingPatch): Promise<void> {
+  const current = () => pending.get(markKey(edit.mark)) === edit
+  if (!current() || !amadeus?.patchMark) return
+  const batch = reads
+  // 等待期间可能换库、重排或收到下一次拖动。只允许仍归这条任务的操作写回。
+  await usePageStore.getState().flushSave().catch(() => {})
+  if (!current()) return
+  edit.timer = undefined // 已提交的操作由写入结果决定是否提示，后续重读只负责收起覆盖。
+  const { mark: cur, patch: o } = edit
   let next = cur.raw
   if (o.checked !== undefined) next = withChecked(next, o.checked) ?? next
   if (o.due !== undefined) next = withDue(next, o.due) ?? next
   if (next !== cur.raw) {
-    inflight++
-    try {
-      // 先把编辑中的内容落盘:不然我们读到的是旧文本,回写完还会被那发防抖保存整份盖掉。
-      await usePageStore.getState().flushSave().catch(() => {})
-      const ok = await amadeus.patchMark(cur.path, cur.raw, cur.occ, next).catch(() => false)
-      if (!ok) {
-        notifyApp({
-          event: 'system.generic', level: 'warning',
-          text: translate('mdmark.patchFailed', { name: cur.text }),
-          action: {
-            label: translate('mdmark.openNote'),
-            // 动态 import:store 层不静态依赖导航层,免得绕出模块环。
-            run: () => { void import('../../amadeusNav').then((n) => n.openNoteAtHeading(cur.path, cur.heading)) },
-          },
-        })
-      }
-    } finally {
-      inflight--
+    const ok = await amadeus.patchMark(cur.path, cur.raw, cur.occ, next).catch(() => false)
+    if (batch !== reads) return
+    if (!ok) {
+      notifyApp({
+        event: 'system.generic', level: 'warning',
+        text: translate('mdmark.patchFailed', { name: cur.text }),
+        action: {
+          label: translate('mdmark.openNote'),
+          run: () => { void import('../../amadeusNav').then((n) => n.openNoteAtHeading(cur.path, cur.heading)) },
+        },
+      })
     }
   }
   await useMdMarkStore.getState().load()
-  // ⚠️ 只有「这条没有待发防抖、且没有别的回写在飞」才收覆盖:否则第二笔拖动会被第一笔的
-  // load 清掉覆盖 → 事件闪回原位一帧。
-  if (!timers.has(key) && inflight === 0) {
-    useMdMarkStore.setState((s) => {
-      const rest = { ...s.overlay }
-      delete rest[key]
-      return { overlay: rest }
-    })
-  }
+  if (!current()) return
+  const key = markKey(edit.mark)
+  pending.delete(key)
+  useMdMarkStore.setState((s) => {
+    const rest = { ...s.overlay }
+    delete rest[key]
+    return { overlay: rest }
+  })
 }
 
 /** 订阅全库标记(**已叠加乐观覆盖**);挂载 / 换库 / 换页时自动刷新。 */
@@ -199,7 +234,10 @@ function withOverlay(marks: MdMark[], overlay: Record<string, MarkPatch>): MdMar
   if (!Object.keys(overlay).length) return marks
   return marks.map((m) => {
     const o = overlay[markKey(m)]
-    return o ? { ...m, due: o.due ?? m.due, checked: o.checked ?? m.checked } : m
+    if (!o) return m
+    const shown = { ...m, due: o.due ?? m.due, checked: o.checked ?? m.checked }
+    originals.set(shown, m)
+    return shown
   })
 }
 
@@ -214,7 +252,7 @@ export function watchMdMarks(cb: (marks: MdMark[], ready: boolean) => void): () 
     const root = usePageStore.getState().vaultRoot
     // ready 同 ctx.databases:拉过**当前这个库**才算。库还没恢复(null)/ 刚换库还没重拉时的空列表 ≠ 笔记里没有任务。
     // 宿主没有这条接缝(web/mobile)照旧:拉一次就 ready + 空。
-    const ready = amadeus?.listMarks ? !!root && settledVault === root : st.ready
+    const ready = amadeus?.listMarks ? !!root && st.vaultRoot === root && st.ready : st.ready
     if (last && st.marks === last.st.marks && st.overlay === last.st.overlay && ready === last.ready) return
     last = { st, ready }
     cb(withOverlay(st.marks, st.overlay), ready)
@@ -239,8 +277,7 @@ export { markKey }
 /** 就地改一条标记(待办勾选 / 日历改期)。宿主没有回写接缝(web/mobile)时返回 false,调用方退回跳转。 */
 export function patchMark(m: MdMark, p: { due?: string; checked?: boolean }): boolean {
   if (!amadeus?.patchMark) return false
-  useMdMarkStore.getState().patch(m, p)
-  return true
+  return useMdMarkStore.getState().patch(m, p)
 }
 
 export const useMdMarksReady = (): boolean => useMdMarkStore((s) => s.ready)
@@ -251,6 +288,7 @@ export const effectiveDue = (m: MdMark): string => useMdMarkStore.getState().ove
 // ⚠️ 别再弄丢这一行:只靠 hook 的 vaultRoot/activePage 依赖,改的是**别的**笔记时投影不会更新,
 // 删掉/改名后的旧待办还会一直挂在列表里跳向失效路径(2026-08-31 更名时漏带,Codex 评审揪出)。
 amadeus?.onStructureChange?.(() => { void useMdMarkStore.getState().load() })
+amadeus?.onPeerNoteSaved?.((note) => { void useMdMarkStore.getState().load(note) })
 
 const MD_CAL_PATH = 'mdnote://vault-notes'
 /** 非 React:「笔记」这个日历源此刻在不在(有不带勾选框的 `@` 行才有,同 useMdCalDbs)→ 它的路径;不在 = null。 */

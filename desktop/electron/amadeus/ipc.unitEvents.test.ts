@@ -24,6 +24,7 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, fn: (...args: any[]) => any) => env.handlers.set(channel, fn) },
 }))
 vi.mock('../forsionHome', () => ({
+  tanguDataDir: () => path.join(env.root, 'data'),
   isDevMode: () => false, forsionHomeDir: () => path.join(env.root, 'app-data'), defaultWorkspaceDir: () => path.join(env.root, 'workspace'),
 }))
 vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
@@ -77,6 +78,19 @@ it('反方向:本机编辑器写 v4 笔记 → Unit 设备页 SSE 收到 externa
   expect(remote).toEqual([{ channel: IPC.externalChange, payload: 'A.md', origin: 'host' }])
   // 本机:发起窗口不回发,其余窗口由 D 包的 notifyPeers 回灌(G1-01),这里只核它没被改坏。
   expect(env.sent.map((s) => `${s.win}:${s.channel}:${String(s.payload)}`)).toEqual([`2:${IPC.externalChange}:A.md`])
+})
+
+it('本机笔记保存后同库的其他窗口收到标记通知，远端仍只收到路径', async () => {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const { textFingerprint } = await import('@amadeus-shared/writeConflict')
+  await env.handlers.get(IPC.restoreVault)!({ sender: env.wins[1].webContents }, true)
+  env.sent.length = 0
+  remote.length = 0
+  await invoke(IPC.writeTextFile, 'A.md', '- [ ] Work @todo', { base: textFingerprint('# A\n\nbase\n') })
+  const note = { vaultRoot: local, path: 'A.md' }
+  expect(env.sent.filter(s => s.channel === IPC.peerNoteSaved)).toEqual([{ win: 2, channel: IPC.peerNoteSaved, payload: note }])
+  expect(remote).toEqual([{ channel: IPC.externalChange, payload: note.path, origin: 'host' }])
+  expect(await invoke(IPC.listMarks, note)).toMatchObject([{ text: 'Work' }])
 })
 
 it.each([

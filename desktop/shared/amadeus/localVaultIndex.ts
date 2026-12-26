@@ -101,11 +101,15 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   private again = false
   // Only in-flight reads need a token. Removing a path or resetting the index
   // invalidates them without retaining the names of every deleted note.
-  private readonly pending = new Map<string, symbol>()
+  protected readonly pending = new Map<string, Promise<Entry | null>>()
+  // A failed incremental read can leave the old entry visible until a later scan.
+  // Readers that require the saved version must not treat it as current.
+  protected readonly unread = new Map<string, symbol>()
 
   protected discardSubtree(root: string): void {
     const removed = (p: string) => p === root || p.startsWith(root + '/')
     for (const p of this.pending.keys()) if (removed(p)) this.pending.delete(p)
+    for (const p of this.unread.keys()) if (removed(p)) this.unread.delete(p)
     // Replacing the map also invalidates a previous scan of the moved paths.
     const kept = new Map(this.entries)
     for (const p of kept.keys()) if (removed(p)) kept.delete(p)
@@ -139,6 +143,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
 
   private async rebuild(): Promise<void> {
     const snapshot = this.entries
+    const retry = new Map(this.unread)
     const touched = (this.touched = new Set<string>())
     try {
       let pages: string[]
@@ -146,16 +151,23 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
         pages = await this.vault.listPages()
       } catch {
         // 只有「还没开库」会抛(扫描逐目录吞掉 fs 错误),此时空表就是对的
-        if (snapshot === this.entries) this.publish(new Map())
+        if (snapshot === this.entries) { this.publish(new Map()); this.unread.clear() }
         return
       }
       if (snapshot !== this.entries) return
       const next = new Map<string, Entry>()
       for (let i = 0; i < pages.length; i += READ_CONCURRENCY) {
         const slice = pages.slice(i, i + READ_CONCURRENCY)
+        if (this.unread.size) for (const p of slice) {
+          const failure = this.unread.get(p)
+          if (failure) retry.set(p, failure)
+        }
         const read = await Promise.all(slice.map((p) => this.readEntry(p)))
         if (snapshot !== this.entries) return // mobile discarded this scan and queued a fresh one
-        for (const e of read) if (e) next.set(e.path, e)
+        for (const [j, e] of read.entries()) {
+          if (e) next.set(e.path, e)
+          else retry.delete(slice[j])
+        }
       }
       for (const p of touched) {
         const e = this.entries.get(p)
@@ -163,6 +175,8 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
         else next.delete(p)
       }
       this.publish(next)
+      // Only a scan that read this path after the failure can clear it.
+      for (const [p, token] of retry) if (this.unread.get(p) === token) this.unread.delete(p)
     } finally {
       this.touched = null
     }
@@ -170,15 +184,25 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
 
   async update(pagePathIn: string): Promise<void> {
     const pagePath = this.relative(pagePathIn)
-    const mine = Symbol()
-    this.pending.set(pagePath, mine)
     const scanning = !!this.touched
     const root = this.vault.getRoot()
-    const e = await this.readEntry(pagePath)
+    const mine = this.readEntry(pagePath)
+    this.pending.set(pagePath, mine)
+    let e: Entry | null
+    try { e = await mine }
+    catch (error) {
+      if (this.pending.get(pagePath) === mine) {
+        this.pending.delete(pagePath)
+        if (this.vault.getRoot() === root) this.unread.set(pagePath, Symbol())
+      }
+      throw error
+    }
     // 读盘期间被更晚的 update/remove 取代,或库根换了:旧读不许回写(删掉的页会被塞回来 / 旧库同名页串进新库)
     if (this.pending.get(pagePath) !== mine) return
     this.pending.delete(pagePath)
     if (this.vault.getRoot() !== root) return
+    if (e) this.unread.delete(pagePath)
+    else this.unread.set(pagePath, Symbol())
     // A failed refresh is not a removal. Let an overlapping scan supply the
     // entry. Explicit remove() calls still override the scan through touched.
     if (!e && (scanning || this.touched)) return
@@ -188,6 +212,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   remove(pagePathIn: string): void {
     const pagePath = this.relative(pagePathIn)
     this.pending.delete(pagePath)
+    this.unread.delete(pagePath)
     this.replace(pagePath, null)
   }
 

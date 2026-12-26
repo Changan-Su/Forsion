@@ -17,7 +17,7 @@ import type { AmadeusApi } from '@amadeus-shared/ipc'
 type ShellWindow = { amadeus?: AmadeusApi; amadeusLocal?: AmadeusApi }
 
 const subscriptions = new Set<PropertyKey>([
-  'onExternalChange', 'onStructureChange', 'onPathGone', 'onDbExternalChange', 'onFileExternalChange',
+  'onExternalChange', 'onStructureChange', 'onPathGone', 'onDbExternalChange', 'onFileExternalChange', 'onPeerNoteSaved',
 ])
 // These operate on application data or the local vault registry. Vault content APIs never fall through.
 const localOnly = new Set<PropertyKey>([

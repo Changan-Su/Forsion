@@ -56,6 +56,7 @@ export const IPC = {
   reindex: 'vault:reindex',
   listTags: 'vault:tags',
   listMarks: 'vault:marks',
+  peerNoteSaved: 'vault:peer-note-saved',
   patchMark: 'vault:patch-mark',
   pagesByTag: 'vault:tag-pages',
   deletePage: 'page:delete',
@@ -1526,6 +1527,8 @@ export interface AmadeusApi {
 
   /** 不传参数读全库。指定笔记时只读该篇，换库或缺少索引条目时拒绝，空数组表示该篇确实没有标记。 */
   listMarks?(note?: NoteMarkQuery): Promise<MdMark[]>
+  /** 同库另一窗口的笔记写入成功且索引更新已返回。 */
+  onPeerNoteSaved?(cb: (note: NoteMarkQuery) => void): () => void
   /** 按内容定位改写标记行(`raw`+`occ` 见 mdMarks.findMarkLine);找不到 = false,**绝不模糊匹配**。
    *  成功后主进程更索引并广播 externalChange,打开着的编辑器由既有回灌机制接住。 */
   patchMark?(pagePath: string, raw: string, occ: number, next: string): Promise<boolean>

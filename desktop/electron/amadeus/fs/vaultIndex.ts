@@ -141,15 +141,28 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
     }
   }
 
-  /** 全库正文里带 `@` 时间标记的行(只读)。索引已持有清洗后的全文(stripForIndex 只剥
-   *  frontmatter 与注释,`- [ ]` 与 `#` 标题原样留着)且随 watcher 逐文件增量更新 ——
-   *  这里只遍历内存字符串,不读盘、不碰 build()。解析口径单源在 @amadeus-shared/mdMarks。 */
+  /** 被后一次 update 取代的写入可以先返回。投影要等最新一次读取发布，再核对库根。 */
+  async listMarks(pagePath?: string): Promise<MdMark[]> {
+    const root = this.vault.getRoot()
+    const path = pagePath === undefined ? undefined : vaultRel(pagePath)
+    while (path === undefined ? this.pending.size : this.pending.has(path)) {
+      if (path === undefined) await Promise.all(this.pending.values())
+      else await this.pending.get(path)
+      if (this.vault.getRoot() !== root) throw new Error('Vault changed before reading note marks')
+    }
+    return this.marks(path)
+  }
+
+  /** 从内存索引解析全库或指定笔记的标记。读取未完成、失败或指定笔记缺失时抛错，
+   *  只有确认读到正文后才能用空数组表示该篇没有标记。 */
   marks(pagePath?: string): MdMark[] {
     if (pagePath !== undefined) {
-      const entry = this.entries.get(vaultRel(pagePath))
-      if (!entry) throw new Error('Note is not indexed')
+      const path = vaultRel(pagePath)
+      const entry = this.entries.get(path)
+      if (!entry || this.pending.has(path) || this.unread.has(path)) throw new Error('Note is not indexed')
       return parseMdMarks(entry.text, entry.path, entry.title)
     }
+    if (this.pending.size || this.unread.size) throw new Error('Note index is incomplete')
     const out: MdMark[] = []
     for (const e of [...this.entries.values()].sort((a, b) => a.path.localeCompare(b.path))) {
       out.push(...parseMdMarks(e.text, e.path, e.title))

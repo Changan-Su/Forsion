@@ -264,8 +264,10 @@ export function installNotificationWiring(): void {
    *  首跑 load() 拿回空数组 —— 只靠 60s 轮询的话,启动时就该响的那条要等一整轮。 */
   const sweep = (): void => {
     const now = Date.now()
-    const vault = usePageStore.getState().vaultRoot ?? ''
-    for (const m of pendingReminders(useMdMarkStore.getState().marks, now, fired, vault)) {
+    const vault = usePageStore.getState().vaultRoot
+    const projection = useMdMarkStore.getState()
+    if (!vault || projection.vaultRoot !== vault || !projection.ready) return
+    for (const m of pendingReminders(projection.marks, now, fired, vault)) {
       fired = { ...fired, [remindKey(vault, m)]: now }
       try { localStorage.setItem(FIRED_KEY, JSON.stringify(fired)) } catch { /* 满了就当没记,顶多重复弹一次 */ }
       notifyApp({

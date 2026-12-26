@@ -9,11 +9,15 @@ import { describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { IPC } from '@amadeus-shared/ipc'
+import { IPC, type AmadeusApi } from '@amadeus-shared/ipc'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
 
-vi.mock('electron', () => ({ dialog: {} }))
+const bridge = vi.hoisted(() => ({
+  contextBridge: { exposeInMainWorld: vi.fn() },
+  ipcRenderer: { invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn(), sendSync: () => [] },
+}))
+vi.mock('electron', () => ({ dialog: {}, ...bridge }))
 
 const { VaultManager } = await import('./vaultManager')
 const { VaultIndex } = await import('./vaultIndex')
@@ -37,10 +41,78 @@ async function setup() {
   })
   const write = (event: unknown, ...args: unknown[]) => handlers.get(IPC.writeTextFile)!(event, ...args)
   const disk = (rel: string) => fs.readFile(path.join(root, rel), 'utf8')
-  return { root, write, disk, peers, vault, handlers }
+  return { root, write, disk, peers, vault, index, handlers }
 }
 
 describe('writeTextFile CAS(G1-01)', () => {
+  it('预加载桥保留单篇参数，全库调用不加参数，显式空值交给主进程拒绝', async () => {
+    vi.stubGlobal('location', { search: '' })
+    try {
+      await import('../preload')
+      const api: AmadeusApi = bridge.contextBridge.exposeInMainWorld.mock.calls.find(([name]) => name === 'amadeusLocal')![1]
+      const note = { vaultRoot: 'Notes', path: 'Work.md' }
+      await api.listMarks!()
+      await api.listMarks!(note)
+      await api.listMarks!(null as never)
+      expect(bridge.ipcRenderer.invoke.mock.calls).toEqual([[IPC.listMarks], [IPC.listMarks, note], [IPC.listMarks, null]])
+      const save = vi.fn()
+      const off = api.onPeerNoteSaved!(save)
+      const listener = bridge.ipcRenderer.on.mock.calls.find(([channel]) => channel === IPC.peerNoteSaved)![1]
+      listener({}, note)
+      expect(save).toHaveBeenCalledExactlyOnceWith(note)
+      off()
+      expect(bridge.ipcRenderer.removeListener).toHaveBeenCalledWith(IPC.peerNoteSaved, listener)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('单篇查询缺路径、空路径或空参数均不允许读全库', async () => {
+    const h = await setup()
+    const list = h.handlers.get(IPC.listMarks)!
+    for (const query of [null, undefined, { vaultRoot: h.root }, { vaultRoot: h.root, path: ' ' }, { vaultRoot: h.root, path: 1 }]) {
+      await expect(async () => list(null, query)).rejects.toThrow()
+    }
+  })
+
+  it('同篇较新的增量读取未完成时，单篇查询等待新结果', async () => {
+    const h = await setup()
+    const note = { vaultRoot: h.root, path: 'Work.md' }
+    await h.write(null, note.path, 'Draft')
+    let release!: (text: string) => void
+    const gate = new Promise<string>(resolve => { release = resolve })
+    const read = vi.spyOn(fs, 'readFile').mockImplementationOnce(() => gate)
+    try {
+      const update = h.index.update(note.path)
+      const result = h.handlers.get(IPC.listMarks)!(null, note)
+      release('- [ ] Work @todo')
+      await update
+      expect(await result).toMatchObject([{ text: 'Work' }])
+    } finally { read.mockRestore() }
+  })
+
+  it('重建时增量读取失败不把旧条目当作保存结果，重建读到新正文后可重试', async () => {
+    const h = await setup()
+    const note = { vaultRoot: h.root, path: 'Work.md' }
+    await h.write(null, note.path, 'Draft')
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const pages = vi.spyOn(h.vault, 'listPages').mockImplementationOnce(async () => { await gate; return [note.path] })
+    const build = h.index.build()
+    await fs.writeFile(path.join(h.root, note.path), '- [ ] Work @todo')
+    const read = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(Error('Offline'))
+    const list = h.handlers.get(IPC.listMarks)!
+    try {
+      await h.index.update(note.path)
+      await expect(async () => list(null, note)).rejects.toThrow()
+      await expect(async () => list(null)).rejects.toThrow()
+    } finally {
+      read.mockRestore()
+      release()
+      await build
+      pages.mockRestore()
+    }
+    expect(await list(null, note)).toMatchObject([{ text: 'Work' }])
+  })
+
   it('笔记写入成功后可单独读取这篇的标记，缺少索引条目时不当成空笔记', async () => {
     const h = await setup()
     const list = h.handlers.get(IPC.listMarks)!

@@ -742,10 +742,12 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
   handle(IPC.exclusiveAssets, (_e, pagePath: string) => index.exclusiveAssets(pagePath))
   handle(IPC.reindex, () => index.build())
   handle(IPC.listTags, () => index.listTags())
-  handle(IPC.listMarks, (_e, note?: NoteMarkQuery) => {
-    if (!note) return index.marks()
-    if (note.vaultRoot !== vault.getRoot()) throw new Error('Vault changed before reading note marks')
-    return index.marks(note.path)
+  handle(IPC.listMarks, (_e, ...args: [NoteMarkQuery?]) => {
+    if (!args.length) return index.listMarks()
+    const [note] = args
+    if (typeof note?.path !== 'string' || !note.path.trim()) throw new Error('A note path is required')
+    if (!note.vaultRoot || note.vaultRoot !== vault.getRoot()) throw new Error('Vault changed before reading note marks')
+    return index.listMarks(note.path)
   })
   /** 改写一条 `@` 标记所在的整行(待办就地勾、日历拖动改期)。
    *  定位**按内容**(raw + 同文行序号),不按行号 —— 行号是清洗文本的坐标系。找不到就返回 false,

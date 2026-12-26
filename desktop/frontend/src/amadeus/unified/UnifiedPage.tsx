@@ -1457,6 +1457,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   const pageDir = path.replace(/\\/g, '/').split('/').slice(0, -1).join('/')
   const scoped = useScopedPageStore()
   const vaultRoot = scoped.getState().vaultRoot
+  const refreshMarks = (savedPath: string): void => {
+    if (vaultRoot) void useMdMarkStore.getState().load({ vaultRoot, path: savedPath })
+  }
   /** 所属 leaf(不在面板里 = null):同篇多开时的实例身份 —— 草稿槽位、改名聚焦的认领、openNote 落点都认它(G1-02)。 */
   const scope = useContext(PageScopeCtx)
   const activeScope = useActivePageScope()
@@ -2841,6 +2844,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             pipe.moveHandoff?.acknowledge(text, fromDisk(merged).text)
             clearDraft(vaultRoot, movedTo, text, pipe.slot)
             settle()
+            refreshMarks(movedTo)
             return
           }
           if (r.current == null) break // 新路径也没了
@@ -2908,7 +2912,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     pipe.peerPatch = null // 自己写成功:盘上 fm 已是本实例的,别人的补丁记录作废
     settleUnsaved(written)
     announceUnifiedWrite(path, pipe)
-    if (vaultRoot) void useMdMarkStore.getState().load({ vaultRoot, path })
+    refreshMarks(path)
   }
 
   const writeNow = (strict = false): Promise<void> => {
@@ -4014,7 +4018,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           // 补写抛错不能吞(Codex 0b):存成新路径草稿 + 提示,新实例打开时会提示恢复。交接落定之后才改指标签、退休别的实例。
           try {
             const r = await amadeus.writeTextFile(newPath, toDisk(text, pipe.eol), { base: textFingerprint(toDisk(pipe.lastSaved, pipe.eol)) })
-            if (r && r.ok === false && r.current !== toDisk(text, pipe.eol)) {
+            if (!r || r.ok !== false) refreshMarks(newPath)
+            else if (r.current !== toDisk(text, pipe.eol)) {
               try {
                 toastRenameCopy(newPath, await writeConflictCopy(newPath, toDisk(text, pipe.eol)))
                 void usePageStore.getState().refreshPages()
