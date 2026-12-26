@@ -25,7 +25,7 @@ import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
 import type { RemoteSessionsApi, RemoteSessionsView } from '../shared/remoteSessions' // P1-K4
 import type { RemoteSafetyApi, RemoteSafetyState } from '../shared/remoteSafety' // P1-K2
 import { APPROVAL_OPEN_CHANNEL, type ApprovalOpenPayload } from '../shared/approvalOpen' // P1-K3
-import { NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL, type WaitingPrompt, type WaitingPromptChange } from '../shared/waitingPrompt'
+import { NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, SESSION_IN_FOCUS_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL, type WaitingPrompt, type WaitingPromptChange } from '../shared/waitingPrompt'
 import { UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync' // P1-KF
 import { PRODUCT } from './product'
 import { cloudPresent } from './cloudPresent'
@@ -178,6 +178,8 @@ const api = {
     ipcRenderer.on(WAITING_PROMPT_CHANNEL, listener)
     return () => { ipcRenderer.removeListener(WAITING_PROMPT_CHANNEL, listener) }
   },
+  /** 这条会话正露在用户正用着的另一个窗口里。 */
+  sessionInFocus: (sessionId: string): Promise<boolean> => ipcRenderer.invoke(SESSION_IN_FOCUS_CHANNEL, sessionId),
   waitingPrompts: (): Promise<WaitingPrompt[]> => ipcRenderer.invoke(WAITING_PROMPT_LIST_CHANNEL),
   setInboxBadge: (count: number): Promise<void> => ipcRenderer.invoke('inbox:badge', count),
   /** 截当前窗口的一块视口矩形(Agent Desk 截屏);返回 data:image/png;base64,… ,失败 null。 */

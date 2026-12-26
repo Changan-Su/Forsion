@@ -218,15 +218,12 @@ export const useAttention = create<AttentionState>((set, get) => ({
   },
 }))
 
-/** 正由 waitingNotify 提醒着的会话(它写、这里读):同一段私聊不再另弹一张「在等你」。放在这里是因为它依赖本模块,反过来就成环。 */
-export const liveWaits = new Set<string>()
-
-/** 主动消息按消息签名通知；待批状态单独通知。同一消息轮询不重复，新消息不会被旧的等待状态吞掉。 */
+/** 主动消息按消息签名通知；待批状态单独通知。awaiting 只来自收尾问句和 Muse 的后台待批;私聊跑到一半停在审批 / 提问上不在里面,由 waitingNotify 报。同一消息轮询不重复，新消息不会被旧的等待状态吞掉。 */
 function notifyNewWaits(prev: Record<string, DmAttention>, next: Record<string, DmAttention>, previousSig: Record<string, string>, sig: Record<string, string>): void {
   const st = useApp.getState()
   for (const [id, d] of Object.entries(next)) {
     const newMessage = d.unread && sig[id] !== previousSig[id]
-    const newWait = d.awaiting && !prev[id]?.awaiting && !liveWaits.has(id)
+    const newWait = d.awaiting && !prev[id]?.awaiting
     if (!newMessage && !newWait) continue
     const x = st.sessions.find((s) => s.id === id)
     if (!x || !soloOf(st.configBySession[id] ?? x.agent_config)) continue

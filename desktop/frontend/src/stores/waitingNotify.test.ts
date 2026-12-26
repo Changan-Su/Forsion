@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-vi.mock('../views/activity/replyCard', () => ({ onScreen: () => false, openReplyCard: () => {} }))
-vi.mock('./attentionOpen', () => ({ openSessionFromApproval: async () => true }))
-vi.mock('./attentionStore', () => ({ liveWaits: new Set() }))
+vi.mock('../views/activity/replyCard', () => ({ onScreen: () => false }))
+vi.mock('./attentionOpen', () => ({ openSessionFromApproval: async () => true, viewSession: async () => {} }))
 vi.mock('./appStore', () => ({ useApp: { getState: () => ({}) } }))
 import type { WaitingPrompt } from '../../../shared/waitingPrompt'
 import { createWaitingNotify, WAIT_MS } from './waitingNotify'
@@ -10,10 +9,10 @@ const p = (id: string, sessionId = 's1', kind: WaitingPrompt['kind'] = 'approval
 
 function setup() {
   const log: string[] = []
-  const st = { looking: false, gone: {} as Record<string, () => void>, ready: null as Promise<void> | null }
+  const st = { looking: false, gone: {} as Record<string, () => void>, ready: Promise.resolve() }
   const core = createWaitingNotify({
     ready: () => st.ready,
-    looking: () => st.looking,
+    looking: async () => st.looking,
     show: (sid, items, gone) => { log.push(`show ${sid} ${items.length}`); st.gone[sid] = gone; return true },
     update: (sid, items) => { log.push(`update ${sid} ${items.length}`) },
     withdraw: (sid) => { log.push(`withdraw ${sid}`); st.gone[sid]?.() },
@@ -83,5 +82,13 @@ describe('同一条会话合并,撤下时收走', () => {
     expect(h.log).toEqual(['show s1 1', 'withdraw s1'])
     await wait(1000)
     expect(h.log.at(-1)).toBe('show s1 1')
+  })
+  it('差一点到的第二项:各按自己的时刻算,没到点的不计数;只剩早就在等的那项时照样收走', async () => {
+    const h = setup()
+    h.add(p('k'), true); h.add(p('a')); await wait(1400); h.add(p('b')); await wait(100)
+    expect(h.log).toEqual(['show s1 2'])
+    await wait(1400); expect(h.log.at(-1)).toBe('update s1 3')
+    h.rm('a'); h.rm('b')
+    expect(h.log.slice(2)).toEqual(['update s1 2', 'withdraw s1'])
   })
 })

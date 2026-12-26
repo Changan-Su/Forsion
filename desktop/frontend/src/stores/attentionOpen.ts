@@ -26,11 +26,11 @@ export async function openSessionFromApproval(sessionId: string): Promise<boolea
   return true
 }
 
-/** 应用内通知上的「查看」:桌面原地弹出那条会话,不切走当前页;手机和网页没有这张卡,切到 Tangu 打开。 */
+/** 应用内通知上的「查看」:桌面原地弹出那条会话,不切走当前页(已归档的弹不了,开整页);手机和网页没有这张卡,切到 Tangu 打开。 */
 export async function viewSession(sessionId: string): Promise<void> {
   if (desktopActivityAvailable()) {
-    const { openReplyCard } = await import('../views/activity/replyCard')
-    openReplyCard(sessionId)
+    if (useApp.getState().sessions.some((s) => s.id === sessionId)) (await import('../views/activity/replyCard')).openReplyCard(sessionId)
+    else await openSessionFromApproval(sessionId)
     return
   }
   if (!known(sessionId)) return

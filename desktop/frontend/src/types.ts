@@ -1372,6 +1372,7 @@ declare global {
       closeNotice?(id: string): void
       /** 本机任务停在审批 / 提问 / 计划上的增减,和此刻在等的那些(stores/waitingNotify.ts)。仅桌面壳。 */
       onWaitingPrompt?(cb: (c: import('../../shared/waitingPrompt').WaitingPromptChange) => void): () => void
+      sessionInFocus?(sessionId: string): Promise<boolean>
       waitingPrompts?(): Promise<import('../../shared/waitingPrompt').WaitingPrompt[]>
       setInboxBadge?(count: number): Promise<void>
       onInboxOpen?(cb: () => void): () => void

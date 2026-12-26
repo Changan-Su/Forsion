@@ -460,9 +460,10 @@ export const useNotifications = create<NtfState>((set, get) => {
     try {
       const fn = typeof window === 'undefined' ? undefined : window.tangu?.notify
       if (typeof fn !== 'function') return false
-      if (n.os) rememberOsOpen(n.os)
+      const os = window.tangu?.closeNotice ? n.os : undefined // 手机的桥不认编号
+      if (os) rememberOsOpen(os)
       const r: unknown = fn(n.title || n.sourceLabel || 'Forsion', n.text, {
-        event, ...(n.urgent && n.dedupeKey ? { key: n.dedupeKey } : {}), ...(n.os ? { id: n.os.id } : {}),
+        event, ...(n.urgent && n.dedupeKey ? { key: n.dedupeKey } : {}), ...(os ? { id: os.id } : {}),
       })
       if (!r || typeof (r as PromiseLike<unknown>).then !== 'function') return osDelivered(r)
       const seq = ++osSeq

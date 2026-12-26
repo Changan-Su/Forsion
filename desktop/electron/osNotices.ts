@@ -10,6 +10,8 @@ export const MAX_NOTICES = 200
 export interface OsNotices {
   notify(o: { title: string; body: string; id?: string }, onOpen?: (id: string) => void): void
   close(id: string): void
+  /** 收走编号不满足 keep 的。 */
+  retain(keep: (id: string) => boolean): void
 }
 
 export function createOsNotices(post: (o: AppNotice) => NoticeHandle | null): OsNotices {
@@ -24,7 +26,8 @@ export function createOsNotices(post: (o: AppNotice) => NoticeHandle | null): Os
       if (!id) { post({ title, body }); return }
       close(id)
       const h = post({ title, body, onClick: () => {
-        if (live.get(id) === h) live.delete(id)
+        if (live.get(id) !== h) return // 已经换成新的一条了:只叫出窗口
+        live.delete(id)
         onOpen?.(id)
       } })
       if (!h) return
@@ -32,5 +35,6 @@ export function createOsNotices(post: (o: AppNotice) => NoticeHandle | null): Os
       if (live.size > MAX_NOTICES) live.delete(live.keys().next().value!)
     },
     close,
+    retain(keep) { for (const id of [...live.keys()]) if (!keep(id)) close(id) },
   }
 }

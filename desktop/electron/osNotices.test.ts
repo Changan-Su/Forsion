@@ -24,6 +24,11 @@ describe('窗口发的系统通知', () => {
     const { posted, n } = setup()
     n.notify({ title: '1', body: '', id: 'a' }); n.notify({ title: '2', body: '', id: 'a' }); n.notify({ title: '3', body: '' })
     expect(posted.map((p) => p.closed)).toEqual([true, false, false])
+    const got: string[] = []
+    n.notify({ title: '4', body: '', id: 'b' }, (id) => got.push(id)); n.notify({ title: '5', body: '', id: 'b' }, (id) => got.push(id))
+    posted[3].click!(); expect(got).toEqual([]) // 旧的一条迟到的点击不算新的
+    n.retain((id) => id !== 'b'); expect(posted[4].closed).toBe(true)
+    posted.length = 3
     n.close('a'); n.close('nope')
     expect(posted.map((p) => p.closed)).toEqual([true, true, false])
     expect(posted[2].click).toBeUndefined()

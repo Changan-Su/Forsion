@@ -123,7 +123,7 @@ import { createRendererQuitGateUi, createSyncQuitGate } from './syncQuitGate'
 import { createUiLocaleSync, UI_LOCALE_FILE } from './uiLocaleSync' // P1-KF:主进程文案跟渲染层的生效语言
 import { createApprovalDelivery, engineFromBackend } from './approvalDelivery' // P1-K3
 import { createOsNotices } from './osNotices'
-import { NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL } from '../shared/waitingPrompt'
+import { NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, SESSION_IN_FOCUS_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL } from '../shared/waitingPrompt'
 import { APPROVAL_OPEN_CHANNEL } from '../shared/approvalOpen' // P1-K3
 import './mainMessages' // P1-K5:登记 main.* 原生界面文案(配对框 / 崩溃框 / 下载通知 / 选择框标题)
 import * as deviceSecrets from './deviceSecrets' // P1-K5:设备凭据(配对 / external token)进 safeStorage
@@ -5148,16 +5148,28 @@ app.whenReady().then(async () => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('inbox:open')
     } })
   })
-  // 通用系统通知(应用内通知统一同步发,不止收件箱)。点击聚焦窗口;带编号的再把编号送回发通知的窗口,由它打开对应的会话。
-  ipcMain.handle('ui:notify', (e, title: string, body: string, meta?: { id?: unknown }) => {
+  // 通用系统通知(应用内通知统一同步发,不止收件箱)。点击聚焦窗口;带编号的再把编号送给主窗,由它打开对应的会话。
+  ipcMain.handle('ui:notify', (_e, title: string, body: string, meta?: { id?: unknown }) => {
     const id = typeof meta?.id === 'string' && meta.id.length <= 200 ? meta.id : undefined
     osNotices.notify({ title: String(title || ''), body: String(body || '').slice(0, 200), id }, (clicked) => {
-      const to = !e.sender.isDestroyed() ? e.sender : mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null
-      to?.send(NOTICE_CLICK_CHANNEL, clicked)
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(NOTICE_CLICK_CHANNEL, clicked)
     })
   })
   ipcMain.on(NOTICE_CLOSE_CHANNEL, (_e, id: unknown) => { if (typeof id === 'string') osNotices.close(id) })
-  ipcMain.handle(WAITING_PROMPT_LIST_CHANNEL, () => approvalDelivery.localPending())
+  ipcMain.handle(WAITING_PROMPT_LIST_CHANNEL, (e) => {
+    if (e.sender !== mainWindow?.webContents) return []
+    // 主窗刚装好或重载:重载期间撤下的没人收,在这里补收
+    const list = approvalDelivery.localPending()
+    osNotices.retain((id) => !id.startsWith('wait:') || list.some((it) => id === `wait:${it.sessionId}`))
+    return list
+  })
+  ipcMain.handle(SESSION_IN_FOCUS_CHANNEL, async (_e, sessionId: unknown) => {
+    const w = BrowserWindow.getFocusedWindow()
+    if (!w || w === mainWindow || typeof sessionId !== 'string') return false
+    return !!(await w.webContents.executeJavaScript(
+      `[...document.querySelectorAll('.t2-chat-view')].some((el) => el.dataset.sessionId === ${JSON.stringify(sessionId)} && el.getClientRects().length > 0)`,
+    ).catch(() => false))
+  })
   // Agent Desk 截屏(引擎 desk_screenshot 工具):渲染层给视口矩形,这里抓真实像素。
   // 用 webContents.capturePage 而不是 html2canvas 那类 DOM 复刻——webview / canvas / 原生视图
   // 都能抓到,复刻方案对这些一律是空白。矩形按 DIP,与 getBoundingClientRect 的视口坐标同系。
