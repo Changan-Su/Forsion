@@ -1,0 +1,51 @@
+{
+  "startup": {
+    "renderer": {
+      "files": 1681,
+      "code": 266756
+    },
+    "main": {
+      "files": 430,
+      "code": 70560
+    },
+    "engine": {
+      "files": 696,
+      "code": 123376
+    },
+    "capsule": {
+      "files": 12,
+      "code": 12223
+    },
+    "mobile": {
+      "files": 2071,
+      "code": 330853
+    }
+  },
+  "cycles": {
+    "renderer": 89,
+    "engine": 17
+  },
+  "largeFiles": {
+    "desktop/electron/main.ts": 8236,
+    "desktop/frontend/src/amadeus/blocks/database/DatabaseEmbed.tsx": 4351,
+    "desktop/frontend/src/amadeus/blocks/markdown/MarkdownBlock.tsx": 3381,
+    "desktop/frontend/src/amadeus/plugins/pluginStore.ts": 5062,
+    "desktop/frontend/src/amadeus/plugins/types.ts": 4693,
+    "desktop/frontend/src/amadeus/styles.css": 5197,
+    "desktop/frontend/src/amadeus/unified/UnifiedPage.tsx": 4737,
+    "desktop/frontend/src/amadeus/unified/blockLayer.ts": 3363,
+    "desktop/frontend/src/amadeus/unified/canvasStage.tsx": 4500,
+    "desktop/frontend/src/amadeusViews.tsx": 3518,
+    "desktop/frontend/src/components/SettingsModal.tsx": 3719,
+    "desktop/frontend/src/harness.tsx": 3074,
+    "desktop/frontend/src/i18n.tsx": 4107,
+    "desktop/frontend/src/styles/base.css": 6147,
+    "desktop/frontend/src/tangu/store/tanguSlice.ts": 5082,
+    "extensions/forsion-luoshu/main.js": 4149,
+    "tangu-agent/src/services/agentLoop.ts": 6553
+  },
+  "amadeus": {
+    "runtime": 413,
+    "typeOnly": 37
+  }
+}
