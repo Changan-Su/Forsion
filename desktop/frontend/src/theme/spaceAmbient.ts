@@ -53,6 +53,8 @@ export function useSpaceAmbient(): void {
   const glass = useVisualTheme((s) => s.glass)
   const ambient = useVisualTheme((s) => s.ambient)
   const mode = useVisualTheme((s) => s.mode)
+  const bg = useVisualTheme((s) => s.bg)
+  const bgSeed = useVisualTheme((s) => s.bgSeed)
   const space = useSpaceStore((s) => s.activeSpaceId)
   useEffect(() => () => clearPalette(), [])
   useEffect(() => {
@@ -62,15 +64,16 @@ export function useSpaceAmbient(): void {
     // Clearing it here would flash neutral chrome on every Space switch.
     return watchAmbient(async (force, stale) => {
       const paper = visiblePaper()
-      if (!paper) return
+      if (!paper) return false
       const box = paper.getBoundingClientRect()
       const rect = { x: Math.max(0, box.x), y: Math.max(0, box.y), width: Math.min(innerWidth, box.right) - Math.max(0, box.x), height: Math.min(innerHeight, box.bottom) - Math.max(0, box.y) }
-      if (rect.width < 16 || rect.height < 16) return
+      if (rect.width < 16 || rect.height < 16) return false
       try {
         const palette = window.tangu?.sampleAmbientPalette ? await window.tangu.sampleAmbientPalette(rect, force) : domPalette(paper, rect)
-        if (stale() || !paper.isConnected || !palette) return
+        if (stale() || !paper.isConnected || !palette) return false
         palette.forEach((color, i) => root.style.setProperty(`--space-ambient-${['top', 'middle', 'bottom'][i]}`, color))
-      } catch { /* host unavailable; keep last palette */ }
-    }, visiblePaper)
-  }, [lang, glass, ambient, mode, space])
+        return true
+      } catch { return false /* host unavailable; keep last palette */ }
+    }, visiblePaper, window.tangu?.onWindowFocused)
+  }, [lang, glass, ambient, mode, bg, bgSeed, space]) // 换背景色只改 <html> 上的变量,内容区里没有变动可听
 }

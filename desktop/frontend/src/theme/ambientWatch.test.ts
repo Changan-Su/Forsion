@@ -4,6 +4,7 @@ import { LIVE_MS, MIN_GAP_MS, SETTLE_MS, watchAmbient } from './ambientWatch'
 
 let stop: (() => void) | undefined
 let hidden = false
+let hostFocus: (() => void) | undefined
 const main = (): HTMLElement => document.querySelector<HTMLElement>('.dv-react-part')!
 const tick = (ms: number): Promise<unknown> => vi.advanceTimersByTimeAsync(ms)
 
@@ -16,8 +17,8 @@ beforeEach(() => {
 afterEach(() => { stop?.(); stop = undefined; vi.useRealTimers(); document.body.replaceChildren() })
 
 async function start() {
-  const sample = vi.fn(async (_force: boolean, _stale: () => boolean) => {})
-  stop = watchAmbient(sample, main)
+  const sample = vi.fn(async (_force: boolean, _stale: () => boolean) => true)
+  stop = watchAmbient(sample, main, (cb) => { hostFocus = cb; return () => { hostFocus = undefined } })
   await tick(SETTLE_MS)
   expect(sample).toHaveBeenCalledTimes(1)
   expect(sample.mock.calls[0][0]).toBe(true)
@@ -62,7 +63,7 @@ describe('ambient color timing', () => {
   it('picks up a change made while a sample is in flight', async () => {
     const sample = await start()
     let finish = (): void => {}
-    sample.mockImplementationOnce(() => new Promise<void>((done) => { finish = done }))
+    sample.mockImplementationOnce(() => new Promise<boolean>((done) => { finish = () => done(true) }))
     main().append('x')
     await tick(SETTLE_MS)
     main().append('y')
@@ -91,10 +92,48 @@ describe('ambient color timing', () => {
     sample.mockClear()
     await tick(LIVE_MS * 3)
     expect(sample).not.toHaveBeenCalled()
-    Object.defineProperty(document.querySelector('video')!, 'paused', { value: false })
+    Object.defineProperty(document.querySelector('video')!, 'paused', { configurable: true, value: false })
     await tick(LIVE_MS * 3)
     expect(sample.mock.calls.length).toBeGreaterThanOrEqual(2)
     expect(sample.mock.calls.length).toBeLessThanOrEqual(3)
+    Object.defineProperty(document.querySelector('video')!, 'paused', { configurable: true, value: true })
+    await tick(MIN_GAP_MS)
+    sample.mockClear()
+    document.querySelector('video')!.dispatchEvent(new Event('pause'))
+    await tick(MIN_GAP_MS)
+    expect(sample).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks a web page drawn over the main area from outside it', async () => {
+    const sample = await start()
+    const guest = document.createElement('webview')
+    guest.checkVisibility = () => true
+    document.querySelector('.shell')!.append(guest)
+    await tick(LIVE_MS)
+    expect(sample).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a forced sample that came back empty, but not forever', async () => {
+    const sample = vi.fn(async () => false)
+    stop = watchAmbient(sample, main)
+    await tick(SETTLE_MS)
+    sample.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    await tick(SETTLE_MS * 4)
+    expect(sample).toHaveBeenCalledTimes(3)
+    stop()
+    sample.mockClear()
+    stop = watchAmbient(sample, main)
+    await tick(60_000)
+    expect(sample).toHaveBeenCalledTimes(6)
+  })
+
+  it('samples on the host focus notice and lets go of it when stopped', async () => {
+    const sample = await start()
+    hostFocus!()
+    await tick(SETTLE_MS)
+    expect(sample.mock.calls.map((c) => c[0])).toEqual([true])
+    stop!()
+    expect(hostFocus).toBeUndefined()
   })
 
   it('forces a sample on focus and stops while hidden', async () => {
