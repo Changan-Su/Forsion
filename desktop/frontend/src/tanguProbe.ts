@@ -1,3 +1,4 @@
+import { ENGINE_UNTITLED_SESSION } from './sessionTitle'
 import { useChildChat } from './stores/childChatStore';
 /**
  * `ctx.tangu` 探针的实现(2026-08-29+)。契约与「为什么要探针」见
@@ -607,7 +608,7 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat' | 'vid
       const mode = useApp.getState().desktopConfig?.mode
       return mode === 'managed' ? null : mode === 'external' ? 'external-engine' : 'pending'
     },
-    sessionTitle: (id) => { const s = useApp.getState(); return [...s.sessions, ...s.archivedSessions].find((x) => x.id === id)?.title ?? '' },
+    sessionTitle: (id) => { const s = useApp.getState(); const own = [...s.sessions, ...s.archivedSessions].find((x) => x.id === id)?.title ?? ''; return own.trim() === ENGINE_UNTITLED_SESSION ? '' : own },
     activeModel: readActiveModel,
     models: readModels,
     modelCatalog,

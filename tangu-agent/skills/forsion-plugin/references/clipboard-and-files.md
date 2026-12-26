@@ -55,15 +55,15 @@ The user presses a button the host draws; the host copies the files into a new f
 Sender, in a view: `ctx.handoff?.mountButton(el, offer)` → `{ update(offer), dispose() }`. `offer`:
 
 - `to: { id, name, minVersion?, market? }` (like `requiresPlugins`) and `receiver`: the other plugin and which of its receivers. Its README says what it takes.
-- `files`: `{ video, clip, title? }` = a finished clip from `ctx.media` in the chat `sessionId` (a chat of your own mode), or `{ path, title? }` = a file of the open library. Anything else is refused before a byte is written. Empty = the button is disabled.
+- `files` (up to 200): `{ video, clip, title? }` = a finished clip from `ctx.media` in the chat `sessionId` (a chat of your own mode), or `{ path, title? }` = a file of the open library. Anything else is refused before a byte is written. Empty = the button is disabled.
 - `label` (a verb), `icon?`, `look?: 'main' | 'plain'`, `note?` (what goes along and what is skipped; the user reads it before pressing), `title?` (name of the result; default: the title of that chat), `data?` (JSON up to 64 KB, defined by the receiver).
 - Drawn in two parts you can place in a grid: `[data-part="send"]`, `[data-part="said"]` (what could not be copied and why). Not installed / off / too old / no such receiver: the host changes the note and the button goes to the store or that plugin's settings page. Do not add the other plugin to `requiresPlugins`: yours would stop running without it.
 
 Receiver, in `setup`: `ctx.handoff?.receive({ id: 'video-project', open(delivery) })`. In `open`, in this order:
 
-1. `const { path, name } = await delivery.newFolder(parent, name)`: always a new folder; a taken name gets a number, so use the returned one.
-2. `await delivery.save(i, 'media/' + file)` for every `delivery.files[i]` (`{ title, name }`, no source path). The host copies on disk; do not read the bytes yourself.
-3. `const doc = await delivery.finish(name + '.ext', text)`: the document, last. Refused unless every file is there and unchanged.
+1. `const { path, name } = await delivery.newFolder(parent, name)`: always a new folder; characters a file system refuses are dropped and a taken name gets a number, so use the returned one. `parent` cannot be the library root. Once per delivery.
+2. `await delivery.save(i, 'media/' + file)` for every `delivery.files[i]` (`{ title, name }`; `name` is safe as a file name but may repeat; no source path). The host copies on disk; do not read the bytes yourself.
+3. `const doc = await delivery.finish(name + '.ext', text)`: the document, last, not empty. Refused unless every file is there and unchanged. The handoff is over here; opening a view afterwards cannot undo it.
 4. Open it.
 
-Throwing, or returning before `finish`, makes the host remove what the delivery wrote and tell the user, so do not clean up yourself. Online libraries are not supported (the button says so).
+Throwing, returning before `finish`, or taking no step for 60 seconds makes the host remove what the delivery wrote and tell the user, so do not clean up yourself. Online libraries are not supported (the button says so).

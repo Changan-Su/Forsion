@@ -8,13 +8,17 @@ import { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import '../../i18n.generated'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+import { getBridgeShell, installBridgeShell } from '../bridgeShell'
 import type { PluginContext, PluginHandoffDelivery, PluginHandoffOffer } from './types'
 
 const env = vi.hoisted(() => ({ sources: [] as unknown[], call: null as unknown }))
 vi.mock('../api', () => ({ amadeus: {
   listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [],
-  get pluginHandoff() { return env.call ?? undefined },
 } }))
+// 宿主领钥匙的那个口子(preload);真的换桥壳,换库时的叫停经过它
+Object.assign(window, { takePluginHost: () => ({ host: {}, open: () => null, track: () => () => {}, watch: () => {}, handoff: (...a: unknown[]) => (env.call as (...x: unknown[]) => unknown)(...a) }), amadeusLocal: {} })
+installBridgeShell(window as never)
+const shell = getBridgeShell(window as never)!
 const { usePluginStore } = await import('./pluginStore')
 const { usePageStore } = await import('../store/pageStore')
 const { useCommandStore } = await import('@lcl/engine')
@@ -128,7 +132,7 @@ it('拷到一半断了:叫停,说清是哪几个、为什么;再按一次从头�
   fail = { save1: { ok: false, code: 'full', message: 'the disk is full', files: [1] }, stop: { left: 'P/潮汐 2' } }
   await press(); await settle()
   expect(calls.at(-1)![0]).toBe('stop'); expect(calls.some((c) => c[0] === 'finish')).toBe(false)
-  expect(part('said')).toBe('「展厅」没拷过去：磁盘满了。「P/潮汐 2」里还留着东西：没法确认是不是这次拷的，请看一眼。')
+  expect(part('said')).toBe('「展厅」没拷过去：磁盘满了。「P/潮汐 2」可能还留着这次拷的东西，请看一眼。')
   fail = {}
   await press(); await settle()
   expect(part('said')).toBeNull()
@@ -181,10 +185,40 @@ it('上次拷到一半应用退出了:回到这颗按钮时说一声,按下去�
   expect(part('said')).toBe('上次还没拷完 Forsion 就关了，「海面」、「展厅」、「展名」等 4 个都没过去，拷了一半的已经清掉。可以再点一次。')
   await press(); await settle(); expect(part('said')).toBeNull()
 })
+it('拷的途中换智库:说换了智库、哪几个没过去、哪里还留着东西;换完可以再来', async () => {
+  await load(plugin('studio'), plugin('editor')); take(whole); await mount()
+  let cut!: (r: unknown) => void
+  env.call = async (...a: [string, ...unknown[]]) => {
+    if (a[0] === 'save' && a[2] === 1) { calls.push(a); return new Promise((r) => { cut = r }) }
+    if (a[0] === 'stop' && a[2] === 'library') cut({ ok: false, code: 'library_changed', message: '', files: [1] }) // 主进程放开手上那一步
+    return main(...a)
+  }
+  fail = { stop: { left: 'P/潮汐 2' } }
+  await press(); await settle()
+  const release = shell.hold(); await act(async () => { await shell.drain() }); await settle()
+  expect(part('said')).toBe('「展厅」没拷过去：途中换了智库。「P/潮汐 2」可能还留着这次拷的东西，请看一眼。')
+  expect(calls.filter((c) => c[0] === 'stop').map((c) => c[2])).toEqual(['library', undefined])
+  release(); env.call = main; fail = {}
+  await press(); await settle(); expect(part('said')).toBeNull()
+})
+it('文档写好就算完:收的插件后面卡住,按钮照样能再按', async () => {
+  await load(plugin('studio'), plugin('editor')); take(async (d) => { await whole(d); await new Promise(() => {}) }); await mount()
+  await press(); await settle()
+  expect([part('said'), button().disabled, calls.at(-1)![0]]).toEqual([null, false, 'stop'])
+})
+it('文件名先弄成三个系统都能用的', async () => {
+  await load(plugin('studio'), plugin('editor')); const got: string[] = []
+  take(async (d) => { got.push(...d.files.map((f) => f.name)); await whole(d) })
+  await mount(offer({ files: [{ video: 'v', clip: 0, title: '怎么拍: 海面?' }, { video: 'v', clip: 1, title: 'CON' }, { video: 'v', clip: 2, title: '...' }, { path: 'Trips/Trip: "day" 1.PNG' }, { path: 'a/no-extension' }] }))
+  await press(); await settle()
+  expect(got).toEqual(['怎么拍 海面.mp4', '_CON.mp4', 'file.mp4', 'Trip day 1.PNG', 'no-extension'])
+})
 it('写错的当场抛;老宿主和没有桥的地方没有 ctx.handoff', async () => {
   await load(plugin('studio'), plugin('editor'))
   const api = ctxs.studio.handoff!
   for (const bad of [{ to: { id: 'x' } }, { label: 1 }, { files: [{}] }, { files: [{ video: 'v', clip: 0 }], sessionId: undefined }, { data: 'x'.repeat(70_000) }]) expect(() => api.mountButton(el, offer(bad as never))).toThrow(TypeError)
   expect(() => api.receive({ id: 'Bad Id', open() {} })).toThrow(TypeError)
-  env.call = null; await load(); await load(plugin('studio')); expect(ctxs.studio.handoff).toBeUndefined()
+  // 没领到钥匙:另起一份宿主模块
+  vi.resetModules(); const was = (window as unknown as { takePluginHost: unknown }).takePluginHost; Object.assign(window, { takePluginHost: undefined })
+  expect((await import('./hostRuntime')).hostHandoff()).toBeNull(); Object.assign(window, { takePluginHost: was })
 })

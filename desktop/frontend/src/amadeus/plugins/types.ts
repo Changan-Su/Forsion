@@ -4034,9 +4034,9 @@ export interface PluginHandoffDelivery {
   readonly from: { readonly id: string; readonly name: string }
   readonly title: string
   readonly data?: unknown
-  /** `name` has the file's extension. Where a file comes from is not told. */
+  /** `name` has the file's extension and can be used as a file name as it is; two files may have the same one. Where a file comes from is not told. */
   readonly files: ReadonlyArray<{ readonly title: string; readonly name: string }>
-  /** Make a new folder for this delivery (library path). When `<parent>/<name>` is taken it becomes `<name> 2`, `<name> 3` …; use the
+  /** Make a new folder for this delivery (library path; `parent` cannot be the library root). Characters a file system refuses are dropped. When `<parent>/<name>` is taken it becomes `<name> 2`, `<name> 3` …; use the
    *  returned `name`. Once per delivery. */
   newFolder(parent: string, name: string): Promise<{ path: string; name: string }>
   /** Copy file number `index` to `path` inside the new folder (`media/clip.mp4`). The original stays as it is. Never overwrites. */

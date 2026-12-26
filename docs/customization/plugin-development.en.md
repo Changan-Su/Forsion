@@ -705,7 +705,7 @@ const send = ctx.handoff?.mountButton(el, {
 send?.update(next); send?.dispose()
 ```
 
-- `files` takes two kinds: a finished clip from `ctx.media` (its chat must be in a mode your plugin adds), or a file of the open library. A clip of another chat or a file outside the library is refused, and nothing is written. With no files the button is there but cannot be pressed, and a missing plugin is not mentioned yet.
+- `files` takes up to 200 entries of two kinds: a finished clip from `ctx.media` (its chat must be in a mode your plugin adds), or a file of the open library. A clip of another chat or a file outside the library is refused, and nothing is written. With no files the button is there but cannot be pressed, and a missing plugin is not mentioned yet.
 - `title` is the name for what is made; without one the title of that chat is used.
 - Use `note` to say what goes along and what is left out. The user should see it before pressing.
 - The button is drawn in two parts: `[data-part="send"]` (the `note` and the button) and `[data-part="said"]` (when it did not work: which files, and why).
@@ -725,10 +725,10 @@ ctx.handoff?.receive({
 })
 ```
 
-- `newFolder(parent, name)` always makes a new folder. A taken name gets a number, so use the returned `name`. After that you can only write inside it.
-- `save(index, relativePath)` copies one file; the original stays as it is. Where it came from is not told.
-- `finish(fileName, text)` writes the document last. It refuses when a file was not copied or a copy has been changed since, so there is never a document with files missing.
-- If `open` throws, or returns before `finish`, the host removes what this delivery wrote and tells the user. Files that were in the library before, and anything that may not be from this delivery, stay. If the app quits halfway, that happens at the next start.
+- `newFolder(parent, name)` always makes a new folder. Characters a file system refuses are dropped and a taken name gets a number, so use the returned `name`. `parent` cannot be the library root and is made when missing. Call it once per delivery; after that you can only write inside the new folder.
+- `save(index, relativePath)` copies one file; the original stays as it is. `files[i].name` can be used as a file name as it is, but two files may have the same one. Where a file came from is not told.
+- `finish(fileName, text)` writes the document last; `text` cannot be empty. The handoff is over once it is written, and an error while you open your view does not undo it. It refuses when a file was not copied or a copy has been changed since, so there is never a document with files missing.
+- If `open` throws, returns before `finish`, or takes no step for 60 seconds, the host removes what this delivery wrote and tells the user. Files that were in the library before, and anything that may not be from this delivery, stay. If the app quits halfway, that happens at the next start.
 - Online libraries are not supported; the button says so.
 
 In your README, name the `receiver`, the files it takes and what it reads from `data`, so senders can fill it in.

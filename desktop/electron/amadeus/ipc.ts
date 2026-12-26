@@ -1592,10 +1592,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
 
   // ctx.handoff(electron/pluginHandoff.ts):同上,拷大文件要一阵,不走 handle();放进库里的每一步各自算在途写
   handoffs = createPluginHandoffs({ vault: streamVault, engine, pending: path.join(forsionHomeDir(), 'pending-plugin-handoffs'), warn: (m) => console.warn(m) })
-  ipcMain.handle(IPC.pluginHandoff, (e, op: unknown, ...args: unknown[]) => {
-    if (!ownTopPage(e) || e.senderFrame !== e.sender.mainFrame) return { ok: false, code: 'failed', message: 'untrusted sender' }
-    return handoffs!.call(watchDownloadSender(e.sender), op, ...args)
-  })
+  // 只收宿主自己发的:插件脚本自己发一条到不了这里
+  ipcMain.handle(IPC.pluginHandoff, pluginHostIdentity.hostOnly((e, op: unknown, ...args: unknown[]) =>
+    handoffs!.call(watchDownloadSender(e.sender), op, ...args)))
 
   // ctx.secrets(2026-11-24+,electron/pluginSecrets.ts):插件的第三方 API 密钥进 safeStorage,按插件 id 分开、不同步。
   // 同 ctx.net:直接挂 ipcMain(与库无关、也不给 Unit 设备页远端),只认我们自己窗口的顶层页面。

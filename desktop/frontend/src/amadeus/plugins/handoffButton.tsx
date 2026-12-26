@@ -35,7 +35,7 @@ registerMessages({
   'handoff.failedAll': { zh: '没做成：{why}。', en: 'That did not work: {why}.' },
   'handoff.clean': { zh: '{name} 里没有新建东西，原来的文件没动。', en: ' Nothing was created in {name}, and the original files are unchanged.' },
   'handoff.cut': { zh: '上次还没拷完 Forsion 就关了，{list}都没过去，拷了一半的已经清掉。可以再点一次。', en: 'Forsion closed before the last copy finished. {list} did not make it, and the partial copy was removed. You can try again.' },
-  'handoff.left': { zh: '「{folder}」里还留着东西：没法确认是不是这次拷的，请看一眼。', en: ' Something is still in “{folder}”: it may not be from this copy, so please have a look.' },
+  'handoff.left': { zh: '「{folder}」可能还留着这次拷的东西，请看一眼。', en: ' “{folder}” may still hold something from this copy, so please have a look.' },
   'handoff.quoted': { zh: '「{x}」', en: '“{x}”' },
   'handoff.sep': { zh: '、', en: ', ' },
   'handoff.more': { zh: '等 {n} 个', en: ' and {n} more' },
@@ -69,6 +69,8 @@ function listOf(titles: string[], t: Tr): string {
 function sayFailure(f: Failure, offer: PluginHandoffOffer, name: string, t: Tr): string {
   const left = f.left ? t('handoff.left', { folder: f.left }) : ''
   if (f.code === 'no_library' || f.code === 'cloud' || f.code === 'busy') return t(`handoff.${f.code}`) + left
+  // 这几样是收的插件自己走错了步骤
+  if (['unfinished', 'exists', 'bad_request'].includes(f.code)) f = { ...f, code: 'receiver' }
   const known = ['gone', 'refused', 'changed', 'full', 'library_changed', 'stopped', 'receiver'].includes(f.code)
   const why = known ? t(`handoff.why.${f.code}`, { name }) : t('handoff.why.failed', { detail: f.message || f.code })
   return (f.files.length ? t('handoff.failed', { list: listOf(f.files.map((i) => titleAt(offer, i)), t), why }) : t('handoff.failedAll', { why })) + (left || t('handoff.clean', { name }))
@@ -82,9 +84,8 @@ function HandoffButton({ host, offer }: { host: ButtonHost; offer: PluginHandoff
   const state = useSyncExternalStore(host.watch, () => (empty ? 'ready' : host.state(offer)))
   const now = useSyncExternalStore(subscribe, () => states.get(key) ?? EMPTY)
   useEffect(() => {
-    let on = true
-    void host.interrupted(offer).then((cut) => { if (cut && on && !states.get(key)?.files) put(key, { cut }) }, () => {})
-    return () => { on = false }
+    // 只说一次:回来时按钮已经卸了也记下,再挂上时看得到
+    void host.interrupted(offer).then((cut) => { if (cut && !states.get(key)?.files) put(key, { cut }) }, () => {})
   }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
   const busy = now.step !== undefined
   const press = useUserPress(() => {

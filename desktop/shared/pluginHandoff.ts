@@ -42,4 +42,12 @@ export interface HandoffOps {
   interrupted(from: string, scope: string): HandoffInterrupted | null
 }
 export type HandoffCall = <K extends keyof HandoffOps>(op: K, ...args: Parameters<HandoffOps[K]>) => Promise<ReturnType<HandoffOps[K]>>
+/** Windows 拿去当设备名的几个词,带不带后缀都不行。 */
+export const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i
+/** 一句话变成三个系统都能用的文件名或文件夹名;什么都不剩 → ''。按整个字截,不留半个。 */
+export function plainName(raw: string, max = 80): string {
+  const s = raw.replace(/[\p{Cf}\p{Cs}]/gu, '').replace(/[\p{Cc}\\/:*?"<>|]+/gu, ' ').replace(/\s+/g, ' ').trim()
+  const name = [...s].slice(0, max).join('').replace(/^[.\s]+|[.\s]+$/g, '')
+  return DEVICE_NAME.test(name) ? `_${name}` : name
+}
 export const HANDOFF_MAX_FILES = 200

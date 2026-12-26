@@ -205,7 +205,6 @@ const api: AmadeusApi = {
     return ipcRenderer.invoke(IPC.pluginNetDownload, id, pluginId, url, path, init).finally(() => off?.())
   },
   pluginNetDownloadCancel: (id, vaultSwitch) => ipcRenderer.invoke(IPC.pluginNetDownloadCancel, id, vaultSwitch === true),
-  pluginHandoff: (op, ...args) => ipcRenderer.invoke(IPC.pluginHandoff, op, ...args),
   pluginSecrets: (op, pluginId, key, value) => ipcRenderer.invoke(IPC.pluginSecrets, op, pluginId, key, value),
   revealInFileManager: (targetPath) => ipcRenderer.invoke(IPC.revealInFileManager, targetPath),
   readDatabase: (pagePath, ref) => ipcRenderer.invoke(IPC.dbRead, pagePath, ref),

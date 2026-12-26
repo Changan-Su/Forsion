@@ -111,7 +111,7 @@ import { isJsonText, isPluginDataUnreadable, PluginDataUnreadableError, readLoca
 import { attachHost, withHost } from './hostContext'
 import type { DeepTrialRequest, DeepTrialRunner } from '../../../../shared/addonDeepSource'
 import { runTrialEntry } from '../../sandbox/deepTrial'
-import { closeHost, dataFor, openHost, sourceFor } from './hostRuntime'
+import { closeHost, dataFor, hostHandoff, openHost, sourceFor } from './hostRuntime'
 import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
 import { registerCalendarSourceOpener } from './calendarSourceOpener'
@@ -4142,14 +4142,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
         }) }
       : {}),
     // 插件之间交文件(handoff.ts):拷贝在主进程,只有本机桌面有
-    ...(amadeus?.pluginHandoff && !hostTangu()?.mobile && !window.tangu?.unitPage
+    ...(hostHandoff()
       ? { handoff: createHandoffApi({
           pluginId, alive: ctxAlive,
           name: () => { const p = get().plugins.find((x) => x.id === pluginId); return p ? pluginDisplayName(p, currentLocale()) : pluginId },
           engines: () => ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[]).filter((x): x is string => typeof x === 'string' && !!x),
           own: (kind, off) => scope.own(kind, off, 'handoff'),
           claim: claimHostMount,
-          call: (op, ...args) => amadeus.pluginHandoff!(op, ...args),
+          call: hostHandoff()!,
           root: () => usePageStore.getState().vaultRoot || null,
           titleOf: (sessionId) => readTangu()?.sessionTitle?.(sessionId) ?? '',
           unmet: (to) => unmetPluginDeps({ id: '', version: '', requiresPlugins: [to] } as unknown as AmadeusPlugin, get())[0]?.reason,

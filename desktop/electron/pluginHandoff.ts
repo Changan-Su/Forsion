@@ -18,7 +18,7 @@
  */
 import { promises as fs, type BigIntStats } from 'node:fs'
 import path from 'node:path'
-import { HANDOFF_MAX_FILES, type HandoffCode, type HandoffInterrupted, type HandoffReply, type HandoffSource } from '../shared/pluginHandoff'
+import { DEVICE_NAME, HANDOFF_MAX_FILES, plainName, type HandoffCode, type HandoffInterrupted, type HandoffReply, type HandoffSource } from '../shared/pluginHandoff'
 import { writePrivateJson } from './configWrite'
 import { linkIntoPlace, type DownloadVault } from './pluginNetDownload'
 
@@ -38,7 +38,8 @@ export interface HandoffDeps {
 /** 这么久一个字节都没来就算断了。 */
 const IDLE_MS = 60_000
 /** 收拾不了的旧记录(外接盘再没接回来)、没人看的提示留多久。 */
-const KEEP_MS = 30 * 24 * 60 * 60_000
+const DAY_MS = 24 * 60 * 60_000
+const KEEP_MS = 30 * DAY_MS
 
 class HandoffError extends Error {
   constructor(readonly code: HandoffCode, message: string, readonly files?: number[]) { super(message) }
@@ -51,23 +52,26 @@ function failure(e: unknown): HandoffError {
   if (code === 'net_exists') return new HandoffError('exists', 'something already exists at this path')
   if (code === 'ENOSPC' || code === 'EDQUOT') return new HandoffError('full', 'the disk is full')
   if (code && ['ENAMETOOLONG', 'EINVAL', 'EILSEQ'].includes(code)) return new HandoffError('bad_request', `this path cannot hold a file (${code})`)
-  return new HandoffError('failed', e instanceof Error ? e.message.slice(0, 300) : String(e))
+  return new HandoffError('failed', code ?? (e as Error)?.name ?? 'unknown') // 系统的原话里带着完整路径,不往外给
 }
 
-/** 我们写下的一样东西,和认它用的记号。'temp' 还在长,只认设备号和 inode。 */
+/** 临时文件的名字。结尾这个形状文件监听和智库同步都跳过;点开头,文件树不列。 */
+const TEMP_NAME = /^\.forsion-handoff\.tmp-\d+-\d+-\d+$/
+/** 我们写下的一样东西,和认它用的记号。'temp' 按名字认:名字里有进程号和时刻,只有这里会起;它的 inode 不可靠(exFAT 上空文件一写就变)。 */
 interface Mark { path: string; kind: 'folder' | 'temp' | 'file'; id: string }
-const idOf = (st: BigIntStats, kind: Mark['kind']): string => [st.dev, st.ino, ...(kind === 'file' ? [st.size, st.mtimeNs] : [])].join(':')
+const idOf = (st: BigIntStats, kind: Mark['kind']): string => kind === 'temp' ? '' : [st.dev, st.ino, ...(kind === 'file' ? [st.size, st.mtimeNs] : [])].join(':')
 const markOf = (at: string, kind: Mark['kind'], st: BigIntStats): Mark => ({ path: at, kind, id: idOf(st, kind) })
 /** null = 不在了;undefined = 读不出来。 */
 const look = (at: string): Promise<BigIntStats | null | undefined> => fs.lstat(at, { bigint: true }).catch((e) => (missing(e) ? null : undefined))
-const same = (st: BigIntStats | null | undefined, m: Mark): boolean => !!st && idOf(st, m.kind) === m.id && (m.kind === 'folder' ? st.isDirectory() : st.isFile())
+const same = (st: BigIntStats | null | undefined, m: Mark): boolean => !!st && idOf(st, m.kind) === m.id && (m.kind !== 'temp' || TEMP_NAME.test(path.basename(m.path))) && (m.kind === 'folder' ? st.isDirectory() : st.isFile())
 
-/** 收回自己写的。文件夹只删得掉空的。返回还剩没剩东西。 */
-async function tidy(marks: readonly Mark[]): Promise<boolean> {
+/** 收回自己写的。文件夹只删得掉空的。返回可能还剩没剩东西;那个新文件夹自己不见了也算:多半是被用户挪走了,片子跟着它。 */
+async function tidy(marks: readonly Mark[], folder: string | null, root: string): Promise<boolean> {
+  const dir = folder && path.join(root, ...folder.split('/'))
   let left = false
   for (const m of [...marks].reverse()) {
     const now = await look(m.path)
-    if (now === null) continue
+    if (now === null) { if (m.path === dir && marks.some((x) => x.kind === 'file')) left = true; continue }
     if (!same(now, m)) { left = true; continue }
     await (m.kind === 'folder' ? fs.rmdir(m.path) : fs.rm(m.path, { maxRetries: 3, retryDelay: 100 })).catch((e) => { if (!missing(e)) left = true })
   }
@@ -97,10 +101,11 @@ interface Job extends Pending {
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
-/** 相对路径拆成一段一段,每段都得是普通名字(三个系统都能用的写法)。 */
-function partsOf(rel: unknown, what: string): string[] {
+/** 相对路径拆成一段一段,每段都得是普通名字。要写的(ours)还得是三个系统都能用的写法;智库里已有的文件在这台机器上叫什么都行。 */
+function partsOf(rel: unknown, what: string, ours = true): string[] {
   const parts = typeof rel === 'string' && rel.length <= 1024 ? rel.split('/') : []
-  if (!parts.length || parts.some((p) => !p || p.startsWith('.') || /[\\:*?"<>|\x00-\x1f]|[. ]$/.test(p))) throw new HandoffError('bad_request', `${what} must be a plain relative path`)
+  const bad = ours || process.platform === 'win32' ? /[\\:*?"<>|\x00-\x1f]|[. ]$/ : /\x00/
+  if (!parts.length || parts.some((p) => !p || p.startsWith('.') || bad.test(p) || (ours && DEVICE_NAME.test(p)))) throw new HandoffError('bad_request', `${what} must be a plain relative path`)
   return parts
 }
 
@@ -114,14 +119,30 @@ export function createPluginHandoffs(deps: HandoffDeps) {
     const { id, pid, at, root, from, to, scope, titles, folder, marks, closing } = j
     return writePrivateJson(fileOf(id), { id, pid, at, root, from, to, scope, titles, folder, marks, ...(closing ? { closing } : {}) } satisfies Pending)
   }
+  const signalled = (j: Job): HandoffError => (j.ctl.signal.reason instanceof HandoffError ? j.ctl.signal.reason : new HandoffError(j.why ?? 'stopped', 'the handoff was stopped'))
+  /** 等一步读。太久没动静就断开;停了也不接着等:断线的网络盘上一次读可能永远不回来。迟到的结果交给 late。 */
+  async function patient<T>(j: Job, p: Promise<T>, late: (v: T) => void = () => {}): Promise<T> {
+    const { signal } = j.ctl
+    let timer: ReturnType<typeof setTimeout> | undefined, over = false
+    let quit = (): void => {}
+    p.then((v) => { if (over) late(v) }, () => {})
+    try {
+      return await Promise.race([p, new Promise<never>((_, no) => {
+        quit = () => { over = true; no(signalled(j)) }
+        if (signal.aborted) { quit(); return }
+        signal.addEventListener('abort', quit)
+        timer = setTimeout(() => j.ctl.abort(new HandoffError('failed', 'the file stopped arriving')), deps.idleMs ?? IDLE_MS)
+      })])
+    } finally { clearTimeout(timer); signal.removeEventListener('abort', quit) }
+  }
   const wanted = (j: Job): void => { if (j.why) throw new HandoffError(j.why, 'the handoff was stopped') }
   const pluginsOf = (j: Job): string => `plugins=${encodeURIComponent(j.engines.join(','))}`
 
   // ── 读 ──
   async function engine(j: Job, at: string, init: RequestInit = {}): Promise<Response> {
-    const e = await deps.engine()
+    const e = await patient(j, deps.engine())
     if (!e) throw new HandoffError('failed', 'the local engine is not running')
-    const r = await ask(`${e.url}${at}?${pluginsOf(j)}`, { ...init, signal: j.ctl.signal, headers: { Authorization: `Bearer ${e.token}` } })
+    const r = await patient(j, ask(`${e.url}${at}?${pluginsOf(j)}`, { ...init, signal: j.ctl.signal, headers: { Authorization: `Bearer ${e.token}` } }))
     if (r.ok) return r
     await r.body?.cancel().catch(() => {})
     if (r.status === 404) throw new HandoffError('gone', 'the file is no longer on this computer')
@@ -132,7 +153,7 @@ export function createPluginHandoffs(deps: HandoffDeps) {
 
   /** 智库里的一个普通文件。途中的符号链接也不许把它带出去。 */
   async function libraryFile(j: Job, rel: string): Promise<{ abs: string; st: BigIntStats }> {
-    partsOf(rel, 'a library file')
+    partsOf(rel, 'a library file', false)
     const { abs } = deps.vault.resolve(rel)
     if (!(await deps.vault.resolvesInside(j.root, abs))) throw new HandoffError('refused', 'this file is outside the library')
     const st = await look(abs)
@@ -146,24 +167,32 @@ export function createPluginHandoffs(deps: HandoffDeps) {
   async function check(j: Job): Promise<void> {
     const lists = new Map<string, Promise<Array<{ id?: unknown; clips?: Array<{ index?: unknown; file?: unknown }> }>>>()
     const listOf = (sid: string) => lists.get(sid) ?? lists.set(sid, engine(j, `/agent/sessions/${encodeURIComponent(sid)}/video-tickets`)
-      .then((r) => r.json()).then((b: any) => { if (!Array.isArray(b?.tickets)) throw new HandoffError('failed', 'the local engine did not list the videos'); return b.tickets })
+      .then((r) => patient(j, r.json())).then((b: any) => { if (!Array.isArray(b?.tickets)) throw new HandoffError('failed', 'the local engine did not list the videos'); return b.tickets })
       .catch((e) => { throw e instanceof HandoffError && e.code === 'gone' ? new HandoffError('refused', 'there is no such chat') : e })).get(sid)!
     const bad: Array<{ i: number; e: HandoffError }> = []
     for (const [i, s] of j.sources.entries()) {
       try {
-        if ('path' in s) { await libraryFile(j, s.path); continue }
+        if ('path' in s) { await patient(j, libraryFile(j, s.path)); continue }
         const clip = (await listOf(s.sessionId)).find((t) => t.id === s.video)?.clips?.find((c) => c.index === s.clip)
         if (!clip) throw new HandoffError('refused', 'this video is not in that chat')
         if (!clip.file) throw new HandoffError('gone', 'this video has not been filmed')
         await engine(j, clipAt(s), { method: 'HEAD' })
       } catch (e) { bad.push({ i, e: failure(e) }) }
       wanted(j)
+      if (j.ctl.signal.aborted) throw new HandoffError(signalled(j).code, signalled(j).message, [i])
     }
     if (!bad.length) return
     const first = bad.find((b) => b.e.code !== 'gone') ?? bad[0] // 有别的毛病先说别的;只报和它同一类的那几个
     throw new HandoffError(first.e.code, first.e.message, bad.filter((b) => b.e.code === first.e.code).map((b) => b.i))
   }
 
+  async function* chunksOf(handle: Awaited<ReturnType<typeof fs.open>>): AsyncGenerator<Uint8Array> {
+    for (;;) {
+      const { bytesRead, buffer } = await handle.read(Buffer.allocUnsafe(1 << 20), 0, 1 << 20, null)
+      if (!bytesRead) return
+      yield buffer.subarray(0, bytesRead)
+    }
+  }
   interface Reading { body: AsyncIterable<Uint8Array>; size: number | null; done(): Promise<void>; close(): Promise<void> }
   async function read(j: Job, s: HandoffSource): Promise<Reading> {
     if (!('path' in s)) {
@@ -171,41 +200,44 @@ export function createPluginHandoffs(deps: HandoffDeps) {
       if (!r.body) throw new HandoffError('failed', 'the local engine sent no file')
       return { body: r.body as unknown as AsyncIterable<Uint8Array>, size: length && /^\d+$/.test(length) ? Number(length) : null, done: async () => {}, close: async () => {} }
     }
-    const { abs, st } = await libraryFile(j, s.path)
-    const handle = await fs.open(abs, 'r')
-    const unchanged = async (): Promise<void> => { if (idOf(await handle.stat({ bigint: true }), 'file') !== idOf(st, 'file')) throw new HandoffError('changed', 'the file changed while it was being copied') }
-    try { await unchanged() } catch (e) { await handle.close().catch(() => {}); throw e }
-    return { body: handle.createReadStream({ autoClose: false }), size: Number(st.size), done: unchanged, close: () => handle.close().catch(() => {}) }
+    const { abs } = await patient(j, libraryFile(j, s.path))
+    const handle = await patient(j, fs.open(abs, 'r'), (h) => { void h.close().catch(() => {}) })
+    // 停了就不等它关:卡住的那次读回来之前关不掉
+    const close = async (): Promise<void> => { const closed = handle.close().catch(() => {}); if (!j.ctl.signal.aborted) await closed }
+    try {
+      const st = await patient(j, handle.stat({ bigint: true }))
+      if (!st.isFile() || !(await deps.vault.resolvesInside(j.root, abs))) throw new HandoffError('refused', 'this file is outside the library')
+      // 前后都从打开的这份上看:Windows 上按路径看到的设备号不一定一样
+      const done = async (): Promise<void> => { if (idOf(await patient(j, handle.stat({ bigint: true })), 'file') !== idOf(st, 'file')) throw new HandoffError('changed', 'the file changed while it was being copied') }
+      return { body: chunksOf(handle), size: Number(st.size), done, close }
+    } catch (e) { await close(); throw e }
   }
 
   // ── 写 ──
   /** 写一份临时文件(收完、落盘、字节数对得上),再在 place 里落名。临时文件不留。 */
-  async function put(j: Job, body: AsyncIterable<Uint8Array>, size: number | null, target: { abs: string; rel: string }, before: () => Promise<void>, opts: { closing?: true } = {}): Promise<{ bytes: number; mark: Mark }> {
+  async function put(j: Job, body: AsyncIterable<Uint8Array>, size: number | null, target: { abs: string; rel: string }, before: () => Promise<void>, opts: { closing?: true } = {}, after?: () => void): Promise<{ bytes: number; mark: Mark }> {
     const temp = path.join(j.root, `.forsion-handoff.tmp-${process.pid}-${Date.now()}-${seq++}`)
-    const handle = await io.open(temp, 'wx')
-    let bytes = 0
-    let idle: ReturnType<typeof setTimeout> | undefined
-    const onTheWay = markOf(temp, 'temp', await handle.stat({ bigint: true }))
+    const onTheWay: Mark = { path: temp, kind: 'temp', id: '' }
     j.marks.push(onTheWay)
+    let bytes = 0
     try {
       let mark: Mark
+      await note(j) // 先记名字再建:建了没记,就没人收它了
+      const handle = await io.open(temp, 'wx')
+      const chunks = body[Symbol.asyncIterator]()
       try {
-        await note(j)
-        const waiting = (): void => { clearTimeout(idle); idle = setTimeout(() => j.ctl.abort(new HandoffError('failed', 'the file stopped arriving')), deps.idleMs ?? IDLE_MS) }
-        waiting()
-        for await (const chunk of body) {
-          clearTimeout(idle) // 写盘慢不算断
+        for (;;) {
+          const next = await patient(j, chunks.next()) // 只算读的时候;写盘慢不算断
+          if (next.done) break
           wanted(j)
-          bytes += chunk.byteLength
-          await handle.writeFile(chunk)
-          waiting()
+          bytes += next.value.byteLength
+          await handle.writeFile(next.value)
         }
-        clearTimeout(idle)
         wanted(j)
         if (size !== null && bytes !== size) throw new HandoffError('failed', `only ${bytes} of ${size} bytes arrived`)
         await handle.sync()
         mark = markOf(target.abs, 'file', await handle.stat({ bigint: true }))
-      } finally { clearTimeout(idle); await handle.close().catch(() => {}) }
+      } finally { void Promise.resolve(chunks.return?.()).catch(() => {}); await handle.close().catch(() => {}) }
       await deps.vault.publish(j.owner, j.root, target.rel, async () => {
         wanted(j)
         if (!(await deps.vault.resolvesInside(j.root, target.abs))) throw new HandoffError('bad_request', 'the path leads outside the library')
@@ -219,6 +251,7 @@ export function createPluginHandoffs(deps: HandoffDeps) {
         // 有的卷(exFAT)换个位置 inode 就变:以落名之后的为准
         const placed = await look(target.abs)
         if (placed) mark.id = idOf(placed, 'file')
+        after?.()
       })
       return { bytes, mark }
     } finally {
@@ -232,8 +265,8 @@ export function createPluginHandoffs(deps: HandoffDeps) {
   async function folder(j: Job, parent: unknown, name: unknown): Promise<{ path: string; name: string }> {
     if (j.dir) throw new HandoffError('bad_request', 'this handoff has its folder already')
     const up = partsOf(parent, 'the parent folder')
-    const [base, more] = partsOf(name, 'the folder name')
-    if (more !== undefined) throw new HandoffError('bad_request', 'the folder name must be one name')
+    const base = typeof name === 'string' ? plainName(name) : ''
+    if (!base) throw new HandoffError('bad_request', 'the folder needs a name')
     return publishFolder(j, up, base)
   }
   async function publishFolder(j: Job, up: string[], base: string): Promise<{ path: string; name: string }> {
@@ -294,7 +327,7 @@ export function createPluginHandoffs(deps: HandoffDeps) {
 
   async function finish(j: Job, name: unknown, body: unknown): Promise<{ path: string }> {
     const parts = partsOf(name, 'the document name'), target = within(j, parts)
-    if (parts.length > 1 || typeof body !== 'string') throw new HandoffError('bad_request', 'finish needs one file name and its text')
+    if (parts.length > 1 || typeof body !== 'string' || !body) throw new HandoffError('bad_request', 'finish needs one file name and its text')
     const lacking = j.sources.flatMap((_, i) => (j.saved.has(i) ? [] : [i]))
     if (lacking.length) throw new HandoffError('unfinished', 'not every file was saved', lacking)
     const bytes = Buffer.from(body, 'utf8')
@@ -303,13 +336,14 @@ export function createPluginHandoffs(deps: HandoffDeps) {
       const odd: number[] = []
       for (const [i, s] of j.saved) if (!same(await look(s.mark.path), s.mark)) odd.push(i)
       if (odd.length) throw new HandoffError('changed', 'a copied file was changed or removed', odd)
-    }, { closing: true })
-    // 文档在了:从这里起都算做成了
-    jobs.delete(j.id)
+    }, { closing: true }, () => {
+      // 文档在了:从这里起都算做成了。趁还没放开换库就说,晚了会说到新打开的那个库上
+      jobs.delete(j.id)
+      for (const f of [...j.saved.values(), { rel: target.rel, bytes: bytes.byteLength }]) {
+        try { deps.vault.committed(f.rel, f.bytes) } catch (e) { deps.warn?.(`[handoff] ${f.rel}: saved, but announcing it failed: ${String(e)}`) }
+      }
+    })
     await fs.rm(fileOf(j.id), { force: true }).catch((e) => deps.warn?.(`[handoff] record not removed: ${String(e)}`))
-    for (const f of [...j.saved.values(), { rel: target.rel, bytes: bytes.byteLength }]) {
-      try { deps.vault.committed(f.rel, f.bytes) } catch (e) { deps.warn?.(`[handoff] ${f.rel}: saved, but announcing it failed: ${String(e)}`) }
-    }
     return { path: target.rel }
   }
 
@@ -318,10 +352,10 @@ export function createPluginHandoffs(deps: HandoffDeps) {
   const end = (j: Job, why: HandoffCode, cut = false): Promise<string | null> => (j.ending ??= (async () => {
     if (!jobs.has(j.id)) return null
     j.why ??= why
-    j.ctl.abort()
+    j.ctl.abort(new HandoffError(j.why, 'the handoff was stopped'))
     await j.turn
     if (!jobs.has(j.id)) return null // 停的时候文档已经落了名
-    const left = (await tidy(j.marks)) ? j.folder : null
+    const left = (await tidy(j.marks, j.folder, j.root)) ? j.folder : null
     const { id, pid, at, root, from, to, scope, titles, folder: dir } = j
     await (cut ? writePrivateJson(fileOf(id), { id, pid, at, root, from, to, scope, titles, folder: dir, marks: [], cut: { left } } satisfies Pending) : fs.rm(fileOf(id), { force: true }))
       .catch((e) => deps.warn?.(`[handoff] record not updated: ${String(e)}`))
@@ -332,23 +366,25 @@ export function createPluginHandoffs(deps: HandoffDeps) {
   }
 
   const running = (pid: number): boolean => { if (pid === process.pid) return false; try { process.kill(pid, 0); return true } catch (e) { return codeOf(e) === 'EPERM' } }
+  const recordsIn = async (): Promise<string[]> => (await fs.readdir(deps.pending).catch(() => [] as string[])).filter((n) => n.endsWith('.json'))
   /** 上次没做完的:照记录收拾。记录读不出来、智库这会儿不在,就先放着。 */
   async function recover(): Promise<void> {
-    for (const name of await fs.readdir(deps.pending).catch(() => [] as string[])) {
+    for (const name of await recordsIn()) {
       const file = path.join(deps.pending, name)
       try {
-        const st = await fs.stat(file)
-        if (Date.now() - st.mtimeMs > KEEP_MS) { await fs.rm(file, { force: true }); continue }
-        const p = JSON.parse(await fs.readFile(file, 'utf8')) as Pending
-        if (p.cut || jobs.has(p.id) || !Array.isArray(p.marks) || running(p.pid)) continue
-        if (!(await look(p.root))) continue
+        const age = Date.now() - (await fs.stat(file)).mtimeMs
+        const p = await fs.readFile(file, 'utf8').then((s) => JSON.parse(s) as Pending).catch((e) => { if (age <= KEEP_MS) throw e; return null })
+        if (p && jobs.has(p.id)) continue
+        const home = p && Array.isArray(p.marks) && !p.cut && await look(p.root)
+        if (!home) { if (age > KEEP_MS) await fs.rm(file, { force: true }); continue }
+        if (running(p.pid) && age < DAY_MS) continue // 每一步都会改记录;一天没动的,那个进程号多半已经是别人的了
         if (p.closing) {
           // 文档在了就是做完了,片子一个都不动;不拿记号卡它:有的卷落名之后 inode 会变
           const doc = await look(p.closing.path)
           if (doc === undefined) continue
-          if (doc && doc.size > 0n) { await tidy(p.marks.filter((m) => m.kind === 'temp')); await fs.rm(file, { force: true }); continue }
+          if (doc && doc.size > 0n) { await tidy(p.marks.filter((m) => m.kind === 'temp'), null, p.root); await fs.rm(file, { force: true }); continue }
         }
-        const left = (await tidy(p.marks)) ? p.folder : null
+        const left = (await tidy(p.marks, p.folder, p.root)) ? p.folder : null
         const { closing: _c, ...rest } = p
         await writePrivateJson(file, { ...rest, marks: [], cut: { left } } satisfies Pending)
       } catch (e) { deps.warn?.(`[handoff] unfinished record ${name} left alone: ${String(e)}`) }
@@ -420,7 +456,7 @@ export function createPluginHandoffs(deps: HandoffDeps) {
   async function interrupted(from: unknown, scope: unknown): Promise<HandoffInterrupted | null> {
     await recovered
     let newest: Pending | null = null
-    for (const name of await fs.readdir(deps.pending).catch(() => [] as string[])) {
+    for (const name of await recordsIn()) {
       const file = path.join(deps.pending, name)
       const p = await fs.readFile(file, 'utf8').then((s) => JSON.parse(s) as Pending).catch(() => null) // 读不出来:先放着
       if (!p?.cut || p.from !== from || p.scope !== scope) continue

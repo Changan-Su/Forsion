@@ -7,7 +7,7 @@
  * - 收的插件没写到 finish 就算没做成,主进程把这次写的收回去;有一个文件没过去,finish 也过不了。
  */
 import type { PluginDependency } from '@amadeus-shared/ipc'
-import { HANDOFF_MAX_FILES, type HandoffCall, type HandoffCode, type HandoffReply, type HandoffSource } from '../../../../shared/pluginHandoff'
+import { HANDOFF_MAX_FILES, plainName, type HandoffCall, type HandoffCode, type HandoffReply, type HandoffSource } from '../../../../shared/pluginHandoff'
 import type { ButtonHost } from './handoffButton'
 import { isPluginText } from './pluginText'
 import type { PluginHandoffApi, PluginHandoffDelivery, PluginHandoffOffer, PluginHandoffReceiver } from './types'
@@ -58,7 +58,11 @@ export interface RunAsk {
   scope: string
   onStep(done: number): void
 }
-const nameOf = (title: string, f: PluginHandoffOffer['files'][number]): string => ('path' in f ? f.path.split('/').pop() || title : `${title}.mp4`)
+/** 给收的插件的文件名:三个系统都能用。 */
+const nameOf = (title: string, f: PluginHandoffOffer['files'][number]): string => {
+  const own = 'path' in f ? f.path.split('/').pop()! : `${title}.mp4`, dot = own.lastIndexOf('.'), end = dot > 0 ? plainName(own.slice(dot + 1)) : ''
+  return `${plainName(dot > 0 ? own.slice(0, dot) : own) || 'file'}${end && `.${end}`}`
+}
 export const titleAt = (offer: PluginHandoffOffer, i: number): string => String(offer.files[i]?.title ?? '').trim() || String(i + 1)
 
 export async function runHandoff({ call, root, titleOf, quietMs = QUIET_MS, libraryMs = 5000 }: RunDeps, { from, target, offer, scope, onStep }: RunAsk): Promise<Failure | null> {
@@ -78,6 +82,8 @@ export async function runHandoff({ call, root, titleOf, quietMs = QUIET_MS, libr
   let broke: Failure | null = null, copying = false, done = false, busy = 0, last = Date.now()
   const saved = new Set<number>()
   /** 走一步。第一个没成的原因记下来:之后不管收的插件怎么抛,用户看到的是它。 */
+  let written = (): void => {}
+  const finished = new Promise<void>((r) => { written = r })
   const step = async <T extends object>(what: Promise<HandoffReply<T>>): Promise<T> => {
     busy++
     try {
@@ -106,18 +112,18 @@ export async function runHandoff({ call, root, titleOf, quietMs = QUIET_MS, libr
         saved.add(file); onStep(saved.size)
         return { path: r.path, bytes: r.bytes }
       },
-      finish: async (name: string, text: string) => { live(); const r = await step(call('finish', id, name, text)); done = true; return r.path },
+      finish: async (name: string, text: string) => { live(); const r = await step(call('finish', id, name, text)); done = true; written(); return r.path },
     })
     let timer: ReturnType<typeof setInterval> | undefined
     const quiet = new Promise<never>((_, reject) => {
       timer = setInterval(() => { if (!done && !busy && Date.now() - last > quietMs) reject(new Error('the receiving plugin stopped answering')) }, Math.min(1000, quietMs))
     })
-    try { await Promise.race([Promise.resolve(to.receiver.open(delivery)), quiet]) } finally { clearInterval(timer) }
-  } catch (e) {
-    if (done) console.error(`[amadeus] ${target}: handoff receiver "${offer.receiver}" threw after finish`, e)
-    else broke ??= fail('receiver', String((e as Error)?.message || e))
-  }
-  // 做完了也说一声 stop:主进程那边是空操作,换库时的登记(bridgeShell)靠它销掉
+    const opening = (async () => to.receiver.open(delivery))()
+    opening.catch((e) => { if (done) console.error(`[amadeus] ${target}: handoff receiver "${offer.receiver}" threw after finish`, e) })
+    // 文档写好就算完:它后面还要打开视图、弹框,不等
+    try { await Promise.race([opening, finished, quiet]) } finally { clearInterval(timer) }
+  } catch (e) { broke ??= fail('receiver', String((e as Error)?.message || e)) }
+  // 做完了也说一声 stop:主进程那边是空操作,换库时的登记(hostRuntime)靠它销掉
   const { left } = await call('stop', id).catch(() => ({ left: null }))
   if (done) return null
   const why: Failure = broke ?? fail('receiver', 'the receiving plugin did not finish')
@@ -139,8 +145,10 @@ function checkOffer(v: unknown): PluginHandoffOffer {
     throw new TypeError('a file is { video, clip } or { path }')
   })
   if (files.some((f) => 'video' in f) && (typeof o.sessionId !== 'string' || !o.sessionId)) throw new TypeError('clips need the sessionId of their chat')
-  if (o.data !== undefined && (JSON.stringify(o.data) ?? '').length > DATA_MAX) throw new TypeError('data must be JSON, up to 64 KB')
-  return { ...o, to: { ...o.to }, files }
+  const data = o.data === undefined ? undefined : JSON.stringify(o.data) ?? 'null'
+  if (data && data.length > DATA_MAX) throw new TypeError('data must be JSON, up to 64 KB')
+  const copy = <T,>(x: T): T => (x && typeof x === 'object' ? { ...x } : x)
+  return { ...o, to: { ...o.to }, label: copy(o.label), note: copy(o.note), data: data && JSON.parse(data), files }
 }
 
 export function createHandoffApi(o: {

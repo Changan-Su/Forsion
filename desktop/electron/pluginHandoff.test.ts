@@ -6,8 +6,8 @@
  *  ④ 断在一半:空间不够、断流、少字节、换库、文件夹被挪走、窗口没了、应用退出 —— 只收回自己写的;
  *  ⑤ 文档:有一个文件没过去、被改过、被删了,就写不下去。
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, promises as fs, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, promises as fs, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { resolvesInside } from './amadeus/fs/docCommit'
@@ -15,11 +15,13 @@ import { createPluginHandoffs, type HandoffDeps } from './pluginHandoff'
 
 let dir = '', root = '', pending = '', active: string | null = ''
 let committed: Array<[string, number]> = []
+/** 每次放开换库的那一刻,已经通知过几个。 */
+let told: number[] = []
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'handoff-')))
   active = root = path.join(dir, 'vault'); pending = path.join(dir, 'pending')
   mkdirSync(root); writeFileSync(path.join(root, 'note.md'), 'mine')
-  committed = []
+  committed = []; told = []
 })
 afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
 
@@ -78,7 +80,7 @@ function setup(over: Partial<HandoffDeps> = {}) {
         return { abs, rel: r }
       },
       resolvesInside,
-      publish: async (_owner, at, _rel, fn) => { if (active !== at) throw new Error('vault changed'); await fn() },
+      publish: async (_owner, at, _rel, fn) => { if (active !== at) throw new Error('vault changed'); await fn(); told.push(committed.length) },
       committed: (rel, bytes) => { committed.push([rel, bytes]) },
     },
     ...over,
@@ -108,6 +110,7 @@ describe('① 一次完整的交接', () => {
       'Work/Video/Tide/media/1.mp4': 'first clip', 'Work/Video/Tide/media/2.mp4': 'second clip!', 'Work/Video/Tide/cover.png': 'picture', 'Work/Video/Tide/Tide.doc.md': 'uses both',
     })
     expect(committed.map(([p]) => p)).toEqual(['Work/Video/Tide/media/2.mp4', 'Work/Video/Tide/media/1.mp4', 'Work/Video/Tide/cover.png', 'Work/Video/Tide/Tide.doc.md'])
+    expect(told.at(-1)).toBe(4) // 放开换库之前就说完了
     expect(records()).toEqual([])
     expect(await op('stop')).toEqual({ left: null }) // 做完之后再叫停,什么都不收
     expect(Object.keys(snapshot())).toHaveLength(10)
@@ -115,7 +118,7 @@ describe('① 一次完整的交接', () => {
   it('拷出来的是另一个文件,不是同一个文件的另一个名字', async () => {
     writeFileSync(path.join(root, 'cover.png'), 'picture')
     const { start, op } = setup()
-    await start([{ source: { path: 'cover.png' }, title: 'cover' }]); await make(op); await op('save', 0, 'cover.png'); await op('finish', 'x.md', '')
+    await start([{ source: { path: 'cover.png' }, title: 'cover' }]); await make(op); await op('save', 0, 'cover.png'); await op('finish', 'x.md', 'text')
     const [a, b] = await Promise.all(['cover.png', 'Work/Video/Tide/cover.png'].map((p) => fs.stat(path.join(root, p))))
     expect(a.ino).not.toBe(b.ino); expect([a.nlink, b.nlink]).toEqual([1, 1])
   })
@@ -166,6 +169,23 @@ describe('③ 只能交自己的', () => {
     const { start } = setup()
     expect(await start([{ source: { path: 'link.txt' }, title: '' }])).toMatchObject({ ok: false, code: 'refused' })
   })
+  it('智库里的文件在这台机器上叫什么都行;要写的名字得三个系统都能用', async () => {
+    const odd = process.platform === 'win32' ? 'day 1.png' : 'Trip: "day" 1?.png'
+    writeFileSync(path.join(root, odd), 'picture')
+    const { start, op } = setup()
+    expect(await start([{ source: { path: odd }, title: '' }])).toEqual({ ok: true })
+    expect(await op('folder', 'Work', ' ..Ep 1: 上/下? ')).toEqual({ ok: true, path: 'Work/Ep 1 上 下', name: 'Ep 1 上 下' })
+    for (const p of ['CON.mp4', 'a/nul', 'a:b.mp4', 'end.']) expect(await op('save', 0, p)).toMatchObject({ code: 'bad_request' })
+    expect(await op('save', 0, 'ok.png')).toMatchObject({ ok: true })
+    expect(await op('finish', 'x.md', '')).toMatchObject({ code: 'bad_request' }) // 空文档分不出是写完了还是写到一半
+    expect(await op('finish', 'x.md', 'text')).toMatchObject({ ok: true })
+  })
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('读不了的文件:不把完整路径说出去', async () => {
+    writeFileSync(path.join(root, 'locked.png'), 'x'); chmodSync(path.join(root, 'locked.png'), 0)
+    const { start, op } = setup()
+    await start([{ source: { path: 'locked.png' }, title: '' }]); await make(op)
+    expect(await op('save', 0, 'a.png')).toEqual({ ok: false, code: 'failed', message: 'EACCES', files: [0] })
+  })
   it('收的插件只能往新文件夹里写,别的窗口也插不进来', async () => {
     const { h, start, op, video } = setup()
     await start([video('a')])
@@ -198,7 +218,7 @@ describe('④ 断在一半', () => {
   ])('%s:说得出是第几个,全部收回', async (_n, clip) => {
     const { op } = await second(clip)
     expect(await op('save', 1, 'media/2.mp4')).toMatchObject({ ok: false, code: 'failed', files: [1] })
-    expect(await op('finish', 'x.md', '')).toMatchObject({ ok: false, code: 'unfinished', files: [1] })
+    expect(await op('finish', 'x.md', 'text')).toMatchObject({ ok: false, code: 'unfinished', files: [1] })
     expect(await op('stop')).toEqual({ left: null })
     expect(snapshot()).toEqual(clean); expect(records()).toEqual([])
   })
@@ -206,6 +226,23 @@ describe('④ 断在一半', () => {
     const { op } = await second({ stream: async (send) => { send('half'); await new Promise(() => {}) } }, { idleMs: 60 })
     expect(await op('save', 1, 'media/2.mp4')).toMatchObject({ ok: false, code: 'failed', message: 'the file stopped arriving' })
     await op('stop'); expect(snapshot()).toEqual(clean)
+  })
+  it('源文件一读就卡住(断了线的网络盘):到时候就断,叫停也不用等它', async () => {
+    writeFileSync(path.join(root, 'far.mov'), 'x')
+    const real = fs.open
+    const spy = vi.spyOn(fs, 'open').mockImplementation(async (...a) => { const h = await real(...a); if (String(a[0]).endsWith('far.mov')) h.read = (() => new Promise(() => {})) as never; return h })
+    try {
+      const { start, op } = setup({ idleMs: 60 })
+      await start([{ source: { path: 'far.mov' }, title: '' }]); await make(op)
+      expect(await op('save', 0, 'a.mov')).toMatchObject({ ok: false, code: 'failed', message: 'the file stopped arriving' })
+      expect(await op('stop')).toEqual({ left: null })
+      const slow = setup({ idleMs: 60_000 })
+      await slow.start([{ source: { path: 'far.mov' }, title: '' }]); await make(slow.op)
+      const saving = slow.op('save', 0, 'a.mov'); await expect.poll(() => Object.keys(snapshot()).some((n) => n.startsWith('.forsion-handoff'))).toBe(true)
+      expect(await slow.op('stop')).toEqual({ left: null })
+      expect(await saving).toMatchObject({ ok: false, code: 'stopped' })
+      expect(snapshot()).toEqual({ ...clean, 'far.mov': 'x' })
+    } finally { spy.mockRestore() }
   })
   it('空间不够', async () => {
     let n = 0
@@ -236,7 +273,7 @@ describe('④ 断在一半', () => {
     const { op } = await second({ body: 'more' })
     renameSync(path.join(root, 'Work/Video/Tide'), path.join(root, 'Kept'))
     expect(await op('save', 1, 'media/2.mp4')).toMatchObject({ ok: false, code: 'changed' })
-    await op('stop')
+    expect(await op('stop')).toEqual({ left: 'Work/Video/Tide' }) // 我们的东西跟着它走了,不能说什么都没留下
     expect(snapshot()).toEqual({ ...clean, Kept: null, 'Kept/media': null, 'Kept/media/1.mp4': 'first clip' })
   })
   it('拷好的那段已经被用户换掉、旁边多了别人的文件:都留着,并且说在哪', async () => {
@@ -296,6 +333,16 @@ describe('④ 断在一半', () => {
     }
     await op('stop')
   })
+  it('隔了很久才再打开:先照记录收拾,收不了的才作废;一天没动静的记录,那个进程号不算数', async () => {
+    const old = new Date(Date.now() - 40 * 24 * 60 * 60_000)
+    await second({ body: 'more' })
+    const later = await quit(), [name] = records(), file = path.join(later, name), was = JSON.parse(readFileSync(file, 'utf8'))
+    writeFileSync(file, JSON.stringify({ ...was, root: path.join(dir, 'unplugged') })); utimesSync(file, old, old)
+    await setup({ pending: later }).h.recovered; expect(readdirSync(later)).toEqual([])
+    writeFileSync(file, JSON.stringify({ ...was, pid: process.ppid })); utimesSync(file, old, old)
+    expect(await setup({ pending: later }).h.call(1, 'interrupted', 'studio', 's1')).toMatchObject({ left: null })
+    expect(snapshot()).toEqual(clean)
+  })
 })
 
 describe('⑤ 文档只在文件都在的时候写', () => {
@@ -303,7 +350,7 @@ describe('⑤ 文档只在文件都在的时候写', () => {
     const { start, op, video } = setup()
     await start([video('a'), video('b')]); await make(op); await op('save', 0, '1.mp4'); await op('save', 1, '2.mp4')
     hurt(path.join(root, 'Work/Video/Tide/2.mp4'))
-    expect(await op('finish', 'x.md', '')).toMatchObject({ ok: false, code: 'changed', files: [1] })
+    expect(await op('finish', 'x.md', 'text')).toMatchObject({ ok: false, code: 'changed', files: [1] })
     expect(existsSync(path.join(root, 'Work/Video/Tide/x.md'))).toBe(false)
     await op('stop')
     expect(existsSync(path.join(root, 'Work/Video/Tide/1.mp4'))).toBe(false)

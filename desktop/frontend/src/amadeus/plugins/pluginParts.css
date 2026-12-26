@@ -88,7 +88,7 @@ dialog.plugin-dialog .btn.primary[data-danger] { background: var(--danger); colo
 
 /* ctx.handoff 的按钮(handoffButton.tsx):高矮和分镜那一行的按钮(.t2v-btn)一样 */
 .plugin-handoff { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
-.plugin-handoff-note { min-width: 0; font-size: var(--ui-font-meta); color: var(--text-muted); text-align: right; overflow-wrap: anywhere; }
+.plugin-handoff-note { min-width: 6em; font-size: var(--ui-font-meta); color: var(--text-muted); text-align: right; }
 .plugin-handoff-btn { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text); font: inherit; font-size: var(--ui-font-meta); white-space: nowrap; cursor: pointer; }
 .plugin-handoff-btn:hover:not(:disabled) { background: var(--overlay-medium); }
 .plugin-handoff-btn:focus-visible { outline: var(--focus-ring, 1px) solid var(--accent-line); outline-offset: 1px; }
