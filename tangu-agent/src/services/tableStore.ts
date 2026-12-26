@@ -7,7 +7,7 @@
  * Journal: <checkpoints>/<sessionId>/tables/<runId>/<changeId>.json. It goes away with the session.
  */
 import { promises as fs } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { checkpointsDir } from '../core/tanguHome.js';
 import { VaultCutoverWriteError, validVaultPath } from '../core/amadeusWorkProtocol.js';
@@ -173,7 +173,7 @@ export async function createTableFile(src: TableSource, rel: string, db: DbFile,
   const taken = (): TableInputError => new TableInputError('There is already a file with that name. Use another name, or link that table.', { path: rel });
   if (src.kind === 'local') {
     const abs = await inVaultDb(rel, src.root);
-    const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}`;
+    const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${randomInt(1e9)}`; // digits only: the desktop's file watcher knows such names as temporary
     await fs.writeFile(tmp, serializeDb(db), { encoding: 'utf8', flag: 'wx' });
     // link() fails when the name exists, also when it appeared a moment ago; a volume without hard links falls back to wx.
     try { await fs.link(tmp, abs); } catch (e) {
