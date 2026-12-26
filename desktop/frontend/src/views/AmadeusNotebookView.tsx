@@ -40,7 +40,7 @@ export function AmadeusNotebookView({ leaf, extendView }: ViewProps) {
   const preview = leaf.params.preview === true
   const { shellHost, shell, canvas, root } = useBoardShell({
     leaf, extendView, preview,
-    rows: () => (book?.pages.length ? [{ id: 'notebook-pdf', label: t('notebook.pdf'), icon: <FileDown size={16} />, run: () => askExportPdf(path) }] : []),
+    rows: () => (book?.pages.length ? [{ id: 'notebook-pdf', label: t('notebook.pdf'), icon: FileDown, run: () => askExportPdf(path) }] : []),
   })
   const at = useNotebooks((s) => s.at[path])
   const asked = typeof leaf.params.page === 'string' ? leaf.params.page : ''

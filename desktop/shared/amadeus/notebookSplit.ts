@@ -1,11 +1,12 @@
 /** 把一块纸张白板按页切成笔记本的页。纯字符串进出;原文件由调用方保证不动。
  *
  *  - 按白板现在显示的页切,中间和两头的空白页都保留。
- *  - 一笔(手绘、线、箭头)归到起笔的那一页;别的元素看左上角。
+ *  - 一笔(手绘、线、带不带字的箭头)归到起笔的那一页;别的元素看左上角。
  *  - 成组的、框里的、容器和它的文字是一件,整件归到左上角所在的那一页。
  *  - 一件跨过页缝时不剪断:留在新页上,越出纸边的部分照样在文件里。
- *  - 图片的内容跟着用到它的页走;箭头连着的东西去了别的页,就只断开连接,箭头还在原位。 */
-import { readBoard, writeBoard, pageIndexAt, pageRange, pageRect, type BoardSettings } from './excalidraw/board'
+ *  - 图片的内容跟着用到它的页走;箭头连着的东西去了别的页,就只断开连接,箭头还在原位。
+ *  - 元素读不全(没有编号、编号重复、坐标不是数)就当整块读不出,不猜。 */
+import { elementBounds, readBoard, writeBoard, pageIndexAt, pageRange, pageRect, type BoardSettings } from './excalidraw/board'
 import { blankDrawing, parseDrawing } from './excalidraw/format'
 
 interface El {
@@ -24,7 +25,7 @@ interface El {
   fileId?: string | null
   startBinding?: { elementId: string } | null
   endBinding?: { elementId: string } | null
-  boundElements?: readonly { id: string }[] | null
+  boundElements?: readonly { id: string; type?: string }[] | null
 }
 
 interface Box { minX: number; minY: number; maxX: number; maxY: number }
@@ -41,6 +42,15 @@ function boxOf(e: El): Box {
   const [cx, cy] = [(x1 + x2) / 2, (y1 + y2) / 2]
   return { minX: cx - hw, minY: cy - hh, maxX: cx + hw, maxY: cy + hh }
 }
+/** 起笔的那一点;转过的线绕自己的中心转。 */
+function startOf(e: El): [number, number] {
+  const [x, y] = [e.x + e.points![0][0], e.y + e.points![0][1]]
+  if (!e.angle) return [x, y]
+  const b = boxOf({ ...e, angle: 0 })
+  const [cx, cy] = [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2]
+  const [cos, sin] = [Math.cos(e.angle), Math.sin(e.angle)]
+  return [cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos]
+}
 // 不用 Math.min(...):一笔可以有几万个点
 const min = (v: readonly number[]): number => v.reduce((a, b) => (b < a ? b : a), Infinity)
 const max = (v: readonly number[]): number => v.reduce((a, b) => (b > a ? b : a), -Infinity)
@@ -56,7 +66,9 @@ function unitsOf(els: readonly El[]): (e: El) => string {
   }
   const ids = new Set(els.map((e) => e.id))
   for (const e of els) {
-    const ties = [...(e.groupIds ?? []).map((g) => `g:${g}`), ...[e.containerId, e.frameId].filter((id) => id && ids.has(id)).map((id) => `e:${id}`)]
+    const ties = [...(e.groupIds ?? []).map((g) => `g:${g}`), ...[e.containerId, e.frameId].filter((id) => id && ids.has(id)).map((id) => `e:${id}`),
+      // 有的文件只在容器那头记着文字
+      ...(e.boundElements ?? []).filter((b) => b.type === 'text' && ids.has(b.id)).map((b) => `e:${b.id}`)]
     for (const tie of ties) up.set(root(tie), root(`e:${e.id}`))
   }
   return (e) => root(`e:${e.id}`)
@@ -75,10 +87,9 @@ function assign(s: BoardSettings, els: readonly El[]): Map<string, number> {
   const out = new Map<string, number>()
   for (const list of groups.values()) {
     let [x, y] = [Infinity, Infinity]
-    const [only] = list
-    if (list.length === 1 && only.points?.length) {
-      x = only.x + only.points[0][0]
-      y = only.y + only.points[0][1]
+    const line = list.find((e) => e.points?.length)
+    if (line && list.every((e) => e === line || (e.type === 'text' && (e.containerId === line.id || line.boundElements?.some((b) => b.id === e.id))))) {
+      [x, y] = startOf(line)
     } else {
       for (const e of list) {
         const b = boxOf(e)
@@ -99,6 +110,9 @@ function embeddedFor(source: string, files: ReadonlySet<string>): string {
   return rows.length ? `\n# Excalidraw Data\n\n## Embedded Files\n${rows.join('\n')}\n\n` : ''
 }
 
+/** 坏坐标会撑出没完没了的空白页。 */
+const MAX_PAGES = 2000
+
 /** 白板文件 → 每页一份白板文件,按页序。读不出、或者是无限画布 → null。 */
 export function splitBoard(source: string): string[] | null {
   const settings = readBoard(source)
@@ -110,12 +124,16 @@ export function splitBoard(source: string): string[] | null {
   } catch {
     return null
   }
-  if (!scene || typeof scene !== 'object' || (scene.elements !== undefined && !Array.isArray(scene.elements))) return null
-  const els = (scene.elements ?? []).filter((e) => !e.isDeleted)
+  if (!scene || typeof scene !== 'object' || !Array.isArray(scene.elements)) return null
+  if (scene.elements.some((e) => !e || typeof e !== 'object')) return null
+  const els = scene.elements.filter((e) => !e.isDeleted)
+  const sound = (e: El): boolean => typeof e.id === 'string' && [e.x, e.y, e.width, e.height].every(Number.isFinite) && (e.points ?? []).every((p) => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]))
+  if (new Set(els.map((e) => e.id)).size !== els.length || !els.every(sound)) return null
   const pageOf = assign(settings, els)
-  const shown = pageRange(settings, els.length ? els.map(boxOf).reduce((a, b) => ({ minX: Math.min(a.minX, b.minX), minY: Math.min(a.minY, b.minY), maxX: Math.max(a.maxX, b.maxX), maxY: Math.max(a.maxY, b.maxY) })) : null)
+  const shown = pageRange(settings, elementBounds(els)) // 和画布上显示的页数同一个算法
   const first = Math.min(shown.min, min([...pageOf.values()]))
   const last = Math.max(shown.max, max([...pageOf.values()]))
+  if (!(last - first < MAX_PAGES)) return null
   const paper: BoardSettings = { ...settings, flow: 'v', pageFirst: 0, pageLast: 0 }
   const out: string[] = []
   for (let i = first; i <= last; i++) {
@@ -129,6 +147,8 @@ export function splitBoard(source: string): string[] | null {
       y: e.y - at.y,
       ...(e.startBinding ? { startBinding: bound(e.startBinding) } : {}),
       ...(e.endBinding ? { endBinding: bound(e.endBinding) } : {}),
+      ...(e.frameId ? { frameId: here.has(e.frameId) ? e.frameId : null } : {}),
+      ...(e.containerId ? { containerId: here.has(e.containerId) ? e.containerId : null } : {}),
       ...(e.boundElements ? { boundElements: e.boundElements.filter((b) => here.has(b.id)) } : {}),
     }))
     const used = new Set(mine.flatMap((e) => (e.fileId ? [e.fileId] : [])))

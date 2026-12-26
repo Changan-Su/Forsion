@@ -1,8 +1,9 @@
 /** 笔记本导出 PDF:一页对一页,纸多大 PDF 那一页就多大(场景像素按 96 dpi 折成点)。
  *
- *  笔迹、形状、箭头和纸纹是矢量:引擎把一页导成 SVG,这里把 SVG 的路径原样写成 PDF 的路径。
+ *  笔迹、形状、箭头和纸纹是矢量:引擎把一页导成 SVG,这里把 SVG 的路径写成 PDF 的路径。只认引擎会写的那些标签,别的报错。
  *  贴进来的图片照原图放进去;文字画成位图(TEXT_SCALE 倍,约 380 dpi)—— 引擎的字体是切碎的 woff2,PDF 不能直接用。
- *  总是浅色。读不出的页、画不出的页一律报错,不悄悄出一张空白页。 */
+ *  总是浅色。读不出的页、有东西却什么都画不出的页报错。图片的数据不在文件里时画布上也只有占位框,PDF 里就没有它。 */
+import type { PDFImage } from 'pdf-lib'
 import { CORNELL, paperSize, type BoardSettings } from '@forsion/xuan/geometry'
 import { parseDrawing } from '@amadeus-shared/excalidraw/format'
 import { readBoard } from '@amadeus-shared/excalidraw/board'
@@ -130,7 +131,7 @@ export function colorOf(text: string | null, named?: (t: string) => string): Col
     const at = (i: number): number => parseInt(full.slice(i, i + 2), 16) / 255
     return { r: at(0), g: at(2), b: at(4), a: full.length === 8 ? at(6) : 1 }
   }
-  const v = /^rgba?\(([^)]*)\)$/.exec(t)?.[1].split(/[\s,/]+/).filter(Boolean).map((p) => (p.endsWith('%') ? parseFloat(p) / 100 : parseFloat(p)))
+  const v = /^rgba?\(([^)]*)\)$/.exec(t)?.[1].split(/[\s,/]+/).filter(Boolean).map((p, i) => (p.endsWith('%') ? parseFloat(p) / 100 * (i < 3 ? 255 : 1) : parseFloat(p)))
   if (v && v.length >= 3 && v.every(Number.isFinite)) return { r: v[0] / 255, g: v[1] / 255, b: v[2] / 255, a: v[3] ?? 1 }
   const other = named?.(t)
   if (other && other !== t) return colorOf(other)
@@ -199,8 +200,8 @@ const canvasOf = (w: number, h: number): [HTMLCanvasElement, CanvasRenderingCont
   if (!ctx) throw new Error('Canvas unavailable')
   return [canvas, ctx]
 }
-const pngOf = (canvas: HTMLCanvasElement): Promise<Uint8Array> => new Promise((resolve, reject) => {
-  canvas.toBlob((blob) => { if (blob) blob.arrayBuffer().then((b) => resolve(new Uint8Array(b)), reject); else reject(new Error('Canvas could not be encoded')) }, 'image/png')
+const encoded = (canvas: HTMLCanvasElement, type = 'image/png'): Promise<Uint8Array> => new Promise((resolve, reject) => {
+  canvas.toBlob((blob) => { if (blob) blob.arrayBuffer().then((b) => resolve(new Uint8Array(b)), reject); else reject(new Error('Canvas could not be encoded')) }, type, 0.92)
 })
 let probe: CanvasRenderingContext2D | null = null
 const named = (t: string): string => {
@@ -210,10 +211,38 @@ const named = (t: string): string => {
   return probe.fillStyle === '#010203' ? t : probe.fillStyle
 }
 
-/** 图片:PNG 和 JPEG 照原样放,别的格式先画成 PNG。 */
+/** 不用 fetch:网页端的安全策略不许它读 data: 地址。 */
+function bytesOf(href: string): Uint8Array {
+  const at = href.indexOf(',')
+  const body = href.slice(at + 1)
+  if (!/;base64$/i.test(href.slice(0, at))) return new TextEncoder().encode(decodeURIComponent(body))
+  const text = atob(body)
+  const out = new Uint8Array(text.length)
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i)
+  return out
+}
+/** 照片自带的方向(EXIF 0x0112);1 = 不用转。PDF 阅读器不看它,浏览器看。 */
+export function turnOf(jpg: Uint8Array): number {
+  const v = new DataView(jpg.buffer, jpg.byteOffset, jpg.byteLength)
+  try {
+    for (let p = 2; v.getUint8(p) === 0xff && v.getUint8(p + 1) !== 0xda; p += 2 + v.getUint16(p + 2)) {
+      if (v.getUint8(p + 1) !== 0xe1 || v.getUint32(p + 4) !== 0x45786966) continue
+      const t = p + 10
+      const le = v.getUint16(t) === 0x4949
+      const dir = t + v.getUint32(t + 4, le)
+      for (let i = 0; i < v.getUint16(dir, le); i++) if (v.getUint16(dir + 2 + i * 12, le) === 0x0112) return v.getUint16(dir + 10 + i * 12, le)
+    }
+  } catch { /* 读出界:没写方向 */ }
+  return 1
+}
+
+/** 图片:PNG 和不用转的 JPEG 照原样放,别的先画出来。 */
 async function pictureOf(href: string, w: number, h: number): Promise<{ bytes: Uint8Array; type: 'png' | 'jpg' }> {
-  const type = /^data:image\/(png|jpe?g)[;,]/i.exec(href)?.[1].toLowerCase()
-  if (type) return { bytes: new Uint8Array(await (await fetch(href)).arrayBuffer()), type: type === 'png' ? 'png' : 'jpg' }
+  if (!/^data:/i.test(href)) throw new Error('Picture is not stored in the page')
+  const raw = bytesOf(href)
+  if (raw[0] === 0x89 && raw[1] === 0x50) return { bytes: raw, type: 'png' }
+  const photo = raw[0] === 0xff && raw[1] === 0xd8
+  if (photo && turnOf(raw) === 1) return { bytes: raw, type: 'jpg' }
   const img = new Image()
   img.src = href
   await img.decode()
@@ -222,7 +251,7 @@ async function pictureOf(href: string, w: number, h: number): Promise<{ bytes: U
   const scale = Math.min(MAX_BITMAP / Math.max(w, h), vector || !natural ? TEXT_SCALE : Math.max(1, natural / Math.max(w, h)))
   const [canvas, ctx] = canvasOf(w * scale, h * scale)
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-  return { bytes: await pngOf(canvas), type: 'png' }
+  return photo ? { bytes: await encoded(canvas, 'image/jpeg'), type: 'jpg' } : { bytes: await encoded(canvas), type: 'png' }
 }
 
 /** 引擎导出的 SVG → PDF 的内容流。坐标还是 SVG 的;调用方先摆好页面的坐标系。 */
@@ -262,18 +291,24 @@ export async function svgOps(svg: Element, res: Resources): Promise<string> {
     if (['defs', 'metadata', 'mask', 'clipPath', 'symbol', 'style', 'title', 'desc'].includes(tag)) return
     const s = styleOf(el, up)
     out.push('q')
-    const cut = linked(el.getAttribute('clip-path')) ?? linked(el.getAttribute('mask'))
     const transform = el.getAttribute('transform')
     if (transform) out.push(cm(matrixOf(transform)))
-    if (cut) clip(cut)
+    // 裁过又带圆角的图片两样都有
+    for (const name of ['clip-path', 'mask']) {
+      const cut = linked(el.getAttribute(name))
+      if (cut) clip(cut)
+    }
     if (tag === 'g' || tag === 'a' || tag === 'svg') for (const child of el.children) await walk(child, s)
     else if (tag === 'path') paint(pathOps(el.getAttribute('d') ?? ''), s)
     else if (tag === 'rect') paint(boxPath(el), s)
     else if (tag === 'use' || tag === 'image') {
       const source = tag === 'use' ? linked(el.getAttribute('href'))?.querySelector('image') ?? null : el
       const href = source?.getAttribute('href')
-      const [x, y, w, h] = ['x', 'y', 'width', 'height'].map((k) => attr(el, k))
-      if (href && w > 0 && h > 0) {
+      if (!href) throw new Error('Picture is missing')
+      const [x, y, ...size] = ['x', 'y', 'width', 'height'].map((k) => attr(el, k))
+      // 裁过的图片:里面那张写着整张的大小,外面这层只到裁剪框的右下角
+      const [w, h] = ['width', 'height'].map((k, i) => (source && source !== el && !source.getAttribute(k)?.endsWith('%') && attr(source, k)) || size[i])
+      if (w > 0 && h > 0) {
         const { bytes, type } = await pictureOf(href, w, h)
         const name = await res.image(bytes, type)
         if (s.fillA < 1) out.push(`/${res.state(s.fillA, s.fillA)} gs`)
@@ -305,7 +340,7 @@ export async function svgOps(svg: Element, res: Resources): Promise<string> {
     ctx.fillText(text, pad, above)
     const from = { middle: 0.5, end: 1 }[el.getAttribute('text-anchor') ?? ''] ?? 0
     const [x, y] = [attr(el, 'x') - width * from - pad, attr(el, 'y') - above]
-    const name = await res.image(await pngOf(canvas), 'png')
+    const name = await res.image(await encoded(canvas), 'png')
     if (s.fillA * color.a < 1) out.push(`/${res.state(s.fillA * color.a, 1)} gs`)
     out.push(`${cm([canvas.width / k, 0, 0, -canvas.height / k, x, y + canvas.height / k])} /${name} Do`)
   }
@@ -317,6 +352,24 @@ export interface PdfEngine {
   svg(scene: PluginBoardScene, options: { theme: 'light'; padding: number }): Promise<PluginBoardSvg | null>
   image: XuanPages['image']
 }
+
+interface Spread { x?: number; y?: number; width?: number; height?: number }
+/** 一个看不见的大方块,套住这一页所有的东西。引擎报的图形原点只算元素,图里实际的原点还算上框的名字、不算框里的东西;
+ *  有它在最外面,两个原点就是同一个。 */
+function around(els: readonly Spread[]): object {
+  let [x1, y1, x2, y2] = [0, 0, 0, 0]
+  for (const e of els) {
+    // 转过的东西伸得最远也不过宽加高
+    const reach = Math.abs(e.width ?? 0) + Math.abs(e.height ?? 0) + 1000
+    x1 = Math.min(x1, (e.x ?? 0) - reach); y1 = Math.min(y1, (e.y ?? 0) - reach)
+    x2 = Math.max(x2, (e.x ?? 0) + reach); y2 = Math.max(y2, (e.y ?? 0) + reach)
+  }
+  return {
+    id: 'pdf-around', type: 'rectangle', x: x1, y: y1, width: x2 - x1, height: y2 - y1, angle: 0, strokeColor: 'transparent', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 1, strokeStyle: 'solid',
+    roughness: 0, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 1, version: 1, versionNonce: 1, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false,
+  }
+}
+const digest = (bytes: Uint8Array): number => { let h = 0x811c9dc5; for (const b of bytes) h = Math.imul(h ^ b, 0x01000193); return h >>> 0 }
 
 /** 哪一页没成(从 1 数)。 */
 export class PageError extends Error {
@@ -335,6 +388,7 @@ export async function buildPdf(texts: AsyncIterable<string | null>, numbers: rea
   doc.setTitle(opts.title)
   doc.setProducer('Forsion')
   doc.setCreator('Forsion')
+  const pictures = new Map<string, PDFImage>()
   let i = 0
   for await (const text of texts) {
     opts.signal?.throwIfAborted()
@@ -363,10 +417,16 @@ export async function buildPdf(texts: AsyncIterable<string | null>, numbers: rea
           return name
         },
         async image(bytes, type) {
-          const picture = await (type === 'png' ? doc.embedPng(bytes) : doc.embedJpg(bytes))
+          // 复制出来的页用的是同一张照片:整份 PDF 里只放一次
+          const key = `${type}:${bytes.length}:${digest(bytes)}`
+          let picture = pictures.get(key)
+          if (!picture) {
+            picture = await (type === 'png' ? doc.embedPng(bytes) : doc.embedJpg(bytes))
+            await picture.embed()
+            pictures.set(key, picture)
+          }
           const have = images.get(picture.ref.toString())
           if (have) return have
-          await picture.embed()
           const name = page.node.newXObject('I', picture.ref).asString().slice(1)
           images.set(picture.ref.toString(), name)
           return name
@@ -374,11 +434,12 @@ export async function buildPdf(texts: AsyncIterable<string | null>, numbers: rea
       }
       const out = [`q ${cm([PT, 0, 0, -PT, 0, size.h * PT])}`]
       const back = colorOf((scene as { appState?: { viewBackgroundColor?: string } }).appState?.viewBackgroundColor ?? null, named)
-      if (back) out.push(`q ${rgb(back)} rg ${rectOps(0, 0, size.w, size.h)} f Q`)
-      const live = (scene.elements as { type?: string; isDeleted?: boolean }[]).filter((e) => !e.isDeleted)
+      if (back) out.push(`q ${back.a < 1 ? `/${res.state(back.a, 1)} gs ` : ''}${rgb(back)} rg ${rectOps(0, 0, size.w, size.h)} f Q`)
+      const live = (scene.elements as (Spread & { type?: string; isDeleted?: boolean })[]).filter((e) => !e.isDeleted)
       // 先让引擎画一张小图:它会把这一页的文字要用的字体装好,下面画文字才不会落到系统字体上
       if (live.some((e) => e.type === 'text')) await engine.image(scene, settings, { width: 16 })
-      const drawn = live.length ? await engine.svg({ elements: live, files: (scene as { files?: Record<string, unknown> }).files ?? {} }, { theme: 'light', padding: 0 }) : null
+      const drawn = live.length ? await engine.svg({ elements: [...live, around(live)], files: (scene as { files?: Record<string, unknown> }).files ?? {} }, { theme: 'light', padding: 0 }) : null
+      if (live.length && !drawn) throw new Error('Nothing was drawn')
       if (drawn) out.push(`q ${cm([1, 0, 0, 1, drawn.x, drawn.y])}`, await svgOps(drawn.svg, res), 'Q')
       // 线压在笔迹上面、正片叠底:和画布里看到的一样
       if (opts.lines) out.push(paperOps(settings, res))
@@ -389,7 +450,7 @@ export async function buildPdf(texts: AsyncIterable<string | null>, numbers: rea
       throw new PageError(number, 'undrawable', String(error))
     }
     opts.onPage?.(++i)
-    await new Promise((resolve) => setTimeout(resolve)) // 让界面喘口气
+    await new Promise((resolve) => setTimeout(resolve)) // 让出主线程:进度要画出来,取消要收得到
   }
   opts.signal?.throwIfAborted()
   return new Blob([await doc.save() as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })

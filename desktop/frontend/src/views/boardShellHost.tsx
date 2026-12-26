@@ -6,7 +6,7 @@ import { inSingleColumnShell, nativeSheetPresenter, useNativeChromeExtras, usePh
 import { ViewHead } from '@lcl/components'
 import { registerMessages, translate } from '../i18n'
 import { usePageStore } from '@amadeus/store/pageStore'
-import { registerBoardShell, touchBoardShell, type BoardShell, type ShellProps } from '@amadeus/blocks/excalidraw/boardShell'
+import { registerBoardShell, touchBoardShell, type BoardMenuItem, type BoardShell, type ShellProps } from '@amadeus/blocks/excalidraw/boardShell'
 import { ShareCard } from '../components/ShareCard'
 
 registerMessages({
@@ -28,8 +28,8 @@ export interface BoardShellHost {
   root: { onPointerDownCapture?: () => void; onKeyDown?: (e: React.KeyboardEvent<HTMLElement>) => void }
 }
 
-/** `rows`: the view's own rows, ahead of the canvas's in the phone page's More menu. */
-export function useBoardShell({ leaf, extendView, preview = false, rows }: Pick<ViewProps, 'leaf' | 'extendView'> & { preview?: boolean; rows?: () => NativeChromePageAction[] }): BoardShellHost {
+/** `rows`: the view's own rows, in the board's menu: the phone page's More (ahead of the canvas's rows) and the canvas's main menu. */
+export function useBoardShell({ leaf, extendView, preview = false, rows }: Pick<ViewProps, 'leaf' | 'extendView'> & { preview?: boolean; rows?: () => BoardMenuItem[] }): BoardShellHost {
   // Host-drawn shell (plan B + D): only in the main area of a view that can extend into the right panel — the Library tab and the
   // right-panel properties follow the main area's front whiteboard. In a side panel, a Desk preview / card or Mini (no extendView) the
   // canvas keeps its own in-canvas shell (menu and library buttons); the phone shell is pageShell below. leaf.loc comes from the panel params, which
@@ -126,6 +126,7 @@ export function useBoardShell({ leaf, extendView, preview = false, rows }: Pick<
       registerShell: shellHost ? registerShell : pageShell && !noPageMenu ? registerPageShell : undefined,
       shellMode: pageShell ? 'page' : undefined,
       onRequestProps: shellHost ? onRequestProps : undefined,
+      menuRows: preview ? undefined : rows?.(),
     },
     root: {
       onPointerDownCapture: shellHost && shell ? () => touchBoardShell(leaf.id) : undefined,

@@ -88,3 +88,26 @@ it('says no to an infinite canvas and to a file it cannot read', () => {
   expect(splitBoard('# just a note')).toBeNull()
   expect(splitBoard(writeBoard(blankDrawing('{ broken }'), { ...DEFAULT_BOARD, paper: 'A4' }))).toBeNull()
 })
+
+it('sends an arrow with a label, and a turned stroke, to the page they start on', () => {
+  const arrow = el('arrow', 200, step + 20, { type: 'arrow', points: [[0, 0], [5, -140]], boundElements: [{ id: 'label', type: 'text' }] })
+  const label = el('label', 200, height - 30, { type: 'text', containerId: 'arrow' })
+  expect(ids(board([arrow, label]))).toEqual(['', 'arrow+label'])
+  // Turned by half a circle, the first point is at the bottom
+  expect(ids(board([stroke('turned', 200, height - 20, [[0, 0], [5, 120]]) , { ...stroke('half', 100, height - 20, [[0, 0], [5, 120]]), angle: Math.PI }]))).toEqual(['turned', 'half'])
+})
+
+it('keeps text with the container that names it, and drops references to what is gone', () => {
+  const [one] = scenes(board([el('boxed', 50, height - 20, { boundElements: [{ id: 'words', type: 'text' }] }), el('words', 55, step + 5, { type: 'text' }), el('stray', 10, 10, { frameId: 'gone', containerId: 'gone' })]))
+  expect(one.elements.map((e: { id: string }) => e.id)).toEqual(['boxed', 'words', 'stray'])
+  expect(one.elements[2]).toMatchObject({ frameId: null, containerId: null })
+})
+
+it('refuses a scene it cannot make sense of', () => {
+  const text = (scene: unknown): string => writeBoard(blankDrawing(JSON.stringify(scene)), { ...S, ...PAPERS.lined })
+  expect(splitBoard(text({}))).toBeNull()
+  expect(splitBoard(board([null]))).toBeNull()
+  expect(splitBoard(board([el('a', 1, 1), el('a', 2, 2)]))).toBeNull()
+  expect(splitBoard(board([el('a', 1, null as unknown as number)]))).toBeNull()
+  expect(splitBoard(board([el('a', 1, 1), el('far', 1, 1e15)]))).toBeNull()
+})

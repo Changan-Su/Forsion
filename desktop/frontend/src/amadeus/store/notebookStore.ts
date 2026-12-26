@@ -224,9 +224,11 @@ export const looseIn = (path: string, files: readonly string[]): string[] => {
   return book?.status === 'ok' ? loosePages(slash(path), book.pages, files) : []
 }
 
-/** 先把每一页写成,再写目录。名字被占 → 'exists'。哪一步没成,写过的页都移进回收站。 */
+/** 先把每一页写成,再写目录。名字被占 → 'exists'。没写成时把写过的页移进回收站;目录写没写成说不准时先读回来看,
+ *  读不出就把页留着:多几张没用的页看得见、能删,目录指着没了的页就是一本坏的。 */
 async function createWith(path: string, texts: readonly string[], at: string): Promise<'ok' | 'exists' | 'failed'> {
-  if ((await amadeus.readTextFile(path).catch(() => null)) !== null) return 'exists'
+  const taken = await amadeus.readTextFile(path).catch(() => undefined)
+  if (taken !== null) return taken === undefined ? 'failed' : 'exists' // 读失败不当成没有这个文件
   const files: string[] = []
   const undo = async (): Promise<void> => { if (files.length && root() === at) await trashVaultFiles(files.map((f) => notebookPagePath(path, f))) }
   for (const text of texts) {
@@ -234,12 +236,17 @@ async function createWith(path: string, texts: readonly string[], at: string): P
     if (!file) { await undo(); return 'failed' }
     files.push(file)
   }
-  const r = await amadeus.writeTextFile(path, newNotebookText(files), { create: true, expectedRoot: at }).catch(() => null)
+  const text = newNotebookText(files)
+  const r = await amadeus.writeTextFile(path, text, { create: true, expectedRoot: at }).catch(() => null)
   if (r === null || (r && !r.ok)) {
-    await undo()
-    return r === null ? 'failed' : 'exists'
+    if (root() !== at) return 'failed'
+    const now = await amadeus.readTextFile(path).catch(() => undefined)
+    if (now !== text) {
+      if (now !== undefined) await undo()
+      return typeof now === 'string' ? 'exists' : 'failed'
+    }
   }
-  publish(path, files)
+  if (root() === at) publish(path, files)
   return 'ok'
 }
 
@@ -249,7 +256,8 @@ export async function createNotebookFiles(path: string, paper: PagePaper): Promi
   return at ? createWith(slash(path), [pageText(paperOf(paper))], at) : 'failed'
 }
 
-/** 把一块纸张白板转成笔记本:在它旁边新写一本同名的,名字有人用了就在后面加数字。原文件只读,不改也不删。
+/** 把一块纸张白板转成笔记本:在它旁边新写一本同名的,名字有人用了就在后面加数字。
+ *  先把白板上还没存的笔迹照常存进它自己的文件;除此以外不动原文件。
  *  'unsaved' = 白板上还有存不下去的笔迹,这时转出来的会少几笔,所以不转。 */
 export async function convertBoard(source: string): Promise<{ path: string } | 'unsaved' | 'unreadable' | 'failed'> {
   source = slash(source)

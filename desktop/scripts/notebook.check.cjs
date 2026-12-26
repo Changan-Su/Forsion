@@ -335,8 +335,8 @@ const scenarios = {
     const whole = await exported(page)
     check('N19 一页对一页,A4 大小', whole.pages.length === 5 && whole.pages.every((p) => Math.abs(p.w - 595.28) < 0.6 && Math.abs(p.h - 841.89) < 0.6), whole.pages.map((p) => [p.w.toFixed(1), p.h.toFixed(1)].join('x')))
     check('N19 文件名是本子的名字', whole.name === '生物.pdf', whole.name)
-    // 第 1 页:两张图、三行字(箭头上一行、正文两行)、框的名字;别的页一张图片都没有
-    check('N19 笔迹和纸纹是路径,只有图片和文字是位图', whole.pages[0].images === 6 && whole.pages.slice(1).every((p) => p.images === 0) && whole.pages.every((p) => p.curves > 300), whole.pages.map((p) => ({ images: p.images, curves: p.curves })))
+    // 第 1 页:两张图、三行字(箭头上一行、正文两行)、框的名字;第 2 页:裁过的图、框的名字;别的页一张图片都没有
+    check('N19 笔迹和纸纹是路径,只有图片和文字是位图', whole.pages[0].images === 6 && whole.pages[1].images === 3 && whole.pages.slice(2).every((p) => p.images === 0) && whole.pages.every((p) => p.curves > 300), whole.pages.map((p) => ({ images: p.images, curves: p.curves })))
     for (let i = 0; i < 5; i++) {
       const same = await matches(page, whole.bytes, i + 1, pageName(i + 1), SHOTS && path.join(SHOTS, `pdf-${i + 1}`))
       check(`N19 第 ${i + 1} 页画出来和整页图一样`, same.missing < 0.03 && same.extra < 0.03 && same.dark > 5000, same)
@@ -357,8 +357,11 @@ const scenarios = {
     bad.on('download', () => downloads++)
     await bad.locator('[data-pages-pdf]').click()
     await bad.locator('[data-pdf=go]').click()
-    await bad.getByText('第 2 页读不出，没有导出。').first().waitFor({ timeout: 10000 }).catch(() => {})
-    check('N20 有一页读不出:不导出,说是第几页', !downloads && await bad.getByText('第 2 页读不出，没有导出。').count() > 0, { downloads })
+    const said = bad.locator('dialog [data-pdf=error]')
+    await said.waitFor({ timeout: 10000 }).catch(() => {})
+    check('N20 有一页读不出:不导出,在对话框里说是第几页', !downloads && await said.innerText().catch(() => '') === '第 2 页读不出，没有导出。', { downloads })
+    await bad.evaluate(() => window.dispatchEvent(new Event('forsion:mobile-back', { cancelable: true })))
+    check('N20 手机的返回键关掉对话框', await bad.locator('dialog').count() === 0 || await bad.waitForSelector('dialog', { state: 'detached', timeout: 3000 }).then(() => true, () => false))
     await bad.context().close()
   },
   async create(browser) {

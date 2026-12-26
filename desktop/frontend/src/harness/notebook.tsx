@@ -1,6 +1,6 @@
 /** `?notebook`(check:notebook):真 AmadeusNotebookView 和右栏「页面」,底下是一份内存里的库(同一份字节、同一套比对后写)。
  *  参数:`&pages=N` 几页(缺省 3);`&phone` 单列壳那种摆法(没有右栏,总览盖满这一页);`&side` 旁边摆右栏「页面」;
- *  `&dark` / `&skin=teal`;`&slow=ms` 每次读文件多等这么久;`&bad=i` 第 i 页(0 起)是坏档;`&loose` 多一张没排进来的页;`&rich` 第 1 页多出形状、文字、图片和框;`&tile` Desk 磁贴那种只读预览。
+ *  `&dark` / `&skin=teal`;`&slow=ms` 每次读文件多等这么久;`&bad=i` 第 i 页(0 起)是坏档;`&loose` 多一张没排进来的页;`&rich` 第 1 页多出形状、文字、图片和框,第 2 页多出顶在最上面的框和裁过的图;`&tile` Desk 磁贴那种只读预览。
  *  调试口:window.__notebook —— files(整个库,路径 → 文本)、order()、at()、create() 弹新建对话框、external(path, text) 从外面改。 */
 import { useMemo } from 'react'
 import { ExtendViewHost } from '@lcl/engine'
@@ -69,8 +69,31 @@ function richScene(): { elements: object[]; files: Record<string, object> } {
     files: { f1: { id: 'f1', mimeType: 'image/png', dataURL: PNG, created: 1 }, f2: { id: 'f2', mimeType: 'image/svg+xml', dataURL: SVG, created: 1 } },
   }
 }
-const withRich = (text: string): string => {
-  const [scene, more] = [JSON.parse(parseDrawing(text)!.sceneJson) as { elements: object[] }, richScene()]
+/** 黑白四格,看得出裁的是哪一块。 */
+function quarters(type: string): string {
+  const c = document.createElement('canvas')
+  c.width = c.height = 100
+  const g = c.getContext('2d')!
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 100, 100)
+  g.fillStyle = '#111'; g.fillRect(0, 0, 50, 50); g.fillRect(50, 50, 50, 50)
+  return c.toDataURL(type)
+}
+/** 最上面是框的名字,框里的东西伸出框的左边;两张裁过的图(一张带圆角、转过)。 */
+function edgeScene(): ReturnType<typeof richScene> {
+  const [rect, png] = [richScene().elements[0], richScene().elements[7]]
+  const crop = { x: 10, y: 20, width: 60, height: 50, naturalWidth: 100, naturalHeight: 100 }
+  return {
+    elements: [
+      { ...rect, id: 'top', type: 'frame', x: 200, y: 40, width: 300, height: 70, name: 'Top', angle: 0, strokeStyle: 'solid', backgroundColor: 'transparent' },
+      { ...rect, id: 'out', x: 120, y: 60, width: 200, height: 30, frameId: 'top', backgroundColor: '#1971c2', fillStyle: 'solid', angle: 0 },
+      { ...png, id: 'cut', x: 100, y: 600, width: 180, height: 150, fileId: 'q1', crop },
+      { ...png, id: 'cut2', x: 400, y: 600, width: 180, height: 150, fileId: 'q2', crop, angle: 0.5, roundness: { type: 3 } },
+    ].map((e, i) => ({ ...e, index: `b${String(i).padStart(4, '0')}` })),
+    files: { q1: { id: 'q1', mimeType: 'image/png', dataURL: quarters('image/png'), created: 1 }, q2: { id: 'q2', mimeType: 'image/jpeg', dataURL: quarters('image/jpeg'), created: 1 } },
+  }
+}
+const withRich = (text: string, more = richScene()): string => {
+  const scene = JSON.parse(parseDrawing(text)!.sceneJson) as { elements: object[] }
   return withSceneJson(text, JSON.stringify({ ...scene, elements: [...scene.elements, ...more.elements], files: more.files }))!
 }
 const withInk = (text: string, elements: object[]): string => {
@@ -88,6 +111,7 @@ export function installNotebookHarness(): void {
     files.set(notebookPagePath(BOOK, name), params.get('bad') === String(i) ? '---\n---\n坏了\n' : withInk(text, strokes(i, num('ink', 40))))
   })
   if (params.has('rich')) files.set(notebookPagePath(BOOK, names[0]), withRich(files.get(notebookPagePath(BOOK, names[0]))!))
+  if (params.has('rich') && names[1]) files.set(notebookPagePath(BOOK, names[1]), withRich(files.get(notebookPagePath(BOOK, names[1]))!, edgeScene()))
   if (params.has('loose')) files.set(notebookPagePath(BOOK, 'zz000000.excalidraw.md'), withInk(pageText({ paper: 'A4', ...PAPERS.lined }), strokes(9, 24)))
   files.set(BOOK, newNotebookText(names))
 

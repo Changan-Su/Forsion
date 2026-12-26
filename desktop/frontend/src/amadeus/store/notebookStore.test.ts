@@ -284,3 +284,28 @@ it('does not convert what it cannot read, or an infinite canvas', async () => {
   expect(await s.convertBoard(BOARD)).toBe('unreadable')
   expect([...h.disk.keys()]).toEqual(before)
 })
+
+it('does not take a directory it cannot read for a free name', async () => {
+  h.disk.set(BOARD, boardText())
+  h.fail = (op, p) => op === 'read' && p === '课/力学.notebook.md'
+  const before = [...h.disk.keys()]
+  expect(await s.convertBoard(BOARD)).toBe('failed')
+  expect([...h.disk.keys()]).toEqual(before)
+})
+
+it('keeps the pages when the directory was written but the answer got lost', async () => {
+  h.disk.set(BOARD, boardText())
+  const bridge = (window as unknown as { amadeus: { writeTextFile(p: string, t: string, o?: object): Promise<unknown> } }).amadeus
+  const write = bridge.writeTextFile
+  bridge.writeTextFile = async (p, t, o) => { const r = await write(p, t, o); if (p.endsWith('.notebook.md')) throw new Error('timeout'); return r }
+  expect(await s.convertBoard(BOARD)).toEqual({ path: '课/力学.notebook.md' })
+  expect(readNotebook(h.disk.get('课/力学.notebook.md')!)!.every((f) => h.disk.has(`课/力学.notebook.fd/${f}`))).toBe(true)
+  // Not even readable afterwards: the pages stay, nothing points at missing files
+  h.disk.delete('课/力学.notebook.md')
+  let sent = false
+  bridge.writeTextFile = async (p, t, o) => { if (p.endsWith('.notebook.md')) sent = true; return sent ? Promise.reject(new Error('timeout')) : write(p, t, o) }
+  h.fail = (op, p) => op === 'read' && sent && p.endsWith('.notebook.md')
+  const had = h.disk.size
+  expect(await s.convertBoard(BOARD)).toBe('failed')
+  expect(h.disk.size).toBeGreaterThan(had)
+})
