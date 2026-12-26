@@ -8,6 +8,7 @@ import distribution from './build/distribution.cjs'
 
 // 产品档案:FORSION_PRODUCT 选 products/<id>.json(缺省 forsion=全家桶),define 注入三端。
 const PRODUCT_ID = process.env.FORSION_PRODUCT || 'forsion'
+const appearance = startupAppearanceHtml()
 const PRODUCT = JSON.parse(readFileSync(resolve(`products/${PRODUCT_ID}.json`), 'utf8'))
 if (PRODUCT.id !== PRODUCT_ID) throw new Error(`products/${PRODUCT_ID}.json 的 id 与文件名不一致`)
 const DEFINE = {
@@ -33,7 +34,12 @@ export default defineConfig({
   renderer: {
     root: resolve('frontend'),
     define: DEFINE,
-    plugins: [startupAppearanceHtml(), astryxHasFix(), react()],
+    plugins: [appearance, astryxHasFix(), react(), {
+      name: 'first-boot-splash',
+      generateBundle() {
+        this.emitFile({ type: 'asset', fileName: 'firstBoot.html', source: appearance.splashDocument() })
+      },
+    }],
     // 依赖预构建缓存放本检出自己的目录、且与台架(frontend/vite.config.ts,原因写在那边)分开;仪器 check:vitecache。
     cacheDir: process.env.FORSION_VITE_CACHE_DIR || resolve('.vite-cache/renderer'),
     // 允许 ?raw 读取 desktop 根目录的 CHANGELOG.md(位于 renderer root=frontend 之外)。

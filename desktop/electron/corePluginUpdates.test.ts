@@ -57,6 +57,39 @@ describe('core plugin update coordination', () => {
 describe('first-boot prefetch', () => {
   const marker = async (): Promise<string> => path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'core-prefetch-')), 'core-prefetch-version')
 
+  it('creates the frame before the only network call and keeps seeding behind the result', async () => {
+    const markerFile = await marker()
+    await fs.writeFile(markerFile, '1.0.0')
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const beforeCheck = vi.fn()
+    const check = vi.fn(() => pending)
+    const seed = vi.fn()
+    const options = { markerFile, version: '1.1.0', timeoutMs: 10_000, beforeCheck, check }
+    const start = prefetchOnFirstBoot(options).then(seed)
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+    expect(beforeCheck).toHaveBeenCalledBefore(check)
+    expect(seed).not.toHaveBeenCalled()
+    finish()
+    await start
+    expect(seed).toHaveBeenCalledWith('done')
+    expect(await prefetchOnFirstBoot(options)).toBe('skipped')
+    expect(beforeCheck).toHaveBeenCalledTimes(1)
+    expect(check).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the application preload and renderer behind seeding and the startup IPC handlers', async () => {
+    const main = await fs.readFile(path.join(__dirname, 'main.ts'), 'utf8')
+    const frame = main.slice(main.indexOf('function createMainFrame('), main.indexOf('function createWindow('))
+    expect(frame).toContain('show: false')
+    expect(frame).not.toMatch(/loadRenderer|\.load(File|URL)\(/)
+    const boot = main.slice(main.indexOf('app.whenReady().then('))
+    expect(boot).toMatch(/app\.isPackaged && !SANDBOX\s*\? await prefetchOnFirstBoot\(\{[^}]*timeoutMs: 10_000, beforeCheck: showPrefetchSplash, check: corePluginUpdater.check/)
+    const order = ['openFirstBootSplash(', 'await prefetchOnFirstBoot(', 'await seedBuiltinBundles(', 'corePluginUpdater.reset()', 'registerPtyIpc(isTrustedSender)', 'startupWindowGate = false', 'createWindow(arriving']
+    const positions = order.map(part => boot.indexOf(part))
+    expect(positions.every((p, i) => p >= 0 && (!i || p > positions[i - 1]))).toBe(true)
+  })
+
   it('checks once per app version, then skips', async () => {
     const file = await marker()
     const check = vi.fn().mockResolvedValue(undefined)

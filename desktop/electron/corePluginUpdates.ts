@@ -12,9 +12,11 @@ export async function prefetchOnFirstBoot(o: {
   markerFile: string
   version: string
   timeoutMs: number
+  beforeCheck?: () => void
   check: () => Promise<unknown>
 }): Promise<'skipped' | 'done' | 'timeout'> {
   if ((await fs.readFile(o.markerFile, 'utf8').catch(() => '')).trim() === o.version) return 'skipped'
+  o.beforeCheck?.()
   let timer: ReturnType<typeof setTimeout> | undefined
   const outcome = await Promise.race([
     o.check().then(() => 'done' as const, () => 'done' as const),

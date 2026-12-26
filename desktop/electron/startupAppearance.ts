@@ -12,6 +12,13 @@ import { isMachineOwner } from './hostRole'
 // hardware-accelerated machines look like software rendering. Registered at import: the report can beat `ready`.
 let gpuReported = false
 app.on('gpu-info-update', () => { gpuReported = true })
+const reducedMotion = () => systemPreferences.getAnimationSettings().prefersReducedMotion
+const softwareRendering = () => process.platform === 'win32' && gpuReported && /^(disabled|unavailable)/.test(String(app.getGPUFeatureStatus().gpu_compositing))
+
+let currentAppearance = (): StartupAppearance => DEFAULT_APPEARANCE
+export function firstBootAppearance() {
+  return { initial: currentAppearance(), prefersReducedMotion: reducedMotion(), softwareRendering: softwareRendering() }
+}
 
 /** Initialized before any windows/preloads. One serialized writer for every app window. */
 export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainInvokeEvent) => boolean): Promise<(win: BrowserWindow, icon: Electron.NativeImage) => void> {
@@ -85,12 +92,13 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
     if (process.platform !== 'darwin') applyWindowIcon(win)
   })
   // Read-only public visual data, also available in preload before its page has a URL.
+  currentAppearance = () => state
   ipcMain.on('appearance:initial', (event) => { event.returnValue = state })
   ipcMain.on('appearance:reducedMotion', (event) => {
-    event.returnValue = systemPreferences.getAnimationSettings().prefersReducedMotion
+    event.returnValue = reducedMotion()
   })
   ipcMain.on('appearance:softwareRendering', (event) => {
-    event.returnValue = process.platform === 'win32' && gpuReported && /^(disabled|unavailable)/.test(String(app.getGPUFeatureStatus().gpu_compositing))
+    event.returnValue = softwareRendering()
   })
   // The window is created hidden and shown after its first paint; the splash counts its minimum stay from then.
   ipcMain.handle('appearance:shown', (event) => new Promise<number>((resolve) => {

@@ -25,6 +25,16 @@ function side(self: string, over: Partial<UnitSwitchDeps> = {}) {
 const leftovers = () => readdirSync(dir).filter((f) => f.startsWith('unit-switch'))
 
 describe('原地切换的交接', () => {
+  it('开屏检测只看发给自己的请求，保留交接内容供主窗取用', () => {
+    const me = side('default')
+    const org = side(ORG)
+    me.u.sendLook(ORG, { forsion_theme: 'dark' })
+    expect(me.u.pendingAtLaunch()).toBe(false)
+    expect(org.u.pendingAtLaunch()).toBe(true)
+    expect(org.u.takeAtLaunch()?.look).toEqual({ forsion_theme: 'dark' })
+    expect(org.u.pendingAtLaunch()).toBe(false)
+  })
+
   it('对方在跑:收到请求、换外观、摆到同一个位置,回执之后这边才收起;不另起进程', async () => {
     const order: string[] = []
     const org = side(ORG, { show: vi.fn(async () => { order.push('show') }) })

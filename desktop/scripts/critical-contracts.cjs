@@ -94,6 +94,7 @@ const suites = {
     'electron/miniAutoPanel.test.ts', 'frontend/src/views/chat2/attention.test.ts', 'frontend/src/views/chat2/XyraSnowman.test.tsx',
     'electron/computerUsePip.test.ts', 'frontend/src/tangu/operation.test.ts', 'frontend/src/stores/appStore.deskLive.test.ts',
     'shared/startupAppearance.test.ts', 'frontend/src/changelog.test.ts',
+    'electron/corePluginUpdates.test.ts', 'electron/startupAppearance.test.ts', 'electron/unitSwitch.test.ts',
     'frontend/src/windowsType.test.ts', 'frontend/src/windowsMotion.test.ts',
     'electron/luoshu.test.ts',
     'electron/blankWindowDrag.test.ts',

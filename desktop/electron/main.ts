@@ -20,6 +20,7 @@ import { installAmbientPalette } from './ambientPalette'
 import { installPluginCapture } from './pluginCapture'
 import { unitConfigFace } from './unitConfigFace'
 import { registerStartupAppearance } from './startupAppearance'
+import { openFirstBootSplash } from './firstBootSplash'
 import { MCP_NAME_RESERVED, newReservedMcpNames } from '../shared/mcpNames'
 import { createConnectorCatalog } from './connectorCatalog'
 import { buildUnitScopeGuard, openUnitHostRegularFile, withVerifiedUnitPath } from './unitHostScope'
@@ -464,6 +465,8 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
     if (orgLockExit?.blocked()) throw new Error('locked') // 回「没显示」
     await Promise.race([mainRendererReady, new Promise((r) => setTimeout(r, 15_000))])
     if (!mainWindow || mainWindow.isDestroyed()) {
+      // A second instance can request a handoff before startup finishes registering IPC.
+      if (startupWindowGate) throw new Error('Main window not ready')
       createWindow()
       const web = mainWindow!.webContents
       await Promise.race([new Promise<void>((r) => web.once('did-finish-load', () => r())), new Promise((r) => setTimeout(r, 15_000))])
@@ -2585,7 +2588,7 @@ function setWholeUnitMinimumWidth(win: BrowserWindow, wholeUnit: boolean): void 
   if (!wholeUnit) fitMainWindowToMinimumWidth(win)
 }
 
-function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
+function createMainFrame(): BrowserWindow {
   // Windows/Linux 默认会渲染 File/Edit/View/Window 菜单条;macOS 菜单在系统栏(不在窗口内)。
   // 置空菜单让 Windows/Linux 与 macOS 观感一致(无窗口内菜单条);文本框的复制/粘贴等由 Chromium 原生处理,不依赖菜单。
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
@@ -2593,7 +2596,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
   // 演示舞台:内容区正好是参数给的尺寸(可以比屏幕大,macOS 不然会把高压到屏幕高);不透明(玻璃在舞台里关掉,截图不透出桌面)
   const stage = SANDBOX?.stage
   const stageDark = (SANDBOX?.ui as { storage?: Record<string, string> } | undefined)?.storage?.forsion_theme === 'dark'
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     // mac 原生玻璃(设计语言的 windowMaterial: system-glass)缺省「窗口不激活就变实心灰」;用户边看别的窗口边用(或在 Claude 里
     // 说话时看它)整片侧栏都是死灰,壁纸颜色透不上来(12-11 实拍)。照 Claude 桌面端常亮。没开原生材质时这项不起作用。
     visualEffectState: 'active',
@@ -2613,9 +2616,24 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     show: false,
     webPreferences: satelliteWebPreferences(),
   })
+  sinkForHarness(win)
+  // 开屏和主页面共用关窗偏好。隐藏保留后台任务，退出仍走 before-quit。
+  win.on('close', (e) => {
+    if (isQuitting) return
+    if (unitCompanion?.closing()) { e.preventDefault(); return } // 组织的 Unit，个人那份还开着时收起
+    if (!MACHINE_OWNER) { isQuitting = true; app.quit(); return } // 沙箱与文件夹 Unit 没有托盘
+    e.preventDefault()
+    void onMainWindowClose(win)
+  })
+  return win
+}
+
+function createWindow(presentEarly?: (win: BrowserWindow) => void, splash?: ReturnType<typeof openFirstBootSplash>): void {
+  mainWindow = splash && !splash.win.isDestroyed() ? splash.win : createMainFrame()
+  const covered = splash?.handoff(hideMainOnLaunch)
+  if (splash && hideMainOnLaunch && mainWindow.isVisible()) mainWindow.hide()
   watchTabTitleBar(mainWindow)
   attachViewNavigation(mainWindow)
-  sinkForHarness(mainWindow)
   const created = mainWindow
   // An explicit shortcut has a short-lived Windows foreground source. Hand it off once the HWND exists.
   presentEarly?.(created)
@@ -2623,7 +2641,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
-    if (!presentEarly && created === mainWindow && !created.isDestroyed()) present(created)
+    if (!covered && !presentEarly && created === mainWindow && !created.isDestroyed()) present(created)
     unitCompanion?.windowChanged()
   })
 
@@ -2651,7 +2669,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     deepLinkReady = false; mainPanelReady = false
     miniSession = { sessionId: null, runId: null }; miniAutoPanel?.refresh()
   })
-  if (process.platform === 'win32' && !stage) {
+  if (process.platform === 'win32' && !SANDBOX?.stage) {
     const win = mainWindow
     // Reset the local constraint if the renderer is replaced before it can report that it left Unit view.
     win.webContents.on('did-start-navigation', (event) => {
@@ -2673,23 +2691,14 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     if (isMainFrame && code !== -3) recoverRenderer(`did-fail-load:${code} ${desc}`) // -3=ERR_ABORTED(外链 deny),忽略
   })
 
-  // 关闭窗口按 config.closeAction(electron/closeAction.ts):缺省先问「退出 / 在后台运行 / 取消」;
-  // 隐藏 = 常驻托盘(后端/Muse 不中断);退出走和托盘「退出」同一条路(before-quit 的退出前确认、停后端照旧)。
-  mainWindow.on('close', (e) => {
-    if (isQuitting) return
-    if (unitCompanion?.closing()) { e.preventDefault(); return } // 组织的 Unit,个人那份还开着:收起,留在后台
-    if (!MACHINE_OWNER) { isQuitting = true; app.quit(); return } // 沙箱与文件夹 Unit 不进托盘(没有托盘):关窗就停
-    e.preventDefault()
-    void onMainWindowClose()
-  })
-
   // macOS 上这两个事件要等窗口真的露出来 / 被挡住才发:显示和收起的地方都另外直接报一次
   if (unitCompanion) for (const ev of ['show', 'hide'] as const) mainWindow.on(ev as 'show', () => unitCompanion.windowChanged())
-  loadRenderer(mainWindow)
+  if (covered) loadRendererWith(mainWindow, { prefetchSplash: '1' })
+  else loadRenderer(mainWindow)
 }
 
 let closeAsking = false
-async function onMainWindowClose(): Promise<void> {
+async function onMainWindowClose(win: BrowserWindow): Promise<void> {
   if (closeAsking) return // 框开着时又点了一次 X:不叠第二个框
   closeAsking = true
   try {
@@ -2698,9 +2707,9 @@ async function onMainWindowClose(): Promise<void> {
     let action = storedCloseAction(stored?.closeAction)
     if (action === 'ask') {
       // 同 quitGuards:必须挂父窗(无父的 showMessageBox 在 mac 上冻主循环);任务栏「关闭窗口」时主窗可能最小化着,先拉出来
-      showMainWindow()
-      const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
-      if (!win) return
+      if (win.isDestroyed()) return
+      if (win === mainWindow) showMainWindow()
+      else restoreAndPresent(win)
       const r = await dialog.showMessageBox(win, closeDialogOptions())
       const pick = closeDialogPick(r.response, r.checkboxChecked)
       if (!pick.action) return
@@ -2708,7 +2717,7 @@ async function onMainWindowClose(): Promise<void> {
       action = pick.action
     }
     if (isQuitting) return // 框开着时已经从别处(⌘Q / 托盘)退出了
-    if (action === 'quit') { isQuitting = true; app.quit() } else if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
+    if (action === 'quit') { isQuitting = true; app.quit() } else if (!win.isDestroyed()) win.hide()
   } finally {
     closeAsking = false
   }
@@ -2730,10 +2739,14 @@ function loadRendererWith(win: BrowserWindow, params: Record<string, string>): v
   }
 }
 
-// 启动流程建主窗之前不建窗:那时 IPC 还没登记完、内置包可能还没播种(首次启动的 npm 预取最多等 10 秒,
-// 用户这时多半会再点一次图标 → second-instance)。主窗由启动流程自己建,唤起请求那时自然满足。
+// 开屏期间的二次唤起不能提前加载主页面：内置包和 IPC 还没就绪。
 let startupWindowGate = true
+let startupSplash: ReturnType<typeof openFirstBootSplash> | undefined
 let startupMainPresentation: ((win: BrowserWindow) => void) | undefined
+function hiddenLaunch(): boolean {
+  const background = !!LOCAL_UNIT && LOCAL_UNIT_ARGS.background
+  return !!SANDBOX?.deepTrial || !mainRequested && (background || pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0)
+}
 /** 召回主窗:隐藏则显示、最小化则还原、销毁则重建。托盘/通知/单实例/activate 共用。 */
 /** before-quit fired since the unattended install's commit point (beginQuit resets it): its hand-off watchdog reads it.
  *  A flag, not a listener added afterwards: quitAndInstall may call app.quit() synchronously, before anyone could subscribe. */
@@ -2782,8 +2795,10 @@ function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
   mainRequested = true
   hideMainOnLaunch = false
   if (!mainWindow || mainWindow.isDestroyed()) {
-    if (startupWindowGate) startupMainPresentation = presentEarly
-    else createWindow(presentEarly)
+    if (startupWindowGate) {
+      if (startupSplash?.shown()) (presentEarly ?? restoreAndPresent)(startupSplash.win)
+      else startupMainPresentation = presentEarly
+    } else createWindow(presentEarly)
     return
   }
   (presentEarly ?? restoreAndPresent)(mainWindow)
@@ -4581,9 +4596,28 @@ app.whenReady().then(async () => {
       ])
     },
   })
-  // 装好 / 升级后第一次启动:先限时查一次 npm,查到的新版这一次就播种 / 拉起;超时照常用安装包那份(见 prefetchOnFirstBoot)。
+  // 只有开屏能在预取期间绘制。主页面的 preload 会同步查询播种后才确定的插件通道。
+  const showPrefetchSplash = () => {
+    const hidden = () => hiddenLaunch() || unitSwitch?.pendingAtLaunch() || isQuitting || orgLockExit?.blocked()
+    if (hidden()) return
+    let win: BrowserWindow | undefined
+    try {
+      win = createMainFrame()
+      startupSplash = openFirstBootSplash(win, (frame) => {
+        if (hidden()) return false
+        present(frame)
+        return true
+      })
+    } catch (error) {
+      if (win && !win.isDestroyed()) win.destroy()
+      console.warn('[startup] Splash unavailable:', error)
+    }
+  }
   const firstBootPrefetch = app.isPackaged && !SANDBOX
-    ? await prefetchOnFirstBoot({ markerFile: join(app.getPath('userData'), 'core-prefetch-version'), version: app.getVersion(), timeoutMs: 10_000, check: corePluginUpdater.check })
+    ? await prefetchOnFirstBoot({
+        markerFile: join(app.getPath('userData'), 'core-prefetch-version'), version: app.getVersion(),
+        timeoutMs: 10_000, beforeCheck: showPrefetchSplash, check: corePluginUpdater.check,
+      })
     : 'skipped'
   // 匿名遥测 update(首启预取):超时 / 查到新版这一次就用上(applied)/ 都是最新 / 出错;不是装好后第一次启动(skipped)不报
   if (firstBootPrefetch !== 'skipped') {
@@ -7475,8 +7509,9 @@ app.whenReady().then(async () => {
   // 有人正等着切过来:主窗先不自己显示,由 unitSwitch 摆到对方的位置再显示
   const arriving = unitSwitch?.takeAtLaunch() ?? null
   launchLook = arriving?.look ?? null
-  hideMainOnLaunch = !!arriving?.place || !!LOCAL_UNIT && LOCAL_UNIT_ARGS.background && !mainRequested || !!SANDBOX?.deepTrial || (pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0) && !mainRequested
-  createWindow(arriving?.place ? undefined : startupMainPresentation)
+  hideMainOnLaunch = !!arriving?.place || hiddenLaunch()
+  createWindow(arriving?.place ? undefined : startupMainPresentation, startupSplash)
+  startupSplash = undefined
   startupMainPresentation = undefined
   if (arriving) void unitSwitch?.arrive(arriving).catch((e) => { console.error('[unit-switch] could not take over:', e); showMainWindow() })
   unitSwitch?.listen()

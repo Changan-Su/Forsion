@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { BrowserWindow } from 'electron'
+import { BrowserWindow, WebContentsView } from 'electron'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -15,6 +15,7 @@ vi.mock('electron', () => ({
   ipcMain: { on: (key: string, cb: any) => mock.listeners.set(key, cb), handle: (key: string, cb: any) => mock.handlers.set(key, cb) },
   systemPreferences: { getAnimationSettings: mock.animation },
   shell: { tag: 'shell' },
+  WebContentsView: vi.fn(),
   BrowserWindow: { fromWebContents: vi.fn(), getAllWindows: vi.fn(() => [{ isDestroyed: () => false, setIcon: mock.windowIcon, webContents: { send: mock.send } }]) },
   nativeImage: {
     createFromPath: () => ({ isEmpty: () => false, tag: 'default' }),
@@ -29,6 +30,8 @@ vi.mock('./systemIcon', () => ({
   windowsTaskbarFolders: async () => ['taskbar', 'implicit-taskbar'],
 }))
 import { registerStartupAppearance } from './startupAppearance'
+import { openFirstBootSplash } from './firstBootSplash'
+import { startupAppearanceHtml } from '../frontend/startupAppearancePlugin'
 import { setHostRole } from './hostRole'
 // Registered when the module loads, before beforeEach clears the map.
 const gpuReports = mock.listeners.get('gpu-info-update')!
@@ -48,6 +51,104 @@ afterEach(async () => {
 })
 const update = (patch: unknown, owner?: string) => mock.handlers.get('appearance:update')!({ trusted: true }, patch, owner)
 const initial = () => { const event = { returnValue: undefined }; mock.listeners.get('appearance:initial')!(event); return event.returnValue as any }
+describe('first-boot splash', () => {
+  function frame(load = Promise.resolve()) {
+    const web = Object.assign(new EventEmitter(), {
+      loadFile: vi.fn(() => load), executeJavaScript: vi.fn(async (_code: string) => true),
+      setWindowOpenHandler: vi.fn(), close: vi.fn(), isDestroyed: () => false,
+    })
+    const view = { webContents: web, setBounds: vi.fn(), setBackgroundColor: vi.fn() }
+    vi.mocked(WebContentsView).mockImplementationOnce(function () { return view as unknown as WebContentsView })
+    const win = Object.assign(new EventEmitter(), {
+      getContentSize: () => [1200, 820], isDestroyed: () => false,
+      webContents: Object.assign(new EventEmitter(), { executeJavaScript: vi.fn(async () => true) }),
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+    })
+    const present = vi.fn(() => true)
+    const splash = openFirstBootSplash(win as unknown as BrowserWindow, present)
+    return { win, present, web, splash }
+  }
+
+  it('paints the saved appearance without a preload or application entry, then detaches once', async () => {
+    await writeFile(join(mock.dir, 'startup-appearance.json'), JSON.stringify({ version: 1, animation: 'none' }))
+    await registerStartupAppearance(() => true)
+    const { win, present, web, splash } = frame()
+    expect(present).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(present).toHaveBeenCalledTimes(1))
+    const prefs = vi.mocked(WebContentsView).mock.calls[0][0]?.webPreferences
+    expect(prefs).toMatchObject({ nodeIntegration: false, sandbox: true, contextIsolation: true })
+    expect(prefs).not.toHaveProperty('preload')
+    expect(web.loadFile).toHaveBeenCalledTimes(1)
+    expect(web.loadFile).toHaveBeenCalledWith(expect.stringMatching(/firstBoot\.html$/))
+    expect(web.executeJavaScript.mock.calls[0][0]).toContain('"animation":"none"')
+    expect(win.webContents.executeJavaScript).not.toHaveBeenCalled()
+    const navigation = { preventDefault: vi.fn() }
+    win.webContents.emit('will-navigate', navigation)
+    expect(navigation.preventDefault).toHaveBeenCalledTimes(1)
+    expect(splash.shown()).toBe(true)
+    expect(splash.handoff(false)).toBe(true)
+    expect(win.webContents.listenerCount('will-navigate')).toBe(0)
+    win.webContents.emit('dom-ready')
+    await vi.waitFor(() => expect(web.close).toHaveBeenCalledTimes(1))
+    expect(win.contentView.removeChildView).toHaveBeenCalledTimes(1)
+    expect(win.listenerCount('resize')).toBe(0)
+  })
+
+  it('drops the splash when a hidden launch takes over and leaves no pending reveal', async () => {
+    await registerStartupAppearance(() => true)
+    const { win, splash, web } = frame()
+    await vi.waitFor(() => expect(splash.shown()).toBe(true))
+    expect(splash.handoff(true)).toBe(false)
+    expect(splash.shown()).toBe(false)
+    expect(win.webContents.listenerCount('dom-ready')).toBe(0)
+    expect(web.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips the duplicate animation only for the initial handoff and clears the flag before reload', () => {
+    const html = startupAppearanceHtml().transformIndexHtml('<!-- forsion-startup-runtime -->')
+    const run = new Function('window', 'document', 'location', 'history', html.slice(8, -9))
+    const remove = vi.fn(), replaceState = vi.fn()
+    const search = '?prefetchSplash=1'
+    const href = 'file:///app/index.html'
+    run({}, { getElementById: () => ({ remove }) }, { protocol: 'file:', search, href: href + search }, { state: null, replaceState })
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(replaceState).toHaveBeenCalledWith(null, '', href)
+  })
+
+  it('never presents a late frame after a fast check, failed load or close', async () => {
+    for (const outcome of ['fast', 'failed', 'closed']) {
+      let finish!: () => void
+      const { win, present, web, splash } = frame(new Promise<void>((resolve, reject) => {
+        finish = outcome === 'failed' ? () => reject(new Error('unavailable')) : resolve
+      }))
+      if (outcome === 'fast') expect(splash.handoff(false)).toBe(false)
+      if (outcome === 'closed') win.emit('closed')
+      finish()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(splash.handoff(false)).toBe(false)
+      expect(present).not.toHaveBeenCalled()
+      expect(web.close).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('ships just the theme and inline artwork with a read-only theme lookup', () => {
+    const html = startupAppearanceHtml().splashDocument()
+    expect(html).not.toMatch(/<script[^>]+(src=|type="module")|ipcRenderer|\.invoke\(/)
+    expect(html).toContain('window.FORSION_CRANE=')
+    expect(html).toContain('window.FORSION_APP_VERSION=')
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1])
+    expect(scripts).toHaveLength(2)
+    const storage = { getItem: (key: string) => ({ forsion_theme: 'dark', forsion_theme_lang: 'zhi' } as Record<string, string>)[key] ?? null, setItem: vi.fn() }
+    const root = { dataset: {}, classList: { add: vi.fn() }, style: {} }
+    const host = { localStorage: storage }
+    for (const script of scripts) new Function('window', 'document', 'location', script)(host, { documentElement: root }, { search: '' })
+    expect(root.dataset).toMatchObject({ mode: 'dark', skin: 'zhi' })
+    expect(storage.setItem).not.toHaveBeenCalled()
+    expect(host).toHaveProperty('paintSplash')
+    expect(host).toHaveProperty('finishSplash')
+  })
+})
+
 describe('desktop appearance persistence and OS icon', () => {
   it.each([true, false])('checks visibility after paint without assuming a hidden launch is shown (%s)', async (visible) => {
     await registerStartupAppearance(() => true)

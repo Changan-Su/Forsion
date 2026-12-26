@@ -132,6 +132,8 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
   }
 
   return {
+    // 开屏不能取走交接请求，主窗加载时还要用它恢复位置和外观。
+    pendingAtLaunch: () => arriving > 0 || readJson(requestFile)?.to === d.self,
     /** 启动时有没有人正等着切过来。有 = 主窗先别自己显示,渲染层好了再调 arrive。 */
     takeAtLaunch: take,
     /** 启动时有人等着切过来,但这一份开不了:马上回,别让对方等满一分钟。 */

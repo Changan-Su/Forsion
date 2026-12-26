@@ -2,6 +2,11 @@
 (function () {
   var splash = document.getElementById('tangu-splash');
   if (!splash) return;
+  if (location.protocol === 'file:' && location.search === '?prefetchSplash=1') {
+    splash.remove();
+    history.replaceState(history.state, '', location.href.split('?')[0]);
+    return;
+  }
   var kind = new URLSearchParams(location.search).get('window');
   if (['mini', 'floating', 'detached', 'pip'].indexOf(kind) !== -1) { splash.remove(); return; }
   var value = {};
