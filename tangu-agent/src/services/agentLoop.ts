@@ -115,7 +115,7 @@ import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, 
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
 import { fileChangeSection, wrapMidRunFileChanges } from '../tools/fileChangeNotice.js';
-import { loadCustomTools, type LoadedCustomTool } from '../tools/customTools.js';
+import { loadCustomTools, prefetchCustomToolTable, type LoadedCustomTool } from '../tools/customTools.js';
 import { snapshotSession, refreshSessionWorkspace } from '../sandbox/sessionSandbox.js';
 import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
@@ -2775,6 +2775,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (approvalTray) setApprovalTray(runId, true);
     runHostSandbox = execMode === 'host' ? resolveHostSandboxPolicy() : undefined;
     await updateRunStatus(runId, 'running');
+    const started = performance.now();
+    let previousMs = 0;
+    const timed = new Set<string>();
+    const markSend = (stage: 'running' | 'tools_ready' | 'request' | 'first_text') => {
+      if (timed.has(stage)) return;
+      timed.add(stage);
+      const elapsedMs = Math.round(performance.now() - started);
+      try {
+        deps().host.log(`[agent-send] run=${runId} stage=${stage} elapsedMs=${elapsedMs} segmentMs=${elapsedMs - previousMs}`);
+      } catch { /* A failed log must not interrupt the stream. */ }
+      previousMs = elapsedMs;
+    };
+    markSend('running');
     await publish(runId, 'status', { state: 'running' });
     // Historian 首帧标题:只看用户消息,与模型回复并行;放在群聊分支前,两条路都覆盖。落库后推事件让侧栏立刻刷新。
     // 子会话回报那一轮(childReport)/ 会话消息那一轮(fromSession)的「用户消息」是机器写的,不拿它起标题
@@ -2813,6 +2826,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       void onUserRunDone(sessionId, userId, memScopeSlug, !!(remote || effectiveRemote({ runId }))).finally(() => scheduleAgentFilesSync(userId, activeAgentSlug));
       return;
     }
+
+    // Freeze the effective permissions after Agent activation. A failed config read cannot identify a cache entry.
+    const customTable = !ac.signal.aborted && !planMode && !automationDraft && ps.externalTools && profile.features.customTools && !standIn
+      ? prefetchCustomToolTable(appId, agentConfig, storedRead && !agentReadFailed ? digest(JSON.stringify([
+          userId, input.cloudAccount, activeAgentSlug, agentConfig, profile.features, profile.capabilities,
+          profile.toolLoadout.builtins, execMode, runHostSandbox, approvalMode, remoteCap, !!remote, modeSpec?.fingerprint,
+        ])) : undefined)
+      : undefined;
 
     // 有界重试:这一步在托管面是真实 HTTP,一次秒级 fetch failed 此前会让 run 还没开跑就报废。
     const resolvedModel = await withLlmRetry(
@@ -3103,6 +3124,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       ])) || undefined;
       promptTools = resolvePromptTools(profile, gate as ToolContext);
     }
+    markSend('tools_ready');
     // 私聊主对话这一轮是不是只聊天和派活:契约段、尾部提示、插话与收尾的提醒都看这一个值。它只取决于会话设置和这一轮的来源,
     // 不逐轮变,进稳定前缀不打断缓存。
     const dmDelegates = directChatDelegates(gate, promptTools.tools);
@@ -3428,14 +3450,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
       }
 
-      // 自定义工具（HTTP/JS）：从 custom_tools 表 + 启用技能自带工具加载，喂给 LLM 并在云端执行。
-      // 计划模式下整体跳过(外部副作用不可知,不属于只读集);chat 同(PRESET_TABLE.externalTools=false)。
-      // profile.features.customTools=false 的 app(Connect manifest / admin 覆盖)同样整体跳过:此前该开关无人读。
       // 同 MCP 取在门禁字段之前(11-06):目录 / defs / load_tools 的撞名判定要看同一份自定义工具名。
       let customTools: Map<string, LoadedCustomTool> | undefined;
-      if (!planMode && !automationDraft && ps.externalTools && profile.features.customTools && !standIn) { // 分身不给自定义工具
+      if (customTable) {
         try {
-          const loaded = await loadCustomTools(appId, agentConfig);
+          const loaded = await loadCustomTools(appId, agentConfig, customTable);
           if (loaded.length) {
             customTools = new Map(loaded.map((t) => [t.name, t]));
             console.log(`[agent-core] run=${runId} custom tools: ${loaded.map((t) => `${t.name}(${t.executor})`).join(', ')}`);
@@ -4824,16 +4843,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
     };
 
-    // 直连(BYOK/订阅)模型不依赖 Forsion 云端:未登录时 getUserById 打云端会 401,曾把纯本地
-    // 对话整个打挂("brain /api/brain/users/me 401")。命中直连 → 云端用户探针失败降级为本地
-    // 桩用户(standalone 的 billing 本就 no-op,user 只喂 user.id/username);云端部署无
-    // hasDirectModel → 行为不变,用户不存在仍硬失败。
-    const isDirectModel = !!deps().brain.models.hasDirectModel?.(modelId);
-    let user = await getUserById(userId).catch((e) => { if (!isDirectModel) throw e; return null; });
-    if (!user) {
-      if (!isDirectModel) throw new LlmError(404, 'User not found');
-      user = { id: userId, username: 'local' };
-    }
+    // hasDirectModel also covers plugins. Only a resolved direct provider with local billing can skip the lookup.
+    let skippedLookup = false;
+    const billingUser = async () => {
+      const local = { id: userId, username: 'local' };
+      const direct = deps().brain.models.hasDirectModel?.(callModelId);
+      skippedLookup = deps().billing.localUserForDirectModels === true && model[DIRECT_MARK] === true && !!direct;
+      if (skippedLookup) return local;
+      const found = await getUserById(userId).catch((e) => { if (!direct) throw e; return null; });
+      if (found) return found;
+      if (!direct) throw new LlmError(404, 'User not found');
+      return local;
+    };
+    let user = await billingUser();
 
     const estCost = await calculateCost(modelId, estimateMessagesTokens(workingMessages), 500);
     const pre = await canConsumeTokenPoints(user.id, estCost);
@@ -5257,6 +5279,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             const {meterMuse}=await import('./superBudget.js');
             metering=await meterMuse(modelId,Math.min(requestBytes,Math.ceil(musePrompt*1.25)+128)+(museLimit||8192),'cycle',sampling.signal,model,museScheduledOnly);
           }
+          markSend('request');
           res = await streamProviderCompletion({
             apiKey,
             baseUrl,
@@ -5271,7 +5294,16 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               acceptedAt = Date.now();
               void publish(runId, 'status', { phase: 'llm_call', stage: 'accepted', iteration, bytes: requestBytes, uploadMs: acceptedAt - attemptStart });
             },
-            onToken: (d) => { if (sampling.signal.aborted) return; if (d && !firstTextAt) firstTextAt = Date.now(); emitted = turnStarted = true; markFrame(); partialText += d; if (creationFollowUp) return; inflightText += d; void publish(runId, 'token', { delta: d }); },
+            onToken: (d) => {
+              if (sampling.signal.aborted) return;
+              if (d && !firstTextAt) { firstTextAt = Date.now(); if (!creationFollowUp) markSend('first_text'); }
+              emitted = turnStarted = true;
+              markFrame();
+              partialText += d;
+              if (creationFollowUp) return;
+              inflightText += d;
+              void publish(runId, 'token', { delta: d });
+            },
             onReasoning: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); if (creationFollowUp) return; void publish(runId, 'reasoning', { delta: d }); },
             // 会话钉着的模型已被 admin 停用、服务端改用了别的:记进时间线(诊断导出可见),每个 run 只记一次。
             onNotice: (n) => {
@@ -5301,6 +5333,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           heldSlot.release();
           slot = undefined;
           sampling.signal.throwIfAborted();
+          if (!firstTextAt && res.content && !creationFollowUp) markSend('first_text');
           firstResponseMs = firstTextAt ? Math.max(0, firstTextAt - attemptStart) : undefined;
           llmTiming = {
             llmMs: Date.now() - attemptStart,
@@ -5448,6 +5481,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             if (rs?.fallback && rs.fallback !== callModelId) {
               if (rs.ask) throw Object.assign(new LlmError((err as any).status || 429, `${(err as Error).message}${quotaAskSuffix(rs.fallback)}`), { resetsAt: until });
               if (await relayModel(rs.fallback, until)) {
+                if (skippedLookup) user = await billingUser();
                 // 历史是按原模型 hydrate 的:它签出的 providerItems(加密推理 / 原生条目)不能带给后备;之后的分步落库按后备的身份记
                 for (const m of workingMessages) if ((m as any).providerItems) delete (m as any).providerItems;
                 Object.assign(stepItemBinding, { apiModelId: apiModelId || callModelId, provider: model?.provider,

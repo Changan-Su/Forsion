@@ -257,8 +257,11 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
 
   let imageSearchKnown: { token: string; ok: boolean; until: number } | undefined;
 
-  async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const r = await serviceFetch(`${base}${path}`, { headers: authHeaders(), signal: reqSignal(signal) })
+  async function getJson<T>(path: string, signal?: AbortSignal, account?: string): Promise<T> {
+    const token = tokenNow();
+    // Check the credential used for this read even if the account switches back before the response.
+    if (account !== undefined && account !== bindingOf(String(token || '').trim())) throw new Error('account_changed');
+    const r = await serviceFetch(`${base}${path}`, { headers: authHeaders(token), signal: reqSignal(signal) })
       .catch((e) => { throw netError(e, path, 0); });
     if (r.status === 404) return null as unknown as T;
     if (!r.ok) throw new Error(`brain ${path} ${r.status}`);
@@ -528,9 +531,9 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       getSkillPackage: async (_userId, id) => getJson(`/api/brain/skills/${encodeURIComponent(id)}/package`),
       getSkill: async (id: string) => getJson<any>(`/api/brain/skills/${encodeURIComponent(id)}`),
       listCustomTools: async (filter) =>
-        getJson<any[]>(`/api/brain/custom-tools?appId=${encodeURIComponent(filter?.appId || '')}&visibleOnly=${filter?.visibleOnly ? 'true' : 'false'}`),
+        getJson<any[]>(`/api/brain/custom-tools?appId=${encodeURIComponent(filter?.appId || '')}&visibleOnly=${filter?.visibleOnly ? 'true' : 'false'}`, undefined, runCloudAccount()),
       listForcedCustomTools: async (appId?: string) =>
-        getJson<any[]>(`/api/brain/custom-tools/forced?appId=${encodeURIComponent(appId || '')}`),
+        getJson<any[]>(`/api/brain/custom-tools/forced?appId=${encodeURIComponent(appId || '')}`, undefined, runCloudAccount()),
       // 技能目录(桌面技能面板)。旧版云端无此端点 → getJson 对 404 返 null / 其余错误降级空列表。
       // forUser 由 token 隐含(brain-api 按请求者过滤),filter.forUser 在 http 面忽略。
       listSkills: async (filter) => {

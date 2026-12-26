@@ -11,14 +11,13 @@
  *     纯计算；需要联网的工具请用 http executor。
  */
 import type { Tool, CustomToolRecord } from '../core/types.js';
+import type { AssetsBrain } from '../seams/cloudBrain.js';
 import { deps } from '../seams/runtime.js';
+import { runCloudAccount } from '../seams/runContext.js';
+import { toolDefinitionIssue } from './toolDefinitionValidation.js';
 import { fetchPublic, httpDeadline, readBodyCapped, type FetchedPage } from '../core/util/publicHttp.js';
 import { runNode } from '../sandbox/dockerProvider.js';
 
-// ── 注入依赖的 lazy 别名(保持下方调用点不变)──
-const listCustomTools = (filter?: { appId?: string; market?: boolean; visibleOnly?: boolean }) =>
-  deps().brain.assets.listCustomTools(filter);
-const listForcedCustomTools = (appId?: string) => deps().brain.assets.listForcedCustomTools(appId);
 const getSkill = (id: string) => deps().brain.assets.getSkill(id);
 
 export interface CustomToolCtx {
@@ -118,30 +117,106 @@ function fromSkillTool(t: any, skillId: string): LoadedCustomTool | null {
   return null; // builtin / mcp / 未知 → 此处不处理
 }
 
+interface TableEntry {
+  value?: LoadedCustomTool[];
+  pending?: Promise<LoadedCustomTool[]>;
+}
+
+const tables = new WeakMap<AssetsBrain, Map<string, TableEntry>>();
+const MAX_TABLES = 128;
+type CustomToolTable = () => Promise<LoadedCustomTool[]>;
+
+/** Start both reads now. Without a known permission scope, use only live data. */
+export function prefetchCustomToolTable(appId: string, agentConfig: any, scope: string | undefined): CustomToolTable {
+  const { brain: { assets, cloud }, host } = deps();
+  const binding = runCloudAccount();
+  const sameAccount = () => {
+    try { return binding === cloud?.accountBinding?.(); } catch { return false; }
+  };
+  const warn = (source: string) => {
+    try { host.warn(`[agent-core] custom tools ${source} unavailable`); } catch { /* Never reject a background refresh. */ }
+  };
+  if (!sameAccount()) { warn('account'); return async () => []; }
+  if (!assets) { warn('source'); return async () => []; }
+  const wanted = new Set(Array.isArray(agentConfig?.enabledToolIds) ? agentConfig.enabledToolIds : []);
+  const read = (source: 'visible' | 'forced'): Promise<LoadedCustomTool[]> => {
+    let entry: TableEntry = {};
+    if (scope) {
+      const key = JSON.stringify([binding, appId, scope, source]);
+      let cache = tables.get(assets);
+      if (!cache) {
+        cache = new Map();
+        tables.set(assets, cache);
+      }
+      entry = cache.get(key) ?? entry;
+      cache.delete(key);
+      cache.set(key, entry);
+      if (cache.size > MAX_TABLES) cache.delete(cache.keys().next().value!);
+    }
+    const previous = entry.value;
+    if (!entry.pending) {
+      entry.pending = (async () => {
+        const rows = source === 'visible'
+          ? await assets.listCustomTools({ appId, visibleOnly: true })
+          : await assets.listForcedCustomTools(appId);
+        // A missing endpoint can return null. Only a successful array can withdraw tools.
+        if (!Array.isArray(rows) || !sameAccount()) throw new Error('Unknown custom tool table');
+        const tools: LoadedCustomTool[] = [];
+        for (const row of rows) {
+          if (!row || typeof row.id !== 'string') throw new Error('Invalid custom tool row');
+          if (source === 'visible' && !wanted.has(row.id)) continue;
+          // Do not cache the parser's defaults for unreadable parameters or headers.
+          const tool = fromCustomToolRow({
+            ...row,
+            parameters: typeof row.parameters === 'string' ? JSON.parse(row.parameters) : row.parameters,
+            headers: row.executor === 'http' && typeof row.headers === 'string' ? JSON.parse(row.headers) : row.headers,
+          });
+          if (!tool || toolDefinitionIssue(tool.definition)) throw new Error('Invalid custom tool definition');
+          tools.push(tool);
+        }
+        entry.value = tools;
+        return tools;
+      })().catch(() => {
+        warn(source);
+        return previous ?? [];
+      }).finally(() => { entry.pending = undefined; });
+    }
+    return previous ? Promise.resolve(previous) : entry.pending;
+  };
+  const ready = Promise.all([read('visible'), read('forced')]);
+  return async () => {
+    const [visible, forced] = await ready;
+    if (!sameAccount()) { warn('account'); return []; }
+    // Run bindings use object identity. Neither a refresh nor another run may mutate this snapshot.
+    return structuredClone([...visible, ...forced]);
+  };
+}
+
 /**
  * 加载本次 run 可用的自定义工具（按名去重，custom_tools 优先于技能自带；
  * 与内置工具同名的留给调用方在 registry 层过滤）。
  */
-export async function loadCustomTools(appId: string, agentConfig: any): Promise<LoadedCustomTool[]> {
+export async function loadCustomTools(appId: string, agentConfig: any, table?: CustomToolTable): Promise<LoadedCustomTool[]> {
   const enabledToolIds: string[] = Array.isArray(agentConfig?.enabledToolIds) ? agentConfig.enabledToolIds : [];
   const enabledSkillIds: string[] = Array.isArray(agentConfig?.enabledSkillIds) ? agentConfig.enabledSkillIds : [];
   const byName = new Map<string, LoadedCustomTool>();
-
-  // ① custom_tools 表：可见的按 enabledToolIds 选 + 强制的（管理员隐藏强开）
-  try {
-    const wanted = new Set(enabledToolIds);
-    const [visible, forced] = await Promise.all([
-      listCustomTools({ appId, visibleOnly: true }).catch(() => [] as CustomToolRecord[]),
-      listForcedCustomTools(appId).catch(() => [] as CustomToolRecord[]),
-    ]);
-    const rows: CustomToolRecord[] = [];
-    for (const r of visible) if (wanted.has(r.id)) rows.push(r);
-    for (const r of forced) rows.push(r); // 强制：无视 enabled
-    for (const r of rows) {
-      const t = fromCustomToolRow(r);
-      if (t && !byName.has(t.name)) byName.set(t.name, t);
-    }
-  } catch { /* 表缺失/查询失败 → 跳过 */ }
+  if (table) {
+    for (const t of await table()) if (!byName.has(t.name)) byName.set(t.name, t);
+  } else {
+    // Named subagents select their own tools independently of the parent run.
+    try {
+      const wanted = new Set(enabledToolIds);
+      const { assets } = deps().brain;
+      const [visible, forced] = await Promise.all([
+        assets.listCustomTools({ appId, visibleOnly: true }).catch(() => []),
+        assets.listForcedCustomTools(appId).catch(() => []),
+      ]);
+      for (const row of [...visible.filter(r => wanted.has(r.id)), ...forced]) {
+        const t = fromCustomToolRow(row);
+        if (t && !byName.has(t.name)) byName.set(t.name, t);
+      }
+    } catch { /* Skill tools remain available without the table. */ }
+  }
 
   // ② 技能自带工具
   if (enabledSkillIds.length) {
