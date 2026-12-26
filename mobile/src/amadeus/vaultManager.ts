@@ -6,6 +6,7 @@ import path from 'path-browserify'
 import { fs, type Dirent } from './fsAdapter'
 import type { TrashEntry } from '@amadeus-shared/ipc'
 import { trashedTable } from '@amadeus-shared/db/trashedTable'
+import { trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
 import type { CompilerIO } from '@amadeus-shared/compiler'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { attachmentPaths } from './attachmentPaths'
@@ -261,6 +262,14 @@ export class VaultManager {
   // ── 回收站(.trash):desktop vaultManager 同款(扁平存放,撞名加 " (N)",.meta.json 记原位;
   //    点开头目录被扫描/索引天然跳过 → 树/搜索/链接全免疫)。差异:无 watcher → 无 emitMutate。 ──
 
+  /** 改 .trash 的操作排队:账本是整份读改写,自动清理和用户删除同时进行会丢记录。 */
+  private trashQueue: Promise<unknown> = Promise.resolve()
+  private trashOp<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.trashQueue.then(fn, fn)
+    this.trashQueue = run.catch(() => {})
+    return run
+  }
+
   private trashDir(): string {
     return path.join(this.requireRoot(), '.trash')
   }
@@ -298,7 +307,9 @@ export class VaultManager {
   }
 
   /** 移入回收站(文件或文件夹)。 */
-  async trashEntry(rel: string): Promise<void> {
+  trashEntry(rel: string): Promise<void> { return this.trashOp(() => this.performTrashEntry(rel)) }
+
+  private async performTrashEntry(rel: string): Promise<void> {
     const srcAbs = this.resolveInVault(rel)
     if (srcAbs === this.requireRoot()) throw new Error('Refusing to trash the vault root')
     await fs.mkdir(this.trashDir(), { recursive: true })
@@ -332,7 +343,9 @@ export class VaultManager {
   }
 
   /** 恢复:回 meta 记录的原位(父目录补建);原位被占在文件名后加 " (N)"。返回恢复后的相对路径。 */
-  async restoreTrash(name: string): Promise<string> {
+  restoreTrash(name: string): Promise<string> { return this.trashOp(() => this.performRestoreTrash(name)) }
+
+  private async performRestoreTrash(name: string): Promise<string> {
     const root = this.requireRoot()
     const srcAbs = this.trashItemAbs(name)
     const meta = await this.readTrashMeta()
@@ -352,7 +365,9 @@ export class VaultManager {
   }
 
   /** 彻底删除单条。 */
-  async deleteTrashEntry(name: string): Promise<void> {
+  deleteTrashEntry(name: string): Promise<void> { return this.trashOp(() => this.performDeleteTrashEntry(name)) }
+
+  private async performDeleteTrashEntry(name: string): Promise<void> {
     await fs.rm(this.trashItemAbs(name), { recursive: true, force: true })
     const meta = await this.readTrashMeta()
     if (meta[name]) {
@@ -362,8 +377,34 @@ export class VaultManager {
   }
 
   /** 清空回收站。 */
-  async emptyTrash(): Promise<void> {
+  emptyTrash(): Promise<void> { return this.trashOp(() => this.performEmptyTrash()) }
+
+  private async performEmptyTrash(): Promise<void> {
     await fs.rm(this.trashDir(), { recursive: true, force: true })
+  }
+
+  /** 删掉到期的条目,返回删了几条(同桌面 purgeExpiredTrash):没有删除记录的文件不碰;账本读不出 = 空账本,什么都不删。 */
+  purgeExpiredTrash(policy: TrashPolicy, now = Date.now()): Promise<number> {
+    return this.trashOp(async () => {
+      const meta = await this.readTrashMeta()
+      const names = Object.keys(meta)
+      if (!names.length) return 0
+      const present = new Set<string>(await fs.readdir(this.trashDir()))
+      let removed = 0
+      let changed = false
+      for (const name of names) {
+        // 文件已经不在的记录一起清掉:留着的话,以后放进来的同名文件会被当成它、提前删掉。
+        if (!present.has(name)) { delete meta[name]; changed = true; continue }
+        const at = trashExpiry(meta[name]?.deletedAt, policy)
+        if (at === null || now < at || name === '.meta.json') continue
+        try { await fs.rm(this.trashItemAbs(name), { recursive: true, force: true }) } catch { continue }
+        delete meta[name]
+        changed = true
+        removed++
+      }
+      if (changed) await this.writeTrashMeta(meta)
+      return removed
+    })
   }
 
   pageIO(pagePath: string): CompilerIO {

@@ -17,6 +17,7 @@ import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
 import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
 import type { DbFile } from '@amadeus-shared/db/schema'
 import type { AmadeusApi, DbReadResult, LinkMeta, PageProps, TextWriteResult, VaultInfo } from '@amadeus-shared/ipc'
+import { storedTrashDays, storedTrashSince, TRASH_DAY_CHOICES, type TrashPolicy } from '@amadeus-shared/trashPolicy'
 import { VaultManager } from './vaultManager'
 import { VaultIndex } from './vaultIndex'
 import { installLocalAssetUrls } from './localAssets'
@@ -34,6 +35,20 @@ const ROOT = '/vault' // 虚拟绝对根;实际落 Capacitor Data/vault/
 const LAST_PAGE_KEY = 'amadeus_last_page'
 const nowIso = (): string => new Date().toISOString()
 const rememberPage = (p: string): void => { try { localStorage.setItem(LAST_PAGE_KEY, p) } catch { /* ignore */ } }
+const TRASH_DAYS_KEY = 'amadeus.trashDays'
+const TRASH_SINCE_KEY = 'amadeus.trashSince'
+/** 回收站自动清理的设置。存储读不出或天数认不出 = 不知道用户怎么选的,给 null,这一轮不清。 */
+function trashPolicy(): TrashPolicy | null {
+  try {
+    const raw = localStorage.getItem(TRASH_DAYS_KEY)
+    const days = storedTrashDays(raw === null ? undefined : raw === '' ? NaN : Number(raw))
+    if (days === null) return null
+    const known = storedTrashSince(Number(localStorage.getItem(TRASH_SINCE_KEY)))
+    const since = known ?? Date.now()
+    if (known === null) localStorage.setItem(TRASH_SINCE_KEY, String(since))
+    return { days, since }
+  } catch { return null }
+}
 const lastPage = (): string | undefined => { try { return localStorage.getItem(LAST_PAGE_KEY) || undefined } catch { return undefined } }
 
 /** cfg 可选:提供后端基址与 token 时,fetchLinkMeta 走 server 代理(书签卡);缺省优雅降级 null。
@@ -48,14 +63,25 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
   let assetBase = ''
   installLocalAssetUrls(() => assetBase)
 
+  /** 打开后一次,之后每天一次(手机上应用常驻后台,靠下一次操作触发)。 */
+  let trashSweptAt = 0
+  function sweepTrash(): void {
+    if (Date.now() - trashSweptAt < 864e5) return
+    trashSweptAt = Date.now()
+    void (async () => {
+      const policy = trashPolicy()
+      if (policy?.days) await vault.purgeExpiredTrash(policy)
+    })().catch((e) => console.warn('[amadeus] trash cleanup skipped', e)) // 清理出错不挡开库
+  }
   async function ensureVault(): Promise<void> {
-    if (vault.getRoot()) { if (!built) { await index.build(); built = true } return }
+    if (vault.getRoot()) { if (!built) { await index.build(); built = true } sweepTrash(); return }
     vault.setRoot(ROOT)
     await vault.makeDir('') // 确保 Data/vault 存在
     // 取不到(或宿主给不出)就留空:图片显示不出,别的照常。typeof 判断是给单测里的 VaultManager 替身留的。
     if (typeof vault.assetBase === 'function') assetBase = await vault.assetBase().catch(() => '')
     await index.build()
     built = true
+    sweepTrash()
   }
   // ---- 同一路径的文本写串行化 + 比对交换写(评审 G2-04 复核 P0)----
   // 改名重写原先「读盘比对 → 写」之间隔着 await,编辑器恰在其间存盘 → 新正文被旧快照整篇盖掉、还报成功;
@@ -366,6 +392,12 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     },
     deleteTrashEntry: async (name) => { await ensureVault(); await vault.deleteTrashEntry(name) },
     emptyTrash: async () => { await ensureVault(); await vault.emptyTrash() },
+    getTrashPolicy: async () => trashPolicy(),
+    setTrashDays: async (days) => {
+      if (!(TRASH_DAY_CHOICES as readonly number[]).includes(days)) throw new Error('Bad trash retention')
+      localStorage.setItem(TRASH_DAYS_KEY, String(days))
+      return trashPolicy()
+    },
 
     // ---- 笔记视图(Bases)/页面图标(desktop ipc.ts listPageProps/pageIcons 同款) ----
     listPageProps: async (folder) => {
