@@ -5,8 +5,8 @@
  *
  * Moving is safe to break off and repeat: a record's row id in the table is computed from the widget, the record and the table,
  * so a row that is already there is recognised. A record is marked as moved only after the table was read again and has the row.
- * Undo takes the marks off first. The original is purged 30 days after the mark (widgetStore.purgeExpiredWidgets), so at every
- * point at least one copy is safe.
+ * Undo takes the marks off first. The originals are kept for good: the row is in another file that syncs on its own, so nothing
+ * here could prove that it still exists when an original is removed.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
