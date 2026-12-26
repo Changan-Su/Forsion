@@ -145,13 +145,12 @@ exportBtn.setAttribute('aria-label', 'Export')               // the tooltip does
   that have a host tooltip, or two tooltips stack.
 - Your own motion (which moments need it, with code to copy: [motion.md](motion.md)): use the host tokens, not literal durations — `--ease-surface` (enter), `--ease-exit` (leave,
   accelerating), `--ease-calm`, `--ease-drawer`, `--duration-instant` / `fast` / `base` / `slow` (100 / 150 / 200 / 250ms),
-  `--collapse-duration` / `--collapse-ease`, `--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms,
-  `--tip-enter` / `--tip-exit`, `--hovercard-enter` / `--hovercard-exit`. Leaving is shorter than entering;
+  `--collapse-duration` / `--collapse-ease`, `--menu-enter-duration` 180ms / `--menu-exit-duration` 80ms. Leaving is shorter than entering;
   a state that can be interrupted uses `transition`, not `keyframes`, as long as its node stays; when each redraw replaces the
   node, a `transition` never runs: use `keyframes`, attached only to what just happened; don't tween width / height / padding / margin (use the collapse
   below or `transform`) and don't write `transition: all`; created / restored / scrolled-in content doesn't animate in;
-  under reduced motion keep colour and opacity, drop translation and scale, and attach nothing that has a delay (the host
-  cuts durations, not delays).
+  under reduced motion keep colour and opacity, drop translation and scale, and attach nothing of your own that has a delay (app
+  2.15.15 and earlier cut durations, not delays).
 - Motion the host applies for you (2026-10-25+, same page, standard markup, no keyframes or tokens needed): native
   `<details>` fades its content in / out (200ms, the collapse tokens) — opacity only, height is not tweened; native `<dialog>`
   (`showModal()`) and `popover` open like the command palette (120ms fade + 0.985 → 1 scale, backdrop fades in);
@@ -160,6 +159,13 @@ exportBtn.setAttribute('aria-label', 'Export')               // the tooltip does
   view opens, is restored or scrolls in. It animates the separate `translate` property, so your `transform` positioning
   is untouched. These host rules have zero specificity: your own `animation` / `transition` on the element wins; the
   host turns them off under reduced motion. Pages inside an iframe / webview don't get them.
+- Rows one after another, a shake, a move (2026-12-26+, not in app 2.15.15 and earlier: there nothing moves, no fallback needed).
+  `data-motion="list"` on a container: its direct children fade in and rise 8px, 25ms apart, from the sixth on together with
+  the fifth, at rest within 250ms. `data-motion="shake"`: one sideways shake for a wrong answer (±4px, 240ms); it can run
+  together with `enter` / `list` and adds to your `transform`. Set either only on the redraw where it just happened: in a
+  template that is redrawn each time it plays each time. The host takes the value off `data-motion` when it is over.
+  `ctx.ui?.slideFrom?.(el, from)`: slides `el` from `from` (its `getBoundingClientRect()` before the redraw) to where it is
+  now in 250ms; interface zoom and reduced motion are handled, and without an old position it does nothing.
 - Collapse (2026-10-26+): `data-motion="collapse"` + `data-open="true|false"` on the outer element, content in exactly
   one inner element. The host animates `grid-template-rows` 0fr ↔ 1fr with a fade (200ms both ways, interruptible, no
   height measuring); closed content is `visibility: hidden`. A chevron with `data-motion="chevron"` + the same

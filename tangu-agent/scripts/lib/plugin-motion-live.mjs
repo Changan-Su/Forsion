@@ -6,7 +6,7 @@
  *  recorded with its target, duration and delay.
  *    turn     going to the next page starts motion on the rows
  *    replay   ticking one row starts an enter animation on other rows (state redrawn, animation played again)
- *    late     with reduced motion, rows are still invisible after the page turned (the host cuts durations, not delays)
+ *    late     with reduced motion, rows are still invisible after the page turned (the host drops delays, unless they are !important)
  *    bar      the progress bar moves when a row is ticked (a transition on a node that was just replaced never runs)
  *    long     a row needs more than 300ms to come to rest, delay included (the rule is 250; the rest is tolerance)
  *  Pass = it works (loads, pages turn, a tick shows), turn and bar move, no replay, no late, not long. Literal timings are
@@ -58,6 +58,7 @@ function bootPage({ code, fadeOnly }) {
       put({}); return handle({ update: put, dispose: () => box.remove() });
     },
     confirm: async () => true,
+    slideFrom: window.__host.slideFrom,
   };
   const app = { motion: () => ({ reduce: reduce(), fadeOnly: !!fadeOnly }), subscribeMotion: () => () => {}, notify: () => {}, workFolder: () => 'Plugins/packing-list', vaultRoot: () => '/v', onVaultEvent: () => () => {} };
   const ctx = new Proxy({
@@ -73,6 +74,7 @@ function bootPage({ code, fadeOnly }) {
   if (fadeOnly) document.documentElement.dataset.motionFade = 'on';
   try { new Function('ctx', code)(ctx); } catch (e) { errors.push(`setup: ${e.message}`); }
   const el = document.getElementById('view');
+  window.__host.markPluginSurface(el, 'live');
   const view = Object.values(views)[0];
   const params = {};
   if (view) { try { Promise.resolve(view.mount(el, handle({ getParams: () => params, setParams: (p) => Object.assign(params, p), onParamsChanged: () => () => {}, el }))).catch((e) => errors.push(`mount: ${e.message}`)); } catch (e) { errors.push(`mount: ${e.message}`); } }
@@ -123,12 +125,18 @@ export async function measureMotion(dir, { desktop = DESKTOP } = {}) {
   const mf = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
   const code = readFileSync(join(dir, mf.main || 'main.js'), 'utf8');
   const css = readFileSync(join(desktop, 'frontend/src/styles/base.css'), 'utf8');
+  // The host's own code for what CSS cannot do (ctx.ui.slideFrom, taking a played data-motion value off), not a copy of it.
+  const host = createRequire(join(desktop, 'package.json'))('esbuild').buildSync({
+    stdin: { contents: "export { slideFrom } from './pluginMotion'; export { markPluginSurface } from './pluginSurfaces'", resolveDir: join(desktop, 'frontend/src/amadeus/plugins'), loader: 'ts' },
+    bundle: true, format: 'iife', globalName: '__host', write: false, alias: { '@lcl': resolve(desktop, '../lcl') },
+  }).outputFiles[0].text;
   const browser = await chromium.launch();
   try {
     const open = async ({ reduced = false, fadeOnly = false } = {}) => {
       const page = await browser.newPage({ viewport: { width: 900, height: 700 }, reducedMotion: reduced ? 'reduce' : 'no-preference' });
       await page.setContent('<!doctype html><html><head></head><body><div id="view" style="height:680px;overflow:auto"></div></body></html>');
       await page.addStyleTag({ content: css });
+      await page.addScriptTag({ content: host });
       await page.evaluate(bootPage, { code, fadeOnly });
       await page.waitForTimeout(900); // the first paint, saved data and any opening animation are over
       return page;
@@ -181,8 +189,8 @@ export async function pluginMotionLive({ run, workspace, OUT, root, phone, token
 }
 
 // ── by hand ──────────────────────────────────────────────────────────────────────────────────────────────────────────
-/** The same list written four ways; the verdicts must tell them apart. */
-const sample = (style, { rowAttr = "''", guard = 'true', keepBar = false }) => `
+/** The same list written several ways; the verdicts must tell them apart. */
+const sample = (style, { rowAttr = "''", listAttr = "''", guard = 'true', keepBar = false }) => `
 ctx.addStyle(\`.pl-bar{height:6px;background:var(--border)}.pl-bar i{display:block;height:100%;background:var(--accent);transition:width .3s}${style}\`)
 ctx.registerView({ id: 'main', title: 'List', mount(el) {
   let page = 0, turned = false; const done = new Set(), all = Array.from({ length: 12 }, (_, i) => '物品' + String.fromCharCode(65 + i))
@@ -191,7 +199,7 @@ ctx.registerView({ id: 'main', title: 'List', mount(el) {
   const draw = () => {
     const move = turned && ${guard}, wide = done.size / 12 * 100 + '%'; turned = false
     if (kept) kept.firstChild.style.width = wide
-    box.innerHTML = (kept ? '' : '<div class="pl-bar"><i style="width:' + wide + '"></i></div>') + '<div class="pl-list">' + all.slice(page * 5, page * 5 + 5).map((t, i) => '<div class="pl-row" ' + (${rowAttr}) + '><button>' + (done.has(t) ? '✓' : '○') + '</button><span>' + t + '</span></div>').join('') + '</div><button data-p="-1">上一页</button><button data-p="1">下一页</button>'
+    box.innerHTML = (kept ? '' : '<div class="pl-bar"><i style="width:' + wide + '"></i></div>') + '<div class="pl-list" ' + (${listAttr}) + '>' + all.slice(page * 5, page * 5 + 5).map((t, i) => '<div class="pl-row" ' + (${rowAttr}) + '><button>' + (done.has(t) ? '✓' : '○') + '</button><span>' + t + '</span></div>').join('') + '</div><button data-p="-1">上一页</button><button data-p="1">下一页</button>'
     box.querySelectorAll('.pl-row').forEach((r, i) => { r.onclick = () => { const t = all[page * 5 + i]; done.has(t) ? done.delete(t) : done.add(t); draw() } })
     box.querySelectorAll('[data-p]').forEach((b) => { b.onclick = () => { page = Math.max(0, Math.min(2, page + +b.dataset.p)); turned = true; draw() } })
   }
@@ -204,7 +212,11 @@ export const SAMPLES = {
   still: { code: sample('', {}), want: { ticks: true, turn: false, replay: false, late: false, bar: false } },
   good: { code: sample(STAGGER.replace('.pl-in', '.pl-row[data-x]'), { rowAttr: ON, guard: '!(ctx.app.motion?.()?.reduce)', keepBar: true }), want: { ticks: true, turn: true, replay: false, late: false, bar: true, long: false } },
   replay: { code: sample(STAGGER.replace('.pl-in', '.pl-row'), { rowAttr: `'style="--i:' + i + '"'`, guard: 'true' }), want: { turn: true, replay: true } },
-  late: { code: sample(STAGGER.replace('.pl-in', '.pl-row[data-x]').replace('25ms', '60ms'), { rowAttr: ON }), want: { turn: true, replay: false, late: true, long: true } },
+  host: { code: sample('', { listAttr: `move ? 'data-motion="list"' : ''`, keepBar: true }), want: { ticks: true, turn: true, replay: false, late: false, bar: true, long: false } },
+  hostReplay: { code: sample('', { listAttr: `'data-motion="list"'`, keepBar: true }), want: { turn: true, replay: true } },
+  handbook: { code: readFileSync(join(ROOT, 'skills/forsion-plugin/references/motion.md'), 'utf8').match(/```js\n(ctx\.addStyle[\s\S]*?)```/)[1], want: { ticks: true, turn: true, replay: false, late: false, bar: true, long: false } },
+  slow: { code: sample(STAGGER.replace('.pl-in', '.pl-row[data-x]').replace('25ms', '60ms'), { rowAttr: ON }), want: { turn: true, replay: false, late: false, long: true } },
+  late: { code: sample(STAGGER.replace('.pl-in', '.pl-row[data-x]') + '.pl-row[data-x]{animation-delay:calc(var(--i)*60ms)!important}', { rowAttr: ON }), want: { turn: true, replay: false, late: true, long: true } },
 };
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

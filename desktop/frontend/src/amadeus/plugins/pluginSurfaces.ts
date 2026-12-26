@@ -7,12 +7,22 @@
  *  挡不住存心绕过的代码。
  *  没登记的表面(工具结果卡、设置页、嵌入渲染器)第一期不算插件自有,截不了 —— 写进了契约。 */
 
+import { settleMotion } from './pluginMotion'
+
 const owners = new WeakMap<Element, string>()
 
-/** 登记 `el` 归 `pluginId`;返回撤销函数(只撤自己这一笔:同一块容器后来换了主人就不动)。 */
+/** 登记 `el` 归 `pluginId`;返回撤销函数(只撤自己这一笔:同一块容器后来换了主人就不动)。
+ *  顺带挂 `data-plugin-surface`:只给 base.css 圈出插件画的界面用(减少动态效果时去掉延迟),判归属仍只认 WeakMap。 */
 export function markPluginSurface(el: Element, pluginId: string): () => void {
   owners.set(el, pluginId)
-  return () => { if (owners.get(el) === pluginId) owners.delete(el) }
+  el.setAttribute('data-plugin-surface', '')
+  const unsettle = settleMotion(el)
+  return () => {
+    unsettle()
+    if (owners.get(el) !== pluginId) return
+    owners.delete(el)
+    el.removeAttribute('data-plugin-surface')
+  }
 }
 
 /** 组合树上的父节点:普通父元素,或 shadow root 的宿主元素。 */
