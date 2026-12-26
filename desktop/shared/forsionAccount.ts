@@ -1,1 +1,1 @@
-export { forsionAccountId } from '../../tangu-agent/src/contracts/forsionAccount'
+export { forsionAccountId, forsionSession } from '../../tangu-agent/src/contracts/forsionAccount'

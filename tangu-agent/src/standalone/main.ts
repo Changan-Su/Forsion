@@ -88,7 +88,7 @@ async function main(): Promise<void> {
   // 桌面私有 stdin 通道:先消费 env 开关,再加载配置和插件。
   const hostShutdown = startHostChannel(undefined, undefined, () => shutdownFromHost?.());
   loadTanguEnv(); // ~/.tangu/.env → process.env(不覆盖真实环境);须先于 parseConfig
-  migrateLegacyConfig(); // 首启把散落 legacy 配置收进 ~/.tangu/config.json(旧文件→.bak);幂等,须先于 parseConfig
+  migrateLegacyConfig({ keepSharedAuth: hostShutdown });
   const cfg = parseConfig(process.argv.slice(2));
   if (cfg.showHelp) { process.stdout.write(HELP); return; }
   if (cfg.showVersion) { process.stdout.write(`tangu-server ${engineVersion() || 'unknown'}\n`); return; }

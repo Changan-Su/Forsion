@@ -15,18 +15,31 @@ export function forsionAccountIdForUser(cloudUrl: string, userId: string): strin
   }
 }
 
-export function forsionTokenUserId(token: string): string | null {
+function tokenClaims(token: string) {
   try {
     const encoded = token.split('.')[1]
     if (!encoded) return null
     const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/')
     const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
-    const claims = JSON.parse(new TextDecoder().decode(bytes))
-    const userId = claims.userId ?? claims.sub
-    return (typeof userId === 'string' || typeof userId === 'number') && String(userId).trim() ? String(userId) : null
+    return JSON.parse(new TextDecoder().decode(bytes))
   } catch {
     return null
   }
+}
+
+export function forsionTokenUserId(token: string): string | null {
+  const claims = tokenClaims(token)
+  const userId = claims?.userId ?? claims?.sub
+  return (typeof userId === 'string' || typeof userId === 'number') && String(userId).trim() ? String(userId) : null
+}
+
+/** A renewal keeps its login's jti. Times are JWT seconds, never milliseconds. */
+export function forsionSession(token: string): { jti: string; iat: number; exp: number } | null {
+  if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) return null
+  const { jti, iat, exp } = tokenClaims(token) ?? {}
+  if (typeof jti !== 'string' || !jti.trim() || !Number.isSafeInteger(iat) || !Number.isSafeInteger(exp)
+    || iat <= 0 || exp <= iat || exp >= 10_000_000_000) return null
+  return { jti, iat, exp }
 }
 
 export const CALENDAR_SETTINGS_ENDPOINT = '/agent/human/Settings/calendar.db'

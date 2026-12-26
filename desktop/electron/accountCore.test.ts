@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { createAccountCore, credKey, type AccountCoreDeps, type ExternalCredsChange } from './accountCore'
 import type { TanguCreds } from './forsionAuth'
 
@@ -50,7 +51,8 @@ afterEach(() => { vi.useRealTimers() })
 describe('startBackendWithRefresh', () => {
   const day = 24 * 3600
   const now = 1_800_000_000
-  const jwt = (exp: unknown, userId = 'work') => `fixture.${Buffer.from(JSON.stringify({ userId, exp })).toString('base64url')}.unsigned`
+  const jwt = (exp: unknown, userId = 'work', jti = 'session', iat: unknown = now - day) =>
+    `fixture.${Buffer.from(JSON.stringify({ userId, jti, iat, exp })).toString('base64url')}.unsigned`
   beforeEach(() => { vi.setSystemTime(now * 1000) })
 
   it('超过两天的凭据可立即拉起引擎，续期完成和文件通知都不会再拉一次', async () => {
@@ -60,7 +62,7 @@ describe('startBackendWithRefresh', () => {
     const pending = new Promise<void>((resolve) => { finish = resolve })
     const refresh = vi.fn(async () => {
       await pending
-      h.core.writeCreds({ token: jwt(now + 14 * day) })
+      h.core.writeCreds({ token: jwt(now + 14 * day, 'work', 'session', now) })
     })
     h.core.setRefresher(refresh)
     const check = vi.fn()
@@ -87,6 +89,9 @@ describe('startBackendWithRefresh', () => {
     ['缺有效期', jwt(undefined)],
     ['字符串有效期', jwt(String(now + 7 * day))],
     ['毫秒有效期', jwt((now + 7 * day) * 1000)],
+    ['缺少会话标识', jwt(now + 7 * day, 'work', '')],
+    ['签发时间不明', jwt(now + 7 * day, 'work', 'session', null)],
+    ['签发时间在未来', jwt(now + 7 * day, 'work', 'session', now + 1)],
     ['账号不明', jwt(now + 7 * day, '')],
     ['格式不明', 'invalid'],
   ])('%s时等续期写完，启动只取新凭据', async (_label, token) => {
@@ -126,6 +131,38 @@ describe('startBackendWithRefresh', () => {
     await h.core.startBackendWithRefresh(read, h.deps.ensureBackend)
     expect(read).not.toHaveBeenCalled()
     expect(h.order).toEqual(['backend'])
+  })
+
+  it('只为横跨续期的状态查询重查一次，不触发换号或重启', async () => {
+    const h = harness()
+    const read = vi.fn()
+      .mockImplementationOnce(async () => {
+        h.core.writeCreds({ token: 'renewed' })
+        return { loggedIn: true, tokenValid: null, nickname: null }
+      })
+      .mockResolvedValue({ loggedIn: true, tokenValid: true, nickname: 'Work' })
+    expect(await h.core.readStatus(read)).toMatchObject({ nickname: 'Work' })
+    expect(read).toHaveBeenCalledTimes(2)
+    await h.core.readStatus(read)
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(h.order).toEqual(['write'])
+  })
+
+  it('登出仍由账号变更通知刷新状态', async () => {
+    const h = harness()
+    const read = vi.fn(async () => {
+      await h.core.clear()
+      return { loggedIn: false, tokenValid: null }
+    })
+    expect(await h.core.readStatus(read)).toEqual({ loggedIn: false, tokenValid: null })
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('主进程从并行入口启动，只有账号状态通道会重查', () => {
+    const main = readFileSync(new URL('./main.ts', import.meta.url), 'utf8')
+    expect(main).toMatch(/void accountCore\.startBackendWithRefresh\(readTanguCredsStrict, \(\) => \{\s*void ensureBackend\('engine_restart'\)\s*\}\)\.then\(\(\) => \{ void orgUnitWatch\?\.check\(\) \}\)/)
+    expect(main).not.toMatch(/accountCore\.refresh\(4000\)/)
+    expect(main.includes("channel === 'auth:status'") && main.includes('accountCore.readStatus(')).toBe(true)
   })
 })
 

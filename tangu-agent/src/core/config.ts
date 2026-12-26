@@ -273,14 +273,15 @@ function readJson(path: string): any {
  * 幂等(config.json 已存在 → 直接返回)。无任何 legacy 文件(全新安装)→ 不创建空 config.json
  * (留待首次 saveSection 创建)。`.env` 不迁移、不改动。
  */
-export function migrateLegacyConfig(): void {
+export function migrateLegacyConfig(opts: { keepSharedAuth?: boolean } = {}): void {
   if (configExists()) return;
 
   const c: Record<string, any> = {};
 
   const auth = readJson(authFile()); // { cloudUrl, token, model }
   if (isCreds(auth)) {
-    c.cloud = { url: auth.cloudUrl || '', token: auth.token || '', defaultModel: auth.model || '' };
+    // 桌面与 CLI 仍在原处续期。移走文件会被当成登出，复制令牌则可能在下次启动时恢复过期的登录。
+    c.cloud = { url: auth.cloudUrl || '', ...(!opts.keepSharedAuth && { token: auth.token || '' }), defaultModel: auth.model || '' };
   }
 
   const prov = readJson(providersFile()); // 裸数组 或 { providers: [...] }
@@ -306,7 +307,7 @@ export function migrateLegacyConfig(): void {
 
   // 旧文件 → .bak(停止被读、可恢复,不删)。读不出来的 auth.json 留在原位:桌面和 CLI 还在读它,挪走 = 不存在 = 当已登出。
   const legacy = [providersFile(), mcpConfigFile(), enginesFile(), enginePrefsFile(), specialAgentsConfigFile()];
-  if (isCreds(auth)) legacy.push(authFile());
+  if (!opts.keepSharedAuth && isCreds(auth)) legacy.push(authFile());
   for (const f of legacy) {
     try { if (existsSync(f)) renameSync(f, `${f}.bak`); } catch { /* best-effort */ }
   }

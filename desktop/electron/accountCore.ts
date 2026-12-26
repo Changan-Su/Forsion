@@ -13,7 +13,7 @@
  */
 import { waitForAccountRenderers } from './accountTransition'
 import type { TanguCreds } from './forsionAuth'
-import { forsionAccountId } from '../shared/forsionAccount'
+import { forsionAccountId, forsionSession } from '../shared/forsionAccount'
 
 export interface Creds { cloudUrl: string; token: string }
 export interface ExternalCredsChange { previous: TanguCreds; current: TanguCreds }
@@ -66,7 +66,9 @@ export interface AccountCore {
   setRefresher(fn: (timeoutMs?: number) => Promise<void>): void
   /** 没有登记续期实现时立即完成。 */
   refresh(timeoutMs?: number): Promise<void>
-  /** 引擎只拉起一次。返回的 Promise 等续期结束，供依赖续期结果的账号检查使用。 */
+  /** 续期写入不触发换号广播。查询期间换了令牌时，重查一次被丢弃的资料。 */
+  readStatus(query: () => unknown): Promise<unknown>
+  /** 引擎只拉起一次。返回的 Promise 等续期结束，吸收续期失败，不等引擎就绪。 */
   startBackendWithRefresh(readCredsStrict: () => TanguCreds, start: () => void): Promise<void>
   /** auth.json 目录 watcher 的入口(300ms 防抖)。 */
   onAuthFileMaybeChanged(): void
@@ -80,10 +82,10 @@ export const credKey = (url: string, tok: string): string => `${url.replace(/\/+
 function canRefreshInParallel(readCreds: () => TanguCreds): boolean {
   try {
     const { cloudUrl, token } = readCreds()
-    if (!cloudUrl || !token || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token) || !forsionAccountId(cloudUrl, token)) return false
-    const { exp } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
-    // JWT 的 exp 按秒计，误填的毫秒时间戳按有效期未知处理。
-    return Number.isSafeInteger(exp) && exp < 10_000_000_000 && exp * 1000 - Date.now() > 2 * 24 * 3600_000
+    if (!cloudUrl || !token || !forsionAccountId(cloudUrl, token)) return false
+    const session = forsionSession(token)
+    const now = Date.now()
+    return !!session && session.iat * 1000 <= now && session.exp * 1000 - now > 2 * 24 * 3600_000
   } catch { return false }
 }
 
@@ -124,6 +126,7 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
   }
   const hooks: Array<(change: ExternalCredsChange) => void> = []
   let refresher: ((timeoutMs?: number) => Promise<void>) | null = null
+  let renewals = 0
   const refresh = async (timeoutMs?: number): Promise<void> => { if (refresher) await refresher(timeoutMs) }
   let authWatchTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -167,6 +170,14 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
     writeCreds(patch) {
       d.saveCreds({ ...d.loadCreds(), ...patch })
       updateLastAuth() // 同步更新凭据快照:watcher 随后识别相同即跳过。
+      renewals++
+    },
+    async readStatus(query) {
+      const before = renewals
+      const status = await query()
+      const profile = status as { loggedIn?: boolean; tokenValid?: boolean | null } | null
+      if (before !== renewals && profile?.loggedIn && profile.tokenValid === null) return query()
+      return status
     },
     onExternalChange(cb) { hooks.push(cb) },
     setRefresher(fn) { refresher = fn },

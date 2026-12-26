@@ -10,8 +10,9 @@
 import { readFileSync } from 'node:fs';
 import { authFile } from '../core/tanguHome.js';
 import { isCreds, keepBadCopy, withConfigLock, writeAtomic } from '../core/config.js';
-import { forsionAccountId } from '../contracts/forsionAccount.js';
+import { forsionAccountId, forsionSession } from '../contracts/forsionAccount.js';
 import { forsionAccountNamespace } from '../core/forsionAccountNamespace.js';
+import { tokenFileSource } from './tokenFile.js';
 
 export interface Creds {
   cloudUrl?: string;
@@ -39,32 +40,59 @@ export function loadCreds(): Creds {
   return c ?? {};
 }
 
-/** A running desktop engine may follow renewals, never a different account or server.
- * A failed read keeps the last credential. A confirmed sign-out or switch retires it. */
-export function managedCloudCredential(cloudUrl: string, bootToken: string): string | (() => string) {
+/** Only a renewal may cross the desktop's account-change handshake. An unreadable
+ * file keeps the last usable credential, but cannot authorize online notes. */
+export function managedCloudCredential(cloudUrl: string, bootToken: string, tokenFile?: string) {
   const account = forsionAccountId(cloudUrl, bootToken);
   if (!account) return bootToken;
+  let session = forsionSession(bootToken);
   let last = bootToken;
-  return () => {
+  const explicit = tokenFile ? tokenFileSource(tokenFile) : undefined;
+  let usingFile = false;
+  const read = (strict: boolean): string => {
     if (!last) return '';
+    const fromFile = explicit?.();
+    if (fromFile) { usingFile = true; return fromFile; }
     const current = readCreds();
-    if (!current) return last;
-    const { token, cloudUrl: url } = current;
-    if (token === last && (!url || url === cloudUrl)) return last;
-    last = token && url && forsionAccountId(url, token) === account ? token : '';
-    return last;
+    const now = Date.now() / 1000;
+    if (current) {
+      const { token, cloudUrl: url } = current;
+      if (!token || (url && url !== cloudUrl && forsionAccountId(url, last) !== account)) {
+        last = '';
+        return '';
+      }
+      if (token !== last) {
+        const identity = forsionAccountId(cloudUrl, token);
+        const next = forsionSession(token);
+        if (identity && (!url || identity !== account || (next && session && next.jti !== session.jti))) {
+          last = '';
+          return '';
+        }
+        if (identity === account && session && next && next.iat > session.iat && next.iat <= now
+          && next.exp > session.exp && next.exp > now) {
+          last = token;
+          session = next;
+        }
+      }
+    }
+    if (strict && current?.token !== last) return '';
+    return session && session.exp <= now ? '' : last;
   };
+  return Object.assign(() => read(false), {
+    strict: () => read(true),
+    sessionKey: () => !usingFile && session ? JSON.stringify([account, session.jti]) : undefined,
+  });
 }
 
 /** Desktop refreshes the shared auth file while the managed engine stays alive. */
-export function managedAmadeusCredential(cloudUrl: string, bootToken: string) {
+export function managedAmadeusCredential(cloudUrl: string, bootToken: string, strict?: () => string) {
   const account = forsionAccountId(cloudUrl, bootToken);
   const token = () => {
     const current = readCreds();
     const token = current?.token;
     return account && token && forsionAccountId(current.cloudUrl || cloudUrl, token) === account ? token : '';
   };
-  return Object.assign(token, {
+  return Object.assign(strict ?? token, {
     accountNamespace: () => {
       const current = readCreds(true);
       if (!current) return undefined;

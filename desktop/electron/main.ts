@@ -4622,7 +4622,10 @@ app.whenReady().then(async () => {
         return { routeFetch: desktopServiceFetch, base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
       handle: (channel, rawFn) => {
-        const fn = unitCompanion ? withOrgUnitCheck(channel, rawFn, (gap) => { if (orgLockExit?.live()) void orgLock?.check(gap); return unitCompanion.orgsChanged(gap) }) : rawFn
+        const handler: typeof rawFn = channel === 'auth:status'
+          ? (event, ...args) => accountCore.readStatus(() => rawFn(event, ...args))
+          : rawFn
+        const fn = unitCompanion ? withOrgUnitCheck(channel, handler, (gap) => { if (orgLockExit?.live()) void orgLock?.check(gap); return unitCompanion.orgsChanged(gap) }) : handler
         ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn; if (channel === 'units:directory') unitsDirectoryHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
@@ -7469,7 +7472,7 @@ app.whenReady().then(async () => {
   if (PRODUCT.agentBackend && !SANDBOX) approvalDelivery.start() // P1-K3:订阅本机引擎待批流(引擎未就绪时 idle,ready 后自连)
   if (PRODUCT.agentBackend && !SANDBOX) void remoteSafety.start() // P1-K2:读锁文件(跨重启)→ 注册急停热键 ⌃⌥⇧.(失败托盘 / 设置页可见)→ 订引擎活动流
 
-  // 本机鉴权独立于云端续期。引擎启动后从共享凭据读取同账号的新令牌，组织检查仍等续期结束。
+  // 本机鉴权独立于云端续期。托管引擎能识别登录会话且未读到显式令牌时，才跟随共享凭据续期。组织检查仍等续期结束。
   void accountCore.startBackendWithRefresh(readTanguCredsStrict, () => {
     void ensureBackend('engine_restart')
   }).then(() => { void orgUnitWatch?.check() })

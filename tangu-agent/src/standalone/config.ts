@@ -10,6 +10,7 @@ export interface StandaloneConfig {
   cloudUrl: string; // Forsion 云端地址(brain API 所在),如 https://api.forsion.net
   token: string; // Forsion cloud credential; local authentication may use a separate host token.
   tokenFile?: string; // 云端令牌文件(`{"token":...}` 或纯文本):每次调云端现读,见 tokenFile.ts。token 是启动时读到的那一份。
+  tokenFromFile?: boolean; // 显式文件一旦可读，后续读失败也不能切回桌面账号。
   localToken?: string; // Optional private local HTTP credential (Unit never reuses its cloud account token).
   databaseUrl: string; // 可选:外部 Postgres 连接串;留空则用嵌入式 SQLite/WAL(零安装,落 state.db)
   dataDir: string; // 嵌入式 SQLite 落盘文件(databaseUrl 为空时用;默认 ~/.tangu/state.db,'memory'=内存)
@@ -121,7 +122,10 @@ export function parseConfig(argv: string[], opts?: { configFile?: boolean }): St
     });
   }
   // 启动时读一次:校验与本地鉴权要的是字符串(本地口令不随云端换发变动);读不到就留着配的 token。
-  if (cfg.tokenFile) cfg.token = readTokenFile(cfg.tokenFile) || cfg.token;
+  if (cfg.tokenFile) {
+    const token = readTokenFile(cfg.tokenFile);
+    if (token) { cfg.token = token; cfg.tokenFromFile = true; }
+  }
   return cfg;
 }
 

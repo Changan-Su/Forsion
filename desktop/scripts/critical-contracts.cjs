@@ -40,7 +40,7 @@ const suites = {
     'src/tools/directChatFace.test.ts', 'src/services/agentLoop.directChat.test.ts',
     'test/childSessions.test.ts', 'src/services/superAgent.test.ts', 'src/services/superQuota.test.ts', 'src/services/compactionRuntime.test.ts', 'src/services/compactionShrink.test.ts', 'src/services/museCacheKeepalive.test.ts', 'src/services/museCacheCycle.test.ts', 'src/services/museHeartbeat.test.ts', 'src/services/museCloudCycle.test.ts', 'test/museQuotaPause.test.ts',
     'test/liveHarnessUtf8Stream.test.mjs',
-    'src/contracts/accountRoutes.test.ts', 'src/standalone/credStore.test.ts',
+    'src/contracts/accountRoutes.test.ts', 'src/standalone/credStore.test.ts', 'src/standalone/desktopLaunch.test.ts',
     // 视频:只有用户在卡上点了才拍(工具、子代理、局域网设备都到不了),同一次点击只拍一次、不重发、不覆盖文件
     // 插件的视频单:只碰自己模式的会话,只在本机,不能开拍;换版本只本机、只官方
     'src/services/pluginMedia.test.ts', 'src/services/videoShootGate.test.ts', 'src/services/videoTickets.test.ts',

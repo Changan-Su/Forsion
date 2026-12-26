@@ -53,6 +53,8 @@ export interface HttpBrainConfig {
    * 用户(runContext)铸一枚 per-user JWT,实现一个进程多用户(见 worker/main.ts)。
    */
   token: string | (() => string);
+  /** The desktop login behind the last token read. Explicit token files bind to the token itself. */
+  desktopSession?: () => string | undefined;
   amadeusToken?: (() => string) & { accountNamespace?(): string | null | undefined };
 }
 
@@ -98,11 +100,10 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   // 宿主客户端与系统:进程级常量,装配时算一次(见 core/hostOrigin.ts)
   const origin = hostOriginHeaders();
   const tokenNow = () => typeof cfg.token === 'function' ? cfg.token() : cfg.token;
-  const authHeaders = (token = tokenNow()): Record<string, string> => ({
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-    ...origin,
-  });
+  const authHeaders = (token = tokenNow()): Record<string, string> => {
+    if (cfg.desktopSession && !token) throw new LlmError(401, 'not_signed_in');
+    return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...origin };
+  };
 
   /** 云端音色接口:错误保留状态码(409 = 到上限),引擎路由原样转给界面。 */
   const voicesCall = async <T = any>(method: string, path: string, body: unknown, timeoutMs: number): Promise<T> => {
@@ -899,7 +900,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   // 这里要的是「永不抛、状态码原样交回」—— 调用方要分得清没登录、令牌失效、接口没开(404)和网络断。
   const CLOUD_REQUEST_TIMEOUT_MS = 15_000;
   const bindingToken = () => String(tokenNow() || '').trim();
-  const bindingOf = (token: string) => createHash('sha256').update(token).digest('hex');
+  const bindingOf = (token: string) => createHash('sha256').update((token && cfg.desktopSession?.()) ?? token).digest('hex');
   brain.cloud = {
     accountBinding: () => bindingOf(bindingToken()),
     async request(req) {

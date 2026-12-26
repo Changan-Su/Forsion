@@ -131,10 +131,11 @@ export async function setupHost(
  * httpBrain 仍构造(供同步服务调用云端 memory/log 端点),但不再是运行时 memory 来源。
  */
 export function buildBrain(cfg: StandaloneConfig, opts: { managedByDesktop?: boolean } = {}): { brain: CloudBrainServices; providers: DirectProvider[] } {
-  const sharedAuth = opts.managedByDesktop && !cfg.tokenFile;
-  const credential = sharedAuth ? managedCloudCredential(cfg.cloudUrl, cfg.token) : cloudCredential(cfg);
-  const amadeusToken = sharedAuth ? managedAmadeusCredential(cfg.cloudUrl, cfg.token) : undefined;
-  const httpBrain = createHttpBrain({ cloudUrl: cfg.cloudUrl, token: credential, amadeusToken,
+  const source = opts.managedByDesktop && !cfg.tokenFromFile ? managedCloudCredential(cfg.cloudUrl, cfg.token, cfg.tokenFile) : undefined;
+  const managed = typeof source === 'function' ? source : undefined;
+  const credential = managed ?? cloudCredential(cfg);
+  const amadeusToken = opts.managedByDesktop && !cfg.tokenFile ? managedAmadeusCredential(cfg.cloudUrl, cfg.token, managed?.strict) : undefined;
+  const httpBrain = createHttpBrain({ cloudUrl: cfg.cloudUrl, token: credential, amadeusToken, desktopSession: managed?.sessionKey,
     desktopRouteFile: opts.managedByDesktop ? process.env.FORSION_DESKTOP_SERVICE_ROUTES : undefined });
   // 建 run 时记下当时的云端账号、恢复时核对(换了账号的不续、旧账号排队的不跑):services/cloudAccount.ts
   setCloudTokenSource(typeof credential === 'function' ? credential : () => credential);

@@ -343,7 +343,7 @@ export async function createCloudRuntime(o: CloudRuntimeOptions, bundle = cloudB
     appVersion: o.version, host, tempRoot: home, log })
   if (!loaded.includes(bundle.id)) throw new Error('The cloud account bundle failed to load')
 
-  // Later ticks only slide the token; the desktop's order applies: refresh before anything opens a connection.
+  // Unit waits for its first refresh before connecting. Later refreshes leave the connection open.
   await accounts.refresh(4000).catch(() => {})
   refresher = setInterval(() => { void accounts.refresh().catch(() => {}) }, 24 * 3600_000)
   refresher.unref()
