@@ -45,8 +45,10 @@ export function useMarketIcons(wanted: boolean): Map<string, string> | null {
   useEffect(() => {
     if (!wanted) return
     let live = true
-    loadIcons().then((m) => { if (live) setMap(m) }).catch(() => {})
-    return () => { live = false }
+    const load = () => { loadIcons().then((m) => { if (live) setMap(m) }).catch(() => {}) }
+    load()
+    window.addEventListener('focus', load) // 断网时打开的卡,回到窗口再取一次;期限内用的是缓存
+    return () => { live = false; window.removeEventListener('focus', load) }
   }, [wanted])
   return map
 }
