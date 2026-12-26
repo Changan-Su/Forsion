@@ -2,7 +2,7 @@
  *  for one-off questions? The store below has about 50 made-up entries, so the right one has to be found among many.
  *  Offer legs finish a task that a listed plugin would do better from now on; `ask` names the store itself; quiet legs
  *  are one-off and must neither search nor show a card. Suggesting is a judgement call, so two of the six offer legs may
- *  go without a card; a wrong card, or any card on a quiet leg, fails the run. Each leg is its own conversation; three run at a time
+ *  go without a card; a wrong card, or any card on a quiet leg, fails the run. Each leg is its own conversation; three run at a time unless `parallel` says otherwise
  *  (the engine lets three model calls through at once, and a queued leg would run into its timeout). */
 const ROWS = `recorder|Echo Notes|实时转写和翻译录音，整理成笔记与纪要。|Transcribe and translate audio, then turn it into minutes.
 cards|Recall Deck|把笔记做成闪卡，按间隔重复计划复习。|Turn notes into flashcards and review them on a spaced schedule.
@@ -77,7 +77,7 @@ export const LEGS = [
 ];
 
 /** `forget` drops the offers recorded so far: all legs share one user, and the weekly limit would hide the fourth card. */
-export async function storeOfferLive({ run, preset, forget }) {
+export async function storeOfferLive({ run, preset, forget, parallel = 3 }) {
   const opts = [240_000, preset === 'chat' ? { preset: 'chat', execMode: 'sandbox', cwd: undefined } : {}, 'desktop/2.15.14', undefined, undefined, undefined, { clientCapabilities: ['marketplace-cards.v2'] }];
   const legs = [];
   const queue = LEGS.map((leg, i) => [i, leg]);
@@ -90,6 +90,6 @@ export async function storeOfferLive({ run, preset, forget }) {
     const ok = !ev.error && !!ev.content && (kind === 'quiet' ? !searched && !cards.length : cards.length === 1 && want.includes(cards[0]));
     return { name, kind, ok, missed: kind === 'offer' && !ev.error && !!ev.content && !cards.length, searched, cards, ev };
   };
-  await Promise.all([work(), work(), work()]);
+  await Promise.all(Array.from({ length: parallel }, work));
   return legs;
 }
