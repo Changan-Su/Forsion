@@ -126,12 +126,21 @@ export function hostHandoff(): HandoffCall | null {
   }) as HandoffCall
 }
 
-/** 用户按着按钮的那一下领走,之后给这一下要拍的每一张签开拍凭证(tangu-agent/src/contracts/shootPermit.ts)。
- *  没领到宿主钥匙(网页、手机、设备页)→ null。
- *  只在激活 Tangu 界面时交过去(TanguHost.takeShootPress)。本文件不进共享模块表(coreTangu/sharedModules.generated.ts):那张表插件也读得到。 */
-export function takeShootPress(): HostFactory['signShoot'] | null {
-  if (!duringUserPress()) throw new Error('only a real press on the button films a video')
-  return factory?.signShoot ?? null
+/** 一次按下能签多久。比「拍剩下的」一批(videoBoard.ts 的 BATCH_MS)长一点。 */
+const PRESS_MS = 5 * 60_000
+let claimed = false
+/** 开拍凭证(tangu-agent/src/contracts/shootPermit.ts)的领取口。一页只给一次:装插件之前由 bootstrapEngine 领走、交给 Tangu 界面,
+ *  之后谁再来领都是 undefined。领到的函数在用户按着按钮的那一下调,换来的签名函数 PRESS_MS 后失效。
+ *  没有宿主钥匙(网页、手机、设备页)时换来 null。
+ *  本文件不进共享模块表(coreTangu/sharedModules.generated.ts):那张表插件也读得到。 */
+export function claimShootPress(): (() => HostFactory['signShoot'] | null) | undefined {
+  if (claimed) return undefined
+  claimed = true
+  return () => {
+    if (!duringUserPress()) throw new Error('only a real press on the button films a video')
+    const sign = factory?.signShoot, until = Date.now() + PRESS_MS
+    return sign ? async (...ticket) => (Date.now() < until ? sign(...ticket) : null) : null
+  }
 }
 
 export function dataFor(fallback: AmadeusApi, scope?: EffectScope): Partial<DataBridge> {

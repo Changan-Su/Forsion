@@ -24,7 +24,7 @@ vi.mock('../../services/backendService', async (real) => ({ ...(await real<objec
 vi.mock('../../services/engine/targets', async (real) => ({ ...(await real<object>()), targetForSession: () => ({ key: 'home', base: '', via: at.via }) }))
 const { VideoShot, VideoBoardBar, totalText } = await import('./VideoCards')
 const V = await import('./videoTickets')
-V.installShootPress({ takeShootPress: (await import('../../amadeus/plugins/hostRuntime')).takeShootPress } as never) // 真的那份:没按着按钮就抛
+V.installShootPress({ takeShootPress: (await import('../../amadeus/plugins/hostRuntime')).claimShootPress() } as never) // 真的那份:没按着按钮就抛
 const B = await import('./videoBoard')
 const { setLocaleGlobal, translate } = await import('../../i18n')
 

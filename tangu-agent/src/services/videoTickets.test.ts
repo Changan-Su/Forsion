@@ -23,7 +23,7 @@ import { setCloudTokenSource } from './cloudAccount.js';
 import { SHOOT_PERMIT_MS, shootPermitText, type ShootClaim } from '../contracts/shootPermit.js';
 import { createHmac, randomBytes } from 'node:crypto';
 import { startHostChannel } from '../core/hostChannel.js';
-import { resetShootPermitsForTests } from './shootPermit.js';
+import { refuseShoot, resetShootPermitsForTests } from './shootPermit.js';
 import { PassThrough } from 'node:stream';
 import type { VideoTicket, VideoTicketList } from '../contracts/videoTickets.js';
 
@@ -138,7 +138,9 @@ describe('桌面拉起的引擎:开拍要一张凭证', () => {
     expect((await press(permit)).body.ticket.state).toBe('shooting');
     expect(await press(permit), '重发同一个请求:答在拍的那一次').toMatchObject({ status: 200, body: { ticket: { id } } });
     await until(id, (t) => t.state === 'done');
-    expect(await press(permit), '用过的不能再用').toMatchObject(refused);
+    expect(await press(permit), '拍完了再重发:答拍好的那一张,不说没拍').toMatchObject({ status: 200, body: { ticket: { id, state: 'done' } } });
+    const again = sign(good), take = () => refuseShoot({}, { id, rev, quoteId }, again);
+    expect([take(), take()], '一张只能用一次').toEqual([null, 'press_required']);
     expect(fake.posts).toHaveLength(1);
   });
   it('别的设备来的认请求头里的那一种,两种不能互相顶替', async () => {

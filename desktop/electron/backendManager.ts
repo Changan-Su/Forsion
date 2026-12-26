@@ -352,7 +352,7 @@ export class BackendManager {
     return this.remoteMark
   }
 
-  /** 签一张开拍凭证。托管引擎没在跑 = null。只给两处用:宿主界面(pluginHostIdentity.hostOnly)和 unitWeb。 */
+  /** 签一张开拍凭证。托管引擎没在跑 = null。签出来的不能经普通 IPC 或 HTTP 回包给出去。 */
   signShoot(claim: ShootClaim): string | null {
     return this.state === 'ready' && this.shootKey ? signShootPermit(this.shootKey, claim) : null
   }

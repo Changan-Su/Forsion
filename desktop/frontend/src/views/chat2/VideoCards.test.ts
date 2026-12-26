@@ -27,7 +27,7 @@ vi.mock('../../services/engine/targets', async (real) => ({ ...(await real<objec
 const { ApprovalTray } = await import('./ApprovalTray')
 const { VideoTicketCard, VideoTickets, VideoStrip, estimateText, estimateShort } = await import('./VideoCards')
 const V = await import('./videoTickets')
-V.installShootPress({ takeShootPress: (await import('../../amadeus/plugins/hostRuntime')).takeShootPress } as never) // 真的那份:没按着按钮就抛
+V.installShootPress({ takeShootPress: (await import('../../amadeus/plugins/hostRuntime')).claimShootPress() } as never) // 真的那份:没按着按钮就抛
 const { setLocaleGlobal, translate } = await import('../../i18n')
 
 const S = 's1', ID = 'vt_0123456789abcdef0123'
@@ -126,18 +126,23 @@ it('① 卡头:刚出的写「你点开拍才开始」,Agent 改过的写改了�
   }
 })
 
-it('① 开拍凭证:按下才领得到;单子在别的电脑上就不签;引擎没认这一下,卡留着并写明没拍', async () => {
+it('① 开拍凭证:按下才领得到;单子在别的电脑上不带凭证;引擎没认这一下,卡留着并写明没拍', async () => {
   await open(ticket()); await settle(400)
   await act(async () => { film().click() })
   expect(() => V.takePress()).toThrow()
+  expect((await import('../../amadeus/plugins/hostRuntime')).claimShootPress(), '领取口一页只给一次').toBeUndefined()
   expect(signShoot).not.toHaveBeenCalled()
   api.shootVideoTicket.mockRejectedValueOnce(Object.assign(new Error('no'), { code: 'press_required', status: 403 }))
   await press(film()); await settle(500)
-  expect(q('[data-video-card]')?.textContent).toContain('没收到你按的这一下，没有拍，也没有扣。再按一次。')
+  expect(q('[data-video-card]')?.textContent).toContain('没收到你按的这一下，没有拍，也没有扣。再按一次')
   expect(signShoot).toHaveBeenCalledTimes(1)
-  at.via = 'unit'
+  at.via = 'unit' // 账号下另一台电脑:这边登记按过,凭证不带过去
+  api.shootVideoTicket.mockRejectedValueOnce(new Error('offline'))
+  await press(film()); await settle(500)
+  expect([api.shootVideoTicket.mock.calls[1][4], signShoot.mock.calls.length]).toEqual([null, 2])
+  at.via = 'local'; signShoot.mockRejectedValueOnce(new Error('Host only')) // 签不成:不带凭证去问,由引擎答
   await press(film()); await settle()
-  expect([api.shootVideoTicket.mock.calls[1][4], signShoot.mock.calls.length]).toEqual([null, 1])
+  expect(api.shootVideoTicket.mock.calls[2][4]).toBeNull()
 })
 
 it('① 回车不开拍', async () => {

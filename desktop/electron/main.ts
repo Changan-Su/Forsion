@@ -50,6 +50,7 @@ import { requiredHookBaseline } from '../../tangu-agent/src/contracts/addonRebas
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
 import { pluginHostIdentity } from './pluginHostIdentity'
 import { HOST_IPC } from '../shared/pluginHostChannels'
+import { notePress, takePress } from './shootPermit'
 import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
 import type { GrantOperations, AddonDataExpect } from '../shared/addonDataAccess'
 import { getProduct } from './productsRegistry'
@@ -5097,6 +5098,7 @@ app.whenReady().then(async () => {
     // 令牌解不出账号(不是 JWT)时拿令牌本身当身份:宁可续期后口令作废重取,也不让口令跨账号
     account: () => { const c = loadTanguCreds(); return c.token ? forsionAccountId(c.cloudUrl || '', c.token) ?? `token:${c.token}` : null },
     pairing: async () => { const p = await deviceSecrets.unitPairing(); return p.state === 'locked' ? 'locked' : p.value },
+    pressed: takePress,
   })
   ipcMain.handle('units:relay', async (e) => {
     if (!isTrustedSender(e)) throw new Error('forbidden')
@@ -7585,10 +7587,12 @@ ipcMain.on('pluginSandbox:self', (e) => { e.returnValue = SANDBOX ? { ...SANDBOX
 ipcMain.on('host:role', (e) => { e.returnValue = { machineOwner: MACHINE_OWNER, folderUnit: !!LOCAL_UNIT, orgUnit: !!LOCAL_UNIT?.marker.org, accountSync: accountSyncAllowed() } })
 // 「插件拓展」本次启动的值(同步:渲染层登记第一条插件命令之前就要知道包不包一层)。拨开关不改它,重启才生效。
 pluginHostIdentity.register(ipcMain, isTrustedSender, builtinPluginIds, app)
-// 开拍凭证:只签给宿主自己的界面(amadeus/plugins/hostRuntime.ts 的 takeShootPress)。
-ipcMain.handle(HOST_IPC.signShoot, pluginHostIdentity.hostOnly((_e, id: unknown, rev: unknown, quoteId: unknown) =>
-  typeof id === 'string' && Number.isInteger(rev) && (quoteId === null || typeof quoteId === 'string')
-    ? backend.signShoot({ kind: 'press', id, rev: rev as number, quoteId }) : null))
+// 开拍凭证:只签给宿主自己的界面(amadeus/plugins/hostRuntime.ts 的 claimShootPress)。单子在别的电脑上时,登记的这一下由中转口核。
+ipcMain.handle(HOST_IPC.signShoot, pluginHostIdentity.hostOnly((_e, id: unknown, rev: unknown, quoteId: unknown) => {
+  if (typeof id !== 'string' || !Number.isInteger(rev) || !(quoteId === null || typeof quoteId === 'string')) return null
+  notePress(id)
+  return backend.signShoot({ kind: 'press', id, rev: rev as number, quoteId })
+}))
 ipcMain.on('plugins:addonsEnabled', (e) => { e.returnValue = pluginAddonsEnabled() })
 // 「拓展的工具和技能」本次启动的值(同上,同步;只在插件拓展也开着时为 true)。
 ipcMain.on('plugins:addonEngineEnabled', (e) => { e.returnValue = pluginAddonEngineEnabled() })

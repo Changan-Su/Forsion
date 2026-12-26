@@ -40,6 +40,8 @@ export interface UnitRelayDeps {
   account(): string | null
   /** 本机作为设备的配对:没登记 → null;读不出来(钥匙串锁着)→ 'locked'。 */
   pairing(): Promise<{ unitId: string; secret: string } | null | 'locked'>
+  /** 这张视频单子刚才在本机按过「开拍」没有(shootPermit.ts 的 takePress,问一次就划掉)。 */
+  pressed(ticketId: string): boolean
   fetch?: typeof fetch
   now?: () => number
 }
@@ -56,6 +58,10 @@ const MAX_BODY = 12 * 1024 * 1024
 const TICKET_RENEW_MS = 60_000
 /** 回程只带这几个头。不带 content-length:fetch 会替我们解压(gzip),原长度对不上解压后的字节数。 */
 const PASS_RESPONSE_HEADERS = ['content-type', 'cache-control', 'content-disposition', 'x-accel-buffering']
+
+/** 解掉百分号编码再看:对方那台也是解了才认路由的。解不开就原样看。 */
+const plain = (path: string): string => { try { return decodeURIComponent(path.split('?', 1)[0]) } catch { return path } }
+const filmsVideo = (path: string): boolean => /\/video-tickets\/.*shoot/i.test(plain(path))
 
 const json = (res: http.ServerResponse, status: number, body: Record<string, unknown>): void => {
   res.writeHead(status, { 'Content-Type': 'application/json' })
@@ -217,6 +223,10 @@ export function createUnitRelay(deps: UnitRelayDeps): UnitRelay {
     const caller = !!m && checkRelayPath(path)
     const surface = !!m && !caller && req.method === 'GET' && checkUnitSurfacePath(path)
     if (!m || !UNIT_UUID_RE.test(unitId) || (!caller && !surface)) { json(res, 404, { code: 'RELAY_PATH', detail: 'not a relay path' }); return }
+    if (req.method === 'POST' && filmsVideo(path) && !deps.pressed(/\/video-tickets\/(\w+)/i.exec(plain(path))?.[1] ?? '')) {
+      json(res, 403, { code: 'press_required', error: 'press_required', detail: 'Nothing was filmed: a video starts only when the user presses the button in Forsion.' })
+      return
+    }
     forward(req, res, unitId, path, caller, account).catch((e: unknown) => {
       if (res.headersSent) { res.destroy(); return }
       if (e instanceof RelayError) json(res, e.status, { code: e.code, detail: e.message })

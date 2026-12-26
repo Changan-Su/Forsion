@@ -130,8 +130,8 @@ router.post('/agent/video-tickets/:id/shoot', authMiddleware, owner, answer(asyn
   const refusal = refuseShoot(req.headers, { id: req.params.id, rev, quoteId }, permit);
   if (refusal) {
     const now = await getTicket(me(req), req.params.id);
-    if (now?.state === 'shooting') return { ticket: ticketView(now) }; // 已经在拍的重发一次不花钱,照样答在拍的那一次
-    throw new VideoTicketError(403, refusal, refusal === 'app_outdated' ? 'Nothing was filmed: this version of Forsion cannot start videos. Update it.' : 'Nothing was filmed: a video starts only when the user presses the button in Forsion.');
+    if (now && now.state !== 'draft') return { ticket: ticketView(now) }; // 同一个请求重发时单子可能已经在拍、已经拍完:交回它现在的样子,别说没拍
+    throw new VideoTicketError(403, refusal, refusal === 'app_outdated' ? 'Nothing was filmed: the Forsion app on the computer is too old to start videos. Update it there.' : 'Nothing was filmed: a video starts only when the user presses the button in Forsion.');
   }
   const { row, quote } = await shootTicket(me(req), req.params.id, { rev, quoteId });
   return { ticket: ticketView(row), ...(quote ? { quote } : {}) };
