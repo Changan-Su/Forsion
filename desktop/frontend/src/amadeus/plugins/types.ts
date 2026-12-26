@@ -2834,17 +2834,27 @@ export interface PluginClipboardApi {
    *  - Copies an app marks as private (password managers), as temporary or as generated are never read; for private ones
    *    you get `{ type: 'skipped', reason: 'concealed' }` with no contents.
    *  - `excludeApps`: app ids (`event.app.id`) whose copies must not reach you. Change it with `setExcludedApps`.
+   *    The source is inferred: Forsion looks at the app in front about every 0.4 s, and `event.app` is the earliest one
+   *    seen around the copy. When any of those is on the list, or can't be told while the list isn't empty, the copy is
+   *    left out (`reason: 'excluded'`). An app visited and left between two looks is not seen.
+   *    All windows share the latest list; without `excludeApps` the one in effect stays. It ends when the last window
+   *    stops watching.
+   *  - `event.app` is null when the app can't be told, and for a copy that came from another device (macOS), which the
+   *    list does not cover. On Windows such a copy counts as made in the app in front.
    *  - Every Forsion window runs your plugin. Each copy goes to **one** of them (the main window when it is open), so
    *    call `watch` in all of them and share what you store.
    *  - Text arrives as plain text; images as PNG, at most 20 MB; copied files as paths.
    *  Listening stops with `stop()`, and when the plugin is disabled. */
   watch(cb: (event: import('../../../../shared/pluginClipboard').ClipboardEvent) => void, opts?: { ask?: boolean; excludeApps?: readonly string[] }): Promise<{ ok: true; stop(): void } | { ok: false; reason: import('../../../../shared/pluginClipboard').ClipboardWatchFailure }>
-  /** Replace the excluded apps of the running watch. False = not watching, or not a list of strings (nothing changed). */
+  /** Replace the excluded apps of the running watch. False = not watching, or not a list of strings (nothing changed).
+   *  While `watch` still waits for the user, the list counts once it succeeds. */
   setExcludedApps(apps: readonly string[]): Promise<boolean>
   /** Put something on the clipboard. `files` are absolute paths, pasted by Finder / Explorer as the files themselves. */
   write(item: import('../../../../shared/pluginClipboard').ClipboardItem): Promise<boolean>
   /** Copy, bring back the app the user was in before this Forsion window, and paste there. When it cannot paste, the item
-   *  is still on the clipboard (`copied: true`) — say so instead of reporting a failure. macOS needs Accessibility
+   *  is still on the clipboard (`copied: true`) — say so instead of reporting a failure. `target-changed`: the window
+   *  order leads to another app than the one last seen in front (minimized or closed), or the front changed meanwhile.
+   *  That comparison needs a plugin that is watching; without one only the window order is used. macOS needs Accessibility
    *  permission (`reason: 'no-permission'`). Call it from a click. Present only with the `pasteToApp` capability. */
   pasteToLastApp?(item: import('../../../../shared/pluginClipboard').ClipboardItem): Promise<import('../../../../shared/pluginClipboard').ClipboardPasteReply>
   /** macOS: open the system's Accessibility prompt / settings. Does nothing on Windows. */
