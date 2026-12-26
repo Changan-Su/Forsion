@@ -24,6 +24,8 @@ export function openFirstBootSplash(win: BrowserWindow, present: (win: BrowserWi
     clearTimeout(timer)
     win.off('resize', resize)
     win.off('closed', close)
+    web.off('will-navigate', blockNavigation)
+    web.off('render-process-gone', close)
     if (!win.isDestroyed()) {
       win.webContents.off('dom-ready', reveal)
       win.contentView.removeChildView(view)
@@ -71,6 +73,10 @@ export function openFirstBootSplash(win: BrowserWindow, present: (win: BrowserWi
   return {
     win,
     shown: () => shown && !closed && !win.isDestroyed(),
+    dispose() {
+      if (!win.isDestroyed()) win.webContents.off('will-navigate', blockNavigation)
+      close()
+    },
     handoff(hidden: boolean) {
       if (!win.isDestroyed()) win.webContents.off('will-navigate', blockNavigation)
       if (hidden || closed || !shown) { close(); return false }

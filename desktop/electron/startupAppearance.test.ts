@@ -37,7 +37,8 @@ import { prefetchOnFirstBoot } from './corePluginUpdates'
 import { unitSecondInstance } from './orgLockExit'
 import { createUnitSideCompanion } from './unitCompanion'
 import { createUnitLinkClient } from './unitLink'
-import type { UnitSwitch } from './unitSwitch'
+import { createUnitSwitch, type UnitSwitch } from './unitSwitch'
+import { createRendererQuitGateUi, createSyncQuitGate, type SyncQuitGate } from './syncQuitGate'
 vi.mock('./unitLink', () => ({ createUnitLinkClient: vi.fn() }))
 import { openFirstBootSplash } from './firstBootSplash'
 import { startupAppearanceHtml } from '../frontend/startupAppearancePlugin'
@@ -70,9 +71,10 @@ describe('first-boot splash', () => {
     })
     const view = { webContents: web, setBounds: vi.fn(), setBackgroundColor: vi.fn() }
     vi.mocked(WebContentsView).mockImplementationOnce(function () { return view as unknown as WebContentsView })
-    let visible = false
+    let visible = false, destroyed = false
     const win = Object.assign(new EventEmitter(), {
-      getContentSize: () => [1200, 820], isDestroyed: () => false,
+      getContentSize: () => [1200, 820], isDestroyed: () => destroyed,
+      destroy: vi.fn(() => { visible = false; destroyed = true; win.emit('closed') }),
       show: vi.fn(() => { visible = true }), focus: vi.fn(), hide: () => { visible = false },
       isVisible: () => visible, isMinimized: () => false, loadFile: vi.fn(), loadURL: vi.fn(),
       webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn(), executeJavaScript: vi.fn(async (_code: string) => true) }),
@@ -89,7 +91,7 @@ describe('first-boot splash', () => {
   }
 
   // Execute the startup and window code without importing unrelated services that touch the user's profile.
-  async function boot(org = false, request?: 'look' | 'switch', skip?: 'development' | 'sandbox' | 'marked') {
+  async function boot(org = false, request?: 'look' | 'switch' | 'unreadable', skip?: 'development' | 'sandbox' | 'marked') {
     const source = (await readFile(join(__dirname, 'main.ts'), 'utf8')).replaceAll('\r\n', '\n')
     let offset = 0
     const part = (start: string, end: string) => {
@@ -101,17 +103,25 @@ describe('first-boot splash', () => {
     const { code } = await transform([
       part("ipcMain.on('unitSwitch:launchLook'", '\n/**'),
       part("app.on('second-instance', (_e, argv, cwd)", '\n\n'),
+      part('const syncQuitGate = createSyncQuitGate(', 'const quitGuards ='),
       part('function present(win:', 'function openUrlHandler('),
       part('function createMainFrame(', 'let appQuitStarted'),
       part('function showMainWindow(', '\n\n'),
-      part('app.whenReady().then(async () => {', '\n'),
+      'const ready = ' + part('app.whenReady().then(async () => {', '\n'),
       part('  const showPrefetchSplash =', '    activeVaultHost.register('),
+      part('    const off = (await loadConfig()).disabledBundles', '\n'),
       '}',
       part('  registerPtyIpc(isTrustedSender)', '  if (MACHINE_OWNER) restoreMiniWindows()'),
+      part('  if (MACHINE_OWNER) createTray({', '    computerHistory: ch ?'),
+      '  })',
+      part('  registerSyncRecordsIpc()', '  // GPU'),
+      part('  installHostTelemetry()', '\n\n'),
+      part('let exitChain:', '  unitCompanion?.quitting()'),
       '})',
+      ';({ done: ready, syncQuitGate })',
     ].join('\n'), { loader: 'ts', target: 'node20' })
     const { win, web } = windowStub()
-    const ipcMain = new EventEmitter()
+    const ipcMain = Object.assign(new EventEmitter(), { handle: EventEmitter.prototype.on })
     const preload = vi.fn(() => {
       const event = { sender: win.webContents, returnValue: null }
       ipcMain.emit('unitSwitch:launchLook', event)
@@ -128,12 +138,21 @@ describe('first-boot splash', () => {
     const seeding = new Promise<void>(resolve => { seeded = resolve })
     const check = vi.fn(() => network), seed = vi.fn(() => seeding), reset = vi.fn(), ipc = vi.fn()
     const blocked = vi.fn(() => false)
-    const look = { forsion_theme: 'dark' }
-    const pending = { look, place: request === 'switch' ? { state: 'normal' } : null }
-    const pendingAtLaunch = () => request || pending.place ? pending : null
+    const id = '00000000-0000-4000-8000-000000000001'
+    const pending = {
+      nonce: 'move', from: org ? 'default' : id, to: org ? id : 'default', look: { forsion_theme: 'dark' },
+      place: { bounds: { x: 0, y: 0, width: 1200, height: 820 }, state: 'normal' },
+    }
+    const post = (kind: 'look' | 'switch' | 'unreadable') => writeFile(join(mock.dir, 'unit-switch.json'),
+      kind === 'unreadable' ? '{' : JSON.stringify({ schema: 1, at: Date.now(), ...pending, ...(kind === 'look' ? { nonce: 'open', place: null } : {}) }))
+    if (request) await post(request)
+    const target = createUnitSwitch({
+      self: pending.to, registryFile: join(mock.dir, 'units.json'), log: vi.fn(), place: () => null,
+      spawn: () => false, stopped: () => false, applyLook: vi.fn(), show: vi.fn(async () => {}), hide: vi.fn(), reappear: vi.fn(),
+    })
     const unitSwitch = {
-      pendingAtLaunch, takeAtLaunch: vi.fn(pendingAtLaunch), arrive: vi.fn(async () => {}),
-      listen: vi.fn(), receive: vi.fn(() => !!pending.place), stay: vi.fn(),
+      ...target, pendingAtLaunch: vi.fn(target.pendingAtLaunch), takeAtLaunch: vi.fn(target.takeAtLaunch),
+      arrive: vi.fn(target.arrive), listen: vi.fn(), receive: vi.fn(target.receive),
     }
     const companion = { closing: () => false, start: vi.fn(), windowChanged: vi.fn() }
     const create = vi.fn(function () { return win })
@@ -147,16 +166,19 @@ describe('first-boot splash', () => {
       QUIET_WINDOWS: false, SANDBOX: skip === 'sandbox' ? {} : null, PRODUCT: {}, MAIN_WINDOW_MIN_WIDTH: 640,
       isQuitting: false, mainWindow: null, mainRequested: false, hideMainOnLaunch: false,
       pendingSpaceWindows: [], pendingUnitWindows: [], bringBackHidden: vi.fn(),
-      loadConfig: async () => ({ closeAction: 'tray' }), storedCloseAction: (a: string) => a,
+      loadConfig: vi.fn(async () => ({ closeAction: 'tray' })), storedCloseAction: (a: string) => a,
       tabTitleBarOptions: () => ({}), watchTabTitleBar: vi.fn(), attachViewNavigation: vi.fn(),
       openUrlHandler: vi.fn(), hardenNav: vi.fn(), desktopWindows: () => ({ attachMain: vi.fn() }),
-      telemetryStartup: { firstFrame: vi.fn() }, telemetry: { emit: vi.fn() }, updateProps: vi.fn(),
+      telemetryStartup: { firstFrame: vi.fn() }, telemetry: { emit: vi.fn(), flushCounts: vi.fn() }, updateProps: vi.fn(),
+      registerSyncRecordsIpc: vi.fn(), installHostTelemetry: vi.fn(), createTray: vi.fn<(opts: { quit(): void }) => void>(),
+      createSyncQuitGate, createRendererQuitGateUi, quitGuards: { intercept: () => false, reset: vi.fn() },
+      contentFlush: { quit: vi.fn(), reset: vi.fn() }, editorQuitSave: { quit: vi.fn(), reset: vi.fn() }, flushPendingSyncRecords: vi.fn(),
       prefetchOnFirstBoot: vi.fn(prefetchOnFirstBoot), openFirstBootSplash, corePluginUpdater: { check, snapshot: () => ({ items: [] }), reset },
-      seedBuiltinBundles: seed, bundleSources: [], forsionHomeDir: () => mock.dir, registerPtyIpc: ipc, isTrustedSender: vi.fn(),
+      seedBuiltinBundles: seed, bundleSources: [], forsionHomeDir: () => mock.dir, registerPtyIpc: ipc, isTrustedSender: () => true,
     }
-    const done: Promise<void> = runInNewContext(code, host)
+    const { done, syncQuitGate }: { done: Promise<void>; syncQuitGate: SyncQuitGate } = runInNewContext(code, host)
     await vi.waitFor(() => expect(skip ? seed : check).toHaveBeenCalledTimes(1))
-    return { app, win, web, create, check, seed, reset, ipc, preload, blocked, host, pending, unitSwitch, companion, finish, seeded, done }
+    return { app, win, web, create, check, seed, reset, ipc, preload, blocked, host, pending, post, unitSwitch, companion, finish, seeded, done, syncQuitGate }
   }
 
   it('shows only the isolated view during prefetch and loads the application once after seeding and IPC', async () => {
@@ -189,10 +211,110 @@ describe('first-boot splash', () => {
     const b = await boot(false, undefined, skip)
     expect(b.create).not.toHaveBeenCalled()
     expect(b.check).not.toHaveBeenCalled()
+    expect(b.app.listenerCount('activate')).toBe(0)
     b.seeded()
     await b.done
+    b.win.emit('ready-to-show')
+    expect(b.app.listenerCount('activate')).toBe(1)
+    expect(b.blocked).not.toHaveBeenCalled()
     expect(b.web.loadFile).not.toHaveBeenCalled()
     expect(b.win.loadFile).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/index\.html$/))
+  })
+
+  it('receives a switch immediately while seeding a marked version without extra organization checks', async () => {
+    const b = await boot(true, undefined, 'marked')
+    await b.post('switch')
+    b.app.emit('second-instance', {}, [], '')
+    expect(b.unitSwitch.receive).toHaveBeenCalledTimes(1)
+    expect(b.unitSwitch.pendingAtLaunch).not.toHaveBeenCalled()
+    expect(b.blocked).toHaveBeenCalledTimes(1)
+    b.seeded()
+    await b.done
+    b.win.emit('ready-to-show')
+    expect(b.blocked).toHaveBeenCalledTimes(1)
+    expect(b.unitSwitch.takeAtLaunch).toHaveBeenCalledTimes(1)
+    expect(b.unitSwitch.arrive).not.toHaveBeenCalled()
+    expect(b.ipc).toHaveBeenCalledBefore(b.create)
+    expect(b.preload).toHaveBeenCalledBefore(b.unitSwitch.listen)
+  })
+
+  it.each(['pending', 'failed'] as const)('reveals a hidden window for a %s sync decision on tray quit', async state => {
+    const b = await boot(false, undefined, 'marked')
+    b.seeded()
+    await b.done
+    b.win.emit('ready-to-show')
+    b.win.hide()
+    vi.useFakeTimers()
+    const sender = Object.assign(b.win.webContents, { id: 1, isDestroyed: b.win.isDestroyed, send: vi.fn() })
+    b.host.ipcMain.emit('remotesync:quitGate:subscribe', { sender }, true)
+    b.syncQuitGate.add(async () => ({ state, pending: 1, failed: [] }))
+    b.app.quit.mockImplementation(() => b.app.emit('before-quit', { preventDefault: vi.fn() }))
+    b.host.createTray.mock.calls[0][0].quit()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(b.host.isQuitting).toBe(true)
+    expect(sender.send).toHaveBeenCalledWith('remotesync:quitGate', { open: true, result: { state, pending: 1, failed: [] } })
+    expect(b.win.isVisible()).toBe(true)
+    b.host.ipcMain.emit('remotesync:quitGate:answer', { sender }, state === 'pending' ? 'cancel' : 'quit')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(b.host.isQuitting).toBe(state === 'failed')
+    b.win.hide()
+    b.app.emit('activate')
+    expect(b.win.isVisible()).toBe(state === 'pending')
+  })
+
+  it.each(['loadConfig', 'installHostTelemetry'] as const)('releases the visible splash and propagates an error in %s', async stage => {
+    const b = await boot()
+    expect(b.win.isVisible()).toBe(true)
+    const error = new Error('unavailable')
+    if (stage === 'loadConfig') b.host.loadConfig.mockRejectedValueOnce(error)
+    else b.host.installHostTelemetry.mockImplementation(() => { throw error })
+    b.finish()
+    await vi.waitFor(() => expect(b.seed).toHaveBeenCalledTimes(1))
+    vi.useFakeTimers()
+    b.seeded()
+    await expect(b.done).rejects.toBe(error)
+    expect(b.web.close).toHaveBeenCalledTimes(1)
+    expect(b.win.contentView.removeChildView).toHaveBeenCalledTimes(1)
+    expect(b.win.listenerCount('resize')).toBe(0)
+    expect(b.win.listenerCount('closed')).toBe(0)
+    expect(b.win.webContents.listenerCount('will-navigate')).toBe(0)
+    expect(b.win.webContents.listenerCount('dom-ready')).toBe(0)
+    expect(b.web.listenerCount('will-navigate')).toBe(0)
+    expect(b.web.listenerCount('render-process-gone')).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+    if (stage === 'loadConfig') {
+      expect(b.win.isDestroyed()).toBe(true)
+      expect(b.app.listenerCount('activate')).toBe(0)
+      b.app.emit('second-instance', {}, [], '')
+      expect(b.win.show).toHaveBeenCalledTimes(1)
+      expect(b.preload).not.toHaveBeenCalled()
+    }
+  })
+
+  it('keeps the splash hidden on an unreadable request and retries at main window startup', async () => {
+    const b = await boot(true, 'unreadable')
+    b.app.emit('second-instance', {}, [], '')
+    expect(b.host.mainRequested).toBe(false)
+    expect(b.win.show).not.toHaveBeenCalled()
+    expect(await readFile(join(mock.dir, 'unit-switch.json'), 'utf8')).toBe('{')
+    await b.post('switch')
+    b.finish(); b.seeded()
+    await b.done
+    b.win.emit('ready-to-show')
+    expect(b.win.show).not.toHaveBeenCalled()
+    expect(b.unitSwitch.arrive).toHaveBeenCalledExactlyOnceWith(b.pending)
+  })
+
+  it('refuses a claimed switch if startup fails before the window can take over', async () => {
+    const b = await boot(true, 'switch')
+    await b.post('look')
+    const error = new Error('unavailable')
+    b.host.loadConfig.mockRejectedValueOnce(error)
+    b.finish(); b.seeded()
+    await expect(b.done).rejects.toBe(error)
+    expect(b.preload).not.toHaveBeenCalled()
+    expect(JSON.parse(await readFile(join(mock.dir, 'unit-switch-reply.json'), 'utf8'))).toMatchObject({ nonce: 'move', shown: false })
+    expect(JSON.parse(await readFile(join(mock.dir, 'unit-switch.json'), 'utf8'))).toMatchObject({ nonce: 'open' })
   })
 
   it('leaves a pending position handoff hidden until the destination takes over', async () => {
@@ -209,17 +331,21 @@ describe('first-boot splash', () => {
 
   it.each([true, false])('leaves a second-instance switch for the launch preload (organization %s)', async org => {
     const b = await boot(org)
-    b.pending.place = { state: 'normal' }
+    await b.post('switch')
     b.app.emit('second-instance', {}, [], '')
     expect(b.unitSwitch.receive).not.toHaveBeenCalled()
     expect(b.unitSwitch.takeAtLaunch).not.toHaveBeenCalled()
     expect(b.unitSwitch.arrive).not.toHaveBeenCalled()
+    await b.post('look')
+    b.app.emit('second-instance', {}, [], '')
     b.finish(); b.seeded()
     await b.done
     expect(b.unitSwitch.takeAtLaunch).toHaveBeenCalledTimes(1)
     expect(b.preload).toHaveReturnedWith(b.pending.look)
     expect(b.unitSwitch.arrive).toHaveBeenCalledExactlyOnceWith(b.pending)
     expect(b.win.isVisible()).toBe(false)
+    await b.unitSwitch.arrive.mock.results[0].value
+    expect(JSON.parse(await readFile(join(mock.dir, 'unit-switch-reply.json'), 'utf8'))).toMatchObject({ nonce: 'move', shown: true })
   })
 
   it('restores a dismissed splash on activation without loading the application early', async () => {
@@ -301,7 +427,8 @@ describe('first-boot splash', () => {
     if (stage === 'prefetch' || stage === 'quit') expect(b.seed).not.toHaveBeenCalled()
     expect(b.preload).not.toHaveBeenCalled()
     expect(b.unitSwitch.takeAtLaunch).not.toHaveBeenCalled()
-    b.win.emit('closed')
+    expect(b.web.close).toHaveBeenCalledTimes(1)
+    expect(b.win.isDestroyed()).toBe(true)
   })
 
   it('paints the saved appearance without a preload or application entry, then detaches once', async () => {

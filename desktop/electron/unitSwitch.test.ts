@@ -25,17 +25,18 @@ function side(self: string, over: Partial<UnitSwitchDeps> = {}) {
 const leftovers = () => readdirSync(dir).filter((f) => f.startsWith('unit-switch'))
 
 describe('原地切换的交接', () => {
-  it('开屏检测只看发给自己的请求，保留交接内容供主窗取用', () => {
+  it('开屏只认领发给自己的请求，主窗能取一次外观', () => {
     const me = side('default')
     const org = side(ORG)
     me.u.sendLook(ORG, { forsion_theme: 'dark' })
     expect(me.u.pendingAtLaunch()).toBeNull()
     expect(org.u.pendingAtLaunch()).toMatchObject({ place: null, look: { forsion_theme: 'dark' } })
+    expect(leftovers()).toEqual([])
     expect(org.u.takeAtLaunch()?.look).toEqual({ forsion_theme: 'dark' })
     expect(org.u.pendingAtLaunch()).toBeNull()
   })
 
-  it('开屏只为有效的位置交接让路，读取不删除请求', () => {
+  it('开屏只认领有效的交接，后来的外观请求不会覆盖位置和回执', async () => {
     const file = join(dir, 'unit-switch.json')
     const org = side(ORG)
     const request = { schema: 1, nonce: 'n', from: 'default', to: ORG, at: Date.now(), place: PLACE, look: null }
@@ -46,8 +47,35 @@ describe('原地切换的交接', () => {
     }
     writeFileSync(file, JSON.stringify(request))
     expect(org.u.pendingAtLaunch()?.place).toEqual(PLACE)
-    expect(org.u.takeAtLaunch()?.place).toEqual(PLACE)
     expect(existsSync(file)).toBe(false)
+    const other = side('00000000-0000-4000-8000-000000000002')
+    other.u.sendLook(ORG, { forsion_theme: 'light' })
+    const arrival = org.u.takeAtLaunch()!
+    expect(arrival).toMatchObject({ nonce: 'n', place: PLACE })
+    await org.u.arrive(arrival)
+    expect(JSON.parse(readFileSync(join(dir, 'unit-switch-reply.json'), 'utf8'))).toMatchObject({ nonce: 'n', shown: true })
+    expect(org.u.receive()).toBe(false)
+    expect(org.d.applyLook).toHaveBeenCalledExactlyOnceWith({ forsion_theme: 'light' })
+  })
+
+  it('启动途中锁定时，拒绝已认领的位置交接', () => {
+    const org = side(ORG)
+    const file = join(dir, 'unit-switch.json')
+    writeFileSync(file, JSON.stringify({ schema: 1, nonce: 'n', from: 'default', to: ORG, at: Date.now(), place: PLACE }))
+    expect(org.u.pendingAtLaunch()?.place).toEqual(PLACE)
+    side('default').u.sendLook(ORG, null)
+    org.u.refuseAtLaunch()
+    expect(JSON.parse(readFileSync(join(dir, 'unit-switch-reply.json'), 'utf8'))).toMatchObject({ nonce: 'n', shown: false })
+    expect(org.u.takeAtLaunch()?.place).toBeFalsy()
+  })
+
+  it('能区分缺失和读不出的交接请求，读取失败不删文件', () => {
+    const org = side(ORG)
+    const file = join(dir, 'unit-switch.json')
+    expect(org.u.pendingAtLaunch()).toBeNull()
+    writeFileSync(file, '{')
+    expect(org.u.pendingAtLaunch()).toBeUndefined()
+    expect(readFileSync(file, 'utf8')).toBe('{')
   })
 
   it('对方在跑:收到请求、换外观、摆到同一个位置,回执之后这边才收起;不另起进程', async () => {
