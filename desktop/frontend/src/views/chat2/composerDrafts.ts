@@ -2,15 +2,16 @@ import { useRef, type Dispatch, type SetStateAction } from 'react'
 import { create } from 'zustand'
 import type { Attachment, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { RefChip } from './Composer2'
-import { NO_QUOTE_DRAFT, type QuoteDraft } from './quotes'
+import { NO_QUOTE_DRAFT, noteOf, type QuoteDraft } from './quotes'
 import type { ElementPick } from './elementPick'
 import type { useApp } from '../../stores/appStore'
+import type { AuthStatusInfo } from '../../types'
 
 /** 一个会话里写了还没发出去的那份输入:输入框里的字,连同挂在它上面的附件 / 引用 / 技能和 @ 选出来的绑定。
  *  它们是一份东西 —— 只按会话存文字的话,切走再回来 `@某人` 三个字还在,绑定却已经被别的会话里的打字清掉了。 */
 export interface ComposerDraft {
-  /** Only drafts originating from an account's inbox are scoped by default. */
-  inboxAccount?: string
+  /** Inbox handoffs and drafts restored after a switch keep their original owner. */
+  inboxAccount?: string | symbol
   text: string
   quoteDraft: QuoteDraft
   attachments: Attachment[]
@@ -62,6 +63,64 @@ export function clearDraft(key: string, keepText = false, sentText?: string, sen
 const isBlank = (d: ComposerDraft | undefined): boolean =>
   !d || (!d.text && !d.quoteDraft.list.length && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
 
+export function hasDraftInput(key: string): boolean {
+  return pendingReplies.getState().has(key) || !isBlank(useComposerDrafts.getState()[key])
+}
+
+// 同文长粘贴可以出现多次。成功只扣已提交的份数，失败也只补缺少的份数。
+function remaining<T>(current: T[], submitted: T[]): T[] {
+  const counts = new Map<T, number>()
+  for (const item of submitted) counts.set(item, (counts.get(item) ?? 0) + 1)
+  return current.filter(item => {
+    const n = counts.get(item)
+    if (!n) return true
+    counts.set(item, n - 1)
+    return false
+  })
+}
+
+export function settleStartupDraft(key: string, submitted: Partial<ComposerDraft>, accepted: boolean, sid: string | null, restoreFile?: (file: Attachment) => Attachment): void {
+  const sent = { ...EMPTY, ...submitted }
+  useComposerDrafts.setState(all => {
+    const current = all[key] ?? EMPTY
+    const reconcile = <T,>(now: T[], submitted: T[], restore?: (item: T) => T) => {
+      const late = remaining(now, submitted)
+      return accepted ? late : [...(restore ? submitted.map(restore) : submitted), ...late]
+    }
+    const { text, quoteDraft, mentionedSlug } = current
+    const original = sent.quoteDraft
+    const list = accepted
+      ? quoteDraft.list.filter(q => !original.list.includes(q) || noteOf(quoteDraft.notes, q) !== noteOf(original.notes, q))
+      : reconcile(quoteDraft.list, original.list)
+    const notes: Record<string, string> = Object.create(null)
+    for (const q of list) {
+      const prior = noteOf(original.notes, q)
+      const next = noteOf(quoteDraft.notes, q)
+      const note = accepted ? next : prior && next && prior !== next ? prior + '\n' + next : next ?? prior
+      if (note) notes[q] = note
+    }
+    const draft: ComposerDraft = {
+      ...current,
+      text: !sent.text ? text : accepted
+        ? text.startsWith(sent.text) ? text.slice(sent.text.length).replace(/^\n\n/, '') : text
+        : text.includes(sent.text) ? text : [sent.text, text].filter(Boolean).join('\n\n'),
+      quoteDraft: list.length ? { sid, list, notes } : NO_QUOTE_DRAFT,
+      attachments: reconcile(current.attachments, sent.attachments, restoreFile),
+      wsFiles: reconcile(current.wsFiles, sent.wsFiles, restoreFile),
+      pastes: reconcile(current.pastes, sent.pastes),
+      refChips: reconcile(current.refChips, sent.refChips),
+      elements: reconcile(current.elements, sent.elements),
+      pinnedSkills: reconcile(current.pinnedSkills, sent.pinnedSkills),
+      mentionAgents: reconcile(current.mentionAgents, sent.mentionAgents),
+      mentionedProjects: reconcile(current.mentionedProjects, sent.mentionedProjects),
+      mentionedSlug: accepted ? (mentionedSlug === sent.mentionedSlug ? '' : mentionedSlug) : mentionedSlug || sent.mentionedSlug,
+    }
+    if (!isBlank(draft) || draft.mentionedSlug || draft.mentionAgents.length || draft.mentionedProjects.length) return { ...all, [key]: draft }
+    const { [key]: _done, ...rest } = all
+    return rest
+  }, true)
+}
+
 export function fillBlankDraft(key: string, text: string, account: string): boolean {
   const draft = useComposerDrafts.getState()[key]
   if (!account || !isBlank(draft) || draft?.mentionedSlug || draft?.mentionAgents.length || draft?.mentionedProjects.length) return false
@@ -70,13 +129,30 @@ export function fillBlankDraft(key: string, text: string, account: string): bool
   return useComposerDrafts.getState()[key] === inserted
 }
 
+const signedOut = Symbol()
+export const draftAccount = (auth: AuthStatusInfo | null): string | symbol | null =>
+  auth?.loggedIn === false ? signedOut : auth?.accountId || null
+const parked = new Map<string, Map<string | symbol, ComposerDraft>>()
+let stopWatching: (() => void) | undefined
+
+/** Switching starts before the new identity is known. Do not expose a pending draft to the next account. */
+export function parkStartupDraft(app: typeof useApp, key: string, owner: string | symbol | null): void {
+  const draft = useComposerDrafts.getState()[key]
+  if (!draft) return
+  watchInboxDraftAccounts(app)
+  const byAccount = parked.get(key) ?? new Map<string | symbol, ComposerDraft>()
+  byAccount.set(owner || Symbol(), draft)
+  parked.set(key, byAccount)
+  useComposerDrafts.setState(({ [key]: _held, ...rest }) => rest, true)
+}
+
 /** Keep parked drafts out of the active store and its snapshot readers, even after edits or a chat move. */
 export function watchInboxDraftAccounts(app: typeof useApp): () => void {
-  const parked = new Map<string, Map<string, ComposerDraft>>()
-  return app.subscribe((current, previous) => {
+  if (stopWatching) return stopWatching
+  const off = app.subscribe((current, previous) => {
     if (current.authInfo === previous.authInfo) return
-    const account = current.authInfo?.loggedIn ? current.authInfo.accountId : null
-    const prior = previous.authInfo?.loggedIn ? previous.authInfo.accountId : null
+    const account = draftAccount(current.authInfo)
+    const prior = draftAccount(previous.authInfo)
     if (account === prior) return
     useComposerDrafts.setState(all => {
       const next = { ...all }
@@ -85,7 +161,7 @@ export function watchInboxDraftAccounts(app: typeof useApp): () => void {
         // When another account used this slot while the handoff was away, keep its work too.
         const owner = draft.inboxAccount || (parked.has(key) && prior)
         if (!owner || owner === account) continue
-        const byAccount = parked.get(key) ?? new Map<string, ComposerDraft>()
+        const byAccount = parked.get(key) ?? new Map<string | symbol, ComposerDraft>()
         byAccount.set(owner, draft)
         parked.set(key, byAccount)
         delete next[key]
@@ -94,7 +170,7 @@ export function watchInboxDraftAccounts(app: typeof useApp): () => void {
       if (account) for (const [key, byAccount] of parked) {
         const draft = byAccount.get(account)
         if (!draft || next[key]) continue
-        next[key] = draft
+        next[key] = { ...draft, inboxAccount: account }
         byAccount.delete(account)
         if (!byAccount.size) parked.delete(key)
         changed = true
@@ -102,6 +178,8 @@ export function watchInboxDraftAccounts(app: typeof useApp): () => void {
       return changed ? next : all
     }, true)
   })
+  stopWatching = () => { off(); parked.clear(); stopWatching = undefined }
+  return stopWatching
 }
 
 /** 把一份草稿挪到另一个会话名下;那边已经有东西就不动(谁的草稿都不许被顶掉)。 */
@@ -156,30 +234,25 @@ export function appendReviewDraft(key: string, text: string) {
 
 // A pending send can outlive its composer or overlap another view of the same draft.
 // Each key maps to the send that holds it, so a send still releases its own lock after the lock has moved.
-const pendingReplies = create<ReadonlyMap<string, symbol>>(() => new Map<string, symbol>())
+const pendingReplies = create<ReadonlyMap<string, { startup: boolean }>>(() => new Map())
 export const useDraftSending = (key: string) => pendingReplies(keys => keys.has(key))
-export async function sendReplyOnce(key: string, send: () => Promise<boolean> | undefined): Promise<boolean> {
+export const useStartupSending = (key: string) => pendingReplies(keys => !!keys.get(key)?.startup)
+export async function sendReplyOnce(key: string, send: () => Promise<boolean> | undefined, startup = false): Promise<boolean> {
   if (pendingReplies.getState().has(key)) return false
-  const mine = Symbol(key)
+  const mine = { startup }
   pendingReplies.setState(keys => new Map(keys).set(key, mine), true)
   try { return (await send()) ?? false }
   finally { pendingReplies.setState(keys => new Map([...keys].filter(([, holder]) => holder !== mine)), true) }
 }
 
-// First messages whose session does not exist yet, by the exact text handed to the store. The session is matched to its
-// send by that text: other sessions can be created or opened while the request is out.
-const firstSends = new Map<string, (sessionId: string) => void>()
-export function awaitSession(outgoing: string, onCreated: (sessionId: string) => void): () => void {
-  firstSends.set(outgoing, onCreated)
-  return () => { if (firstSends.get(outgoing) === onCreated) firstSends.delete(outgoing) }
-}
-/** Called by the store when a send has created its session, before that session is shown. */
-export function sessionCreatedFor(outgoing: string, sessionId: string): void { firstSends.get(outgoing)?.(sessionId) }
-
 /** The first message of a new chat creates its session partway through the send, and the composer on screen switches to
  *  that session. What is being sent and its lock go along, so the message stays in view until the engine has it. */
 export function moveDraftSend(from: string, to: string): void {
+  const draft = useComposerDrafts.getState()[from]
   moveDraft(from, to)
+  if (draft?.quoteDraft.list.length && draft.quoteDraft.sid === null && useComposerDrafts.getState()[to] === draft) {
+    setDraftField(to, 'quoteDraft', { ...draft.quoteDraft, sid: to })
+  }
   pendingReplies.setState(keys => {
     const mine = keys.get(from)
     if (!mine || keys.has(to)) return keys

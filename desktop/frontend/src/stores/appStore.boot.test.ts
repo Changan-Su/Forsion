@@ -8,7 +8,6 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PRODUCT } from '../product'
-import { setTanguDrafts } from '../amadeus/plugins/tanguSeam'
 
 const testConnection = vi.fn<(c: { backendUrl: string; token: string }) => Promise<{ ok: boolean; message: string; authRejected?: boolean }>>()
 vi.mock('../services/agentRunService', async (importOriginal) => ({
@@ -19,12 +18,13 @@ vi.mock('../services/agentRunService', async (importOriginal) => ({
 const { useApp, BOOT_RETRY_MAX, BOOT_RETRY_MS } = await import('./appStore')
 await import('../tangu/store/standalone') // 测试不走 activateTangu:自己装 Tangu 的 store 半身(界面热更新 3c)
 const initial = useApp.getState()
+const api = await import('../services/backendService')
 
 type St = { state: 'stopped' | 'starting' | 'ready' | 'crashed'; url: string | null; pid: number | null; lastError: string | null }
 const ready: St = { state: 'ready', url: 'http://127.0.0.1:1', pid: 1, lastError: null }
 
 /** 假 window.tangu:getConfig 延迟 resolve;broadcast() 只送给当下已注册的监听器(没人订阅就丢,与真 IPC 同)。 */
-function arm(opts: { mode?: 'managed' | 'external'; snapshot?: St['state']; getConfigDelayMs?: number; status?: St; listProvidersNever?: boolean; host?: boolean }) {
+function arm(opts: { mode?: 'managed' | 'external'; snapshot?: St['state']; getConfigDelayMs?: number; status?: St; listProvidersNever?: boolean; host?: boolean }, app = useApp) {
   const listeners = new Set<(st: St) => void>()
   const cfg = { mode: opts.mode ?? 'managed', backendUrl: 'http://127.0.0.1:1', token: 'tok', modelId: '', backendState: { state: opts.snapshot ?? 'starting' } }
   const tangu = {
@@ -38,8 +38,8 @@ function arm(opts: { mode?: 'managed' | 'external'; snapshot?: St['state']; getC
   // host=false 摹 web/mobile 的 shim:没有 envCheck(preload 只在 !PRODUCT.agentBackend 时删它)。
   if (opts.host === false) delete (tangu as Record<string, unknown>).envCheck
   ;(globalThis as any).window = { tangu }
-  useApp.setState({ ...initial, tr: (k: string) => k, toast: () => {} }, true)
-  return { broadcast: (st: St) => listeners.forEach((cb) => cb(st)), listeners }
+  app.setState({ ...(app === useApp ? initial : app.getState()), tr: (k: string) => k, toast: () => {} }, true)
+  return { broadcast: (st: St) => listeners.forEach((cb) => cb(st)), listeners, cfg }
 }
 
 /** 假桥的 getConfig 走 setTimeout(0):fake timers 下必须推一下时钟 boot 才会 resolve。 */
@@ -62,24 +62,113 @@ describe('appStore.boot:ready 广播缺口 + managed 重连', () => {
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
     delete (globalThis as any).window
   })
 
-  it('启动时正在写新消息，首次加载会话列表不会切到另一条会话', async () => {
-    const { broadcast } = arm({ snapshot: 'starting' })
+  it.each(['', 'Work'])('首次加载有历史会话，只有新草稿为空时才选首条 [%s]', async text => {
+    vi.resetModules()
+    const { useApp: cold } = await import('./appStore')
+    await import('../tangu/store/standalone')
+    const { setTanguDrafts } = await import('../amadeus/plugins/tanguSeam')
+    const { broadcast } = arm({ snapshot: 'starting' }, cold)
     const switchSession = vi.fn()
-    useApp.setState({ setActiveId: switchSession, refreshSessions: async () => [{ id: 'other' } as (typeof initial.sessions)[number]] })
+    cold.setState({ setActiveId: switchSession, refreshSessions: async () => [{ id: 'other' } as (typeof initial.sessions)[number]] })
     setTanguDrafts({
-      read: () => ({ new: { text: 'Work', pastes: [] } }),
+      read: () => ({ new: { text, pastes: [] } }),
       fill() {}, replace() {}, subscribe: () => () => {},
     })
     try {
-      await bootNow()
+      const boot = cold.getState().boot()
+      await vi.advanceTimersByTimeAsync(10)
+      await boot
       broadcast(ready)
       await vi.advanceTimersByTimeAsync(10)
-      expect(useApp.getState().connState).toBe('ok')
-      expect(switchSession).not.toHaveBeenCalled()
+      expect(cold.getState().connState).toBe('ok')
+      if (text) expect(switchSession).not.toHaveBeenCalled()
+      else expect(switchSession).toHaveBeenCalledWith('other')
     } finally { setTanguDrafts(null) }
+  })
+
+  it.each(['starting', 'crashed', 'stopped'] as const)('%s 作废上一轮探测，即使地址没变也要等下一轮', async state => {
+    const { broadcast } = arm({ snapshot: 'ready' })
+    let finish!: (value: { ok: boolean; message: string }) => void
+    testConnection.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await bootNow()
+    broadcast({ ...ready, state })
+    finish({ ok: true, message: 'old' })
+    await vi.advanceTimersByTimeAsync(5)
+    expect(useApp.getState().connState).not.toBe('ok')
+    expect(useApp.getState().canDraftWhileStarting).toBe(state === 'starting')
+    broadcast(ready)
+    await vi.advanceTimersByTimeAsync(5)
+    expect(useApp.getState().connState).toBe('ok')
+    expect(testConnection).toHaveBeenCalledTimes(2)
+  })
+
+  it('重启时不复用同一地址的旧探测，迟到的失败不会取消新探测', async () => {
+    const { broadcast } = arm({ snapshot: 'ready' })
+    let fail!: () => void
+    testConnection.mockImplementationOnce(() => new Promise(resolve => { fail = () => resolve({ ok: false, message: 'old' }) }))
+    await bootNow()
+    broadcast({ ...ready, state: 'starting' })
+    broadcast(ready)
+    await vi.advanceTimersByTimeAsync(5)
+    fail()
+    await vi.advanceTimersByTimeAsync(5)
+    expect(useApp.getState().connState).toBe('ok')
+    expect(testConnection).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['resolve', 'reject'])('只采纳最后一次就绪读到的配置，忽略晚到的 %s', async result => {
+    const { broadcast, cfg } = arm({})
+    await bootNow()
+    let settle!: () => void
+    vi.spyOn(window.tangu!, 'getConfig').mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = () => result === 'resolve'
+        ? resolve({ ...cfg, modelId: 'old', backendUrl: 'http://localhost:2' } as Awaited<ReturnType<NonNullable<typeof window.tangu>['getConfig']>>)
+        : reject(new Error('offline'))
+    }))
+    broadcast(ready)
+    if (result === 'reject') broadcast({ ...ready, state: 'starting' })
+    else broadcast(ready)
+    await vi.advanceTimersByTimeAsync(5)
+    settle()
+    await vi.advanceTimersByTimeAsync(5)
+    expect(useApp.getState().cfg.modelId).toBe('')
+    expect(useApp.getState().canDraftWhileStarting).toBe(result === 'reject')
+    expect(testConnection).toHaveBeenCalledTimes(result === 'reject' ? 0 : 1)
+  })
+
+  it('初始快照晚于就绪配置时，保留新配置，只探测一次，首启判断仍执行', async () => {
+    const { broadcast, cfg } = arm({ snapshot: 'ready' })
+    const providers = vi.spyOn(window.tangu!, 'listProviders')
+    const read = vi.spyOn(window.tangu!, 'getConfig').mockImplementationOnce(() => new Promise(resolve => {
+      setTimeout(() => resolve({ ...cfg, modelId: 'old', cloudUrl: '', sandbox: 'auto', backendState: ready }), 50)
+    }))
+    const boot = useApp.getState().boot()
+    broadcast(ready)
+    await vi.advanceTimersByTimeAsync(100)
+    await boot
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(testConnection).toHaveBeenCalledTimes(1)
+    expect(useApp.getState().cfg.modelId).toBe('')
+    if (PRODUCT.onboarding !== false) expect(providers).toHaveBeenCalledTimes(1)
+  })
+
+  it('慢列表不删除请求期间新建的本机会话，也不改选历史会话', async () => {
+    type Row = (typeof initial.sessions)[number]
+    const { broadcast } = arm({})
+    let reply!: (rows: Row[]) => void
+    vi.spyOn(api, 'listSessions').mockImplementation((_target, archived) => archived ? Promise.resolve([]) : new Promise(resolve => { reply = resolve }))
+    await bootNow()
+    broadcast(ready)
+    await vi.advanceTimersByTimeAsync(5)
+    useApp.setState({ sessions: [{ id: 'fresh' } as Row], activeId: 'fresh' })
+    reply([{ id: 'history' } as Row])
+    await vi.advanceTimersByTimeAsync(5)
+    expect(useApp.getState().sessions.map(s => s.id)).toEqual(['fresh', 'history'])
+    expect(useApp.getState().activeId).toBe('fresh')
   })
 
   it('启动时可以写草稿，收到 ready 后仍等连接探测，重启失败后停止等待', async () => {

@@ -17,7 +17,7 @@ import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
 import type { IntelligentUi, NativeDocument } from '@tangu/ui/components/IntelligentUi'
 import type { tableCardTitle, tableUndoNote } from '@tangu/ui/views/chat2/TableChangeCards'
 import type { TableRowsView } from '@tangu/ui/views/chat2/TableRowsView'
-import type { SpecialKind } from '@tangu/ui/tangu/store/tanguSlice'
+import type { SendOpts, SpecialKind } from '@tangu/ui/tangu/store/tanguSlice'
 import type { mountPluginVideo, mountStoryboardBar } from '@tangu/ui/views/chat2/videoSurface'
 import type { mountPluginPicture } from '@tangu/ui/views/chat2/PictureForm'
 import type { actOnTicket, boardTurnOf, freshVideoTickets, quoteTicket, takeBoard, takeTicket, videosOf, watchVideos } from '@tangu/ui/views/chat2/videoTickets'
@@ -517,6 +517,7 @@ export function readTanguPrefs(): TanguPrefs | null {
  *  只有文字和长粘贴 —— 附件是 base64,读不出这道缝(attach 只往里放)。key 同 Composer2 的草稿键(会话 id / 'new')。没交 → 不还原草稿。 */
 export interface TanguDraftText { text: string; pastes: string[] }
 export interface TanguDrafts {
+  hasInput?(key: string): boolean
   /** For isolated handoffs, reject drafts containing attachments, references or other user input. */
   fillBlank?(key: string, text: string, account: string): boolean
   read(): Record<string, TanguDraftText>
@@ -596,6 +597,7 @@ export type TanguNewChatDispatch = (
   workspaceFiles?: Attachment[],
   skillIds?: string[],
   mentions?: { priorityAgent?: string; mentionAgents?: string[] },
+  opts?: SendOpts,
 ) => Promise<boolean>
 
 /** 新对话输入区(核心插件化 2e-3,方案第 5 节 9 号接缝 `mountComposer` 的仓内版):Tangu 在激活时交出来,

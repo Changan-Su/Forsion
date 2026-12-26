@@ -145,6 +145,17 @@ let connectInflight: { key: string; p: Promise<void> } | null = null
  *  否则老 token 那次 connectOnce 晚到的 401 会盖掉新 token 已成功的 ok,还把 lastConnectAuthRejected 置真停掉重试环(Codex 评审抓的)。 */
 let connectGen = 0
 let lastOkConnectKey = ''
+// 同一地址和凭据可能连续启动两次。待发消息只信任按下发送时的那次启动。
+let startup: { switching: boolean; waiting: number; catalogs?: Promise<boolean> } = { switching: false, waiting: 0 }
+export const currentStartup = () => startup
+function invalidateStartup(switching = startup.switching): void {
+  startup = { switching, waiting: 0 }
+  ++connectGen
+  connectInflight = null
+  lastOkConnectKey = ''
+  if (bootRetryTimer) clearTimeout(bootRetryTimer)
+  bootRetryTimer = null
+}
 // 焦点在 unit 时连的是那台电脑(基址不在 cfg 里):键按焦点算,否则换焦点后 inflight 复用 / lastOkConnectKey 会误判「已连同一个」。
 const connectKey = (c: { backendUrl: string; token: string }): string =>
   focusRef().kind === 'home' ? connectionKey(c) : `${focusKey()}|${c.token}`
@@ -155,6 +166,7 @@ let connectedOnce = false
 type ConnState = 'idle' | 'ok' | 'err'
 
 function startupDraftsEnabled(): boolean {
+  if (startup.switching) return false
   try {
     const value = localStorage.getItem('forsion_composer_while_starting')
     return value === null || value === '1'
@@ -473,6 +485,8 @@ export const useApp = create<AppState>((set, get) => ({
     const r = await testConnection(target)
     if (!latest()) return // 已有更新的 connect 在飞/已完成:这条的结果(尤其老 token 的 401)一律作废
     const startedLocally = get().canDraftWhileStarting && target.via === 'local' && get().desktopConfig?.mode === 'managed'
+    const cycle = startup
+    const prepareSend = startedLocally && cycle.waiting > 0
     set({ connState: r.ok ? 'ok' : 'err', connMessage: r.message, canDraftWhileStarting: false })
     lastConnectAuthRejected = !!r.authRejected
     if (!r.ok) {
@@ -504,15 +518,31 @@ export const useApp = create<AppState>((set, get) => ({
       set({ authAsked: true })
       return
     }
+    const key = focusKey()
+    const loadModels = () => api.listModels(target).then((m) => {
+      if (latest()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) }
+    }).catch(() => { if (latest()) set({ modelsResp: null, modelsFailed: true }) })
+    const before = get().activeId
     try {
-      const act = await get().refreshSessions(c)
+      const sessions = get().refreshSessions(c)
+      // 输入框可以立即编辑。自动发送须等会话配置、模型和默认 Agent 到齐，不能把初始化值写进新会话。
+      if (prepareSend) {
+        cycle.catalogs = Promise.all([get().refreshAgents(true), loadModels(), get().refreshTeams(), sessions])
+          .then(([loaded]) => latest() && loaded, () => false)
+      }
+      const act = await sessions
       if (!latest()) return
       const cur = get().activeId
       // ⚠️ activeId 为 null 往往是**故意**的空白新对话(用户点了「新对话」/ 按 Space 分账给这个 Space 的
       //    起手,见 bootstrapEngine 的 planSpaceSwitch 订阅)。兜底选第一条只在本窗口首次连上时做 ——
       //    否则后端重启 / 登录变化 / 手动重连触发的 connect 会把这份空白顶成别的会话。
-      const draft = startedLocally && !cur && !connectedOnce ? readTanguDrafts()?.read().new : undefined
-      if (cur || (!connectedOnce && !draft?.text && !draft?.pastes.length)) get().setActiveId(cur && act.some((s) => s.id === cur) ? cur : (act[0]?.id ?? null))
+      const drafts = startedLocally && !cur && !connectedOnce ? readTanguDrafts() : null
+      const draft = drafts?.hasInput ? undefined : drafts?.read().new
+      const project = get().newChatWs?.path
+      const composing = draft?.text || draft?.pastes.length || drafts?.hasInput?.('new') || (project && drafts?.hasInput?.('studio:' + project))
+      if ((!startedLocally || cur === before) && (cur || (!connectedOnce && !composing))) {
+        get().setActiveId(cur && act.some((s) => s.id === cur) ? cur : (act[0]?.id ?? null))
+      }
       connectedOnce = true
     } catch (e: any) {
       get().toast(t('app.sessionListLoadFail', { e: e?.message || e }), true)
@@ -520,15 +550,16 @@ export const useApp = create<AppState>((set, get) => ({
     if (!latest()) return
     void get().refreshCloudProjects(c)
     // 后续三条列表也只认最新代:老 token 的 401 会把 modelsResp/skillsList 置空,盖掉新 token 刚拉到的
-    const key = focusKey()
-    void api.listModels(target).then((m) => { if (latest()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) } }).catch(() => { if (latest()) set({ modelsResp: null, modelsFailed: true }) })
+    if (!prepareSend) void loadModels()
     void api.listSkills(target).then((s) => { if (latest()) { set({ skillsList: s }); rememberCatalog(key, { skills: s }) } }).catch(() => { if (latest()) set({ skillsList: null }) })
     // 外部引擎(ACP)远端 deny-remote:unit 焦点不问(targetCaps.externalEngines = false)
     if (onUnit) set({ engines: [] })
     else void api.listEngines(homeTarget()).then((e) => { if (latest()) set({ engines: e }) }).catch(() => { if (latest()) set({ engines: [] }) })
     void get().refreshSpecialEnabled(c)
-    get().refreshAgents()
-    void get().refreshTeams()
+    if (!prepareSend) {
+      void get().refreshAgents()
+      void get().refreshTeams()
+    }
     // 没装 Extend 就没有账号桥:身份问不到,当作问完了
     if (!window.tangu?.authStatus) set({ authAsked: true })
     void window.tangu?.authStatus?.().then((a) => {
@@ -563,28 +594,41 @@ export const useApp = create<AppState>((set, get) => ({
 
   boot: async () => {
     const t = get().tr
+    const bootAccount = authGeneration
+    let configRequest = 0
+    const readConfig = () => {
+      const cycle = startup
+      const request = ++configRequest
+      const current = () => cycle === startup && request === configRequest && !cycle.switching
+      const result = window.tangu?.getConfig().catch(() => {
+        if (current() && get().canDraftWhileStarting) {
+          set({ canDraftWhileStarting: false, connState: 'err', connMessage: t('agentrun.connectFailed') })
+        }
+        return undefined
+      })
+      return { result, current }
+    }
     // ⚠️ 先订阅再 await:ready 广播若落在下面 getConfig 的 await 期间,晚注册的监听器收不到 → 快照 starting
     //    永远停在「后端启动中」(preload 侧还会注册即回放当前状态,双保险;见 preload.onBackendStatus)。
     const connectFromStatus = (): void => {
-      const generation = authGeneration
-      void window.tangu!.getConfig().then((c) => {
-        if (generation !== authGeneration) return
+      if (startup.switching) return
+      const read = readConfig()
+      void read.result?.then((c) => {
+        if (!c || !read.current()) return
         const eff = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId, imageModelId: c.imageModelId }
-        set({ desktopConfig: c, cfg: eff, cfgLoaded: true })
+        set({ desktopConfig: c, desktopMode: c.mode, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '', cfg: eff, cfgLoaded: true })
         // 快照 ready 那条已连上同一 (url,token) → 这条(preload 回放 / 重复广播)不再打一遍;
         // 引擎重启会先广播 starting 把 connState 压回 idle,所以真正的换 token 重启仍会连。
         if (get().connState === 'ok' && lastOkConnectKey === connectKey(eff)) return
         void get().connect(eff)
-      }).catch(() => {
-        if (generation === authGeneration && get().canDraftWhileStarting) {
-          set({ canDraftWhileStarting: false, connState: 'err', connMessage: t('agentrun.connectFailed') })
-        }
       })
     }
     const armRetry = (n: number): void => {
       if (bootRetryTimer) clearTimeout(bootRetryTimer)
       bootRetryTimer = null
       if (n >= BOOT_RETRY_MAX) return
+      const cycle = startup
+      const request = configRequest
       bootRetryTimer = setTimeout(() => {
         bootRetryTimer = null
         void (async () => {
@@ -592,8 +636,9 @@ export const useApp = create<AppState>((set, get) => ({
           if (s.desktopMode !== 'managed' || s.connState === 'ok' || lastConnectAuthRejected) return
           // 只在引擎自报 ready 时才打:starting 期打过去必 ECONNREFUSED,会把「启动中」顶成「错误」
           const st = await window.tangu?.backendStatus?.().catch(() => null)
+          if (cycle !== startup || request !== configRequest || cycle.switching) return
           if (st?.state === 'ready') await s.connect(s.cfg)
-          armRetry(n + 1)
+          if (cycle === startup && request === configRequest) armRetry(n + 1)
         })()
       }, BOOT_RETRY_MS)
     }
@@ -601,7 +646,12 @@ export const useApp = create<AppState>((set, get) => ({
     // 改设置要重启引擎、但有任务在跑:设置已存,等任务结束再重启(中断任务续跑方案 B 6.6)
     window.tangu?.onBackendRestartDeferred?.(() => get().toast(get().tr('app.restartDeferred')))
     let observedStatus: NonNullable<StoredDesktopConfig['backendState']>['state'] | undefined
+    onAccountWillChange(startAccountChange)
+    window.tangu?.onAuthChanged?.(authChanged)
     window.tangu?.onBackendStatus?.((st) => {
+      if (st.state === 'starting' && observedStatus === 'starting' && get().canDraftWhileStarting) return
+      if (st.state === 'stopped' && get().desktopMode === 'external') return
+      if (st.state !== 'ready') invalidateStartup()
       observedStatus = st.state
       if (st.state === 'ready') {
         lastConnectAuthRejected = false // 重启后是新 token,重新给机会
@@ -611,11 +661,20 @@ export const useApp = create<AppState>((set, get) => ({
         set({ connState: 'idle', connMessage: t('app.managedBackendStarting'), canDraftWhileStarting: !lastConnectAuthRejected && startupDraftsEnabled() })
       } else if (st.state === 'crashed') {
         set({ connState: 'err', connMessage: st.lastError || t('app.managedBackendExited'), canDraftWhileStarting: false })
-      } else if (get().canDraftWhileStarting) set({ canDraftWhileStarting: false })
+      } else set({ canDraftWhileStarting: false, connState: 'idle' })
     })
     lastConnectAuthRejected = false
-    const stored = await window.tangu?.getConfig()
-    set({
+    let initial = readConfig()
+    let stored = await initial.result
+    // 启动回放可能打断首次读取。ready 已有自己的读取，其他状态需要重取本轮快照。
+    if (!initial.current() && observedStatus && observedStatus !== 'ready' && !startup.switching) {
+      initial = readConfig()
+      stored = await initial.result
+    }
+    // 引导只需知道宿主配置可读。就绪广播接管连接后，旧快照不再参与配置写入或探测。
+    const checkGuide = !!stored && !startup.switching && bootAccount === authGeneration
+    if (!initial.current()) stored = undefined
+    if (stored) set({
       desktopConfig: stored || null,
       desktopMode: stored?.mode ?? null,
       homeDir: stored?.homeDir,
@@ -630,7 +689,7 @@ export const useApp = create<AppState>((set, get) => ({
       // 发出去还是 ''」—— 设置页那一行看着存上了其实没有(移动端尤其:云端没有本机 config.json 兜底)。
       imageModelId: stored?.imageModelId ?? prev.imageModelId,
     }
-    set({ cfg: merged, cfgLoaded: true })
+    if (stored || !window.tangu?.getConfig) set({ cfg: merged, cfgLoaded: true })
     // P1-K6 S2:恢复上次的焦点(只有手机 / 网页版可能是「我的电脑」;桌面 / 设备页恒 home)。首次 connect 本来就按焦点连。
     // S4:连同会话 → 电脑的绑定一起读回(按账号落盘),重载后打开那台上的会话仍打那台。
     restoreSessionBindings()
@@ -644,10 +703,11 @@ export const useApp = create<AppState>((set, get) => ({
       // 已经判了起不来(重载窗口 / 之后新开的窗口):不会再有广播来纠正,写成「启动中」就永远停在那里
       else if (stored.backendState?.state === 'crashed' && observedStatus !== 'ready') set({ connState: 'err', connMessage: stored.backendState.lastError || t('app.managedBackendExited'), canDraftWhileStarting: false })
       else if ((!observedStatus || observedStatus === 'stopped') && get().connState === 'idle') {
+        observedStatus = stored.backendState?.state
         set({ connMessage: t('app.managedBackendStarting'), canDraftWhileStarting: stored.backendState?.state === 'starting' && !lastConnectAuthRejected && startupDraftsEnabled() })
       }
       armRetry(0)
-    } else if (merged.token) {
+    } else if ((stored || !window.tangu?.getConfig) && merged.token) {
       void get().connect(merged)
     }
     // 首启引导:从未配置凭证(未登录、无直连 provider,且未跳过过)→ 进向导。
@@ -657,7 +717,7 @@ export const useApp = create<AppState>((set, get) => ({
     // 带文件地址进来的人是来看那一页的(邀请链接同意后也走这里):这次不盖住它,下次正常打开再引导。
     // 组织的 Unit 是自动建好的,登录和引擎都配好了:不引导,升级后的「更新了什么」也只在个人那边看。
     const guideAllowed = PRODUCT.onboarding !== false && window.tangu?.orgUnit !== true && !(window as { __FORSION_OPEN_TARGET__?: boolean }).__FORSION_OPEN_TARGET__
-    if (guideAllowed && stored && window.tangu?.envCheck) {
+    if (guideAllowed && checkGuide && window.tangu?.envCheck) {
       try {
         if (!localStorage.getItem(ONBOARDING_DISMISS_KEY)) {
           // void 不 await:两条 IPC 只决定要不要弹引导,不该拖住 boot 的 resolve(bootstrap 等 boot 完才往下走)。
@@ -669,7 +729,7 @@ export const useApp = create<AppState>((set, get) => ({
           }).catch(() => { /* 引导判定失败不阻断 */ })
         }
       } catch { /* 引导判定失败不阻断 */ }
-    } else if (guideAllowed && stored) {
+    } else if (guideAllowed && checkGuide) {
       // web / 移动端(无 envCheck):登录早在挂载前由 webShim / mobileShim 完成(无 token 直接跳
       // /auth),也没有 provider / 本机环境这些概念 —— 「首启」的信号是没跳过过。网页版只有外观一屏(stepOrder)。
       // 手机 App(登记了 phoneGuide)另有一条:走过旧引导、但手机引导新加了这台手机有内容的屏 → 只补那几屏(phoneGuidePlan 的 update)。
@@ -700,15 +760,12 @@ export const useApp = create<AppState>((set, get) => ({
     }).catch(() => {})
     // 登录态变化(含 CLI tangu login 等外部来源,主进程 auth.json watcher 广播)→ 刷新 authInfo。
     // managed 后端的重连由上面 onBackendStatus 的 ready 分支承接(登录变化会触发后端带新 token 重启)。
-    onAccountWillChange(() => resetAccountQuotaScope(true))
-    window.tangu?.onAuthChanged?.((event) => {
+    function authChanged(event: { committed?: boolean }): void {
       const resetFeedback = event?.committed !== false
       if (resetFeedback) feedbackAsk++
       const generation = ++authGeneration
-      ++connectGen
+      invalidateStartup(false)
       connectionGenerations.clear()
-      connectInflight = null
-      lastOkConnectKey = ''
       tangu?.resetAuthScope()
       resetAccountQuotaScope() // 额度相关的模块级状态(积分开关已确认值 / 在途 / 不确定、倍率上限)按账号清空
       Object.values(get().agentAvatars).forEach((url) => { try { URL.revokeObjectURL(url) } catch { /* ignore */ } })
@@ -781,7 +838,7 @@ export const useApp = create<AppState>((set, get) => ({
         resetEngineScope()
         if (effective.token) void get().connect(effective)
       })
-    })
+    }
   },
 
   patchConfig: (patch) => {
@@ -959,6 +1016,13 @@ export const useApp = create<AppState>((set, get) => ({
   setUpdateAvailable: (v) => set({ updateAvailable: v }),
   dismissUpdate: () => set({ updateDismissed: true }),
 }) as HostState as AppState)
+
+// 主进程可能先用新账号拉起引擎、再发 auth:changed。握手开始就撤销待发许可。
+function startAccountChange(): void {
+  invalidateStartup(true)
+  useApp.setState({ canDraftWhileStarting: false })
+  resetAccountQuotaScope(true)
+}
 
 /**
  * 订阅式的工作区列表。`state.workspaces` 是个函数,引用永远不变 —— 只把它放进 useShallow、再在 useMemo 里调用,

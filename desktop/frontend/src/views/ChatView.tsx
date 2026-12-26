@@ -62,7 +62,7 @@ import { inRunWindow } from '../stores/runStats'
 import { EmptyState2 } from './chat2/EmptyState2'
 import { MuseStarters } from './chat2/MuseStarters'
 import { freshCenterOn, startersPlace } from './chat2/freshLayout'
-import { NEW_CHAT_DRAFT } from './chat2/composerDrafts'
+import { NEW_CHAT_DRAFT, useStartupSending } from './chat2/composerDrafts'
 import { FloatingToc } from './chat2/FloatingToc'
 import { PullReview, ReviewContext } from './chat2/PullReview'
 import type { ReviewTarget } from './chat2/pullReviewModel'
@@ -106,7 +106,7 @@ import './chat2/chat2.css'
 import { ViewSelectionBar } from '../components/selectionBar/ViewSelectionBar'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { useCodeStudio } from '../stores/codeStudioStore'
-import { projectName } from './coding/studioModel'
+import { normPath, projectName } from './coding/studioModel'
 import './coding/studioMessages'
 import { selectableChatModels } from './chatModelCatalog'
 import { llmRetryLine, llmRetryErrorTail } from './chat2/llmRetryLine'
@@ -341,9 +341,19 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   }, [])
   // 输入框上方的引用卡,可挂多段;只在挂它们的那个会话里显示、发送(归属见 quotes.ts 的 QuoteDraft)
   const localQuotes = useState(NO_QUOTE_DRAFT)
-  const sessionQuotes = useDraftField(activeId ?? NEW_CHAT_DRAFT, 'quoteDraft')
-  const [quoteDraft, setQuoteDraft] = activityReply ? sessionQuotes : localQuotes
+  const quoteKey = activeId ?? (studioChat && studioRoot ? 'studio:' + studioRoot : NEW_CHAT_DRAFT)
+  const sessionQuotes = useDraftField(quoteKey, 'quoteDraft')
+  const starting = useApp(state => state.canDraftWhileStarting)
+  const sending = useStartupSending(quoteKey)
+  const keepQuotes = activityReply || !!sessionQuotes[0].list.length || (starting && !composerTargetReady) || sending
+  const [quoteDraft, setQuoteDraft] = keepQuotes ? sessionQuotes : localQuotes
   const quoteSid = activeId ?? null
+  useLayoutEffect(() => {
+    if (!activityReply && starting && !composerTargetReady && quotesFor(localQuotes[0], quoteSid).length && !sessionQuotes[0].list.length) {
+      setDraftField(quoteKey, 'quoteDraft', localQuotes[0])
+      localQuotes[1](NO_QUOTE_DRAFT)
+    }
+  }, [starting, composerTargetReady, quoteKey, quoteSid, activityReply, localQuotes[0], sessionQuotes[0]])
   const quotes = quotesFor(quoteDraft, quoteSid)
   const quoteNotes = notesFor(quoteDraft, quoteSid)
   // 划选「引用」先弹的就地回复框(选中的字 + 选区位置;收起选区后照样知道开在哪)
@@ -1601,10 +1611,16 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
             : (patch) => s.setExecConfig(patch, activeId)}
           onSend={async (text, attachments, workspaceFiles, skillIds, mentions, opts) => {
             if (studioChat) {
-              // 等待启动时可能切了项目，不能把排队的消息交给后来打开的会话。
-              if (!composerTargetReady && (useCodeStudio.getState().activeProject !== studioRoot || useApp.getState().activeId !== activeId)) return false
+              if (opts?.startup) {
+                const app = useApp.getState()
+                const path = activeId ? app.sessions.find(s => s.id === activeId)?.project_path : opts.startup.newChatWs.path
+                if (!studioRoot || !path || normPath(path) !== normPath(studioRoot) || !opts.startup.valid()) return false
+                // prepareRun 会重新绑定当前项目。待发消息只能修正原会话的执行目录。
+                if (activeId) app.setExecConfig({ cwd: studioRoot, execMode: 'host' }, activeId)
+                return app.send(text, attachments, workspaceFiles, skillIds, mentions, activeId, false, true, opts)
+              }
               const target = useCodeStudio.getState().prepareRun()
-              if (!target || (!composerTargetReady && target.sessionId !== activeId)) return false
+              if (!target) return false
               return useApp.getState().send(text, attachments, workspaceFiles, skillIds, mentions, target.sessionId, false, true, opts)
             }
             return s.send(text, attachments, workspaceFiles, skillIds, mentions, activeId, false, !activityReply, opts)

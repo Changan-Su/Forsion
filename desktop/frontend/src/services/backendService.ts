@@ -1173,8 +1173,10 @@ export async function fetchAgentAvatar(t: EngineTarget, slug: string): Promise<s
 }
 
 /** 列表顺序 + 默认 agent。 */
-export const getAgentsMeta = (t: EngineTarget) =>
-  request<AgentsMeta>(t, '/agent/agents-meta').catch(() => ({ order: [], defaultSlug: 'xyra' } as AgentsMeta))
+export const getAgentsMeta = (t: EngineTarget, strict = false) => {
+  const meta = request<AgentsMeta>(t, '/agent/agents-meta')
+  return strict ? meta : meta.catch(() => ({ order: [], defaultSlug: 'xyra' } as AgentsMeta))
+}
 export const putAgentsMeta = (t: EngineTarget, patch: Partial<AgentsMeta>) =>
   request<AgentsMeta>(t, '/agent/agents-meta', { method: 'PUT', body: JSON.stringify(patch) })
 
@@ -2209,10 +2211,15 @@ export interface CommandsCatalogResponse {
 }
 
 /** 用户自定义命令列表。引擎不可达/云端 profile 无此能力 → 空表（输入框照常可用）。 */
-export const getCustomCommands = (t: EngineTarget) =>
-  request<CommandsCatalogResponse>(t, '/agent/commands')
-    .then((r) => r.custom || [])
-    .catch(() => [] as CustomCommandInfo[])
+export const getCustomCommands = (t: EngineTarget, strict = false) => {
+  const list = request<CommandsCatalogResponse>(t, '/agent/commands').then((r) => {
+    if (strict && (!Array.isArray(r?.custom) || r.custom.some(command => typeof command?.name !== 'string' || !command.name.trim()))) {
+      throw new Error('Unexpected command list response')
+    }
+    return r.custom || []
+  })
+  return strict ? list : list.catch(() => [] as CustomCommandInfo[])
+}
 
 /** 展开自定义命令（$ARGUMENTS/$1..$9 的替换在服务端做，两端不各写一份正则）。 */
 export const expandCustomCommand = (t: EngineTarget, name: string, args: string) =>

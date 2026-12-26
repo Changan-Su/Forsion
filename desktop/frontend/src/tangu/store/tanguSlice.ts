@@ -29,7 +29,6 @@ import { forgetSketchRun, markLiveSketch, setSketchReceiptSink, sketchReceiptKey
 import { effectiveTtsConfig, speakMessage, stopSpeaking, ttsState } from '../../services/ttsService'
 import { splitSuggestions } from '../../views/chat2/suggest'
 import { clearSuggestion, requestSuggestion } from '../../views/chat2/promptSuggest'
-import { sessionCreatedFor } from '../../views/chat2/composerDrafts'
 import type { ChatRef } from '../../components/chatDragRef'
 import type { PreviewTarget } from '../../components/WorkspaceFilePreview'
 import { openWsFile } from '../../views/wsFileNav'
@@ -110,7 +109,15 @@ export type SpecialKind = 'agents' | 'workspace'
 /** send 的附加选项(放在位置参数之后,免得再往那串位置参数里加)。newTopic:运行中这条按「另起话题」插话(11-08)。 */
 type RetrySource = { failedRunId?: string; scope?: string; skillIds?: string[]; mentions?: FailedSend['mentions'] }
 type RetryTarget = RetrySource & { userId: string; text: string; attachments: Attachment[]; tailId: string; scope: string }
-export interface SendOpts { newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget }
+export interface SendOpts {
+  newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget
+  /** 只交给发起这次建会话的输入框，同文消息也各有自己的回执。 */
+  onSessionCreated?: (id: string) => void
+  startup?: Pick<TanguState, 'activeId' | 'newChatCfg' | 'newChatModel' | 'sessionMode'> & {
+    newChatWs: WorkspaceDescriptor
+    valid(sessionId?: string): boolean
+  }
+}
 
 function newRequestId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
@@ -1496,7 +1503,7 @@ export interface TanguState {
   addCloudProject(name: string): Promise<void>
   /** 把 Background Session(@讨论/Historian 辅助讨论等,经 /background 端点轮询)合并进该会话的子聊天列表。 */
   mergeBackgroundSubChats(sessionId: string, items: Array<{ runId: string; title: string; status: string; kind?: string }>): void
-  refreshAgents(): void
+  refreshAgents(strict?: boolean): Promise<boolean>
   /** 历史拉取在途(按会话):ChatView 据此显示会话骨架屏而非空状态(module 级 loadedHistory 不响应式)。 */
   historyLoading: Record<string, boolean>
   /** A pending run lookup guards the history tail. Known unsuccessful replies are guarded by id. */
@@ -2839,6 +2846,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     if (tanguDelegatedAdmin()) return [] // 委托管理员:会话与消息不归它管,那台设备也不放(删 Agent 后的刷新等调用点一并不发)
     const generation = host.authGen()
     const sequence = ++sessionRefreshSequence
+    const before = get().sessions
     // P1-K6 S4(INTEGRATION R-17):列表**只拉本端**,并保留已注入的 unit 记录(在那台电脑上建的 / K7 打开的那一条)。
     // 不把整台电脑的会话列表并进 appStore.sessions —— 22 个读者(workspaces() 等)会把 Mac 的路径当成本机项目;设备分组归 K7。
     const t = homeTarget()
@@ -2868,7 +2876,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       for (const x of [...act, ...arch]) if (x.agent_config && !configBySession[x.id]) configBySession[x.id] = x.agent_config
       const listed = new Set([...act, ...arch].map((x) => x.id))
       const keep = (x: SessionRecord): boolean => x.location?.kind === 'unit' && !listed.has(x.id)
-      merged = [...act, ...s.sessions.filter((x) => keep(x) && !x.archived)]
+      // 请求发出后才建成的本机会话可能还不在这份列表里。
+      const existing = before === s.sessions ? null : new Set(before.map(x => x.id))
+      const added = existing ? s.sessions.filter(x => !existing.has(x.id) && !listed.has(x.id) && x.location?.kind !== 'unit' && !x.archived) : []
+      merged = [...added, ...act, ...s.sessions.filter((x) => keep(x) && !x.archived)]
       return { sessions: merged, archivedSessions: [...arch, ...s.archivedSessions.filter(keep)], configBySession }
     })
     return merged
@@ -2944,12 +2955,14 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     })
   },
 
-  refreshAgents: () => {
+  refreshAgents: (strict = false) => {
     const c = focusTarget() // S2:Agent 目录随焦点(管理面板读 home 那份:stores/homeCatalog.ts)
     const key = focusKey()
     const generation = host.catalogToken()
-    void api.listAgents(c).then((defs) => {
-      if (generation !== host.catalogToken()) return
+    const connection = host.connectionGen?.(key)
+    const current = () => generation === host.catalogToken() && (!strict || connection === host.connectionGen?.(key))
+    const agents = (strict ? api.readAgents(c) : api.listAgents(c)).then((defs) => {
+      if (!current()) return false
       set({ agentDefs: defs })
       host.rememberCatalog(key, { agents: defs })
       const account = key === 'home' ? displayAccountOf(get().authInfo) : undefined
@@ -2963,8 +2976,16 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           Object.values(s.agentAvatars).forEach((u) => { try { URL.revokeObjectURL(u) } catch { /* ignore */ } })
           return { agentAvatars: Object.fromEntries(pairs.filter(([, u]) => u) as Array<[string, string]>) }
         }))
-    }).catch(() => { if (generation === host.catalogToken()) set({ agentDefs: [] }) })
-    void api.getAgentsMeta(c).then((m) => { if (generation === host.catalogToken()) { set({ defaultAgentSlug: m.defaultSlug || 'xyra' }); host.rememberCatalog(key, { defaultAgentSlug: m.defaultSlug || 'xyra' }) } }).catch(() => { /* ignore */ })
+      return true
+    }).catch(() => { if (!strict && current()) set({ agentDefs: [] }); return false })
+    const meta = api.getAgentsMeta(c, strict).then((m) => {
+      if (!current() || (strict && typeof m?.defaultSlug !== 'string')) return false
+      const defaultAgentSlug = m.defaultSlug || 'xyra'
+      set({ defaultAgentSlug })
+      host.rememberCatalog(key, { defaultAgentSlug })
+      return true
+    }).catch(() => false)
+    return Promise.all([agents, meta]).then(([loaded, resolved]) => loaded && resolved)
   },
 
   historyTail: sid => tailPages.get(sid),
@@ -3847,6 +3868,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   },
 
   sendNow: async (text, attachments, workspaceFiles, skillIds, mentions, targetSessionId, fromQueue, holdFailed, opts) => {
+    const startup = opts?.startup
+    if (startup && !startup.valid()) return false
     track('chat.send')
     const t = get().tr
     let sid = targetSessionId === undefined ? get().activeId : targetSessionId
@@ -3861,14 +3884,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (focusRef().kind === 'unit' && host.focusProfilePending()) await Promise.race([host.focusProfilePending(), delay(3000)])
       // S4:位置与下面的项目目录在同一段同步代码里定下(见 createInWorkspace),回来即绑定
       const loc = focusRef()
-      const ws = resolveNewSessionWorkspace(get(), currentPlatform())
+      const origin = startup ? { ...get(), ...startup } : get()
+      const ws = resolveNewSessionWorkspace(origin, currentPlatform())
       // 设备页(unitPage)与 managed 同判:引擎是对方的 managed 引擎,有真实 host FS(defaultWsDir/homeDir
       // 已经 /unit/config 透传)。判成 external 会把新对话全建成云端 sandbox —— host 工具整个消失
       // (desk_present「当前环境没有该工具」)、直连模型被过滤、药丸显示「选择模型」(2026-08-24 用户实报三症状同根)。
       const hostCapable = isHostCapable(get())
       // 模式先于工作区(与空态药丸、createInWorkspace 同源 newSessionPreset):chat 会话恒 projectless + sandbox,
       // 不进默认 Tangu Project(否则全用户 chat 挤进同一个 proj:Tangu 容器/kernel,per-session 语义全失,方案 D8)。
-      const preset = newSessionPreset(get().sessionMode, ws, currentPlatform())
+      const preset = newSessionPreset(origin.sessionMode, ws, currentPlatform())
       const chat = preset === 'chat'
       const rootless = chat || ws?.kind === 'rootless'
       const dirs = newSessionDirs(get())
@@ -3883,12 +3907,14 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 项目默认项:缓存命中直接用(setActiveId / setNewChatWs 已预取);冷缓存 = 重启后第一次隐式新会话(默认工作区从不经 setNewChatWs)
       // → 等一次本地 GET(≤1.5s,同 createInWorkspace),否则默认工作区的项目默认项首条消息就漏掉(codex 评审 09-23)。家目录引擎拒收,跳过。
       // 与选择条状态句同源(newChatProjectPath):非 chat 且落点是项目工作区时 path 恰为 ws.path(isProjectWorkspace 要求 local + path)。
-      const projectPath = newChatProjectPath(get(), currentPlatform())
+      const projectPath = newChatProjectPath(origin, currentPlatform())
       const projectDefaults = projectPath ? projectDefaultsForNewSession(await get().ensureProjectSettings(projectPath).catch(() => null), get().teams) : { config: {} }
-      const model_id = get().newChatModel || projectDefaults.model || newChatModelId(get())
+      if (startup && !startup.valid()) return false
+      const selection = startup ?? get()
+      const model_id = selection.newChatModel || projectDefaults.model || newChatModelId(startup ? origin : get())
       // 初始配置先算好、随建会话请求原子落库(老引擎忽略 agent_config → 回来为空 → 补 PUT;同 createInWorkspace)。
       // 显式选择(newChatCfg)> 项目默认 > 上次用的档位(newSessionConfig)。
-      const draft = newSessionConfig(stickyDefaults(get().desktopConfig, !!path, preset, get().newChatCfg.agentSlug || projectDefaults.config.agentSlug || get().defaultAgentSlug), projectDefaults.config, get().newChatCfg)
+      const draft = newSessionConfig(stickyDefaults(get().desktopConfig, !!path, preset, selection.newChatCfg.agentSlug || projectDefaults.config.agentSlug || get().defaultAgentSlug), projectDefaults.config, selection.newChatCfg)
       const base = applyPreset(path
         ? { ...draft, execMode: 'host', cwd: path }
         // 草稿里的额外文件夹(ExtraFolders)只给本机会话:云端 / 无项目 / Chat 会话不带(那里看不到那几枚胶囊,带进去就是没人看见的授权)
@@ -3907,6 +3933,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         ...(model_id ? { model_id } : {}),
         agent_config: init,
       }).catch((e) => { createErr = e; return null })
+      if (startup && !startup.valid(created?.id)) return false
       if (!created || bindSession(created.id, loc) === 'conflict') {
         // P1-K7a:在那台电脑上被拒 → 粘滞拒绝(设备状态)+ 那句本地化的拒绝原因(开关关着 / 等那台允许 …),而不是笼统的「建不了」
         if (loc.kind === 'unit' && createErr) {
@@ -3924,14 +3951,16 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       set((st) => {
         const { extraRoots: drafted, ...rest } = st.newChatCfg
         const left = (drafted || []).filter((r) => !took.includes(r))
-        return { sessions: [s, ...st.sessions], ...(drafted && left.length !== drafted.length ? { newChatCfg: left.length ? { ...rest, extraRoots: left } : rest } : {}) }
+        return { sessions: [s, ...st.sessions.filter(x => x.id !== s.id)], ...(drafted && left.length !== drafted.length ? { newChatCfg: left.length ? { ...rest, extraRoots: left } : rest } : {}) }
       })
       // 必须先标记再 setActiveId:setActiveId 内部会 void loadSessionHistory,新会话此刻服务端
       // 配置还是空的,拉回来会把下面刚写入的 init(含选中的 agentSlug/thinkingLevel)整体
       // 冲掉 → 第二轮就「换人」。先标记使其 no-op。
       loadedHistory.add(s.id)
-      sessionCreatedFor(text, s.id)
-      get().setActiveId(s.id)
+      opts?.onSessionCreated?.(s.id)
+      if (!startup || (get().activeId === startup.activeId && resolveNewSessionWorkspace(get(), currentPlatform()).key === startup.newChatWs.key)) {
+        get().setActiveId(s.id)
+      }
       sid = s.id
       implicitInit = init
       implicitModelId = model_id
@@ -3949,6 +3978,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         try { await waitAgentConfigSync(sessionId) } finally { sendsAwaitingSync.delete(sessionId) }
       }
     }
+    if (startup && !startup.valid(sessionId)) return false
     if (opts?.scope && opts.scope !== sessionTargetScope(targetForSession(sessionId))) return false
     host.act(wasNewChat ? 'chat.new' : 'chat.send', { s: sessionId.slice(0, 6), text })
     // Agent Desk:新一条用户消息解除「用户关过面板」的静音。
@@ -3992,6 +4022,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     if (!onUnit && !agentConfig.visionMode && get().cfg.visionMode) agentConfig.visionMode = get().cfg.visionMode
     try { if (localStorage.getItem(SHOW_SYSTEM_PROMPT_KEY) === '1') agentConfig.debugSystemPrompt = true } catch { /* ignore */ }
     if (workspaceFiles?.length) {
+      if (startup && !startup.valid(sessionId)) return false
       try {
         const uploaded = await api.uploadWorkspaceFiles(targetForSession(sessionId), sessionId, workspaceFiles.map((f) => ({ path: f.name, content: f.data, encoding: 'base64' as const, mimeType: f.mimeType })))
         requireUploaded(uploaded, workspaceFiles.length)
@@ -4004,6 +4035,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 借 Comma:startRun 没成的那条落在会话末尾,带丢弃 / 重试(failedSend.ts);随后 return true = 输入框照常清空,字在那条气泡里。
     // 手打和明确重试走 holdFailed，普通排队消息由队列自己查回执。
     // steer 失败不走这条(照旧提示 + 字留在输入框):插话被引擎收下后要到迭代边界才进历史,重试前查不出它到没到,会插两遍(Codex 评审)。
+    if (startup && !startup.valid(sessionId)) return false
     const requestId = opts?.requestId || newRequestId()
     const scope = opts?.scope || sessionTargetScope(targetForSession(sessionId))
     if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
@@ -4046,6 +4078,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         }
       } catch (e: any) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
     }
+    if (startup && !startup.valid(sessionId)) return false
     // 与输入栏「显示的模型」(mvModelId)同一回退链:newChat/会话模型 → 全局 cfg.modelId → 后端默认模型。
     // 否则新会话(未显式选模型、cloud.defaultModel 又空)会发出空 model_id → 后端 400「model_id required」。
     const sessionModelId = wasNewChat
