@@ -482,12 +482,13 @@ const isDateish = (c: DbColumn): boolean => resolveBaseType(c.type) === 'date' |
 const firstDateish = (cols: DbColumn[]): DbColumn | undefined =>
   cols.find((c) => isDateish(c) && c.type !== 'created') ?? cols.find(isDateish)
 
-/** 查询和自动化按列名匹配时忽略大小写和首尾空格。冲突重放时按最新列名选序号。 */
+/** 按列名写入时优先匹配 ID，冲突重放时也要避开最新的列名和 ID。 */
 const guideColumnName = (columns: DbColumn[], base: string): string => {
-  const used = new Set(columns.map((c) => c.name.trim().toLowerCase()))
+  const key = (s: string): string => s.trim().toLowerCase()
+  const used = new Set(columns.flatMap((c) => [key(c.name), key(c.id)]))
   let name = base
   let n = 1
-  while (used.has(name.toLowerCase())) name = `${base} ${++n}`
+  while (used.has(key(name))) name = `${base} ${++n}`
   return name
 }
 

@@ -6,6 +6,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { todayStr } from '@amadeus-shared/db/formula'
 import { emptyDb, emptyNoteView, type DbFile, type DbView } from '@amadeus-shared/db/schema'
+import { findColumn } from '../../../../../../tangu-agent/src/services/tableQuery'
 import { HostLocaleProvider, setLocaleGlobal } from '../../../i18n'
 
 const disk = vi.hoisted(() => ({ file: null as unknown as DbFile, version: 1, writes: [] as DbFile[], conflictOnce: null as null | ((d: DbFile) => DbFile) }))
@@ -203,6 +204,24 @@ describe('看板和日历引导补列', () => {
     expect(writeProps.mock.calls).toStrictEqual([[path, { '状态': 'To do' }, true], [path, { '状态': undefined }, true]])
   })
 
+  it('英文引导补列避开已有列 ID，按新列名写入时保留原值', async () => {
+    const db = emptyDb('Work')
+    db.columns.push({ id: 'Status', name: 'Source', type: 'text' }, { id: 'Date', name: 'Target', type: 'text' })
+    db.rows = [{ id: 'r1', cells: { Status: 'Draft', Date: 'Notes' } }]
+    setLocaleGlobal('en')
+    await showGuides(db)
+    await click(q('.amx-db-state .amx-db-linkbtn'))
+    await click(byText('.amx-db-viewtab', 'Calendar'))
+    await click(q('.amx-db-state .amx-db-linkbtn'))
+    await flush()
+    const [status, date] = disk.file.columns.slice(db.columns.length)
+    const cells = { ...disk.file.rows[0].cells }
+    cells[findColumn(disk.file, status.name).id] = 'Done'
+    cells[findColumn(disk.file, date.name).id] = '2026-01-15'
+    expect(cells).toEqual({ Status: 'Draft', Date: 'Notes', [status.id]: 'Done', [date.id]: '2026-01-15' })
+    expect([status.name, date.name]).toEqual(['Status 2', 'Date 2'])
+  })
+
   it.each([false, true])('补列和冲突重放时只给重名的新列加序号 (notes=%s)', async (notes) => {
     const db = notes ? emptyNoteView('Work', 'Notes') : emptyDb('Work')
     if (notes) useNoteViewStore.setState({ folders: { Notes: { status: 'ok', props: [] } } })
@@ -214,14 +233,14 @@ describe('看板和日历引导补列', () => {
     await click(q('.amx-db-state .amx-db-linkbtn'))
     const added = useDbStore.getState().entries['Work.db'].data!.columns.slice(db.columns.length)
     expect(added.map((c) => c.name)).toEqual(['Status 2', 'Date 2'])
-    const concurrent = [...db.columns, { id: 's2', name: 'status 2 ', type: 'text' }, { id: 'd2', name: 'Date 2', type: 'text' }]
+    const concurrent = [...db.columns, { id: ' STATUS 3 ', name: 'status 2 ', type: 'text' }, { id: ' date 3 ', name: 'Date 2', type: 'text' }]
     disk.conflictOnce = (d) => ({ ...d, columns: concurrent })
     await act(async () => setLocaleGlobal('zh'))
     await flush()
     expect(disk.file.columns).toEqual([
       ...concurrent,
-      { ...added[0], id: notes ? '状态' : added[0].id, name: 'Status 3' },
-      { ...added[1], id: notes ? '日期' : added[1].id, name: 'Date 3' },
+      { ...added[0], id: notes ? '状态' : added[0].id, name: 'Status 4' },
+      { ...added[1], id: notes ? '日期' : added[1].id, name: 'Date 4' },
     ])
   })
 
