@@ -6,8 +6,9 @@
  *  - 目录里只有页的文件名。改名、移动、删除整本由 `.fd` 的级联带着页文件夹走,目录不用改。 */
 import { create } from 'zustand'
 import { editNotebook, isNotebookPath, loosePages, newNotebookText, newPageFile, notebookPagePath, readNotebook, type NotebookEdit } from '@amadeus-shared/notebook'
-import { blankDrawing, BLANK_SCENE_JSON } from '@amadeus-shared/excalidraw/format'
+import { blankDrawing, BLANK_SCENE_JSON, isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { DEFAULT_BOARD, readBoard, writeBoard, type BoardSettings } from '@amadeus-shared/excalidraw/board'
+import { splitBoard } from '@amadeus-shared/notebookSplit'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { amadeus } from '../api'
 import { fileViewKey, readFileView, writeFileView } from '../lib/fileViewMemory'
@@ -223,21 +224,53 @@ export const looseIn = (path: string, files: readonly string[]): string[] => {
   return book?.status === 'ok' ? loosePages(slash(path), book.pages, files) : []
 }
 
-/** 新建一本:先写第一页,再写目录。名字被占 → 'exists'。 */
-export async function createNotebookFiles(path: string, paper: PagePaper): Promise<'ok' | 'exists' | 'failed'> {
-  path = slash(path)
-  const at = root()
-  if (!at) return 'failed'
+/** 先把每一页写成,再写目录。名字被占 → 'exists'。哪一步没成,写过的页都移进回收站。 */
+async function createWith(path: string, texts: readonly string[], at: string): Promise<'ok' | 'exists' | 'failed'> {
   if ((await amadeus.readTextFile(path).catch(() => null)) !== null) return 'exists'
-  const file = await writePage(path, pageText(paperOf(paper)), [], at)
-  if (!file) return 'failed'
-  const r = await amadeus.writeTextFile(path, newNotebookText([file]), { create: true, expectedRoot: at }).catch(() => null)
+  const files: string[] = []
+  const undo = async (): Promise<void> => { if (files.length && root() === at) await trashVaultFiles(files.map((f) => notebookPagePath(path, f))) }
+  for (const text of texts) {
+    const file = await writePage(path, text, files, at)
+    if (!file) { await undo(); return 'failed' }
+    files.push(file)
+  }
+  const r = await amadeus.writeTextFile(path, newNotebookText(files), { create: true, expectedRoot: at }).catch(() => null)
   if (r === null || (r && !r.ok)) {
-    if (root() === at) await trashVaultFiles([notebookPagePath(path, file)])
+    await undo()
     return r === null ? 'failed' : 'exists'
   }
-  publish(path, [file])
+  publish(path, files)
   return 'ok'
+}
+
+/** 新建一本,里面一张空白页。 */
+export async function createNotebookFiles(path: string, paper: PagePaper): Promise<'ok' | 'exists' | 'failed'> {
+  const at = root()
+  return at ? createWith(slash(path), [pageText(paperOf(paper))], at) : 'failed'
+}
+
+/** 把一块纸张白板转成笔记本:在它旁边新写一本同名的,名字有人用了就在后面加数字。原文件只读,不改也不删。
+ *  'unsaved' = 白板上还有存不下去的笔迹,这时转出来的会少几笔,所以不转。 */
+export async function convertBoard(source: string): Promise<{ path: string } | 'unsaved' | 'unreadable' | 'failed'> {
+  source = slash(source)
+  const at = root()
+  if (!at || !isDrawingPath(source)) return 'failed'
+  await useDrawStore.getState().flush(source).catch(() => {})
+  if (drawingUnsaved(source)) return 'unsaved'
+  const text = await amadeus.readTextFile(source).catch(() => null)
+  const pages = text === null ? null : splitBoard(text)
+  if (!pages) return 'unreadable'
+  const stem = source.replace(/\.excalidraw(\.md)?$/i, '')
+  for (let n = 1; n < 100; n++) {
+    if (root() !== at) return 'failed'
+    const path = `${stem}${n > 1 ? ` ${n}` : ''}.notebook.md`
+    const made = await createWith(path, pages, at)
+    if (made === 'exists') continue
+    if (made === 'failed') return 'failed'
+    void usePageStore.getState().refreshStructure()
+    return { path }
+  }
+  return 'failed'
 }
 
 amadeus?.onExternalChange?.((p) => {
