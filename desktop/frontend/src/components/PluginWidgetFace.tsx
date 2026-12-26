@@ -69,7 +69,7 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
   const reg = usePluginStore((s) => (ref ? findWidget(s.widgetFaces, ref.pluginId, ref.widgetId) : undefined))
   const blocked = usePluginStore((s) => !!(ref && s.plugins.find((p) => p.id === ref.pluginId)?.blocked))
   const { owner } = usePluginWidgetTitle(id)
-  // 仪表盘上参数为空的键先认 manifest 列表卡(同 id 的自绘组件让开);别处(卡片区、聊天、经典主页)只认自绘组件
+  // 仪表盘上参数为空的键先认 manifest 列表卡(同 id 的自绘组件让开);别处(卡片区、聊天、插件画的主页)只认自绘组件
   const list = usePluginStore((s) => (surface === 'dashboard' ? findListWidget(s.plugins, ref)?.spec : undefined))
   const item = reg && !blocked && !list ? reg.item : undefined
   // 「已删除」只认这一份注册报的:插件重载(换了注册)后重新读、重新判

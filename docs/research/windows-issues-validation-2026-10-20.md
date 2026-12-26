@@ -1,3 +1,8 @@
+---
+title: Windows 问题验证与修复
+description: 记录在 Windows 11 上隔离测试配置、资料库、快捷方式和更新缓存后复现与修复的问题。
+---
+
 # Windows Issue 验证与修复（2026-10-20）
 
 本轮以 `origin/main` 的 `ed5d7707` 为基线。Windows 11 10.0.26200、Node 22.22.3、Electron 40.10.2；随包 Computer Use 为正式 npm 0.7.1 / recorder protocol 13。测试配置、库、快捷方式与更新下载缓存全部隔离。

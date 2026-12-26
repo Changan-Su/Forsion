@@ -1,5 +1,5 @@
 /**
- * Space 收纳架 = Ribbon 上区的另一个投影(从 HomepageView 搬出,2026-10-18 主页插件化 S3):
+ * Space 收纳架 = Ribbon 上区的另一个投影:
  * 内置主页和插件(`ctx.spaces.shelf`)读写的都是这几个函数 —— 顺序、收纳夹全在 `useRibbonStore` 那一份里,不另存。
  * 下面两条不变式就是要共用这份代码的原因,改之前先读 shelfMove 的注释。
  */
