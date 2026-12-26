@@ -96,7 +96,7 @@ async function main() {
     await settings.screenshot({ path: path.join(shots, 'settings-zh.png') })
     const saved = await page.evaluate(() => ({ skin: localStorage.getItem('forsion_theme_skin'), bg: localStorage.getItem('forsion_theme_bg'), mode: localStorage.getItem('forsion_theme_pref') }))
     check('global preferences untouched', saved.skin === 'teal' && saved.bg === 'cream' && saved.mode === 'light', saved)
-    await page.locator('[data-id="space:inbox"] .rb-space').click()
+    await page.locator('[data-id="space:amadeus"] .rb-space').click()
     await waitAxes(page, { skin: 'teal', bg: 'cream', mode: 'light' })
     await page.locator('[data-id="space:tangu"] .rb-space').click()
     await waitAxes(page, { skin: 'coral', bg: 'lavender', mode: 'dark' })
@@ -116,6 +116,8 @@ async function main() {
     await waitAxes(page, { mode: 'dark' })
     check('Ribbon mode toggle affects the local override', await page.evaluate(() => localStorage.getItem('forsion_theme_pref') === 'light'))
     await page.screenshot({ path: path.join(shots, 'genesis-dark.png') })
+    // The settings window has the focus here and a background window does not follow its content: treat the main one as focused.
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('window=floating')).isFocused = () => true })
     // Local fixture in the real composited page; no changes to user files or stores.
     await page.evaluate(() => {
       const paper = [...document.querySelectorAll('.dv-render-overlay[data-lcl-loc="main"][data-lcl-visible="true"] > .dv-react-part, .dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container > .dv-react-part')].sort((a,b) => b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0]
