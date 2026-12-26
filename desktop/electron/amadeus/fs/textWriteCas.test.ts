@@ -41,6 +41,23 @@ async function setup() {
 }
 
 describe('writeTextFile CAS(G1-01)', () => {
+  it('笔记写入成功后可单独读取这篇的标记，缺少索引条目时不当成空笔记', async () => {
+    const h = await setup()
+    const list = h.handlers.get(IPC.listMarks)!
+    const note = { vaultRoot: h.root, path: 'Notes/Work.md' }
+    await h.write(null, 'Other.md', 'Meeting @2026-10-01')
+    await h.write(null, note.path, 'Draft')
+    const text = '- [ ] Work @2026-10-02'
+    expect(await h.write({}, note.path, text, { base: textFingerprint('Draft') })).toEqual({ ok: true })
+    expect(await list(null, note)).toMatchObject([{ path: note.path, text: 'Work', isTask: true }])
+    expect(await list(null)).toHaveLength(2)
+    expect(await h.write({}, note.path, 'Done', { base: textFingerprint(text) })).toEqual({ ok: true })
+    expect(await list(null, note)).toEqual([])
+    expect(await list(null)).toHaveLength(1)
+    await expect(async () => list(null, { ...note, path: 'Missing.md' })).rejects.toThrow()
+    await expect(async () => list(null, { ...note, vaultRoot: 'Other' })).rejects.toThrow()
+  })
+
   it('不带 base:照旧无条件写,返回 undefined(老调用方与不支持 CAS 的宿主语义不变)', async () => {
     const h = await setup()
     await fs.writeFile(path.join(h.root, 'a.md'), 'disk')

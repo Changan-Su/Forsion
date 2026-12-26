@@ -1075,6 +1075,11 @@ export interface BacklinkHit {
   text: string
 }
 
+export interface NoteMarkQuery {
+  vaultRoot: string
+  path: string
+}
+
 /** A note that links to the active page via a [[wikilink]]. */
 export interface BacklinkRef {
   path: string
@@ -1519,8 +1524,8 @@ export interface AmadeusApi {
   /** All tags in the vault with their note counts. */
   listTags(): Promise<TagCount[]>
 
-  /** 全库正文里带 `@` 时间标记的行(只读投影;主进程索引已持有全文,随 watcher 增量)。 */
-  listMarks?(): Promise<MdMark[]>
+  /** 不传参数读全库。指定笔记时只读该篇，换库或缺少索引条目时拒绝，空数组表示该篇确实没有标记。 */
+  listMarks?(note?: NoteMarkQuery): Promise<MdMark[]>
   /** 按内容定位改写标记行(`raw`+`occ` 见 mdMarks.findMarkLine);找不到 = false,**绝不模糊匹配**。
    *  成功后主进程更索引并广播 externalChange,打开着的编辑器由既有回灌机制接住。 */
   patchMark?(pagePath: string, raw: string, occ: number, next: string): Promise<boolean>

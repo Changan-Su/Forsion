@@ -27,6 +27,7 @@ import { getAttachmentPrefs } from '../lib/attachments'
 import { useMobileBackClose } from '../lib/mobileBack'
 import { touchScrollMarginPlugin } from './touchScroll'
 import { awaitTypingQuiet, installTypingGuard, isComposing } from '../store/typingGuard'
+import { useMdMarkStore } from '../store/mdMarkStore'
 import { COMPOSE_SAVE_POLL_MS, createTypingDraftPacer, saveTickAction, typingDraftPlugin, type TypingDraftPacer } from './typingDraft'
 import {
   DbLinkPicker, MilkdownInner, normalizeSerializedMd, serializeUnified, stampedFileName,
@@ -2907,6 +2908,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     pipe.peerPatch = null // 自己写成功:盘上 fm 已是本实例的,别人的补丁记录作废
     settleUnsaved(written)
     announceUnifiedWrite(path, pipe)
+    if (vaultRoot) void useMdMarkStore.getState().load({ vaultRoot, path })
   }
 
   const writeNow = (strict = false): Promise<void> => {

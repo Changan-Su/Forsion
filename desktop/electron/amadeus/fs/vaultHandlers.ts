@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs'
 import { transferEntry } from './entryTransfer'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { IPC, type DbFindResult, type DbReadResult, type DbWriteCasResult, type DrawingReadResult, type PageProps, type TextWriteOptions } from '@amadeus-shared/ipc'
+import { IPC, type DbFindResult, type DbReadResult, type DbWriteCasResult, type DrawingReadResult, type NoteMarkQuery, type PageProps, type TextWriteOptions } from '@amadeus-shared/ipc'
 import { renameDbMetadata } from '@amadeus-shared/db/renameMetadata'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
 import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
@@ -742,7 +742,11 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
   handle(IPC.exclusiveAssets, (_e, pagePath: string) => index.exclusiveAssets(pagePath))
   handle(IPC.reindex, () => index.build())
   handle(IPC.listTags, () => index.listTags())
-  handle(IPC.listMarks, () => index.marks())
+  handle(IPC.listMarks, (_e, note?: NoteMarkQuery) => {
+    if (!note) return index.marks()
+    if (note.vaultRoot !== vault.getRoot()) throw new Error('Vault changed before reading note marks')
+    return index.marks(note.path)
+  })
   /** 改写一条 `@` 标记所在的整行(待办就地勾、日历拖动改期)。
    *  定位**按内容**(raw + 同文行序号),不按行号 —— 行号是清洗文本的坐标系。找不到就返回 false,
    *  由渲染层退回「跳到笔记里改」;**绝不模糊匹配**,宁可改不动也不能改错行。

@@ -144,7 +144,12 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
   /** 全库正文里带 `@` 时间标记的行(只读)。索引已持有清洗后的全文(stripForIndex 只剥
    *  frontmatter 与注释,`- [ ]` 与 `#` 标题原样留着)且随 watcher 逐文件增量更新 ——
    *  这里只遍历内存字符串,不读盘、不碰 build()。解析口径单源在 @amadeus-shared/mdMarks。 */
-  marks(): MdMark[] {
+  marks(pagePath?: string): MdMark[] {
+    if (pagePath !== undefined) {
+      const entry = this.entries.get(vaultRel(pagePath))
+      if (!entry) throw new Error('Note is not indexed')
+      return parseMdMarks(entry.text, entry.path, entry.title)
+    }
     const out: MdMark[] = []
     for (const e of [...this.entries.values()].sort((a, b) => a.path.localeCompare(b.path))) {
       out.push(...parseMdMarks(e.text, e.path, e.title))

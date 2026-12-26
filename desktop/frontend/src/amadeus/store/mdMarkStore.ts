@@ -3,12 +3,12 @@
  *  数据来自主进程 VaultIndex(它本来就持有每篇笔记的清洗全文,且随 watcher 逐文件增量更新)——
  *  所以这里既不读盘也不建第二份索引,一次 IPC 把结果拿回来即可。解析口径单源 @amadeus-shared/mdMarks。
  *
- *  刷新时机(与 dbAggregateStore 同款,都不是热路径):视图挂载 / vault 切换 / structureChange /
- *  换页(离开刚编辑过的笔记)/ 提醒轮询。**只读** —— 勾选不在这里写回,点击跳到笔记里勾(见 TodoListView)。
+ *  视图挂载、换库、结构变化、v3 换页和提醒轮询时读全库。v4 保存成功后按路径更新。
  */
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import { resolveMark, withChecked, withDue, type MdMark } from '@amadeus-shared/mdMarks'
+import type { NoteMarkQuery } from '@amadeus-shared/ipc'
 import type { CellValue, DbColumn } from '@amadeus-shared/db/schema'
 import { amadeus } from '../api'
 import { usePageStore } from './pageStore'
@@ -36,7 +36,7 @@ interface State {
   ready: boolean
   /** 乐观覆盖,key = `路径:行号`。拖动与勾选立刻上屏,不等磁盘往返(拖动是每帧调用的)。 */
   overlay: Record<string, MarkPatch>
-  load(): Promise<void>
+  load(saved?: NoteMarkQuery): Promise<void>
   /** 改一条标记行:先覆盖上屏,防抖 400ms 后按内容回写那一行 markdown。 */
   patch(m: MdMark, p: MarkPatch): void
 }
@@ -51,32 +51,68 @@ let loadedVault: string | null = null
  *  不复用 loadedVault:那个还管着换库时清乐观覆盖,失败分支里动它会把上一个库的覆盖套到新库上。 */
 let settledVault: string | null | undefined
 
-let seq = 0
+// 等 v3 落盘时尚未读索引，接下来的查询会包含刚保存的 v4 笔记。
+// 已发出的整库查询可能返回旧快照，须重新读取。只有完整快照能合入单篇结果。
+interface FullRead { vault: string | null; phase: 'flushing' | 'reading' | 'ready' }
+let fullRead: FullRead | null = null
+const noteReads = new Map<string, symbol>()
 export const useMdMarkStore = create<State>((set, get) => ({
   marks: [],
   ready: false,
   overlay: {},
-  async load() {
+  async load(saved) {
+    const vault = usePageStore.getState().vaultRoot
+    if (saved && saved.vaultRoot !== vault) return
     if (!amadeus?.listMarks) {
+      if (saved) return
+      fullRead = null
+      noteReads.clear()
       set({ marks: [], ready: true }) // 宿主没有这条接缝(web/mobile 壳)→ 静默降级成「只有多维表待办」
       return
     }
-    const id = ++seq
-    const vault = usePageStore.getState().vaultRoot
+    if (saved && fullRead?.vault === vault && fullRead.phase === 'flushing') return
+    if (saved && fullRead?.vault === vault && fullRead.phase === 'ready') {
+      const { path } = saved
+      const token = Symbol()
+      noteReads.set(path, token)
+      try {
+        const result = await amadeus.listMarks(saved)
+        if (noteReads.get(path) !== token || usePageStore.getState().vaultRoot !== vault) return
+        // 旧宿主会忽略参数，返回全库标记。
+        const next = result.filter(m => m.path === path)
+        const current = get().marks
+        if (!next.length && !current.some(m => m.path === path)) return
+        const marks = current.filter(m => m.path !== path).concat(next)
+        set({ marks: marks.sort((a, b) => a.path.localeCompare(b.path)) })
+      } catch {
+        // 未读到该篇的索引时保留已知标记，等下一次刷新。
+      } finally {
+        if (noteReads.get(path) === token) noteReads.delete(path)
+      }
+      return
+    }
+    const request: FullRead = { vault, phase: 'flushing' }
+    fullRead = request
     try {
-      // 先把编辑中的内容落盘,否则刚打的标记要等下一次自动保存才看得见。
-      await usePageStore.getState().flushSave().catch(() => {})
+      // v4 写入回执已等过索引更新，当前面板此时可能在编辑另一篇。
+      if (!saved) await usePageStore.getState().flushSave().catch(() => {})
+      if (fullRead !== request) return
+      request.phase = 'reading'
+      noteReads.clear()
       const marks = await amadeus.listMarks()
       // 迟到的结果不许污染新库(换 vault 后旧请求可能才回来)。
-      if (id === seq && usePageStore.getState().vaultRoot === vault) {
+      if (fullRead === request && usePageStore.getState().vaultRoot === vault) {
         // 换了库:上一个库排着的乐观覆盖与回写一并作废(key 是「路径:行号」,会套到新库同位置的另一条上)
         if (vault !== loadedVault) { for (const t of timers.values()) clearTimeout(t); timers.clear(); set({ overlay: {} }) }
         loadedVault = vault
         settledVault = vault
+        request.phase = 'ready'
         set({ marks, ready: true })
       }
     } catch {
-      if (id === seq) { settledVault = vault; set({ marks: [], ready: true }) }
+      if (fullRead !== request) return
+      fullRead = null
+      if (!saved) { settledVault = vault; set({ marks: [], ready: true }) }
     }
   },
 
