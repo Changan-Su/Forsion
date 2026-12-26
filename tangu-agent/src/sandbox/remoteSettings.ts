@@ -77,13 +77,22 @@ export interface SandboxTestResult {
   missing?: string[];
 }
 
+/** Two cold starts fit in it, and the answer is still back before a proxy in front of the admin page
+ *  gives up on the request, commonly after a minute. */
+const TEST_DEADLINE_MS = 40_000;
+
 /** Creates two short-lived sandboxes, one offline and one online, runs a command in each and removes them. */
-export async function testRemoteSandbox(raw: unknown, signal?: AbortSignal): Promise<SandboxTestResult> {
+export async function testRemoteSandbox(raw: unknown, deadlineMs = TEST_DEADLINE_MS): Promise<SandboxTestResult> {
+  const signal = AbortSignal.timeout(deadlineMs);
   const result: SandboxTestResult = { ok: false, steps: [], network: 'unknown' };
   const step = async <T>(name: SandboxTestStep, work: () => Promise<T>): Promise<T | undefined> => {
     const from = Date.now();
     try { const value = await work(); result.steps.push({ step: name, ok: true, ms: Date.now() - from }); return value; }
-    catch (error: any) { result.steps.push({ step: name, ok: false, ms: Date.now() - from, error: String(error?.message || error).slice(0, 500) }); return undefined; }
+    catch (error: any) {
+      const why = signal.aborted && name !== 'remove' ? `Not finished within ${Math.round(deadlineMs / 1000)} seconds` : String(error?.message || error).slice(0, 500);
+      result.steps.push({ step: name, ok: false, ms: Date.now() - from, error: why });
+      return undefined;
+    }
   };
   let config: RemoteSandboxConfig;
   try { config = parseRemoteConfig(raw); }
@@ -96,7 +105,7 @@ export async function testRemoteSandbox(raw: unknown, signal?: AbortSignal): Pro
     return reply;
   };
   const create = (allowInternet: boolean): Promise<E2bSandbox> =>
-    client.create({ template: config.template, timeoutSec: 180, allowInternet, metadata: { app: 'tangu', purpose: 'test' } });
+    client.create({ template: config.template, timeoutSec: 90, allowInternet, metadata: { app: 'tangu', purpose: 'test' }, signal });
   const ready = async (sandbox: E2bSandbox): Promise<void> => {
     const r = await sandbox.run(PREPARE_COMMAND, { user: 'root', timeoutMs: 30_000, signal });
     if (r.exitCode !== 0) throw new Error(`Preparing the sandbox failed (exit ${r.exitCode}): ${r.stderr.trim().slice(-200)}`);
@@ -105,7 +114,8 @@ export async function testRemoteSandbox(raw: unknown, signal?: AbortSignal): Pro
 
   const offline = await step('create', () => create(false));
   if (!offline) return result;
-  let online: E2bSandbox | undefined;
+  const second = create(true);
+  second.catch(() => {}); // Reported by the 'control' step.
   try {
     await step('command', async () => {
       await ready(offline);
@@ -134,7 +144,7 @@ export async function testRemoteSandbox(raw: unknown, signal?: AbortSignal): Pro
     });
     // Without this, "reaches nothing" could also mean the addresses never answer from there.
     await step('control', async () => {
-      online = await create(true);
+      const online = await second;
       await ready(online);
       const reached = (await ask(online, 'probe', ...NETWORK_TARGETS)).reached as string[];
       if (!reached.length) throw new Error('A sandbox with internet access reached none of the test addresses, so installing packages will not work and the offline check proves nothing');
@@ -143,7 +153,8 @@ export async function testRemoteSandbox(raw: unknown, signal?: AbortSignal): Pro
     if (reachedOffline && (reachedOffline as string[]).length) result.network = 'online';
   } finally {
     await step('remove', async () => {
-      const removed = await Promise.allSettled([offline, online].filter((s): s is E2bSandbox => !!s).map((s) => client.kill(s.id)));
+      const online = await second.catch(() => undefined);
+      const removed = await Promise.allSettled([offline, online].filter((s): s is E2bSandbox => !!s).map((s) => client.kill(s.id, AbortSignal.timeout(10_000))));
       const failed = removed.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
       if (failed) throw failed.reason;
     });

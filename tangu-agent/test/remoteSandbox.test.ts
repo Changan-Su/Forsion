@@ -27,6 +27,9 @@ vi.mock('../src/tools/fileWorkspace.js', async () => {
   };
 });
 
+// Every test starts Python and Node processes; a loaded machine needs far longer than the default 5 seconds.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 let dir: string;
 let fake: any;
 let settings: typeof import('../src/sandbox/remoteSettings.js');
@@ -41,7 +44,7 @@ const config = (over: any = {}) => ({ apiUrl: fake.apiUrl, sandboxUrl: fake.sand
 const useRemote = (over: any = {}) => settings.applySandboxSettings({ backend: 'remote', config: config(over) });
 const key = (sessionId = `s${++count}`) => ({ userId: 'u', appId: 'tangu', sessionId });
 const python = (k: any, code: string, opts: any = {}) => sessions.runPythonInSession(k, code, { runId: 'r', ...opts });
-const until = async (check: () => boolean, ms = 5_000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw new Error('condition not met in time'); await new Promise((r) => setTimeout(r, 20)); } };
+const until = async (check: () => boolean, ms = 30_000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw new Error('condition not met in time'); await new Promise((r) => setTimeout(r, 20)); } };
 
 beforeAll(() => { process.env.DOCKER_HOST = 'unix:///nonexistent/docker.sock'; });
 afterAll(() => { process.env = env; });
@@ -457,6 +460,14 @@ describe('trying a configuration', () => {
     expect(r.ok).toBe(false);
     expect(r.steps[0].error).toContain('HTTP 401');
     expect(JSON.stringify(r)).not.toContain('wrong-key-value');
+  });
+
+  it('answers in time when the service is slow', async () => {
+    fake.behaviour.createDelayMs = 20_000;
+    const from = Date.now();
+    const r = await settings.testRemoteSandbox(config(), 500);
+    expect(Date.now() - from).toBeLessThan(15_000);
+    expect(r.steps).toMatchObject([{ step: 'create', ok: false, error: 'Not finished within 1 seconds' }]);
   });
 
   it('refuses addresses that would send the key in the clear', async () => {
