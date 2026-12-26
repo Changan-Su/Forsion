@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useVisualTheme } from '../stores/themeStore'
 import { paletteFromRgba, type AmbientPalette, type AmbientRect } from '../../../shared/ambientPalette'
+import { watchAmbient } from './ambientWatch'
 import './spaceAmbient.css'
 
 // Paper only: sampling chrome would feed the previous palette back into itself.
@@ -57,59 +58,19 @@ export function useSpaceAmbient(): void {
   useEffect(() => {
     if (lang !== 'genesis-2' || !glass || !ambient) { clearPalette(); return }
     const root = document.documentElement
-    let disposed = false
-    let running = false
-    let timer: ReturnType<typeof setTimeout> | undefined
     // Retain the last palette until the new Space's first capture arrives.
     // Clearing it here would flash neutral chrome on every Space switch.
-    const sample = async (): Promise<void> => {
-      if (disposed || running || document.hidden) return
+    return watchAmbient(async (force, stale) => {
       const paper = visiblePaper()
       if (!paper) return
       const box = paper.getBoundingClientRect()
       const rect = { x: Math.max(0, box.x), y: Math.max(0, box.y), width: Math.min(innerWidth, box.right) - Math.max(0, box.x), height: Math.min(innerHeight, box.bottom) - Math.max(0, box.y) }
       if (rect.width < 16 || rect.height < 16) return
-      running = true
       try {
-        const palette = window.tangu?.sampleAmbientPalette ? await window.tangu.sampleAmbientPalette(rect) : domPalette(paper, rect)
-        if (disposed || document.hidden || timer || !paper.isConnected || !palette) return
+        const palette = window.tangu?.sampleAmbientPalette ? await window.tangu.sampleAmbientPalette(rect, force) : domPalette(paper, rect)
+        if (stale() || !paper.isConnected || !palette) return
         palette.forEach((color, i) => root.style.setProperty(`--space-ambient-${['top', 'middle', 'bottom'][i]}`, color))
-      } catch { /* host unavailable; keep last palette */ } finally { running = false }
-    }
-    // Capture after scrolling settles. A compositor readback during a scroll can
-    // stall the next frame. Polling at rest still catches canvas and video.
-    // Hidden windows do not sample. In-flight results are dropped after Space changes.
-    const schedule = (): void => {
-      if (disposed || document.hidden || timer) return
-      timer = setTimeout(() => { timer = undefined; void sample() }, 260)
-    }
-    const onScroll = (): void => {
-      if (timer) clearTimeout(timer)
-      timer = undefined
-      schedule()
-    }
-    let poll: ReturnType<typeof setInterval> | undefined
-    // 隐藏 / 最小化:定时器和每秒轮询都停,回到可见再起(挂载时就是隐藏的窗口也不起)。
-    const onVisibility = (): void => {
-      if (document.hidden) {
-        if (timer) { clearTimeout(timer); timer = undefined }
-        if (poll) { clearInterval(poll); poll = undefined }
-        return
-      }
-      poll ??= setInterval(schedule, 1000)
-      schedule()
-    }
-    document.addEventListener('scroll', onScroll, true)
-    document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('resize', schedule)
-    onVisibility()
-    return () => {
-      disposed = true
-      if (poll) clearInterval(poll)
-      if (timer) clearTimeout(timer)
-      document.removeEventListener('scroll', onScroll, true)
-      document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('resize', schedule)
-    }
+      } catch { /* host unavailable; keep last palette */ }
+    }, visiblePaper)
   }, [lang, glass, ambient, mode, space])
 }
