@@ -443,6 +443,17 @@ it('问列表的工夫刚建的单子不当成删掉了', async () => {
   engine(ticket()); await V.refreshVideoTickets(S)
   expect(V.videosOf(S).tickets, '再问一次还没有,就是真没有').toHaveLength(1)
 })
+it('新对话第一张单子:引擎只在有单子时才给模型,单子一进来就去要,不等下一次定时读', async () => {
+  api.listVideoTickets.mockImplementation(async () => ({ tickets: [], models: [], canShoot: true }))
+  await V.refreshVideoTickets(S)
+  expect(V.videosOf(S).models).toEqual([])
+  engine(ticket())
+  V.takeTicket(ticket()); await settle()
+  expect(V.videosOf(S).models).toEqual(models)
+  const asked = api.listVideoTickets.mock.calls.length
+  V.takeTicket(ticket({ rev: 9 })); await settle()
+  expect(api.listVideoTickets.mock.calls.length, '手上有模型了,改单子不再多问').toBe(asked)
+})
 it('form:连着存两次时,前一次的回包不当成 Agent 改的', async () => {
   await openForm(ticket({ prompt: '' }))
   const answer = api.quoteVideoTicket.getMockImplementation()!
