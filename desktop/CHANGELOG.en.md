@@ -8,6 +8,7 @@
 - **Web pages in Luoshu show right away** — HTML in a post no longer needs a click, and the feed shows a preview too (posts with a cover photo keep the photo). The preview is as tall as its content, so a short page no longer pushes the comments away. Long pages scroll inside the preview, and pages over 512 KB still need a click. Scripts and external resources stay disabled.
 - **Phone screen control permission** — Each permission now covers the current conversation only and ends after ten minutes. Allow it again to continue. Screen content is no longer stored as is in the conversation. Install Forsion and Forsion Hands from the same release to keep using screen control.
 - **Folders on Windows** — While Forsion is open, a folder in your vault that has subfolders can now be renamed and moved in File Explorer; before, Windows said it was in use. In a vault on an exFAT drive, a deleted folder no longer leaves behind an empty folder that cannot be opened.
+- **Reminders on Windows** — Sometimes no system notification appeared for things like “waiting for your approval” while Forsion was open and you were using another app. It now appears.
 
 ## 2.15.16 (2026-12-26)
 

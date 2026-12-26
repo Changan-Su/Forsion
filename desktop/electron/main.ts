@@ -126,7 +126,8 @@ import { createRendererQuitGateUi, createSyncQuitGate } from './syncQuitGate'
 import { createUiLocaleSync, UI_LOCALE_FILE } from './uiLocaleSync' // P1-KF:主进程文案跟渲染层的生效语言
 import { createApprovalDelivery, engineFromBackend } from './approvalDelivery' // P1-K3
 import { createOsNotices } from './osNotices'
-import { NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, SESSION_IN_FOCUS_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL } from '../shared/waitingPrompt'
+import { foreground } from './foregroundWin'
+import { IN_FOREGROUND_CHANNEL, NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, SESSION_IN_FOCUS_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL } from '../shared/waitingPrompt'
 import { APPROVAL_OPEN_CHANNEL } from '../shared/approvalOpen' // P1-K3
 import './mainMessages' // P1-K5:登记 main.* 原生界面文案(配对框 / 崩溃框 / 下载通知 / 选择框标题)
 import * as deviceSecrets from './deviceSecrets' // P1-K5:设备凭据(配对 / external token)进 safeStorage
@@ -5173,9 +5174,10 @@ app.whenReady().then(async () => {
     osNotices.retain((id) => !id.startsWith('wait:') || list.some((it) => id === `wait:${it.sessionId}`))
     return list
   })
+  ipcMain.on(IN_FOREGROUND_CHANNEL, (e) => { e.returnValue = foreground.owned() })
   ipcMain.handle(SESSION_IN_FOCUS_CHANNEL, async (_e, sessionId: unknown) => {
     const w = BrowserWindow.getFocusedWindow()
-    if (!w || w === mainWindow || typeof sessionId !== 'string') return false
+    if (!w || w === mainWindow || typeof sessionId !== 'string' || !foreground.owned()) return false
     return !!(await w.webContents.executeJavaScript(
       `[...document.querySelectorAll('.t2-chat-view')].some((el) => el.dataset.sessionId === ${JSON.stringify(sessionId)} && el.getClientRects().length > 0)`,
     ).catch(() => false))
