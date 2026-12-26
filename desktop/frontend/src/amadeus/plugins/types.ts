@@ -3681,6 +3681,14 @@ export interface PluginContext {
      *  与 `complete` / `translate` 合计每用户同时最多 3 个请求(超出 429);每次按键前请先 abort 上一次(`signal`)。
      *  插件被停用时在飞的请求被中止并 reject。旧宿主 / 非 Tangu 宿主没有:`ctx.tangu?.fim`。 */
     fim?(req: { before: string; after?: string; maxTokens?: number; stop?: string[]; modelId?: string; signal?: AbortSignal; onDelta?: (delta: string) => void }): Promise<{ text: string; model?: { id: string; name: string } }>
+    /** 按文字在网上搜图(2026-12-25+)。返回 0–8 张(`count` 缺省 4,夹到 1..8),按相关度排;图已由引擎取回并核过格式,`dataUrl` 可直接当
+     *  `<img src>`,要留下来就自己存字节。`pageUrl` 是来源网页,展示时要标出来;图归原作者,别替用户说能随便用。
+     *  Find pictures on the web by text. Returns 0–8 images as bytes (`dataUrl`), best match first; store the bytes if you need to keep them.
+     *  Show `pageUrl` next to a picture you display: the pictures belong to their owners.
+     *  搜索按次计费(用户自己的 DeepSeek 搜索 Key,或 Forsion 云端的);没有能搜图的源 → reject `Error('image_search_unavailable')`。
+     *  Rejects with `Error('image_search_unavailable')` when no picture search is configured. 每用户同时最多 2 个(超出 429)。
+     *  插件被停用时在飞的请求被中止并 reject。旧宿主 / 非 Tangu 宿主没有:`ctx.tangu?.searchImages`。 */
+    searchImages?(req: { query: string; count?: number; signal?: AbortSignal }): Promise<import('./tanguSeam').TanguFoundImage[]>
   }
   /** Read aloud with the user's read-aloud model (Settings → Models → Voice; 2026-11-21+). Same gate as `ctx.tangu`:
    *  only on Tangu hosts, absent elsewhere and on older hosts (`ctx.tts?.speak`). Synthesis runs through the host's

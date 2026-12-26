@@ -183,6 +183,7 @@ export const CLASSIFICATION = {
   'DELETE /agent/sessions/:id/asides/:asideId': [D, 'irreversible delete of a saved btw aside; local only like session hard delete'],
   'POST /agent/sessions/:id/suggest': [A, 'next-message suggestion for the input box (reads a one-shot in-memory snapshot of the run that just ended; writes nothing)'],
   // ── inline.ts:正文生成式 AI(G3-07)──
+  'POST /agent/image-search': [A, 'picture search for plugins (no tools, nothing persisted, every fetch goes through the public-address guard)'],
   'POST /agent/inline': [A, 'inline writing completion for the note editor (no tools, nothing persisted; same shape as aside)'],
   'GET /agent/link-preview': [D, 'host-only: reads GitHub / Forsion Git PR and issue metadata with the credentials linked on this machine'],
   'GET /agent/sessions/:id/checkpoints': [A, 'list code checkpoints'],

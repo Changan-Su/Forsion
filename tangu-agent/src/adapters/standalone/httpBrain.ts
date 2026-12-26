@@ -255,6 +255,8 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     return (await r.json()) as T;
   }
 
+  let imageSearchKnown: { token: string; ok: boolean; until: number } | undefined;
+
   async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
     const r = await serviceFetch(`${base}${path}`, { headers: authHeaders(), signal: reqSignal(signal) })
       .catch((e) => { throw netError(e, path, 0); });
@@ -562,6 +564,17 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         query, maxResults, modelId: context?.modelId, appId: context?.appId,
         client: context?.client,
       }, context?.signal, 60000),
+      searchImages: async (query, maxResults, context) => postJson('/api/brain/search/images', { query, maxResults }, context?.signal, 30000),
+      // 每个 run 起点都问,所以记 5 分钟;失败(没登录 / 断网)只记 30 秒。老云端没有这条路由,getJson 回 null = 没有。
+      canSearchImages: async () => {
+        const token = authHeaders().Authorization ?? '';
+        if (imageSearchKnown && imageSearchKnown.token === token && imageSearchKnown.until > Date.now()) return imageSearchKnown.ok;
+        let ok = false;
+        let ttl = 30_000;
+        try { ok = (await getJson<{ images?: boolean } | null>('/api/brain/search/capabilities'))?.images === true; ttl = 300_000; } catch { /* 当没有 */ }
+        imageSearchKnown = { token, ok, until: Date.now() + ttl };
+        return ok;
+      },
     },
     models: {
       // 列出云端 admin 配的可用模型(供 TUI 的 /model 浏览);失败降级空列表(不阻断)。

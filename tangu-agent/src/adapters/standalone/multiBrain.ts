@@ -13,7 +13,7 @@ import type { ProviderRegistry } from '../../llm/providerRegistry.js';
 import { freshOAuthCred } from '../../llm/providerOAuth.js';
 import { isAuthExpiredLlmError, isQuotaExhaustedLlmError } from '../../llm/retry.js';
 import { LlmError } from '../../core/types.js';
-import { loadLocalWebSearchConfig, hasLocalSearchProvider, runLocalSearch } from './localSearch.js';
+import { loadLocalWebSearchConfig, hasLocalImageSearch, hasLocalSearchProvider, runLocalSearch, searchLocalImages } from './localSearch.js';
 import { buildOpenAiCompatPayload, tuneOpenAiDirectPayload, streamOpenAiCompat, DIRECT_MARK, PROTOCOL_MARK, ACCOUNT_MARK } from '../../llm/openaiCompat.js';
 import { streamAnthropicMessages } from '../../llm/anthropicMessages.js';
 import { streamOpenAiResponses } from '../../llm/openaiResponses.js';
@@ -322,6 +322,14 @@ export function createMultiBrain(httpBrain: CloudBrainServices, registry: Provid
           out.text = `[web_search note] cloud search unavailable (${e instanceof Error ? e.message : String(e)}); results served by local ${out.provider}.\n\n${out.text}`;
           return out;
         }
+      },
+      // 搜图:本地 DeepSeek 源在用 → 用户自己的 Key 直搜;否则走云端(云端有没有,由它自己答)。
+      canSearchImages: async () => hasLocalImageSearch(loadLocalWebSearchConfig()) || (await httpBrain.search.canSearchImages?.()) === true,
+      searchImages: async (query, maxResults, context) => {
+        context?.signal?.throwIfAborted();
+        if (hasLocalImageSearch(loadLocalWebSearchConfig())) return searchLocalImages(query, maxResults, context?.signal);
+        if (!httpBrain.search.searchImages) throw new Error('image_search_unavailable');
+        return httpBrain.search.searchImages(query, maxResults, context);
       },
     },
     models: {

@@ -2708,6 +2708,9 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .inline-set-name { min-width: 0; flex: 0 1 auto; margin-right: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-set-link { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 0; border-radius: var(--radius-sm, 8px); background: none; color: var(--text-muted); font-size: inherit; cursor: pointer; }
 .inline-set-link:hover { background: var(--overlay-light); color: var(--text); }
+.inline-set-origin { flex: 0 1 auto; min-width: 0; max-width: 16em; }
+.inline-set-origin svg { flex: none; }
+.inline-set-origin span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: none) { .inline-set-act { opacity: 1; } }
 @container (max-width: 420px) {
   .inline-set-row { flex-direction: column; }

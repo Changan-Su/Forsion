@@ -3979,6 +3979,20 @@ export const usePluginStore = create<PluginState>((set, get) => {
                           },
                         }
                       : {}),
+                    // 按文字搜图(2026-12-25+):与 complete 同一套关账。
+                    ...(readTangu()?.searchImages
+                      ? {
+                          searchImages: async (req: { query: string; count?: number; signal?: AbortSignal }): Promise<import('./tanguSeam').TanguFoundImage[]> => {
+                            if (!ctxAlive()) throw new Error('plugin disabled')
+                            const probe = readTangu()
+                            if (!probe?.searchImages) throw new Error('image_search_unavailable')
+                            const query = typeof req?.query === 'string' ? req.query.trim() : ''
+                            if (!query) throw new Error('ctx.tangu.searchImages: query is required')
+                            const count = typeof req.count === 'number' && Number.isFinite(req.count) ? req.count : undefined
+                            return scoped('searchImages', { signal: req.signal }, (o) => probe.searchImages!({ query, ...(count != null ? { count } : {}) }, { signal: o.signal }))
+                          },
+                        }
+                      : {}),
                     complete: async (req: OneShot & { prompt: string; selection?: string; before?: string; after?: string }): Promise<{ text: string; model?: { id: string; name: string; mt?: boolean } }> => {
                       if (!ctxAlive()) throw new Error('plugin disabled')
                       const prompt = typeof req?.prompt === 'string' ? req.prompt.trim() : ''

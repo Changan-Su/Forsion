@@ -9,7 +9,7 @@ import { join } from 'node:path';
 
 import {
   loadLocalWebSearchConfig, hasLocalSearchProvider, candidateOrder,
-  runLocalSearch, parseDdgHtml, redactedLocalConfig, testLocalSearch,
+  runLocalSearch, parseDdgHtml, redactedLocalConfig, testLocalSearch, hasLocalImageSearch, searchLocalImages,
 } from '../src/adapters/standalone/localSearch.js';
 import { createMultiBrain } from '../src/adapters/standalone/multiBrain.js';
 
@@ -151,7 +151,7 @@ describe('用户排的顺序(order)与按语种提前', () => {
 });
 
 describe('DeepSeek Search', () => {
-  it('Bearer 鉴权;query 夹到 128 字符、count 夹到 1~50;summary 优先当摘要', async () => {
+  it('Bearer 鉴权;query 夹到 10000 字符、count 夹到 1~50;summary 优先当摘要', async () => {
     writeWebSearchSection({ provider: 'deepseek', deepseekApiKey: 'sk-ds' });
     const f = stubFetch([
       ['https://api.deepseek.com/v1/tools/search', () => jsonRes(200, { results: [
@@ -159,11 +159,11 @@ describe('DeepSeek Search', () => {
         { title: '', site_name: 'Site', url: 'https://ds.co/b', snippet: 'only snippet', summary: '' },
       ] })],
     ]);
-    const out = await runLocalSearch('长'.repeat(200), 999);
+    const out = await runLocalSearch('长'.repeat(10_001), 999);
     const [, init] = f.mock.calls[0]! as any[];
     const body = JSON.parse(String(init.body));
     expect(init.headers.Authorization).toBe('Bearer sk-ds');
-    expect(Array.from(body.query as string)).toHaveLength(128);
+    expect(Array.from(body.query as string)).toHaveLength(10_000);
     expect(body.count).toBe(50);
     expect(out.provider).toBe('deepseek');
     expect(out.results).toEqual([
@@ -287,5 +287,50 @@ describe('multiBrain 搜索分发', () => {
     const out = await mb.search.runSearch('q', 3);
     expect(out.text).toContain('cloud search unavailable (401 not logged in)');
     expect(out.text).toContain('DDG says hi');
+  });
+
+  it('multiBrain:本地有 DeepSeek 源走本地;否则问云端;云端说没有 / 是老版本都算没有', async () => {
+    const cloud = { can: vi.fn(async () => true), search: vi.fn(async () => ({ provider: 'cloud', images: [] })) };
+    const { brain } = fakeHttpBrain();
+    const mb = createMultiBrain({ ...brain, search: { ...brain.search, canSearchImages: cloud.can, searchImages: cloud.search } } as any, emptyRegistry);
+    writeWebSearchSection({ bochaApiKey: 'b' });
+    expect(await mb.search.canSearchImages!()).toBe(true);
+    expect((await mb.search.searchImages!('猫', 4)).provider).toBe('cloud');
+    cloud.can.mockResolvedValueOnce(false);
+    expect(await mb.search.canSearchImages!()).toBe(false);
+    expect(await createMultiBrain(brain, emptyRegistry).search.canSearchImages!()).toBe(false);
+    writeWebSearchSection({ deepseekApiKey: 'd' });
+    stubFetch([['https://api.deepseek.com/v1/tools/search', () => jsonRes(200, { results: [] })]]);
+    expect((await mb.search.searchImages!('猫', 4)).provider).toBe('deepseek');
+    expect(cloud.search).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('DeepSeek 搜图', () => {
+  it('发 text_to_image、解析结果;报错里抹掉 Key', async () => {
+    writeWebSearchSection({ deepseekApiKey: 'sk-ds' });
+    const f = stubFetch([['https://api.deepseek.com/v1/tools/search', () => jsonRes(200, { type: 'text_to_image', results: [
+      { title: 'A', url: 'https://a.com/p', site_name: 'A 站', image: { url: 'https://tmp/a', thumbnail_url: null, originurl: 'https://a.com/a.png', image_alt: '' } },
+      { title: '没图', url: 'https://b.com', image: null },
+      { title: '网址带账号', url: 'https://u:p@c.com/', image: { url: 'https://tmp/c' } },
+    ] })]]);
+    const out = await searchLocalImages(' 猫 ', 99);
+    expect(JSON.parse(String((f.mock.calls[0] as any[])[1].body))).toEqual({ type: 'text_to_image', query: '猫', count: 20 });
+    expect(out.images).toEqual([{ title: 'A', pageUrl: 'https://a.com/p', site: 'A 站', imageUrl: 'https://tmp/a', originalUrl: 'https://a.com/a.png' }]);
+    stubFetch([['https://api.deepseek.com/v1/tools/search', () => jsonRes(401, { error: 'bad sk-ds' })]]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(searchLocalImages('猫', 4)).rejects.toThrow(/^DeepSeek HTTP 401$/); // 对方写的正文只进日志,且抹掉 Key
+    expect(warn.mock.calls.flat().join(' ')).toMatch(/bad \*\*\*/);
+    warn.mockRestore();
+  });
+
+  it('没 Key 或在设置里停用了 → 不可用', async () => {
+    writeWebSearchSection({ bochaApiKey: 'b' });
+    expect(hasLocalImageSearch(loadLocalWebSearchConfig())).toBe(false);
+    writeWebSearchSection({ deepseekApiKey: 'd', order: ['duckduckgo'] });
+    expect(hasLocalImageSearch(loadLocalWebSearchConfig())).toBe(false);
+    await expect(searchLocalImages('猫', 4)).rejects.toThrow('image_search_unavailable');
+    writeWebSearchSection({ deepseekApiKey: 'd' });
+    expect(hasLocalImageSearch(loadLocalWebSearchConfig())).toBe(true);
   });
 });

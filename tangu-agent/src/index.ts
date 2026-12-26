@@ -47,6 +47,7 @@ import ttsRouter from './routes/tts.js';
 import videoTicketsRouter from './routes/videoTickets.js';
 import { resumeVideoTickets, stopVideoTickets } from './services/videoTickets.js';
 import inlineRouter from './routes/inline.js';
+import imageSearchRouter from './routes/imageSearch.js';
 import linkPreviewRouter from './routes/linkPreview.js';
 import adminRouter from './routes/admin.js';
 import { runMigration } from './db/migrate.js';
@@ -134,6 +135,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
   dataRouter.use(inboxRouter);
   dataRouter.use(ttsRouter);
   dataRouter.use(videoTicketsRouter);
+  dataRouter.use(imageSearchRouter); // 搜图(插件 ctx.tangu.searchImages):POST /agent/image-search
   dataRouter.use(inlineRouter); // 正文生成式 AI(G3-07):POST /agent/inline
   dataRouter.use(linkPreviewRouter); // Chat 链接悬停卡的富卡数据:GET /agent/link-preview
   dataRouter.use(remoteRouter);
