@@ -16,7 +16,10 @@ vi.mock('../stores/entrySyncStore', () => ({
 vi.mock('./DbPublishTab', () => ({ DbPublishTab: () => null })) // 多维表那一半自己有测试
 vi.mock('./CloudSyncDialog', () => ({ openCloudSyncDialog: vi.fn() }))
 // 智库同步第 2 步的入口(entries → 设置落点 → syncSetup 一长串):这里只测分享卡的竞态,入口按旧同步在管画
-vi.mock('../sync/v2/entries', () => ({ entryLabel: () => '', isFullSyncNow: () => false, runEntry: vi.fn(), useV2EntrySync: () => null }))
+vi.mock('../sync/v2/entries', () => ({ entryLabel: () => '', runEntry: vi.fn(), useV2EntrySync: () => null }))
+vi.mock('../sync/v2/openSyncSettings', () => ({ openSyncSettings: vi.fn() }))
+// 对着云端哪一份另有测试(stores/shareTarget.test.ts);这里按旧路线原样返回
+vi.mock('../stores/shareTarget', () => ({ useShareTarget: (path: string) => ({ target: { kind: 'ready', path, api: window.amadeusCollab }, recheck: () => {} }) }))
 vi.mock('../sync/v2/mode', () => ({ useSyncMode: (pick: (s: { mode: string }) => unknown) => pick({ mode: 'legacy' }), useLegacySync: () => true }))
 vi.mock('@lcl/engine', () => ({ OverlayAt: ({ children, className }: { children: React.ReactNode; className: string }) => React.createElement('section', { className }, children) }))
 vi.mock('../i18n', () => ({ registerMessages: () => {}, translate: (key: string) => key, useI18n: () => ({ t: (key: string) => key }) }))

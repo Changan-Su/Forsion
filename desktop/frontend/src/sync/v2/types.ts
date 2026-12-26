@@ -7,6 +7,8 @@
 export const VAULT_SYNC_CHANNELS = {
   get: 'vaultsync:get',
   status: 'vaultsync:status',
+  /** 这台的这一篇在云端是哪个库、哪个路径、哪个文件(分享 / 发布用)。老 Extend 没有这个通道。 */
+  shareTarget: 'vaultsync:shareTarget',
   resolveName: 'vaultsync:resolveName',
   preview: 'vaultsync:preview',
   apply: 'vaultsync:apply',
@@ -353,3 +355,12 @@ export type UnbindOk = { ok: true; root: string }
 export type UnbindResult = UnbindOk
   | { ok: false; error: 'pending'; pending: number; held: number; failures: number }
   | { ok: false; error: Exclude<UnbindError, 'pending'> }
+
+// ── 分享 / 发布用的云端位置(Extend core/vaultSync.ts ShareTargetRequest 起照抄)──
+/** sync = 在主进程里跑完一轮同步再查;不带就只读同步账。 */
+export interface ShareTargetRequest { root: string; path: string; sync?: boolean }
+export type ShareTargetStop = 'not-synced' | 'remote' | 'stopped' | 'syncing' | 'held'
+/** path 是服务端路径。fileId = null:在同步范围里、还没有传上去,只在不带 sync 时出现。 */
+export type ShareTargetResult =
+  | { state: 'ready'; vaultId: string; path: string; fileId: string | null }
+  | { state: ShareTargetStop }
