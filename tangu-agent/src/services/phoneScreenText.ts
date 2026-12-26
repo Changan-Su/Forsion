@@ -2,7 +2,7 @@
  * 手机屏幕内容(phone_* 屏幕操作的文本树、截图的文字转写)的落盘形态:只留在当前 run 的模型上下文里,
  * 凡是会写进库、事件、检查点的地方都先过这里换成占位。契约 docs/phone-control.md §9.3。
  *
- * ⚠️ 按正文里的固定前言 + 围栏认,不按工具名、isError 或对象标记认:
+ * ⚠️ 按正文里的固定前言 + 围栏认;知道工具名时只处理手机工具(isPhoneTool),查不到名字时只看正文。不靠 isError 或对象标记:
  *    - `stale_handle` 是出错结果,同样附着整屏文字;
  *    - 压缩转写里工具名可能已经查不到(调用那条不在这一段里);
  *    - 工作消息会被浅拷贝交给派生会话(ToolContext.getWorkingMessages),挂在对象身份上的标记会丢。
@@ -20,6 +20,7 @@ const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const SCREEN_RE = new RegExp(`(?:Current screen[^\\n]*\\n\\n)?${literal(SCREEN_PREFACE)}\\n<phone_data>\\n[\\s\\S]*?(?:\\n</phone_data>|$)`, 'g');
 const SCREENSHOT_RE = new RegExp(`${literal(SCREENSHOT_PREFACE)}\\n<untrusted_image_text>\\n[\\s\\S]*?(?:\\n</untrusted_image_text>|$)`, 'g');
 
+export const isPhoneTool = (name: string): boolean => name.startsWith('phone_');
 export const hasPhoneScreen = (text: string): boolean => text.includes(`${SCREEN_PREFACE}\n<phone_data>`);
 
 /** 这条消息带着屏幕文字、截图或截图转写。 */

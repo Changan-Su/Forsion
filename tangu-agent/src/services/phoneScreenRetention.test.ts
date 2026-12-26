@@ -26,6 +26,7 @@ import { __hasSuggestionSeedForTest } from './promptSuggestion.js';
 import { compactContext } from './contextBudget.js';
 import { toolImageMessages } from './toolImages.js';
 import { SCREENSHOT_PREFACE, SCREEN_NOT_KEPT, carriesPhoneScreen, hasPhoneScreen, withoutPhoneScreen } from './phoneScreenText.js';
+import { registerToolProvider } from '../tools/toolRegistry.js';
 import { screenBlock } from '../tools/builtin/phoneUiTools.js';
 import { formatFailure } from '../tools/builtin/phoneTools.js';
 import type { ChatMessage } from '../core/types.js';
@@ -74,6 +75,15 @@ describe('压缩转写与派生会话的种子', () => {
       expect(text).toContain('Tapped [1] (obs 6).');
       expect(text.split(SCREEN_NOT_KEPT)).toHaveLength(5);
     }
+  });
+
+  it('别的工具读到同样的文字(源码、文档):不动', () => {
+    const { text } = buildTranscript([
+      { role: 'assistant', content: '', tool_calls: [{ id: 'r', type: 'function', function: { name: 'read_file', arguments: '{}' } }] } as any,
+      { role: 'tool', tool_call_id: 'r', content: `sample${screenBlock(tree(3))}\nend of file` } as any,
+    ], fresh(), 100_000, true);
+    expect(text).toContain(MARK);
+    expect(text).toContain('end of file');
   });
 
   it('别的图片转写照旧进转写;用户自己贴的同样文字不动', async () => {
@@ -143,6 +153,24 @@ describe('真 agentLoop', () => {
     const files = (readdirSync(home, { recursive: true }) as string[]).map((f) => join(home, f)).filter((f) => statSync(f).isFile()).map((f) => readFileSync(f, 'utf8'));
     return [...rows, ...files].join('\n');
   };
+
+  it('别的工具的结果带同样的文字:原样落库', async () => {
+    // 用自带的桩工具原样返回:read_file 会加行号,凑不出「前言 + 开标签」。
+    registerToolProvider({ id: 'test:sample', tools: () => [{ name: 'sample_text', mode: 'both', capabilities: { sideEffect: 'read' },
+      definition: { type: 'function', function: { name: 'sample_text', description: 'x', parameters: { type: 'object', properties: {} } } },
+      execute: async () => `head${screenBlock(tree(3)).replace('</phone_data>', '')}\nEND-OF-SAMPLE` } as any] });
+    await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('S2', ?, 'tangu', 't', 'm1', 'user')`, [USER]);
+    script = [call('f1', 'sample_text', {}), () => ({ content: 'Read.', toolCalls: [], finishReason: 'stop' })];
+    await createRun({
+      id: 'F', sessionId: 'S2', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: 'F-a',
+      input: { message: 'Read the sample file.', userMessageId: 'F-u', attachments: [], client: 'desktop/2.15.9', agentConfig: { execMode: 'host', cwd: home } },
+    } as any);
+    enqueueRun('S2', 'F');
+    await vi.waitFor(async () => expect(['done', 'failed']).toContain(String((await getRun('F'))?.status)), { timeout: 15_000 });
+    const rows = JSON.stringify(db.prepare('SELECT tool_results FROM chat_messages').all());
+    expect(rows).toContain('END-OF-SAMPLE');
+    expect(rows).toContain(MARK);
+  }, 30_000);
 
   it('模型看得到屏幕;库、事件、文件里只有占位(成功与出错两种)', async () => {
     const big = `\n[3] TextView "${MARK} ${"取件码说明文字".repeat(16)}" (1,1)`.repeat(120); // 够大:不拦就会触发「超长结果另存文件」
