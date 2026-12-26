@@ -1,5 +1,5 @@
 /**
- * 内存 / CPU 占用探针:真 Electron + 生产构建(先 npm run build,并在 ../tangu-agent 里 npm run build)。报告式,不判红绿。
+ * 内存 / CPU 占用探针:真 Electron + 生产构建(先 npm run build,并在 ../tangu-agent 里 npm run build)。报告式,不判红绿(mini 除外)。
  *
  *   npm run probe:footprint -- <场景> [选项]      一次只跑一个,别和其他台架同时跑
  *
@@ -13,6 +13,11 @@
  *   ab      同一个实例里把某一样东西临时关掉 / 恢复,交替 --reps 次,看它占多少(--fix=,可选项见 FIX)
  *   watch   只读采样正在运行的 App(--pid=主进程号 --every=60 --times=10):各进程 CPU 和 footprint,不连接、不操作它
  *   main    空闲 N 秒的主进程 CPU 采样,按函数归类(--state=covered|minimized)
+ *   counts  数次数:停在 Tangu 空对话,每 10 秒雪人画几帧、「电脑操作」状态文件读几次,CPU 一并记下。机器很忙时定时器会迟到,次数也会偏少。
+ *           四种状态:front 前台 / back 非前台 / idle 前台但一分钟没操作 / run 非前台、有对话在跑。前后台由主进程发消息模拟,不抢真焦点,
+ *           操作是往页面里派发的指针事件。每段前后核对页面可见、画布没换、计数器会动,不成立就只记 invalid,不给数字
+ *           idle 和 ab 场景的窗口不拿焦点,雪人是停着的;要量她动着的样子用这里的 front
+ *   mini    「电脑操作」迷你窗:两个对话先后结束时跟不跟得上、全部结束后还读不读状态文件(判红绿;会在屏幕右上角短暂弹出一扇小窗;不验回焦)
  * 选项:
  *   --cfg=default|glass-off|ambient-off   外观(可用逗号给多组,逐组各起一个实例)
  *   --size=1512x949   窗口大小(逻辑像素)      --display=0|1   放在哪块屏(0 = 主屏)
@@ -42,7 +47,7 @@ const vault = (dir) => { for (let i = 0; i < 12; i++) fs.writeFileSync(`${dir}/�
 const NO_DOCKVIEW_CACHE = `(()=>{const set=Map.prototype.set;Map.prototype.set=function(k,v){return v&&v.rect&&v.frameId!==undefined&&k instanceof Element?this:set.call(this,k,v)}})()`
 async function start(cfg) {
   const early = process.argv.includes('--no-dockview-cache') && (async (a) => { await a.page.send('Page.enable'); await a.page.send('Page.addScriptToEvaluateOnNewDocument', { source: NO_DOCKVIEW_CACHE }) })
-  const app = await P.launch({ storage: { forsion_theme_pref: 'light', ...CFG[cfg] }, vault, early: early || undefined })
+  const app = await P.launch({ storage: { forsion_theme_pref: 'light', ...CFG[cfg] }, vault, early: early || undefined, env: (tmp) => { if (scene !== 'counts' && scene !== 'mini') return {}; fs.mkdirSync(`${tmp}/cu`); return { PI_CU_SOCKET_PATH: `${tmp}/cu/bridge.sock` } } })
   app.info = await app.mainEval(`
     const w=E.BrowserWindow.getAllWindows().sort((a,b)=>a.id-b.id)[0], d=E.screen.getAllDisplays()[${DISPLAY}]
     if(!d) throw new Error('没有第 ${DISPLAY} 块屏')
@@ -202,6 +207,72 @@ async function main(app, cfg) {
   log({ scene, cfg, state: arg('state', 'covered'), cpu, self: top(self, 14), total: top(total, 24) })
 }
 
+const WMAIN = `const w=E.BrowserWindow.getAllWindows().sort((a,b)=>a.id-b.id)[0];`
+/** 从外面数:主进程里包一层读文件,页面里包一层画布写入。产品代码不留计数。 */
+async function countHooks(app) {
+  await app.mainEval(`const m=process.getBuiltinModule('module'),fp=process.getBuiltinModule('fs/promises'),rf=fp.readFile;globalThis.__fg=0;
+    fp.readFile=function(p,...a){if(/foreground\\.json$/.test(String(p)))globalThis.__fg++;return rf.call(this,p,...a)};m.syncBuiltinESMExports()`)
+  await app.eval(`(()=>{const P=CanvasRenderingContext2D.prototype,put=P.putImageData;window.__snow=0;window.__inputs=0;window.__cv=(${SNOW})[0];
+    P.putImageData=function(...a){if(this.canvas===window.__cv)window.__snow++;return put.apply(this,a)};addEventListener('pointermove',()=>{window.__inputs++},true)})()`)
+}
+const SNOW = `[...document.querySelectorAll('.t2-xyra-snowman')].filter(e=>e.offsetParent)`
+const inPage = (app, js) => app.mainEval(WMAIN + `return w.webContents.executeJavaScript(${JSON.stringify(js)})`)
+const readCounts = async (app) => ({ reads: await app.mainEval('return globalThis.__fg'), frames: await inPage(app, 'window.__snow') })
+/** 这一段的读数能不能信:返回不成立的条件。计数器各拨一下看它动不动(把画布原样写回、读一个不存在的文件)。 */
+async function distrust(app) {
+  const bad = []
+  const page = await inPage(app, `(()=>{const now=${SNOW},cv=window.__cv;if(!cv)return null;const g=cv.getContext('2d'),n=window.__snow;g.putImageData(g.getImageData(0,0,cv.width,cv.height),0,0);return {visible:document.visibilityState==='visible',same:now.length===1&&now[0]===cv,counts:window.__snow===n+1}})()`)
+  if (!page) return ['页面里的计数器没了']
+  if (!page.visible) bad.push('页面不可见'); if (!page.same) bad.push('雪人画布没了或换了'); if (!page.counts) bad.push('帧计数器不动')
+  if (!await app.mainEval(`const n=globalThis.__fg;await process.getBuiltinModule('fs/promises').readFile(${JSON.stringify(app.tmp)}+'/none/foreground.json').catch(()=>{});return globalThis.__fg>n`)) bad.push('读文件计数器不动')
+  return bad
+}
+const reportRun = (app, phase, id) => inPage(app, `window.tangu.reportComputerUseChat('${phase}','probe-${id}','run-${id}')`)
+async function counts(app, cfg) {
+  await P.enterSpace(app, 'tangu'); await sleep(5000); await countHooks(app)
+  app.page.close()
+  const touch = async () => { if (!await inPage(app, `(()=>{const n=window.__inputs;document.body.dispatchEvent(new PointerEvent('pointermove',{bubbles:true}));return window.__inputs===n+1})()`)) throw new Error('页面没收到指针事件') }
+  const focus = (v) => app.mainEval(WMAIN + `w.webContents.send('window:${v ? 'focused' : 'blurred'}')`)
+  const set = {
+    front: async () => { await focus(true); await touch() }, back: async () => { await touch(); await focus(false) },
+    idle: async () => { await focus(true); await touch(); await sleep(61_000) }, run: async () => { await focus(false); await reportRun(app, 'start', 'a') },
+  }
+  const seen = { frames: 0, reads: 0 }
+  for (let r = 0; r < REPS; r++) for (const st of arg('states', 'front,back,idle,run').split(',')) {
+    await set[st](); await sleep(1500)
+    const before = await distrust(app), a = await readCounts(app), t = Date.now(), cpu = await P.cpu(app, 10), b = await readCounts(app), k = 10_000 / (Date.now() - t), after = await distrust(app)
+    const invalid = [...new Set([...before, ...after, ...(cpu.invalid ? ['途中有进程退出或换新'] : [])])], n = { frames: b.frames - a.frames, reads: b.reads - a.reads }
+    if (![n.frames, n.reads].every((x) => Number.isFinite(x) && x >= 0)) invalid.push('读数不是数')
+    const head = { scene, cfg, state: st, rep: r, load: +require('os').loadavg()[0].toFixed(0) }
+    if (invalid.length) log({ ...head, invalid })
+    else { seen.frames += n.frames; seen.reads += n.reads; log({ ...head, framesPer10s: +(n.frames * k).toFixed(1), readsPer10s: +(n.reads * k).toFixed(1), cpu }) }
+    if (st === 'run') await reportRun(app, 'end', 'a')
+  }
+  // 整轮里一次都没数到过产品自己的动作,那些 0 就分不清是「没做」还是「没数到」
+  const never = Object.keys(seen).filter((x) => !seen[x]); if (never.length) { log({ scene, cfg, invalid: [`整轮没有正向读数:${never.join()}。这一轮的 0 不能用`] }); process.exitCode = 1 }
+}
+/** 状态文件由这里写(启动时把助手目录指到了临时目录),不碰真助手;目标程序留空,结束后不会去抢焦点。 */
+async function mini(app, cfg) {
+  await P.enterSpace(app, 'tangu'); await sleep(3000); await countHooks(app)
+  const file = `${app.tmp}/cu/foreground.json`; let bad = 0, lease = null
+  const beat = setInterval(() => { if (lease) { const now = Date.now(); fs.writeFileSync(`${file}.tmp`, JSON.stringify({ v: 1, active: true, helperPid: process.pid, takeId: lease.charCodeAt(0), updatedAt: now, expiresAt: now + 2000, runId: `run-${lease}`, targetPid: null })); fs.renameSync(`${file}.tmp`, file) } }, 100)
+  // 只认自动弹出的那扇(window=mini & transient=1);建好时是藏着的,会话就绪后才显示
+  const card = () => app.mainEval(`return E.BrowserWindow.getAllWindows().map(w=>[w,new URL(w.webContents.getURL()||'about:blank').searchParams]).filter(([,q])=>q.get('window')==='mini'&&q.get('transient')==='1').map(([w,q])=>q.get('sessionId')+(w.isVisible()?' 可见':' 藏着')).join()`)
+  const reads = async (ms) => { const a = await app.mainEval('return globalThis.__fg'); await sleep(ms); return await app.mainEval('return globalThis.__fg') - a }
+  const wait = async (want) => { let v; for (let i = 0; i < 200; i++) { v = await card(); if (v === want) break; await sleep(50) } return v }
+  const ok = (name, pass, got) => { if (!pass) bad++; log({ scene, cfg, ok: pass, name, got }) }
+  try {
+    let n = await reads(2000); ok('没有对话在跑时不读', n === 0, n)
+    lease = 'a'; await sleep(300); await reportRun(app, 'start', 'a'); let v = await wait('probe-a 可见'); ok('A 开始操作,迷你窗显示出来', v === 'probe-a 可见', v)
+    await reportRun(app, 'start', 'b'); lease = null; fs.rmSync(file, { force: true }); await reportRun(app, 'end', 'a'); v = await wait(''); ok('A 结束,迷你窗销毁', v === '', v)
+    n = await reads(1000); ok('B 还在跑,继续读', n > 5, n)
+    lease = 'b'; v = await wait('probe-b 可见'); ok('接到 B,迷你窗显示出来', v === 'probe-b 可见', v)
+    await reportRun(app, 'end', 'b'); v = await wait(''); ok('B 结束,迷你窗销毁', v === '', v)
+    await sleep(300); n = await reads(2000); ok('都结束后不读', n === 0, n)
+  } finally { clearInterval(beat) }
+  if (bad) process.exitCode = 1
+}
+
 async function watch() {
   const pid = +arg('pid'), every = +arg('every', 60), app = { pid }
   for (let i = 0; i < +arg('times', 10); i++) {
@@ -215,10 +286,10 @@ let live
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { live?.child.kill('SIGKILL'); process.exit(130) })
 ;(async () => {
   if (scene === 'watch') { await watch(); process.exit(0) }
-  const run = { gpu, windows, hunt, idle, heap, trace, ab, main }[scene]; if (!run) { console.error('场景:gpu | windows | hunt | idle | heap | trace | ab | main | watch'); process.exit(2) }
+  const run = { gpu, windows, hunt, idle, heap, trace, ab, main, counts, mini }[scene]; if (!run) { console.error('场景:gpu | windows | hunt | idle | heap | trace | ab | main | counts | mini | watch'); process.exit(2) }
   for (const cfg of arg('cfg', 'default').split(',')) {
     const app = live = await start(cfg)
     try { log({ scene, cfg, info: app.info, ready: app.ready }); await run(app, cfg) } finally { await app.stop() }
   }
-  process.exit(0)
+  process.exit()
 })().catch((e) => { console.error(e); process.exit(1) })
