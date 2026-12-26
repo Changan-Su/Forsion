@@ -8,6 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PRODUCT } from '../product'
+import { setTanguDrafts } from '../amadeus/plugins/tanguSeam'
 
 const testConnection = vi.fn<(c: { backendUrl: string; token: string }) => Promise<{ ok: boolean; message: string; authRejected?: boolean }>>()
 vi.mock('../services/agentRunService', async (importOriginal) => ({
@@ -62,6 +63,109 @@ describe('appStore.boot:ready 广播缺口 + managed 重连', () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
     delete (globalThis as any).window
+  })
+
+  it('启动时正在写新消息，首次加载会话列表不会切到另一条会话', async () => {
+    const { broadcast } = arm({ snapshot: 'starting' })
+    const switchSession = vi.fn()
+    useApp.setState({ setActiveId: switchSession, refreshSessions: async () => [{ id: 'other' } as (typeof initial.sessions)[number]] })
+    setTanguDrafts({
+      read: () => ({ new: { text: 'Work', pastes: [] } }),
+      fill() {}, replace() {}, subscribe: () => () => {},
+    })
+    try {
+      await bootNow()
+      broadcast(ready)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(useApp.getState().connState).toBe('ok')
+      expect(switchSession).not.toHaveBeenCalled()
+    } finally { setTanguDrafts(null) }
+  })
+
+  it('启动时可以写草稿，收到 ready 后仍等连接探测，重启失败后停止等待', async () => {
+    const { broadcast } = arm({ snapshot: 'starting' })
+    await bootNow()
+    expect(useApp.getState().canDraftWhileStarting).toBe(true)
+    let finish!: (value: { ok: boolean; message: string }) => void
+    testConnection.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    broadcast(ready)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(useApp.getState()).toMatchObject({ connState: 'idle', canDraftWhileStarting: true })
+    finish({ ok: true, message: 'ok' })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(useApp.getState()).toMatchObject({ connState: 'ok', canDraftWhileStarting: false })
+    broadcast({ ...ready, state: 'starting' })
+    expect(useApp.getState().canDraftWhileStarting).toBe(true)
+    broadcast({ ...ready, state: 'crashed' })
+    expect(useApp.getState()).toMatchObject({ connState: 'err', canDraftWhileStarting: false })
+    expect(testConnection).toHaveBeenCalledTimes(1)
+  })
+
+  it('启动失败的广播优先于晚到的启动中快照', async () => {
+    const { broadcast } = arm({ snapshot: 'starting', getConfigDelayMs: 50 })
+    const boot = useApp.getState().boot()
+    broadcast({ ...ready, state: 'crashed' })
+    await vi.advanceTimersByTimeAsync(100)
+    await boot
+    expect(useApp.getState()).toMatchObject({ connState: 'err', canDraftWhileStarting: false })
+    expect(testConnection).not.toHaveBeenCalled()
+  })
+
+  it('先回放启动中，快照已就绪，直接探测一次', async () => {
+    const { broadcast } = arm({ snapshot: 'ready' })
+    const boot = useApp.getState().boot()
+    broadcast({ ...ready, state: 'starting' })
+    await vi.advanceTimersByTimeAsync(10)
+    await boot
+    expect(useApp.getState()).toMatchObject({ connState: 'ok', canDraftWhileStarting: false })
+    expect(testConnection).toHaveBeenCalledTimes(1)
+  })
+
+  it('启动期间重读配置失败时结束等待，保留连接失败提示', async () => {
+    const { broadcast } = arm({ snapshot: 'starting' })
+    await bootNow()
+    vi.spyOn(window.tangu!, 'getConfig').mockRejectedValueOnce(new Error('unavailable'))
+    broadcast(ready)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(useApp.getState()).toMatchObject({ connState: 'err', canDraftWhileStarting: false, connMessage: 'agentrun.connectFailed' })
+    expect(testConnection).not.toHaveBeenCalled()
+  })
+
+  it('开关关闭时快照和广播都不解锁草稿，连接照常进行', async () => {
+    const { broadcast } = arm({ snapshot: 'starting' })
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'forsion_composer_while_starting' ? '0' : null })
+    await bootNow()
+    expect(useApp.getState().canDraftWhileStarting).toBe(false)
+    broadcast({ ...ready, state: 'starting' })
+    expect(useApp.getState().canDraftWhileStarting).toBe(false)
+    broadcast(ready)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(useApp.getState().connState).toBe('ok')
+    expect(testConnection).toHaveBeenCalledTimes(1)
+  })
+
+  it('开关读不到时保持锁定，不写回默认值', async () => {
+    arm({ snapshot: 'starting' })
+    const setItem = vi.fn()
+    const key = 'forsion_composer_while_starting'
+    vi.stubGlobal('localStorage', {
+      getItem: (name: string) => { if (name === key) throw new Error('unavailable'); return null },
+      setItem,
+    })
+    await bootNow()
+    expect(useApp.getState().canDraftWhileStarting).toBe(false)
+    expect(setItem).not.toHaveBeenCalledWith(key, expect.anything())
+  })
+
+  it('凭据被拒后，重启信号不能单独解锁输入框', async () => {
+    testConnection.mockResolvedValueOnce({ ok: false, message: 'denied', authRejected: true })
+    const { broadcast } = arm({ snapshot: 'starting' })
+    await bootNow()
+    broadcast(ready)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(useApp.getState()).toMatchObject({ connState: 'err', canDraftWhileStarting: false })
+    broadcast({ ...ready, state: 'starting' })
+    expect(useApp.getState().canDraftWhileStarting).toBe(false)
   })
 
   it('① ready 广播落在 getConfig 的 await 期间 → 仍到 ok(监听器在 await 之前就注册)', async () => {

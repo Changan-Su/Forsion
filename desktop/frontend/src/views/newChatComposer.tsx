@@ -159,7 +159,8 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
         liveOwner={!!liveSpaceId && activeSpaceId === liveSpaceId}
         prepareLiveSession={onStartCall}
         autoFocus={false}
-        disabled={s.connState !== 'ok'}
+        disabled={false}
+        targetReady={s.connState === 'ok'}
         disabledPlaceholder={targetPlaceholder}
         running={false}
         execConfig={config}

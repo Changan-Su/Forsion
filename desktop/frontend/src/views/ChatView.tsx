@@ -1515,7 +1515,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
           draftScope={studioChat && studioRoot ? 'studio:'+studioRoot : undefined}
           liveOwner={followActive && leaf.loc === 'main'}
           liveSessionKey={activeId}
-          disabled={!!params.readOnly || !composerTargetReady || (studioChat && !studioRoot) || agentEngineHere !== 'ready'}
+          disabled={!!params.readOnly || (studioChat && !studioRoot) || agentEngineHere !== 'ready'}
+          targetReady={composerTargetReady}
           disabledPlaceholder={studioChat && !studioRoot ? t('studio.chooseProject') : agentEnginePlaceholder(agentEngine, agentEngineHere, t) || targetPlaceholder}
           running={running}
           execConfig={teamCfg ? { ...mvCfg, approvalMode: teamCfg.approvalMode || mvCfg.approvalMode } : mvCfg}
@@ -1600,8 +1601,10 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
             : (patch) => s.setExecConfig(patch, activeId)}
           onSend={async (text, attachments, workspaceFiles, skillIds, mentions, opts) => {
             if (studioChat) {
+              // 等待启动时可能切了项目，不能把排队的消息交给后来打开的会话。
+              if (!composerTargetReady && (useCodeStudio.getState().activeProject !== studioRoot || useApp.getState().activeId !== activeId)) return false
               const target = useCodeStudio.getState().prepareRun()
-              if (!target) return false
+              if (!target || (!composerTargetReady && target.sessionId !== activeId)) return false
               return useApp.getState().send(text, attachments, workspaceFiles, skillIds, mentions, target.sessionId, false, true, opts)
             }
             return s.send(text, attachments, workspaceFiles, skillIds, mentions, activeId, false, !activityReply, opts)

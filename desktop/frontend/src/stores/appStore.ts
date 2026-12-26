@@ -41,6 +41,7 @@ import type { TanguSliceDeps, TanguState, createTanguSlice } from '@tangu/ui/tan
 import { resetAccountQuotaScope } from '../services/accountQuota'
 import { onAccountWillChange } from '../services/accountTransition'
 import { provideInternalStore } from '../amadeus/plugins/internalsStores'
+import { readTanguDrafts } from '../amadeus/plugins/tanguSeam'
 
 registerMessages({
   'app.restartDeferred': { zh: '设置已保存，当前任务结束后生效。', en: 'Saved. The change takes effect when the current tasks finish.' },
@@ -153,6 +154,13 @@ let connectedOnce = false
 
 type ConnState = 'idle' | 'ok' | 'err'
 
+function startupDraftsEnabled(): boolean {
+  try {
+    const value = localStorage.getItem('forsion_composer_while_starting')
+    return value === null || value === '1'
+  } catch { return false }
+}
+
 export type { DeskItem } from './deskPlan'
 
 /** 开浮窗时随 params 递「用户正在看的那条会话」—— 浮窗自带一套 store,它首次 connect 的兜底是**列表第一条**,
@@ -171,6 +179,8 @@ export interface HostState {
   desktopConfig: StoredDesktopConfig | null
   cfgLoaded: boolean
   connState: ConnState
+  /** 仅允许本机启动到连接探测结束这段时间先写草稿。切换账号或运行位置也会进入 idle。 */
+  canDraftWhileStarting: boolean
   connMessage: string
   desktopMode: 'managed' | 'external' | null
   homeDir: string | undefined
@@ -398,6 +408,7 @@ export const useApp = create<AppState>((set, get) => ({
   desktopConfig: null,
   cfgLoaded: false,
   connState: 'idle',
+  canDraftWhileStarting: false,
   connMessage: '',
   desktopMode: null,
   homeDir: undefined,
@@ -461,7 +472,8 @@ export const useApp = create<AppState>((set, get) => ({
     const onUnit = focusRef().kind === 'unit'
     const r = await testConnection(target)
     if (!latest()) return // 已有更新的 connect 在飞/已完成:这条的结果(尤其老 token 的 401)一律作废
-    set({ connState: r.ok ? 'ok' : 'err', connMessage: r.message })
+    const startedLocally = get().canDraftWhileStarting && target.via === 'local' && get().desktopConfig?.mode === 'managed'
+    set({ connState: r.ok ? 'ok' : 'err', connMessage: r.message, canDraftWhileStarting: false })
     lastConnectAuthRejected = !!r.authRejected
     if (!r.ok) {
       // 那台电脑已从账号移除(404 UNIT_NOT_FOUND):id 不会再回来,留在这个焦点上只剩一屏报错 → 切回本端
@@ -499,7 +511,8 @@ export const useApp = create<AppState>((set, get) => ({
       // ⚠️ activeId 为 null 往往是**故意**的空白新对话(用户点了「新对话」/ 按 Space 分账给这个 Space 的
       //    起手,见 bootstrapEngine 的 planSpaceSwitch 订阅)。兜底选第一条只在本窗口首次连上时做 ——
       //    否则后端重启 / 登录变化 / 手动重连触发的 connect 会把这份空白顶成别的会话。
-      if (cur || !connectedOnce) get().setActiveId(cur && act.some((s) => s.id === cur) ? cur : (act[0]?.id ?? null))
+      const draft = startedLocally && !cur && !connectedOnce ? readTanguDrafts()?.read().new : undefined
+      if (cur || (!connectedOnce && !draft?.text && !draft?.pastes.length)) get().setActiveId(cur && act.some((s) => s.id === cur) ? cur : (act[0]?.id ?? null))
       connectedOnce = true
     } catch (e: any) {
       get().toast(t('app.sessionListLoadFail', { e: e?.message || e }), true)
@@ -562,6 +575,10 @@ export const useApp = create<AppState>((set, get) => ({
         // 引擎重启会先广播 starting 把 connState 压回 idle,所以真正的换 token 重启仍会连。
         if (get().connState === 'ok' && lastOkConnectKey === connectKey(eff)) return
         void get().connect(eff)
+      }).catch(() => {
+        if (generation === authGeneration && get().canDraftWhileStarting) {
+          set({ canDraftWhileStarting: false, connState: 'err', connMessage: t('agentrun.connectFailed') })
+        }
       })
     }
     const armRetry = (n: number): void => {
@@ -583,16 +600,18 @@ export const useApp = create<AppState>((set, get) => ({
     window.tangu?.onConfigChanged?.(() => reloadDesktopConfig('desktop'))
     // 改设置要重启引擎、但有任务在跑:设置已存,等任务结束再重启(中断任务续跑方案 B 6.6)
     window.tangu?.onBackendRestartDeferred?.(() => get().toast(get().tr('app.restartDeferred')))
+    let observedStatus: NonNullable<StoredDesktopConfig['backendState']>['state'] | undefined
     window.tangu?.onBackendStatus?.((st) => {
+      observedStatus = st.state
       if (st.state === 'ready') {
         lastConnectAuthRejected = false // 重启后是新 token,重新给机会
         connectFromStatus()
         armRetry(0)
       } else if (st.state === 'starting') {
-        set({ connState: 'idle', connMessage: t('app.managedBackendStarting') })
+        set({ connState: 'idle', connMessage: t('app.managedBackendStarting'), canDraftWhileStarting: !lastConnectAuthRejected && startupDraftsEnabled() })
       } else if (st.state === 'crashed') {
-        set({ connState: 'err', connMessage: st.lastError || t('app.managedBackendExited') })
-      }
+        set({ connState: 'err', connMessage: st.lastError || t('app.managedBackendExited'), canDraftWhileStarting: false })
+      } else if (get().canDraftWhileStarting) set({ canDraftWhileStarting: false })
     })
     lastConnectAuthRejected = false
     const stored = await window.tangu?.getConfig()
@@ -620,10 +639,13 @@ export const useApp = create<AppState>((set, get) => ({
     // 上次选的那台由 runLocationStore 的对账在它 ready 时再切过去。
     void refreshDesktopRelay().then((changed) => { if (changed) restoreSessionBindings() })
     if (stored?.mode === 'managed') {
-      if (stored.backendState?.state === 'ready') void get().connect(merged)
+      // 注册时可能先回放 starting 再读到 ready。崩溃后不让迟到的快照恢复输入。
+      if (stored.backendState?.state === 'ready' && observedStatus !== 'crashed') void get().connect(merged)
       // 已经判了起不来(重载窗口 / 之后新开的窗口):不会再有广播来纠正,写成「启动中」就永远停在那里
-      else if (stored.backendState?.state === 'crashed') set({ connState: 'err', connMessage: stored.backendState.lastError || t('app.managedBackendExited') })
-      else if (get().connState !== 'ok') set({ connState: 'idle', connMessage: t('app.managedBackendStarting') })
+      else if (stored.backendState?.state === 'crashed' && observedStatus !== 'ready') set({ connState: 'err', connMessage: stored.backendState.lastError || t('app.managedBackendExited'), canDraftWhileStarting: false })
+      else if ((!observedStatus || observedStatus === 'stopped') && get().connState === 'idle') {
+        set({ connMessage: t('app.managedBackendStarting'), canDraftWhileStarting: stored.backendState?.state === 'starting' && !lastConnectAuthRejected && startupDraftsEnabled() })
+      }
       armRetry(0)
     } else if (merged.token) {
       void get().connect(merged)
@@ -694,7 +716,7 @@ export const useApp = create<AppState>((set, get) => ({
       if (!managed) useChildChat.setState({ selected: {}, sessions: {} })
       set((s) => ({
         authInfo: null, authAsked: !window.tangu?.authStatus, ...(resetFeedback ? { feedbackDraft: '', feedbackOpen: false } : {}), modelsResp: null, modelsFailed: false, skillsList: null, agentDefs: [], agentAvatars: {}, cloudProjects: [],
-        connState: 'idle', connMessage: '', cfg: { ...s.cfg, token: '' }, historyLoading: {},
+        connState: 'idle', canDraftWhileStarting: false, connMessage: '', cfg: { ...s.cfg, token: '' }, historyLoading: {},
         ...(!managed ? {
           sessions: [], archivedSessions: [], activeId: null, messagesBySession: {}, configBySession: {},
           historyLoading: {}, deskBySession: {}, unread: new Set<string>(),
@@ -1047,6 +1069,7 @@ async function refocusEngine(next: TargetRef, prev: TargetRef): Promise<void> {
     specialEnabled: { historian: false, muse: false },
     newChatModel: null, newChatWs: null,
     connState: 'idle',
+    canDraftWhileStarting: false,
     connMessage: next.kind === 'unit' ? translate('engine.target.connecting', { name: focusName() || '' }) : '',
   })
   pruneSessionRecoveries()

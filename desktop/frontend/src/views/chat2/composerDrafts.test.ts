@@ -1,10 +1,14 @@
 // @vitest-environment happy-dom
 import React, { act } from 'react'
 import { Composer2 } from './Composer2'
+import { NewChatComposer } from '../newChatComposer'
 import '../../tangu/store/standalone'
 import { useApp } from '../../stores/appStore'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useComposerReady } from '../../components/TargetHealthNotice'
+import { bindSession, forgetSession, resetFocusForTests, useEngineFocus } from '../../services/engine/targets'
+import { noteHealth, resetHealth } from '../../services/engine/health'
 import { appendCanvasReferences, appendCreationPick, NEW_CHAT_DRAFT, sessionCreatedFor, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 
 // 用户报的:在一个会话里打了没发的字,切到别的会话被带了过去。草稿按会话存,输入框只是它的视图。
@@ -20,13 +24,14 @@ const show = (sessionId: string | null) => act(async () => { root.render(React.c
 const shown = (): string => host.querySelector('textarea')!.value
 
 beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline') }))
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
   useComposerDrafts.setState({}, true)
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
 })
-afterEach(async () => { await act(async () => { root.unmount() }); host.remove() })
+afterEach(async () => { await act(async () => { root.unmount() }); host.remove(); vi.unstubAllGlobals() })
 
 it('普通消息等待确认时重复点击和回车只提交一次，失败可重试，成功后可再发相同内容', async () => {
   const sent: string[] = []
@@ -59,6 +64,221 @@ it('普通消息等待确认时重复点击和回车只提交一次，失败可�
   await act(async () => { button().click() })
   await act(async () => { finish(true) })
   expect(sent).toEqual(['hello', 'hello', 'hello'])
+})
+
+describe('本机引擎启动时的输入', () => {
+  const original = useApp.getState()
+  const remote = { kind: 'unit', unitId: '7f0e8a52-0000-4000-8000-00000000000b' } as const
+  const sent = vi.fn(async (_session: string | null, _text: string) => true)
+  const toast = vi.fn()
+  function Chat({ id, locked }: { id: string | null; locked: boolean }) {
+    return React.createElement(Composer2, {
+      sessionId: id, disabled: locked, targetReady: useComposerReady(id),
+      running: false, execConfig: { execMode: 'host', approvalMode: 'auto-edit' },
+      onExecConfigChange() {}, onStop() {},
+      onSend: text => sent(id, text),
+    })
+  }
+  const renderChat = (id: string | null, locked = false) => act(async () => {
+    root.render(React.createElement(Chat, { id, locked }))
+  })
+  const field = () => host.querySelector('textarea')!
+  const button = () => host.querySelector<HTMLButtonElement>('.t2c-send')!
+  const enter = () => field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  const type = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), text)
+    field().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const connect = () => act(async () => { useApp.setState({ canDraftWhileStarting: false, connState: 'ok' }) })
+  beforeEach(() => {
+    sent.mockClear()
+    toast.mockClear()
+    useApp.setState({ desktopMode: 'managed', cfgLoaded: true, canDraftWhileStarting: true, connState: 'idle', toast, tr: key => key })
+  })
+  afterEach(async () => {
+    await act(async () => {
+      root.render(null)
+      useApp.setState(original, true)
+      forgetSession('A')
+      resetFocusForTests()
+      resetHealth()
+    })
+  })
+
+  it('启动时能打字，按回车和点击只排一次，连接后发送按下时的内容，保留后来写的字', async () => {
+    await renderChat('A')
+    expect(field().disabled).toBe(false)
+    await type('first')
+    expect(useComposerDrafts.getState().A.text).toBe('first')
+    expect(button().disabled).toBe(false)
+    await act(async () => { enter(); button().click(); enter() })
+    expect(button().getAttribute('aria-busy')).toBe('true')
+    expect(sent).not.toHaveBeenCalled()
+    await type('first next')
+    await connect()
+    await connect()
+    expect(sent.mock.calls).toEqual([['A', 'first']])
+    expect(shown()).toBe(' next')
+  })
+
+  it.each(['A', null])('切走再连上仍只发给原会话 %s，不清当前会话的草稿', async id => {
+    setDraftField(id ?? NEW_CHAT_DRAFT, 'text', 'first')
+    await renderChat(id)
+    await act(async () => { button().click() })
+    expect(sent).not.toHaveBeenCalled()
+    await renderChat('B')
+    await type('second')
+    await connect()
+    expect(sent.mock.calls).toEqual([[id, 'first']])
+    expect(shown()).toBe('second')
+    expect(useComposerDrafts.getState()[id ?? NEW_CHAT_DRAFT]).toBeUndefined()
+  })
+
+  it('主页排队后切到聊天页，两个入口仍只发一条新消息', async () => {
+    await act(async () => {
+      root.render(React.createElement(NewChatComposer, {
+        onDispatch: text => sent(null, text), onInputModeChange() {},
+      }))
+    })
+    expect(field().disabled).toBe(false)
+    await type('from home')
+    await act(async () => { enter() })
+    await renderChat(null)
+    expect(shown()).toBe('from home')
+    await act(async () => { enter() })
+    expect(sent).not.toHaveBeenCalled()
+    await connect()
+    expect(sent.mock.calls).toEqual([[null, 'from home']])
+  })
+
+  it('两个会话可以各等一条，某一条被拒不影响另一条', async () => {
+    sent.mockImplementationOnce(async () => false)
+    for (const id of ['A', 'B']) {
+      await renderChat(id)
+      await type(id)
+      await act(async () => { enter(); enter() })
+    }
+    expect(sent).not.toHaveBeenCalled()
+    await connect()
+    expect(sent.mock.calls).toEqual([['A', 'A'], ['B', 'B']])
+    expect(shown()).toBe('')
+    await renderChat('A')
+    expect(shown()).toBe('A')
+  })
+
+  it('等待时追加的长粘贴和引用留给下一条', async () => {
+    await renderChat('A')
+    await type('first')
+    await act(async () => { enter() })
+    await act(async () => {
+      setDraftField('A', 'pastes', ['next'])
+      setDraftField('A', 'refChips', [{ kind: 'note', name: 'Notes', token: '[[Notes]]' }])
+    })
+    await connect()
+    expect(sent.mock.calls).toEqual([['A', 'first']])
+    expect(useComposerDrafts.getState().A?.pastes).toEqual(['next'])
+    expect(useComposerDrafts.getState().A?.refChips.map(chip => chip.name)).toEqual(['Notes'])
+  })
+
+  it('新会话没建成，草稿也不会移进等待期间打开的会话', async () => {
+    sent.mockResolvedValueOnce(false)
+    await renderChat(null)
+    await type('first')
+    await act(async () => { button().click() })
+    await renderChat('B')
+    await connect()
+    expect(sent.mock.calls).toEqual([[null, 'first']])
+    expect(shown()).toBe('')
+    expect(useComposerDrafts.getState()[NEW_CHAT_DRAFT]?.text).toBe('first')
+  })
+
+  it('关掉输入框再打开也共用一次发送，等待回执时继续防重', async () => {
+    let finish!: (accepted: boolean) => void
+    sent.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    setDraftField('A', 'text', 'pending')
+    await renderChat('A')
+    await act(async () => { button().click() })
+    await act(async () => root.render(null))
+    await renderChat('A')
+    await act(async () => { enter() })
+    await connect()
+    await act(async () => { enter() })
+    expect(sent).toHaveBeenCalledTimes(1)
+    await act(async () => { finish(false) })
+    expect(shown()).toBe('pending')
+    expect(button().disabled).toBe(false)
+  })
+
+  it('启动失败后保留原草稿并提示，后续重连不补发，手动发送仍可用', async () => {
+    await renderChat(null)
+    await type('keep')
+    await act(async () => { button().click() })
+    await act(async () => { useApp.setState({ canDraftWhileStarting: false, connState: 'err' }) })
+    expect(shown()).toBe('keep')
+    expect(field().disabled).toBe(true)
+    expect(toast).toHaveBeenCalledWith('engine.home.failed', true)
+    await connect()
+    expect(sent).not.toHaveBeenCalled()
+    await act(async () => { button().click() })
+    expect(sent.mock.calls).toEqual([[null, 'keep']])
+  })
+
+  it('排队后重写了输入框，启动失败仍保留待发原文和新输入', async () => {
+    await renderChat('A')
+    await type('first')
+    await act(async () => { enter() })
+    await type('second')
+    await renderChat('B')
+    await type('other')
+    await act(async () => { useApp.setState({ canDraftWhileStarting: false, connState: 'err' }) })
+    expect(shown()).toBe('other')
+    await renderChat('A')
+    expect(shown()).toBe('first\n\nsecond')
+    await connect()
+    expect(sent).not.toHaveBeenCalled()
+  })
+
+  it('切换到另一台设备后即使连接成功也不发送本机草稿', async () => {
+    await renderChat(null)
+    await type('local')
+    await act(async () => { enter() })
+    await act(async () => { useEngineFocus.setState({ ref: remote }) })
+    await connect()
+    expect(sent).not.toHaveBeenCalled()
+    expect(shown()).toBe('local')
+    expect(button().getAttribute('aria-busy')).toBeNull()
+  })
+
+  it('等待时会话改绑到另一台设备，保留原文且不补发', async () => {
+    await renderChat('A')
+    await type('local')
+    await act(async () => { enter() })
+    await act(async () => { bindSession('A', remote) })
+    await connect()
+    expect(sent).not.toHaveBeenCalled()
+    expect(shown()).toBe('local')
+  })
+
+  it.each(['gone', 'engine-auth'] as const)('设备状态为 %s 时仍锁住输入和发送', async state => {
+    bindSession('A', remote)
+    noteHealth(`unit:${remote.unitId}`, state === 'gone' ? { state } : { state, since: 1 })
+    setDraftField('A', 'text', 'locked')
+    await renderChat('A')
+    expect(field().disabled).toBe(true)
+    expect(button().disabled).toBe(true)
+  })
+
+  it('只读、外部引擎和非启动的空闲状态都不放行', async () => {
+    await renderChat('A', true)
+    expect(field().disabled).toBe(true)
+    await act(async () => { useApp.setState({ desktopMode: 'external' }) })
+    await renderChat(null)
+    expect(field().disabled).toBe(true)
+    await act(async () => { useApp.setState({ desktopMode: 'managed', canDraftWhileStarting: false }) })
+    expect(field().disabled).toBe(true)
+    await connect()
+    expect(field().disabled).toBe(false)
+  })
 })
 
 describe('草稿按会话存', () => {
