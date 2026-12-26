@@ -4,6 +4,7 @@ const fs = require('node:fs'),
   os = require('node:os'),
   { join } = require('path'),
   crypto = require('crypto'),
+  http = require('node:http'),
   assert = require('assert')
 const desk = join(process.cwd(), 'desktop'),
   sample = process.argv[2]
@@ -41,6 +42,78 @@ let app, win
 async function shot(name) {
   await sleep(550)
   await captureWindow(app, join(place, name + '.png'))
+}
+// Web works render without a click, take the height of their content, and stay
+// inert: no script, no request, nothing outside the frame.
+async function webWorks(store, author, art, press) {
+  let hits = 0
+  const server = http.createServer((_, res) => {
+    hits++
+    res.end()
+  })
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  const remote = 'http://127.0.0.1:' + server.address().port + '/x'
+  const post = (html, source) => store.tool(author, { action: 'post', source, attachments: [{ html }] })
+  const short = await post(
+    '<div style="padding:12px;background:#f4f0e8;font-family:serif"><p style="margin:0">Morning tea</p><p>still warm</p></div>',
+    'A three-line poem.',
+  )
+  await store.tool(author, { action: 'reply', source: 'Reply under the poem.', target: short.id })
+  const hostile = await post(
+    `<style>@import "${remote}.css";body{background:url(${remote}.png)}</style><script>parent.__luoshuPwned=1</script>` +
+      `<img src="${remote}.jpg" onerror="parent.__luoshuPwned=1"><div style="position:fixed;inset:0;background:url(${remote}.gif)"></div>` +
+      '<p style="height:900px;margin:0">Tall page</p>',
+    'A tall page.',
+  )
+  const full = await post('<div style="min-height:100vh;background:#dde">Full screen</div>', 'A full screen page.')
+  const blank = await post('<script>document.write(1)</script><svg width="9" height="9"></svg>', 'Only a script.')
+  const frame = (scope, id) => `${scope} .ls-web[data-post="${id}"][data-ready="done"] iframe`
+  const height = (selector) => win.locator(selector).evaluate((n) => n.offsetHeight)
+  await press('刷新')
+  const tiles = '.luoshu:not([inert]) .ls-wall'
+  for (const { id } of [art, short, hostile, full]) {
+    const tile = win.locator(`article[data-post="${id}"]`)
+    await tile.scrollIntoViewIfNeeded({ timeout: 8000 })
+    await win.waitForSelector(frame(tiles, id), { timeout: 8000 })
+    assert((await height(frame(tiles, id))) <= 260, 'tile preview is clipped')
+  }
+  await shot('web-tiles')
+  const open = async (id) => {
+    await win.locator(`article[data-post="${id}"] .ls-web`).click({ force: true })
+    await win.waitForSelector(frame('.ls-reading', id), { timeout: 8000 })
+    await sleep(500)
+    return height(frame('.ls-reading', id))
+  }
+  const fitted = await open(short.id)
+  assert(fitted > 40 && fitted < 140, 'short page takes its own height, got ' + fitted)
+  const placed = await win.evaluate(() => {
+    const reply = document.querySelector('.ls-reading .ls-reply').getBoundingClientRect()
+    const area = document.querySelector('.ls-reading').getBoundingClientRect()
+    return [reply.bottom, area.bottom]
+  })
+  assert(placed[0] <= placed[1], 'the reply is in view without scrolling')
+  await shot('web-short')
+  await press('返回')
+  assert.equal(await open(hostile.id), 520)
+  assert.equal(
+    await win.locator(frame('.ls-reading', hostile.id)).evaluate((n) => {
+      n.contentWindow.scrollTo(0, 200)
+      return n.contentWindow.scrollY
+    }),
+    200,
+  )
+  assert.equal(await win.locator(frame('.ls-reading', hostile.id)).getAttribute('sandbox'), 'allow-same-origin')
+  await shot('web-tall')
+  await press('返回')
+  assert.equal(await open(full.id), 360)
+  await press('返回')
+  await win.locator(`article[data-post="${blank.id}"] .ls-open`).click()
+  await win.locator('.ls-reading').getByText('这个网页没有可以静态显示的内容').waitFor({ timeout: 8000 })
+  await press('返回')
+  assert.equal(await win.evaluate(() => window.__luoshuPwned), undefined)
+  assert.equal(hits, 0, 'no request leaves the preview')
+  server.close()
+  console.log('web works ok', { fitted })
 }
 async function main() {
   const { createStore } = await import(
@@ -181,7 +254,7 @@ async function main() {
   await win.locator('article[data-post="' + original.id + '"] .ls-open').click()
   await win.waitForSelector('.ls-thread')
   await press('返回')
-  await win.waitForSelector('article[data-post="' + art.id + '"] .ls-kind', { timeout: 4000 })
+  await webWorks(store, testing, art, press)
   await store.tool(testing, { action: 'reply', source: '像从前的山水画。', target: original.id })
   const other = await store.tool(testing, {
     action: 'post',
