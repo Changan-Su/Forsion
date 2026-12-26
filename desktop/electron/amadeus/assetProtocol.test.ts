@@ -181,7 +181,8 @@ describe('asset protocol: which file a note image resolves to', () => {
 
   it('streams a range from the checked handle and closes it when no body is served', async () => {
     const open = fs.open.bind(fs)
-    const streams = vi.fn(), closes = vi.fn()
+    const streams = vi.fn()
+    const handles: fs.FileHandle[] = []
     vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
       const file = await open(...args)
       const stream = file.createReadStream.bind(file)
@@ -189,7 +190,7 @@ describe('asset protocol: which file a note image resolves to', () => {
         streams()
         return stream(options)
       })
-      file.on('close', closes)
+      handles.push(file)
       return file
     })
     const image = (range: string) => env.handler!(new Request(toAssetUrl('x.png'), { headers: { range } }))
@@ -200,7 +201,7 @@ describe('asset protocol: which file a note image resolves to', () => {
     expect((await image('bytes=8-')).status).toBe(416)
     await fs.writeFile(path.join(root, 'attachments', 'x.png'), '')
     expect(await (await image('')).text()).toBe('')
-    await vi.waitFor(() => expect(closes).toHaveBeenCalledTimes(3))
+    await vi.waitFor(() => expect(handles.map(file => file.fd)).toEqual([-1, -1, -1]))
   })
 
   it('⚠️存盘 → 重开取到的还是同一个文件:从别的文件夹贴进来的图(显示地址指着库根的 attachments/x.png)', async () => {
