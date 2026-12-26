@@ -103,13 +103,14 @@ export function QuotaChips({ error, messageId, sessionId, modelId }: { error?: s
   const [fallbackSet, setFallbackSet] = useState<boolean | null>(null)
   const quota = !!error && isQuotaText(error)
   const ask = error ? ASK_RE.exec(error)?.[1] : undefined
+  const canSaveFallback = quota && !!window.tangu?.setConfig && !window.tangu.modelConfigOnly
   useEffect(() => {
-    if (!quota || ask || !window.tangu?.getConfig) return
+    if (!canSaveFallback || ask || !window.tangu?.getConfig) return
     let alive = true
     void window.tangu.getConfig().then((c) => { if (alive) setFallbackSet(!!c.quotaFallbackModelId) }).catch(() => {})
     return () => { alive = false }
-  }, [quota, ask])
-  if (!quota || hidden || !sessionId || !window.tangu?.setConfig) return null
+  }, [canSaveFallback, ask])
+  if (!canSaveFallback || hidden || !sessionId) return null
   const sid = sessionId
   // 这一轮已有产出(正文 / 工具调用)→ 换模型接着写,不删已生成的;什么都没出来才整轮重发(两者此时等价)
   const retry = (quotaFallback?: boolean) => {
