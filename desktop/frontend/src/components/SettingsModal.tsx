@@ -3473,8 +3473,8 @@ export const SettingsModal: React.FC<{
                           <FileDown size={12} /> {t('settings.developer.activityExport')}
                         </button>
                       </div>
-                      <SettingsRow fit="inline" label={t('settings.developer.activityEnable')} description={t('settings.developer.activityHint')}
-                        control={<SettingsSwitch checked={stored?.activityLogEnabled !== false} label={t('settings.developer.activityEnable')} onChange={(on) => void window.tangu!.setConfig({ activityLogEnabled: on }).then(setStored)} />} />
+                      {!window.tangu?.modelConfigOnly && <SettingsRow fit="inline" label={t('settings.developer.activityEnable')} description={t('settings.developer.activityHint')}
+                        control={<SettingsSwitch checked={stored?.activityLogEnabled !== false} label={t('settings.developer.activityEnable')} onChange={(on) => void window.tangu!.setConfig({ activityLogEnabled: on }).then(setStored)} />} />}
                     </div>
                     <div className="field">
                       <SettingsRow fit="inline" label={t('settings.developer.activityViewCmd')} description={t('settings.developer.activityViewCmdHint')} control={<SettingsSwitch checked={activityViewCmd} label={t('settings.developer.activityViewCmd')} onChange={(on) => {
@@ -3492,7 +3492,7 @@ export const SettingsModal: React.FC<{
                             setAchievementsEntry(on)
                       }} />} />
                     </div>
-                    <div className="field">
+                    {!window.tangu?.modelConfigOnly && <div className="field">
                       <SettingsRow fit="inline" label={t('settings.developer.activeWindow')} description={t('settings.developer.activeWindowHint')} control={<SettingsSwitch checked={!!stored?.activeWindowEnabled} label={t('settings.developer.activeWindow')} onChange={(on) => {
                             // 真源在主进程配置(默认拒的实现点就在那儿);⌘K 入口同步增删,免 reload。
                             // 主窗那份由**主进程**在 config:set 落盘后推(见 main.ts):这里 .then 里通知的话,
@@ -3500,7 +3500,7 @@ export const SettingsModal: React.FC<{
                             void window.tangu!.setConfig({ activeWindowEnabled: on }).then(setStored)
                             setActiveWindowCommand(on)
                       }} />} />
-                    </div>
+                    </div>}
                     <div className="field">
                       <button
                         className="btn ghost sm"
@@ -3523,7 +3523,7 @@ export const SettingsModal: React.FC<{
                           setAchievementsEntry(false) // 别的窗口由 storage 事件收起
                           // 前台窗口采样必须跟着关:它是主进程配置,唯一能关掉它的 UI 就是这个 tab,
                           // 留着开 = 用户看不见的地方一直在采样,默认拒的信任故事当场破。
-                          void window.tangu?.setConfig?.({ activeWindowEnabled: false }).then(setStored)
+                          if (!window.tangu?.modelConfigOnly) void window.tangu?.setConfig?.({ activeWindowEnabled: false }).then(setStored)
                           setActiveWindowCommand(false)
                           disableDecisionGate() // 同理:开关在这一页,藏起来还开着就一直把原话发云端
                           requestDevCommandsSync() // 两个 localStorage 开关已同步清掉;config 那条由主进程自己推
