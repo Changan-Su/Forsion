@@ -147,17 +147,28 @@ const HIDDEN_SOURCE = '.wikilink-src-hidden, .math-src-hidden, .amx-obs-hidden'
 export function previewLineStartKeyDown(view: EditorView, event: KeyboardEvent): boolean {
   if (event.ctrlKey || event.altKey || view.composing || event.isComposing || !view.editable) return false
   if (!(event.key === 'Home' && !event.metaKey) && !(event.key === 'ArrowLeft' && event.metaKey && IS_MAC)) return false
-  const { $anchor, $head } = view.state.selection
+  const selection = (view.root as Document).getSelection?.()
+  if (!selection || typeof selection.modify !== 'function') return false
+  // 读 DOM 不读 state:连按方向键时 PM 的选区晚一步才跟上,拿旧位置会算到别的行。
+  const posOf = (node: Node | null, offset: number): number | null => {
+    if (!node || !view.dom.contains(node)) return null
+    try { return view.posAtDOM(node, offset) } catch { return null }
+  }
+  const anchor = posOf(selection.anchorNode, selection.anchorOffset)
+  const head = posOf(selection.focusNode, selection.focusOffset)
+  if (anchor === null || head === null) return false
+  const $head = view.state.doc.resolve(head)
   if (!$head.parent.isTextblock || !$head.depth) return false
+  // 跨段的选区不加 Shift 时,浏览器会收到靠前的一端,不在这一段里
+  if (!event.shiftKey && (anchor < $head.start() || anchor > $head.end())) return false
   const block = view.nodeDOM($head.before())
   if (!(block instanceof HTMLElement) || !block.querySelector(HIDDEN_SOURCE) || getComputedStyle(block).direction === 'rtl') return false
-  const selection = (view.root as Document).getSelection?.()
-  if (!selection?.focusNode || !view.dom.contains(selection.focusNode)) return false
+  const from = event.shiftKey ? head : Math.min(anchor, head)
   selection.modify(event.shiftKey ? 'extend' : 'move', 'backward', 'lineboundary')
-  let pos = view.posAtDOM(selection.focusNode, selection.focusOffset)
-  if (pos < $head.start() || pos > $head.pos) pos = $head.start()
+  let pos = posOf(selection.focusNode, selection.focusOffset)
+  if (pos === null || pos < $head.start() || pos > from) pos = $head.start()
   // 整行只有双链:可见的行首前面没有字,浏览器停在上一行的换行符前,跨过去才是这一行
-  if (pos < $head.pos && view.state.doc.resolve(pos).nodeAfter?.type.name === 'hardbreak') pos++
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, event.shiftKey ? $anchor.pos : pos, pos)).scrollIntoView())
+  if (pos < from && view.state.doc.resolve(pos).nodeAfter?.type.name === 'hardbreak') pos++
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, event.shiftKey ? anchor : pos, pos)).scrollIntoView())
   return true
 }

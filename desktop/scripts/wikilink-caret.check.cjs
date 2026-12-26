@@ -143,6 +143,22 @@ async function main() {
         const r = await lineKeys(['Meta+ArrowLeft', 'Meta+ArrowRight'])
         check(`${tag} ⌘← 后按 ⌘→ 回到行尾`, r.head === r.end && r.anchor === r.end, JSON.stringify(r))
       }
+      if (shape.key === 'break') {
+        // 刚跨到下一行就按 ⌘←,中间不停:按新的一行算,不按上一行
+        await page.evaluate(() => {
+          const v = window.__upage.probe.view()
+          let at = -1
+          v.state.doc.descendants((n, pos) => { if (n.isTextblock && n.textContent.startsWith('第一行')) at = pos + 1 + '第一行'.length })
+          v.focus()
+          v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.create(v.state.doc, at)))
+        })
+        await page.waitForTimeout(150)
+        await page.evaluate(() => { const s = getSelection(); s.modify('move', 'forward', 'character'); s.modify('move', 'forward', 'character') })
+        await page.keyboard.press('Meta+ArrowLeft')
+        await page.waitForTimeout(200)
+        const offset = await page.evaluate(() => window.__upage.probe.view().state.selection.$head.parentOffset)
+        check(`${tag} 刚换行就按 ⌘←:到新一行的行首`, offset === '第一行'.length + 1, String(offset))
+      }
       if (shape.rows) { await page.close(); continue }
       let g = await geom()
       for (const [label, dx] of [['紧贴行尾', 10], ['往右', 160], ['正文右缘', null]]) {
