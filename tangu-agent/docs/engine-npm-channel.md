@@ -81,6 +81,23 @@ SIGNATURE        覆盖上面全部文件(pack-engine 必带界面半身;验签�
 
 依赖 / 源码迁移兼容性与引擎版本在发版前由 `scripts/engine-release-gate.mjs` 拦一遍:不满足就不发,免得发出一个没有桌面会收的版本(npm 版本号用掉就收不回)。
 
+## Single-file build and compile cache
+
+Loading about 700 separate files was the slowest step of an engine start. `scripts/bundle-engine.mjs` bundles the
+standalone entry and its pure-JavaScript packages into `dist/bundle/standalone.js`, and the launcher runs it with V8's
+compile cache on. Packages with native code, wasm or files of their own stay in `node_modules` (`EXTERNAL` in that script).
+
+- **Who builds it**: desktop packaging (`desktop/build/beforeBuild.cjs`) and `pack-engine.mjs`. `npm run build` deletes the
+  previous one, so it never outlives the dist it was made from. The phone engine, the worker image and `tangu` in the
+  terminal keep running the separate files, which stay in every package.
+- **Compatibility**: a new launcher runs `dist/standalone/main.js` when an update has no bundle; an older launcher always
+  runs that file and ignores the bundle. The bundle is covered by `SIGNATURE` like any other file.
+- **Compile cache**: `<shared>/engine/compile-cache/<engine version>/`. It is code the engine executes, so it stays under
+  `engine/`, which sandboxed commands cannot write. The desktop removes the versions that can no longer run.
+- **Switches**: `TANGU_ENGINE_BUNDLE=off` runs the separate files, `NODE_DISABLE_COMPILE_CACHE=1` turns the cache off.
+- **Checks**: `node scripts/engine-bundle-parity.mjs` compares both forms route by route; `node scripts/engine-load-bench.mjs
+  [--exe <Electron>] [--full]` measures them (after `npm run build && npm run build:bundle`).
+
 ## 发一次引擎热更新
 
 一次热更新 = 从它所针对的那个桌面版本(正式版或预发布)拉出来的修复分支。**不要从 main 的最新提交发**:main 上有没随安装包发出去的功能、依赖和迁移。

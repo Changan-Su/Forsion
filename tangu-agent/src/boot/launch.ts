@@ -10,12 +10,17 @@
  *
  * 环境变量 TANGU_ENGINE_OVERLAY:off = 只跑安装包自带的;verbose = 终端里的 tangu 也把挑选过程打出来。
  * 多账号模式(真实环境 TANGU_MULTI_ACCOUNT=1)一律跑安装包自带的(overlay.ts 的 overlaySkipReason)。
+ *
+ * standalone: the chosen engine runs from its single-file bundle when it has one (overlay.ts ENGINE_BUNDLE), with V8's
+ * compile cache on. Loading about 700 separate files is the slowest step of an engine start.
+ * TANGU_ENGINE_BUNDLE=off runs the separate files instead, to tell a bundling fault from an engine fault.
  */
+import { existsSync, readFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { forsionSharedDir } from '../core/tanguHome.js';
-import { ENGINE_ENTRIES, engineOverlayRoot, markBad, overlaySkipReason, selectOverlay, type SelectedOverlay } from './overlay.js';
+import { COMPILE_CACHE_DIR, ENGINE_BUNDLE, ENGINE_ENTRIES, engineOverlayRoot, markBad, overlaySkipReason, selectOverlay, type SelectedOverlay } from './overlay.js';
 
 type ResolveResult = { url: string; shortCircuit?: boolean; format?: string | null };
 type ResolveContext = { parentURL?: string; conditions?: string[] };
@@ -85,6 +90,30 @@ if (overlay) {
     log(`running ${overlay.version} from ${overlay.dir}`);
   } else {
     log(`this runtime (Node ${process.versions.node}) cannot load engine updates; running the bundled engine`);
+  }
+}
+
+if (which === 'standalone' && process.env.TANGU_ENGINE_BUNDLE !== 'off') {
+  const bundleUrl = entryUrl.slice(0, -ENGINE_ENTRIES[which].length) + ENGINE_BUNDLE;
+  if (existsSync(fileURLToPath(bundleUrl))) {
+    entryUrl = bundleUrl;
+    log(`running the single-file build; compile cache ${enableCompileCache()}`);
+  }
+}
+
+/** Bytecode of this engine version, reused by its next start (standalone/main.ts writes it out once the engine is up).
+ *  Any failure only costs speed. Multi-account mode has no shared directory to keep it in. */
+function enableCompileCache(): string {
+  if (skip === 'multi-account') return 'off (multi-account mode)';
+  const enable = (nodeModule as { enableCompileCache?: (dir: string) => { status: number; message?: string } }).enableCompileCache;
+  if (typeof enable !== 'function') return `off (Node ${process.versions.node})`;
+  try {
+    const version = usingOverlay ? overlay!.version : String(JSON.parse(readFileSync(path.join(bundledRoot, 'package.json'), 'utf8')).version);
+    const { status, message } = enable(path.join(engineRoot, COMPILE_CACHE_DIR, version));
+    const { ENABLED, ALREADY_ENABLED } = nodeModule.constants.compileCacheStatus;
+    return status === ENABLED || status === ALREADY_ENABLED ? 'on' : `off (${message || `status ${status}`})`;
+  } catch (e) {
+    return `off (${(e as Error)?.message || e})`;
   }
 }
 

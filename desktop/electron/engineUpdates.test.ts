@@ -241,6 +241,14 @@ describe('cleanEngineOverlays', () => {
     expect(logs.join('\n')).toContain('清掉 2.1.5')
   })
 
+  it('compile cache: keeps the installed version and the kept updates, removes the rest', async () => {
+    await run(registry('2.1.1', tgz(signedPackage('2.1.1'))))
+    const installed = JSON.parse(readFileSync(path.join(bundledRoot, 'package.json'), 'utf8')).version as string
+    for (const v of [installed, '2.1.1', '1.9.0']) write(path.join(engineRoot, 'compile-cache', v), { x: 'bytecode' })
+    await cleanEngineOverlays(engineRoot, bundledRoot, api, DESKTOP)
+    expect(readdirSync(path.join(engineRoot, 'compile-cache')).sort()).toEqual([installed, '2.1.1'].sort())
+  })
+
   it('记成坏版本的那份不占「留两份」的名额,直接删', async () => {
     const fetch = (v: string): RegistryFetch => registry(v, tgz(signedPackage(v)))
     await run(fetch('2.1.1'))
