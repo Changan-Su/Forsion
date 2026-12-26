@@ -5,7 +5,7 @@ import remarkFrontmatter from 'remark-frontmatter'
 import { decodeString } from 'micromark-util-decode-string'
 import type { RootContent, Root } from 'mdast'
 import { relPath } from './assets'
-import { resolvePageName } from './links'
+import { resolveSnapshotPage } from './pageLookup'
 import { hrefKind, noteLinkTarget } from './noteHref'
 import type { NoteRenamePlan } from './rewriteNoteRefs'
 
@@ -19,7 +19,7 @@ export function rewriteMarkdownNoteLinks(source: string, src: string, dst: strin
   if (!source.includes('](') && !source.includes(']:')) return source
   const edits: { start: number; end: number; value: string }[] = []
   const resolve = (href: string, host: string, pages: readonly string[]) =>
-    resolvePageName(noteLinkTarget(href, host, pages as string[]), pages as string[], host)
+    resolveSnapshotPage(noteLinkTarget(href, host, pages), pages, host)
   const visit = (node: Root | RootContent): void => {
     if (node.type !== 'link' && node.type !== 'definition') {
       if ('children' in node) for (const child of node.children) visit(child)

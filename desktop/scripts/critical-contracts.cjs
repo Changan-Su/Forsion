@@ -143,6 +143,7 @@ const suites = {
     'electron/amadeus/fs/vaultIndex.property.test.ts', 'frontend/src/mobileVaultIndex.test.ts', 'frontend/src/mobileRestore.test.ts',
     'electron/amadeus/fs/vaultReads.test.ts',
     'shared/amadeus/compiler/migrateSafety.test.ts',
+    'shared/amadeus/rewriteNoteRefs.test.ts',
     'electron/amadeus/ipc.dbRenameRefs.test.ts', 'shared/amadeus/db/rewriteDbRefs.test.ts',
     'frontend/src/amadeus/unified/dbRefEmbedParity.test.ts',
     'shared/amadeus/db/lookup.test.ts', 'shared/amadeus/db/backlink.test.ts',

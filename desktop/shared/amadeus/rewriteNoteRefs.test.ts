@@ -1,4 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import fc from 'fast-check'
+import { describe, expect, it, vi } from 'vitest'
+import { rewriteDbRefs, type DbRefSnapshot } from './db/rewriteDbRefs'
+import { fileRenameTargets } from './fileRenameTargets'
+import { resolvePageName } from './links'
+import * as noteHref from './noteHref'
+import * as pageLookup from './pageLookup'
 import { rewriteNoteRefs, type NoteRenamePlan } from './rewriteNoteRefs'
 
 /** pairs + 操作前页面表 → plan(pagesAfter 由映射得出,与主进程 propagateRenames 同一算法)。 */
@@ -10,6 +16,150 @@ const plan = (pairs: Record<string, string>, pagesBefore: string[]): NoteRenameP
     pagesAfter: pagesBefore.map((p) => m.get(p) ?? p).sort(),
   }
 }
+
+// Keep the linear lookups independent of the snapshot indexes. Both runs use the
+// same Markdown parser and replacement rules so the comparison includes every byte.
+function withLinearLookups<T>(run: () => T): T {
+  const resolve = (name: string, pages: readonly string[], source?: string) =>
+    resolvePageName(name, pages as string[], source)
+  const page = vi.spyOn(pageLookup, 'resolveSnapshotPage').mockImplementation(resolve)
+  const href = vi.spyOn(noteHref, 'noteLinkTarget').mockImplementation((raw, source, pages = []) => {
+    let path = raw.trim().replace(/[?#].*$/, '')
+    try { path = decodeURIComponent(path) } catch { /* Keep the literal path. */ }
+    path = path.replace(/\\/g, '/')
+    const exact = (name: string) => {
+      const match = resolve(name, pages, source ?? undefined)
+      return !name.includes('/') && match && match.toLowerCase() !== name.toLowerCase() ? '/' + name : name
+    }
+    if (path.startsWith('/')) return exact(path.replace(/^\/+/, ''))
+    if (!path.includes('/')) return path
+    const parts = source?.split('/').slice(0, -1) ?? []
+    for (const part of path.split('/')) {
+      if (!part || part === '.') continue
+      if (part === '..') parts.pop()
+      else parts.push(part)
+    }
+    const joined = parts.join('/')
+    if (path.startsWith('./') || path.startsWith('../')) return exact(joined)
+    const key = (p: string) => p.replace(/\.md$/i, '').toLowerCase()
+    return pages.some(p => key(p.replace(/\\/g, '/')) === key(joined)) ? joined : path
+  })
+  try { return run() } finally { href.mockRestore(); page.mockRestore() }
+}
+
+function dbPlan(pages: readonly string[]) {
+  const snapshot = (name: string): DbRefSnapshot => ({
+    pages, files: ['Archive/Board.db', 'Work/' + name], also: [],
+    bareEmbeds: new Map([['board.db', 'Archive/Board.db'], [name.toLowerCase(), 'Work/' + name]]),
+  })
+  return { oldRel: 'Work/Board.db', newRel: 'Work/Log.db', before: snapshot('Board.db'), after: snapshot('Log.db') }
+}
+
+it('matches the linear rewrite byte for byte on every page across renames and moves', () => {
+  const notes = {
+    'Work/Plan A.md': '[[ Plan A.MD#self|here]] ![[#part]] [self](./Plan%20A.md?q=1#top "title")\r\n',
+    'Work/Host.md': [
+      '[[  pLaN A.md  |label ]] ![[WORK\\Plan A#^id]] [[/work/plan a.MD]] [[missing/Plan A]]',
+      '[local](Plan%20A.md) [up](../Work/Plan%20A.md#s) [root](/Plan%20A.md) [ref][id]',
+      '', '[id]: <./Plan A.md> "keep"', '',
+      '[nested](Sub/Item.md) [space](Sub/Item%20.md) [[Guide.txt]]',
+      '[[ BOARD.db#row|table]] [[Work/Board.db]] [[Log.db]]', '![[Board.db|view]]',
+      '| Note | Table |', '| --- | --- |', '| [[Plan A\\|alias]] | ![[Board.db\\|view]] |',
+      '`[[Plan A]]`', '~~~', '[[Work/Plan A]] [example](Plan%20A.md)', '~~~', '',
+    ].join('\r\n'),
+    'Archive/Plan A.md': '[[Plan A]] [[Work/Plan A]] [[Board.db]]',
+    'work/Plan A.md': '[[Plan A]] [[work/plan a]]',
+    'Plan A.md': '[[Plan A]] [root](/Plan%20A.md)',
+    'Notes/Host.md': '[[Plan A]] [[Next]] [moved](Work/Plan%20A.md)',
+    'Notes/Host.fd/Deep/Plan A.md': '[[Plan A]]',
+    'Work/Next.md': '[[Next]] [[Plan A]]',
+    'Work/Sub/Item.md': '[[Item]]',
+    'Sub/Item .md': '[[Sub/Item ]]',
+    'Archive/Log.db.md': '[[Log.db]] ![[Work/Board.db]]',
+    'Archive/Read me.txt.md': '[[Read me.txt]]',
+  }
+  const pages = Object.keys(notes)
+  const moves = [
+    plan({ 'Work/Plan A.md': 'Notes/Next.md' }, pages),
+    plan({ 'Notes/Host.fd/Deep/Plan A.md': 'Notes/Child.md' }, pages),
+    plan({ 'Plan A.md': 'Root.md' }, pages),
+    plan({ 'Sub/Item .md': 'Sub/Renamed.md' }, pages),
+    plan({ 'Work/Host.md': 'Archive/Host.md' }, pages),
+  ]
+  const file = plan({ 'Work/Guide.txt': 'Work/Read me.txt' }, pages)
+  file.fileTarget = fileRenameTargets(['Work/Guide.txt'], path => file.pairs.get(path) ?? path)
+  const db = dbPlan(file.pagesBefore)
+  for (const p of [...moves, file]) {
+    Object.freeze(p.pagesBefore)
+    Object.freeze(p.pagesAfter)
+  }
+  const rewrite = () => Object.entries(notes).map(([src, raw]) => [
+    ...moves.map(p => rewriteNoteRefs(raw, src, p.pairs.get(src) ?? src, p)),
+    rewriteNoteRefs(raw, src, src, file, true),
+    rewriteDbRefs(raw, src, db),
+  ])
+  const expected = withLinearLookups(rewrite)
+  expect(rewrite()).toEqual(expected)
+})
+
+it('matches the linear rewrite when generated moves change the order of same-name candidates', () => {
+  const path = fc.tuple(
+    fc.constantFrom('', 'Work/', 'work/', 'Notes/', 'Work/Host.fd/Sub/'),
+    fc.constantFrom('Plan', 'PLAN', 'Plan ', 'Plan A', 'Next'),
+    fc.constantFrom('.md', '.MD'),
+  ).map(parts => parts.join(''))
+  fc.assert(fc.property(fc.uniqueArray(path, { minLength: 3, maxLength: 9 }), ([from, to, ...others]) => {
+    const pages = [from, 'Work/Host.md', ...others]
+    const p = plan({ [from]: to }, pages)
+    const name = from.split('/').pop()!
+    const raw = `[[${name}#top|label]] ![[${from}]] [link](<${from}>) [local](<./${name}>)`
+    const rewrite = () => pages.map(src => rewriteNoteRefs(raw, src, p.pairs.get(src) ?? src, p))
+    const expected = withLinearLookups(rewrite)
+    expect(rewrite()).toEqual(expected)
+  }), { seed: 4171, numRuns: 32 })
+})
+
+it('keeps lookup counts fixed and never rescans a warmed page snapshot as the vault grows', () => {
+  const lookup = vi.spyOn(pageLookup, 'resolveSnapshotPage')
+  const count = (extra: number) => {
+    let reads = 0
+    const track = (pages: readonly string[]) => new Proxy(pages, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const p = plan({ 'Work/Old.md': 'Notes/New.md' }, [
+      'Work/Old.md', 'Work/Host.md', ...Array.from({ length: extra }, (_, i) => 'Archive/Note' + i + '.md'),
+    ])
+    p.pagesBefore = track(p.pagesBefore)
+    p.pagesAfter = track(p.pagesAfter)
+    p.fileTarget = fileRenameTargets(['Work/Guide.txt'], () => 'Work/Read.txt')
+    const db = dbPlan(p.pagesBefore)
+    const rewrite = () => [
+      rewriteNoteRefs('[[Old]] [[Work/Old]] [[Guide.txt]] ![[Missing]] [a](./Old.md) [b](Work/Old.md)', 'Work/Host.md', 'Work/Host.md', p),
+      rewriteDbRefs('[[Board.db]]', 'Work/Host.md', db),
+    ]
+    const first = rewrite()
+    expect(first[0]).toContain('[[New]] [[Notes/New]] [[Read.txt]]')
+    expect(first[1]).toBe('[[Log.db]]')
+    const buildReads = reads
+    reads = 0
+    lookup.mockClear()
+    expect(rewrite()).toEqual(first)
+    return { lookups: lookup.mock.calls.length, reads, buildReads, pages: p.pagesBefore.length + p.pagesAfter.length }
+  }
+  try {
+    const small = count(0)
+    const large = count(1000)
+    expect(large.reads).toBe(small.reads)
+    expect(small.reads).toBe(0)
+    expect(large.lookups).toBe(small.lookups)
+    expect(small.lookups).toBeGreaterThan(0)
+    // Each snapshot can be indexed once by name, by path and by untrimmed Markdown path.
+    expect(large.buildReads).toBeLessThanOrEqual(3 * large.pages)
+  } finally { lookup.mockRestore() }
+})
 
 it('updates Markdown destinations, preserves labels, titles and anchors, and ignores code, images and web links', () => {
   const p = plan({ 'sub/Old.md': 'sub/New name.md' }, ['sub/Old.md', 'Old.md', 'sub/Host.md'])
