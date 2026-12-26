@@ -21,6 +21,7 @@
  * (DSH2Forsion tests/check-images.mjs 实测)。别的 App 的屏幕这类不可信图,前言贴在图前面一起回(同 services/toolImages.ts)。
  * 图只回给模型,不进卡片、不落库(落库的仍是文字)。
  */
+import { isTableWrite } from '../tools/builtin/tables.js';
 import { createServer } from 'node:http';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -285,7 +286,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
           const late = await cuBlocked();
           if (late) return { blocked: late };
           life.signal.throwIfAborted();
-          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(collectImage ? { collectImage } : {}) }) };
+          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(isTableWrite(name) ? { userConfirmedCall: !!decision.userConfirmed } : {}), ...(collectImage ? { collectImage } : {}) }) };
         });
         if ('blocked' in ran) return finish(ran.blocked, true);
         const result = ran.result;

@@ -13,7 +13,7 @@ import { parseComponentKey } from '@amadeus-shared/componentRef'
 import { registerMessages, useI18n } from '../i18n'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
-import { findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
+import { drawsOwnHead, findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
 import { clampTier, findListWidget, invalidatePluginWidget, tierOfSize } from '../amadeus/plugins/pluginWidgets'
 import { isPhoneHost, pickWidgetFace } from '../amadeus/plugins/widgetData'
 import { WidgetDataFace } from './WidgetDataFace'
@@ -60,7 +60,7 @@ export function usePluginWidgetTitle(id: string): { title: string; owner: string
   const owner = plugin ? pluginDisplayName(plugin, locale) : ref.pluginId
   // 插件没在运行时没有组件名:用插件名顶上,卡头 / 可访问名不留空
   const listTitle = list ? (locale === 'en' && list.titleEn ? list.titleEn : list.title) : ''
-  return { title: reg ? widgetTitle(reg.item, locale) : listTitle || owner, owner }
+  return { title: reg ? widgetTitle(reg.item, locale, drawsOwnHead(ref.pluginId, ref.widgetId) ? ref.params : undefined) : listTitle || owner, owner }
 }
 
 export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id: string; surface: WidgetSurface; size?: WidgetSize | 'auto'; onRemove?: () => void }): React.JSX.Element {

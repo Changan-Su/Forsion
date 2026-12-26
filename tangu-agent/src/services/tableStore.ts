@@ -1,0 +1,325 @@
+/**
+ * Where the table tools read and write: the local vault through amadeusDb.mutateDb (re-read, cross-process lock, atomic
+ * write), an online library through its versioned API (on a conflict the change is applied once more to the newest
+ * content). Every write leaves a journal entry first, so it can be taken back cell by cell; the file checkpoints
+ * (services/checkpoints.ts) never see these writes, because restoring a whole table would undo what the user typed later.
+ *
+ * Journal: <checkpoints>/<sessionId>/tables/<runId>/<changeId>.json. It goes away with the session.
+ */
+import { promises as fs } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { checkpointsDir } from '../core/tanguHome.js';
+import { VaultCutoverWriteError, validVaultPath } from '../core/amadeusWorkProtocol.js';
+import { parseOnlineVaultRef, type AmadeusVault, type OnlineVaultRef } from '../core/amadeusVault.js';
+import { AmadeusConflictError, AmadeusNotFoundError, type AmadeusBrain, type AmadeusNotes } from '../seams/cloudBrain.js';
+import type { DbFile } from '../contracts/db/types.js';
+import type { TableUndoResult } from '../contracts/tableChange.js';
+import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
+import { mutateDb, readDb, serializeDb } from './amadeusDb.js';
+import { TABLE_JOURNALS } from './checkpoints.js';
+import { linkedPaths, TableInputError, type LinkedTables } from './tableQuery.js';
+import { changeLanded, foldInto, touchedRows, undoTableOps, type TableOps } from './tableChanges.js';
+
+export type TableSource =
+  | { kind: 'local'; root: string }
+  | { kind: 'online'; ref: OnlineVaultRef; notes: AmadeusNotes };
+type StoredSource = { kind: 'local'; root: string } | { kind: 'online'; ref: OnlineVaultRef };
+
+export function tableSource(vault: AmadeusVault): TableSource | null {
+  if (vault.kind === 'local') return { kind: 'local', root: vault.root };
+  return vault.kind === 'online' && vault.notes ? { kind: 'online', ref: vault.ref, notes: vault.notes } : null;
+}
+
+export class TableGoneError extends Error {
+  constructor() { super('The table is no longer there.'); }
+}
+
+/** A table that parses but was written by a newer app, or has rows / columns without ids, is not one to rewrite. */
+const NEWEST_DB_VERSION = 4;
+export function parseTable(text: string): DbFile {
+  let db: DbFile;
+  try { db = JSON.parse(text) as DbFile; } catch { throw new Error('The table file is damaged (not valid JSON). Nothing was changed.'); }
+  return checkTable(db);
+}
+function checkTable(db: DbFile): DbFile {
+  if (!isTable(db)) throw new Error('The file is not a valid table. Nothing was changed.');
+  if (typeof db.version === 'number' && db.version > NEWEST_DB_VERSION) throw new Error('This table was saved by a newer version of the app. Update the app first.');
+  return db;
+}
+
+export function isTable(db: unknown): db is DbFile {
+  const d = db as DbFile | null;
+  const ids = (list: unknown): boolean => Array.isArray(list) && list.every((x) => !!x && typeof x === 'object' && typeof (x as { id?: unknown }).id === 'string');
+  return !!d && typeof d === 'object' && !Array.isArray(d) && ids(d.columns) && ids(d.rows) &&
+    d.columns.every((c) => typeof c.type === 'string') && d.rows.every((r) => !!r.cells && typeof r.cells === 'object' && !Array.isArray(r.cells));
+}
+
+const tableName = (db: DbFile, rel: string): DbFile => (typeof db.name === 'string' && db.name ? db : { ...db, name: path.posix.basename(rel).replace(/\.db$/i, '') });
+
+/** Vault-relative table path as both back ends spell it; anything that could leave the vault is refused. */
+export function tablePath(raw: unknown): string {
+  const rel = String(raw ?? '').trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').normalize('NFC');
+  if (!validVaultPath(rel) || !/\.db$/i.test(rel)) throw new TableInputError('A table path is relative to the vault and ends in .db.', { asked: String(raw ?? '') });
+  return rel;
+}
+
+interface ReadTable { db: DbFile; ticket?: { seq: number; fileId?: string; scope?: Awaited<ReturnType<AmadeusNotes['read']>>['scope'] } }
+
+export async function readTable(src: TableSource, rel: string): Promise<ReadTable> {
+  if (src.kind === 'local') {
+    let raw: string;
+    // The path on disk may be spelled in NFD; opening it by the NFC name works on macOS and is what the app does.
+    try { raw = (await readDb(rel, src.root)).raw; } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') throw new TableGoneError();
+      throw e;
+    }
+    return { db: tableName(parseTable(raw), rel) };
+  }
+  try {
+    const { content, seq, fileId, scope } = await src.notes.read(rel);
+    return { db: tableName(parseTable(content), rel), ticket: { seq, fileId, scope } };
+  } catch (e) {
+    if (e instanceof AmadeusNotFoundError) throw new TableGoneError();
+    throw e;
+  }
+}
+
+/** Tables linked from this one. One that cannot be read is null: callers must not treat it as empty. */
+export async function readLinked(src: TableSource, db: DbFile): Promise<LinkedTables> {
+  const out = new Map<string, DbFile | null>();
+  await Promise.all(linkedPaths(db).map(async (p) => {
+    try { out.set(p, (await readTable(src, tablePath(p))).db); } catch { out.set(p, null); }
+  }));
+  return out;
+}
+
+/**
+ * Read, change, write. `apply` runs on the newest content and may run a second time after a conflict; it returns false
+ * when there is nothing to write. `beforeWrite` runs after `apply` and before anything is saved: throwing there leaves the
+ * table untouched. `landed` tells whether the change is in the given content: asked after an online save that got no clear
+ * answer, so that a save that went through is not reported as failed (and then repeated).
+ */
+export async function changeTable(
+  src: TableSource, rel: string, apply: (db: DbFile) => boolean, beforeWrite?: () => Promise<void>, runId?: string, landed?: (db: DbFile) => boolean,
+): Promise<void> {
+  if (src.kind === 'local') {
+    try {
+      // The write replaces the directory entry: through a link that would leave the real table as it was.
+      if ((await fs.lstat(path.join(src.root, rel))).isSymbolicLink()) throw new Error('This table is a link to another file and cannot be changed here. Use the path of the real table.');
+      await mutateDb(rel, (db) => apply(checkTable(db)), src.root, beforeWrite);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') throw new TableGoneError();
+      throw e;
+    }
+    return;
+  }
+  const lifecycle = amadeusWorkLifecycle();
+  const observe = lifecycle?.observeWrite(src.ref);
+  const publish = lifecycle?.writeBarrier(src.ref, undefined, runId);
+  for (let replayed = false; ; replayed = true) {
+    const { content, seq, fileId, scope } = await src.notes.read(rel).catch((e) => { throw e instanceof AmadeusNotFoundError ? new TableGoneError() : e; });
+    const db = parseTable(content);
+    if (!apply(db)) return;
+    await beforeWrite?.();
+    let observed = false;
+    try {
+      const done = await src.notes.write(rel, serializeDb(db), {
+        baseSeq: seq, ...(fileId ? { expectedFileId: fileId } : {}), ...(scope ? { expectedScope: scope } : {}),
+        ...(publish ? { publish } : {}),
+        ...(observe ? { observe: (...args: Parameters<typeof observe>) => { observed = true; observe(...args); } } : {}),
+      });
+      if (!observed) observe?.(rel, done.receipt ? { seq: done.seq, ...done.receipt } : null);
+      return;
+    } catch (e) {
+      if (e instanceof AmadeusConflictError) {
+        if (!replayed) continue;
+        throw new Error('The table keeps changing in the online library, so nothing was written. Try again in a moment.');
+      }
+      if (e instanceof VaultCutoverWriteError) throw new VaultCutoverWriteError(e.committed, [rel]);
+      if (!observed) observe?.(rel, null);
+      const now = landed && await src.notes.read(rel).then((r) => parseTable(r.content), () => null);
+      if (now === null) throw new UnconfirmedWriteError();
+      if (now && landed!(now)) return;
+      throw e;
+    }
+  }
+}
+
+/** The save got no answer and the table could not be read back: it may or may not have gone through. */
+export class UnconfirmedWriteError extends Error {
+  constructor() { super('The online library did not confirm this change, so it may or may not have been saved. Do not repeat the call: query the table first and see whether the rows are already as asked.'); }
+}
+
+// ── Journal ────────────────────────────────────────────────────────────────
+
+export interface TableJournal {
+  v: 1;
+  id: string;
+  at: number;
+  runId: string;
+  source: StoredSource;
+  db: string;
+  tableId?: string;
+  /** Rows counted towards the per-reply limit. */
+  rows: number;
+  ops: TableOps;
+  undone?: TableUndoResult & { at: number };
+}
+
+const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const seg = (s: string): string => (s || 'unknown').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 128) || 'unknown';
+const tablesDir = (sessionId: string): string => path.join(checkpointsDir(), seg(sessionId), TABLE_JOURNALS);
+const runDir = (sessionId: string, runId: string): string => path.join(tablesDir(sessionId), seg(runId));
+
+export const newChangeId = (): string => `tc_${randomUUID().replace(/-/g, '')}`;
+export const storedSource = (src: TableSource): StoredSource => (src.kind === 'local' ? { kind: 'local', root: src.root } : { kind: 'online', ref: src.ref });
+
+export async function saveJournal(sessionId: string, j: TableJournal): Promise<void> {
+  const dir = runDir(sessionId, j.runId);
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, `${j.id}.json`);
+  const tmp = `${file}.tmp-${process.pid}`;
+  const fh = await fs.open(tmp, 'w', 0o600);
+  // On disk before the table is written, also after a power cut.
+  try { await fh.writeFile(JSON.stringify(j), 'utf8'); await fh.sync(); } finally { await fh.close(); }
+  await fs.rename(tmp, file);
+}
+/** The write that this entry was for did not happen. */
+export async function dropJournal(sessionId: string, runId: string, id: string): Promise<void> {
+  await fs.rm(path.join(runDir(sessionId, runId), `${id}.json`), { force: true });
+}
+
+function parseJournal(text: string): TableJournal | null {
+  try {
+    const j = JSON.parse(text) as TableJournal;
+    const ok = j?.v === 1 && typeof j.id === 'string' && typeof j.db === 'string' && !!j.ops && Array.isArray(j.ops.added) && Array.isArray(j.ops.cells) &&
+      Array.isArray(j.ops.deleted) && Array.isArray(j.ops.options) && (j.source?.kind === 'local' ? typeof j.source.root === 'string' : !!parseOnlineVaultRef(j.source?.ref));
+    return ok ? j : null;
+  } catch { return null; }
+}
+
+const runsWithTables = (sessionId: string): Promise<string[]> =>
+  fs.readdir(tablesDir(sessionId)).catch((e) => { if (e?.code === 'ENOENT') return [] as string[]; throw e; });
+
+/** Every readable entry of the session. Only for finding later changes to fold into; what cannot be read is left out. */
+async function allJournals(sessionId: string): Promise<TableJournal[]> {
+  const out: TableJournal[] = [];
+  for (const run of await runsWithTables(sessionId)) {
+    const dir = path.join(tablesDir(sessionId), run);
+    for (const f of (await fs.readdir(dir).catch(() => [] as string[])).filter((x) => x.endsWith('.json'))) {
+      const j = parseJournal(await fs.readFile(path.join(dir, f), 'utf8').catch(() => ''));
+      if (j) out.push(j);
+    }
+  }
+  return out;
+}
+
+async function findJournal(sessionId: string, id: string): Promise<TableJournal | null> {
+  if (!SAFE_ID.test(id)) return null;
+  for (const run of await runsWithTables(sessionId)) {
+    const text = await fs.readFile(path.join(tablesDir(sessionId), run, `${id}.json`), 'utf8').catch((e) => { if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null; throw e; });
+    if (text !== null) return parseJournal(text);
+  }
+  return null;
+}
+
+/** Rows this reply has already added, edited or deleted. Kept on disk so a resumed reply does not start from zero.
+ *  An entry that cannot be read counts as over the limit: unknown is not none. */
+export async function rowsTouched(sessionId: string, runId: string): Promise<number> {
+  const dir = runDir(sessionId, runId);
+  const files = await fs.readdir(dir).catch((e) => { if (e?.code === 'ENOENT') return [] as string[]; throw e; });
+  let n = 0;
+  for (const f of files.filter((x) => x.endsWith('.json'))) {
+    const j = parseJournal(await fs.readFile(path.join(dir, f), 'utf8'));
+    n += j ? (Number.isFinite(j.rows) ? j.rows : touchedRows(j.ops)) : Number.POSITIVE_INFINITY;
+  }
+  return n;
+}
+
+// One change at a time per reply: the row count must include the call before this one, wherever it came from.
+const chains = new Map<string, Promise<unknown>>();
+export function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const next = (chains.get(key) ?? Promise.resolve()).then(fn, fn);
+  const tail = next.then(() => undefined, () => undefined);
+  chains.set(key, tail);
+  void tail.then(() => { if (chains.get(key) === tail) chains.delete(key); });
+  return next;
+}
+
+// ── Undo ───────────────────────────────────────────────────────────────────
+
+export type UndoFailure = 'not_found' | 'table_gone' | 'table_replaced' | 'unavailable';
+export type UndoReply = { ok: true; result: TableUndoResult } | { ok: false; reason: UndoFailure };
+
+/** State of the changes behind a card: all known here, and whether they were taken back. */
+export async function changesStatus(sessionId: string, ids: string[]): Promise<{ known: boolean; undone?: TableUndoResult }> {
+  const list = await Promise.all(ids.map((id) => findJournal(sessionId, id)));
+  if (!list.length || list.some((j) => !j)) return { known: false };
+  return list.every((j) => j!.undone) ? { known: true, undone: sum(list.map((j) => j!.undone!)) } : { known: true };
+}
+const sum = (list: TableUndoResult[]): TableUndoResult => list.reduce((a, b) => ({
+  restored: a.restored + b.restored, removed: a.removed + b.removed, reinserted: a.reinserted + b.reinserted, kept: a.kept + b.kept,
+}), { restored: 0, removed: 0, reinserted: 0, kept: 0 });
+
+/** Take back the changes one card stands for (one reply, one table). `library` opens the online library again. */
+export function undoChanges(
+  sessionId: string, ids: string[], library?: (ref: OnlineVaultRef) => Promise<AmadeusNotes | null | undefined>,
+): Promise<UndoReply> {
+  return oneAtATime(`undo:${sessionId}`, async () => {
+    // Later calls first; two calls in the same millisecond keep the order the message has them in.
+    const order = new Map(ids.map((id, i) => [id, i]));
+    const all = await Promise.all([...new Set(ids)].map((id) => findJournal(sessionId, id)));
+    if (!all.length || all.some((j) => !j)) return { ok: false, reason: 'not_found' };
+    const list = (all as TableJournal[]).sort((a, b) => b.at - a.at || order.get(b.id)! - order.get(a.id)!);
+    const [first] = list;
+    const same = (j: TableJournal): boolean => j.db === first.db && JSON.stringify(j.source) === JSON.stringify(first.source);
+    if (!list.every(same)) return { ok: false, reason: 'not_found' };
+    const open = list.filter((j) => !j.undone);
+    if (!open.length) return { ok: true, result: sum(list.map((j) => j.undone!)) };
+    let src: TableSource;
+    if (first.source.kind === 'local') src = first.source;
+    else {
+      const notes = await library?.(first.source.ref).catch(() => null);
+      if (!notes) return { ok: false, reason: 'unavailable' };
+      src = { kind: 'online', ref: first.source.ref, notes };
+    }
+    let result: TableUndoResult = { restored: 0, removed: 0, reinserted: 0, kept: 0 };
+    let replaced = false;
+    let columns: DbFile['columns'] = [];
+    try {
+      await changeTable(src, first.db, (db) => {
+        replaced = !!first.tableId && db.tableId !== first.tableId;
+        if (replaced) return false;
+        columns = db.columns;
+        const { changed, ...counts } = undoTableOps(db, open.map((j) => j.ops));
+        result = counts;
+        return changed;
+        // A save whose answer was lost went through if nothing is left to take back.
+      }, undefined, undefined, (db) => !undoTableOps(db, open.map((j) => j.ops)).changed);
+    } catch (e) {
+      if (e instanceof TableGoneError) return { ok: false, reason: 'table_gone' };
+      throw e;
+    }
+    if (replaced) return { ok: false, reason: 'table_replaced' };
+    // A later change of the agent may sit on top of these: it now starts from what was there before them, so taking that
+    // one back too leaves nothing of the agent's behind.
+    const done = new Set(list.map((j) => j.id));
+    const later = (await allJournals(sessionId).catch(() => [])).filter((j) => !j.undone && !done.has(j.id) && same(j) && j.at >= open[open.length - 1].at).sort((a, b) => a.at - b.at);
+    for (const l of later) {
+      const under = open.filter((j) => j.at <= l.at).map((j) => foldInto(l.ops, j.ops, columns));
+      if (under.some(Boolean)) await saveJournal(sessionId, l).catch((e) => console.warn('[tables] could not update a later undo record:', e instanceof Error ? e.message : e));
+    }
+    // The table is already back. If this note cannot be saved the card offers undo again; that pass compares cell by cell too.
+    const at = Date.now();
+    for (const [i, j] of open.entries()) {
+      await saveJournal(sessionId, { ...j, undone: { at, ...(i === 0 ? result : { restored: 0, removed: 0, reinserted: 0, kept: 0 }) } })
+        .catch((e) => console.warn('[tables] could not record the undo:', e instanceof Error ? e.message : e));
+    }
+    return { ok: true, result };
+  });
+}
+
+/** Reopen the library a journal entry was written to, with the account signed in now. */
+export const libraryOpener = (brain: AmadeusBrain | undefined) => (ref: OnlineVaultRef): Promise<AmadeusNotes | null | undefined> =>
+  brain?.accountNamespace?.() === ref.account && brain.library ? brain.library(ref, ref.account) : Promise.resolve(null);

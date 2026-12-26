@@ -1,0 +1,286 @@
+#!/usr/bin/env node
+/**
+ * The table tools in the real window: real Electron × the managed engine of this checkout (tangu-agent/dist) × a scripted
+ * local model × an isolated home and vault. The table stays open on the left, the chat is on the right.
+ *   Q  query: the answer comes from the engine's totals, no change card
+ *   A  add two rows: they show up in the open table, the change card lists them, Undo takes them out
+ *   E  edit four cells, one of them is retyped by hand in the table, Undo restores three and leaves that one
+ *   D  delete five rows: the approval card lists them and has no "always allow"; approve; Undo puts them back in place
+ *   B  26 rows: the approval card shows three, the rest unfolds, rows that lose something are counted; reject changes nothing
+ *   C  someone types in the open table while the agent adds 50 rows: both survive on disk
+ *   R  after a reload the cards are still there, an undone one still reads as undone
+ * What the model says is scripted; whether a real model gets there is `live:harness --only tables`.
+ *
+ *   npm run build   (here and in ../tangu-agent)
+ *   node <root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="table tools" --eta=5 -- node scripts/agent-tables.e2e.cjs
+ *   SHOT_DIR=<dir> for the pictures; --lang=en-US for English; --dark for the dark theme.
+ */
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const http = require('http')
+const electron = require('./lib/launch-electron.cjs')
+const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
+const { enterSpace } = require('./lib/uiux-electron.cjs')
+
+const ROOT = path.join(__dirname, '..')
+const EN = process.argv.includes('--lang=en-US')
+const SHOTS = process.env.SHOT_DIR || path.join(os.tmpdir(), 'forsion-agent-tables')
+const PROVIDER = 'stubtables', MODEL = 'table-model'
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+async function until(fn, ms = 15_000, every = 150) { const end = Date.now() + ms; for (;;) { const v = await Promise.resolve().then(fn).catch(() => null); if (v) return v; if (Date.now() > end) return null; await sleep(every) } }
+const results = []
+const check = (name, ok, detail) => { results.push(!!ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail === undefined ? '' : `  | ${String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 400)}`}`) }
+
+const NAME = '账单'
+const row = (id, item, cat, date, amount, note) => ({ id, cells: { item, cat, date, amount, ...(note ? { note } : {}) } })
+const DEC = [
+  ['星巴克 冰美式', '餐饮', '23', 30], ['星巴克 拿铁', '餐饮', '20', 33], ['星巴克 拿铁', '餐饮', '17', 33], ['星巴克 燕麦拿铁', '餐饮', '11', 36],
+  ['打车回家', '交通', '24', 41.6], ['和朋友吃火锅', '餐饮', '24', 212, '平安夜'], ['超市买菜', '餐饮', '23', 97.4], ['水费', '居家', '22', 64.3], ['地铁充值', '交通', '21', 100],
+  ...Array.from({ length: 17 }, (_, i) => [`日常 ${i + 1}`, i % 2 ? '居家' : '餐饮', String(1 + i).padStart(2, '0'), 10 + i, i === 3 || i === 7 ? '分摊' : undefined]),
+]
+const NOV = [['房租押金退回差额', '居家', '28', 200], ['周末聚餐', '餐饮', '22', 312], ['高铁票', '交通', '15', 553], ['电费', '居家', '10', 141.5], ['咖啡豆', '咖啡', '09', 88]]
+const Y = new Date().getFullYear()
+const seed = () => ({
+  version: 2, name: NAME, tableId: 'tbl-e2e-bills',
+  columns: [
+    { id: 'item', name: '项目', type: 'text' }, { id: 'cat', name: '分类', type: 'select', options: ['居家', '交通', '餐饮', '咖啡'], optionColors: { 居家: 'green', 交通: 'blue', 餐饮: 'orange', 咖啡: 'yellow' } },
+    { id: 'date', name: '日期', type: 'date' }, { id: 'amount', name: '金额', type: 'number', unitPrefix: '¥' }, { id: 'note', name: '备注', type: 'text' },
+  ],
+  rows: [...DEC.map((r, i) => row(`d${i + 1}`, r[0], r[1], `${Y}-12-${r[2]}`, r[3], r[4])), ...NOV.map((r, i) => row(`n${i + 1}`, r[0], r[1], `${Y}-11-${r[2]}`, r[3]))],
+  views: [{ id: 'v1', name: '全部', type: 'table' }],
+})
+
+// ── The scripted model: the last user line picks the calls, one per request, then the closing words ───────────────
+const T = `${NAME}.db`
+const SCRIPT = {
+  'E2E-QUERY': [['amadeus_query_table', { table: T, filters: [{ column: '分类', op: 'eq', value: '餐饮' }], stats: [{ column: '金额', stat: 'sum' }] }], '查好了。'],
+  'E2E-ADD': [['amadeus_add_rows', { table: T, rows: [{ 项目: '午饭', 分类: '餐饮', 日期: `${Y}-12-25`, 金额: 38 }, { 项目: '打车', 分类: '交通', 日期: `${Y}-12-25`, 金额: 26 }] }], '记好了。'],
+  'E2E-EDIT': [['amadeus_edit_rows', { table: T, edits: [{ ids: ['d1', 'd2', 'd3', 'd4'], set: { 分类: '咖啡' } }] }], '改好了，四笔都归到咖啡。'],
+  'E2E-NOTE': [['amadeus_edit_rows', { table: T, edits: [{ ids: ['d1', 'd2', 'd3', 'd4'], set: { 备注: '提神' } }] }], '备注都写上了。'],
+  'E2E-DELETE': [['amadeus_delete_rows', { table: T, ids: NOV.map((_, i) => `n${i + 1}`) }], '删掉了。'],
+  'E2E-BULK': [['amadeus_edit_rows', { table: T, edits: [{ ids: ['d5', 'd6', 'd7', ...DEC.map((_, i) => `d${i + 1}`).filter((x) => !['d5', 'd6', 'd7'].includes(x))], set: { 备注: '家庭共同' } }] }], '好的。'],
+  'E2E-FIFTY': [['amadeus_add_rows', { table: T, rows: Array.from({ length: 50 }, (_, i) => ({ 项目: `批量 ${i + 1}`, 分类: '居家', 日期: `${Y}-10-01`, 金额: i + 1 })) }], '五十行都加上了。'],
+}
+const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => p?.text || '').join('\n') : '')
+const toolReplies = []
+const server = http.createServer((req, res) => {
+  let raw = ''
+  req.on('data', (d) => { raw += d })
+  req.on('end', () => {
+    const p = (req.url || '').split('?')[0]
+    const json = (o, s = 200) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)) }
+    if (/\/models$/.test(p)) return json({ object: 'list', data: [{ id: MODEL, object: 'model' }] })
+    if (!/\/chat\/completions$/.test(p)) return json({ error: { message: 'no route' } }, 404)
+    const body = JSON.parse(raw)
+    const msgs = body.messages || []
+    const at = msgs.findLastIndex((m) => m.role === 'user' && Object.keys(SCRIPT).some((k) => textOf(m.content).includes(k)))
+    const key = at < 0 || !body.tools?.length ? null : Object.keys(SCRIPT).find((k) => textOf(msgs[at].content).includes(k))
+    let call = null, text = 'OK'
+    if (key) {
+      const [name, args] = SCRIPT[key][0]
+      const since = msgs.slice(at + 1)
+      const done = since.flatMap((m) => m.tool_calls || []).map((c) => c.function.name)
+      const declared = body.tools.some((x) => x.function?.name === name)
+      if (!declared && !done.includes('load_tools')) call = ['load_tools', { names: [name] }]
+      else if (!done.includes(name)) call = [name, args]
+      else { text = SCRIPT[key][1]; toolReplies.push({ key, text: textOf(since.findLast((m) => m.role === 'tool')?.content) }) }
+    }
+    const base = { id: `c${Date.now()}`, created: 1, model: MODEL }
+    const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+    const tc = call && [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: { name: call[0], arguments: JSON.stringify(call[1]) } }]
+    if (!body.stream) return json({ ...base, object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: call ? null : text, ...(tc ? { tool_calls: tc } : {}) }, finish_reason: call ? 'tool_calls' : 'stop' }], usage })
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const chunk = (delta, finish = null, extra = {}) => res.write(`data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`)
+    chunk({ role: 'assistant', content: '' })
+    chunk(tc ? { tool_calls: tc } : { content: text })
+    chunk({}, tc ? 'tool_calls' : 'stop', { usage })
+    res.end('data: [DONE]\n\n')
+  })
+})
+
+async function main() {
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  fs.mkdirSync(SHOTS, { recursive: true })
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-agent-tables-'))
+  const vault = path.join(home, 'vault'), userData = path.join(home, 'userdata')
+  for (const d of [`${userData}-dev`, vault, path.join(home, 'workspace')]) fs.mkdirSync(d, { recursive: true })
+  const file = path.join(vault, T)
+  fs.writeFileSync(file, `${JSON.stringify(seed(), null, 2)}\n`)
+  fs.writeFileSync(path.join(vault, 'Start.md'), `# Start\n\n![[${T}]]\n`)
+  const db = () => JSON.parse(fs.readFileSync(file, 'utf8'))
+  const cells = (id) => db().rows.find((r) => r.id === id)?.cells
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  fs.writeFileSync(path.join(`${userData}-dev`, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }))
+  fs.writeFileSync(path.join(`${userData}-dev`, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'managed', sandbox: 'none', browserEnabled: false, unitHostEnabled: false, defaultWorkspaceDir: path.join(home, 'workspace'), modelId: `${PROVIDER}/${MODEL}` }))
+  const env = { ...process.env, TANGU_HOME: home, TANGU_CLOUD_URL: 'http://127.0.0.1:1', TANGU_BROWSER_CDP: 'off', TANGU_HARNESS_QUIET: '1', TANGU_PROVIDER_ID: PROVIDER, TANGU_PROVIDER_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`, TANGU_PROVIDER_API_KEY: 'stub-not-a-real-key', TANGU_PROVIDER_MODELS: MODEL }
+  delete env.TANGU_BACKEND_URL; delete env.FORSION_AMADEUS_VAULT; delete env.FORSION_AMADEUS_CONFIG
+  const app = await electron.launch({ args: [`--user-data-dir=${userData}`, `--lang=${EN ? 'en-US' : 'zh-CN'}`, ROOT], cwd: ROOT, env, timeout: 60_000 })
+  let win
+  const shot = async (name) => { await win.mouse.move(2, 2); await win.waitForTimeout(250); await win.screenshot({ path: path.join(SHOTS, `${name}${EN ? '-en' : ''}.png`) }); console.log(`SHOT ${path.join(SHOTS, name)}`) }
+  try {
+    win = await app.firstWindow({ timeout: 60_000 })
+    const errors = []; win.on('pageerror', (e) => errors.push(String(e.message).slice(0, 200)))
+    win.setDefaultTimeout(15_000)
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 960)).catch(() => {})
+    await win.setViewportSize({ width: 1600, height: 960 })
+    await win.waitForSelector('#root', { timeout: 40_000 })
+    await skipOnboarding(win)
+    const ready = await until(async () => (await win.evaluate(() => window.tangu.backendStatus())).state === 'ready', 90_000, 250)
+    check('engine is ready', ready)
+    if (process.argv.includes('--dark')) {
+      await win.evaluate(() => localStorage.setItem('forsion_theme_pref', 'dark'))
+      await win.reload(); await win.waitForSelector('#root', { timeout: 40_000 }); await skipOnboarding(win)
+      check('dark theme is on', !!(await until(async () => (await win.evaluate(() => document.documentElement.dataset.mode)) === 'dark', 20_000, 250)))
+    }
+    check('Amadeus space opens', await enterSpace(win, 'amadeus'))
+    const start = win.locator('.t2s-srow').filter({ hasText: 'Start' }).first()
+    if (!(await start.isVisible().catch(() => false))) await win.locator('.dv-edge-left').click().catch(() => {})
+    await start.click()
+    await win.waitForSelector('.amx-db [data-db-cell]', { timeout: 30_000 })
+    if (!(await win.locator('.t2-chat-view:visible').count())) { await win.click('.dv-edge-right'); await win.waitForTimeout(1200) }
+    const chat = win.locator('.t2-chat-view:visible').first()
+    const runs = []
+    win.on('response', async (r) => { if (r.request().method() === 'POST' && /\/agent\/runs(\?|$)/.test(r.url())) { const j = await r.json().catch(() => null); if (j?.runId) runs.push(j.runId) } })
+    const send = async (text) => {
+      const ta = chat.locator('.t2c-ta').first()
+      await until(() => ta.isEnabled(), 20_000)
+      await ta.click(); await ta.fill(text); await ta.press('Enter')
+    }
+    const cards = chat.locator('[data-table-card]')
+    const card = () => cards.last()
+    const newCard = async (n) => { const ok = await until(async () => (await cards.count()) === n, 30_000); await win.waitForTimeout(400); return ok }
+    const shows = (s) => until(async () => (await win.locator('.amx-db').first().innerText()).includes(s), 8000)
+    const undoLast = async () => { await card().locator('[data-table-undo]').click(); return until(async () => (await card().getAttribute('data-undone')) !== null) }
+    const noteCell = (id) => win.locator(`.amx-db [data-row="${id}"] [data-db-cell="note"]`).first()
+
+    await send(`E2E-QUERY ${EN ? 'How much did I spend on food?' : '餐饮一共花了多少？'}`)
+    const q = await until(() => toolReplies.find((r) => r.key === 'E2E-QUERY'), 40_000)
+    const sum = seed().rows.filter((r) => r.cells.cat === '餐饮').reduce((a, r) => a + r.cells.amount, 0)
+    check('Q the total comes from the engine', q && q.text.includes(String(Math.round(sum * 100) / 100)), q?.text.slice(0, 200))
+    check('Q a query leaves no change card', (await cards.count()) === 0)
+
+    const before = db()
+    await send(`E2E-ADD ${EN ? 'Log lunch 38 and a cab 26.' : '帮我记两笔：午饭 38，打车 26。'}`)
+    check('A the change card appears', await newCard(1))
+    check('A two rows are on disk', db().rows.length === before.rows.length + 2)
+    check('A the open table shows them', await shows('午饭') )
+    check('A the card lists them', /午饭[\s\S]*¥38[\s\S]*打车[\s\S]*¥26/.test(await card().innerText()), await card().innerText())
+    check('A "open table" is offered here', await until(() => card().locator('[data-table-open]').isVisible()))
+    await shot('a-add')
+    check('A undo', await undoLast(), await card().innerText())
+    check('A the table is as before', same(db().rows, before.rows))
+    await shot('a-undone')
+
+    await send(`E2E-EDIT ${EN ? 'Move the Starbucks ones to coffee.' : '星巴克那几笔都改成咖啡。'}`)
+    check('E the change card appears', await newCard(2))
+    await shot('e-edit')
+    check('E old and new value side by side', (await card().locator('td[data-changed] .trv-old').count()) === 4 && (await card().locator('td[data-changed] .trv-new').count()) === 4)
+    check('E undo', await undoLast())
+
+    await send(`E2E-NOTE ${EN ? 'Note them as pick-me-ups.' : '这几笔备注写上提神。'}`)
+    check('E2 the change card appears', await newCard(3))
+    await until(async () => (await noteCell('d2').innerText()).includes('提神') || (await noteCell('d2').locator('input,textarea').inputValue().catch(() => '')).includes('提神'))
+    await noteCell('d2').click(); await win.waitForTimeout(200)
+    await win.keyboard.press('ControlOrMeta+a'); await win.keyboard.type('出差报销'); await win.keyboard.press('Enter')
+    check('E2 the cell typed by hand is saved', await until(() => cells('d2').note === '出差报销'), cells('d2'))
+    check('E2 undo', await undoLast(), await card().innerText())
+    check('E2 three cells are back, the one typed since stays', cells('d2').note === '出差报销' && ['d1', 'd3', 'd4'].every((id) => !cells(id).note), ['d1', 'd2', 'd3', 'd4'].map((id) => cells(id).note ?? null))
+    check('E2 the card says so', /3[\s\S]*1/.test(await card().locator('.tcc-note').innerText()), await card().locator('.tcc-note').innerText())
+    await shot('e-undone')
+
+    const preDelete = db()
+    await send(`E2E-DELETE ${EN ? 'The November ones are settled, delete them.' : '11 月那几笔已经报过账了，删掉吧。'}`)
+    const ask = win.locator('.approval-card:visible').first()
+    await ask.waitFor({ timeout: 30_000 })
+    const askText = await win.locator('.approval-card:visible').first().evaluate((el) => (el.closest('.t2c-deck, .t2c-apv, [data-deck]') || el.parentElement).innerText)
+    check('D the approval lists the five rows', NOV.every((r) => askText.includes(r[0])) && (await ask.locator('tr[data-kind="deleted"]').count()) === 5, askText)
+    check('D there is no "always allow"', (await ask.locator('.cr-row').count()) === 2, await ask.locator('.cr-row').allInnerTexts())
+    check('D nothing is deleted yet', same(db().rows, preDelete.rows))
+    await shot('d-approval')
+    await ask.locator('.cr-row').first().click()
+    check('D the change card appears', await newCard(4))
+    check('D the five rows are gone', db().rows.length === preDelete.rows.length - 5 && !db().rows.some((r) => r.id.startsWith('n')))
+    await shot('d-delete')
+    check('D undo puts them back in place', (await undoLast()) && same(db().rows, preDelete.rows), await card().innerText())
+
+    await send(`E2E-BULK ${EN ? 'Note all of December as shared.' : '12 月每一笔备注都写上家庭共同。'}`)
+    await ask.waitFor({ timeout: 30_000 })
+    check('B three rows first, the rest counted', (await ask.locator('tr[data-kind="edited"]').count()) === 3 && /23/.test(await ask.locator('.trv-more').innerText()), await ask.locator('.trv-foot').innerText())
+    await shot('b-approval')
+    const over = Number(await ask.locator('[data-table-overwrites]').getAttribute('data-table-overwrites'))
+    check('B rows that lose something are counted', over === preDelete.rows.filter((r) => r.cells.date.includes('-12-') && r.cells.note).length, over)
+    await ask.locator('.trv-more').click()
+    check('B the rest unfolds', (await ask.locator('tr[data-kind="edited"]').count()) === 26)
+    check('B the buttons stay in view', await ask.locator('.cr-row').last().isVisible())
+    await shot('b-approval-open')
+    await ask.locator('.cr-row').last().click()
+    await win.waitForTimeout(1500)
+    check('B reject changes nothing', same(db().rows, preDelete.rows) && (await cards.count()) === 4)
+
+    // C: approve through the engine while the keyboard is in the table, so that typing and writing really overlap
+    let pending = null
+    await send(`E2E-FIFTY ${EN ? 'Add fifty rows.' : '再加五十行。'}`)
+    await ask.waitFor({ timeout: 30_000 })
+    const engine = (route, init) => win.evaluate(async ([r, i]) => {
+      const cfg = await window.tangu.getConfig()
+      const x = await fetch(cfg.backendUrl + r, { ...i, headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json' } })
+      return { status: x.status, body: await x.json().catch(() => null) }
+    }, [route, init])
+    pending = await win.evaluate(async (runId) => {
+      const cfg = await window.tangu.getConfig()
+      const stop = new AbortController()
+      const res = await fetch(`${cfg.backendUrl}/agent/runs/${runId}/events`, { headers: { Authorization: `Bearer ${cfg.token}` }, signal: stop.signal })
+      const reader = res.body.getReader(), dec = new TextDecoder()
+      let buf = ''
+      for (const end = Date.now() + 8000; Date.now() < end;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buf += dec.decode(value, { stream: true })
+        const line = buf.split('\n').find((l) => l.startsWith('data:') && l.includes('"approval_request"') && l.trimEnd().endsWith('}'))
+        if (line) { stop.abort(); const e = JSON.parse(line.slice(5)); return { runId: e.payload.runId || runId, approvalId: e.payload.approvalId } }
+      }
+      stop.abort(); return null
+    }, runs[runs.length - 1])
+    await noteCell('d9').click(); await win.waitForTimeout(200)
+    const typed = '边加行边打的这一句话一个字都不能少'
+    let approve
+    for (const [i, ch] of [...typed].entries()) {
+      await win.keyboard.type(ch)
+      if (i === 5) approve = pending ? engine(`/agent/runs/${pending.runId}/approvals/${pending.approvalId}`, { method: 'POST', body: JSON.stringify({ action: 'approve' }) }) : ask.locator('.cr-row').first().click()
+      await win.waitForTimeout(90)
+    }
+    const answered = await approve
+    check('C approved while typing', pending && answered.status === 200, { pending: !!pending, answered })
+    await win.keyboard.press('Enter')
+    check('C the change card appears', await newCard(5))
+    const both = await until(() => { const now = db(); return now.rows.filter((r) => /^批量 /.test(r.cells.item)).length === 50 && now.rows.find((r) => r.id === 'd9').cells.note === typed }, 12_000)
+    check('C fifty rows and the typed sentence are both on disk', both, { rows: db().rows.length, note: cells('d9').note })
+    await win.waitForTimeout(2500)
+    check('C still both, after everything settled', db().rows.filter((r) => /^批量 /.test(r.cells.item)).length === 50 && cells('d9').note === typed)
+    await shot('c-both')
+
+    await win.reload({ waitUntil: 'domcontentloaded' })
+    await win.waitForSelector('.rb', { timeout: 45_000 })
+    const back = await until(async () => (await win.locator('[data-table-card]').count()) >= 5, 30_000)
+    if (!back) { // the panel may come back on a blank chat: open the session from the Tangu space
+      await enterSpace(win, 'tangu'); await win.waitForTimeout(1500)
+      await win.locator('.t2s-srow').filter({ hasText: /E2E|OK/ }).first().click().catch(() => {})
+      await until(async () => (await win.locator('[data-table-card]').count()) >= 5, 20_000)
+    }
+    const marks = await until(async () => { const m = await win.locator('[data-table-card]').evaluateAll((els) => els.map((e) => e.hasAttribute('data-undone'))); return m.length >= 5 && m.filter(Boolean).length === 4 ? m : null }, 10_000)
+    check('R after a reload: five cards, four undone, the last can still be taken back', marks && same(marks, [true, true, true, true, false]) && await win.locator('[data-table-card]').last().locator('[data-table-undo]').isVisible(), marks)
+    await shot('r-reloaded')
+    check('no renderer errors', !errors.length, errors)
+  } catch (e) {
+    check(`stopped: ${String(e.message).split('\n')[0]}`, false)
+    if (win) await win.screenshot({ path: path.join(SHOTS, 'failure.png') }).catch(() => {})
+    console.error(e.stack?.split('\n').slice(0, 6).join('\n'))
+  } finally {
+    await app.close().catch(() => {})
+    server.close(); server.closeAllConnections()
+    console.log(`home ${home}\n${results.filter(Boolean).length}/${results.length}`)
+  }
+  process.exit(results.every(Boolean) ? 0 : 1)
+}
+main()

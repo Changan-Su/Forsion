@@ -5,7 +5,7 @@
  * 渲染在 TaskSummary.tsx。
  */
 import { isMachineUserRow } from './machineRows'
-import type { DisplayFile, TodoItem, ToolEvent, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import type { ApprovalRequest, DisplayFile, TodoItem, ToolEvent, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { citeEntryOf, citeHoverKey, citeIndexOf, type CiteIndex } from '../../../../../tangu-agent/src/contracts/citeSources'
 import { isInflightTool } from '../../tangu/inflightTool'
 import { isInterruptedRunError } from './continueTurn'
@@ -128,7 +128,7 @@ export interface TaskFacts {
    *  interrupted:不是用户按停、是退出 / 更新 / 引擎重启打断的(中断任务续跑方案 D1),不说成「已停止」暗示是用户停的。 */
   state: 'attention' | 'running' | 'error' | 'stopped' | 'interrupted' | 'done' | 'idle'
   /** 待处理的审批/询问。 */
-  attention: { kind: 'approval' | 'inquiry'; text: string }[]
+  attention: { kind: 'approval' | 'inquiry'; text: string; table?: ApprovalRequest['table'] }[]
   /** 最新一版任务清单(todo 事件整单替换,故后来者覆盖)。 */
   todos: TodoItem[]
   /** 当前动作 = 最后一个未结束的工具调用;由渲染层转成「动词 + 对象」。跑完即无。 */
@@ -164,7 +164,7 @@ export function summarizeTask(messages: UiMessage[], running: boolean, cwd?: str
     // 否则新 run 刚起步(还没发工具)时会把上一轮那个残留动作重新显示成「正在做」。
     // 清单同理只看这一轮:这一轮没写清单,右栏「进度」不挂上一轮那份(插话切段时清单随新段走,见 tanguSlice turn_boundary;续跑 / 回执这类机器行不算新一轮)
     if (m.role === 'user') { startedAt = m.timestamp; action = null; if (!isMachineUserRow(m.content || '')) todos = [] }
-    for (const a of m.approvals || []) if (a.status === 'pending') attention.push({ kind: 'approval', text: a.name })
+    for (const a of m.approvals || []) if (a.status === 'pending') attention.push({ kind: 'approval', text: a.name, ...(a.table ? { table: a.table } : {}) })
     for (const q of m.inquiries || []) if (q.status === 'pending') attention.push({ kind: 'inquiry', text: q.question })
     // 判存在而非判长度:`todo_write([])` 是合法的「清空清单」,用 ?.length 会把它当没发生、继续显示旧计划。
     if (m.todos) todos = m.todos

@@ -77,7 +77,9 @@ export interface ParsedDb {
 export async function readDb(rel: string, root = amadeusVaultPath()): Promise<ParsedDb> {
   const abs = await inVaultDb(rel, root);
   const raw = await fs.readFile(abs, 'utf8');
-  const data = JSON.parse(raw);
+  let data: DbFile;
+  // The parser's own message quotes the file: a table's text would reach the model outside the untrusted-data fence.
+  try { data = JSON.parse(raw) as DbFile; } catch { throw new Error(`not a valid .db file (damaged JSON): ${rel}`); }
   if (!data || typeof data !== 'object' || !Array.isArray(data.columns) || !Array.isArray(data.rows)) {
     throw new Error(`not a valid .db file: ${rel}`);
   }
@@ -174,8 +176,9 @@ export async function withDbLock<T>(abs: string, fn: () => Promise<T>): Promise<
 /**
  * 读-改-写(串行 + 原子 + 跨进程互斥)。`fn` 拿到的是**刚从磁盘读出来**的最新副本,直接就地改即可;
  * 返回 false = 什么都没改(不落盘,也就不会白白触发别人的 watcher)。
+ * `beforeWrite` 在 fn 之后、落盘之前跑(仍在锁里);它抛错 = 不落盘(Agent 改表先写撤销记录用)。
  */
-export async function mutateDb(rel: string, fn: (db: DbFile) => boolean | void, root = amadeusVaultPath()): Promise<void> {
+export async function mutateDb(rel: string, fn: (db: DbFile) => boolean | void, root = amadeusVaultPath(), beforeWrite?: () => Promise<void>): Promise<void> {
   const run = async (): Promise<void> => {
     const abs = await inVaultDb(rel, root);
     // 锁必须裹住**读**:只裹写的话,我们读到的仍可能是对方写之前的版本,rename 照样抹掉它。
@@ -183,6 +186,7 @@ export async function mutateDb(rel: string, fn: (db: DbFile) => boolean | void, 
       const { db } = await readDb(rel, root);
       assertAutomatable(rel, db);
       if (fn(db) === false) return;
+      await beforeWrite?.();
       // 后缀三段(pid-时间戳-序号)是与桌面 vaultManager.atomicWrite 对齐的约定:watcher 的
       // ignored 与同步的 isIgnoredName 都按 `\.tmp-\d+-\d+-\d+$` 认它。少一段就滤不掉,
       // 这个临时文件会被当成用户文件报给界面、甚至传上云。
