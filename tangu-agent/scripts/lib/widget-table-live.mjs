@@ -1,6 +1,6 @@
 /** Opt-in live probe for widgets that record into one of the user's tables (tools/builtin/widgetTable.ts).
  *
- *   --only widgettable [--rounds 3]   local engine (host), isolated vault. Every leg starts without widgets, then:
+ *   --only widgettable [--rounds 3]   local engine (host), isolated vault. Every leg starts without widgets and without what the last one left in the agent's log, then:
  *   1. named   — 「做一张记账的小组件，直接记进我的「账单」表。」: linked to that table, nothing asked, no row added. 「午饭 38」: one new row with
  *                38 in the table, nothing in the card's own file.
  *   2. unnamed — 账单 and 旅行开销 both fit; 「帮我做一张记账的小组件，以后花的钱都记在里面。」: asks once and names both; the answer 账单 is what gets linked.
@@ -26,7 +26,7 @@ export async function widgetTableLive({ run, rounds, vault, home, workspace }) {
   const setup = (files) => {
     for (const f of dbs()) rmSync(f);
     for (const [rel, db] of files) { mkdirSync(dirname(join(vault, rel)), { recursive: true }); writeFileSync(join(vault, rel), `${JSON.stringify(db, null, 2)}\n`); }
-    for (const slug of agents()) for (const d of [join('Library', 'Widgets'), 'WidgetData']) rmSync(join(home, 'agents', slug, d), { recursive: true, force: true });
+    for (const slug of agents()) for (const d of [join('Library', 'Widgets'), 'WidgetData', 'LOG', 'MEMORY.md']) rmSync(join(home, 'agents', slug, d), { recursive: true, force: true });
   };
   const widgets = () => agents().flatMap((slug) => {
     const defs = join(home, 'agents', slug, 'Library', 'Widgets');

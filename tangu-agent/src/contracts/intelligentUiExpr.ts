@@ -540,7 +540,11 @@ export function documentEnv(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'
       try { return { ok: true, value: evaluate(compileExpr(src, scope), env) } } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) } }
     },
     text: src => {
-      if (src.includes('{{')) return src.replace(SLOT, (_, inner: string) => env.text(inner.trim()))
+      if (src.includes('{{')) {
+        const said: string[] = [], out = src.replace(SLOT, (_, inner: string) => { said.push(env.text(inner.trim())); return said[said.length - 1] })
+        // A linked card whose column is gone: the unit goes with the number, "—" rather than "¥—".
+        return env.table !== undefined && said.length === 1 && said[0].startsWith('—') && out.length - said[0].length <= 3 ? '—' : out
+      }
       const c = env.cell(src)
       if (!c.ok) return '—'
       try { return uiText(c.value) } catch { return '—' }

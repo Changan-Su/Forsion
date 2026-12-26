@@ -170,7 +170,8 @@ async function main() {
     check('A the card follows', await totalShown('ledger'))
     check('A the change card is there', await until(async () => /午饭/.test(await chat.locator('[data-table-card]').last().innerText())))
     await see('ledger'); await shot('a-added')
-    const board = win.locator('.t2s-srow').filter({ hasText: /仪表盘|今日|Today|Dashboard/ }).first()
+    const folder = win.getByText('Dashboards', { exact: true }).first(), board = win.getByText(/^(今天|Today)(\.dashboard)?$/).first()
+    if (!(await board.isVisible().catch(() => false))) { await folder.click(); await win.waitForTimeout(800) }
     if (await board.isVisible().catch(() => false)) {
       await board.click()
       const face = win.locator(`.wgt-dash-body [data-widget-id="${ids['ledger']}"]`).first()

@@ -384,7 +384,7 @@ const SKETCH_WIDGET_DEFINITION: Tool = {
   ...SKETCH_COMPUTED_DEFINITION,
   function: {
     ...SKETCH_COMPUTED_DEFINITION.function,
-    description: `${SKETCH_COMPUTED_DEFINITION.function.description}\nWIDGET: with widget this saves a card the user keeps (小组件), or changes one; see the "Widgets" section.`,
+    description: `${SKETCH_COMPUTED_DEFINITION.function.description}\nWIDGET: with widget this saves a card the user keeps (小组件), or changes one; see the "Widgets" section. A widget that collects records is intelligent_ui, not this.`,
     parameters: {
       type: 'object',
       properties: { ...SKETCH_DEFINITION.function.parameters.properties, ...WIDGET_PARAMS, edits: WIDGET_EDITS_PARAM },

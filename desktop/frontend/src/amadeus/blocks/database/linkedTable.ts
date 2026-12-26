@@ -58,12 +58,17 @@ export function useLinkedTable(link: WidgetTableLink | null, ask?: () => Promise
   const other = !!link?.vault && !!online && online !== link.vault
   useEffect(() => { setAt(null); setLost(null) }, [root, t, hint])
   useEffect(() => { if (t && root && !other && path) void useDbStore.getState().load(path, path) }, [t, path, gen, root, other, files])
-  const hit = !!t && entry?.status === 'ok' && entry.path === path && entry.data?.tableId === t
+  // A file moved outside the app leaves its old copy in dbStore: a path that is no longer in the list is looked up again.
+  // `sure`: the list the lookup confirmed this path against (some files are never listed).
+  const [sure, setSure] = useState<readonly string[] | null>(null)
+  const listed = useMemo(() => !!pending || files.includes(path), [pending, files, path])
+  const read = !!t && entry?.status === 'ok' && entry.path === path && entry.data?.tableId === t
+  const hit = read && (listed || sure === files)
   const settled = !!entry && entry.status !== 'loading'
   useEffect(() => {
     if (!link || !root || other || hit || !settled) { if (hit) setLost(null); return }
     let live = true
-    const to = (p: string): void => { if (!live) return; if (p !== path) setAt(p); else void useDbStore.getState().reload(p, p) }
+    const to = (p: string): void => { if (!live) return; if (p !== path) setAt(p); else { setSure(files); void useDbStore.getState().reload(p, p) } }
     void (async () => {
       if (amadeus.findDatabaseByTableId) {
         const found = await amadeus.findDatabaseByTableId(link.t, hint).catch(() => null)
@@ -83,7 +88,7 @@ export function useLinkedTable(link: WidgetTableLink | null, ask?: () => Promise
   if (!link) return { status: 'loading', retry }
   if (other) return { status: 'elsewhere', retry }
   if (!root) return { status: 'unread', retry }
-  if (hit) return { status: 'ok', path, ref: entry.identity ?? fileReferenceKey(path, path), db: entry.data!, retry }
+  if (read && (hit || !lost)) return { status: 'ok', path, ref: entry.identity ?? fileReferenceKey(path, path), db: entry.data!, retry }
   return { ...(lost ?? { status: 'loading' as const }), retry }
 }
 

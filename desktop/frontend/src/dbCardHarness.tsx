@@ -1,5 +1,6 @@
 // 多维表卡(core-database-views 的 `table` 组件)的台架:真 PluginToolCard / WidgetHost / DbCard / dbStore,桥是内存里的一个库。
 // 查询工具还没接过来,参数在这里写死。?state= 选状态,?view= 先切到哪个视图,?w= 卡片宽,?ui=mobile 手机,?dark ?skin= ?en ?web ?shared。
+// ?widget=ok|col|gone|elsewhere:网页 / 手机的聊天里那张连着表的小组件(components/WidgetTable),问不到引擎,凭工具结果里的连接自己读表。
 // window.__dbcard:files(库里的文本)、dbs(表)、writes(每次写表)、opened(打开原表的去向)、showPins(按引用画出固定处的那份)、failWrites(写表失败)。
 import './harnessBridge'
 import { createRoot } from 'react-dom/client'
@@ -119,12 +120,30 @@ void (async () => {
     return { DatabaseEmbed, ChartCard, widget: { pluginId: 'demo', item: own.item, key: componentKey('demo', 'note', { a: 1 })!, params: { a: 1 } } }
   })() : null
 
+  // 网页 / 手机:没有本机引擎,卡上只有表名、内容、说明和「记一笔」
+  const wt = q.get('widget')
+  const linkedCard = wt ? await (async () => {
+    const { ChatIntelligentUi } = await import('./components/WidgetHost')
+    const [{ IntelligentUi, NativeDocument }, { setTanguIntelligentUi }] = await Promise.all([import('./components/IntelligentUi'), import('./amadeus/plugins/tanguSeam')])
+    setTanguIntelligentUi({ IntelligentUi, NativeDocument })
+    const bridge = window as unknown as { tangu?: Record<string, unknown> }
+    bridge.tangu = { ...bridge.tangu, ...(phone ? { mobile: true } : { cloudWeb: true }) }
+    if (wt === 'col') { const d = dbs.get('账单.db')!; d.columns = d.columns.filter((c) => c.id !== 'c2') }
+    if (wt === 'gone' || wt === 'elsewhere') { dbs.delete('账单.db'); usePageStore.setState({ files: [] }) }
+    const doc = { version: 2, id: 'ledger', title: '记账', inputs: [], resources: [], blocks: [
+      { id: 's', kind: 'stats', items: [{ label: '一共花了', value: "¥{{format(sum(each(records,'r',r['金额'])),'number',1)}}" }, { label: '笔数', value: '{{count(records)}}' }] },
+      { id: 't', kind: 'table', columns: ['日期', '项目', '金额'], rows: "each(records,'r',[r['日期'],r['项目'],r['金额']])" }] }
+    const saved = { id: 'e2', name: 'intelligent_ui', done: true, arguments: JSON.stringify({ title: '记账', document: JSON.stringify(doc) }), result: 'Saved widget "ledger" (id w_demo1234, rev 1, saved to you)',
+      widgetLink: { id: 'w_demo1234', link: { v: 1, t: 'tbl-bills', db: '账单.db', name: '账单', vaultName: wt === 'elsewhere' ? '工作' : 'harness', view: 'v2', viewName: '十二月', at: '', fields: [{ f: '项目', c: 'c1', n: '项目' }, { f: '金额', c: 'c2', n: '金额' }, { f: '日期', c: 'c4', n: '日期' }] } } }
+    return <ChatIntelligentUi event={saved as never} messageEvents={[saved as never]} live={false} />
+  })() : null
+
   function Page() {
     const [pins, setPins] = useState<string[]>([])
     Object.assign(probe, { showPins: (refs: DbCardParams[]) => setPins(refs.map((r) => componentKey('core-database-views', 'table', r)!)) })
     return (
       <div className="t2-chat" style={{ padding: phone ? '14px 16px' : 24, boxSizing: 'border-box', width: width ? width + 48 : '100%' }} data-dbcard-harness>
-        <PluginToolCard event={event} claim={{ pluginId: owned!.pluginId, item: faces.widgetAsRenderer(widget, 'query'), widget }} fallback={<div data-fallback>raw</div>} />
+        {linkedCard ?? <PluginToolCard event={event} claim={{ pluginId: owned!.pluginId, item: faces.widgetAsRenderer(widget, 'query'), widget }} fallback={<div data-fallback>raw</div>} />}
         {shared && (
           <div data-shared style={{ marginTop: 20, display: 'grid', gap: 20 }}>
             <PluginToolCard event={event} claim={{ pluginId: 'demo', item: faces.widgetAsRenderer(shared.widget, 'show'), widget: shared.widget }} fallback={<div data-fallback>raw</div>} />

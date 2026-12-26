@@ -31,7 +31,7 @@ async function open(browser, qs) {
   page.on('pageerror', (e) => page.errors.push(e.message))
   page.setDefaultTimeout(10000)
   await page.goto(`${BASE}?${qs}`, { timeout: 30000 })
-  await page.waitForSelector('[data-dbcard]:not([data-dbcard="loading"])', { timeout: 30000 })
+  await page.waitForSelector(/widget=/.test(qs) ? '[data-widget-table]:not([data-widget-table="loading"])' : '[data-dbcard]:not([data-dbcard="loading"])', { timeout: 30000 })
   await page.waitForTimeout(250)
   return page
 }
@@ -50,6 +50,34 @@ const pick = async (page, name) => {
 const opened = (page) => page.evaluate(() => window.__dbcard.opened.at(-1))
 
 const CASES = {
+  // 网页、手机聊天里连着表的小组件:表能看、能记一笔,改连接的按钮都不给;读不到就说清楚,不画卡身
+  async widget(b) {
+    for (const [ui, n] of [['web', 'web'], ['web&ui=mobile', 'phone']]) {
+      const p = await open(b, `widget=ok&${ui}`)
+      const text = await p.locator('.intelligent-ui').innerText()
+      check(`${n}:卡头写着哪张表和哪个视图,合计是那个视图的`, /连着「账单」 · 十二月/.test(text) && /笔数\s*21/.test(text), text)
+      check(`${n}:不撑破`, await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), await p.evaluate(() => [document.documentElement.scrollWidth, innerWidth]))
+      await shot(p, `widget-${n}`)
+      await p.locator('.wtable-chip').click()
+      check(`${n}:菜单里只有打开`, (await p.locator('.ctx-menu .ctx-item').allInnerTexts()).join('|') === '打开「账单」', await p.locator('.ctx-menu').innerText())
+      await p.keyboard.press('Escape')
+      await p.locator('[data-act="wtable.add"]').click(); await p.waitForTimeout(700)
+      const row = await p.evaluate(() => ({ last: window.__dbcard.dbs.get('账单.db').rows.at(-1), opened: window.__dbcard.opened.at(-1) }))
+      check(`${n}:记一笔 = 表里新的一行,日期按视图的条件填好,并打开它`, /^\d{4}-\d\d-\d\d$/.test(row.last.cells.c4 || '') && row.opened?.params.row === row.last.id, row)
+      check(`${n}:没有页面错误`, !p.errors.length, p.errors)
+      await p.context().close()
+    }
+    for (const [state, re] of [['col', /「金额」这一列不在了[\s\S]*—[\s\S]*21/], ['gone', /「账单」现在读不到，可能还没同步过来/], ['elsewhere', /「账单」在智库「工作」里，打开那个智库就能看到/]]) {
+      const p = await open(b, `widget=${state}&web`)
+      const text = await p.locator('.intelligent-ui').innerText()
+      check(`读不到:${state}`, re.test(text) && (state === 'col') === /笔数/.test(text) && !(await p.locator('.wtable-acts').count()), text)
+      await shot(p, `widget-${state}`)
+      await p.context().close()
+    }
+    const en = await open(b, 'widget=ok&web&en&dark')
+    check('英文', /Linked to 账单/.test(await en.locator('.intelligent-ui').innerText()) && /Add a record/.test(await en.locator('.wtable-add').innerText()))
+    await shot(en, 'widget-en-dark'); await en.context().close()
+  },
   async tabs(b) {
     const p = await open(b, 'state=query')
     const h = await height(p)

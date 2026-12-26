@@ -368,6 +368,7 @@ describe('what the card computes', () => {
     expect(gone.r.gone.map((x) => x.n)).toEqual(['Amount']);
     expect(gone.env.text("sum(each(records,'r',r.Amount))")).toBe('—');
     expect(gone.env.text('count(records)')).toBe('2');
+    expect(gone.env.text("¥{{sum(each(records,'r',r.Amount))}}")).toBe('—');
     const cell = gone.env.cell("each(food,'r',[r.Day,format(r.Amount,'number',2)])");
     expect(cell).toEqual({ ok: true, value: [['2026-12-01', MISSING_FIELD]] });
     db.columns = db.columns.filter((c) => c.id !== 'c2');
