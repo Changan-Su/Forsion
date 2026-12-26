@@ -614,7 +614,7 @@ export class ChannelService {
     return { ok: true };
   }
 
-  /** 只作废原绑定。清空联系人会让下一条陌生人的私聊认领账号。 */
+  /** 只作废,不清空联系人:清空的话,下一个来私聊的陌生人就成了主人。没作废成的下次启动再试,入站照样被拦。 */
   async releaseGroupBindings(): Promise<void> {
     if (this.multiPeer || this.kind === 'wechat') return;
     const rows = await query<BindingRow[]>(
@@ -635,13 +635,14 @@ export class ChannelService {
     const [session] = await query<{ title: string | null }[]>(
       `SELECT title FROM chat_sessions WHERE id = ? AND user_id = ?`, [b.session_id, b.user_id],
     );
-    const title = session?.title?.trim();
+    // 会话名可能是群里的人用 /new 起的,而收件箱按 Markdown 渲染:放进行内代码,链接和图片都不会生效。
+    const title = session?.title?.replace(/[\s\p{Cc}`]+/gu, ' ').trim().slice(0, 60);
     const name = this.opts.name ?? CHANNEL_NAME[this.kind as BuiltinChannelKind];
     const zh = name?.zh.trim() || this.opts.sessionTitle;
     const en = name?.en.trim() || this.opts.sessionTitle;
     const suffix = peerId.replace(/^(?:group:|-)/, '').slice(-4);
-    const body = `Forsion 的通道现在只接受私聊。之前绑定的是一个群聊，群里每个人都能让 Agent 干活、批准操作，所以这次更新把它断开了。\n\n断开的是：${zh}，群聊编号末尾 ${suffix}${title ? `，对应会话「${title}」` : ''}。会话记录还在。\n\n要重新接上：打开 设置 → 通道 → ${zh}，点「连接」，再用你自己的账号私聊机器人发一条消息。`;
-    const bodyEn = `Forsion channels now accept direct messages only. Anyone in the connected group could give the agent tasks and approve actions, so this update disconnected the group.\n\nThe ${en} group ID ends in ${suffix}.${title ? ` The linked session was “${title}”.` : ''} Your session history is still available.\n\nTo reconnect, go to Settings → Channels → ${en}, click Connect, then send the bot a direct message from your own account.`;
+    const body = `Forsion 的通道现在只接受私聊。之前绑定的是一个群聊，群里每个人都能让 Agent 干活、批准操作，所以这次更新把它断开了。\n\n断开的是：${zh}，群聊编号末尾 ${suffix}${title ? `，对应会话 \`${title}\`` : ''}。会话记录还在。\n\n要重新接上：打开 设置 → 通道 → ${zh}，点「连接」，再用你自己的账号私聊机器人发一条消息。`;
+    const bodyEn = `Forsion channels now accept direct messages only. Anyone in the connected group could give the agent tasks and approve actions, so this update disconnected the group.\n\nThe ${en} group ID ends in ${suffix}.${title ? ` The linked session was \`${title}\`.` : ''} Your session history is still available.\n\nTo reconnect, go to Settings → Channels → ${en}, click Connect, then send the bot a direct message from your own account.`;
     // 信里有会话信息，只写本地收件箱，不能转发到任何通道。
     await query(
       `INSERT INTO inbox_messages (id, user_id, title, body, title_en, body_en, sender_kind, sender_id, idempotency_key)
@@ -651,7 +652,7 @@ export class ChannelService {
     );
   }
 
-  /** 设置卡从同一次读取判断是否有活跃绑定，以及断开的是不是群。 */
+  /** 设置卡用:当前绑定,以及最近绑的是不是群。 */
   async bindingStatus(userId: string): Promise<{ binding: BindingRow | null; groupReleased: boolean }> {
     if (this.multiPeer || this.kind === 'wechat') return { binding: await this.activeBinding(userId), groupReleased: false };
     // SQLite 的时间戳只精确到秒，同秒内重连又断开时取最后插入的那条。
@@ -660,10 +661,9 @@ export class ChannelService {
       `SELECT * FROM tangu_wechat_bindings WHERE user_id = ? AND channel = ?
        ORDER BY is_active DESC, updated_at DESC, created_at DESC${tie} LIMIT 1`, [userId, this.kind],
     );
-    return {
-      binding: row?.is_active ? row : null,
-      groupReleased: !!row?.peer_id && !row.is_active && isGroupPeer(this.kind, row.peer_id),
-    };
+    // 作废没写成、行还活跃的群也按已断开报:它收发都已被拦,而「连接」要在没有绑定时才出现。
+    const group = !!row?.peer_id && isGroupPeer(this.kind, row.peer_id);
+    return { binding: row?.is_active && !group ? row : null, groupReleased: group };
   }
 
   /** 当前活跃绑定(含 peer 是否已确认),供状态展示与收件箱转发寻址。 */
@@ -703,7 +703,7 @@ export class ChannelService {
       return known ? this.bindPeer(known, peerId, agentSlug, gone) : null;
     }
     if (b && !b.peer_id && !isGroupPeer(this.kind, peerId)) {
-      // 单联系人绑定只接受第一条私聊认领。
+      // 未绑定联系人的 binding:收第一个来私聊的 peer 作为其专属联系人(TOFU)。
       await query(`UPDATE tangu_wechat_bindings SET peer_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [peerId, b.id]);
       b.peer_id = peerId;
       return b;

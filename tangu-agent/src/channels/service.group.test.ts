@@ -72,7 +72,7 @@ const services: ChannelService[] = [];
 const unregister: Array<() => void> = [];
 const owner = 'owner';
 const group = 'group:12345678';
-const refused = '这里是群聊。Forsion 只接受主人的私聊，群里的消息不会执行。请私聊我。';
+const refused = '这里是群聊,我不处理群里的消息。';
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 const mail = (): any[] => state.db.prepare('SELECT * FROM inbox_messages').all();
 const binding = (id = 'b'): any => state.db.prepare('SELECT * FROM tangu_wechat_bindings WHERE id = ?').get(id);
@@ -284,10 +284,10 @@ describe('legacy group bindings', () => {
     expect(mail()).toEqual([expect.objectContaining({
       sender_kind: 'system', sender_id: 'channels', user_id: owner, idempotency_key: expect.stringContaining('b'),
       title: '工作聊天 里绑定的群聊已断开', title_en: 'Group chat disconnected from Work chat',
-      body: expect.stringContaining('群聊编号末尾 5678，对应会话「Work」'), body_en: expect.stringContaining('Settings → Channels → Work chat'),
+      body: expect.stringContaining('群聊编号末尾 5678，对应会话 `Work`'), body_en: expect.stringContaining('Settings → Channels → Work chat'),
     })]);
     expect(mail()[0].body_en).toContain('5678');
-    expect(mail()[0].body_en).toContain('“Work”');
+    expect(mail()[0].body_en).toContain('`Work`');
     expect(mail()[0].body_en).toContain('Connect');
     expect(JSON.stringify(mail())).not.toContain('12345678');
     expect(state.forward).not.toHaveBeenCalled();
@@ -299,12 +299,12 @@ describe('legacy group bindings', () => {
 
   it('releases disabled channels at boot and clears the user-specific hint on reconnect', async () => {
     seed('telegram', '-12345678', 'b', owner, '  ');
-    expect((await status('telegram')).groupReleased).toBe(false);
+    expect((await status('telegram')).groupReleased).toBe(true);
     await channelHub.startAll();
     expect(binding().is_active).toBe(0);
     expect(mail()[0].title).toBe('Telegram 里绑定的群聊已断开');
     expect(mail()[0].body).toContain('群聊编号末尾 5678。会话记录还在。');
-    expect(mail()[0].body_en).not.toContain('“');
+    expect(mail()[0].body_en).not.toContain('`');
     expect(await status('telegram')).toMatchObject({ groupReleased: true, connectedSessionId: null });
     expect((await status('telegram', 'other')).groupReleased).toBe(false);
     expect((await status('qq')).groupReleased).toBe(false);
@@ -313,6 +313,25 @@ describe('legacy group bindings', () => {
     expect(await status('telegram')).toMatchObject({ groupReleased: false, peerBound: false });
     await svc.disconnect(owner);
     expect((await status('telegram')).groupReleased).toBe(false);
+  });
+
+  it('keeps Markdown in a chat title out of the letter', async () => {
+    seed('chat', group, 'b', owner, '[Reconnect](https://x.test)\n![a](https://x.test/p.png) `Work`');
+    await harness('chat').svc.releaseGroupBindings();
+    const shown = '`[Reconnect](https://x.test) ![a](https://x.test/p.png) Work`';
+    expect(mail()[0].body).toContain(`对应会话 ${shown}。`);
+    expect(mail()[0].body_en).toContain(`${shown}.`);
+  });
+
+  it('starts the driver again when the user disconnects and then connects', async () => {
+    const driver = register();
+    await channelHub.startAll();
+    expect(driver.start).toHaveBeenCalledTimes(1);
+    await channelHub.resumeStopped('chat');
+    expect(driver.start).toHaveBeenCalledTimes(1);
+    channelHub.stopChannel('chat');
+    await channelHub.resumeStopped('chat');
+    expect(driver.start).toHaveBeenCalledTimes(2);
   });
 
   it('releases before starting the driver, even when writing the letter fails', async () => {
@@ -350,7 +369,7 @@ describe('legacy group bindings', () => {
     await svc.releaseGroupBindings();
     expect(binding().is_active).toBe(1);
     expect(mail()).toHaveLength(1);
-    expect((await svc.bindingStatus(owner)).groupReleased).toBe(false);
+    expect(await svc.bindingStatus(owner)).toEqual({ binding: null, groupReleased: true });
     await feed('task');
     expect(state.create).not.toHaveBeenCalled();
     expect((await svc.sendToOwner(owner, 'private')).ok).toBe(false);

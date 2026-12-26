@@ -22,6 +22,8 @@ class ChannelHub {
   private readonly plugins = new Map<string, PluginChannelSpec>();
   private readonly owners = new Map<string, ChannelOwner>();
   private started = false;
+  /** 停过、还没再起来的通道。 */
+  private readonly stopped = new Set<ChannelKind>();
 
   constructor() {
     // 未绑定提示按通道语言从 messages.ts 取(service 内部),这里不再写死中文 / 英文。
@@ -101,6 +103,7 @@ class ChannelHub {
       if (this.plugins.get(kind) !== spec) return;
       this.stopChannel(kind);
       this.services.delete(kind);
+      this.stopped.delete(kind);
       this.plugins.delete(kind);
       this.owners.delete(kind);
     };
@@ -144,6 +147,7 @@ class ChannelHub {
     // receive 立即返回 '':入站按 peer 串行分派后放手,run 回复经 driver.send 推送 —— 不占住驱动的轮询循环
     // (微信 / Telegram 的轮询都 await 这个回调;旧版 await 到 run 出第一条回复,期间的「停止」/status 读不到)。
     await svc.driver.start((msg) => svc.receive(msg));
+    this.stopped.delete(kind);
     svc.startSettling();
   }
 
@@ -161,8 +165,14 @@ class ChannelHub {
     const svc = this.services.get(kind);
     if (!svc) return;
     svc.driver.stop();
+    this.stopped.add(kind);
     if (isProcessExiting()) svc.detachForExit();
     else svc.releasePending();
+  }
+
+  /** 连接之后调:断开只停驱动、不改「启用」,再连接时 applySettings 看不到变化,不会重启它。 */
+  async resumeStopped(kind: ChannelKind): Promise<void> {
+    if (this.stopped.has(kind) && channelSettings(kind).enabled) await this.startChannel(kind);
   }
 
   /**
