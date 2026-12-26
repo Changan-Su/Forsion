@@ -3,6 +3,8 @@ export { ChatBox, ChatBoxSurface, ChatBoxInput, ChatBoxToolbar, ChatBoxSubmit } 
 export type { ChatBoxProps, ChatBoxInputProps } from './ChatBox'
 export { mountHostReact, claimHostMount } from './mountHostReact'
 export type { HostReactMount } from './mountHostReact'
+/** 只认真人按下去的那一下:会花钱、会放宽权限、会往用户智库里写东西的按钮用它,脚本点不动。 */
+export { isUserPress, useUserPress } from './userPress'
 export { SelectionBar, SelectionBarActions, SelectionBarMoreList } from './SelectionBar'
 export type { SelectionBarAction, SelectionBarTool, SelectionBarOrder, SelectionBarMoreNotice } from './SelectionBar'
 /** 看法胶囊 / 视图头行(真身在引擎:手机顶栏也要画它)。标准见 viewModes.tsx 顶注。 */

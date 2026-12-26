@@ -52,7 +52,8 @@ import { readPluginIconDataUrl } from '../pluginIcon'
 import { mt } from '../mainI18n'
 import { moveToDesktopTrash, restoreDesktopTrash } from '../trashWriter'
 import { createManifestPatternLookup, pluginNetRequest } from '../pluginNet'
-import { createPluginDownloads, VAULT_GONE } from '../pluginNetDownload'
+import { createPluginDownloads, VAULT_GONE, type DownloadVault } from '../pluginNetDownload'
+import { createPluginHandoffs, type PluginHandoffs } from '../pluginHandoff'
 import { canonicalRel, resolvesInside } from './fs/docCommit'
 import { withTextWriteLock } from './fs/textWriteLock'
 import { createPluginSecrets, type PluginSecrets } from '../pluginSecrets'
@@ -197,7 +198,8 @@ return () => { offTangu?.() }
 /** quitHeld:这一次 before-quit 正被同步门禁拦着问用户(main.ts 递 syncGateChain 在不在)。旧引擎的退出钩子那次不停同步,
  *  放行时才停;「取消退出」= 旧引擎一直在跑(syncQuitGate.onQuitProceeding)。缺省恒假 = 和原来的 app.once 一样。 */
 export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null, quitHeld: () => boolean = () => false, getSettingsWindow: () => BrowserWindow | null = () => null,
-  landingHost?: Pick<ReturnType<typeof createOnlineLandingHost>, 'commitGuard' | 'committed' | 'localMounted' | 'blocksLocalWrite' | 'waitForLocalMount'>): {
+  landingHost?: Pick<ReturnType<typeof createOnlineLandingHost>, 'commitGuard' | 'committed' | 'localMounted' | 'blocksLocalWrite' | 'waitForLocalMount'>,
+  engine: () => Promise<{ url: string; token: string } | null> = async () => null): {
   getVaultRoot: () => string | null
   resolveSharedAsset: (vaultRel: string) => string | null
   restartSync: () => Promise<void>
@@ -265,6 +267,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   const pendingVaultWrites = new Set<Promise<unknown>>()
   /** ctx.net.download 正在下的那些;建在下面登记通道的地方。 */
   let downloads: ReturnType<typeof createPluginDownloads> | null = null
+  let handoffs: PluginHandoffs | null = null
   const drainLocalWrites = async () => {
     while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
   }
@@ -375,7 +378,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
     const switched = vault.getRoot() !== root
     vault.setRoot(root)
-    if (switched) downloads?.vaultChanged(root)
+    if (switched) { downloads?.vaultChanged(root); handoffs?.vaultChanged(root) }
     if (!isManagedCloudVault(root)) void downloads?.sweep(root)
     if (switched && !isManagedCloudVault(root)) {
       await recoverNoteMove(vault, root, replayMove).catch(e => console.warn('[amadeus] interrupted move requires attention', e))
@@ -485,6 +488,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       watcher.stop()
       vault.setRoot(null)
       downloads?.vaultChanged(null)
+      handoffs?.vaultChanged(null)
     }
   })
 
@@ -1540,44 +1544,57 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return !!root && !!wc && !wc.isDestroyed() && !currentOnlineRoot() && !isManagedCloudVault(root) &&
       (!rendererRoots.has(owner) || rendererRoots.get(owner) === root) && !landingHost?.blocksLocalWrite(root, wc)
   }
+  /** ctx.net.download 和 ctx.handoff 往当前本机智库里放文件的规矩,两边同一份。 */
+  const streamVault: DownloadVault = {
+    root: (owner) => (canWriteFrom(owner) ? vault.getRoot() : null),
+    resolve: (p) => { const rel = canonicalRel(vault, p); return { rel, abs: vault.absPath(rel) } },
+    resolvesInside,
+    publish: async (owner, root, rel, fn) => {
+      // 核对和登记之间不许有 await(同 switchLocalVault 的说明):登记之后换库会等它,登记之前换了库就进不来
+      if (!canWriteFrom(owner) || vault.getRoot() !== root) throw new Error(VAULT_GONE)
+      const operation = withTextWriteLock(vault.absPath(rel), fn)
+      pendingVaultWrites.add(operation)
+      try { await operation } finally { pendingVaultWrites.delete(operation) }
+    },
+    committed: (rel, bytes) => {
+      logActivity('file.create', { f: rel, b: bytes })
+      vault.reportCopiedFiles([rel])
+      emitRemote(isPagePath(rel) ? IPC.externalChange : IPC.fileChange, rel, 'host')
+    },
+  }
   downloads = createPluginDownloads({
     patternsFor: pluginNetworkPatterns,
     get userAgent() { return `Forsion/${app.getVersion()}` },
     warn: (m) => console.warn(m),
-    vault: {
-      root: (owner) => (canWriteFrom(owner) ? vault.getRoot() : null),
-      resolve: (p) => { const rel = canonicalRel(vault, p); return { rel, abs: vault.absPath(rel) } },
-      resolvesInside,
-      publish: async (owner, root, rel, fn) => {
-        // 核对和登记之间不许有 await(同 switchLocalVault 的说明):登记之后换库会等它,登记之前换了库就进不来
-        if (!canWriteFrom(owner) || vault.getRoot() !== root) throw new Error(VAULT_GONE)
-        const operation = withTextWriteLock(vault.absPath(rel), fn)
-        pendingVaultWrites.add(operation)
-        try { await operation } finally { pendingVaultWrites.delete(operation) }
-      },
-      committed: (rel, bytes) => {
-        logActivity('file.create', { f: rel, b: bytes })
-        vault.reportCopiedFiles([rel])
-        emitRemote(isPagePath(rel) ? IPC.externalChange : IPC.fileChange, rel, 'host')
-      },
-    },
+    vault: streamVault,
   })
-  ipcMain.handle(IPC.pluginNetDownload, (e, id: unknown, pluginId: unknown, url: unknown, rel: unknown, init: unknown) => {
-    // 要写盘,所以比 request 严(同 ctx.secrets):发送帧已经没了 = 页面导航后才排到的旧调用,也拒
-    if (!ownTopPage(e) || e.senderFrame !== e.sender.mainFrame) return { ok: false, code: 'net_failed', message: 'untrusted sender' }
-    const wc = e.sender, owner = wc.id
+  /** 页面没了(关窗、崩溃、重新载入),没人收得到结果,也就没人知道文件进来了:手上的都停掉、收拾掉。 */
+  const watchDownloadSender = (wc: WebContents): number => {
+    const owner = wc.id
     if (!downloadSenders.has(owner)) {
       downloadSenders.set(owner, wc)
-      // 页面没了(关窗、崩溃、重新载入),没人收得到结果,也就没人知道文件进来了
-      const gone = (): void => downloads!.cancelOwner(owner)
+      const gone = (): void => { downloads!.cancelOwner(owner); handoffs?.ownerGone(owner) }
       wc.on('did-navigate', gone)
       wc.on('render-process-gone', gone)
       wc.once('destroyed', () => { gone(); downloadSenders.delete(owner) })
     }
+    return owner
+  }
+  ipcMain.handle(IPC.pluginNetDownload, (e, id: unknown, pluginId: unknown, url: unknown, rel: unknown, init: unknown) => {
+    // 要写盘,所以比 request 严(同 ctx.secrets):发送帧已经没了 = 页面导航后才排到的旧调用,也拒
+    if (!ownTopPage(e) || e.senderFrame !== e.sender.mainFrame) return { ok: false, code: 'net_failed', message: 'untrusted sender' }
+    const wc = e.sender, owner = watchDownloadSender(wc)
     return downloads!.run(owner, id, pluginId, url, rel, init, (p) => { if (!wc.isDestroyed()) wc.send(IPC.pluginNetDownloadProgress, { id, ...p }) })
   })
   ipcMain.handle(IPC.pluginNetDownloadCancel, (e, id: unknown, vaultSwitch: unknown) => {
     if (ownTopPage(e)) downloads!.cancel(e.sender.id, id, vaultSwitch === true ? 'vault' : 'cancelled')
+  })
+
+  // ctx.handoff(electron/pluginHandoff.ts):同上,拷大文件要一阵,不走 handle();放进库里的每一步各自算在途写
+  handoffs = createPluginHandoffs({ vault: streamVault, engine, pending: path.join(forsionHomeDir(), 'pending-plugin-handoffs'), warn: (m) => console.warn(m) })
+  ipcMain.handle(IPC.pluginHandoff, (e, op: unknown, ...args: unknown[]) => {
+    if (!ownTopPage(e) || e.senderFrame !== e.sender.mainFrame) return { ok: false, code: 'failed', message: 'untrusted sender' }
+    return handoffs!.call(watchDownloadSender(e.sender), op, ...args)
   })
 
   // ctx.secrets(2026-11-24+,electron/pluginSecrets.ts):插件的第三方 API 密钥进 safeStorage,按插件 id 分开、不同步。

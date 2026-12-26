@@ -24,7 +24,7 @@ const localOnly = new Set<PropertyKey>([
   'listVaults', 'listVaultsForMenu', 'vaultSyncActions', 'vaultDefaultParent', 'vaultEnsureDefaultParent',
   'vaultCreate', 'vaultRollback', 'vaultFileHashes', 'onlineLandingTrack', 'forgetVault', 'revealVault', 'moveSyncVaultPin',
   'readPluginData', 'peekPluginData', 'writePluginData', 'pluginStorage', 'pluginStorageUrl', 'listPlugins', 'inspectLocalPlugins', 'openPluginsFolder',
-  'scaffoldSamplePlugin', 'uninstallPlugin', 'pluginNetRequest', 'pluginNetDownload', 'pluginNetDownloadCancel', 'pluginSecrets', 'bundleAgentOwned',
+  'scaffoldSamplePlugin', 'uninstallPlugin', 'pluginNetRequest', 'pluginNetDownload', 'pluginNetDownloadCancel', 'pluginHandoff', 'pluginSecrets', 'bundleAgentOwned',
 ])
 
 interface Subscription {
@@ -54,6 +54,8 @@ export function installBridgeShell(win: ShellWindow): boolean {
   const running = new Set<Promise<unknown>>()
   /** Ids of ctx.net.download calls in flight. They can take many minutes, so a vault switch ends them instead of waiting. */
   const downloads = new Set<string>()
+  /** ctx.handoff copies in flight: the same. */
+  const handoffs = new Set<string>()
   const owner = (key: PropertyKey) => localOnly.has(key) ? local : impl
   const bind = (entry: Subscription) => {
     const generation = gen
@@ -106,6 +108,8 @@ export function installBridgeShell(win: ShellWindow): boolean {
           return Promise.resolve(Reflect.apply(original, bridge, args)).finally(() => { downloads.delete(id) })
         })
       }
+      if (key === 'pluginHandoff' && args[0] === 'start') handoffs.add(args[1] as string)
+      if (key === 'pluginHandoff' && args[0] === 'stop') handoffs.delete(args[1] as string)
       return runLocal(() => Reflect.apply(original, bridge, args))
     }
   }
@@ -139,6 +143,8 @@ export function installBridgeShell(win: ShellWindow): boolean {
     },
     async drain() {
       for (const id of downloads) void local.pluginNetDownloadCancel?.(id, true).catch(() => {}) // each settles once its temporary file is gone
+      for (const id of handoffs) void local.pluginHandoff?.('stop', id, 'library').catch(() => {})
+      handoffs.clear()
       await Promise.allSettled([...running])
     },
   })

@@ -101,6 +101,8 @@ export const IPC = {
   pluginNetDownload: 'plugins:net-download',
   pluginNetDownloadProgress: 'plugins:net-download-progress',
   pluginNetDownloadCancel: 'plugins:net-download-cancel',
+  /** ctx.handoff 的主进程半边(electron/pluginHandoff.ts)。一条通道,第一个参数是操作名。 */
+  pluginHandoff: 'plugins:handoff',
   /** ctx.secrets 的主进程半边(2026-11-24+;electron/pluginSecrets.ts)。一条通道,第一个参数是操作名。 */
   pluginSecrets: 'plugins:secrets',
   revealInFileManager: 'shell:reveal',
@@ -1633,6 +1635,9 @@ export interface AmadeusApi {
   pluginNetDownload?(id: string, pluginId: string, url: string, path: string, init: { maxBytes?: number }, onProgress?: (p: PluginNetDownloadProgress) => void): Promise<PluginNetDownloadIpcResult>
   /** 停掉一个下载;下载那次调用随后按失败返回。vaultSwitch = 因为要换智库(不是插件自己取消的)。 */
   pluginNetDownloadCancel?(id: string, vaultSwitch?: boolean): Promise<void>
+  /** ctx.handoff 的底座(shared/pluginHandoff.ts):主进程把交出来的文件拷进当前本机智库的一个新文件夹。失败不抛,回 `{ ok:false, code }`。
+   *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.handoff。 */
+  pluginHandoff?: import('../pluginHandoff').HandoffCall
   /** ctx.secrets 的底座(2026-11-24+):系统钥匙串加密存小段机密,按插件 id 分开、不同步。失败不抛,回 `{ ok:false, code }`。
    *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.secrets。 */
   pluginSecrets?(op: 'get' | 'set' | 'delete' | 'has' | 'keys', pluginId: string, key?: string, value?: string): Promise<PluginSecretsIpcResult>

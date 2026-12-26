@@ -672,6 +672,55 @@ card.addEventListener('dragstart', (e) => {
 - `stat(paths)` 一次最多 200 个。`state` 是 `ok`、`missing`（没了）或 `unknown`（没权限、磁盘出错，看不了）；**`unknown` 不能当成文件没了**。
 - `thumbnail(path, size?)` 回缩略图或文件图标的 data URL，`reveal(path)` 在访达 / 资源管理器里显示。
 
+### 把文件交给另一个插件：`ctx.handoff`
+
+桌面 2.15.15 之后的版本才有，先判断再用：`ctx.handoff?.…`。网页、手机和旧版本上没有。
+
+一个插件做出几个文件，另一个插件接着处理，比如把拍好的片子交给剪辑插件。用户按一下宿主画的按钮，宿主把文件拷进当前智库的一个新文件夹，收的插件写下用到它们的那份文档并打开。只有用户能开始：没有「开始」这个方法，脚本点按钮不算，Agent 也调不到。
+
+**交出方**放按钮：
+
+```js
+const send = ctx.handoff?.mountButton(el, {
+  to: { id: 'my-editor', name: 'My Editor', minVersion: '1.2.0', market: 'market-…' }, // 写法同清单里的 requiresPlugins
+  receiver: 'video-project',
+  sessionId,                                        // 片子在哪条对话里；只交智库里的文件时不用写
+  files: [{ video: ticketId, clip: 0, title: '海面' }, { path: 'Trips/map.png', title: '地图' }],
+  title: '潮汐预告短片',
+  data: { width: 1920, height: 1080 },              // 收的插件自己定要什么，JSON，64 KB 以内
+  label: { zh: '去剪辑', en: 'Edit' }, icon: 'scissors', look: 'main',
+  note: { zh: '带 2 个镜头，跳过 1 个', en: '2 shots, 1 skipped' },
+})
+send?.update(next); send?.dispose()
+```
+
+- `files` 只有两种：`ctx.media` 里拍好的一条片子（那条对话必须是你的插件加的模式），或当前智库里的一个文件。交别的对话的、智库外面的会被拒，一个字节都不写。一个都没有时按钮在，但按不动。
+- `note` 写清楚带走什么、落下什么，用户按之前要看得到。
+- 按钮分两块画：`[data-part="send"]`（`note` 和按钮）、`[data-part="said"]`（没成时说哪几个没过去、为什么）。
+- 要的插件没装、停用、版本太旧，或者没登记这个 `receiver` 时，`note` 换成缺什么，按钮带用户去插件商店或那个插件的设置页。不用自己判断，也不要把它写进 `requiresPlugins`：那样对方没装时你的插件整个不运行。
+
+**接收方**在 `setup` 里登记：
+
+```js
+ctx.handoff?.receive({
+  id: 'video-project',
+  open: async (delivery) => {
+    const { name } = await delivery.newFolder(ctx.app.workFolder(), delivery.title || 'Untitled')
+    for (const [i, f] of delivery.files.entries()) await delivery.save(i, `media/${i + 1}-${f.name}`)
+    const path = await delivery.finish(`${name}.myedit.md`, projectText(delivery))
+    ctx.app.openFile(path)
+  },
+})
+```
+
+- `newFolder(上层文件夹, 名字)` 每次都建一个新文件夹，名字被占就往后编号，用返回的 `name`。之后只能往它里面写。
+- `save(第几个, 相对路径)` 拷一个文件，原来的不动。拿不到来源路径。
+- `finish(文件名, 文本)` 最后写文档。有一个文件没拷过去、或者拷好的被改动了，它会拒绝，所以不会出现缺文件的文档。
+- `open` 抛错，或者没走到 `finish` 就返回：宿主把这次写的收回去，并告诉用户。智库里原有的文件，和没法确认是不是这次写的，都不动。应用中途退出，下次启动再收。
+- 在线智库不支持，按钮会说明。
+
+在 README 里写清楚 `receiver` 的名字、收哪些文件、`data` 里要什么，交出方照着填。
+
 ## 模板与新笔记（2026-11-16 起）
 
 Forsion 自己就有模板：库里 `templates/` 文件夹里的笔记，插入时替换 `{{date}}`、`{{date:格式}}`、`{{time}}`、`{{title}}`（格式读 `.obsidian/templates.json`）；日记的文件夹、命名和模板读设置或 `.obsidian/daily-notes.json`。做 Templater 一类插件、或者「某个文件夹里的新笔记套某个模板」的插件，接进这一套，不要另做一个模板选择器。

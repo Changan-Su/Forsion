@@ -197,6 +197,21 @@ it('holds and drains private plugin calls without exposing the issuer on the pro
   expect(call).toHaveBeenCalledOnce()
 })
 
+it('ends handoffs when draining for a vault switch, and waits for their cleanup; one that ended is not touched', async () => {
+  const seen: unknown[][] = [], held = { stop: () => {} }
+  const w: Win = { amadeusLocal: { ...fakeLocal().api,
+    pluginHandoff: ((...a: unknown[]) => { seen.push(a); return a[0] === 'save' ? new Promise((done) => { held.stop = () => done({ ok: false, code: 'library_changed', message: '' }) }) : Promise.resolve({ ok: true }) }) as never,
+  } }
+  installBridgeShell(w)
+  const shell = getBridgeShell(w)!, call = w.amadeus!.pluginHandoff!
+  await call('start', 'one', {} as never); await call('stop', 'one'); await call('start', 'two', {} as never)
+  const saving = call('save', 'two', 0, 'a.mp4'), drained = vi.fn(), wait = shell.drain().then(drained)
+  await new Promise((r) => setTimeout(r))
+  expect(seen.slice(4)).toEqual([['stop', 'two', 'library']])
+  expect(drained).not.toHaveBeenCalled()
+  held.stop(); await expect(saving).resolves.toMatchObject({ code: 'library_changed' }); await wait
+})
+
 it('ends plugin downloads when draining for a vault switch, and waits for their cleanup', async () => {
   const settle = new Map<string, () => void>()
   const cancelled: unknown[][] = []

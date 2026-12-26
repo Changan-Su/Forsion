@@ -47,3 +47,23 @@ window behind is Forsion's own and has nothing to type into.
 - `stat(paths)` (max 200): `state` is `ok` (with `kind`, `size`, `mtime`), `missing` or `unknown`. `unknown` = couldn't
   look; don't remove anything because of it.
 - `thumbnail(path, size?)` → data URL or null. `reveal(path)` shows it in Finder / Explorer.
+
+## Files to another plugin: `ctx.handoff` (desktop after 2.15.15; feature-detect it, no capability needed)
+
+The user presses a button the host draws; the host copies the files into a new folder of the open library; the receiver writes the document that uses them. Nothing else can start it: no method, no scripted click, no agent.
+
+Sender, in a view: `ctx.handoff?.mountButton(el, offer)` → `{ update(offer), dispose() }`. `offer`:
+
+- `to: { id, name, minVersion?, market? }` (like `requiresPlugins`) and `receiver`: the other plugin and which of its receivers. Its README says what it takes.
+- `files`: `{ video, clip, title? }` = a finished clip from `ctx.media` in the chat `sessionId` (a chat of your own mode), or `{ path, title? }` = a file of the open library. Anything else is refused before a byte is written. Empty = the button is disabled.
+- `label` (a verb), `icon?`, `look?: 'main' | 'plain'`, `note?` (what goes along and what is skipped; the user reads it before pressing), `title?` (name of the result), `data?` (JSON up to 64 KB, defined by the receiver).
+- Drawn in two parts you can place in a grid: `[data-part="send"]`, `[data-part="said"]` (what could not be copied and why). Not installed / off / too old / no such receiver: the host changes the note and the button goes to the store or that plugin's settings page. Do not add the other plugin to `requiresPlugins`: yours would stop running without it.
+
+Receiver, in `setup`: `ctx.handoff?.receive({ id: 'video-project', open(delivery) })`. In `open`, in this order:
+
+1. `const { path, name } = await delivery.newFolder(parent, name)`: always a new folder; a taken name gets a number, so use the returned one.
+2. `await delivery.save(i, 'media/' + file)` for every `delivery.files[i]` (`{ title, name }`, no source path). The host copies on disk; do not read the bytes yourself.
+3. `const doc = await delivery.finish(name + '.ext', text)`: the document, last. Refused unless every file is there and unchanged.
+4. Open it.
+
+Throwing, or returning before `finish`, makes the host remove what the delivery wrote and tell the user, so do not clean up yourself. Online libraries are not supported (the button says so).

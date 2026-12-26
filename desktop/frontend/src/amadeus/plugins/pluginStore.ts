@@ -186,6 +186,7 @@ import { mountedPluginViews } from './addons/view'
 import { addonDeepEnabled, addonEngineEnabled, addonPointsEnabled, addonReplaceEnabled } from './addons/flag'
 import { capturePointMenu } from './addons/points'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
+import { pluginDependencyIndex } from '../../../../shared/pluginAliases'
 import { dependentsOf, markAddonChains, topoOrder, unmetDependencies, withExtendsDeps, type UnmetDependency } from './pluginDeps'
 import { LIST_CAPABILITIES } from './listTree'
 import { CHAT_BOX_CAPABILITIES } from '../../../../shared/chatBox'
@@ -199,6 +200,7 @@ import {
   FAULT_LIMIT, createInternalsApi, dropInternalsLive, internalsAvailable, markInternalsLive, nextInternalsSourceUrl, setInternalsTrip, takeRawUsage,
 } from './pluginInternals'
 import { createStageApi } from './stageCtx'
+import { createHandoffApi } from './handoff'
 import { createMediaApi, mediaError } from './mediaApi'
 import { createClipboardApi } from './clipboardCtx'
 import { createFilesApi } from './filesCtx'
@@ -4137,6 +4139,25 @@ export const usePluginStore = create<PluginState>((set, get) => {
           target: () => localEngineTarget(10_000),
           own: (kind, off) => scope.own(kind, off, 'media'),
           claim: claimHostMount,
+        }) }
+      : {}),
+    // 插件之间交文件(handoff.ts):拷贝在主进程,只有本机桌面有
+    ...(amadeus?.pluginHandoff && !hostTangu()?.mobile && !window.tangu?.unitPage
+      ? { handoff: createHandoffApi({
+          pluginId, alive: ctxAlive,
+          name: () => { const p = get().plugins.find((x) => x.id === pluginId); return p ? pluginDisplayName(p, currentLocale()) : pluginId },
+          engines: () => ((get().plugins.find((p) => p.id === pluginId)?.bundle?.enginePlugins ?? []) as unknown[]).filter((x): x is string => typeof x === 'string' && !!x),
+          own: (kind, off) => scope.own(kind, off, 'handoff'),
+          claim: claimHostMount,
+          call: (op, ...args) => amadeus.pluginHandoff!(op, ...args),
+          root: () => usePageStore.getState().vaultRoot || null,
+          unmet: (to) => unmetPluginDeps({ id: '', version: '', requiresPlugins: [to] } as unknown as AmadeusPlugin, get())[0]?.reason,
+          idOf: (id) => pluginDependencyIndex(get().plugins).get(id)?.id ?? id,
+          watchPlugins: (cb) => usePluginStore.subscribe(cb),
+          // 插件层不依赖应用层 store:发窗口事件,应用层(bootstrapEngine)接住
+          solve: (to, id, state) => { window.dispatchEvent(state === 'missing' || state === 'old'
+            ? new CustomEvent('forsion:open-market', { detail: to.market || to.name })
+            : new CustomEvent('forsion:open-settings', { detail: `fplugin:${id}` })) },
         }) }
       : {}),
     // 演示舞台(2026-11-20+,stageCtx.ts):声明了 'stage' 才有,而且只在桌面版(window.tangu.pluginStage 在);停用 / 重载时替它关

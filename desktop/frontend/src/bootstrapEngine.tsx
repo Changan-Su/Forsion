@@ -254,6 +254,11 @@ export function installEngine(activateTangu: (host: TanguHost) => void, options:
     const target = (e as CustomEvent<unknown>).detail
     if (typeof target === 'string' && target) useApp.getState().openSettings(target as Parameters<ReturnType<typeof useApp.getState>['openSettings']>[0])
   })
+  // ctx.handoff 的按钮:要的插件没装或太旧,去商店里找它
+  window.addEventListener('forsion:open-market', (e) => {
+    const query = (e as CustomEvent<unknown>).detail
+    if (window.tangu?.marketList) useApp.getState().openMarket(typeof query === 'string' ? query : undefined)
+  })
   // 插件的 ctx.app.showResetCardCeremony(pluginStore 已只放行首方内置包):弹与账号菜单同一张用卡动画。
   // 缺的上限按 -1(不限)补 → 那一行不画,不会凭空编出百分比
   setResetCardCeremonyHandler((r) => {
