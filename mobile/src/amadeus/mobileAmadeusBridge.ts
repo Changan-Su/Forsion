@@ -37,15 +37,16 @@ const nowIso = (): string => new Date().toISOString()
 const rememberPage = (p: string): void => { try { localStorage.setItem(LAST_PAGE_KEY, p) } catch { /* ignore */ } }
 const TRASH_DAYS_KEY = 'amadeus.trashDays'
 const TRASH_SINCE_KEY = 'amadeus.trashSince'
-/** 回收站自动清理的设置。存储读不出或天数认不出 = 不知道用户怎么选的,给 null,这一轮不清。 */
-function trashPolicy(): TrashPolicy | null {
+/** 回收站自动清理的设置。存储读不出或天数认不出 = 不知道用户怎么选的,给 null,这一轮不清。
+ *  起算时间只在真要清的那一刻记下(start),同桌面 trashJanitor。 */
+function trashPolicy(start = false): TrashPolicy | null {
   try {
     const raw = localStorage.getItem(TRASH_DAYS_KEY)
     const days = storedTrashDays(raw === null ? undefined : raw === '' ? NaN : Number(raw))
     if (days === null) return null
     const known = storedTrashSince(Number(localStorage.getItem(TRASH_SINCE_KEY)))
     const since = known ?? Date.now()
-    if (known === null) localStorage.setItem(TRASH_SINCE_KEY, String(since))
+    if (start && known === null && days) localStorage.setItem(TRASH_SINCE_KEY, String(since))
     return { days, since }
   } catch { return null }
 }
@@ -69,8 +70,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     if (Date.now() - trashSweptAt < 864e5) return
     trashSweptAt = Date.now()
     void (async () => {
-      const policy = trashPolicy()
-      if (policy?.days) await vault.purgeExpiredTrash(policy)
+      if (trashPolicy(true)?.days) await vault.purgeExpiredTrash(() => trashPolicy())
     })().catch((e) => console.warn('[amadeus] trash cleanup skipped', e)) // 清理出错不挡开库
   }
   async function ensureVault(): Promise<void> {
@@ -395,6 +395,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     getTrashPolicy: async () => trashPolicy(),
     setTrashDays: async (days) => {
       if (!(TRASH_DAY_CHOICES as readonly number[]).includes(days)) throw new Error('Bad trash retention')
+      if (days && !trashPolicy()?.days) localStorage.removeItem(TRASH_SINCE_KEY) // 从「从不」改回来:重新起算
       localStorage.setItem(TRASH_DAYS_KEY, String(days))
       return trashPolicy()
     },

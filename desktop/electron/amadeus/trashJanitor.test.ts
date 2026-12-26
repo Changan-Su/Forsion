@@ -10,6 +10,7 @@ vi.mock('electron', () => ({ app: { getPath: () => env.root } }))
 vi.mock('../forsionHome', () => ({ isDevMode: () => false, forsionHomeDir: () => env.root, defaultWorkspaceDir: () => env.root }))
 
 const DAY = 864e5
+const LONG_AGO = 1.1e12
 let root: string
 let vault: VaultManager
 const metaFile = (): string => path.join(root, '.trash', '.meta.json')
@@ -53,23 +54,23 @@ it('removes expired entries only, keeping recent ones and files the ledger never
   await trash('old.md', 31)
   await trash('recent.md', 29)
   await fs.writeFile(path.join(root, '.trash', 'from-obsidian.md'), 'x')
-  expect(await vault.purgeExpiredTrash({ days: 30, since: 1 }, root)).toBe(1)
+  expect(await vault.purgeExpiredTrash(async () => ({ days: 30, since: LONG_AGO }), root)).toBe(1)
   expect(await names()).toEqual(['from-obsidian.md', 'recent.md'])
 })
 
 it('counts entries deleted before cleanup started from the start time', async () => {
   await trash('ancient.md', 400)
   const since = Date.now()
-  expect(await vault.purgeExpiredTrash({ days: 30, since }, root, since + 29 * DAY)).toBe(0)
-  expect(await vault.purgeExpiredTrash({ days: 30, since }, root, since + 30 * DAY)).toBe(1)
+  expect(await vault.purgeExpiredTrash(async () => ({ days: 30, since }), root, since + 29 * DAY)).toBe(0)
+  expect(await vault.purgeExpiredTrash(async () => ({ days: 30, since }), root, since + 30 * DAY)).toBe(1)
 })
 
 it('removes nothing when set to never, when the vault changed, or when the ledger is unreadable', async () => {
   const name = await trash('old.md', 400)
-  expect(await vault.purgeExpiredTrash({ days: 0, since: 1 }, root)).toBe(0)
-  expect(await vault.purgeExpiredTrash({ days: 30, since: 1 }, path.join(env.root, 'other'))).toBe(0)
+  expect(await vault.purgeExpiredTrash(async () => ({ days: 0, since: LONG_AGO }), root)).toBe(0)
+  expect(await vault.purgeExpiredTrash(async () => ({ days: 30, since: LONG_AGO }), path.join(env.root, 'other'))).toBe(0)
   await fs.writeFile(metaFile(), '{oops')
-  await expect(vault.purgeExpiredTrash({ days: 30, since: 1 }, root)).rejects.toThrow()
+  await expect(vault.purgeExpiredTrash(async () => ({ days: 30, since: LONG_AGO }), root)).rejects.toThrow()
   expect(await has(path.join(root, '.trash', name))).toBe(true)
   expect(await fs.readFile(metaFile(), 'utf8')).toBe('{oops')
 })
@@ -77,9 +78,9 @@ it('removes nothing when set to never, when the vault changed, or when the ledge
 it('forgets records whose file is gone, so a later file with the same name is not removed early', async () => {
   const name = await trash('old.md', 400)
   await fs.rm(path.join(root, '.trash', name))
-  await vault.purgeExpiredTrash({ days: 30, since: 1 }, root)
+  await vault.purgeExpiredTrash(async () => ({ days: 30, since: LONG_AGO }), root)
   await fs.writeFile(path.join(root, '.trash', name), 'new')
-  expect(await vault.purgeExpiredTrash({ days: 30, since: 1 }, root)).toBe(0)
+  expect(await vault.purgeExpiredTrash(async () => ({ days: 30, since: LONG_AGO }), root)).toBe(0)
   expect(await has(path.join(root, '.trash', name))).toBe(true)
 })
 
@@ -88,24 +89,25 @@ it.skipIf(process.platform === 'win32')('does not follow a .trash that is a symb
   const elsewhere = path.join(env.root, 'elsewhere')
   await fs.rename(path.join(root, '.trash'), elsewhere)
   await fs.symlink(elsewhere, path.join(root, '.trash'))
-  expect(await vault.purgeExpiredTrash({ days: 30, since: 1 }, root)).toBe(0)
+  expect(await vault.purgeExpiredTrash(async () => ({ days: 30, since: LONG_AGO }), root)).toBe(0)
   expect(await has(path.join(elsewhere, name))).toBe(true)
 })
 
 it('starts at the default, does not clear a backlog on the first run, and keeps the start time', async () => {
   await trash('ancient.md', 400)
   const j = await janitor()
-  const first = await j.policy()
-  expect(first?.days).toBe(DEFAULT_TRASH_DAYS)
+  expect((await j.policy())?.days).toBe(DEFAULT_TRASH_DAYS)
+  expect(await has(configFile())).toBe(false) // 只看设置不开始计时
   await j.sweep()
   expect(j.purge).toHaveBeenCalledTimes(1)
+  const first = await j.policy()
   expect(await names()).toEqual(['ancient.md'])
   expect(j.onRemoved).not.toHaveBeenCalled()
   expect((await j.policy())?.since).toBe(first?.since)
 })
 
 it('removes expired entries on open and tells the windows', async () => {
-  await setConfig({ since: { [root]: 1 } })
+  await setConfig({ since: { [root]: LONG_AGO } })
   await trash('old.md', 31)
   const j = await janitor()
   await j.sweep()
@@ -123,7 +125,7 @@ it('a saved choice survives a restart and opening another vault', async () => {
 })
 
 it.each([['unreadable settings', '{oops'], ['an unknown choice', { days: 'soon' }]])('skips cleanup with %s', async (_label, config) => {
-  await setConfig(typeof config === 'string' ? config : { ...config, since: { [root]: 1 } })
+  await setConfig(typeof config === 'string' ? config : config)
   await trash('old.md', 400)
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   const j = await janitor()
@@ -132,6 +134,33 @@ it.each([['unreadable settings', '{oops'], ['an unknown choice', { days: 'soon' 
   expect(j.purge).not.toHaveBeenCalled()
   expect(await names()).toEqual(['old.md'])
   expect(await fs.readFile(configFile(), 'utf8')).toBe(before)
+})
+
+it('switching back from never starts the clock again', async () => {
+  await setConfig({ days: 0, since: { [root]: LONG_AGO } })
+  await trash('old.md', 400)
+  const j = await janitor()
+  await j.setDays(7)
+  await j.sweep()
+  expect(await names()).toEqual(['old.md'])
+})
+
+it('a switch to never while cleanup waits its turn is honoured', async () => {
+  await setConfig({ since: { [root]: LONG_AGO } })
+  await trash('old.md', 400)
+  const j = await janitor()
+  const real = j.purge.getMockImplementation() ?? VaultManager.prototype.purgeExpiredTrash
+  j.purge.mockImplementation(async (...args) => { await j.setDays(0); return real.apply(vault, args) })
+  await j.sweep()
+  expect(await names()).toEqual(['old.md'])
+})
+
+it('keeps ledger records it does not recognise and ignores timestamps in seconds', async () => {
+  const name = await trash('old.md', 1)
+  const ledger = { version: 2, entries: { x: 1 }, [name]: { original: 'old.md', deletedAt: 1700000000 } }
+  await fs.writeFile(metaFile(), JSON.stringify(ledger))
+  expect(await vault.purgeExpiredTrash(async () => ({ days: 30, since: LONG_AGO }), root)).toBe(0)
+  expect(JSON.parse(await fs.readFile(metaFile(), 'utf8'))).toEqual(ledger)
 })
 
 it('leaves cloud mirrors alone', async () => {

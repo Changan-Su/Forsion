@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { withTrashLock } from './trashLock'
 import type { TrashEntry } from '@amadeus-shared/ipc'
 import { trashedTable } from '@amadeus-shared/db/trashedTable'
-import { trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
+import { isTrashRecord, trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
 import type { CompilerIO } from '@amadeus-shared/compiler'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { attachmentPaths } from './attachmentPaths'
@@ -731,27 +731,32 @@ export class VaultManager {
   }
 
   /** 删掉到期的条目,返回删了几条。只认账本里有删除时间的:没有记录的文件可能是 Obsidian 等别的应用放进来的,不知道放了多久,不碰。
-   *  账本读不出就抛,这一轮什么都不删。`.trash` 是软链也不删:那是别处的目录。 */
-  purgeExpiredTrash(policy: TrashPolicy, expectedRoot: string, now = Date.now()): Promise<number> {
+   *  账本读不出就抛,这一轮什么都不删。`.trash` 是软链也不删:那是别处的目录。
+   *  policy 轮到它时才读:排队期间用户可能刚改成「从不」。 */
+  purgeExpiredTrash(readPolicy: () => Promise<TrashPolicy | null>, expectedRoot: string, now = Date.now()): Promise<number> {
     return this.trashTransaction(async () => {
       if (this.root !== expectedRoot) return 0
-      const dir = this.trashDir()
+      const dir = this.trashDir() // 先定下目录:中途换了库也不会按名字删到另一个库里
       if (!(await fs.lstat(dir).catch(() => null))?.isDirectory()) return 0
       const present = new Set(await fs.readdir(dir))
       const meta = await this.readTrashMeta()
+      const policy = await readPolicy()
+      if (!policy?.days || Array.isArray(meta)) return 0
       let removed = 0
       let changed = false
       for (const [name, rec] of Object.entries(meta)) {
+        if (this.root !== expectedRoot) return removed
+        if (!isTrashRecord(rec)) continue
         // 文件已经不在的记录一起清掉:留着的话,以后放进来的同名文件会被当成它、提前删掉。
         if (!present.has(name)) { delete meta[name]; changed = true; continue }
-        const at = trashExpiry(rec?.deletedAt, policy)
-        if (at === null || now < at || name.startsWith('.meta.json')) continue
-        try { await fs.rm(this.trashItemAbs(name), { recursive: true, force: true }) } catch { continue } // 被占用:下一轮再删
+        const at = trashExpiry(rec.deletedAt, policy)
+        if (at === null || now < at || name.startsWith('.meta.json') || path.basename(name) !== name) continue
+        try { await fs.rm(path.join(dir, name), { recursive: true, force: true }) } catch { continue } // 被占用:下一轮再删
         delete meta[name]
         changed = true
         removed++
       }
-      if (changed) await this.writeTrashMeta(meta)
+      if (changed && this.root === expectedRoot) await this.writeTrashMeta(meta)
       return removed
     })
   }

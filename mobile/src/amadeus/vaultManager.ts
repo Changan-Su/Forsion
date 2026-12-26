@@ -6,7 +6,7 @@ import path from 'path-browserify'
 import { fs, type Dirent } from './fsAdapter'
 import type { TrashEntry } from '@amadeus-shared/ipc'
 import { trashedTable } from '@amadeus-shared/db/trashedTable'
-import { trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
+import { isTrashRecord, trashExpiry, type TrashPolicy } from '@amadeus-shared/trashPolicy'
 import type { CompilerIO } from '@amadeus-shared/compiler'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { attachmentPaths } from './attachmentPaths'
@@ -262,11 +262,12 @@ export class VaultManager {
   // ── 回收站(.trash):desktop vaultManager 同款(扁平存放,撞名加 " (N)",.meta.json 记原位;
   //    点开头目录被扫描/索引天然跳过 → 树/搜索/链接全免疫)。差异:无 watcher → 无 emitMutate。 ──
 
-  /** 改 .trash 的操作排队:账本是整份读改写,自动清理和用户删除同时进行会丢记录。 */
-  private trashQueue: Promise<unknown> = Promise.resolve()
+  /** 改 .trash 的操作排队:账本是整份读改写,自动清理和用户删除同时进行会丢记录。
+   *  所有实例共用一条:切到云库再切回来会新建一个 VaultManager,指的还是同一个目录。 */
+  private static trashQueue: Promise<unknown> = Promise.resolve()
   private trashOp<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.trashQueue.then(fn, fn)
-    this.trashQueue = run.catch(() => {})
+    const run = VaultManager.trashQueue.then(fn, fn)
+    VaultManager.trashQueue = run.catch(() => {})
     return run
   }
 
@@ -316,10 +317,11 @@ export class VaultManager {
     const exists = async (n: string): Promise<boolean> => {
       try { await fs.access(this.trashItemAbs(n)); return true } catch { return false }
     }
-    const name = await this.freeName(path.basename(rel), exists)
+    const meta = await this.readTrashMeta()
+    // 账本里还有记录的名字也算占用:沿用旧记录的删除时间会让刚删的提前被清
+    const name = await this.freeName(path.basename(rel), async (n) => Object.hasOwn(meta, n) || exists(n))
     await fs.rename(srcAbs, this.trashItemAbs(name))
     this.lastWritten.delete(srcAbs)
-    const meta = await this.readTrashMeta()
     meta[name] = { original: rel.replace(/\\/g, '/'), deletedAt: Date.now() }
     await this.writeTrashMeta(meta)
   }
@@ -384,26 +386,28 @@ export class VaultManager {
   }
 
   /** 删掉到期的条目,返回删了几条(同桌面 purgeExpiredTrash):没有删除记录的文件不碰;账本读不出 = 空账本,什么都不删。 */
-  purgeExpiredTrash(policy: TrashPolicy, now = Date.now()): Promise<number> {
+  purgeExpiredTrash(readPolicy: () => TrashPolicy | null, now = Date.now()): Promise<number> {
     return this.trashOp(async () => {
+      const policy = readPolicy()
       const meta = await this.readTrashMeta()
-      const names = Object.keys(meta)
-      if (!names.length) return 0
+      if (!policy?.days || Array.isArray(meta) || !Object.keys(meta).length) return 0
       const present = new Set<string>(await fs.readdir(this.trashDir()))
-      let removed = 0
+      const expired: string[] = []
       let changed = false
-      for (const name of names) {
+      for (const [name, rec] of Object.entries(meta)) {
+        if (!isTrashRecord(rec)) continue
         // 文件已经不在的记录一起清掉:留着的话,以后放进来的同名文件会被当成它、提前删掉。
         if (!present.has(name)) { delete meta[name]; changed = true; continue }
-        const at = trashExpiry(meta[name]?.deletedAt, policy)
+        const at = trashExpiry(rec.deletedAt, policy)
         if (at === null || now < at || name === '.meta.json') continue
-        try { await fs.rm(this.trashItemAbs(name), { recursive: true, force: true }) } catch { continue }
-        delete meta[name]
-        changed = true
-        removed++
+        try { await fs.rm(this.trashItemAbs(name), { recursive: true, force: true }); expired.push(name) } catch { /* 下一轮再删 */ }
       }
-      if (changed) await this.writeTrashMeta(meta)
-      return removed
+      // fsAdapter 的 rm 带 force 时把错误全吞了,删没删成要再看一眼;没删掉的留着记录
+      const left = expired.length ? new Set<string>(await fs.readdir(this.trashDir())) : new Set<string>()
+      const gone = expired.filter((name) => !left.has(name))
+      for (const name of gone) delete meta[name]
+      if (changed || gone.length) await this.writeTrashMeta(meta)
+      return gone.length
     })
   }
 

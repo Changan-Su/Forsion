@@ -1561,7 +1561,7 @@ export interface AmadeusApi {
   deleteTrashEntry?(name: string): Promise<void>
   /** 清空回收站。 */
   emptyTrash?(): Promise<void>
-  /** 自动清理的设置;null = 当前库不自动清(云镜像)。缺位的端不显示这一项。 */
+  /** 自动清理的设置;null = 当前库不自动清(云镜像),或存着的天数认不出。读不出就抛。缺位的端不显示这一项。 */
   getTrashPolicy?(): Promise<TrashPolicy | null>
   /** 改自动清理的天数(TRASH_DAY_CHOICES 之一,0 = 从不)。这台设备上的所有本机库共用。 */
   setTrashDays?(days: number): Promise<TrashPolicy | null>

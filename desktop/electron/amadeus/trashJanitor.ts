@@ -29,7 +29,7 @@ async function read(): Promise<Stored> {
 }
 
 /**
- * 笔记库回收站的自动清理:开库后一次,之后每天一次,只清当前打开的库。
+ * 笔记库回收站的自动清理:开库约半分钟后一次,应用开着时另外每天一次,只清当前打开的本机库。
  * 天数读不出或认不出 = 不知道用户怎么选的,这一轮不清。
  */
 export function createTrashJanitor(deps: {
@@ -39,19 +39,26 @@ export function createTrashJanitor(deps: {
   onRemoved: () => void
 }) {
   let queue: Promise<unknown> = Promise.resolve()
-  /** 读这个库的设置;days 传了就先存下。第一次见到这个库时记下起算时间。 */
-  const load = (root: string, days?: number): Promise<TrashPolicy | null> => {
+  /** 读这个库的设置。起算时间只在真要清的那一刻记下(start):光看设置、选着「从不」的日子都不算数,
+   *  否则过后第一次清理会把积压的一次删光。从「从不」改回来也一样,所有库重新起算。 */
+  const load = (root: string, { days, start = false }: { days?: number; start?: boolean } = {}): Promise<TrashPolicy | null> => {
     const work = queue.then(async () => {
       const stored = await read()
       const key = path.resolve(root)
-      const known = storedTrashSince(stored.since?.[key])
+      const before = storedTrashDays(stored.days)
+      const kept = days ?? before
+      const restart = days !== undefined && days > 0 && !before
+      const known = restart ? null : storedTrashSince(stored.since?.[key])
       const since = known ?? Date.now()
-      if (known === null || days !== undefined) {
+      const begin = start && known === null && !!kept
+      if (days !== undefined || begin) {
         await writeFileDurable(settingsFile(), `${settingsFile()}.${randomUUID()}.tmp`, `${JSON.stringify({
-          ...stored, ...(days === undefined ? {} : { days }), since: { ...stored.since, [key]: since },
+          ...stored,
+          ...(days === undefined ? {} : { days }),
+          ...(restart ? { since: {} } : {}),
+          ...(begin ? { since: { ...stored.since, [key]: since } } : {}),
         }, null, 2)}\n`)
       }
-      const kept = days ?? storedTrashDays(stored.days)
       return kept === null ? null : { days: kept, since }
     })
     queue = work.catch(() => {})
@@ -64,9 +71,8 @@ export function createTrashJanitor(deps: {
   const sweep = async (): Promise<void> => {
     const root = current()
     if (!root) return
-    const policy = await load(root)
-    if (!policy?.days) return
-    const purge = deps.vault.purgeExpiredTrash(policy, root)
+    if (!(await load(root, { start: true }))?.days) return
+    const purge = deps.vault.purgeExpiredTrash(() => load(root), root)
     deps.track(purge) // 换库会等登记的写,不会删到一半换了根
     if (await purge) deps.onRemoved()
   }
@@ -88,7 +94,7 @@ export function createTrashJanitor(deps: {
     setDays: async (days: number): Promise<TrashPolicy | null> => {
       if (!(TRASH_DAY_CHOICES as readonly number[]).includes(days)) throw new Error('Bad trash retention')
       const root = current()
-      return root ? load(root, days) : null
+      return root ? load(root, { days }) : null
     },
   }
 }

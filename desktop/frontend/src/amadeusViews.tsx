@@ -158,6 +158,7 @@ registerMessages({
   'amxv.trash.restore': { zh: '恢复', en: 'Restore' },
   'amxv.trash.confirmDelete': { zh: '彻底删除「{name}」？不可恢复。', en: 'Permanently delete “{name}”? This cannot be undone.' },
   'amxv.trash.autoClean': { zh: '自动清理', en: 'Automatic cleanup' },
+  'amxv.trash.autoHint': { zh: '到期后彻底删除，不能恢复。这台设备上的所有本机智库都按这个设置。', en: 'Expired items are deleted permanently. This applies to every local vault on this device.' },
   'amxv.trash.afterDays': { zh: '删除 {n} 天后', en: '{n} days after deletion' },
   'amxv.trash.never': { zh: '从不', en: 'Never' },
   'amxv.trash.daysLeft': { zh: '还剩 {n} 天', en: '{n} days left' },
@@ -504,7 +505,7 @@ function TrashSection() {
             </div>
             {policy && (
               <div className="amx-trash-auto">
-                <span>{t('amxv.trash.autoClean')}</span>
+                <span className="amx-trash-auto-copy">{t('amxv.trash.autoClean')}<small>{t('amxv.trash.autoHint')}</small></span>
                 <SelectField size="sm" field="trash-days" ariaLabel={t('amxv.trash.autoClean')} value={String(policy.days)}
                   options={TRASH_DAY_CHOICES.map((d) => ({ value: String(d), label: d ? t('amxv.trash.afterDays', { n: d }) : t('amxv.trash.never') }))}
                   onChange={(v) => changeDays(Number(v))} />
