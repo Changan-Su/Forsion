@@ -9,7 +9,7 @@ Required for every view a plugin draws itself. Data-only themes, plugins that on
 | Next page, next question | the new content fades in and rises a little; the old one is simply gone | `data-motion="enter"` when it arrives as one block, `"list"` when it is a list |
 | A list arriving row by row after an action | the same, each row 25ms after the one before; from the sixth on together with the fifth | `data-motion="list"` on the container |
 | Right, wrong, done, failed | colour fades to its new value, the check mark fades in; a wrong row shakes sideways once (±4px) | `data-motion="shake"`; keyframes for the rest |
-| The same thing changing place | it slides from the old position to the new one | `ctx.ui.slideFrom` |
+| The same thing changing place | it slides from the old position to the new one | `ctx.ui?.slideFrom?.(el, was)` |
 | Progress | from the previous length to the new one | keep the node, `transition` |
 | An image or content that arrives late | reserve its place, fade it in when it is there | `data-motion="enter"` |
 | Opening / closing a block | expand / collapse | `data-motion="collapse"` and `"chevron"` |

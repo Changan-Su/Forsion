@@ -195,7 +195,7 @@ In Forsion's own interface, whatever just changed moves a little, so people see 
 | The next page, the next question | the new content fades in and rises a little; the old one is simply gone | `data-motion="enter"` when it arrives as one block (4px), `"list"` when it is a list (8px) |
 | A list appearing row by row (because of what the user just did) | the same, each row 25ms after the one before; rows after the fifth arrive with the fifth | `data-motion="list"` on the container |
 | Right, wrong, done, failed | the colour fades to its new value and the check mark fades in; a wrong row shakes sideways once (±4px) | `data-motion="shake"` for the shake, keyframes for the rest |
-| The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | `ctx.ui.slideFrom` |
+| The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | `ctx.ui?.slideFrom?.(el, was)` |
 | Progress | from the previous length to the new one | keep the node, use `transition` |
 | An image or content that arrives late | its place is reserved, then it fades in; nothing around it jumps | `data-motion="enter"` |
 | Opening and closing a block | it expands and collapses | `data-motion="collapse"` and `"chevron"` |

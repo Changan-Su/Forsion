@@ -165,7 +165,7 @@ Signatures and details: [references/host-ui-mounts.md](references/host-ui-mounts
 People have to see what changed. Build motion into the first version without being asked. Read [references/motion.md](references/motion.md) before writing the view.
 
 - **Moves**: a new page or question, a list that arrives after an action, a result (right / wrong / done), one thing changing place, progress, late images or content, playing / processing. **Stays still**: what is there when the view opens, is restored or scrolls in; the view root.
-- **Host first**: `data-motion="enter"` (one block), `"list"` (rows one after another), `"shake"` (wrong), `"collapse"` / `"chevron"`, `ctx.ui.slideFrom` (changed place), `ctx.ui` parts. Own keyframes only for the rest: host tokens, at most 250ms with delays, never blocking input, no motion setting.
+- **Host first**: `data-motion="enter"` (one block), `"list"` (rows one after another), `"shake"` (wrong), `"collapse"` / `"chevron"`, `ctx.ui?.slideFrom?.` (changed place), `ctx.ui` parts. Own keyframes only for the rest: host tokens, at most 250ms with delays, never blocking input, no motion setting.
 - **Redrawing with `innerHTML`**: a `transition` on a replaced node never runs. Build the progress bar once, outside the part you redraw. Set `data-motion` or keyframes only on the redraw where it just happened; in the template they replay every time.
 - **Reduced motion**: only your own delayed keyframes need care: none when `ctx.app.motion?.().reduce`.
 - **Before handing over**: go through every handler that changes what is shown (previous, next, filter, tick, data arriving): each has its motion, and ticking one row moves no other. `--style` can't see that.
