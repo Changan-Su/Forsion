@@ -102,6 +102,7 @@ import { useFormPublish } from './useFormPublish'
 import { GanttBody } from './GanttBody'
 import { ganttDateCols, ganttScaleOf, resolveGanttCols } from './ganttLogic'
 import { keepNewColumnsOut, pinFields } from '@amadeus-shared/db/formView'
+import { DRAFT_VIEW_ID, fileHalf, localView, mergeLocalViews } from './draftViews'
 import { CHART_AGGS, CHART_KINDS, chartAggOf, chartKindOf } from '@amadeus-shared/dashboardData'
 import { autoColumnWidths, type AutoWidthSample } from './autoColumnWidth'
 import { openAppRefInner } from '../../../components/appRefs'
@@ -369,6 +370,8 @@ registerMessages({
   'dbembed.colVisSec': { zh: '显示属性', en: 'Visible properties' },
   'dbembed.sortViewSec': { zh: '排序优先级', en: 'Sort order' },
   'dbembed.sortViewHint': { zh: '点击属性依次切换升序、降序和取消；支持多列排序。', en: 'Click a property to cycle through ascending, descending and off. Multiple sorts are supported.' },
+  'dbembed.draftNote': { zh: '条件没存', en: 'Unsaved filters' },
+  'dbembed.draftHint': { zh: '这里的筛选、排序和视图设置只在这一页有效，不会存进表；改格子照常保存。', en: 'Filters, sorting and view settings here apply to this page only and are not saved to the table. Cell edits are saved as usual.' },
   'dbembed.filterMore': { zh: '筛选…', en: 'Filter…' },
   'dbembed.calendarSettings': { zh: '日历设置', en: 'Calendar settings' },
   'dbembed.addToCalendar': { zh: '添加到日历 Space', en: 'Add to Calendar Space' },
@@ -613,6 +616,11 @@ interface DbSurfaceProps {
   viewActions?: (view: DbView) => ReactNode
   /** 打开这张视图的发布设置(问卷编辑页的状态条用)。没有 = 不给入口。 */
   onPublishView?: (e: ReactMouseEvent, view: DbView) => void
+  /** 一份没存的视图(聊天表格卡「打开原表」停在的条件)。给了 = 排在最前、缺省选中,而且这处挂载里**所有**视图配置只在本地,
+   *  格子、行、列照常写回文件(draftViews.ts)。 */
+  draftView?: DbView
+  /** 挂上就打开这一行的记录页(换了值再开一次)。 */
+  openRowId?: string | null
 }
 
 /** 分发器:内存源直挂 DbTable,其余走 store 四态分支。
@@ -693,7 +701,7 @@ const mergeIncoming = (next: DbFile, prev: DbFile, prevProp: DbFile): DbFile => 
   columns: next.columns.map((c) => ({ ...c, width: prev.columns.find((p) => p.id === c.id)?.width ?? c.width })),
 })
 
-function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions, onPublishView }: {
+function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange: onViewChangeProp, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions: viewActionsProp, onPublishView: onPublishViewProp, draftView, openRowId }: {
   dbRef: string
   db: DbFile
   pagePath: string
@@ -717,7 +725,24 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     lastProp.current = dbProp
     if (localMode) setLocal((prev) => mergeIncoming(dbProp, prev, prevProp))
   }
-  const db = localMode ? local : dbProp
+  // 没存的视图这一档:视图配置归本地,行列归文件。localMode(整份都归本地)优先。
+  const draftMode = !!draftView && !localMode
+  /** 视图配置只在本地 = 不许把视图名写回嵌入 / 标签参数,也不许去改全库里引用这个视图的地方。 */
+  const viewsLocal = localMode || draftMode
+  const onViewChange = draftMode ? undefined : onViewChangeProp
+  const viewActions = draftMode ? undefined : viewActionsProp
+  const onPublishView = draftMode ? undefined : onPublishViewProp
+  const touchedViews = useRef<Set<string>>(new Set())
+  const [draftViews, setDraftViews] = useState<DbView[]>(() => (draftView ? [draftView, ...viewsOf(dbProp)].map((v) => localView(dbProp, v)) : []))
+  const lastFileViews = useRef(dbProp.views)
+  let ownViews = draftViews
+  if (draftMode && lastFileViews.current !== dbProp.views) {
+    lastFileViews.current = dbProp.views
+    ownViews = mergeLocalViews(dbProp, draftViews, touchedViews.current)
+    setDraftViews(ownViews)
+  }
+  const draftDb = useMemo(() => (draftMode ? { ...dbProp, views: ownViews } : dbProp), [draftMode, dbProp, ownViews])
+  const db = localMode ? local : draftDb
   const [directory, setDirectory] = useState(false)
   const [pop, setPop] = useState<Pop | null>(null)
   const tableRef = useRef<HTMLDivElement>(null)
@@ -741,6 +766,17 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
 
   const m = (fn: (d: DbFile) => DbFile): void => {
     if (localMode) { setLocal(fn); return } // 内存源 / 只读挂载:视图态写本地,永不落盘
+    if (draftMode) {
+      const nextViews = viewsOf(fn(db))
+      const before = new Map(ownViews.map((v) => [v.id, v]))
+      for (const v of nextViews) { if (before.get(v.id) !== v) touchedViews.current.add(v.id); before.delete(v.id) }
+      for (const id of before.keys()) touchedViews.current.add(id) // 在这处删掉的
+      setDraftViews((prev) => viewsOf(fn({ ...dbProp, views: prev })))
+      const half = fileHalf(fn, ownViews)
+      // 只动了视图就别排队:mutate 无条件进重放队列,空改动会在冲突后变成一次多余的写。
+      if (half(dbProp) !== dbProp) useDbStore.getState().mutate(dbRef, (d) => keepNewColumnsOut(d, half(d)))
+      return
+    }
     const next = (d: DbFile): DbFile => keepNewColumnsOut(d, fn(d))
     useDbStore.getState().mutate(dbRef, opts?.dashTableId ? d => d.tableId === opts.dashTableId ? next(d) : d : next)
   }
@@ -759,9 +795,10 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
 
   // 视图:激活项是本嵌入的局部态(同 db 多处嵌入各看各的,切 tab 不写盘);视图定义存 .db。
   // 激活视图初值:从嵌入语法的视图名(initialView)按名字解析;找不到=null(回退首个视图)。
-  const [viewId, setViewId] = useState<string | null>(() => resolveViewSelector(viewsOf(db), initialView)?.id ?? null)
+  const [viewId, setViewId] = useState<string | null>(() => (draftMode ? DRAFT_VIEW_ID : resolveViewSelector(viewsOf(db), initialView)?.id ?? null))
   // External embed changes (including undo) update the view without remounting its React root.
   useEffect(() => {
+    if (draftMode) return
     setViewId(resolveViewSelector(viewsOf(db), initialView)?.id ?? null)
     // View/data edits must not reset a local tab selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -770,23 +807,23 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const selected = resolveViewSelector(views, initialView)
   const upgraded = selected && initialView && selected.previousNames?.includes(initialView) ? selectorForView(views, selected) : undefined
   useEffect(() => {
-    if (!localMode && upgraded && upgraded !== initialView && !card?.opts.dashViewId) onViewChange?.(upgraded)
-  }, [localMode, initialView, upgraded, onViewChange, card?.opts.dashViewId])
+    if (!viewsLocal && upgraded && upgraded !== initialView && !card?.opts.dashViewId) onViewChange?.(upgraded)
+  }, [viewsLocal, initialView, upgraded, onViewChange, card?.opts.dashViewId])
   const bound = opts?.dashViewId ? views.find(v => v.id === opts.dashViewId) : undefined
   const view = bound ?? views.find((v) => v.id === viewId) ?? views[0]
   const formView = view.type === 'form' && !readOnly
   const [formMode, setFormMode] = useFormMode(formScope(dbPath, pagePath), view, formScope(dbPath, pagePath) !== dbPath)
-  const formPublish = useFormPublish(formView && !localMode && !opts && !hideTools && formMode === 'edit' ? dbPath : null, view.id, !!view.form?.fields)
+  const formPublish = useFormPublish(formView && !viewsLocal && !opts && !hideTools && formMode === 'edit' ? dbPath : null, view.id, !!view.form?.fields)
   const invalidBinding = opts && (!opts.dashTableId && (!opts.dashRevision || opts.dashRevision !== revision))
     || (opts?.dashViewId && !bound) || (opts?.dashTableId && db.tableId !== opts.dashTableId)
-    || (initialView && !selected && !bound)
+    || (initialView && !selected && !bound && !draftMode)
   const pageFilters = useContext(DashFiltersCtx)
   const { locale: cardLocale } = useI18n()
   const inCard = useContext(InDashboardCard)
   const databaseCore = useDatabaseCore(state => state.context)
   const combined = view.type === 'combined' && !memory
   const addCombined = () => {
-    if (localMode || !databaseCore) return
+    if (viewsLocal || !databaseCore) return
     const title = t('dbembed.combined')
     let name = title
     for (let i = 2; views.some(v => v.name === name); i++) name = title + ' ' + i
@@ -823,7 +860,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     const updated = patchDbView(views, id, patch)
     const selector = selectorForView(updated, updated.find(v => v.id === id)!)
     if (id === view.id) onViewChange?.(selector)
-    if (!localMode && vault && resolveViewSelector(views, previous.name)?.id === id) {
+    if (!viewsLocal && vault && resolveViewSelector(views, previous.name)?.id === id) {
       void propagateDbViewRename(vault, dbPath, id, previous.name)
     }
   }
@@ -1562,6 +1599,9 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const popCol = pop ? db.columns.find((c) => c.id === pop.colId) : undefined
   // 从合成后的 rows 找(而非 db.rows):笔记视图的行 id = 笔记路径,db.rows 恒空,
   // 旧写法让笔记视图的 select 选项弹层永远开不出来。
+  useEffect(() => {
+    if (openRowId) setPop({ kind: 'row', rowId: openRowId, x: 0, y: 0 })
+  }, [openRowId])
   const popRow = pop?.rowId ? compRows.find((r) => r.id === pop.rowId) : undefined
   if (invalidBinding || invalidField) return <div className="amx-db-state" role="status">
     {cardLocale === 'zh' ? '来源未连接，请重新选择多维表与视图。' : 'Source unavailable. Choose a database and view again.'}
@@ -1649,6 +1689,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           </button>
         )}
         </div>
+        {draftMode && <span className="amx-db-draftnote" title={t('dbembed.draftHint')}>{t('dbembed.draftNote')}</span>}
         {!combined && <div className="amx-db-viewtools">
         {formView ? <FormModeSwitch mode={formMode} onChange={setFormMode} /> : <>
         <button
@@ -2181,7 +2222,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         <PopShell x={pop.x} y={pop.y} anchorTop={pop.anchorTop} onClose={() => setPop(null)}>
           <div className="amx-db-pop-sec">{t('dbembed.addView')}</div>
           <div className="amx-db-pop-list">
-            {databaseCore && !localMode && <button className="amx-db-opt" onClick={addCombined}>
+            {databaseCore && !viewsLocal && <button className="amx-db-opt" onClick={addCombined}>
               <span className="amx-db-th-icon">{dbIcon('kanban')}</span>
               <span>{t('dbembed.combined')}{db.version < 3 && <small className="cv-version">{t('dbembed.v3')}</small>}</span>
             </button>}
