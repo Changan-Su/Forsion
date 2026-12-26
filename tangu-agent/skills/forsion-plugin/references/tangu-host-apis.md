@@ -193,7 +193,7 @@ if (!ok) { /* 这个窗口没有侧栏对话:退回 file.extendView + mountChat,
 ### 新对话输入区:mountComposer(2026-10-18 起)
 
 要一个「在这里打字、按发送就去 Tangu 开新对话」的输入区(主页就是这么用的),别自己拼 `mountChatBox` + `startChat`:
-那样没有附件、模式、项目栏、运行位置、额外文件夹、Agent 条、语音、通话和技能。`mountComposer` 挂的就是内置主页那一整块。
+那样没有附件、模式、项目栏、运行位置、额外文件夹、Agent 条、语音、通话和技能。`mountComposer` 挂的就是这一整块。
 
 ```js
 const box = ctx.tangu?.mountComposer?.(el, {

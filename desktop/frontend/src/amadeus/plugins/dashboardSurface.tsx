@@ -18,7 +18,7 @@
  *  ② activePage 先于挂载种好 = GridView 的 `activePage !== dashPath → loadPage` 分支永不触发。
  *  ③ dispose 顺序:先卸 React 树,再 disposePageStoreScope(内部先 flushSave → sink 最后一发)。
  */
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { ViewProps } from '@lcl/engine'
 import { DashboardGridView } from '../../views/DashboardGridView'
 import { PageScopeCtx, disposePageStoreScope, pageStoreFor } from '../store/pageStore'
@@ -43,10 +43,13 @@ export interface PluginDashboardOptions {
   locked?: boolean
 }
 
-/** frozen = 画的是缓存副本:强制锁定、「编辑布局」不可点,读到真文件后由宿主撤掉(同一 scope 不重挂)。 */
-export function Surface({ scope, dashPath, locked, frozen, footer, toolbarStart }: { scope: string; dashPath: string; locked: boolean; frozen?: boolean; footer?: ReactNode; toolbarStart?: ReactNode }) {
+/** onEditRequest = 登记「从外面进编辑布局」的回调,返回注销函数。
+ *  frozen = 画的是缓存副本:强制锁定、「编辑布局」不可点,读到真文件后由宿主撤掉(同一 scope 不重挂)。 */
+export function Surface({ scope, dashPath, locked, frozen, footer, toolbarStart, onEditRequest }: { scope: string; dashPath: string; locked: boolean; frozen?: boolean; footer?: ReactNode; toolbarStart?: ReactNode; onEditRequest?: (start: () => void) => () => void }) {
   const [own, setParams] = useState<Record<string, unknown>>({ dashPath, locked })
   const params = frozen ? { ...own, locked: true, frozen: true } : own
+  // 命令「编辑主页」= 按一下「编辑布局」;还冻结着(文件没读到)就等撤掉再登记
+  useEffect(() => (frozen ? undefined : onEditRequest?.(() => setParams((p) => ({ ...p, locked: false })))), [frozen, onEditRequest])
   // ⚠️ leaf.id 必须 = 内存作用域名:GridView 内部按 leaf.id 再套一层 PageScopeCtx.Provider
   //    (DashboardGridView.tsx:174),给别的 id 就会解析到一份**空**store → 恒显示「从模板开始」。
   const leaf = {

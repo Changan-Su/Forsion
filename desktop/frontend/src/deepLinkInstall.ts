@@ -82,7 +82,7 @@ function switchSpace(id: string): 'here' | 'elsewhere' | null {
 }
 
 /** 主页上把该小组件滚进视野并闪一下(复用编辑器的 amx-block-flash,不另配色)。主页布局是切 Space 后才挂上的 →
- *  逐帧找最多约 4 秒(仪表盘主页要先读文件);窄窗下侧栏收成图标条,就点开那张卡的浮层再闪。主页是仪表盘时按卡外壳的
+ *  逐帧找最多约 4 秒(仪表盘主页要先读文件);插件画的主页把卡收成图标条的,点开那张卡的浮层再闪。主页是仪表盘时按卡外壳的
  *  data-dash-home-id 找(homeCardFind.ts)。找不到(已删 / 没摆上主页)就停在主页,不报错。 */
 function focusHomeWidget(id: string): void {
   const deadline = Date.now() + 4000
