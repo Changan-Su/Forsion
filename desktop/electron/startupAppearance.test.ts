@@ -528,7 +528,7 @@ describe('first-boot splash', () => {
     await vi.advanceTimersByTimeAsync(12_100)
     expect(present).toHaveBeenCalledTimes(1)
     const art = document.getElementById('tangu-splash')
-    expect(art?.dataset.scene).toBe('crane')
+    expect(art?.getAttribute('data-scene')).toBe('crane')
     expect(art?.hasAttribute('data-waiting')).toBe(false)
     expect(art?.classList.contains('out')).toBe(false)
     expect(splash.handoff(false)).toBe(true)
