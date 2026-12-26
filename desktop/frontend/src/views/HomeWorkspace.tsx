@@ -25,12 +25,14 @@ import { vaultHomes, knownHome, decodeHome, homeTemplate, originalPlanner, match
 import { starterKeyFor, starterRecord, updateStarter, type StarterUpdate } from './homeStarter'
 import { HomeUpdateNotice, updateSeen } from './HomeUpdateNotice'
 import { HomeSpaces } from './HomeSpaces'
+import { setHomeEditHandler } from './homeWidgets'
+import { ComputerHistoryAsk } from '../components/ComputerHistoryAsk'
 import { dropHomeCache, homeCacheKey, readHomeCache, writeHomeCache } from './homeCache'
 import { homeIdentityPending, useHomeAccount } from './homeAccount'
 import { useHomeSpacesPref, writeHomeSpacesPref } from './homeSpacesPref'
 import { hasBriefSource } from './briefSource'
 import { returnToHome } from './homeSelection'
-import { homeScopeKeys, preference, subscribeDefault, useDestination, useSelection, writeDefault, type Destination } from './homeDestination'
+import { homeScopeKeys, isUnset, preference, subscribeDefault, useDestination, useSelection, writeDefault, type Destination } from './homeDestination'
 import './homeWorkspace.css'
 
 registerMessages({
@@ -44,7 +46,7 @@ registerMessages({
   'homeFiles.manage': {zh:'管理主页…',en:'Manage home…'},
   'homeFiles.noVersion': {zh:'暂无上一版',en:'No previous version'},
   'homeFiles.failedVersion': {zh:'无法读取上一版',en:'Previous version unavailable'},
-  'homeFiles.startFailed': {zh:'未能打开今日安排，已保留原有主页。',en:'Could not open the daily planner. Your existing homes are unchanged.'},
+  'homeFiles.startFailed': {zh:'未能打开今日安排，你的主页文件没有改动。',en:'Could not open the daily planner. Your home files are unchanged.'},
   'homeFiles.CannotOpenThisHome': { zh: '无法打开此主页，原文件未改动。', en: 'Cannot open this home. The original file is unchanged.' },
   'homeFiles.SaveFailedDownloadA': { zh: '未保存，请在离开前下载副本。', en: 'Save failed. Download a copy before leaving.' },
   'homeFiles.DownloadCopy': { zh: '下载副本', en: 'Download copy' },
@@ -56,10 +58,14 @@ registerMessages({
   'homeFiles.New': { zh: '新建主页', en: 'New home' },
   'homeFiles.Unavailable': { zh: '引擎未连接，恢复后会自动加载主页。', en: 'Homes will load when the engine reconnects.' },
   'homeFiles.Refresh': { zh: '刷新主页列表', en: 'Refresh homes' },
-  'homeFiles.Reset': { zh: '恢复经典主页为默认', en: 'Use classic home by default' },
+  'homeFiles.Reset': { zh: '恢复今日安排为默认', en: 'Use daily planner by default' },
+  'homeFiles.openToday': { zh: '打开今日安排', en: 'Open daily planner' },
+  'homeFiles.retry': { zh: '重试', en: 'Try again' },
+  'homeFiles.gone': { zh: '这份主页已经不在了。', en: 'This home no longer exists.' },
+  'homeFiles.noAccount': { zh: '还不知道当前登录的账号。', en: 'The signed-in account is not known yet.' },
   'homeFiles.Empty': { zh: '从模板新建你的第一个主页', en: 'Create your first home from a template' },
   'homeFiles.Close': { zh: '关闭', en: 'Close' },
-  'homeFiles.ClassicHome': { zh: '经典主页', en: 'Classic home' },
+  'homeFiles.PluginHome': { zh: '插件主页', en: 'Plugin home' },
   'homeFiles.MyDashboards': { zh: '我的主页', en: 'My dashboards' },
   'homeFiles.NewDashboardName': { zh: '新主页名称', en: 'New dashboard name' },
   'homeFiles.Template': { zh: '内置模板', en: 'Built-in templates' },
@@ -333,7 +339,7 @@ function ObjectGrid({ owner, name, slug, automatic, fallback, onMissing }: Desti
       busy={frozen} onUndo={() => void revert()} onClose={() => announce(null)}/>}
     {/* 「Space」一节放进仪表盘自己的滚动区、卡片网格下面(方案 A);只给人的主页,Muse / Agent 主页不挂 */}
     {/* 缓存画面整块 inert:卡片里的任何输入都进不来,不会落进不写盘的 sink 被丢掉;换 store 时按 scope 重挂 */}
-    <div inert={frozen || undefined}><HomeVault.Provider value={tag}><Surface key={scope} scope={scope} dashPath={path} locked frozen={frozen} footer={owner === 'human' && !slug ? <HomeSpaces account={account}/> : undefined} /></HomeVault.Provider></div>
+    <div inert={frozen || undefined}><HomeVault.Provider value={tag}><Surface key={scope} scope={scope} dashPath={path} locked frozen={frozen} onEditRequest={owner === 'human' && !slug ? setHomeEditHandler : undefined} footer={owner === 'human' && !slug ? <HomeSpaces account={account}/> : undefined} /></HomeVault.Provider></div>
   </div>
 }
 
@@ -379,7 +385,8 @@ async function starterDashboard(account: string, template: Starter, title: strin
   let name = title + '.dashboard.md'
   for (let n = 2; names.some(v => v.toLowerCase() === name.toLowerCase()); n++) name = title + ' ' + n + '.dashboard.md'
   const id = generatePageId()
-  const options = { calendar: !!getView('home-tasks'), muse: !!getView('home-brief') && await hasBriefSource(muse) }
+  // When the engine cannot say who writes briefs, the Muse switch decides; one card never keeps the page from being made.
+  const options = { calendar: !!getView('home-tasks'), muse: !!getView('home-brief') && await hasBriefSource(muse).catch(() => muse) }
   const text = homeTemplate(template, id, options)
   const version = starterVersion(template)
   decodeHome(text, name, false)
@@ -427,7 +434,7 @@ export function HomeChoice({ commitRef }: { commitRef: React.MutableRefObject<((
   const selected = choice?.scope === scope && choice.pref === pref && choice.raw === raw ? choice.value : undefined
   // Do not retarget a draft to another account, vault or newly saved preference.
   useEffect(() => { if (choice && (!selected || !canPick)) setChoice(undefined) }, [choice, selected, canPick])
-  const initial = saved?.automatic || raw === null ? 'today' : 'keep'
+  const initial = saved?.automatic || isUnset(raw) ? 'today' : 'keep'
   useEffect(() => {
     if (!selected || !canPick) return
     let live = true
@@ -451,38 +458,84 @@ export function HomeChoice({ commitRef }: { commitRef: React.MutableRefObject<((
   </div>
 }
 
-export function HomeWorkspace({ account, children }: { account: string; children: ReactNode }) {
+/** children = the Home plugin's own page, drawn only while that plugin has taken Home over. */
+export function HomeWorkspace({ account, children }: { account: string; children?: ReactNode }) {
   const context = useHomeScope(account)
   return <Workspace key={context.scope} {...context} account={account}>{children}</Workspace>
 }
 
-function Workspace({ children, pref, account, scope }: { children: ReactNode; pref: string; account: string; scope: string }) {
+/** No home can be drawn: say why and give the way on. */
+function HomeNotice({ text, action, onAction }: { text: string; action?: string; onAction?: () => void }) {
+  return <div className="home-notice" role="alert">
+    <p>{text}</p>
+    {action && <button type="button" className="btn" onClick={onAction}>{action}</button>}
+  </div>
+}
+
+// How long to wait for "who is signed in" before offering Daily planner without the answer.
+const ACCOUNT_WAIT_MS = 3000
+
+function Workspace({ children, pref, account, scope }: { children?: ReactNode; pref: string; account: string; scope: string }) {
   const { t } = useI18n()
-  const { current, saved, needsDefault, muse } = useDestination(scope, pref)
+  const { current: chosen, saved, needsDefault, museAway, claimed, muse } = useDestination(scope, pref)
+  // Daily planner drawn while the chosen home cannot be; the preference stays as it is.
+  const [standIn, setStandIn] = useState<Destination | null>(null)
+  const current = chosen ?? (claimed ? null : standIn)
   // A confirmed deletion is not a request to recreate the dashboard.
   // Keep the preference so the reset action remains available.
   const missing = useCallback(() => useSelection.setState({scope,value:null}), [scope])
   const connection = useHomeConnection()
   const accountReady = useApp(s => s.authInfo !== null)
-  const [failed, fail] = useState(false)
-  const [retry, refresh] = useState(0)
-  const title = t('homeFiles.Today')
-  useEffect(() => {
-    if (!needsDefault || connection !== 'ok' || !accountReady) return
-    let active = true
-    const valid = () => active && preference(pref) === null &&
-      useSelection.getState().scope !== scope &&
-      JSON.stringify([useApp.getState().authInfo?.accountId ?? '', vaultScopeKey(usePageStore.getState())]) === scope
-    fail(false)
-    void starterDashboard(account, 'today', title, muse, valid).then(name => {
-      if (name && valid()) writeDefault(pref, { owner: 'human', name, automatic: true })
-    }).catch(() => { if (valid()) fail(true) })
-    return () => { active = false }
-  }, [connection, accountReady, account, needsDefault, scope, pref, title, muse, retry])
-  const recoveries = useRecoveries()
   // The `account` prop may be the last-account display hint. Recoveries and a vault home (which reads
   // and edits the vault directly, without a read-only frame) wait for the real identity.
   const identity = useHomeAccount()
+  const [failed, fail] = useState(false)
+  // The user asked for Daily planner from the notice: seed even where it is not automatic.
+  const [asked, ask] = useState(false)
+  const [waited, setWaited] = useState(false)
+  const title = t('homeFiles.Today')
+  const seeding = !current && !claimed && (needsDefault || museAway || asked)
+  // Never seed on our own for an account that was not reported; a click may (it reads as signed out).
+  const canSeed = connection === 'ok' && (accountReady || (asked && identity.known))
+  useEffect(() => {
+    if (!seeding || accountReady || connection !== 'ok') return
+    const timer = setTimeout(() => setWaited(true), ACCOUNT_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [seeding, accountReady, connection])
+  useEffect(() => fail(false), [connection, account])
+  useEffect(() => {
+    if (!seeding || !canSeed || failed) return
+    let active = true
+    const raw = preference(pref)
+    const picked = () => { const s = useSelection.getState(); return s.scope === scope ? s.value : null }
+    const before = picked()
+    const unchanged = () => { const now = preference(pref); return now === raw || (isUnset(now) && isUnset(raw)) }
+    const valid = () => active && unchanged() && picked() === before &&
+      JSON.stringify([useApp.getState().authInfo?.accountId ?? '', vaultScopeKey(usePageStore.getState())]) === scope
+    void starterDashboard(account, 'today', title, muse, valid).then(name => {
+      if (!name || !valid()) return
+      ask(false)
+      if (!isUnset(raw)) { setStandIn({ owner: 'human', name }); return }
+      writeDefault(pref, { owner: 'human', name, automatic: true })
+      if (useSelection.getState().scope === scope) returnToHome()
+    }).catch(() => { if (valid()) fail(true) })
+    return () => { active = false }
+  }, [seeding, canSeed, failed, account, scope, pref, title, muse])
+  const openToday = () => {
+    // The automatic planner was deleted: forget it, so a new one becomes the default again.
+    if (saved?.automatic) { try { writeDefault(pref, null) } catch { /* Shown for this visit only. */ } }
+    fail(false)
+    ask(true)
+  }
+  const placeholder = () => {
+    if (claimed) return children
+    if (connection === 'err') return <HomeNotice text={t('homeFiles.Unavailable')}/>
+    if (failed) return <HomeNotice text={t('homeFiles.startFailed')} action={t('homeFiles.retry')} onAction={openToday}/>
+    if (!seeding) return <HomeNotice text={t(saved ? 'homeFiles.gone' : 'homeFiles.CannotOpenThisHome')} action={t('homeFiles.openToday')} onAction={openToday}/>
+    if (!canSeed && waited && identity.known && connection === 'ok') return <HomeNotice text={t('homeFiles.noAccount')} action={t('homeFiles.openToday')} onAction={openToday}/>
+    return <HomeSkeleton/>
+  }
+  const recoveries = useRecoveries()
   return <div className="home-workspace">
     {identity.known && Object.entries(recoveries).filter(([, r]) => (r.account ?? '') === identity.account).map(([id, r]) =>
       <div key={id} role="alert" className="home-recovery">
@@ -496,9 +549,9 @@ function Workspace({ children, pref, account, scope }: { children: ReactNode; pr
       <summary>{t('homeFiles.HomeWorkspace')}</summary>
       <HomePanel/>
     </details>}
+    {(!current || (current.owner === 'human' && !current.slug)) && !claimed && <ComputerHistoryAsk/>}
     <div className="home-content">
-      {needsDefault && failed && <div role="alert">{t('homeFiles.startFailed')} <button onClick={() => refresh(n => n+1)}>{t('homeFiles.Refresh')}</button></div>}
-      {!current ? (needsDefault && accountReady && !failed && connection === 'ok' ? <HomeSkeleton/> : children) : current.vault ? (identity.known ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <HomeSkeleton/>) : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} automatic={current.automatic}
+      {!current ? placeholder() : current.vault ? (identity.known ? <Suspense fallback={null}><VaultHome key={current.name} path={current.name}/></Suspense> : <HomeSkeleton/>) : <ObjectGrid key={JSON.stringify(current)} owner={current.owner} name={current.name} slug={current.slug} automatic={current.automatic}
         fallback={current.owner === 'muse' && !current.slug ? <Suspense fallback={null}><BriefFallback previewOnly/></Suspense> : undefined} onMissing={current.automatic ? missing : undefined}/>}
     </div>
   </div>
@@ -517,7 +570,7 @@ function Panel({
   identity,
 }: ReturnType<typeof useHomeScope> & { account?: string | null }) {
   const { t } = useI18n()
-  const { current, muse, saved } = useDestination(scope, pref)
+  const { current, muse, saved, claimed } = useDestination(scope, pref)
   const [menu, popup] = useState<{ anchor: HTMLElement; dest?: Destination }>()
   const spacesPref = useHomeSpacesPref(account ?? '')
   const [manage, settings] = useState<string>()
@@ -762,10 +815,11 @@ function Panel({
                   {t('homeFiles.manage')}
                 </button>
               )}
-              <button data-home-default disabled={busy} onClick={() => setDefault(menu.dest!)}>
+              {/* The automatic planner already is what "reset" goes back to. */}
+              {!(saved?.automatic && same(saved, menu.dest)) && <button data-home-default disabled={busy} onClick={() => setDefault(menu.dest!)}>
                 <Star size={16} />
                 {t(same(saved, menu.dest) ? 'homeFiles.Reset' : 'homeFiles.SetAsDefaultOn')}
-              </button>
+              </button>}
               {menu.dest.owner === 'human' && !menu.dest.slug && !menu.dest.vault && (
                 <button data-home-spaces disabled={busy} role="menuitemcheckbox" aria-checked={spacesPref.show} onClick={() => writeHomeSpacesPref(account ?? '', { show: !spacesPref.show })}>
                   <LayoutGrid size={16} />
@@ -813,24 +867,17 @@ function Panel({
         {(error || (!transfer && write?.status === 'failed')) && (
           <p role="alert">{t('homeFiles.CheckTheEngineFile')}</p>
         )}
-        <button
-          className="home-nav-classic"
-          aria-current={!current ? 'page' : undefined}
-          onClick={() => {
-            if (saved?.automatic || preference(pref) === null) {
-              try { writeDefault(pref, null) } catch { report(true) }
-            }
-            go(null)
-          }}
-        >
-          <House size={16} />
-          {t('homeFiles.ClassicHome')}
-        </button>
+        {claimed && (
+          <button className="home-nav-plugin" aria-current={!current ? 'page' : undefined} onClick={() => go(null)}>
+            <House size={16} />
+            {t('homeFiles.PluginHome')}
+          </button>
+        )}
         {saved &&
           (saved.owner === 'human' ? names && !names.includes(saved.name) : !muse || agent === false) && (
             <button
               onClick={() => {
-                setDefault(saved)
+                try { writeDefault(pref, null) } catch { report(true); return }
                 go(null)
               }}
             >

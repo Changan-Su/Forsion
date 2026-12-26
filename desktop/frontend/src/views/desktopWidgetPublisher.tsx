@@ -16,6 +16,8 @@ import { inlineMarkdownToPlain } from '../components/chatbox/chatBoxMarkdown'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { formatDateName, formatTime } from '../format/time'
+import { useHomePlace } from './homeDestination'
+import { useHomeFileWidgets } from '../services/homePlaces'
 import { CALENDAR_TODO, isOnHome, pluginWidgetId, useHomeLayout } from './homeWidgets'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
@@ -59,7 +61,10 @@ export default function DesktopWidgetPublisher(): null {
   const weekStart = startOfWeek(new Date(midnight)).getTime()
   const agenda = useAgendaItems(weekStart)
   const ready = useDatabasesReady()
-  const onHome = isOnHome(useHomeLayout(), CALENDAR_TODO)
+  const place = useHomePlace()
+  const layout = useHomeLayout()
+  const homeFile = useHomeFileWidgets(place)
+  const onHome = place.kind === 'layout' ? isOnHome(layout, CALENDAR_TODO) : homeFile.status === 'ok' && homeFile.ids.includes(CALENDAR_TODO)
   const account = useApp((s) => (s.authAsked ? s.authInfo?.accountId ?? '' : null))
   const vault = usePageStore((s) => s.vaultRoot)
   const plugins = usePluginStore((s) => s.plugins)

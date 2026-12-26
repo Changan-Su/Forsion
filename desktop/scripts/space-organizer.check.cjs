@@ -6,7 +6,7 @@
  *     当前 Space(Tangu)带「当前」标记,底部是按键说明
  *   2 输入搜索词:只剩名字 / id 里带它的 Space;回车 = 切过去并收起
  *   3 再按一次 ⌘⇧O 收起;Esc 也收起
- *   4 主页上按 ⌘⇧O:开的是主页自己那块(不是外层那块),同样按键说明;点坞上「全部」开时底部提示写着快捷键
+ *   4 主页上按 ⌘⇧O 和点「Space」一节的「整理」开的是同一块
  *   5 ⌘K 里「切换 Space」那一行带着快捷键
  *
  * 跑:npm run build && npm run check:spaceorganizer [-- --shot <目录>](亮色截图:Tangu 里叫出来的那张 + 主页那张)
@@ -16,6 +16,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { startStubEngine } = require('./lib/stub-engine.cjs')
 
 const argv = process.argv.slice(2)
 const arg = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : null }
@@ -39,7 +40,6 @@ const SNAP = `(() => {
   return {
     host: vis(host),
     open: !!stage,
-    inHome: !!stage && !stage.closest('.hp-organizer-host'),
     focused: document.activeElement?.closest?.('.hp-organizer-search') ? true : false,
     ids: tiles.map((t) => t.getAttribute('data-id')),
     sel: tiles.find((t) => t.hasAttribute('data-sel'))?.getAttribute('data-id') || null,
@@ -66,10 +66,15 @@ async function main() {
     console.error(`缺 ${APP_ROOT}/out/main/main.js —— 先跑 npm run build`)
     process.exit(1)
   }
+  const stub = await startStubEngine({ agents: [], sessions: [] }) // 主页是引擎存的仪表盘,没有引擎就没有「整理」
+  for (const dir of ['ud', 'ud-dev']) {
+    fs.mkdirSync(path.join(TMP, dir), { recursive: true })
+    fs.writeFileSync(path.join(TMP, dir, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'e2e' }))
+  }
   const app = await electron.launch({
     args: [`--user-data-dir=${path.join(TMP, 'ud')}`, '--lang=zh-CN', APP_ROOT],
     cwd: APP_ROOT,
-    env: { ...process.env, TANGU_HOME: path.join(TMP, 'home'), TANGU_BACKEND_URL: 'http://127.0.0.1:1' },
+    env: { ...process.env, TANGU_HOME: path.join(TMP, 'home'), TANGU_BACKEND_URL: stub.url },
   })
   const win = await app.firstWindow()
   const errs = []
@@ -92,7 +97,7 @@ async function main() {
     await win.waitForTimeout(600)
     const s1 = await win.evaluate(SNAP)
     check('1 Tangu 里按 ⌘⇧O:外层收纳弹出、搜索聚焦、选中上一个(笔记)、当前是 Tangu、底部按键说明',
-      s1.host && s1.open && !s1.inHome && s1.focused && s1.sel === 'space:amadeus' && s1.current === 'space:tangu' && s1.keys,
+      s1.host && s1.open && s1.focused && s1.sel === 'space:amadeus' && s1.current === 'space:tangu' && s1.keys,
       JSON.stringify(s1))
     if (SHOT) await win.screenshot({ path: path.join(SHOT, 'organizer-tangu.png') })
 
@@ -129,17 +134,14 @@ async function main() {
     await win.keyboard.press('Escape')
     await win.waitForTimeout(400)
     const s4b = await win.evaluate(SNAP)
-    // 鼠标打开:坞上有「全部」就点它,Space 少时没有这颗钮,就右键空白(主页另一个入口)
-    const more = win.locator('.hp-more').first()
-    if (await more.count()) await more.click()
-    else await win.mouse.click(200, 520, { button: 'right' })
+    await win.locator('.home-spaces-btn').first().click({ timeout: 15_000 })
     await win.waitForTimeout(700)
     const s4c = await win.evaluate(SNAP)
     if (SHOT) await win.screenshot({ path: path.join(SHOT, 'organizer-home.png') })
-    check('4 主页上按 ⌘⇧O 开的是主页那块(按键说明、Esc 收起);点「全部」开时底部提示带快捷键',
-      s4a.open && s4a.inHome && !s4a.host && s4a.keys && !s4b.open && s4c.open && !s4c.keys && /⇧⌘O|Ctrl\+Shift\+O/i.test(s4c.foot),
+    check('4 主页上按 ⌘⇧O 和点「整理」开的是同一块,Esc 收起',
+      s4a.open && s4a.host && s4a.keys && !s4b.open && s4c.open && s4c.host && s4c.keys,
       JSON.stringify({ s4a, s4b: s4b.open, s4c }))
-    await win.mouse.click(1490, 930)
+    await win.keyboard.press('Escape')
     await win.waitForTimeout(400)
 
     // 5
@@ -154,6 +156,7 @@ async function main() {
     check('页面无未捕获异常', errs.length === 0, errs.join(' | '))
   } finally {
     await app.close().catch(() => {})
+    await stub.close()
     fs.rmSync(TMP, { recursive: true, force: true })
   }
   console.log(failed ? `\n${failed} 条红` : '\n全绿')

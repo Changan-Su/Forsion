@@ -1,7 +1,7 @@
 /**
- * 新对话输入区 —— 主页那一整块,从 HomepageView 原样搬出(2026-10-18,主页插件化 S2):内置主页和插件
- * (`ctx.tangu.mountComposer`)挂的是同一份。2e-3 起归 Tangu,经 tanguSeam 的 setTanguNewChat 交给宿主(features/tangu.tsx)。DOM 一个类名都没改(`.hp-composer` / `data-kb-rise` /
- * `.hp-projectbar`),主页的样式、手机键盘上抬、台架都还认它。Agent 选择 11-02 起是输入卡工具行里的收件人芯片(`recipientChip`)。
+ * 新对话输入区:主页的时钟卡和插件(`ctx.tangu.mountComposer`)挂的是同一份。
+ * 经 tanguSeam 的 setTanguNewChat 交给宿主(features/tangu.tsx)。类名(`.hp-composer` / `data-kb-rise` /
+ * `.hp-projectbar`)是样式、手机键盘上抬、台架认的,别改。Agent 选择 11-02 起是输入卡工具行里的收件人芯片(`recipientChip`)。
  * 建会话、切到 Tangu、发送、开通话一律由宿主做(sendFromNewChat / startNewChatCall),插件只决定放在哪。
  */
 import { useEffect, useMemo } from 'react'

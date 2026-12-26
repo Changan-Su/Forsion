@@ -252,7 +252,7 @@ function WizardFlow({ themeLang, themeSkin, themeMode, themeModePref, themeSeed,
       } catch { /* 隐私窗口里可能写不了 */ }
     }
     // 手机:记下看过这一版手机引导、清掉「做到哪」;走的是完整引导才让主页出那四条建议(老用户补看不出)
-    if (phoneRun) finishPhoneGuide(phoneRun.mode === 'full')
+    if (phoneRun) finishPhoneGuide()
     // 后台去开,不挡收尾。不跳蓬洲云「同步」页(11-08):云端已有数据要用户定的,回主页由首登卡片带着数字问
     if (pick && syncBase && window.remoteSync) {
       // 封着的那项(暂不同步)勾是锁住的,不交出去:applyOnboardingSync 对它本来也什么都不写

@@ -343,7 +343,7 @@ async function main() {
         await wH.waitForTimeout(1200)
         const open = new Set(spaceWindows().map(spaceOf))
         // 找一块「它的 Space 还没开窗」的磁贴:点它应当开出一扇新窗
-        const tiles = wH.locator('.hp-spaces .hp-tile:not(.hp-pinned-action):not(.hp-folder)')
+        const tiles = wH.locator('.home-spaces-grid .hp-tile:not(.hp-folder)')
         const names = await tiles.locator('.hp-tile-name').allTextContents()
         const before = spaceWindows().length
         let opened = null
@@ -354,7 +354,7 @@ async function main() {
         }
         check('H2 主页窗口里点磁贴 → 那个 Space 开到它自己的窗口', !!opened && spaceWindows().length > before, { tiles: names, opened: opened ? spaceOf(opened) : null })
         await wH.waitForTimeout(600)
-        check('H2b 主页没卡在退场动效里、主窗也没被切走', (await wH.locator('.hp-stack.leaving').count()) === 0 && (await wH.locator('.hp-tile').count()) > 0 && (await activeKey(win)) === activeBefore)
+        check('H2b 主页还在、主窗也没被切走', (await wH.locator('.hp-tile').count()) > 0 && (await activeKey(win)) === activeBefore)
       } else check('H1b 主页的窗口开得出来', false)
     } else console.log('SKIP  H 这个产品档案没有主位槽')
     // 旧桌面快捷方式、独立窗恢复和主位开窗都把原 id 交给这条入口。
