@@ -125,6 +125,9 @@ export function hostHandoff(): HandoffCall | null {
   }) as HandoffCall
 }
 
+/** 向主进程要开拍凭证(tangu-agent/src/contracts/shootPermit.ts)。没领到宿主钥匙(网页、手机、设备页)→ null。 */
+export const hostSignShoot = async (id: string, rev: number, quoteId: string | null): Promise<string | null> => (await factory?.signShoot?.(id, rev, quoteId)) ?? null
+
 export function dataFor(fallback: AmadeusApi, scope?: EffectScope): Partial<DataBridge> {
   const bridge = scope ? activations.get(scope)?.issued : factory?.host
   return bridge ? localBridge(bridge) : fallback

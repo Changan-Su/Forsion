@@ -49,6 +49,7 @@ import { createAddonSampleRunner } from './addonSamples'
 import { requiredHookBaseline } from '../../tangu-agent/src/contracts/addonRebase'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
 import { pluginHostIdentity } from './pluginHostIdentity'
+import { HOST_IPC } from '../shared/pluginHostChannels'
 import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
 import type { GrantOperations, AddonDataExpect } from '../shared/addonDataAccess'
 import { getProduct } from './productsRegistry'
@@ -2017,7 +2018,7 @@ async function doRefreshUnitHost(): Promise<void> {
   const webDeps = {
     getEngine: seedGatedEngine(() => {
       const st = backend.getStatus()
-      return { url: st.state === 'ready' ? (st.url ?? null) : null, token: backend.getToken(), remoteMark: backend.remoteMarkSecret() }
+      return { url: st.state === 'ready' ? (st.url ?? null) : null, token: backend.getToken(), remoteMark: backend.remoteMarkSecret(), signShoot: (id: string) => backend.signShoot({ kind: 'relay', id }) }
     }, unitSessionRootsSource()),
     confirmPair: async (info: { name: string; code: string; ip: string; expires: number }): Promise<boolean | 'expired' | 'unavailable'> => {
       // 门铃实际开在的固定口(第一个被占会落到第二个):Clip 在这个口上等令牌。先记下 —— 打开互联会关掉门铃
@@ -7584,6 +7585,10 @@ ipcMain.on('pluginSandbox:self', (e) => { e.returnValue = SANDBOX ? { ...SANDBOX
 ipcMain.on('host:role', (e) => { e.returnValue = { machineOwner: MACHINE_OWNER, folderUnit: !!LOCAL_UNIT, orgUnit: !!LOCAL_UNIT?.marker.org, accountSync: accountSyncAllowed() } })
 // 「插件拓展」本次启动的值(同步:渲染层登记第一条插件命令之前就要知道包不包一层)。拨开关不改它,重启才生效。
 pluginHostIdentity.register(ipcMain, isTrustedSender, builtinPluginIds, app)
+// 开拍凭证:只签给宿主自己的界面(views/chat2/videoTickets.ts 的 takePress)。
+ipcMain.handle(HOST_IPC.signShoot, pluginHostIdentity.hostOnly((_e, id: unknown, rev: unknown, quoteId: unknown) =>
+  typeof id === 'string' && Number.isInteger(rev) && (quoteId === null || typeof quoteId === 'string')
+    ? backend.signShoot({ kind: 'press', id, rev: rev as number, quoteId }) : null))
 ipcMain.on('plugins:addonsEnabled', (e) => { e.returnValue = pluginAddonsEnabled() })
 // 「拓展的工具和技能」本次启动的值(同上,同步;只在插件拓展也开着时为 true)。
 ipcMain.on('plugins:addonEngineEnabled', (e) => { e.returnValue = pluginAddonEngineEnabled() })

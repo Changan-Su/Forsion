@@ -137,7 +137,7 @@ export async function registerPickedDirectory(registry: LocalProjectRegistry, di
   return true
 }
 
-export interface EngineAccess { url: string | null; token: string; remoteMark?: string }
+export interface EngineAccess { url: string | null; token: string; remoteMark?: string; signShoot?: (ticketId: string) => string | null }
 
 export interface UnitSessionRootsSource {
   /** host 会话行(引擎 /agent/sessions,本机令牌;ttl 缓存;引擎没起 / 拉取失败 = 空)。 */

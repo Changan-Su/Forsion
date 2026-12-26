@@ -5,11 +5,13 @@
  *   - 有片子在拍时勤问,只有没点的卡时慢问(别的设备可能点了),都没有就不问。
  */
 import { useEffect, useSyncExternalStore } from 'react'
+import { duringUserPress } from '@lcl/components'
 import { VIDEO_TICKET_ID_RE, VIDEO_TICKET_TTL_MS, type VideoModel, type VideoParams, type VideoQuote, type VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
 import type { StoryboardView } from '../../../../../tangu-agent/src/contracts/storyboard'
 import type { ToolEvent, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { actOnVideoTicket, deriveVideoTicket, listVideoTickets, quoteVideoTicket, shootVideoTicket, type VideoTicketPatch } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
+import { hostSignShoot } from '../../amadeus/plugins/hostRuntime'
 import { kept } from './kept'
 
 export interface SessionVideos {
@@ -147,9 +149,17 @@ export async function quoteTicket(sessionId: string, id: string, patch: VideoTic
   absorb(plugins ? ticket.sessionId : sessionId, ticket, quote ?? undefined)
   return ticket
 }
+/** 用户按下的那一下。只在 useUserPress 的处理函数里同步领得到;这一下要拍的每一张,发请求前各签一张凭证。 */
+export type Press = (id: string, rev: number, quoteId: string | null) => Promise<string | null>
+export function takePress(): Press {
+  if (!duringUserPress()) throw new Error('only a real press on the button films a video')
+  return hostSignShoot
+}
 /** 开拍。只有两处调:卡上的按钮(VideoCards.tsx)和分镜页的主按钮(videoBoard.ts),都要真人按。引擎侧由 videoShootGate 那条测试盯着。 */
-export async function shootTicket(sessionId: string, id: string, rev: number, quoteId: string | null): Promise<VideoTicket> {
-  const { ticket, quote } = await shootVideoTicket(targetForSession(sessionId), id, rev, quoteId)
+export async function shootTicket(press: Press, sessionId: string, id: string, rev: number, quoteId: string | null): Promise<VideoTicket> {
+  const target = targetForSession(sessionId)
+  const permit = target.via === 'local' ? await press(id, rev, quoteId) : null // 别的电脑上的单子由那台的 unitWeb 签
+  const { ticket, quote } = await shootVideoTicket(target, id, rev, quoteId, permit)
   absorb(sessionId, ticket, quote)
   return ticket
 }

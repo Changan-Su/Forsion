@@ -17,8 +17,12 @@ import type { VideoEstimate, VideoQuote, VideoTicket } from '../../../../../tang
 const api = vi.hoisted(() => ({
   listVideoTickets: vi.fn(), quoteVideoTicket: vi.fn(), shootVideoTicket: vi.fn(), actOnVideoTicket: vi.fn(), deriveVideoTicket: vi.fn(), videoTicketFile: vi.fn(),
 }))
+/** 单子在哪台电脑上;宿主钥匙签的凭证。 */
+const at = vi.hoisted(() => ({ via: 'local' }))
+const signShoot = vi.fn(async (id: string, rev: number, quoteId: string | null) => `permit:${id}:${rev}:${quoteId}`)
+Object.assign(window, { takePluginHost: () => ({ signShoot, watch: () => {} }) })
 vi.mock('../../services/backendService', async (real) => ({ ...(await real<object>()), ...api }))
-vi.mock('../../services/engine/targets', async (real) => ({ ...(await real<object>()), targetForSession: () => ({ key: 'home', base: '' }) }))
+vi.mock('../../services/engine/targets', async (real) => ({ ...(await real<object>()), targetForSession: () => ({ key: 'home', base: '', via: at.via }) }))
 
 const { ApprovalTray } = await import('./ApprovalTray')
 const { VideoTicketCard, VideoTickets, VideoStrip, estimateText, estimateShort } = await import('./VideoCards')
@@ -58,7 +62,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers({ shouldAdvanceTime: true })
   setLocaleGlobal('zh')
-  V.resetVideoTickets()
+  V.resetVideoTickets(); at.via = 'local'; signShoot.mockClear()
   estimate = undefined
   for (const f of Object.values(api)) f.mockReset()
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
@@ -107,7 +111,7 @@ it('① 出卡后自己报价;报价回来、过了冷却才能点;点了带着�
   expect(film().disabled).toBe(false)
   expect(film().textContent, '花费不写在按钮上').toBe('开拍')
   await press(film()); await settle()
-  expect(api.shootVideoTicket.mock.calls.map((c) => c.slice(1))).toEqual([[ID, 1, lastQuote.quote!.id]])
+  expect(api.shootVideoTicket.mock.calls.map((c) => c.slice(1))).toEqual([[ID, 1, lastQuote.quote!.id, `permit:${ID}:1:${lastQuote.quote!.id}`]])
   expect(q('[data-video-card]')).toBeNull()
   expect(q('[data-video-state]')?.dataset.videoState).toBe('shooting')
   expect(q('[data-video-strip]')?.textContent).toBe('1 段视频在拍')
@@ -119,6 +123,20 @@ it('① 卡头:刚出的写「你点开拍才开始」,Agent 改过的写改了�
   for (const [revised, says] of [[['duration'], '按你说的改了时长'], [['model', 'duration', 'prompt'], '按你说的改了模型、时长和描述']] as const) {
     V.resetVideoTickets(); await open(ticket({ revised: [...revised] })); expect(head()).toContain(says)
   }
+})
+
+it('① 开拍凭证:按下才领得到;单子在别的电脑上就不签;引擎没认这一下,卡留着并写明没拍', async () => {
+  await open(ticket()); await settle(400)
+  await act(async () => { film().click() })
+  expect(() => V.takePress()).toThrow()
+  expect(signShoot).not.toHaveBeenCalled()
+  api.shootVideoTicket.mockRejectedValueOnce(Object.assign(new Error('no'), { code: 'press_required', status: 403 }))
+  await press(film()); await settle(500)
+  expect(q('[data-video-card]')?.textContent).toContain('没收到你按的这一下，没有拍，也没有扣。再按一次。')
+  expect(signShoot).toHaveBeenCalledTimes(1)
+  at.via = 'unit'
+  await press(film()); await settle()
+  expect([api.shootVideoTicket.mock.calls[1][4], signShoot.mock.calls.length]).toEqual([null, 1])
 })
 
 it('① 回车不开拍', async () => {
@@ -193,7 +211,7 @@ it('② 换时长:先按不动,新预计回来才行;发的是新版本', async 
   await settle(400)
   expect(est()).toBe('预计用本周额度的 30%')
   await press(film()); await settle()
-  expect(api.shootVideoTicket.mock.calls[0].slice(1)).toEqual([ID, 2, lastQuote.quote!.id])
+  expect(api.shootVideoTicket.mock.calls[0].slice(1)).toEqual([ID, 2, lastQuote.quote!.id, `permit:${ID}:2:${lastQuote.quote!.id}`])
 })
 
 it('② 写完描述直接点开拍:等它存上,用存上之后的版本', async () => {
@@ -256,7 +274,7 @@ it('④ 自带 Key:不写预计,没有报价 id 也能开拍', async () => {
   await open(ticket()); await settle(400)
   expect(est()).toBe('')
   await press(film()); await settle()
-  expect(api.shootVideoTicket.mock.calls[0].slice(1)).toEqual([ID, 1, null])
+  expect(api.shootVideoTicket.mock.calls[0].slice(1)).toEqual([ID, 1, null, `permit:${ID}:1:null`])
 })
 
 it('⑤ 没拍成写原因和「没有扣」;排队中能取消;放了 7 天的不进卡片堆,点一下放回来', async () => {
