@@ -1,0 +1,88 @@
+/** Table change cards: one per table per message, after its last write; several changes read as one. */
+import { afterEach, describe, expect, it } from 'vitest'
+import type { ToolEvent } from '../../types'
+import { tableResultMeta, type TableChange, type TableRows } from '../../../../../tangu-agent/src/contracts/tableChange'
+import { setLocaleGlobal, translate } from '../../i18n'
+import { partitionToolSegment } from './EditorialMessage'
+import { joinChanges, planTableCards } from './tableCardPlan'
+import { tableCardTitle, tableUndoNote } from './TableChangeCards'
+
+const columns = [{ id: 'n', name: 'Item', type: 'text' }, { id: 'a', name: 'Amount', type: 'number' }]
+const change = (id: string, over: Partial<TableRows>, db = 'Finance/Bills.db'): TableChange => {
+  const r = { columns, added: [], edited: [], deleted: [], ...over }
+  return { v: 1, changeId: id, db, name: 'Bills', ...r, counts: { added: r.added.length, edited: r.edited.length, deleted: r.deleted.length, ...over.counts } }
+}
+const add = (id: string, n: string, a: number) => ({ id, cells: { n, a } })
+const edit = (id: string, n: string, before: number, after: number) => ({ id, cells: { n, a: after }, changed: [{ col: 'a', before, after }] })
+const ev = (id: string, tableChange?: TableChange, over: Partial<ToolEvent> = {}): ToolEvent => ({ id, name: 'amadeus_edit_rows', done: true, result: '{}', ...(tableChange ? { tableChange } : {}), ...over })
+const t = (k: string, v?: Record<string, string | number>) => translate(k, v)
+afterEach(() => setLocaleGlobal('zh'))
+
+describe('planTableCards', () => {
+  it('one card per table, on its last successful write, with every change id', () => {
+    const events = [
+      ev('q', undefined, { name: 'amadeus_query_table' }),
+      ev('1', change('c1', { added: [add('r1', 'Lunch', 38)] })),
+      ev('2', change('c2', { added: [add('x', 'Other', 1)] }, 'Other.db')),
+      ev('3', change('c3', { edited: [edit('r9', 'Taxi', 20, 26)] })),
+      ev('4', change('c4', { deleted: [add('r8', 'Old', 1)] }), { isError: true }),
+      ev('5', change('c5', { deleted: [add('r8', 'Old', 1)] }), { parked: true }),
+    ]
+    const plan = planTableCards(events)
+    expect([...plan.keys()].sort()).toEqual(['2', '3'])
+    expect(plan.get('3')).toMatchObject({ ids: ['c1', 'c3'], counts: { added: 1, edited: 1, deleted: 0 } })
+    const parts = partitionToolSegment(events, undefined, false, undefined, undefined, undefined, undefined, (e) => plan.get(e.id))
+    expect(parts.filter((p) => p.t === 'table')).toHaveLength(2)
+    expect(parts[0].t).toBe('tools')
+  })
+})
+
+describe('joinChanges', () => {
+  it('a row added then edited is one added row with its final values', () => {
+    const j = joinChanges([change('1', { added: [add('r1', 'Lunch', 38)] }), change('2', { edited: [edit('r1', 'Lunch', 38, 40)] })])
+    expect(j.added).toEqual([{ id: 'r1', cells: { n: 'Lunch', a: 40 } }])
+    expect(j.counts).toEqual({ added: 1, edited: 0, deleted: 0 })
+  })
+  it('a cell edited twice goes from its first value to its last; back to the start = no change', () => {
+    const a = joinChanges([change('1', { edited: [edit('r1', 'Taxi', 20, 26)] }), change('2', { edited: [edit('r1', 'Taxi', 26, 30)] })])
+    expect(a.edited[0].changed).toEqual([{ col: 'a', before: 20, after: 30 }])
+    expect(a.counts.edited).toBe(1)
+    const b = joinChanges([change('1', { edited: [edit('r1', 'Taxi', 20, 26)] }), change('2', { edited: [edit('r1', 'Taxi', 26, 20)] })])
+    expect([b.edited.length, b.counts.edited]).toEqual([0, 0])
+  })
+  it('added then deleted is not there; edited then deleted shows the row as it was', () => {
+    const j = joinChanges([
+      change('1', { added: [add('r1', 'Lunch', 38)], edited: [edit('r2', 'Taxi', 20, 26)] }),
+      change('2', { deleted: [add('r1', 'Lunch', 38), add('r2', 'Taxi', 26)] }),
+    ])
+    expect(j.added).toEqual([]); expect(j.edited).toEqual([])
+    expect(j.deleted).toEqual([add('r2', 'Taxi', 20)])
+    expect(j.counts).toEqual({ added: 0, edited: 0, deleted: 1 })
+  })
+  it('totals follow the calls when the lists were cut', () => {
+    const j = joinChanges([change('1', { added: [add('r1', 'a', 1)], counts: { added: 120, edited: 0, deleted: 0 } }), change('2', { added: [add('r2', 'b', 1)] })])
+    expect(j.counts.added).toBe(121)
+  })
+})
+
+describe('texts', () => {
+  it('title and undo note', () => {
+    expect(tableCardTitle({ name: '账单', counts: { added: 2, edited: 0, deleted: 0 } }, t)).toBe('账单 · 加了 2 行')
+    expect(tableUndoNote({ removed: 2, restored: 0, reinserted: 0, kept: 0 }, t)).toBe('移除了 2 行新加的')
+    expect(tableUndoNote({ removed: 0, restored: 3, reinserted: 0, kept: 1 }, t)).toBe('还原了 3 处，1 处你之后改过，保留未动')
+    setLocaleGlobal('en')
+    expect(tableCardTitle({ name: 'Bills', counts: { added: 1, edited: 4, deleted: 0 } }, t)).toBe('Bills · added 1 row, changed 4 rows')
+    expect(tableUndoNote({ removed: 0, restored: 1, reinserted: 0, kept: 0 }, t)).toBe('Restored 1 cell')
+  })
+})
+
+describe('tableResultMeta', () => {
+  it('reads only the table tools, and nothing malformed', () => {
+    const tableChange = change('c1', { added: [add('r1', 'a', 1)] })
+    expect(tableResultMeta('amadeus_add_rows', { tableChange }).tableChange?.changeId).toBe('c1')
+    expect(tableResultMeta('mcp__x__add', { tableChange })).toEqual({})
+    expect(tableResultMeta('amadeus_add_rows', { tableChange: { ...tableChange, columns: 1 } })).toEqual({})
+    expect(tableResultMeta('amadeus_query_table', { dbCard: { v: 1, db: 'a.db' } })).toEqual({ dbCard: { v: 1, db: 'a.db' } })
+    expect(tableResultMeta('amadeus_query_table', { dbCard: { v: 1, db: 'a'.repeat(2000) } })).toEqual({})
+  })
+})

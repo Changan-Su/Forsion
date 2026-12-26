@@ -120,3 +120,19 @@ function rowsOk(raw: Record<string, unknown>): boolean {
     list(raw.added) && list(raw.deleted) &&
     list(raw.edited, (r) => Array.isArray(r.changed) && r.changed.every((c) => isObj(c) && typeof c.col === 'string'));
 }
+
+export const TABLE_WRITE_TOOLS: ReadonlySet<string> = new Set(['amadeus_add_rows', 'amadeus_edit_rows', 'amadeus_delete_rows']);
+export const TABLE_QUERY_TOOL = 'amadeus_query_table';
+
+/** What a client keeps of a table tool's result metadata. Only the table tools are read: any other tool (a plugin, an MCP
+ *  server) naming its metadata the same way gets nothing. */
+export function tableResultMeta(tool: string, metadata: unknown): { tableChange?: TableChange; dbCard?: DbCardParams } {
+  if (!isObj(metadata)) return {};
+  if (TABLE_WRITE_TOOLS.has(tool)) {
+    const tableChange = parseTableChange(metadata.tableChange);
+    return tableChange ? { tableChange } : {};
+  }
+  const card = metadata.dbCard;
+  if (tool !== TABLE_QUERY_TOOL || !isObj(card) || card.v !== 1 || typeof card.db !== 'string') return {};
+  return JSON.stringify(card).length <= DB_CARD_MAX_BYTES ? { dbCard: card as unknown as DbCardParams } : {};
+}

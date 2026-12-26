@@ -601,7 +601,8 @@ async function mutateHumanCal(apply: CalMutation, mirror: boolean): Promise<stri
 /** 默认笔记库根上的 Calendar.db 是 human/ 的旧位置镜像,不算第二本日历(和日历视图的 withHumanCal 同一个口径)。 */
 export function isHumanMirror(root: string, rel: string): boolean {
   const legacy = defaultCalendarFile();
-  return !!legacy && path.resolve(legacy) === inVault(root, rel);
+  // The disks of macOS and Windows open `calendar.db` and `Calendar.db` as the same file.
+  return !!legacy && path.resolve(legacy).toLowerCase() === inVault(root, rel).toLowerCase();
 }
 
 /** 默认日历 + 全库日历。全库 = 经典多维表里含 calendarDate 列的(note-view 库 v1 跳过)。 */
@@ -1155,6 +1156,6 @@ export function amadeusOnlinePromptSection(ctx?: VaultContext, notesAllowed = tr
   return '## Amadeus notes (online)\n' +
     `The current Amadeus library is ${name} (online). ` + access +
     (vault.notes && notesAllowed
-      ? (workRoot ? '' : 'Use only the Amadeus note tools that are available in this session to access the library. ') + 'Use amadeus_list_notes to find notes and amadeus_read_note to read them. Read a plain note in this run before overwriting it with amadeus_write_note. Notes with metadata or block anchors cannot be overwritten online.'
+      ? (workRoot ? '' : 'Use only the amadeus_* tools that are available in this session to access the library. ') + 'Use amadeus_list_notes to find notes and amadeus_read_note to read them. Read a plain note in this run before overwriting it with amadeus_write_note. Notes with metadata or block anchors cannot be overwritten online. ' + AMADEUS_TABLE_GUIDANCE.replace(/^- /, '').trimEnd()
       : 'The note tools are unavailable for this library in this run.');
 }

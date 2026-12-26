@@ -715,7 +715,8 @@ function requestApprovalNow(
   if (opts?.approvalTurnIsCurrent?.() === false) return Promise.resolve({ action: 'reject', rejectReason: SUPERSEDED_REJECT_REASON });
   const approvalId = nextApprovalId();
   // P1 · K3:受保护路径的审批只在执行设备本机批准 —— 兑现路由 / 异步审批 / 通道据此拒远端「批准」,卡片据此不给远端批准键。
-  const localOnly = reason?.kind === 'protected';
+  // 删多维表的行、一条回复改超过 20 行同样只在本机批准(与「手机遥控时直接不做」同一条线)。
+  const localOnly = reason?.kind === 'protected' || (reason?.kind === 'always' && !!opts?.table);
   // 多账号模式:等用户批准时不占任务名额、不计这一轮的时长(services/runAdmission.ts);单人模式原样。
   // 挂起的审批不在这里还:这一轮还在跑,真正停下来等的地方是 agentLoop 的 waitForParked。当场等的(含托盘 run 里不挂起的)照常还。
   return (opts?.parked ? passThrough : waitingOnUser)(runId, new Promise<ApprovalDecision>((resolve) => {
@@ -775,7 +776,7 @@ export function resolveApproval(approvalId: string, decision: ApprovalDecision, 
  *  兑现路由与异步审批(special.ts)共用同一个 403 回包。 */
 export const APPROVAL_LOCAL_ONLY_BODY = {
   code: 'APPROVAL_LOCAL_ONLY',
-  detail: 'This action touches protected configuration or credentials and can only be approved on the computer running it. You can still reject it here.',
+  detail: 'This action can only be approved on the computer running it. You can still reject it here.',
 } as const;
 
 /** 这条审批是不是只能在本机批准(受保护路径,P1 · K3)。null = 不在等 / 不属于这条 run(与兑现路由的 410 同口径,不泄露存在性)。 */

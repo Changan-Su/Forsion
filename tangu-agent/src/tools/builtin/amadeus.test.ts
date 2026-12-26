@@ -600,10 +600,11 @@ describe('note tools', () => {
       + 'Read it with board_read and change it with board_edit where those tools are available; otherwise ask the user to change it in the app.');
   });
 
-  it('本机提示词:白板走 board_* 工具、别手改 JSON;数据库那句照旧', () => {
+  it('本机提示词:白板走 board_* 工具、别手改 JSON;多维表走表格工具,不改文件', () => {
     const section = amadeusPromptSection()!;
     expect(section).toContain('`.excalidraw.md` (whiteboard) — never edit its JSON by hand: read it with `board_read` and change it with `board_edit` (load the `forsion-board` skill first); where `board_edit` is not available, ask the user to change it in the app;');
-    expect(section).toContain('`.db` (database) — do not hand-edit at all, ask the user to change them in the app.');
+    expect(section).toContain('`.db` (table) — never edit the file: use the table tools.');
+    expect(section).toContain('`amadeus_query_table`');
   });
 
   it('查找仍然可用(list 不受影响,它给的是路径)', async () => {

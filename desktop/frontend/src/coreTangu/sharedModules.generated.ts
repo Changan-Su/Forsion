@@ -153,15 +153,16 @@ import * as m147 from '@/views/streamingWrite'
 import * as m148 from '@/views/tanguPageNav'
 import * as m149 from '@/views/wsFileNav'
 import * as m150 from '@/windowKind'
-import * as m151 from '@amadeus-shared/excalidraw/format'
-import * as m152 from '../../../shared/appRefs'
-import * as m153 from '@lcl/components/index'
-import * as m154 from '@lcl/engine/index'
-import * as m155 from 'react'
-import * as m156 from 'react-dom'
-import * as m157 from 'react/jsx-runtime'
-import * as m158 from 'zustand'
-import * as m159 from 'zustand/react/shallow'
+import * as m151 from '@amadeus-shared/db/numberFormat'
+import * as m152 from '@amadeus-shared/excalidraw/format'
+import * as m153 from '../../../shared/appRefs'
+import * as m154 from '@lcl/components/index'
+import * as m155 from '@lcl/engine/index'
+import * as m156 from 'react'
+import * as m157 from 'react-dom'
+import * as m158 from 'react/jsx-runtime'
+import * as m159 from 'zustand'
+import * as m160 from 'zustand/react/shallow'
 
 export const SHARED_MODULES: Record<string, object> = {
   'framer-motion': m0,
@@ -315,13 +316,14 @@ export const SHARED_MODULES: Record<string, object> = {
   'host:desktop/frontend/src/views/tanguPageNav.ts': m148,
   'host:desktop/frontend/src/views/wsFileNav.ts': m149,
   'host:desktop/frontend/src/windowKind.ts': m150,
-  'host:desktop/shared/amadeus/excalidraw/format.ts': m151,
-  'host:desktop/shared/appRefs.ts': m152,
-  'host:lcl/components/index.ts': m153,
-  'host:lcl/engine/index.ts': m154,
-  'react': m155,
-  'react-dom': m156,
-  'react/jsx-runtime': m157,
-  'zustand': m158,
-  'zustand/react/shallow': m159,
+  'host:desktop/shared/amadeus/db/numberFormat.ts': m151,
+  'host:desktop/shared/amadeus/excalidraw/format.ts': m152,
+  'host:desktop/shared/appRefs.ts': m153,
+  'host:lcl/components/index.ts': m154,
+  'host:lcl/engine/index.ts': m155,
+  'react': m156,
+  'react-dom': m157,
+  'react/jsx-runtime': m158,
+  'zustand': m159,
+  'zustand/react/shallow': m160,
 }

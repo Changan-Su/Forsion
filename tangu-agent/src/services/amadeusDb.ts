@@ -77,7 +77,9 @@ export interface ParsedDb {
 export async function readDb(rel: string, root = amadeusVaultPath()): Promise<ParsedDb> {
   const abs = await inVaultDb(rel, root);
   const raw = await fs.readFile(abs, 'utf8');
-  const data = JSON.parse(raw);
+  let data: DbFile;
+  // The parser's own message quotes the file: a table's text would reach the model outside the untrusted-data fence.
+  try { data = JSON.parse(raw) as DbFile; } catch { throw new Error(`not a valid .db file (damaged JSON): ${rel}`); }
   if (!data || typeof data !== 'object' || !Array.isArray(data.columns) || !Array.isArray(data.rows)) {
     throw new Error(`not a valid .db file: ${rel}`);
   }

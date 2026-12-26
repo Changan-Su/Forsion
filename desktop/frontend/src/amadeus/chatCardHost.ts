@@ -17,7 +17,7 @@ import { calendarAvailable } from '../builtins/calendar'
 import { openSpaceWithTarget } from './plugins/openTargets'
 import { calendarOpenTarget, CALENDAR_PLUGIN_ID } from './calendarOpenTarget'
 import { amadeusAvailable } from '../features/runtime'
-import { openNote } from '../amadeusNav'
+import { openDb, openNote } from '../amadeusNav'
 import { useApp } from '../stores/appStore'
 import { refForSession } from '../services/engine/targets'
 
@@ -61,6 +61,14 @@ export function noteOpenable(sessionId: string | undefined): boolean {
   if (cfg.cwd === vault) roots.add(vault)
   return roots.size === 1 && roots.has(vault)
 }
+
+/** Same question for a table the agent changed: an online library is named by its id, a local vault as for notes. */
+export function tableOpenable(sessionId: string | undefined, vault: string | undefined): boolean {
+  if (!vault) return !usePageStore.getState().onlineVault && noteOpenable(sessionId)
+  return amadeusAvailable() && !!sessionId && refForSession(sessionId).kind === 'home' && usePageStore.getState().onlineVault?.vaultId === vault
+}
+
+export const openTable = (db: string): void => openDb(db)
 
 /** Re-check noteOpenable when the active vault or the session list changes. */
 export function watchNoteOpenable(cb: () => void): () => void {

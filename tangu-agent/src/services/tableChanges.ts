@@ -222,13 +222,19 @@ export function undoTableOps(db: DbFile, newestFirst: TableOps[]): TableUndoResu
   const cols = new Map(db.columns.map((c) => [c.id, c]));
   const auto = (id: string): boolean => cols.get(id)?.type === 'updated';
   for (const ops of newestFirst) {
-    // Deleted rows first: the links that pointed at them are put back below. In file order, each finds its neighbour.
-    for (const d of ops.deleted) {
-      if (db.rows.some((r) => r.id === d.row.id)) continue;
-      const prev = d.prev === null ? -1 : db.rows.findIndex((r) => r.id === d.prev);
-      const next = d.next === null ? -1 : db.rows.findIndex((r) => r.id === d.next);
-      const at = d.prev === null ? 0 : prev >= 0 ? prev + 1 : next >= 0 ? next : Math.min(d.index, db.rows.length);
-      db.rows.splice(at, 0, copy(d.row));
+    // Deleted rows first: the links that pointed at them are put back below. A row goes next to a neighbour that is there;
+    // one whose neighbours are both missing waits for the others, and only then falls back to its old position.
+    let waiting = ops.deleted.filter((d) => !db.rows.some((r) => r.id === d.row.id));
+    while (waiting.length) {
+      const spot = (d: TableOps['deleted'][number], last: boolean): number => {
+        const prev = d.prev === null ? -1 : db.rows.findIndex((r) => r.id === d.prev);
+        const next = d.next === null ? -1 : db.rows.findIndex((r) => r.id === d.next);
+        return d.prev === null ? 0 : prev >= 0 ? prev + 1 : next >= 0 ? next : last ? Math.min(d.index, db.rows.length) : -1;
+      };
+      const ready = waiting.find((d) => spot(d, false) >= 0);
+      const d = ready ?? waiting[0];
+      db.rows.splice(spot(d, true), 0, copy(d.row));
+      waiting = waiting.filter((x) => x !== d);
       reinserted++; changed = true;
     }
     const touchedByUser = new Set<string>();
@@ -265,12 +271,38 @@ export function undoTableOps(db: DbFile, newestFirst: TableOps[]): TableUndoResu
       const col = cols.get(o.col);
       if (!col?.options) continue;
       const views = JSON.stringify(db.views ?? []);
-      const left = col.options.filter((v) => !o.values.includes(v) || col.optionColors?.[v] !== undefined || views.includes(JSON.stringify(v)) ||
+      const left = col.options.filter((v) => !o.values.includes(v) || col.optionColors?.[v] !== undefined || col.optionLabels?.[v] !== undefined || views.includes(JSON.stringify(v)) ||
         db.rows.some((r) => { const x = r.cells[col.id]; return Array.isArray(x) ? x.includes(v) : x === v; }));
       if (left.length !== col.options.length) { col.options = left; changed = true; }
     }
   }
   return { restored: restored.size, removed, reinserted, kept: kept.size, changed };
+}
+
+/** The change is in this content: added rows are there, deleted ones are not, edited cells hold the new value. */
+export function changeLanded(db: DbFile, ops: TableOps): boolean {
+  const rows = new Map(db.rows.map((r) => [r.id, r]));
+  return ops.added.every((r) => rows.has(r.id)) && ops.deleted.every((d) => !rows.has(d.row.id)) &&
+    ops.cells.every((c) => c.auto || (rows.has(c.row) && cellSame(rows.get(c.row)!.cells[c.col], c.after)));
+}
+
+/**
+ * `under` was taken back while `later` (a newer change of the agent to the same table) was not. Where `later` started from
+ * what `under` wrote, it now starts from what was there before `under`. In place; true = `later` changed.
+ */
+export function foldInto(later: TableOps, under: TableOps): boolean {
+  let changed = false;
+  for (const u of under.cells.filter((x) => !x.auto)) {
+    const on = later.cells.find((c) => c.row === u.row && c.col === u.col);
+    if (on && cellSame(on.before, u.after)) { if (u.before === undefined) delete on.before; else on.before = copy(u.before); changed = true; continue; }
+    const gone = on ? undefined : later.deleted.find((d) => d.row.id === u.row);
+    if (gone && cellSame(gone.row.cells[u.col], u.after)) { if (u.before === undefined) delete gone.row.cells[u.col]; else gone.row.cells[u.col] = copy(u.before); changed = true; }
+  }
+  for (const a of under.added) {
+    if (later.deleted.some((d) => d.row.id === a.id)) { later.deleted = later.deleted.filter((d) => d.row.id !== a.id); changed = true; }
+    else if (later.cells.some((c) => c.row === a.id)) { later.added.push(copy(a)); changed = true; }
+  }
+  return changed;
 }
 
 // ── What a card shows ──────────────────────────────────────────────────────

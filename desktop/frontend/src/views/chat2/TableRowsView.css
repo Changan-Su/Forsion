@@ -1,0 +1,57 @@
+/* 多维表的几行只读文字(TableRowsView.tsx):聊天改动卡与审批卡共用。窄处横向滚动,不挤成一团。
+   芯片底色与多维表同一组值(amadeus-host.css 的 .amx-chip-c*);那边的深色值挂在 .am-app 下,聊天不在里面,所以这里按编号另写一份。 */
+.trv { min-width: 0; font-size: var(--ui-font-meta, 12px); }
+.trv-scroll { overflow-x: auto; }
+.trv-table { width: 100%; border-collapse: collapse; border-spacing: 0; }
+.trv-table th, .trv-table td { padding: 5px 8px; text-align: start; vertical-align: top; line-height: 20px; }
+.trv-table th { font-weight: 400; color: var(--text-muted); white-space: nowrap; }
+.trv-table td { border-top: 1px solid var(--overlay-light, rgba(127, 127, 127, 0.1)); color: var(--text); }
+.trv-table .num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.trv-table td.dim { color: var(--text-muted); white-space: nowrap; }
+.trv-table .name { width: 40%; min-width: 96px; }
+.trv-val, .trv-old, .trv-new { overflow-wrap: anywhere; }
+.trv[data-mode='record'] .trv-val {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.trv-table .num .trv-val { display: inline; }
+.trv-none { color: var(--text-faint, var(--text-muted)); }
+.trv-edit { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; }
+.trv-old { color: var(--text-muted); text-decoration: line-through; }
+.trv-old .trv-chip { opacity: 0.6; }
+.trv-arrow { color: var(--text-muted); }
+/* 新加的行:淡主题色底,整行圆角 */
+.trv[data-mode='record'] tr[data-kind='added'] td { background: var(--accent-wash); border-top-color: transparent; }
+.trv[data-mode='record'] tr[data-kind='added'] td:first-child { border-start-start-radius: var(--radius-xs); border-end-start-radius: var(--radius-xs); }
+.trv[data-mode='record'] tr[data-kind='added'] td:last-child { border-start-end-radius: var(--radius-xs); border-end-end-radius: var(--radius-xs); }
+.trv[data-mode='record'] tr[data-kind='deleted'] td { color: var(--text-muted); }
+.trv[data-mode='record'] tr[data-kind='deleted'] .trv-val { text-decoration: line-through; }
+.trv[data-mode='record'] tr[data-kind='deleted'] .trv-chip { text-decoration: none; display: inline-block; }
+.trv-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 28px; padding: 2px 8px 0; color: var(--text-muted); }
+.trv-foot-end { margin-inline-start: auto; }
+.trv-more { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.trv-more:hover, .trv-more:focus-visible { outline: none; color: var(--text); }
+/* 审批卡里:淡底块,行多了自己滚,批准 / 拒绝始终看得见 */
+.trv[data-mode='ask'] { margin: 0 0 10px; padding: 4px 4px 6px; border-radius: var(--radius-sm); background: var(--overlay-subtle); }
+.trv[data-mode='ask'] .trv-scroll { max-height: 320px; overflow: auto; }
+
+.trv-chip { display: inline-block; margin-inline-end: 4px; padding: 0 8px; border-radius: var(--radius-xs); color: var(--text); background: #ececec; }
+.trv-chip:last-child { margin-inline-end: 0; }
+.trv-chip[data-tone='0'] { background: #ffe4e0; }
+.trv-chip[data-tone='1'] { background: #ffe6d5; }
+.trv-chip[data-tone='2'] { background: #fff3c7; }
+.trv-chip[data-tone='3'] { background: #dff4de; }
+.trv-chip[data-tone='4'] { background: #def5f3; }
+.trv-chip[data-tone='5'] { background: #ddedfb; }
+.trv-chip[data-tone='6'] { background: #ebe3fd; }
+.trv-chip[data-tone='7'] { background: #fbe0ef; }
+.trv-chip[data-tone='10'] { background: #f0e4da; }
+:root[data-mode='dark'] .trv-chip { background: rgba(255, 255, 255, 0.1); }
+:root[data-mode='dark'] .trv-chip[data-tone='0'] { background: rgba(244, 87, 71, 0.22); }
+:root[data-mode='dark'] .trv-chip[data-tone='1'] { background: rgba(255, 125, 48, 0.22); }
+:root[data-mode='dark'] .trv-chip[data-tone='2'] { background: rgba(255, 199, 31, 0.2); }
+:root[data-mode='dark'] .trv-chip[data-tone='3'] { background: rgba(64, 182, 109, 0.22); }
+:root[data-mode='dark'] .trv-chip[data-tone='4'] { background: rgba(46, 178, 170, 0.22); }
+:root[data-mode='dark'] .trv-chip[data-tone='5'] { background: rgba(30, 150, 235, 0.22); }
+:root[data-mode='dark'] .trv-chip[data-tone='6'] { background: rgba(139, 92, 246, 0.22); }
+:root[data-mode='dark'] .trv-chip[data-tone='7'] { background: rgba(236, 72, 153, 0.22); }
+:root[data-mode='dark'] .trv-chip[data-tone='10'] { background: rgba(176, 124, 84, 0.26); }

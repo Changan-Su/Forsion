@@ -1,0 +1,19 @@
+/* 多维表改动卡(TableChangeCards.tsx):外框 = .sketch-card(同白板卡、日程卡),行由 TableRowsView 画。 */
+.tcc { padding: 8px 4px 8px; }
+.tcc-head { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 6px 0 8px; }
+.tcc-ic { flex: none; color: var(--text-muted); }
+.tcc-title {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--ui-font-body, 13px); font-weight: 600; color: var(--text);
+}
+.tcc-state { flex: none; padding: 0 2px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); }
+.tcc-btn {
+  flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted);
+  font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer;
+  transition: background var(--duration-fast, .15s), color var(--duration-fast, .15s);
+}
+.tcc-btn:hover, .tcc-btn:focus-visible { outline: none; background: var(--overlay-light, rgba(127, 127, 127, 0.1)); color: var(--text); }
+.tcc-btn:disabled { cursor: default; opacity: 0.6; }
+.tcc-note { padding: 2px 8px 4px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); overflow-wrap: anywhere; }
+.tcc .trv-foot { padding-right: 0; }

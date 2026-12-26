@@ -14,7 +14,7 @@ import { Component, createRef, useEffect, useLayoutEffect, useRef, useState, typ
 import { ArrowDown, ChevronLeft, ChevronRight, CircleCheck } from 'lucide-react'
 import type { TodoItem } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { ApprovalRequest } from '../../../../../tangu-agent/src/contracts/clientTypes'
-import { ApprovalCard, approvalHead } from '../../components/ApprovalCard'
+import { ApprovalCard, approvalHead, tableQuestion } from '../../components/ApprovalCard'
 import { InquiryCard, PlanDecision, PLAN_REJECT, PLAN_REVISION_MARK, isPlanApproveHead } from '../../components/InquiryCard'
 import { CardTop, ChoiceDeck, type ChoiceDeckState } from '../../components/ChoiceRows'
 import { motion } from '../../theme/motionTokens'
@@ -445,7 +445,7 @@ function approvalReceipt(req: ApprovalRequest, action: 'approve' | 'approve_alwa
     let cmd = typeof args?.command === 'string' ? args.command : ''
     if (!cmd) try { cmd = String(JSON.parse(req.arguments || '{}').command ?? '') } catch { cmd = '' }
     if (cmd) what = `${head.kind} ${oneLine(cmd)}`
-  }
+  } else if (req.table) what = tableQuestion(req.table, t, false)
   return `${verb} · ${what}`
 }
 

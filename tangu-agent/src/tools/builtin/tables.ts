@@ -17,9 +17,9 @@ import { deps, isConfigured } from '../../seams/runtime.js';
 import { phoneMode } from '../../core/phoneMode.js';
 import type { DbColumn, DbFile } from '../../contracts/db/types.js';
 import { TABLE_CALL_MAX_ROWS, TABLE_FREE_ROWS, type TableApproval, type TableChange, type TableRowEdit, type TableRowInfo, type TableRows } from '../../contracts/tableChange.js';
-import { applyTableAction, checkAction, describeOps, overwrittenRows, touchedRows, type Applied, type TableAction } from '../../services/tableChanges.js';
+import { applyTableAction, changeLanded, checkAction, describeOps, overwrittenRows, touchedRows, type Applied, type TableAction } from '../../services/tableChanges.js';
 import { isComputedCol, kindOf, queryTable, QUERY_ROW_LIMIT, savedViews, shownCell, TableInputError, type TableQueryInput } from '../../services/tableQuery.js';
-import { changeTable, dropJournal, newChangeId, oneAtATime, readLinked, readTable, rowsTouched, saveJournal, storedSource, tablePath, TableGoneError, tableSource, type TableSource } from '../../services/tableStore.js';
+import { changeTable, dropJournal, newChangeId, oneAtATime, readLinked, readTable, rowsTouched, saveJournal, storedSource, tablePath, TableGoneError, tableSource, UnconfirmedWriteError, type TableSource } from '../../services/tableStore.js';
 import type { ToolDef, ToolProvider } from '../toolRegistry.js';
 import type { ToolCapabilities, ToolContext } from '../toolTypes.js';
 import { fenceWebText } from '../webFence.js';
@@ -76,8 +76,9 @@ async function listDbFiles(src: TableSource): Promise<{ paths: string[]; unreada
 async function isDefaultCalendarCopy(src: TableSource, rel: string): Promise<boolean> {
   if (src.kind === 'local') return isHumanMirror(src.root, rel);
   if (!/^[^/]+\.db$/i.test(rel) || !/calendar/i.test(rel) || !isConfigured()) return false;
-  const legacy = await deps().brain.amadeus?.readHumanCalendar?.().then((r) => r?.legacy, () => null);
-  return !!legacy?.endsWith(`/${rel}`);
+  // Not known is not "no": without an answer the table stays closed.
+  const human = await deps().brain.amadeus?.readHumanCalendar?.().catch(() => { throw new Error('Could not check whether this table is the default calendar. Try again in a moment, or use the calendar tools.'); });
+  return !!human?.legacy?.toLowerCase().endsWith(`/${rel.toLowerCase()}`);
 }
 
 /** `table` as given (path, else a name that only one table has) → vault path. */
@@ -314,11 +315,10 @@ async function write(name: string, args: Record<string, any>, ctx: ToolContext):
         ctx.signal?.throwIfAborted();
         await saveJournal(sessionId, { v: 1, id, at: Date.now(), runId, source: storedSource(src), db: rel, ...(change!.tableId ? { tableId: change!.tableId } : {}), rows: touchedRows(applied!.ops), ops: applied!.ops });
         journaled = true;
-      }, runId);
+      }, runId, (db) => changeLanded(db, applied!.ops));
     } catch (e) {
-      // An online write may have landed even though the reply was lost. Keep the entry then: undo compares cell by cell,
-      // so taking back a change that never happened does nothing.
-      if (journaled && src.kind === 'local') await dropJournal(sessionId, runId, id).catch(() => {});
+      // Keep the entry when an online save may have gone through: it counts towards the limit of this reply.
+      if (journaled && !(e instanceof UnconfirmedWriteError)) await dropJournal(sessionId, runId, id).catch(() => {});
       throw e;
     }
     const r = applied!;

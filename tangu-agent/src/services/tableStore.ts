@@ -17,8 +17,9 @@ import type { DbFile } from '../contracts/db/types.js';
 import type { TableUndoResult } from '../contracts/tableChange.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { mutateDb, readDb, serializeDb } from './amadeusDb.js';
+import { TABLE_JOURNALS } from './checkpoints.js';
 import { linkedPaths, TableInputError, type LinkedTables } from './tableQuery.js';
-import { touchedRows, undoTableOps, type TableOps } from './tableChanges.js';
+import { changeLanded, foldInto, touchedRows, undoTableOps, type TableOps } from './tableChanges.js';
 
 export type TableSource =
   | { kind: 'local'; root: string }
@@ -88,7 +89,7 @@ export async function readTable(src: TableSource, rel: string): Promise<ReadTabl
 export async function readLinked(src: TableSource, db: DbFile): Promise<LinkedTables> {
   const out = new Map<string, DbFile | null>();
   await Promise.all(linkedPaths(db).map(async (p) => {
-    out.set(p, await readTable(src, tablePath(p)).then((r) => r.db, () => null).catch(() => null));
+    try { out.set(p, (await readTable(src, tablePath(p))).db); } catch { out.set(p, null); }
   }));
   return out;
 }
@@ -96,13 +97,16 @@ export async function readLinked(src: TableSource, db: DbFile): Promise<LinkedTa
 /**
  * Read, change, write. `apply` runs on the newest content and may run a second time after a conflict; it returns false
  * when there is nothing to write. `beforeWrite` runs after `apply` and before anything is saved: throwing there leaves the
- * table untouched.
+ * table untouched. `landed` tells whether the change is in the given content: asked after an online save that got no clear
+ * answer, so that a save that went through is not reported as failed (and then repeated).
  */
 export async function changeTable(
-  src: TableSource, rel: string, apply: (db: DbFile) => boolean, beforeWrite?: () => Promise<void>, runId?: string,
+  src: TableSource, rel: string, apply: (db: DbFile) => boolean, beforeWrite?: () => Promise<void>, runId?: string, landed?: (db: DbFile) => boolean,
 ): Promise<void> {
   if (src.kind === 'local') {
     try {
+      // The write replaces the directory entry: through a link that would leave the real table as it was.
+      if ((await fs.lstat(path.join(src.root, rel))).isSymbolicLink()) throw new Error('This table is a link to another file and cannot be changed here. Use the path of the real table.');
       await mutateDb(rel, (db) => apply(checkTable(db)), src.root, beforeWrite);
     } catch (e) {
       if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') throw new TableGoneError();
@@ -134,9 +138,17 @@ export async function changeTable(
       }
       if (e instanceof VaultCutoverWriteError) throw new VaultCutoverWriteError(e.committed, [rel]);
       if (!observed) observe?.(rel, null);
+      const now = landed && await src.notes.read(rel).then((r) => parseTable(r.content), () => null);
+      if (now === null) throw new UnconfirmedWriteError();
+      if (now && landed!(now)) return;
       throw e;
     }
   }
+}
+
+/** The save got no answer and the table could not be read back: it may or may not have gone through. */
+export class UnconfirmedWriteError extends Error {
+  constructor() { super('The online library did not confirm this change, so it may or may not have been saved. Do not repeat the call: query the table first and see whether the rows are already as asked.'); }
 }
 
 // ── Journal ────────────────────────────────────────────────────────────────
@@ -157,7 +169,7 @@ export interface TableJournal {
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const seg = (s: string): string => (s || 'unknown').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 128) || 'unknown';
-const tablesDir = (sessionId: string): string => path.join(checkpointsDir(), seg(sessionId), 'tables');
+const tablesDir = (sessionId: string): string => path.join(checkpointsDir(), seg(sessionId), TABLE_JOURNALS);
 const runDir = (sessionId: string, runId: string): string => path.join(tablesDir(sessionId), seg(runId));
 
 export const newChangeId = (): string => `tc_${randomUUID().replace(/-/g, '')}`;
@@ -168,7 +180,9 @@ export async function saveJournal(sessionId: string, j: TableJournal): Promise<v
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, `${j.id}.json`);
   const tmp = `${file}.tmp-${process.pid}`;
-  await fs.writeFile(tmp, JSON.stringify(j), { encoding: 'utf8', mode: 0o600 });
+  const fh = await fs.open(tmp, 'w', 0o600);
+  // On disk before the table is written, also after a power cut.
+  try { await fh.writeFile(JSON.stringify(j), 'utf8'); await fh.sync(); } finally { await fh.close(); }
   await fs.rename(tmp, file);
 }
 /** The write that this entry was for did not happen. */
@@ -185,10 +199,25 @@ function parseJournal(text: string): TableJournal | null {
   } catch { return null; }
 }
 
+const runsWithTables = (sessionId: string): Promise<string[]> =>
+  fs.readdir(tablesDir(sessionId)).catch((e) => { if (e?.code === 'ENOENT') return [] as string[]; throw e; });
+
+/** Every readable entry of the session. Only for finding later changes to fold into; what cannot be read is left out. */
+async function allJournals(sessionId: string): Promise<TableJournal[]> {
+  const out: TableJournal[] = [];
+  for (const run of await runsWithTables(sessionId)) {
+    const dir = path.join(tablesDir(sessionId), run);
+    for (const f of (await fs.readdir(dir).catch(() => [] as string[])).filter((x) => x.endsWith('.json'))) {
+      const j = parseJournal(await fs.readFile(path.join(dir, f), 'utf8').catch(() => ''));
+      if (j) out.push(j);
+    }
+  }
+  return out;
+}
+
 async function findJournal(sessionId: string, id: string): Promise<TableJournal | null> {
   if (!SAFE_ID.test(id)) return null;
-  const runs = await fs.readdir(tablesDir(sessionId)).catch((e) => { if (e?.code === 'ENOENT') return [] as string[]; throw e; });
-  for (const run of runs) {
+  for (const run of await runsWithTables(sessionId)) {
     const text = await fs.readFile(path.join(tablesDir(sessionId), run, `${id}.json`), 'utf8').catch((e) => { if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null; throw e; });
     if (text !== null) return parseJournal(text);
   }
@@ -270,7 +299,15 @@ export function undoChanges(
       throw e;
     }
     if (replaced) return { ok: false, reason: 'table_replaced' };
-    // The table is already back; a failed note here only means a second click finds nothing left to do.
+    // A later change of the agent may sit on top of these: it now starts from what was there before them, so taking that
+    // one back too leaves nothing of the agent's behind.
+    const done = new Set(list.map((j) => j.id));
+    const later = (await allJournals(sessionId).catch(() => [])).filter((j) => !j.undone && !done.has(j.id) && same(j) && j.at >= open[open.length - 1].at).sort((a, b) => a.at - b.at);
+    for (const l of later) {
+      const under = open.filter((j) => j.at <= l.at).map((j) => foldInto(l.ops, j.ops));
+      if (under.some(Boolean)) await saveJournal(sessionId, l).catch((e) => console.warn('[tables] could not update a later undo record:', e instanceof Error ? e.message : e));
+    }
+    // The table is already back. If this note cannot be saved the card offers undo again; that pass compares cell by cell too.
     const at = Date.now();
     for (const [i, j] of open.entries()) {
       await saveJournal(sessionId, { ...j, undone: { at, ...(i === 0 ? result : { restored: 0, removed: 0, reinserted: 0, kept: 0 }) } })

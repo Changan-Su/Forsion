@@ -80,6 +80,7 @@ const TOOL_RISKS: Readonly<Record<string, readonly ApprovalRisk[]>> = {
   git_commit: ['write'], git_pull: ['write', 'network'], git_push: ['network'], git_publish: ['network'],
   publish_web_page: ['network'], browser_task: ['network'], browser_console: ['network'], forsion_account_action: ['network'],
   board_create: ['write'], board_edit: ['write'],
+  amadeus_add_rows: ['write'], amadeus_edit_rows: ['write'], amadeus_delete_rows: ['delete'],
   update_app_settings: ['config'], update_session_settings: ['config'],
 }
 
