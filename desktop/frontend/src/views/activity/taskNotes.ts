@@ -1,9 +1,18 @@
 import { useMemo } from 'react'
+import { isHomeSession } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { isDmTaskRow } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import type { RunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
+import { registerMessages, type translate } from '../../i18n'
+import { failureWhyKey } from '../../services/engine/messages'
+import { targetKeyOf } from '../../services/engine/target'
 import { useApp, type AppState } from '../../stores/appStore'
 import { parseUtc } from '../../stores/inboxStore'
 import type { SessionRecord } from '../../types'
+
+registerMessages({
+  'activity.failed': { zh: '失败 · {why}', en: 'Failed · {why}' },
+  'activity.asked': { zh: '在等你回一句', en: 'Waiting for your reply' },
+})
 
 export type TaskNote =
   | { kind: 'failed'; key: string; why: RunErrorKind; error: string; at: number }
@@ -11,6 +20,11 @@ export type TaskNote =
 
 type TaskState = Pick<AppState, 'configBySession' | 'runningBySession' | 'unread'>
 type Waits = ReadonlyMap<string, { n: number }>
+
+export function taskNoteDetail(note: TaskNote, t: typeof translate) {
+  return note.kind === 'failed' ? t('activity.failed', { why: t(failureWhyKey(note.why)) })
+    : note.text || t('activity.asked')
+}
 
 export function isTaskSession(s: SessionRecord, configs: TaskState['configBySession']) {
   const cfg = configs[s.id] ?? s.agent_config
@@ -30,6 +44,31 @@ export function taskNote(s: SessionRecord, app: TaskState, waits: Waits): TaskNo
     const at = q?.at ?? time()
     return { kind: 'asked', key: 'asked:' + (q?.id || at), text: q?.text ?? '', at, messageId: q?.id }
   }
+}
+
+export function phoneTaskRows(
+  app: TaskState & Pick<AppState, 'sessions'>,
+  byUnit: Record<string, { sessions: SessionRecord[] }>,
+  waits: Waits,
+  targets: Record<string, { disabled?: boolean; sessions: { sessionId: string }[] }>,
+) {
+  const rows: { key: string; session: SessionRecord; unit?: string; note: TaskNote }[] = []
+  function collect(sessions: SessionRecord[], unit?: string) {
+    const target = unit ? targetKeyOf({ kind: 'unit', unitId: unit }) : 'home'
+    const requests = targets[target]
+    const seen = new Set(requests?.disabled ? [] : requests?.sessions.map(s => s.sessionId))
+    for (const session of sessions) {
+      if (seen.has(session.id)) continue
+      const note = taskNote(session, app, waits)
+      if (!note) continue
+      seen.add(session.id)
+      rows.push({ key: JSON.stringify([target, session.id]), session, unit, note })
+    }
+  }
+  // 已打开的设备会话也在 app.sessions 里，任务状态只取设备列表那份。
+  collect(app.sessions.filter(isHomeSession))
+  for (const [unit, entry] of Object.entries(byUnit)) collect(entry.sessions, unit)
+  return rows.sort((a, b) => b.note.at - a.note.at)
 }
 
 /** 只订阅会改变提醒的字段，流式消息和普通会话刷新不重绘铃铛。 */

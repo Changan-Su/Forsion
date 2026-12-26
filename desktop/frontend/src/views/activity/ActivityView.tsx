@@ -24,8 +24,7 @@ import { knownTargets, refForSession } from '../../services/engine/targets'
 import { openRemoteSession } from '../../stores/deviceSessionsStore'
 import { openSessionFromApproval } from '../../stores/attentionOpen'
 import { useItemSelect } from '../itemSelect'
-import { failureWhyKey } from '../../services/engine/messages'
-import { isTaskSession, useTaskNotes, type TaskNote } from './taskNotes'
+import { isTaskSession, taskNoteDetail, useTaskNotes, type TaskNote } from './taskNotes'
 import { previousRows, retained, settle, type Stay } from './settle'
 import { activityBadge } from './badge'
 import { inboxSnippet } from '../inbox/inboxListSource'
@@ -43,8 +42,6 @@ registerMessages({
   'activity.letters': { zh: '信件', en: 'Mail' },
   'activity.unread': { zh: '未读', en: 'Unread' },
   'activity.archive': { zh: '已归档', en: 'Archived' },
-  'activity.failed': { zh: '失败 · {why}', en: 'Failed · {why}' },
-  'activity.asked': { zh: '在等你回一句', en: 'Waiting for your reply' },
   'activity.wait': { zh: '待处理 · {n}', en: 'Needs you · {n}' },
   'activity.reply': { zh: '回复', en: 'Reply' },
   'activity.open': { zh: '展开动态', en: 'Open activity' },
@@ -413,8 +410,7 @@ function ActivityList({ compact, close, dismiss, onSelect, onPeek, local }: List
     const priority = n ? 3 : unread ? 2 : 0
     const icon = n ? Bell : note?.kind === 'failed' ? TriangleAlert : note ? MessageCircleQuestion : MessageCircle
     const detail = n ? t('activity.wait', { n })
-      : note?.kind === 'failed' ? t('activity.failed', { why: t(failureWhyKey(note.why)) })
-      : note ? note.text || t('activity.asked') : snippet?.content.slice(0, 100) || t('activity.latest')
+      : note ? taskNoteDetail(note, t) : snippet?.content.slice(0, 100) || t('activity.latest')
     rows.push({ key, date, priority, note, element:
       <div className="act-session">
         <button className="act-item" data-task={note?.kind} data-sel-id={key} data-picked={picked(key) || undefined} onKeyDown={menuKey} onContextMenu={context(key)}

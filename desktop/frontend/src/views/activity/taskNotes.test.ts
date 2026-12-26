@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { translate } from '../../i18n'
+import { PHONE_ENGINE_ID } from '../../services/engine/phoneEngine'
 import type { SessionRecord } from '../../types'
-import { taskNote } from './taskNotes'
+import { phoneTaskRows, taskNote, taskNoteDetail } from './taskNotes'
 
 const session = { id: 'task', updated_at: '2026-02-03 12:00:00', last_failure: { kind: 'quota', error: 'low', run_id: 'r1', at: 12 } } as SessionRecord
 const state = { configBySession: {}, runningBySession: {}, unread: new Set(['task']) }
@@ -44,5 +46,55 @@ describe('动态里的任务', () => {
     expect(taskNote({ ...session, busy: true }, state, waits)).toBeUndefined()
     expect(taskNote(session, { ...state, runningBySession: { task: 'run' } }, waits)).toBeUndefined()
     expect(taskNote(session, state, new Map([['task', { n: 1 }]]))).toBeUndefined()
+  })
+})
+
+describe('手机动态里的任务', () => {
+  const asked = (id: string, at: number): SessionRecord => ({
+    ...session, id, last_failure: undefined, awaiting_user: true, last_question: { id: 'q', text: 'Continue?', at },
+  })
+
+  it('合并默认引擎、电脑和手机本机的会话，按提醒时间从新到旧排', () => {
+    const rows = phoneTaskRows({ ...state, sessions: [session] }, {
+      desktop: { sessions: [asked('first', 24)] },
+      [PHONE_ENGINE_ID]: { sessions: [asked('last', 6)] },
+    }, waits, {})
+    expect(rows.map(r => [r.session.id, r.unit, r.note.at])).toEqual([
+      ['first', 'desktop', 24], ['task', undefined, 12], ['last', PHONE_ENGINE_ID, 6],
+    ])
+  })
+
+  it('只取设备列表，已注入的旧问句不能重复出现或盖过已读状态', () => {
+    const injected = { ...asked('remote', 42), location: { kind: 'unit', unitId: 'desktop' } as const }
+    const app = { ...state, sessions: [injected] }
+    const fresh = asked('remote', 23)
+    const rows = phoneTaskRows(app, { desktop: { sessions: [fresh] } }, waits, {})
+    expect(rows.map(r => r.session)).toEqual([fresh])
+    expect(phoneTaskRows(app, { desktop: { sessions: [{ ...fresh, awaiting_user: false }] } }, waits, {})).toEqual([])
+  })
+
+  it('按目标和会话排除等你处理里的行，停用的目标不算', () => {
+    const app = { ...state, sessions: [session, asked('local', 8)] }
+    const devices = { desktop: { sessions: [asked('remote', 20)] } }
+    const targets = {
+      home: { sessions: [{ sessionId: 'task' }, { sessionId: 'remote' }] },
+      'unit:desktop': { sessions: [{ sessionId: 'remote' }, { sessionId: 'local' }] },
+    }
+    expect(phoneTaskRows(app, devices, waits, targets).map(r => r.session.id)).toEqual(['local'])
+    const disabled = { ...targets, 'unit:desktop': { ...targets['unit:desktop'], disabled: true } }
+    expect(phoneTaskRows(app, devices, waits, disabled).map(r => r.session.id)).toEqual(['remote', 'local'])
+  })
+
+  it('子会话和仍有待办的会话不列，失败只列未读', () => {
+    const child = { ...asked('child', 25), parent_session_id: 'parent' }
+    const app = { ...state, sessions: [child, asked('waiting', 26)] }
+    const devices = { desktop: { sessions: [session, { ...session, id: 'read' }] } }
+    const rows = phoneTaskRows(app, devices, new Map([['waiting', { n: 1 }]]), {})
+    expect(rows.map(r => r.session.id)).toEqual(['task'])
+  })
+
+  it('未知失败只显示通用原因，缺少问句时显示提示', () => {
+    expect(taskNoteDetail({ kind: 'failed', key: 'f', why: 'other', error: 'raw error', at: 1 }, translate)).toBe('失败 · 出错了')
+    expect(taskNoteDetail({ kind: 'asked', key: 'q', text: '', at: 2 }, translate)).toBe('在等你回一句')
   })
 })
