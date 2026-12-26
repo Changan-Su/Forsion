@@ -5,6 +5,7 @@
  *  - 调用方票:登记过设备 → 签发凭据(带 X-Unit-Secret)→ 换票 → 调用方面带票、设备辅助面不带;票缓存复用,过期前续;
  *    hub 拒票(EXPIRED / INVALID)→ 重取一次再发;取不到票 / 配对锁着 → 503 CALLER_UNAVAILABLE 且不发请求(失败关闭);
  *    没登记过设备 → 不带票照发(未识别调用方);没登录 → 401 NOT_SIGNED_IN。
+ *  - 去别的电脑开拍:本机按过这张单子才转发,按一次放行一次;没按过 → 403 press_required 且不发。
  *  - 流式回包逐块到达;渲染层断开 → 上游被掐。
  * 跑法:npx vitest run electron/unitRelay.test.ts
  */
@@ -12,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createUnitRelay, type UnitRelay } from './unitRelay'
+import { notePress, takePress } from './shootPermit'
 
 const SELF = '11111111-2222-4333-8444-555555555555'
 const PEER = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
@@ -73,7 +75,7 @@ beforeEach(async () => {
   await new Promise<void>((r) => hub.listen(0, '127.0.0.1', r))
   api = `http://127.0.0.1:${(hub.address() as AddressInfo).port}/api`
   // 账号身份 = 令牌本身(够测:换令牌 = 换账号)
-  relay = createUnitRelay({ apiBase: () => api, token: () => deps.token, account: () => deps.token || null, pairing: async () => deps.pairing, now: () => deps.now })
+  relay = createUnitRelay({ apiBase: () => api, token: () => deps.token, account: () => deps.token || null, pairing: async () => deps.pairing, pressed: takePress, now: () => deps.now })
   ;({ base, token } = (await relay.open())!)
 })
 
@@ -109,6 +111,24 @@ describe('unitRelay', () => {
     expect((await call(`/units/${PEER}/proxy/engine/agent/sessions`, {}, 'Bearer nope')).status).toBe(401)
     expect((await call(`/units/${PEER}/proxy/engine/agent/sessions`, {}, `Bearer ${deps.token}`)).status).toBe(401)
     expect(seen).toEqual([])
+  })
+
+  it('films on another computer only for a card pressed here, once per press', async () => {
+    const id = 'vt_0123456789abcdef0123', other = 'vt_ffffffffffffffffffff'
+    const shoot = (card = id, act = 'shoot') => call(`/units/${PEER}/proxy/engine/agent/video-tickets/${card}/${act}`, { method: 'POST', body: '{}' })
+    for (const act of ['shoot', 'shoot/', 'SHOOT', '%73hoot', 'shoot?x=1']) {
+      const r = await shoot(id, act)
+      expect([act, r.status, (await r.json() as { code: string }).code]).toEqual([act, 403, 'press_required'])
+    }
+    expect(proxied()).toEqual([])
+    notePress(id)
+    expect((await shoot(other)).status, 'another card').toBe(403)
+    expect((await shoot()).status).toBe(200)
+    expect((await shoot()).status, 'one press, one video').toBe(403)
+    notePress(id, Date.now() - 61_000)
+    expect((await shoot()).status, 'an old press').toBe(403)
+    expect((await shoot(id, 'quote')).status, 'the price costs nothing').toBe(200)
+    expect(proxied().map((s) => s.url.split('/').at(-1))).toEqual(['shoot', 'quote'])
   })
 
   it.each([

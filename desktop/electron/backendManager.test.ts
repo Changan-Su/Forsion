@@ -11,6 +11,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { refuseShoot, requireShootPermits, setShootKey } from '../../tangu-agent/src/services/shootPermit'
 
 const H = vi.hoisted(() => ({ dir: '' }))
 H.dir = mkdtempSync(join(tmpdir(), 'forsion-bm-'))
@@ -176,7 +177,7 @@ describe('电脑历史钥匙经 stdin 私有通道交给引擎', () => {
     writeFileSync(entry, [
       "const fs = require('node:fs')",
       `const out = ${JSON.stringify(out)}`,
-      "const st = { pid: process.pid, flag: process.env.FORSION_HOST_STDIN ?? null, envHasKey: Object.values(process.env).some((v) => typeof v === 'string' && v.includes('ab'.repeat(32))), lines: [] }",
+      "const st = { pid: process.pid, flag: process.env.FORSION_HOST_STDIN ?? null, envHasKey: Object.values(process.env).some((v) => typeof v === 'string' && v.includes('ab'.repeat(32))), secrets: [...Object.values(process.env), ...process.argv].join('\\n'), lines: [] }",
       "const save = () => fs.writeFileSync(out, JSON.stringify(st))",
       "save()",
       "let buf = ''",
@@ -187,30 +188,39 @@ describe('电脑历史钥匙经 stdin 私有通道交给引擎', () => {
     ].join('\n'), 'utf8')
     vi.spyOn(BackendManager, 'resolveEntry').mockReturnValue(entry)
     process.env.TANGU_NODE_BIN = process.execPath
-    const read = () => JSON.parse(readFileSync(out, 'utf8')) as { pid: number; flag: string | null; envHasKey: boolean; lines: string[] }
+    const read = () => JSON.parse(readFileSync(out, 'utf8')) as { pid: number; flag: string | null; envHasKey: boolean; secrets: string; lines: string[] }
+    const shootKeyIn = (lines: string[]) => /^\{"shootKey":"([0-9a-f]{64})"\}$/.exec(lines[0])![1]
     const waitLines = async (n: number) => { for (let i = 0; i < 100 && read().lines.length < n; i++) await new Promise((r) => setTimeout(r, 30)); return read() }
     const KEY = 'ab'.repeat(32)
     const m = new BackendManager()
     await m.start({ cloudUrl: '', sandbox: 'none' })
     try {
-      const first = read()
+      const first = await waitLines(1)
       expect(first.flag).toBe('1')
-      expect(first.lines).toEqual([])
+      const claim = { kind: 'press' as const, id: 'vt_1', rev: 2, quoteId: 'q' }
+      requireShootPermits() // 用引擎真的那份来验
+      const verifies = (lines: string[], permit: string | null) => setShootKey(shootKeyIn(lines)) && refuseShoot({}, claim, permit) === null
+      const early = m.signShoot(claim)
+      expect(first.lines).toHaveLength(1)
+      expect(verifies(first.lines, m.signShoot(claim))).toBe(true)
       m.setComputerHistoryKey(KEY)
-      const live = await waitLines(1)
+      const live = await waitLines(2)
       expect(live.pid).toBe(first.pid) // 同一个引擎进程:没有为交钥匙重起
-      expect(live.lines).toEqual([JSON.stringify({ computerHistoryKey: KEY })])
+      expect(live.lines.slice(1)).toEqual([JSON.stringify({ computerHistoryKey: KEY })])
       m.setComputerHistoryKey(KEY) // 同一把不重复发
       await new Promise((r) => setTimeout(r, 100))
-      expect(read().lines).toHaveLength(1)
+      expect(read().lines).toHaveLength(2)
       await m.start({ cloudUrl: '', sandbox: 'none' }) // 重新拉起(设置变更 / 崩溃重启)
-      const again = await waitLines(1)
+      const again = await waitLines(2)
       expect(again.pid).not.toBe(first.pid)
-      expect(again.lines).toEqual([JSON.stringify({ computerHistoryKey: KEY })])
+      expect(again.lines.slice(1)).toEqual([JSON.stringify({ computerHistoryKey: KEY })])
       expect(again.envHasKey).toBe(false)
+      expect([verifies(again.lines, early), verifies(again.lines, m.signShoot(claim))], '开拍凭证的钥匙每次拉起都换').toEqual([false, true])
+      expect(again.secrets).not.toContain(shootKeyIn(again.lines))
     } finally {
       await m.stop()
     }
+    expect(m.signShoot({ kind: 'relay', id: 'vt_1' }), '引擎停了就不签').toBeNull()
   }, 20_000)
 })
 

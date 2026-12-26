@@ -38,7 +38,7 @@ beforeEach(() => {
   delete api.trashRestore
   for (const k of Object.keys(folders)) delete folders[k]
   folders['demo-suite'] = 'Plugins/demo-suite'
-  vi.stubGlobal('window', { tangu: { marketForget: async () => ({ ok: true }) } })
+  vi.stubGlobal('window', { addEventListener() {}, tangu: { marketForget: async () => ({ ok: true }) } })
 })
 
 describe('uninstallForsionPlugin 的内嵌引擎插件', () => {
