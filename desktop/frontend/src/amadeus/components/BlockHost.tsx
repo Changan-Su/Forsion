@@ -578,6 +578,7 @@ export const BlockHost = memo(function BlockHost({
         <div className="block-body">
           <WebEmbed url={webUrl} toCard={() => setBlockContent(blockId, webUrl)} />
         </div>
+        {blockMenuNode}
       </div>
     )
   }

@@ -10,11 +10,17 @@ import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { useBlockSelection } from '../store/blockSelection'
+import { usePageStore } from '../store/pageStore'
+import { BlockHost } from './BlockHost'
 import { BookmarkCard, VideoIframe, genCover } from './BookmarkCard'
 import { WebEmbed } from './WebEmbed'
 
 vi.mock('../api', () => ({ amadeus: {} }))
 vi.mock('../../builtins/browserView', () => ({ Webview: () => null }))
+vi.mock('../plugins/pluginStore', () => ({ usePluginStore: () => [] }))
+vi.mock('../blocks/database/DatabaseEmbed', () => ({ DatabaseEmbed: () => null }))
+vi.mock('../blocks/excalidraw/ExcalidrawEmbed', () => ({ ExcalidrawEmbed: () => null }))
 const g = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean; React: typeof React }
 g.IS_REACT_ACT_ENVIRONMENT = true
 g.React = React
@@ -78,6 +84,29 @@ describe('嵌入形态 = 播放器', () => {
     await mount(createElement(VideoIframe, { url: `${YT}&t=90` }))
     expect(host().querySelector('iframe')?.getAttribute('src')).toContain('start=90')
   })
+})
+
+it('网页嵌入块右键和点击把手都能打开块菜单', async ({ onTestFinished }) => {
+  const { blocks } = usePageStore.getState()
+  const selection = useBlockSelection.getState()
+  onTestFinished(() => {
+    usePageStore.setState({ blocks })
+    useBlockSelection.setState(selection)
+  })
+  const block = { id: 'web', type: 'markdown', content: '![[https://example.com/]]' }
+  usePageStore.setState({ blocks: { [block.id]: block } })
+  await mount(createElement(BlockHost, { blockId: block.id }))
+
+  const menuButton = () => document.querySelector('.ctx-menu:not([data-lcl-exit]) button')
+  expect(menuButton()).toBeNull()
+  await act(async () => {
+    host().querySelector('.amx-web')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, button: 2 }))
+  })
+  expect.soft(menuButton(), '右键打开块菜单').not.toBeNull()
+  await act(async () => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+  expect(menuButton()).toBeNull()
+  await act(async () => host().querySelector<HTMLButtonElement>('.drag-handle')!.click())
+  expect.soft(menuButton(), '点击把手打开块菜单').not.toBeNull()
 })
 
 describe('封面位永远在(2026-08-29 用户实报「书签卡没有封面」)', () => {
