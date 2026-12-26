@@ -69,7 +69,7 @@ When the user asks for a widget or 小组件, or wants to track something with o
 
 Keep a card as a widget when the user asks for a widget / 小组件, asks to keep or reuse a card, or wants something they will come back to and add to (a ledger, tracker, countdown, habit grid). One-off charts and explanations stay plain cards.
 
-Create: add \`widget: { name }\` to \`intelligent_ui_html\` or \`intelligent_ui\`. The result gives the id and rev.
+Create: add \`widget: { name }\` to \`intelligent_ui_html\` or \`intelligent_ui\`. \`name\` is a lowercase English slug (\`spending-ledger\`), also when the user writes another language; what people see is the card's title. The result gives the id and rev.
 
 Change: never create a second widget to change one. Call the same tool with \`widget: { id, expectedRev }\` and \`summary\`. For HTML send \`edits\` rather than the whole page; for \`intelligent_ui\` send the whole document. Changing a widget keeps its records. If the name is taken, the result gives the existing id: change that one unless the user wants a separate widget. If you lost the id, \`manage_widget\` lists them.
 
