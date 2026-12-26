@@ -237,6 +237,44 @@ it('远端插件目录未齐时保留这台设备的选择，目录完整后才�
   expect(newChatModelId({ ...state, modelsResp: catalog })).toBe('base')
 })
 
+it.each(['聊天栏', '设置页'])('%s保存窗口后，迟到的插件目录不能改回界面、目标缓存或空闲会话进度环', async (entry) => {
+  const { listModels } = await import('../services/backendService')
+  const modelId = 'notes'
+  const base = router
+  const catalog = (contextWindow: number) => ({ models: [{ id: modelId, contextWindow }], defaultModelId: modelId })
+  let reads = 0
+  let release!: () => void
+  router = (url, method) => {
+    if (!url.includes('/agent/models?')) return base(url, method)
+    reads++
+    if (reads === 2) {
+      const old = catalog(128000)
+      return new Promise<Reply>(resolve => { release = () => resolve({ status: 200, body: old }) })
+    }
+    return { status: 200, body: reads === 1 ? { ...catalog(128000), pluginStartup: 'loading' } : catalog(256000) }
+  }
+  useApp.setState({ ctxInfoBySession: { idle: {
+    modelId, ctxWindow: 128000, ctxWindowSource: 'model', sections: [], files: [], filesTruncated: false, historyCount: 1, historyTokens: 500,
+  } } })
+  const reload = vi.fn(() => listModels(T.homeTarget()))
+  await useApp.getState().connectOnce(useApp.getState().cfg)
+  await vi.waitFor(() => expect(reads).toBe(2), { timeout: 4000 })
+  await useApp.getState().setModelContextWindow(modelId, 256000, entry === '设置页' ? reload : undefined)
+  const windows = () => {
+    const s = useApp.getState()
+    const current = s.modelsResp?.models.find(m => m.id === modelId)?.contextWindow
+    return [current, C.catalogFor('home')?.models?.models[0]?.contextWindow, s.ctxInfoBySession.idle?.ctxWindow || current]
+  }
+  const saved = windows()
+  release()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(windows()).toEqual([256000, 256000, 256000])
+  expect(saved).toEqual([256000, 256000, 256000])
+  expect(calls.filter(c => c.url.endsWith('/agent/models/overrides') && c.method === 'PUT')).toHaveLength(1)
+  expect(reload).toHaveBeenCalledTimes(entry === '设置页' ? 1 : 0)
+  expect(reads).toBe(3)
+})
+
 it.each([false, true])('插件加载中保留已选模型，目录补齐只写回当前连接，重新连接 = %s', async (reconnect) => {
   const { newChatModelId } = await import('./appStore')
   const selected = 'plugin:notes/source/model'

@@ -37,7 +37,7 @@ import path from 'node:path';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { registerToolProvider, unregisterToolProvider, listToolProviders, addonToolReport, toolProviderOrigin, type AddonToolConflict, type ToolAddonAttribution } from '../tools/toolRegistry.js';
 import { engineAgentSettings } from './agentSettings.js';
-import { pluginStartup, pluginsReady } from './startup.js';
+import { pluginStartup, pluginsReady, pluginsUnavailable } from './startup.js';
 import { registerPlugin, getPluginMeta, pluginsNeedingRestart, setPluginDormant, unregisterPlugin } from './registry.js';
 import * as pluginStore from './settingsStore.js';
 import { wechatRemote } from '../services/wechatRemote.js';
@@ -550,9 +550,14 @@ function unparkAddon(e: Entry): boolean {
 }
 
 /** 发现一次,顺带记下拓展包里没让上的引擎插件。 */
-function discoverWithAddons(): DiscoveredPlugin[] {
-  const sink = { addonSkipped: [] as AddonPluginSkip[] };
-  const found = discoverPlugins(sink);
+function discoverWithAddons(requireComplete = false): DiscoveredPlugin[] {
+  const sink = { addonSkipped: [] as AddonPluginSkip[], requireComplete };
+  let found: DiscoveredPlugin[];
+  try { found = discoverPlugins(sink); }
+  catch (e) {
+    if (requireComplete) throw new Error(pluginsUnavailable());
+    throw e;
+  }
   lastAddonPluginSkips = sink.addonSkipped;
   return found;
 }
@@ -894,11 +899,11 @@ export function attachHostRouters(r: PluginRouters): void {
  * 路由挂载器内部可能读 `deps()`）。之后运行期激活的插件路由经分发器即时生效,不再需要重启。
  * standalone/TUI 先 createTanguModule 再激活:模型来源等注册需要真实 host/profile 做能力校验。
  */
-export async function activateAllPlugins(onActivate?: (id: string) => void, shutdown?: AbortSignal): Promise<(r: PluginRouters) => void> {
+export async function activateAllPlugins(onActivate?: (id: string) => void, shutdown?: AbortSignal, options?: { bundlesSeeded?: boolean }): Promise<(r: PluginRouters) => void> {
   await serial(async () => {
     if (shutdown) lifecycleSignal = shutdown;
     if (shutdown?.aborted) return;
-    await seedBundleAgents().catch(() => {}); // bundle 内嵌 agent 播种(幂等,永不覆盖已有)
+    if (!options?.bundlesSeeded) await seedBundleAgents().catch(() => {});
     if (shutdown?.aborted) return;
     for (const d of discoverWithAddons()) if (!entries.has(d.manifest.id)) entries.set(d.manifest.id, newEntry(d));
     reorder();
@@ -929,7 +934,8 @@ export async function activateAllPlugins(onActivate?: (id: string) => void, shut
 export function rescanPlugins(): Promise<{ addedIds: string[]; reloadedIds: string[]; removedIds: string[]; needsRestart: boolean }> {
   return serial(async () => {
     await seedBundleAgents().catch(() => {}); // 市场装 bundle 后重扫即播种其内嵌 agent,无需重启
-    const found = new Map(discoverWithAddons().map((d) => [d.manifest.id, d]));
+    // 失败后的重扫会放行续跑。清单没读全时不能按缺失项注销模型。
+    const found = new Map(discoverWithAddons(pluginStartup?.status === 'failed').map((d) => [d.manifest.id, d]));
     for (const [id, fp] of [...uninstalled]) {
       if (found.get(id)?.fingerprint === fp) found.delete(id); // 还是被卸载的那一份(目录待删):别复活
       else uninstalled.delete(id); // 目录已删 / 重装了新代码:墓碑作废

@@ -91,7 +91,7 @@ export interface TanguModule {
    * services/runEventRetention.ts)。持库进程(standalone / 网关)开;thin worker 没库,传 false(不传也会在第一遍失败后自停)。
    * 默认全开,standalone 行为不变。
    */
-  startBackgroundTasks: (opts?: { recoverRuns?: boolean; historian?: boolean; sandbox?: boolean; profilePolling?: boolean; eventRetention?: boolean }) => void;
+  startBackgroundTasks: (opts?: { recoverRuns?: boolean | typeof recoverQueuedRuns; historian?: boolean; sandbox?: boolean; profilePolling?: boolean; eventRetention?: boolean }) => void;
   /** 卸载/热加载:停掉所有 interval 定时器 + 中止在飞 run(防 interval 泄漏)。 */
   dispose: () => void;
 }
@@ -142,7 +142,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
   dataRouter.use(remoteRouter);
   dataRouter.use(processesRouter);
 
-  const startBackgroundTasks = (opts?: { recoverRuns?: boolean; historian?: boolean; sandbox?: boolean; profilePolling?: boolean; eventRetention?: boolean }): void => {
+  const startBackgroundTasks: TanguModule['startBackgroundTasks'] = (opts) => {
     // 多账号模式(core/accountScope.ts):只留进程级、不碰任何账号数据的(睡眠检测)。启动恢复、Muse、收件箱、通道、浏览器桥、
     // 回收站清理、设备改名监听、遥测快照、app_profile_overrides 轮询、run 事件保留期、沙箱 janitor 一律不起 ——
     // 它们要么扫「那一个」库 / home,要么用进程那一份云端凭据替人办事。记忆整理跟着对话 run 走(按人)。
@@ -162,15 +162,15 @@ export function createTanguModule(d: TanguDeps): TanguModule {
       const storage = d.state ? undefined : amadeusSessionStorageId(d.host).catch(() => undefined);
       startAmadeusWorkLifecycle(deps().brain.amadeus, id => deps().state.getSessionOwner(id), sessionHasActiveRun, storage);
     }
-    // 续跑会认领中断的任务并选择模型。插件目录不完整时不能判定旧模型已下架。
-    if (opts?.recoverRuns !== false) whenPluginsReady(() => {
-      recoverQueuedRuns()
+    if (opts?.recoverRuns !== false) {
+      const recover = typeof opts?.recoverRuns === 'function' ? opts.recoverRuns : recoverQueuedRuns;
+      recover()
         .then((m) => { if (m) console.log(`[tangu] re-enqueued ${m} pending run(s)`); })
         .catch(() => {})
         .then(() => settleOwedChannelReplies()) // 通道里发起的任务续上了:接回卡片与「停止」,跑完把结果发回原联系人
         .then(() => deliverPendingChildReports()) // 上次退出时没送出去的子会话回报(services/childSessions.ts)
         .catch(() => {});
-    });
+    }
 
     // 没拍完的视频接着等(services/videoTickets.ts)。只在会做启动恢复的本机引擎里:TUI 共用同一个库,让桌面那边等。
     if (opts?.recoverRuns !== false && deps().profile.capabilities.hostExec) resumeVideoTickets().catch((e: any) => console.warn('[video] could not resume:', e?.message || e));

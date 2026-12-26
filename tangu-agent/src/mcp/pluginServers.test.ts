@@ -2,7 +2,13 @@
  * 插件自带的 MCP server:manifest 消毒、随插件加入 / 移出 manager、和用户 server 撞名时用户的赢。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
+import express from 'express';
+import { createTanguModule } from '../index.js';
+import { createTanguProfile } from '../profiles/index.js';
+import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -107,6 +113,67 @@ describe('启动中取工具快照', () => {
     expect(m.toolsForRun().size).toBe(0);
   });
 
+  it('连接中查询工具，读失败保留两项配置和禁用权限，明确保存空表后撤销', async () => {
+    const { connect, hold } = connections();
+    vi.useRealTimers();
+    const fast = hold(), slow = hold();
+    const file = join(dir, 'config.json');
+    const config = { mcp: { mcpServers: { notes: { ...stdio('a'), tools: { read: 'off' } }, work: stdio('b') } } };
+    writeFileSync(file, JSON.stringify(config));
+    const mcp = createMcpManager(undefined, { firstRunWaitMs: 1000 });
+    managers.push(mcp);
+    const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'local', userId: 'u1' });
+    const mod = createTanguModule({ host, brain: {} as any, billing: {} as any, mcp, profile: createTanguProfile({ sandboxMode: 'none' }) });
+    const app = express();
+    app.use(mod.dataRouter);
+    const tools = () => {
+      const req = new IncomingMessage(new Socket());
+      req.method = 'GET';
+      req.url = '/agent/tools';
+      req.headers.authorization = 'Bearer local';
+      const res = new ServerResponse(req);
+      return new Promise<any>(resolve => {
+        res.end = ((body: Buffer) => { const data = JSON.parse(String(body)); resolve(data.mcp ?? data); return res; }) as typeof res.end;
+        app(req, res);
+      });
+    };
+    const starting = mcp.start();
+    await new Promise(r => setImmediate(r));
+    fast('read');
+    await new Promise(r => setImmediate(r));
+    try {
+      const original = await tools();
+      expect(original).toMatchObject([{ server: 'notes', status: 'connected', tools: [{ remoteName: 'read' }] }, { server: 'work', status: 'connecting' }]);
+      const registered = mcp.listStatus();
+      const checkRegistration = async () => {
+        // 整份配置读不到时，工具路由还可能因无法确认本机沙箱策略而拒绝响应。
+        await tools();
+        expect(mcp.listStatus()).toEqual(registered);
+        expect([...mcp.toolsForRun(undefined, { includeOff: true }).keys()]).toEqual(['mcp__notes__read']);
+        expect(toolNames(mcp)).toEqual([]);
+      };
+      rmSync(file);
+      mkdirSync(file);
+      await checkRegistration();
+      rmSync(file, { recursive: true });
+      for (const raw of ['{', '{"mcp":{"mcpServers":[]}}', '{"mcp":{"mcpServers":{"notes":null}}}',
+        JSON.stringify({ mcp: { mcpServers: { notes: { ...stdio('a'), tools: { read: 'invalid' } } } } })]) {
+        writeFileSync(file, raw);
+        await checkRegistration();
+      }
+      writeFileSync(file, JSON.stringify(config));
+      expect(await tools()).toEqual(original);
+      expect(connect).toHaveBeenCalledTimes(2);
+      writeFileSync(file, JSON.stringify({ mcp: { mcpServers: {} } }));
+      expect(await tools()).toEqual([]);
+    } finally {
+      slow('search');
+      await starting;
+      db.close();
+    }
+    expect(mcp.listStatus()).toEqual([]);
+  }, 30000);
+
   it('首轮之后一次重载多个服务，仍会等每个服务完成连接', async () => {
     const { connect, list } = connections();
     list.mockResolvedValue({ tools: [{ name: 'read', inputSchema: { type: 'object' } }] });
@@ -164,6 +231,28 @@ describe('启动中取工具快照', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(early.size).toBe(0);
     expect(m.toolsForRun().get('mcp__a__b__read')?.serverName).toBe('a');
+  });
+
+  it('连接耗时 25 秒时，首轮一秒后取快照，连接完成后下一轮拿到工具', async () => {
+    const { connect, list } = connections();
+    connect.mockImplementationOnce(() => new Promise<void>(resolve => setTimeout(resolve, 25_000)));
+    list.mockResolvedValue({ tools: [{ name: 'read', inputSchema: { type: 'object' } }] });
+    const file = join(dir, 'mcp.json');
+    writeFileSync(file, JSON.stringify({ mcpServers: { notes: stdio('a') } }));
+    const m = createMcpManager(file, { firstRunWaitMs: 1000 });
+    managers.push(m);
+    const starting = m.start();
+    const snapshot = vi.fn(() => m.toolsForRun());
+    const first = m.waitForStartup!(undefined, new AbortController().signal).then(snapshot);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(list).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(24_000);
+    await starting;
+    expect((await first).size).toBe(0);
+    expect(toolNames(m)).toEqual(['mcp__notes__read']);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
   it('多个慢连接共用首轮的一次等待。快工具先用,迟到的工具只进新快照', async () => {

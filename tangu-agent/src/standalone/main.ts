@@ -32,12 +32,13 @@ import { loadTanguEnv, configFile } from '../core/tanguHome.js';
 import { startHostChannel } from '../core/hostChannel.js';
 import { migrateLegacyConfig } from '../core/config.js';
 import { activateAllPlugins, attachHostRouters } from '../plugins/bootstrap.js';
+import { seedBundleAgents } from '../plugins/bundles.js';
 import { pluginStartup, pluginsUnavailable, trackPluginStartup, whenPluginsReady } from '../plugins/startup.js';
 import { L } from '../tui/i18n.js';
 import { seedExampleCommand } from '../services/customCommands.js';
 import { seedBuiltinSkills } from '../skills/localSkills.js';
 import { remoteLockGuard } from './remoteLockGuard.js'; // P1-K2
-import { activeRunCount, drainRunsForExit } from '../services/agentLoop.js';
+import { activeRunCount, drainRunsForExit, prepareRunRecovery } from '../services/agentLoop.js';
 import { shutdownIntentForSelf } from '../services/shutdownIntentStore.js';
 import { amadeusWorkLifecycle } from '../services/amadeusWorkLifecycle.js';
 import { amadeusSealRoute } from './amadeusSealRoute.js';
@@ -157,6 +158,8 @@ async function main(): Promise<void> {
   // 内置技能首启播种进 ~/.tangu/skills(像 Claude/Codex 落用户家目录,可见可改;已存在跳过,best-effort)。
   enterPhase('seed-skills');
   await seedBuiltinSkills().catch(() => {});
+  // 技能写入接口开放后，不能再用启动时的目录快照替换用户刚创建的技能。
+  if (listenFirst) await seedBundleAgents().catch(() => {});
   // 同理播种一条示例自定义命令进 ~/.tangu/commands/(目录已存在就跳过,不覆盖用户的)。
   seedExampleCommand();
 
@@ -178,7 +181,7 @@ async function main(): Promise<void> {
     const mountPluginRoutes = await activateAllPlugins((id) => {
       pluginPhase = `plugin:${id}`;
       if (!listenFirst) enterPhase(pluginPhase);
-    }, listenFirst ? shutdownSignal.signal : undefined);
+    }, listenFirst ? shutdownSignal.signal : undefined, { bundlesSeeded: listenFirst });
     if (!listenFirst && !stopping) mountPluginRoutes(mod);
   }
   if (!listenFirst) await startPlugins();
@@ -186,6 +189,7 @@ async function main(): Promise<void> {
   enterPhase('migration');
   await mod.runMigration();
   await fixLegacyAppIds(); // 修正 runs.ts 硬编码时期误标 'ai-studio' 的本地会话(仅 standalone 本地库)
+  const recoverRuns = listenFirst ? await prepareRunRecovery() : undefined;
   function syncPluginTemplates(): void {
     // 桌面端须拿到完整的插件名单才能同步随包模板。手机不管理这些实例。
     if (stopping || phoneMode()) return;
@@ -309,7 +313,7 @@ async function main(): Promise<void> {
       whenPluginsReady(syncPluginTemplates);
       void activation.catch(() => console.warn(`[tangu] ${pluginPhase} 启动失败`))
         .finally(() => { pluginPhase = ''; releaseWaiters(); });
-      mod.startBackgroundTasks();
+      mod.startBackgroundTasks({ recoverRuns });
     } else {
       mcpPhase = pluginPhase = '';
       logMcpStatus();

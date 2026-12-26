@@ -152,7 +152,7 @@ import { describeImages, NO_VISION_NOTE, resolveVisionModelId, shouldDescribeIma
 import { toolImageMessages, type ToolImage } from './toolImages.js';
 import { imageSearchReady } from './imageSearch.js';
 import { PLUGIN_MODEL_PREFIX } from '../llm/pluginModels.js';
-import { pluginStartup, pluginsUnavailable } from '../plugins/startup.js';
+import { pluginStartup, pluginsUnavailable, whenPluginsReady } from '../plugins/startup.js';
 import { dropStaleToolImages } from './toolImageWindow.js';
 import { replayAssistantHistory, replayUserContext, stepLlmResponse, loadReplaySteps, dropCoveredCalls, reasoningAccountKey } from './historyReplay.js';
 import { looksLikeToolCallText, isTextFallbackCall, textToolCallIssue, proseWithoutToolCalls } from '../llm/textToolCalls.js';
@@ -411,6 +411,11 @@ export const INQUIRY_UPDATE_OPEN = '<inquiry_update>';
 const sessionActive = new Map<string, string>(); // sessionId -> 活跃 runId
 const sessionQueue = new Map<string, string[]>(); // sessionId -> 排队 runId（FIFO）
 const runSession = new Map<string, string>(); // runId -> sessionId（abort/清理反查）
+// 中断行的续跑要等插件，停止和急停从登记起就能撤销这次续跑。
+const pendingResume = new Map<string, string>();
+// 无事务的库可能已记下续跑 ID，却还没建出对应的任务。补建前仍要能取消。
+const pendingResumeSql = `(resumed_by IS NULL OR (resumed_by <> '-' AND NOT EXISTS
+  (SELECT 1 FROM agent_runs child WHERE child.id = agent_runs.resumed_by)))`;
 // 多账号模式(core/accountScope.ts):runId -> 属主账号。enqueueRun 时从请求 / 发起它的 run 的上下文记下;startRun 一律按它重绑
 // (advanceQueue / 子会话回报 / handoff wake 都是从别的 run 的收尾里起的,不能信那一刻的环境)。按 id 碰进程级表的入口据此认属主。
 const runAccount = new Map<string, string>();
@@ -777,6 +782,7 @@ function releaseRefusedRun(runId: string, sessionId: string): void {
 }
 
 async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
+  let waitedForPlugins = false;
   try {
     // 执行入口原子认领 queued → running(评审 #1):这一行已经不是 queued(另一个队列项 / 另一个引擎已经跑了、或已终态)就不再执行,
     // 否则同一行会按原输入跑第二遍。存储没有这个能力(云端 worker)= 照旧。
@@ -810,7 +816,14 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
           || run.model_id?.startsWith(PLUGIN_MODEL_PREFIX) || stored?.pluginOwner || input.pluginOwner || input.pluginNotification);
         if (needsPlugin) {
           // 等待期间可能被停止、锁定或修改会话配置。放行时再走下面的准入检查。
-          await waitMcpAdmission(startup.settled, ac.signal);
+          waitedForPlugins = true;
+          try {
+            await waitMcpAdmission(startup.settled, ac.signal);
+            if (ac.signal.aborted) throw new AbortLikeError();
+          } catch (e) {
+            if (userStopped.has(ac) && isForegroundTurn(input, runCategory(input, runId))) await ensureUserRow(run, input);
+            throw e;
+          }
           storedForMode = undefined;
         }
       }
@@ -827,7 +840,7 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
         const lease=takeHeartbeat(runId);
         // Return the promise without awaiting inside the legacy dispatch fallback.
         return runWithHeartbeat(lease,async()=>{
-          try { await runLoop(runId,ac); }
+          try { await runLoop(runId, ac, waitedForPlugins); }
           finally {
             const settled=await getRun(runId).catch(()=>null);
             await lease?.finish(settled?.status==='done'&&!ac.signal.aborted);
@@ -844,11 +857,7 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
       const refuseMode = async (error: string, detail: string): Promise<void> => {
         // 只有本机前台那一句落库(重开对话不丢自己打的字);远端、通道、插件、续跑这些被拒的输入一律不进历史,
         // 否则下一次本机发言会把它们当成历史一起回放给模型
-        const said = String(input?.message || '');
-        const atts = Array.isArray(input?.attachments) ? input.attachments : [];
-        if (foreground && typeof input?.userMessageId === 'string' && input.userMessageId && (said || atts.length)) {
-          await deps().state.insertUserMessage({ id: input.userMessageId, sessionId: run.session_id, content: said, modelId: run.model_id || '', attachments: atts.length ? atts : null }).catch(() => {});
-        }
+        if (foreground) await ensureUserRow(run, input);
         await publish(runId, 'error', { error, detail }).catch(() => {});
         await drain(runId).catch(() => {});
         await updateRunStatus(runId, 'failed', { error }).catch(() => {});
@@ -949,7 +958,7 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
     if (e instanceof AbortLikeError && ac.signal.aborted) throw e;
     console.warn(`[agent-core] dispatchRun 回退 runLoop run=${runId}:`, (e as any)?.message || e);
   }
-  return runLoop(runId, ac);
+  return runLoop(runId, ac, waitedForPlugins);
 }
 
 /** 普通引擎对话的续接指针:这一轮跑在引擎自己的哪个会话里。记在每轮 run 的 result.externalSession 上 —— 不放会话配置:
@@ -1285,6 +1294,18 @@ export function abortRun(runId: string, opts?: { reason?: string; byUser?: boole
 }
 
 function abortRunInAccount(runId: string, opts?: { reason?: string; byUser?: boolean }): void {
+  if (pendingResume.delete(runId)) {
+    const kind = opts?.byUser ? 'user' : opts?.reason || 'cancel';
+    const task = query<any[]>(
+      `UPDATE agent_runs SET cancel_requested = COALESCE(cancel_requested, ?)
+        WHERE id = ? AND status = 'interrupted' AND ${pendingResumeSql} RETURNING *`,
+      [kind.slice(0, 32), runId],
+    ).then(async ([row]) => { if (row) await settleCancelled(row, 'interrupted'); })
+      .catch(e => console.warn('[agent-core] cancel pending resume failed:', e))
+      .finally(() => runTasks.delete(runId));
+    runTasks.set(runId, task);
+    return;
+  }
   if (opts?.reason && !abortReasons.has(runId) && (abortControllers.has(runId) || runSession.has(runId))) abortReasons.set(runId, opts.reason);
   if (abortControllers.has(runId) || runSession.has(runId)) persistCancelRequest(runId, opts?.byUser ? 'user' : opts?.reason || 'cancel');
   const ac = abortControllers.get(runId);
@@ -1318,7 +1339,7 @@ export async function abortUnregisteredNonLocalRuns(
   skip: ReadonlySet<string>, reason: string,
 ): Promise<Array<{ runId: string; sessionId: string; category: RunCategory }>> {
   const out: Array<{ runId: string; sessionId: string; category: RunCategory }> = [];
-  for (const [runId, sid] of [...runSession.entries()]) {
+  for (const [runId, sid] of [...runSession, ...pendingResume]) {
     if (skip.has(runId)) continue;
     let category: RunCategory;
     let sessionId = sid;
@@ -1332,7 +1353,7 @@ export async function abortUnregisteredNonLocalRuns(
     }
     if (category === 'local') continue;
     // 读 run 期间它可能已经收尾(runSession 没了)→ abortRun 自己是空操作,不算进报告
-    if (!runSession.has(runId) && !abortControllers.has(runId)) continue;
+    if (!runSession.has(runId) && !abortControllers.has(runId) && !pendingResume.has(runId)) continue;
     abortRun(runId, { reason });
     out.push({ runId, sessionId, category });
   }
@@ -1386,7 +1407,7 @@ async function settleCancelled(run: { id: string; session_id: string; model_id?:
   try {
     const done = await query<any[]>(
       `UPDATE agent_runs SET status = 'aborted', error = 'aborted', updated_at = CURRENT_TIMESTAMP${from === 'interrupted' ? `, resumed_by = '-'` : ''}
-        WHERE id = ? AND status = ?${from === 'interrupted' ? ' AND resumed_by IS NULL' : ''} RETURNING id`,
+        WHERE id = ? AND status = ?${from === 'interrupted' ? ' AND ' + pendingResumeSql : ''} RETURNING id`,
       [run.id, from],
     );
     if (!done.length) return false;
@@ -1486,6 +1507,12 @@ function pidAlive(pid: number): boolean {
  *  最后:停引擎意图只在写它的进程已经没了、它名下的行都处理完时才删(还活着 = 那个引擎还在跑,意图留给它下次停)。
  *  返回入队数量(含续跑 run)。复现台架:scripts/run-recovery.repro.mjs。 */
 export async function recoverQueuedRuns(): Promise<number> {
+  const resume = await prepareRunRecovery();
+  return resume();
+}
+
+/** 独立引擎在监听前收尾失去持有者的任务并登记可取消的任务。只有实际续跑需要完整的插件目录。 */
+export async function prepareRunRecovery(): Promise<() => Promise<number>> {
   // 非 SQLite(外部 PG / PGlite 回退)不记持有者 → 持有者一律按已死处理,即「独占库」语义(单实例是这两种库唯一受支持的形态)。
   // 这种库上意图对不上持有者(落进 crash),换账号那条由账号核对兜住(input.cloudAccount,评审 #3)。
   // ponytail: 多个实例共用一个 PG 不受支持(会互相把在飞 run 标中断、抢排队行;云端为此走网关 + recoverRuns:false);
@@ -1508,7 +1535,8 @@ export async function recoverQueuedRuns(): Promise<number> {
   };
   const intent = readShutdownIntent();
   let intentRowsLeft = false; // 意图那个进程名下有行没标上(库写失败):意图留着,下次再认
-  let n = 0;
+  const queued: Array<{ id: string; session_id: string }> = [];
+  let interrupted: Array<{ id: string; session_id: string; resumed_by: string | null; cancel_requested: string | null }>;
   try {
     const first = await listPendingRunsForRecovery();
     // ② 持有者已死的 running → aborted(有取消请求)/ interrupted
@@ -1529,43 +1557,63 @@ export async function recoverQueuedRuns(): Promise<number> {
     const live = (await Promise.all(owners.map(async (o) => ((await alive(o)) ? o : '')))).filter(Boolean);
     const stale = await failStaleRuns(30, live);
     if (stale) console.log(`[tangu] marked ${stale} stale runs as failed`);
-    // ④ 被停下、还没处理过的,按建的先后;再补齐认领了却没建成的续跑
-    const pendingInterrupted = await query<any[]>(
-      `SELECT id FROM agent_runs WHERE status = 'interrupted' AND resumed_by IS NULL ORDER BY created_at ASC`,
-    ).catch(() => []);
-    for (const { id } of pendingInterrupted) {
-      if (await settleInterruptedRun(String(id), kindOf).catch((e) => { console.warn('[agent-core] settle interrupted failed:', e); return false; })) n++;
-    }
-    for (const fixed of await repairDanglingResumes(pickResumeModel)) {
-      enqueueRun(fixed.sessionId, fixed.runId);
-      console.log(`[tangu] completed the half-written resume ${fixed.runId}`);
-      n++;
-    }
-    // ⑤ 排队行认领入队
+    interrupted = await query<any[]>(
+      `SELECT id, session_id, resumed_by, cancel_requested, model_id, assistant_message_id
+       FROM agent_runs WHERE status = 'interrupted' AND ${pendingResumeSql} ORDER BY created_at ASC`,
+    );
+    // 先认领，稍后按原顺序入队。取消会同步删掉 runSession 里的登记。
     for (const r of await listPendingRunsForRecovery()) {
-      // ④ 刚建好入队的续跑 run 也还是 queued:非 SQLite 库不记持有者(owner 为空 = 按已死算),不跳过就会再认领入队一次、跑两遍
       if (r.status !== 'queued' || runSession.has(r.id) || await alive(r.owner)) continue;
       if (await kindOf(r.session_id) === TEAMWORK_KIND) {
         await updateRunStatus(r.id, 'aborted', { error: 'orphaned teamwork run (engine restart)' }).catch(() => {});
         continue;
       }
       const row = await getRun(r.id).catch(() => null) as any;
-      if (row?.cancel_requested) { await settleCancelled(row, 'queued'); continue; }
-      if (row && accountChanged(runInput(row))) { await parkQueuedForAccount(row); continue; }
+      if (!row) continue;
+      if (row.cancel_requested) { await settleCancelled(row, 'queued'); continue; }
+      if (accountChanged(runInput(row))) { await parkQueuedForAccount(row); continue; }
       const claimed = await query<any[]>(
         // 认领顺手刷新 updated_at:否则同时启动的另一个引擎按它旧快照做陈旧清扫,会把刚认领入队的行标失败(Codex 复审)
-        `UPDATE agent_runs SET owner = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued' AND COALESCE(owner, '') = ? RETURNING id`,
+        `UPDATE agent_runs SET owner = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued' AND cancel_requested IS NULL AND COALESCE(owner, '') = ? RETURNING id`,
         [SELF_OWNER, r.id, r.owner || ''],
       ).catch(() => []);
       if (!claimed.length) continue;
-      enqueueRun(r.session_id, r.id);
-      n++;
+      runSession.set(r.id, r.session_id);
+      queued.push(r);
     }
   } finally {
     // 意图只在写它的进程已经没了、它名下的行都处理完时才删:那个引擎还活着(别的桌面实例正停它)就留给它
     if (intent && !intentRowsLeft && !pidAlive(intent.pid)) clearShutdownIntent();
   }
-  return n;
+  for (const r of interrupted) {
+    if (r.cancel_requested) await settleCancelled(r, 'interrupted');
+    else pendingResume.set(r.id, r.session_id);
+  }
+  return async () => {
+    if (pluginStartup) await new Promise<void>(whenPluginsReady);
+    let n = 0;
+    for (const { id, resumed_by } of interrupted) {
+      if (resumed_by || !pendingResume.has(id)) continue;
+      if (await settleInterruptedRun(id, kindOf).catch((e) => { console.warn('[agent-core] settle interrupted failed:', e); return false; })) n++;
+      pendingResume.delete(id);
+    }
+    for (const fixed of await repairDanglingResumes(pickResumeModel)) {
+      enqueueRun(fixed.sessionId, fixed.runId);
+      console.log(`[tangu] completed the half-written resume ${fixed.runId}`);
+      n++;
+    }
+    for (const r of interrupted) if (r.resumed_by) pendingResume.delete(r.id);
+    for (const r of queued) {
+      if (!runSession.has(r.id)) continue;
+      const row = await getRun(r.id).catch(() => null) as any;
+      if (!runSession.delete(r.id) || !row || row.status !== 'queued' || row.owner !== SELF_OWNER) continue;
+      if (row.cancel_requested) { await settleCancelled(row, 'queued'); continue; }
+      if (accountChanged(runInput(row))) { await parkQueuedForAccount(row); continue; }
+      enqueueRun(r.session_id, r.id);
+      n++;
+    }
+    return n;
+  };
 }
 
 /**
@@ -1983,7 +2031,7 @@ export async function hydrateHistory(
   };
 }
 
-async function runLoop(runId: string, ac: AbortController): Promise<void> {
+async function runLoop(runId: string, ac: AbortController, waitedForPlugins: boolean): Promise<void> {
   const runStartedAt = Date.now(); // session_status 的「本 run 已用时」从这里起算(库里的 created_at 是建行时间,含排队)
   const run = await getRun(runId);
   if (!run) {
@@ -2202,6 +2250,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         const extra = runAmadeusRoots.filter((root) => freshConfig.extraRoots.includes(root) && !known.includes(root));
         if (extra.length) patch.amadeusExtraRoots = [...known, ...extra];
       }
+      // 等待插件时用户可以另选 Agent。普通会话只补缺项，本轮的选择仍随请求走。
+      if (waitedForPlugins && !agentConfig.soloAgentSlug && !agentConfig.teamSlug && Object.hasOwn(freshConfig, 'agentSlug')) delete patch.agentSlug;
       if (Object.keys(patch).length) await deps().state.setAgentConfig(sessionId, JSON.stringify({ ...freshConfig, ...patch }));
     }
   } catch (e: any) {

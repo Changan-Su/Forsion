@@ -485,15 +485,19 @@ export const useApp = create<AppState>((set, get) => ({
     const generation = catalogToken()
     const loadModels = async (key: TargetKey, retry = false): Promise<void> => {
       const current = () => latest() && generation === catalogToken() && key === focusKey()
-      if (!current()) return
+      const previous = get().modelsResp
+      if (!current() || (retry && previous?.pluginStartup !== 'loading')) return
       try {
         const models = await api.listModels(target)
         if (!current()) return
-        set({ modelsResp: models, modelsFailed: false })
-        rememberCatalog(key, { models })
-        if (models.pluginStartup === 'loading') setTimeout(() => void loadModels(key, true), 2000)
+        // 同一连接里，保存上下文窗口也会换掉整份目录。
+        if (get().modelsResp === previous) {
+          set({ modelsResp: models, modelsFailed: false })
+          rememberCatalog(key, { models })
+        }
+        if (get().modelsResp?.pluginStartup === 'loading') setTimeout(() => void loadModels(key, true), 2000)
       } catch {
-        if (current() && !retry) set({ modelsResp: null, modelsFailed: true })
+        if (current() && !retry && get().modelsResp === previous) set({ modelsResp: null, modelsFailed: true })
       }
     }
     if (target.via === 'cloud' && !isDelegatedAdmin()) void probeTodoAdd()

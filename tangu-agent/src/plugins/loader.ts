@@ -246,12 +246,12 @@ function insideRealDir(dir: string, file: string): boolean {
 
 /** 廉价:扫各目录、读 manifest、校验 apiVersion，按 id 去重(先扫目录胜)后排序(依赖拓扑,同层 id 序)。目录全缺失/为空 → `[]`。
  *  被点名的拓展包的引擎插件根排在**所有**普通根之后(按拓展包目录名):同 id 永远是拓展让;没让上的记进 `sink.addonSkipped`。 */
-export function discoverPlugins(sink?: { addonSkipped?: AddonPluginSkip[] }): DiscoveredPlugin[] {
+export function discoverPlugins(sink?: { addonSkipped?: AddonPluginSkip[]; requireComplete?: boolean }): DiscoveredPlugin[] {
   const found: DiscoveredPlugin[] = [];
   const seen = new Set<string>(); // 同 id 只取第一个(高优先级目录),防用户插件顶掉首方(forsion-worker)
-  const bundleRoots = bundleEnginePluginRoots(); // 只扫一次:搜索根与 bundled 标记必须出自同一份结果
+  const bundleRoots = bundleEnginePluginRoots(sink?.requireComplete); // 只扫一次:搜索根与 bundled 标记必须出自同一份结果
   // 点名的拓展(没人点名 / 不支持的形态恒空 → 下面的循环和以前逐字相同)
-  const addonRoots = new Map(addonEnginePluginRoots().map(({ root, pkg }) => [root, { folder: pkg.folder, id: pkg.id, extends: pkg.extends } as AddonOrigin]));
+  const addonRoots = new Map(addonEnginePluginRoots(sink?.requireComplete).map(({ root, pkg }) => [root, { folder: pkg.folder, id: pkg.id, extends: pkg.extends } as AddonOrigin]));
   const plainAliases = new Set<string>(); // 普通插件的旧包 id(商店装的以 market-… 运行,依赖方还能用旧 id 找到它):拓展也不许占
   for (const root of [...resolvePluginsDirs(bundleRoots), ...addonRoots.keys()]) {
     const addon = addonRoots.get(root);
@@ -259,6 +259,7 @@ export function discoverPlugins(sink?: { addonSkipped?: AddonPluginSkip[] }): Di
     try {
       names = readdirSync(root);
     } catch (e: any) {
+      if (sink?.requireComplete && e?.code !== 'ENOENT') throw e;
       if (e?.code !== 'ENOENT') console.warn(`[tangu] 插件目录读取失败（忽略）:${root}:${e?.message || e}`);
       continue; // 目录不存在 → 跳过（OSS/Desktop/无用户插件 常态)
     }
@@ -268,13 +269,15 @@ export function discoverPlugins(sink?: { addonSkipped?: AddonPluginSkip[] }): Di
       try {
         if (!(addon ? lstatSync(dir) : statSync(dir)).isDirectory()) continue; // 拓展包里的子插件目录不跟软链(拿不准就不装)
         if (addon && !lstatSync(path.join(dir, MANIFEST)).isFile()) continue;
-      } catch {
+      } catch (e: any) {
+        if (sink?.requireComplete && e?.code !== 'ENOENT') throw e;
         continue;
       }
       let manifest: TanguPluginManifest;
       try {
         manifest = JSON.parse(readFileSync(path.join(dir, MANIFEST), 'utf8'));
       } catch (e: any) {
+        if (sink?.requireComplete && e?.code !== 'ENOENT') throw e;
         if (e?.code !== 'ENOENT') console.warn(`[tangu] 插件 ${name} manifest 解析失败，跳过:${e?.message || e}`);
         continue; // 无 manifest 的子目录直接忽略
       }

@@ -31,7 +31,7 @@ import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontex
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { sameOriginFetch } from './sameOriginFetch.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
-import { loadRawMcpServers, enabledServers, inferTransport, isReservedServerName, RESERVED_SERVER_ERROR, type McpServerConfig } from './config.js';
+import { loadRawMcpServers, readMcpServersForReload, enabledServers, inferTransport, isReservedServerName, RESERVED_SERVER_ERROR, type McpServerConfig } from './config.js';
 import { bridgeTool, contentToResult, restoreParamNames, fenceMcpText, sanitizePart, type LoadedMcpTool, type McpImage } from './toolBridge.js';
 import { toolSubprocessEnv } from '../sandbox/credentialEnv.js';
 import { withBearer, loginServer, forgetServer, hasTokens, serverKey, loadUserKey, saveUserKey, type AuthHint } from './oauth.js';
@@ -630,7 +630,8 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
     reloadConfig() {
       if (reloading) return reloading;
       if (disposed || (!started && !starting)) return Promise.resolve();
-      const raw = loadRawMcpServers(configFile);
+      const raw = readMcpServersForReload(configFile);
+      if (!raw) return Promise.resolve();
       // 按工具的限制不等空闲:有 run 在跑也立刻换上(关 = 这一刻起调用就拒;ask 下一次调用就问)。只换 tools,不动连接
       for (const s of servers) {
         if (!s.origin && raw[s.name] && JSON.stringify(raw[s.name].tools) !== JSON.stringify(s.cfg.tools)) s.cfg = { ...s.cfg, tools: raw[s.name].tools };

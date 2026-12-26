@@ -12,6 +12,7 @@ function hold() {
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 const phases: string[] = [];
 const action = vi.fn();
+const seed = vi.fn(async () => {}), createSkill = vi.fn();
 let locked = false;
 const startup = vi.fn(), plugins = vi.fn(), mount = vi.fn(), sync = vi.fn(), dispose = vi.fn(), diagnostic = vi.fn();
 let connecting: ReturnType<typeof hold>, activating: ReturnType<typeof hold>;
@@ -35,7 +36,10 @@ vi.mock('./remoteLockGuard.js', () => ({ remoteLockGuard: (_req: unknown, res: e
 vi.mock('./readyLine.js', () => ({ announceReady: () => phases.push('ready') }));
 vi.mock('../llm/providerOAuth.js', () => ({ loadOAuthDirectProviders: async () => [] }));
 vi.mock('../services/specialAgentsConfig.js', () => ({ applySpecialAgentEnableMigration() {} }));
-vi.mock('../services/agentLoop.js', () => ({ activeRunCount: () => 0, drainRunsForExit: async () => {} }));
+vi.mock('../services/agentLoop.js', () => ({
+  activeRunCount: () => 0, drainRunsForExit: async () => {},
+  prepareRunRecovery: async () => { phases.push('register'); return async () => 0; },
+}));
 vi.mock('../services/shutdownIntentStore.js', () => ({ shutdownIntentForSelf: () => null }));
 vi.mock('../services/amadeusWorkLifecycle.js', () => ({ amadeusWorkLifecycle: () => null }));
 vi.mock('../services/realtimeVoice.js', () => ({ attachRealtimeVoice() {} }));
@@ -54,6 +58,7 @@ vi.mock('../mcp/manager.js', () => ({
   }),
 }));
 vi.mock('../plugins/bootstrap.js', () => ({ activateAllPlugins: plugins, attachHostRouters: mount }));
+vi.mock('../plugins/bundles.js', () => ({ seedBundleAgents: seed }));
 vi.mock('../plugins/automationTemplates.js', () => ({ defaultTemplateEnv: async () => ({}), syncAllPluginTemplates: sync }));
 vi.mock('./assemble.js', () => ({
   resolveSandboxMode: async () => 'none',
@@ -68,6 +73,7 @@ vi.mock('../index.js', () => ({
   createTanguModule() {
     phases.push('host');
     const dataRouter = express.Router();
+    dataRouter.post('/agent/skills/catalog', (_req, res) => { createSkill(); res.status(201).json({ ok: true }); });
     for (const key of ['sessions', 'models', 'plugins', 'channels', 'plugin-modes', 'plugin-addons']) dataRouter.get('/agent/' + key, (_req, res) => res.json({ [key]: [] }));
     dataRouter.post('/agent/special/automation/triggers/notes/fire', (_req, res) => { action(); res.json({ fired: true }); });
     return {
@@ -137,7 +143,7 @@ afterEach(() => {
 it('迁移后监听。两项后台工作都未完成时核心接口可用,插件就绪后挂一次路由并同步模板', async () => {
   await import('./main.js');
   await tick();
-  expect(phases).toEqual(['schema', 'bind', 'host', 'mount', 'migration', 'fix', 'listen']);
+  expect(phases).toEqual(['schema', 'bind', 'host', 'mount', 'migration', 'fix', 'register', 'listen']);
   listen();
   expect(phases.slice(-4)).toEqual(['ready', 'mcp', 'activate', 'tasks']);
   expect(startup).toHaveBeenCalledTimes(1);
@@ -146,6 +152,11 @@ it('迁移后监听。两项后台工作都未完成时核心接口可用,插件
   expect(await get('/health')).toMatchObject({ ok: true, mode: 'standalone', hostShutdown: true });
   expect(await get('/agent/sessions')).toEqual({ sessions: [] });
   expect(await get('/agent/models')).toEqual({ models: [] });
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(await get('/health')).toMatchObject({ ok: true });
+  expect(await get('/agent/sessions')).toEqual({ sessions: [] });
+  expect(await get('/agent/models')).toEqual({ models: [] });
+  expect(startup).toHaveBeenCalledTimes(1);
   expect(sync).not.toHaveBeenCalled();
   const listed = vi.fn();
   const list = get('/agent/plugins').then(listed);
@@ -174,10 +185,42 @@ it('迁移后监听。两项后台工作都未完成时核心接口可用,插件
   expect(diagnostic).not.toHaveBeenCalled();
 });
 
+it('已有 Agent 的随包技能判空后，发布完成前同名创建请求不能到达路由', async () => {
+  const copying = hold();
+  let skill: string | undefined;
+  seed.mockImplementationOnce(async () => {
+    if (!skill) {
+      await copying.promise;
+      skill = 'bundle';
+    }
+  });
+  createSkill.mockImplementationOnce(() => { skill = 'user'; });
+  await import('./main.js');
+  await tick();
+  if (phases.includes('listen')) {
+    listen();
+    await get('/agent/skills/catalog', { method: 'POST' });
+  }
+  const accepted = createSkill.mock.calls.length;
+  copying.release();
+  await tick();
+  if (!accepted) listen();
+  activating.release();
+  connecting.release();
+  await vi.dynamicImportSettled();
+  expect(accepted).toBe(0);
+  expect(skill).toBe('bundle');
+  expect(seed).toHaveBeenCalledTimes(1);
+  expect(plugins).toHaveBeenCalledTimes(1);
+  expect(plugins.mock.calls[0][2]).toEqual({ bundlesSeeded: true });
+  expect(phases.indexOf('activate')).toBeGreaterThan(phases.indexOf('listen'));
+});
+
 it('关闭开关时按顺序等连接、激活、迁移和后台任务再监听', async () => {
   vi.stubEnv('TANGU_LISTEN_FIRST', '0');
   await import('./main.js');
   await tick();
+  await vi.advanceTimersByTimeAsync(25_000);
   expect(phases).toEqual(['schema', 'mcp']);
   connecting.release();
   await tick();
