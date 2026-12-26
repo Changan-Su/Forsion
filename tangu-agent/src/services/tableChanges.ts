@@ -218,6 +218,21 @@ export function applyTableAction(db: DbFile, a: TableAction, links: LinkedTables
   return { ops, missing: [...new Set(missing)], unchanged };
 }
 
+/** What the user said yes to: which table, what to do, and the rows or cells it touches as they were on the approval card. */
+export interface ApprovedChange { table: string; action: string; seen: string[] }
+export function approvedChange(db: DbFile, rel: string, action: TableAction, ops: TableOps): ApprovedChange {
+  return {
+    table: db.tableId ?? `path:${rel}`, action: JSON.stringify(action),
+    seen: [...ops.deleted.map((d) => JSON.stringify([d.row.id, Object.entries(d.row.cells).sort(([a], [b]) => (a < b ? -1 : 1)), d.row.body ?? null])),
+      ...ops.cells.filter((c) => !c.auto).map((c) => JSON.stringify([c.row, c.col, c.before ?? null]))],
+  };
+}
+/** Still inside what was approved. Rows that are gone by now only make it smaller. */
+export const withinApproved = (now: ApprovedChange, yes: ApprovedChange): boolean => {
+  const seen = new Set(yes.seen);
+  return now.table === yes.table && now.action === yes.action && now.seen.every((x) => seen.has(x));
+};
+
 /** Columns the app stamps by itself: a new modified time is not an edit. */
 const autoCols = (columns: DbColumn[]) => (id: string): boolean => columns.find((c) => c.id === id)?.type === 'updated';
 /** The row still holds exactly what was written when it was added. */

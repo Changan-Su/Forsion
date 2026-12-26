@@ -173,8 +173,8 @@ export async function createTableFile(src: TableSource, rel: string, db: DbFile,
   const taken = (): TableInputError => new TableInputError('There is already a file with that name. Use another name, or link that table.', { path: rel });
   if (src.kind === 'local') {
     const abs = await inVaultDb(rel, src.root);
-    const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-0`;
-    await fs.writeFile(tmp, serializeDb(db), 'utf8');
+    const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}`;
+    await fs.writeFile(tmp, serializeDb(db), { encoding: 'utf8', flag: 'wx' });
     // link() fails when the name exists, also when it appeared a moment ago; a volume without hard links falls back to wx.
     try { await fs.link(tmp, abs); } catch (e) {
       const code = (e as NodeJS.ErrnoException)?.code;
@@ -301,7 +301,7 @@ export function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
 
 // ── Undo ───────────────────────────────────────────────────────────────────
 
-export type UndoFailure = 'not_found' | 'table_gone' | 'table_replaced' | 'unavailable';
+export type UndoFailure = 'not_found' | 'table_gone' | 'table_replaced' | 'table_unread' | 'unavailable';
 export type UndoReply = { ok: true; result: TableUndoResult } | { ok: false; reason: UndoFailure };
 
 /** State of the changes behind a card: all known here, and whether they were taken back. */
@@ -317,8 +317,12 @@ const sum = (list: TableUndoResult[]): TableUndoResult => list.reduce((a, b) => 
 /** Take back the changes one card stands for (one reply, one table). `library` opens the online library again. */
 export function undoChanges(
   sessionId: string, ids: string[], library?: (ref: OnlineVaultRef) => Promise<AmadeusNotes | null | undefined>,
-  /** Which added rows may be taken out again. */
-  mayRemove?: (rowId: string) => boolean,
+  only: {
+    /** Which added rows may be taken out again. */
+    mayRemove?: (rowId: string) => boolean;
+    /** Where the table is now, by its id, for changes whose table may have been renamed since. */
+    find?: (src: TableSource, tableId: string, last: string) => Promise<{ rel: string } | 'gone' | 'unread'>;
+  } = {},
 ): Promise<UndoReply> {
   return oneAtATime(`undo:${sessionId}`, async () => {
     // Later calls first; two calls in the same millisecond keep the order the message has them in.
@@ -327,7 +331,8 @@ export function undoChanges(
     if (!all.length || all.some((j) => !j)) return { ok: false, reason: 'not_found' };
     const list = (all as TableJournal[]).sort((a, b) => b.at - a.at || order.get(b.id)! - order.get(a.id)!);
     const [first] = list;
-    const same = (j: TableJournal): boolean => j.db === first.db && JSON.stringify(j.source) === JSON.stringify(first.source);
+    const { mayRemove, find } = only;
+    const same = (j: TableJournal): boolean => (find && first.tableId ? j.tableId === first.tableId : j.db === first.db) && JSON.stringify(j.source) === JSON.stringify(first.source);
     if (!list.every(same)) return { ok: false, reason: 'not_found' };
     const open = list.filter((j) => !j.undone);
     if (!open.length) return { ok: true, result: sum(list.map((j) => j.undone!)) };
@@ -338,12 +343,18 @@ export function undoChanges(
       if (!notes) return { ok: false, reason: 'unavailable' };
       src = { kind: 'online', ref: first.source.ref, notes };
     }
+    let at = first.db;
+    if (find && first.tableId) {
+      const now = await find(src, first.tableId, list[0]!.db);
+      if (typeof now === 'string') return { ok: false, reason: now === 'gone' ? 'table_gone' : 'table_unread' };
+      at = now.rel;
+    }
     const opsOf = (j: TableJournal): TableJournal['ops'] => (mayRemove ? { ...j.ops, added: j.ops.added.filter((r) => mayRemove(r.id)) } : j.ops);
     let result: TableUndoResult = { restored: 0, removed: 0, reinserted: 0, kept: 0 };
     let replaced = false;
     let columns: DbFile['columns'] = [];
     try {
-      await changeTable(src, first.db, (db) => {
+      await changeTable(src, at, (db) => {
         replaced = !!first.tableId && db.tableId !== first.tableId;
         if (replaced) return false;
         columns = db.columns;
@@ -366,9 +377,9 @@ export function undoChanges(
       if (under.some(Boolean)) await saveJournal(sessionId, l).catch((e) => console.warn('[tables] could not update a later undo record:', e instanceof Error ? e.message : e));
     }
     // The table is already back. If this note cannot be saved the card offers undo again; that pass compares cell by cell too.
-    const at = Date.now();
+    const when = Date.now();
     for (const [i, j] of open.entries()) {
-      await saveJournal(sessionId, { ...j, undone: { at, ...(i === 0 ? result : { restored: 0, removed: 0, reinserted: 0, kept: 0 }) } })
+      await saveJournal(sessionId, { ...j, undone: { at: when, ...(i === 0 ? result : { restored: 0, removed: 0, reinserted: 0, kept: 0 }) } })
         .catch((e) => console.warn('[tables] could not record the undo:', e instanceof Error ? e.message : e));
     }
     return { ok: true, result };

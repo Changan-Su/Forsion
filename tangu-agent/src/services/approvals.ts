@@ -84,6 +84,8 @@ export interface ApprovalDecision {
   action: ApprovalAction;
   /** Set only when the user approves an interactive card. */
   userConfirmed?: true;
+  /** With userConfirmed, for a call that changes a table: what the card showed. The write compares it with the table. */
+  approvedChange?: import('./tableChanges.js').ApprovedChange;
   /** 插件参数校验没过(缺必填参数 / 顶层类型明显错 / 官方插件 preflight 回了错误):拒绝来自引擎,
    *  rejectReason 是给模型的 `Error: Not run — …`。调用方据此别记成「用户拒绝」。 */
   invalidArgs?: true;
@@ -1444,15 +1446,18 @@ export async function gateToolCall(
   // 多维表的卡列出要动的行:先对着表现在的样子试算一遍。参数不对、行已经没了、表读不出来 → 直接回模型,不拿一张空卡问用户。
   // 没人当场看卡的 run(排队 / 代批)不读表:表里的字可能是别人写的,不交给代批的模型。
   let table: TableApproval | undefined;
+  let approvedChange: ApprovalDecision['approvedChange'];
   if (tableCall && !ctx.unattended && !ctx.approvalDeferral) {
     const dry = await tableCall.preview();
     if (!dry.ok) return { action: 'reject', rejectReason: dry.error, invalidArgs: true };
     table = dry.approval;
+    approvedChange = dry.approved;
   }
 
   // 改参重闸:「这个档位下这个工具要不要问」刚在审批卡上被答过(批准者就是在那张卡上改的参数),不问第二遍 ——
   // 否则桌面 / TUI 改完 bash 命令还得再批一次。越界写与 custom ask 规则看的是**参数**,照新参数重问(上面的 deny 规则与 hook 也已按新参数判过)。
-  if (editedOnCard && !escalate && !forceAsk && !protectedAsk) return { action: 'approve' };
+  // 多维表里每次都要问的(删行、超过行数):改过的参数动的是另外几行,卡上没列过,重新问。
+  if (editedOnCard && !escalate && !forceAsk && !protectedAsk && !tableCall?.deletes && !tableCall?.overLimit) return { action: 'approve', ...(approvedChange ? { approvedChange } : {}) };
 
   // 控制面调用因保护配置而问(完全放行档改默认工作目录)时,卡上同样先放引擎自己读到的事实,不只是模型写的那句。
   const base = control || (protectedAsk && isControl) ? await controlPreview(call)
@@ -1506,7 +1511,7 @@ export async function gateToolCall(
       const edited: ToolCall = { ...call, function: { ...call.function, arguments: JSON.stringify(d.argsOverride) } };
       const again = await gateToolCall(runId, edited, { ...ctx, park: false, parkedWait }, signal, true);
       if (again.action === 'reject') return again;
-      out = { action: 'approve', argsOverride: again.argsOverride ?? d.argsOverride };
+      out = { action: 'approve', argsOverride: again.argsOverride ?? d.argsOverride, ...(again.approvedChange ? { approvedChange: again.approvedChange } : {}) };
     }
     // 「总允许」在重闸**之后**才记:先记的话,重闸那一趟被 isAlwaysAllowed 提前放行,改后的参数就绕过了 PermissionRequest hook(Codex 09-27)。
     // 越界写、custom 的 ask 规则都不进「总允许」:前者每次都确认,后者是用户写死的「永远问我」。
@@ -1523,6 +1528,7 @@ export async function gateToolCall(
     }
     // 卡上写给用户看的网站 = 这次批准管的网站:执行前再核一次,标签已经不在这个网站就不动手
     if (browserCard?.site) out.expectSite = browserCard.site;
+    if (!d.argsOverride && approvedChange) out.approvedChange = approvedChange;
     out.userConfirmed = true;
     return out;
   });

@@ -42,6 +42,7 @@ registerMessages({
   'tablecard.failed': { zh: '没能撤销，稍后再试', en: 'Could not undo. Try again later' },
   'tablecard.failed.table_gone': { zh: '没有撤销：这张表不在了', en: 'Not undone: the table is gone' },
   'tablecard.failed.table_replaced': { zh: '没有撤销：这个位置现在是另一张表', en: 'Not undone: another table is in its place now' },
+  'tablecard.failed.table_unread': { zh: '没有撤销：这张表现在读不到', en: 'Not undone: the table can\'t be read right now' },
   'tablecard.failed.unavailable': { zh: '没有撤销：现在连不上在线智库', en: 'Not undone: the online library cannot be reached right now' },
   'tablecard.failed.not_found': { zh: '没有撤销：找不到这次改动的记录', en: 'Not undone: the record of this change was not found' },
 })

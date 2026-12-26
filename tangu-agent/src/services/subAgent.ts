@@ -448,6 +448,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
     steerHandoff: undefined,
     // A delegated action belongs to the original user turn and needs its own card.
     userConfirmedCall: undefined,
+    approvedChange: undefined,
     subAgentDepth: (parentCtx.subAgentDepth || 0) + 1,
     subAgentGrants: grants,
     // 收起的装备是父代理写在自己工作笔记里的选择,子代理的提示里没有那段笔记,也不该替它少带工具(Codex 10-04)
@@ -730,6 +731,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
           toolCallId: call.id,
           expectSite: decision?.expectSite, // 闸门认定的网站:按这一次的决定给,不从父上下文继承(按网站放行,12-07)
           userConfirmedCall: decision?.userConfirmed && !subCtx.userTurnSignal?.aborted,
+          approvedChange: decision?.approvedChange,
           ...(decision?.writeProtect ? { writeProtectShell: true } : {}),
         };
         const r = def

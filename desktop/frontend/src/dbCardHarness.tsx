@@ -90,7 +90,7 @@ Object.assign((window as unknown as { amadeus: Record<string, unknown> }).amadeu
     dbs.set(p, structuredClone(data)); vers.set(p, (vers.get(p) ?? 0) + 1); probe.writes.push({ path: p, data: structuredClone(data) })
     return { ok: true, version: String(vers.get(p)) }
   },
-  listTrash: async () => (['gone', 'dup'].includes(state) ? [{ name: '账单.db', original: '账单.db', deletedAt: 1, dir: false }] : []),
+  listTrash: async () => (['gone', 'dup'].includes(state) ? [{ name: '账单.db', original: '账单.db', deletedAt: 1, dir: false, ...(state === 'gone' ? { tableId: 'tbl-bills' } : {}) }] : []),
 })
 
 void (async () => {
@@ -132,7 +132,7 @@ void (async () => {
     if (wt === 'gone' || wt === 'elsewhere') { dbs.delete('账单.db'); usePageStore.setState({ files: [] }) }
     const doc = { version: 2, id: 'ledger', title: '记账', inputs: [], resources: [], blocks: [
       { id: 's', kind: 'stats', items: [{ label: '一共花了', value: "¥{{format(sum(each(records,'r',r['金额'])),'number',1)}}" }, { label: '笔数', value: '{{count(records)}}' }] },
-      { id: 't', kind: 'table', columns: ['日期', '项目', '分类', '金额'], rows: "each(records,'r',[r['日期'],r['项目'],r['分类'],r['金额']])" }] }
+      { id: 't', kind: 'table', columns: ['日期', q.has('longhead') ? (q.has('en') ? 'Where the money went' : '花在哪家店和买了什么') : '项目', '分类', '金额'], rows: "each(records,'r',[r['日期'],r['项目'],r['分类'],r['金额']])" }] }
     // 没连表的卡:自己写死的行,有一列长文字
     if (wt === 'plain') {
       (await import('./stores/appStore')).useApp.setState({ agentDefs: [] } as never)

@@ -16,7 +16,7 @@ import { deps, isConfigured } from '../../seams/runtime.js';
 import { phoneMode } from '../../core/phoneMode.js';
 import type { DbColumn, DbFile } from '../../contracts/db/types.js';
 import { TABLE_CALL_MAX_ROWS, TABLE_FREE_ROWS, type TableApproval, type TableChange, type TableRowEdit, type TableRowInfo, type TableRows } from '../../contracts/tableChange.js';
-import { applyTableAction, changeLanded, checkAction, describeOps, overwrittenRows, touchedRows, type Applied, type TableAction, type TableOps } from '../../services/tableChanges.js';
+import { approvedChange, applyTableAction, changeLanded, checkAction, describeOps, overwrittenRows, touchedRows, type Applied, type TableAction, type TableOps, withinApproved, type ApprovedChange } from '../../services/tableChanges.js';
 import { CARD_LOOKS, isComputedCol, kindOf, queryTable, QUERY_ROW_LIMIT, savedViews, shownCell, TableInputError, type TableQueryInput } from '../../services/tableQuery.js';
 import { changeTable, dropJournal, listDbFiles, newChangeId, oneAtATime, readLinked, readTable, rowsTouched, saveJournal, storedSource, tablePath, TableGoneError, tableSource, UnconfirmedWriteError, type TableSource } from '../../services/tableStore.js';
 import type { ToolDef, ToolProvider } from '../toolRegistry.js';
@@ -207,7 +207,7 @@ export interface TableGate {
   /** This call deletes a row, whatever its tool is called: ask every time. */
   deletes?: boolean;
   /** Dry run against the table as it is now: what the approval card lists. */
-  preview(): Promise<{ ok: true; approval: TableApproval } | { ok: false; error: string }>;
+  preview(): Promise<{ ok: true; approval: TableApproval; approved: ApprovedChange } | { ok: false; error: string }>;
 }
 
 export async function tableGate(name: string, args: Record<string, any>, ctx: { sessionId: string; runId: string }): Promise<TableGate | { error: string }> {
@@ -216,7 +216,7 @@ export async function tableGate(name: string, args: Record<string, any>, ctx: { 
   return gateAction(action, async () => { const src = sourceFor(); return { src, rel: await resolveTable(src, args.table) }; }, ctx);
 }
 /** The gate for one action on one table, however the call names them (a widget that records into a table: manage_widget). */
-export async function gateAction(action: TableAction, locate: () => Promise<{ src: TableSource; rel: string }>, ctx: { sessionId: string; runId: string }): Promise<TableGate> {
+export async function gateAction(action: TableAction, locate: () => Promise<{ src: TableSource; rel: string }>, ctx: { sessionId: string; runId: string }, tableId?: string): Promise<TableGate> {
   const before = await rowsTouched(ctx.sessionId, ctx.runId).catch(() => Number.POSITIVE_INFINITY);
   return {
     overLimit: action.action !== 'delete' && before + askedRows(action) > TABLE_FREE_ROWS,
@@ -225,11 +225,12 @@ export async function gateAction(action: TableAction, locate: () => Promise<{ sr
       try {
         const { src, rel } = await locate();
         const { db } = await readTable(src, rel);
+        if (tableId && db.tableId !== tableId) throw new TableGoneError();
         const links = await readLinked(src, db);
         const after = structuredClone(db);
         const { ops } = applyTableAction(after, action, links, rel);
         if (!touchedRows(ops)) return { ok: false, error: nothingText(action, { ops, missing: [], unchanged: [] }) };
-        return { ok: true, approval: { v: 1, action: action.action, name: db.name, db: rel, overwrites: overwrittenRows(ops), ...describeOps(db, after, ops, links, true), ...newOptionsOf(after, ops) } };
+        return { ok: true, approved: approvedChange(db, rel, action, ops), approval: { v: 1, action: action.action, name: db.name, db: rel, overwrites: overwrittenRows(ops), ...describeOps(db, after, ops, links, true), ...newOptionsOf(after, ops) } };
       } catch (e) {
         try { return { ok: false, error: failText(e) }; } catch { return { ok: false, error: `Error: ${e instanceof Error ? e.message : String(e)}` }; }
       }
@@ -271,9 +272,10 @@ async function write(name: string, args: Record<string, any>, ctx: ToolContext):
   return writeRows(src, await resolveTable(src, args.table), action, ctx);
 }
 
-/** The only way a tool changes rows: limit per reply, journal for undo, change card. `tableId` (a widget's link): write only
- *  if this is still that table, checked again under the write lock. Text starting with "Error" = nothing was written. */
-export async function writeRows(src: TableSource, rel: string, action: TableAction, ctx: ToolContext, tableId?: string): Promise<string> {
+/** The only way a tool changes rows: limit per reply, journal for undo, change card. `widget`: write only if this is still the
+ *  table it is linked to; `check` throws when the link changed. Both, and what the user approved, are checked again under the
+ *  write lock. Text starting with "Error" = nothing was written. */
+export async function writeRows(src: TableSource, rel: string, action: TableAction, ctx: ToolContext, widget?: { tableId: string; check(): void }): Promise<string> {
   const { sessionId } = ctx;
   const runId = ctx.runId || 'no-run';
   return oneAtATime(`${sessionId}\n${runId}`, async () => {
@@ -294,9 +296,13 @@ export async function writeRows(src: TableSource, rel: string, action: TableActi
     try {
       await changeTable(src, rel, (db) => {
         change = undefined; // may be the second run, after a conflict
-        if (tableId && db.tableId !== tableId) throw new TableGoneError();
+        if (widget && db.tableId !== widget.tableId) throw new TableGoneError();
+        widget?.check();
         const before = structuredClone(db);
         applied = applyTableAction(db, action, links, rel);
+        if (ctx.userConfirmedCall && ctx.approvedChange && !withinApproved(approvedChange(before, rel, action, applied.ops), ctx.approvedChange)) {
+          throw new TableInputError('The table or these rows changed after the user was asked. Call this tool again; the user will see the current rows.');
+        }
         if (!touchedRows(applied.ops)) return false;
         const { ops } = applied;
         change = {

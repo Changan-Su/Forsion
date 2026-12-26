@@ -289,6 +289,11 @@ export async function changeWidgetData(w: WidgetInfo, fn: (data: { link: WidgetT
     atomicSyncWrite(root, file, text);
   });
 }
+/** Room for a mark on `n` more records? Asked before the table is written: afterwards it would be too late to refuse. */
+export function roomForMarks(w: WidgetInfo, n: number): boolean {
+  const { root, file } = dataOf(w);
+  return (readSyncBytes(root, file)?.length ?? 0) + n * 200 + 2048 <= WIDGET_DATA_MAX_BYTES;
+}
 function validCell(v: unknown): v is CellValue {
   return v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
 }

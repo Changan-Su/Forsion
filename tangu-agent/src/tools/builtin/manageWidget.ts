@@ -65,7 +65,7 @@ export const WIDGET_SECTION = `## Widgets (小组件)
 
 A widget is a card the user keeps: one named original that the chat, dashboards and the card rail all show, with its records in a small database beside it. It is built here in the conversation.
 
-When the user asks for a widget or 小组件, or wants to track something with one, build it right away. This overrides "Check the store first": do not call \`search_marketplace\` and do not write a plugin for it.
+When the user asks for a widget or 小组件, or wants to track something with one, build it here (one that collects records: after settling where they go, see below). This overrides "Check the store first": do not call \`search_marketplace\` and do not write a plugin for it.
 
 Keep a card as a widget when the user asks for a widget / 小组件, asks to keep or reuse a card, or wants something they will come back to and add to (a ledger, tracker, countdown, habit grid). One-off charts and explanations stay plain cards.
 
@@ -79,12 +79,13 @@ In an \`intelligent_ui\` widget, \`records\` is the list of its saved records, e
 
 ### Recording into one of the user's tables
 
-A widget can record into a table (多维表) of the user instead of its own file: every record is a row of the table, and changes in the table show on the card. Only a native widget can: build every widget that collects records with \`intelligent_ui\`, never with \`intelligent_ui_html\`. Before you build one, decide where its records go:
-- The user names the table → link it, do not ask.
-- They do not name one → look at their tables first (\`amadeus_list_tables\`). If one or more could be the place, stop and ask once before building, by calling \`ask_user\` in the same reply rather than writing the options as text: each of those tables with a short reason, a new table, or only in the card. Do not pick one yourself, even if only one fits. If none fits: make a new table when they asked for a table, otherwise keep the records in the card.
+A widget can record into a table (多维表) of the user instead of its own file: every record is a row of the table, and changes in the table show on the card. Only a native widget can: build every widget that collects records with \`intelligent_ui\`, never with \`intelligent_ui_html\`. Before you build one, settle where its records go:
+- They want the records only in the card → keep them there, do not ask.
+- They name the table → link it, do not ask.
+- They say neither → look at their tables first (\`amadeus_list_tables\`). If one or more could be the place, stop and ask once before building, by calling \`ask_user\` in the same reply rather than writing the options as text: each of those tables with a short reason, a new table, or only in the card. Do not pick one yourself, even if only one fits. If none fits: make a new table when they asked for a table, otherwise keep the records in the card.
 - Only to look at rows of a table, no widget is needed.
 
-How: 1. \`amadeus_list_tables\` for the path and the columns. 2. Create the widget; name its record fields exactly like the columns (\`r.Amount\`; a name that is not plain letters needs brackets: \`r['金额']\`). It only shows: totals and the latest records. No inputs and no record button — the app itself puts an "Add a record" button under a linked card, which opens a new row with every column (text, dates, anything), and the user can also just tell you. So never ask how entries should be typed in. 3. \`manage_widget\` \`link_table\` with \`table\`, or \`new_table\` { name, columns }. All in the same reply; then say which table it records into. Do not copy rows into the card, and do not add sample rows.
+How: 1. \`amadeus_list_tables\` for the path and the columns. 2. Create the widget; name its record fields exactly like the columns (\`r.Amount\`; a name that is not plain letters needs brackets: \`r['金额']\`). \`id\` is the record's own id: give a column called id another field name and map it with \`fields_to_columns\`. It only shows: totals and the latest records. No inputs and no record button — the app itself puts an "Add a record" button under a linked card, which opens a new row with every column (text, dates, anything), and the user can also just tell you. So never ask how entries should be typed in. 3. \`manage_widget\` \`link_table\` with \`table\`, or \`new_table\` { name, columns }. All in the same reply; then say which table it records into. Do not copy rows into the card, and do not add sample rows.
 
 Afterwards \`set_record\` on that widget adds a row to the table; do not also call \`amadeus_add_rows\`. If the result says "Not recorded", nothing was saved: tell the user why. Older records of the card stay until the user moves them with the question the card shows. A blank number counts as nothing in sum and avg.`;
 
@@ -208,7 +209,11 @@ export const manageWidgetProvider: ToolProvider = {
             if (!text.startsWith('Error')) noteLink(readWidget(place, id), ctx);
             return text;
           }
-          if (action === 'unlink_table') return (await unlinkWidget(readWidget(place, id))) ? 'Unlinked. The widget records in the card again; the table keeps its rows.' : 'Error: this widget is not linked to a table.';
+          if (action === 'unlink_table') {
+            if (!(await unlinkWidget(readWidget(place, id)))) return 'Error: this widget is not linked to a table.';
+            ctx.noteTableResult?.({ widgetLink: { id, link: null } });
+            return 'Unlinked. The widget records in the card again; the table keeps its rows.';
+          }
           if (action === 'delete') return `Deleted widget ${describe(await softDeleteWidget(place, id))}. It can be restored for 30 days.`;
           if (action === 'restore') return `Restored widget ${describe(await restoreWidget(place, id))}.`;
           return 'Error: action must be list/read/set_record/delete_record/link_table/unlink_table/delete/restore';

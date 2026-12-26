@@ -4499,7 +4499,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 放行之后的执行段:执行 → 封顶 → tool_result → PostToolUse。常规调用与「挂起后被批准」的调用共用这一条路。
     // writeProtect:闸门按 known-safe 放行的 git 读命令(没人看过卡)→ 这一次在写拒绝 profile 里跑(G5 方案 B,macOS、宿主沙箱关)。
     const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, request: ToolStep, decision: ApprovalDecision, ptc?: { parentCallId: string; signal: AbortSignal }): Promise<ExecutedToolCall> => {
-      const { writeProtect, expectSite, userConfirmed } = decision;
+      const { writeProtect, expectSite, userConfirmed, approvedChange } = decision;
       const blocked = toolStepBlock(request, execCall.function.name, toolCtx, userConfirmed);
       if (blocked) return mkRejected(call, startedAt, parallelGroup, NOT_STARTED[blocked], ptc?.parentCallId, blocked);
       if (changedColumnPlan(call, execCall)) return mkRejected(call, startedAt, parallelGroup, changedPlan);
@@ -4530,7 +4530,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 「已开始」没落上库(评审 #4):有副作用的不执行,如实告诉模型没跑 —— 崩了也不会被说成「没开始」而其实已经生效
         if (!started) return mkRejected(call, startedAt, parallelGroup, CALL_NOT_STARTED_RESULT, undefined, 'progress');
       }
-      const executionContext = { ...toolCtx, runReadOnlyTool: readOnlyBridge(request), userTurnId: request.turn, userTurnSignal: request.signal, userConfirmedCall: !!userConfirmed, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
+      const executionContext = { ...toolCtx, runReadOnlyTool: readOnlyBridge(request), userTurnId: request.turn, userTurnSignal: request.signal, userConfirmedCall: !!userConfirmed, approvedChange, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       // Shorter defaults only for trusted, single-command probes, after approval and argument rewrites.
       const command = !ptc && taskProgress.editingNote && execCall.function.name === 'run_bash'
         ? safeParse(execCall.function.arguments)?.command : undefined;

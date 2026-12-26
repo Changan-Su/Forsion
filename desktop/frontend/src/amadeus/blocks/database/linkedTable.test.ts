@@ -38,4 +38,13 @@ describe('rows of a linked table as the records of a card', () => {
     expect(r.gone.map((x) => x.f)).toEqual(['cost'])
     expect(r.rows[0].cells.cost).toBe(MISSING_FIELD)
   })
+  it('shows a dash for a lookup through a table that cannot be read', () => {
+    const d = db(); d.columns.push({ id: 'f', name: 'Town', type: 'lookup', lookupRel: 'd', lookupCol: 'n' } as never)
+    expect(linkedRowsOf(link, d, ['Town'], () => null).rows[0].cells.Town).toBe(MISSING_FIELD)
+  })
+  it('knows which values are dates', () => {
+    const d = db(); d.columns.push({ id: 'g', name: 'Day', type: 'date' } as never)
+    d.rows[0].cells = { ...d.rows[0].cells, a: '2026-01-02', g: '2026-12-01' }
+    expect([...linkedRowsOf(link, d, ['Day'], () => null).dates]).toEqual(['2026-12-01'])
+  })
 })

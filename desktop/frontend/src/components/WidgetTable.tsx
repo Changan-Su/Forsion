@@ -2,7 +2,7 @@
  *  be read, the question about older records, and "add a record". WidgetHost loads this file only for a linked widget and says
  *  where each part goes; the rows it reads go back through onView. Every write goes through the engine or through dbStore bound
  *  to the table's id. Nothing here records anywhere else when the table cannot be written. */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeftRight, ArrowRight, ChevronDown, ExternalLink, Eye, FolderInput, Plus, Table2, Undo2, Unlink } from 'lucide-react'
 import { OverlayAt } from '@lcl/engine'
@@ -20,7 +20,7 @@ import { dbBusy, pinnedWritesSupported, useDbStore, writePinnedDb } from '../ama
 import { usePageStore } from '../amadeus/store/pageStore'
 import { openDbAt } from '../amadeusNav'
 import { registerMessages, useI18n } from '../i18n'
-import { WidgetTableError, widgetTable, type WidgetMovePlan, type WidgetOriginal } from '../services/widgetClient'
+import { WidgetTableError, viewKey, widgetTable, type WidgetMovePlan, type WidgetOriginal } from '../services/widgetClient'
 import type { CardTable } from '@tangu/ui/components/IntelligentUi'
 import { readTanguIntelligentUi } from '../amadeus/plugins/tanguSeam'
 import { panelToast } from './PanelNotice'
@@ -67,9 +67,14 @@ registerMessages({
   'wtable.sep': { zh: '', en: ', ' },
   'wtable.empty': { zh: '「{name}」里的{cols}会空着。', en: '{cols} will stay empty in {name}. ' },
   'wtable.unfit': { zh: '有 {n} 条放不进去（{field}的内容不合「{column}」这一列），会留在卡里。', en: "{n} records don't fit ({field} doesn't suit the {column} column) and will stay in the card. " },
-  'wtable.left': { zh: '{fields}没有对应的列，只留在卡里的原件上。', en: '{fields} has no column and stays only on the originals in the card. ' },
-  'wtable.kept': { zh: '原来那 {n} 条也留着，只是卡上不再显示。', en: 'The original {n} records are kept but no longer shown on the card.' },
-  'wtable.kept1': { zh: '原来那条也留着，只是卡上不再显示。', en: 'The original record is kept but no longer shown on the card.' },
+  'wtable.unfit1': { zh: '有 1 条放不进去（{field}的内容不合「{column}」这一列），会留在卡里。', en: "1 record doesn't fit ({field} doesn't suit the {column} column) and will stay in the card. " },
+  'wtable.differ': { zh: '有 {n} 条「{name}」里已经有了，但内容不一样，会留在卡里。', en: '{n} records are already in {name} with different content and will stay in the card. ' },
+  'wtable.differ1': { zh: '有 1 条「{name}」里已经有了，但内容不一样，会留在卡里。', en: '1 record is already in {name} with different content and will stay in the card. ' },
+  'wtable.bare': { zh: '有 {n} 条在这些列里没有内容，会留在卡里。', en: '{n} records have nothing for these columns and will stay in the card. ' },
+  'wtable.bare1': { zh: '有 1 条在这些列里没有内容，会留在卡里。', en: '1 record has nothing for these columns and will stay in the card. ' },
+  'wtable.left': { zh: '{fields}没有对应的列，只留在卡里的原件上。', en: 'No column for {fields}: left only on the originals in the card. ' },
+  'wtable.kept': { zh: '搬过去的，原件也留着，只是卡上不再显示；删掉这张卡时一起删。', en: 'The originals of what is moved are kept but no longer shown. They go when you delete this card.' },
+  'wtable.lastMove': { zh: '上次搬的记录…', en: 'Last move…' },
   'wtable.stay': { zh: '留着不动', en: 'Leave them' },
   'wtable.go': { zh: '搬进去', en: 'Move them' },
   'wtable.going': { zh: '正在搬…', en: 'Moving…' },
@@ -92,7 +97,7 @@ const expectVault = (): { root?: string; vault?: string } => {
   return s.onlineVault ? { vault: s.onlineVault.vaultId } : { ...(s.vaultRoot ? { root: s.vaultRoot } : {}) }
 }
 
-export interface WidgetTableView { records: readonly UIRecordRow[]; table: CardTable }
+export interface WidgetTableView { /** viewKey */ of: string; records: readonly UIRecordRow[]; table: CardTable }
 export interface WidgetTableProps {
   id: string
   title: string
@@ -121,14 +126,14 @@ export function WidgetTable({ id, title, link, widget, used, slots, inChat, onVi
   const db = src.status === 'ok' ? src.db : null
   const rows = useLinkedRows(link, db, used)
   const state: CardTable['state'] = src.status === 'loading' || (src.status === 'ok' && !rows) ? 'wait' : rows ? 'ok' : 'hide'
-  const view = useMemo<WidgetTableView>(() => ({ records: rows?.rows ?? NONE, table: { state, sorted: rows?.sorted } }), [rows, state])
-  useEffect(() => { onView(view) }, [view, onView])
+  const view = useMemo<WidgetTableView>(() => ({ of: viewKey(id, link), records: rows?.rows ?? NONE, table: { state, sorted: rows?.sorted, dates: rows?.dates } }), [rows, state, id, link])
+  useLayoutEffect(() => { onView(view) }, [view, onView]) // before anything is painted: no frame with the rows of another table
 
   const name = db?.name?.trim() || link.name
   const viewNow = db ? linkedView(db, link) : undefined
   const [menu, setMenu] = useState<CtxMenu>(null)
   const [directory, setDirectory] = useState(false)
-  const [pop, setPop] = useState<{ kind: 'fields' | 'move'; x: number; y: number; top: number } | null>(null)
+  const [pop, setPop] = useState<{ kind: 'fields' | 'move' | 'moved'; x: number; y: number; top: number } | null>(null)
   const chip = useRef<HTMLButtonElement>(null)
   const under = (el: HTMLElement | null | undefined): { x: number; y: number; top: number } => {
     const r = (el ?? chip.current)?.getBoundingClientRect()
@@ -156,6 +161,7 @@ export function WidgetTable({ id, title, link, widget, used, slots, inChat, onVi
       ...(can && views.length ? [{ id: 'wtable.view', label: t('wtable.view'), icon: <Eye size={14} />, children: views, run: () => {} }] : []),
       ...(can ? [{ id: 'wtable.change', label: t('wtable.change'), icon: <ArrowLeftRight size={14} />, run: () => setDirectory(true) }] : []),
       ...(can && widget.own && src.status === 'ok' ? [{ id: 'wtable.moveOld', label: t('wtable.moveOld'), icon: <FolderInput size={14} />, run: () => setPop({ kind: 'move', ...under(null) }) }] : []),
+      ...(can && widget.move && !widget.move.undone ? [{ id: 'wtable.lastMove', label: t('wtable.lastMove'), icon: <Undo2 size={14} />, run: () => setPop({ kind: 'moved', ...under(null) }) }] : []),
       ...(can ? [{ id: 'wtable.unlink', label: t('wtable.unlink'), icon: <Unlink size={14} />, run: unlink }] : []),
     ] })
   }
@@ -218,10 +224,10 @@ export function WidgetTable({ id, title, link, widget, used, slots, inChat, onVi
       if (file?.source) { panelToast(t('wtable.linkNotes'), true); return }
       void linkTo(path, file?.views?.some((x) => x.id === v.id) ? v.id : undefined)
     }} />}
-    {pop && db && <Pop at={pop} label={t(pop.kind === 'fields' ? 'wtable.pickTitle' : own === 1 ? 'wtable.ask1' : 'wtable.ask', { name, n: own })} close={() => setPop(null)}>
+    {pop && db && <Pop at={pop} label={t(pop.kind === 'fields' ? 'wtable.pickTitle' : pop.kind === 'moved' ? 'wtable.lastMove' : own === 1 ? 'wtable.ask1' : 'wtable.ask', { name, n: own })} close={() => setPop(null)}>
       {pop.kind === 'fields' && rows ? <FieldsPanel name={name} db={db} link={link} fields={[...rows.gone.map((x) => x.f), ...rows.unmatched]} cancel={() => setPop(null)}
         use={(fields) => { setPop(null); if (src.status === 'ok') void linkTo(src.path, viewNow?.id, fields) }} />
-        : own > 0 ? <MovePanel id={id} table={link.t} name={name} onKeep={keep} /> : moved ? <MovedCard id={id} link={link} title={title} move={moved} left={own} /> : null}
+        : own > 0 && pop.kind === 'move' ? <MovePanel id={id} table={link.t} name={name} onKeep={keep} /> : moved ? <MovedCard id={id} link={link} title={title} move={moved} left={own} /> : null}
     </Pop>}
   </>
 }
@@ -259,7 +265,12 @@ async function addRow(path: string, ref: string, link: WidgetTableLink, id: stri
     return has() ? 'ok' : 'unknown'
   }
   const store = useDbStore.getState(), gen = store.gen
-  if (store.entries[ref]?.data?.tableId !== link.t) return 'failed'
+  // Nothing here can compare before writing (phone, online): what is saved has to start from the file as it is now, and only when it
+  // is still this table. Edits made meanwhile elsewhere would otherwise be written over by the copy this card was showing.
+  const now = await amadeus.readDatabase(path, path).catch(() => null)
+  if (now?.status !== 'ok' || now.path !== path || now.data.tableId !== link.t) return 'failed'
+  await store.reloadByPath(path)
+  if (useDbStore.getState().gen !== gen || useDbStore.getState().entries[ref]?.data?.tableId !== link.t) return 'failed'
   store.mutate(ref, (d) => (d.tableId === link.t ? add(d) : d))
   await store.flushAll()
   if (useDbStore.getState().gen !== gen) return 'unknown'
@@ -324,7 +335,8 @@ function FieldsPanel({ name, db, link, fields, cancel, use }: { name: string; db
 /** "This card already has 4 records, move them too?" The engine works out what goes where; nothing is written before the click. */
 function MovePanel({ id, table, name, onKeep }: { id: string; table: string; name: string; onKeep: () => void }): React.JSX.Element {
   const { t } = useI18n()
-  const [plan, setPlan] = useState<WidgetMovePlan | null>(null)
+  const [got, setGot] = useState<{ plan: WidgetMovePlan; of: object } | null>(null)
+  const plan = got?.plan
   const [choice, setChoice] = useState<Record<string, string | null>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -333,15 +345,16 @@ function MovePanel({ id, table, name, onKeep }: { id: string; table: string; nam
   useEffect(() => {
     let live = true
     widgetTable<{ plan: WidgetMovePlan }>(id, { op: 'plan', t: table, fields: choice, expect: expectVault() })
-      .then((r) => { if (live) { setPlan(r.plan); setError('') } }, () => { if (live) setError(t('wtable.failed')) })
+      .then((r) => { if (live) { setGot({ plan: r.plan, of: choice }); setError('') } }, () => { if (live) setError(t('wtable.failed')) })
     return () => { live = false }
   }, [id, table, choice]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!plan) return error ? <span className="wtable-dim" role="status">{error}</span> : <div className="wtable-wait" aria-busy="true" />
   const value = Object.fromEntries(plan.fields.map((x) => [x.f, Object.hasOwn(choice, x.f) ? choice[x.f] : x.c]))
   const stays = Object.entries(value).filter(([, c]) => !c).map(([f]) => f)
-  const n = plan.records
+  const n = plan.records, goes = n - (plan.unfit?.n ?? 0) - plan.differ - plan.bare
+  const ready = got?.of === choice && goes > 0 // what is written below belongs to what is chosen above
   const go = (): void => {
-    if (busy) return
+    if (busy || !ready) return
     setBusy(true); setError('')
     widgetTable(id, { op: 'move', t: table, fields: value, expect: expectVault() })
       .catch((e) => { console.error('[widget-table] move', e); if (alive.current) setError(t('wtable.moveFailed')) })
@@ -351,20 +364,22 @@ function MovePanel({ id, table, name, onKeep }: { id: string; table: string; nam
     <b>{t(n === 1 ? 'wtable.ask1' : 'wtable.ask', { n, name })}</b>
     <Fields fields={plan.fields.map((x) => x.f)} columns={plan.columns} value={value} set={(f, c) => setChoice({ ...value, [f]: c })} none={t('wtable.none')} disabled={busy} />
     <p className="wtable-dim">
-      {plan.unfit && t('wtable.unfit', { n: plan.unfit.n, field: quoted(t, [plan.unfit.field]), column: plan.unfit.column })}
+      {plan.unfit && t(plan.unfit.n === 1 ? 'wtable.unfit1' : 'wtable.unfit', { n: plan.unfit.n, field: quoted(t, [plan.unfit.field]), column: plan.unfit.column })}
+      {plan.differ > 0 && t(plan.differ === 1 ? 'wtable.differ1' : 'wtable.differ', { n: plan.differ, name })}
+      {plan.bare > 0 && t(plan.bare === 1 ? 'wtable.bare1' : 'wtable.bare', { n: plan.bare })}
       {stays.length > 0 && t('wtable.left', { fields: quoted(t, stays) })}
       {plan.empty.length > 0 && t('wtable.empty', { name, cols: quoted(t, plan.empty) })}
-      {t(n === 1 ? 'wtable.kept1' : 'wtable.kept', { n })}
+      {t('wtable.kept')}
     </p>
     {error && <p className="wtable-dim" role="status">{error}</p>}
     <div className="wtable-btns">
       <button type="button" className="btn ghost sm" data-act="wtable.stay" disabled={busy} onClick={onKeep}>{t('wtable.stay')}</button>
-      <button type="button" className="btn primary sm" data-act="wtable.go" disabled={busy || Object.values(value).every((c) => !c)} onClick={go}>{t(busy ? 'wtable.going' : 'wtable.go')}</button>
+      <button type="button" className="btn primary sm" data-act="wtable.go" disabled={busy || !ready} onClick={go}>{t(busy ? 'wtable.going' : 'wtable.go')}</button>
     </div>
   </>
 }
 
-/** A move is written in batches; the card shows it as one change. */
+/** A move that was cut off and taken up again has a change for each try; the card shows them as one. */
 export function joinChanges(changes: readonly TableChange[]): TableRows & Pick<TableChange, 'name'> {
   const columns = new Map(changes.flatMap((c) => c.columns).map((c) => [c.id, c]))
   const options = new Map<string, { col: string; name: string; values: string[] }>()

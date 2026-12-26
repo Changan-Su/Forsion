@@ -83,7 +83,7 @@ export { intelligentDocumentOf } from './intelligentUiStream'
  *  每条待办固定的行 id —— 没有就不能存(卡片区 / 仪表盘里的那份没有所在的对话)。 */
 /** A card whose records are the rows of one of the user's tables (components/WidgetTable): `state` = whether the rows are there to draw
  *  (`wait` = still reading, `hide` = the table cannot be read, the head says why). */
-export interface CardTable { state: 'ok' | 'wait' | 'hide'; /** The view sorts, so a long list keeps its first rows. */ sorted?: boolean }
+export interface CardTable { state: 'ok' | 'wait' | 'hide'; /** The view sorts, so a long list keeps its first rows. */ sorted?: boolean; /** Values of the table's date columns. */ dates?: ReadonlySet<string> }
 /** sessionId + messageId = where the card sits in a chat: a card a follow-up carried, or one continuing such a card, says so (#1097). */
 export function IntelligentUi({ event, messageEvents, live, stateScope, onAsk, onCompose, actionScope, head, foot, table, records, stateKey, sessionId, messageId }: { event: ToolEvent; messageEvents?: readonly ToolEvent[]; live: boolean; stateScope?: string; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionScope?: string; head?: React.ReactNode; foot?: React.ReactNode; table?: CardTable; records?: readonly UIRecordRow[]; stateKey?: string; sessionId?: string; messageId?: string }): React.JSX.Element {
   const { t } = useI18n()
@@ -253,6 +253,7 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2})?$/
 const cellWidth = (text: string): number => [...text].reduce((w, ch) => w + (ch.charCodeAt(0) > 0x2e7f ? 2 : 1), 0)
 function Table({ block, env, table }: { block: Extract<UIBlock, { kind: 'table' }>; env: DocumentEnv; table?: CardTable }): React.JSX.Element {
   const { t } = useI18n()
+  const [open, setOpen] = useState(-1)
   let rows: string[][] | undefined
   if (typeof block.rows !== 'string') rows = block.rows.map(row => row.map(cell => cell.includes('{{') ? env.text(cell) : cell))
   else {
@@ -263,17 +264,21 @@ function Table({ block, env, table }: { block: Extract<UIBlock, { kind: 'table' 
   // A real table can hold more rows than a card lists: the newest (or, in a sorted view, the first) are drawn, the rest counted.
   const left = Math.max(0, rows.length - EXPR_LIMITS.rows)
   if (left) rows = table?.sorted ? rows.slice(0, EXPR_LIMITS.rows) : rows.slice(-EXPR_LIMITS.rows)
-  // Dates of the user's table are written as its change card writes them.
-  const dates = block.columns.map((_, i) => !!table && rows!.some(r => ISO_DATE.test(r[i])) && rows!.every(r => ISO_DATE.test(r[i]) || r[i] === '' || r[i].startsWith('—')))
+  // Dates of the user's table are written as its change card writes them. Text that only looks like a date stays as it is.
+  const dates = block.columns.map((_, i) => !!table && rows!.some(r => ISO_DATE.test(r[i])) && rows!.every(r => (ISO_DATE.test(r[i]) && table.dates?.has(r[i])) || r[i] === '' || r[i].startsWith('—')))
   if (dates.some(Boolean)) rows = rows.map(r => r.map((cell, i) => (dates[i] ? dateText(cell) : cell)))
   const numeric = numericColumns(rows, block.columns.length).map((n, i) => n && !dates[i])
   // In a narrow card only these columns give way; numbers, dates and short values keep one line (IntelligentUi.css).
   const wide = block.columns.map((_, i) => !numeric[i] && !dates[i] && rows!.some(r => cellWidth(r[i]) > 10))
   const attrs = (i: number) => ({ 'data-num': numeric[i] || undefined, 'data-wide': wide[i] || undefined })
-  const cols = wide.map(w => (w ? `minmax(${table ? 5 : 8}em, max-content)` : 'max-content')).join(' ')
+  // Never narrower than its header, up to 12em (a longer header wraps).
+  const least = (i: number): number => Math.max(table ? 5 : 8, Math.min(12, Math.ceil(cellWidth(block.columns[i]) * .58 + 2)))
+  const cols = wide.map((w, i) => (w ? `minmax(${least(i)}em, max-content)` : 'max-content')).join(' ')
+  // A row whose text is cut to one line shows all of it when it is pressed.
+  const press = (j: number): void => { if (!window.getSelection()?.toString()) setOpen(open === j ? -1 : j) }
   return <div className="iui-table-wrap"><table className="iui-table" data-records={table ? '' : undefined} style={{ '--iui-cols': cols } as React.CSSProperties}>
     <thead><tr>{block.columns.map((col, i) => <th key={i} {...attrs(i)}>{col}</th>)}</tr></thead>
-    <tbody>{rows.map((row, j) => <tr key={j}>{row.map((cell, i) => <td key={i} {...attrs(i)} title={table && wide[i] ? cell : undefined}>{cell}</td>)}</tr>)}</tbody>
+    <tbody>{rows.map((row, j) => <tr key={j} data-open={open === j || undefined} onClick={table && wide.some(Boolean) ? () => press(j) : undefined}>{row.map((cell, i) => <td key={i} {...attrs(i)} title={table && wide[i] ? cell : undefined}>{cell}</td>)}</tr>)}</tbody>
   </table>{left > 0 && <div className="iui-status">{t(left === 1 ? 'iui.moreRow1' : 'iui.moreRows', { n: left })}</div>}</div>
 }
 

@@ -89,6 +89,18 @@ const CASES = {
       check(`窄栏 ${w}:四列都放得下,不用横着滚`, !seen.scrolls && seen.heads === 4, seen)
       check(`窄栏 ${w}:日期写成「12月24日」`, /12月24日/.test(await p.locator('.iui-table').innerText()) && !/2026-/.test(await p.locator('.iui-table').innerText()))
       await shot(p, `widget-narrow-${w}`)
+      const cut = p.locator('.iui-table tbody tr').first(), long = cut.locator('td[data-wide]').first()
+      await cut.click()
+      const whole = await long.evaluate((n) => n.scrollWidth <= n.clientWidth + 1 && getComputedStyle(n).whiteSpace === 'normal')
+      await cut.click()
+      check(`窄栏 ${w}:点一行看全文,再点收回`, whole && await long.evaluate((n) => getComputedStyle(n).whiteSpace === 'nowrap'))
+      await p.context().close()
+    }
+    for (const lang of ['', '&en']) {
+      const p = await open(b, `widget=ok&web&w=237&longhead${lang}`)
+      const over = await p.locator('.iui-table th').evaluateAll((l) => l.filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent))
+      check(`窄栏长表头${lang}:不压到隔壁那一列`, !over.length, over)
+      await shot(p, `widget-longhead${lang ? '-en' : ''}`)
       await p.context().close()
     }
     for (const w of [237, 700]) {

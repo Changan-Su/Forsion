@@ -287,7 +287,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
           const late = await cuBlocked();
           if (late) return { blocked: late };
           life.signal.throwIfAborted();
-          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(isTableWrite(name) || name === 'manage_widget' ? { userConfirmedCall: !!decision.userConfirmed } : {}), ...(collectImage ? { collectImage } : {}) }) };
+          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(isTableWrite(name) || name === 'manage_widget' ? { userConfirmedCall: !!decision.userConfirmed, approvedChange: decision.approvedChange } : {}), ...(collectImage ? { collectImage } : {}) }) };
         });
         if ('blocked' in ran) return finish(ran.blocked, true);
         const result = ran.result;

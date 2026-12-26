@@ -171,20 +171,59 @@ describe('set_record on a linked widget', () => {
     const args = { action: 'delete_record', id: w.manifest.id, record_id: 'r1' };
     const gate = await widgetTableGate(args, { sessionId: 's1', runId: 'run1', widgetPlace: PLACE });
     expect(gate).toMatchObject({ deletes: true });
-    expect(await (gate as any).preview()).toMatchObject({ ok: true, approval: { action: 'delete', deleted: [{ id: 'r1' }] } });
+    const asked = await (gate as any).preview();
+    expect(asked).toMatchObject({ ok: true, approval: { action: 'delete', deleted: [{ id: 'r1' }] } });
     expect(await call(args)).toMatch(/needs the user to confirm/);
     expect(get()).toEqual(bills());
-    expect(await call(args, { userConfirmedCall: true })).toMatch(/1 deleted/);
+    expect(await call(args, { userConfirmedCall: true })).toMatch(/changed after the user was asked/); // a yes that names no row
+    expect(await call(args, { userConfirmedCall: true, approvedChange: asked.approved })).toMatch(/1 deleted/);
     expect(get().rows.map((r) => r.id)).toEqual(['r2']);
+  });
+  const ask = async (args: object) => ({ userConfirmedCall: true, approvedChange: (await (await widgetTableGate(args, { sessionId: 's1', runId: 'run1', widgetPlace: PLACE }) as any).preview()).approved });
+  it('a yes holds for the rows as they were shown, and only while the widget records there', async () => {
+    const w = await linked();
+    const del = { action: 'delete_record', id: w.manifest.id, record_id: 'r1' }, edit = { action: 'set_record', id: w.manifest.id, record_id: 'r1', fields: { Amount: 1 } };
+    const yes = await ask(del), yesEdit = await ask(edit);
+    const db = get(); db.rows[0]!.cells.c3 = 777; put(db);
+    expect(await call(del, yes)).toMatch(/Not recorded/); // edited while the question was open
+    expect(await call(edit, yesEdit)).toMatch(/Not recorded/);
+    expect(await call(del, await ask(edit))).toMatch(/Not recorded/); // a yes to an edit is not one to a deletion
+    expect(get()).toEqual(db);
+    // The user takes the link off while the question is open: nothing goes into the card's own file either.
+    const add = { action: 'set_record', id: w.manifest.id, fields: { Item: 'x', Amount: 3 } }, yesAdd = await ask(add);
+    await unlinkWidget(w);
+    expect(await call(add, yesAdd)).toMatch(/changed after the user was asked/);
+    expect(readWidgetData(w).rows).toEqual([]);
+    expect(get()).toEqual(db);
+  });
+  it('changing the link while the write waits its turn stops it', async () => {
+    const w = await linked();
+    const real = tableStore.changeTable;
+    vi.spyOn(tableStore, 'changeTable').mockImplementationOnce(async (...a) => { await unlinkWidget(w); return real(...a); });
+    expect(await call({ action: 'set_record', id: w.manifest.id, fields: { Item: 'x', Amount: 3 } })).toMatch(/Not recorded/);
+    expect(get()).toEqual(bills());
+  });
+  it('an emptied field does not undo what the view asks for', async () => {
+    const w = await linked('Food');
+    await call({ action: 'set_record', id: w.manifest.id, fields: { Item: 'Soup', Amount: 9, Category: null } });
+    expect(get().rows.at(-1)!.cells.c2).toBe('Food');
+  });
+  it('another view keeps the columns: a new one with the old name is not taken for the one that was deleted', async () => {
+    const w = await linked();
+    const db = get(); db.columns = [...db.columns.filter((c) => c.id !== 'c3'), { id: 'c9', name: 'Amount', type: 'number' }]; put(db);
+    const r = await linkWidget(w, src(), T, { view: 'Food' });
+    expect(r.link.fields.find((x) => x.f === 'Amount')!.c).toBe('c3');
+    await expect(linkWidget(w, src(), T, { strict: true })).rejects.toMatchObject({ unmatched: ['Amount'] });
+    expect((await linkWidget(w, src(), T, { fields: { Amount: 'c9' } })).link.fields.find((x) => x.f === 'Amount')!.c).toBe('c9');
   });
   it('a yes to one table does not reach another one, or a call nobody was asked about', async () => {
     const w = await linked();
     const args = { action: 'delete_record', id: w.manifest.id, record_id: 'r1' };
-    await widgetTableGate(args, { sessionId: 's1', runId: 'run1', widgetPlace: PLACE });
+    const yes = await ask(args);
     const other = { ...bills(), name: 'Other', tableId: 'table-2' };
     writeFileSync(path.join(vault, 'Other.db'), JSON.stringify(other));
     await linkWidget(w, src(), 'Other.db');
-    expect(await call(args, { userConfirmedCall: true })).toMatch(/changed after the user was asked/);
+    expect(await call(args, yes)).toMatch(/Not recorded/);
     expect(JSON.parse(readFileSync(path.join(vault, 'Other.db'), 'utf8'))).toEqual(other);
     expect(get()).toEqual(bills());
     expect(await call({ ...args, record_id: 'r2' }, { userConfirmedCall: true })).toMatch(/Not recorded/);
@@ -371,11 +410,42 @@ describe('moving the card\'s own records', () => {
     vi.spyOn(tableStore, 'changeTable').mockImplementation(async (...a) => { await real(...a); await changeWidgetData(w, ({ link, rows }) => { rows[0]!.cells.Amount = 99; return { link }; }); });
     expect(await moveRecords(w, src())).toMatchObject({ moved: 2, left: 1 });
     vi.restoreAllMocks();
-    // Its row is already there with the old value: nothing is overwritten, and the original is never purged.
-    expect(await moveRecords(w, src())).toMatchObject({ moved: 1, left: 0 });
-    await purgeExpiredWidgets(Date.now() + 31 * 86400_000);
-    expect(readWidgetData(w).moved.map((r) => r.cells.Amount)).toEqual([99, 20, 30]);
+    // Its row is already there with the old value: neither is written over, and the record stays on the card.
+    expect(await planMove(w, src())).toMatchObject({ records: 1, differ: 1 });
+    expect(await moveRecords(w, src())).toMatchObject({ moved: 0, left: 1 });
+    expect(readWidgetData(w).rows.map((r) => r.cells.Amount)).toEqual([99]);
     expect(get().rows).toHaveLength(5);
+  });
+  it('undo takes back only the last move, also after the table was renamed', async () => {
+    const w = await start();
+    const real = tableStore.changeTable;
+    vi.spyOn(tableStore, 'changeTable').mockImplementationOnce(async (...a) => { await real(...a); await changeWidgetData(w, ({ link, rows }) => { rows[0]!.cells.Amount = 99; return { link }; }); });
+    expect(await moveRecords(w, src())).toMatchObject({ moved: 2, left: 1 });
+    await changeWidgetData(w, ({ link, rows }) => { rows.find((x) => !x.moved)!.cells.Amount = 10; return { link }; });
+    await new Promise((r) => setTimeout(r, 5)); // the two moves have different times
+    expect(await moveRecords(w, src())).toMatchObject({ moved: 1, left: 0 });
+    renameSync(path.join(vault, T), path.join(vault, 'Home.db'));
+    expect(await undoMove(w)).toMatchObject({ ok: true, result: { removed: 1 } });
+    expect(readWidgetData(w)).toMatchObject({ rows: [{ cells: { Item: 'old 1' } }], moved: [{}, {}] });
+    expect(get('Home.db').rows.map((r) => r.cells.c1)).toEqual([...bills().rows.map((r) => r.cells.c1), 'old 2', 'old 3']);
+  });
+  it('a move whose undo note cannot be read back marks nothing', async () => {
+    const w = await start();
+    vi.spyOn(tableStore, 'allJournals').mockResolvedValueOnce([]);
+    await expect(moveRecords(w, src())).rejects.toThrow(/cannot be read back/);
+    expect(readWidgetData(w)).toMatchObject({ rows: [{}, {}, {}], moved: [] });
+    expect(await moveRecords(w, src())).toMatchObject({ moved: 3 });
+    expect(await undoMove(w)).toMatchObject({ ok: true, result: { removed: 3 } });
+  });
+  it('counts what cannot go, and a move of nothing leaves the question open', async () => {
+    const w = await widget();
+    await setRecord(PLACE, w.manifest.id, { Item: 'a', Done: false });
+    await setRecord(PLACE, w.manifest.id, { Done: false });
+    await linkWidget(w, src(), T);
+    expect(await planMove(w, src(), { Item: null })).toMatchObject({ records: 2, bare: 2, fields: [{ f: 'Item', c: null }, { f: 'Done', c: null }] });
+    expect(await moveRecords(w, src(), { Item: null })).toMatchObject({ moved: 0, left: 2 });
+    expect(readWidgetData(w).link!.keep).toBeUndefined();
+    expect(await moveRecords(w, src())).toMatchObject({ moved: 1, left: 1 });
   });
 });
 
@@ -403,6 +473,7 @@ describe('what the card computes', () => {
     expect(env(db).env.text('{{count(food)}}')).toBe('—'); // a filter on a missing column is not "no rows"
     expect(env(db).env.text("sum(each(records,'r',r.Category ? 1 : 0))")).toBe('—');
     expect(env(db).env.text("{{count(filter(records,'r',r.Category))}}")).toBe('—');
+    expect(env(db).env.text("{{count(filter(records,'r',includes(r.Category,'foo')))}}")).toBe('—');
   });
   it('a widget with records of its own computes exactly as before', () => {
     const own = documentEnv(readUIDocument(JSON.parse(doc)), {}, new Map(), 'en', [{ id: 'a', cells: { Amount: null } }] as any);

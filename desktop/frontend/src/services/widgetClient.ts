@@ -28,6 +28,8 @@ export interface WidgetOriginal {
   own?: number
   move?: { changes: TableChange[]; undone?: TableUndoResult } | null
 }
+/** 卡上的行属于哪个小组件、哪张表、哪个视图:对不上的不画。 */
+export const viewKey = (id: string, link: WidgetTableLink): string => `${id} ${link.t} ${link.view ?? ''}`
 export type WidgetListItem = Omit<WidgetOriginal, 'content' | 'records'>
 export type WidgetState =
   | { status: 'loading' }
@@ -158,6 +160,9 @@ export interface WidgetMovePlan {
   fields: Array<{ f: string; c: string | null }>
   empty: string[]
   unfit: { n: number; field: string; column: string } | null
+  /** 表里已有这一行、内容却不一样的;映射到的字段全空的。两种都留在卡里。 */
+  differ: number
+  bare: number
   columns: Array<{ id: string; name: string; type: string }>
 }
 export type WidgetTableCall =

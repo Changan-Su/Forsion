@@ -5,6 +5,8 @@ import { promises as fs, lstatSync } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { withTrashLock } from './trashLock'
+import type { TrashEntry } from '@amadeus-shared/ipc'
+import { trashedTable } from '@amadeus-shared/db/trashedTable'
 import type { CompilerIO } from '@amadeus-shared/compiler'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { attachmentPaths } from './attachmentPaths'
@@ -660,11 +662,11 @@ export class VaultManager {
     this.emitMutate(srcAbs, 'remove')
   }
 
-  listTrash(): Promise<Array<{ name: string; original: string; deletedAt: number; dir: boolean }>> {
+  listTrash(): Promise<TrashEntry[]> {
     return this.trashTransaction(() => this.performListTrash())
   }
 
-  private async performListTrash(): Promise<Array<{ name: string; original: string; deletedAt: number; dir: boolean }>> {
+  private async performListTrash(): Promise<TrashEntry[]> {
     let entries
     try {
       entries = await fs.readdir(this.trashDir(), { withFileTypes: true })
@@ -672,11 +674,11 @@ export class VaultManager {
       return []
     }
     const meta = await this.readTrashMeta()
-    const out: Array<{ name: string; original: string; deletedAt: number; dir: boolean }> = []
+    const out: TrashEntry[] = []
     for (const e of entries) {
       if (e.name.startsWith('.meta.json')) continue
       // 无 meta 的孤儿(外部塞进来的)也可见可恢复,原位视为 vault 根同名
-      out.push({ name: e.name, original: meta[e.name]?.original ?? e.name, deletedAt: meta[e.name]?.deletedAt ?? 0, dir: e.isDirectory() })
+      out.push({ name: e.name, original: meta[e.name]?.original ?? e.name, deletedAt: meta[e.name]?.deletedAt ?? 0, dir: e.isDirectory(), ...(await trashedTable(e.name, () => fs.readFile(this.trashItemAbs(e.name), 'utf8'))) })
     }
     out.sort((a, b) => b.deletedAt - a.deletedAt)
     return out

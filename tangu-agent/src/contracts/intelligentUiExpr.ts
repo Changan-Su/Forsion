@@ -253,7 +253,8 @@ function cellValue(x: unknown): UIValue | undefined {
 /** Rows as the documents read them: {id, field: value}. The row id wins over a field named id. Values that
  * are not text, numbers, true/false, null or lists of text are left out; long text is cut to 1000 characters,
  * lists to 200 items, a record to its first 32 fields.
- * ponytail: rows are not capped; past 200 rows each() hits the list limit and the totals show "—". */
+ * ponytail: rows are not capped; past 200 of a widget's own rows, or 5000 of a table, each() hits the list limit and the totals
+ * show "—". */
 export function uiRecords(rows: readonly UIRecordRow[]): UIValue[] {
   return rows.map(r => {
     const out: { [key: string]: UIValue } = {}
@@ -461,7 +462,7 @@ export function evaluate(root: Node, env: ExprEnv): UIValue {
           } else if (NUMERIC.has(n.fn)) {
             if (args.includes(MISSING_FIELD)) return MISSING_FIELD
             if (args[0] === null) return null
-          }
+          } else if (n.fn === 'includes' && args.some(missing)) throw new Error('a column this reads is no longer in the table')
         }
         charge(args.reduce((w: number, a) => w + weighs(a) * (n.fn === 'includes' ? 2 : 1), 0))
         return FNS.get(n.fn)!.run(args, env.locale)

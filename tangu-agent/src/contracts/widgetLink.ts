@@ -1,5 +1,5 @@
 /**
- * A widget (小组件) that records into one of the user's tables: the link kept in its `data.db`, and how the table's rows read
+ * A widget that records into one of the user's tables: the link kept in its `data.db`, and how the table's rows read
  * as the widget's `records`. Pure, shared by the engine (services/widgetTables.ts) and the app (blocks/database/linkedTable.ts).
  *
  * The link is the row `link` of `data.db`, and it has no `cells`:
@@ -64,16 +64,19 @@ export function columnFor(db: Pick<DbFile, 'columns'>, ref: string): DbColumn | 
   return hits.length === 1 ? hits[0]! : null;
 }
 
-/** Fields → columns: what was given, else the column the field already had, else the same name, else the name that column had. */
-export function matchFields(db: Pick<DbFile, 'columns'>, fields: readonly string[], given: Readonly<Record<string, string>> = {}, before: readonly WidgetLinkField[] = []): { fields: WidgetLinkField[]; unmatched: string[] } {
-  const out: WidgetLinkField[] = [], unmatched: string[] = [];
+/** Fields → columns: what was given, else the column the field already had, else the same name, else the name that column had.
+ *  A column of this table that is gone (`before` with an id) stays gone until someone picks another: a new column of the same
+ *  name is not the one the user chose. `before` without ids comes from another table, where only the names mean anything. */
+export function matchFields(db: Pick<DbFile, 'columns'>, fields: readonly string[], given: Readonly<Record<string, string>> = {}, before: readonly WidgetLinkField[] = []): { fields: WidgetLinkField[]; unmatched: string[]; gone: string[] } {
+  const out: WidgetLinkField[] = [], unmatched: string[] = [], gone: string[] = [];
   for (const f of new Set([...Object.keys(given), ...fields])) {
     const ref = Object.hasOwn(given, f) ? given[f]! : null;
     const old = before.find((x) => x.f === f);
+    if (ref === null && old?.c && !db.columns.some((c) => c.id === old.c)) { out.push(old); gone.push(f); continue; }
     const col = ref !== null ? columnFor(db, ref) : (old && db.columns.find((c) => c.id === old.c)) || columnFor(db, f) || (old ? columnFor(db, old.n) : null);
     if (col) out.push({ f, c: col.id, n: col.name }); else unmatched.push(f);
   }
-  return { fields: out, unmatched };
+  return { fields: out, unmatched, gone };
 }
 
 export interface LinkedRecords {
@@ -143,10 +146,11 @@ function candidate(f: DbViewFilter, c: DbColumn, kind: ColumnType, now: Date): C
   return text;
 }
 
-/** `metadata.widgetLink` of a tool result: which widget records into which table. */
-export interface WidgetCardLink { id: string; link: WidgetTableLink }
+/** `metadata.widgetLink` of a tool result: which widget records into which table; null = it was just taken off. */
+export interface WidgetCardLink { id: string; link: WidgetTableLink | null }
 export function parseWidgetCardLink(raw: unknown): WidgetCardLink | null {
   if (!isObj(raw) || !text(raw.id, 64)) return null;
+  if (raw.link === null) return { id: raw.id, link: null };
   const link = parseWidgetLink(raw.link);
   return link ? { id: raw.id, link } : null;
 }

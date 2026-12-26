@@ -68,7 +68,14 @@ export function useLinkedTable(link: WidgetTableLink | null, ask?: () => Promise
   useEffect(() => {
     if (!link || !root || other || hit || !settled) { if (hit) setLost(null); return }
     let live = true
-    const to = (p: string): void => { if (!live) return; if (p !== path) setAt(p); else { setSure(files); void useDbStore.getState().reload(p, p) } }
+    const to = (p: string): void => { if (!live) return; if (p !== path) setAt(p); else {
+      setSure(files)
+      // The file has the id, yet it may not read as a table here (a newer format, damaged): say so instead of loading forever.
+      void useDbStore.getState().reload(p, p).catch(() => false).then(() => {
+        const e = useDbStore.getState().entries[fileReferenceKey(p, p)]
+        if (live && !(e?.status === 'ok' && e.data?.tableId === link.t)) setLost({ status: 'unread' })
+      })
+    } }
     void (async () => {
       if (amadeus.findDatabaseByTableId) {
         const found = await amadeus.findDatabaseByTableId(link.t, hint).catch(() => null)
@@ -95,7 +102,12 @@ export function useLinkedTable(link: WidgetTableLink | null, ask?: () => Promise
 /** The view a link names; undefined = the table's rows as they are. A view that was deleted reads the same way, and the card says so. */
 export const linkedView = (db: DbFile, link: WidgetTableLink): DbView | undefined => (link.view ? viewsOf(db).find((v) => v.id === link.view) : undefined)
 
-export interface LinkedRows extends LinkedRecords { /** The view sorts: the first rows are the ones to show. */ sorted: boolean }
+export interface LinkedRows extends LinkedRecords {
+  /** The view sorts: the first rows are the ones to show. */
+  sorted: boolean
+  /** Values in the date columns: only these are written as dates on the card. */
+  dates: ReadonlySet<string>
+}
 
 /** The rows of the linked view as the card's records. null while the table (or one it links to) is still being read. */
 export function useLinkedRows(link: WidgetTableLink | null, db: DbFile | null, used: readonly string[]): LinkedRows | null {
@@ -134,7 +146,8 @@ export function linkedRowsOf(link: WidgetTableLink, db: DbFile, used: readonly s
   }
   const show = (c: DbColumn, v: CellValue | undefined): CellValue => {
     if (c.type === 'rowlink') return titles(c, v)
-    if (c.type === 'lookup' && c.refDb && !tableAt(c.refDb)) return MISSING_FIELD
+    const from = c.type === 'lookup' ? c.refDb ?? db.columns.find((x) => x.id === c.lookupRel)?.refDb : undefined
+    if (from && !tableAt(from)) return MISSING_FIELD
     return isErrorValue(v) ? MISSING_FIELD : v ?? null
   }
   const view = linkedView(db, link)
@@ -149,5 +162,7 @@ export function linkedRowsOf(link: WidgetTableLink, db: DbFile, used: readonly s
     if (base === 'checkbox') return v === true ? 1 : 0
     return Array.isArray(v) ? v.join(', ') : String(v ?? '')
   })
-  return { ...linkedRecords(db, rows, link, used, show, (c) => kindOf(c.id) ?? ('text' as ColumnType)), sorted: sorts.length > 0 }
+  const days = db.columns.filter((c) => kindOf(c.id) === 'date')
+  const dates = new Set(rows.flatMap((r) => days.map((c) => r.cells[c.id]).filter((v): v is string => typeof v === 'string')))
+  return { ...linkedRecords(db, rows, link, used, show, (c) => kindOf(c.id) ?? ('text' as ColumnType)), sorted: sorts.length > 0, dates }
 }

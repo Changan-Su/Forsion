@@ -4,11 +4,11 @@
  * or a column cannot be used, nothing is recorded anywhere and the result says why.
  */
 import { randomUUID } from 'node:crypto';
-import { columnFor, matchFields, viewDefaults, type WidgetTableLink } from '../../contracts/widgetLink.js';
+import { columnFor, matchFields, parseWidgetLink, viewDefaults, type WidgetTableLink } from '../../contracts/widgetLink.js';
 import type { CellValue, DbFile } from '../../contracts/db/types.js';
 import type { ToolContext } from '../toolTypes.js';
 import { createTableFile, readLinked, TableGoneError, tablePath, tableSource } from '../../services/tableStore.js';
-import { computedRows, isComputedCol, kindOf, savedViews, shownCell, TableInputError } from '../../services/tableQuery.js';
+import { computedRows, inViewOrder, isComputedCol, kindOf, savedViews, shownCell, TableInputError } from '../../services/tableQuery.js';
 import { applyFilters } from '../../contracts/db/viewQuery.js';
 import type { DbViewFilter } from '../../contracts/db/types.js';
 import { FieldsError, findLinkedTable, linkWidget, widgetFields, type LinkedTable } from '../../services/widgetTables.js';
@@ -29,6 +29,7 @@ const why = (t: Exclude<LinkedTable, { status: 'ok' }>, link: WidgetTableLink): 
 const NOT = 'Error: Not recorded: ';
 const TELL = 'Nothing was saved anywhere, also not in the card. Tell the user it was not recorded and why.';
 
+const CHANGED = `${NOT}where this widget records was changed after the user was asked. Call this tool again; the user will see the current rows.\n${TELL}`;
 const viewOf = (db: DbFile, link: WidgetTableLink) => (link.view ? savedViews(db).find((v) => v.id === link.view) : undefined);
 
 /** set_record / delete_record → what happens to the table. */
@@ -48,8 +49,8 @@ function actionFor(args: Args, db: DbFile, link: WidgetTableLink): TableAction {
     set[col.id] = v;
   }
   if (args.record_id !== undefined) return { action: 'edit', edits: [{ ids: [String(args.record_id)], set }], newOptions: args.allow_new_options === true };
-  const given = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== null && v !== '')) as Record<string, CellValue>;
-  return { action: 'add', rows: [{ ...viewDefaults(db, viewOf(db, link) as { filters?: DbViewFilter[] } | undefined, given, kindOf), ...set }], newOptions: args.allow_new_options === true };
+  const given = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== null && v !== '' && !(Array.isArray(v) && !v.length))) as Record<string, CellValue>;
+  return { action: 'add', rows: [{ ...set, ...viewDefaults(db, viewOf(db, link) as { filters?: DbViewFilter[] } | undefined, given, kindOf) }], newOptions: args.allow_new_options === true };
 }
 
 /** Linked, and this call would write: the gate. null = nothing to do with a table; the tool itself refuses what it cannot do. */
@@ -60,21 +61,12 @@ export async function widgetTableGate(args: Args, ctx: { sessionId: string; runI
   if (!ctx.widgetPlace) return null;
   try { link = readWidgetData(readWidget(ctx.widgetPlace, String(args.id ?? '').trim())).link; } catch { return null; }
   if (!link) return null;
-  const call = { ...args, fields: unwrap(args.fields) };
   const found = await findLinkedTable(tableSource(selectedVault()), link);
   if (found.status !== 'ok') return { error: `${NOT}${why(found, link)}\n${TELL}` };
   try {
-    const action = actionFor(call, found.db, link);
-    asked.delete(callKey(args)); asked.set(callKey(args), targetKey(link, action));
-    if (asked.size > 200) asked.delete(asked.keys().next().value!);
-    return await gateAction(action, async () => found, ctx);
+    return await gateAction(actionFor({ ...args, fields: unwrap(args.fields) }, found.db, link), async () => found, ctx, link.t);
   } catch (e) { return { error: notRecorded(e) }; }
 }
-/** What each call would have done when the user was asked. The link and the mapping live in a file that another window can
- *  change while the question is open: a yes to one table must not reach another. */
-const asked = new Map<string, string>();
-const callKey = (args: Args): string => JSON.stringify([args.action, String(args.id ?? '').trim(), args.record_id ?? null, unwrap(args.fields) ?? null, args.allow_new_options === true]);
-const targetKey = (link: WidgetTableLink, action: TableAction): string => JSON.stringify([link.t, action]);
 function unwrap(v: unknown): unknown {
   if (typeof v !== 'string') return v;
   try { return JSON.parse(v); } catch { return v; }
@@ -87,16 +79,19 @@ const notRecorded = (e: unknown): string => {
 /** null = not linked: the caller records in the card as before. */
 export async function writeLinked(w: WidgetInfo, args: Args, ctx: ToolContext): Promise<string | null> {
   const { link } = readWidgetData(w);
-  if (!link) return null;
+  // The user said yes to a row of a table; it must not end up in the card instead.
+  if (!link) return ctx.approvedChange ? CHANGED : null;
   if (w.manifest.deletedAt) throw new WidgetError(`widget "${w.manifest.name}" is deleted; restore it first`);
   const found = await findLinkedTable(tableSource(selectedVault(ctx)), link);
   if (found.status !== 'ok') return `${NOT}${why(found, link)}\n${TELL}`;
   try {
     const action = actionFor({ ...args, fields: unwrap(args.fields) }, found.db, link);
-    if (ctx.userConfirmedCall && asked.get(callKey(args)) !== targetKey(link, action)) {
-      return `${NOT}the table this widget records into, or the column a field goes into, changed after the user was asked. Call this tool again; the user will see the current rows.\n${TELL}`;
-    }
-    const text = await writeRows(found.src, found.rel, action, ctx, link.t);
+    if (ctx.userConfirmedCall && !ctx.approvedChange) return CHANGED; // linked after the user was asked
+    const same = JSON.stringify([link.t, link.view, link.fields]);
+    const text = await writeRows(found.src, found.rel, action, ctx, { tableId: link.t, check: () => {
+      const now = readWidgetData(w).link;
+      if (JSON.stringify([now?.t, now?.view, now?.fields]) !== same) throw new TableInputError('The table this widget records into, or the column a field goes into, changed meanwhile. Call this tool again.');
+    } });
     return text.startsWith('Error') ? `${text.replace(/^Error: /, NOT)}\n${TELL}` : text.startsWith('Table change') ? `Recorded in the table this widget is linked to.\n${text}` : text;
   } catch (e) { return notRecorded(e); }
 }
@@ -113,14 +108,15 @@ export async function readLinkedRecords(w: WidgetInfo, ctx: ToolContext, most: n
   const { rows, unknown } = computedRows(db, links);
   const view = viewOf(db, link) as { filters?: DbViewFilter[]; filterMode?: string } | undefined;
   const kinds = (id: string) => { const c = db.columns.find((x) => x.id === id); return c ? kindOf(c) : null; };
-  const hit = applyFilters(rows, view?.filters, kinds, view?.filterMode);
+  // The same rows in the same order as on the card: the first ones of a sorted view, else the newest.
+  const { rows: hit, sorted } = inViewOrder(db, viewOf(db, link), applyFilters(rows, view?.filters, kinds, view?.filterMode), links);
   const cols = db.columns.filter((c) => !unknown.has(c.id));
   const lost = link.view && !view ? ' The view it showed was deleted, so these are all rows of the table.' : '';
-  return `This widget records into a table (records are its rows; set_record adds one there). ${hit.length} rows, in table order${hit.length > most ? `, last ${most}` : ''}.${lost}${extra}\n${fence({
+  return `This widget records into a table (records are its rows; set_record adds one there). ${hit.length} rows, in ${sorted ? 'the order of the view' : 'table order'}${hit.length > most ? `, ${sorted ? 'first' : 'last'} ${most}` : ''}.${lost}${extra}\n${fence({
     table: link.name, path: found.rel, ...(link.viewName ? { view: link.viewName } : {}),
     fields: link.fields.map((x) => ({ field: x.f, column: db.columns.find((c) => c.id === x.c)?.name ?? null })),
     columns: cols.map((c) => ({ name: c.name, type: c.type, ...(c.options?.length ? { options: c.options.slice(0, 40) } : {}), ...(isComputedCol(c) ? { readOnly: true } : {}) })),
-    rows: hit.slice(-most).map((r) => ({ id: r.id, cells: Object.fromEntries(cols.map((c) => [c.name, shownCell(c, r.cells[c.id], links)] as const).filter(([, v]) => v !== null && v !== '')) })),
+    rows: (sorted ? hit.slice(0, most) : hit.slice(-most)).map((r) => ({ id: r.id, cells: Object.fromEntries(cols.map((c) => [c.name, shownCell(c, r.cells[c.id], links)] as const).filter(([, v]) => v !== null && v !== '')) })),
   })}`;
 }
 
@@ -139,9 +135,10 @@ export async function linkTable(w: WidgetInfo, args: Args, ctx: ToolContext): Pr
       if (w.manifest.entry !== 'widget.json') throw new WidgetError('only a native widget (made with intelligent_ui) can record into a table; an HTML widget cannot');
       const db = newTable(unwrap(args.new_table));
       // Checked before the file exists: a refusal must not leave an empty table behind.
-      const miss = matchFields(db, widgetFields(w), (fields ?? {}) as Record<string, string>).unmatched;
-      if (miss.length) return unmatched(new FieldsError(miss, db.columns), { newTable: db.name });
+      const match = matchFields(db, widgetFields(w), (fields ?? {}) as Record<string, string>);
+      if (match.unmatched.length) return unmatched(new FieldsError(match.unmatched, db.columns), { newTable: db.name });
       rel = tablePath(`${db.name}.db`);
+      if (!parseWidgetLink({ v: 1, t: db.tableId, db: rel, name: db.name, fields: match.fields, at: '' })) throw new TableInputError('A field name is too long (80 characters at most).');
       if (await isDefaultCalendarCopy(src, rel)) throw new TableInputError('That name belongs to the default calendar; choose another.');
       await createTableFile(src, rel, db, ctx.runId);
     } else rel = await resolveTable(src, args.table);
@@ -154,8 +151,9 @@ export async function linkTable(w: WidgetInfo, args: Args, ctx: ToolContext): Pr
         fence({ table: r.link.name, path: rel, ...(r.link.viewName ? { view: r.link.viewName } : {}), fields: got }),
       ].filter(Boolean).join('\n');
     } catch (e) {
-      if (!(e instanceof FieldsError)) throw e;
-      return unmatched(e, { path: rel });
+      if (e instanceof FieldsError) return unmatched(e, { path: rel });
+      if (made) return `${failText(e)}\nThe new table was created but the widget is not linked to it. To try again, link the table at this path instead of making another one.\n${fence({ path: rel })}`;
+      throw e;
     }
   } catch (e) {
     if (e instanceof WidgetError) throw e;

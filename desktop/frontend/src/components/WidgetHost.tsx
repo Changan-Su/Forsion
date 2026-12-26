@@ -19,7 +19,7 @@ import { panelToast } from './PanelNotice'
 import { registerMessages, useI18n } from '../i18n'
 import { agentName } from '../agentName'
 import { useApp } from '../stores/appStore'
-import { useKnownWidgetRevision, isSettledWidget, projectOf, rememberWidgetProject, restoreWidget, savedChatWidget, savedWidgetOf, useWidget, type SavedWidget, type WidgetOriginal, type WidgetRecordRow, type WidgetState } from '../services/widgetClient'
+import { useKnownWidgetRevision, isSettledWidget, projectOf, rememberWidgetProject, restoreWidget, savedChatWidget, savedWidgetOf, useWidget, viewKey, type SavedWidget, type WidgetOriginal, type WidgetRecordRow, type WidgetState } from '../services/widgetClient'
 import { placeOnBoard, placeOnDashboard, removeFromBoard, setRailScope, useBoardWidgets } from '../services/widgetPlaces'
 import { isOnHome, placeOnHome, readHomeLayout, removeFromHome, saveHomeLayout, useHomeLayout } from '../views/homeWidgets'
 import { useHomePlace } from '../views/homeDestination'
@@ -102,7 +102,8 @@ function docOf(w: WidgetOriginal): UIDocument | null {
 // ── 连着多维表的小组件 ──
 // 界面和读表都在 WidgetTable(只有连着表时才加载)。它是卡旁边的一个兄弟节点,把「连着…」、提示条、「记一笔」送进卡里留好的位置:
 // 卡本身的树不换,生成中改过的值和焦点都在。
-const SLOT_NONE: WidgetTableView = { records: [], table: { state: 'wait' } }
+const SLOT_NONE: Omit<WidgetTableView, 'of'> = { records: [], table: { state: 'wait' } }
+const UNREAD = { state: 'hide' as const }
 function useWidgetTable({ id, title, link, widget, doc, inChat }: { id?: string; title: string; link: WidgetTableLink | null | undefined; widget?: WidgetOriginal; doc: UIDocument | null | undefined; inChat: boolean }) {
   const { t } = useI18n()
   const [Table, setTable] = useState<React.ComponentType<WidgetTableProps> | null>(null)
@@ -122,9 +123,9 @@ function useWidgetTable({ id, title, link, widget, doc, inChat }: { id?: string;
   const used = useMemo(() => (doc && on ? documentRecordFields(doc) : []), [doc, on])
   const onView = useCallback((v: WidgetTableView) => setView(v), [])
   if (!on) return null
-  const now = view ?? SLOT_NONE
+  const now = view?.of === viewKey(id, link) ? view : SLOT_NONE // rows of another table never stand under this one's name
   return {
-    records: now.records, table: broken ? { state: 'hide' as const } : now.table,
+    records: now.records, table: broken ? UNREAD : now.table,
     chip: <span ref={setChip} className="wtable-slot" />,
     bars: <div ref={setBars} className="wtable-bars">{broken && t('widget.tableBroken', { name: link.name })}</div>,
     foot: <div ref={setFoot} className="wtable-foot" />,
@@ -136,7 +137,8 @@ function useWidgetTable({ id, title, link, widget, doc, inChat }: { id?: string;
 function linkInMessage(event: ToolEvent, messageEvents: readonly ToolEvent[] | undefined): { id: string; link: WidgetTableLink } | null {
   const id = savedWidgetOf(event.result)?.id
   if (!id) return null
-  return [event, ...(messageEvents ?? [])].map((e) => parseWidgetCardLink(e.widgetLink)).filter((x) => x?.id === id).at(-1) ?? null
+  const last = [event, ...(messageEvents ?? [])].map((e) => parseWidgetCardLink(e.widgetLink)).filter((x) => x?.id === id).at(-1)
+  return last?.link ? { id, link: last.link } : null
 }
 
 // ── 对话卡头第二行 ──
@@ -285,18 +287,20 @@ export function usePlaces(id: string | null, { disabled, before }: { disabled?: 
 function useActsFit(root: React.RefObject<HTMLSpanElement | null>, labels: string): boolean {
   const [seen, setSeen] = useState({ labels, fits: true })
   const inline = seen.labels !== labels || seen.fits // new labels: drawn once to be measured, before anything is painted
-  const wide = useRef(0)
+  const wide = useRef({ width: 0, font: '' })
   useLayoutEffect(() => {
     const el = root.current, head = el?.parentElement
     if (!el || !head) return
-    const width = (n: Element): number => n.getBoundingClientRect().width
+    // Layout widths, so a card that is just being scaled into place measures the same; margins count (the chip has negative ones).
+    const width = (n: Element): number => { const s = getComputedStyle(n); return (n instanceof HTMLElement ? n.offsetWidth : n.getBoundingClientRect().width) + (parseFloat(s.marginLeft) || 0) + (parseFloat(s.marginRight) || 0) }
     const read = (): void => {
       if (!head.clientWidth) return // not shown: nothing to measure
       const style = getComputedStyle(head), gap = parseFloat(style.columnGap) || 0
       const flat = (n: Element): Element[] => (getComputedStyle(n).display === 'contents' ? [...n.children].flatMap(flat) : [n])
       const buttons = [...el.children]
-      if (buttons.length > 1) wide.current = buttons.reduce((w, n) => w + width(n) + 4, -4)
-      const used = [...head.children].filter((n) => n !== el).flatMap(flat).reduce((w, n) => w + width(n) + gap, wide.current)
+      if (buttons.length > 1) wide.current = { width: buttons.reduce((w, n) => w + width(n) + 4, -4), font: style.fontSize }
+      else if (wide.current.font !== style.fontSize) { setSeen({ labels, fits: true }); return } // other font size: draw them once to measure again
+      const used = [...head.children].filter((n) => n !== el).flatMap(flat).reduce((w, n) => w + width(n) + gap, wide.current.width)
       const fits = used <= head.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) + 1
       setSeen((was) => (was.labels === labels && was.fits === fits ? was : { labels, fits }))
     }
@@ -388,6 +392,7 @@ export function ChatSketch({ item, event, sessionId, ...props }: ChatSketchProps
 }
 
 function ChatWidgetCall({ event, messageEvents, live, onAsk, onCompose, saved, sessionId, messageId, stateScope }: { event: ToolEvent; messageEvents?: readonly ToolEvent[]; live: boolean; onAsk?: (text: string) => void; onCompose?: (text: string) => void; saved: SavedWidget | null; sessionId?: string; messageId?: string; stateScope?: string }): React.JSX.Element {
+  const { t } = useI18n()
   const st = useChatOriginal(saved, sessionId)
   const sessionSlug = useSessionAgentSlug(saved ? sessionId : undefined)
   const latest = st.status === 'ok' ? st.widget : null
@@ -397,13 +402,14 @@ function ChatWidgetCall({ event, messageEvents, live, onAsk, onCompose, saved, s
   const table = useWidgetTable({ id: saved?.id ?? away?.id, title: doc?.title ?? saved?.name ?? '', link: current ? (current.deletedAt ? null : current.link) : away?.link, widget: current ?? undefined, doc, inChat: true })
   if (saved && latest && latest.rev > saved.rev) return <OlderWidget saved={saved} latest={latest} />
   const records = current ? rowsOf(current) : undefined
+  const unread = current?.records.status === 'error' // no total of a ledger that could not be read
   const IntelligentUi = readTanguIntelligentUi()?.IntelligentUi
   if (!IntelligentUi) return <></>
   // 存好后状态改存小组件自己的键(卡片区 / 仪表盘共用);生成中改过的那几项由 NativeDocument 交接过去。
   return (
     <div data-widget-id={saved?.id} data-widget-live={saved ? '' : undefined}>
-      <IntelligentUi messageEvents={messageEvents} event={event} live={live} onAsk={onAsk} onCompose={onCompose} actionScope={sessionId} records={table ? table.records : records} table={table?.table} foot={table?.foot} stateScope={stateScope} stateKey={saved ? widgetStateKey(saved.id) : undefined} sessionId={sessionId} messageId={saved ? undefined : messageId}
-        head={saved ? <><WidgetMeta saved={saved} deleted={!!latest?.deletedAt} sessionSlug={sessionSlug} table={table?.chip} />{table?.bars}</>
+      <IntelligentUi messageEvents={messageEvents} event={event} live={live} onAsk={onAsk} onCompose={onCompose} actionScope={sessionId} records={table ? table.records : records} table={table?.table ?? (unread ? UNREAD : undefined)} foot={table?.foot} stateScope={stateScope} stateKey={saved ? widgetStateKey(saved.id) : undefined} sessionId={sessionId} messageId={saved ? undefined : messageId}
+        head={saved ? <><WidgetMeta saved={saved} deleted={!!latest?.deletedAt} sessionSlug={sessionSlug} table={table?.chip} />{table?.bars}{unread && <div className="wgt-note">{t('widget.recordsUnreadable')}</div>}</>
           : table ? <><div className="wgt-meta">{table.chip}</div>{table.bars}</> : undefined} />
       {table?.feed}
     </div>
@@ -454,7 +460,7 @@ function AgentWidgetHost({ id, onRemove, titled }: { id: string; onRemove?: () =
   if (!doc || !NativeDocument) return <WidgetPlaceholder kind="unreadable" id={id} />
   return (
     <div className={`wgt-host${titled ? ' wgt-titled' : ''}`} data-widget-id={id}>
-      <NativeDocument key={`${id}:${w.rev}`} doc={doc} complete live={false} stateKey={widgetStateKey(id)} contentRevision={w.rev} records={table ? table.records : rowsOf(w)} table={table?.table} foot={table?.foot}
+      <NativeDocument key={`${id}:${w.rev}`} doc={doc} complete live={false} stateKey={widgetStateKey(id)} contentRevision={w.rev} records={table ? table.records : rowsOf(w)} table={table?.table ?? (w.records.status === 'error' ? UNREAD : undefined)} foot={table?.foot}
         head={table && <><div className="wgt-meta">{table.chip}</div>{table.bars}</>} />
       {table?.feed}
       {w.records.status === 'error' && <div className="wgt-note">{t('widget.recordsUnreadable')}</div>}

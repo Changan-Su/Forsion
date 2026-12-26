@@ -38,7 +38,7 @@ export function LostSource({ path, table, card }: { path: string; table?: string
         if (hit?.status !== 'none') return { status: 'unread' }
       }
       if (files.includes(path)) return { status: 'unread' } // another table is at this path now
-      const entry = (await amadeus.listTrash?.().catch(() => null))?.find((x) => !x.dir && x.original === path)
+      const entry = (await amadeus.listTrash?.().catch(() => null))?.find((x) => !x.dir && (table ? x.tableId === table : x.original === path))
       return entry ? { status: 'gone', trash: entry.name } : { status: 'unread' }
     })().then((f) => { if (live) setFound(f) })
     return () => { live = false }

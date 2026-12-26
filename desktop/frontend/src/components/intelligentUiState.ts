@@ -1,5 +1,5 @@
 import { snapUIValue, validUIDate, UI_FORM_VALUE_LIMIT, type UIFormField, type UIInputValue, type UIBlock, type UICondition, type UIDocument, type UIInput } from '../../../../tangu-agent/src/contracts/intelligentUi'
-import { truthy, uiValueIssue, type DocumentEnv, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
+import { MISSING_FIELD, truthy, uiValueIssue, type DocumentEnv, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 export { uiStateKey } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
 
 /**
@@ -525,7 +525,7 @@ export function stateVars(doc: UIDocument, state: UIUserState): Map<string, UIVa
 /** An expression condition that fails hides its block, like one that is false. */
 export function visible(when: UICondition | undefined, values: Record<string, UIInputValue>, env?: DocumentEnv): boolean {
   if (!when) return true
-  if ('expr' in when) { const c = env?.cell(when.expr); return !!c?.ok && truthy(c.value) }
+  if ('expr' in when) { const c = env?.cell(when.expr); return !!c?.ok && c.value !== MISSING_FIELD && truthy(c.value) }
   return own(values, when.input) === when.equals
 }
 export type ShoppingRow = { key: string; itemId?: string; label: string; amount?: number; unit?: string; checked: boolean; shortfall?: number }

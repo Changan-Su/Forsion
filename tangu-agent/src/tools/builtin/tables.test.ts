@@ -491,6 +491,19 @@ describe('when to ask', () => {
   };
   beforeEach(() => { configureTangu({ profile } as any); });
 
+  it('arguments edited on the card into something that is always asked get a card of their own', async () => {
+    const card = async () => {
+      await vi.waitFor(() => expect(published.some((e) => e.type === 'approval_request')).toBe(true));
+      const { payload } = published.find((e) => e.type === 'approval_request')!; published.length = 0;
+      return payload;
+    };
+    const p = gate('amadeus_add_rows', rows(1), { approvalMode: 'readonly' });
+    resolveApproval((await card()).approvalId, { action: 'approve', argsOverride: { table: T, ...rows(21) } });
+    const second = await card(); // not taken for answered: the first card showed one row
+    expect(second.table).toMatchObject({ counts: { added: 21 } });
+    resolveApproval(second.approvalId, { action: 'approve' });
+    expect(await p).toMatchObject({ action: 'approve', approvedChange: { table: expect.any(String) }, argsOverride: { rows: { length: 21 } } });
+  });
   it('up to 20 rows follows the approval mode', async () => {
     expect((await gate('amadeus_add_rows', rows(20))).action).toBe('approve');
     expect(published).toHaveLength(0);

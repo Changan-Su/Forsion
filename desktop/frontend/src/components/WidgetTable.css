@@ -8,15 +8,15 @@
 .wtable-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .wtable-bars:not(:empty) { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 12px; }
-.wtable-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 40px; box-sizing: border-box; padding: 6px 8px 6px 12px; border-radius: var(--radius-sm, 8px); background: var(--overlay-light, rgba(0, 0, 0, .04)); color: var(--text); font-size: var(--ui-font-body, 13px); }
+.wtable-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 40px; box-sizing: border-box; padding: 6px 8px 6px 12px; border-radius: var(--radius-sm, 8px); background: var(--overlay-light); color: var(--text); font-size: var(--ui-font-body, 13px); }
 .wtable-bar > span:first-child { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
 .wtable-acts { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
 .intelligent-ui .wtable-act { min-height: 28px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--radius-sm, 8px); background: var(--bg-card); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); cursor: pointer; }
-.intelligent-ui .wtable-act:hover { background: var(--overlay-medium, rgba(0, 0, 0, .07)); }
+.intelligent-ui .wtable-act:hover { background: var(--overlay-medium); }
 
 .wtable-foot:not(:empty) { margin-top: 12px; }
 .intelligent-ui .wtable-add { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; height: 32px; padding: 0 12px 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm, 8px); background: transparent; color: var(--text); font: inherit; font-size: var(--ui-font-body, 13px); cursor: pointer; }
-.intelligent-ui .wtable-add:hover { background: var(--overlay-light, rgba(0, 0, 0, .04)); }
+.intelligent-ui .wtable-add:hover { background: var(--overlay-light); }
 .wtable-add:disabled { opacity: .5; cursor: default; }
 :is(.wtable-act, .wtable-add, .wtable-chip, .wtable-map select):focus-visible { outline: 2px solid var(--accent-line); outline-offset: -1px; }
 
@@ -32,7 +32,7 @@
 .wtable-pair > svg { color: var(--text-muted); }
 .wtable-f { min-width: 0; overflow-wrap: anywhere; }
 .wtable-map select { width: 100%; min-width: 0; height: 28px; margin-left: -6px; padding: 0 4px; border: 0; border-radius: var(--radius-xs, 4px); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
-.wtable-map select:hover { background: var(--overlay-light, rgba(0, 0, 0, .04)); }
+.wtable-map select:hover { background: var(--overlay-light); }
 .wtable-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .wtable-moved { margin: 0; }
 .wtable-pop .wtable-moved { padding: 0; border: 0; background: none; box-shadow: none; }

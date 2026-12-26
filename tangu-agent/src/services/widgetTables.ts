@@ -4,14 +4,16 @@
  * writer of the table tools; the move below is started by the user on the card and uses the same journal and undo.
  *
  * Moving is safe to break off and repeat: a record's row id in the table is computed from the widget, the record and the table,
- * so a row that is already there is recognised. A record is marked as moved only after the table was read again and has the row.
- * Undo takes the marks off first. The originals are kept for good: the row is in another file that syncs on its own, so nothing
- * here could prove that it still exists when an original is removed.
+ * so a row that is already there is recognised. A record is marked as moved only after the table was read again and its row holds
+ * what the record holds; one whose row says something else stays in the card.
+ * Undo takes the marks off first. The originals are kept as long as the widget is: the row is in another file that syncs on its
+ * own, so nothing here could prove that it still exists when an original is removed. They go when the widget is deleted and its
+ * 30 days are over, like every record of a widget (widgetStore.purgeExpiredWidgets).
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { CellValue, DbColumn, DbFile } from '../contracts/db/types.js';
+import type { CellValue, DbColumn, DbFile, DbRow } from '../contracts/db/types.js';
 import { documentRecordFields } from '../contracts/intelligentUiExpr.js';
 import { readUIDocument } from '../contracts/intelligentUi.js';
 import { columnFor, matchFields, parseWidgetLink, type MovedMark, type WidgetTableLink } from '../contracts/widgetLink.js';
@@ -21,7 +23,7 @@ import type { OnlineVaultRef } from '../core/amadeusVault.js';
 import { applyTableAction, changeLanded, describeOps, emptyOps, touchedRows, type TableOps } from './tableChanges.js';
 import { allJournals, changeTable, changesStatus, dropJournal, isTable, listDbFiles, newChangeId, oneAtATime, readLinked, readTable, saveJournal, storedSource, TableGoneError, UnconfirmedWriteError, undoChanges, type TableSource, type UndoReply } from './tableStore.js';
 import { savedViews, TableInputError } from './tableQuery.js';
-import { changeWidgetData, readWidgetContent, readWidgetData, WidgetError, type WidgetInfo, type WidgetRecord } from './widgetStore.js';
+import { changeWidgetData, readWidgetContent, readWidgetData, roomForMarks, WidgetError, type WidgetInfo, type WidgetRecord } from './widgetStore.js';
 
 export type LinkedTable =
   | { status: 'ok'; src: TableSource; rel: string; db: DbFile }
@@ -117,8 +119,8 @@ export async function linkWidget(w: WidgetInfo, src: TableSource, rel: string, o
   for (const [f, c] of Object.entries(opts.fields ?? {})) if (!columnFor(db, c)) throw new TableInputError('There is no such column.', { field: f, asked: c, columns: db.columns.map((x) => ({ id: x.id, name: x.name, type: x.type })) });
   // Column ids mean something only inside the same table.
   const before = data.link && data.link.t !== db.tableId ? data.link.fields.map((x) => ({ ...x, c: '' })) : data.link?.fields;
-  const { fields, unmatched } = matchFields(db, widgetFields(w), opts.fields, before);
-  if (unmatched.length && opts.strict) throw new FieldsError(unmatched, db.columns);
+  const { fields, unmatched, gone } = matchFields(db, widgetFields(w), opts.fields, before);
+  if (unmatched.length + gone.length && opts.strict) throw new FieldsError([...unmatched, ...gone], db.columns);
   let t = db.tableId;
   if (!t) {
     const id = randomUUID();
@@ -154,8 +156,6 @@ export const keepRecords = (w: WidgetInfo, expect: LinkExpect = {}): Promise<voi
 export const moveJournalKey = (widgetId: string): string => `widget-${widgetId}`;
 const rowIdFor = (widgetId: string, recordId: string, tableId: string): string => `w${createHash('sha256').update(`${widgetId}\n${recordId}\n${tableId}`).digest('hex').slice(0, 15)}`;
 const empty = (v: CellValue | undefined): boolean => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
-/** Nothing a table would store: it keeps an unticked box as no value. */
-const blank = (v: CellValue | undefined): boolean => v === false || empty(v);
 
 export interface MovePlan {
   /** Records still in the card. */
@@ -165,12 +165,16 @@ export interface MovePlan {
   empty: string[];
   /** Records that cannot go: a value does not fit its column. Named with the field and one example. */
   unfit: { n: number; field: string; column: string } | null;
+  /** Records whose row is already in the table (an earlier try) but holds something else now: neither is written over. */
+  differ: number;
+  /** Records with nothing in the fields that have a column. */
+  bare: number;
   columns: Array<{ id: string; name: string; type: string }>;
 }
 export type FieldChoice = Record<string, string | null>;
 
 function choose(db: DbFile, link: WidgetTableLink, rows: WidgetRecord[], choice: FieldChoice): Array<{ f: string; c: DbColumn | null }> {
-  const fields = [...new Set(rows.flatMap((r) => Object.keys(r.cells).filter((k) => !blank(r.cells[k]))))];
+  const fields = [...new Set(rows.flatMap((r) => Object.keys(r.cells).filter((k) => !empty(r.cells[k]))))];
   const auto = matchFields(db, fields, {}, link.fields).fields;
   return fields.map((f) => {
     if (Object.hasOwn(choice, f)) return { f, c: choice[f] === null ? null : columnFor(db, choice[f]!) };
@@ -178,15 +182,24 @@ function choose(db: DbFile, link: WidgetTableLink, rows: WidgetRecord[], choice:
     return { f, c: db.columns.find((x) => x.id === c) ?? null };
   });
 }
-interface Copied { ops: TableOps; ids: string[]; sent: WidgetRecord[]; unfit: Array<{ r: WidgetRecord; field: string; column: string }> }
+/** Whether the row says what these cells would say once written: the writer turns text into numbers, options and so on. */
+function holds(db: DbFile, row: DbRow, cells: Record<string, CellValue | undefined>, links: Awaited<ReturnType<typeof readLinked>>, rel: string): boolean {
+  try {
+    const [want] = applyTableAction({ ...db, columns: structuredClone(db.columns), rows: [] }, { action: 'add', rows: [cells], ids: [row.id], newOptions: true }, links, rel).ops.added;
+    const key = (v: CellValue | undefined): string => JSON.stringify(v === false ? null : v ?? null);
+    return !!want && Object.keys(cells).every((c) => key(want.cells[c]) === key(row.cells[c]));
+  } catch (e) { if (e instanceof TableInputError) return false; throw e; }
+}
+interface Copied { ops: TableOps; ids: string[]; sent: WidgetRecord[]; unfit: Array<{ r: WidgetRecord; field: string; column: string }>; differ: WidgetRecord[]; bare: number }
 /** Add the records to `db` in place, one by one: a record that does not fit is left out whole. */
 function copyRecords(db: DbFile, rows: WidgetRecord[], map: ReturnType<typeof choose>, links: Awaited<ReturnType<typeof readLinked>>, rel: string, id: (r: WidgetRecord) => string): Copied {
-  const out: Copied = { ops: emptyOps(), ids: [], sent: [], unfit: [] };
-  const seen = new Set(db.rows.map((r) => r.id));
+  const out: Copied = { ops: emptyOps(), ids: [], sent: [], unfit: [], differ: [], bare: 0 };
+  const seen = new Map(db.rows.map((r) => [r.id, r]));
   for (const r of rows) {
-    const cells = Object.fromEntries(map.filter((m) => m.c && !blank(r.cells[m.f])).map((m) => [m.c!.id, r.cells[m.f]]));
-    if (!Object.keys(cells).length) continue; // nothing to move: it stays in the card
-    if (seen.has(id(r))) { out.ids.push(id(r)); out.sent.push(r); continue; } // from an earlier try: never written over
+    const cells = Object.fromEntries(map.filter((m) => m.c && !empty(r.cells[m.f])).map((m) => [m.c!.id, r.cells[m.f]]));
+    if (!Object.keys(cells).length) { out.bare++; continue; } // nothing to move: it stays in the card
+    const there = seen.get(id(r)); // from an earlier try: never written over
+    if (there) { if (holds(db, there, cells, links, rel)) { out.ids.push(id(r)); out.sent.push(r); } else out.differ.push(r); continue; }
     const options = db.columns.map((c) => c.options);
     try {
       const { ops } = applyTableAction(db, { action: 'add', rows: [cells], ids: [id(r)], newOptions: true }, links, rel);
@@ -225,12 +238,13 @@ export async function planMove(w: WidgetInfo, source: TableSource | null, choice
   const { src, rel, db } = await needTable(source, link);
   const map = choose(db, link, rows, choice);
   const used = new Set(map.map((m) => m.c?.id));
-  const { unfit } = copyRecords(structuredClone(db), rows, map, await readLinked(src, db), rel, (r) => rowIdFor(w.manifest.id, r.id, link.t));
+  const { unfit, differ, bare } = copyRecords(structuredClone(db), rows, map, await readLinked(src, db), rel, (r) => rowIdFor(w.manifest.id, r.id, link.t));
   const writable = db.columns.filter((c) => !['formula', 'lookup', 'autonumber', 'created', 'updated', 'page'].includes(c.type));
   return {
     records: rows.length, fields: map.map((m) => ({ f: m.f, c: m.c?.id ?? null })),
     empty: writable.filter((c) => !used.has(c.id)).map((c) => c.name),
     unfit: unfit.length ? { n: unfit.length, field: unfit[0]!.field, column: unfit[0]!.column } : null,
+    differ: differ.length, bare,
     columns: writable.map((c) => ({ id: c.id, name: c.name, type: c.type })),
   };
 }
@@ -245,6 +259,7 @@ export function moveRecords(w: WidgetInfo, source: TableSource | null, choice: F
     const map = choose(first, link, rows, choice);
     const twice = map.filter((m) => m.c && map.some((x) => x !== m && x.c?.id === m.c!.id)).map((m) => m.c!.name);
     if (twice.length) throw new TableInputError('Two fields go into the same column.', { column: twice[0] });
+    if (!roomForMarks(w, rows.length)) throw new WidgetError('the file with the records of this widget is full, so nothing was moved');
     const links = await readLinked(src, first);
     const changeId = newChangeId();
     let copied: Copied | undefined, change: TableChange | null = null, journaled = false;
@@ -272,12 +287,15 @@ export function moveRecords(w: WidgetInfo, source: TableSource | null, choice: F
     // The table as it is now, not as we think we wrote it.
     const there = (await readTable(src, rel)).db;
     const now = new Set(there.tableId === link.t ? there.rows.map((r) => r.id) : []);
+    if (!done.sent.length) return { moved: 0, left: rows.length, changes: [] };
     if (!done.ids.every((x) => now.has(x))) throw new Error('The table does not have all of the rows yet, so the records also stay in the card. Moving again adds only what is missing.');
     const sent = new Map(done.sent.map((r) => [r.id, JSON.stringify(r.cells)]));
     // An earlier try may have been cut off after its rows were in the table: undo has to cover those too.
     const mine = new Set(done.ids);
     const journals = (await allJournals(session)).filter((j) => !j.undone && j.change && j.tableId === link.t && j.ops.added.some((x) => mine.has(x.id))).sort((a, b) => a.at - b.at);
     const ids = journals.map((j) => j.id);
+    // Without its note this move could not be taken back. The rows are there, so trying again only has to find it.
+    if (journaled && !ids.includes(changeId)) throw new Error('The note for undoing this move cannot be read back right now, so the records also stay in the card. Moving again adds nothing twice.');
     const at = new Date().toISOString();
     let moved = 0;
     await changeWidgetData(w, (cur) => {
@@ -316,6 +334,7 @@ export function undoMove(w: WidgetInfo, library?: (ref: OnlineVaultRef) => Promi
     const journals = (await allJournals(session)).filter((j) => ids.includes(j.id));
     if (journals.length !== ids.length) return { ok: false, reason: 'not_found' }; // one could not be read just now
     const rows = new Set(journals.flatMap((j) => j.ops.added.map((x) => x.id)));
+    const before = link.move!.at;
     const cleared = new Map<string, MovedMark>(), kept = new Set<string>();
     // Marks first. Stopped right here, a record is in both places and moving again recognises it; the other way round the
     // table would lose the rows while the originals still count as moved.
@@ -323,13 +342,17 @@ export function undoMove(w: WidgetInfo, library?: (ref: OnlineVaultRef) => Promi
       cleared.clear(); kept.clear();
       for (const r of records) {
         const row = rowIdFor(w.manifest.id, r.id, link.t);
+        if (r.moved && r.moved.at !== before) continue; // went over in another move, which stays
         kept.add(row);
         if (r.moved && rows.has(row)) { cleared.set(r.id, r.moved); delete r.moved; }
       }
       return { link: cur && { ...cur, keep: true } };
     });
     // A row whose record the user has deleted from the card is the only copy: it stays in the table.
-    const done = await undoChanges(session, ids, library, (row) => kept.has(row));
+    const done = await undoChanges(session, ids, library, {
+      mayRemove: (row) => kept.has(row),
+      find: async (src, t, last) => { const now = await findLinkedTable(src, { ...link, t, db: last }); return now.status === 'ok' ? { rel: now.rel } : now.status === 'gone' ? 'gone' : 'unread'; },
+    });
     if (!done.ok) await changeWidgetData(w, ({ link: cur, rows: records }) => { for (const r of records) { const m = cleared.get(r.id); if (m && !r.moved) r.moved = m; } return { link: cur }; });
     return done;
   });
