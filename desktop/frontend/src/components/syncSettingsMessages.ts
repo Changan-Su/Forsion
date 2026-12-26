@@ -324,7 +324,7 @@ registerMessages({
   'ssync.quit.cancel': { zh: '取消退出', en: 'Don’t quit' },
   'ssync.quit.nowHint': { zh: '没同步的改动留着，下次打开接着同步', en: 'Unsynced changes stay and sync next time' },
   // 网页 / 手机:原位置库根
-  'ssync.share.v2Later': { zh: '这个库改用智库同步以后，从这台电脑共享和发布还没接上，下一版补上。', en: 'Sharing and publishing from this computer aren’t connected to vault sync yet. They’re coming in the next version.' },
+  'ssync.share.folder': { zh: '本机文件夹还不能整个发布：云端那个文件夹里可能有这台电脑没有同步的文件，会一起公开。可以打开笔记或多维表，一篇一篇发布。', en: 'You can’t publish a whole local folder yet. Its cloud copy may contain files that aren’t synced to this computer, and they would become public too. Open a note or database to publish it on its own.' },
   'ssync.setup.lead': { zh: '登录同一账号的电脑、网页和手机会看到同一份智库。以后在设置 › 同步里改范围、关开关。', en: 'Computers, the web and your phone signed in to this account see the same vault. Change what syncs, or turn it off, in Settings › Sync.' },
   'ssync.setup.notesHint': { zh: '整个库；附件超过上限的先留在这台', en: 'The whole vault. Attachments over the size limit stay on this computer' },
   'ssync.setup.foot': { zh: '先和云端比一下，你确认了才开始传', en: 'Compares with the cloud first. Nothing moves until you confirm' },

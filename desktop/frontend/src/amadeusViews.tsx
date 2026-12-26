@@ -95,6 +95,7 @@ import { PresenceDots } from './components/PresenceDots'
 import { NotesLinkCard, NotesLinkRow } from './components/NotesLink'
 import { ShareCard } from './components/ShareCard'
 import { ShareStatus } from './components/ShareStatus'
+import { useCanShare } from './stores/shareTarget'
 import { tipProps, tipT, fsTipLines, type TipLines } from './hoverTip'
 import { useEntrySync, ensureEntrySyncSubscribed, isSyncedEntry, cloudPathFor, localPathFor } from './stores/entrySyncStore'
 import { receivedShareOnlineTarget } from './amadeus/openReceivedShare'
@@ -959,6 +960,7 @@ export function AmadeusPagesView() {
   const vaultRoot = usePageStore((s) => s.vaultRoot)
   const vaultKind = usePageStore(vaultKindOf)
   const onlineVault = usePageStore((s) => s.onlineVault)
+  const canShare = useCanShare()
   const vaultLoading = usePageStore((s) => s.vaultLoading)
   const vaultRestoreError = usePageStore((s) => s.vaultRestoreError) // 设置文件读不了:空态提示换成那句话(仓库级,哪个面板都一样)
   // 智库同步第 2 步完整模式:右键入口改去设置 › 同步、旧的「云同步」分区不画(契约 §3.10);v2 状态变了菜单文案跟着变
@@ -1636,8 +1638,8 @@ export function AmadeusPagesView() {
     })
     if (!onlineVault && window.amadeusCollab) actions.push({
       id: 'publish', label: t('amxv.menu.publishFolder'), icon: <Share2 size={13} />, run: () => {
-        // 完整模式下本机库的旧注册前缀不可信:v2 的发布接上之前不发,说清楚
-        if (fullSync && vaultKind === 'local') { useApp.getState().toast(t('ssync.share.v2Later')); return }
+        // 云端那个文件夹里可能有这台电脑没有同步的文件,整个发布会一起公开;旧注册前缀在完整模式下也不可信
+        if (fullSync && vaultKind === 'local') { useApp.getState().toast(t('ssync.share.folder')); return }
         const cloudPath = cloudPathFor(entryVaults, vaultRoot, vaultKind, f)
         if (!cloudPath) { openCloudSyncDialog(f, 'folder'); return }
         void window.amadeusCollab!.createPublish('subtree', cloudPath)
@@ -1716,7 +1718,7 @@ export function AmadeusPagesView() {
     const here: SheetMenuItem[] = many ? [] : [
       ...(k === 'page' && !isNotebookPath(path) ? [{ id: 'new-child', label: t('amadeus.new.childNote'), icon: <SquarePen size={13} />, run: () => newChild(path) }] : []),
       ...(k === 'page' || k === 'db' ? [{ id: 'rename', label: t('amxv.menu.rename'), icon: <Pencil size={13} />, run: () => startRename(path) }] : []),
-      ...(k === 'db' && !onlineVault && window.amadeusCollab ? [{ id: 'share', label: t('amxv.shareOrPublish'), icon: <Share2 size={13} />, run: () => setShareFile({ path, x: at.x, y: at.y }) }] : []),
+      ...(k === 'db' && canShare ? [{ id: 'share', label: t('amxv.shareOrPublish'), icon: <Share2 size={13} />, run: () => setShareFile({ path, x: at.x, y: at.y }) }] : []),
     ]
     const objectMenu = buildObjectMenu({
       refs,
@@ -2732,6 +2734,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   // 云同步按钮(图钉右侧,仅桌面本地侧):点亮=本笔记已是显式同步条目;点击开启走关联勾选弹窗,再点关闭。
   const vaultKind = usePageStore(vaultKindOf)
   const onlineVault = usePageStore((s) => s.onlineVault)
+  const canShare = useCanShare()
   useEntrySync((s) => s.vaults) // 订阅注册表变更驱动重渲(isSyncedEntry 读 getState)
   useEffect(() => { ensureEntrySyncSubscribed() }, [])
   const canEntrySync = !!window.amadeusSync?.entrySyncEnable && vaultKind === 'local'
@@ -3209,7 +3212,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
               经 uiOverlay 交出来 —— 与旁边那颗可视/源码的路子一致。标记在 CanvasModeSeg(harness 共用)。 */}
           <span className={SEG_SLOT} />
           {readingMode && <ReadingModeButton control={readingMode} />}
-          {!onlineVault && window.amadeusCollab && <ShareStatus path={barPath} refreshKey={shareVer} onOpen={(x, y) => setShareCard({ x, y })} />}
+          {canShare && <ShareStatus path={barPath} refreshKey={shareVer} onOpen={(x, y) => setShareCard({ x, y })} />}
           {/* 置顶图钉:写 amadeusPrefs(每 vault localStorage),侧边栏「置顶」分区同步点亮。 */}
           <button
             className={`amx-mode-btn amx-pin-btn${pinned ? ' amx-pin-on' : ''}`}
@@ -3244,7 +3247,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
             </button>
           )}
           {!onlineVault && window.amadeusCollab && <PresenceDots />}
-          {!onlineVault && window.amadeusCollab && (
+          {canShare && (
             <button
               className="amx-mode-btn"
               title={t('amxv.shareOrPublish')}
@@ -3311,7 +3314,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
         </OverlayAt>
       )}
       {historyFor && <PageHistoryHost path={historyFor} locked={historyFor === notePath && lockOn} onClose={() => setHistoryFor(null)} />}
-      {!onlineVault && shareCard && barPath && (
+      {canShare && shareCard && barPath && (
         <ShareCard path={barPath} anchor={shareCard} onClose={() => { setShareCard(null); setShareVer((v) => v + 1) }} />
       )}
       {isCoarsePointer() && readingMode?.on && <div className="amx-toolbar amx-vhead amx-reading-mobile-head">
@@ -3447,7 +3450,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
           ...(unifiedRoute && canPageHistory() ? [{ id: 'history', icon: <HistoryIcon size={16} />, label: t('pghist.menu'), run: () => setHistoryFor(barPath!) }] : []),
           ...pageStyleSheetActions(pageEntries),
           { id: 'pin', icon: <Pin size={16} />, label: pinned ? t('amxv.unpin') : t('amxv.pin'), on: pinned, run: () => useAmadeusPrefs.getState().togglePin(barPath!) },
-          ...(!onlineVault && window.amadeusCollab ? [{ id: 'share', icon: <Share2 size={16} />, label: t('amxv.shareOrPublish'), run: () => setShareCard({ x: window.innerWidth / 2, y: window.innerHeight / 2 }) }] : []),
+          ...(canShare ? [{ id: 'share', icon: <Share2 size={16} />, label: t('amxv.shareOrPublish'), run: () => setShareCard({ x: window.innerWidth / 2, y: window.innerHeight / 2 }) }] : []),
           // 宿主做不了的两件不出键(G2-13:移动本地库上都是 no-op 死键),判据单源 amadeus/lib/hostCaps。
           ...(unifiedRoute ? [{ id: 'copymd', icon: <Copy size={16} />, label: t('amxv.menu.copyMd'), run: () => void copyMarkdown() }] : []),
           ...(canExportPdf() ? [{ id: 'pdf', icon: <FileDown size={16} />, label: t('amxv.menu.exportPdf'), run: () => void exportPdf() }] : []),

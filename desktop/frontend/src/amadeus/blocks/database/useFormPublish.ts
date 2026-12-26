@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { vaultKindOf } from '@amadeus/store/vaultKind'
-import { useSharePath } from '../../../stores/sharePath'
+import { useShareTarget } from '../../../stores/shareTarget'
 import { useSyncMode } from '../../../sync/v2/mode'
 import type { AmadeusViewPublish } from '../../../types'
 
@@ -22,24 +22,25 @@ const fileOf = (p: string): string => p.normalize('NFC').split('/').pop()!
 
 /** dbPath 传 null = 不查(只读、内存表、不是编辑页)。hasFields 从有变没有时重查一次。 */
 export function useFormPublish(dbPath: string | null, viewId: string, hasFields: boolean): FormPublish {
-  const path = useSharePath(dbPath ?? '')
+  const { target } = useShareTarget(dbPath ?? '')
   const shared = usePageStore((s) => vaultKindOf(s) === 'shared')
-  // 完整同步的本机库、桌面的在线智库都有云端那份,只是这里不知道它的路径:按视图编号查
+  // 桌面上查不准这张表在云端哪里时(没同步、停着、组件太旧),仍可能有发布出去的链接:按视图编号查(按账号查,不分库)
   const byView = usePageStore((s) => !!s.onlineVault || vaultKindOf(s) === 'local')
   const blind = useSyncMode((s) => ['full', 'unknown', 'unreadable'].includes(s.mode))
   const online = usePageStore((s) => !!s.onlineVault)
   const collab = window.amadeusCollab
-  const ask = !collab || dbPath === null ? null : path ? 'path' : byView && (online || blind) && collab.publishesOfView ? 'view' : null
-  const key = JSON.stringify([ask, path, viewId, hasFields])
+  const path = target.kind === 'ready' ? target.path : '', api = target.kind === 'ready' ? target.api : null
+  const ask = !collab || dbPath === null ? null : api ? 'path' : target.kind === 'checking' ? 'wait' : byView && (online || blind) && collab.publishesOfView ? 'view' : null
+  const key = JSON.stringify([ask, target.kind === 'ready' ? target.vaultId : null, path, viewId, hasFields])
   const [state, setState] = useState<{ key: string; value: FormPublish }>({ key, value: { kind: 'loading' } })
   const seq = useRef(0)
   const load = useCallback((): void => {
     const mine = ++seq.current
     const put = (value: FormPublish): void => { if (mine === seq.current) setState({ key, value }) }
-    const work: Promise<AmadeusViewPublish[]> = ask === 'path' ? collab!.viewPublishes!(path).then((r) => r.publishes)
+    const work: Promise<AmadeusViewPublish[]> = ask === 'path' ? api!.viewPublishes!(path).then((r) => r.publishes)
       : collab!.publishesOfView!(viewId).then((all) => all.filter((p) => fileOf(p.path) === fileOf(dbPath!)))
     work.then(
-      (all) => put({ kind: 'ok', here: ask === 'path', live: all.find((p) => p.viewId === viewId && p.kind === 'form') ?? null }),
+      (all) => put({ kind: 'ok', here: ask === 'path' || online || !(target.kind === 'stopped' && ['remote', 'outdated'].includes(target.why)), live: all.find((p) => p.viewId === viewId && p.kind === 'form') ?? null }),
       (e: { status?: number; message?: string }) => {
         const code = String(e?.status ?? /\[(\d{3})\]/.exec(String(e?.message ?? ''))?.[1] ?? '')
         // 老服务端没有这个接口、没登录:当作没发布过,别拦着编辑
@@ -48,8 +49,8 @@ export function useFormPublish(dbPath: string | null, viewId: string, hasFields:
         if (mine === seq.current) setState((s) => (s.key === key && s.value.kind === 'ok' ? s : { key, value: { kind: 'failed', retry: () => { setState({ key, value: { kind: 'loading' } }); load() } } }))
       },
     )
-  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps -- key 就是全部输入
-  const on = ask === 'view' || (ask === 'path' && !!collab?.viewPublishes)
+  }, [key, api]) // eslint-disable-line react-hooks/exhaustive-deps -- key 就是全部输入
+  const on = ask === 'view' || (ask === 'path' && !!api?.viewPublishes)
   useEffect(() => {
     if (!on) return
     load()
@@ -61,5 +62,6 @@ export function useFormPublish(dbPath: string | null, viewId: string, hasFields:
     return () => { seq.current++; window.removeEventListener('amadeus:shares-changed', changed); window.removeEventListener('focus', focus) }
   }, [on, load])
   if (dbPath !== null && shared) return { kind: 'unknown' }
+  if (ask === 'wait') return { kind: 'loading' }
   return !on ? { kind: 'none' } : state.key === key ? state.value : { kind: 'loading' }
 }
