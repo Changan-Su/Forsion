@@ -17,7 +17,7 @@ import { randomBytes } from 'node:crypto';
 import { deps } from '../seams/runtime.js';
 import type { ChatMessage } from '../core/types.js';
 import type { ToolContext } from '../tools/toolTypes.js';
-import { getLatestSummary, isSummaryMessage, rowCoverage, wholeRowsAtBoundary } from './compaction.js';
+import { readLatestSummary, isSummaryMessage, rowCoverage, wholeRowsAtBoundary } from './compaction.js';
 import { computerHistoryRecallHide } from './computerHistory.js';
 import { remoteRecallHide } from './remoteTaint.js';
 import { sessionToolScope, snippetAround, tsDate, tsNum, type SessionTranscript, type SessionTranscriptRow } from './sessionSearch.js';
@@ -32,7 +32,7 @@ const LOOKBACK_PARTIAL_HITS = 3;
 
 export type LookbackRead =
   | { status: 'ok'; rows: SessionTranscriptRow[]; more: boolean }
-  /** 没找到能查的:没压缩过,或检查点没有边界行(检查点读失败也落在这里:getLatestSummary 不区分)。 */
+  /** 没有可查的边界行。检查点不存在或读失败时也返回这个状态。 */
   | { status: 'none' }
   /** 这个 run 不许查(不变量 3),或数据面按「范围内无此会话」答(不变量 2)。 */
   | { status: 'blocked' }
@@ -67,7 +67,7 @@ async function readGated(ctx: ToolContext, page: { limit: number; perMessageChar
 /** 读本会话被压缩的消息,最新在前。 */
 export async function readCompactedMessages(ctx: ToolContext, q: LookbackQuery): Promise<LookbackRead> {
   if (lookbackBlocked(ctx) || !ctx.sessionId) return { status: 'blocked' };
-  const cp = await getLatestSummary(ctx.sessionId);
+  const cp = await readLatestSummary(ctx.sessionId, { preserveHistory: true }).catch(() => undefined);
   ctx.signal?.throwIfAborted();
   const anchor = cp?.throughMessageId;
   if (!cp || !anchor) return { status: 'none' };
