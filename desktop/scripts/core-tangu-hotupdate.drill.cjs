@@ -67,6 +67,7 @@ fs.rmSync(path.join(appDir, 'out'), { recursive: true })
 fs.cpSync(path.join(DESKTOP, 'out'), path.join(appDir, 'out'), { recursive: true })
 for (const name of ['dist', 'ui', 'skills', 'agent-skills', 'package.json']) {
   fs.rmSync(path.join(server, name), { recursive: true, force: true })
+  if (name === 'dist') execFileSync(process.execPath, [path.join(ENGINE_SRC, 'scripts', 'bundle-engine.mjs')], { stdio: 'inherit' })
   fs.cpSync(path.join(ENGINE_SRC, name), path.join(server, name), { recursive: true, filter: (f) => !f.endsWith('.map') && !f.endsWith('.d.ts') })
 }
 // 主进程最前面改 home / appData(打包版 Electron 不认 -r 预加载;同 engine-update.live.check.cjs)
@@ -159,6 +160,8 @@ async function run(scenario, expect) {
     const health = ready ? await fetch(`${status.url}/health`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()).catch((e) => ({ error: String(e) })) : null
     check(scenario, `引擎跑 ${expect.engine}`, health?.version === expect.engine, `/health ${JSON.stringify(health?.version ?? health)}`)
     check(scenario, `界面是 ${expect.ui}`, ui.core === expect.ui && (expect.marker ? ui.marker === N1 : ui.marker === null), JSON.stringify(ui))
+    const engineLog = (await win.evaluate(() => window.tangu.backendLogs())).join('\n')
+    check(scenario, '引擎跑的是单文件打包', engineLog.includes('running the single-file build; compile cache on'), engineLog.match(/启动耗时.*/)?.[0] || '')
     // 对话:进 Tangu Space,新对话里发一句,等到 GPT 6 Luna 的回复
     await win.waitForSelector('.dv-groupview', { timeout: 60_000 })
     await win.evaluate(() => [...document.querySelectorAll('button.rb-space')].find((b) => /Agent|Tangu/.test(b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || ''))?.click())
