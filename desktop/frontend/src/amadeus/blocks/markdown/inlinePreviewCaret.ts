@@ -163,12 +163,15 @@ export function previewLineStartKeyDown(view: EditorView, event: KeyboardEvent):
   if (!event.shiftKey && (anchor < $head.start() || anchor > $head.end())) return false
   const block = view.nodeDOM($head.before())
   if (!(block instanceof HTMLElement) || !block.querySelector(HIDDEN_SOURCE) || getComputedStyle(block).direction === 'rtl') return false
-  const from = event.shiftKey ? head : Math.min(anchor, head)
+  // 不加 Shift 时从选区的哪一端起算各系统不同(macOS 靠前,Windows 靠后),两端都在这一段里,取靠后的当上限
+  const from = event.shiftKey ? head : Math.max(anchor, head)
   selection.modify(event.shiftKey ? 'extend' : 'move', 'backward', 'lineboundary')
   let pos = posOf(selection.focusNode, selection.focusOffset)
   if (pos === null || pos < $head.start() || pos > from) pos = $head.start()
   // 整行只有双链:可见的行首前面没有字,浏览器停在上一行的换行符前,跨过去才是这一行
   if (pos < from && view.state.doc.resolve(pos).nodeAfter?.type.name === 'hardbreak') pos++
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, event.shiftKey ? anchor : pos, pos)).scrollIntoView())
+  // macOS 上 ⇧⌘← 会换掉起点,把原来选中的字留在选区里:起点也读浏览器改过之后的
+  const kept = event.shiftKey ? posOf(selection.anchorNode, selection.anchorOffset) ?? anchor : pos
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, kept, pos)).scrollIntoView())
   return true
 }

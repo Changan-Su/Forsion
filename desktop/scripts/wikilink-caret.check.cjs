@@ -158,6 +158,22 @@ async function main() {
         await page.waitForTimeout(200)
         const offset = await page.evaluate(() => window.__upage.probe.view().state.selection.$head.parentOffset)
         check(`${tag} 刚换行就按 ⌘←:到新一行的行首`, offset === '第一行'.length + 1, String(offset))
+        // 已经选中第二行的「二行」再按:⇧⌘← 保留选中的字、往前补到行首;⌘← 收到这一行行首
+        const row = '第一行'.length + 1
+        for (const [keyName, want] of [['Shift+Meta+ArrowLeft', [row, row + 3]], ['Meta+ArrowLeft', [row, row]]]) {
+          await page.evaluate((row) => {
+            const v = window.__upage.probe.view()
+            let start = -1
+            v.state.doc.descendants((n, pos) => { if (n.isTextblock && n.textContent.startsWith('第一行')) start = pos + 1 })
+            v.focus()
+            v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.create(v.state.doc, start + row + 1, start + row + 3)))
+          }, row)
+          await page.waitForTimeout(150)
+          await page.keyboard.press(keyName)
+          await page.waitForTimeout(200)
+          const got = await page.evaluate(() => { const { $from, $to } = window.__upage.probe.view().state.selection; return [$from.parentOffset, $to.parentOffset] })
+          check(`${tag} 选中几个字再按 ${keyName}`, got.join() === want.join(), `${got} 应为 ${want}`)
+        }
       }
       if (shape.rows) { await page.close(); continue }
       let g = await geom()
