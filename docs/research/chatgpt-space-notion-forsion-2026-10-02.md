@@ -1,3 +1,8 @@
+---
+title: ChatGPT Space、Notion 与 Forsion 的文档能力对比
+description: 比较三款产品如何在文档中组织页面内容、指令和 Agent 任务，以及任务结果如何写回页面。
+---
+
 # ChatGPT Space 文档能力与 Notion Forsion 对比
 
 调研日期：2026-10-02。本文用于后续产品讨论；没有修改产品实现。

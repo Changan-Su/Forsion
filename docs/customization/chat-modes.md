@@ -1,3 +1,8 @@
+---
+title: 给 Chat 加模式（测试性）
+description: 插件可以在 Tangu 的内置模式旁添加新模式，用同一个模式 ID 关联引擎规则和界面。
+---
+
 # 给 Chat 加模式（测试性）
 
 [English](chat-modes.en.md)

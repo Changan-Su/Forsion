@@ -1,3 +1,8 @@
+---
+title: External skill providers for engine plugins
+description: Register a live, read-only skill source in activate(ctx) so the host can list and load skills without copying files.
+---
+
 # External skill providers for engine plugins
 
 [简体中文](plugin-skill-providers.md) · [Plugin development](plugin-development.en.md)

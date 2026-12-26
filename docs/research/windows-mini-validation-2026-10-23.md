@@ -1,3 +1,8 @@
+---
+title: Windows Mini 窗口拖边复验
+description: 在 Windows 11 的独立开发实例中复验 Mini 窗口贴边后的拖动和缩放行为。
+---
+
 # Windows Mini 拖边复验（2026-10-23）
 
 对应 [Windows issue #23](https://github.com/Changan-Su/Forsion/issues/23)。本轮在 Windows 11（10.0.26200）运行隔离开发实例，未操作用户安装版或个人库，未发布桌面版本。
