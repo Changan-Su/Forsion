@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit;
  * ⚠️ 租约是伴随包进程内状态、跨 run 延续:登出 / 换号(CapacitorStorage 的 forsion_token 变了)与关开关时必须撤掉,
  *    否则另一个账号 10 分钟内的 run 会沿用这份同意、跳过浮层(09-26 评审)。两道:
  *    ① 撤销没绑上时不丢:记账(PendingCancel),绑上后**公开 binder 之前**先还,每次转交指令前也先还(二轮评审 P1);
- *    ② 每条 lease / run 都带账号键(PhoneVerbs.leaseKey,token 摘要,不是 token),伴随包的租约认它 —— 就算 ① 的那发
+ *    ② 每条 lease / run 都带授权键(PhoneVerbs.leaseKey,「账号 + 对话」的摘要,不是 token),伴随包的租约认它 —— 就算 ① 的那发
  *       因为 HandsClient 还没建(tokenWatch 没挂上)而根本没发出,换了账号的第一条 T2 op 也一定重新弹同意。
  */
 final class HandsClient {
@@ -39,6 +39,9 @@ final class HandsClient {
     static final String HANDS_PKG = "com.forsion.tangu.hands";
     private static final String BRIDGE = HANDS_PKG + ".HandsBridgeService";
     private static final String A11Y_COMPONENT = HANDS_PKG + "/" + HANDS_PKG + ".HandsAccessibilityService";
+
+    /** 伴随包 HandsVerbs.PROTO 的对应值。与报给 JS 的 PhoneControlPlugin.PROTO 是两回事,各自升。 */
+    static final int HANDS_PROTO = 2;
 
     /** 与 §6 status.hands 的取值一一对应。 */
     enum State { MISSING, SIGNATURE_MISMATCH, DISABLED, PROTO_MISMATCH, READY }
@@ -90,7 +93,7 @@ final class HandsClient {
         if (!a11yEnabled()) return State.DISABLED;
         Integer proto = ensureProto();
         if (proto == null) return State.DISABLED; // 装了、无障碍开了,但 bridge 连不上 = 当前不可用
-        if (proto != PhoneControlPlugin.PROTO) return State.PROTO_MISMATCH;
+        if (proto != HANDS_PROTO) return State.PROTO_MISMATCH;
         return State.READY;
     }
 

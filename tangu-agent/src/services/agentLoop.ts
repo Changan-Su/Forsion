@@ -150,6 +150,7 @@ import { stashSuggestionSeed } from './promptSuggestion.js';
 import { fitUserImages, normalizeImageAttachments, toImageParts } from './imageAttachments.js';
 import { describeImages, NO_VISION_NOTE, resolveVisionModelId, shouldDescribeImages, whyNoImages, type NoImagesReason } from './visionService.js';
 import { toolImageMessages, type ToolImage } from './toolImages.js';
+import { hasPhoneScreen, withoutPhoneScreen } from './phoneScreenText.js';
 import { imageSearchReady } from './imageSearch.js';
 import { PLUGIN_MODEL_PREFIX } from '../llm/pluginModels.js';
 import { dropStaleToolImages } from './toolImageWindow.js';
@@ -4586,7 +4587,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       // 入列时定型(append-only):普通数据缩为可回读预览;按需加载的技能指令保留源工具限额内全文。
       // 类别来自引擎工具声明,不是调用参数/返回正文;隐私占位和 PTC 仍先走各自边界。
-      const privateResult = !result.isError && !!declaredPersistPlaceholder(result.name);
+      // 手机屏幕文字连出错结果里也有(stale_handle 附当前整屏),按正文认,不看 isError。
+      const privateResult = hasPhoneScreen(result.result) || (!result.isError && !!declaredPersistPlaceholder(result.name));
       const outputKind = result.isError ? 'data' : getToolCapabilities(result.name, executionContext).outputKind;
       if (!ptc && !privateResult && outputKind === 'instructions') {
         // Latest tool batches cannot be compacted away. Refuse an instruction
@@ -4610,11 +4612,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const artifactPath = artifactPathFromText(result.name, capped, result.artifactPath);
       // 落库面(tool_result 事件 → agent_run_events、toolResult → agent_steps / chat_messages)与模型面(下面的 toolMessage)
       // 在这里分叉:声明了 persistPlaceholder 的工具(read_computer_history)只落占位,全文只进本轮 workingMessages。
-      // 出错结果不含数据,照常落库。占位查询不走 ctx 门禁(见 declaredPersistPlaceholder)。
+      // 出错结果不含数据,照常落库;手机屏幕文字(withoutPhoneScreen)例外,成功和出错都换占位。占位查询不走 ctx 门禁(见 declaredPersistPlaceholder)。
       const structuredRecommendation = !result.isError && result.name === MARKETPLACE_RECOMMENDATION_TOOL;
       // The model sees the context-budgeted preview. Live and restored cards need the complete, bounded JSON.
       const stored = ptc && !result.isError ? `[Read-only program consumed ${capped.length} characters; selected evidence is in the parent result.]`
-        : (!result.isError && declaredPersistPlaceholder(result.name)) || (structuredRecommendation ? result.result : capped);
+        : (!result.isError && declaredPersistPlaceholder(result.name)) || (structuredRecommendation ? result.result : withoutPhoneScreen(capped));
       // 发给模型前会被遮住的值在哪(位置 + 占位符,不含原值):界面在工具组上写「遮住 N 个值」并给这些值垫底色
       const masked = maskSkipped ? [] : [
         ...maskSpans(call.function.arguments || '').map((m) => ({ ...m, at: 'args' as const })),

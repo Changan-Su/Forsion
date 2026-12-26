@@ -462,8 +462,10 @@ public class PhoneControlPlugin extends Plugin {
         try {
             if (!isEnabled()) return disabled();
             if (expired(deadline)) return null;
-            // 账号键(§9.5 / §9.7):伴随包的租约认它,换号后的第一条 T2 op 一定重新弹同意。只给 token 的摘要,不给 token。
-            String acct = PhoneVerbs.leaseKey(NativeConfig.token(getContext()));
+            // 授权键(§9.5 / §9.7):伴随包的租约认它,换号、换对话后的第一条 T2 op 一定重新弹同意。只给摘要,不给 token。
+            // 对话号取自 claim 核过 digest 的 body,不收 JS 单独传的。
+            if (cmd.sessionId == null) return fail("error", "This action did not say which conversation it belongs to.");
+            String acct = PhoneVerbs.leaseKey(NativeConfig.token(getContext()), cmd.sessionId);
             if (acct == null) return fail("error", "Forsion is not signed in on this phone.");
             // lease 阶段:租约期内直接放行;否则弹浮层等用户(浮层到期自动关 = declined)。
             JSONObject lease = execHands(hc, stage("lease", cmd, deadline, null, null, null).put("acct", acct));

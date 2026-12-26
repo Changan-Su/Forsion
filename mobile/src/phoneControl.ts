@@ -60,8 +60,8 @@ registerMessages({
   // 正文刻意不出现按钮上的字(允许 / 暂不 / 停止):台架按文字找按钮点。
   'phone.native.leaseTitle': { zh: '让 Tangu 查看并操作屏幕？', en: 'Let Tangu see and use the screen?' },
   'phone.native.leaseBody': {
-    zh: '接下来 {minutes} 分钟内，Tangu 可以读取屏幕内容，并在其他 App 里点按、输入和滑动。遇到发送、支付、下单时它会停下交给你；这项判断靠按钮文字，纯图标按钮可能漏判，请留意屏幕。微信只读不操作，支付宝、银联与常见银行、证券 App 对 Tangu 不可见。\n\n屏幕上的文字会发送到 Forsion 云端，并保存在对话记录里。屏幕边缘的按钮可以随时结束。',
-    en: 'For the next {minutes} minutes, Tangu can read the screen and tap, type and scroll in other apps. It pauses and hands back to you before sending, paying or ordering, but this check relies on button labels and can miss icon-only buttons, so keep an eye on the screen. WeChat is read-only; Alipay, UnionPay and common banking and brokerage apps are hidden from Tangu.\n\nScreen text is sent to Forsion cloud and stored in the conversation. You can end this at any time with the button at the edge of the screen.',
+    zh: '这次同意只用于当前对话，{minutes} 分钟后自动失效。期间 Tangu 可以读取屏幕内容，并在其他 App 里点按、输入和滑动。遇到发送、支付、下单时它会停下交给你；这项判断靠按钮文字，纯图标按钮可能漏判，请留意屏幕。微信只读不操作，支付宝、银联与常见银行、证券 App 对 Tangu 不可见。\n\n屏幕内容会发送给 AI 模型，不会原样保存在对话记录里；Tangu 在回复里提到的内容会保留。屏幕边缘的按钮可以随时结束。',
+    en: 'This applies to the current conversation only and ends automatically after {minutes} minutes. Until then, Tangu can read the screen and tap, type and scroll in other apps. It pauses and hands back to you before sending, paying or ordering, but this check relies on button labels and can miss icon-only buttons, so keep an eye on the screen. WeChat is read-only; Alipay, UnionPay and common banking and brokerage apps are hidden from Tangu.\n\nScreen content is sent to the AI model and is not stored as is in the conversation; anything Tangu mentions in its replies is. You can end this at any time with the button at the edge of the screen.',
   },
   'phone.native.leaseAllow': { zh: '允许', en: 'Allow' },
   'phone.native.leaseDeny': { zh: '暂不', en: 'Not now' },

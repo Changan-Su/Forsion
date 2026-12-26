@@ -20,6 +20,7 @@
 - **Switching Spaces no longer keeps using more memory** — The pages you switch away from are now released. Before, memory use kept growing the more you switched back and forth.
 - **Share and publish on desktop** — Notes and databases can now be shared, published and unpublished on your computer, both in cloud vaults opened online and in local vaults with full sync. For a fully synced vault, Forsion syncs first and creates the link only when the cloud copy is the one you are looking at. If you cannot share yet, it says why and what to do next.
 - **Clipboard plugins (Windows)** — Files a clipboard plugin puts back on the clipboard now paste in File Explorer; often nothing was pasted before. Content marked as not to be recorded, such as from password managers, stays out even while another program has the clipboard open. The list of apps to leave out now works for apps from the Microsoft Store.
+- **Phone screen control permission** — Each permission now covers the current conversation only and ends after ten minutes; to continue, allow it again. Screen content is no longer stored as is in the conversation. After updating, update Forsion Hands to the same version to keep using screen control.
 
 ## 2.15.15 (2026-12-25)
 

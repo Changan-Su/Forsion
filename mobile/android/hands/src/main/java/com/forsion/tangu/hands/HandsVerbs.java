@@ -21,7 +21,8 @@ import java.util.Set;
 final class HandsVerbs {
     private HandsVerbs() {}
 
-    static final int PROTO = 1;
+    /** 主包(HandsClient.HANDS_PROTO)与伴随包必须一致才放行。授权绑对话、到点不顺延、坐标必带 obs 要两边一起生效 → 2。 */
+    static final int PROTO = 2;
 
     /** 变更类(需策略 + settle + 新 observation)。 */
     static final Set<String> MUTATE_OPS = set("tap", "type", "scroll", "key");
@@ -46,7 +47,7 @@ final class HandsVerbs {
         final String pkg;       // start:目标包名(可空)
         final String app;       // start:目标 App 显示名(可空)
         /**
-         * 账号键(lease / run):主包按当前登录 token 算的摘要(PhoneVerbs.leaseKey),伴随包永不见 token 本身。
+         * 授权键(lease / run):主包按当前登录 token 与对话号算的摘要(PhoneVerbs.leaseKey),伴随包永不见 token 本身。
          * 租约认它:换了账号的第一条 T2 op 一定重新弹同意(09-26 评审 P1)。缺失 / 格式不对 → null(lease / run 一律拒)。
          */
         final String acct;
@@ -63,7 +64,7 @@ final class HandsVerbs {
         }
     }
 
-    /** 账号键格式:32–64 位小写十六进制(sha256 截断)。 */
+    /** 授权键格式:32–64 位小写十六进制(sha256 截断)。 */
     private static final java.util.regex.Pattern ACCT = java.util.regex.Pattern.compile("^[0-9a-f]{32,64}$");
 
     static String acct(String s) {
