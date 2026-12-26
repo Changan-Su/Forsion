@@ -101,6 +101,7 @@ describe('amadeus_query_table', () => {
     expect((await look({ show_as: 'chart', group_by: 'Category', stats: sum })).card).toEqual({ v: 1, db: T, as: 'chart', by: 'c2', sum: 'c3', was: { n: 12, sum: 72 } });
     const byDay = await look({ show_as: 'chart', group_by: 'Day', stats: sum });
     expect(byDay.card).toMatchObject({ as: 'line', by: 'c4' });
+    expect(byDay.value.card).toMatch(/already sees this result as a line chart/);
     expect(byDay.value.groupUnit).toBe('day'); // the groups in the text are the points of the line
     expect((await look({ show_as: 'calendar' })).card).toMatchObject({ as: 'calendar', by: 'c4' });
     expect((await look({ show_as: 'board', group_by: 'c2' })).card).toMatchObject({ as: 'board', by: 'c2' });
