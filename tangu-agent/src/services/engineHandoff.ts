@@ -253,8 +253,10 @@ export async function prepareEngineAgentHandoff(p: EngineAgentHandoffInput) {
   let mcpTools: ToolContext['mcpTools'];
   const mcp = deps().mcp;
   if (mcp) {
+    const enabled = Array.isArray(def.enabledMcpServers) ? def.enabledMcpServers : undefined;
+    await mcp.waitForStartup?.(enabled, p.signal);
     await mcp.reloadConfig?.().catch(() => {});
-    const snapshot = mcp.toolsForRun(Array.isArray(def.enabledMcpServers) ? def.enabledMcpServers : undefined);
+    const snapshot = mcp.toolsForRun(enabled);
     if (snapshot.size) mcpTools = snapshot;
   }
   const projectRef = await resolveProjectMemory(p.userId, p.sessionId).catch(() => null);

@@ -24,6 +24,7 @@ const suites = {
     'test/webFetch.test.ts', 'src/standalone/diagnostics.test.ts', 'src/standalone/multiAccount.test.ts', 'test/accountDelegate.test.ts',
     'test/multiAccountLeak.tickets.test.ts', 'test/confinedFs.race.test.ts',
     'src/mcp/redirects.test.ts', 'src/mcp/manager.test.ts',
+    'src/standalone/main.test.ts', 'src/mcp/pluginServers.test.ts', 'test/mcpDeferredTools.test.ts',
     'src/tools/registryCancellation.test.ts', 'src/tools/registrySandbox.test.ts',
     // 工作间命令行:真起进程去读主人的文件、连网、改写目录,都要被拒;没有沙箱就不给命令行
     'src/sandbox/workspaceSandbox.test.ts', 'src/sandbox/workspaceSandbox.selftest.test.ts',

@@ -27,6 +27,8 @@ interface Host {
 }
 
 interface PluginSpec {
+  channel?: boolean;
+  resident?: boolean;
   skills?: boolean;
   agentSettings?: boolean;
   models?: boolean;
@@ -134,6 +136,8 @@ export default {
       ? `ctx.registerToolProvider(${provider});`
       : `ctx.registerPlugin({ id: '${id}', name: '${id}', description: 'x', defaultEnabled: ${spec.defaultEnabled ?? true}, toolProvider: ${provider} });`}
     ${spec.agentSettings ? `g.__agentSettingsCtx = ctx; ctx.registerAgentSettings({ fields: [{ key: 'language', type: 'string', description: 'Current language' }], read: () => ({ language: tag }) });` : ''}
+    ${spec.channel ? `ctx.registerChannel({ name: { en: 'Notes', zh: '笔记' }, fields: [], driver: { kind: '${id}', verify() {}, stop() {} } });` : ''}
+    ${spec.resident ? `ctx.registerResidentEngine({ engineId: '${id}', connect: async () => { g.__lc.push('connect:${id}'); return null; }, modelSeesImages: async () => true });` : ''}
     ${spec.skills ? `g.__skillCtx = ctx; ctx.registerSkillProvider({ id: 'external', list: async () => [{ id: 'release', name: 'Release', description: 'Release fixture', content: tag }] });` : ''}
     ${spec.models ? `g.__modelCtx = ctx; ctx.registerModelProvider({ id: 'source', listModels: async () => [{ id: 'model', name: tag }], resolveModel: async () => ({ id: 'model', name: tag }), stream: async () => ({ content: tag, reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 } }) });` : ''}
     ${spec.route ? `ctx.registerRoutes((r) => r.userRouter.get('${spec.route}', (_req, res) => res.json({ tag })));` : ''}
@@ -219,6 +223,73 @@ describe('plugin skill sources', () => {
 });
 
 describe('plugin model sources', () => {
+  it('后台激活期间不提供未确认启用的工具、模型、技能和设置,完成后只给启用项', async () => {
+    writePlugin('lc-off', { defaultEnabled: false, models: true, skills: true });
+    writePlugin('lc-pending', { hangActivateOnce: true, models: true, skills: true, agentSettings: true });
+    const h = await host();
+    await visibleTools(h);
+    const { listPluginModels } = await import('../llm/pluginModels.js');
+    const { listPluginSkills } = await import('../skills/pluginSkills.js');
+    const { engineAgentSettings } = await import('./agentSettings.js');
+    const ready = h.boot.activateAllPlugins(undefined, new AbortController().signal);
+    await vi.waitFor(() => expect((globalThis as any).__release['lc-pending']).toBeTypeOf('function'), { timeout: 5000 });
+    try {
+      expect(await visibleTools(h)).toEqual([]);
+      expect(await listPluginModels()).toEqual([]);
+      expect(await listPluginSkills()).toEqual([]);
+      expect((await engineAgentSettings.read('lc-pending')).fields?.[0].value).toBeUndefined();
+    } finally {
+      (globalThis as any).__release['lc-pending']();
+      await ready;
+    }
+    expect(await visibleTools(h)).toEqual(['lc_pending_tool']);
+    expect((await listPluginModels()).map(m => m.id)).toEqual(['plugin:lc-pending/source/model']);
+    expect((await listPluginSkills()).map(s => s.sourcePluginId)).toEqual(['lc-pending']);
+    expect((await engineAgentSettings.read('lc-pending')).fields?.[0].value).toBe('v1');
+  });
+
+  it('关停后不再激活下一个插件', async () => {
+    writePlugin('lc-a', { hangActivateOnce: true });
+    writePlugin('lc-b');
+    const h = await host();
+    const ac = new AbortController();
+    const ready = h.boot.activateAllPlugins(undefined, ac.signal);
+    await vi.waitFor(() => expect((globalThis as any).__release['lc-a']).toBeTypeOf('function'), { timeout: 5000 });
+    ac.abort();
+    (globalThis as any).__release['lc-a']();
+    await ready;
+    expect(lc()).toEqual(['activate:lc-a:v1', 'deactivate:lc-a:v1']);
+    expect(h.boot.pluginStatus('lc-a').active).toBe(false);
+  });
+
+  it('后台激活完成前不启动通道或连接常驻引擎,完成后只启动启用的通道一次', async () => {
+    writePlugin('lc-off', { defaultEnabled: false, channel: true });
+    writePlugin('lc-pending', { channel: true, resident: true, hangActivateOnce: true });
+    const h = await host();
+    await visibleTools(h);
+    const { channelHub } = await import('../channels/hub.js');
+    const { residentHostFor, residentModelSeesImages } = await import('../engines/residentHosts.js');
+    const boot = vi.spyOn(channelHub as any, 'bootChannel').mockResolvedValue(undefined);
+    await channelHub.startAll();
+    boot.mockClear();
+    const ready = h.boot.activateAllPlugins(undefined, new AbortController().signal);
+    await vi.waitFor(() => expect((globalThis as any).__release['lc-pending']).toBeTypeOf('function'), { timeout: 5000 });
+    try {
+      expect(boot).not.toHaveBeenCalled();
+      await residentHostFor('lc-pending')?.host.connect();
+      expect(lc()).not.toContain('connect:lc-pending');
+      expect(await residentModelSeesImages('lc-pending', 'model')).toBeUndefined();
+    } finally {
+      (globalThis as any).__release['lc-pending']();
+      await ready;
+    }
+    await vi.waitFor(() => expect(boot.mock.calls).toEqual([['lc-pending']]));
+    await residentHostFor('lc-pending')?.host.connect();
+    expect(lc()).toContain('connect:lc-pending');
+    expect(await residentModelSeesImages('lc-pending', 'model')).toBe(true);
+    boot.mockRestore();
+  });
+
   it('removes native catalog entries on disable, ignores stale registrations and restores on re-enable', async () => {
     writePlugin('lc-models', { models: true });
     const h = await host();

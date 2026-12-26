@@ -145,8 +145,12 @@ function newInstance(metaIds: Set<string> = new Set()): Instance {
   };
 }
 
-function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): TanguPluginContext {
+function makeContext(d: DiscoveredPlugin, inst: Instance, official = false, shutdown?: AbortSignal): TanguPluginContext {
   const id = d.manifest.id;
+  // 后台激活时已有请求在跑。注册仍按拓扑序占位,只有通过启用和依赖检查的实例才会挂上 manifest 贡献。
+  const available = () => !shutdown || (inst.extrasAttached === true && !inst.disposed && !shutdown.aborted);
+  const visibleProvider = (p: import('../tools/toolRegistry.js').ToolProvider) =>
+    shutdown ? { ...p, tools() { return available() ? p.tools.call(this) : []; } } : p;
   const toolAliases = new Map<string, string>();
   const metaAliases = new Map<string, string>();
   const namespace = (raw: string) => d.packageId ? `${id}:${raw}` : raw;
@@ -181,7 +185,7 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
   const ownKinds = new Set<string>();
   const ownTasks = () => channelHub.kinds().filter((kind) => ownKinds.has(kind)).map((kind) => channelHub.service(kind).tasks);
   const live = (what: string): boolean => {
-    if (!inst.disposed) return true;
+    if (!inst.disposed && !shutdown?.aborted) return true;
     console.warn(`[tangu] 插件 ${id} 已停用,忽略迟到的${what}注册`);
     return false;
   };
@@ -195,24 +199,49 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
       if (addonProviderBlocked(p.id)) return;
       inst.providerIds.add(p.id);
       providerOwner.set(p.id, id);
-      registerToolProvider({ ...p, origin: 'plugin', official, ownerPlugin: id, addon: addonTag }); // 全局注册表,append 在核心 builtin 之后;打 plugin 标(chat 正向面只认核心 provider)
+      registerToolProvider({ ...visibleProvider(p), origin: 'plugin', official, ownerPlugin: id, addon: addonTag }); // 全局注册表,append 在核心 builtin 之后;打 plugin 标(chat 正向面只认核心 provider)
     },
     registerSkillProvider: (provider) => {
       if (!live('技能')) return;
+      if (shutdown) {
+        const list = provider.list.bind(provider);
+        provider = { id: provider.id, list: (ctx) => available() ? list(ctx) : Promise.resolve([]) };
+      }
       inst.runtimeDisposers.push(registerPluginSkillProvider(id, provider));
     },
     registerAgentSettings: (contribution) => {
       if (!live('Agent settings')) return;
-      inst.runtimeDisposers.push(engineAgentSettings.register({ id, name: d.manifest.name, version: d.manifest.version }, contribution));
+      const read = contribution.read;
+      inst.runtimeDisposers.push(engineAgentSettings.register({ id, name: d.manifest.name, version: d.manifest.version }, shutdown && typeof read === 'function'
+        ? { fields: contribution.fields, read(ctx) { return available() ? read.call(this, ctx) : {}; } } : contribution));
     },
     registerModelProvider: (provider) => {
       if (!live('模型来源')) return;
       if (!deps().profile.capabilities.hostExec) throw new Error('Plugin model providers require a local engine');
+      if (shutdown) {
+        const list = provider.listModels.bind(provider);
+        const resolve = provider.resolveModel.bind(provider);
+        provider = {
+          id: provider.id, stream: provider.stream.bind(provider),
+          listModels: (ctx) => available() ? list(ctx) : Promise.resolve([]),
+          resolveModel: (model, ctx) => available() ? resolve(model, ctx) : Promise.resolve(null),
+        };
+      }
       inst.runtimeDisposers.push(registerPluginModelProvider(id, provider));
     },
     registerResidentEngine: (host) => {
       if (!live('常驻引擎')) return;
       if (!deps().profile.capabilities.hostExec) throw new Error('A resident engine needs a local engine');
+      if (shutdown) {
+        const source = host;
+        const connect = source.connect.bind(source);
+        host = {
+          engineId: source.engineId,
+          connect: signal => available() ? connect(signal) : Promise.resolve(null),
+          onSession: event => { if (available()) source.onSession?.(event); },
+          modelSeesImages: async (model, signal) => available() ? source.modelSeesImages?.(model, signal) : undefined,
+        };
+      }
       inst.runtimeDisposers.push(registerResidentEngineHost(id, host));
     },
     // folder 插件进统一注册表；图标只信宿主读到的包根 icon.png。
@@ -226,7 +255,11 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
         meta = { ...meta, id: metaAliases.get(meta.id)!, ...(meta.toolProvider ? { toolProvider: scopedProvider(meta.toolProvider) } : {}) };
       }
       // official 只认宿主的判定:插件自己在 provider 上写的值一律盖掉(registry.registerPlugin 展开 toolProvider 时保留它)。
-      if (meta.toolProvider) meta = { ...meta, toolProvider: { ...(addonTag ? scopedProvider(meta.toolProvider) : meta.toolProvider), official, ownerPlugin: id, addon: addonTag } };
+      if (meta.toolProvider) meta = { ...meta, toolProvider: { ...visibleProvider(addonTag ? scopedProvider(meta.toolProvider) : meta.toolProvider), official, ownerPlugin: id, addon: addonTag } };
+      if (shutdown && meta.promptSection) {
+        const section = meta.promptSection;
+        meta = { ...meta, promptSection(ctx) { return available() ? section.call(this, ctx) : ''; } };
+      }
       // 拓展不许顶替别人的 meta(设置页条目、开关、提示词段):这个 id 已经登记着、又不归本条目 → 不登记,回报里写明。
       // 归属记在 addonMetaOwner(按条目的 metaIds 这个 Set 认人):普通插件后来登记同 id 就把归属拿走,拓展停 / 撤时不再碰它。
       if (addonTag) {
@@ -287,7 +320,10 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
     },
     registerChannel: (spec) => {
       // owner 取发现目录(同 registerScopedRoutes),不信插件自报。停用时 stopEntry 跑 runtimeDisposers 摘掉。
-      if (live('通道')) { ownKinds.add(spec.driver.kind); inst.runtimeDisposers.push(channelHub.registerChannel(spec, { engine: id, bundle: d.bundled ? path.basename(path.dirname(path.dirname(d.dir))) : null })); }
+      if (!live('通道')) return;
+      ownKinds.add(spec.driver.kind);
+      const owner = { engine: id, bundle: d.bundled ? path.basename(path.dirname(path.dirname(d.dir))) : null };
+      inst.runtimeDisposers.push(channelHub.registerChannel(spec, owner, available() ? undefined : queue.then(available)));
     },
     channelCapabilities: { multiPeer: true, agentPin: true, sendApproval: true, workspace: true, remoteWorkspace: true },
     channelWorkspace: {
@@ -574,7 +610,7 @@ async function withDeadline(e: Entry, what: string, ms: number, op: () => unknow
 }
 
 /** 激活一个条目的新实例(复用已 import 的模块;没有才 import)。失败 → 回滚台账、休眠、记 lastError,返回 false。 */
-async function startEntry(e: Entry): Promise<boolean> {
+async function startEntry(e: Entry, shutdown?: AbortSignal): Promise<boolean> {
   const id = e.d.manifest.id;
   const inst = newInstance(e.metaIds);
   const loaded = { version: String(e.d.manifest.version ?? ''), code: e.d.codeDigest, resolution: e.d.resolutionDigest };
@@ -585,6 +621,7 @@ async function startEntry(e: Entry): Promise<boolean> {
     await withDeadline(e, 'activate', lifecycleTimeouts.activateMs, async () => {
       // 官方判定每次激活现做,且在首次 import 之前(升级 / 重扫换了代码就重新核;核不过照常加载,只是不当官方)。
       const admission = await inspectOfficialEnginePlugin(e.d);
+      if (shutdown?.aborted) return;
       const verified = !!admission;
       const health = e.d.bundled && officialBundleId(path.basename(path.dirname(path.dirname(e.d.dir)))) === 'forsion-health';
       if (health && !admission) throw new Error('Health bundle signature verification failed');
@@ -599,10 +636,15 @@ async function startEntry(e: Entry): Promise<boolean> {
         e.plugin = await loadPlugin(e.d, e.gen, admission ? admission.entry : undefined);
         e.pluginOfficial = verified;
       }
+      if (shutdown?.aborted) return;
       inst.plugin = e.plugin;
       inst.official = official;
-      await e.plugin.activate(makeContext(e.d, inst, official));
+      await e.plugin.activate(makeContext(e.d, inst, official, shutdown));
     });
+    if (shutdown?.aborted) {
+      await stopEntry(e);
+      return false;
+    }
     inst.loaded = loaded;
     inst.activated = true;
     e.failed = false;
@@ -826,17 +868,21 @@ function attachHostRouters(r: PluginRouters): void {
  * 路由挂载器内部可能读 `deps()`）。之后运行期激活的插件路由经分发器即时生效,不再需要重启。
  * standalone/TUI 先 createTanguModule 再激活:模型来源等注册需要真实 host/profile 做能力校验。
  */
-export async function activateAllPlugins(onActivate?: (id: string) => void): Promise<(r: PluginRouters) => void> {
+export async function activateAllPlugins(onActivate?: (id: string) => void, shutdown?: AbortSignal): Promise<(r: PluginRouters) => void> {
   await serial(async () => {
+    if (shutdown?.aborted) return;
     await seedBundleAgents().catch(() => {}); // bundle 内嵌 agent 播种(幂等,永不覆盖已有)
+    if (shutdown?.aborted) return;
     for (const d of discoverWithAddons()) if (!entries.has(d.manifest.id)) entries.set(d.manifest.id, newEntry(d));
     reorder();
     for (const id of order) {
+      if (shutdown?.aborted) return;
       const e = entries.get(id)!;
       if (e.inst || e.failed || e.busy) continue;
       onActivate?.(id); // 启动阶段标记:某个插件的 import/activate 吊死时,standalone 能说出是谁
-      await startEntry(e);
+      await startEntry(e, shutdown);
     }
+    if (shutdown?.aborted) return;
     onActivate?.('(reconcile)'); // 收敛不属于最后激活的那个插件,单独记一段
     await reconcile();
   });

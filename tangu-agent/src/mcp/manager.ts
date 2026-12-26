@@ -66,10 +66,11 @@ export interface McpServerStatus {
   origin?: { pluginId: string; pluginName: string };
 }
 
-/** 时间常量覆写(单测用;生产不传)。 */
 export interface McpManagerOptions {
   /** Host run barrier; configuration changes may close stdio processes and must wait until idle. */
   canReload?: () => boolean;
+  /** 先监听的宿主允许启动中取快照。只有首轮为已选的连接共用这段等待时间。 */
+  firstRunWaitMs?: number;
   reconnectCooldownMs?: number;
   retryBaseMs?: number;
   retryMaxMs?: number;
@@ -153,6 +154,8 @@ async function waitOrAbort(p: Promise<unknown>, signal?: AbortSignal): Promise<b
 export interface McpManager {
   /** Reconcile saved user settings only while the host has no active runs. Never rebind an old tool snapshot. */
   reloadConfig(): Promise<void>;
+  /** 只等已经发起的连接。超时或中止不取消其他会话共用的连接。 */
+  waitForStartup?(enabledServerNames: string[] | undefined, signal: AbortSignal): Promise<void>;
   /** 本 run 的工具快照(已按 server 名过滤;Map 键=桥接名)。run 开始取一次,run 内不变。 */
   /** includeOff:连 mcp.json 里按工具关掉的也给(只给设置页列清单,别拿去下发)。 */
   toolsForRun(enabledServerNames?: string[], opts?: { includeOff?: boolean }): Map<string, LoadedMcpTool>;
@@ -225,7 +228,7 @@ export function redactSecrets(text: string, cfg: Pick<McpServerConfig, 'env' | '
 
 export function createMcpManager(configFile?: string, opts: McpManagerOptions = {}): McpManager {
   const servers: ServerEntry[] = [];
-  let exitHook = false;
+  let exitHook: (() => void) | undefined;
   let disposed = false;
   const reconnectCooldownMs = opts.reconnectCooldownMs ?? RECONNECT_COOLDOWN_MS;
   const retryBaseMs = opts.retryBaseMs ?? RETRY_BASE_MS;
@@ -236,8 +239,10 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
   const warnedCollisions = new Set<string>();
   /** 桥接名 → 持有它的 server(进程级,只增不改):先认领者永久持有,掉线也不让位。 */
   const owner = new Map<string, string>();
-  /** 启动时的首批连接落定后才开始认领 —— 首批按 server 名字典序认领,与谁先连上无关(确定性)。 */
+  /** 用户配置登记完即可接插件和设置变更。首批连接全部落定后才解除工具名冲突保护。 */
+  let starting = false;
   let started = false;
+  let firstRunWaitMs = 0;
   let configSnapshot = '';
   let reloading: Promise<void> | null = null;
   const snapshotEntries = new WeakMap<LoadedMcpTool, ServerEntry>();
@@ -304,10 +309,10 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
 
   function ensureExitHook(): void {
     if (exitHook || !servers.some((s) => s.transport === 'stdio')) return;
-    exitHook = true;
-    process.on('exit', () => {
-      for (const s of servers) void s.client?.close().catch(() => {});
-    });
+    exitHook = () => {
+      for (const s of servers) void (s.client ?? s.pendingClient)?.close().catch(() => {});
+    };
+    process.on('exit', exitHook);
   }
 
   async function closeEntry(s: ServerEntry): Promise<void> {
@@ -325,11 +330,15 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
   }
 
   /** 认领本 server 当前工具的桥接名;已被别的 server 持有的名字拒绝并告警(toolsForRun 只给持有者)。 */
-  function claimTools(entry: ServerEntry): void {
+  function claimTools(entry: ServerEntry, pendingPrefixes?: string[]): void {
     for (const t of entry.tools) {
       const o = owner.get(t.name);
-      if (o === undefined) owner.set(t.name, entry.name);
-      else if (o !== entry.name) {
+      if (o === undefined) {
+        // 排在前面的连接可能给出同名工具。长名称截断或加去重尾号时,前缀自身也可能被截掉。
+        if (pendingPrefixes?.some((prefix) => t.name.startsWith(prefix)
+          || (t.name.length === 64 && prefix.startsWith(t.name.replace(/_\d+$/, ''))))) continue;
+        owner.set(t.name, entry.name);
+      } else if (o !== entry.name) {
         warnCollision(`${t.name}\u0000${entry.name}`, `[mcp] tool name collision: ${entry.name}/${t.remoteName} bridges to ${t.name}, which server "${o}" already owns; rejected for this process. Rename one of the servers.`);
       }
     }
@@ -476,7 +485,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
         timer.unref?.();
       });
       await Promise.race([c.connect(transport), timeout]);
-      if (disposed) throw new Error('disposed');
+      if (disposed || entry.configError || entry.needsLogin) throw new Error('disposed');
       entry.client = c;
       entry.connectedAt = Date.now();
       // 工具列表变更通知:后台刷新(只影响之后开始的 run——toolsForRun 每 run 取快照)
@@ -556,17 +565,33 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       configSnapshot = JSON.stringify(raw);
       for (const name of Object.keys(raw)) if (!isReservedServerName(name)) nameOwner.set(name, ''); // 关着的也占名
       for (const [name, c] of enabledServers({ mcpServers: raw })) newEntry(name, c);
-      // 失败互不阻断;并行连(没连上的转后台重试,不拖启动)
+      firstRunWaitMs = opts.firstRunWaitMs ?? 0;
+      starting = firstRunWaitMs > 0;
+      if (starting) ensureExitHook();
       await Promise.all(servers.filter((s) => !s.configError).map((s) => connect(s)));
+      if (disposed) return;
+      starting = false;
       started = true;
       for (const s of servers) if (s.status === 'connected') claimTools(s); // 按名字典序,同步一口气认领完
       ensureExitHook();
       for (const [origin, more] of queued.splice(0)) api.addServers(origin, more);
     },
 
+    async waitForStartup(enabled, signal) {
+      if (disposed || signal.aborted || firstRunWaitMs <= 0 || enabled?.length === 0) return;
+      const budget = firstRunWaitMs;
+      firstRunWaitMs = 0;
+      const pending = servers.flatMap((s) => s.status === 'connecting' && s.connecting && (!enabled || enabled.includes(s.name)) ? [s.connecting] : []);
+      if (!pending.length) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, budget); });
+      try { await waitOrAbort(Promise.race([Promise.allSettled(pending), deadline]), signal); }
+      finally { clearTimeout(timer); }
+    },
+
     reloadConfig() {
       if (reloading) return reloading;
-      if (disposed || !started) return Promise.resolve();
+      if (disposed || (!started && !starting)) return Promise.resolve();
       const raw = loadRawMcpServers(configFile);
       // 按工具的限制不等空闲:有 run 在跑也立刻换上(关 = 这一刻起调用就拒;ask 下一次调用就问)。只换 tools,不动连接
       for (const s of servers) {
@@ -599,15 +624,15 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
 
     addServers(origin, more) {
       if (disposed) return;
-      if (!started) { queued.push([origin, more]); return; }
+      if (!started && !starting) { queued.push([origin, more]); return; }
       const o = { pluginId: origin.id, pluginName: origin.name };
       const added = Object.keys(more).sort().map((name) => newEntry(name, more[name], o));
       ensureExitHook();
-      for (const s of added) if (!s.configError) void connect(s); // 后台连;连上后 refreshTools 认领(started 已为 true)
+      for (const s of added) if (!s.configError) void connect(s);
     },
 
     serverNameHolder(name) {
-      if (!started || disposed || isReservedServerName(name)) return null;
+      if ((!started && !starting) || disposed || isReservedServerName(name)) return null;
       const held = nameOwner.get(name);
       if (held !== undefined) return held;
       const first = bySanitized.get(sanitizePart(name));
@@ -625,11 +650,13 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
     },
 
     toolsForRun(enabledServerNames?: string[], opts?: { includeOff?: boolean }) {
-      // 只给桥接名的持有者(owner 表):持有者掉线 / 被 enabledServerNames 滤掉时,这个名字本 run 就没有,
-      // 绝不改指别的 server。start() 首批认领之前(没有 run 会在这时开始)一律为空 —— fail closed。
+      // 按配置序认领,再过滤本轮名单。持有者掉线或被过滤掉时,工具不能改指别的 server。
       const out = new Map<string, LoadedMcpTool>();
+      const pendingPrefixes: string[] | undefined = starting ? [] : undefined;
       for (const s of servers) {
+        if (s.status === 'connecting') pendingPrefixes?.push(`mcp__${sanitizePart(s.name)}__`);
         if (s.status !== 'connected') continue;
+        if (pendingPrefixes) claimTools(s, pendingPrefixes);
         if (enabledServerNames && !enabledServerNames.includes(s.name)) continue;
         for (const t of s.tools) {
           if (owner.get(t.name) !== s.name) continue;
@@ -814,6 +841,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
         new Promise<void>((resolve) => { cap = setTimeout(resolve, DISPOSE_WAIT_MS); cap.unref?.(); }),
       ]);
       if (cap) clearTimeout(cap);
+      if (exitHook) process.off('exit', exitHook);
       servers.length = 0;
     },
   };

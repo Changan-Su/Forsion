@@ -84,7 +84,7 @@ class ChannelHub {
    * 绑定表里的行原样保留 —— 插件再启用、点「连接」或第一条消息到达时照旧接上原会话。
    * owner 由 bootstrap 按发现目录给,不来自 spec。
    */
-  registerChannel(spec: PluginChannelSpec, owner?: ChannelOwner): () => void {
+  registerChannel(spec: PluginChannelSpec, owner?: ChannelOwner, startWhen?: Promise<boolean>): () => void {
     const kind = String(spec?.driver?.kind || '');
     if (!/^[a-z][a-z0-9-]{1,15}$/.test(kind)) throw new Error(`invalid channel kind "${kind}": lowercase [a-z0-9-], 2-16 chars, starting with a letter`);
     if (this.services.has(kind)) throw new Error(`channel "${kind}" is already registered`);
@@ -96,7 +96,12 @@ class ChannelHub {
     if (owner) this.owners.set(kind, owner);
     this.services.set(kind, new ChannelService({ kind, driver: spec.driver, inboxDirName: `${kind}-inbox`, sessionTitle: spec.name.en, name: spec.name, ...(spec.multiPeer === true ? { multiPeer: true, selfConnect: spec.selfConnect === true } : {}) }));
     // 引擎已起(运行期启用 / 重扫)→ 现在就按设置启动;还没起 → startAll 会带上它。
-    if (this.started) void this.bootChannel(kind);
+    if (this.started && startWhen) {
+      // 启动期插件还要过开关和依赖检查。期间被撤销、替换或引擎已关停的通道不能连接。
+      void startWhen.then(active => {
+        if (active && this.started && this.plugins.get(kind) === spec) void this.bootChannel(kind);
+      });
+    } else if (this.started) void this.bootChannel(kind);
     return () => {
       if (this.plugins.get(kind) !== spec) return;
       this.stopChannel(kind);
