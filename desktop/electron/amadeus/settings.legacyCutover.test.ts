@@ -7,6 +7,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
+import { watchTempSync } from './fs/tempSync.fixture'
 
 const env = vi.hoisted(() => ({ userData: '', account: 'https://cloud.test/api::alice' as string | null, beforePublish: null as null | (() => Promise<void>) }))
 vi.mock('electron', () => ({ app: { getPath: () => env.userData } }))
@@ -53,6 +54,33 @@ const tmpLeft = async () => (await fs.readdir(env.userData)).filter((n) => n.inc
 const roots = async (account = A) => ((await s.readConfig(account)).entrySync ?? []).map((v) => v.vaultRoot)
 
 describe('replaceStored admission against registry Q', () => {
+  it('keeps the config and cache on sync failure and only publishes the retry', async () => {
+    await s.writeConfig({ lastPage: 'Notes.md' })
+    const before = await bytes()
+    const publish = vi.fn(async () => {})
+    env.beforePublish = publish
+    const synced = watchTempSync().mockImplementationOnce(() => { throw new Error('fsync failed') })
+    await expect(s.writeConfig({ lastPage: 'Work.md' })).rejects.toThrow('fsync failed')
+    expect(publish).not.toHaveBeenCalled()
+    expect(await bytes()).toBe(before)
+    expect((await s.readConfig()).lastPage).toBe('Notes.md')
+    expect(await tmpLeft()).toEqual([])
+
+    await s.writeConfig({ lastPage: 'Work.md' })
+    expect(synced).toHaveBeenCalledTimes(2)
+    expect(publish).toHaveBeenCalledOnce()
+    expect(JSON.parse(await bytes()).lastPage).toBe('Work.md')
+  })
+
+  it('leaves a stale temporary file from the same process id untouched', async () => {
+    const stale = `${file()}.tmp-${process.pid}`
+    await fs.writeFile(stale, 'keep')
+    await s.writeConfig({ lastPage: 'Notes.md' })
+    expect(await fs.readFile(stale, 'utf8')).toBe('keep')
+    expect(await tmpLeft()).toEqual([path.basename(stale)])
+    expect(JSON.parse(await bytes()).lastPage).toBe('Notes.md')
+  })
+
   it('no Q: writes exactly as before and nothing is created', async () => {
     await s.writeConfig({ entrySync: [entry(path.join(rootA, 'child'))] }, A)
     expect(await roots()).toEqual([path.join(rootA, 'child')])

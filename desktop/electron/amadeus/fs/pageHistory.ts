@@ -21,6 +21,7 @@ import { textFingerprint } from '@amadeus-shared/writeConflict'
 import type { VaultManager } from './vaultManager'
 import type { VaultIndex } from './vaultIndex'
 import { writeVaultText } from './pageWrite'
+import { writeFileDurable } from './renameAtomic'
 
 export const HISTORY_WINDOW_MS = 5 * 60_000
 export const HISTORY_MAX_PER_FILE = 50
@@ -72,8 +73,7 @@ export const isHistoryId = (id: unknown): id is string => typeof id === 'string'
 async function atomicWrite(file: string, data: string): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true })
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  await fs.writeFile(tmp, data, 'utf8')
-  await fs.rename(tmp, file)
+  await writeFileDurable(file, tmp, data)
 }
 const unlinkQuiet = (file: string): Promise<void> => fs.unlink(file).catch((e: NodeJS.ErrnoException) => { if (e?.code !== 'ENOENT') throw e })
 

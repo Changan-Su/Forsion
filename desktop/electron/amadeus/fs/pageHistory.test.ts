@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { IPC } from '@amadeus-shared/ipc'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
+import { watchTempSync } from './tempSync.fixture'
 
 vi.mock('electron', () => ({ dialog: {} }))
 
@@ -32,6 +33,18 @@ function store(root: string, extra: Partial<Parameters<typeof createPageHistory>
 }
 
 describe('存储:时间窗 / 去重 / force', () => {
+  it('同一篇在一个时间窗内只刷盘两次，先快照后索引', async () => {
+    const root = await tmp('amx-hist-')
+    const { h } = store(root)
+    const synced = watchTempSync()
+    for (let i = 0; i < 10; i++) {
+      expect(await h.snapshot(root, 'Notes.md', String(i))).toBe(i === 0)
+    }
+    expect(synced.mock.calls.map(([file]) => path.basename(file))).toEqual([
+      expect.stringMatching(/\.md\.tmp-/), expect.stringMatching(/^index\.json\.tmp-/),
+    ])
+  })
+
   it('窗内最多一份;过窗再存;与最近一份相同不存(过窗也不存);force 跳过时间窗但不存重复', async () => {
     const root = await tmp('amx-hist-')
     const { h, clock } = store(root)
@@ -189,12 +202,18 @@ describe('存储:合并式改名中途失败不丢版本(Codex 复核 C-20 #3)',
     for (const d of await fs.readdir(vdir)) {
       if (JSON.parse(await fs.readFile(path.join(vdir, d, 'index.json'), 'utf8')).path === 'b.md') dstDir = path.join(vdir, d)
     }
-    const real = fs.writeFile
+    const open = fs.open
     let injected = 0
-    const spy = vi.spyOn(fs, 'writeFile').mockImplementation(((file: string, ...rest: unknown[]) =>
-      String(file).startsWith(path.join(dstDir, 'index.json'))
-        ? (injected++, Promise.reject(Object.assign(new Error('EIO (test)'), { code: 'EIO' })))
-        : (real as (...a: unknown[]) => Promise<void>)(file, ...rest)) as typeof fs.writeFile)
+    const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args)
+      if (String(args[0]).startsWith(path.join(dstDir, 'index.json.tmp-'))) {
+        handle.writeFile = async () => {
+          injected++
+          throw Object.assign(new Error('EIO (test)'), { code: 'EIO' })
+        }
+      }
+      return handle
+    })
     try {
       await h.move('/v', { 'a.md': 'b.md' }) // 永不 reject:失败只记日志
     } finally {
@@ -278,6 +297,23 @@ describe('写盘接入(writeTextFile 的 CAS 支)', () => {
 })
 
 describe('恢复(restorePageHistory)', () => {
+  it.each(['.md.tmp-', 'index.json.tmp-'])('补快照时 %s 刷盘失败，保留现文和原来的历史', async (target) => {
+    const t = await setup()
+    const rel = 'Notes.md'
+    await t.put(rel, 'current')
+    await t.h.snapshot(t.root, rel, 'saved')
+    const [entry] = await t.h.list(t.root, rel)
+    const synced = watchTempSync().mockImplementation((file) => {
+      if (file.startsWith(t.histRoot + path.sep) && path.basename(file).includes(target)) throw new Error('fsync failed')
+    })
+    await expect(t.call(IPC.restorePageHistory, {}, rel, entry.id, textFingerprint('current'))).rejects.toThrow('fsync failed')
+    expect(await t.disk(rel)).toBe('current')
+    expect(await t.versions(rel)).toEqual(['saved'])
+    expect(t.peers).toEqual([])
+    const dir = path.dirname(synced.mock.calls[0][0])
+    expect((await fs.readdir(dir)).filter(n => n.includes('.tmp-'))).toEqual([])
+  })
+
   it('base 对不上 / 文件不在 → 不写;成功 → 盘上换成该版本、恢复前的现文进历史(窗内也进)、可再恢复回去、通知别的窗口', async () => {
     const t = await setup()
     await t.put('a.md', 'v1')

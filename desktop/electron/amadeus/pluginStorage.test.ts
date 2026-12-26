@@ -9,6 +9,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STORAGE_IMPORT_NEEDS_LOCAL, storageVaultKey } from '@amadeus-shared/pluginStorage'
 import { createPluginStorageHost, insideResolvedWindowsAddonData, resolvePluginDataAsset } from './pluginStorage'
+import { watchTempSync } from './fs/tempSync.fixture'
 
 let tmp = '', base = '', vault = ''
 let current: string | null = null
@@ -112,6 +113,20 @@ describe('delegated Windows storage containment', () => {
 })
 
 describe('read / write', () => {
+  it('keeps the original bytes on sync failure and accepts the next queued write', async () => {
+    const h = host()
+    const write = (data: Uint8Array) => h.handle({ id: 'demo', op: 'write', path: 'notes.bin', data })
+    const original = new Uint8Array([0, 255, 1])
+    await write(original)
+    const synced = watchTempSync().mockImplementationOnce(() => { throw new Error('fsync failed') })
+    await expect(write(new Uint8Array([42]))).rejects.toThrow('fsync failed')
+    expect(await h.handle({ id: 'demo', op: 'readBytes', path: 'notes.bin' })).toEqual(original)
+    expect(await fs.readdir(h.pluginRoot('demo'))).toEqual(['notes.bin'])
+    await write(new Uint8Array([2]))
+    expect(synced).toHaveBeenCalledTimes(2)
+    expect(await h.handle({ id: 'demo', op: 'readBytes', path: 'notes.bin' })).toEqual(new Uint8Array([2]))
+  })
+
   it('round-trips text and bytes, creating folders on demand', async () => {
     const h = host()
     await h.handle({ id: 'demo', op: 'write', path: 'drafts/a.json', data: '{"x":1}' })
@@ -339,6 +354,16 @@ describe('importFromVault', () => {
     await fs.mkdir(path.join(vault, 'Plugins', 'demo', 'drafts', 'sub'), { recursive: true })
     await fs.writeFile(path.join(vault, 'Plugins', 'demo', 'drafts', 'a.json'), 'A')
     await fs.writeFile(path.join(vault, 'Plugins', 'demo', 'drafts', 'sub', 'b.png'), 'B')
+  })
+
+  it('retries an import when syncing its completion record fails', async () => {
+    const h = host()
+    const synced = watchTempSync().mockImplementationOnce(() => { throw new Error('fsync failed') })
+    await expect(h.handle(imp())).rejects.toThrow('fsync failed')
+    expect(await fs.readdir(path.dirname(synced.mock.calls[0][0]))).toEqual([])
+    expect(await h.handle(imp())).toEqual({ status: 'complete', copied: 2, skipped: [] })
+    expect(await h.handle(imp())).toMatchObject({ status: 'already-done' })
+    expect(synced).toHaveBeenCalledTimes(2)
   })
 
   it('copies once, keeps the originals, and reports already-done afterwards', async () => {

@@ -24,6 +24,7 @@ import { trashSeedCalendar } from './fs/seedCalendar'
 import { recoverNoteMove } from './fs/entryTransfer'
 import { casRejected, registerVaultHandlers, VAULT_WRITE_EVENTS, type VaultFace } from './fs/vaultHandlers'
 import { createPageHistory } from './fs/pageHistory'
+import { writeFileDurable } from './fs/renameAtomic'
 import { createDocStore, sha256File } from './fs/docStore'
 import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 export type { VaultFace } from './fs/vaultHandlers'
@@ -1320,8 +1321,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       }
       // 原子写:直接覆盖会在崩溃/断电时留下半截 JSON,而这里存的是用户手写的片段库。
       const tmp = `${f}.tmp-${process.pid}-${Date.now()}-${n}`
-      await fs.writeFile(tmp, String(text ?? ''), 'utf8')
-      await fs.rename(tmp, f)
+      await writeFileDurable(f, tmp, String(text ?? ''))
     }
     const next = (pluginDataWrites.get(f) ?? Promise.resolve()).then(run, run)
     pluginDataWrites.set(f, next)

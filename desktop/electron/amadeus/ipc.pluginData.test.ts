@@ -14,6 +14,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { watchTempSync } from './fs/tempSync.fixture'
 
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>() }))
 vi.mock('electron', () => ({
@@ -52,6 +53,23 @@ beforeEach(async () => {
   stop = (registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }).stopSync
 })
 afterEach(async () => { await stop?.(); await fs.rm(env.root, { recursive: true, force: true }) })
+
+it('刷盘失败时保留原件和读取失败时的备份，后续写入仍能完成', async () => {
+  const file = path.join(dataDir(), 'demo.json')
+  const broken = '{"notes":'
+  await fs.writeFile(file, broken)
+  await read('demo')
+  const synced = watchTempSync().mockImplementationOnce(() => { throw new Error('fsync failed') })
+  await expect(write('demo', '{}')).rejects.toThrow('fsync failed')
+  expect(await fs.readFile(file, 'utf8')).toBe(broken)
+  const saved = await backups('demo')
+  expect(saved).toHaveLength(1)
+  expect(await fs.readFile(path.join(dataDir(), saved[0]), 'utf8')).toBe(broken)
+  expect((await fs.readdir(dataDir())).filter(n => n.includes('.tmp-'))).toEqual([])
+  await write('demo', '{"notes":[]}')
+  expect(await read('demo')).toBe('{"notes":[]}')
+  expect(synced).toHaveBeenCalledTimes(2)
+})
 
 it('① 没写过 → null;写了读回原文', async () => {
   expect(await read('demo')).toBeNull()
