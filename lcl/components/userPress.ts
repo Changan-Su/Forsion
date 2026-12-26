@@ -34,11 +34,13 @@ if (typeof window !== 'undefined') {
 }
 const justBefore = (event: Event): Input | null => (last && event.timeStamp - last.at < NEAR_MS ? last : null)
 
-let pressing = false
+interface Press { ref(next: HTMLElement | null): void; keep(handler: () => void): void }
+/** 正被真按着的是哪一颗。 */
+let pressing: Press | null = null
 /** 此刻是不是正在处理用户真按下去的那一下。只在 useUserPress 的处理函数同步跑着的时候是 true,第一个 await 之后就不是了。 */
-export const duringUserPress = (): boolean => pressing
+export const duringUserPress = (): boolean => pressing !== null
 
-function createPress(): { ref(next: HTMLElement | null): void; keep(handler: () => void): void } {
+function createPress(): Press {
   let el: HTMLElement | null = null, handler = (): void => {}
   let byUser = false, away = false // away = 整个窗口失去焦点,按钮还是当前那个;回来时不算重新得到焦点
   const on = {
@@ -46,8 +48,8 @@ function createPress(): { ref(next: HTMLElement | null): void; keep(handler: () 
       const before = justBefore(event)
       if (!el || event.currentTarget !== el || !isUserPress(event)) return
       if (before && (!before.path.includes(el) || (before.key && !byUser))) return
-      pressing = true
-      try { handler() } finally { pressing = false }
+      pressing = press
+      try { handler() } finally { pressing = null }
     },
     focus(event: Event): void {
       const before = justBefore(event)
@@ -56,7 +58,7 @@ function createPress(): { ref(next: HTMLElement | null): void; keep(handler: () 
     },
     blur(): void { away = !!el && el.ownerDocument.activeElement === el },
   }
-  return {
+  const press: Press = {
     ref(next) {
       for (const [type, f] of Object.entries(on)) el?.removeEventListener(type, f)
       el = next; byUser = away = false
@@ -64,11 +66,12 @@ function createPress(): { ref(next: HTMLElement | null): void; keep(handler: () 
     },
     keep(next) { handler = next },
   }
+  return press
 }
 
 /** 挂在按钮的 ref 上;handler 总是最近一次渲染的那个。 */
 export function useUserPress(handler: () => void): (el: HTMLElement | null) => void {
   const [press] = useState(createPress)
-  useEffect(() => { press.keep(() => { if (pressing) handler() }) })
+  useEffect(() => { press.keep(() => { if (pressing === press) handler() }) }) // 只认按着自己:别颗按钮的那一下不能拿来用
   return press.ref
 }

@@ -52,7 +52,7 @@ it('从节点上取出来的函数,空手调、拿别处的真点击重放、塞
   expect(done).toEqual([])
 })
 
-it('换掉 hook 里的那个对象,等组件把处理函数交过来:交过来的也跑不动', async () => {
+it('换掉 hook 里的那个对象,等组件把处理函数交过来:交过来的跑不动,塞给另一颗按钮也不行', async () => {
   let fiber = Object.entries(button()).find(([k]) => k.startsWith('__reactFiber$'))![1] as { type: unknown; return: never; memoizedState: { memoizedState: { keep(f: () => void): void } } }
   while (fiber.type !== Pay) fiber = fiber.return
   const stolen: Array<() => void> = []
@@ -61,6 +61,17 @@ it('换掉 hook 里的那个对象,等组件把处理函数交过来:交过来�
   expect(stolen).toHaveLength(1)
   stolen[0]()
   expect(done).toEqual([])
+  // 塞给另一颗按钮,等用户真按那一颗
+  const other = document.createElement('div'), second = createRoot(other)
+  document.body.append(other)
+  await act(async () => second.render(React.createElement(Pay, { what: 'other' })))
+  const b = other.querySelector('button')!
+  let at = Object.entries(b).find(([k]) => k.startsWith('__reactFiber$'))![1] as typeof fiber
+  while (at.type !== Pay) at = at.return
+  at.memoizedState.memoizedState.keep(stolen[0])
+  b.dispatchEvent(real())
+  expect(done).toEqual([])
+  await act(async () => second.unmount()); other.remove()
 })
 
 it('假事件、样子像事件的对象不是真的(照着 Event 捏一个的那种,只有真浏览器里分得出)', () => {
