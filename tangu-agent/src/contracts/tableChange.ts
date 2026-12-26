@@ -6,6 +6,7 @@
  * Every name and value here comes from the user's table (possibly typed by someone else): draw it as plain text.
  */
 import type { CellValue } from './db/types.js';
+import { parseWidgetCardLink, type WidgetCardLink } from './widgetLink.js';
 
 export interface TableColumnInfo {
   id: string;
@@ -126,12 +127,18 @@ function rowsOk(raw: Record<string, unknown>): boolean {
 }
 
 export const TABLE_WRITE_TOOLS: ReadonlySet<string> = new Set(['amadeus_add_rows', 'amadeus_edit_rows', 'amadeus_delete_rows']);
+/** Tools of a widget that can record into a table (contracts/widgetLink.ts). */
+export const WIDGET_LINK_TOOLS: ReadonlySet<string> = new Set(['manage_widget', 'intelligent_ui']);
 export const TABLE_QUERY_TOOL = 'amadeus_query_table';
 
 /** What a client keeps of a table tool's result metadata. Only the table tools are read: any other tool (a plugin, an MCP
  *  server) naming its metadata the same way gets nothing. */
-export function tableResultMeta(tool: string, metadata: unknown): { tableChange?: TableChange; dbCard?: DbCardParams } {
+export function tableResultMeta(tool: string, metadata: unknown): { tableChange?: TableChange; dbCard?: DbCardParams; widgetLink?: WidgetCardLink } {
   if (!isObj(metadata)) return {};
+  if (WIDGET_LINK_TOOLS.has(tool)) {
+    const widgetLink = parseWidgetCardLink(metadata.widgetLink), change = tool === 'manage_widget' ? parseTableChange(metadata.tableChange) : null;
+    return { ...(widgetLink ? { widgetLink } : {}), ...(change ? { tableChange: change } : {}) };
+  }
   if (TABLE_WRITE_TOOLS.has(tool)) {
     const tableChange = parseTableChange(metadata.tableChange);
     return tableChange ? { tableChange } : {};

@@ -11,6 +11,7 @@ import type { SendMessageAction } from './automationMessage.js'
 import type { RunErrorKind } from './runErrorKind.js'
 import type { UIStateReceiptCard } from './intelligentUiReceipt.js'
 import type { DbCardParams, TableApproval, TableChange } from './tableChange.js'
+import type { WidgetCardLink } from './widgetLink.js'
 
 /** 运行位置(可持久化、可比较的纯数据)。K7 的 RunLocation ≡ 它(INTEGRATION R-14)。 */
 export type TargetRef = { kind: 'home' } | { kind: 'unit'; unitId: string }
@@ -1085,6 +1086,8 @@ export interface ToolEvent {
   tableChange?: TableChange
   /** 查表工具看的是哪张表、什么条件(结果 metadata.dbCard):可直接当多维表组件的参数。 */
   dbCard?: DbCardParams
+  /** 这次存 / 连的小组件记进哪张多维表(结果 metadata.widgetLink):问不到那台引擎的客户端(网页、手机)凭它自己读表。 */
+  widgetLink?: WidgetCardLink
 }
 
 /** 一条网页来源:引擎在工具结果上另存的结构化一份(metadata.sources),**不进模型上下文** —— 模型那份仍是工具返回的文字,

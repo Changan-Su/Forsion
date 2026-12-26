@@ -29,7 +29,8 @@ export const touchedRows = (ops: TableOps): number =>
   ops.added.length + ops.deleted.length + new Set(ops.cells.filter((c) => !c.auto).map((c) => c.row)).size;
 
 export type TableAction =
-  | { action: 'add'; rows: Array<Record<string, unknown>>; newOptions: boolean }
+  /** `ids`: row ids decided by the caller, one per row; a row that is already in the table under its id is left as it is. */
+  | { action: 'add'; rows: Array<Record<string, unknown>>; newOptions: boolean; ids?: string[] }
   | { action: 'edit'; edits: Array<{ ids: string[]; set: Record<string, unknown> }>; newOptions: boolean }
   | { action: 'delete'; ids: string[] };
 
@@ -37,7 +38,7 @@ export interface Applied {
   ops: TableOps;
   /** Asked for but no longer in the table (or its id is not unique). */
   missing: string[];
-  /** Rows the edit named that already held these values. */
+  /** Rows the edit named that already held these values; added rows that were already there. */
   unchanged: string[];
 }
 
@@ -156,7 +157,9 @@ export function applyTableAction(db: DbFile, a: TableAction, links: LinkedTables
   };
 
   if (a.action === 'add') {
-    for (const input of a.rows) {
+    for (const [i, input] of a.rows.entries()) {
+      const given = a.ids?.[i];
+      if (given !== undefined && seen.has(given)) { unchanged.push(given); continue; }
       const cells: Record<string, CellValue> = stampNewRow(db, now);
       let filled = false;
       for (const [key, raw] of own(input)) {
@@ -167,7 +170,7 @@ export function applyTableAction(db: DbFile, a: TableAction, links: LinkedTables
         filled = true;
       }
       if (!filled) throw new TableInputError('Every row needs at least one value that is not blank.');
-      const row: DbRow = { id: dbRowId(), cells };
+      const row: DbRow = { id: given ?? dbRowId(), cells };
       db.rows.push(row);
       ops.added.push(copy(row));
     }

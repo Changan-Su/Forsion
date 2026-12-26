@@ -14,9 +14,9 @@ import { VaultCutoverWriteError, validVaultPath } from '../core/amadeusWorkProto
 import { parseOnlineVaultRef, type AmadeusVault, type OnlineVaultRef } from '../core/amadeusVault.js';
 import { AmadeusConflictError, AmadeusNotFoundError, type AmadeusBrain, type AmadeusNotes } from '../seams/cloudBrain.js';
 import type { DbFile } from '../contracts/db/types.js';
-import type { TableUndoResult } from '../contracts/tableChange.js';
+import type { TableChange, TableUndoResult } from '../contracts/tableChange.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
-import { mutateDb, readDb, serializeDb } from './amadeusDb.js';
+import { inVaultDb, mutateDb, readDb, serializeDb } from './amadeusDb.js';
 import { TABLE_JOURNALS } from './checkpoints.js';
 import { linkedPaths, TableInputError, type LinkedTables } from './tableQuery.js';
 import { changeLanded, foldInto, touchedRows, undoTableOps, type TableOps } from './tableChanges.js';
@@ -85,6 +85,28 @@ export async function readTable(src: TableSource, rel: string): Promise<ReadTabl
   }
 }
 
+/** Every .db file of the vault; `unreadable` = folders that could not be opened. */
+export async function listDbFiles(src: TableSource): Promise<{ paths: string[]; unreadable: string[] }> {
+  if (src.kind === 'online') return { paths: (await src.notes.list()).map((f) => f.path).filter((p) => /\.db$/i.test(p)).sort(), unreadable: [] };
+  const paths: string[] = [], unreadable: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    let entries;
+    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch (e) {
+      if (dir === src.root) throw new Error(`The library folder could not be opened (${(e as NodeJS.ErrnoException)?.code ?? 'unknown error'}).`);
+      unreadable.push(`${path.relative(src.root, dir).split(path.sep).join('/')}/`);
+      return;
+    }
+    for (const e of entries) {
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const abs = path.join(dir, e.name);
+      if (e.isDirectory()) await walk(abs);
+      else if (e.isFile() && /\.db$/i.test(e.name)) paths.push(path.relative(src.root, abs).split(path.sep).join('/'));
+    }
+  };
+  await walk(src.root);
+  return { paths: paths.sort(), unreadable };
+}
+
 /** Tables linked from this one. One that cannot be read is null: callers must not treat it as empty. */
 export async function readLinked(src: TableSource, db: DbFile): Promise<LinkedTables> {
   const out = new Map<string, DbFile | null>();
@@ -146,6 +168,34 @@ export async function changeTable(
   }
 }
 
+/** A new table file. Never over an existing one: the name is taken → TableInputError. */
+export async function createTableFile(src: TableSource, rel: string, db: DbFile, runId?: string): Promise<void> {
+  const taken = (): TableInputError => new TableInputError('There is already a file with that name. Use another name, or link that table.', { path: rel });
+  if (src.kind === 'local') {
+    const abs = await inVaultDb(rel, src.root);
+    const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-0`;
+    await fs.writeFile(tmp, serializeDb(db), 'utf8');
+    // link() fails when the name exists, also when it appeared a moment ago; a volume without hard links falls back to wx.
+    try { await fs.link(tmp, abs); } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST') throw taken();
+      await fs.writeFile(abs, serializeDb(db), { encoding: 'utf8', flag: 'wx' }).catch((x) => { throw x?.code === 'EEXIST' ? taken() : x; });
+    } finally { await fs.rm(tmp, { force: true }); }
+    return;
+  }
+  const lifecycle = amadeusWorkLifecycle();
+  const observe = lifecycle?.observeWrite(src.ref);
+  const publish = lifecycle?.writeBarrier(src.ref, undefined, runId);
+  let observed = false;
+  try {
+    const done = await src.notes.write(rel, serializeDb(db), { baseSeq: 0, ...(publish ? { publish } : {}), ...(observe ? { observe: (...args: Parameters<typeof observe>) => { observed = true; observe(...args); } } : {}) });
+    if (!observed) observe?.(rel, done.receipt ? { seq: done.seq, ...done.receipt } : null);
+  } catch (e) {
+    if (e instanceof AmadeusConflictError) throw taken();
+    throw e;
+  }
+}
+
 /** The save got no answer and the table could not be read back: it may or may not have gone through. */
 export class UnconfirmedWriteError extends Error {
   constructor() { super('The online library did not confirm this change, so it may or may not have been saved. Do not repeat the call: query the table first and see whether the rows are already as asked.'); }
@@ -165,6 +215,8 @@ export interface TableJournal {
   rows: number;
   ops: TableOps;
   undone?: TableUndoResult & { at: number };
+  /** What the change card shows, for a change that is in no message (records moved out of a widget). */
+  change?: TableChange;
 }
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -203,7 +255,7 @@ const runsWithTables = (sessionId: string): Promise<string[]> =>
   fs.readdir(tablesDir(sessionId)).catch((e) => { if (e?.code === 'ENOENT') return [] as string[]; throw e; });
 
 /** Every readable entry of the session. Only for finding later changes to fold into; what cannot be read is left out. */
-async function allJournals(sessionId: string): Promise<TableJournal[]> {
+export async function allJournals(sessionId: string): Promise<TableJournal[]> {
   const out: TableJournal[] = [];
   for (const run of await runsWithTables(sessionId)) {
     const dir = path.join(tablesDir(sessionId), run);

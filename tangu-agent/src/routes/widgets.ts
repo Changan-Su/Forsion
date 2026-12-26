@@ -1,6 +1,7 @@
 /**
  * 小组件的只读接口(开工顺序第 3 步):仪表盘、卡片区、主页没有会话,按 id 读原件和记录。存储口径见 services/widgetStore.ts。
- * 唯一的写接口是 restore(已删占位卡上人点的「恢复」,撤销软删除);记录照旧只由 manage_widget 写(写入过审批)。
+ * 写接口只有人在卡上点的两种:restore(已删占位卡上的「恢复」,撤销软删除),和 table(连表、换表、断开、把旧记录搬进表、撤销搬)。
+ * 新记录照旧只由 manage_widget 写(写入过审批),「记一笔」由应用直接写进表。
  * 只在本机(hostExec)、拒远端:原件和记录是这台电脑上的文件,和 human/ 那几条同一个边界。
  * ?project=<绝对路径> 才看项目级;不给就只看各 Agent 和用户级。
  * ⚠️读失败 ≠ 空:data.db 坏了,这张卡照样回,records 标 error;manifest 读不了的,找不到时把读不了的个数一并回。
@@ -11,7 +12,11 @@ import { authMiddleware, type AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { scheduleAgentFilesSync } from '../services/agentFileSync.js';
-import { listAllWidgets, locateWidgetAnywhere, readRecords, readWidgetContent, restoreWidgetAnywhere, WidgetError, type AnyWidgetInfo } from '../services/widgetStore.js';
+import { libraryOpener, TableGoneError, tableSource, tablePath, type TableSource } from '../services/tableStore.js';
+import { TableInputError } from '../services/tableQuery.js';
+import { keepRecords, lastMove, LinkedTableError, linkWidget, moveRecords, planMove, undoMove, unlinkWidget, type FieldChoice } from '../services/widgetTables.js';
+import { pinAmadeusVault, verifyAmadeusNotes } from '../core/amadeusVault.js';
+import { listAllWidgets, locateWidgetAnywhere, readRecords, readWidgetContent, readWidgetData, restoreWidgetAnywhere, WidgetError, type AnyWidgetInfo } from '../services/widgetStore.js';
 
 const router = Router();
 
@@ -54,7 +59,7 @@ router.get('/agent/widgets', authMiddleware, (req: AuthRequest, res) => {
   } catch (e) { failed(res, e); }
 });
 
-router.get('/agent/widgets/:id', authMiddleware, (req: AuthRequest, res) => {
+router.get('/agent/widgets/:id', authMiddleware, async (req: AuthRequest, res) => {
   if (!widgetsLocal(req, res)) return;
   const projectDir = projectOf(req);
   if (projectDir === null) return res.status(400).json({ error: 'WIDGET_BAD_PROJECT', detail: 'project must be an absolute path.' });
@@ -66,7 +71,15 @@ router.get('/agent/widgets/:id', authMiddleware, (req: AuthRequest, res) => {
   let records: { status: 'ok'; rows: unknown[] } | { status: 'none' } | { status: 'error'; error: string };
   try { const r = readRecords(w); records = r.status === 'ok' ? { status: 'ok', rows: r.rows } : { status: 'none' }; }
   catch (e) { records = { status: 'error', error: e instanceof Error ? e.message : String(e) }; }
-  res.json({ widget: { ...summary(w), content, records } });
+  // 连着多维表:行由界面自己从表里读(表在哪个智库、开没开,界面知道)。连接读不懂按记录读不了处理,不当成没连。
+  let table = {};
+  if (records.status === 'ok') {
+    try {
+      const { link, rows } = readWidgetData(w);
+      if (link) table = { link, own: rows.length, move: await lastMove(w).catch(() => null) };
+    } catch (e) { records = { status: 'error', error: e instanceof Error ? e.message : String(e) }; }
+  }
+  res.json({ widget: { ...summary(w), content, records, ...table } });
 });
 
 // 撤销软删除:人在已删占位卡上点「恢复」。没删的原样回。Agent 级的排一次后台同步(和 human 路由一样;没开云同步是空操作)。
@@ -78,6 +91,47 @@ router.post('/agent/widgets/:id/restore', authMiddleware, async (req: AuthReques
   try { w = await restoreWidgetAnywhere(String(req.params.id), { projectDir }); } catch (e) { return notLocated(res, e); }
   if (w.scope === 'agent' && w.agentSlug) scheduleAgentFilesSync(req.user!.userId, w.agentSlug);
   res.json({ widget: summary(w) });
+});
+
+/** 现在开着的智库。界面选的表是它那边开着的库里的:对不上(正在换库)就不动。 */
+async function openVault(expect: unknown): Promise<TableSource | null> {
+  const brain = deps().brain.amadeus;
+  const src = tableSource(await verifyAmadeusNotes(pinAmadeusVault('widget-table', brain), brain));
+  const e = expect as { root?: unknown; vault?: unknown } | undefined;
+  if (src && e && (src.kind === 'local' ? typeof e.root === 'string' && e.root !== src.root : typeof e.vault === 'string' && e.vault !== src.ref.vaultId)) return null;
+  return src;
+}
+const choiceOf = (v: unknown): FieldChoice =>
+  (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => x === null || typeof x === 'string')) as FieldChoice : {});
+
+// 卡头「连着…」那个菜单和「搬不搬」那一问。都是人点的,所以不过审批。
+router.post('/agent/widgets/:id/table', authMiddleware, async (req: AuthRequest, res) => {
+  if (!widgetsLocal(req, res)) return;
+  const projectDir = projectOf(req);
+  if (projectDir === null) return res.status(400).json({ error: 'WIDGET_BAD_PROJECT', detail: 'project must be an absolute path.' });
+  let w: AnyWidgetInfo;
+  try { w = locateWidgetAnywhere(String(req.params.id), { projectDir }); } catch (e) { return notLocated(res, e); }
+  const b = req.body ?? {};
+  const changed = (): void => { if (w.scope === 'agent' && w.agentSlug) scheduleAgentFilesSync(req.user!.userId, w.agentSlug); };
+  try {
+    if (b.op === 'unlink') { await unlinkWidget(w); changed(); return res.json({ ok: true }); }
+    if (b.op === 'keep') { await keepRecords(w); changed(); return res.json({ ok: true }); }
+    if (b.op === 'undo') { const r = await undoMove(w, libraryOpener(deps().brain.amadeus)); changed(); return res.json(r); }
+    const src = await openVault(b.expect);
+    if (b.op === 'plan') return res.json({ ok: true, plan: await planMove(w, src, choiceOf(b.fields)) });
+    if (b.op === 'move') { const r = await moveRecords(w, src, choiceOf(b.fields)); changed(); return res.json({ ok: true, ...r }); }
+    if (b.op !== 'link') return res.status(400).json({ error: 'WIDGET_BAD_OP', detail: 'op must be link/unlink/plan/move/keep/undo.' });
+    if (!src) return res.status(409).json({ error: 'TABLE_UNREAD', detail: 'The library that is open changed. Try again.' });
+    const fields = Object.fromEntries(Object.entries(choiceOf(b.fields)).filter(([, c]) => c !== null)) as Record<string, string>;
+    const r = await linkWidget(w, src, tablePath(b.table), { ...(typeof b.view === 'string' ? { view: b.view } : {}), fields });
+    changed();
+    return res.json({ ok: true, link: r.link, own: r.own, unmatched: r.unmatched });
+  } catch (e) {
+    if (e instanceof LinkedTableError) return res.status(409).json({ error: `TABLE_${e.status.toUpperCase()}`, detail: e.message });
+    if (e instanceof TableGoneError) return res.status(409).json({ error: 'TABLE_UNREAD', detail: e.message });
+    if (e instanceof TableInputError || e instanceof WidgetError) return res.status(422).json({ error: 'TABLE_REFUSED', detail: e.message });
+    return failed(res, e);
+  }
 });
 
 export default router;

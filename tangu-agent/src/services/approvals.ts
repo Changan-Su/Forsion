@@ -1,5 +1,6 @@
 import { standInOf, type StandInDomain } from './accessDomain.js';
 import { isTableWrite, tableApprovalText, tableCallBrief, tableGate } from '../tools/builtin/tables.js';
+import { widgetTableGate } from '../tools/builtin/widgetTable.js';
 import { TABLE_FREE_ROWS, type TableApproval } from '../contracts/tableChange.js';
 import { waitingOnUser } from './runAdmission.js';
 
@@ -1313,9 +1314,12 @@ export async function gateToolCall(
   // 网页与手机的 run 全是非 host)、不看档位(云端的空档、完全通行都问),下面的 custom allow / hook allow / 总允许一律不放行。
   // 必须是发起对话的人当场点头:没人能答的 run(自动化 / Muse 排队与代批)和远程污点 run(按 D1 远端能批自己的卡)直接拒。
   // 多维表:一条回复里加 / 改累计超过 TABLE_FREE_ROWS 行,从那一次起和删行同一档(contracts/tableChange.ts)。
-  const tableCall = ctx.execMode === 'host' && isTableWrite(name) ? await tableGate(name, parseCallArgs(call), { sessionId: ctx.sessionId, runId }) : null;
+  const tableCall = ctx.execMode !== 'host' ? null
+    : isTableWrite(name) ? await tableGate(name, parseCallArgs(call), { sessionId: ctx.sessionId, runId })
+    // 连着多维表的小组件,记一笔 / 删一条就是改那张表:同一套先问(tools/builtin/widgetTable.ts)。没连的回 null,照旧。
+    : name === 'manage_widget' ? await widgetTableGate(parseCallArgs(call), { ...ctx, runId }) : null;
   if (tableCall && 'error' in tableCall) return { action: 'reject', rejectReason: tableCall.error, invalidArgs: true };
-  const alwaysAsk = declaredApproval(name, ctx.profile) === 'always' || !!tableCall?.overLimit;
+  const alwaysAsk = declaredApproval(name, ctx.profile) === 'always' || !!tableCall?.overLimit || !!tableCall?.deletes;
   if (alwaysAsk && (ctx.unattended || ctx.approvalDeferral)) {
     return { action: 'reject', rejectReason: tableCall ? tableRefusal('This run has nobody who can confirm it', tableCall.overLimit)
       : 'This action needs the user to confirm it in the conversation, so it cannot run unattended.' };
