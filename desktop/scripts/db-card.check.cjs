@@ -211,6 +211,27 @@ const CASES = {
     check('普通小组件照旧放得上仪表盘', /component: demo\/note/.test(await board(p)), await board(p))
     await p.context().close()
   },
+  async nameStays(b) {
+    const cases = [
+      ['从「⋯」里打开', 330, async () => {}],
+      ['表被重新读了一遍', 712, (p) => p.evaluate(() => window.__dbcard.reload())],
+      ['表里的行刚变过', 712, (p) => p.evaluate(() => { window.__dbcard.dbs.get('账单.db').rows.push({ id: 'z', cells: { c1: '新的', c2: 1, c3: '餐饮', c4: '2026-12-25' } }); window.__dbcard.bump(); return window.__dbcard.reload() })],
+      ['卡片外面的内容变了', 712, (p) => p.evaluate(() => window.__dbcard.rerender())],
+    ]
+    for (const [name, w, disturb] of cases) {
+      const p = await open(b, `state=query&w=${w}`)
+      if (await act(p, '存到仪表盘').count()) await act(p, '存到仪表盘').click()
+      else { await p.locator('.dbc-bar > .dbc-more').click(); await p.locator('.ctx-menu .ctx-item', { hasText: '存到仪表盘' }).click() }
+      await p.locator('.dbc-name input').fill('留着')
+      await disturb(p)
+      await p.waitForTimeout(700)
+      const v = await p.locator('.dbc-name input').inputValue({ timeout: 500 }).catch(() => null)
+      check(`起名框还在,填的字也在:${name}`, v === '留着', v)
+      const gap = await p.locator('.dbc-name').evaluate((n) => { const b = [...document.querySelectorAll('.dbc-bar > .wgt-meta button, .dbc-bar > .dbc-more')].filter((x) => /存到仪表盘/.test(x.textContent) || x.matches('.dbc-more')).pop().getBoundingClientRect(); return Math.round(n.getBoundingClientRect().top - b.bottom) }).catch(() => null)
+      check(`起名框贴着点的那个按钮(消息自己的框不能把它挪走):${name}`, gap !== null && gap >= 0 && gap <= 10, gap)
+      await p.context().close()
+    }
+  },
   async railAndHome(b) {
     for (const [label, on] of [['放进卡片区', '已在卡片区'], ['放到主页', '已在主页']]) {
       const p = await open(b, 'state=query')

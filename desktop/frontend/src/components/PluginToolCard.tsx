@@ -18,7 +18,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import type { ToolResultSurface } from '../amadeus/plugins/types'
-import { cardStateHandle, parseToolArgs, refreshEngineTools, toolCardOf, toolCardTitle, type ToolCardClaim } from '../amadeus/plugins/toolResultCards'
+import { cardStateHandle, parseToolArgs, refreshEngineTools, toolCardOf, toolCardTitle, useTableClaim, type ToolCardClaim } from '../amadeus/plugins/toolResultCards'
 // Tangu 聊天界面只经本文件碰工具结果卡片(tangu-boundary 的接缝面只多这一个宿主模块)
 export { useToolCardOf, type ToolCardClaim } from '../amadeus/plugins/toolResultCards'
 import { quoteInMainChat } from '../views/chat2/btwStore'
@@ -264,4 +264,10 @@ export function PluginToolCard({ event, claim, onQuote, fallback }: {
       <CardMount event={event} claim={claim} surface="inline" onQuote={onQuote} fallback={fallback} />
     </div>
   )
+}
+
+/** 查询多维表之后的表格卡(读的是 ToolEvent.dbCard,不从结果正文里解析)。 */
+export function TableQueryToolCard({ event }: { event: ToolEvent }) {
+  const claim = useTableClaim(event.name, event.dbCard)
+  return claim ? <PluginToolCard event={event} claim={claim} fallback={null} /> : null
 }

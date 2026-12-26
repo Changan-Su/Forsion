@@ -2,13 +2,16 @@
 /**
  * The table tools in the real window: real Electron × the managed engine of this checkout (tangu-agent/dist) × a scripted
  * local model × an isolated home and vault. The table stays open on the left, the chat is on the right.
- *   Q  query: the answer comes from the engine's totals, no change card
+ *   Q  query: the answer comes from the engine's totals, a live table card shows the same total, no change card
  *   A  add two rows: they show up in the open table, the change card lists them, Undo takes them out
  *   E  edit four cells, one of them is retyped by hand in the table, Undo restores three and leaves that one
  *   D  delete five rows: the approval card lists them and has no "always allow"; approve; Undo puts them back in place
  *   B  26 rows: the approval card shows three, the rest unfolds, rows that lose something are counted; reject changes nothing
  *   C  someone types in the open table while the agent adds 50 rows: both survive on disk
  *   R  after a reload the cards are still there, an undone one still reads as undone
+ *   N  a new chat in the Tangu space, without a note attached, draws the chart too
+ *   T  the table card: a chart when asked for one; tabs never write; "open table" stops on the unsaved conditions, a cell typed there is
+ *      saved and the views in the file stay; put on the dashboard, in the cards and on Home it is drawn there
  * What the model says is scripted; whether a real model gets there is `live:harness --only tables`.
  *
  *   npm run build   (here and in ../tangu-agent)
@@ -55,6 +58,7 @@ const seed = () => ({
 const T = `${NAME}.db`
 const SCRIPT = {
   'E2E-QUERY': [['amadeus_query_table', { table: T, filters: [{ column: '分类', op: 'eq', value: '餐饮' }], stats: [{ column: '金额', stat: 'sum' }] }], '查好了。'],
+  'E2E-CHART': [['amadeus_query_table', { table: T, filters: [{ column: '日期', op: 'gte', value: `${Y}-12-01` }], group_by: '日期', stats: [{ column: '金额', stat: 'sum' }], show_as: 'chart' }], '每天的花销都在图里。'],
   'E2E-ADD': [['amadeus_add_rows', { table: T, rows: [{ 项目: '午饭', 分类: '餐饮', 日期: `${Y}-12-25`, 金额: 38 }, { 项目: '打车', 分类: '交通', 日期: `${Y}-12-25`, 金额: 26 }] }], '记好了。'],
   'E2E-EDIT': [['amadeus_edit_rows', { table: T, edits: [{ ids: ['d1', 'd2', 'd3', 'd4'], set: { 分类: '咖啡' } }] }], '改好了，四笔都归到咖啡。'],
   'E2E-NOTE': [['amadeus_edit_rows', { table: T, edits: [{ ids: ['d1', 'd2', 'd3', 'd4'], set: { 备注: '提神' } }] }], '备注都写上了。'],
@@ -159,6 +163,18 @@ async function main() {
     const sum = seed().rows.filter((r) => r.cells.cat === '餐饮').reduce((a, r) => a + r.cells.amount, 0)
     check('Q the total comes from the engine', q && q.text.includes(String(Math.round(sum * 100) / 100)), q?.text.slice(0, 200))
     check('Q a query leaves no change card', (await cards.count()) === 0)
+    const live = chat.locator('[data-dbcard="ok"]')
+    const foot = await until(async () => { const t = await live.first().locator('.dbc-foot').innerText(); return t.includes('¥') ? t : null })
+    check('Q the table card shows the same total', !!foot && foot.replace(/,/g, '').includes(`¥${Math.round(sum * 100) / 100}`), foot)
+    check('Q the process line stays', (await chat.locator('.t2-asst .tool-group').count()) > 0)
+    await shot('q-card')
+    await send(`E2E-CHART ${EN ? 'Chart December by day.' : '十二月每天花了多少，画个图。'}`)
+    const chart = chat.locator('[data-dbcard="ok"]').last()
+    check('Q asked for a chart: a line, dates readable', await until(async () => { const x = await chart.locator('.dash-line-axis span').allInnerTexts(); return x.length > 1 && x.every((d) => /^\d+\/\d+$/.test(d)) }, 30_000))
+    const month = Math.round(seed().rows.filter((r) => r.cells.date.startsWith(`${Y}-12`)).reduce((n, r) => n + r.cells.amount, 0) * 100) / 100
+    const under = (await chart.locator('.dbc-foot').innerText()).replace(/,/g, '')
+    check('Q the chart adds up to the month', under.includes(`¥${month}`), under)
+    await win.waitForTimeout(500); await shot('q-chart')
 
     const before = db()
     await send(`E2E-ADD ${EN ? 'Log lunch 38 and a cab 26.' : '帮我记两笔：午饭 38，打车 26。'}`)
@@ -260,6 +276,59 @@ async function main() {
     check('C still both, after everything settled', db().rows.filter((r) => /^批量 /.test(r.cells.item)).length === 50 && cells('d9').note === typed)
     await shot('c-both')
 
+    const views0 = JSON.stringify(db().views)
+    const tq = win.locator('.t2-chat-view:visible [data-dbcard="ok"]').last()
+    check('T the chart card is still there', await until(async () => (await tq.locator('.dash-line-axis span').count()) > 1, 15_000))
+    // only a real wheel stops the chat from following its last message
+    { const b = await win.locator('.t2-chat-view:visible').last().boundingBox(); await win.mouse.move(b.x + b.width / 2, b.y + 300); await win.mouse.wheel(0, -200); await win.waitForTimeout(300) }
+    await tq.scrollIntoViewIfNeeded()
+    await tq.locator('.dbc-tabs [role=tab]').nth(1).click(); await win.waitForTimeout(900)
+    check('T switching the tab writes nothing', JSON.stringify(db().views) === views0)
+    await tq.locator('.dbc-tabs [role=tab]').first().click()
+    const place = async (label) => {
+      const inline = tq.locator('.dbc-bar > .wgt-meta button', { hasText: label })
+      if (await inline.count()) await inline.click()
+      else { await tq.locator('.dbc-bar > .dbc-more').click(); await win.locator('.ctx-menu .ctx-item', { hasText: label }).click() }
+    }
+    await tq.locator('[data-act="dbcard-open"]').click()
+    const opened = win.locator('.amx-dbview:visible').first()
+    check('T the table opens on the unsaved conditions', await until(() => opened.locator('.amx-db-draftnote').isVisible(), 15_000))
+    await opened.locator('.amx-db-viewtab').nth(1).click()
+    const cell = opened.locator('[data-row="d1"] [data-db-cell="note"]').first()
+    await cell.click(); await win.waitForTimeout(200)
+    await win.keyboard.press('ControlOrMeta+a'); await win.keyboard.type('在条件页里改的'); await win.keyboard.press('Enter')
+    check('T a cell typed there is saved', await until(() => cells('d1').note === '在条件页里改的'), cells('d1'))
+    check('T the views in the file stay as they were', JSON.stringify(db().views) === views0, db().views)
+    await shot('t-open')
+
+    const texts = () => { const out = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.md')) out.push([p, fs.readFileSync(p, 'utf8')]) } }; walk(vault); return out.filter(([, x]) => x.includes('core-database-views/table')) }
+    await place(EN ? 'Save to dashboard' : '存到仪表盘')
+    await win.locator('.dbc-name input').fill('每天花销'); await win.locator('.dbc-name .btn.primary').click()
+    const pinnedIn = await until(() => { const x = texts(); return x.length ? x : null }, 15_000)
+    check('T saved as a view and placed on the dashboard', pinnedIn && db().views.some((v) => v.name === '每天花销' && v.chartKind === 'line') && !/"f":|"s":/.test(pinnedIn[0][1]), { files: pinnedIn?.map((x) => path.basename(x[0])), views: db().views.map((v) => v.name) })
+    const n1 = pinnedIn?.length ?? 0
+    await place(EN ? 'Add to cards' : '放进卡片区')
+    check('T placed in the cards', await until(() => texts().length > n1 || win.locator('[data-widget-surface="rail"] [data-dbcard="ok"]').count(), 15_000), texts().map((x) => path.basename(x[0])))
+    await win.waitForTimeout(1500); await shot('t-rail')
+    // Home has to have been open once in this profile before anything can be put on it
+    await enterSpace(win, 'home', { timeout: 8000 }); await win.waitForTimeout(2500); await enterSpace(win, 'amadeus'); await win.waitForTimeout(1500)
+    check('T the card is still there after a visit to Home', await until(async () => (await tq.locator('.dash-line-axis span').count()) > 1, 15_000))
+    await place(EN ? 'Put on Home' : '放到主页')
+    await win.waitForTimeout(1500)
+    if (pinnedIn) {
+      const board = path.basename(pinnedIn[0][0]).replace(/(\.dashboard)?\.md$/, '')
+      const rowOf = win.locator('.t2s-srow').filter({ hasText: board }).first()
+      if (!(await rowOf.isVisible().catch(() => false))) await win.locator('.t2s-folder-row', { hasText: 'Dashboards' }).first().click()
+      await rowOf.waitFor({ timeout: 5000 }); await rowOf.click()
+      const onBoard = await until(async () => (await win.locator('.dash3 [data-dbcard="ok"] .dash-line-axis span, .dash2 [data-dbcard="ok"] .dash-line-axis span').count()) > 1, 15_000)
+      check('T drawn on the dashboard', onBoard, board)
+      await win.waitForTimeout(500); await shot('t-dashboard')
+    }
+    await enterSpace(win, 'home', { timeout: 8000 })
+    check('T drawn on Home', await until(async () => (await win.locator('.home-workspace [data-dbcard="ok"]').count()) > 0, 20_000))
+    await win.waitForTimeout(500); await shot('t-home')
+    await enterSpace(win, 'amadeus'); await win.waitForTimeout(1000)
+
     await win.reload({ waitUntil: 'domcontentloaded' })
     await win.waitForSelector('.rb', { timeout: 45_000 })
     const back = await until(async () => (await win.locator('[data-table-card]').count()) >= 5, 30_000)
@@ -271,6 +340,18 @@ async function main() {
     const marks = await until(async () => { const m = await win.locator('[data-table-card]').evaluateAll((els) => els.map((e) => e.hasAttribute('data-undone'))); return m.length >= 5 && m.filter(Boolean).length === 4 ? m : null }, 10_000)
     check('R after a reload: five cards, four undone, the last can still be taken back', marks && same(marks, [true, true, true, true, false]) && await win.locator('[data-table-card]').last().locator('[data-table-undo]').isVisible(), marks)
     await shot('r-reloaded')
+
+    check('R the table cards are back too', await until(async () => (await win.locator('.t2-chat-view:visible .t2-asst [data-dbcard="ok"]').count()) >= 2, 15_000), await win.locator('[data-dbcard]').evaluateAll((els) => els.map((e) => e.dataset.dbcard)))
+    // an ordinary chat in the Tangu space, no note attached: the engine tells the model the chart is on screen, so it has to be
+    await enterSpace(win, 'tangu'); await win.waitForTimeout(1500)
+    await win.locator('[data-act="new-chat"]:visible').first().click(); await win.waitForTimeout(800)
+    const plain = win.locator('.t2-chat-view:visible').first()
+    const box = plain.locator('.t2c-ta').first()
+    await until(() => box.isEnabled(), 20_000)
+    await box.click(); await box.fill(`E2E-CHART ${EN ? 'Chart December by day.' : '十二月每天花了多少，画个图。'}`); await box.press('Enter')
+    const own = plain.locator('.t2-asst [data-dbcard="ok"]')
+    check('N a new chat in the Tangu space draws the chart', await until(async () => (await own.count()) === 1 && (await own.locator('.dash-line-axis span').count()) > 1, 30_000), await plain.innerText().then((x) => x.slice(0, 300)))
+    await win.waitForTimeout(500); await shot('n-tangu')
     check('no renderer errors', !errors.length, errors)
   } catch (e) {
     check(`stopped: ${String(e.message).split('\n')[0]}`, false)

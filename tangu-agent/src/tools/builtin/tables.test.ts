@@ -88,16 +88,81 @@ describe('amadeus_query_table', () => {
     expect(fenced!.rows[0]).toEqual({ id: 'r10', cells: { Item: 'item 10', Category: 'Food', Amount: 10.5, Day: '2026-12-11' } });
     expect(results.at(-1)!.dbCard).toEqual({ v: 1, db: T, f: [{ c: 'c2', o: 'eq', v: 'Food' }], s: [{ c: 'c3', d: 'desc' }], sum: 'c3', was: { n: 6, sum: 33 } });
   });
-  it('names the saved view in the card when the conditions are exactly that view', async () => {
-    await ask({ filters: [{ column: 'c2', op: 'eq', value: 'Food' }] });
+  it('names the saved view in the card only when the query named it and added nothing', async () => {
+    await ask({ view: 'food only' });
     expect(results.at(-1)!.dbCard).toEqual({ v: 1, db: T, view: 'v1', was: { n: 6 } });
+    await ask({ filters: [{ column: 'c2', op: 'eq', value: 'Food' }] });
+    expect(results.at(-1)!.dbCard).toEqual({ v: 1, db: T, f: [{ c: 'c2', o: 'eq', v: 'Food' }], was: { n: 6 } });
     const { value } = await ask({ view: 'food only', filters: [{ column: 'Amount', op: 'gt', value: 5 }] });
     expect(value.matchingRows).toBe(3);
     expect(results.at(-1)!.dbCard!.f).toHaveLength(2);
   });
+  it('gives the card the look that was asked for, with the column it splits by', async () => {
+    const look = async (args: object) => { const { value } = await ask(args); return { card: results.at(-1)!.dbCard!, note: value.cardNote as string | undefined, value }; };
+    const sum = [{ column: 'Amount', stat: 'sum' }];
+    expect((await look({ show_as: 'chart', group_by: 'Category', stats: sum })).card).toEqual({ v: 1, db: T, as: 'chart', by: 'c2', sum: 'c3', was: { n: 12, sum: 72 } });
+    const byDay = await look({ show_as: 'chart', group_by: 'Day', stats: sum });
+    expect(byDay.card).toMatchObject({ as: 'line', by: 'c4' });
+    expect(byDay.value.card).toMatch(/already sees this result as a line chart/);
+    expect(byDay.value.groupUnit).toBe('day'); // the groups in the text are the points of the line
+    expect((await look({ show_as: 'calendar' })).card).toMatchObject({ as: 'calendar', by: 'c4' });
+    expect((await look({ show_as: 'board', group_by: 'c2' })).card).toMatchObject({ as: 'board', by: 'c2' });
+    // The same conditions as a saved table view, in another look.
+    const other = await look({ show_as: 'chart', group_by: 'Category', filters: [{ column: 'c2', op: 'eq', value: 'Food' }] });
+    expect(other.card).toMatchObject({ as: 'chart', f: [{ c: 'c2', o: 'eq', v: 'Food' }] });
+    expect(other.card.view).toBeUndefined();
+    expect((await look({ show_as: 'table', view: 'v1' })).card.view).toBe('v1');
+  });
+  it('keeps a table and says why when the look would show other numbers than the answer', async () => {
+    for (const args of [
+      { show_as: 'chart' }, { show_as: 'chart', group_by: 'Day', group_unit: 'month' }, { show_as: 'chart', group_by: 'Category', stats: [{ column: 'Amount', stat: 'avg' }] },
+      { show_as: 'board' }, { show_as: 'board', group_by: 'Item' },
+      { show_as: 'chart', group_by: 'Category', stats: [{ column: 'Amount', stat: 'avg' }, { column: 'Amount', stat: 'count' }] },
+    ]) {
+      const { value } = await ask(args);
+      expect(value.cardNote, JSON.stringify(args)).toMatch(/^The card shows a plain table: /);
+      expect(results.at(-1)!.dbCard!.as).toBe('table');
+      expect(value.matchingRows).toBe(12);
+    }
+  });
+  it('keeps a table when the chart would read the values differently', async () => {
+    const chart = async (args: object) => { const { value } = await ask({ show_as: 'chart', ...args }); return { as: results.at(-1)!.dbCard!.as, note: String(value.cardNote ?? '') }; };
+    const count = { group_by: 'Category', stats: [{ column: 'Amount', stat: 'count' }] };
+    expect((await chart(count)).as).toBe('chart');
+    const db = bills(); db.rows[0].cells.c3 = '' as never; put(db);
+    expect(await chart(count)).toMatchObject({ as: 'table', note: expect.stringMatching(/empty cells/) });
+    expect((await chart({ group_by: 'Category', stats: [{ column: 'Amount', stat: 'sum' }] })).as).toBe('chart');
+    db.rows[0].cells.c3 = '12元'; put(db);
+    expect(await chart({ group_by: 'Category', stats: [{ column: 'Amount', stat: 'sum' }] })).toMatchObject({ as: 'table', note: expect.stringMatching(/text/) });
+    db.rows[0].cells.c3 = 1; db.rows[0].cells.c4 = '2026-12-01T09:00'; put(db);
+    expect(await chart({ group_by: 'Day', stats: [{ column: 'Amount', stat: 'sum' }] })).toMatchObject({ as: 'table', note: expect.stringMatching(/time/) });
+  });
+  it('does not guess between several date columns for a calendar', async () => {
+    const db = bills(); db.columns.push({ id: 'due', name: 'Due', type: 'date' }); put(db);
+    const { value } = await ask({ show_as: 'calendar' });
+    expect(value.cardNote).toMatch(/several date columns/);
+    await ask({ show_as: 'calendar', group_by: 'Due' });
+    expect(results.at(-1)!.dbCard).toMatchObject({ as: 'calendar', by: 'due' });
+    await ask({ show_as: 'calendar', filters: [{ column: 'Due', op: 'empty' }] });
+    expect(results.at(-1)!.dbCard).toMatchObject({ as: 'calendar', by: 'due' });
+  });
+  it('carries the table id, so another table at the same path is not drawn', async () => {
+    put({ ...bills(), tableId: 'tbl-1' });
+    await ask({});
+    expect(results.at(-1)!.dbCard).toMatchObject({ t: 'tbl-1' });
+  });
+  it('never puts a condition without a value in the card', async () => {
+    const db = bills(); db.views!.push({ id: 'v2', name: 'Half typed', type: 'table', filters: [{ colId: 'c1', op: 'contains', value: '' }, { colId: 'c2', op: 'eq', value: 'Food' }] });
+    put(db);
+    const { value } = await ask({ view: 'v2', filters: [{ column: 'Amount', op: 'gt', value: 5 }] });
+    expect(value.matchingRows).toBe(3);
+    expect(results.at(-1)!.dbCard!.f).toEqual([{ c: 'c2', o: 'eq', v: 'Food' }, { c: 'c3', o: 'gt', v: 5 }]);
+  });
   it('leaves the card out when it would not fit the widget params', async () => {
     await ask({ filters: Array.from({ length: 30 }, () => ({ column: 'Item', op: 'notcontains', value: '一段比较长的文字，用来占地方' })) });
-    expect(results).toHaveLength(0);
+    expect(results.at(-1)!.dbCard).toEqual({ v: 1, db: T, none: true });
+    await ask({ filters: [{ column: 'Item', op: 'notcontains', value: '`'.repeat(170) }] }); // six bytes each in a widget reference
+    expect(results.at(-1)!.dbCard).toEqual({ v: 1, db: T, none: true });
   });
   it.each([
     ['unknown column', { column: 'Nope', op: 'eq', value: 1 }, 'no such column'],

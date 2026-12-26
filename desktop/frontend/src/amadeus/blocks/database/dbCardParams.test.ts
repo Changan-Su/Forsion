@@ -55,6 +55,16 @@ describe('没存的视图', () => {
     expect(sameView(d, [{ ...saved, sorts: [{ colId: 'c4', dir: 'asc' }] }])).toBeUndefined()
     expect(sameView(d, [{ ...saved, filters: [d.filters![0]] }])).toBeUndefined()
     expect(sameView(d, [{ ...saved, filterMode: 'or' }])).toBeUndefined()
+    expect(sameView(d, [{ ...saved, groupBy: 'c1' }])).toBeUndefined() // 分了组的表格可以把一组藏起来,行数就不是这次查的
+  })
+  it('按天的折线:没存的视图是折线,不当成同条件的柱状图', () => {
+    const d = draftViewOf({ as: 'line', by: 'c4', sum: 'c2' }, '名')
+    expect(d).toMatchObject({ type: 'chart', chartKind: 'line', groupBy: 'c4', agg: 'sum', valueCol: 'c2' })
+    expect(sameView(d, [{ ...d, id: 'bar', chartKind: 'bar' }])).toBeUndefined()
+    expect(sameView(d, [{ ...d, id: 'l' }])?.id).toBe('l')
+    const bar = { ...d, chartKind: undefined }
+    expect(sameView(bar, [{ ...bar, id: 'donut', chartKind: 'donut' }])).toBeUndefined()
+    expect(sameView(bar, [{ ...bar, id: 'b', chartKind: 'bar' }])?.id).toBe('b')
   })
   it('表单不出页签', () => expect(cardViews(db.views!).map((v) => v.id)).toEqual(['v1']))
   it('列没了、或条件不适合这一列:先拦下,不当成没有条件', () => {

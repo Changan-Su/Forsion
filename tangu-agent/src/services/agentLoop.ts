@@ -110,6 +110,7 @@ import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
 import { MODE_EXTERNAL_ENGINE_DETAIL, MODE_UNAVAILABLE_DETAIL, modeUpdatedDetail, UNREADABLE, pluginModesEnabled, releaseModeRun, trackModeRun, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
 import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
+import { TABLE_CHART_NOTE, TABLE_QUERY_TOOL, tableChartShown } from '../contracts/tableChange.js';
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
@@ -3232,11 +3233,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const uiState = uiStateContext(normalizeUIStateSnapshots(input.uiState));
     const formGates = { visuals: visualsPref, nativeUi: nativeUiEnabled, computed: computedUiEnabled, html: sketchEnabled, data: uiDataAnnounced({ clientCapabilities }), layers: uiLayersAnnounced({ clientCapabilities }) };
     // A request for real capture must not trigger a competing HTML illustration prompt.
-    let sketchTurnSignal = tracker.requiresCapture ? undefined : answerTurnSignalFor({
+    // The table card can be the chart that was asked for (query tool, show_as): say so where the turn asks for a visual tool.
+    const tableCharts = <S extends { kind: string; section: string } | undefined>(signal: S): S =>
+      signal?.kind === 'explicit' && promptTools.has(TABLE_QUERY_TOOL) && !effectiveRemote({ remote, runId }) ? { ...signal, section: `${signal.section}\n${TABLE_CHART_NOTE}` } : signal;
+    let sketchTurnSignal = tracker.requiresCapture ? undefined : tableCharts(answerTurnSignalFor({
       ...formGates, message: String(input.message || ''), uiState: uiState.seen,
       machine: !!(input.childReport || input.fromSession || input.trigger === 'recovery' || input.backgroundUpdate),
       history: formEnabled && currentUserIndex >= 0 ? history.slice(0, currentUserIndex) : undefined,
-    }, clientCapabilities);
+    }, clientCapabilities));
     // 商店卡片之后的重画守卫(10-17):本段出过商店卡片 + 用户没点名要图 → sketch / intelligent_ui 不执行。
     // 单个调用一完成就置位;纯续写分段(applySteering([]))保留,真用户转向开新段时清零、按新消息重算「点名要图」。
     let marketplaceCardsShown = false;
@@ -4011,13 +4015,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         marketplaceCardsShown = false;
         if (tracker.requiresCapture) visualAsked = false;
         else if (steer) {
-          sketchTurnSignal = steer.signal;
+          sketchTurnSignal = tableCharts(steer.signal);
           visualAsked = sketchTurnSignal?.kind === 'explicit';
         } else if (!formEnabled) {
           const asked = humanSteers.map(m => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled, formGates.data, formGates.layers)).filter(s => s?.kind === 'explicit').at(-1);
           visualAsked = !!asked;
           // 壁纸改流程图(或反过来):要的是图片还是图解跟着最新这句走。本来就不催的旧客户端不因插话开始催。
-          if (asked && sketchTurnSignal?.kind === 'explicit') sketchTurnSignal = asked;
+          if (asked && sketchTurnSignal?.kind === 'explicit') sketchTurnSignal = tableCharts(asked);
         }
       }
       if (firstUser >= 0) {
@@ -5879,7 +5883,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // Compare all eligible gates at the same boundary. The original gates below
         // still own the decision, order, restore behavior and individual budgets.
         const planCandidate = planMode && !planNudged && !lastIter && !allToolCalls.some((c) => c.function.name === 'exit_plan_mode');
-        const visualCandidate = sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !(sketchTurnSignal.pictureFits && turnImages.length) && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui');
+        const visualCandidate = sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !(sketchTurnSignal.pictureFits && turnImages.length) && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !(!effectiveRemote({ remote, runId }) && tableChartShown(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui');
         const actionCandidate = !actionNudged && !usedTools && !planMode && iteration < maxIterations - 2 && !deferBypass
           && actionDeliveryNudgeNeeded(actionAskText, res.content || '');
         const creationCandidate = !creationNudged && creationCardNudgeNeeded({
