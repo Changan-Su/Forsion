@@ -57,7 +57,12 @@ export function accountScheduler(root: string, unitId: string, lifetime: AbortSi
     await mkdir(dir, { recursive: true, mode: 0o700 })
     const tmp = join(dir, '.' + randomUUID()), file = join(dir, key)
     await replaceWithSyncedFile(tmp, file, JSON.stringify({ user, stamp }))
-    await syncMemberEntry(file, root)
+    try { await syncMemberEntry(file, root) } catch (error) {
+      // Only unsupported directory operations may fall back to the file flush alone.
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (!code || !['EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(code)) throw error
+      console.warn('[unit] Directory sync is unavailable for schedule registrations')
+    }
     lifetime.throwIfAborted()
     try { return await dispatch() } finally {
       generation.set(key, (generation.get(key) ?? 0) + 1)

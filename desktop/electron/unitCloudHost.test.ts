@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { boundVaultRoot, createConfigStore, createCredentialStore, readJson, watchResume } from '../../unit/cloudHost'
 import type { UnitHubHostDeps } from './unitHubSeam'
 
-const disk = vi.hoisted(() => ({ fail: false, steps: [] as string[] }))
+const disk = vi.hoisted(() => ({ fail: false, failCleanup: false, steps: [] as string[] }))
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>()
   return {
@@ -21,6 +21,10 @@ vi.mock('node:fs', async (original) => {
       disk.steps.push('rename')
       fs.renameSync(...args)
     },
+    rmSync(...args: Parameters<typeof fs.rmSync>) {
+      if (disk.failCleanup) throw new Error('Cleanup failed')
+      fs.rmSync(...args)
+    },
   }
 })
 
@@ -28,6 +32,7 @@ let dir: string
 beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'unit-cloud-host-')) })
 afterEach(async () => {
   disk.fail = false
+  disk.failCleanup = false
   disk.steps.length = 0
   vi.useRealTimers()
   await rm(dir, { recursive: true, force: true })
@@ -44,6 +49,19 @@ describe('Unit cloud files: a read failure is unknown, never empty', () => {
     expect(() => store.save({ model: 'second' })).toThrow('File sync failed')
     expect(await readFile(file, 'utf8')).toBe(JSON.stringify({ model: 'first' }, null, 2))
     expect(await readdir(dir)).toEqual(['auth.json'])
+  })
+
+  it('keeps the original flush error when removing the temporary file also fails', async () => {
+    const store = createCredentialStore(dir, () => {})
+    store.save({ model: 'first' })
+    disk.fail = disk.failCleanup = true
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(() => store.save({ model: 'second' })).toThrow('File sync failed')
+      expect(warn.mock.calls).toEqual([['[unit] Could not remove the temporary file after a failed write']])
+      expect(store.load()).toEqual({ model: 'first' })
+      expect((await readdir(dir)).filter(name => name.endsWith('.tmp'))).toHaveLength(1)
+    } finally { warn.mockRestore() }
   })
 
   it('tells a missing file from an unreadable one', async () => {

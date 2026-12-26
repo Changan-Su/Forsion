@@ -43,7 +43,7 @@ export async function createLocalWorkspace(dataDir: string, workspaceDir: string
         const next = { ...await read(), ...pickUnitPreferences(patch) }
         const tmp = `${file}.${randomUUID()}.tmp`
         await replaceWithSyncedFile(tmp, file, JSON.stringify(next))
-        await syncMemberEntry(file, dataDir)
+        await syncMemberEntry(file, dataDir).catch(() => console.warn('[unit] Local preferences replaced but directory sync failed'))
       })
       writes = job.catch(() => {})
       await job

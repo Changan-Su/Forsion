@@ -1,7 +1,9 @@
 import { open, rename, rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
-// The final permission check must follow the potentially slow flush. Only remove a temp file we created.
+/** The guard runs after the flush so revocation during a slow write still blocks the rename.
+ * Success means the rename completed. The caller handles directory sync and its failures.
+ * On failure we only try to remove a temp file we created. */
 export async function replaceWithSyncedFile(temp: string, file: string, data: string, guard?: () => Promise<void>) {
   const handle = await open(temp, 'wx', 0o600)
   try {

@@ -51,6 +51,8 @@ function syncDirectory(dir: string): void {
     try { fsyncSync(fd) } finally { closeSync(fd) }
   } catch { /* Directory sync is best effort after the rename. */ }
 }
+/** Returns after flushing and renaming the file. Directory sync is best effort.
+ * If writing or renaming fails, we try to remove our temp file without masking the error. */
 export function writeDurable(file: string, value: unknown, setPermissions?: (temp: string) => void): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const temp = `${file}.${randomUUID()}.tmp`
@@ -62,7 +64,11 @@ export function writeDurable(file: string, value: unknown, setPermissions?: (tem
       fsyncSync(fd)
     } finally { closeSync(fd) }
     renameSync(temp, file)
-  } catch (error) { rmSync(temp, { force: true }); throw error }
+  } catch (error) {
+    try { rmSync(temp, { force: true }) }
+    catch { console.warn('[unit] Could not remove the temporary file after a failed write') }
+    throw error
+  }
   syncDirectory(dirname(file))
 }
 

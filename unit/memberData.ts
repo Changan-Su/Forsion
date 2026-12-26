@@ -112,7 +112,8 @@ export function memberData(dataDir: string, unit: string, check: Check, notes: (
         if (!await allowed(commit!)) return error(403)
         signal.throwIfAborted()
         await rename(temp, file)
-        await syncMemberEntry(file, dataDir)
+        // The new revision is already authoritative, including for the next queued write.
+        await syncMemberEntry(file, dataDir).catch(() => console.warn('[unit] Member data replaced but directory sync failed'))
       } finally { await rm(temp, { force: true }) }
       return { status: 200, body: { result, revision: digest([true, result]) } }
     })
