@@ -18,7 +18,7 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
   // Markdown targets are already decoded and relative to the note. A missing
   // path must never fall back to a different file at the vault root.
   private async attachmentPath(page: string, ref: string, markdown: boolean): Promise<string | null> {
-    if (!markdown) return this.vault.resolveAttachment(page, ref)
+    if (!markdown) return this.vault.resolveAttachment(page, ref, 'live')
     if (path.isAbsolute(ref) || /^[a-z][a-z0-9+.-]*:/i.test(ref)) return null
     try { return this.vault.absPath(path.join(path.dirname(page), ref)) }
     catch { return null }

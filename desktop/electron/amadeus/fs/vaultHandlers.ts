@@ -484,13 +484,17 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
   // Excalidraw 画板(`.excalidraw.md`,Obsidian 插件同款格式;裸 `.excalidraw` 也认)。
   // 只搬字节:解析/序列化是纯函数,在渲染端与编辑器同侧(见 shared/amadeus/excalidraw)。
   handle(IPC.drawingRead, async (_e, pagePath: string, ref: string): Promise<DrawingReadResult> => {
-    // Obsidian 链接省略 .md:`![[Foo.excalidraw]]` 实指 `Foo.excalidraw.md` → 原样先试,落空再补 .md。
-    const abs =
-      (await vault.resolveAttachment(pagePath, ref)) ?? (await vault.resolveAttachment(pagePath, `${ref}.md`))
+    const generation = vault.getRootGeneration()
     const root = vault.getRoot()
-    if (!abs || !root) return { status: 'missing' }
+    // Obsidian 链接省略 .md:`![[Foo.excalidraw]]` 实指 `Foo.excalidraw.md` → 原样先试,落空再补 .md。
+    let abs = await vault.resolveAttachment(pagePath, ref)
+    if (generation !== vault.getRootGeneration()) return { status: 'missing' }
+    if (!abs) abs = await vault.resolveAttachment(pagePath, `${ref}.md`)
+    if (!abs || !root || generation !== vault.getRootGeneration()) return { status: 'missing' }
     try {
-      return { status: 'ok', path: vaultRel(path.relative(root, abs)), source: await fs.readFile(abs, 'utf8') }
+      const source = await fs.readFile(abs, 'utf8')
+      if (generation !== vault.getRootGeneration()) return { status: 'missing' }
+      return { status: 'ok', path: vaultRel(path.relative(root, abs)), source }
     } catch {
       return { status: 'missing' }
     }
@@ -682,7 +686,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
       listFiles: () => vault.listFiles(),
       listPages: () => vault.listPages(),
       resolveBare: async (n: string): Promise<string | null> => {
-        const abs = await vault.resolveAttachment('', n)
+        const abs = await vault.resolveAttachment('', n, 'live')
         return abs ? vaultRel(path.relative(vault.getRoot()!, abs)) : null
       },
     }

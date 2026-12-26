@@ -2,6 +2,8 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { IPC } from '@amadeus-shared/ipc'
+import { registerVaultHandlers } from './vaultHandlers'
 import { VaultIndex } from './vaultIndex'
 import { VaultManager } from './vaultManager'
 import { vaultRel } from './vaultRel'
@@ -23,6 +25,15 @@ async function fixture(files: Record<string, string>) {
   const vault = new VaultManager()
   vault.setRoot(root)
   return { root, vault, index: new VaultIndex(vault) }
+}
+
+function handlers(vault: VaultManager, index: VaultIndex) {
+  const calls = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+  registerVaultHandlers({
+    vault, index, handle: (key, fn) => { calls.set(key, fn) },
+    rememberPage: async () => {}, notifyAll: () => {},
+  })
+  return (key: string, ...args: unknown[]) => calls.get(key)!(null, ...args)
 }
 
 it('tree listing reads each directory once and partitions plugin files, drawings and empty folders', async () => {
@@ -71,17 +82,19 @@ it('concurrent and sequential bare refs share one walk, including different name
   })
   const reads = vi.spyOn(fs, 'readdir')
   const stats = vi.spyOn(fs, 'stat')
+  const lstats = vi.spyOn(fs, 'lstat')
   const photo = join(root, 'Notes/Media/Photo.PNG')
   const table = join(root, 'Notes/Work.db')
+  const directoryChecks = () => stats.mock.calls.length + lstats.mock.calls.filter(([p]) => p !== photo && p !== table).length
   expect(await Promise.all([
     vault.resolveAttachment('Page.md', '<photo.png>'),
     vault.resolveAttachment('Notes/Page.md', 'WORK.db'),
   ])).toEqual([photo, table])
-  const concurrentStats = stats.mock.calls.length
+  expect(directoryChecks()).toBe(6)
   expect(await vault.resolveAttachment('', 'Photo.PNG')).toBe(photo)
   expect(await vault.resolveAttachment('', 'Work.db')).toBe(table)
   expect(reads).toHaveBeenCalledTimes(3)
-  expect(concurrentStats).toBe(6)
+  expect(directoryChecks()).toBeLessThanOrEqual(12)
 })
 
 it('preserves DFS order for bare names and the exact path for standalone reads', async () => {
@@ -112,12 +125,111 @@ it('notices earlier duplicates, renames and removals even without a watcher', as
   expect(await vault.resolveAttachment('', 'copy.png')).toBe(join(root, first, 'copy.png'))
 })
 
-it('checks a missing index key with a live walk and keeps other matches available', async () => {
-  const { root, vault } = await fixture({ 'Notes/photo.png': '' })
-  expect(await vault.resolveAttachment('', 'photo.png')).toBe(join(root, 'Notes/photo.png'))
+it('shares a verified miss and a single rebuild after an earlier duplicate appears', async () => {
+  const { root, vault } = await fixture({ 'Notes/a.md': '', 'Work/b.md': '' })
+  const [first, last] = await fs.readdir(root)
+  await fs.writeFile(join(root, last, 'photo.png'), '')
   const reads = vi.spyOn(fs, 'readdir')
-  expect(await vault.resolveAttachment('', 'missing.png')).toBeNull()
-  expect(await vault.resolveAttachment('', 'photo.png')).toBe(join(root, 'Notes/photo.png'))
+  const batch = (key: string) => Promise.all(Array.from({ length: 5 }, () => vault.resolveAttachment('', key)))
+  expect(await batch('missing.png')).toEqual(Array(5).fill(null))
+  expect(await batch('missing.png')).toEqual(Array(5).fill(null))
+  expect(await vault.resolveAttachment('', 'photo.png')).toBe(join(root, last, 'photo.png'))
+  expect.soft(reads).toHaveBeenCalledTimes(3)
+  reads.mockClear()
+  const earlier = join(root, first, 'photo.png')
+  await fs.writeFile(earlier, '')
+  expect(await batch('photo.png')).toEqual(Array(5).fill(earlier))
+  expect(reads).toHaveBeenCalledTimes(3)
+})
+
+it('checks directory changes that happen while the cached file is being checked', async () => {
+  const { root, vault } = await fixture({ 'Notes/a.md': '', 'Work/b.md': '' })
+  const [first, last] = await fs.readdir(root)
+  const earlier = join(root, first, 'photo.png')
+  const later = join(root, last, 'photo.png')
+  await fs.writeFile(later, '')
+  expect(await vault.resolveAttachment('', 'photo.png')).toBe(later)
+  const lstat = fs.lstat.bind(fs)
+  vi.spyOn(fs, 'lstat').mockImplementationOnce((async (file: string, options: { bigint: true }) => {
+    expect(file).toBe(later)
+    const result = await lstat(file, options)
+    await fs.writeFile(earlier, '')
+    return result
+  }) as never)
+  expect(await vault.resolveAttachment('', 'photo.png')).toBe(earlier)
+})
+
+it('uses live matches for a rename and cleanup even when directory metadata is unchanged', async () => {
+  const { root, vault, index } = await fixture({
+    'Notes/a.md': '', 'Work/b.md': '', 'Page.md': '![[data.db]]\n![[photo.png]]\n',
+  })
+  const [first, last] = (await fs.readdir(root)).filter(name => name !== 'Page.md')
+  const db = JSON.stringify({ version: 1, name: 'Data', columns: [], rows: [] })
+  await fs.writeFile(join(root, last, 'data.db'), db)
+  await fs.writeFile(join(root, last, 'photo.png'), '')
+  await index.build()
+  const call = handlers(vault, index)
+  const earlier = join(root, first)
+  const lstat = fs.lstat.bind(fs)
+  const frozen = await lstat(earlier, { bigint: true })
+  vi.spyOn(fs, 'lstat').mockImplementation(((file: string, options?: { bigint: true }) =>
+    file === earlier && options?.bigint ? Promise.resolve(frozen) : lstat(file, options)) as never)
+  expect(await vault.resolveAttachment('', 'data.db')).toBe(join(root, last, 'data.db'))
+  expect(await vault.resolveAttachment('', 'photo.png')).toBe(join(root, last, 'photo.png'))
+  await fs.writeFile(join(earlier, 'data.db'), db)
+  await fs.writeFile(join(earlier, 'photo.png'), '')
+  expect(await vault.withMigrationGuard(() => vault.resolveAttachment('', 'photo.png'))).toBe(join(earlier, 'photo.png'))
+  expect.soft(await index.exclusiveAssets('Page.md')).toEqual([`${first}/data.db`, `${first}/photo.png`])
+  await call(IPC.renameDbFile, `${last}/data.db`, 'Report')
+  expect(await fs.readFile(join(root, 'Page.md'), 'utf8')).toBe('![[data.db]]\n![[photo.png]]\n')
+})
+
+it('falls back to a live search when the directory only reports whole seconds', async () => {
+  const { root, vault } = await fixture({ 'Notes/a.md': '', 'Work/b.md': '' })
+  const [first, last] = await fs.readdir(root)
+  const earlier = join(root, first)
+  const later = join(root, last, 'photo.png')
+  await fs.writeFile(later, '')
+  const lstat = fs.lstat.bind(fs)
+  const frozen = await lstat(earlier, { bigint: true })
+  frozen.ctimeNs = frozen.mtimeNs = 1_000_000_000n
+  vi.spyOn(fs, 'lstat').mockImplementation(((file: string, options?: { bigint: true }) =>
+    file === earlier && options?.bigint ? Promise.resolve(frozen) : lstat(file, options)) as never)
+  expect(await vault.resolveAttachment('', 'photo.png')).toBe(later)
+  await fs.writeFile(join(earlier, 'photo.png'), '')
+  expect(await vault.resolveAttachment('', 'photo.png')).toBe(join(earlier, 'photo.png'))
+})
+
+it('retains verified matches preceding an unreadable subtree and retries beyond it', async () => {
+  const { root, vault } = await fixture({ 'Notes/a.md': '', 'Work/b.md': '' })
+  const [first, last] = await fs.readdir(root)
+  const photo = join(root, first, 'photo.png')
+  await fs.writeFile(photo, '')
+  const readdir = fs.readdir.bind(fs)
+  const reads = vi.spyOn(fs, 'readdir').mockImplementation((async (dir: string, opts: { withFileTypes: true }) => {
+    if (dir === join(root, last)) throw Object.assign(new Error('denied'), { code: 'EACCES' })
+    return readdir(dir, opts)
+  }) as never)
+  expect(await vault.resolveAttachment('', 'photo.png')).toBe(photo)
+  expect(await vault.resolveAttachment('', 'photo.png')).toBe(photo)
+  expect(reads).toHaveBeenCalledTimes(3)
+  expect(await vault.resolveAttachment('', 'other.png')).toBeNull()
+  expect(reads).toHaveBeenCalledTimes(6)
+  reads.mockRestore()
+  await fs.writeFile(join(root, last, 'other.png'), '')
+  expect(await vault.resolveAttachment('', 'other.png')).toBe(join(root, last, 'other.png'))
+})
+
+it('keeps hidden image writes out of the index while still notifying sync', async () => {
+  const { root, vault } = await fixture({ 'Notes/photo.png': '', 'Notes/.amadeus/one.png': '' })
+  const notify = vi.fn()
+  vault.setMutationHooks(notify, () => {})
+  const reads = vi.spyOn(fs, 'readdir')
+  for (let i = 0; i < 5; i++) {
+    await vault.writeAsset('Notes/Page.md', 'image.png', Buffer.from('new'))
+    expect(await vault.resolveAttachment('', 'photo.png')).toBe(join(root, 'Notes/photo.png'))
+  }
+  expect(notify).toHaveBeenCalledTimes(5)
   expect(reads).toHaveBeenCalledTimes(2)
 })
 
@@ -172,6 +284,25 @@ it('discards an in-flight scan on a vault switch and never reuses it in the new 
   vault.setRoot(other.root)
   expect(await first).toBeNull()
   expect(await vault.resolveAttachment('', 'file.pdf')).toBe(join(other.root, 'Work/file.pdf'))
+})
+
+it('never retries an old drawing in another vault or returns data after switching back', async () => {
+  const { root, vault, index } = await fixture({ 'Notes/board.excalidraw': 'original' })
+  const other = await fixture({ 'Work/board.excalidraw.md': 'other' })
+  const call = handlers(vault, index)
+  const read = () => call(IPC.drawingRead, 'Page.md', 'board.excalidraw')
+  const pending = read()
+  vault.setRoot(other.root)
+  expect(await pending).toEqual({ status: 'missing' })
+  expect(await read()).toEqual({ status: 'ok', path: 'Work/board.excalidraw.md', source: 'other' })
+  const readFile = fs.readFile.bind(fs)
+  vi.spyOn(fs, 'readFile').mockImplementationOnce((async (file: string) => {
+    const source = await readFile(file, 'utf8')
+    vault.setRoot(root)
+    vault.setRoot(other.root)
+    return source
+  }) as never)
+  expect(await read()).toEqual({ status: 'missing' })
 })
 
 it('a single sync preview walks bare names once in DFS order, then rechecks the next preview', async () => {

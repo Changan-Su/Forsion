@@ -13,6 +13,7 @@
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import chokidar from 'chokidar'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const env = vi.hoisted(() => ({ handler: null as null | ((req: Request) => Promise<Response>) }))
@@ -26,6 +27,7 @@ vi.mock('electron', () => ({
 import { ONLINE_ASSET_PLACEHOLDER, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from '@amadeus-shared/assets'
 import { registerAssetProtocol } from './assetProtocol'
 import { VaultManager } from './fs/vaultManager'
+import { VaultWatcher } from './fs/watcher'
 
 let root = ''
 beforeEach(async () => {
@@ -107,6 +109,98 @@ describe('asset protocol: which file a note image resolves to', () => {
     expect(await get()).toBe('LATER')
     await vault.removeEntry(last)
     expect((await env.handler!(new Request(toAssetUrl('photo.png')))).status).toBe(404)
+  })
+
+  it('invalidates both readers on a structure event even with unchanged directory metadata', async () => {
+    const vault = new VaultManager()
+    vault.setRoot(root)
+    registerAssetProtocol(() => vault.getRoot(), undefined, undefined, vault.bareAttachments)
+    const changes = new chokidar.FSWatcher()
+    vi.spyOn(chokidar, 'watch').mockReturnValue(changes)
+    const watcher = new VaultWatcher(vault, () => {}, () => {})
+    watcher.start(root)
+    try {
+      const [first, last] = await fs.readdir(root)
+      const dir = path.join(root, first)
+      const earlier = path.join(dir, 'picture.png')
+      const later = path.join(root, last, 'picture.png')
+      await fs.writeFile(later, 'later')
+      const lstat = fs.lstat.bind(fs)
+      const frozen = await lstat(dir, { bigint: true })
+      vi.spyOn(fs, 'lstat').mockImplementation(((file: string, opts?: { bigint: true }) =>
+        file === dir && opts?.bigint ? Promise.resolve(frozen) : lstat(file, opts)) as never)
+      const image = async () => (await env.handler!(new Request(toAssetUrl('picture.png')))).text()
+      const reads = vi.spyOn(fs, 'readdir')
+      expect(await image()).toBe('later')
+      expect(await vault.resolveAttachment('', 'picture.png')).toBe(later)
+      await fs.writeFile(earlier, 'earlier')
+      changes.emit('add', earlier)
+      expect(await vault.resolveAttachment('', 'picture.png')).toBe(earlier)
+      expect(await image()).toBe('earlier')
+      expect(reads).toHaveBeenCalledTimes(6)
+    } finally {
+      await watcher.close()
+    }
+  })
+
+  it('does not follow a cached folder replaced by a link outside the vault', async () => {
+    const dir = path.join(root, 'attachments')
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'asset-outside-'))
+    try {
+      const stat = fs.stat.bind(fs)
+      const before = await stat(root, { bigint: true })
+      vi.spyOn(fs, 'stat').mockImplementation(((file: string, opts?: { bigint: true }) =>
+        opts?.bigint && file === root ? Promise.resolve(before) : stat(file, opts)) as never)
+      const lstat = fs.lstat.bind(fs)
+      const frozen = await lstat(dir, { bigint: true })
+      vi.spyOn(fs, 'lstat').mockImplementation(((file: string, opts?: { bigint: true }) =>
+        file === dir && opts?.bigint ? Promise.resolve(frozen) : lstat(file, opts)) as never)
+      const image = () => env.handler!(new Request(toAssetUrl('x.png')))
+      expect(await (await image()).text()).toBe('ROOT')
+      const moved = path.join(outside, 'Media')
+      await fs.rename(dir, moved)
+      await fs.symlink(moved, dir, 'junction')
+      expect((await image()).status).toBe(404)
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects and closes a different file opened after a bare match was checked', async () => {
+    const image = () => env.handler!(new Request(toAssetUrl('x.png')))
+    expect(await (await image()).text()).toBe('ROOT')
+    const other = await fs.open(path.join(root, 'notes', 'note.md'), 'r')
+    try {
+      vi.spyOn(fs, 'open').mockResolvedValueOnce(other)
+      expect((await image()).status).toBe(404)
+      expect(other.fd).toBe(-1)
+    } finally {
+      await other.close()
+    }
+  })
+
+  it('streams a range from the checked handle and closes it when no body is served', async () => {
+    const open = fs.open.bind(fs)
+    const streams = vi.fn(), closes = vi.fn()
+    vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const file = await open(...args)
+      const stream = file.createReadStream.bind(file)
+      vi.spyOn(file, 'createReadStream').mockImplementation(options => {
+        streams()
+        return stream(options)
+      })
+      file.on('close', closes)
+      return file
+    })
+    const image = (range: string) => env.handler!(new Request(toAssetUrl('x.png'), { headers: { range } }))
+    const res = await image('bytes=1-2')
+    expect(res.status).toBe(206)
+    expect(await res.text()).toBe('OO')
+    expect(streams).toHaveBeenCalledTimes(1)
+    expect((await image('bytes=8-')).status).toBe(416)
+    await fs.writeFile(path.join(root, 'attachments', 'x.png'), '')
+    expect(await (await image('')).text()).toBe('')
+    await vi.waitFor(() => expect(closes).toHaveBeenCalledTimes(3))
   })
 
   it('⚠️存盘 → 重开取到的还是同一个文件:从别的文件夹贴进来的图(显示地址指着库根的 attachments/x.png)', async () => {

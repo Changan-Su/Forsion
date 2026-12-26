@@ -93,10 +93,10 @@ export class VaultManager {
   }
 
   private emitMutate(abs: string, kind: 'write' | 'remove'): void {
-    this.bareAttachments.invalidate()
-    if (!this.onMutate || !this.root) return
+    if (!this.root) return
     const rel = path.relative(this.root, abs)
-    if (rel && !rel.startsWith('..')) this.onMutate(rel, kind)
+    if (!rel.split(path.sep).some(part => part.startsWith('.') || part === 'node_modules')) this.bareAttachments.invalidate()
+    if (rel && !rel.startsWith('..')) this.onMutate?.(rel, kind)
   }
 
   /** Notify sync after verified exclusive migration copies. */
@@ -104,6 +104,10 @@ export class VaultManager {
 
   getRoot(): string | null {
     return this.root
+  }
+
+  getRootGeneration(): number {
+    return this.rootGeneration
   }
 
   setRoot(p: string | null): void {
@@ -400,7 +404,7 @@ export class VaultManager {
   }
 
   /** Resolve an attachment ref (page-relative path OR bare basename) to an absolute path, vault-clamped. */
-  async resolveAttachment(pagePath: string, ref: string): Promise<string | null> {
+  async resolveAttachment(pagePath: string, ref: string, lookup: 'indexed' | 'live' = 'indexed'): Promise<string | null> {
     const root = this.requireRoot()
     // Standalone views and CAS rereads pass the resolved path twice. That is a file
     // identity, not a reference: take it literally, and never fall back to a
@@ -429,9 +433,12 @@ export class VaultManager {
       }
     } else {
       const generation = this.rootGeneration
-      const hit = await this.bareAttachments.find(root, key)
-      if (generation !== this.rootGeneration) return null
-      if (hit !== undefined) return hit && this.checkedAttachment(root, hit.abs)
+      // Paths used to rewrite references or remove files need a live first match.
+      if (lookup === 'indexed' && !this.migrationActive) {
+        const hit = await this.bareAttachments.find(root, key)
+        if (generation !== this.rootGeneration) return null
+        if (hit !== undefined) return hit && this.checkedAttachment(root, hit.abs)
+      }
       const [found] = await this.resolveBareAttachments(new Set([key]))
       return generation === this.rootGeneration ? found ?? null : null
     }

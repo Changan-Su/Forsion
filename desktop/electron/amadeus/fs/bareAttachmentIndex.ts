@@ -1,14 +1,21 @@
-import { promises as fs, type Stats } from 'node:fs'
+import { promises as fs, type BigIntStats } from 'node:fs'
 import path from 'node:path'
 
 type Snapshot = {
   first: Map<string, { abs: string; prefix: number }>
   dirs: { dir: string; stamp: string }[]
-  pending?: { prefix: number; result: Promise<boolean> }
+  complete: boolean
+  pending?: { prefix: number; checks: Promise<unknown>[]; result: Promise<boolean> }
 }
 
-async function directoryStamp(dir: string): Promise<string> {
-  const s = await fs.stat(dir, { bigint: true })
+async function directoryStamp(dir: string, root: string): Promise<string> {
+  // The selected root may be an alias. DFS never descends through a child link.
+  const s = dir === root ? await fs.stat(dir, { bigint: true }) : await fs.lstat(dir, { bigint: true })
+  // A volume without file IDs or sub-second timestamps can hide a rename.
+  if (!s.isDirectory() || !s.ino || !s.ctimeNs || !s.mtimeNs ||
+      (s.ctimeNs % 1_000_000_000n === 0n && s.mtimeNs % 1_000_000_000n === 0n)) {
+    throw new Error('Unreliable directory metadata')
+  }
   return [s.dev, s.ino, s.ctimeNs, s.mtimeNs, s.size].join(':')
 }
 
@@ -16,7 +23,7 @@ async function scan(root: string): Promise<Snapshot> {
   const first: Snapshot['first'] = new Map()
   const dirs: Snapshot['dirs'] = []
   const walk = async (dir: string): Promise<void> => {
-    dirs.push({ dir, stamp: await directoryStamp(dir) })
+    dirs.push({ dir, stamp: await directoryStamp(dir, root) })
     // Neither sorted paths nor parallel completion order give the first DFS match.
     for (const e of await fs.readdir(dir, { withFileTypes: true })) {
       if (e.name.startsWith('.') || e.name === 'node_modules') continue
@@ -27,29 +34,37 @@ async function scan(root: string): Promise<Snapshot> {
       }
     }
   }
-  await walk(root)
-  return { first, dirs }
+  try {
+    await walk(root)
+    return { first, dirs, complete: true }
+  } catch (error) {
+    // DFS stops at the first error. Only matches before it have a known order.
+    if (!first.size) throw error
+    return { first, dirs, complete: false }
+  }
 }
 
-// Watch events can arrive after the next lookup. An earlier duplicate leaves
-// the old file intact, but changes a directory visited before the first hit.
-function unchanged(snapshot: Snapshot, prefix: number): Promise<boolean> {
+// An earlier duplicate can appear while the file is being checked, before
+// the watch event. Check the shared directory prefix after all file checks.
+function unchanged(snapshot: Snapshot, prefix: number, check: Promise<unknown>): Promise<boolean> {
   if (snapshot.pending) {
     snapshot.pending.prefix = Math.max(snapshot.pending.prefix, prefix)
+    snapshot.pending.checks.push(check)
     return snapshot.pending.result
   }
-  // Only coalesce requests made before the first stat starts.
   const result = Promise.resolve().then(async () => {
-    const limit = snapshot.pending!.prefix
+    const { prefix: limit, checks } = snapshot.pending!
     snapshot.pending = undefined
+    await Promise.all(checks)
     for (let i = 0; i < limit; i += 16) {
       const group = snapshot.dirs.slice(i, Math.min(i + 16, limit))
-      const same = await Promise.all(group.map(async ({ dir, stamp }) => await directoryStamp(dir) === stamp))
+      const same = await Promise.all(group.map(async ({ dir, stamp }) =>
+        await directoryStamp(dir, snapshot.dirs[0].dir) === stamp))
       if (!same.every(Boolean)) return false
     }
     return true
   })
-  snapshot.pending = { prefix, result }
+  snapshot.pending = { prefix, checks: [check], result }
   return result
 }
 
@@ -60,30 +75,35 @@ export class BareAttachmentIndex {
     this.current = undefined
   }
 
-  /** Null is a fresh miss. Undefined asks the caller to use its own live walk. */
-  async find(root: string, key: string): Promise<{ abs: string; stat: Stats } | null | undefined> {
-    const cached = this.current?.root === root ? this.current : undefined
-    const current = cached ?? (this.current = { root, scan: scan(root) })
-    try {
-      const snapshot = await current.scan
-      if (this.current !== current) return undefined
-      const hit = snapshot.first.get(key)
-      const valid = await unchanged(snapshot, hit?.prefix ?? snapshot.dirs.length)
-      if (this.current !== current) return undefined
-      if (valid) {
-        if (!hit) return cached ? undefined : null
-        const stat = await fs.lstat(hit.abs)
-        if (stat.isFile() && this.current === current) return { abs: hit.abs, stat }
-      } else if (cached) {
-        // A change before the watcher notification needs one fresh scan. If
-        // that scan also races a change, fall back to the caller's live walk.
+  /** Null is a verified miss. Undefined asks the caller to use its own live walk. */
+  async find(root: string, key: string): Promise<{ abs: string; stat: BigIntStats } | null | undefined> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const current = this.current?.root === root ? this.current : (this.current = { root, scan: scan(root) })
+      try {
+        const snapshot = await current.scan
+        if (this.current !== current) {
+          if (this.current?.root !== root) return undefined
+          continue
+        }
+        const hit = snapshot.first.get(key)
+        if (!hit && !snapshot.complete) return undefined
+        const file = hit ? fs.lstat(hit.abs, { bigint: true }).catch(() => null) : Promise.resolve(null)
+        const valid = await unchanged(snapshot, hit?.prefix ?? snapshot.dirs.length, file).catch(() => false)
+        const stat = await file
+        if (this.current !== current) {
+          // Join the rebuild started by a sibling lookup, never one for another vault.
+          if (this.current?.root !== root) return undefined
+          continue
+        }
+        if (valid && !hit) return null
+        if (valid && hit && stat?.isFile()) return { abs: hit.abs, stat }
         this.invalidate()
-        return this.find(root, key)
+        if (valid && !stat) return undefined
+      } catch {
+        if (this.current === current) this.invalidate()
+        return undefined
       }
-    } catch {
-      // Never publish a partial scan or trust a path that could not be checked.
     }
-    if (this.current === current) this.invalidate()
     return undefined
   }
 }
