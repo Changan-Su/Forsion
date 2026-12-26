@@ -62,7 +62,7 @@ import { inRunWindow } from '../stores/runStats'
 import { EmptyState2 } from './chat2/EmptyState2'
 import { MuseStarters } from './chat2/MuseStarters'
 import { freshCenterOn, startersPlace } from './chat2/freshLayout'
-import { NEW_CHAT_DRAFT, useStartupSending } from './chat2/composerDrafts'
+import { useNewDraftKey, useStartupSending } from './chat2/composerDrafts'
 import { FloatingToc } from './chat2/FloatingToc'
 import { PullReview, ReviewContext } from './chat2/PullReview'
 import type { ReviewTarget } from './chat2/pullReviewModel'
@@ -341,7 +341,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   }, [])
   // 输入框上方的引用卡,可挂多段;只在挂它们的那个会话里显示、发送(归属见 quotes.ts 的 QuoteDraft)
   const localQuotes = useState(NO_QUOTE_DRAFT)
-  const quoteKey = activeId ?? (studioChat && studioRoot ? 'studio:' + studioRoot : NEW_CHAT_DRAFT)
+  const newDraftKey = useNewDraftKey(s.newChatWs?.key)
+  const quoteKey = activeId ?? (studioChat && studioRoot ? 'studio:' + studioRoot : newDraftKey)
   const sessionQuotes = useDraftField(quoteKey, 'quoteDraft')
   const starting = useApp(state => state.canDraftWhileStarting)
   const sending = useStartupSending(quoteKey)
@@ -1666,7 +1667,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
           onSteerNow={activeId ? () => { void s.steerNow(activeId) } : undefined}
         />
         {/* Muse 的开场建议(新对话、没消息时;开场那一行出现的同一组条件):Chat Box 正下方最多三行 */}
-        {openingOn && !studioChat && !dm && startersHere && <MuseStarters draftKey={activeId ?? NEW_CHAT_DRAFT} centered={freshCenter} />}
+        {openingOn && !studioChat && !dm && startersHere && <MuseStarters draftKey={activeId ?? newDraftKey} centered={freshCenter} />}
       </div>
       {/* 后台记忆维护的观察者(12-05 起没有界面:状态条撤掉,提醒 / 留痕 / 图标回流照旧)。⚠️ 留在 ChatView 里无条件挂,
         * 别跟着卡片栈进 portal:右栏一收它就停 */}

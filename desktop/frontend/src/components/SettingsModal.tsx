@@ -22,7 +22,7 @@ import { AppearanceSettings } from './AppearanceSettings'
 import { RibbonSettings } from './RibbonSettings'
 import { openLandingPage } from '../views/tanguPageNav'
 import { getView, useSpaceStore, WINDOW_SPACE_ID, linkPreviewEnabled, setLinkPreviewEnabled, UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
-import { useApp, defaultModelOf } from '../stores/appStore' // Agent Desk 开关改动即时回流(desktopConfig 平时只在 boot/后端就绪时刷新)
+import { useApp, defaultModelOf, syncDesktopMode } from '../stores/appStore'
 import { testConnection } from '../services/agentRunService'
 import { listClientSurfaces } from '../services/clientSurfaces'
 import { ConnectorSettingsPage } from './Connectors'
@@ -1244,6 +1244,7 @@ export const SettingsModal: React.FC<{
       pythonMode: stored.pythonMode || 'bundled',
       mirror: stored.mirror || 'default',
     }).then((next) => {
+      syncDesktopMode(next.mode)
       setStored(next)
       setProbeKey((k) => k + 1) // 按新下载源重测本机工具(origin g-runtime)
       setEdits((prev) => dropCommittedEdits(prev, snapshot))
@@ -1356,11 +1357,12 @@ export const SettingsModal: React.FC<{
     if (connCfgPending) return // 按钮已禁用;这里再守一道(回车 / 程序触发)
     // 只提交表单里的外部地址与令牌(托管切外部时它来自落盘的外部连接 + 用户编辑,见 connForm)。
     const patch = { backendUrl: connForm.backendUrl.trim().replace(/\/+$/, ''), token: connForm.token }
-    // 从托管切到外部是用户在这里**显式确认**的(U-01):先落 mode(主进程随之停掉内置后端),
-    // 再走原有的 onConfigChange → onReconnect 顺序。
+    // 其他窗口收到模式变更就会重读连接，地址和凭据必须随模式一同保存。
     if (isDesktop && mode !== 'external' && window.tangu?.setConfig) {
       try {
-        setStored(await window.tangu.setConfig({ mode: 'external' }))
+        const saved = await window.tangu.setConfig({ mode: 'external', ...patch })
+        syncDesktopMode(saved.mode)
+        setStored(saved)
         setModeDraft(null)
         setModeExpanded(false)
         setExtDraft(null)

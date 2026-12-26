@@ -160,6 +160,7 @@ export async function startRun(
   t: EngineTarget,
   params: {
     sessionId: string
+    requireExistingSession?: boolean
     requestId?: string
     retryOf?: string
     message: string
@@ -184,6 +185,7 @@ export async function startRun(
     method: 'POST',
     body: JSON.stringify({
       session_id: params.sessionId,
+      ...(params.requireExistingSession && { require_existing_session: true }),
       client_request_id: params.requestId,
       retry_of: params.retryOf,
       model_id: params.modelId || undefined,

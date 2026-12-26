@@ -115,6 +115,7 @@ export interface SendOpts {
   onSessionCreated?: (id: string) => void
   startup?: Pick<TanguState, 'activeId' | 'newChatCfg' | 'newChatModel' | 'sessionMode'> & {
     newChatWs: WorkspaceDescriptor
+    teamsReady(): Promise<boolean> | undefined
     valid(sessionId?: string): boolean
   }
 }
@@ -1459,7 +1460,7 @@ export interface TanguState {
   projectSettingsByPath: Record<string, ProjectSettings | null>
   rememberProjectSettings(path: string, settings: ProjectSettings | null): void
   /** 缓存缺席时借该项目任一会话拉一次(本地引擎,毫秒级);没有会话可借 / 老引擎没有这个接口 → null 且不缓存。 */
-  ensureProjectSettings(path: string): Promise<ProjectSettings | null>
+  ensureProjectSettings(path: string, strict?: boolean): Promise<ProjectSettings | null>
   /** 项目图标图片的 objectURL(按项目路径;侧栏组头与 PROJECT 详情共用一份)。'' = 拉过 / 在途,没有图。 */
   projectIconUrls: Record<string, string>
   /** 拉项目图标图片;force = 换图 / 移除后重拉(旧 URL revoke)。 */
@@ -1497,7 +1498,7 @@ export interface TanguState {
   patchMessage(sessionId: string, messageId: string, fn: (m: UiMessage) => UiMessage): void
   reduceEvent(sessionId: string, runId: string, assistantRef: { current: string; liveCards?: Set<string> }, ev: AgentRunEvent): void
   subscribeRun(sessionId: string, runId: string, assistantId: string, fresh?: boolean): void
-  refreshSessions(c: TanguDesktopConfig): Promise<SessionRecord[]>
+  refreshSessions(c: TanguDesktopConfig, strict?: boolean): Promise<SessionRecord[]>
   refreshCloudProjects(c: TanguDesktopConfig): Promise<void>
   /** 新建云端 Project 并选为 new chat 目标。 */
   addCloudProject(name: string): Promise<void>
@@ -1640,7 +1641,7 @@ export interface TanguState {
   teams: TeamDef[]
   /** 图片头像团队的 slug → objectURL(同 agentAvatars;refreshTeams 整表重拉)。 */
   teamAvatars: Record<string, string>
-  refreshTeams(): Promise<void>
+  refreshTeams(strict?: boolean): Promise<void>
   /** 拿到/建立该团队的活动会话并并进列表(导航由 sessionNav.openTeam 做)。 */
   ensureTeamSession(slug: string): Promise<SessionRecord | null>
   /** 一次性播种源(拍板 ⑬):某会话的**下一次**发送带 groupSeedSessionId(私聊里拉起群聊 → 团队首会话播私聊摘要),发完即清。run 事实,不落库。 */
@@ -2841,7 +2842,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       .finally(() => { events.close(); ac.signal.removeEventListener('abort', closeEvents) })
   },
 
-  refreshSessions: async (c) => {
+  refreshSessions: async (c, strict = false) => {
     void c // 请求走 homeTarget()(活目标现读 store.cfg);c 只是历史签名
     if (tanguDelegatedAdmin()) return [] // 委托管理员:会话与消息不归它管,那台设备也不放(删 Agent 后的刷新等调用点一并不发)
     const generation = host.authGen()
@@ -2851,7 +2852,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 不把整台电脑的会话列表并进 appStore.sessions —— 22 个读者(workspaces() 等)会把 Mac 的路径当成本机项目;设备分组归 K7。
     const t = homeTarget()
     initFirstRun() // 兜底:建 store 时存储读不了的话这里再试(已有记录就不动)
-    const [act, arch] = await Promise.all([api.listSessions(t, false), api.listSessions(t, true)])
+    const opts = { timeoutMs: api.STARTUP_READ_MS }
+    const [act, arch] = await Promise.all(strict
+      ? [api.listSessions(t, false, opts), api.listSessions(t, true, opts)]
+      : [api.listSessions(t, false), api.listSessions(t, true)])
+    if (strict && (!Array.isArray(act) || !Array.isArray(arch))) throw new Error('Invalid session list')
     if (generation !== host.authGen()) return []
     noteSessionsListed([...act, ...arch]) // 本端列表真读回来了:首启前就有会话 = 升级上来的,首次运行不发(旧一轮的结果也是真列表)
     if (sequence < appliedSessionRefresh) return get().sessions
@@ -2886,7 +2891,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   },
 
   rememberProjectSettings: (path, settings) => set((st) => ({ projectSettingsByPath: { ...st.projectSettingsByPath, [path]: settings } })),
-  ensureProjectSettings: async (path) => {
+  ensureProjectSettings: async (path, strict = false) => {
+    if (strict) {
+      return api.startupRead(api.getProjectSettings(homeTarget(), { cwd: path }, { timeoutMs: 1500 }, true), 1500)
+    }
     const cached = get().projectSettingsByPath
     if (path in cached) return cached[path]
     if (!isHostCapable(get())) return null
@@ -2961,7 +2969,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const generation = host.catalogToken()
     const connection = host.connectionGen?.(key)
     const current = () => generation === host.catalogToken() && (!strict || connection === host.connectionGen?.(key))
-    const agents = (strict ? api.readAgents(c) : api.listAgents(c)).then((defs) => {
+    const agents = (strict ? api.readAgents(c, { timeoutMs: api.STARTUP_READ_MS }) : api.listAgents(c)).then((defs) => {
       if (!current()) return false
       set({ agentDefs: defs })
       host.rememberCatalog(key, { agents: defs })
@@ -3908,7 +3916,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // → 等一次本地 GET(≤1.5s,同 createInWorkspace),否则默认工作区的项目默认项首条消息就漏掉(codex 评审 09-23)。家目录引擎拒收,跳过。
       // 与选择条状态句同源(newChatProjectPath):非 chat 且落点是项目工作区时 path 恰为 ws.path(isProjectWorkspace 要求 local + path)。
       const projectPath = newChatProjectPath(origin, currentPlatform())
-      const projectDefaults = projectPath ? projectDefaultsForNewSession(await get().ensureProjectSettings(projectPath).catch(() => null), get().teams) : { config: {} }
+      const settings = !projectPath ? null : startup
+        ? await get().ensureProjectSettings(projectPath, true)
+        : await get().ensureProjectSettings(projectPath).catch(() => null)
+      if (startup && settings?.defaultTeam && !settings.defaultAgent && !await startup.teamsReady()) return false
+      const projectDefaults = projectDefaultsForNewSession(settings, get().teams)
+      if (startup && settings?.defaultTeam && !settings.defaultAgent && !projectDefaults.config.groupChat) return false
       if (startup && !startup.valid()) return false
       const selection = startup ?? get()
       const model_id = selection.newChatModel || projectDefaults.model || newChatModelId(startup ? origin : get())
@@ -3948,9 +3961,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 建失败的不清(原样留着重发);这个会话没带走的也不清(云端 / Chat / 建在别的电脑上:胶囊只是暂时不显示,回到本机项目时还在)。
       // 只拿掉这个会话真带走的那几个:建会话请求在途时又加进草稿的,留给下一个新对话。
       const took = path && loc.kind !== 'unit' ? init.extraRoots || [] : []
+      const sameDraft = !startup || (get().activeId === startup.activeId && get().newChatCfg === startup.newChatCfg
+        && resolveNewSessionWorkspace(get(), currentPlatform()).key === startup.newChatWs.key)
       set((st) => {
         const { extraRoots: drafted, ...rest } = st.newChatCfg
-        const left = (drafted || []).filter((r) => !took.includes(r))
+        const left = (drafted || []).filter((r) => !sameDraft || !took.includes(r))
         return { sessions: [s, ...st.sessions.filter(x => x.id !== s.id)], ...(drafted && left.length !== drafted.length ? { newChatCfg: left.length ? { ...rest, extraRoots: left } : rest } : {}) }
       })
       // 必须先标记再 setActiveId:setActiveId 内部会 void loadSessionHistory,新会话此刻服务端
@@ -3958,7 +3973,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       // 冲掉 → 第二轮就「换人」。先标记使其 no-op。
       loadedHistory.add(s.id)
       opts?.onSessionCreated?.(s.id)
-      if (!startup || (get().activeId === startup.activeId && resolveNewSessionWorkspace(get(), currentPlatform()).key === startup.newChatWs.key)) {
+      if (sameDraft) {
         get().setActiveId(s.id)
       }
       sid = s.id
@@ -4024,7 +4039,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     if (workspaceFiles?.length) {
       if (startup && !startup.valid(sessionId)) return false
       try {
-        const uploaded = await api.uploadWorkspaceFiles(targetForSession(sessionId), sessionId, workspaceFiles.map((f) => ({ path: f.name, content: f.data, encoding: 'base64' as const, mimeType: f.mimeType })))
+        const files = workspaceFiles.map((f) => ({ path: f.name, content: f.data, encoding: 'base64' as const, mimeType: f.mimeType }))
+        const target = targetForSession(sessionId)
+        const uploaded = startup
+          ? await api.uploadWorkspaceFiles(target, sessionId, files, { requireExistingSession: true })
+          : await api.uploadWorkspaceFiles(target, sessionId, files)
         requireUploaded(uploaded, workspaceFiles.length)
         get().toast(t('app.filesUploaded', { count: workspaceFiles.length }))
       } catch (e: any) {
@@ -4096,7 +4115,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     try {
       const sentCards = cards.filter((c) => !c.carried), uiState = sentCards.map((c) => c.snapshot)
       const target = targetForSession(sessionId)
-      const r = await startRun(target, { sessionId, requestId, retryOf: opts?.retryOf, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}) })
+      const r = await startRun(target, { sessionId, requestId, ...(startup && { requireExistingSession: true }), retryOf: opts?.retryOf, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}) })
       if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
       // 只记引擎回执写进上下文的卡(+ 本条正文自带状态的卡);老引擎不回执 → 留到下次再带,无害。
       markUICardsSent(seenUICards(cards, r.uiStateSeen))
@@ -4129,6 +4148,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       return true
     } catch (e: any) {
       if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
+      if (startup && e?.status === 404) return false
       if (!holdFailed) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
       recordFailed(sessionId, e)
       return true
@@ -4696,20 +4716,26 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   setSeedOnce: (sessionId, fromSessionId) => set((st) => ({ seedOnceBySession: { ...st.seedOnceBySession, [sessionId]: fromSessionId } })),
   teams: [],
   teamAvatars: {},
-  refreshTeams: async () => {
+  refreshTeams: async (strict = false) => {
     if (tanguDelegatedAdmin()) return // 团队在委托管理员的白名单外
     const c = focusTarget() // S2:团队目录随焦点
     const generation = host.catalogToken()
-    const listed = await api.listTeams(c)
+    const listed = strict ? await api.listTeams(c, true) : await api.listTeams(c)
     if (generation !== host.catalogToken()) return // S4:换焦点不再清会话,旧焦点慢到的目录别盖新焦点的
     const teams = Array.isArray(listed) ? listed : []
     set({ teams })
     // 图片头像要带鉴权拉成 objectURL(同 refreshAgents);整表替换,旧 URL 一并回收。
-    const pairs = await Promise.all(teams.filter((tm) => isTeamImageAvatar(tm.avatar)).map(async (tm) => [tm.slug, await api.fetchTeamAvatar(c, tm.slug)] as const))
-    set((s) => {
-      Object.values(s.teamAvatars).forEach((u) => { try { URL.revokeObjectURL(u) } catch { /* ignore */ } })
-      return { teamAvatars: Object.fromEntries(pairs.filter(([, u]) => u) as Array<[string, string]>) }
-    })
+    const portraits = Promise.all(teams.filter((tm) => isTeamImageAvatar(tm.avatar)).map(async (tm) => [tm.slug, await api.fetchTeamAvatar(c, tm.slug)] as const))
+      .then(pairs => set((s) => {
+        if (s.teams !== teams || generation !== host.catalogToken()) {
+          for (const [, url] of pairs) if (url) URL.revokeObjectURL(url)
+          return s
+        }
+        Object.values(s.teamAvatars).forEach((u) => { try { URL.revokeObjectURL(u) } catch { /* ignore */ } })
+        return { teamAvatars: Object.fromEntries(pairs.filter(([, u]) => u) as Array<[string, string]>) }
+      }))
+    if (strict) void portraits.catch(() => {})
+    else await portraits
   },
   ensureTeamSession: async (slug) => {
     const t = get().tr

@@ -45,7 +45,7 @@ import { useUploads } from '../../services/uploads'
 import { imageMimeForFile } from '../../services/fileKinds'
 import { addDraftFile, isInWorkspace, previewOf, release, removeDraftFile, uploadIdOf } from './composerUploads'
 import { commandsFor } from '../../commandCatalog'
-import { getCustomCommands, expandCustomCommand, getModelQuota, listAllMessages, type CustomCommandInfo } from '../../services/backendService'
+import { getCustomCommands, expandCustomCommand, getModelQuota, listAllMessages, startupRead, STARTUP_READ_MS, type CustomCommandInfo } from '../../services/backendService'
 import { ComposerMenuSurface, ComposerMenuHeader, useComposerLayout } from '../../components/ComposerMenuSurface'
 import { useCapsuleDroplet, useVoiceBarFlow } from './useCapsuleDroplet'
 import { AddContentMenu, type AddContentReference } from './AddContentMenu'
@@ -70,7 +70,8 @@ import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { creationTools } from '../../components/InlineFiles'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
-import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, draftAccount, moveDraft, moveDraftSend, parkStartupDraft, sendReplyOnce, setDraftField, settleStartupDraft, useComposerDrafts, useDraftField, useDraftSending, type ComposerDraft } from './composerDrafts'
+import { NEW_CHAT_DRAFT, bindDraftRecall, clearDraft, draftAccount, moveDraft, moveDraftSend, parkStartupDraft, projectDraftKey, sendReplyOnce, setDraftField, settleStartupDraft, useComposerDrafts, useDraftField, useDraftSending, useNewDraftKey, type ComposerDraft } from './composerDrafts'
+import { healthOf, isTerminal, useTargetHealth } from '../../services/engine/health'
 import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
@@ -368,7 +369,7 @@ export function slashTokenAt(text: string, cursor: number): { start: number; tok
 }
 
 function localComposer(s: AppState, sessionId: string | null): boolean {
-  return (s.desktopConfig?.mode ?? s.desktopMode) === 'managed' && homeVia() === 'local'
+  return s.desktopMode === 'managed' && s.desktopConfig?.mode === 'managed' && homeVia() === 'local' && !isTerminal(healthOf('home'))
     && focusRef().kind === 'home' && refForSession(sessionId ?? undefined).kind === 'home'
 }
 
@@ -385,27 +386,35 @@ async function sendAfterStartup(sessionId: string | null, key: string, draft: Co
   const start = useApp.getState()
   const cycle = currentStartup()
   const generation = currentAuthGeneration()
+  const vault = usePageStore.getState()
+  const sameVault = () => {
+    const current = usePageStore.getState()
+    return current.vaultRoot === vault.vaultRoot && current.vaultSide === vault.vaultSide && current.onlineVault === vault.onlineVault
+  }
   let owner = draftAccount(start.authInfo) ?? accountStorageId()
-  let connection: string | undefined
+  const identity = owner ? undefined : window.tangu?.authStatus?.().then(draftAccount).catch(() => null)
+  let probing = false
   let cancelled = false
   let parked = false
   const valid = (sid?: string) => {
     const s = useApp.getState()
-    return !cancelled && cycle === currentStartup() && generation === currentAuthGeneration()
-      && s.connState === 'ok' && connection === connectionKey(s.cfg) && localComposer(s, sid ?? sessionId)
+    const original = pending.sid
+    return !cancelled && cycle === currentStartup() && generation === currentAuthGeneration() && sameVault()
+      && s.connState === 'ok' && cycle.readyKey === connectionKey(s.cfg) && localComposer(s, sid ?? original)
+      && (!original || ((!sid || sid === original) && s.sessions.some(row => row.id === original && row.location?.kind !== 'unit')))
   }
   const pending: StartupSubmission = {
     key, sid: sessionId, draft,
     options: {
       startup: {
-        valid, activeId: start.activeId, newChatCfg: start.newChatCfg, newChatModel: start.newChatModel,
+        valid, teamsReady: () => cycle.teams, activeId: start.activeId, newChatCfg: start.newChatCfg, newChatModel: start.newChatModel,
         sessionMode: start.sessionMode, newChatWs: resolveNewSessionWorkspace(start, 'desktop'),
       },
       onSessionCreated: sessionId ? undefined : id => {
         if (pending.sid || !valid(id)) return
         pending.sid = id
+        moveDraftSend(pending.key, id)
         pending.key = id
-        moveDraftSend(key, id)
       },
     },
   }
@@ -424,17 +433,27 @@ async function sendAfterStartup(sessionId: string | null, key: string, draft: Co
     if (switching && !parked) {
       parked = true
       restore()
-      parkStartupDraft(useApp, pending.key, owner)
+      parkStartupDraft(useApp, pending.key, owner, identity)
     }
-    if (!owner && !switching) owner = account || accountStorageId()
-    if (!cancelled && !switching && current === cycle && localComposer(s, pending.sid)) {
-      if (!connection && s.connState === 'idle' && s.canDraftWhileStarting) return
-      if (s.connState === 'ok' && !connection) {
-        connection = connectionKey(s.cfg)
-        // connectOnce 在发布 ok 后的同一轮同步代码里登记目录请求。
-        void Promise.resolve().then(() => cycle.catalogs ?? true).then(ready, () => ready(false))
+    if (!owner && !switching && !identity) owner = account || accountStorageId()
+    if (!cancelled && !switching && pending.key === NEW_CHAT_DRAFT && start.newChatWs?.key !== s.newChatWs?.key) {
+      pending.key = projectDraftKey(start.newChatWs?.key)
+      moveDraftSend(key, pending.key, false)
+    }
+    if (!cancelled && !switching && current === cycle && sameVault() && localComposer(s, pending.sid)) {
+      if (!probing && s.connState === 'idle' && s.canDraftWhileStarting) return
+      if (s.connState === 'ok' && cycle.readyKey === connectionKey(s.cfg)) {
+        if (!probing) {
+          probing = true
+          // connectOnce 同步发布 ok 后才登记目录请求，缺失时不得放行。
+          void Promise.resolve().then(async () => {
+            if (!cycle.catalogs || !await cycle.catalogs) return false
+            if (identity && !await startupRead(identity)) return false
+            return valid()
+          }).then(ready, () => ready(false))
+        }
+        return
       }
-      if (valid()) return
     }
     cancelled = true
     ready(false)
@@ -443,16 +462,15 @@ async function sendAfterStartup(sessionId: string | null, key: string, draft: Co
   const offApp = useApp.subscribe(check)
   const offFocus = useEngineFocus.subscribe(check)
   const offBindings = useSessionBindings.subscribe(check)
+  const offVault = usePageStore.subscribe(check)
+  const offHealth = useTargetHealth.subscribe(check)
   let accepted = false
   try {
-    if (!owner && !start.authAsked) {
-      void window.tangu?.authStatus?.().then(info => {
-        if (!cancelled && !owner && currentStartup() === cycle && info) {
-          owner = draftAccount(info)
-          check()
-        }
-      }).catch(() => {})
-    }
+    void identity?.then(account => {
+      if (cancelled || currentStartup() !== cycle || !account) return
+      owner = account
+      check()
+    })
     check()
     if (!await connected || !valid()) return false
     const result = send(pending)
@@ -468,6 +486,8 @@ async function sendAfterStartup(sessionId: string | null, key: string, draft: Co
     offApp()
     offFocus()
     offBindings()
+    offVault()
+    offHealth()
     if (!accepted && !parked) {
       restore()
       const s = useApp.getState()
@@ -652,12 +672,14 @@ export const Composer2: React.FC<{
   const activeModeCfg = useApp((s) => (s.activeId ? s.configBySession[s.activeId] : undefined) as Record<string, unknown> | undefined)
   const activeSessionId = sessionId === undefined ? storeActiveSessionId : sessionId
   const disabled = locked || !targetReady
-  const queueOnStartup = useApp(s => !locked && !targetReady && s.canDraftWhileStarting && s.connState === 'idle' && localComposer(s, activeSessionId))
+  const terminal = useTargetHealth(() => isTerminal(healthOf('home')))
+  const queueOnStartup = useApp(s => !locked && !targetReady && !terminal && s.canDraftWhileStarting && s.connState === 'idle' && localComposer(s, activeSessionId))
   const inputDisabled = disabled && !queueOnStartup
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
   const previewKey = useId()
-  const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? draftScope ?? NEW_CHAT_DRAFT
+  const newDraftKey = useNewDraftKey(useApp(s => s.newChatWs?.key))
+  const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? draftScope ?? newDraftKey
   const draftSending = useDraftSending(draftKey)
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
@@ -774,6 +796,16 @@ export const Composer2: React.FC<{
   }), [draftKey])
   useEffect(() => { if (histPos > 0 && recalledRef.current !== null && draft !== recalledRef.current) setHistPos(0) }, [draft]) // eslint-disable-line react-hooks/exhaustive-deps
   const taRef = useRef<HTMLTextAreaElement>(null)
+  const editStart = useRef(0)
+  useLayoutEffect(() => {
+    const field = taRef.current
+    if (!field || !draftSending) return
+    const before = (e: Event) => {
+      editStart.current = (e as InputEvent).inputType?.startsWith('insert') ? field.selectionStart : 0
+    }
+    field.addEventListener('beforeinput', before)
+    return () => { field.removeEventListener('beforeinput', before); editStart.current = 0 }
+  }, [draftSending, draftKey])
   // 插件模式点名的输入框提示语和快捷动作(内置模式没有;只填字不发送)
   const modeComposer = useModeRender(activeSessionId).composer
   const modePlaceholder = modeComposer?.placeholder ? (locale === 'zh' ? modeComposer.placeholder.zh : modeComposer.placeholder.en) : ''
@@ -1655,8 +1687,14 @@ export const Composer2: React.FC<{
     const text = (override ?? inlined!.text).trim()
     // 斜杠命令只认键盘草稿:实时转写(override)一律当普通消息发,不执行本地命令(Codex 评审 09-17)
     const cmd = override == null ? text : ''
+    if (pending && !activeSessionId && /^\/(?:verify|loop|think|effort|voice|text)(?:\s|$)/i.test(cmd)) {
+      const current = useApp.getState()
+      const origin = pending.options.startup!
+      if (current.activeId !== origin.activeId || current.newChatCfg !== origin.newChatCfg
+        || resolveNewSessionWorkspace(current, 'desktop').key !== origin.newChatWs.key) return Promise.resolve(false)
+    }
     const clearSubmittedText = () => {
-      if (pending) setDraftField(pending.key, 'text', current => current.startsWith(draft) ? current.slice(draft.length).replace(/^\n\n/, '') : current)
+      if (pending) settleStartupDraft(pending.key, { text: draft }, true, pending.sid)
       else setDraft('')
     }
     const feedbackMatch = /^\/feedback(?:\s+([\s\S]*))?$/i.exec(cmd)
@@ -1751,8 +1789,10 @@ export const Composer2: React.FC<{
     const customMatch = /^\/([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(cmd)
     const sendOpts = running && opts?.newTopic ? { ...pending?.options, newTopic: true } : pending?.options
     if (customMatch && pending && !commands) {
-      return getCustomCommands(homeTarget(), true).then(list => {
+      return startupRead(getCustomCommands(homeTarget(), true)).then(list => {
         if (!pending.options.startup?.valid()) return false
+        const name = customMatch[1].toLowerCase()
+        if (!list.some(c => c.name === name) && (name !== 'refine' || customCommands.some(c => c.name === name))) return false
         return sendMessage(override, opts, pending, list) ?? false
       })
     }
@@ -1762,8 +1802,11 @@ export const Composer2: React.FC<{
       if (activityReply && (inputDisabled || uploadGate)) return
       if (!activityReply && !queueOnStartup) setDraft('')
       if (pending) pending.textOnly = true
-      return expandCustomCommand(homeTarget(), name, args)
-        .then((expanded) => pending && !pending.options.startup?.valid() ? false : onSend(expanded, [], [], undefined, undefined, sendOpts))
+      const expansion = pending
+        ? startupRead(expandCustomCommand(homeTarget(), name, args, { timeoutMs: STARTUP_READ_MS }))
+        : expandCustomCommand(homeTarget(), name, args)
+      return expansion
+        .then((expanded) => pending && (!pending.options.startup?.valid() || !expanded?.trim()) ? false : onSend(expanded, [], [], undefined, undefined, sendOpts))
         .then(accepted => {
           if (accepted && pending?.options.startup?.valid()) clearSubmittedText()
           else if (accepted && !pending && activityReply) setDraftField(draftKey, 'text', current => current === draft ? '' : current)
@@ -1812,7 +1855,7 @@ export const Composer2: React.FC<{
     // 所以会话一建好,这份草稿就连同「发送中」一起挪过去(heldKey),引擎确认之前字还在眼前。
     const sentKey = draftKey
     let heldKey = sentKey
-    const known = sentKey === NEW_CHAT_DRAFT || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
+    const known = sentKey === newDraftKey || sentKey === draftScope ? new Set(useApp.getState().sessions.map((x) => x.id)) : null
     noteSend(outgoing, taRef.current) // 发送动效:气泡从这一行升上去(sendFlight.ts)
     announceSend('press', sentKey, taRef.current) // 空对话居中的那一块此刻落底(freshLayout.ts / EmptyState2)
     const sentWs = pending?.draft.wsFiles ?? wsFiles.filter((a) => !isLeaving(a))
@@ -2405,7 +2448,8 @@ export const Composer2: React.FC<{
             data-tip-tall={(running && !compactCard && tipTall) || undefined}
             disabled={inputDisabled}
             onChange={(e) => {
-              setDraft(e.target.value)
+              setDraftField(draftKey, 'text', e.target.value, editStart.current)
+              editStart.current = 0
               setCursorPos(e.target.selectionStart || 0)
               setSlashDismissed(false)
               setMentionDismissed(false)

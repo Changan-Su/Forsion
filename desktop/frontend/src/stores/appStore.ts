@@ -146,7 +146,14 @@ let connectInflight: { key: string; p: Promise<void> } | null = null
 let connectGen = 0
 let lastOkConnectKey = ''
 // 同一地址和凭据可能连续启动两次。待发消息只信任按下发送时的那次启动。
-let startup: { switching: boolean; waiting: number; catalogs?: Promise<boolean> } = { switching: false, waiting: 0 }
+let startup: {
+  switching: boolean
+  waiting: number
+  readyKey?: string
+  readyPid?: number | null
+  catalogs?: Promise<boolean>
+  teams?: Promise<boolean>
+} = { switching: false, waiting: 0 }
 export const currentStartup = () => startup
 function invalidateStartup(switching = startup.switching): void {
   startup = { switching, waiting: 0 }
@@ -333,11 +340,20 @@ export function activeChatModelId(
   return s.activeSession?.model_id || defaultModelOf(s) || s.modelsResp?.defaultModelId || ''
 }
 
-/** 重读主进程折算好的配置,刷新本地缓存(agent 改了 config.json 之后)。只有桌面设置入口能修改生图模型。连接信息不碰。
- *  只认最后发起的那次读取:连改两次时两次读取的先后回来的顺序不保证,先发的那份(旧值)晚到就会把新值盖回去。 */
 let desktopConfigReloadSeq = 0
+export function syncDesktopMode(mode: StoredDesktopConfig['mode']): void {
+  const s = useApp.getState()
+  if (s.desktopMode === mode && (!s.desktopConfig || s.desktopConfig.mode === mode)) return
+  invalidateStartup()
+  ++desktopConfigReloadSeq
+  useApp.setState({
+    desktopMode: mode, desktopConfig: s.desktopConfig && { ...s.desktopConfig, mode },
+    canDraftWhileStarting: false, connState: 'idle', connMessage: '',
+  })
+}
 // Agent 事件可能抢在桌面重读返回前发起下一次读取。由同账号最后一次成功的读取完成生图同步。
 let pendingImageReload: number | undefined
+/** 重读主进程折算好的配置，只认最后发起的那次读取。只有桌面设置入口能修改生图模型。 */
 export function reloadDesktopConfig(source: 'agent' | 'desktop' = 'agent'): void {
   const generation = authGeneration
   if (source === 'desktop') pendingImageReload = generation
@@ -345,6 +361,7 @@ export function reloadDesktopConfig(source: 'agent' | 'desktop' = 'agent'): void
   void window.tangu?.getConfig?.().then((c) => {
     if (generation !== authGeneration) return // 期间换了号:那份配置是上个账号的
     if (seq !== desktopConfigReloadSeq) return // 后面又发起了一次读取:以那次为准
+    if (c.mode) syncDesktopMode(c.mode)
     const syncImage = pendingImageReload === generation && typeof c.imageModelId === 'string'
     if (syncImage) pendingImageReload = undefined
     useApp.setState((s) => ({
@@ -482,11 +499,12 @@ export const useApp = create<AppState>((set, get) => ({
     const target = focusTarget()
     advanceConnectionGeneration(target.key)
     const onUnit = focusRef().kind === 'unit'
+    const cycle = startup
+    const managedProbe = cycle.readyKey === connectionKey(c) && cycle.readyKey === connectionKey(get().cfg)
     const r = await testConnection(target)
     if (!latest()) return // 已有更新的 connect 在飞/已完成:这条的结果(尤其老 token 的 401)一律作废
     const startedLocally = get().canDraftWhileStarting && target.via === 'local' && get().desktopConfig?.mode === 'managed'
-    const cycle = startup
-    const prepareSend = startedLocally && cycle.waiting > 0
+    const prepareSend = managedProbe && startedLocally && cycle === startup && cycle.waiting > 0
     set({ connState: r.ok ? 'ok' : 'err', connMessage: r.message, canDraftWhileStarting: false })
     lastConnectAuthRejected = !!r.authRejected
     if (!r.ok) {
@@ -519,16 +537,19 @@ export const useApp = create<AppState>((set, get) => ({
       return
     }
     const key = focusKey()
-    const loadModels = () => api.listModels(target).then((m) => {
+    const loadModels = () => (prepareSend ? api.listModels(target, { timeoutMs: api.STARTUP_READ_MS }) : api.listModels(target)).then((m) => {
+      if (prepareSend && (!Array.isArray(m?.models) || (m.defaultModelId !== null && typeof m.defaultModelId !== 'string'))) throw new Error('Invalid model catalog')
       if (latest()) { set({ modelsResp: m, modelsFailed: false }); rememberCatalog(key, { models: m }) }
-    }).catch(() => { if (latest()) set({ modelsResp: null, modelsFailed: true }) })
+      return latest()
+    }).catch(() => { if (latest()) set({ modelsResp: null, modelsFailed: true }); return false })
     const before = get().activeId
     try {
-      const sessions = get().refreshSessions(c)
+      const sessions = prepareSend ? api.startupRead(get().refreshSessions(c, true)) : get().refreshSessions(c)
       // 输入框可以立即编辑。自动发送须等会话配置、模型和默认 Agent 到齐，不能把初始化值写进新会话。
       if (prepareSend) {
-        cycle.catalogs = Promise.all([get().refreshAgents(true), loadModels(), get().refreshTeams(), sessions])
-          .then(([loaded]) => latest() && loaded, () => false)
+        cycle.teams = api.startupRead(get().refreshTeams(true)).then(() => latest(), () => false)
+        cycle.catalogs = api.startupRead(Promise.all([get().refreshAgents(true), loadModels(), sessions]))
+          .then(([agents, models]) => latest() && agents && models, () => false)
       }
       const act = await sessions
       if (!latest()) return
@@ -600,7 +621,8 @@ export const useApp = create<AppState>((set, get) => ({
       const cycle = startup
       const request = ++configRequest
       const current = () => cycle === startup && request === configRequest && !cycle.switching
-      const result = window.tangu?.getConfig().catch(() => {
+      const config = window.tangu?.getConfig()
+      const result = (config && get().canDraftWhileStarting ? api.startupRead(config) : config)?.catch(() => {
         if (current() && get().canDraftWhileStarting) {
           set({ canDraftWhileStarting: false, connState: 'err', connMessage: t('agentrun.connectFailed') })
         }
@@ -610,13 +632,29 @@ export const useApp = create<AppState>((set, get) => ({
     }
     // ⚠️ 先订阅再 await:ready 广播若落在下面 getConfig 的 await 期间,晚注册的监听器收不到 → 快照 starting
     //    永远停在「后端启动中」(preload 侧还会注册即回放当前状态,双保险;见 preload.onBackendStatus)。
-    const connectFromStatus = (): void => {
+    const connectFromStatus = (status?: StoredDesktopConfig['backendState']): void => {
       if (startup.switching) return
       const read = readConfig()
       void read.result?.then((c) => {
         if (!c || !read.current()) return
         const eff = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId, imageModelId: c.imageModelId }
+        const backend = c.backendState
+        if (c.mode === 'external') {
+          syncDesktopMode(c.mode)
+        } else if (c.mode === 'managed' && backend?.state === 'ready' && backend.url && backend.url === c.backendUrl && c.token
+          && (!status || (status.url === backend.url && status.pid === backend.pid))) {
+          if (startup.waiting && startup.readyKey && (startup.readyKey !== connectionKey(eff) || startup.readyPid !== backend.pid)) {
+            invalidateStartup()
+            set({ canDraftWhileStarting: false })
+          }
+          startup.readyKey = connectionKey(eff)
+          startup.readyPid = backend.pid
+        } else if (startup.waiting) {
+          set({ canDraftWhileStarting: false, connState: 'err', connMessage: t('agentrun.connectFailed') })
+          return
+        }
         set({ desktopConfig: c, desktopMode: c.mode, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '', cfg: eff, cfgLoaded: true })
+        if (c.mode === 'external' && !c.token) return
         // 快照 ready 那条已连上同一 (url,token) → 这条(preload 回放 / 重复广播)不再打一遍;
         // 引擎重启会先广播 starting 把 connState 压回 idle,所以真正的换 token 重启仍会连。
         if (get().connState === 'ok' && lastOkConnectKey === connectKey(eff)) return
@@ -642,7 +680,11 @@ export const useApp = create<AppState>((set, get) => ({
         })()
       }, BOOT_RETRY_MS)
     }
-    window.tangu?.onConfigChanged?.(() => reloadDesktopConfig('desktop'))
+    window.tangu?.onConfigChanged?.(mode => {
+      if (mode) syncDesktopMode(mode)
+      if (mode === 'external') connectFromStatus()
+      else reloadDesktopConfig('desktop')
+    })
     // 改设置要重启引擎、但有任务在跑:设置已存,等任务结束再重启(中断任务续跑方案 B 6.6)
     window.tangu?.onBackendRestartDeferred?.(() => get().toast(get().tr('app.restartDeferred')))
     let observedStatus: NonNullable<StoredDesktopConfig['backendState']>['state'] | undefined
@@ -650,12 +692,12 @@ export const useApp = create<AppState>((set, get) => ({
     window.tangu?.onAuthChanged?.(authChanged)
     window.tangu?.onBackendStatus?.((st) => {
       if (st.state === 'starting' && observedStatus === 'starting' && get().canDraftWhileStarting) return
-      if (st.state === 'stopped' && get().desktopMode === 'external') return
+      if (get().desktopMode === 'external' || get().desktopConfig?.mode === 'external') return
       if (st.state !== 'ready') invalidateStartup()
       observedStatus = st.state
       if (st.state === 'ready') {
         lastConnectAuthRejected = false // 重启后是新 token,重新给机会
-        connectFromStatus()
+        connectFromStatus(st)
         armRetry(0)
       } else if (st.state === 'starting') {
         set({ connState: 'idle', connMessage: t('app.managedBackendStarting'), canDraftWhileStarting: !lastConnectAuthRejected && startupDraftsEnabled() })
@@ -699,7 +741,13 @@ export const useApp = create<AppState>((set, get) => ({
     void refreshDesktopRelay().then((changed) => { if (changed) restoreSessionBindings() })
     if (stored?.mode === 'managed') {
       // 注册时可能先回放 starting 再读到 ready。崩溃后不让迟到的快照恢复输入。
-      if (stored.backendState?.state === 'ready' && observedStatus !== 'crashed') void get().connect(merged)
+      if (stored.backendState?.state === 'ready' && observedStatus !== 'crashed') {
+        if (stored.backendState.url && stored.backendState.url === merged.backendUrl && merged.token) {
+          startup.readyKey = connectionKey(merged)
+          startup.readyPid = stored.backendState.pid
+        }
+        void get().connect(merged)
+      }
       // 已经判了起不来(重载窗口 / 之后新开的窗口):不会再有广播来纠正,写成「启动中」就永远停在那里
       else if (stored.backendState?.state === 'crashed' && observedStatus !== 'ready') set({ connState: 'err', connMessage: stored.backendState.lastError || t('app.managedBackendExited'), canDraftWhileStarting: false })
       else if ((!observedStatus || observedStatus === 'stopped') && get().connState === 'idle') {

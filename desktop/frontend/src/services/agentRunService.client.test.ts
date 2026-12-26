@@ -31,6 +31,14 @@ describe('startRun client tag', () => {
 
   afterEach(() => { vi.unstubAllGlobals(); __resetClientSurfacesForTest() })
 
+  it('only startup submissions require a session that still exists', async () => {
+    expect(await sentBody()).not.toHaveProperty('require_existing_session')
+    vi.mocked(fetch).mockClear()
+    await startRun(connectionTarget(cfg), { sessionId: 'A', message: 'hello', requireExistingSession: true })
+    const init = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/agent/runs'))?.[1]
+    expect(JSON.parse(String(init?.body || '{}'))).toMatchObject({ session_id: 'A', require_existing_session: true })
+  })
+
   it('includes retry_of only when looking up a retry receipt', async () => {
     await checkRunReceipt(connectionTarget(cfg), 's', 'id', 'failed-run')
     await checkRunReceipt(connectionTarget(cfg), 's', 'id')
