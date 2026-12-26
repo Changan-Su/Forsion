@@ -1,5 +1,5 @@
 import { compareMarketVersions } from '../../../shared/marketPluginUpdates'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Check, Download, Loader2, Puzzle } from 'lucide-react'
 import type { MarketCard, MarketInstallProgress, ToolEvent } from '../types'
 import { marketplaceCompatibility, marketplaceItemsOf, MARKETPLACE_RECOMMENDATION_TOOL } from '../../../shared/marketplace'
@@ -9,6 +9,8 @@ import { ackOf, chatItemExtras, CODE_TYPES, confirmNeededOf, confirmOf, fetchPla
 import { trackMarketInstall } from '../telemetryInstall'
 // 安装后处理按需加载:它经 userSpaces 拉进 spaces.tsx(模块加载期读 window),静态导入会让所有引到聊天消息的 node 测试整文件挂掉。
 const postInstall = () => import('../marketPostInstall')
+// 同上:它要查插件带了哪个 Space
+const OpenPluginButton = lazy(() => import('./MarketForYou').then((m) => ({ default: m.OpenPluginButton })))
 import { useApp } from '../stores/appStore'
 import { registerMessages, useI18n } from '../i18n'
 import { MarketRequirements, marketPlatform, useMarketVersion } from './MarketRequirements'
@@ -38,6 +40,7 @@ type Ack = { scripts: number; audit: boolean }
 /** A source item waiting for the user (first install from the source / code / scripts or an audit warning). */
 interface PendingConfirm { id: string; steps: InstallStep[]; found: Record<string, Ack>; first: boolean; sourceId?: string; sourceTitle: string; card: MarketCard }
 
+const PLUGIN_TYPES = new Set(['plugin', 'amadeus-plugin'])
 export const isMarketplaceTool = (event: ToolEvent) => event.name === MARKETPLACE_RECOMMENDATION_TOOL
 /** 推荐卡说的是哪一个条目;`offer` = Agent 自己想到要提的(引擎在工具结果里标出来)。 */
 export function marketplaceOfferOf(result: string | undefined): { id: string; name: string; offer: boolean } | null {
@@ -233,7 +236,7 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
           : <div className="mk-chat-card-actions">{item.type === 'skill' && !done && !blocked && <SkillAgentPicker agents={skillAgents} choice={skillChoice[item.id] ?? null} disabled={!!busy} onChange={(next) => setSkillChoice((m) => ({ ...m, [item.id]: next }))} />}{onDismiss && <button className="btn sm ghost" data-market-card-dismiss={item.id} onClick={onDismiss}>{t('museCard.notInterested')}</button>}<button className="btn sm" onClick={() => openMarketItem(item)}>{t('market.cardDetails')}</button><button className={`btn sm ${done ? '' : 'primary'}`} disabled={!!busy || (done && !update) || blocked} title={sourceOff ? t('market.cardSourceOffHint') : gone ? t('market.upstreamDeletedHint') : undefined} onClick={() => void install(item)} data-market-card-install={item.id}>
             {working ? <Loader2 size={13} className="spin" /> : done ? <Check size={13} /> : <Download size={13} />}
             {working ? busyText : idle}
-          </button></div>}
+          </button>{done && !working && PLUGIN_TYPES.has(item.type) && <Suspense fallback={null}><OpenPluginButton card={item} /></Suspense>}</div>}
       </article>
     })}
     {notice && <p className="mk-muted" role="status">{notice}</p>}

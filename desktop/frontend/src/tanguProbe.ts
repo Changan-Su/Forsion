@@ -43,6 +43,7 @@ import type { TanguDesktopConfig } from './types'
 import { getSessionDetail, resolveLocalUsageChats, getAgentSchedules, getMuseLibrary, getMuseLibraryFile, getMuseStatus, getMuseTodos, patchMuseTodo } from './services/backendService'
 import { hasNativeFeature } from './features/runtime'
 import { completeInline, fimInline, FIM_UNAVAILABLE } from './services/inlineAi'
+import { searchImages } from './services/imageSearch'
 import { translate } from './i18n'
 import { activeTranslationEngine } from './amadeus/plugins/translationEngines'
 import { engineTranslate } from './services/engineTranslate'
@@ -694,6 +695,8 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat' | 'vid
     ...(hasNativeFeature('tangu') ? { complete: async (req, opts) => (req.action === 'translate' && !req.modelId ? translateInline(req, opts) : completeInline(req, readActiveModel()?.id ?? null, opts)) } : {}),
     // 行内补全(FIM,2026-10-26+):同一门控、同一条 /agent/inline;模型取 fimModelChoice(),做不了一律 fim_unavailable。
     ...(hasNativeFeature('tangu') ? { fim: fimViaProbe } : {}),
+    // 按文字搜图(2026-12-25+):同一门控;有没有能搜的源由引擎答。
+    ...(hasNativeFeature('tangu') ? { searchImages } : {}),
     // 朗读(2026-11-21,划线条 / 结果卡 / ctx.tts):能配朗读模型的宿主才给(和设置「模型 → 语音」同一条件),同 Tangu 产品门控。
     ...(hasNativeFeature('tangu') && ttsHostAvailable() ? { tts: createSelectionTts() } : {}),
     // ⚠️只在 (模型 id, Space id) 这对值**真变了**时才回调。useApp 在流式回答期间每收一个

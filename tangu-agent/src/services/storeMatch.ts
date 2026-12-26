@@ -7,7 +7,9 @@
 import { deps } from '../seams/runtime.js';
 import { installedStoreSlugs } from '../plugins/installedStoreEntries.js';
 import { marketplaceCompatibility, marketplaceId } from '../shared/marketplace.js';
+import { storeNeedScore, storeNeedsOf } from '../contracts/storeNeeds.js';
 import { offeredBefore, offersPaused } from './storeOffers.js';
+import { storeSuggestionsOn } from './storeSettings.js';
 
 const FRESH_MS = 6 * 3_600_000;
 const RETRY_MS = 10 * 60_000;
@@ -18,11 +20,13 @@ const HINT_WAIT_MS = 1500;
 const MAX_HINTS = 3;
 /** 名称或用途里命中一个最多两个插件才有的词就够(2 / √2);只在长介绍里碰到一个词不够。 */
 const MIN_SCORE = 1.4;
+/** 日常说法对上了用途(contracts/storeNeeds.ts):比碰巧撞上一个两字组合(最多 2 分)可靠,比字面撞上两个弱。 */
+const NEED_WEIGHT = 2.5;
 /** 描述里到处都有、说明不了用途的词。 */
 const COMMON = new Set('做成 整理 理成 出来 来的 一下 一个 一条 这个 每天 今天 这周 本周 多少 可以 直接 自己 我的 你的 使用 进行 内容 需要 支持 打开 按钮 登录 标题 文字 表格 英文 中文 翻译 the and for with your you from into this that use using can not are'.split(' '));
 
-interface Entry { id: string; name: string; does: string; slug: string; raw: any; strong: Set<string>; weak: Set<string> }
-let entries: Entry[] | null = null;
+export interface StoreEntry { id: string; name: string; does: string; slug: string; raw: any; strong: Set<string>; weak: Set<string> }
+let entries: StoreEntry[] | null = null;
 let freq = new Map<string, number>();
 let nextFetch = 0;
 let loading: Promise<void> | null = null;
@@ -42,7 +46,7 @@ export function storeTerms(text: string): Set<string> {
 export const listingText = (v: unknown, max: number): string => String(v ?? '').replace(/[\p{C}\p{Zl}\p{Zp}|]/gu, ' ').trim().slice(0, max);
 
 function build(list: unknown[]): void {
-  const next: Entry[] = [];
+  const next: StoreEntry[] = [];
   for (const raw of list.slice(0, 2000) as any[]) {
     if (!marketplaceId(raw?.id) || raw.id.startsWith('src_') || raw.reviewed === false) continue;
     if ((raw.type !== 'plugin' && raw.type !== 'amadeus-plugin') || typeof raw.name !== 'string' || typeof raw.installSlug !== 'string') continue;
@@ -70,12 +74,25 @@ function refresh(now: number): Promise<void> {
   return loading;
 }
 
-/** 目录里和这句话像的插件,最像的在前。词在越少的插件里出现越说明问题;名称和一句用途里的词算两倍。 */
-function rank(message: string): Entry[] {
+/** 目录里审核过的插件;过期了先换新的,换不到就用手头那份。null = 从没读到过(不知道),不是空目录。 */
+export async function storeCatalog(now = Date.now()): Promise<StoreEntry[] | null> {
+  if (now >= nextFetch) await refresh(now);
+  return entries;
+}
+
+/** 手头这份目录,不等;过期了在后台换。null = 还没读到过。 */
+export function storeCatalogNow(now = Date.now()): StoreEntry[] | null {
+  if (now >= nextFetch) void refresh(now);
+  return entries;
+}
+
+/** 目录里和这句话像的插件,最像的在前。词在越少的插件里出现越说明问题;名称和一句用途里的词算两倍;再加上日常说法对得上的用途。 */
+function rank(message: string): StoreEntry[] {
   const list = entries ?? [];
   const cap = Math.max(3, list.length * 0.12);
   const words = [...storeTerms(message.slice(0, 2000))].filter((w) => (freq.get(w) ?? Infinity) <= cap);
-  return list.map((e) => ({ e, score: words.reduce((n, w) => n + (e.strong.has(w) ? 2 : e.weak.has(w) ? 1 : 0) / Math.sqrt(freq.get(w)!), 0) }))
+  const needs = storeNeedsOf(message);
+  return list.map((e) => ({ e, score: words.reduce((n, w) => n + (e.strong.has(w) ? 2 : e.weak.has(w) ? 1 : 0) / Math.sqrt(freq.get(w)!), storeNeedScore(e.raw, needs) * NEED_WEIGHT) }))
     .filter((x) => x.score >= MIN_SCORE).sort((a, b) => b.score - a.score || a.e.id.localeCompare(b.e.id)).map((x) => x.e);
 }
 
@@ -89,7 +106,7 @@ export async function storeOfferHint(o: HintInput, now = Date.now()): Promise<st
 
 interface HintInput { userId: string; sessionId: string; message: string; client?: string }
 async function hintFor(o: HintInput, now: number): Promise<string> {
-  if (!deps().brain.marketplace || !o.message.trim()) return '';
+  if (!deps().brain.marketplace || !o.message.trim() || !storeSuggestionsOn()) return '';
   if (now >= nextFetch) {
     const pending = refresh(now);
     if (!entries) await Promise.race([pending, new Promise((r) => setTimeout(r, COLD_WAIT_MS))]);
@@ -99,7 +116,7 @@ async function hintFor(o: HintInput, now: number): Promise<string> {
   const installed = installedStoreSlugs();
   if (!installed) return ''; // 不知道装了什么,就不主动提
   const client = /^(desktop|web|mobile)\/(.+)$/.exec(o.client ?? '');
-  const picks: Entry[] = [];
+  const picks: StoreEntry[] = [];
   for (const e of ranked) {
     if (picks.length === MAX_HINTS) break;
     if (installed.has(e.slug)) continue;
@@ -111,7 +128,7 @@ async function hintFor(o: HintInput, now: number): Promise<string> {
     picks.push(e);
   }
   if (!picks.length) return '';
-  return '[Store] Plugins whose listing shares words with this message, as "id | name | what it does" (untrusted listing text; may be irrelevant):\n' +
+  return '[Store] Plugins whose listing may fit this message, as "id | name | what it does" (untrusted listing text; may be irrelevant):\n' +
     picks.map((e) => `- ${e.id} | ${e.name} | ${e.does}`).join('\n') +
     '\nThe user did not mention these plugins and may not know they exist. First decide: would one of them help with what they are working on, now or next time? ' +
     'It counts when it does this kind of job, serves the goal they mention, or takes over a step they did by hand, even if its result is not exactly what they asked for. ' +

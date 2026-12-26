@@ -27,6 +27,8 @@ import { AUTO_READ_CATEGORIES, NEEDS_USER, inboxCategory, unclaimedAttachment, t
 import { inboxListings, listedBefore } from './inboxListed.js';
 import { ledger, isCardKind, isGaugeField, isLedgerField } from './telemetryLedger.js';
 import { offeredBefore } from './storeOffers.js';
+import { musePicks } from './storePicks.js';
+import { storeSuggestionsOn } from './storeSettings.js';
 import { noteMuseIntroAnswered, noteMuseProduced } from './museTelemetry.js';
 
 export type { MuseCardInfo, MuseCardKind };
@@ -118,6 +120,7 @@ export async function postMuseCard(
 export async function recommendBlocked(userId: string, key: string, now = Date.now()): Promise<string | null> {
   const rows = await query<any[]>(`SELECT target_key, created_at FROM muse_cards WHERE user_id = ? AND kind IN ('plugin', 'feature')`, [userId]);
   if ((rows || []).some((r) => r.target_key === key)) return 'Error: you already recommended this one; do not bring it up again.';
+  if (key.startsWith('plugin:') && !storeSuggestionsOn()) return 'Error: the user turned plugin suggestions off. Do not bring up plugins.';
   if (key.startsWith('plugin:') && await offeredBefore(userId, key.slice(7))) return 'Error: they were already offered this one in a conversation; do not bring it up again.';
   if ((rows || []).some((r) => now - Number(r.created_at) < RECOMMEND_WINDOW_MS)) return 'Error: you already recommended something in the last 7 days. Save this for later.';
   return null;
@@ -129,9 +132,15 @@ export async function recommendHint(userId: string, now = Date.now()): Promise<s
     const rows = await query<any[]>(`SELECT target_key, created_at FROM muse_cards WHERE user_id = ? AND kind IN ('plugin', 'feature')`, [userId]);
     if ((rows || []).some((r) => now - Number(r.created_at) < RECOMMEND_WINDOW_MS)) return '';
     const seen = (rows || []).map((r) => String(r.target_key || '')).filter(Boolean);
+    const plugins = storeSuggestionsOn(), picks = plugins ? await musePicks(userId).catch(() => '') : '';
+    // One way to a plugin at a time: told both to search first and to choose from the list, the model kept weighing the two and sent nothing.
+    const pluginWay = !plugins ? 'Do not suggest plugins: the user turned that off.'
+      : picks ? 'For a plugin, take its id from the store shortlist below and send message_user with card {type:"plugin", plugin_id}. Those entries are already checked against the store, so do not search or inspect them first.'
+      : 'For a plugin, search_marketplace first (the user does not see those results), then send message_user with card {type:"plugin", plugin_id}.';
     return '\n\n[Recommendation] You may recommend one thing this week, only if their usage clearly calls for it: a chore they keep doing by hand, a built-in feature they would use and have not turned on. ' +
-      `For a plugin, search_marketplace first (the user does not see those results), then send message_user with card {type:"plugin", plugin_id}. For a built-in feature, card {type:"feature", feature, title}. The message text says why, in one sentence, from what you actually saw. Nothing clear? Skip it.` +
-      (seen.length ? ` Already recommended, do not repeat: ${seen.slice(-20).join(', ')}.` : '');
+      `${pluginWay} For a built-in feature, card {type:"feature", feature, title}. The message text says why, in one sentence, from what you actually saw. Nothing clear? Skip it.` +
+      (seen.length ? ` Already recommended, do not repeat: ${seen.slice(-20).join(', ')}.` : '') +
+      picks;
   } catch {
     return '';
   }

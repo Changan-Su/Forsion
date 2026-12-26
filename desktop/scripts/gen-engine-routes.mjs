@@ -183,6 +183,7 @@ export const CLASSIFICATION = {
   'DELETE /agent/sessions/:id/asides/:asideId': [D, 'irreversible delete of a saved btw aside; local only like session hard delete'],
   'POST /agent/sessions/:id/suggest': [A, 'next-message suggestion for the input box (reads a one-shot in-memory snapshot of the run that just ended; writes nothing)'],
   // ── inline.ts:正文生成式 AI(G3-07)──
+  'POST /agent/image-search': [A, 'picture search for plugins (no tools, nothing persisted, every fetch goes through the public-address guard)'],
   'POST /agent/inline': [A, 'inline writing completion for the note editor (no tools, nothing persisted; same shape as aside)'],
   'GET /agent/link-preview': [D, 'host-only: reads GitHub / Forsion Git PR and issue metadata with the credentials linked on this machine'],
   'GET /agent/sessions/:id/checkpoints': [A, 'list code checkpoints'],
@@ -438,6 +439,10 @@ export const CLASSIFICATION = {
   'POST /agent/special/muse/feedback': [D, 'appends to Muse LOG (memory write into an autonomous Agent)'],
   'GET /agent/store/offers': [A, 'whether the agent offered these store plugins in a conversation, and the answer'],
   'POST /agent/store/offers/:id': [A, 'answer a store plugin offer; a whitelisted enum on one row of the owner'],
+  'GET /agent/store/picks': [A, 'the weekly plugin shortlist, whether suggestions are on, and what was turned down'],
+  'POST /agent/store/picks/refresh': [A, 'remake the shortlist now; takes no input, and does nothing while suggestions are off'],
+  'PUT /agent/store/suggestions': [A, 'switch plugin suggestions off; the engine refuses turning them on from a remote device, because that consents to sending'],
+  'PUT /agent/store/dismissed/:id': [A, 'turn one plugin down or take that back; a store id and one boolean'],
   'GET /agent/special/muse/cards': [A, 'Muse cards waiting in the direct chat'],
   'GET /agent/special/muse/cards/:id': [A, 'one Muse card'],
   'POST /agent/special/muse/cards/:id/decide': [A, 'answer a Muse card (D1/D2); the action is a whitelisted enum and the engine applies the effect from its own row'],

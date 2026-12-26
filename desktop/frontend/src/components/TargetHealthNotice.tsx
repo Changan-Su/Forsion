@@ -20,6 +20,8 @@ import '../services/engine/messages'
 
 registerMessages({
   'engine.target.retry': { zh: '重试', en: 'Retry' },
+  'engine.home.starting': { zh: 'Tangu 正在启动，马上就好…', en: 'Tangu is starting, ready in a moment…' },
+  'engine.home.failed': { zh: '没连上 Tangu，可在设置里重启后端', en: 'Can’t reach Tangu. Restart the backend in settings' },
 })
 
 const ICONS: Partial<Record<TargetHealthState | 'connecting' | 'failed', typeof WifiOff>> = {
@@ -57,14 +59,20 @@ export function useComposerReady(sessionId?: string | null): boolean {
   return composerReady({ connState }, sessionId)
 }
 
-/** 对着「我的电脑」且还没连上时,输入框的禁用占位换成「等待那台连上」(缺省那句「先在设置里连接后端」
- *  说的是本端的外部连接,放在这里是误导)。对着本端 / 已连上 → undefined(调用方用它自己的占位)。 */
+/** 没连上时输入框的禁用占位。缺省那句「先在设置里连接后端」只适合外部后端模式,其余两种情况各说各的:
+ *  对着「我的电脑」→「等待那台连上」;对着本端且引擎由桌面托管 → 正在启动 / 没连上(用户没有要去连接的东西)。
+ *  外部后端模式、网页和手机的本端、已连上 → undefined(调用方用它自己的占位)。 */
 export function useTargetComposerPlaceholder(sessionId?: string | null): string | undefined {
   const { t } = useI18n()
   const ref = useComposerRef(sessionId)
   const ready = useComposerReady(sessionId)
   useEngineFocus((s) => s.name)
-  if (ref.kind !== 'unit' || ready) return undefined
+  const connState = useApp((s) => s.connState)
+  // 模式读 desktopConfig(设置里切换后会重读),desktopMode 只在开窗时写一次。配置读回来之前当作托管,别先闪一下缺省那句;
+  // 设备页也有 backendStatus,但那里恒是外部引擎。
+  const managed = useApp((s) => (s.desktopConfig?.mode ?? s.desktopMode) !== 'external') && !!window.tangu?.backendStatus && !window.tangu.unitPage
+  if (ready) return undefined
+  if (ref.kind !== 'unit') return managed ? t(connState === 'err' ? 'engine.home.failed' : 'engine.home.starting') : undefined
   return t('engine.target.composerWaiting', { name: nameOfRef(ref) || t('engine.target.defaultName') })
 }
 

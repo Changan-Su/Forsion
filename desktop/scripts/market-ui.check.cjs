@@ -32,6 +32,10 @@ const SHOTS = {
   skillConfirm: shot('skill-collected-confirm'),
   sourceCodeConfirm: shot('source-plugin-confirm-light'),
   sourceCodeConfirmDark: shot('source-plugin-confirm-dark'),
+  forYou: shot('for-you-light'),
+  forYouDark: shot('for-you-dark'),
+  forYouSettings: shot('for-you-settings'),
+  forYouPhone: shot('for-you-phone'),
 }
 
 function findChromium() {
@@ -54,7 +58,7 @@ function check(name, ok, detail = '') {
 }
 
 async function waitForServer() {
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 600; i++) { // 机器忙的时候 Vite 要起几十秒
     try {
       const response = await fetch(`${ORIGIN}/market-harness.html`)
       if (response.ok) return
@@ -70,6 +74,9 @@ async function main() {
   try {
     await waitForServer()
     browser = await chromium.launch({ executablePath: findChromium(), headless: true })
+    // 每一页打开商店都会问引擎要推荐名单;台架没有引擎,缺省给空名单。forYou() 自己接管这组接口。
+    const newPage = browser.newPage.bind(browser)
+    browser.newPage = async (opts) => { const p = await newPage(opts); await p.route(/:8787\/agent\/store\//, (route) => route.fulfill({ json: { on: true, picks: [], madeAt: 0, making: false, model: '', dismissed: [] } })); return p }
     const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1360, height: 900 }, deviceScaleFactor: 1 })
     const errors = []
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()) })
@@ -352,6 +359,9 @@ async function main() {
     await page.locator('.mk-list-row').first().waitFor({ state: 'visible' })
 
     const search = page.locator('.mk-search input')
+    await search.fill('敲公式太慢')
+    const everyday = await page.locator('.mk-card-title', { hasText: 'LaTeX Suite' }).waitFor({ timeout: 3000 }).then(() => page.locator('.mk-grid .mk-card').count(), () => 0)
+    check('日常说法也搜得到(条目里没有这几个字)', everyday === 1, String(everyday))
     await search.fill('LaTeX')
     await page.locator('.mk-card-title', { hasText: 'LaTeX Suite' }).waitFor()
     check('搜索会收敛到匹配商品', await page.locator('.mk-grid .mk-card').count() === 1)
@@ -573,6 +583,7 @@ async function main() {
     await en.close()
 
     await installNoticeAndReview(browser, errors)
+    await forYou(browser, errors)
 
     check('页面运行无 console/page error', errors.length === 0, errors.slice(0, 3).join(' ; '))
 
@@ -584,6 +595,103 @@ async function main() {
   const bad = results.filter((item) => !item.ok)
   console.log(`\n${results.length - bad.length}/${results.length} 通过`)
   process.exit(bad.length ? 1 : 0)
+}
+
+/** 「为你推荐」和推荐设置:引擎那组接口由这里扮演,状态真的会变。 */
+async function forYou(browser, errors) {
+  const REASONS = { mindmap: '你常把散开的笔记理成结构', 'research-agent': '你在整理几篇论文', 'writing-space': '你在写一篇长文', 'glass-theme': '你常读到很晚', 'source-check': '你找过核对引用的工具' }
+  const open = async (viewport, mode, missing = false, canTurnOn = true) => {
+    const engine = { on: true, canTurnOn, picks: Object.entries(REASONS).map(([id, reason]) => ({ id, reason })), madeAt: Date.now() - 86_400_000, making: false, model: 'fake/model', dismissed: [] }
+    const p = await browser.newPage({ locale: 'zh-CN', viewport, deviceScaleFactor: 1 })
+    p.on('console', (message) => { if (message.type() === 'error' && !missing) errors.push(`[for-you] ${message.text()}`) })
+    p.on('pageerror', (error) => errors.push(`[for-you] ${error.message}`))
+    await p.route(/:8787\/agent\/store\//, async (route) => {
+      const url = new URL(route.request().url()), body = route.request().postDataJSON?.() ?? {}
+      if (missing) return route.fulfill({ status: 404, json: { detail: 'Not Found' } })
+      if (url.pathname.endsWith('/suggestions')) { engine.on = body.on; return route.fulfill({ json: { on: engine.on } }) }
+      if (url.pathname.endsWith('/refresh')) { engine.picks = engine.picks.slice(1); engine.madeAt = Date.now(); return route.fulfill({ json: { outcome: 'made' } }) }
+      const id = /dismissed\/(.+)$/.exec(url.pathname)?.[1]
+      if (id) { engine.dismissed = body.dismissed ? [id, ...engine.dismissed] : engine.dismissed.filter((x) => x !== id); return route.fulfill({ json: { dismissed: engine.dismissed } }) }
+      return route.fulfill({ json: engine.on ? engine : { ...engine, picks: [] } })
+    })
+    if (mode === 'dark') await p.addInitScript(() => { document.addEventListener('DOMContentLoaded', () => { document.documentElement.classList.add('dark'); document.documentElement.dataset.mode = 'dark' }) })
+    await p.goto(`${ORIGIN}/market-harness.html`, { waitUntil: 'networkidle' })
+    await p.locator('.mk-list-row').first().waitFor({ state: 'visible' })
+    return p
+  }
+  const settle = (p) => p.evaluate(() => document.getAnimations().forEach((a) => a.finish()))
+  const state = (p) => p.evaluate(() => {
+    const seen = (el) => el.getBoundingClientRect().height > 0
+    const group = [...document.querySelectorAll('[data-for-you] .mk-card')].filter(seen).map((el) => el.dataset.listId)
+    return { group, rest: [...document.querySelectorAll('.mk-discover .mk-card')].filter(seen).map((el) => el.dataset.listId).filter((id) => !group.includes(id)), heads: [...document.querySelectorAll('.mk-for-you-head h2')].map((el) => el.textContent),
+      why: document.querySelector('[data-for-you-why]')?.textContent, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth }
+  })
+  const p = await open({ width: 1360, height: 900 })
+  await settle(p)
+  let s = await state(p)
+  check('首页顶上「为你推荐」最多四个,写理由;下面「全部」不重复列', s.group.join() === 'mindmap,research-agent,writing-space,glass-theme' && s.rest.length === 4 && s.heads.join() === '为你推荐,全部' && s.why === REASONS.mindmap, JSON.stringify(s))
+  await p.locator('[data-for-you] .mk-card').nth(1).hover()
+  await p.waitForTimeout(250)
+  check('鼠标移上去才露出「不感兴趣」', await p.evaluate(() => [...document.querySelectorAll('.mk-not-interested')].map((el) => getComputedStyle(el).display !== 'none').join()) === 'false,true,false,false')
+  await p.screenshot({ path: SHOTS.forYou })
+  await p.locator('[data-for-you-dismiss="research-agent"]').click()
+  await p.locator('[data-panel-notice]').waitFor()
+  s = await state(p)
+  check('点了不感兴趣:离开这一组、下一个补上,底下仍找得到', s.group.join() === 'mindmap,writing-space,glass-theme,source-check' && s.rest.includes('research-agent'), JSON.stringify(s))
+  await p.locator('.mk-notice-action').click()
+  await p.locator('[data-for-you-dismiss="research-agent"]').waitFor({ state: 'attached' })
+  check('能撤销', (await state(p)).group[1] === 'research-agent')
+  await p.locator('[data-market-order="popular"]').click()
+  const popular = (await state(p)).group.length
+  await p.locator('[data-market-order="recommended"]').click()
+  await p.locator('.mk-search input').fill('笔记')
+  const searching = (await state(p)).group.length
+  await p.locator('.mk-search input').fill('')
+  check('选热门、搜索时收起,回来还在', popular === 0 && searching === 0 && (await state(p)).group.length === 4, `${popular}/${searching}`)
+  await p.locator('[data-for-you] [data-list-id="mindmap"]').hover()
+  await p.locator('[data-for-you-dismiss="mindmap"]').click()
+  await p.locator('[data-for-you] [data-for-you-settings], .mk-for-you-head [data-for-you-settings]').first().click()
+  const dialog = p.locator('[data-for-you-dialog]')
+  await dialog.waitFor()
+  await settle(p)
+  const text = await dialog.innerText()
+  check('推荐设置写明发哪四类、发给谁、什么不发', ['fake/model', '对话标题', '文件类型', '没找到的需求', '已安装的插件', '对话正文、笔记内容、电脑历史'].every((x) => text.includes(x)), text.slice(0, 200))
+  check('不感兴趣的列在里面,能恢复', await dialog.locator('[data-for-you-restore="mindmap"]').count() === 1)
+  await p.screenshot({ path: SHOTS.forYouSettings })
+  await dialog.locator('[data-for-you-restore="mindmap"]').click()
+  await dialog.locator('[data-for-you-restore]').waitFor({ state: 'detached' })
+  await dialog.locator('[data-for-you-remake]').click()
+  await p.waitForFunction(() => document.querySelector('[data-for-you] .mk-card')?.dataset.listId === 'research-agent')
+  check('立即重算:名单换成新的', true)
+  await dialog.locator('[data-for-you-switch]').click()
+  await p.waitForFunction(() => !document.querySelector('[data-for-you]'))
+  await dialog.locator('[data-for-you-switch]').click()
+  await p.locator('[data-for-you]').waitFor()
+  check('重新打开:原来的名单当场回来', (await state(p)).group[0] === 'research-agent')
+  await dialog.locator('[data-for-you-switch]').click()
+  await p.waitForFunction(() => !document.querySelector('[data-for-you]'))
+  await p.keyboard.press('Escape')
+  await p.locator('.mk-refine').click()
+  check('关掉推荐:整组不出现,筛选里仍能打开推荐设置', await p.locator('.mk-filter-chip[data-for-you-settings]').count() === 1)
+  await p.close()
+
+  const dark = await open({ width: 1360, height: 900 }, 'dark')
+  await settle(dark); await dark.screenshot({ path: SHOTS.forYouDark }); await dark.close()
+  const phone = await open({ width: 390, height: 844 }, 'light', false, false)
+  await settle(phone)
+  s = await state(phone)
+  check('单列最多三个,第四个回到「全部」,不横向溢出', s.group.length === 3 && s.rest.length === 5 && s.overflow <= 0, JSON.stringify(s))
+  await phone.screenshot({ path: SHOTS.forYouPhone })
+  await phone.locator('.mk-for-you-head [data-for-you-settings]').click()
+  const there = phone.locator('[data-for-you-dialog]'); await there.waitFor()
+  await there.locator('[data-for-you-switch]').click()
+  await phone.waitForFunction(() => !document.querySelector('[data-for-you]'))
+  check('从别的设备只能关:关掉后开关不能点,写明去哪里打开', await there.locator('[data-for-you-switch]').isDisabled() && (await there.innerText()).includes('请在那台电脑的商店里打开'))
+  await phone.close()
+  const old = await open({ width: 1360, height: 900 }, 'light', true)
+  await old.locator('.mk-refine').click()
+  check('引擎没有这项能力:首页和以前一样,也没有推荐设置', (await state(old)).group.length === 0 && await old.locator('[data-for-you-settings]').count() === 0 && await old.locator('.mk-list-row').count() === 8)
+  await old.close()
 }
 
 /** 安装卡说明插件权限 + 商店审核标(?review 夹具):亮 / 暗各截详情、列表、未审核条目;?mobile 截手机布局的详情。 */

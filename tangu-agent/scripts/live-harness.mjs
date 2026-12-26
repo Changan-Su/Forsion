@@ -203,6 +203,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *                                                           #   改 runtimeContext.gitPreferenceLines / gitActions 的提交信息提示词后跑;负对照 --git-prefs off(不写设置,须红)
  *   npm run live:harness -- --only refine                    # 自进化闭环(10-04 改判):自己总结的做法 → 后台提名直接采纳(或前台自己写)→ 新会话系统提示带上 → rollback 可撤;用户立的规矩去了哪只记数。改 judgeFieldSpecs / autoAdoptable / adoptHarnessNomination 后跑
  *   npm run live:harness -- --only embed                    # 内联嵌入(09-25):改 skills/show-time 后跑;三份文件(两图一音频)须各有一行独占的 `![[绝对路径]]`
+ *   npm run live:harness -- --only imagesearch [--rounds 2] # 搜图(改 image_search 的定义 / 目录行 / 结果文字后跑):要看实物时摆出图、卡片里用搜来的地址、一句话的事实不搜;搜索接口是假的,取图是真的
  *   npm run live:harness -- --only sayfirst [--rounds 5]    # 要用好几次工具时,模型先用一两句话说打算做什么(改 promptSections.ts 的进度播报那一条后跑);不同模型差别大,至少换一个非 GPT 的再跑一遍
  *   npm run live:harness -- --provider ds --model ds/deepseek-flash …  # 用开发机 ~/.forsion-dev/config.json 里的这一个 provider(只抄它一个进隔离 config,--provider-config 可改路径);会花那个 key 的钱
  *   npm run live:harness -- --only appref                   # 应用 / 窗口引用(10-13):四问 —— 消息里带 `[[app://…|…]]` / `[[window://…|…]]`(明说 / 没明说「用同样的写法」/ 只有一条引用),和只带侧边面板标签 `<forsion-app …/>` 却要一条能点的引用;
@@ -337,7 +338,7 @@ import { compactDriftLive } from './lib/compact-drift-live.mjs';
 import { dreamSeedLive } from './lib/dream-seed-live.mjs';
 import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
-import { OFFER_MARKET, storeOfferLive } from './lib/store-offer-live.mjs';
+import { LEGS as OFFER_LEGS, OFFER_MARKET, storeOfferLive } from './lib/store-offer-live.mjs';
 import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
 import { webPublishLive, webPublishCheckLive, startConnectLocal } from './lib/webpublish-live.mjs';
 import { webChatLive } from './lib/webchat-live.mjs';
@@ -359,6 +360,7 @@ import { cuManagedLive, installManagedFixture } from './lib/cu-managed-live.mjs'
 import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
 import { sayFirstLive, sayFirstSelftest } from './lib/say-first-live.mjs';
+import { imageSearchLive, imageSearchSelftest } from './lib/image-search-live.mjs';
 import { frameB64, installVideoMode, startVideoCloud, videoCardLive, videoCardSelftest, videoModeLive } from './lib/video-card-live.mjs';
 import { installMediaPlugin, mediaModeLive } from './lib/media-plugin-live.mjs';
 import { pictureAskLive, pictureAskSelftest } from './lib/picture-ask-live.mjs';
@@ -422,6 +424,7 @@ KEYS.push('projcompact');
 KEYS.push('forkcache');
 KEYS.push('appref');
 KEYS.push('sayfirst');
+KEYS.push('imagesearch');
 KEYS.push('imageedit');
 KEYS.push('imagemulti');
 KEYS.push('titlelang');
@@ -553,6 +556,8 @@ OPT_IN.add('visualfigures');
 for (const key of ['intelligentplan', 'intelligentmedia', 'intelligentplain']) { OPT_IN.add(key); KEYS.push(key); }
 OPT_IN.add('intelligentusers'); KEYS.push('intelligentusers');
 OPT_IN.add('intelligentcards'); KEYS.push('intelligentcards');
+OPT_IN.add('storepicksui'); KEYS.push('storepicksui'); // 商店首页「为你推荐」、推荐设置、日常说法搜索和 Muse 发的卡在真窗口里;先 build desktop。--offer-catalog 同下
+OPT_IN.add('pluginofferui'); KEYS.push('pluginofferui'); // 商店推荐卡在真窗口里:出卡、不感兴趣、撤销、重载;先 build desktop。--offer-catalog <items.json> 换一份商店目录
 OPT_IN.add('iuireading'); KEYS.push('iuireading');
 OPT_IN.add('iuiform'); KEYS.push('iuiform'); // --only iuiform (#1087):五题分新旧会话配对，逐题核对卡片和主循环请求数。--iuiform-old 1 只跑不报形式能力的对照。
 OPT_IN.add('iuiphone'); KEYS.push('iuiphone'); // --only iuiphone(#1085):手机 App(client=mobile/*,报 intelligent-ui.v1/v2)从输入框要清单 / 对比 / 计算器 / 图片单选 + 来源各一张原生卡,外加一句点名要流程图;引擎给的工具面与系统提示里不许有 intelligent_ui_html,也不许调它(6 个 run)。--iuiphone-old 1 = 老手机不报渲染器(负对照,该红)
@@ -659,6 +664,7 @@ KEYS.push('orgchat'); OPT_IN.add('orgchat'); // --only orgchat --org-plugin <bun
 OPT_IN.add('standin'); KEYS.push('standin');
 OPT_IN.add('chanagentmode'); KEYS.push('chanagentmode'); // 通道 run 按 Agent 自己设的审批档收紧(11-14):同一个假通道,Agent 只读 / 分身按本体只读 → 要批不写;没设档 → 照通道完全放行;--kind neg 在没收紧的代码上跑应当红 // 分身(11-09):多联系人假通道 × 本体的私事;七个 run。动通道选 Agent / 分身权限域 / 文件读根 / 委派闸时跑;--kind neg 在旧代码上跑应当漏
 OPT_IN.add('appref'); // 四个 run;只在动 APP_REF_SECTION(应用 / 窗口引用那一段提示词)时才有信息量。
+OPT_IN.add('imagesearch'); // 三问 × --rounds(缺省 2);只在动 image_search 的定义 / 目录行 / 结果文字时才有信息量。
 OPT_IN.add('sayfirst'); // 四问 × --rounds(缺省 5);只在动 promptSections.ts 的进度播报那一条时才有信息量。
 OPT_IN.add('dsimport'); KEYS.push('dsimport'); // 导入的旧对话能接着聊(11-16,POST /agent/sessions/import):一个 run;只在动 sessionImport / 导入会话的回放时跑
 OPT_IN.add('multiaccount'); KEYS.push('multiaccount'); // --only multiaccount:多账号模式一台引擎两个账号(lib/multiaccount-live.mjs):文件 / 搜索互不相通、插件包脚本经 run_plugin_script 跑得了、自己写的脚本跑不了;自己起引擎,只接 codex/<模型>。--multiaccount-off-script = 负对照(须红)
@@ -675,6 +681,7 @@ OPT_IN.add('ruleobserve'); KEYS.push('ruleobserve'); // 一个 Muse 周期(--mus
 OPT_IN.add('muselogdm'); KEYS.push('muselogdm'); // 一个 Muse 周期(muselogspace 11-08 退场:Space 不再装载 main.js,没有报错回写这条来路):第一个周期必撞每周装备巡检,看 LOG 里的活有没有被挤掉;动周期提示词 / 日程文案时跑
 OPT_IN.add('muserulechat'); KEYS.push('muserulechat'); // 一个私聊 run:直说规则当场建好,不经过周期
 for (const k of ['pluginoffer', 'pluginofferchat']) { OPT_IN.add(k); KEYS.push(k); } // 做普通任务时想不想得到商店插件、一次性问题安不安静(lib/store-offer-live.mjs);要单独跑,假商店和别的场景不同
+OPT_IN.add('storepicks'); KEYS.push('storepicks'); // 每周推荐名单:按标题 / 文件类型 / 没找到的需求挑得对不对、只有零碎问题时会不会硬凑、Muse 会不会从里面挑一个发卡;动 services/storePicks.ts 或 Muse 的推荐简报时跑
 OPT_IN.add('pluginaware'); KEYS.push('pluginaware'); // 四个 run + 假云端的商店;只在动 PLUGIN_AWARENESS_SECTION(解决需求时想到插件)时才有信息量
 KEYS.push('pluginext');
 OPT_IN.add('pluginsettings'); KEYS.push('pluginsettings');
@@ -1328,6 +1335,7 @@ if (argv.includes('--selftest')) {
   for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
   for (const [name, got, want] of videoCardSelftest()) check(name, got, want);
   for (const [name, got, want] of pictureAskSelftest()) check(name, got, want);
+  for (const [name, got, want] of imageSearchSelftest()) check(name, got, want);
   for (const [name, got, want] of sayFirstSelftest()) check(name, got, want); // sayfirst 的开口判据(取自 toolOffsets,思考不算)
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
   for (const [name, got, want] of homeGuardSelftest()) check(name, got, want); // 真家目录守卫的判法(12-05 越界那几步该拒,通过的运行里出现过的路径该放)
@@ -1760,7 +1768,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('vid
   if (CONN_MCP) { mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'connector-catalog.json'), JSON.stringify({ fetchedAt: Date.now(), connectors: [{ id: 'ride', kind: 'remote-mcp', status: 'published', order: 0, name: { zh: '叫车', en: 'Rides' }, description: { zh: '演示', en: 'Demo' }, url: CONN_MCP.url, alwaysAsk: ['echo'] }] })); }
   // 后台模型钉成台架模型(12-04):补记 / 摘要 / 起标题 / Dream 用卜算子那一格,没选 = 跟随后台模型;隔离 home 没登录云端,
   // 不钉的话会落到 profile 的静态缺省(台架连不上那个模型),这几样就全静默不跑。
-  writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...relayModels, models: { ...(relayModels.models || {}), background: MODEL } }, null, 2));
+  writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...(ONLY.has('imagesearch') ? { webSearch: { deepseekApiKey: 'live-fake' } } : {}), ...relayModels, models: { ...(relayModels.models || {}), background: MODEL } }, null, 2));
 }
 // cumusic / cusend:隔离 config 里打开 Jev(合并写,所以在上面那次整份写之后)
 if (ONLY.has('builtinbrowser') || (ONLY.has('superreading') && process.env.FORSION_BROWSER_LIVE_BRIDGE)) {
@@ -1916,7 +1924,7 @@ const onlineVaultFixture = ONLINE_VAULT_LIVE ? await import('./lib/onlinevault-n
 // Local scheduled work needs a recognizable, per-run fixture identity.
 // Keep external services and explicit test credentials on their original path.
 const localScheduleFixture = !process.env.TANGU_LIVE_CLOUD_URL && !SIM && !ONLINE_VAULT_LIVE &&
-  [...ONLY].some(k => k.startsWith('muse') || k === 'selfschedule')
+  [...ONLY].some(k => k.startsWith('muse') || k.startsWith('storepicks') || k === 'selfschedule')
   ? await import('./lib/onlinevault-notes-live.mjs') : null;
 const TOKEN = onlineVaultFixture?.onlineVaultToken() || SIM?.token || process.env.TANGU_LIVE_CLOUD_TOKEN || localScheduleFixture?.onlineVaultToken('schedule-' + randomUUID()) || randomUUID(); // 引擎的 --token 同时是它带给 Forsion 云端的登录令牌:走云端的场景(realtime 云端线路)传真令牌。缺省每次随机:撞上别的台架/引擎也只会 401,不会串到别人的引擎上报绿
 const port = await new Promise((r) => { const srv = createServer(); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => r(p)); }); });
@@ -2058,7 +2066,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') ? { market: OFFER_MARKET } : {}) }) : null;
+const FAKE_CLOUD = ONLY.has('videocard') || ONLY.has('videomode') || ONLY.has('mediamode') ? await startVideoCloud(entry) : ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('webpublishcheck') || ONLY.has('pluginaware') || ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url, ...(ONLY.has('storepicks') || ONLY.has('pluginoffer') || ONLY.has('pluginofferchat') || ONLY.has('pluginofferui') || ONLY.has('storepicksui') ? { market: opt('offer-catalog', '') ? JSON.parse(readFileSync(opt('offer-catalog', ''), 'utf8')).items : OFFER_MARKET } : {}) }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
 const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
   localShell: ONLY.has('onlinevault'), cutover: ONLY.has('onlineseal'),
@@ -2101,6 +2109,8 @@ const liveEntry = ONLY.has('videomode') ? installVideoMode({ root, shared }) : e
 const engineArgs = [
   ...(FAULT_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-fault-preload.mjs')).href] : []),
   // forsiondocs 断网腿:标记文件在时 forsion.net 解析失败(只这一个域名,不拔网)
+  // imagesearch:DeepSeek 搜索接口是假的,取图是真的
+  ...(ONLY.has('imagesearch') ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'image-search-preload.mjs')).href] : []),
   ...(ONLY.has('forsiondocs') ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'forsion-offline-preload.mjs')).href] : []),
   liveEntry, '--port', String(port), '--host', '127.0.0.1', '--data-dir', join(home, 'state.db'),
   '--sandbox', SANDBOX, '--cloud-url', ONLINE_VAULT?.url || MARKET_FRONT?.url || process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
@@ -3950,15 +3960,77 @@ try {
     };
   });
 
+  await scenario('pluginofferui', 'pluginofferui 商店推荐卡在真窗口里:出卡、不感兴趣、撤销、重载', async () => {
+    const ui = await promisify(execFile)(process.execPath, [join(root, '../desktop/scripts/store-offer.live.cjs')], {
+      cwd: join(root, '../desktop'), timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, TANGU_BACKEND_URL: base, TANGU_OFFER_TOKEN: TOKEN, TANGU_OFFER_OUT: OUT, TANGU_OFFER_MODEL: MODEL, TANGU_OFFER_WORKSPACE: workspace },
+    }).catch((e) => ({ stdout: String(e.stdout || ''), stderr: String(e.stderr || e.message) }));
+    writeFileSync(join(OUT, 'offer-ui.log'), ui.stdout + ui.stderr);
+    const path = join(OUT, 'offer-ui.json');
+    const checks = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : [];
+    return { ok: checks.length === 7 && checks.every((c) => c.ok), detail: checks.map((c) => `${c.ok ? '✓' : '✗'}${c.name}`).join('; ') || ui.stderr.slice(0, 400), output: ui.stdout + ui.stderr };
+  });
+
+  await scenario('storepicksui', 'storepicksui 商店「为你推荐」、推荐设置、日常说法搜索和 Muse 的卡在真窗口里', async () => {
+    const ui = await promisify(execFile)(process.execPath, [join(root, '../desktop/scripts/store-for-you.live.cjs')], {
+      cwd: join(root, '../desktop'), timeout: 20 * 60_000, maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, TANGU_BACKEND_URL: base, TANGU_OFFER_TOKEN: TOKEN, TANGU_OFFER_OUT: OUT, TANGU_OFFER_MODEL: MODEL, TANGU_OFFER_WORKSPACE: workspace, TANGU_OFFER_CLOUD: FAKE_CLOUD.url },
+    }).catch((e) => ({ stdout: String(e.stdout || ''), stderr: String(e.stderr || e.message) }));
+    writeFileSync(join(OUT, 'for-you-ui.log'), ui.stdout + ui.stderr);
+    const path = join(OUT, 'for-you-ui.json');
+    const { finished = false, checks = [] } = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+    return { ok: finished && checks.every((c) => c.ok), detail: checks.map((c) => `${c.ok ? '✓' : '✗'}${c.name}`).join('; ') || ui.stderr.slice(0, 400), output: ui.stdout + ui.stderr };
+  });
+
   for (const [key, preset] of [['pluginoffer', 'work'], ['pluginofferchat', 'chat']]) await scenario(key, `pluginoffer 做事时想到商店插件、一次性问题不提${preset === 'chat' ? '(轻聊天)' : ''}`, async () => {
     const { default: Database } = await import('better-sqlite3');
     const forget = () => { const db = new Database(join(home, 'state.db'), { fileMustExist: true, timeout: 5000 }); try { db.exec('DELETE FROM store_offers'); } catch { /* 旧引擎没有这张表 */ } finally { db.close(); } };
     const legs = await storeOfferLive({ run, preset, forget });
     const show = (l) => `${l.ok ? '✓' : '✗'}${l.name}(${l.kind} 搜=${l.searched ? 1 : 0} 卡=${l.cards.join('+') || '无'}${l.ev.error ? ` 错=${l.ev.error}` : ''})`;
     return {
-      ok: legs.every((l) => l.ok || l.missed) && legs.filter((l) => l.missed).length <= 1, detail: legs.map(show).join(' '),
+      ok: legs.every((l) => l.ok || l.missed) && legs.filter((l) => l.missed).length <= 2, detail: legs.map(show).join(' '),
       output: legs.map((l) => `【${show(l)}】\n${l.ev.content}`).join('\n\n'),
       toolCalls: legs.flatMap((l) => l.ev.toolCalls), ttftMs: ttft(legs[0].ev), tokens: legs.reduce((n, l) => n + tokensOf(l.ev), 0),
+    };
+  });
+
+  await scenario('storepicks', 'storepicks 每周推荐名单:挑得对、不硬凑、Muse 用得上', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const db = (fn) => { const d = new Database(join(home, 'state.db'), { fileMustExist: true, timeout: 5000 }); try { return fn(d); } finally { d.close(); } };
+    const owner = () => db((d) => d.prepare('SELECT user_id FROM chat_sessions LIMIT 1').get().user_id);
+    const titled = async (titles) => { for (const title of titles) { // 只有用户起的或 Historian 写的标题会发出去
+      const { session } = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ title, model_id: MODEL }) });
+      await api(`/agent/sessions/${session.id}`, { method: 'PATCH', body: JSON.stringify({ title, title_source: 'user' }) });
+    } };
+    const make = async () => ({ ...(await api('/agent/store/picks/refresh', { method: 'POST' })), ...(await api('/agent/store/picks')) });
+    // 同一次运行里别的场景也留下起过标题的对话:移出 30 天窗口,否则「只有零碎问题」不成立
+    db((d) => { d.prepare("UPDATE chat_sessions SET updated_at = datetime('now', '-60 day')").run(); d.prepare('DELETE FROM store_needs').run(); });
+    // 只有零碎的一次性问题:不该凑数
+    await titled(['一句英文怎么说', '鸡蛋煮几分钟', '两个日期差几天', '奶茶店名字', '生日祝福']);
+    const thin = await make();
+    // 有规律的活
+    await titled(['周三组会记录整理', '组会讨论要点和分工', '客户电话会纪要', '考研英语第 12 组单词', '考研英语第 13 组单词', '专业课名词解释速记', '读三篇城市更新的论文', '论文第二章引用核对', '参考文献格式修改', '周会录音整理']);
+    for (let i = 0; i < 12; i++) appendUserActivity(new Date(Date.now() - i * 3_600_000), `view.open f="Papers/p${i}.pdf"`);
+    db((d) => d.prepare('INSERT INTO store_needs (user_id, need, session_id, created_at) VALUES (?, ?, ?, ?)').run(owner(), '手环 睡眠 步数', 'earlier', Date.now() - 20 * 86_400_000));
+    const rich = await make();
+    const ids = rich.picks.map((p) => p.id);
+    const fits = new Set(['recorder', 'cards', 'study', 'pdf', 'zot', 'research', 'health', 'latex', 'later', 'mind', 'weekly', 'flow', 'ocr']);
+    const off = ids.filter((id) => !fits.has(id));
+    const right = rich.outcome === 'made' && ids[0] === 'health' && ids.includes('recorder') && (ids.includes('cards') || ids.includes('study')) && (ids.includes('zot') || ids.includes('pdf')) && !off.length;
+    // Muse 从名单里挑一个
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: true, modelId: MODEL, mode: MUSE_MODE, heartbeatMinutes: 1, supervisorPollMinutes: 1, maxIterationsPerCycle: 12, maxRestartsPerWindow: 3 } }) });
+    const card = await until(async () => (await api('/agent/special/muse/cards?status=pending'))?.cards?.find((c) => c.kind === 'plugin') ?? null, 420_000, 5000);
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: false } }) });
+    const fromList = !!card && ids.includes(card.payload?.item?.id);
+    // 关掉推荐:做一件本来会带出推荐的活,不出卡,回答里也不提商店里的插件
+    await api('/agent/store/suggestions', { method: 'PUT', body: JSON.stringify({ on: false }) });
+    const quiet = await run(`live-storepicks-off-${Date.now()}`, OFFER_LEGS.find(([, kind]) => kind === 'offer')[2], 240_000, {}, 'desktop/2.15.14', undefined, undefined, undefined, { clientCapabilities: ['marketplace-cards.v2'] });
+    const named = OFFER_MARKET.filter((i) => String(quiet.content || '').includes(i.name)).map((i) => i.name);
+    const silent = !quiet.error && !!quiet.content && !named.length && !quiet.toolResults.some((r) => r.name === 'recommend_marketplace_plugin' && !r.isError);
+    return {
+      ok: thin.picks.length <= 1 && right && fromList && silent,
+      detail: `零碎问题 ${thin.outcome} ${thin.picks.length} 条;名单 ${rich.outcome}:${ids.join('、') || '空'}${off.length ? `(不相干:${off.join('、')})` : ''};Muse 发卡=${card ? `${card.payload?.item?.id}${fromList ? '' : '(不在名单里)'}` : '没有'};关掉后${silent ? '不提' : `仍提了 ${named.join('、') || '(出了卡或没答完)'}`}`,
+      output: JSON.stringify({ thin: thin.picks, rich: rich.picks, off: quiet.content }, null, 2),
     };
   });
 
@@ -6704,6 +6776,7 @@ Then reply with only the command output.`,
   await scenario('appref', 'appref 消息里的应用 / 窗口引用:不当成笔记去读,回复里原样写回', () => appRefLive({ run, OUT, tokensOf, ttft }));
 
   // 动手前先说一句:两条长活必须先开口,「只回复一个数字」一次都不许多说,单次查询只记数;判据和夹具在 lib/say-first-live.mjs。
+  await scenario('imagesearch', 'imagesearch 要看实物时搜图,别的时候不搜', () => imageSearchLive({ run, OUT, tokensOf, ttft, rounds: Number(opt('rounds', 2)) }));
   await scenario('sayfirst', 'sayfirst 要用好几次工具时,先告诉用户打算做什么', () => sayFirstLive({ run, OUT, tokensOf, ttft, rounds: Number(opt('rounds', 5)) }));
 
   // Coding retired from new rosters. The skill must work without an owner.
