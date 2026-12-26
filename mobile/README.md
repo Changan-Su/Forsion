@@ -195,7 +195,7 @@ Kotlin 在 `NativeChrome*` / `NativeSheet*`。没装宿主（桌面、Web、浏�
   - **让位**：顶部沿用网页版那套（`--mb-top` + `base.css`「移动端内容顶满」名单）；底部是新的 —— 默认主区视图、抽屉和宽屏并排的侧栏**整块止于 Dock 之上**
     （失败方向是多留一条，不是被盖住）。想让内容从 Dock 底下穿过去的视图，在**最底下那个滚动器**上标 `data-under-dock`：
     面板铺到屏幕底，让位变成该滚动器的 `padding-bottom`（原有的底部留白写进 `--under-dock-pad`）。滚动器下面还有钉底按钮 / 脚注的视图不能标
-    （会话列表是先把脚注排进滚动器才标的，见 `SidebarPane` 的 `dockHost`）。主页另有一条：壁纸铺满，内容留在 Dock 之上。
+    （会话列表是先把脚注排进滚动器才标的，见 `SidebarPane` 的 `dockHost`）。
   - **胶囊下面再钉一条**（通话条）：不逐页让位。应用在壳上设 `--mb-top-extra`（那一条占的高度），它并进 `--mb-top`，
     凡是给胶囊让位的页面一起让。通话条的那一份在 `desktop/frontend/src/mini/voiceCall.css` 末尾；`npm run stage:phone` 的 `call-bar` 逐页核对。
   - **挂在壳外的浮层**（通知卡片 `.ntf-wrap`、通话条 `.vc-bar`）：`--mb-top` 只在壳里有值，它们够不着，要自己用 `<body>` 上的 `--nc-top`
@@ -248,7 +248,7 @@ Kotlin 在 `NativeChrome*` / `NativeSheet*`。没装宿主（桌面、Web、浏�
   模拟器的显卡是电脑的：毛玻璃、光栅化在真手机上的开销这里量不出来。
 - **贴底的东西跟着键盘走**（2026-10-13，用户实报「应该有过渡动画，而不是突然闪现上去」）：输入区、笔记编辑器底部那条工具栏不再一下子跳到键盘要去的位置。
   元素用 `data-kb-rise` 报名（`src/keyboardRise.ts`）；`data-kb-rise="end"` 给整列用（聊天那一列）：里面标了 `data-kb-end` 的滚动器停在末尾时整列一起走（对话跟着输入区，像原生聊天），
-  往上翻着看的时候整列不动、只有输入区自己走。现在报名的：聊天列 / 输入区（`ChatView`）、主页的输入区、笔记的底部工具栏（`.amx-mbar`）。新加贴底的条，标上这个属性即可。
+  往上翻着看的时候整列不动、只有输入区自己走。现在报名的：聊天列 / 输入区（`ChatView`）、笔记的底部工具栏（`.amx-mbar`）。新加贴底的条，标上这个属性即可。
   - **所有 Android 版本的基础表现**（页面自己做，不靠原生）：键盘一动，页面高度一步变到位，页面当场把报名的元素从原来的位置滑到新位置 ——
     键盘收起时页面先变高，元素滑下去；Android 15 以前键盘弹起时系统先把窗口变矮，输入条从页面新的底边下面滑上来（只滑条，不滑整列：整列从那么低起步会在顶上露出一截）。
   - **Android 15+（外壳自己管边距的地方）弹起时更进一步**：`NativeChromePlugin` 在键盘滑上来的过程中不动 WebView 的高度（`imeMoving`），动画开始时发一条 `ime` 事件
@@ -260,8 +260,6 @@ Kotlin 在 `NativeChrome*` / `NativeSheet*`。没装宿主（桌面、Web、浏�
     ponytail: 分屏里拖分隔条、输入框又正好有焦点时，高度变化会被当成键盘（输入区滑一下到新位置）；要分清得让原生先报键盘状态，事件和 resize 的先后没有保证，没做。
   - 仪器：`npm run test:kbrise`（不用设备：哪个元素在哪种高度变化下从哪滑到哪）；模拟器 `ONLY='keyboard: the input travels'`（逐帧采：页面变矮之前输入区已经走完全程、变矮那一帧不跳、对话和输入区的间距不变；收起方向同理）。
   - ⚠️ Android 15 以前的那条路只有单测、没有真机看过（本机只有 15 的镜像）。⚠️ 第一层页面（有 Dock）弹键盘时 Dock 仍是当场消失，输入区会先落下 Dock 那一段再跟键盘上去。
-- **主页的大卡片由用户定**（2026-10-13）：长按任意一张卡片出原生半屏「主页卡片」—— 架子上所有 Space（收纳夹里的也算）加商店、成就，勾选的显示，1 到 6 张，按勾选的先后排（勾选清单：勾的时候半屏不动，完成 / 下滑 / 返回关上时一起生效）；
-  记在本机（`forsion_home_cards_v1`，和 Dock 一样不同步）。没改过 = 头两个 Space + 商店、成就。规则在 `desktop/frontend/src/views/homeCards.ts`（带单测），台架 `ONLY='phone Home: a long-press'`。
 - **按压水波纹**（2026-10-13，用户实报「没有原生安卓的触感」）：Android App 里按压反馈是从手指落点散开的一圈（`src/tapRipple.ts`），画在 `<html>` 下唯一一张浮层里、盖在被按元素上，不碰元素自己的样式；
   能滚的容器里先等 80ms 再画（滑列表起手不闪）。别的端仍是 `base.css` 那层整块变灰，两边认「能按」的名单是同一份。台架：`ONLY='touch feedback'`。
 - **手机整屏列表与主页（布局「二」，2026-10-09 用户选定）**：列表层不再是桌面侧栏原样铺满，换成手机自己的一套 ——
@@ -270,7 +268,7 @@ Kotlin 在 `NativeChrome*` / `NativeSheet*`。没装宿主（桌面、Web、浏�
   （与右胶囊里的搜索钮同一个动作），第一次进来有一条说明手势的提示。共用件在 `desktop/frontend/src/components/phoneList.tsx` / `.css`
   （分类胶囊、分段、`SwipeRow`、`ListFab`、`usePullToSearch`、`ListHint`），闸是 lcl 的 `useListFirst()`（= 两级导航的列表层），
   样式全部挂在 `.mb-shell[data-list-first]` 之下 —— 桌面、网页、手机浏览器一行都不渲染。已接：Tangu 会话列表（`SidebarPane` 的 `timeline`）、
-  笔记列表（最近 / 文件夹 / 白板）；主页是四张带一行近况的大卡片 + 一条收起的输入条（点了才展开成完整的输入区）。
+  笔记列表（最近 / 文件夹 / 白板）；主页是今日安排。
   - 行尾没有「⋯」了：行的菜单 = 长按（WebView 的 `contextmenu` → 原来那份原生半屏菜单）。
   - 左滑一行（2026-10-14 起）：行本体和那排钮在一条横轨上，手指拖的是轨的 `translateX`（`touch-action: pan-y`，纵向仍是列表的滚动），
     松手按手指速度接一条带一点回弹的弹簧（`lcl/engine/spring.ts`，采样成 CSS `linear()` 缓动，过渡跑在合成线程上）；点别处 / 点行本体收回走同一条弹簧。
@@ -282,7 +280,7 @@ Kotlin 在 `NativeChrome*` / `NativeSheet*`。没装宿主（桌面、Web、浏�
     整段滑动里图层更新 524 次（去掉后 28 次）。别加回来；量法 `MODE=trace STEPS=row-swipe npm run emu:perf`，台架钉着「按钮上没有动画」。
   - 滑出来的是一排**只有图标的圆钮**（2026-10-10 用户定：不带文字）。名字在读屏标签上（`aria-label`），首次提示按顺序说过一遍；
     所以成对的动作要各用各的图标（置顶 / 取消置顶、收藏 / 取消收藏）。
-  - 尺寸按屏幕 dp 写：`--pl-dp` / `--hp-dp` = 1dp 在当前容器里折合多少 CSS px（外壳 1.15 的 zoom、抽屉里再 1.15）；字号只用六档界面角色。
+  - 尺寸按屏幕 dp 写：`--pl-dp` = 1dp 在当前容器里折合多少 CSS px（外壳 1.15 的 zoom、抽屉里再 1.15）；字号只用六档界面角色。
   - 笔记没有修改时间和正文摘要可读，所以「最近」是「这台手机上最近打开过的」，第二行是所在文件夹。
 - **账号 / 设置 / Forsion Unit 切换**（2026-10-04，10-05 改）：原生宿主下左栏底部那一排不再渲染。账号是第一层页面顶栏最右的头像（有头像图用图，否则首字母；未登录是人形图标），
   点开是同一份账号菜单 —— 账号卡隐身挂在 `MobileRoot`，经 `@/services/accountChip` 把「显示什么 / 点了做什么」交给 `src/nativeChrome.ts`；头像图在 JS 侧裁方、缩到 96px 再过桥。
@@ -355,7 +353,7 @@ OUT=/absolute/out npm run emu:nativeshell   # ONLY=tabs,prompt 只跑子集
    于是两级导航、列表层、让位都按真机那样生效。逐屏量尺寸并截图（`OUT=` 指定目录，`ONLY=home,tangu-list` 只跑几屏，`THEME=dark`）。
    收件箱也在里面（`inbox-list` / `inbox-swipe` / `inbox-search` / `inbox-open` / `inbox-reward`：手机版式的列表、左滑出已读 / 归档 / 删除、搜索、信、带领取条件的奖励信；信是按手机本地收件箱的存法种进去的）。
    收件箱走的是宿主的列表源,所以这几屏也就是「平铺的列表源在手机上怎么画」的验收。
-   主页用 `ONLY=home,home-tray,home-open,home-closed,continue-trip npm run stage:phone`，覆盖三档面板、拖动中返回、组字、草稿和最近记录往返。
+   主页用 `ONLY=home,home-trip,home-status npm run stage:phone`，覆盖今日安排、未读点和从主页打开笔记再返回。
    原生底栏和键盘再用 `ONLY='phone Home:,dock droplet:' npm run emu:nativeshell` 复核。
    它没有真手指：左滑、长按、下拉、键盘这些在第 3 步的模拟器上测。
    **点发送后各段耗时**：`npm run time:send`（`scripts/send-timeline.cjs`，约一分钟）。同一个页面接到另一个源上的真 HTTP 服务，每次应答压一个往返，

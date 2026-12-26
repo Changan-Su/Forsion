@@ -135,9 +135,10 @@ async function main() {
     await win.locator('.t2c-ta').first().fill('').catch(() => {})
 
     // ── P5 新对话页:切项目后旧项目的技能芯片不留 ──
-    await enterSpace(win, 'home')
+    await enterSpace(win, 'tangu')
+    await win.locator('.t2s-new, [data-act="new-chat"]').first().click()
     await win.waitForTimeout(1500)
-    const hp = win.locator('.hp-composer').first()
+    const hp = win.locator('.t2-chat, .t2c').filter({ visible: true }).first()
     const pickProject = async (dir) => {
       await hp.locator('.project-selector:not(.runloc) > .project-pill').first().click()
       await win.waitForTimeout(400)

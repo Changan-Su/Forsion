@@ -850,8 +850,9 @@ async function runEnvCheck(): Promise<EnvProbe[]> {
     if (!programOk.has(prog)) programOk.set(prog, programExists(prog))
     return programOk.get(prog)!
   }
-  for (const p of probes) {
-    const version = p.cmd ? await probeVersion(p.cmd, p.args) : null
+  const versions = await Promise.all(probes.map((p) => p.cmd ? probeVersion(p.cmd, p.args) : null))
+  for (const [i, p] of probes.entries()) {
+    const version = versions[i]
     // npm 跟随 node 装,无独立安装命令
     let installCommand = version === null && p.tool !== 'npm' ? installCommandFor(p.tool, process.platform, mirror) : null
     if (installCommand && !(await programAvailable(installCommand))) installCommand = null

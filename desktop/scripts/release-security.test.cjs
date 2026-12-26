@@ -22,6 +22,22 @@ test('required PR check is stable and cannot be skipped by a documentation path 
   assert.equal(workflowData.jobs['critical-contracts'].name, 'critical-contracts');
   assert.equal(workflowData.jobs['critical-contracts'].if, undefined);
 });
+test('documentation and UI scale checks run independently on pull requests only', () => {
+  const data = workflow('static-checks.yml');
+  assert.deepEqual(data.on, { pull_request: null });
+  assert.equal(data.defaults.run['working-directory'], 'desktop');
+  const commands = Object.values(data.jobs).map(job => {
+    assert.equal(job.needs, undefined);
+    assert.equal(job.if, undefined);
+    assert.ok(!job['continue-on-error']);
+    const checks = job.steps.filter(step => step.run?.startsWith('npm run '));
+    assert.equal(checks.length, 1);
+    assert.equal(checks[0].if, undefined);
+    assert.ok(!checks[0]['continue-on-error']);
+    return checks[0].run;
+  });
+  assert.deepEqual(commands.sort(), ['npm run check:docs', 'npm run check:uiscale']);
+});
 
 function runContracts(...args) {
   const script = require.resolve('./critical-contracts.cjs');

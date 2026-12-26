@@ -1552,8 +1552,8 @@ export interface WidgetMountContext {
   params: Readonly<Record<string, unknown>>
   /** Where this mount lives. The host mounts again on every move; clean up in the returned function. */
   surface: WidgetSurface
-  /** The card size where the place has named sizes (`sm` … `full` on dashboards; on the classic Home `md` in a side
-   *  column and `sm` / `md` in the bottom row by its width, `md` on a Home drawn by a home plugin, 2026-12-19+); `auto` everywhere else. Lay out
+  /** The card size where the place has named sizes (`sm` … `full` on dashboards; `md` on a Home drawn by
+   *  a home plugin, 2026-12-19+); `auto` everywhere else. Lay out
    *  with CSS (container queries), not with this value alone. */
   size: 'auto' | 'sm' | 'md' | 'wide' | 'lg' | 'full'
   /** The tool call this widget came from, only on `chat` and `desk`. Pinned copies have none: read the object again. */
@@ -3505,7 +3505,7 @@ export interface PluginContext {
    *  不当成空。`id` 必须是 manifest 里声明过的。停用 / 重载宿主统一收。
    *  `invalidate(id?)`:数据变了,请宿主重拿(不给 id = 你的全部卡)。旧宿主没有:`ctx.widgets?.provide(…)`。
    *  **三档(2026-12-19+)**:fn 的第一个参数是 `{ size: 's' | 'm' | 'l', surface }`(小 / 中 / 大;放在哪:`home` / `dashboard`)。
-   *  卡能摆进仪表盘(组件库「内容」组),仪表盘的 sm = 小、md / wide = 中、lg / full = 大;经典主页按中档取数、整份画。
+   *  卡能摆进仪表盘(组件库「内容」组),仪表盘的 sm = 小、md / wide = 中、lg / full = 大;插件画的主页按中档取数、整份画。
    *  manifest 里可写 `sizes`(这张卡支持哪几档,缺省三档)和 `defaultSize`(新放上去的档,缺省 m)。**写了 `sizes`** = 你按
    *  size 自己出行,宿主原样画;**没写** = 宿主按档截:小 = 第一行放大 + 「还有 N 条」、中 = 前 4 行不画分组、大 = 最多 12 行 + 分组 + 底栏。
    *  同一张卡不同档 / 位置各调一次 fn、各存一份。仪表盘上列表卡优先:别给 `ctx.registerWidget` 的组件用和列表卡相同的 id。
@@ -4473,7 +4473,7 @@ export interface PluginAutomationRule {
 
 /** `ctx.widgets.provide` 的 fn 收到的第一个参数(2026-12-19+):这张卡现在多大、放在哪。老宿主传 `{}`,两个字段都可能缺:按中档处理。
  *  fn 返回什么跟着 manifest 的 `layout`:`list` 返回行的数组或 `{ rows, … }`,`stat` / `progress` / `item` 返回带同名 `layout` 的对象(`WidgetData`)。
- *  `surface` 只有 `home`(经典主页:按中档取数、整份画,别按中档截)和 `dashboard`(按档画)。 */
+ *  `surface` 只有 `home`(插件画的主页:按中档取数、整份画,别按中档截)和 `dashboard`(按档画)。 */
 export interface PluginWidgetListParams {
   size?: 's' | 'm' | 'l'
   surface?: 'home' | 'dashboard'
@@ -4534,7 +4534,7 @@ export interface PluginHomeApi {
   library(): Promise<PluginHomeWidgetInfo[]>
   /** 卡的头信息可能变了(插件装上 / 停用、切语言、宿主的卡头词条载入)。返回退订。 */
   subscribe(cb: () => void): () => void
-  /** 宿主把卡画进 `el`。卜算子·建议没内容时这一格改画最近对话(和内置主页同一条规则,宿主算)。同一个 `el` 再挂会顶掉上一份。
+  /** 宿主把卡画进 `el`。卜算子·建议没内容时这一格改画最近对话(宿主算)。同一个 `el` 再挂会顶掉上一份。
    *  返回卸载函数,带 `update(opts)`:换选项(进出编辑态、宽窄)不重挂,卡里的状态留着。 */
   mount(el: HTMLElement, id: string, opts?: PluginHomeMountOptions): (() => void) & { update?(opts?: PluginHomeMountOptions): void }
   /** 宿主自己的小件画进 `el`。现在只有 `'computer-history-ask'`(首启跳过「电脑历史」后主页再问一次那张卡;不需要问时它什么都不画)。
@@ -4550,7 +4550,7 @@ export interface PluginHomeApi {
   }
   /** 命令「编辑主页」(命令面板 / 快捷键)来了。主页还没挂上时宿主先记着,你登记的那一刻补发一次;同一时刻只认最后登记的那个。返回退订。 */
   onEditRequest(cb: () => void): () => void
-  /** 官方计数(不带 `plugin:` 前缀,和内置主页记的是同一个)。只收 `'home.edit'`(进了编辑态;主页小组件那条上手提示据此算「会了」),别的名字忽略。 */
+  /** 官方计数(不带 `plugin:` 前缀)。只收 `'home.edit'`(进了编辑态;主页小组件那条上手提示据此算「会了」),别的名字忽略。 */
   track(event: 'home.edit' | (string & {})): void
 }
 

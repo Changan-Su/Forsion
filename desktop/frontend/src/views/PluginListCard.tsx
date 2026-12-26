@@ -1,6 +1,6 @@
 /** 列表卡(主页与仪表盘共用):内置卡与插件 manifest `widgets` 的列表卡同一套样子(方案 A 的「今天 / 待办 / 最近笔记」)。
  *  插件列表卡的数据经 `ctx.widgets.provide` 拿(pluginWidgets.ts);2026-12-19 起按小 / 中 / 大三档取数和截行:
- *  没在 manifest 写 `sizes` 的老插件由宿主按档截(tierList),写了的原样画。经典主页这一轮不分档(照旧整份画、卡里内滚)。
+ *  没在 manifest 写 `sizes` 的老插件由宿主按档截(tierList),写了的原样画。插件画的主页不分档(整份画、卡里内滚)。
  *  从 homeWidgetKinds 拆出来:仪表盘(PluginWidgetFace)画插件列表卡时不用把主页的卡种都拉进来。 */
 import { Fragment } from 'react'
 import { Check } from 'lucide-react'
@@ -69,7 +69,7 @@ export function HomeList({ rows, footer, empty, hero, groups = true }: { rows: H
   )
 }
 
-/** 插件 manifest 列表卡的卡身。tier 不给 = 经典主页:按中档取数,不截、不放大(照 12-19 之前的样子)。 */
+/** 插件 manifest 列表卡的卡身。tier 不给 = 插件画的主页:按中档取数,不截、不放大。 */
 export function PluginListBody({ pluginId, widgetId, tier, surface }: { pluginId: string; widgetId: string; tier?: WidgetTier; surface: 'home' | 'dashboard' }): React.JSX.Element {
   const plugin = usePluginStore((s) => s.plugins.find((p) => p.id === pluginId))
   const wanted = usePluginStore((s) => (plugin ? pluginWanted(plugin, s.disabledIds) : false))

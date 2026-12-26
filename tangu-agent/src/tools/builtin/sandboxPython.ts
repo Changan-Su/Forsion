@@ -1,10 +1,9 @@
 /**
  * 云端 Python 沙箱工具:pip_install / run_python(execute 体从 registry.ts 原样搬移)。
- * isEnabledFor:profile.features.sandbox —— 无 docker 的部署(standalone --sandbox none)不再
+ * isEnabledFor:profile.features.sandbox —— 既无 docker 也没选第三方沙箱的部署(standalone --sandbox none)不再
  * 暴露注定失败的工具(改造前会暴露并在调用时报错;此为有意的小改进,见 Log)。
  */
-import { installPackages } from '../../sandbox/dockerProvider.js';
-import { runPythonInSession } from '../../sandbox/sessionSandbox.js';
+import { installPackagesInSession, runPythonInSession } from '../../sandbox/sessionSandbox.js';
 import { formatToolOutput } from '../outputPersist.js';
 import type { ToolProvider } from '../toolRegistry.js';
 
@@ -39,7 +38,7 @@ export const sandboxPythonProvider: ToolProvider = {
       execute: async (args, ctx) => {
         const raw = args.packages;
         const pkgs = Array.isArray(raw) ? raw.map((p) => String(p)) : raw ? [String(raw)] : [];
-        const res = await installPackages(pkgs, { signal: ctx.signal, runId: ctx.runId });
+        const res = await installPackagesInSession(ctx, pkgs, { signal: ctx.signal, runId: ctx.runId });
         let out = '';
         if (res.stdout) out += `${res.stdout}\n`;
         if (res.stderr) out += `${res.stderr}\n`;

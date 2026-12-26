@@ -603,7 +603,7 @@ export type TanguNewChatDispatch = (
 ) => Promise<boolean>
 
 /** 新对话输入区(核心插件化 2e-3,方案第 5 节 9 号接缝 `mountComposer` 的仓内版):Tangu 在激活时交出来,
- *  内置主页直接放 `Composer`,`ctx.tangu.mountComposer` 挂的是 `mount` —— 同一份。**宿主内部接缝**。
+ *  `ctx.tangu.mountComposer` 挂的是 `mount`,画的就是 `Composer`。**宿主内部接缝**。
  *  没交(Tangu 没激活)→ 主页不摆输入区、探针不给 mountComposer。 */
 export interface TanguNewChat {
   Composer: ComponentType<{

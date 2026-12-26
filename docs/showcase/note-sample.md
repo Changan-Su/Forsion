@@ -1,3 +1,8 @@
+---
+title: Sample research note
+description: Keep the source, the idea and the next action together in a short research note.
+---
+
 A short research note for the next iteration.
 
 > Keep the source, the idea, and the next action close together.
