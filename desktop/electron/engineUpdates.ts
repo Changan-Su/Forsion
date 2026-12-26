@@ -52,6 +52,8 @@ export async function loadEngineOverlayApi(bundledRoot: string): Promise<EngineO
   }
 }
 
+/** Same name as COMPILE_CACHE_DIR in tangu-agent/src/boot/overlay.ts. */
+const COMPILE_CACHE_DIR = 'compile-cache'
 export const engineOverlayRoot = (forsionHome: string): string => path.join(forsionHome, 'engine')
 
 async function bundledVersion(bundledRoot: string): Promise<string> {
@@ -195,10 +197,16 @@ export async function cleanEngineOverlays(engineRoot: string, bundledRoot: strin
       else keep.add(name)
     }
     for (const e of entries) {
-      if (e.name === 'bad.json' || keep.has(e.name)) continue
+      if (e.name === 'bad.json' || e.name === COMPILE_CACHE_DIR || keep.has(e.name)) continue
       await fs.rm(path.join(engineRoot, e.name), { recursive: true, force: true }).catch(() => {})
     }
     const bundled = await bundledVersion(bundledRoot)
+    // Bytecode the launcher keeps per engine version: only versions that can still run need theirs.
+    const cacheRoot = path.join(engineRoot, COMPILE_CACHE_DIR)
+    const isCache = await fs.lstat(cacheRoot).then((s) => s.isDirectory(), () => false) // never clean up through a link
+    for (const name of isCache ? await fs.readdir(cacheRoot) : []) {
+      if (RELEASE_VERSION.test(name) && name !== bundled && !keep.has(name)) await fs.rm(path.join(cacheRoot, name), { recursive: true, force: true }).catch(() => {})
+    }
     const live = Object.fromEntries(Object.entries(bad).filter(([v]) => RELEASE_VERSION.test(v) && api.cmpVersion(v, bundled) > 0))
     if (Object.keys(live).length !== Object.keys(bad).length) {
       if (Object.keys(live).length) await fs.writeFile(path.join(engineRoot, 'bad.json'), JSON.stringify(live, null, 2) + '\n', 'utf8')

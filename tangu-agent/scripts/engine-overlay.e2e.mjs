@@ -16,7 +16,7 @@
  * 要 Node ≥ 22.15(module.registerHooks);桌面安装包自带的是 Node 24。
  */
 import { execFileSync, spawn } from 'node:child_process'
-import { generateKeyPairSync } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign as signBytes } from 'node:crypto'
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import * as nodeModule from 'node:module'
@@ -61,6 +61,7 @@ const testKey = generateKeyPairSync('ed25519')
 writeFileSync(path.join(installer, 'dist', 'boot', 'signingKey.js'), `export const ENGINE_SIGNING_KEY = ${JSON.stringify(testKey.publicKey.export({ type: 'spki', format: 'pem' }))};\n`)
 const signingEnv = { ...process.env, TANGU_ENGINE_SIGNING_KEY: testKey.privateKey.export({ type: 'pkcs8', format: 'pem' }) }
 const launch = path.join(installer, 'dist', 'boot', 'launch.js')
+const oneFile = '[engine-overlay] running the single-file build; compile cache on'
 let failed = 0
 const check = (ok, what, detail = '') => {
   console.log(`${ok ? '✓' : '✗'} ${what}${ok || !detail ? '' : `\n    ${detail}`}`)
@@ -112,7 +113,28 @@ async function boot(extraEnv = {}) {
 
 try {
   console.log(`bundled ${bundled} → update ${next}   (home: ${tmp})`)
-  const stage = pack(next, desktop)
+  // The engine as delivered, before pack() below rebuilds the bundle in this copy. A packaged app must contain one.
+  const shipsBundle = existsSync(path.join(installer, 'dist', 'bundle', 'standalone.js'))
+  if (arg('--root')) check(shipsBundle, 'the installed engine contains its single-file build')
+  // 干扰项:新版目录上层的野 node_modules。引擎的第一批 import 里就有 express,解析被它劫走的话直接起不来。
+  mkdirSync(path.join(tmp, 'node_modules', 'express'), { recursive: true })
+  writeFileSync(path.join(tmp, 'node_modules', 'express', 'package.json'), '{"name":"express","version":"0.0.0","main":"index.js"}')
+  writeFileSync(path.join(tmp, 'node_modules', 'express', 'index.js'), 'throw new Error("stray node_modules/express was loaded")')
+  // The bundle contains express; better-sqlite3 is what it still loads from node_modules.
+  mkdirSync(path.join(tmp, 'node_modules', 'better-sqlite3'), { recursive: true })
+  writeFileSync(path.join(tmp, 'node_modules', 'better-sqlite3', 'package.json'), '{"name":"better-sqlite3","version":"0.0.0","main":"index.js"}')
+  writeFileSync(path.join(tmp, 'node_modules', 'better-sqlite3', 'index.js'), 'throw new Error("stray node_modules/better-sqlite3 was loaded")')
+  const none = await boot()
+  check(none.version === bundled, `没有新版 → 跑自带的 ${bundled}`, `got ${none.version}\n${none.output.slice(-600)}`)
+  check(none.output.includes(oneFile) === shipsBundle, `the installed engine runs from its ${shipsBundle ? 'single-file build' : 'separate files (no single-file build here)'}`, none.output.slice(-600))
+
+  // An installed bundle that cannot load: the engine still starts, from its separate files.
+  mkdirSync(path.join(installer, 'dist', 'bundle'), { recursive: true })
+  writeFileSync(path.join(installer, 'dist', 'bundle', 'standalone.js'), 'import "./missing.js"\n')
+  const damaged = await boot()
+  check(damaged.version === bundled && damaged.output.includes('failed to load, running the separate files'), 'an installed single-file build that cannot load → its separate files run', damaged.output.slice(-600))
+
+  const stage = pack(next, desktop) // rebuilds the installed bundle too
   const packedManifest = JSON.parse(readFileSync(path.join(stage, 'package.json'), 'utf8'))
   check(existsSync(path.join(stage, 'dist', 'contracts', 'releaseVersion.mjs')), 'signed engine package includes the shared version contract')
   check(packedManifest.repository?.url === 'git+https://github.com/Changan-Su/Forsion.git', 'npm package identifies the repository required by trusted publishing')
@@ -123,17 +145,39 @@ try {
   check(readFileSync(path.join(stage, 'ui', 'main.js'), 'utf8') === readFileSync(path.join(installer, 'ui', 'main.js'), 'utf8') && 'ui/main.js' in signed && 'manifest.json' in signed,
     `界面半身${realUi ? '' : '(占位)'}原样进包、被签名覆盖`)
   check(['ui', 'manifest.json'].every((f) => packedManifest.files?.includes(f)), 'npm files 白名单带上 ui/ 与 manifest.json', JSON.stringify(packedManifest.files))
-  // 干扰项:新版目录上层的野 node_modules。引擎的第一批 import 里就有 express,解析被它劫走的话直接起不来。
-  mkdirSync(path.join(tmp, 'node_modules', 'express'), { recursive: true })
-  writeFileSync(path.join(tmp, 'node_modules', 'express', 'package.json'), '{"name":"express","version":"0.0.0","main":"index.js"}')
-  writeFileSync(path.join(tmp, 'node_modules', 'express', 'index.js'), 'throw new Error("stray node_modules/express was loaded")')
-
-  const none = await boot()
-  check(none.version === bundled, `没有新版 → 跑自带的 ${bundled}`, `got ${none.version}\n${none.output.slice(-600)}`)
-
   const dir = install(stage, next)
   const good = await boot()
   check(good.version === next && good.output.includes(`[engine-overlay] running ${next}`), `放进签好名的 ${next} → 跑新版(上层野 node_modules 不干扰)`, `got ${good.version}\n${good.output.slice(-800)}`)
+
+  check(good.output.includes(oneFile), 'the update runs from its single-file build', good.output.slice(-600))
+  check([...(shipsBundle ? [bundled] : []), next].every((v) => existsSync(path.join(engineRoot, 'compile-cache', v))), 'the compile cache is kept per engine version')
+  // What a launcher from before the single-file build does with this update: run dist/standalone/main.js.
+  const separate = await boot({ TANGU_ENGINE_BUNDLE: 'off' })
+  check(separate.version === next && !separate.output.includes('single-file'), 'the update also runs from its separate files (older launchers, TANGU_ENGINE_BUNDLE=off)', separate.output.slice(-600))
+  // An update published before the single-file build existed.
+  const legacy = path.join(tmp, 'legacy-stage')
+  cpSync(stage, legacy, { recursive: true })
+  rmSync(path.join(legacy, 'dist', 'bundle'), { recursive: true })
+  const legacyTable = Object.fromEntries(Object.entries(signed).filter(([rel]) => !rel.startsWith('dist/bundle/')))
+  const legacySig = signBytes(null, Buffer.from(JSON.stringify(legacyTable), 'utf8'), testKey.privateKey).toString('base64')
+  writeFileSync(path.join(legacy, 'SIGNATURE'), JSON.stringify({ alg: 'ed25519', files: legacyTable, sig: legacySig }))
+  install(legacy, next)
+  const old = await boot()
+  check(old.version === next && !old.output.includes('single-file'), 'an update without a single-file build still runs', old.output.slice(-600))
+  install(stage, next)
+  // A signed update whose bundle does not load is remembered as bad; the next start uses the installed engine.
+  const broken = path.join(tmp, 'broken-stage')
+  cpSync(stage, broken, { recursive: true })
+  writeFileSync(path.join(broken, 'dist', 'bundle', 'standalone.js'), 'import "./missing.js"\n')
+  const brokenTable = { ...signed, 'dist/bundle/standalone.js': createHash('sha256').update('import "./missing.js"\n').digest('hex') }
+  writeFileSync(path.join(broken, 'SIGNATURE'), JSON.stringify({ alg: 'ed25519', files: brokenTable, sig: signBytes(null, Buffer.from(JSON.stringify(brokenTable), 'utf8'), testKey.privateKey).toString('base64') }))
+  install(broken, next)
+  const firstTry = await boot()
+  const secondTry = await boot()
+  check(firstTry.version === null && /failed to load and will not be used again/.test(firstTry.output) && secondTry.version === bundled,
+    'an update whose bundle cannot load is marked bad, the next start uses the installed engine', `${firstTry.output.slice(-500)}\n${secondTry.version}`)
+  rmSync(path.join(engineRoot, 'bad.json'), { force: true })
+  install(stage, next)
 
   // Prove that shell compatibility and engine update ordering use separate identities, through the real launcher.
   const independentHost = `${major + 2}.0.0`
@@ -178,6 +222,12 @@ try {
   const tampered = await boot()
   check(tampered.version === bundled && /skipped \(signature\).*does not match its signed hash/.test(tampered.output), '改了新版里一个文件 → 退回自带的(签名)', `got ${tampered.version}\n${tampered.output.slice(-600)}`)
   writeFileSync(main, original)
+  const bundleFile = path.join(dir, 'dist', 'bundle', 'standalone.js')
+  const originalBundle = readFileSync(bundleFile)
+  appendFileSync(bundleFile, '\n// tampered\n')
+  const tamperedBundle = await boot()
+  check(tamperedBundle.version === bundled && /skipped \(signature\).*dist\/bundle\/standalone\.js does not match its signed hash/.test(tamperedBundle.output), 'a changed single-file build → the installed engine runs', tamperedBundle.output.slice(-600))
+  writeFileSync(bundleFile, originalBundle)
 
   writeFileSync(path.join(dir, 'dist', 'extra.js'), 'export {}\n')
   const extra = await boot()
