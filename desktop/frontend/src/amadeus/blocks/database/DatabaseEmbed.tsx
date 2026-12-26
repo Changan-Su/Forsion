@@ -78,7 +78,7 @@ import { UploadRing } from '@lcl/components'
 import { abandonFailures, forgetUpload, oneSaveAtATime, onBatchSettled, retryUpload, startUpload, uploadBusy, uploadFraction, useUploads } from '../../../services/uploads'
 import { openDb } from '../../../amadeusNav'
 import { newTabOf } from '../../../views/itemSelect'
-import { registerMessages, useI18n } from '../../../i18n'
+import { registerMessages, translate, useI18n } from '../../../i18n'
 import { calendarSettingsSync, useCalendarConfig, memberOf } from '../../store/calendarConfigStore'
 import { HUMAN_CAL } from '../../store/humanCalendarIo'
 import { todoTitleColumn } from './todoTitle'
@@ -391,6 +391,11 @@ registerMessages({
   'dbembed.addCondition': { zh: '添加条件', en: 'Add condition' },
   'dbembed.clearAll': { zh: '清除全部', en: 'Clear all' },
   // 看板 / 日历 / 画廊
+  'amadeus.default.statusColumn': { zh: '状态', en: 'Status' },
+  'amadeus.default.statusTodo': { zh: '待办', en: 'To do' },
+  'amadeus.default.statusInProgress': { zh: '进行中', en: 'In progress' },
+  'amadeus.default.statusDone': { zh: '完成', en: 'Done' },
+  'amadeus.default.dateColumn': { zh: '日期', en: 'Date' },
   'dbembed.kanbanNeedSelect': { zh: '看板按单选列分组，这张表还没有单选列。', en: 'Board view groups by a select column, and this table has none yet.' },
   'dbembed.addStatusCol': { zh: '＋ 添加「状态」单选列', en: '＋ Add a Status select column' },
   'dbembed.newCard': { zh: '新卡片', en: 'New card' },
@@ -1221,23 +1226,30 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
     setPop({ kind: 'row', rowId, x: r.left, y: r.bottom + 4, anchorTop: r.top })
   }
-  /** 看板/日历引导:一键补齐可分组/可上历的列(笔记视图列 id = frontmatter 键,撞键则不动)。 */
+  /** 笔记视图列 id 是固定的 frontmatter 键。列名和选项在点击时翻译，保存冲突重放时沿用。 */
   const addStatusCol = (): void => {
     if (readOnly) return
     const rid = dbId()
+    const name = translate('amadeus.default.statusColumn')
+    const options = [
+      translate('amadeus.default.statusTodo'),
+      translate('amadeus.default.statusInProgress'),
+      translate('amadeus.default.statusDone'),
+    ]
     m((d) => {
       const id = isNoteView ? '状态' : rid
       if (isNoteView && d.columns.some((c) => c.id === id)) return d
-      return { ...d, columns: [...d.columns, { id, name: '状态', type: 'select', options: ['待办', '进行中', '完成'] }] }
+      return { ...d, columns: [...d.columns, { id, name, type: 'select', options }] }
     })
   }
   const addDateCol = (): void => {
     if (readOnly) return
     const rid = dbId()
+    const name = translate('amadeus.default.dateColumn')
     m((d) => {
       const id = isNoteView ? '日期' : rid
       if (isNoteView && d.columns.some((c) => c.id === id)) return d
-      return { ...d, columns: [...d.columns, { id, name: '日期', type: 'calendarDate' }] }
+      return { ...d, columns: [...d.columns, { id, name, type: 'calendarDate' }] }
     })
   }
 
