@@ -14,7 +14,7 @@ import path from 'node:path';
 import type { CellValue, DbColumn, DbFile } from '../contracts/db/types.js';
 import { documentRecordFields } from '../contracts/intelligentUiExpr.js';
 import { readUIDocument } from '../contracts/intelligentUi.js';
-import { columnFor, matchFields, type WidgetTableLink } from '../contracts/widgetLink.js';
+import { columnFor, matchFields, parseWidgetLink, type MovedMark, type WidgetTableLink } from '../contracts/widgetLink.js';
 import type { TableChange, TableUndoResult } from '../contracts/tableChange.js';
 import type { AmadeusNotes } from '../seams/cloudBrain.js';
 import type { OnlineVaultRef } from '../core/amadeusVault.js';
@@ -26,7 +26,7 @@ import { changeWidgetData, readWidgetContent, readWidgetData, WidgetError, type 
 export type LinkedTable =
   | { status: 'ok'; src: TableSource; rel: string; db: DbFile }
   /** It is in the vault's trash. Only said with that proof. */
-  | { status: 'gone' }
+  | { status: 'gone'; /** entry of the trash that holds it */ trash: string }
   /** Not in the vault that is open, and the link names another one. */
   | { status: 'elsewhere' }
   /** Not found, not synced yet, or some files could not be read. */
@@ -46,31 +46,37 @@ export async function findLinkedTable(src: TableSource | null, link: WidgetTable
   let unsure = files.unreadable.length > 0;
   const hits: Array<{ rel: string; db: DbFile }> = [];
   for (const rel of files.paths) {
-    try { const db = await at(rel); if (db) hits.push({ rel, db }); } catch { unsure = true; }
+    try { const db = await at(rel); if (db) hits.push({ rel, db }); } catch { unsure ||= !(await surelyOther(src, rel, link.t)); }
   }
   // Two files with this id (someone copied the table) and neither where the link says: not ours to pick.
   if (hits.length === 1) return { status: 'ok', src, ...hits[0]! };
   if (hits.length) return { status: 'unread' };
-  if (src.kind === 'local' && await inTrash(src.root, link.t)) return { status: 'gone' };
+  // A copy in the trash proves nothing while a file that may be the table itself cannot be read.
   if (unsure) return { status: 'unread' };
+  const trash = src.kind === 'local' ? await inTrash(src.root, link.t) : null;
+  if (trash) return { status: 'gone', trash };
   return link.vaultName && link.vaultName !== vaultNameOf(src) ? { status: 'elsewhere' } : { status: 'unread' };
 }
-/** A trashed table keeps its content, so its id proves it. A folder in the trash is looked through too. */
-async function inTrash(root: string, tableId: string): Promise<boolean> {
-  const has = async (dir: string, depth: number): Promise<boolean> => {
-    for (const e of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
-      const abs = path.join(dir, e.name);
-      if (e.isDirectory()) { if (depth < 6 && await has(abs, depth + 1)) return true; continue; }
-      if (!e.isFile() || e.name.startsWith('.meta.json')) continue;
-      const stat = await fs.stat(abs).catch(() => null);
-      if (!stat || stat.size > 20 * 1024 * 1024) continue;
-      const text = await fs.readFile(abs, 'utf8').catch(() => '');
-      if (!text.includes(tableId)) continue;
-      try { const db = JSON.parse(text) as DbFile; if (isTable(db) && db.tableId === tableId) return true; } catch { /* not a table */ }
+/** Not a table, or a broken one: its text still tells whether the id is in it. */
+const surelyOther = async (src: TableSource, rel: string, tableId: string): Promise<boolean> =>
+  src.kind === 'local' && fs.readFile(path.join(src.root, rel), 'utf8').then((text) => text.length > 0 && !text.includes(tableId), () => false);
+/** The trash entry that holds this table. A trashed table keeps its content, so its id proves it. A folder in the trash is looked through too. */
+async function inTrash(root: string, tableId: string): Promise<string | null> {
+  const has = async (abs: string, depth: number): Promise<boolean> => {
+    const stat = await fs.lstat(abs).catch(() => null);
+    if (stat?.isDirectory()) {
+      if (depth > 6) return false;
+      for (const e of await fs.readdir(abs).catch(() => [] as string[])) if (await has(path.join(abs, e), depth + 1)) return true;
+      return false;
     }
-    return false;
+    if (!stat?.isFile() || path.basename(abs).startsWith('.meta.json') || stat.size > 20 * 1024 * 1024) return false;
+    const text = await fs.readFile(abs, 'utf8').catch(() => '');
+    if (!text.includes(tableId)) return false;
+    try { const db = JSON.parse(text) as DbFile; return isTable(db) && db.tableId === tableId; } catch { return false; }
   };
-  return has(path.join(root, '.trash'), 0);
+  const trash = path.join(root, '.trash');
+  for (const e of await fs.readdir(trash).catch(() => [] as string[])) if (await has(path.join(trash, e), 1)) return e;
+  return null;
 }
 
 /** Fields this card records or reads: what its document uses, and what its own records hold. */
@@ -109,7 +115,9 @@ export async function linkWidget(w: WidgetInfo, src: TableSource, rel: string, o
   const view = pickView(db, opts.view);
   const data = readWidgetData(w);
   for (const [f, c] of Object.entries(opts.fields ?? {})) if (!columnFor(db, c)) throw new TableInputError('There is no such column.', { field: f, asked: c, columns: db.columns.map((x) => ({ id: x.id, name: x.name, type: x.type })) });
-  const { fields, unmatched } = matchFields(db, widgetFields(w), opts.fields, data.link?.fields);
+  // Column ids mean something only inside the same table.
+  const before = data.link && data.link.t !== db.tableId ? data.link.fields.map((x) => ({ ...x, c: '' })) : data.link?.fields;
+  const { fields, unmatched } = matchFields(db, widgetFields(w), opts.fields, before);
   if (unmatched.length && opts.strict) throw new FieldsError(unmatched, db.columns);
   let t = db.tableId;
   if (!t) {
@@ -122,6 +130,7 @@ export async function linkWidget(w: WidgetInfo, src: TableSource, rel: string, o
     v: 1, t, db: rel, name: String(db.name || path.posix.basename(rel).replace(/\.db$/i, '')), vaultName: vaultNameOf(src),
     ...(src.kind === 'online' ? { vault: src.ref.vaultId } : {}), ...view, fields, at: new Date().toISOString(),
   };
+  if (!parseWidgetLink(link)) throw new TableInputError('This table cannot be linked: its id, its path or a field name is too long.');
   // Same table again (another view, another column): what the user decided about the old records stays decided.
   await changeWidgetData(w, (cur) => ({ link: cur.link?.t === t ? { ...link, ...(cur.link.keep ? { keep: true as const } : {}), ...(cur.link.move ? { move: cur.link.move } : {}) } : link }));
   return { link, own: readWidgetData(w).rows.length, unmatched };
@@ -138,7 +147,7 @@ export async function unlinkWidget(w: WidgetInfo): Promise<boolean> {
   });
   return was;
 }
-export const keepRecords = (w: WidgetInfo): Promise<void> => changeWidgetData(w, ({ link }) => (link && !link.keep ? { link: { ...link, keep: true } } : false));
+export const keepRecords = (w: WidgetInfo, expect: LinkExpect = {}): Promise<void> => changeWidgetData(w, ({ link }) => (link && !link.keep && (!expect.t || expect.t === link.t) ? { link: { ...link, keep: true } } : false));
 
 // ── Moving the card's own records ──────────────────────────────────────────
 
@@ -169,21 +178,15 @@ function choose(db: DbFile, link: WidgetTableLink, rows: WidgetRecord[], choice:
     return { f, c: db.columns.find((x) => x.id === c) ?? null };
   });
 }
-interface Copied { ops: TableOps; ids: string[]; sent: WidgetRecord[]; /** Already in the table with other values: the original is kept for good. */ differs: Set<string>; unfit: Array<{ r: WidgetRecord; field: string; column: string }> }
+interface Copied { ops: TableOps; ids: string[]; sent: WidgetRecord[]; unfit: Array<{ r: WidgetRecord; field: string; column: string }> }
 /** Add the records to `db` in place, one by one: a record that does not fit is left out whole. */
 function copyRecords(db: DbFile, rows: WidgetRecord[], map: ReturnType<typeof choose>, links: Awaited<ReturnType<typeof readLinked>>, rel: string, id: (r: WidgetRecord) => string): Copied {
-  const out: Copied = { ops: emptyOps(), ids: [], sent: [], differs: new Set(), unfit: [] };
-  const seen = new Map(db.rows.map((r) => [r.id, r]));
-  const same = (a: unknown, b: unknown): boolean => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+  const out: Copied = { ops: emptyOps(), ids: [], sent: [], unfit: [] };
+  const seen = new Set(db.rows.map((r) => r.id));
   for (const r of rows) {
     const cells = Object.fromEntries(map.filter((m) => m.c && !blank(r.cells[m.f])).map((m) => [m.c!.id, r.cells[m.f]]));
     if (!Object.keys(cells).length) continue; // nothing to move: it stays in the card
-    const there = seen.get(id(r));
-    if (there) {
-      out.ids.push(id(r)); out.sent.push(r);
-      if (Object.entries(cells).some(([c, v]) => !same(there.cells[c], v))) out.differs.add(r.id);
-      continue;
-    }
+    if (seen.has(id(r))) { out.ids.push(id(r)); out.sent.push(r); continue; } // from an earlier try: never written over
     const options = db.columns.map((c) => c.options);
     try {
       const { ops } = applyTableAction(db, { action: 'add', rows: [cells], ids: [id(r)], newOptions: true }, links, rel);
@@ -200,21 +203,25 @@ function copyRecords(db: DbFile, rows: WidgetRecord[], map: ReturnType<typeof ch
   return out;
 }
 
-function needLink(w: WidgetInfo): { link: WidgetTableLink; rows: WidgetRecord[] } {
+/** `expect` = the table (and the move) the user was looking at when they clicked. */
+export interface LinkExpect { t?: string; at?: string }
+export class LinkChangedError extends Error { constructor() { super('The table this widget records into changed meanwhile, so nothing was done.'); } }
+function needLink(w: WidgetInfo, expect: LinkExpect = {}): { link: WidgetTableLink; rows: WidgetRecord[] } {
   const { link, rows } = readWidgetData(w);
   if (!link) throw new WidgetError('this widget is not linked to a table');
+  if ((expect.t !== undefined && expect.t !== link.t) || (expect.at !== undefined && expect.at !== link.move?.at)) throw new LinkChangedError();
   return { link, rows };
 }
-export class LinkedTableError extends Error { constructor(readonly status: Exclude<LinkedTable['status'], 'ok'>) { super(`The table cannot be used right now (${status}).`); } }
+export class LinkedTableError extends Error { constructor(readonly status: Exclude<LinkedTable['status'], 'ok'>, readonly trash?: string) { super(`The table cannot be used right now (${status}).`); } }
 async function needTable(src: TableSource | null, link: WidgetTableLink): Promise<Extract<LinkedTable, { status: 'ok' }>> {
   const t = await findLinkedTable(src, link);
-  if (t.status !== 'ok') throw new LinkedTableError(t.status);
+  if (t.status !== 'ok') throw new LinkedTableError(t.status, t.status === 'gone' ? t.trash : undefined);
   return t;
 }
 
 /** What moving would do, without writing anything. */
-export async function planMove(w: WidgetInfo, source: TableSource | null, choice: FieldChoice = {}): Promise<MovePlan> {
-  const { link, rows } = needLink(w);
+export async function planMove(w: WidgetInfo, source: TableSource | null, choice: FieldChoice = {}, expect?: LinkExpect): Promise<MovePlan> {
+  const { link, rows } = needLink(w, expect);
   const { src, rel, db } = await needTable(source, link);
   const map = choose(db, link, rows, choice);
   const used = new Set(map.map((m) => m.c?.id));
@@ -230,10 +237,10 @@ export async function planMove(w: WidgetInfo, source: TableSource | null, choice
 
 export interface MoveResult { moved: number; /** Records still in the card. */ left: number; changes: TableChange[] }
 
-export function moveRecords(w: WidgetInfo, source: TableSource | null, choice: FieldChoice = {}): Promise<MoveResult> {
+export function moveRecords(w: WidgetInfo, source: TableSource | null, choice: FieldChoice = {}, expect?: LinkExpect): Promise<MoveResult> {
   const id = w.manifest.id, session = moveJournalKey(id);
   return oneAtATime(`move:${id}`, async () => {
-    const { link, rows } = needLink(w);
+    const { link, rows } = needLink(w, expect);
     const { src, rel, db: first } = await needTable(source, link);
     const map = choose(first, link, rows, choice);
     const twice = map.filter((m) => m.c && map.some((x) => x !== m && x.c?.id === m.c!.id)).map((m) => m.c!.name);
@@ -263,9 +270,9 @@ export function moveRecords(w: WidgetInfo, source: TableSource | null, choice: F
     }
     const done = copied!;
     // The table as it is now, not as we think we wrote it.
-    const now = new Set((await readTable(src, rel)).db.rows.map((r) => r.id));
+    const there = (await readTable(src, rel)).db;
+    const now = new Set(there.tableId === link.t ? there.rows.map((r) => r.id) : []);
     if (!done.ids.every((x) => now.has(x))) throw new Error('The table does not have all of the rows yet, so the records also stay in the card. Moving again adds only what is missing.');
-    const dropped = new Set(map.filter((m) => !m.c).map((m) => m.f));
     const sent = new Map(done.sent.map((r) => [r.id, JSON.stringify(r.cells)]));
     // An earlier try may have been cut off after its rows were in the table: undo has to cover those too.
     const mine = new Set(done.ids);
@@ -278,11 +285,12 @@ export function moveRecords(w: WidgetInfo, source: TableSource | null, choice: F
       moved = 0;
       for (const r of cur.rows) {
         if (r.moved || sent.get(r.id) !== JSON.stringify(r.cells)) continue; // changed since it was copied
-        const partial = done.differs.has(r.id) || Object.keys(r.cells).some((f) => dropped.has(f) && !empty(r.cells[f]));
-        r.moved = { t: link.t, at, ...(partial ? { partial: true as const } : {}) };
+        r.moved = { t: link.t, at };
         moved++;
       }
-      const fields = [...cur.link.fields, ...map.filter((m) => m.c && !cur.link!.fields.some((x) => x.f === m.f)).map((m) => ({ f: m.f, c: m.c!.id, n: m.c!.name }))];
+      // Where the user sent a field is where the card reads it from now on.
+      const went = map.filter((m) => m.c).map((m) => ({ f: m.f, c: m.c!.id, n: m.c!.name }));
+      const fields = [...cur.link.fields.filter((x) => !went.some((y) => y.f === x.f)), ...went];
       return { link: { ...cur.link, fields, keep: true, ...(ids.length ? { move: { ids, at } } : {}) } };
     });
     return { moved, left: readWidgetData(w).rows.length, changes: journals.map((j) => j.change!) };
@@ -299,19 +307,30 @@ export async function lastMove(w: WidgetInfo): Promise<{ changes: TableChange[];
   const changes = (await allJournals(session)).filter((j) => ids.includes(j.id) && j.change).sort((a, b) => a.at - b.at).map((j) => j.change!);
   return changes.length ? { changes, ...(status.undone ? { undone: status.undone } : {}) } : null;
 }
-export function undoMove(w: WidgetInfo, library?: (ref: OnlineVaultRef) => Promise<AmadeusNotes | null | undefined>): Promise<UndoReply> {
+export function undoMove(w: WidgetInfo, library?: (ref: OnlineVaultRef) => Promise<AmadeusNotes | null | undefined>, expect?: LinkExpect): Promise<UndoReply> {
   return oneAtATime(`move:${w.manifest.id}`, async () => {
-    const { link } = needLink(w);
+    const { link } = needLink(w, expect);
     const session = moveJournalKey(w.manifest.id);
-    const ids = link.move?.ids ?? [];
+    const ids = [...new Set(link.move?.ids ?? [])];
     if (!ids.length || !(await changesStatus(session, ids)).known) return { ok: false, reason: 'not_found' };
-    const rows = new Set((await allJournals(session)).filter((j) => ids.includes(j.id)).flatMap((j) => j.ops.added.map((x) => x.id)));
+    const journals = (await allJournals(session)).filter((j) => ids.includes(j.id));
+    if (journals.length !== ids.length) return { ok: false, reason: 'not_found' }; // one could not be read just now
+    const rows = new Set(journals.flatMap((j) => j.ops.added.map((x) => x.id)));
+    const cleared = new Map<string, MovedMark>(), kept = new Set<string>();
     // Marks first. Stopped right here, a record is in both places and moving again recognises it; the other way round the
-    // table would lose the rows while the originals still count as moved, and be purged.
+    // table would lose the rows while the originals still count as moved.
     await changeWidgetData(w, ({ link: cur, rows: records }) => {
-      for (const r of records) if (r.moved && rows.has(rowIdFor(w.manifest.id, r.id, r.moved.t))) delete r.moved;
+      cleared.clear(); kept.clear();
+      for (const r of records) {
+        const row = rowIdFor(w.manifest.id, r.id, link.t);
+        kept.add(row);
+        if (r.moved && rows.has(row)) { cleared.set(r.id, r.moved); delete r.moved; }
+      }
       return { link: cur && { ...cur, keep: true } };
     });
-    return undoChanges(session, ids, library);
+    // A row whose record the user has deleted from the card is the only copy: it stays in the table.
+    const done = await undoChanges(session, ids, library, (row) => kept.has(row));
+    if (!done.ok) await changeWidgetData(w, ({ link: cur, rows: records }) => { for (const r of records) { const m = cleared.get(r.id); if (m && !r.moved) r.moved = m; } return { link: cur }; });
+    return done;
   });
 }

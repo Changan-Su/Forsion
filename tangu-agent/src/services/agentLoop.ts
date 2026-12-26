@@ -109,7 +109,7 @@ import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automatio
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { parsePluginMode } from '../core/modeTable.js';
 import { MODE_EXTERNAL_ENGINE_DETAIL, MODE_UNAVAILABLE_DETAIL, modeUpdatedDetail, UNREADABLE, pluginModesEnabled, releaseModeRun, trackModeRun, isForegroundTurn, modeEntryDenied, modeToolFace, pluginModeContractSection, pluginModeRunnable, pluginModeSpec, storedConfigForAdmission } from './pluginModes.js';
-import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
+import { placeOf, WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
 import { HTML_CARD_TOOL, LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
@@ -4457,6 +4457,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const decision = await gateToolCall(runId, effCall, {
         sessionId, execMode, approvalMode, modeSessionId, cwd: toolScope.cwd, extraRoots: toolScope.extraRoots, profile,
         browserSessionId: toolCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
+        widgetPlace: placeOf(toolCtx),
         approvalTurnIsCurrent: () => approvalTurn !== undefined && approvalTurn === activeUserTurn(),
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。

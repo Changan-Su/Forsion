@@ -317,6 +317,8 @@ const sum = (list: TableUndoResult[]): TableUndoResult => list.reduce((a, b) => 
 /** Take back the changes one card stands for (one reply, one table). `library` opens the online library again. */
 export function undoChanges(
   sessionId: string, ids: string[], library?: (ref: OnlineVaultRef) => Promise<AmadeusNotes | null | undefined>,
+  /** Which added rows may be taken out again. */
+  mayRemove?: (rowId: string) => boolean,
 ): Promise<UndoReply> {
   return oneAtATime(`undo:${sessionId}`, async () => {
     // Later calls first; two calls in the same millisecond keep the order the message has them in.
@@ -336,6 +338,7 @@ export function undoChanges(
       if (!notes) return { ok: false, reason: 'unavailable' };
       src = { kind: 'online', ref: first.source.ref, notes };
     }
+    const opsOf = (j: TableJournal): TableJournal['ops'] => (mayRemove ? { ...j.ops, added: j.ops.added.filter((r) => mayRemove(r.id)) } : j.ops);
     let result: TableUndoResult = { restored: 0, removed: 0, reinserted: 0, kept: 0 };
     let replaced = false;
     let columns: DbFile['columns'] = [];
@@ -344,11 +347,11 @@ export function undoChanges(
         replaced = !!first.tableId && db.tableId !== first.tableId;
         if (replaced) return false;
         columns = db.columns;
-        const { changed, ...counts } = undoTableOps(db, open.map((j) => j.ops));
+        const { changed, ...counts } = undoTableOps(db, open.map(opsOf));
         result = counts;
         return changed;
         // A save whose answer was lost went through if nothing is left to take back.
-      }, undefined, undefined, (db) => !undoTableOps(db, open.map((j) => j.ops)).changed);
+      }, undefined, undefined, (db) => !undoTableOps(db, open.map(opsOf)).changed);
     } catch (e) {
       if (e instanceof TableGoneError) return { ok: false, reason: 'table_gone' };
       throw e;

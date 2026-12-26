@@ -14,7 +14,8 @@ import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { scheduleAgentFilesSync } from '../services/agentFileSync.js';
 import { libraryOpener, TableGoneError, tableSource, tablePath, type TableSource } from '../services/tableStore.js';
 import { TableInputError } from '../services/tableQuery.js';
-import { keepRecords, lastMove, LinkedTableError, linkWidget, moveRecords, planMove, undoMove, unlinkWidget, type FieldChoice } from '../services/widgetTables.js';
+import { keepRecords, lastMove, LinkChangedError, LinkedTableError, linkWidget, moveRecords, planMove, undoMove, unlinkWidget, type FieldChoice, type LinkExpect } from '../services/widgetTables.js';
+import { isDefaultCalendarCopy } from '../tools/builtin/tables.js';
 import { pinAmadeusVault, verifyAmadeusNotes } from '../core/amadeusVault.js';
 import { listAllWidgets, locateWidgetAnywhere, readRecords, readWidgetContent, readWidgetData, restoreWidgetAnywhere, WidgetError, type AnyWidgetInfo } from '../services/widgetStore.js';
 
@@ -98,7 +99,7 @@ async function openVault(expect: unknown): Promise<TableSource | null> {
   const brain = deps().brain.amadeus;
   const src = tableSource(await verifyAmadeusNotes(pinAmadeusVault('widget-table', brain), brain));
   const e = expect as { root?: unknown; vault?: unknown } | undefined;
-  if (src && e && (src.kind === 'local' ? typeof e.root === 'string' && e.root !== src.root : typeof e.vault === 'string' && e.vault !== src.ref.vaultId)) return null;
+  if (src && e && (src.kind === 'local' ? e.vault !== undefined || (e.root !== undefined && e.root !== src.root) : e.root !== undefined || (e.vault !== undefined && e.vault !== src.ref.vaultId))) return null;
   return src;
 }
 const choiceOf = (v: unknown): FieldChoice =>
@@ -113,21 +114,25 @@ router.post('/agent/widgets/:id/table', authMiddleware, async (req: AuthRequest,
   try { w = locateWidgetAnywhere(String(req.params.id), { projectDir }); } catch (e) { return notLocated(res, e); }
   const b = req.body ?? {};
   const changed = (): void => { if (w.scope === 'agent' && w.agentSlug) scheduleAgentFilesSync(req.user!.userId, w.agentSlug); };
+  // Which table, and which move, was on the card the user clicked: the link may have changed in another window since.
+  const seen: LinkExpect = { ...(typeof b.t === 'string' ? { t: b.t } : {}), ...(typeof b.at === 'string' ? { at: b.at } : {}) };
   try {
     if (b.op === 'unlink') { await unlinkWidget(w); changed(); return res.json({ ok: true }); }
-    if (b.op === 'keep') { await keepRecords(w); changed(); return res.json({ ok: true }); }
-    if (b.op === 'undo') { const r = await undoMove(w, libraryOpener(deps().brain.amadeus)); changed(); return res.json(r); }
+    if (b.op === 'keep') { await keepRecords(w, seen); changed(); return res.json({ ok: true }); }
+    if (b.op === 'undo') { const r = await undoMove(w, libraryOpener(deps().brain.amadeus), seen); changed(); return res.json(r); }
     const src = await openVault(b.expect);
-    if (b.op === 'plan') return res.json({ ok: true, plan: await planMove(w, src, choiceOf(b.fields)) });
-    if (b.op === 'move') { const r = await moveRecords(w, src, choiceOf(b.fields)); changed(); return res.json({ ok: true, ...r }); }
+    if (b.op === 'plan') return res.json({ ok: true, plan: await planMove(w, src, choiceOf(b.fields), seen) });
+    if (b.op === 'move') { const r = await moveRecords(w, src, choiceOf(b.fields), seen); changed(); return res.json({ ok: true, ...r }); }
     if (b.op !== 'link') return res.status(400).json({ error: 'WIDGET_BAD_OP', detail: 'op must be link/unlink/plan/move/keep/undo.' });
     if (!src) return res.status(409).json({ error: 'TABLE_UNREAD', detail: 'The library that is open changed. Try again.' });
     const fields = Object.fromEntries(Object.entries(choiceOf(b.fields)).filter(([, c]) => c !== null)) as Record<string, string>;
+    if (await isDefaultCalendarCopy(src, tablePath(b.table))) throw new TableInputError('The default calendar cannot be linked.');
     const r = await linkWidget(w, src, tablePath(b.table), { ...(typeof b.view === 'string' ? { view: b.view } : {}), fields });
     changed();
     return res.json({ ok: true, link: r.link, own: r.own, unmatched: r.unmatched });
   } catch (e) {
-    if (e instanceof LinkedTableError) return res.status(409).json({ error: `TABLE_${e.status.toUpperCase()}`, detail: e.message });
+    if (e instanceof LinkedTableError) return res.status(409).json({ error: `TABLE_${e.status.toUpperCase()}`, detail: e.message, ...(e.trash ? { trash: e.trash } : {}) });
+    if (e instanceof LinkChangedError) return res.status(409).json({ error: 'TABLE_CHANGED', detail: e.message });
     if (e instanceof TableGoneError) return res.status(409).json({ error: 'TABLE_UNREAD', detail: e.message });
     if (e instanceof TableInputError || e instanceof WidgetError) return res.status(422).json({ error: 'TABLE_REFUSED', detail: e.message });
     return failed(res, e);

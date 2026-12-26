@@ -1,6 +1,7 @@
 import { standInOf, type StandInDomain } from './accessDomain.js';
 import { isTableWrite, tableApprovalText, tableCallBrief, tableGate } from '../tools/builtin/tables.js';
 import { widgetTableGate } from '../tools/builtin/widgetTable.js';
+import type { WidgetPlace } from './widgetStore.js';
 import { TABLE_FREE_ROWS, type TableApproval } from '../contracts/tableChange.js';
 import { waitingOnUser } from './runAdmission.js';
 
@@ -1127,6 +1128,8 @@ export interface GateCtx {
   sessionId: string; execMode?: string; approvalMode?: ApprovalMode; cwd?: string; extraRoots?: string[]; profile?: AppProfile;
   /** 会话所属项目的目录(git_* 的审批说明按它读,和执行同一个目录)。 */
   projectPath?: string;
+  /** Where this run looks for widgets (tools/builtin/manageWidget placeOf), so that the question is about the widget the call will use. */
+  widgetPlace?: WidgetPlace;
   /** 审批档跟这个会话**此刻**存的设置走(run 中途在输入区切档当场生效;团队成员 = 团队会话);没存才用 approvalMode 快照。
    *  只给「档位本就来自会话设置」的 run(见 agentLoop.approvalModeSessionId),通道 / Muse / 自动化各自定档,不给。 */
   modeSessionId?: string;

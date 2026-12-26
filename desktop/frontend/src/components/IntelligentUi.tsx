@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronDown, CircleAlert, Copy, ExternalLink, ListPlus, Maximize2, Minimize2, Minus, PencilLine, Plus, RotateCcw, Zap } from 'lucide-react'
 import { safeUIUrl, snapUIValue, UI_VERSION, type UIAction, type UIBlock, type UIDocument, type UIInput, type UIInputValue, type UIResource, type UISetStep } from '../../../../tangu-agent/src/contracts/intelligentUi'
-import { applyUISteps, documentEnv, sameValue, truthy, UI_SLOT, uiTableRows, uiText, type DocumentEnv, type UIRecordRow, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
+import { applyUISteps, documentEnv, EXPR_LIMITS, sameValue, TABLE_RECORDS_MAX, truthy, UI_SLOT, uiTableRows, uiText, type DocumentEnv, type UIRecordRow, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { uiActionIdentity, useIntelligentDocument } from './intelligentUiStream'
 import { registerMessages, useI18n } from '../i18n'
@@ -24,6 +24,8 @@ import { reducedMotion } from '@lcl/engine'
 
 registerMessages({
   'iui.loading': { zh: '正在组织内容…', en: 'Composing…' },
+  'iui.moreRows': { zh: '还有 {n} 行', en: '{n} more rows' },
+  'iui.moreRow1': { zh: '还有 1 行', en: '1 more row' },
   'iui.incomplete': { zh: '内容尚未完整，已保留可用部分。', en: 'This answer is incomplete. Available content is preserved.' },
   'iui.invalid': { zh: '这部分界面未能生成，请查看工具结果或重新提问。', en: 'This view could not be generated. Check the tool result or try again.' },
   'iui.copy': { zh: '复制清单', en: 'Copy list' },
@@ -78,8 +80,11 @@ export { intelligentDocumentOf } from './intelligentUiStream'
  *  stateKey = 界面状态的存放键:小组件按 id 存一份,对话 / 卡片区 / 仪表盘 / 主页共用。
  *  onCompose = 把文字放进这段对话的输入框(compose 动作);actionScope = 卡所在的会话 id,领域命令(todo.add)靠它算出
  *  每条待办固定的行 id —— 没有就不能存(卡片区 / 仪表盘里的那份没有所在的对话)。 */
+/** A card whose records are the rows of one of the user's tables (components/WidgetTable): `state` = whether the rows are there to draw
+ *  (`wait` = still reading, `hide` = the table cannot be read, the head says why). */
+export interface CardTable { state: 'ok' | 'wait' | 'hide'; /** The view sorts, so a long list keeps its first rows. */ sorted?: boolean }
 /** sessionId + messageId = where the card sits in a chat: a card a follow-up carried, or one continuing such a card, says so (#1097). */
-export function IntelligentUi({ event, messageEvents, live, stateScope, onAsk, onCompose, actionScope, head, records, stateKey, sessionId, messageId }: { event: ToolEvent; messageEvents?: readonly ToolEvent[]; live: boolean; stateScope?: string; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionScope?: string; head?: React.ReactNode; records?: readonly UIRecordRow[]; stateKey?: string; sessionId?: string; messageId?: string }): React.JSX.Element {
+export function IntelligentUi({ event, messageEvents, live, stateScope, onAsk, onCompose, actionScope, head, foot, table, records, stateKey, sessionId, messageId }: { event: ToolEvent; messageEvents?: readonly ToolEvent[]; live: boolean; stateScope?: string; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionScope?: string; head?: React.ReactNode; foot?: React.ReactNode; table?: CardTable; records?: readonly UIRecordRow[]; stateKey?: string; sessionId?: string; messageId?: string }): React.JSX.Element {
   const { t } = useI18n()
   const current = useIntelligentDocument(event, live, sessionId, messageId)
   const doc = current.doc
@@ -112,7 +117,7 @@ export function IntelligentUi({ event, messageEvents, live, stateScope, onAsk, o
     if (!ev.sources?.length || (event.parallelGroup && ev.parallelGroup === event.parallelGroup)) return false
     return event.startedAt == null || ev.startedAt == null || ev.elapsedMs == null || ev.startedAt + ev.elapsedMs <= event.startedAt
   }) : []
-  return <NativeDocument sourceEvents={sources} key={uiStateKey(sessionId ?? '', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} todoCall={actionScope ? { sessionId: actionScope, callId: event.id } : undefined} head={head} records={records} carry={carry} sessionId={sessionId} arrival={arrival} />
+  return <NativeDocument sourceEvents={sources} key={uiStateKey(sessionId ?? '', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} todoCall={actionScope ? { sessionId: actionScope, callId: event.id } : undefined} head={head} foot={foot} table={table} records={records} carry={carry} sessionId={sessionId} arrival={arrival} />
 }
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hChildren?: MdNode[] } }
@@ -242,19 +247,23 @@ function cardStateLines(now: UICardState, t: (key: string, vars?: Record<string,
 const contentKey = (text: string): string => { let h = 5381; for (let i = 0; i < text.length; i++) h = (h * 33 + text.charCodeAt(i)) | 0; return (h >>> 0).toString(36) }
 /** Columns whose cells read as numbers are right-aligned. */
 const numericColumns = (rows: string[][], count: number): boolean[] => Array.from({ length: count }, (_, i) => rows.some(r => /^[-+−]?\d/.test(r[i])) && rows.every(r => /^[-+−]?\d/.test(r[i]) || r[i] === '' || r[i] === '—'))
-function Table({ block, env }: { block: Extract<UIBlock, { kind: 'table' }>; env: DocumentEnv }): React.JSX.Element {
+function Table({ block, env, table }: { block: Extract<UIBlock, { kind: 'table' }>; env: DocumentEnv; table?: CardTable }): React.JSX.Element {
+  const { t } = useI18n()
   let rows: string[][] | undefined
   if (typeof block.rows !== 'string') rows = block.rows.map(row => row.map(cell => cell.includes('{{') ? env.text(cell) : cell))
   else {
     const c = env.cell(block.rows)
-    try { if (c.ok) rows = uiTableRows(c.value, block.columns.length) } catch { /* shown as a dash */ }
+    try { if (c.ok) rows = uiTableRows(c.value, block.columns.length, table ? TABLE_RECORDS_MAX : undefined) } catch { /* shown as a dash */ }
   }
   if (!rows) return <div className="iui-status">—</div>
+  // A real table can hold more rows than a card lists: the newest (or, in a sorted view, the first) are drawn, the rest counted.
+  const left = Math.max(0, rows.length - EXPR_LIMITS.rows)
+  if (left) rows = table?.sorted ? rows.slice(0, EXPR_LIMITS.rows) : rows.slice(-EXPR_LIMITS.rows)
   const numeric = numericColumns(rows, block.columns.length)
   return <div className="iui-table-wrap"><table className="iui-table">
     <thead><tr>{block.columns.map((col, i) => <th key={i} data-num={numeric[i] || undefined}>{col}</th>)}</tr></thead>
     <tbody>{rows.map((row, j) => <tr key={j}>{row.map((cell, i) => <td key={i} data-num={numeric[i] || undefined}>{cell}</td>)}</tr>)}</tbody>
-  </table></div>
+  </table>{left > 0 && <div className="iui-status">{t(left === 1 ? 'iui.moreRow1' : 'iui.moreRows', { n: left })}</div>}</div>
 }
 
 type TodoPhase =
@@ -335,7 +344,7 @@ function TodoCommand({ action, identity, source, ready, items, allIds }: { actio
   </>
 }
 
-export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, todoCall, head, records, carry, sessionId, contentRevision, arrival }: { doc: UIDocument; sourceEvents?: readonly ToolEvent[]; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; todoCall?: Pick<UITodoSource, 'sessionId' | 'callId'>; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string; arrival?: string }): React.JSX.Element {
+export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKey, handOffFrom, onAsk, onCompose, actionIdentity, todoCall, head, foot, table, records, carry, sessionId, contentRevision, arrival }: { doc: UIDocument; sourceEvents?: readonly ToolEvent[]; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; contentRevision?: string | number; onAsk?: (text: string) => void; onCompose?: (text: string) => void; actionIdentity?: string; todoCall?: Pick<UITodoSource, 'sessionId' | 'callId'>; head?: React.ReactNode; foot?: React.ReactNode; table?: CardTable; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string; arrival?: string }): React.JSX.Element {
   const { t, locale } = useI18n()
   // Hydrate before the first paint. Model defaults are never written over the user's state.
   // A card first seen under its widget key picks up what was changed under its chat key while it streamed (the chat may
@@ -383,7 +392,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
   const values = inputValues(doc, state)
   const vars = stateVars(doc, state)
   // v2: every derived value and expression of this render, computed lazily against one step budget.
-  const env = documentEnv(doc, values, vars, locale === 'en' ? 'en' : 'zh', records)
+  const env = documentEnv(doc, values, vars, locale === 'en' ? 'en' : 'zh', records, !!table)
   const shows = (when: UIBlock['when']): boolean => visible(when, values, env)
   const resources = new Map(doc.resources.map(r => [r.id, r]))
   // Sources a visible sources block already lists; a hidden block must not strip a picture of its attribution.
@@ -443,12 +452,12 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
   const moves = (nextValues: Record<string, UIInputValue>, nextVars: Map<string, UIValue>): boolean => {
     if (live) return false
     if (doc.version === 2) return true
-    const next = documentEnv(doc, nextValues, nextVars, env.locale, records)
+    const next = documentEnv(doc, nextValues, nextVars, env.locale, records, !!table)
     return doc.blocks.some(b => visible(b.when, values, env) !== visible(b.when, nextValues, next) || (b.kind === 'checklist' && b.items.some(i => visible(i.when, values, env) !== visible(i.when, nextValues, next))))
   }
   const runSteps = (steps: UISetStep[]): void => {
     let next: Map<string, UIValue>
-    try { next = applyUISteps(doc, steps, values, vars, env.locale, records) } catch { setNotice(t('iui.setFailed')); return }
+    try { next = applyUISteps(doc, steps, values, vars, env.locale, records, !!table) } catch { setNotice(t('iui.setFailed')); return }
     const apply = (): void => update(s => ({ ...s, vars: Object.fromEntries(next) }))
     if (moves(values, next)) reflow(root.current, apply); else apply()
   }
@@ -465,7 +474,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
     switch (block.kind) {
       case 'text': { const md = doc.version === 2 ? env.slots(block.markdown) : undefined; return <div className="iui-prose"><RichText text={md?.markdown ?? block.markdown} values={md?.values} /></div> }
       case 'stats': return <dl className="iui-stats">{block.items.map((item, i) => <div key={i}><dt>{item.label}</dt><dd aria-live="polite">{env.text(item.value)}</dd></div>)}</dl>
-      case 'table': return <Table block={block} env={env} />
+      case 'table': return <Table block={block} env={env} table={table} />
       case 'chart': return <NativeChart block={block} env={env} resources={resources} events={sourceEvents} />
       case 'form': return <ShortForm block={block} ready={complete && !live} readOnly={readOnlyChecks} values={state.values} onConfirm={confirmForm} />
       case 'timeline': return <NativeTimeline block={block} />
@@ -587,7 +596,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
           // Inputs as set, what is ticked, and state the card's buttons changed, in full (#1086 03a); derived values stay out
           // (the model computes its own). The card counts as seen, so the next typed message does not send it again.
           // Noted first: the send reads pending cards before it returns. It skips this card and marks it seen once the run starts.
-          const now = uiCardState(doc, state, locale === 'en' ? 'en' : 'zh', records)
+          const now = uiCardState(doc, state, locale === 'en' ? 'en' : 'zh', records, !!table)
           if (stateKey) noteUICardInMessage(stateKey, uiCardSignature(now))
           onAsk?.(`${action.prompt}\n\n${t('iui.current')} (${doc.title}):\n${cardStateLines(now, t).join('\n')}`)
           // Done with the card: the transcript may follow the answer again (focus inside a card pauses following).
@@ -599,7 +608,7 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
     <h3 className="iui-title">{doc.title}</h3>
     {head}
     {(carry?.version || (plan && carry?.from)) && <CarryFromLine from={carry?.from} revision={carry?.version?.revision} sessionId={sessionId} />}
-    {doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).flatMap(block => [
+    {table?.state === 'wait' ? <Skeleton /> : table?.state === 'hide' ? null : doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).flatMap(block => [
       // The plan's own row sits where its first list starts.
       ...(plan && block.id === plan.ids[0] ? [<div key="iui-plan" className="iui-block iui-block-plan" data-flip="b:iui-plan">
         <PlanRow plan={plan} lists={plan.ids.length} arriving={live && !complete} onCopy={() => void copy(planText(lists, plan))}
@@ -612,8 +621,9 @@ export function NativeDocument({ doc, sourceEvents = [], complete, live, stateKe
         {block.title && !OWN_TITLE.has(block.kind) && <h4>{block.title}</h4>}{draw(block)}
       </div>,
     ])}
-    {plan && streamed && complete && <PlanReady plan={plan} lists={plan.ids.length} />}
+    {plan && streamed && complete && table?.state !== 'hide' && <PlanReady plan={plan} lists={plan.ids.length} />}
     {!complete && (live ? <Skeleton /> : <div className="iui-status" role="status">{t('iui.incomplete')}</div>)}
+    {foot}
     {notice && <div className="iui-notice" role="status"><Check size={14} />{notice}</div>}
   </>
   return <section ref={root} className={readOnlyChecks ? 'intelligent-ui iui10-previous' : 'intelligent-ui'} aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="" data-iui-key={carry?.version ? stateKey : undefined}>

@@ -384,6 +384,9 @@ export function evaluate(root: Node, env: ExprEnv): UIValue {
   const longest = Math.max(EXPR_LIMITS.list, Math.min(env.table ?? 0, TABLE_RECORDS_MAX))
   const charge = (n: number): void => { if ((env.budget.steps += n) > steps) throw new Error('too much computation') }
   const weighs = (x: UIValue): number => x !== null && typeof x === 'object' ? uiWeight(x) : 0
+  const missing = (x: UIValue): boolean => env.table !== undefined && x === MISSING_FIELD
+  /** A condition on a column that is gone is neither true nor false. */
+  const holds = (x: UIValue): boolean => { if (missing(x)) throw new Error('a column this reads is no longer in the table'); return truthy(x) }
   const ev: Ev = (n, locals) => {
     charge(1)
     switch (n.t) {
@@ -391,8 +394,8 @@ export function evaluate(root: Node, env: ExprEnv): UIValue {
       case 'name': return locals?.has(n.id) ? locals.get(n.id)! : env.name(n.id)
       case 'list': return sized(n.items.map(x => ev(x, locals)))
       case 'obj': return sized(Object.fromEntries(n.entries.map(([k, x]) => [k, ev(x, locals)])))
-      case 'un': { const a = ev(n.a, locals); return n.op === '-' ? -num(a) : !truthy(a) }
-      case 'cond': return truthy(ev(n.c, locals)) ? ev(n.a, locals) : ev(n.b, locals)
+      case 'un': { const a = ev(n.a, locals); return n.op === '-' ? -num(a) : !holds(a) }
+      case 'cond': { const c = ev(n.c, locals); return missing(c) ? c : truthy(c) ? ev(n.a, locals) : ev(n.b, locals) }
       case 'get': {
         const a = ev(n.a, locals), key = ev(n.key, locals)
         if (Array.isArray(a)) {
@@ -403,8 +406,8 @@ export function evaluate(root: Node, env: ExprEnv): UIValue {
         throw new Error(`no field ${uiText(key)} on ${kind(a)}`)
       }
       case 'bin': {
-        if (n.op === 'and') return truthy(ev(n.a, locals)) && truthy(ev(n.b, locals))
-        if (n.op === 'or') return truthy(ev(n.a, locals)) || truthy(ev(n.b, locals))
+        if (n.op === 'and') return holds(ev(n.a, locals)) && holds(ev(n.b, locals))
+        if (n.op === 'or') return holds(ev(n.a, locals)) || holds(ev(n.b, locals))
         const a = ev(n.a, locals), b = ev(n.b, locals)
         if (env.table !== undefined) {
           const math = '-*/%'.includes(n.op) || (n.op === '+' && typeof a !== 'string' && typeof b !== 'string' && !Array.isArray(a) && !Array.isArray(b))
@@ -443,8 +446,9 @@ export function evaluate(root: Node, env: ExprEnv): UIValue {
             if (out.length > longest) throw new Error(`list longer than ${longest} items`)
             return out
           }
-          if (n.fn === 'filter') return items.filter(x => truthy(per(x)))
+          if (n.fn === 'filter') return items.filter(x => holds(per(x)))
           const keys = items.map(per)
+          if (keys.some(missing)) throw new Error('a column this reads is no longer in the table')
           if (!keys.every(k => typeof k === 'number') && !keys.every(k => typeof k === 'string')) throw new Error('sortBy keys must be all numbers or all text')
           return items.map((x, i) => [x, keys[i]] as const).sort((a, b) => a[1]! < b[1]! ? -1 : a[1]! > b[1]! ? 1 : 0).map(([x]) => x)
         }
@@ -553,7 +557,7 @@ export function documentEnv(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'
 /** A table block's rows: a list of rows, each a list with one cell per column (a bare value fills a one-column row). */
 export function uiTableRows(value: UIValue, columns: number, most: number = EXPR_LIMITS.rows): string[][] {
   const rows = list(value)
-  if (rows.length > most) throw new Error(`more than ${EXPR_LIMITS.rows} rows`)
+  if (rows.length > most) throw new Error(`more than ${most} rows`)
   return rows.map((row, i) => {
     const cells = Array.isArray(row) ? row : [row]
     if (cells.length !== columns) throw new Error(`row ${i + 1} has ${cells.length} cells for ${columns} columns`)
@@ -578,10 +582,10 @@ export function uiChartRows(value: UIValue): { label: string; value: number }[] 
  * any failing step throws and the caller keeps the old state. records: as in documentEnv.
  * ponytail: with records bound, a step targeting a declared records state still writes that state, but
  * records keeps reading the rows; the button looks like it does nothing. */
-export function applyUISteps(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'>, steps: UISetStep[], inputs: Record<string, UIInputValue>, vars: ReadonlyMap<string, UIValue>, locale: 'zh' | 'en', records?: readonly UIRecordRow[]): Map<string, UIValue> {
+export function applyUISteps(doc: Pick<UIDocument, 'inputs' | 'state' | 'derived'>, steps: UISetStep[], inputs: Record<string, UIInputValue>, vars: ReadonlyMap<string, UIValue>, locale: 'zh' | 'en', records?: readonly UIRecordRow[], table = false): Map<string, UIValue> {
   const next = new Map(vars), initial = new Map((doc.state || []).map(s => [s.id, s.initial]))
   for (const step of steps) {
-    const env = documentEnv(doc, inputs, next, locale, records)
+    const env = documentEnv(doc, inputs, next, locale, records, table)
     const value = (src: string): UIValue => { const c = env.cell(src); if (!c.ok) throw new Error(c.error); return c.value }
     const target = 'set' in step ? step.set : 'toggle' in step ? step.toggle : 'append' in step ? step.append : 'remove' in step ? step.remove : step.reset
     const current = next.get(target) ?? null

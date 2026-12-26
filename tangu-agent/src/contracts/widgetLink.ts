@@ -1,6 +1,6 @@
 /**
  * A widget (小组件) that records into one of the user's tables: the link kept in its `data.db`, and how the table's rows read
- * as the widget's `records`. Pure, shared by the engine (services/widgetTables.ts) and the app (components/widgetLink.ts).
+ * as the widget's `records`. Pure, shared by the engine (services/widgetTables.ts) and the app (blocks/database/linkedTable.ts).
  *
  * The link is the row `link` of `data.db`, and it has no `cells`:
  *  - rows merge by id in every version of `mergeDbFile`, also on first contact, so syncing keeps it;
@@ -39,9 +39,9 @@ export interface WidgetTableLink {
   move?: { ids: string[]; at: string };
   at: string;
 }
-/** On a record of `data.db` that was copied into the table `t` and found there. `partial` = not all of it is in the table (a field had no column, or
- *  the row there holds other values): never purged. */
-export interface MovedMark { t: string; at: string; partial?: true }
+/** On a record of `data.db` that was copied into the table `t` and found there. The record itself stays for good: its row lives in
+ *  another file that syncs on its own, so nothing here can tell that the row is still there when the record would be removed. */
+export interface MovedMark { t: string; at: string }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, max = 1024): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -64,13 +64,13 @@ export function columnFor(db: Pick<DbFile, 'columns'>, ref: string): DbColumn | 
   return hits.length === 1 ? hits[0]! : null;
 }
 
-/** Fields → columns: what was given, else the same name, else the name the field's column had in the table before. */
+/** Fields → columns: what was given, else the column the field already had, else the same name, else the name that column had. */
 export function matchFields(db: Pick<DbFile, 'columns'>, fields: readonly string[], given: Readonly<Record<string, string>> = {}, before: readonly WidgetLinkField[] = []): { fields: WidgetLinkField[]; unmatched: string[] } {
   const out: WidgetLinkField[] = [], unmatched: string[] = [];
   for (const f of new Set([...Object.keys(given), ...fields])) {
     const ref = Object.hasOwn(given, f) ? given[f]! : null;
     const old = before.find((x) => x.f === f);
-    const col = ref !== null ? columnFor(db, ref) : columnFor(db, f) ?? (old ? columnFor(db, old.c) ?? columnFor(db, old.n) : null);
+    const col = ref !== null ? columnFor(db, ref) : (old && db.columns.find((c) => c.id === old.c)) || columnFor(db, f) || (old ? columnFor(db, old.n) : null);
     if (col) out.push({ f, c: col.id, n: col.name }); else unmatched.push(f);
   }
   return { fields: out, unmatched };
@@ -90,7 +90,9 @@ export function linkedRecords(db: DbFile, rows: readonly DbRow[], link: WidgetTa
   const gone = link.fields.filter((x) => !byId.has(x.c));
   const known = new Set(link.fields.map((x) => x.f));
   const extra = matchFields(db, used.filter((f) => !known.has(f)));
-  const cols = [...link.fields.filter((x) => byId.has(x.c)), ...extra.fields].map((x) => ({ f: x.f, c: byId.get(x.c)! }));
+  // What the card reads comes first: `records` keeps a limited number of fields (uiRecords).
+  const read = new Set(used);
+  const cols = [...link.fields.filter((x) => byId.has(x.c)), ...extra.fields].sort((a, b) => Number(read.has(b.f)) - Number(read.has(a.f))).map((x) => ({ f: x.f, c: byId.get(x.c)! }));
   const blank = (c: DbColumn): CellValue => { const k = kindOf(c); return k === 'number' ? null : k === 'checkbox' ? false : k === 'multiselect' ? [] : ''; };
   // A field without a column is not a blank one: whatever is computed from it shows a dash (MISSING_FIELD in intelligentUiExpr).
   const none = [...gone.map((x) => x.f), ...extra.unmatched];

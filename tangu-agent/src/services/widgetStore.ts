@@ -289,17 +289,6 @@ export async function changeWidgetData(w: WidgetInfo, fn: (data: { link: WidgetT
     atomicSyncWrite(root, file, text);
   });
 }
-/** 搬进表里满 30 天的原件清掉。有字段没搬进表的(partial)不清。读不懂的不碰。 */
-function dropMoved(w: WidgetInfo, now: number): void {
-  const { root, file } = dataOf(w);
-  const bytes = readSyncBytes(root, file);
-  if (!bytes) return;
-  const db = parseData(bytes.toString('utf8')) as DataDb;
-  if (!linkOf(db as DbFile)) return;
-  const rows = db.rows.filter((r) => !(r.moved && !r.moved.partial && now - Date.parse(r.moved.at) > TRASH_MS));
-  if (rows.length !== db.rows.length) atomicSyncWrite(root, file, dataText({ ...db, rows } as DbFile));
-}
-
 function validCell(v: unknown): v is CellValue {
   return v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || (Array.isArray(v) && v.every((x) => typeof x === 'string'));
 }
@@ -409,7 +398,6 @@ export async function purgeExpiredWidgets(now = Date.now()): Promise<number> {
       const expired = (w: Located | null): w is Located => !!w?.manifest.deletedAt && now - Date.parse(w.manifest.deletedAt) > TRASH_MS;
       try {
         const seen = load(level, name);
-        if (seen && !seen.manifest.deletedAt) await withMemoryDirectoryLockRetry(dataOf(seen).lock, () => dropMoved(seen, now));
         if (!expired(seen)) continue;
         await withMemoryDirectoryLockRetry(level.lock, () => {
           const w = load(level, name);

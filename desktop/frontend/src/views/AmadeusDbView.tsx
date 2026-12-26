@@ -8,6 +8,7 @@ import { useVisualTheme as useTheme } from '../stores/themeStore'
 import { useVaultRelParam } from './vaultRelParam'
 import { useDbStore } from '@amadeus/store/dbStore'
 import { DatabaseEmbed } from '@amadeus/blocks/database/DatabaseEmbed'
+import { LostSource } from '@amadeus/blocks/database/LostSource'
 import { draftViewOf, readDraft } from '@amadeus/blocks/database/dbCardParams'
 import { InDashboardCard } from '@amadeus/plugins/databaseCore'
 import { useCanShare } from '../stores/shareTarget'
@@ -56,7 +57,7 @@ export function AmadeusDbView({ leaf }: ViewProps) {
   useEffect(() => {
     if (dbPath) leaf.setTitle(name || dbBase(dbPath))
   }, [dbPath, name]) // eslint-disable-line react-hooks/exhaustive-deps
-  if (wrongTable) return <div className="amx-db amx-db-state">{t('dbembed.missing')}{dbPath}</div>
+  if (wrongTable) return <LostSource path={dbPath} table={typeof leaf.params.requiredTable === 'string' ? leaf.params.requiredTable : undefined} card={!!inCard} />
   // 条件读不懂时不能退成普通的表:那样改筛选、拖列宽都会写进文件
   if (draftJson && !draftView) return <div className="amx-db amx-db-state" role="alert">{t('amxdbview.badDraft')}</div>
   if (!dbPath) return <div className="amx-db amx-db-state">{t('amxdbview.noFile')}</div>

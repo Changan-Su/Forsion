@@ -50,7 +50,7 @@ export function sourceFor(ctx?: Pick<ToolContext, 'amadeusVault'>): TableSource 
 }
 
 /** The calendar in the vault root is a copy of the user's default calendar: rows written there would be overwritten. */
-async function isDefaultCalendarCopy(src: TableSource, rel: string): Promise<boolean> {
+export async function isDefaultCalendarCopy(src: TableSource, rel: string): Promise<boolean> {
   if (src.kind === 'local') return isHumanMirror(src.root, rel);
   if (!/^[^/]+\.db$/i.test(rel) || !/calendar/i.test(rel) || !isConfigured()) return false;
   // Not known is not "no": without an answer the table stays closed.
@@ -256,7 +256,7 @@ export function tableApprovalText(a: TableApproval): string {
 }
 const rowsOf = (r: TableRows): Array<TableRowInfo & Partial<TableRowEdit>> => [...r.added, ...r.edited, ...r.deleted];
 /** The same call without any text from the table: what the model is told about a card that is still waiting. */
-export const tableCallBrief = (name: string): string => `${WRITES[name]} rows in a table`;
+export const tableCallBrief = (name: string): string => `${WRITES[name] ?? 'change'} rows in a table`;
 
 // ── Writing ────────────────────────────────────────────────────────────────
 

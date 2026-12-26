@@ -27,7 +27,7 @@ export function widgetsEnabledFor(ctx: Pick<ToolContext, 'execMode' | 'clientCap
 const STALE_CONTENT_CHARS = 64 * 1024;
 const RECORD_PREVIEW = 50;
 
-const placeOf = (ctx: ToolContext): WidgetPlace => ({
+export const placeOf = (ctx: ToolContext): WidgetPlace => ({
   agentSlug: currentDisplayAgentSlug() || ctx.agentSlug || DEFAULT_AGENT_SLUG,
   projectDir: ctx.projectScoped ? ctx.projectPath : null,
 });
@@ -84,7 +84,7 @@ A native widget (\`intelligent_ui\`, not HTML) can record into a table (多维�
 - They do not name one → look at their tables first (\`amadeus_list_tables\`). If one or more could be the place, ask once with \`ask_user\`: each of those tables with a short reason, a new table, or only in the card. If none fits: make a new table when they asked for a table, otherwise keep the records in the card.
 - Only to look at rows of a table, no widget is needed.
 
-How: 1. \`amadeus_list_tables\` for the path and the columns. 2. Create the widget; name its record fields exactly like the columns (\`r.金额\`). 3. \`manage_widget\` \`link_table\` with \`table\`, or \`new_table\` { name, columns }. All in the same reply; then say which table it records into. Do not copy rows into the card, and do not add sample rows.
+How: 1. \`amadeus_list_tables\` for the path and the columns. 2. Create the widget; name its record fields exactly like the columns (\`r.Amount\`; a name that is not plain letters needs brackets: \`r['金额']\`). 3. \`manage_widget\` \`link_table\` with \`table\`, or \`new_table\` { name, columns }. All in the same reply; then say which table it records into. Do not copy rows into the card, and do not add sample rows.
 
 Afterwards \`set_record\` on that widget adds a row to the table; do not also call \`amadeus_add_rows\`. If the result says "Not recorded", nothing was saved: tell the user why. Older records of the card stay until the user moves them with the question the card shows. A blank number counts as nothing in sum and avg.`;
 
@@ -130,7 +130,7 @@ function listing(place: WidgetPlace): string {
   const { widgets, unreadable } = listWidgets(place);
   const line = (w: WidgetInfo): string => {
     let records = '';
-    try { const link = readWidgetData(w).link; const r = readRecords(w); records = link ? `records into the table ${JSON.stringify(link.name)}` : r.status === 'none' ? 'no records on this device' : `${r.rows.length} records`; } catch (e) { records = (e as Error).message; }
+    try { const link = readWidgetData(w).link; const r = readRecords(w); records = link ? 'records into one of the user\'s tables (read shows which)' : r.status === 'none' ? 'no records on this device' : `${r.rows.length} records`; } catch (e) { records = (e as Error).message; }
     return `${w.manifest.id} rev ${w.manifest.rev} ${w.manifest.name} "${w.manifest.title}" [${w.scope}] ${records}${w.manifest.deletedAt ? ` deleted ${w.manifest.deletedAt}` : ''}`;
   };
   const lines = [...widgets.map(line), ...unreadable.map((u) => `unreadable: ${u.name} [${u.scope}] ${u.error}`)];

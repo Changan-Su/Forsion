@@ -18,7 +18,7 @@ import { readUIDocument } from '../src/contracts/intelligentUi.js';
 import { linkedRecords, viewDefaults, type WidgetTableLink } from '../src/contracts/widgetLink.js';
 import type { DbFile } from '../src/contracts/db/types.js';
 import type { TableChange } from '../src/contracts/tableChange.js';
-import { changeWidgetData, createWidget, purgeExpiredWidgets, readRecords, readWidgetData, setRecord, type WidgetInfo } from '../src/services/widgetStore.js';
+import { changeWidgetData, createWidget, deleteRecord, purgeExpiredWidgets, readRecords, readWidgetData, setRecord, type WidgetInfo } from '../src/services/widgetStore.js';
 import * as tableStore from '../src/services/tableStore.js';
 import { findLinkedTable, lastMove, linkWidget, moveRecords, planMove, undoMove, unlinkWidget } from '../src/services/widgetTables.js';
 import { kindOf, shownCell } from '../src/services/tableQuery.js';
@@ -159,7 +159,7 @@ describe('set_record on a linked widget', () => {
     const lost = await set();
     expect(lost).toMatch(/cannot be read right now/); expect(lost).toContain('Do not say it was deleted');
     const other = path.join(tmp, 'Work'); mkdirSync(other);
-    expect(await call({ action: 'set_record', id: w.manifest.id, fields: { Amount: 5 } }, { amadeusVault: { kind: 'local', root: other, managed: false, protectedRoots: [], generation: 'g' } })).toMatch(/is in another library/);
+    expect(await call({ action: 'set_record', id: w.manifest.id, fields: { Amount: 5 } }, { amadeusVault: { kind: 'local', root: other, managed: false, protectedRoots: [], generation: 'g' } })).toMatch(/is not in the library that is open/);
     // Another table that now has the old path is not the linked one.
     put({ ...bills(), tableId: 'table-2' });
     expect(await set()).toMatch(/cannot be read right now/);
@@ -169,7 +169,7 @@ describe('set_record on a linked widget', () => {
   it('deleting a record is deleting a row: the gate asks every time, and the tool refuses without the answer', async () => {
     const w = await linked();
     const args = { action: 'delete_record', id: w.manifest.id, record_id: 'r1' };
-    const gate = await widgetTableGate(args, { sessionId: 's1', runId: 'run1' });
+    const gate = await widgetTableGate(args, { sessionId: 's1', runId: 'run1', widgetPlace: PLACE });
     expect(gate).toMatchObject({ deletes: true });
     expect(await (gate as any).preview()).toMatchObject({ ok: true, approval: { action: 'delete', deleted: [{ id: 'r1' }] } });
     expect(await call(args)).toMatch(/needs the user to confirm/);
@@ -177,12 +177,25 @@ describe('set_record on a linked widget', () => {
     expect(await call(args, { userConfirmedCall: true })).toMatch(/1 deleted/);
     expect(get().rows.map((r) => r.id)).toEqual(['r2']);
   });
+  it('a yes to one table does not reach another one, or a call nobody was asked about', async () => {
+    const w = await linked();
+    const args = { action: 'delete_record', id: w.manifest.id, record_id: 'r1' };
+    await widgetTableGate(args, { sessionId: 's1', runId: 'run1', widgetPlace: PLACE });
+    const other = { ...bills(), name: 'Other', tableId: 'table-2' };
+    writeFileSync(path.join(vault, 'Other.db'), JSON.stringify(other));
+    await linkWidget(w, src(), 'Other.db');
+    expect(await call(args, { userConfirmedCall: true })).toMatch(/changed after the user was asked/);
+    expect(JSON.parse(readFileSync(path.join(vault, 'Other.db'), 'utf8'))).toEqual(other);
+    expect(get()).toEqual(bills());
+    expect(await call({ ...args, record_id: 'r2' }, { userConfirmedCall: true })).toMatch(/Not recorded/);
+    expect(await widgetTableGate(args, { sessionId: 's1', runId: 'run1' })).toBeNull(); // no place: not asked, so not done
+  });
   it('counts towards the rows of the reply, together with the table tools', async () => {
     const w = await linked();
     vi.spyOn(tableStore, 'rowsTouched').mockResolvedValue(20);
-    expect(await widgetTableGate({ action: 'set_record', id: w.manifest.id, fields: { Amount: 1 } }, { sessionId: 's1', runId: 'run1' })).toMatchObject({ overLimit: true });
+    expect(await widgetTableGate({ action: 'set_record', id: w.manifest.id, fields: { Amount: 1 } }, { sessionId: 's1', runId: 'run1', widgetPlace: PLACE })).toMatchObject({ overLimit: true });
     const plain = await widget(doc, 'plain');
-    expect(await widgetTableGate({ action: 'set_record', id: plain.manifest.id, fields: { Amount: 1 } }, { sessionId: 's1', runId: 'run1' })).toBeNull();
+    expect(await widgetTableGate({ action: 'set_record', id: plain.manifest.id, fields: { Amount: 1 } }, { sessionId: 's1', runId: 'run1', widgetPlace: PLACE })).toBeNull();
   });
 });
 
@@ -266,18 +279,43 @@ describe('moving the card\'s own records', () => {
     expect(readWidgetData(w).rows.map((r) => r.cells.Item)).toEqual(['bad']);
     expect(get().columns[1]!.options).toEqual(['Food', 'Transit']); // no option from a record that stayed
   });
-  it('purges the originals after 30 days, but not one with a field that had no column', async () => {
+  it('the originals stay for good, whatever happens to the rows', async () => {
     const w = await widget();
     await setRecord(PLACE, w.manifest.id, { Item: 'whole', Amount: 1 });
     await setRecord(PLACE, w.manifest.id, { Item: 'part', Amount: 2, Shop: 'corner' });
     await linkWidget(w, src(), T);
     expect((await planMove(w, src())).fields.find((x) => x.f === 'Shop')).toEqual({ f: 'Shop', c: null });
     await moveRecords(w, src());
-    await purgeExpiredWidgets(Date.now() + 29 * 86400_000);
-    expect(readWidgetData(w).moved).toHaveLength(2);
-    await purgeExpiredWidgets(Date.now() + 31 * 86400_000);
-    expect(readWidgetData(w).moved.map((r) => r.cells.Item)).toEqual(['part']);
+    await purgeExpiredWidgets(Date.now() + 400 * 86400_000);
+    expect(readWidgetData(w).moved.map((r) => r.cells.Item)).toEqual(['whole', 'part']);
     expect(get().rows).toHaveLength(4);
+  });
+  it('undo leaves a row whose record was deleted from the card: it is the only copy', async () => {
+    const w = await start();
+    await moveRecords(w, src());
+    await unlinkWidget(w);
+    const gone = readRecords(w).rows[0]!;
+    await deleteRecord(PLACE, w.manifest.id, gone.id);
+    await linkWidget(w, src(), T);
+    await moveRecords(w, src());
+    expect(await undoMove(w)).toMatchObject({ ok: true });
+    expect(get().rows.some((r) => r.cells.c1 === gone.cells.Item)).toBe(true);
+    expect(get().rows).toHaveLength(3);
+    expect(readWidgetData(w).rows).toHaveLength(2);
+  });
+  it('an undo that cannot be done leaves the marks as they were', async () => {
+    const w = await start();
+    await moveRecords(w, src());
+    vi.spyOn(tableStore, 'undoChanges').mockResolvedValue({ ok: false, reason: 'unavailable' });
+    expect(await undoMove(w)).toEqual({ ok: false, reason: 'unavailable' });
+    expect(readWidgetData(w).moved).toHaveLength(3);
+  });
+  it('a click made while another table was linked does nothing', async () => {
+    const w = await start();
+    await expect(moveRecords(w, src(), {}, { t: 'another' })).rejects.toThrow(/changed meanwhile/);
+    await moveRecords(w, src());
+    await expect(undoMove(w, undefined, { at: 'an earlier move' })).rejects.toThrow(/changed meanwhile/);
+    expect(get().rows).toHaveLength(5);
   });
   it('undo takes the marks off before the rows, so a purge can never take the last copy', async () => {
     const w = await start();
@@ -308,7 +346,7 @@ describe('moving the card\'s own records', () => {
     // Its row is already there with the old value: nothing is overwritten, and the original is never purged.
     expect(await moveRecords(w, src())).toMatchObject({ moved: 1, left: 0 });
     await purgeExpiredWidgets(Date.now() + 31 * 86400_000);
-    expect(readWidgetData(w).moved.map((r) => r.cells.Amount)).toEqual([99]);
+    expect(readWidgetData(w).moved.map((r) => r.cells.Amount)).toEqual([99, 20, 30]);
     expect(get().rows).toHaveLength(5);
   });
 });
@@ -334,6 +372,8 @@ describe('what the card computes', () => {
     expect(cell).toEqual({ ok: true, value: [['2026-12-01', MISSING_FIELD]] });
     db.columns = db.columns.filter((c) => c.id !== 'c2');
     expect(env(db).env.text('{{count(food)}}')).toBe('—'); // a filter on a missing column is not "no rows"
+    expect(env(db).env.text("sum(each(records,'r',r.Category ? 1 : 0))")).toBe('—');
+    expect(env(db).env.text("{{count(filter(records,'r',r.Category))}}")).toBe('—');
   });
   it('a widget with records of its own computes exactly as before', () => {
     const own = documentEnv(readUIDocument(JSON.parse(doc)), {}, new Map(), 'en', [{ id: 'a', cells: { Amount: null } }] as any);

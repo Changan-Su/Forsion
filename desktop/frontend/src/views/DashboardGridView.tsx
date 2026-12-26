@@ -164,6 +164,7 @@ registerMessages({
   'dashgrid.relink': {zh:'重新关联', en:'Reconnect'},
   'dashgrid.reload': {zh:'重新检查原件', en:'Check original again'},
   'dashgrid.upgrade': { zh: '需要更新 Forsion 才能使用此组件。配置已保留。', en: 'Update Forsion to use this widget. Its settings are preserved.' },
+  'dashgrid.elsewhere': { zh: '「{name}」在另一个智库里，打开那个智库就能看到', en: '{name} is in another vault. Open that vault to see it' },
   'dashgrid.reconnect': { zh: '来源未连接，请在卡片菜单中重新关联。', en: 'Source unavailable. Reconnect from the card menu.' },
   'dashgrid.bindHere': { zh: '数据源与联动', en: 'Source and linked cards' },
   'dashgrid.openInTab': { zh: '在标签页里打开', en: 'Open in a tab' },
@@ -1172,7 +1173,7 @@ function GridInner({ leaf, footer, toolbarStart }: ViewProps & { footer?: ReactN
       const opts = widget.opts
       const bound = vt === 'amadeus-db' && !!opts.dashFace
       if (opts.dashUnbound || (opts.dashVault && opts.dashVault !== homeVault)) {
-        return <div className="dash-widget"><div className="dash-widget-note">{t('dashgrid.reconnect')}</div></div>
+        return <div className="dash-widget"><div className="dash-widget-note">{!opts.dashUnbound && opts.dbPath ? t('dashgrid.elsewhere', { name: opts.dbPath.split('/').pop()!.replace(/\.db$/i, '') }) : t('dashgrid.reconnect')}</div></div>
       }
       const body = <ViewCard dashLeafId={leaf.id} dashPath={dashPath} blockId={id} opts={widget.opts} size={size} frame={{ width, height, open, moving: !!sizing || !!dragId }} onClose={() => removeCard(id)} />
       return bound ? <Binding.Provider value={{ id, opts, open: () => open?.() }}>{body}</Binding.Provider> : body

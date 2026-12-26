@@ -12,10 +12,10 @@ import { computedRows, isComputedCol, kindOf, savedViews, shownCell, TableInputE
 import { applyFilters } from '../../contracts/db/viewQuery.js';
 import type { DbViewFilter } from '../../contracts/db/types.js';
 import { FieldsError, findLinkedTable, linkWidget, widgetFields, type LinkedTable } from '../../services/widgetTables.js';
-import { locateWidgetAnywhere, readWidgetData, WidgetError, type WidgetInfo } from '../../services/widgetStore.js';
+import { readWidget, readWidgetData, WidgetError, type WidgetInfo, type WidgetPlace } from '../../services/widgetStore.js';
 import type { TableAction } from '../../services/tableChanges.js';
 import { selectedVault } from './amadeus.js';
-import { failText, fence, gateAction, resolveTable, sourceFor, writeRows, type TableGate } from './tables.js';
+import { failText, fence, gateAction, isDefaultCalendarCopy, resolveTable, sourceFor, writeRows, type TableGate } from './tables.js';
 
 type Args = Record<string, any>;
 const LINKED_WRITES = new Set(['set_record', 'delete_record']);
@@ -23,7 +23,7 @@ const LINKED_WRITES = new Set(['set_record', 'delete_record']);
 const why = (t: Exclude<LinkedTable, { status: 'ok' }>, link: WidgetTableLink): string => {
   const table = fence({ table: link.name, ...(link.vaultName ? { vault: link.vaultName } : {}) });
   return t.status === 'gone' ? `the table this widget records into was deleted; it is in the trash of the user's library, and they can restore it there or link another table.\n${table}`
-    : t.status === 'elsewhere' ? `the table this widget records into is in another library than the one that is open. It was not deleted. The user can open that library.\n${table}`
+    : t.status === 'elsewhere' ? `the table this widget records into is not in the library that is open; it was linked in another one, named below. Do not say it was deleted. The user can open that library.\n${table}`
     : `the table this widget records into cannot be read right now: it may not have synced to this computer yet. Do not say it was deleted.\n${table}`;
 };
 const NOT = 'Error: Not recorded: ';
@@ -53,16 +53,28 @@ function actionFor(args: Args, db: DbFile, link: WidgetTableLink): TableAction {
 }
 
 /** Linked, and this call would write: the gate. null = nothing to do with a table; the tool itself refuses what it cannot do. */
-export async function widgetTableGate(args: Args, ctx: { sessionId: string; runId: string; projectPath?: string | null }): Promise<TableGate | { error: string } | null> {
+export async function widgetTableGate(args: Args, ctx: { sessionId: string; runId: string; widgetPlace?: WidgetPlace }): Promise<TableGate | { error: string } | null> {
   if (!args || !LINKED_WRITES.has(String(args.action))) return null;
   let link: WidgetTableLink | null;
-  try { link = readWidgetData(locateWidgetAnywhere(String(args.id ?? '').trim(), { projectDir: ctx.projectPath })).link; } catch { return null; }
+  // The same lookup as when the call runs. Without a place nothing is asked here, and the call is then refused as not confirmed.
+  if (!ctx.widgetPlace) return null;
+  try { link = readWidgetData(readWidget(ctx.widgetPlace, String(args.id ?? '').trim())).link; } catch { return null; }
   if (!link) return null;
   const call = { ...args, fields: unwrap(args.fields) };
   const found = await findLinkedTable(tableSource(selectedVault()), link);
   if (found.status !== 'ok') return { error: `${NOT}${why(found, link)}\n${TELL}` };
-  try { return await gateAction(actionFor(call, found.db, link), async () => found, ctx); } catch (e) { return { error: notRecorded(e) }; }
+  try {
+    const action = actionFor(call, found.db, link);
+    asked.delete(callKey(args)); asked.set(callKey(args), targetKey(link, action));
+    if (asked.size > 200) asked.delete(asked.keys().next().value!);
+    return await gateAction(action, async () => found, ctx);
+  } catch (e) { return { error: notRecorded(e) }; }
 }
+/** What each call would have done when the user was asked. The link and the mapping live in a file that another window can
+ *  change while the question is open: a yes to one table must not reach another. */
+const asked = new Map<string, string>();
+const callKey = (args: Args): string => JSON.stringify([args.action, String(args.id ?? '').trim(), args.record_id ?? null, unwrap(args.fields) ?? null, args.allow_new_options === true]);
+const targetKey = (link: WidgetTableLink, action: TableAction): string => JSON.stringify([link.t, action]);
 function unwrap(v: unknown): unknown {
   if (typeof v !== 'string') return v;
   try { return JSON.parse(v); } catch { return v; }
@@ -81,8 +93,11 @@ export async function writeLinked(w: WidgetInfo, args: Args, ctx: ToolContext): 
   if (found.status !== 'ok') return `${NOT}${why(found, link)}\n${TELL}`;
   try {
     const action = actionFor({ ...args, fields: unwrap(args.fields) }, found.db, link);
+    if (ctx.userConfirmedCall && asked.get(callKey(args)) !== targetKey(link, action)) {
+      return `${NOT}the table this widget records into, or the column a field goes into, changed after the user was asked. Call this tool again; the user will see the current rows.\n${TELL}`;
+    }
     const text = await writeRows(found.src, found.rel, action, ctx, link.t);
-    return text.startsWith('Error') ? `${text.replace(/^Error: /, NOT)}\n${TELL}` : `Recorded in the table this widget is linked to.\n${text}`;
+    return text.startsWith('Error') ? `${text.replace(/^Error: /, NOT)}\n${TELL}` : text.startsWith('Table change') ? `Recorded in the table this widget is linked to.\n${text}` : text;
   } catch (e) { return notRecorded(e); }
 }
 
@@ -100,7 +115,8 @@ export async function readLinkedRecords(w: WidgetInfo, ctx: ToolContext, most: n
   const kinds = (id: string) => { const c = db.columns.find((x) => x.id === id); return c ? kindOf(c) : null; };
   const hit = applyFilters(rows, view?.filters, kinds, view?.filterMode);
   const cols = db.columns.filter((c) => !unknown.has(c.id));
-  return `This widget records into a table (records are its rows; set_record adds one there). ${hit.length} rows${hit.length > most ? `, last ${most}` : ''}.${extra}\n${fence({
+  const lost = link.view && !view ? ' The view it showed was deleted, so these are all rows of the table.' : '';
+  return `This widget records into a table (records are its rows; set_record adds one there). ${hit.length} rows, in table order${hit.length > most ? `, last ${most}` : ''}.${lost}${extra}\n${fence({
     table: link.name, path: found.rel, ...(link.viewName ? { view: link.viewName } : {}),
     fields: link.fields.map((x) => ({ field: x.f, column: db.columns.find((c) => c.id === x.c)?.name ?? null })),
     columns: cols.map((c) => ({ name: c.name, type: c.type, ...(c.options?.length ? { options: c.options.slice(0, 40) } : {}), ...(isComputedCol(c) ? { readOnly: true } : {}) })),
@@ -113,6 +129,7 @@ export async function linkTable(w: WidgetInfo, args: Args, ctx: ToolContext): Pr
   const fields = unwrap(args.fields_to_columns);
   if (fields !== undefined && fields !== null && (typeof fields !== 'object' || Array.isArray(fields) || Object.values(fields).some((x) => typeof x !== 'string'))) return 'Error: fields_to_columns must be an object of field → column name.';
   const made = args.new_table != null && args.new_table !== '';
+  if (w.manifest.deletedAt) throw new WidgetError(`widget "${w.manifest.name}" is deleted; restore it first`);
   if (made === !!args.table) return 'Error: link_table needs either table (an existing one) or new_table.';
   const unmatched = (e: FieldsError, table: Record<string, unknown>): string => `Error: Not linked: some fields of this card have no column of the same name. If it is clear which column each one means, call link_table again with fields_to_columns; otherwise ask the user once.\n${fence({ ...table, fieldsWithoutColumn: e.unmatched, columns: e.columns.map((c) => ({ name: c.name, type: c.type })) })}`;
   try {
@@ -125,10 +142,11 @@ export async function linkTable(w: WidgetInfo, args: Args, ctx: ToolContext): Pr
       const miss = matchFields(db, widgetFields(w), (fields ?? {}) as Record<string, string>).unmatched;
       if (miss.length) return unmatched(new FieldsError(miss, db.columns), { newTable: db.name });
       rel = tablePath(`${db.name}.db`);
+      if (await isDefaultCalendarCopy(src, rel)) throw new TableInputError('That name belongs to the default calendar; choose another.');
       await createTableFile(src, rel, db, ctx.runId);
     } else rel = await resolveTable(src, args.table);
     try {
-      const r = await linkWidget(w, src, rel, { view: args.view === undefined ? undefined : String(args.view), fields: (fields ?? undefined) as Record<string, string> | undefined, strict: true });
+      const r = await linkWidget(w, src, rel, { view: made || args.view === undefined ? undefined : String(args.view), fields: (fields ?? undefined) as Record<string, string> | undefined, strict: true });
       const got = r.link.fields.map((x) => ({ field: x.f, column: x.n }));
       return [
         `Linked widget (id ${w.manifest.id}) to ${made ? 'a new table' : 'the table'}. From now on its records are the rows of that table: set_record adds a row there.`,

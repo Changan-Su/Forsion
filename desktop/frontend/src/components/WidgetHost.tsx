@@ -2,20 +2,24 @@
 // 网页型复用对话和笔记的隔离渲染器。对话以外不接续问。
 // 网页卡的状态按 id 和网页内容共用。
 // 原生界面状态(滑杆、勾选、按钮改过的值)按小组件 id 存本机一份,四处共用、换版本不清;形状变了的字段(数值↔选项、选项集、初值类型)按新版初值显示,不按名沿用(#1091)。
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { SketchCards } from './SketchCard'
 import { reportSketchReceipt, sketchReceiptKey, watchSketchEdit } from './sketchReceipts'
 import { currentPlatform } from '../services/platform'
 import { Check, Ellipsis, House, LayoutDashboard, LayoutGrid, PanelRight } from 'lucide-react'
 import { readUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import type { SketchItem, ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
+import { documentRecordFields } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
+import { intelligentDocOf } from '../../../../tangu-agent/src/contracts/intelligentUiSurface'
+import { parseWidgetCardLink, type WidgetTableLink } from '../../../../tangu-agent/src/contracts/widgetLink'
+import type { WidgetTableProps, WidgetTableView } from './WidgetTable'
 import { readTanguIntelligentUi } from '../amadeus/plugins/tanguSeam'
 import { ContextMenu, type CtxMenu } from './RightPanel'
 import { panelToast } from './PanelNotice'
 import { registerMessages, useI18n } from '../i18n'
 import { agentName } from '../agentName'
 import { useApp } from '../stores/appStore'
-import { useKnownWidgetRevision, isSettledWidget, projectOf, rememberWidgetProject, restoreWidget, savedChatWidget, useWidget, type SavedWidget, type WidgetOriginal, type WidgetRecordRow, type WidgetState } from '../services/widgetClient'
+import { useKnownWidgetRevision, isSettledWidget, projectOf, rememberWidgetProject, restoreWidget, savedChatWidget, savedWidgetOf, useWidget, type SavedWidget, type WidgetOriginal, type WidgetRecordRow, type WidgetState } from '../services/widgetClient'
 import { placeOnBoard, placeOnDashboard, removeFromBoard, setRailScope, useBoardWidgets } from '../services/widgetPlaces'
 import { isOnHome, placeOnHome, readHomeLayout, removeFromHome, saveHomeLayout, useHomeLayout } from '../views/homeWidgets'
 import { useHomePlace } from '../views/homeDestination'
@@ -71,6 +75,7 @@ registerMessages({
   'widget.unreadable.title': { zh: '这台设备还读不到它', en: "This device can't read it yet" },
   'widget.unreadable.body': { zh: '可能还没同步到。不会当成删了，也不会清掉这里的摆放。', en: "It may not have synced yet. It isn't treated as deleted and stays where you put it." },
   'widget.recordsUnreadable': { zh: '记录读不到，先只显示卡面。', en: "Records couldn't be read. Showing the card only." },
+  'widget.tableBroken': { zh: '「{name}」没能显示出来，重新打开应用再看', en: "{name} couldn't be shown. Reopen the app to try again" },
   'widget.old': { zh: '{title} 第 {rev} 版', en: '{title} v{rev}' },
   'widget.seeLatest': { zh: '看最新', en: 'See latest' },
 })
@@ -94,6 +99,46 @@ function docOf(w: WidgetOriginal): UIDocument | null {
   try { return readUIDocument(JSON.parse(w.content)) } catch { return null }
 }
 
+// ── 连着多维表的小组件 ──
+// 界面和读表都在 WidgetTable(只有连着表时才加载)。它是卡旁边的一个兄弟节点,把「连着…」、提示条、「记一笔」送进卡里留好的位置:
+// 卡本身的树不换,生成中改过的值和焦点都在。
+const SLOT_NONE: WidgetTableView = { records: [], table: { state: 'wait' } }
+function useWidgetTable({ id, title, link, widget, doc, inChat }: { id?: string; title: string; link: WidgetTableLink | null | undefined; widget?: WidgetOriginal; doc: UIDocument | null | undefined; inChat: boolean }) {
+  const { t } = useI18n()
+  const [Table, setTable] = useState<React.ComponentType<WidgetTableProps> | null>(null)
+  const [broken, setBroken] = useState(false)
+  const [view, setView] = useState<WidgetTableView | null>(null)
+  const [chip, setChip] = useState<HTMLElement | null>(null)
+  const [bars, setBars] = useState<HTMLElement | null>(null)
+  const [foot, setFoot] = useState<HTMLElement | null>(null)
+  const on = !!link && !!id
+  useEffect(() => {
+    if (!on || Table) return
+    let live = true
+    import('./WidgetTable').then((m) => { if (live) setTable(() => m.WidgetTable) }, () => { if (live) setBroken(true) })
+    return () => { live = false }
+  }, [on, Table])
+  useEffect(() => { if (!on) setView(null) }, [on])
+  const used = useMemo(() => (doc && on ? documentRecordFields(doc) : []), [doc, on])
+  const onView = useCallback((v: WidgetTableView) => setView(v), [])
+  if (!on) return null
+  const now = view ?? SLOT_NONE
+  return {
+    records: now.records, table: broken ? { state: 'hide' as const } : now.table,
+    chip: <span ref={setChip} className="wtable-slot" />,
+    bars: <div ref={setBars} className="wtable-bars">{broken && t('widget.tableBroken', { name: link.name })}</div>,
+    foot: <div ref={setFoot} className="wtable-foot" />,
+    feed: Table && <Table id={id} title={title} link={link} widget={widget} used={used} slots={{ chip, bars, foot }} inChat={inChat} onView={onView} />,
+  }
+}
+
+/** 问不到那台引擎的客户端(网页、手机):这张卡连着哪张表,看这一条回复里最后一次说到它的工具结果。 */
+function linkInMessage(event: ToolEvent, messageEvents: readonly ToolEvent[] | undefined): { id: string; link: WidgetTableLink } | null {
+  const id = savedWidgetOf(event.result)?.id
+  if (!id) return null
+  return [event, ...(messageEvents ?? [])].map((e) => parseWidgetCardLink(e.widgetLink)).filter((x) => x?.id === id).at(-1) ?? null
+}
+
 // ── 对话卡头第二行 ──
 function MetaButton({ on, icon, label, disabled, onClick }: { on: boolean; icon: React.ReactNode; label: string; disabled?: boolean; onClick: (el: HTMLElement) => void }): React.JSX.Element {
   const { t } = useI18n()
@@ -105,13 +150,14 @@ function MetaButton({ on, icon, label, disabled, onClick }: { on: boolean; icon:
   )
 }
 
-export function WidgetMeta({ saved, deleted, sessionSlug }: { saved: SavedWidget; deleted: boolean; sessionSlug?: string }): React.JSX.Element {
+export function WidgetMeta({ saved, deleted, sessionSlug, table }: { saved: SavedWidget; deleted: boolean; sessionSlug?: string; table?: React.ReactNode }): React.JSX.Element {
   const { t } = useI18n()
   const owner = useWidgetOwner(saved, sessionSlug)
   return (
     <div className="wgt-meta">
       <LayoutGrid size={12} /><span>{t('widget.kind')}</span><span className="wgt-dot">·</span><span>v{saved.rev}</span>
       {owner && <><span className="wgt-dot">·</span><span>{owner}</span></>}
+      {table && <><span className="wgt-dot">·</span>{table}</>}
       <PlaceActions id={saved.id} disabled={deleted} railScope />
     </div>
   )
@@ -311,15 +357,21 @@ function ChatWidgetCall({ event, messageEvents, live, onAsk, onCompose, saved, s
   const st = useChatOriginal(saved, sessionId)
   const sessionSlug = useSessionAgentSlug(saved ? sessionId : undefined)
   const latest = st.status === 'ok' ? st.widget : null
+  const current = saved && latest && latest.rev === saved.rev ? latest : null
+  const away = !saved && event.done && !event.isError ? linkInMessage(event, messageEvents) : null
+  const doc = useMemo(() => (current?.link ? docOf(current) : away ? intelligentDocOf(event) : null), [current, away?.id, event]) // eslint-disable-line react-hooks/exhaustive-deps
+  const table = useWidgetTable({ id: saved?.id ?? away?.id, title: doc?.title ?? saved?.name ?? '', link: current ? (current.deletedAt ? null : current.link) : away?.link, widget: current ?? undefined, doc, inChat: true })
   if (saved && latest && latest.rev > saved.rev) return <OlderWidget saved={saved} latest={latest} />
-  const records = saved && latest && latest.rev === saved.rev ? rowsOf(latest) : undefined
+  const records = current ? rowsOf(current) : undefined
   const IntelligentUi = readTanguIntelligentUi()?.IntelligentUi
   if (!IntelligentUi) return <></>
   // 存好后状态改存小组件自己的键(卡片区 / 仪表盘共用);生成中改过的那几项由 NativeDocument 交接过去。
   return (
     <div data-widget-id={saved?.id} data-widget-live={saved ? '' : undefined}>
-      <IntelligentUi messageEvents={messageEvents} event={event} live={live} onAsk={onAsk} onCompose={onCompose} actionScope={sessionId} records={records} stateScope={stateScope} stateKey={saved ? widgetStateKey(saved.id) : undefined} sessionId={sessionId} messageId={saved ? undefined : messageId}
-        head={saved ? <WidgetMeta saved={saved} deleted={!!latest?.deletedAt} sessionSlug={sessionSlug} /> : undefined} />
+      <IntelligentUi messageEvents={messageEvents} event={event} live={live} onAsk={onAsk} onCompose={onCompose} actionScope={sessionId} records={table ? table.records : records} table={table?.table} foot={table?.foot} stateScope={stateScope} stateKey={saved ? widgetStateKey(saved.id) : undefined} sessionId={sessionId} messageId={saved ? undefined : messageId}
+        head={saved ? <><WidgetMeta saved={saved} deleted={!!latest?.deletedAt} sessionSlug={sessionSlug} table={table?.chip} />{table?.bars}</>
+          : table ? <><div className="wgt-meta">{table.chip}</div>{table.bars}</> : undefined} />
+      {table?.feed}
     </div>
   )
 }
@@ -350,6 +402,9 @@ export function WidgetHost({ id, onRemove, titled, surface = 'dashboard', size }
 function AgentWidgetHost({ id, onRemove, titled }: { id: string; onRemove?: () => void; titled?: boolean }): React.JSX.Element {
   const { t } = useI18n()
   const st = useWidget(id)
+  const linked = st.status === 'ok' && st.widget.link && !st.widget.deletedAt && st.widget.entry === 'widget.json' ? st.widget : null
+  const linkedDoc = useMemo(() => (linked ? docOf(linked) : null), [linked])
+  const table = useWidgetTable({ id, title: linked?.title || linked?.name || '', link: linked?.link, widget: linked ?? undefined, doc: linkedDoc, inChat: false })
   if (st.status === 'loading') return <div className="wgt-host wgt-loading" aria-busy="true" />
   if (st.status !== 'ok') return <WidgetPlaceholder kind="unreadable" id={id} />
   const w = st.widget
@@ -365,7 +420,9 @@ function AgentWidgetHost({ id, onRemove, titled }: { id: string; onRemove?: () =
   if (!doc || !NativeDocument) return <WidgetPlaceholder kind="unreadable" id={id} />
   return (
     <div className={`wgt-host${titled ? ' wgt-titled' : ''}`} data-widget-id={id}>
-      <NativeDocument key={`${id}:${w.rev}`} doc={doc} complete live={false} stateKey={widgetStateKey(id)} contentRevision={w.rev} records={rowsOf(w)} />
+      <NativeDocument key={`${id}:${w.rev}`} doc={doc} complete live={false} stateKey={widgetStateKey(id)} contentRevision={w.rev} records={table ? table.records : rowsOf(w)} table={table?.table} foot={table?.foot}
+        head={table && <><div className="wgt-meta">{table.chip}</div>{table.bars}</>} />
+      {table?.feed}
       {w.records.status === 'error' && <div className="wgt-note">{t('widget.recordsUnreadable')}</div>}
     </div>
   )
