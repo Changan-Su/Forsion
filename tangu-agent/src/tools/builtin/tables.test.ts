@@ -123,6 +123,11 @@ describe('amadeus_query_table', () => {
     expect(fenced!.groups).toEqual([{ value: 'Food', rows: 6, totals: ['33'] }, { value: 'Travel', rows: 6, totals: ['39'] }]);
     expect(fenced!.rows).toEqual([]);
   });
+  it('totals keep more than two decimals when the data has them', async () => {
+    const db = bills(3); [0.001, 0.0025, 0.0011].forEach((n, i) => { db.rows[i].cells.c3 = n; }); put(db);
+    const out = readFencedJson(await run('amadeus_query_table', { table: T, stats: [{ column: 'Amount', stat: 'sum' }] })).value;
+    expect(JSON.stringify(out)).toContain('0.0046');
+  });
   it('computes formulas, and gives no total when a lookup source cannot be read', async () => {
     const db = bills(3);
     db.columns.push({ id: 'f1', name: 'Double', type: 'formula', formula: '{Amount} * 2' }); put(db);
@@ -244,6 +249,36 @@ describe('writing', () => {
     for (const id of [b, c, e]) expect(await undoChanges('s1', [id])).toMatchObject({ ok: true });
     expect(get()).toEqual(before);
   });
+  it('a row the user wrote into between two replies comes back with that text', async () => {
+    await run('amadeus_add_rows', { table: T, rows: [{ Item: 'new' }] }); const add = changeId();
+    const db = get(); Object.assign(db.rows.at(-1)!, { body: 'my notes' }); db.rows.at(-1)!.cells.c5 = 'mine'; put(db);
+    const written = get().rows.at(-1)!;
+    await run('amadeus_delete_rows', { table: T, ids: [written.id] }, { runId: 'run2', userConfirmedCall: true }); const del = changeId();
+    expect(await undoChanges('s1', [add])).toMatchObject({ ok: true });
+    expect(await undoChanges('s1', [del])).toMatchObject({ ok: true, result: { reinserted: 1 } });
+    expect(get().rows.at(-1)).toEqual(written);
+  });
+  it('undo does not count a cell that is already as it was', async () => {
+    await run('amadeus_edit_rows', { table: T, edits: [{ ids: ['r1', 'r2'], set: { Note: 'x' } }] });
+    const db = get(); delete db.rows[1].cells.c5; put(db);
+    expect(await undoChanges('s1', [changeId()])).toMatchObject({ ok: true, result: { restored: 1, kept: 0 } });
+  });
+  it('a calendar column takes only real times, in order', async () => {
+    const db = bills(1); db.columns.push({ id: 'k', name: 'When', type: 'calendarDate' }); put(db);
+    const set = (When: string) => run('amadeus_edit_rows', { table: T, edits: [{ ids: ['r0'], set: { When } }] });
+    expect(await set('2026-12-25T25:00')).toMatch(/real one/);
+    expect(await set('2026-12-25T10:00/2026-12-25T09:00')).toMatch(/before the start/);
+    await set('2026-12-25T10:00/2026-12-25');
+    expect(get().rows[0].cells.k).toBe('2026-12-25T10:00/2026-12-25');
+  });
+  it('the change card keeps every changed column of a wide table', async () => {
+    const db = bills(1);
+    for (let i = 0; i < 20; i++) { db.columns.push({ id: `w${i}`, name: `Wide ${i}`, type: 'text' }); db.rows[0].cells[`w${i}`] = 'x'; }
+    put(db);
+    await run('amadeus_edit_rows', { table: T, edits: [{ ids: ['r0'], set: Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`Wide ${i + 5}`, 'y'])) }] });
+    const ids = results.at(-1)!.tableChange!.columns.map((c) => c.id);
+    expect(ids).toEqual(['c1', ...Array.from({ length: 15 }, (_, i) => `w${i + 5}`)]);
+  });
   it('neighbouring deleted rows come back in order when the row before them is gone', async () => {
     await run('amadeus_delete_rows', { table: T, ids: ['r1', 'r2'] }, { userConfirmedCall: true });
     const db = get(); db.rows = db.rows.filter((r) => r.id !== 'r0'); put(db);
@@ -360,6 +395,14 @@ describe('the online library', () => {
     o.notes.read = read;
     expect((JSON.parse(o.state.content) as DbFile).rows).toHaveLength(13);
   });
+  it('an undo whose answer was lost reads back too', async () => {
+    const o = online(JSON.stringify(bills()));
+    await run('amadeus_add_rows', { table: T, rows: [{ Item: 'Lunch' }] }, o.over);
+    const { write } = o.notes;
+    o.notes.write = async (...a) => { await write(...a); throw new Error('socket hang up'); };
+    expect(await undoChanges('s1', [changeId()], async () => o.notes)).toMatchObject({ ok: true, result: { removed: 1 } });
+    expect((JSON.parse(o.state.content) as DbFile).rows).toHaveLength(12);
+  });
   it('gives up after a second conflict without writing', async () => {
     const o = online(JSON.stringify(bills()));
     const write = o.notes.write; o.notes.write = async (...a) => { o.state.seq++; return write(...a); };
@@ -397,6 +440,18 @@ describe('when to ask', () => {
     expect(del.request.localOnly).toBe(true); // a phone may reject it, not approve it
     expect(del.request.table.deleted.map((r: any) => r.cells.c1)).toEqual(['item 0', 'item 1']);
     expect((await answer(gate('amadeus_add_rows', rows(21), { approvalMode }), 'reject')).decision.action).toBe('reject');
+  });
+  it('the card shows every row and column it asks about, and the new options', async () => {
+    const db = bills(200);
+    for (let i = 0; i < 16; i++) db.columns.push({ id: `w${i}`, name: `Wide ${i}`, type: 'text' });
+    for (const r of db.rows) for (let i = 0; i < 16; i++) r.cells[`w${i}`] = 'long text '.repeat(10);
+    put(db);
+    const { request } = await answer(gate('amadeus_delete_rows', { ids: db.rows.slice(0, 100).map((r) => r.id) }), 'reject');
+    expect(request.table.deleted).toHaveLength(100); expect(request.table.columns).toHaveLength(20);
+    put(bills());
+    const add = await answer(gate('amadeus_add_rows', { rows: [{ Item: 'Latte', Category: 'Coffee' }], allow_new_options: true }, { approvalMode: 'readonly' }));
+    expect(add.request.table.newOptions).toEqual([{ col: 'c2', name: 'Category', values: ['Coffee'] }]);
+    expect(add.request.preview).toContain('Coffee');
   });
   it('counts the whole reply, not one call, and says how many rows are overwritten', async () => {
     await run('amadeus_add_rows', { table: T, ...rows(15) });

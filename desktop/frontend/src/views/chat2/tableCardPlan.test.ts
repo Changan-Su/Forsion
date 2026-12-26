@@ -59,6 +59,13 @@ describe('joinChanges', () => {
     expect(j.deleted).toEqual([add('r2', 'Taxi', 20)])
     expect(j.counts).toEqual({ added: 0, edited: 0, deleted: 1 })
   })
+  it('a cell emptied by a later edit is empty on the card, and new options add up', () => {
+    const clear = { id: 'r1', cells: { n: 'Lunch' }, changed: [{ col: 'a', before: 38, after: null }] }
+    const o = (v: string) => ({ col: 'c', name: 'Category', values: [v] })
+    expect(joinChanges([change('1', { added: [add('r1', 'Lunch', 38)] }), change('2', { edited: [clear] })]).added).toEqual([{ id: 'r1', cells: { n: 'Lunch' } }])
+    expect(joinChanges([change('1', { edited: [edit('r1', 'Lunch', 20, 38)] }), change('2', { edited: [clear] })]).edited[0].cells).toEqual({ n: 'Lunch' })
+    expect(joinChanges([change('1', { added: [add('r1', 'a', 1)], newOptions: [o('x')] }), change('2', { added: [add('r2', 'b', 1)], newOptions: [o('y')] })]).newOptions).toEqual([o('x'), o('y')])
+  })
   it('totals follow the calls when the lists were cut', () => {
     const j = joinChanges([change('1', { added: [add('r1', 'a', 1)], counts: { added: 120, edited: 0, deleted: 0 } }), change('2', { added: [add('r2', 'b', 1)] })])
     expect(j.counts.added).toBe(121)
@@ -69,7 +76,7 @@ describe('texts', () => {
   it('title and undo note', () => {
     expect(tableCardTitle({ name: '账单', counts: { added: 2, edited: 0, deleted: 0 } }, t)).toBe('账单 · 加了 2 行')
     expect(tableUndoNote({ removed: 2, restored: 0, reinserted: 0, kept: 0 }, t)).toBe('移除了 2 行新加的')
-    expect(tableUndoNote({ removed: 0, restored: 3, reinserted: 0, kept: 1 }, t)).toBe('还原了 3 处，1 处你之后改过，保留未动')
+    expect(tableUndoNote({ removed: 0, restored: 3, reinserted: 0, kept: 1 }, t)).toBe('还原了 3 处，1 处之后又改过，保留未动')
     setLocaleGlobal('en')
     expect(tableCardTitle({ name: 'Bills', counts: { added: 1, edited: 4, deleted: 0 } }, t)).toBe('Bills · added 1 row, changed 4 rows')
     expect(tableUndoNote({ removed: 0, restored: 1, reinserted: 0, kept: 0 }, t)).toBe('Restored 1 cell')

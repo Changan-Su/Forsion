@@ -286,14 +286,17 @@ export function undoChanges(
     }
     let result: TableUndoResult = { restored: 0, removed: 0, reinserted: 0, kept: 0 };
     let replaced = false;
+    let columns: DbFile['columns'] = [];
     try {
       await changeTable(src, first.db, (db) => {
         replaced = !!first.tableId && db.tableId !== first.tableId;
         if (replaced) return false;
+        columns = db.columns;
         const { changed, ...counts } = undoTableOps(db, open.map((j) => j.ops));
         result = counts;
         return changed;
-      });
+        // A save whose answer was lost went through if nothing is left to take back.
+      }, undefined, undefined, (db) => !undoTableOps(db, open.map((j) => j.ops)).changed);
     } catch (e) {
       if (e instanceof TableGoneError) return { ok: false, reason: 'table_gone' };
       throw e;
@@ -304,7 +307,7 @@ export function undoChanges(
     const done = new Set(list.map((j) => j.id));
     const later = (await allJournals(sessionId).catch(() => [])).filter((j) => !j.undone && !done.has(j.id) && same(j) && j.at >= open[open.length - 1].at).sort((a, b) => a.at - b.at);
     for (const l of later) {
-      const under = open.filter((j) => j.at <= l.at).map((j) => foldInto(l.ops, j.ops));
+      const under = open.filter((j) => j.at <= l.at).map((j) => foldInto(l.ops, j.ops, columns));
       if (under.some(Boolean)) await saveJournal(sessionId, l).catch((e) => console.warn('[tables] could not update a later undo record:', e instanceof Error ? e.message : e));
     }
     // The table is already back. If this note cannot be saved the card offers undo again; that pass compares cell by cell too.

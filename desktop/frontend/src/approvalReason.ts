@@ -97,11 +97,11 @@ export function approvalSiteHost(site: string): string {
  *  名字是不可信串:调用方只许放进 React 文本节点,不进 dangerouslySetInnerHTML。 */
 /** approval_request.addon 的清洗(插件二次拓展:工具来自哪个拓展;事件持久化重放,同上纪律):目录名、id、原插件 id 都只认非空字符串,
  *  去掉控制 / 隐形字符、截长;原插件最多认 8 个。package 缺了就整个不认(卡上不写来路,和今天一样)。 */
-/** 多维表里的字(列名、格子)上卡前:换行变空格,去掉控制 / 隐形 / 改方向字符;不截长(引擎已截)。 */
-export const cleanTableText = (v: string): string => v.replace(/[\r\n\t]+/g, ' ').replace(UNSAFE_CHARS, '')
-
 /** 上卡的名字去掉控制 / 隐形 / 改方向字符(插件清单里的显示名同样不可信)、截长。 */
 export const cleanApprovalText = (v: string): string => v.replace(UNSAFE_CHARS, '').trim().slice(0, 120)
+
+/** 多维表里的字(列名、格子)上卡前:换行变空格,去掉控制 / 隐形 / 改方向字符;不截长(引擎已截)。 */
+export const cleanTableText = (v: string): string => v.replace(/[\r\n\t]+/g, ' ').replace(UNSAFE_CHARS, '')
 
 export function sanitizeApprovalAddon(raw: unknown): ApprovalAddon | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined

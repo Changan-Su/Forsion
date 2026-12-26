@@ -282,7 +282,7 @@ export function defaultPromptSections(ctx: ScopedPrompt): PromptSections {
   // 未传视为有(host 路径/旧调用点不受影响);只有显式 false(run_python 未注册)才裁执行类提示。
   const tools = ctx.promptTools;
   const pyExec = ctx.sandboxExec !== false && (!tools || tools.has('run_python'));
-  const online = amadeusOnlinePromptSection(ctx, true, ctx.amadeusWorkRoot);
+  const online = amadeusOnlinePromptSection(ctx, true, ctx.amadeusWorkRoot, ctx.execMode === 'host' && ctx.preset !== 'chat');
   const onlineSections = online ? [online] : [];
   const cwd = !ctx.cwd || isPriorAmadeusCwd(ctx.cwd, ctx.amadeusVault) ? ctx.amadeusWorkRoot : ctx.cwd;
   if (ctx.preset === 'coding') {

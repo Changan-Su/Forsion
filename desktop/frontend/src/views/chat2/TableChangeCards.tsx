@@ -35,8 +35,9 @@ registerMessages({
   'tablecard.undone.restoredOne': { zh: '还原了 1 处', en: 'restored 1 cell' },
   'tablecard.undone.reinserted': { zh: '放回了 {n} 行', en: 'put back {n} rows' },
   'tablecard.undone.reinsertedOne': { zh: '放回了 1 行', en: 'put back 1 row' },
-  'tablecard.undone.kept': { zh: '{n} 处你之后改过，保留未动', en: 'kept {n} you changed since' },
-  'tablecard.undone.none': { zh: '没有可撤销的：这些改动你之后都改过了', en: 'Nothing to undo: you changed all of it since' },
+  'tablecard.undone.kept': { zh: '{n} 处之后又改过，保留未动', en: 'left {n} that changed since' },
+  'tablecard.undone.none': { zh: '没有可撤销的：这些内容之后都改过了', en: 'Nothing to undo: all of it has changed since' },
+  'tablecard.undone.already': { zh: '表里已经是改动之前的样子', en: 'The table was already as before' },
   'tablecard.failed': { zh: '没能撤销，稍后再试', en: 'Could not undo. Try again later' },
   'tablecard.failed.table_gone': { zh: '没有撤销：这张表不在了', en: 'Not undone: the table is gone' },
   'tablecard.failed.table_replaced': { zh: '没有撤销：这个位置现在是另一张表', en: 'Not undone: another table is in its place now' },
@@ -57,7 +58,7 @@ export function tableCardTitle(spec: Pick<TableCardSpec, 'name' | 'counts'>, t: 
 
 export function tableUndoNote(r: TableUndoResult, t: T): string {
   const done = [counted(t, 'tablecard.undone.removed', r.removed), counted(t, 'tablecard.undone.restored', r.restored), counted(t, 'tablecard.undone.reinserted', r.reinserted)]
-  if (!done.some(Boolean)) return t('tablecard.undone.none')
+  if (!done.some(Boolean)) return t(r.kept ? 'tablecard.undone.none' : 'tablecard.undone.already')
   const text = join(t, [...done, r.kept ? t('tablecard.undone.kept', { n: r.kept }) : ''])
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
@@ -117,8 +118,7 @@ export function TableChangeCard({ spec, sessionId }: { spec: TableCardSpec; sess
           : now?.known ? <button type="button" className="tcc-btn" data-table-undo="" disabled={busy} onClick={undo}><Undo2 size={13} aria-hidden="true" />{t(busy ? 'tablecard.undoing' : 'tablecard.undo')}</button>
           : null}
       </div>
-      {undone ? <div className="tcc-note">{tableUndoNote(undone, t)}</div>
-        : empty ? null
+      {undone || empty ? <div className="tcc-note tcc-line"><span>{undone ? tableUndoNote(undone, t) : ''}</span>{openButton}</div>
         : <TableRowsView rows={spec} first={5} mode="record" foot={openButton} />}
       {error && !undone && <div className="tcc-note" role="status">{error}</div>}
     </div>

@@ -16,6 +16,8 @@ import './TableRowsView.css'
 registerMessages({
   'tablerows.more': { zh: '还有 {n} 行', en: '{n} more rows' },
   'tablerows.oneMore': { zh: '还有 1 行', en: '1 more row' },
+  'tablerows.newOptions': { zh: '「{name}」新加了选项：{values}', en: 'New options in “{name}”: {values}' },
+  'tablerows.sep': { zh: '、', en: ', ' },
   'tablerows.empty': { zh: '空', en: 'Empty' },
   'tablerows.yes': { zh: '是', en: 'Yes' },
   'tablerows.no': { zh: '否', en: 'No' },
@@ -32,7 +34,7 @@ export function chipTone(col: TableColumnInfo, value: string): number {
 }
 
 const blank = (v: CellValue | undefined): boolean => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)
-const DATES = new Set(['date', 'created', 'updated'])
+const DATES = new Set(['date', 'calendarDate', 'created', 'updated'])
 
 /** `2026-12-25` → Dec 25; with times and ranges as the table writes them. Anything unreadable stays as stored. */
 export function dateText(v: string): string {
@@ -58,6 +60,7 @@ type T = (k: string, v?: Record<string, string | number>) => string
 function cellText(col: TableColumnInfo, v: CellValue | undefined, t: T): string {
   if (blank(v)) return ''
   if (typeof v === 'boolean') return t(v ? 'tablerows.yes' : 'tablerows.no')
+  if (col.type === 'autonumber') return cleanTableText(`${col.prefix ?? ''}${v}`)
   if (typeof v === 'number') return cleanTableText(formatNumber(v, col))
   if (Array.isArray(v)) return cleanTableText(v.join(', '))
   return cleanTableText(DATES.has(col.type) ? dateText(v as string) : String(v))
@@ -134,6 +137,7 @@ export function TableRowsView({ rows, first, mode, foot }: TableRowsViewProps) {
           </tbody>
         </table>
       </div>
+      {rows.newOptions?.map((o, i) => <div key={i} className="trv-note">{t('tablerows.newOptions', { name: cleanTableText(o.name), values: o.values.map((x) => cleanTableText(String(x))).join(t('tablerows.sep')) })}</div>)}
       {(left > 0 || foot) && (
         <div className="trv-foot">
           {left > 0 && (shown.length < lines.length

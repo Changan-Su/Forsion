@@ -19,6 +19,13 @@ export interface TableCardSpec extends TableRows {
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
+/** Cells once `edit` is in. It lists only filled cells, so the ones it emptied have to go. */
+function after(row: TableRowInfo, edit: TableRowEdit): TableRowInfo['cells'] {
+  const cells = { ...row.cells, ...edit.cells }
+  for (const x of edit.changed) if (!(x.col in edit.cells)) delete cells[x.col]
+  return cells
+}
+
 /** Columns of all changes, in table order as far as each change shows it; option colours are joined. */
 function joinColumns(lists: TableColumnInfo[][]): TableColumnInfo[] {
   const out: TableColumnInfo[] = []
@@ -39,7 +46,7 @@ function joinColumns(lists: TableColumnInfo[][]): TableColumnInfo[] {
  * edited twice goes from its first value to its last, a row added and then deleted is not there at all.
  */
 export function joinChanges(changes: TableChange[]): TableRows {
-  if (changes.length === 1) { const { columns, added, edited, deleted, counts } = changes[0]; return { columns, added, edited, deleted, counts } }
+  if (changes.length === 1) { const { columns, added, edited, deleted, counts, newOptions } = changes[0]; return { columns, added, edited, deleted, counts, ...(newOptions ? { newOptions } : {}) } }
   const added = new Map<string, TableRowInfo>()
   const edited = new Map<string, TableRowEdit>()
   const deleted = new Map<string, TableRowInfo>()
@@ -52,9 +59,7 @@ export function joinChanges(changes: TableChange[]): TableRows {
       const fresh = added.get(r.id)
       if (fresh) {
         counts.edited--
-        const cells = { ...fresh.cells, ...r.cells }
-        for (const x of r.changed) if (x.after === null || x.after === '') delete cells[x.col]
-        added.set(r.id, { id: r.id, cells })
+        added.set(r.id, { id: r.id, cells: after(fresh, r) })
         continue
       }
       const prev = edited.get(r.id)
@@ -63,7 +68,7 @@ export function joinChanges(changes: TableChange[]): TableRows {
       const cells = new Map(prev.changed.map((x) => [x.col, x]))
       for (const y of r.changed) cells.set(y.col, { ...y, before: cells.has(y.col) ? cells.get(y.col)!.before : y.before })
       const changed = [...cells.values()].filter((x) => !same(x.before, x.after))
-      if (changed.length) edited.set(r.id, { id: r.id, cells: { ...prev.cells, ...r.cells }, changed })
+      if (changed.length) edited.set(r.id, { id: r.id, cells: after(prev, r), changed })
       else { edited.delete(r.id); counts.edited-- }
     }
     for (const r of c.deleted) {
@@ -74,7 +79,9 @@ export function joinChanges(changes: TableChange[]): TableRows {
       deleted.set(r.id, prev ? { id: r.id, cells: { ...r.cells, ...Object.fromEntries(prev.changed.map((x) => [x.col, x.before])) } } : r)
     }
   }
+  const newOptions = changes.flatMap((c) => c.newOptions ?? [])
   return {
+    ...(newOptions.length ? { newOptions } : {}),
     columns: joinColumns(changes.map((c) => c.columns)),
     added: [...added.values()], edited: [...edited.values()], deleted: [...deleted.values()],
     counts: { added: Math.max(counts.added, added.size), edited: Math.max(counts.edited, edited.size), deleted: Math.max(counts.deleted, deleted.size) },

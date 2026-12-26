@@ -38,6 +38,8 @@ export interface TableRows {
   deleted: TableRowInfo[];
   /** Real totals: the lists above may be cut. */
   counts: { added: number; edited: number; deleted: number };
+  /** Options this change adds to a select column. */
+  newOptions?: Array<{ col: string; name: string; values: string[] }>;
 }
 
 export interface TableChange extends TableRows {
@@ -51,8 +53,6 @@ export interface TableChange extends TableRows {
   /** Table name at that moment. */
   name: string;
   tableId?: string;
-  /** Options this change added to a select column. */
-  newOptions?: Array<{ col: string; name: string; values: string[] }>;
 }
 
 /** The rows an approval card lists before the user agrees (approval_request.table). */
@@ -117,6 +117,7 @@ function rowsOk(raw: Record<string, unknown>): boolean {
     Array.isArray(v) && v.every((r) => isObj(r) && typeof r.id === 'string' && isObj(r.cells) && extra(r));
   return isObj(raw.counts) && [raw.counts.added, raw.counts.edited, raw.counts.deleted].every((n) => typeof n === 'number') &&
     Array.isArray(raw.columns) && raw.columns.every((c) => isObj(c) && typeof c.id === 'string' && typeof c.name === 'string' && typeof c.type === 'string') &&
+    (raw.newOptions === undefined || (Array.isArray(raw.newOptions) && raw.newOptions.every((o) => isObj(o) && typeof o.name === 'string' && Array.isArray(o.values)))) &&
     list(raw.added) && list(raw.deleted) &&
     list(raw.edited, (r) => Array.isArray(r.changed) && r.changed.every((c) => isObj(c) && typeof c.col === 'string'));
 }

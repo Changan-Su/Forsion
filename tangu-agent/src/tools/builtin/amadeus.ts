@@ -1097,10 +1097,10 @@ const AMADEUS_TOOL_GUIDANCE =
   '- Event times are `YYYY-MM-DD` (all-day) or `YYYY-MM-DDTHH:mm` (with a time); an event has a start and an optional end.\n' +
   '- Use these only when the user asks about their own notes, calendar, or to-dos, and prefer the calendar tools over hand-editing `.db` files.';
 
-/** 多维表工具只在桌面(本机库和在线智库)有,云端那段不提。 */
+/** 多维表工具只在桌面(本机库和在线智库)有:云端那段、聊天预设、子代理和外部引擎的在线库段都不提。 */
 const AMADEUS_TABLE_GUIDANCE =
   "- The user's tables (`.db`: expenses, trackers, lists): `amadeus_list_tables` finds them, `amadeus_query_table` reads and totals them, " +
-  '`amadeus_add_rows` / `amadeus_edit_rows` / `amadeus_delete_rows` change rows. Load them with load_tools when a table comes up; reading the raw file misses rows and computed columns. ' +
+  '`amadeus_add_rows` / `amadeus_edit_rows` / `amadeus_delete_rows` change rows. Load them with load_tools when a table comes up; the raw file has no computed values, and a long one is cut off when read. ' +
   'When the user asked for rows to be deleted or changed and you have found them, call the tool right away: deleting and larger changes show the user a card with exactly those rows to approve or reject, so do not also ask in text.\n';
 
 /**
@@ -1147,7 +1147,7 @@ export function amadeusPromptSection(ctx?: VaultContext): string | null {
 }
 
 /** The online selection has no local filesystem root or command environment. */
-export function amadeusOnlinePromptSection(ctx?: VaultContext, notesAllowed = true, workRoot?: string): string | null {
+export function amadeusOnlinePromptSection(ctx?: VaultContext, notesAllowed = true, workRoot?: string, tables = false): string | null {
   const vault = selectedVault(ctx);
   if (vault.kind !== 'online' || currentStandIn()) return null;
   const name = JSON.stringify(vault.ref.name);
@@ -1157,6 +1157,6 @@ export function amadeusOnlinePromptSection(ctx?: VaultContext, notesAllowed = tr
   return '## Amadeus notes (online)\n' +
     `The current Amadeus library is ${name} (online). ` + access +
     (vault.notes && notesAllowed
-      ? (workRoot ? '' : 'Use only the amadeus_* tools that are available in this session to access the library. ') + 'Use amadeus_list_notes to find notes and amadeus_read_note to read them. Read a plain note in this run before overwriting it with amadeus_write_note. Notes with metadata or block anchors cannot be overwritten online. ' + AMADEUS_TABLE_GUIDANCE.replace(/^- /, '').trimEnd()
+      ? (workRoot ? '' : 'Use only the amadeus_* tools that are available in this session to access the library. ') + 'Use amadeus_list_notes to find notes and amadeus_read_note to read them. Read a plain note in this run before overwriting it with amadeus_write_note. Notes with metadata or block anchors cannot be overwritten online.' + (tables ? ` ${AMADEUS_TABLE_GUIDANCE.replace(/^- /, '').trimEnd()}` : '')
       : 'The note tools are unavailable for this library in this run.');
 }

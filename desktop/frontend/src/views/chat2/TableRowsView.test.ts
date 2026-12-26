@@ -43,6 +43,13 @@ describe('rows', () => {
     expect(s).toMatch(/<td class="num"/)
     expect(s).toContain('data-kind="added"')
   })
+  it('calendar dates read as dates, numbers keep their prefix, new options are named', () => {
+    const cols = [{ id: 'k', name: 'When', type: 'calendarDate' }, { id: 'no', name: 'No', type: 'autonumber', prefix: 'INV-' }]
+    const s = html(rows({ columns: cols, added: [{ id: '1', cells: { k: '2026-12-25T10:00', no: 7 } }], counts: { added: 1, edited: 0, deleted: 0 }, newOptions: [{ col: 'c', name: '分类', values: ['咖啡', '甜点'] }] }))
+    expect(s).toContain(dateText('2026-12-25T10:00')); expect(s).not.toContain('T10:00')
+    expect(s).toContain('INV-7')
+    expect(s).toContain('「分类」新加了选项：咖啡、甜点')
+  })
   it('an edit shows old → new, with the changed columns last', () => {
     const s = html(rows({ edited: [{ ...row('1', 'Latte', 'Coffee', 30), changed: [{ col: 'c', before: 'Food', after: 'Coffee' }] }], counts: { added: 0, edited: 1, deleted: 0 } }))
     expect(s.indexOf('Category')).toBeGreaterThan(s.indexOf('Amount'))

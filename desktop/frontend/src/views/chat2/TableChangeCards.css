@@ -16,4 +16,5 @@
 .tcc-btn:hover, .tcc-btn:focus-visible { outline: none; background: var(--overlay-light, rgba(127, 127, 127, 0.1)); color: var(--text); }
 .tcc-btn:disabled { cursor: default; opacity: 0.6; }
 .tcc-note { padding: 2px 8px 4px; font-size: var(--ui-font-meta, 12px); color: var(--text-muted); overflow-wrap: anywhere; }
+.tcc-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding-right: 0; }
 .tcc .trv-foot { padding-right: 0; }

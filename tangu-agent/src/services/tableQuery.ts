@@ -243,7 +243,7 @@ function groupKeys(col: DbColumn, v: CellValue | undefined, unit: 'day' | 'month
   }
   if (kind === 'checkbox') return [v === true];
   if (kind === 'multiselect') { const a = Array.isArray(v) ? [...new Set(v.filter(Boolean))] : []; return a.length ? a : [null]; }
-  if (v === null || v === undefined || v === '') return [null];
+  if (v === null || v === undefined || v === '' || (kind === 'number' && coerceForDisplay(v, 'number') === null)) return [null];
   return [typeof v === 'number' ? v : plain(v)];
 }
 
@@ -297,6 +297,14 @@ export function queryTable(
   // A computed total counts only cells that hold a number: a formula that failed is '#错误', not zero.
   const stat = (list: DbRow[], s: { col: DbColumn; stat: string }): string => {
     const counted = isComputedCol(s.col) ? list.filter((r) => !isErrorValue(r.cells[s.col.id])) : list;
+    // The page footer rounds to two decimals. Finer data (rates, weights) keeps its digits here: the model reports this number.
+    if (['sum', 'avg', 'min', 'max'].includes(s.stat)) {
+      const nums = counted.map((r) => coerceForDisplay(r.cells[s.col.id], 'number')).filter((n): n is number => typeof n === 'number');
+      if (nums.some((n) => Math.abs(n * 100 - Math.round(n * 100)) > 1e-6)) {
+        const n = s.stat === 'min' ? Math.min(...nums) : s.stat === 'max' ? Math.max(...nums) : nums.reduce((a, b) => a + b, 0) / (s.stat === 'avg' ? nums.length : 1);
+        return String(Number(n.toPrecision(15)));
+      }
+    }
     return computeStat(counted, s.col.id, kindOf(s.col), s.stat);
   };
 

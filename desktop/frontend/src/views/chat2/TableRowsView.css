@@ -28,6 +28,7 @@
 .trv[data-mode='record'] tr[data-kind='deleted'] .trv-chip { text-decoration: none; display: inline-block; }
 .trv-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 28px; padding: 2px 8px 0; color: var(--text-muted); }
 .trv-foot-end { margin-inline-start: auto; }
+.trv-note { padding: 4px 8px 0; color: var(--text-muted); overflow-wrap: anywhere; }
 .trv-more { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .trv-more:hover, .trv-more:focus-visible { outline: none; color: var(--text); }
 /* 审批卡里:淡底块,行多了自己滚,批准 / 拒绝始终看得见 */

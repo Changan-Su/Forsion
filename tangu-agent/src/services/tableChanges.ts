@@ -7,7 +7,7 @@
  * so does everything added since. An added row is taken out only if nobody touched it; a deleted row returns to its place.
  */
 import { isLinksProjection } from '../contracts/db/backlink.js';
-import { isRealDate, parseCalDate } from '../contracts/db/calDate.js';
+import { isRealDate, parseCalDate, splitSide } from '../contracts/db/calDate.js';
 import type { CellValue, DbColumn, DbFile, DbRow } from '../contracts/db/types.js';
 import { TABLE_CALL_MAX_ROWS, type TableColumnInfo, type TableRowEdit, type TableRowInfo, type TableRows, type TableUndoResult } from '../contracts/tableChange.js';
 import { dbRowId } from './amadeusDb.js';
@@ -82,6 +82,9 @@ function cellValue(db: DbFile, col: DbColumn, raw: unknown, links: LinkedTables,
     const d = parseCalDate(text);
     const ok = !!d && [d.start, ...(d.end ? [d.end] : [])].every((s) => isRealDate(s)) && text.split('/').length === (d.end ? 2 : 1);
     if (!ok || Array.isArray(raw)) bad('This column takes YYYY-MM-DD or YYYY-MM-DDTHH:mm, or start/end with a slash.');
+    const time = (side: string): boolean => { const t = splitSide(side).time; return !t || /^([01]\d|2[0-3]):[0-5]\d$/.test(t); };
+    if (![d!.start, ...(d!.end ? [d!.end] : [])].every(time)) bad('The time must be a real one, written HH:mm.');
+    if (d!.end && d!.end < d!.start.slice(0, d!.end.length)) bad('The end is before the start.');
     return text;
   }
   switch (baseType(col.type)) {
@@ -212,6 +215,12 @@ export function applyTableAction(db: DbFile, a: TableAction, links: LinkedTables
   return { ops, missing: [...new Set(missing)], unchanged };
 }
 
+/** Columns the app stamps by itself: a new modified time is not an edit. */
+const autoCols = (columns: DbColumn[]) => (id: string): boolean => columns.find((c) => c.id === id)?.type === 'updated';
+/** The row still holds exactly what was written when it was added. */
+const rowUntouched = (row: DbRow, added: DbRow, auto: (id: string) => boolean): boolean =>
+  !row.body && [...new Set([...Object.keys(row.cells), ...Object.keys(added.cells)])].every((id) => auto(id) || cellSame(row.cells[id], added.cells[id]));
+
 /**
  * Take changes back, newest first, in place. Returns false in `changed` when the file needs no write.
  * `kept` counts a cell or row once, however many changes touched it.
@@ -220,7 +229,7 @@ export function undoTableOps(db: DbFile, newestFirst: TableOps[]): TableUndoResu
   const restored = new Set<string>(), kept = new Set<string>();
   let removed = 0, reinserted = 0, changed = false;
   const cols = new Map(db.columns.map((c) => [c.id, c]));
-  const auto = (id: string): boolean => cols.get(id)?.type === 'updated';
+  const auto = autoCols(db.columns);
   for (const ops of newestFirst) {
     // Deleted rows first: the links that pointed at them are put back below. A row goes next to a neighbour that is there;
     // one whose neighbours are both missing waits for the others, and only then falls back to its old position.
@@ -241,6 +250,7 @@ export function undoTableOps(db: DbFile, newestFirst: TableOps[]): TableUndoResu
     for (const c of ops.cells.filter((x) => !(x.auto && auto(x.col)))) {
       const row = db.rows.find((r) => r.id === c.row);
       const key = `${c.row}\n${c.col}`;
+      if (row && cols.has(c.col) && cellSame(row.cells[c.col], c.before)) continue; // already as it was
       if (!row || !cols.has(c.col) || !cellSame(row.cells[c.col], c.after)) {
         if (!c.auto) { kept.add(row ? key : c.row); restored.delete(key); }
         touchedByUser.add(c.row);
@@ -261,8 +271,7 @@ export function undoTableOps(db: DbFile, newestFirst: TableOps[]): TableUndoResu
       const i = db.rows.findIndex((r) => r.id === a.id);
       if (i < 0) continue;
       const row = db.rows[i];
-      const untouched = !row.body && [...new Set([...Object.keys(row.cells), ...Object.keys(a.cells)])].every((id) => auto(id) || cellSame(row.cells[id], a.cells[id]));
-      if (!untouched) { kept.add(a.id); continue; }
+      if (!rowUntouched(row, a, auto)) { kept.add(a.id); continue; }
       db.rows.splice(i, 1);
       removed++; changed = true;
     }
@@ -290,7 +299,8 @@ export function changeLanded(db: DbFile, ops: TableOps): boolean {
  * `under` was taken back while `later` (a newer change of the agent to the same table) was not. Where `later` started from
  * what `under` wrote, it now starts from what was there before `under`. In place; true = `later` changed.
  */
-export function foldInto(later: TableOps, under: TableOps): boolean {
+export function foldInto(later: TableOps, under: TableOps, columns: DbColumn[]): boolean {
+  const auto = autoCols(columns);
   let changed = false;
   for (const u of under.cells.filter((x) => !x.auto)) {
     const on = later.cells.find((c) => c.row === u.row && c.col === u.col);
@@ -299,8 +309,16 @@ export function foldInto(later: TableOps, under: TableOps): boolean {
     if (gone && cellSame(gone.row.cells[u.col], u.after)) { if (u.before === undefined) delete gone.row.cells[u.col]; else gone.row.cells[u.col] = copy(u.before); changed = true; }
   }
   for (const a of under.added) {
-    if (later.deleted.some((d) => d.row.id === a.id)) { later.deleted = later.deleted.filter((d) => d.row.id !== a.id); changed = true; }
+    const gone = later.deleted.find((d) => d.row.id === a.id);
+    // Written into by the user before it was deleted: taking the deletion back must bring that text back too.
+    if (gone) { if (rowUntouched(gone.row, a, auto)) { later.deleted = later.deleted.filter((d) => d !== gone); changed = true; } }
     else if (later.cells.some((c) => c.row === a.id)) { later.added.push(copy(a)); changed = true; }
+  }
+  // An option `under` created and `later` still uses goes with `later`.
+  for (const o of under.options) {
+    const has = (v: CellValue | undefined, name: string): boolean => (Array.isArray(v) ? v.includes(name) : v === name);
+    const values = o.values.filter((v) => later.cells.some((c) => c.col === o.col && has(c.after, v)) || later.added.some((r) => has(r.cells[o.col], v)));
+    if (values.length) { later.options.push({ ...o, values }); changed = true; }
   }
   return changed;
 }
@@ -314,8 +332,9 @@ const clipCell = (v: CellValue): CellValue => {
   return typeof v === 'string' ? cut(v) : Array.isArray(v) ? v.slice(0, 12).map((x) => cut(String(x))) : v;
 };
 
-/** Rows for a change card or an approval card. `before` = the table before the change, `after` = after it. */
-export function describeOps(before: DbFile, after: DbFile, ops: TableOps, links: LinkedTables): TableRows {
+/** Rows for a change card or an approval card. `before` = the table before the change, `after` = after it.
+ *  `whole` (approval): every row and column is there, because the user decides on what the card shows. */
+export function describeOps(before: DbFile, after: DbFile, ops: TableOps, links: LinkedTables, whole = false): TableRows {
   // A computed column whose source table could not be read has no value to show.
   const unknown = computedRows({ ...after, rows: [] }, links).unknown;
   const cols = after.columns.filter((c) => !unknown.has(c.id));
@@ -332,7 +351,10 @@ export function describeOps(before: DbFile, after: DbFile, ops: TableOps, links:
   const show = new Set<string>(cols.length ? [cols[0].id] : []);
   for (const c of cols) if (changedCols.has(c.id) || (c.type !== 'updated' && listed.some((r) => !isBlank(r.cells[c.id])))) show.add(c.id);
   if (!listed.length) { const day = cols.find((c) => isDateish(c) && c.type !== 'created'); if (day) show.add(day.id); }
-  const columns = cols.filter((c) => show.has(c.id)).slice(0, 12);
+  const all = cols.filter((c) => show.has(c.id));
+  // The first column and the changed ones always; the others up to 12 in total.
+  let room = 12 - all.filter((c, i) => i === 0 || changedCols.has(c.id)).length;
+  const columns = all.filter((c, i) => whole || i === 0 || changedCols.has(c.id) || room-- > 0);
   const cellsOf = (r: DbRow): Record<string, CellValue> =>
     Object.fromEntries(columns.map((c) => [c.id, clipCell(shownCell(c, r.cells[c.id], links))] as const).filter(([, v]) => !isBlank(v)));
   const info = (r: DbRow): TableRowInfo => ({ id: r.id, cells: cellsOf(r) });
@@ -353,7 +375,7 @@ export function describeOps(before: DbFile, after: DbFile, ops: TableOps, links:
     counts: { added: ops.added.length, edited: byRow.size, deleted: ops.deleted.length },
   };
   // Stored with the message: cut rows from the end, never the counts.
-  while (Buffer.byteLength(JSON.stringify([out.added, out.edited, out.deleted]), 'utf8') > CARD_BYTES) {
+  while (!whole && Buffer.byteLength(JSON.stringify([out.added, out.edited, out.deleted]), 'utf8') > CARD_BYTES) {
     const longest = [out.added, out.edited, out.deleted].sort((a, b) => b.length - a.length)[0];
     if (longest.length <= 1) break;
     longest.length = Math.ceil(longest.length / 2);

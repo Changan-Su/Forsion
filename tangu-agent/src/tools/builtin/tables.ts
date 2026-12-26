@@ -17,7 +17,7 @@ import { deps, isConfigured } from '../../seams/runtime.js';
 import { phoneMode } from '../../core/phoneMode.js';
 import type { DbColumn, DbFile } from '../../contracts/db/types.js';
 import { TABLE_CALL_MAX_ROWS, TABLE_FREE_ROWS, type TableApproval, type TableChange, type TableRowEdit, type TableRowInfo, type TableRows } from '../../contracts/tableChange.js';
-import { applyTableAction, changeLanded, checkAction, describeOps, overwrittenRows, touchedRows, type Applied, type TableAction } from '../../services/tableChanges.js';
+import { applyTableAction, changeLanded, checkAction, describeOps, overwrittenRows, touchedRows, type Applied, type TableAction, type TableOps } from '../../services/tableChanges.js';
 import { isComputedCol, kindOf, queryTable, QUERY_ROW_LIMIT, savedViews, shownCell, TableInputError, type TableQueryInput } from '../../services/tableQuery.js';
 import { changeTable, dropJournal, newChangeId, oneAtATime, readLinked, readTable, rowsTouched, saveJournal, storedSource, tablePath, TableGoneError, tableSource, UnconfirmedWriteError, type TableSource } from '../../services/tableStore.js';
 import type { ToolDef, ToolProvider } from '../toolRegistry.js';
@@ -244,13 +244,16 @@ export async function tableGate(name: string, args: Record<string, any>, ctx: { 
         const after = structuredClone(db);
         const { ops } = applyTableAction(after, action, links, rel);
         if (!touchedRows(ops)) return { ok: false, error: nothingText(action, { ops, missing: [], unchanged: [] }) };
-        return { ok: true, approval: { v: 1, action: action.action, name: db.name, db: rel, overwrites: overwrittenRows(ops), ...describeOps(db, after, ops, links) } };
+        return { ok: true, approval: { v: 1, action: action.action, name: db.name, db: rel, overwrites: overwrittenRows(ops), ...describeOps(db, after, ops, links, true), ...newOptionsOf(after, ops) } };
       } catch (e) {
         try { return { ok: false, error: failText(e) }; } catch { return { ok: false, error: `Error: ${e instanceof Error ? e.message : String(e)}` }; }
       }
     },
   };
 }
+
+const newOptionsOf = (db: DbFile, ops: TableOps): Pick<TableRows, 'newOptions'> =>
+  (ops.options.length ? { newOptions: ops.options.map((o) => ({ ...o, name: db.columns.find((c) => c.id === o.col)?.name ?? '' })) } : {});
 
 /** The approval card as text, for the terminal, chat channels and older clients. */
 export function tableApprovalText(a: TableApproval): string {
@@ -264,7 +267,7 @@ export function tableApprovalText(a: TableApproval): string {
       ? `: ${r.changed.map((c) => `${name(c.col)} ${one(c.before)} → ${one(c.after)}`).join('; ')}`
       : ` · ${a.columns.slice(1, 5).map((c) => r.cells[c.id]).filter((v) => v !== undefined).map(one).join(' · ')}`}`;
   });
-  return [`${what} table "${one(a.name)}"`, ...lines, ...(n > lines.length ? [`  … ${n - lines.length} more`] : []), ...(a.overwrites ? [`${a.overwrites} row(s) already have something there that will be replaced`] : [])].join('\n');
+  return [`${what} table "${one(a.name)}"`, ...lines, ...(n > lines.length ? [`  … ${n - lines.length} more`] : []), ...(a.newOptions ?? []).map((o) => `new option(s) in "${one(o.name)}": ${one(o.values)}`), ...(a.overwrites ? [`${a.overwrites} row(s) already have something there that will be replaced`] : [])].join('\n');
 }
 const rowsOf = (r: TableRows): Array<TableRowInfo & Partial<TableRowEdit>> => [...r.added, ...r.edited, ...r.deleted];
 /** The same call without any text from the table: what the model is told about a card that is still waiting. */
@@ -308,7 +311,7 @@ async function write(name: string, args: Record<string, any>, ctx: ToolContext):
         change = {
           v: 1, changeId: id, db: rel, ...(src.kind === 'online' ? { vault: src.ref.vaultId } : {}), name: String(db.name || first.db.name), ...(db.tableId ? { tableId: db.tableId } : {}),
           ...describeOps(before, db, ops, links),
-          ...(ops.options.length ? { newOptions: ops.options.map((o) => ({ ...o, name: db.columns.find((c) => c.id === o.col)?.name ?? '' })) } : {}),
+          ...newOptionsOf(db, ops),
         };
         return true;
       }, async () => {
@@ -372,7 +375,7 @@ export const tablesProvider: ToolProvider = {
       [], READ_CAPS, listTables),
     tool('amadeus_query_table',
       `Read rows of one table with conditions, sorting, grouping and totals. Totals are computed by the app over every matching row: always use stats for sums, averages and counts, never add rows up yourself. Returns up to ${QUERY_ROW_LIMIT} rows and the number that match.`,
-      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed exactly.",
+      "Read one of the user's tables: conditions, sorting, groups, sums and counts computed for you.",
       {
         table: TABLE,
         view: { type: 'string', description: "Optional saved view (name or id): starts from that view's conditions and sorting; filters given here narrow it further." },
@@ -382,7 +385,7 @@ export const tablesProvider: ToolProvider = {
             type: 'object', required: ['column', 'op'],
             properties: {
               column: { type: 'string', description: 'Column name or id.' },
-              op: { type: 'string', description: 'text / url: contains, notcontains, eq, ne. number: eq, ne, gt, lt, gte, lte, between. date, calendarDate, created: on, before, after, gte, lte, between. select and single links: eq, ne. multiselect and multiple links: has, nothas. checkbox: checked, unchecked. All but checkbox: empty, notempty.' },
+              op: { type: 'string', description: 'text / url: contains, notcontains, eq, ne. number: eq, ne, gt, lt, gte, lte, between. date, calendarDate, created: on, before, after, gte, lte, between. select and single links: eq, ne. multiselect and multiple links: has, nothas. checkbox: checked, unchecked. All but checkbox and page: empty, notempty. page: contains, notcontains, eq, ne. formula, lookup: the conditions of text.' },
               value: { description: 'What to compare with. between takes [from, to], both included. Dates: YYYY-MM-DD, today, yesterday, tomorrow, -7d, +2w. Not needed for empty, notempty, checked, unchecked.' },
             },
           },
