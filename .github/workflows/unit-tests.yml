@@ -3,7 +3,7 @@ name: unit-tests
 # 引擎 + 桌面全量单测,定义只此一份(11-08 抽出):
 #   - 每个 PR 都跑(12-12 起,不按路径过滤、文档 PR 也跑):合并前看的是 PR 上这份全量结果,不再靠本地补跑;
 #     以前只在合并后跑,main 上的红会悄悄攒起来(12-11 起连红四十多次没人看见)。
-#   - main 上每次合并也跑一轮(同一份,合并结果再核一遍);
+#   - 推送到 main 且改动命中下方 paths 时也跑一轮;
 #   - build-desktop 的发版门禁经 workflow_call 调它(tag 与手动预跑都一样)。
 # engine 和 desktop 分别汇总分片。缺报告或漏测文件会让对应检查失败,checks 失败会让两项都失败。
 # push 只认 main(仓根 CLAUDE.md 约定),PR 交给 pull_request。
@@ -56,7 +56,10 @@ jobs:
       - run: npm run build
       - run: >-
           npm test -- --shard=${{ matrix.shard }}/2 --reporter=default --reporter=json
-          --outputFile.json="$RUNNER_TEMP/engine-${{ matrix.shard }}.json"
+          --outputFile.json="$RUNNER_TEMP/vitest-report.json"
+      - run: >-
+          node ../scripts/assert-vitest-report.mjs --prepare-shard
+          "$RUNNER_TEMP/vitest-report.json" "$RUNNER_TEMP/engine-${{ matrix.shard }}.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
         with:
           name: unit-engine-${{ matrix.shard }}
@@ -149,7 +152,10 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: >-
           npx vitest run --shard=${{ matrix.shard }}/3 --reporter=default --reporter=json
-          --outputFile.json="$RUNNER_TEMP/desktop-${{ matrix.shard }}.json"
+          --outputFile.json="$RUNNER_TEMP/vitest-report.json"
+      - run: >-
+          node ../scripts/assert-vitest-report.mjs --prepare-shard
+          "$RUNNER_TEMP/vitest-report.json" "$RUNNER_TEMP/desktop-${{ matrix.shard }}.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
         with:
           name: unit-desktop-${{ matrix.shard }}
@@ -179,8 +185,13 @@ jobs:
             'tangu-agent/test/*.test.mjs' > "$RUNNER_TEMP/engine-tests.txt"
           # macOS、Windows 专项和依赖可用沙箱的文件在 Ubuntu 上可能整份跳过,仍须出现在报告里。
           node scripts/assert-vitest-report.mjs "${reports[@]}" --label 'engine tests' --expect-files "$RUNNER_TEMP/engine-tests.txt" \
-            --allow-skip-file 'tangu-agent/test/(bashTimeoutCutover|remoteGitStateSeatbelt|remoteShellSeatbeltMissing|windowsProcess)\.test\.ts$' \
-            --allow-skip-file 'tangu-agent/src/(sandbox/hostSandbox\.(cutover|winjob)|workspace/gitCopy)\.test\.ts$'
+            --allow-skip-file 'tangu-agent/test/bashTimeoutCutover.test.ts' \
+            --allow-skip-file 'tangu-agent/test/remoteGitStateSeatbelt.test.ts' \
+            --allow-skip-file 'tangu-agent/test/remoteShellSeatbeltMissing.test.ts' \
+            --allow-skip-file 'tangu-agent/test/windowsProcess.test.ts' \
+            --allow-skip-file 'tangu-agent/src/sandbox/hostSandbox.cutover.test.ts' \
+            --allow-skip-file 'tangu-agent/src/sandbox/hostSandbox.winjob.test.ts' \
+            --allow-skip-file 'tangu-agent/src/workspace/gitCopy.test.ts'
           # dist 清单独立于 Vitest 的 include / exclude,每条用例都必须执行。
           git -c core.quotePath=false ls-files -- 'tangu-agent/src/*.dist.test.*' 'tangu-agent/test/*.dist.test.*' > "$RUNNER_TEMP/dist-tests.txt"
           node scripts/assert-vitest-report.mjs "${reports[@]}" --label 'engine dist tests' --files '\.dist\.test\.' --min 1 --no-skip \
@@ -191,7 +202,7 @@ jobs:
         run: |
           node desktop/scripts/critical-contracts.cjs --list-files tangu-agent > "$RUNNER_TEMP/contracts.txt"
           node scripts/assert-vitest-report.mjs "$RUNNER_TEMP"/reports/engine-{1,2}.json --label 'engine contracts' \
-            --expect-files "$RUNNER_TEMP/contracts.txt" --allow-skip-file 'tangu-agent/src/workspace/gitCopy\.test\.ts$'
+            --expect-files "$RUNNER_TEMP/contracts.txt" --allow-skip-file 'tangu-agent/src/workspace/gitCopy.test.ts'
       - run: test "${{ needs.engine-shards.result }}" = success && test "${{ needs.checks.result }}" = success
 
   desktop:
@@ -215,14 +226,17 @@ jobs:
           # 听写依赖 macOS,真机窗口和端到端测试需要显式开启,同步用例需要额外的安装包。
           node scripts/assert-vitest-report.mjs "$RUNNER_TEMP"/reports/desktop-{1,2,3}.json --label 'desktop tests' \
             --expect-files "$RUNNER_TEMP/desktop-tests.txt" \
-            --allow-skip-file 'desktop/electron/(appRefs\.real|dictation/macDriver|humanHost\.e2e|unitNotesLinkEngine)\.test\.ts$'
+            --allow-skip-file 'desktop/electron/appRefs.real.test.ts' \
+            --allow-skip-file 'desktop/electron/dictation/macDriver.test.ts' \
+            --allow-skip-file 'desktop/electron/humanHost.e2e.test.ts' \
+            --allow-skip-file 'desktop/electron/unitNotesLinkEngine.test.ts'
       # 同样核对全部分片。humanHost 只在 HUMAN_HOST_E2E=1 时执行,报告里仍须包含这个文件。
       - name: Desktop contracts in the full test report
         shell: bash
         run: |
           node desktop/scripts/critical-contracts.cjs --list-files desktop > "$RUNNER_TEMP/contracts.txt"
           node scripts/assert-vitest-report.mjs "$RUNNER_TEMP"/reports/desktop-{1,2,3}.json --label 'desktop contracts' \
-            --expect-files "$RUNNER_TEMP/contracts.txt" --allow-skip-file 'desktop/electron/humanHost\.e2e\.test\.ts$'
+            --expect-files "$RUNNER_TEMP/contracts.txt" --allow-skip-file 'desktop/electron/humanHost.e2e.test.ts'
       - run: test "${{ needs.desktop-shards.result }}" = success && test "${{ needs.checks.result }}" = success
 
   # 只在 macOS 上才执行的用例(darwin 分支、Seatbelt 沙箱、菜单栏托盘等):Ubuntu 分片会把它们跳过。

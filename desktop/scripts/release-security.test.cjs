@@ -98,14 +98,13 @@ test('each merged test report is checked for every registered path without launc
     const download = job.steps.findIndex(step => step.uses?.startsWith('actions/download-artifact@'));
     const check = job.steps.find(step => step.run?.includes('critical-contracts.cjs --list-files'));
     assert.ok(download >= 0 && job.steps.indexOf(check) > download);
-    const skip = key === 'engine' ? 'tangu-agent/src/workspace/gitCopy\\.test\\.ts$' : 'desktop/electron/humanHost\\.e2e\\.test\\.ts$';
+    const skip = key === 'engine' ? 'tangu-agent/src/workspace/gitCopy.test.ts' : 'desktop/electron/humanHost.e2e.test.ts';
     const list = '"$RUNNER_TEMP/contracts.txt"';
     assert.deepEqual(requiredCommands(check, { shell: 'bash' }), [
       `node desktop/scripts/critical-contracts.cjs --list-files ${project} > ${list}`,
       `node scripts/assert-vitest-report.mjs "$RUNNER_TEMP"/reports/${key}-{${shards}}.json --label '${key} contracts' --expect-files ${list} --allow-skip-file '${skip}'`,
     ]);
-    const allowSkip = new RegExp(skip);
-    assert.equal(expected.filter(file => allowSkip.test(file.replaceAll('\\', '/'))).length, 1);
+    assert.ok(expected.includes(path.join(root, skip)));
   }
   assert.throws(() => runContracts('--list-files', 'unknown'), /Unknown contract suite/);
   assert.equal(spawn.mock.callCount(), 0);
@@ -178,7 +177,7 @@ test('registered paths are found in whichever shard ran them, and only at the sa
     const reports = files.map(([name, status], index) => {
       const report = path.join(dir, index + '.json');
       fs.writeFileSync(report, JSON.stringify({ success: true, testResults: [
-        { name: '/runner/work/' + name, status: 'passed', assertionResults: [{ status }] }] }));
+        { name, status: 'passed', assertionResults: [{ status }] }] }));
       return report;
     });
     fs.writeFileSync(list, wanted.join('\n'));
