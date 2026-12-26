@@ -1,8 +1,32 @@
 # Forsion changelog
 
-## Unreleased (2026-12-24)
+## Unreleased (2026-12-26)
 
 - **Home** — The classic home, the page with the large clock, wallpaper and chat box, has been removed. Home now opens Daily planner on computers, on the web and on phones. If you had picked the classic home you are moved over automatically; any other home you picked stays. To change the cards, choose Edit layout at the top right. ⇧⌘O (Ctrl+Shift+O on Windows) still opens the Space organizer.
+- **Switching Spaces no longer keeps using more memory** — The pages you switch away from are now released. Before, memory use kept growing the more you switched back and forth.
+
+## 2.15.16 (2026-12-26)
+
+- **A workspace for organization agents (Mac)** — Give an organization agent on your computer a folder, and choose who can hand it work. A teammate describes a job in the organization chat; the agent answers right away, does the work on your computer and posts the result. A git folder is worked on in a separate copy, so files you are editing stay as they are. Pushing, deleting and going online ask you first. Needs the Business plugin 0.5.6.
+- **After leaving an organization** — When your account is removed from an organization, its space on this computer locks and can no longer be opened. No files are deleted, and it works again once you rejoin. It also locks after 14 days without a successful check with the cloud, and opens again when a check succeeds.
+- **Table forms** — The form view is now a one-page questionnaire. Edit the title, questions, options and order in place. Publish it and share the link; people answer without signing in and their answers go into the table. You can set a closing time or stop collecting whenever you like.
+- **Publish a table by view** — A table opened on its own can be shared and published, with one link per view. Visitors see only what is in that view.
+- **Let Tangu edit tables** — Tangu can query, summarize, add, edit and delete rows directly, and its changes can be undone. It asks first before deleting rows or changing many at once.
+- **Table calculations** — Pick your own option colors. Rollups gain median, unique count, percentages and more, and formulas gain date functions. Page links in a record's text complete as you type and open on click.
+- **Plugin suggestions** — While Tangu works on something, it may offer a store plugin made for that job, each one only once, with a Not interested button. The store's front page has a new “For you” group, where suggestions can also be switched off altogether.
+- **Says the plan first** — For work that takes several steps, Tangu now says in a sentence or two what it is about to do before it starts.
+- **Long conversations** — After a conversation is compacted, Tangu can still look up the original messages instead of relying on the summary alone. If a summary cannot be made, the original content is not replaced.
+- **Long-running commands** — A command that reaches its time limit moves to the background and keeps running instead of being stopped.
+- **Muse and quotas** — When the model Muse uses in the background runs out of quota, Muse pauses and tells you, then carries on by itself once the quota is back and catches up on what it can.
+- **Startup** — The built-in engine starts faster. Until it is ready, the message box says Tangu is starting instead of asking you to connect a backend. A busy computer no longer makes the engine restart over and over.
+- **Computer use** — If you touch a window after Tangu looked at it, Tangu looks again before acting. The same message is less likely to be sent twice, and a locked screen is reported right away. The bundled plugin is now 0.7.13.
+- **Import from other AI apps** — Importing MCP servers no longer clears the ones you already have. If the existing settings cannot be read, it names the file and changes nothing.
+- **Editing code files** — Files with Windows line endings are no longer edited on the wrong line or left with mixed line endings and indentation.
+- **WeChat, QQ and Telegram** — If the engine restarts partway through, the result of a task still goes back to the contact who asked.
+- **Dragging files out (Mac)** — Letting go too early while dragging a file into another app no longer freezes Forsion.
+- **Windows** — New documents can be created in a vault on an exFAT drive, and pasting into the previous app works after the first time too.
+- **Phones** — The first message of a new chat stays on screen while it sends, large files opened from the cloud show download progress, and dialogs and menus stay on screen on Android phones with an older system WebView.
+- **Tables** — Fixed rows you had just added sometimes appearing twice when the file changed elsewhere before the save was confirmed.
 - **Picture search** — Tangu can find existing pictures on the web and show them right in the conversation, each with its source page one click away. It needs DeepSeek Search turned on in Settings → Models → Web search, or picture search enabled on the cloud your account uses.
 - **Update source** — “Download from” in Settings → About is now “Update source”. The side you pick is where Forsion looks for new versions and downloads them first. Auto, the default, checks both the website and GitHub and tells you as soon as either has a new version. The current version on each side is shown below. If you had already picked GitHub, you are now told as soon as GitHub has a new version. The Android app has the same setting on its About page.
 - **See what is happening right now** — The line for the current step in a chat says more. A file being written shows its name right away, a running command shows one sentence about what it does (open the line to see the command itself), and with GPT models the thinking line shows the current heading.
@@ -18,7 +42,6 @@
 - **Widgets that record into a table** — When Tangu makes a ledger or tracker widget, it can record straight into one of your tables, for example “make a spending card that records into Bills”. Say “lunch 38” and the table gets a row, with the card and your dashboards following. Add a record at the bottom of the card opens a new row of that table. Click Linked to… to open the table, use another view, choose another table or disconnect. If the card already has records, it asks whether to move them; you can undo that, and the originals are kept. Renaming or moving the table changes nothing. If a column or the table is deleted, or cannot be read right now, the card says so.
 - **Colors from content use less power** — The shell no longer samples colors every second while the page is unchanged or the window is in the background, so an idle computer does less work. While a video plays, the shell updates its colors at most about every 5 seconds.
 - **Xyra and her snowman** — Xyra stops building the snowman in a new chat when you switch to another window or leave the keyboard and mouse alone for a minute, so an idle computer does less work. Come back and move the mouse, and she carries on from where she stopped.
-- **Switching Spaces no longer keeps using more memory** — The pages you switch away from are now released. Before, memory use kept growing the more you switched back and forth.
 - **Share and publish on desktop** — Notes and databases can now be shared, published and unpublished on your computer, both in cloud vaults opened online and in local vaults with full sync. For a fully synced vault, Forsion syncs first and creates the link only when the cloud copy is the one you are looking at. If you cannot share yet, it says why and what to do next.
 - **Clipboard plugins (Windows)** — Files a clipboard plugin puts back on the clipboard now paste in File Explorer; often nothing was pasted before. Content marked as not to be recorded, such as from password managers, stays out even while another program has the clipboard open. The list of apps to leave out now works for apps from the Microsoft Store.
 
