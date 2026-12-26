@@ -76,6 +76,27 @@ function writeFailure(e: unknown): NetError {
 }
 export const VAULT_GONE = 'the vault was closed or switched'
 
+/** 把写完的临时文件一步变成目标文件。目标已经存在 → net_exists,绝不覆盖。临时文件由调用方删。(ctx.handoff 也用它) */
+export async function linkIntoPlace(temp: string, abs: string, io: Pick<typeof fs, 'open' | 'link' | 'rename'> = fs): Promise<void> {
+  try { await io.link(temp, abs); return } catch (e) {
+    if (codeOf(e) === 'EEXIST') throw exists()
+    if (missing(e)) throw e
+  }
+  // 这个卷不支持硬链接(exFAT、部分网络盘,各系统报的错误码不一样):先独占建一个空的占住名字,再把临时文件换上去
+  let placeholder: fs.FileHandle
+  try { placeholder = await io.open(abs, 'wx') } catch (e) { throw codeOf(e) === 'EEXIST' ? exists() : e }
+  let mine: bigint | null = null
+  const untouched = (now: { ino: bigint; size: bigint } | null): boolean => !!now && (mine === null || now.ino === mine) && now.size === 0n
+  try {
+    mine = (await placeholder.stat({ bigint: true }).finally(() => placeholder.close())).ino
+    if (!untouched(await fs.lstat(abs, { bigint: true }))) throw exists() // 占位的这一下被别的程序写了 / 换了
+    await io.rename(temp, abs)
+  } catch (e) {
+    if (untouched(await fs.lstat(abs, { bigint: true }).catch(() => null))) await fs.rm(abs, { force: true }).catch(() => {})
+    throw e
+  }
+}
+
 export function createPluginDownloads(deps: DownloadDeps) {
   const io = { open: fs.open, link: fs.link, rename: fs.rename, ...deps.io }
   const jobs = new Map<string, Job>()
@@ -227,30 +248,10 @@ export function createPluginDownloads(deps: DownloadDeps) {
     try {
       await assertInside(root, abs)
       assertWanted()
-      await linkIntoPlace(temp, abs)
+      await linkIntoPlace(temp, abs, io)
     } catch (e) {
       // 收回自己新建的目录;rmdir 只删得掉空的,里面有了别人的东西就停
       if (first) for (let d = dir; d.length >= first.length; d = path.dirname(d)) if (!(await fs.rmdir(d).then(() => true, () => false))) break
-      throw e
-    }
-  }
-
-  async function linkIntoPlace(temp: string, abs: string): Promise<void> {
-    try { await io.link(temp, abs); return } catch (e) {
-      if (codeOf(e) === 'EEXIST') throw exists()
-      if (missing(e)) throw e
-    }
-    // 这个卷不支持硬链接(exFAT、部分网络盘,各系统报的错误码不一样):先独占建一个空的占住名字,再把临时文件换上去
-    let placeholder: fs.FileHandle
-    try { placeholder = await io.open(abs, 'wx') } catch (e) { throw codeOf(e) === 'EEXIST' ? exists() : e }
-    let mine: bigint | null = null
-    const untouched = (now: { ino: bigint; size: bigint } | null): boolean => !!now && (mine === null || now.ino === mine) && now.size === 0n
-    try {
-      mine = (await placeholder.stat({ bigint: true }).finally(() => placeholder.close())).ino
-      if (!untouched(await fs.lstat(abs, { bigint: true }))) throw exists() // 占位的这一下被别的程序写了 / 换了
-      await io.rename(temp, abs)
-    } catch (e) {
-      if (untouched(await fs.lstat(abs, { bigint: true }).catch(() => null))) await fs.rm(abs, { force: true }).catch(() => {})
       throw e
     }
   }

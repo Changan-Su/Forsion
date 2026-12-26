@@ -101,6 +101,8 @@ export const IPC = {
   pluginNetDownload: 'plugins:net-download',
   pluginNetDownloadProgress: 'plugins:net-download-progress',
   pluginNetDownloadCancel: 'plugins:net-download-cancel',
+  /** ctx.handoff 的主进程半边(electron/pluginHandoff.ts)。一条通道,第一个参数是操作名。不在下面的桥上:只有宿主自己发得出(pluginHostPreload.ts)。 */
+  pluginHandoff: 'plugins:handoff',
   /** ctx.secrets 的主进程半边(2026-11-24+;electron/pluginSecrets.ts)。一条通道,第一个参数是操作名。 */
   pluginSecrets: 'plugins:secrets',
   revealInFileManager: 'shell:reveal',

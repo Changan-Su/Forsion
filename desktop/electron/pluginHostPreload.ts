@@ -1,5 +1,6 @@
 import { IPC } from '../shared/amadeus/ipc'
 import { attributeCaller } from '../shared/legacyCaller'
+import type { HandoffCall } from '../shared/pluginHandoff'
 import { HOST_IPC, grantWrites, type DataBridge, type GrantWrite, type HostUsageSummary, type TakeHostFactory } from '../shared/pluginHostChannels'
 
 type Invoke = (channel: string, ...args: unknown[]) => Promise<any>
@@ -44,6 +45,7 @@ export function createHostPreload(ipc: Transport) {
     return {
       host: dataBridge(host),
       grant: (op, ...args) => host(grantWrites[op].channel, ...args),
+      handoff: ((op: string, ...args: unknown[]) => host(IPC.pluginHandoff, op, ...args)) as HandoffCall,
       open(id, version) {
         const stamp = ipc.sendSync(HOST_IPC.open, key, id, version)
         if (!stamp) return null

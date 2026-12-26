@@ -40,6 +40,9 @@ export interface ShellProps {
   shellMode?: 'head' | 'page'
   /** The selection bar's More: ask the host to open the full properties in the right panel. */
   onRequestProps?: () => void
+  /** The view's own rows in the canvas's main menu. A Xuan up to 0.2.6 ignores them. With shellMode 'page' the canvas hides
+   *  that menu, and the page's More menu lists the same rows (useBoardShell). */
+  menuRows?: readonly BoardMenuItem[]
 }
 
 export type ShellCanvasProps = CanvasProps & ShellProps
