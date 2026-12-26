@@ -329,7 +329,7 @@ async function sendSure(win, text) {
   return !!(await until(async () => (await count()) > before, 6_000, 300))
 }
 async function decideInTray(win, action) {
-  const btn = win.locator(`.t2c-apv .t2c-apv-body[data-tray-kind="approval"] .btn.${action === 'approve' ? 'primary' : 'danger'}`).first()
+  const btn = win.locator(`.t2c-apv .t2c-apv-body[data-tray-kind="approval"] [data-choice="${action}"]`).first()
   await btn.waitFor({ timeout: 30_000 })
   await sleep(700) // 托盘按钮出现后 350ms 才接收点击(防误点)
   await btn.click()
