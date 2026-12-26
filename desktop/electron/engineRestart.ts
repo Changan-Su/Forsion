@@ -1,7 +1,7 @@
 /**
  * 引擎重启的「能不打断就别打断」(中断任务续跑方案 B 6.6,docs/ToBeImproved/中断任务续跑方案_2026-11-20)。
  *
- * 改提供方(保存 / 删除 / 导入)、改托管引擎参数这类重启:引擎正有任务在跑时,设置照存,重启等任务都结束再做 ——
+ * 提供方重读失败、改托管引擎参数这类重启:引擎正有任务在跑时,设置照存,重启等任务都结束再做 ——
  * 比事后续跑便宜,也不打断用户。登录登出 / auth.json 被改写(换了账号,旧引擎不能再拿旧身份跑)、用户点的「重启引擎」、
  * 订阅登录(调用方要等新引擎装好那个 provider 才往下走)不走这里,照旧立即重启。
  *
@@ -16,6 +16,19 @@
  *    这里自己发起的重启也经 ensureBackend,它开头就会 cancel()。
  */
 export type EngineBusy = 'busy' | 'idle' | 'down' | 'unknown'
+
+/** The settings page requests the model catalog as soon as the save returns. Only wait for the reload. */
+export async function applyProviderChange(
+  mode: 'managed' | 'external',
+  engine: { readyProcess(): object | null; reloadProviders(): Promise<boolean> },
+  deferRestart: () => void,
+): Promise<void> {
+  if (mode !== 'managed') return
+  const child = engine.readyProcess()
+  if (child && await engine.reloadProviders().catch(() => false)) return
+  // A replacement process reads the saved config on startup. A late failure belongs to its predecessor.
+  if (child === engine.readyProcess()) deferRestart()
+}
 
 export interface DeferredRestartDeps {
   /** busy = 有运行中或排队中的任务;idle = 没有;down = 引擎没在跑 / 没就绪;unknown = 问不到。 */

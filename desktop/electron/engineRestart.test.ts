@@ -1,5 +1,90 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createDeferredRestart, RESTART_POLL_MS, type EngineBusy } from './engineRestart'
+import { EventEmitter } from 'node:events'
+import { applyProviderChange, createDeferredRestart, RESTART_POLL_MS, type EngineBusy } from './engineRestart'
+import { BackendManager } from './backendManager'
+import { handleHostMessage } from '../../tangu-agent/src/core/hostChannel'
+
+vi.mock('electron', () => ({ app: { isPackaged: false } }))
+vi.mock('./amadeus/settings', () => ({ amadeusConfigPath: vi.fn() }))
+
+describe('managed provider changes', () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+  function setup() {
+    const manager = new BackendManager()
+    const write = vi.fn((_line: string) => true)
+    const stdin = Object.assign(new EventEmitter(), { writable: true, write })
+    const stdout = new EventEmitter()
+    const child = Object.assign(new EventEmitter(), { stdin, stdout })
+    Object.assign(manager, { state: 'ready', child, healthProviderReload: true })
+    const restart = vi.fn()
+    const save = () => applyProviderChange('managed', manager, restart)
+    const reply = (index: number, reload: () => boolean) => {
+      const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+      try {
+        handleHostMessage(write.mock.calls[index][0], undefined, reload)
+        const line = String(out.mock.calls[0][0])
+        stdout.emit('data', 'log' + line.slice(0, 14))
+        stdout.emit('data', line.slice(14) + 'more logs')
+      } finally { out.mockRestore() }
+    }
+    return { manager, child, write, restart, save, reply }
+  }
+
+  it('waits for the matching reply with one notification and zero restarts per save', async () => {
+    const { child, save, write, reply, restart } = setup()
+    const done = vi.fn()
+    const first = save().then(done)
+    const second = save()
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(write.mock.calls[0][0])).toEqual({ reloadProviders: expect.stringMatching(/^[0-9a-f]{32}$/) })
+    reply(1, () => true)
+    await second
+    expect(done).not.toHaveBeenCalled()
+    reply(0, () => true)
+    await first
+    expect(restart).not.toHaveBeenCalled()
+    expect(child.stdout.listenerCount('data')).toBe(0)
+    expect(child.stdin.listenerCount('error')).toBe(0)
+    expect(child.listenerCount('exit')).toBe(0)
+  })
+
+  it('does nothing for external engines and falls back for older or unavailable managed engines', async () => {
+    const { manager, save, write, restart } = setup()
+    await applyProviderChange('external', manager, restart)
+    expect(restart).not.toHaveBeenCalled()
+    Object.assign(manager, { healthProviderReload: false })
+    await save()
+    expect(restart).toHaveBeenCalledOnce()
+    Object.assign(manager, { child: null, state: 'starting' })
+    await save()
+    expect(restart).toHaveBeenCalledTimes(2)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each(['failed', 'timeout', 'closed', 'error'])('requests one deferred restart on %s', async reason => {
+    vi.useFakeTimers()
+    const { child, save, reply, restart } = setup()
+    if (reason === 'closed') child.stdin.writable = false
+    const saved = save()
+    if (reason === 'failed') reply(0, () => false)
+    if (reason === 'error') child.stdin.emit('error', new Error('closed'))
+    if (reason === 'timeout') await vi.runAllTimersAsync()
+    await saved
+    expect(restart).toHaveBeenCalledOnce()
+    expect(child.stdout.listenerCount('data')).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('ignores a late failure from a replaced engine', async () => {
+    const { manager, save, reply, restart } = setup()
+    const saved = save()
+    Object.assign(manager, { child: new EventEmitter() })
+    reply(0, () => false)
+    await saved
+    expect(restart).not.toHaveBeenCalled()
+  })
+})
 
 // 中断任务续跑方案 B 6.6:改设置引起的引擎重启,有任务在跑就等任务结束再重启;调用方不挂住。
 describe('engine restart deferred until running tasks finish', () => {

@@ -54,10 +54,17 @@ describe('engine stop paths × shutdown reason', () => {
     expect(between('const accountCore = createAccountCore({', '})')).toContain("ensureBackend: () => ensureBackend('account_change'),")
   })
 
-  it('provider save / delete / import and managed-config changes → engine_restart, deferred while tasks run', () => {
+  it('save, delete and import reload after writing and before returning the list, with a deferred restart on failure', () => {
     for (const ch of ['providers:save', 'providers:delete', 'providers:importLocal']) {
-      expect(handler(ch), ch).toContain("void ensureBackend('engine_restart', { defer: true })")
+      expect(handler(ch), ch).toMatch(/await updateProvidersFile\([\s\S]+await providersChanged\(\)\s+return list/)
+      expect(handler(ch), ch).not.toContain('ensureBackend(')
     }
+    const change = between('const providersChanged = async () => {', "ipcMain.handle('providers:list'")
+    expect(change).toContain('await applyProviderChange(stored.mode, backend,')
+    expect(change).toContain("if (!isQuitting) void ensureBackend('engine_restart', { defer: true })")
+  })
+
+  it('managed-config changes still request a deferred restart', () => {
     expect(handler('config:set')).toContain("void ensureBackend('engine_restart', { defer: true })")
   })
 

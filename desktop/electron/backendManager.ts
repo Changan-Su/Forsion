@@ -249,6 +249,7 @@ export class BackendManager {
   /** 最近一次就绪时引擎在 /health 里报的版本号;没报 = null。 */
   private healthVersion: string | null = null
   private healthHostShutdown = false
+  private healthProviderReload = false
   /** Overridden in tests only. */
   healthTimeoutMs = HEALTH_TIMEOUT_MS
   /** 本机引擎令牌(TANGU_LOCAL_TOKEN):每个 App 进程(= 每次启动)一枚,引擎重启沿用 —— 渲染层缓存的
@@ -293,6 +294,37 @@ export class BackendManager {
       stdin.write(`${JSON.stringify(msg)}\n`)
       return true
     } catch { return false }
+  }
+
+  /** A successful pipe write does not mean the engine installed the new table. */
+  async reloadProviders(): Promise<boolean> {
+    const child = this.child
+    const output = child?.stdout
+    if (!child || !output || !this.healthProviderReload || this.state !== 'ready') return false
+    const id = randomBytes(16).toString('hex')
+    const prefix = `\nTANGU_PROVIDERS ${id} `
+    return new Promise<boolean>((resolve) => {
+      let tail = ''
+      const finish = (ok: boolean) => {
+        clearTimeout(timer)
+        output.off('data', read)
+        child.off('exit', fail)
+        child.stdin?.off('error', fail)
+        resolve(ok)
+      }
+      const fail = () => finish(false)
+      const read = (chunk: Buffer) => {
+        const text = tail + String(chunk)
+        if (text.includes(prefix + 'ok\n')) finish(true)
+        else if (text.includes(prefix + 'failed\n')) fail()
+        else tail = text.slice(-(prefix.length + 'failed'.length))
+      }
+      const timer = setTimeout(fail, 2000)
+      output.on('data', read)
+      child.once('exit', fail)
+      child.stdin?.once('error', fail)
+      if (!this.sendHostMessage(child, { reloadProviders: id })) fail()
+    })
   }
 
   onStatus(cb: (st: BackendStatus) => void): () => void {
@@ -605,6 +637,7 @@ export class BackendManager {
       this.spawnedEntry = entry
       this.spawnedAt = Date.now()
       this.healthHostShutdown = false
+      this.healthProviderReload = false
       this.child = child
       child.stdout?.on('data', (d) => this.pushLog(String(d)))
       child.stderr?.on('data', (d) => this.pushLog(String(d)))
@@ -643,11 +676,12 @@ export class BackendManager {
       try {
         const r = await fetch(`http://127.0.0.1:${this.port}/health`, { signal: AbortSignal.timeout(1000) })
         if (r.ok) {
-          const health = await r.json().then((b: { version?: unknown; hostShutdown?: unknown }) => b, () => undefined)
+          const health = await r.json().then((b: { version?: unknown; hostShutdown?: unknown; hostProviderReload?: unknown }) => b, () => undefined)
           if (this.child !== child || gen !== this.gen) return false
           const version = health?.version
           this.healthVersion = typeof version === 'string' && version ? version : null
           this.healthHostShutdown = health?.hostShutdown === true
+          this.healthProviderReload = health?.hostProviderReload === true
           return true
         }
       } catch { /* not yet */ }

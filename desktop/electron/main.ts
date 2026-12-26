@@ -92,7 +92,7 @@ import { execFile, execFileSync, spawn } from 'child_process'
 import { homedir, hostname, networkInterfaces, release as osRelease, tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import { BackendManager, bundledPythonBin, resolveBundledGit, resolveBundledNode, type BackendStatus, type EngineStopReason } from './backendManager'
-import { createDeferredRestart } from './engineRestart'
+import { applyProviderChange, createDeferredRestart } from './engineRestart'
 import { registerBrowserPickIpc } from './browserPick'
 import { createBrowserControl } from './browserControl'
 import { registerPageThumbIpc } from './pageThumb'
@@ -5794,7 +5794,14 @@ app.whenReady().then(async () => {
   ipcMain.handle('discovery:importMcp', (_e, names: string[]) => configQueue(() =>
     importMcp(Array.isArray(names) ? names.filter((x) => typeof x === 'string') : [], { configFile: homeConfigPath(), legacyFile: mcpFile() })))
 
-  // ── 直连 provider 管理(写 ~/.tangu/providers.json;managed 模式保存后重启后端加载)──
+  // ── 直连 provider 管理 ──
+  const providersChanged = async () => {
+    const stored = await loadConfig()
+    if (!PRODUCT.agentBackend || SANDBOX || isQuitting) return
+    await applyProviderChange(stored.mode, backend, () => {
+      if (!isQuitting) void ensureBackend('engine_restart', { defer: true })
+    })
+  }
   ipcMain.handle('providers:list', () => readProvidersFile())
   ipcMain.handle('providers:save', async (_e, provider: DirectProviderConfig, expected?: DirectProviderConfig | null) => {
     if (!provider?.providerId || !provider?.baseUrl) throw new Error('providerId 与 baseUrl 必填')
@@ -5812,8 +5819,7 @@ app.whenReady().then(async () => {
       return cur
     })
     telemetry.count('byokSave') // 匿名遥测只数次数:渠道 id、地址、key 一概不报
-    const stored = await loadConfig()
-    if (stored.mode === 'managed') void ensureBackend('engine_restart', { defer: true })
+    await providersChanged()
     return list
   })
   // 导入本机配置(electron/discovery/providers.ts):打开提供方页时查,最多一分钟一次;导入按 id 在主进程重读,key 不经渲染端
@@ -5833,15 +5839,13 @@ app.whenReady().then(async () => {
     const list = await updateProvidersFile((cur) => [...cur, ...add.filter((a) => !cur.some((p) => p.providerId === a.providerId))])
     telemetry.count('byokImport', add.length)
     localScan = null
-    const stored = await loadConfig()
-    if (stored.mode === 'managed') void ensureBackend('engine_restart', { defer: true })
+    await providersChanged()
     return list
   })
   ipcMain.handle('providers:delete', async (_e, providerId: string) => {
     const list = await updateProvidersFile((cur) => cur.filter((p) => p.providerId !== providerId))
     telemetry.count('byokDelete')
-    const stored = await loadConfig()
-    if (stored.mode === 'managed') void ensureBackend('engine_restart', { defer: true })
+    await providersChanged()
     return list
   })
 
