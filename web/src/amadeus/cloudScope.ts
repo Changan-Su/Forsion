@@ -130,7 +130,7 @@ export const pendingOpenNote = (): { vault: string; note: string } | null => pen
 export type CloudLibraryState =
   | { kind: 'open'; vaultId: string; libraryId: string }
   /** 打开的这个库(或整库视图里的某个前缀)分成了独立的库。to = 现在写到哪里;整个视图搬走了时 reopen = true(上层该按新库重开)。 */
-  | { kind: 'moved'; from: { vaultId: string; libraryId: string }; to: { vaultId: string; libraryId: string }; prefix: string; reopen: boolean }
+  | { kind: 'moved'; from: { vaultId: string; libraryId: string }; to: { vaultId: string; libraryId: string; name?: string }; prefix: string; reopen: boolean }
   /** 库被删进回收站(410 VAULT_DELETED / SSE vault-deleted):桥已停写、停事件流,本机什么都没删。 */
   | { kind: 'deleted'; vaultId: string; libraryId: string; purgeAt: string | null }
 
@@ -142,7 +142,8 @@ const listeners = new Map<(s: CloudLibraryState) => void, (() => void) | undefin
 export const cloudLibraryState = (): CloudLibraryState | null =>
   currentOwner === cloudLibraryKeys().library ? current : null
 
-/** 只接收活动桥的状态。桥退出或换桥时调用 onReset，返回值用于退订。 */
+/** 只接收活动桥后续的状态，订阅后用 cloudLibraryState() 补读已有状态。
+ *  桥退出和新桥激活前（包括首次激活）调用 onReset。返回值用于退订。 */
 export function onCloudLibraryState(cb: (s: CloudLibraryState) => void, onReset?: () => void): () => void {
   listeners.set(cb, onReset)
   return () => { listeners.delete(cb) }

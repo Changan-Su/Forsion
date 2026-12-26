@@ -69,12 +69,15 @@ export function AmadeusOverlays() {
   const vaultSurface = usePageStore((s) => s.vaultSurface)
   // 手机换云桥时，转发壳和 vaultSurface 都可能保持不变。
   const [bridgeVersion, refreshBridge] = useReducer((version: number) => version + 1, 0)
+  const [vaultToast, setVaultToast] = useState<string | null>(null)
   useEffect(() => {
-    if (vaultSurface !== 'local') return watchCloudLibraryNotices(refreshBridge)
+    if (vaultSurface !== 'local') return watchCloudLibraryNotices(refreshBridge, setVaultToast)
   }, [vaultSurface, bridgeVersion])
   const overlay = useUiOverlay((s) => s.overlay)
   const templateCtx = useUiOverlay((s) => s.templateCtx)
-  const toast = useUiStore((s) => s.toast) // 插件 notify / 字数统计等的全局吐司(自动 2.6s 消失)
+  // 停写原因和编辑器的未保存提示可能同时到达，各自到期或撤回。
+  const message = useUiStore((s) => s.toast)
+  const toast = vaultToast && message ? `${vaultToast} ${message}` : vaultToast ?? message
   // 聊天列可见时挂到输入卡上方(走查续六 6.5,见 lib/chatToastDock);每条新吐司查一次落点
   const toastDock = useMemo(() => (toast ? chatToastDock() : null), [toast])
   // 斜杠菜单「模板」经 CustomEvent 解耦触发(vendored MarkdownBlock 不 import 桌面 store)。
