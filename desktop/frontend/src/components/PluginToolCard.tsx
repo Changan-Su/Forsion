@@ -7,7 +7,6 @@
  * 挂载(先跑插件的清理)、在新位置重新 mount,视图状态经 call.state 交还。没有 Desk 的地方(手机、Desk 关着、
  * 画布 / 子会话占着侧边)一律卡片。
  */
-import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import { requestChatRight } from '../tangu/chatRight'
 import React, { Suspense, createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, LayoutGrid, MessageSquare, PanelRight, Puzzle } from 'lucide-react'
@@ -25,7 +24,7 @@ export { useToolCardOf, type ToolCardClaim } from '../amadeus/plugins/toolResult
 import { quoteInMainChat } from '../views/chat2/btwStore'
 import { deskAcceptsFiles } from '../amadeus/plugins/deskCompanion'
 import { UI_MODE } from '@lcl/engine'
-import { drawsOwnHead, LazyWidgetDataFace, pickWidgetFace, planWidgetCards, useWidgetDeleted } from '../amadeus/plugins/widgetFaces'
+import { motionSurface, drawsOwnHead, LazyWidgetDataFace, pickWidgetFace, planWidgetCards, useWidgetDeleted } from '../amadeus/plugins/widgetFaces'
 import { PlaceActions } from './WidgetHost'
 import './PluginToolCard.css'
 

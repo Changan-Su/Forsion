@@ -13,7 +13,6 @@
  * 顺序照旧全局记住(右键卡头有「移到最上 / 最下 / 恢复默认」)。
  * 出现/收起仍是纯 CSS(容器查询 + 过渡,见 chat2.css `.t2-tsum`);窄了整栈收掉,后台进程退到输入框上方那一行。
  */
-import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowDownToLine, ArrowUpToLine, CheckCircle2, ChevronRight, CirclePause, CircleStop, FileText, FolderOpen, Globe, GripVertical, LayoutGrid, MinusCircle, Pencil, Plus, RotateCcw, Search, StepForward, X, XCircle } from 'lucide-react'
 import { createDropIndicator, land, landWhenMoved } from '@lcl/engine'
@@ -32,7 +31,7 @@ import { ChatWebLink } from '../../components/ChatWikiLink'
 import { fullOrder, moveCard, orderCards, setCardOrder, useSummaryElevation, useSummaryPrefs, withHumanDeskSlot } from './summaryPrefs'
 import { deskPairTight, fitCards, setUserOpen, squeezedDeskCard, stepOpen, syncOpen, useDeskTouch, useSummaryOpen, type CardSig, type FitCard } from './summaryOpen'
 import { flipSiblings, watchStackMotion } from './summaryMotion'
-import { useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
+import { motionSurface, useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
 import { railPluginCards, useHeldModeCards, useKnownModeRenders, useSessionModeId } from './useModeRender'
 import { useProcessFeed, useSessionProcesses } from './processStore'
 import { WidgetHost, railShows, useSessionAgentSlug, useWidgetTitle } from '../../components/WidgetHost'

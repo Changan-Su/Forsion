@@ -8,13 +8,12 @@
  *  - 没画出来:mount 抛错。
  * 两张脸(2026-12-19+):自绘(mount)和数据(data),按 pickWidgetFace 选 —— 仪表盘 / 主页的 sm 和手机上先用数据脸,别处先用自绘脸。
  */
-import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { parseComponentKey } from '@amadeus-shared/componentRef'
 import { registerMessages, useI18n } from '../i18n'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
-import { drawsOwnHead, findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
+import { motionSurface, drawsOwnHead, findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
 import { clampTier, findListWidget, invalidatePluginWidget, tierOfSize } from '../amadeus/plugins/pluginWidgets'
 import { isPhoneHost, pickWidgetFace } from '../amadeus/plugins/widgetData'
 import { WidgetDataFace } from './WidgetDataFace'
