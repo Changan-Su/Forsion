@@ -61,6 +61,7 @@ import { CITE_HOVER } from './citeHover'
 
 registerMessages({
   'chat.wait.queued': { zh: '排队中，尚未开始', en: 'Queued, waiting to start' },
+  'chat.wait.checkpoint': { zh: '正在整理前面的对话', en: 'Summarizing earlier messages' },
   'chat.wait.response': { zh: '等待响应', en: 'Waiting for a response' },
   'study.progressLine': { zh: '学习 · 已记录 {topic} · 下次复习 {next}', en: 'Study · Recorded {topic} · Review {next}' },
   'delivery.captureMissing': { zh: '客户端实拍和结果尚未核实。请打开目标窗口，核对输入和结果后同屏截图。', en: 'Capture and outcome unverified. Open the client, check the input and result, and capture them together.' },
@@ -1164,7 +1165,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   // 自动化建议围栏不属于正文:渲染/复制/朗读都用摘干净的 body,芯片单独摆一排。
   const streaming = msg.status === 'streaming'
   const queued = msg.live?.phase === 'queued'
-  const showLive = !!msg.live && (queued || showWaitDetails || msg.live.phase === 'describing')
+  const showLive = !!msg.live && (queued || showWaitDetails || msg.live.phase === 'describing' || msg.live.phase === 'checkpoint_wait')
   const foldedTool = folded && !dm && streaming && !msg.work && !showLive
     ? msg.toolEvents?.slice().reverse().find(ev => !ev.done) : undefined
   // 作品卡的按钮要宿主 IPC:只有桌面端认这种围栏,网页 / 手机端原样留在正文(不吞字)
@@ -1506,6 +1507,7 @@ function LiveWaitLine({ live }: { live: LiveWait }) {
   const sec = useElapsedSec(live.since)
   const kb = Math.max(1, Math.round((live.bytes || 0) / 1024))
   const label = live.phase === 'queued' ? t('chat.wait.queued')
+    : live.phase === 'checkpoint_wait' ? t('chat.wait.checkpoint')
     : live.phase === 'describing' ? t('chat.wait.describing', { n: live.images || 1 })
     : live.phase === 'sending' && live.bytes ? t('chat.wait.sending', { kb }) : t('chat.wait.firstToken')
   return (

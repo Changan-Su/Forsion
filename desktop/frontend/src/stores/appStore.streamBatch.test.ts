@@ -39,6 +39,15 @@ afterEach(async () => { abortAllTanguRuns(); await Promise.resolve(); useApp.set
 const message = () => useApp.getState().messagesBySession['batch-session'][0]
 
 describe('run subscription batching × real store lifecycle', () => {
+  it('clears the checkpoint wait without clearing a later model request', () => {
+    emit('status', { phase: 'checkpoint_wait', stage: 'start' })
+    expect(message().live?.phase).toBe('checkpoint_wait')
+    emit('status', { phase: 'checkpoint_wait', stage: 'done' })
+    expect(message().live).toBeUndefined()
+    emit('status', { phase: 'llm_call', stage: 'sending' })
+    emit('status', { phase: 'checkpoint_wait', stage: 'done' })
+    expect(message().live?.phase).toBe('sending')
+  })
   it('settles the exact last delta before done, without leaving timers or corrupting another session', async () => {
     emit('token', { delta: 'A' }); emit('token', { delta: 'B' }); emit('token', { delta: 'C' })
     expect(message().content).toBe('A')

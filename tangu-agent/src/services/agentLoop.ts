@@ -1697,8 +1697,9 @@ const HYDRATE_BLOCK = 10; // 窗口起点按块对齐:跨 run 前缀仅每 ~5 �
 // ponytail: edit_image 找自己产出的图只翻最近这么多条带展示文件的消息;更早的图要用户重新附。
 const DISPLAY_FILE_LOOKUP_ROWS = 100;
 const HYDRATE_EXTEND_MAX = 100; // 有检查点但没覆盖到窗口起点时,窗口最多再往前扩这么多行(宁可多回放,不静默丢)
-const LAZY_CHECKPOINT_WAIT_MS = 45_000; // 下个 run 等上一个 run 在飞的惰性检查点的上限
-/** 每会话在飞的惰性检查点(run 收尾后起的 fire-and-forget 摘要);下个 run hydrate 前等它落库。 */
+const FIRST_CHECKPOINT_WAIT_MS = 3_000;
+const LAZY_CHECKPOINT_WAIT_MS = 45_000; // 扩到上限仍无法补齐历史时保留的等待上限
+/** 同一会话的收尾摘要串行执行，后一个任务按落库后的覆盖范围判断还有哪些行需要摘要。 */
 const lazyCheckpoints = new Map<string, Promise<void>>();
 /** 每会话在飞的私聊话题记忆整理(跟在惰性检查点后面);hydrate 只短等它。 */
 const lazyTopicMemory = new Map<string, Promise<void>>();
@@ -1734,8 +1735,12 @@ export function sessionHasActiveRun(sessionId: string): boolean {
 export async function checkpointRowsOutsideWindow(
   sessionId: string, modelId: string, appId: string, settings: CompactionSettings, runThinking: ThinkingLevel,
 ): Promise<void> {
-  if (!settings.enabled || !modelId) return;
-  const n = await deps().state.countSessionMessages(sessionId);
+  const previous = lazyCheckpoints.get(sessionId);
+  if (!settings.enabled || !modelId) return previous;
+  // 按本轮收尾时的行数定窗口，避免把后续轮次的消息算进来。计数失败也要等前一个任务结束才能解除串行。
+  const revision = historyRevision(sessionId);
+  const n = await deps().state.countSessionMessages(sessionId).finally(() => previous);
+  if (previous && historyRevision(sessionId) !== revision) return;
   const next = n + 1; // 下个 run hydrate 时已多落一行 user;窗口起点按它算
   if (next <= HYDRATE_MAX) return;
   const start = Math.ceil((next - HYDRATE_MAX) / HYDRATE_BLOCK) * HYDRATE_BLOCK;
@@ -1842,7 +1847,7 @@ export async function hydrateHistory(
    *  (historyReplay 文件头 ①)。protocol 只能取模型上的**静态**标记 —— hydrate 发生在 buildProviderPayload
    *  之前,动态改道(思考开 → Responses)那一档此时还没定,故只会判「不匹配」,不会误判匹配。 */
   replayFor?: { apiModelId?: string; protocol?: string; account?: string },
-  /** false = 不等在飞的惰性检查点(旁聊 /btw:一句题外话不值得最多 45s 的等待,窗口外老行少一截可接受)。 */
+  /** false = 旁聊等只看已落库的历史，不等后台任务。 */
   waitCheckpoint = true,
   signal?: AbortSignal,
   recoverDelivery?: (rows: import('../seams/stateStore.js').RawMessageRow[], userId: string) => Promise<void>,
@@ -1855,34 +1860,50 @@ export async function hydrateHistory(
   /** 发给模型的那条带图消息的**原图**(缩图之前):本轮没附件时 edit_image 用它 —— 模型看得见什么就能改什么。 */
   contextImages?: { images: ReturnType<typeof normalizeImageAttachments>; rowId: string; ts: number };
 }> {
-  // 上一个 run 收尾后起的惰性检查点还在跑 → 等它(有界):否则这一轮的窗口起点已经越过那批老行,
-  // 而检查点还没落,老行既没摘要也没回放(Codex 09-15 评审 #2)。等的是已经在飞的任务,不是新起摘要。
   const inflight = waitCheckpoint ? lazyCheckpoints.get(sessionId) : undefined;
-  if (inflight) await Promise.race([inflight, sleepMs(LAZY_CHECKPOINT_WAIT_MS)]);
-  // 私聊话题记忆的整理只短等:没整理完这一轮就走线性摘要,不拖首帧(Codex 12-19 #14)
-  const topicInflight = waitCheckpoint && topicMemory ? lazyTopicMemory.get(sessionId) : undefined;
-  if (topicInflight) await Promise.race([topicInflight, sleepMs(TOPIC_MEMORY_WAIT_MS)]);
-  // 压缩检查点先读:窗口起点要照着它定 —— 见 session_summaries 则丢弃被覆盖的行、开头注入一条摘要;
-  // 行内切点的那一行只回放切点之后的工具轮(rowCoverage / dropCoveredCalls)。每条回放消息打上来源行标记,
-  // run 内压缩据此判断总结覆盖到了哪一行、能不能立刻落检查点。
-  // fail-safe:无检查点 / 读失败 / 行缺 timestamp(worker) → through=0,行为与未压缩完全一致。
-  const checkpoint = await getLatestSummary(sessionId);
-  const through = checkpoint?.throughTimestamp || 0;
-  const n = await deps().state.countSessionMessages(sessionId);
-  let start = n > HYDRATE_MAX ? Math.ceil((n - HYDRATE_MAX) / HYDRATE_BLOCK) * HYDRATE_BLOCK : 0;
-  // 有检查点时窗口起点不能越过它:起点之前那一行还没被覆盖(惰性检查点失败 / 没跑到),就把窗口往前
-  // 扩到覆盖处,封顶 HYDRATE_EXTEND_MAX —— 宁可多回放,不静默丢。没有检查点(thin worker / 从未压缩)维持原窗口。
-  if (checkpoint && start > 0) {
+  // 窗口起点和逐行去重必须使用同一份检查点。回放途中落库的摘要留给下一轮。
+  const readWindow = async (checkFloor: boolean) => {
+    const checkpoint = await getLatestSummary(sessionId);
+    const n = await deps().state.countSessionMessages(sessionId);
+    let start = n > HYDRATE_MAX ? Math.ceil((n - HYDRATE_MAX) / HYDRATE_BLOCK) * HYDRATE_BLOCK : 0;
     const floor = Math.max(0, start - HYDRATE_EXTEND_MAX);
-    while (start > floor) {
-      const prev = await deps().state.listSessionMessagesWindow(sessionId, 1, start - 1);
-      // 窗口前那一行与边界同一毫秒时不能凭它一行就停:同一毫秒的几行谁先谁后没有保证,它的邻行可能排在它前面、
-      // 也没进摘要(检查点落下后才在这一毫秒落库的插话)→ 再扩一块,直到窗口前那一行严格早于边界(11-20)。
-      if (!prev[0]) break;
-      if (rowCoverage(prev[0], checkpoint) === 'covered' && Number(prev[0].timestamp) !== checkpoint.throughTimestamp) break;
+    while (checkpoint && start > 0 && (start > floor || checkFloor)) {
+      const [prev] = await deps().state.listSessionMessagesWindow(sessionId, 1, start - 1);
+      if (!prev) break;
+      // 同毫秒里可能还有没进摘要的邻行。到达扩展上限也要查前一行，才能确定可以跳过等待。
+      if (rowCoverage(prev, checkpoint) === 'covered' && Number(prev.timestamp) < checkpoint.throughTimestamp) {
+        return { checkpoint, n, start, complete: true };
+      }
+      if (start === floor) break;
       start = Math.max(floor, start - HYDRATE_BLOCK);
     }
+    return { checkpoint, n, start, complete: start === 0 };
+  };
+  let snapshot = inflight ? await readWindow(true) : undefined;
+  if (inflight && snapshot && !snapshot.complete) {
+    if (lazyCheckpoints.get(sessionId) === inflight) {
+      const canReplayAll = !snapshot.checkpoint && snapshot.start <= HYDRATE_EXTEND_MAX;
+      const runId = currentRunId();
+      const since = Date.now();
+      const timer = new AbortController();
+      const waitSignal = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
+      if (runId) void publish(runId, 'status', { phase: 'checkpoint_wait', stage: 'start' });
+      try {
+        await Promise.race([inflight, sleepOrAbort(canReplayAll ? FIRST_CHECKPOINT_WAIT_MS : LAZY_CHECKPOINT_WAIT_MS, waitSignal)]);
+      } finally {
+        timer.abort();
+        if (runId) void publish(runId, 'status', { phase: 'checkpoint_wait', stage: 'done', elapsedMs: Date.now() - since });
+      }
+    }
+    snapshot = undefined;
   }
+  // 话题整理排在摘要之后。回放旧检查点或首份摘要仍未完成时，等它也会等到同一份摘要。
+  const topicInflight = waitCheckpoint && topicMemory && !snapshot && !lazyCheckpoints.has(sessionId) ? lazyTopicMemory.get(sessionId) : undefined;
+  if (topicInflight) await Promise.race([topicInflight, sleepMs(TOPIC_MEMORY_WAIT_MS)]);
+  const { checkpoint, n, start: windowStart } = snapshot ?? await readWindow(false);
+  const through = checkpoint?.throughTimestamp || 0;
+  // 首份摘要超时或失败时补回窗口外的原文。未发起摘要的会话沿用原窗口。
+  const start = inflight && !checkpoint && windowStart <= HYDRATE_EXTEND_MAX ? 0 : windowStart;
   // 显式 LIMIT(=窗口剩余条数)而非裸 OFFSET:SQLite 不允许无 LIMIT 的 OFFSET(PG 允许);
   // 取 [start, n) 区间,n/start 已知,两方言皆合法。
   const rows = await deps().state.listSessionMessagesWindow(sessionId, Math.max(0, n - start), start);
@@ -2961,13 +2982,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 导入的旧对话(11-16,POST /agent/sessions/import):正常会话靠每轮收尾的惰性检查点给窗口外老行做摘要,
     // 导入的会话一上来就几十上百条、一份摘要都没有 → 第一次接着聊时窗口(最近 HYDRATE_MAX 行)外的旧内容整段不进上下文
     // (live dsimport 抓到:开头那首诗被切掉,模型说「查不到」)。所以在回放前同步补一份;已覆盖时这里只是几条查询。
-    // 有在飞的惰性检查点就交给 hydrate 去等,别并发压两份。用这一轮的模型与思考档,计费照常记在这一轮上。
+    // 有在飞的惰性检查点就交给 hydrate 处理，别并发压两份。用这一轮的模型与思考档，计费照常记在这一轮上。
     if (importedSession && !lazyCheckpoints.get(sessionId)) {
       const task: Promise<void> = checkpointImportedHistory(sessionId, callModelId, appId, compactionCfg, thinkingLevel, ac.signal)
         .catch((e) => { if (!ac.signal.aborted) console.warn(`[agent-core] session=${sessionId} 导入会话窗口外老行压缩失败:`, e?.message || e) })
         .finally(() => { if (lazyCheckpoints.get(sessionId) === task) lazyCheckpoints.delete(sessionId); });
       lazyCheckpoints.set(sessionId, task);
-      await task; // 不走 hydrate 那道 45 秒的等待上限:导入的历史可能很长,宁可第一句慢一点,也别缺一截上下文就开口
+      await task; // 导入的历史可能很长，首轮要等分段摘要完成。
       ac.signal.throwIfAborted(); // 压摘要时按了停:这一轮到此为止(摘要请求已随 signal 取消)
     }
     // 私聊话题记忆(规矩第 7、8 条):只对 Agent 私聊,设置关掉就是原来的行为
@@ -6379,7 +6400,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const runRemote = !!(remote || effectiveRemote({ runId }));
     if (!workRun) void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
     // 惰性检查点:下个 run 的 hydrate 窗口之外若还有未被摘要覆盖的老行,现在(不占下个 run 首帧)做一份。
-    // 登记在飞:下个 run(排队中的可能立刻起跑)hydrate 前先等它,别让窗口起点越过还没落检查点的老行。
     if (!modeSpec) { // 插件模式:收尾后另起的这次压缩请求不在模式的准入里,不做(run 内按阈值 / 溢出的压缩照常)
       const task: Promise<void> = checkpointRowsOutsideWindow(sessionId, callModelId, appId, compactionCfg, thinkingLevel)
         .catch((e) => console.warn(`[agent-core] session=${sessionId} 窗口外老行压缩失败:`, e?.message || e))

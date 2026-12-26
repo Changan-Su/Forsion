@@ -4,7 +4,7 @@
  * 压缩摘要调用按系统提示识别(可卡住 / 可失败一次)。窗口取自 fake 模型对象(context_window),旋钮走 agentConfig.compaction。
  */
 import { summaryReply } from './summaryReply.js';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +16,8 @@ import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { createRun, getRun } from '../src/services/runStore.js';
-import { enqueueRun, enqueueSteer, abortRun, TURN_INTERRUPTED_MARKER } from '../src/services/agentLoop.js';
+import { enqueueRun, enqueueSteer, abortRun, hydrateHistory, waitForRunSettlement, TURN_INTERRUPTED_MARKER } from '../src/services/agentLoop.js';
+import { saveAgent } from '../src/agents/agentRegistry.js';
 import { LlmError } from '../src/core/types.js';
 import { learnedWindow } from '../src/services/contextWindowStore.js';
 
@@ -468,7 +469,7 @@ describe('摘要请求本身被上游以输入过长拒收(循环级)', () => {
   });
 });
 
-describe('run 收尾后:hydrate 窗口外的老行做持久检查点(惰性,不占本 run;下个 run 等它落库)', () => {
+describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
   it('62 行会话:收尾后窗口(块对齐)之外的前 20 行被总结成检查点(带边界行 id),下个 run 只回放窗口内的行 + 摘要', async () => {
     await seedHistory();
     script = [reply('answer 61')];
@@ -513,6 +514,116 @@ describe('run 收尾后:hydrate 窗口外的老行做持久检查点(惰性,不�
     expect(text).toContain('HIST-6 row');
     expect(text).toContain('HIST-19 row');
     expect(text).toContain('HIST-61 row');
+  });
+
+  async function holdSummary(count: number, old: boolean) {
+    await seedHistory(count);
+    if (old) await query(`INSERT INTO session_summaries (id, session_id, summary, through_timestamp, through_message_id) VALUES ('cp', 'S', 'OLD-SUM', 1005, 'H5')`);
+    let release!: () => void;
+    summaryGate = new Promise<void>((r) => { release = r; });
+    script = [reply('first answer'), reply('second answer'), reply('third answer')];
+    expect((await launch('R1', 'A1', 'U1', 'first question')).status).toBe('done');
+    await vi.waitFor(() => expect(payloads.filter(isSummaryCall)).toHaveLength(1));
+    return release;
+  }
+
+  const mainCalls = () => payloads.filter((p) => !isSummaryCall(p));
+  const historyRows = (messages: any[]) => JSON.stringify(messages).match(/HIST-\d+ row/g);
+  const rowsFrom = (from: number, end = 60) => Array.from({ length: end - from }, (_, i) => `HIST-${from + i} row`);
+
+  async function whilePending(count: number, old: boolean, check: () => Promise<void>) {
+    const release = await holdSummary(count, old);
+    await start('R2', 'A2', 'U2', 'second question');
+    try {
+      await check();
+    } finally {
+      release();
+      await settle('R2');
+    }
+  }
+
+  it.each([false, true])('旧摘要接上全部未覆盖行，新摘要只在后续请求生效，收尾只摘要一次 (私聊 %s)', async (dm) => {
+    if (dm) {
+      await saveAgent({ slug: 'notes', name: 'Notes', systemPrompt: 'Be brief.' });
+      await query(`UPDATE chat_sessions SET agent_config = ? WHERE id = 'S'`, [JSON.stringify({ soloAgentSlug: 'notes', agentSlug: 'notes' })]);
+    }
+    await whilePending(60, true, async () => {
+      await vi.waitFor(() => expect(mainCalls()).toHaveLength(2));
+      expect(await waitForRunSettlement('R2')).toBe(true);
+      expect(await statusEvents('R2', 'checkpoint_wait')).toEqual([]);
+      expect(await checkpoints()).toHaveLength(1);
+      expect(JSON.stringify(mainCalls()[1].messages)).toContain('OLD-SUM');
+      expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(6));
+      expect(payloads.filter(isSummaryCall)).toHaveLength(1);
+    });
+    await vi.waitFor(async () => expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H19']));
+    expect((await launch('R3', 'A3', 'U3', 'third question')).status).toBe('done');
+    const next = mainCalls()[2].messages;
+    expect(JSON.stringify(next)).toContain('SUMMARY-1');
+    expect(JSON.stringify(next)).not.toContain('OLD-SUM');
+    expect(historyRows(next)).toEqual(rowsFrom(20));
+    expect(JSON.stringify(next)).toContain('second answer');
+    expect(payloads.filter(isSummaryCall)).toHaveLength(1);
+  });
+
+  it('收尾时又有一块移出窗口，等前一份落库后只摘要新增的行', async () => {
+    await whilePending(66, true, async () => {
+      await vi.waitFor(() => expect(mainCalls()).toHaveLength(2));
+      expect(await waitForRunSettlement('R2')).toBe(true);
+      expect(payloads.filter(isSummaryCall)).toHaveLength(1);
+      // 收尾后到达的十行不应再把这次摘要的截止行往后推一块。
+      for (let i = 0; i < 10; i++) await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, 'S', 'user', 'later', ?)`, [`later-${i}`, Date.now() + i]);
+    });
+    await vi.waitFor(async () => expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H19', 'H29']));
+    const requests = payloads.filter(isSummaryCall);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].messages[1].content).toContain('SUMMARY-1');
+    expect(historyRows(requests[1].messages)).toEqual(rowsFrom(20, 30));
+  });
+
+  it('首份摘要短等超时，回放从首行开始，旁聊仍取原窗口', async () => {
+    const release = await holdSummary(60, false);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const next = hydrateHistory('S', '', undefined, 'U1');
+    try {
+      const aside = await hydrateHistory('S', '', undefined, undefined, undefined, false);
+      expect(historyRows(aside.messages)).toEqual(rowsFrom(20));
+      await vi.advanceTimersByTimeAsync(5_000);
+      const replay = await Promise.race([next, Promise.resolve(null)]);
+      expect(replay?.checkpointThrough.ts).toBe(0);
+      expect(historyRows(replay!.messages)).toEqual(rowsFrom(0));
+      expect(replay!.messages[replay!.currentUserIndex].content).toBe('first question');
+      expect(payloads.filter(isSummaryCall)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      release();
+      await next;
+      await vi.waitFor(async () => expect(await checkpoints()).toHaveLength(1));
+    }
+  });
+
+  it('等待首份摘要时停止本轮，清掉提示，上一轮后台摘要仍能落库', async () => {
+    await whilePending(60, false, async () => {
+      await vi.waitFor(async () => expect(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }]));
+      abortRun('R2');
+      expect((await settle('R2')).status).toBe('aborted');
+      expect(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }, { stage: 'done', elapsedMs: expect.any(Number) }]);
+      expect(mainCalls()).toHaveLength(1);
+    });
+    await vi.waitFor(async () => expect(await checkpoints()).toHaveLength(1));
+  });
+
+  it.each([false, true])('扩窗 100 行仍有缺口时保留等待，落库后按新检查点回放 (已有摘要 %s)', async (old) => {
+    await whilePending(160, old, async () => {
+      await vi.waitFor(async () => expect(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }]));
+      expect(mainCalls()).toHaveLength(1);
+    });
+    expect(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }, { stage: 'done', elapsedMs: expect.any(Number) }]);
+    expect(payloads.filter(isSummaryCall)).toHaveLength(1);
+    const text = JSON.stringify(mainCalls()[1].messages);
+    expect(text).toContain('SUMMARY-1');
+    expect(text).not.toContain('HIST-119 row');
+    expect(text).toContain('HIST-120 row');
   });
 
   it('竞态:摘要还在跑时 run 已 done;紧接着的下个 run 等它落库后再 hydrate,老行不会既没摘要也没回放', async () => {

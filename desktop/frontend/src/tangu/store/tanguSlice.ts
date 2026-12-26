@@ -2609,6 +2609,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           }))
           break
         }
+        if (pl.phase === 'checkpoint_wait') {
+          patchMessage(sessionId, assistantId, (m) => pl.stage === 'start'
+            ? { ...m, live: { phase: 'checkpoint_wait', since: Date.now() } }
+            : pl.stage === 'done' && m.live?.phase === 'checkpoint_wait' ? { ...m, live: undefined } : m)
+          break
+        }
         // 主模型没有图像输入:工具截图 / 附件图先交给辅助模型转成文字,一步可以是几十秒(10-07 反馈 dbb04870:
         // observe_ui 之后 36s 没有任何事件,界面不动,用户以为卡死)。start 落 live、done 清掉;这一行不受「等待详情」开关管。
         if (pl.phase === 'describing_images') {
