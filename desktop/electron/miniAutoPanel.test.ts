@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { startMiniAutoPanel } from './miniAutoPanel'
+import type { ForegroundLease } from './miniForeground'
 import { normalizeMiniSessionContext, type MiniSessionContext } from '../shared/miniPanel'
 
 afterEach(() => vi.useRealTimers())
@@ -9,7 +10,7 @@ function fixture() {
   const open = vi.fn(), close = vi.fn(), restore = vi.fn(async () => {})
   const panel = startMiniAutoPanel({ readForeground: async () => state.foreground ? { targetPid: 55, runId: state.context.runId } : null,
     hasForsionFocus: () => state.focused, manualMiniVisible: () => state.manual,
-    session: () => state.context, open, close, restore })
+    session: () => state.context, active: () => !!state.context.runId, open, close, restore })
   const tick = () => vi.advanceTimersByTimeAsync(100)
   return { state, panel, open, close, restore, tick }
 }
@@ -20,7 +21,7 @@ describe('automatic Computer Use conversation panel', () => {
     state.foreground = true; await tick(); expect(open).not.toHaveBeenCalled()
     state.foreground = false; state.focused = false; await tick(); expect(open).not.toHaveBeenCalled()
     state.foreground = true; state.context.runId = null; await tick(); expect(open).not.toHaveBeenCalled()
-    state.context.runId = 'r1'; await tick(); expect(open).toHaveBeenCalledExactlyOnceWith('s1')
+    state.context.runId = 'r1'; panel.refresh(); await tick(); expect(open).toHaveBeenCalledExactlyOnceWith('s1')
     expect(panel.following()).toBe(true)
     panel.stop()
   })
@@ -93,7 +94,7 @@ describe('automatic Computer Use conversation panel', () => {
     const context: MiniSessionContext = { sessionId: 's', runId: 'r' }
     let focused = false
     const restore = vi.fn(), open = vi.fn()
-    const panel = startMiniAutoPanel({ session: () => context, hasForsionFocus: () => focused, manualMiniVisible: () => false,
+    const panel = startMiniAutoPanel({ session: () => context, active: () => !!context.runId, hasForsionFocus: () => focused, manualMiniVisible: () => false,
       readForeground: async () => ({runId: 'r', targetPid: 55, id: '2/19'}), open, close: vi.fn(), restore })
     await vi.advanceTimersByTimeAsync(80)
     focused = true; panel.refresh(); focused = false
@@ -104,7 +105,7 @@ describe('automatic Computer Use conversation panel', () => {
   it('recovers a completed run between polls only with its own stored lease', async () => {
     const context: MiniSessionContext = {sessionId: 'fast', runId: 'brief'}
     const restore = vi.fn(async () => {}); let leaseRun = 'brief'
-    const panel = startMiniAutoPanel({session: () => context, manualMiniVisible: () => true, hasForsionFocus: () => false,
+    const panel = startMiniAutoPanel({session: () => context, active: () => !!context.runId, manualMiniVisible: () => true, hasForsionFocus: () => false,
       readForeground: async () => ({runId: leaseRun, targetPid: 42}), open: vi.fn(), close: vi.fn(), restore})
     context.runId = null; panel.refresh(); await Promise.resolve(); await Promise.resolve()
     expect(restore).toHaveBeenCalledExactlyOnceWith('fast', 42)
@@ -118,9 +119,55 @@ describe('automatic Computer Use conversation panel', () => {
     const open = vi.fn()
     const panel = startMiniAutoPanel({ readForeground: () => new Promise((r) => { resolve = r }),
       hasForsionFocus: () => false, manualMiniVisible: () => false,
-      session: () => ({ sessionId: 's', runId: 'r' }), open, close: vi.fn(), restore: vi.fn() })
+      session: () => ({ sessionId: 's', runId: 'r' }), active: () => true, open, close: vi.fn(), restore: vi.fn() })
     panel.stop(); resolve({runId: 'r', targetPid: 11}); await vi.advanceTimersByTimeAsync(200)
     expect(open).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0)
+  })
+  describe('polls only while a conversation is running', () => {
+    // A simplified stand-in for the chat bookkeeping in main.ts: whoever holds the lease becomes the shown chat.
+    function chats() {
+      vi.useFakeTimers()
+      type Chat = MiniSessionContext
+      const runs = new Map<string, Chat>()
+      const state = { chat: { sessionId: null, runId: null } as Chat, lease: null as ForegroundLease | null }
+      const read = vi.fn(async () => { const own = state.lease?.runId ? runs.get(state.lease.runId) : undefined; if (own) state.chat = own; return state.lease })
+      const open = vi.fn(), close = vi.fn(), restore = vi.fn(async () => {})
+      const panel = startMiniAutoPanel({ readForeground: read, hasForsionFocus: () => false, manualMiniVisible: () => false,
+        session: () => state.chat, active: () => runs.size > 0 || !!state.chat.runId, open, close, restore })
+      const start = (id: string) => { const chat = { sessionId: `s-${id}`, runId: `r-${id}` }; runs.set(chat.runId, chat); if (!state.chat.runId) state.chat = chat; panel.refresh() }
+      const end = (id: string) => { const chat = runs.get(`r-${id}`)!; runs.delete(`r-${id}`); chat.runId = null; panel.refresh() }
+      return { state, read, open, close, restore, panel, start, end }
+    }
+    it('never reads or keeps a timer without a run, and looks at once when one starts', async () => {
+      const { state, read, open, panel, start } = chats()
+      await vi.advanceTimersByTimeAsync(5000); panel.refresh()
+      expect(read).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0)
+      state.lease = { runId: 'r-a', targetPid: 7 }; start('a')
+      expect(read).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(0); expect(open).toHaveBeenCalledExactlyOnceWith('s-a')
+      await vi.advanceTimersByTimeAsync(600); expect(read).toHaveBeenCalledTimes(11)
+      panel.stop(); expect(vi.getTimerCount()).toBe(0)
+    })
+    it('hands focus back after the run and then stops reading', async () => {
+      const { state, read, restore, panel, start, end } = chats()
+      start('a'); await vi.advanceTimersByTimeAsync(0)
+      state.lease = { runId: 'r-a', targetPid: 7 }; end('a') // the lease appeared after the last poll
+      await vi.advanceTimersByTimeAsync(0); expect(restore).toHaveBeenCalledExactlyOnceWith('s-a', 7)
+      const reads = read.mock.calls.length
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(read).toHaveBeenCalledTimes(reads); expect(vi.getTimerCount()).toBe(0)
+      panel.stop()
+    })
+    it('keeps polling for another chat whose run outlives the shown one', async () => {
+      const { state, open, close, panel, start, end } = chats()
+      state.lease = { runId: 'r-a', targetPid: 7 }; start('a'); await vi.advanceTimersByTimeAsync(0)
+      start('b'); state.lease = null; end('a'); expect(close).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1000)
+      state.lease = { runId: 'r-b', targetPid: 8 }; await vi.advanceTimersByTimeAsync(60)
+      expect(open).toHaveBeenLastCalledWith('s-b')
+      end('b'); await vi.advanceTimersByTimeAsync(0); expect(vi.getTimerCount()).toBe(0)
+      panel.stop()
+    })
   })
   it('accepts only bounded session/run identifiers from the renderer', () => {
     expect(normalizeMiniSessionContext({ sessionId: ' s ', runId: 'r' })).toEqual({ sessionId: 's', runId: 'r' })

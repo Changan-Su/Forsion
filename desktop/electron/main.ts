@@ -7455,14 +7455,16 @@ app.whenReady().then(async () => {
       hasForsionFocus: () => { const w = BrowserWindow.getFocusedWindow(); return !!w && w !== autoMiniWindow },
       manualMiniVisible: () => liveMinis().some((m) => m.win.isVisible()),
       session: computerSession,
+      active: () => computerChats.size > 0 || !!computerSession().runId,
       open: openAutoMini, close: closeAutoMini, restore: returnToConversation,
     })
     app.on('web-contents-created', (_event, contents) => {
       contents.once('destroyed', () => {
         for (const [id, source] of computerChats) if (source.window.isDestroyed() || source.window.webContents === contents) computerChats.delete(id)
         if (computerChat && (computerChat.window.isDestroyed() || computerChat.window.webContents === contents)) {
-          computerChat = null; miniAutoPanel?.refresh()
+          computerChat = null
         }
+        miniAutoPanel?.refresh()
       })
     })
     app.on('browser-window-focus', (_e, w) => { if (w !== autoMiniWindow) lastFocusedWindow = w; miniAutoPanel?.refresh() })
