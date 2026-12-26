@@ -15,11 +15,22 @@ export async function renameAtomic(from: string, to: string, platform: NodeJS.Pl
 
 type Publish = (tmp: string, destination: string) => Promise<boolean>
 
-/** 写临时文件 → fsync → renameAtomic。不刷盘就 rename,断电 / 死机后可能留下长度还在、字节全是 0x00 的文件(magpie #1505)。
- *  tmp 由调用方给(watcher 按名字认自写临时文件),必须是不存在的唯一名:`wx` 独占创建,名字被占就抛 EEXIST、不碰那个文件。
- *  传入 publish 时，临时文件刷盘并关闭后由它负责最后核对和改名。改名成功返回 true，放弃返回 false。
- *  建出临时文件之后任何一步失败或放弃都清理临时文件，原文件不动。
- *  ponytail: 不 fsync 目录 —— 断电丢的是这次 rename,原位仍是上一份完整的。 */
+/** 其他进程也能写目标时，重试可能覆盖首次改名失败后写入的新内容。 */
+export const renameOnce: Publish = async (tmp, destination) => {
+  await fs.rename(tmp, destination)
+  return true
+}
+
+/** Windows 刷盘需要可写句柄，打开副本时不能截断。 */
+export async function syncCopiedFile(file: string): Promise<void> {
+  const handle = await fs.open(file, process.platform === 'win32' ? 'r+' : 'r')
+  try { await handle.sync() } finally { await handle.close() }
+}
+
+/** 临时文件用 wx 独占创建。调用方提供的名字要能让文件监听器认出自写，重名时抛 EEXIST。
+ *  写完后先刷盘再关闭，避免断电后留下长度正常、内容全零的文件。父目录不刷盘，最近一次改名仍可能丢失。
+ *  默认用 renameAtomic。传入 publish 时由它负责最后核对和改名，改名成功必须返回 true，放弃则返回 false。
+ *  失败或放弃时尽力清理本次创建的临时文件。 */
 export function writeFileDurable(abs: string, tmp: string, data: string | Uint8Array): Promise<void>
 export function writeFileDurable(abs: string, tmp: string, data: string | Uint8Array, publish: Publish): Promise<boolean>
 export async function writeFileDurable(abs: string, tmp: string, data: string | Uint8Array, publish?: Publish): Promise<void | boolean> {

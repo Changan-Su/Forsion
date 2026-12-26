@@ -14,7 +14,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { watchTempSync } from './fs/tempSync.fixture'
+import { expectSingleWindowsRename, watchTempSync } from './fs/tempSync.fixture'
 
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>() }))
 vi.mock('electron', () => ({
@@ -54,7 +54,14 @@ beforeEach(async () => {
 })
 afterEach(async () => { await stop?.(); await fs.rm(env.root, { recursive: true, force: true }) })
 
-it('刷盘失败时保留原件和读取失败时的备份，后续写入仍能完成', async () => {
+it('Windows 改名遇到占用就报错，保留其他写入者的新内容', async () => {
+  const file = path.join(dataDir(), 'demo.json')
+  await fs.writeFile(file, '{}')
+  await expectSingleWindowsRename(file, () => write('demo', '{"notes":[]}'))
+  expect(await fs.readdir(dataDir())).toEqual(['demo.json'])
+})
+
+it('刷盘失败后重试，原件在两次写入之间变动仍会备份', async () => {
   const file = path.join(dataDir(), 'demo.json')
   const broken = '{"notes":'
   await fs.writeFile(file, broken)
@@ -66,9 +73,15 @@ it('刷盘失败时保留原件和读取失败时的备份，后续写入仍能�
   expect(saved).toHaveLength(1)
   expect(await fs.readFile(path.join(dataDir(), saved[0]), 'utf8')).toBe(broken)
   expect((await fs.readdir(dataDir())).filter(n => n.includes('.tmp-'))).toEqual([])
+  const changed = '{"notes":["Work"]}'
+  await fs.writeFile(file, changed)
   await write('demo', '{"notes":[]}')
   expect(await read('demo')).toBe('{"notes":[]}')
-  expect(synced).toHaveBeenCalledTimes(2)
+  expect(synced.mock.calls.map(([, bytes]) => bytes.toString())).toEqual(['{}', '{"notes":[]}'])
+  const copies = await backups('demo')
+  expect((await Promise.all(copies.map(name => fs.readFile(path.join(dataDir(), name), 'utf8')))).sort()).toEqual([broken, changed])
+  await write('demo', '{}')
+  expect(await backups('demo')).toHaveLength(2)
 })
 
 it('① 没写过 → null;写了读回原文', async () => {

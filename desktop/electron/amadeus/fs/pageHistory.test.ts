@@ -43,6 +43,69 @@ describe('存储:时间窗 / 去重 / force', () => {
     expect(synced.mock.calls.map(([file]) => path.basename(file))).toEqual([
       expect.stringMatching(/\.md\.tmp-/), expect.stringMatching(/^index\.json\.tmp-/),
     ])
+    expect(synced.mock.calls[0][1].toString()).toBe('0')
+    expect(JSON.parse(synced.mock.calls[1][1].toString())).toMatchObject({ path: 'Notes.md', entries: [{ size: 1 }] })
+  })
+
+  it('索引持续刷盘失败时，同篇按时间窗重试，未登记的快照不留在目录里', async () => {
+    const root = await tmp('amx-hist-')
+    const { h, clock } = store(root, { maxPerFile: 1 })
+    await h.snapshot(root, 'Notes.md', 'keep')
+    const [entry] = await h.list(root, 'Notes.md')
+    clock.t += 6 * MIN
+    const synced = watchTempSync().mockImplementation(file => {
+      if (path.basename(file).startsWith('index.json.tmp-')) throw new Error('fsync failed')
+    })
+    for (let n = 0; n < 10; n++) expect(await h.snapshot(root, 'Notes.md', String(n))).toBe(false)
+    const dir = path.dirname(synced.mock.calls[0][0])
+    expect((await fs.readdir(dir)).sort()).toEqual([`${entry.id}.md`, 'index.json'].sort())
+    expect(await h.read(root, 'Notes.md', entry.id)).toBe('keep')
+    expect(synced).toHaveBeenCalledTimes(2)
+    await expect(h.snapshot(root, 'Notes.md', 'forced', { force: true })).rejects.toThrow('fsync failed')
+    clock.t += 6 * MIN
+    synced.mockImplementation(() => {})
+    expect(await h.snapshot(root, 'Notes.md', 'next')).toBe(true)
+    expect(await h.list(root, 'Notes.md')).toHaveLength(1)
+    expect((await fs.readdir(dir)).filter(n => n.endsWith('.md'))).toHaveLength(1)
+  })
+
+  it.each(['failed', 'replaced', 'unknown', 'committed'])('首次索引改名报错，只清理确认未登记且仍属于本次的快照 (%s)', async (state) => {
+    const root = await tmp('amx-hist-')
+    const { h, clock } = store(root)
+    const rename = fs.rename
+    let snapshot = ''
+    let temp = ''
+    const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (String(to).endsWith('.md')) {
+        temp = String(from)
+        snapshot = String(to)
+        return rename(from, to)
+      }
+      if (state === 'replaced') {
+        await fs.writeFile(snapshot, 'other')
+        await fs.writeFile(temp, 'reused', { flag: 'wx' })
+      }
+      if (state === 'unknown') await fs.writeFile(to, '{')
+      if (state === 'committed') await rename(from, to)
+      throw new Error('rename failed')
+    })
+    try {
+      expect(await h.snapshot(root, 'Notes.md', 'first')).toBe(false)
+      expect(spy).toHaveBeenCalledTimes(2)
+    } finally { spy.mockRestore() }
+    if (state === 'failed') {
+      expect(await fs.readdir(path.dirname(snapshot))).toEqual([])
+      clock.t += 6 * MIN
+      expect(await h.snapshot(root, 'Notes.md', 'next')).toBe(true)
+    } else if (state === 'replaced') {
+      expect(await fs.readFile(snapshot, 'utf8')).toBe('other')
+      expect(await fs.readFile(temp, 'utf8')).toBe('reused')
+    } else if (state === 'unknown') {
+      expect(await fs.readFile(snapshot, 'utf8')).toBe('first')
+    } else {
+      const [entry] = await h.list(root, 'Notes.md')
+      expect(await h.read(root, 'Notes.md', entry.id)).toBe('first')
+    }
   })
 
   it('窗内最多一份;过窗再存;与最近一份相同不存(过窗也不存);force 跳过时间窗但不存重复', async () => {
@@ -89,15 +152,22 @@ describe('存储:时间窗 / 去重 / force', () => {
     expect(await h.read('/v', 'a.md', 'zzzz-00000000')).toBeNull()
   })
 
-  it('index 损坏按空处理、不抛;存储根写不了:普通快照回 false 记日志,force 照抛', async () => {
+  it('索引损坏时停止写入，普通快照回 false，强制快照报错', async () => {
     const root = await tmp('amx-hist-')
     const { h, logs } = store(root)
     await h.snapshot('/v', 'a.md', 'x')
     const dir = path.join(root, (await fs.readdir(root))[0])
     const fdir = path.join(dir, (await fs.readdir(dir))[0])
-    await fs.writeFile(path.join(fdir, 'index.json'), '{oops')
-    expect(await h.list('/v', 'a.md')).toEqual([])
-    expect(await h.snapshot('/v', 'a.md', 'y')).toBe(true)
+    const index = path.join(fdir, 'index.json')
+    const files = await fs.readdir(fdir)
+    for (const raw of ['{oops', '{"v":1,"path":"a.md","entries":[{}]}', '{"v":2,"path":"a.md","entries":[]}']) {
+      await fs.writeFile(index, raw)
+      expect(await h.list('/v', 'a.md')).toEqual([])
+      expect(await h.snapshot('/v', 'a.md', 'y')).toBe(false)
+      await expect(h.snapshot('/v', 'a.md', 'y', { force: true })).rejects.toThrow()
+      expect(await fs.readFile(index, 'utf8')).toBe(raw)
+      expect(await fs.readdir(fdir)).toEqual(files)
+    }
     expect(logs.some((m) => m.includes('损坏'))).toBe(true)
 
     const blocker = path.join(await tmp('amx-hist-'), 'file')
@@ -106,6 +176,21 @@ describe('存储:时间窗 / 去重 / force', () => {
     expect(await bad.h.snapshot('/v', 'a.md', 'x')).toBe(false)
     expect(bad.logs.some((m) => m.includes('没存成'))).toBe(true)
     await expect(bad.h.snapshot('/v', 'a.md', 'x', { force: true })).rejects.toThrow()
+  })
+
+  it('索引读取遇到一次 EIO 不重建索引，重试后能读回新旧两版', async () => {
+    const root = await tmp('amx-hist-')
+    const { h, clock } = store(root)
+    await h.snapshot(root, 'Notes.md', 'keep')
+    clock.t += 6 * MIN
+    const read = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(Object.assign(new Error('EIO'), { code: 'EIO' }))
+    try {
+      expect(await h.snapshot(root, 'Notes.md', 'skip')).toBe(false)
+      expect(path.basename(String(read.mock.calls[0][0]))).toBe('index.json')
+    } finally { read.mockRestore() }
+    expect(await h.snapshot(root, 'Notes.md', 'next')).toBe(true)
+    const entries = await h.list(root, 'Notes.md')
+    expect(await Promise.all(entries.map(e => h.read(root, 'Notes.md', e.id)))).toEqual(['next', 'keep'])
   })
 })
 
@@ -166,6 +251,67 @@ describe('存储:全局淘汰豁免刚写入的那份(Codex 复核 C-20 #2)', ()
 })
 
 describe('存储:改名 / 移动', () => {
+  it('目标索引读失败或缺失时，不删除已有的目标快照', async () => {
+    const root = await tmp('amx-hist-')
+    const { h } = store(root)
+    await h.snapshot(root, 'Notes.md', 'target')
+    const [target] = await h.list(root, 'Notes.md')
+    const vault = path.join(root, (await fs.readdir(root))[0])
+    const dir = path.join(vault, (await fs.readdir(vault))[0])
+    const index = path.join(dir, 'index.json')
+    const original = await fs.readFile(index, 'utf8')
+    await h.snapshot(root, 'Work.md', 'source')
+    const [source] = await h.list(root, 'Work.md')
+    const read = fs.readFile
+    const spy = vi.spyOn(fs, 'readFile').mockImplementationOnce(read)
+      .mockRejectedValueOnce(Object.assign(new Error('EIO'), { code: 'EIO' }))
+    try {
+      await h.move(root, { 'Work.md': 'Notes.md' })
+      expect(spy.mock.calls[1][0]).toBe(index)
+    } finally { spy.mockRestore() }
+    expect(await fs.readFile(index, 'utf8')).toBe(original)
+    await fs.unlink(index)
+    await h.move(root, { 'Work.md': 'Notes.md' })
+    expect(await h.snapshot(root, 'Notes.md', 'next')).toBe(false)
+    expect(await fs.readdir(dir)).toEqual([`${target.id}.md`])
+    expect(await fs.readFile(path.join(dir, `${target.id}.md`), 'utf8')).toBe('target')
+    expect(await h.read(root, 'Work.md', source.id)).toBe('source')
+  })
+
+  it.each(['sync', 'content'])('合并时副本刷盘或校验失败保留两边历史 (%s)', async (fault) => {
+    const root = await tmp('amx-hist-')
+    const { h } = store(root)
+    await h.snapshot(root, 'Work.md', 'source')
+    await h.snapshot(root, 'Notes.md', 'target')
+    const [source] = await h.list(root, 'Work.md')
+    const [target] = await h.list(root, 'Notes.md')
+    const open = fs.open
+    let flushed = 0
+    const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args)
+      if (path.basename(String(args[0])) === `${source.id}.md`) {
+        const sync = handle.sync.bind(handle)
+        handle.sync = async () => {
+          flushed++
+          if (fault === 'sync') throw new Error('fsync failed')
+          await fs.writeFile(args[0], 'broken')
+          await sync()
+        }
+      }
+      return handle
+    })
+    try { await h.move(root, { 'Work.md': 'Notes.md' }) } finally { spy.mockRestore() }
+    expect(flushed).toBe(1)
+    expect(await h.read(root, 'Work.md', source.id)).toBe('source')
+    expect(await h.list(root, 'Notes.md')).toEqual([target])
+    expect(await h.read(root, 'Notes.md', target.id)).toBe('target')
+    if (fault === 'sync') {
+      await h.move(root, { 'Work.md': 'Notes.md' })
+      expect(await h.read(root, 'Notes.md', source.id)).toBe('source')
+      expect(await h.list(root, 'Work.md')).toEqual([])
+    }
+  })
+
   it('历史跟着走;目标已有历史 = 合并(按时间排、按上限截),源目录清掉', async () => {
     const root = await tmp('amx-hist-')
     const { h, clock } = store(root, { maxPerFile: 3 })
@@ -312,6 +458,7 @@ describe('恢复(restorePageHistory)', () => {
     expect(t.peers).toEqual([])
     const dir = path.dirname(synced.mock.calls[0][0])
     expect((await fs.readdir(dir)).filter(n => n.includes('.tmp-'))).toEqual([])
+    expect((await fs.readdir(dir)).filter(n => n.endsWith('.md'))).toEqual([`${entry.id}.md`])
   })
 
   it('base 对不上 / 文件不在 → 不写;成功 → 盘上换成该版本、恢复前的现文进历史(窗内也进)、可再恢复回去、通知别的窗口', async () => {

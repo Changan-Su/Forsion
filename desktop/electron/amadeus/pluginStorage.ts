@@ -21,7 +21,7 @@ import {
   type PluginStorageEntry, type PluginStorageImportResult, type PluginStorageRequest, type PluginStorageStat, type PluginStorageUsage,
 } from '@amadeus-shared/pluginStorage'
 import { hardLinksUnsupported } from './fs/publishNew'
-import { writeFileDurable } from './fs/renameAtomic'
+import { renameOnce, syncCopiedFile, writeFileDurable } from './fs/renameAtomic'
 import { dirIdentityFromStat, sameDirIdentity, type DirIdentity } from '../dirIdentity'
 
 const SAFE_PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -166,7 +166,7 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
   /** 临时文件独占新建(`wx`:同名已有 → 失败,不盖别人的、不跟软链)再换名;只清自己建出来的那个临时文件。 */
   const atomicWrite = async (abs: string, bytes: Uint8Array): Promise<void> => {
     await fs.mkdir(path.dirname(abs), { recursive: true })
-    await writeFileDurable(abs, tempOf(abs), bytes)
+    await writeFileDurable(abs, tempOf(abs), bytes, renameOnce)
   }
 
   const walkSizes = async (dir: string, onFile: (abs: string, size: number) => void): Promise<void> => {
@@ -283,6 +283,7 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
           await fs.copyFile(f.src, tmp, fsConstants.COPYFILE_EXCL)
           created = true
           if (await hashFile(tmp) !== srcHash) throw new Error(`Copy of ${f.rel || path.basename(f.src)} does not match its source`)
+          await syncCopiedFile(tmp)
           published = await publishExclusive(tmp, dest)
         } finally {
           if (created) await fs.rm(tmp, { force: true }).catch(() => {})

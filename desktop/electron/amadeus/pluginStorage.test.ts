@@ -9,7 +9,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STORAGE_IMPORT_NEEDS_LOCAL, storageVaultKey } from '@amadeus-shared/pluginStorage'
 import { createPluginStorageHost, insideResolvedWindowsAddonData, resolvePluginDataAsset } from './pluginStorage'
-import { watchTempSync } from './fs/tempSync.fixture'
+import { expectSingleWindowsRename, watchTempSync } from './fs/tempSync.fixture'
 
 let tmp = '', base = '', vault = ''
 let current: string | null = null
@@ -113,17 +113,55 @@ describe('delegated Windows storage containment', () => {
 })
 
 describe('read / write', () => {
+  it('flushes all bytes, closes the file and only then publishes it', async () => {
+    const h = host()
+    const order: string[] = []
+    const synced = watchTempSync(order)
+    const rename = fs.rename
+    const spy = vi.spyOn(fs, 'rename').mockImplementation(async (...args) => {
+      order.push('rename')
+      return rename(...args)
+    })
+    const data = new Uint8Array([0, 255, 42, 1])
+    try {
+      await h.handle({ id: 'demo', op: 'write', path: 'notes.bin', data })
+      expect(synced).toHaveBeenCalledWith(expect.any(String), Buffer.from(data))
+      expect(order).toEqual(['write', 'sync', 'close', 'rename'])
+    } finally { spy.mockRestore() }
+  })
+
+  it('propagates the first busy rename on Windows and leaves an external update intact', async () => {
+    const h = host()
+    await expectSingleWindowsRename(path.join(h.pluginRoot('demo'), 'notes.json'),
+      () => h.handle({ id: 'demo', op: 'write', path: 'notes.json', data: '{}' }))
+    expect(await fs.readdir(h.pluginRoot('demo'))).toEqual(['notes.json'])
+  })
+
   it('keeps the original bytes on sync failure and accepts the next queued write', async () => {
     const h = host()
     const write = (data: Uint8Array) => h.handle({ id: 'demo', op: 'write', path: 'notes.bin', data })
     const original = new Uint8Array([0, 255, 1])
     await write(original)
-    const synced = watchTempSync().mockImplementationOnce(() => { throw new Error('fsync failed') })
-    await expect(write(new Uint8Array([42]))).rejects.toThrow('fsync failed')
-    expect(await h.handle({ id: 'demo', op: 'readBytes', path: 'notes.bin' })).toEqual(original)
+    const realpath = vi.spyOn(fs, 'realpath')
+    let queued: Promise<unknown> | undefined
+    let earlyChecks: number | undefined
+    const synced = watchTempSync().mockImplementationOnce(async () => {
+      realpath.mockClear()
+      queued = write(new Uint8Array([2]))
+      await new Promise<void>(resolve => setImmediate(resolve))
+      earlyChecks = realpath.mock.calls.length
+      throw new Error('fsync failed')
+    }).mockImplementationOnce(async () => {
+      expect(await fs.readFile(path.join(h.pluginRoot('demo'), 'notes.bin'))).toEqual(Buffer.from(original))
+    })
+    try {
+      await expect(write(new Uint8Array([42]))).rejects.toThrow('fsync failed')
+      await queued
+      expect(earlyChecks).toBe(0)
+      expect(realpath).toHaveBeenCalled()
+      expect(synced.mock.calls.map(([, bytes]) => [...bytes])).toEqual([[42], [2]])
+    } finally { realpath.mockRestore() }
     expect(await fs.readdir(h.pluginRoot('demo'))).toEqual(['notes.bin'])
-    await write(new Uint8Array([2]))
-    expect(synced).toHaveBeenCalledTimes(2)
     expect(await h.handle({ id: 'demo', op: 'readBytes', path: 'notes.bin' })).toEqual(new Uint8Array([2]))
   })
 
@@ -356,14 +394,30 @@ describe('importFromVault', () => {
     await fs.writeFile(path.join(vault, 'Plugins', 'demo', 'drafts', 'sub', 'b.png'), 'B')
   })
 
+  it('does not publish a copy or record completion if flushing the copy fails', async () => {
+    const h = host()
+    const source = 'Plugins/demo/drafts/a.json'
+    const request = imp({ from: source, to: 'notes.json' })
+    const synced = watchTempSync().mockImplementationOnce(() => { throw new Error('fsync failed') })
+    await expect(h.handle(request)).rejects.toThrow('fsync failed')
+    expect(synced).toHaveBeenCalledWith(expect.stringContaining('notes.json.tmp-'), Buffer.from('A'))
+    expect(await fs.readdir(h.pluginRoot('demo'))).toEqual([])
+    expect(await fs.readFile(path.join(vault, source), 'utf8')).toBe('A')
+    expect(await h.handle(request)).toEqual({ status: 'complete', copied: 1, skipped: [] })
+  })
+
   it('retries an import when syncing its completion record fails', async () => {
     const h = host()
-    const synced = watchTempSync().mockImplementationOnce(() => { throw new Error('fsync failed') })
+    const synced = watchTempSync().mockImplementation((file) => {
+      if (path.basename(file).startsWith('drafts-v1.json.tmp-')) throw new Error('fsync failed')
+    })
     await expect(h.handle(imp())).rejects.toThrow('fsync failed')
-    expect(await fs.readdir(path.dirname(synced.mock.calls[0][0]))).toEqual([])
+    expect(synced.mock.calls.slice(0, 2).map(([, bytes]) => bytes.toString()).sort()).toEqual(['A', 'B'])
+    expect(await fs.readdir(path.dirname(synced.mock.calls[2][0]))).toEqual([])
+    synced.mockImplementation(() => {})
     expect(await h.handle(imp())).toEqual({ status: 'complete', copied: 2, skipped: [] })
     expect(await h.handle(imp())).toMatchObject({ status: 'already-done' })
-    expect(synced).toHaveBeenCalledTimes(2)
+    expect(synced).toHaveBeenCalledTimes(4)
   })
 
   it('copies once, keeps the originals, and reports already-done afterwards', async () => {

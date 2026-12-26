@@ -9,19 +9,24 @@
  *  每篇最多 N 份(缺省 50),全局容量上限(缺省 200MB):超了按**最久没写过的先走**(LRU,以快照时刻计)跨库淘汰。
  *
  *  落盘顺序是不变量:**加** = 先落快照文件、后写 index;**删** = 先写 index、后删文件 —— index 永远不指向不存在的文件
- *  (读者不排队也读不到半截)。index 损坏按空处理并记日志,不许让保存链抛。
+ *  (读者不排队也读不到半截)。索引读错或损坏时保留原件，停止更新该篇历史，普通保存仍可继续。
  *
  *  恢复(restorePageHistory)在同篇写锁内:比对 base → 给现文**强制**补一份快照(只跳过时间窗,内容相同仍不存)→ 原子写回。
  *  补快照失败就中止恢复:保存路径的快照失败可以只记日志,恢复不行 —— 没留底就覆盖,那一版就真没了。 */
-import { promises as fs } from 'node:fs'
+import { constants, createReadStream, promises as fs, type BigIntStats } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { IPC, type PageHistoryEntry, type TextWriteResult } from '@amadeus-shared/ipc'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
+import { defineMainMessages, mt } from '../../mainI18n'
 import type { VaultManager } from './vaultManager'
 import type { VaultIndex } from './vaultIndex'
 import { writeVaultText } from './pageWrite'
-import { writeFileDurable } from './renameAtomic'
+import { renameOnce, syncCopiedFile, writeFileDurable } from './renameAtomic'
+
+defineMainMessages({
+  'main.pageHistory.invalidIndex': { zh: '无法识别这篇笔记的版本历史索引', en: 'The version history index for this note is invalid' },
+})
 
 export const HISTORY_WINDOW_MS = 5 * 60_000
 export const HISTORY_MAX_PER_FILE = 50
@@ -70,10 +75,10 @@ const normRel = (rel: string): string => rel.replace(/\\/g, '/')
 /** id 只许 `[0-9a-z-]`:拼进文件名,带 `/` `\` `.` 的一律拒(防在历史目录里穿越)。 */
 export const isHistoryId = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-z]+-[0-9a-f]{8}(?:-\d+)?$/.test(id)
 
-async function atomicWrite(file: string, data: string): Promise<void> {
+async function atomicWrite(file: string, data: string, publish = renameOnce): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true })
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-  await writeFileDurable(file, tmp, data)
+  await writeFileDurable(file, tmp, data, publish)
 }
 const unlinkQuiet = (file: string): Promise<void> => fs.unlink(file).catch((e: NodeJS.ErrnoException) => { if (e?.code !== 'ENOENT') throw e })
 
@@ -97,6 +102,7 @@ export function createPageHistory(opts: PageHistoryOptions): PageHistory {
   }
   /** 全部快照的字节数;null = 还没扫过(首次需要时全量扫一遍,此后增量记)。 */
   let total: number | null = null
+  const failedIndexWrites = new Map<string, number>()
 
   const vaultDir = (vaultRoot: string): string => path.join(opts.root(), sha(path.resolve(vaultRoot)).slice(0, 16))
   const fileDir = (vaultRoot: string, rel: string): string => path.join(vaultDir(vaultRoot), sha(keyRel(rel)).slice(0, 16))
@@ -106,21 +112,35 @@ export function createPageHistory(opts: PageHistoryOptions): PageHistory {
     try {
       raw = await fs.readFile(path.join(dir, 'index.json'), 'utf8')
     } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') log(`读不了 ${dir}/index.json:${(e as Error)?.message}`)
-      return null
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      log(`读不了 ${dir}/index.json:${(e as Error)?.message}`)
+      throw e
     }
     try {
       const j = JSON.parse(raw) as Partial<IndexFile>
-      if (typeof j.path !== 'string' || !Array.isArray(j.entries)) throw new Error('bad shape')
-      const entries = j.entries.filter((x): x is StoredEntry =>
-        !!x && isHistoryId(x.id) && Number.isFinite(x.at) && Number.isFinite(x.size) && typeof x.hash === 'string')
-      return { v: 1, path: j.path, entries: entries.sort((a, b) => a.at - b.at) }
-    } catch (e) {
-      log(`${dir}/index.json 损坏,按空处理:${(e as Error)?.message}`)
-      return null
+      if (j.v !== 1 || typeof j.path !== 'string' || !Array.isArray(j.entries) || !j.entries.every(x =>
+        x && isHistoryId(x.id) && Number.isFinite(x.at) && Number.isSafeInteger(x.size) && x.size >= 0 && typeof x.hash === 'string'
+      )) throw new Error('Invalid history index')
+      return { v: 1, path: j.path, entries: j.entries.sort((a, b) => a.at - b.at) }
+    } catch {
+      log(`${dir}/index.json 损坏或版本无法识别`)
+      throw new Error(mt('main.pageHistory.invalidIndex'))
     }
   }
-  const writeIndex = (dir: string, idx: IndexFile): Promise<void> => atomicWrite(path.join(dir, 'index.json'), JSON.stringify(idx))
+  const writeIndex = (dir: string, idx: IndexFile, publish = renameOnce): Promise<void> =>
+    atomicWrite(path.join(dir, 'index.json'), JSON.stringify(idx), publish)
+
+  /** 改名报错后仍要核对落盘结果。索引或文件身份无法确认时保留快照。 */
+  async function removeUnindexed(file: string, id: string, text: string, staged: BigIntStats): Promise<void> {
+    if (!staged.ino || !staged.dev || !staged.isFile()) return
+    if (await fs.readFile(file, 'utf8') !== text) return
+    const index = await readIndex(path.dirname(file))
+    if (index?.entries.some(e => e.id === id)) return
+    const current = await fs.lstat(file, { bigint: true })
+    if (current.dev !== staged.dev || current.ino !== staged.ino || current.birthtimeNs !== staged.birthtimeNs ||
+        current.size !== staged.size || current.mtimeNs !== staged.mtimeNs) return
+    await fs.unlink(file)
+  }
 
   /** 全部 index(跨库)。 */
   async function allIndexes(): Promise<Array<{ dir: string; idx: IndexFile }>> {
@@ -131,7 +151,7 @@ export function createPageHistory(opts: PageHistoryOptions): PageHistory {
       const files = await fs.readdir(path.join(root, v)).catch(() => [] as string[])
       for (const f of files) {
         const dir = path.join(root, v, f)
-        const idx = await readIndex(dir)
+        const idx = await readIndex(dir).catch(() => undefined)
         if (idx) out.push({ dir, idx })
       }
     }
@@ -177,9 +197,19 @@ export function createPageHistory(opts: PageHistoryOptions): PageHistory {
 
   async function doSnapshot(vaultRoot: string, rel: string, text: string, force: boolean): Promise<boolean> {
     const dir = fileDir(vaultRoot, rel)
-    const idx = (await readIndex(dir)) ?? { v: 1 as const, path: keyRel(rel), entries: [] }
-    idx.path = keyRel(rel)
     const at = now()
+    const failedAt = failedIndexWrites.get(dir)
+    if (!force && failedAt !== undefined && at >= failedAt && at - failedAt < windowMs) return false
+    const stored = await readIndex(dir)
+    if (!stored) {
+      // 缺少索引但快照还在时，重建空索引会让后续淘汰误删旧版本。
+      const files = await fs.readdir(dir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return []
+        throw error
+      })
+      if (files.some(name => name === 'index.json' || name.endsWith('.md'))) throw new Error(mt('main.pageHistory.invalidIndex'))
+    }
+    const idx: IndexFile = { v: 1, path: keyRel(rel), entries: stored?.entries ?? [] }
     const hash = sha(text).slice(0, 16)
     const last = idx.entries[idx.entries.length - 1]
     if (last && last.hash === hash) return false // 与最近一份相同:不存(force 也一样 —— 现文已经在历史里了)
@@ -187,16 +217,32 @@ export function createPageHistory(opts: PageHistoryOptions): PageHistory {
     let id = `${at.toString(36)}-${hash.slice(0, 8)}`
     for (let n = 2; idx.entries.some((e) => e.id === id); n++) id = `${at.toString(36)}-${hash.slice(0, 8)}-${n}`
     const size = Buffer.byteLength(text, 'utf8')
-    await atomicWrite(path.join(dir, `${id}.md`), text) // 先落文件
     idx.entries.push({ id, at, size, hash })
-    const extra = idx.entries.length > maxPerFile ? idx.entries.slice(0, idx.entries.length - maxPerFile) : []
-    if (extra.length) {
-      const freed = await dropEntries(dir, idx, extra) // 内部先写 index(已含新条目)
-      if (total != null) total -= freed
-    } else {
-      await writeIndex(dir, idx) // 后写 index
-    }
-    if (total != null) total += size
+    const extra = idx.entries.splice(0, Math.max(0, idx.entries.length - maxPerFile))
+    // 两份都刷盘并关闭后再依次改名，索引刷盘失败时只需清理两个独占创建的临时文件。
+    let indexFailure: { error: unknown } | undefined
+    await atomicWrite(path.join(dir, `${id}.md`), text, async (tmp, file) => {
+      let published: BigIntStats | undefined
+      try {
+        await writeIndex(dir, idx, async (indexTmp, index) => {
+          const staged = await fs.lstat(tmp, { bigint: true })
+          await fs.rename(tmp, file)
+          published = staged
+          return renameOnce(indexTmp, index)
+        })
+      } catch (error) {
+        if (!force) failedIndexWrites.set(dir, at)
+        if (!published) throw error
+        // 快照已改名，原临时名可能被复用。先通知写入函数放弃清理该名字，再向调用方报错。
+        indexFailure = { error }
+        await removeUnindexed(file, id, text, published).catch(() => {})
+      }
+      return true
+    })
+    if (indexFailure) throw indexFailure.error
+    failedIndexWrites.delete(dir)
+    for (const e of extra) await unlinkQuiet(path.join(dir, `${e.id}.md`))
+    if (total != null) total += size - sumOf(extra)
     await enforceTotal({ dir, id })
     return true
   }
@@ -209,7 +255,7 @@ export function createPageHistory(opts: PageHistoryOptions): PageHistory {
     if (!sIdx) return
     const dIdx = await readIndex(dst)
     if (!dIdx) {
-      await fs.rm(dst, { recursive: true, force: true }) // 残目录(index 坏 / 缺)不挡路
+      // 索引缺失的目录里仍可能有快照。非空时让改名失败，保留两边。
       await fs.rename(src, dst)
       await writeIndex(dst, { ...sIdx, path: keyRel(to) })
       return
@@ -220,14 +266,21 @@ export function createPageHistory(opts: PageHistoryOptions): PageHistory {
     const have = new Set(dIdx.entries.map((e) => e.id))
     const moved: StoredEntry[] = []
     for (const e of sIdx.entries) {
-      if (have.has(e.id)) { if (total != null) total -= e.size; continue } // 同一份已在目标:源那份随源目录删掉
-      try {
-        await fs.copyFile(path.join(src, `${e.id}.md`), path.join(dst, `${e.id}.md`))
+      const copy = path.join(dst, `${e.id}.md`)
+      if (!have.has(e.id)) {
+        try { await fs.copyFile(path.join(src, `${e.id}.md`), copy, constants.COPYFILE_EXCL) }
+        catch (err) { if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err }
         moved.push(e)
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err
-        if (total != null) total -= e.size
       }
+      // 重试可能遇到已复制但未登记的文件。确认内容后才能删源目录。
+      await syncCopiedFile(copy)
+      const hash = createHash('sha1')
+      let size = 0
+      for await (const chunk of createReadStream(copy)) {
+        size += chunk.length
+        hash.update(chunk)
+      }
+      if (size !== e.size || hash.digest('hex').slice(0, 16) !== e.hash) throw new Error('History copy does not match its index')
     }
     const merged: IndexFile = { v: 1, path: keyRel(to), entries: [...dIdx.entries, ...moved].sort((a, b) => a.at - b.at) }
     const extra = merged.entries.length > maxPerFile ? merged.entries.slice(0, merged.entries.length - maxPerFile) : []
@@ -238,6 +291,7 @@ export function createPageHistory(opts: PageHistoryOptions): PageHistory {
       await writeIndex(dst, merged)
     }
     await fs.rm(src, { recursive: true, force: true })
+    if (total != null) total -= sumOf(sIdx.entries) - sumOf(moved)
   }
 
   return {
@@ -250,13 +304,13 @@ export function createPageHistory(opts: PageHistoryOptions): PageHistory {
     async list(vaultRoot, rel) {
       if (!vaultRoot) return []
       await chain // 刚打开面板时那一发冲洗保存的快照还在队里:等它落定再列,别少一份
-      const idx = await readIndex(fileDir(vaultRoot, rel))
+      const idx = await readIndex(fileDir(vaultRoot, rel)).catch(() => undefined)
       return idx ? idx.entries.map(({ id, at, size }) => ({ id, at, size })).reverse() : []
     },
     async read(vaultRoot, rel, id) {
       if (!vaultRoot || !isHistoryId(id)) return null
       const dir = fileDir(vaultRoot, rel)
-      const idx = await readIndex(dir)
+      const idx = await readIndex(dir).catch(() => undefined)
       if (!idx?.entries.some((e) => e.id === id)) return null
       return fs.readFile(path.join(dir, `${id}.md`), 'utf8').catch(() => null)
     },

@@ -67,9 +67,10 @@ describe('replaceStored admission against registry Q', () => {
     expect(await tmpLeft()).toEqual([])
 
     await s.writeConfig({ lastPage: 'Work.md' })
-    expect(synced).toHaveBeenCalledTimes(2)
+    const written = await bytes()
+    expect(synced.mock.calls.map(([, data]) => data.toString())).toEqual([written, written])
     expect(publish).toHaveBeenCalledOnce()
-    expect(JSON.parse(await bytes()).lastPage).toBe('Work.md')
+    expect(JSON.parse(written).lastPage).toBe('Work.md')
   })
 
   it('leaves a stale temporary file from the same process id untouched', async () => {
