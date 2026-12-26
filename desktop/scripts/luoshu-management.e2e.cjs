@@ -43,15 +43,21 @@ async function shot(name) {
   await sleep(550)
   await captureWindow(app, join(place, name + '.png'))
 }
-// Web works render without a click, take the height of their content, and stay
-// inert: no script, no request, nothing outside the frame.
-async function webWorks(store, author, art, press) {
-  let hits = 0
+// Web works render without a click and take the height of their content. Two script
+// samples must not run, and four resource samples must not reach a local server.
+async function webWorks(...args) {
   const server = http.createServer((_, res) => {
-    hits++
+    server.hits = (server.hits || 0) + 1
     res.end()
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  try {
+    await checkWebWorks(server, ...args)
+  } finally {
+    server.close()
+  }
+}
+async function checkWebWorks(server, store, author, art, press) {
   const remote = 'http://127.0.0.1:' + server.address().port + '/x'
   const post = (html, source) => store.tool(author, { action: 'post', source, attachments: [{ html }] })
   const short = await post(
@@ -67,6 +73,16 @@ async function webWorks(store, author, art, press) {
   )
   const full = await post('<div style="min-height:100vh;background:#dde">Full screen</div>', 'A full screen page.')
   const blank = await post('<script>document.write(1)</script><svg width="9" height="9"></svg>', 'Only a script.')
+  const query = await post(
+    '<style>p{height:120px;margin:0}@media(min-height:100px){p{height:900px}}</style><p>Grows</p>',
+    'A media query page.',
+  )
+  const fixed = await post('<div style="position:fixed;inset:0">Fixed only</div>', 'A fixed page.')
+  const large = await store.request({ op: 'upload', total: 600 * 1024, offset: 0, ext: 'html',
+    data: Buffer.from('<p>Large page</p>'.padEnd(300 * 1024)).toString('base64') })
+  const rest = await store.request({ op: 'upload', ticket: large.ticket, total: 600 * 1024, offset: large.offset, ext: 'html',
+    data: Buffer.from(''.padEnd(300 * 1024)).toString('base64') })
+  const heavy = await store.request({ op: 'publish', id: crypto.randomUUID(), source: 'A large page.\n\n![[' + rest.path + ']]' })
   const frame = (scope, id) => `${scope} .ls-web[data-post="${id}"][data-ready="done"] iframe`
   const height = (selector) => win.locator(selector).evaluate((n) => n.offsetHeight)
   await press('刷新')
@@ -107,12 +123,43 @@ async function webWorks(store, author, art, press) {
   await press('返回')
   assert.equal(await open(full.id), 360)
   await press('返回')
+  assert.equal(await open(query.id), 520)
+  assert(await win.locator(frame('.ls-reading', query.id)).evaluate((n) => {
+    n.contentWindow.scrollTo(0, 100)
+    return n.contentWindow.scrollY === 100
+  }), 'a page that grows in its final size can scroll')
+  await press('返回')
+  assert.equal(await open(fixed.id), 360)
+  // Hidden while the width is zero, measured again when it returns. A reload in
+  // between is what moving a tile to another column does.
+  const host = win.locator(`.ls-reading .ls-web[data-post="${fixed.id}"]`)
+  await host.evaluate((n) => {
+    n.style.display = 'none'
+    n.append(n.querySelector('iframe'))
+  })
+  await sleep(300)
+  await host.evaluate((n) => { n.style.display = '' })
+  await sleep(300)
+  assert.equal(await height(frame('.ls-reading', fixed.id)), 360)
+  await press('返回')
+  await win.locator(`article[data-post="${heavy.id}"] .ls-open`).click()
+  assert.equal(await win.locator('.ls-reading iframe').count(), 0)
+  await press('显示 HTML 预览')
+  await win.waitForSelector(frame('.ls-reading', heavy.id), { timeout: 8000 })
+  await press('返回')
+  // Open a post and return while the feed is still loading its previews.
+  await press('刷新')
+  await win.locator(`article[data-post="${short.id}"] .ls-open`).click()
+  await win.waitForSelector('.ls-thread')
+  await press('返回')
+  await sleep(1200)
+  const frames = await win.locator(`${tiles} .ls-web`).evaluateAll((all) => all.map((n) => n.querySelectorAll('iframe').length))
+  assert(frames.length >= 5 && frames.every((n) => n <= 1), 'one frame per tile, got ' + frames)
   await win.locator(`article[data-post="${blank.id}"] .ls-open`).click()
   await win.locator('.ls-reading').getByText('这个网页没有可以静态显示的内容').waitFor({ timeout: 8000 })
   await press('返回')
   assert.equal(await win.evaluate(() => window.__luoshuPwned), undefined)
-  assert.equal(hits, 0, 'no request leaves the preview')
-  server.close()
+  assert.equal(server.hits, undefined, 'the resource samples are not requested')
   console.log('web works ok', { fitted })
 }
 async function main() {

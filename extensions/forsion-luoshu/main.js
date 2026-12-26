@@ -1185,12 +1185,13 @@ function follow(parent, uid, cls = 'ls-soft') {
   if (!mine() || uid === snapshot.viewer || !keyFor(uid)) return;
   toggle(parent, 'following', uid, [tr('关注', 'Follow'), tr('已关注', 'Following')], ['plus', 'check'], cls);
 }
-async function asset(p, path, target) {
+async function asset(p, path, target, limit = Infinity) {
   const parts = [];
   let offset = 0,
     type;
   while (target.isConnected) {
     const r = await api(target.dataset.working ? 'workingMedia' : 'media', { target: p.id, path, offset });
+    if (r.total > limit) throw Error('large');
     const bytes = Uint8Array.from(atob(r.data), (x) => x.charCodeAt(0));
     parts.push(bytes);
     offset += bytes.length;
@@ -1249,8 +1250,9 @@ function mediaLabel(file) {
       ? ['video', tr('视频', 'Video')]
       : ['code', 'HTML'];
 }
-// Parse as inert template content. Rebuild a static subset; no URLs, forms,
-// scripts, SVG, event handlers, navigations or access to the document.
+// Parse as inert template content and rebuild an allowlist of text elements with
+// their CSS: no links, forms, scripts, SVG or event handlers. CSS may still name a
+// url() or @import; the frame's CSP is what stops those requests.
 function staticHtml(source) {
   const template = document.createElement('template');
   template.innerHTML = source;
@@ -1279,7 +1281,7 @@ function staticHtml(source) {
   copy(template.content, safe, 0);
   return safe.innerHTML;
 }
-// A web work renders by itself when it scrolls near. `cover` is the clipped,
+// A web work renders by itself when it scrolls into view. `cover` is the clipped,
 // non-interactive version on a gallery tile.
 function web(parent, p, file, cover = false) {
   const box = el(parent, 'div', cover ? 'ls-web ls-web-cover' : 'ls-work ls-web');
@@ -1288,7 +1290,12 @@ function web(parent, p, file, cover = false) {
   box.dataset.post = p.id;
   mediaObserver.observe(box);
 }
-async function loadWeb(box) {
+const autoHtml = 512 * 1024;
+// data-ready: loading, done or failed. Set before the first await, so a feed that
+// is observed again on return never starts a second load in the same box.
+async function loadWeb(box, limit = autoHtml) {
+  if (box.dataset.ready) return;
+  box.dataset.ready = 'loading';
   const cover = box.classList.contains('ls-web-cover');
   const label = (text) => {
     const line = row(box, 'ls-kind');
@@ -1297,22 +1304,21 @@ async function loadWeb(box) {
   };
   let html;
   try {
-    const blob = await asset({ id: box.dataset.post }, box.dataset.path, box);
+    const blob = await asset({ id: box.dataset.post }, box.dataset.path, box, limit);
     if (!blob) return;
     html = staticHtml(await blob.text());
-  } catch {
+  } catch (e) {
     if (!box.isConnected) return;
     box.dataset.ready = 'failed';
-    box.replaceChildren();
     if (cover) label('HTML');
     else
       button(
         box,
-        tr('重新加载 HTML 预览', 'Reload HTML preview'),
+        e.message === 'large' ? tr('显示 HTML 预览', 'Show HTML preview') : tr('重新加载 HTML 预览', 'Reload HTML preview'),
         () => {
           delete box.dataset.ready;
           box.replaceChildren();
-          return loadWeb(box);
+          return loadWeb(box, Infinity);
         },
         'code',
         'ls-soft',
@@ -1322,58 +1328,70 @@ async function loadWeb(box) {
   if (!box.isConnected) return;
   const max = cover ? 260 : 520;
   // Pages sized by the viewport have no height of their own; give them a stage.
-  const stage = /\d[dsl]?v(?:h|b|min|max)\b|height:\s*100%/i.test(html) ? Math.min(360, max) : 0;
+  const stage = Math.min(360, max);
+  const viewport = /\d[dsl]?v(?:h|b|min|max)\b|height:\s*100%/i.test(html);
   const frame = el(box, 'iframe', 'ls-html');
   frame.title = tr('离线静态预览', 'Offline static preview');
-  // Same origin only lets this page measure the frame. Scripts stay off: never
-  // add allow-scripts here, the two together would undo the sandbox.
+  // Same origin lets this page measure the document inside. Scripts must stay off:
+  // allow-scripts next to allow-same-origin would undo the sandbox.
   frame.setAttribute('sandbox', 'allow-same-origin');
   frame.style.height = '0';
   let width = 0;
-  const fit = () => {
-    const page = frame.contentDocument?.documentElement;
-    if (!page || !box.clientWidth) return;
-    width = box.clientWidth;
+  const fit = (body) => {
+    const page = body.ownerDocument.documentElement;
+    const measure = (from) => {
+      frame.style.height = from + 'px';
+      return page.scrollHeight;
+    };
     page.style.overflowY = 'hidden';
-    frame.style.height = stage + 'px';
-    const height = page.scrollHeight;
+    let height = measure(viewport ? stage : 0);
+    // Fixed or absolute content has no height in an empty viewport.
+    if (!height && body.innerText.trim()) height = measure(stage);
+    // The final size can match other media queries. Grow once, then scroll.
+    if (height) height = Math.max(height, measure(Math.min(height, max)));
     frame.style.height = Math.min(height, max) + 'px';
-    if (height > max && !cover) page.style.overflowY = '';
+    if (!cover && page.scrollHeight > frame.clientHeight) page.style.overflowY = '';
     return height;
   };
-  frame.onload = () => {
-    // Bare text would touch the rounded corners. Pages with their own ground
-    // or inset keep it edge to edge.
+  // Runs again after a width change or a move between columns, which reloads the frame.
+  const settle = () => {
     const body = frame.contentDocument?.body;
+    width = box.clientWidth;
+    if (!loaded || !body || !width) return;
+    // Bare text would touch the rounded corners, so inset it unless the page has
+    // its own left padding or ground.
     const bare = (n) => {
       const style = getComputedStyle(n);
       return parseFloat(style.paddingLeft) === 0 && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(style.backgroundColor);
     };
-    if (body?.innerText.trim() && parseFloat(getComputedStyle(body).paddingLeft) === 0 && [...body.children].every(bare))
+    if (body.offsetHeight && body.innerText.trim() && parseFloat(getComputedStyle(body).paddingLeft) === 0 && [...body.children].every(bare))
       body.style.padding = '12px 14px';
-    const height = fit();
-    if (height === undefined) return;
-    if (!box.dataset.ready) {
-      box.dataset.ready = 'done';
-      if (height) frame.dataset.motion = 'enter';
-      else if (cover) label('HTML');
-      if (!cover)
-        el(
-          box,
-          'small',
-          '',
-          height
-            ? tr('离线预览 · 已禁用脚本和外部资源', 'Offline preview · Scripts and external resources disabled')
-            : tr('这个网页没有可以静态显示的内容', 'This page has nothing to show without scripts'),
-        );
-    }
+    const height = fit(body);
+    if (box.dataset.ready === 'done') return;
+    box.dataset.ready = 'done';
+    if (height) frame.dataset.motion = 'enter';
+    else if (cover) label('HTML');
+    if (!cover)
+      el(
+        box,
+        'small',
+        '',
+        height
+          ? tr('离线预览 · 已禁用脚本和外部资源', 'Offline preview · Scripts and external resources disabled')
+          : tr('这个网页没有可以静态显示的内容', 'No static content to display'),
+      );
+  };
+  let loaded = false;
+  frame.onload = () => {
+    loaded = true;
+    settle();
   };
   frame.onanimationend = () => delete frame.dataset.motion;
   frame.srcdoc =
     "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>body{margin:0;background:white;color:black}</style>" +
     html;
   new ResizeObserver(() => {
-    if (box.dataset.ready && box.clientWidth !== width) fit();
+    if (box.clientWidth !== width) settle();
   }).observe(box);
 }
 function playable(parent, p, file) {
@@ -4114,9 +4132,9 @@ ctx.addStyle(`
 .luoshu .ls-wide .ls-cover{width:auto;max-width:100%;max-height:550px;object-fit:contain;margin:12px 0}
 .luoshu .ls-work{padding:10px 0}
 .luoshu .ls-player,.luoshu .ls-html{width:100%;max-height:520px;border:0;border-radius:var(--radius-md)}
-.luoshu .ls-html{display:block}
+.luoshu .ls-html{display:block;background:white}
 .luoshu .ls-web>small{display:block;padding-top:6px}
-.luoshu .ls-web:not([data-ready]){min-height:96px}
+.luoshu .ls-web:is(:not([data-ready]),[data-ready=loading]){min-height:96px}
 .luoshu .ls-web-cover{pointer-events:none}
 .luoshu .ls-narrow{max-width:734px;margin:auto;padding:6px 25px 64px}
 .luoshu .ls-post{padding:14px 0}
