@@ -401,7 +401,6 @@ const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), 
 const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'notecolumns', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird', 'luoshu');
 KEYS.push('nestedmsg');
-KEYS.push('remotesandbox');
 KEYS.push('dmtask', 'dmrelay', 'dmtalk', 'dmapproval', 'dmunchecked');
 KEYS.push('handoff', 'crosstree');
 KEYS.push('signals');
@@ -467,6 +466,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
 const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
+KEYS.push('remotesandbox'); OPT_IN.add('remotesandbox'); // --only remotesandbox: the local fake runs the model's code on this machine without isolation
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 KEYS.push('videomode'); OPT_IN.add('videomode'); // --only videomode:官方插件的模式里要拍视频,只出卡(两个 run;现场签名的测试插件、认得它的引擎副本、假云端)
 KEYS.push('mediamode'); OPT_IN.add('mediamode'); // --only mediamode --media-plugin <签过名的 dist/forsion-media>:创作插件自己的模式和规矩(四个 run;假云端、假生图后端)。见 lib/media-plugin-live.mjs

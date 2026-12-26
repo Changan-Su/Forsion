@@ -3,13 +3,15 @@
  *
  * Rules this file keeps:
  *   - No fallback. When the service fails, the caller gets the reason; Docker is never used instead.
- *   - The sandbox is offline unless an admin accepted otherwise. The create flag is not trusted: every new sandbox is
- *     asked to reach the internet before any user file goes in, and is removed if it can.
+ *   - Sandboxes are asked to be offline. The create flag is not trusted: before any user file goes in, every new sandbox
+ *     tries to open TCP connections to NETWORK_TARGETS, and is removed if one works, unless an admin accepted that.
+ *     This finds a service that ignores the flag; it does not prove that no other way out exists.
  *   - No credentials go in: no environment variables, no tokens, and the API key stays on the control plane (e2bClient.ts).
- *   - Results live in the session directory, not in the sandbox. Changed files are fetched after every call, also after
- *     a timeout or a stop, before the sandbox is removed.
- *   - Every sandbox is created with a lifetime a little longer than one call plus the idle time, so one that nobody
- *     removes ends by itself.
+ *   - Results live in the session directory, not in the sandbox. Changed files are fetched after every call, and after a
+ *     timeout or a stop as far as that works within RECOVER_MS, before the sandbox is removed. What could not be fetched
+ *     is reported to the caller.
+ *   - Every sandbox is created with a lifetime a little longer than one call plus the idle time. When removing one fails,
+ *     or this process dies, the service ends it at that moment. Its lease stays open until then.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
@@ -21,6 +23,7 @@ import {
   type ExecOpts, type ExecResult,
 } from './dockerProvider.js';
 import { assertServiceUrl, E2bClient, E2bError, type E2bConnection, type E2bSandbox } from './e2bClient.js';
+import { sandboxConfig } from './sandboxConfig.js';
 import { pythonKernelDriver } from './pythonKernelDriver.js';
 import {
   AGENT_DIR, AGENT_FILE, agentCommand, DRIVER_FILE, parseAgentReply, PREPARE_COMMAND, REMOTE_AGENT, REMOTE_PACKAGES, REMOTE_WORKSPACE,
@@ -28,20 +31,22 @@ import {
 
 export interface RemoteSandboxConfig extends E2bConnection {
   template: string;
-  /** false (default): refuse to run when the sandbox can reach the internet. */
+  /** false: refuse to run when the sandbox cannot be taken offline. true: run anyway. It is asked to be offline either way. */
   allowInternet: boolean;
   maxConcurrent: number;
+  /** Longest one Python or Node call may take. Installing packages has its own limit (INSTALL_TIMEOUT_MS). */
   execTimeoutSec: number;
   idleSec: number;
-  /** Refuse templates larger than this. The template fixes the size; it cannot be chosen when creating a sandbox. */
+  /** Refuse templates larger than this, when the service reports the size. The template fixes it; it cannot be chosen when creating a sandbox. */
   maxVcpu: number;
   maxMemoryMB: number;
 }
 
-export type SandboxPurpose = 'session' | 'install' | 'node';
+export type SandboxPurpose = 'session' | 'install' | 'node' | 'test';
 /**
  * Shared bookkeeping outside this process: how many sandboxes are open everywhere and how long each user had one today.
- * `open` and `renew` throw a SandboxQuotaError to refuse. A lease that is never closed counts until it expires.
+ * `open` and `renew` throw a SandboxQuotaError to refuse. `renew` throws any other error when the lease is over, and the
+ * sandbox is then replaced. A lease that is never closed counts until it expires.
  */
 export interface SandboxLedger {
   open(input: { purpose: SandboxPurpose; ttlSec: number }): Promise<{ id: string }>;
@@ -59,6 +64,10 @@ const MAX_FILES = 500;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_PULL_BYTES = 128 * 1024 * 1024;
 const MAX_PACKAGE_BYTES = 300 * 1024 * 1024;
+/** Next to Docker's package cache, not inside it: containers mount that one, and installs in them can write to it. */
+const ARCHIVE_DIR = `${PKG_DIR}-remote`;
+/** When to look for a sandbox whose creation ended without a clear answer. The service may still be working on it. */
+const LOOKUP_MS = [1_000, 5_000, 15_000];
 const TRANSFERS = 8;
 /** Addresses used to find out whether a sandbox is online. Reachable from mainland China and from elsewhere. */
 export const NETWORK_TARGETS = (process.env.AGENT_SANDBOX_NETWORK_TARGETS || '223.5.5.5:53,119.29.29.29:53,1.1.1.1:443,8.8.8.8:53,mirrors.aliyun.com:443,pypi.org:443')
@@ -81,7 +90,7 @@ export function parseRemoteConfig(raw: any): RemoteSandboxConfig {
     domain: text(raw.domain, 'Sandbox domain', 200).toLowerCase(),
     apiKey: text(raw.apiKey, 'API key', 500),
     template: text(raw.template, 'Template', 200),
-    allowInternet: raw.allowInternet === true,
+    allowInternet: raw.allowInternet,
     maxConcurrent: integer(raw.maxConcurrent, 'Sandbox limit', 1, 200),
     execTimeoutSec: integer(raw.execTimeoutSec, 'Time limit per call', 5, 270),
     idleSec: integer(raw.idleSec, 'Idle time', 10, 3600),
@@ -89,6 +98,8 @@ export function parseRemoteConfig(raw: any): RemoteSandboxConfig {
     maxMemoryMB: integer(raw.maxMemoryMB, 'Memory limit', 128, 262_144),
     ...(raw.sandboxUrl === undefined ? {} : { sandboxUrl: text(raw.sandboxUrl, 'Sandbox address', 300) }),
   };
+  if (typeof config.allowInternet !== 'boolean') throw new Error('Internet access must be true or false');
+  if (!/^[\x21-\x7e]+$/.test(config.apiKey)) throw new Error('API key contains characters that cannot be sent');
   new E2bClient(config); // checks the addresses
   return config;
 }
@@ -105,8 +116,10 @@ interface Box {
   lastUsed: number;
 }
 const boxes = new Set<Box>();
-let opening = 0;
+/** Places taken by sandboxes that are not in `boxes`: being created, being removed, or of unknown fate. */
+let pending = 0;
 let waiting = 0;
+let stopping = false;
 const bootId = randomUUID();
 let instanceId = '';
 let ledger: SandboxLedger | null = null;
@@ -118,20 +131,27 @@ export function configureRemoteSandboxes(opts: { instanceId?: string; ledger?: S
 }
 
 export function remoteSandboxStatus() {
-  return { active: boxes.size + opening, busy: [...boxes].filter((box) => !box.release).length, waiting, lastFailure };
+  return { active: boxes.size + pending, busy: [...boxes].filter((box) => !box.release).length, waiting, lastFailure };
 }
 
+/** Goes to the log and to /health, which others can read: nothing a sandbox printed and no local path may be in it. */
 function noteFailure(error: unknown): void {
   if ((error as Error)?.name === 'AbortError' || error instanceof SandboxQuotaError) return;
-  lastFailure = { at: new Date().toISOString(), message: String((error as Error)?.message || error).slice(0, 300) };
+  const message = error instanceof E2bError ? error.summary : `Unexpected ${(error as NodeJS.ErrnoException)?.code || (error as Error)?.name || 'error'} while using the sandbox`;
+  lastFailure = { at: new Date().toISOString(), message: message.slice(0, 300) };
   console.warn('[sandbox] remote:', lastFailure.message);
 }
 
 const sha256 = (data: Buffer | string): string => createHash('sha256').update(data).digest('hex');
 
+/** Returns or throws only when none of the calls is running any more, so nothing writes files behind the caller's back. */
 async function each<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => { while (next < items.length) await fn(items[next++]); }));
+  const failures: unknown[] = [];
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length && !failures.length) await fn(items[next++]).catch((error) => { failures.push(error); });
+  }));
+  if (failures.length) throw failures[0];
 }
 
 function pause(ms: number, signal?: AbortSignal): Promise<void> {
@@ -154,19 +174,53 @@ function abandonable<T>(work: Promise<T>, signal: AbortSignal | undefined): Prom
   });
 }
 
-async function agent(sandbox: E2bSandbox, command: string, opts: { timeoutMs: number; signal?: AbortSignal; maxOutputBytes?: number }): Promise<any> {
+export async function agent(sandbox: E2bSandbox, command: string, opts: { timeoutMs: number; signal?: AbortSignal; maxOutputBytes?: number }): Promise<any> {
   const result = await sandbox.run(command, opts);
   const reply = parseAgentReply(result.stdout);
-  if (reply === null) throw new E2bError(`The sandbox helper did not answer (exit ${result.exitCode}): ${result.stderr.trim().slice(-300) || 'no output'}`);
+  if (reply === null) throw new E2bError(`The sandbox helper did not answer (exit ${result.exitCode})`, undefined, 'helper', result.stderr.trim().slice(-300) || 'no output');
   return reply;
 }
 
-async function prepare(sandbox: E2bSandbox, signal?: AbortSignal): Promise<void> {
+/** No answer, or one that leaves open whether the service made a sandbox. */
+function unclear(error: unknown): boolean {
+  if (!(error instanceof E2bError)) return true;
+  return error.status === undefined ? error.code !== 'unreachable' : error.status === 502 || error.status === 504;
+}
+
+/** The index address becomes part of a command inside the sandbox, so one with a password in it cannot be used there. */
+function packageIndex(): string[] {
+  if (!PIP_INDEX_URL) return [];
+  let url: URL;
+  try { url = new URL(PIP_INDEX_URL); } catch { throw new Error('The package index address set on this machine is not a valid URL'); }
+  if (url.username || url.password || url.search) throw new Error('The package index address set on this machine contains credentials. They are not sent to a remote sandbox, so nothing was installed. Set AGENT_SANDBOX_PIP_INDEX_URL to an address without them.');
+  return ['--index-url', PIP_INDEX_URL];
+}
+
+/** Same limits as Docker's package cache, applied here because that one is only cleaned on machines with Docker. */
+async function pruneArchives(): Promise<void> {
+  const { pkgCacheMaxMB, pkgCacheTtlDays } = sandboxConfig();
+  const files: Array<{ file: string; size: number; age: number }> = [];
+  for (const name of await fsp.readdir(ARCHIVE_DIR)) {
+    const file = path.join(ARCHIVE_DIR, name);
+    const info = await fsp.stat(file).catch(() => null);
+    if (info?.isFile()) files.push({ file, size: info.size, age: Date.now() - info.mtimeMs });
+  }
+  let total = 0;
+  for (const { file, size, age } of files.sort((a, b) => a.age - b.age)) {
+    total += size;
+    const old = pkgCacheTtlDays > 0 && age > pkgCacheTtlDays * 86_400_000;
+    const over = pkgCacheMaxMB > 0 && total > pkgCacheMaxMB * 1024 * 1024;
+    const abandoned = file.endsWith('.part') && age > 3_600_000;
+    if (old || over || abandoned) await fsp.rm(file, { force: true });
+  }
+}
+
+export async function prepare(sandbox: E2bSandbox, signal?: AbortSignal): Promise<void> {
   // The address of a sandbox that was created a moment ago may not answer yet.
   for (let attempt = 0; ; attempt++) {
     try {
       const made = await sandbox.run(PREPARE_COMMAND, { user: 'root', timeoutMs: 30_000, signal });
-      if (made.exitCode !== 0) throw new E2bError(`Preparing the sandbox failed (exit ${made.exitCode}): ${made.stderr.trim().slice(-300)}`);
+      if (made.exitCode !== 0) throw new E2bError(`Preparing the sandbox failed (exit ${made.exitCode})`, undefined, 'prepare', made.stderr.trim().slice(-300));
       break;
     } catch (error: any) {
       const early = error instanceof E2bError && (error.code === 'disconnected' || error.code === 'network' || [404, 502, 503, 504].includes(error.status ?? 0));
@@ -181,19 +235,19 @@ async function prepare(sandbox: E2bSandbox, signal?: AbortSignal): Promise<void>
 }
 
 /** Addresses the sandbox could open a connection to. */
-async function reachable(sandbox: E2bSandbox, signal?: AbortSignal): Promise<string[]> {
+export async function reachable(sandbox: E2bSandbox, signal?: AbortSignal): Promise<string[]> {
+  if (!NETWORK_TARGETS.length) throw new Error('AGENT_SANDBOX_NETWORK_TARGETS is empty, so it cannot be checked whether the sandbox is offline');
   const reply = await agent(sandbox, agentCommand('probe', ...NETWORK_TARGETS), { timeoutMs: 20_000, signal });
   if (!Array.isArray(reply.reached)) throw new E2bError('The sandbox did not report whether it is online');
   return reply.reached.map(String);
 }
 
-/** Leaves the sandbox offline or reports that it is not. */
-async function goOffline(client: E2bClient, sandbox: E2bSandbox, signal?: AbortSignal): Promise<{ offline: boolean; reached: string[]; how: 'create' | 'update' | null }> {
-  let reached = await reachable(sandbox, signal);
-  if (!reached.length) return { offline: true, reached, how: 'create' };
-  try { await client.denyInternet(sandbox.id, signal); } catch (error) { signal?.throwIfAborted(); return { offline: false, reached, how: null }; }
-  reached = await reachable(sandbox, signal);
-  return { offline: !reached.length, reached, how: reached.length ? null : 'update' };
+/** Leaves the sandbox offline or returns what it still reaches. */
+export async function goOffline(client: E2bClient, sandbox: E2bSandbox, signal?: AbortSignal): Promise<string[]> {
+  const reached = await reachable(sandbox, signal);
+  if (!reached.length) return reached;
+  try { await client.denyInternet(sandbox.id, signal); } catch { signal?.throwIfAborted(); return reached; }
+  return reachable(sandbox, signal);
 }
 
 export class RemoteBackend implements SandboxBackend {
@@ -214,67 +268,89 @@ export class RemoteBackend implements SandboxBackend {
   /** Takes a place in this process, then in the shared ledger. An idle sandbox of this process is removed to make room. */
   private async admit(purpose: SandboxPurpose, ttlSec: number, signal?: AbortSignal): Promise<string | null> {
     const deadline = Date.now() + SLOT_WAIT_MS;
-    waiting++;
-    try {
-      for (;;) {
-        signal?.throwIfAborted();
-        if (boxes.size + opening < this.config.maxConcurrent) {
-          opening++; // held by the caller from here on; given back below when the ledger refuses
-          try { return ledger ? (await ledger.open({ purpose, ttlSec })).id : null; }
-          catch (error) {
-            opening--;
-            if (!(error instanceof SandboxQuotaError) || error.reason !== 'concurrency') throw error;
-          }
+    for (;;) {
+      signal?.throwIfAborted();
+      if (stopping) throw new Error('This node is shutting down, so no sandbox was started');
+      if (boxes.size + pending < this.config.maxConcurrent) {
+        pending++; // held by the caller from here on; given back below when the ledger refuses
+        try { return ledger ? (await ledger.open({ purpose, ttlSec })).id : null; }
+        catch (error) {
+          pending--;
+          if (!(error instanceof SandboxQuotaError) || error.reason !== 'concurrency') throw error;
         }
-        const idle = [...boxes].filter((box) => box.release).sort((a, b) => a.lastUsed - b.lastUsed)[0];
-        if (idle) { await idle.release!(); continue; }
-        if (Date.now() >= deadline) throw new SandboxQuotaError('concurrency', `All ${this.config.maxConcurrent} sandboxes are in use. Nothing was run; try again in a minute.`);
-        await pause(1_000, signal);
       }
-    } finally { waiting--; }
+      if (Date.now() >= deadline) throw new SandboxQuotaError('concurrency', `All ${this.config.maxConcurrent} sandboxes are in use. Nothing was run; try again in a minute.`);
+      const idle = [...boxes].filter((box) => box.release).sort((a, b) => a.lastUsed - b.lastUsed)[0];
+      if (idle) { await idle.release!(); continue; }
+      waiting++;
+      try { await pause(1_000, signal); } finally { waiting--; }
+    }
   }
 
-  /** A sandbox that is prepared and, unless told otherwise, known to be offline. Removed again if any step fails. */
+  /**
+   * Creates a sandbox. After an abort or an unclear answer the service may still have made one, so it is looked for and
+   * removed in the background. `failed` is called once that is settled; `gone` says whether nothing is left for certain.
+   */
+  async create(purpose: SandboxPurpose, opts: { ttlSec: number; online: boolean; leaseId?: string | null; signal?: AbortSignal; failed?: (gone: boolean) => void }): Promise<E2bSandbox> {
+    const request = randomUUID();
+    // The request itself is not cancelled: that would leave a sandbox running whose id nobody knows.
+    const making = this.client.create({ template: this.config.template, timeoutSec: opts.ttlSec, allowInternet: opts.online,
+      metadata: { app: 'tangu', instance: instanceId, boot: bootId, purpose, request, ...(opts.leaseId ? { lease: opts.leaseId } : {}) } });
+    try { return await abandonable(making, opts.signal); }
+    catch (error) {
+      void making.then((late) => this.remove(late.id), (failure) => (unclear(failure) ? this.removeByRequest(request) : true))
+        .catch(() => false).then((gone) => opts.failed?.(gone));
+      throw error;
+    }
+  }
+
+  /** false = the service could not be asked, so a sandbox may be left. It ends at its creation-time lifetime. */
+  private async removeByRequest(request: string): Promise<boolean> {
+    let answered = false;
+    for (const ms of LOOKUP_MS) {
+      await pause(ms);
+      try {
+        const [left] = await this.client.list({ app: 'tangu', request }, AbortSignal.timeout(10_000));
+        if (left) return await this.remove(left.id);
+        answered = true;
+      } catch { answered = false; }
+    }
+    return answered;
+  }
+
+  /** A sandbox that is prepared and checked. Removed again if any step fails. */
   async open(purpose: SandboxPurpose, opts: { online?: boolean; lifetimeSec?: number; signal?: AbortSignal }): Promise<Box> {
     const { signal } = opts;
     const ttlSec = opts.lifetimeSec ?? this.lifetimeSec;
     const leaseId = await this.admit(purpose, ttlSec, signal);
-    let box: Box | null = null;
-    let creating: Promise<E2bSandbox> | null = null;
-    let counted = true; // `opening` stands for this sandbox until it is in `boxes`
     const createdAt = Date.now();
-    const adopt = (sandbox: E2bSandbox): Box => {
-      const made: Box = { sandbox, leaseId, endsAt: createdAt + ttlSec * 1000, backend: this, release: null, lastUsed: Date.now() };
-      boxes.add(made);
-      if (counted) { counted = false; opening--; }
-      return made;
-    };
+    let sandbox: E2bSandbox;
     try {
-      const allowInternet = !!opts.online || this.config.allowInternet;
-      // Not cancelled mid-request: a sandbox the service made anyway would be left running with nobody knowing its id.
-      creating = this.client.create({ template: this.config.template, timeoutSec: ttlSec, allowInternet,
-        metadata: { app: 'tangu', instance: instanceId, boot: bootId, purpose, ...(leaseId ? { lease: leaseId } : {}) } });
-      const sandbox = await abandonable(creating, signal);
-      box = adopt(sandbox);
+      sandbox = await this.create(purpose, { ttlSec, online: !!opts.online, leaseId, signal, failed: (gone) => {
+        pending--;
+        if (leaseId && gone) void ledger?.close(leaseId).catch(() => {});
+      } });
+    } catch (error) { noteFailure(error); throw error; }
+    const box: Box = { sandbox, leaseId, endsAt: createdAt + ttlSec * 1000, backend: this, release: null, lastUsed: Date.now() };
+    boxes.add(box); pending--;
+    try {
+      if (stopping) throw new Error('This node is shutting down, so no code was run');
       if (leaseId) void ledger?.renew(leaseId, { ttlSec, sandboxId: sandbox.id }).catch(() => {}); // the id is only for the admin page
       const checks: Promise<unknown>[] = [prepare(sandbox, signal)];
       if (!this.sizeChecked) checks.push(this.checkSize(sandbox.id, signal));
       await Promise.all(checks);
-      if (!allowInternet) {
-        const network = await goOffline(this.client, sandbox, signal);
-        if (!network.offline) {
-          throw new E2bError(`The sandbox service did not turn off internet access (reached ${network.reached.join(', ')}), so no code was run. An administrator can choose to use this service with internet access in the sandbox settings.`, undefined, 'online');
+      if (!opts.online) {
+        const reached = await goOffline(this.client, sandbox, signal);
+        if (reached.length && !this.config.allowInternet) {
+          throw new E2bError(`The sandbox service did not turn off internet access (reached ${reached.join(', ')}), so no code was run. An administrator can choose to use this service with internet access in the sandbox settings.`, undefined, 'online');
         }
       }
       return box;
     } catch (error) {
       noteFailure(error);
-      const drop = async (): Promise<void> => { if (leaseId) await ledger?.close(leaseId).catch(() => {}); };
-      if (box) await this.close(box);
-      else if (creating && signal?.aborted) void creating.then((late) => this.close(adopt(late)), drop);
-      else await drop();
+      await this.close(box);
       throw error;
-    } finally { if (counted) { counted = false; opening--; } }
+    }
   }
 
   private async checkSize(id: string, signal?: AbortSignal): Promise<void> {
@@ -286,21 +362,31 @@ export class RemoteBackend implements SandboxBackend {
     this.sizeChecked = true;
   }
 
-  /** Never throws: a sandbox that could not be removed ends by itself, and its lease then counts until that moment. */
-  async close(box: Box): Promise<void> {
-    if (!boxes.delete(box)) return;
-    box.release = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await this.client.kill(box.sandbox.id, AbortSignal.timeout(10_000));
-        if (box.leaseId) await ledger?.close(box.leaseId).catch(() => {});
-        return;
-      } catch (error) {
-        if (attempt === 2) noteFailure(new Error(`Sandbox ${box.sandbox.id} could not be removed (${(error as Error).message}); it ends by itself at ${new Date(box.endsAt).toISOString()}`));
-        else await pause(500 * (attempt + 1));
+  /** false = the service did not confirm it. */
+  async remove(id: string): Promise<boolean> {
+    for (let attempt = 0; ; attempt++) {
+      try { await this.client.kill(id, AbortSignal.timeout(10_000)); return true; }
+      catch (error) {
+        if (attempt === 2) {
+          noteFailure(new E2bError(`Sandbox ${id} may still be running: ${error instanceof E2bError ? error.summary : 'removing it timed out'}. The service ends it when its lifetime is over`));
+          return false;
+        }
+        await pause(500 * (attempt + 1));
       }
     }
   }
+
+  /** Never throws. The lease of a sandbox that may still be running stays open until it expires. */
+  async close(box: Box): Promise<void> {
+    if (!boxes.delete(box)) return;
+    box.release = null;
+    pending++;
+    try { if (await this.remove(box.sandbox.id) && box.leaseId) await ledger?.close(box.leaseId).catch(() => {}); }
+    finally { pending--; }
+  }
+
+  /** A caller may ask for less time than the settings allow, not for more. */
+  callTimeoutMs(asked: number | undefined): number { return Math.min(asked ?? Infinity, this.config.execTimeoutSec * 1000); }
 
   /** Makes sure the sandbox outlives one more call and the idle time after it. */
   async extend(box: Box, signal?: AbortSignal): Promise<void> {
@@ -312,7 +398,7 @@ export class RemoteBackend implements SandboxBackend {
   }
 
   async runNode(script: string, opts: ExecOpts = {}): Promise<ExecResult> {
-    const timeoutMs = opts.timeoutMs ?? this.config.execTimeoutSec * 1000;
+    const timeoutMs = this.callTimeoutMs(opts.timeoutMs);
     const box = await this.open('node', { signal: opts.signal });
     const kind = opts.kind || 'node';
     const started = beginExec(box.sandbox.id, opts.runId ?? null, kind);
@@ -340,11 +426,11 @@ export class RemoteBackend implements SandboxBackend {
     const checked = checkPackages(packages);
     if ('error' in checked) return { stdout: '', stderr: checked.error, exitCode: 1, timedOut: false };
     const pip = ['pip', 'install', '--target', `${AGENT_DIR}/packages`, '--no-input', '--no-cache-dir', '--disable-pip-version-check',
-      ...(PIP_INDEX_URL ? ['--index-url', PIP_INDEX_URL] : []), ...(INSTALL_ONLY_BINARY ? ['--only-binary', ':all:'] : []), ...checked.packages];
+      ...packageIndex(), ...(INSTALL_ONLY_BINARY ? ['--only-binary', ':all:'] : []), ...checked.packages];
     const session = opts.session instanceof RemoteSessionSandbox ? opts.session : null;
-    const dir = path.join(PKG_DIR, 'remote');
-    const archive = path.join(dir, `${sha256(JSON.stringify([this.config.apiUrl, this.config.template, pip, [...checked.packages].sort()])).slice(0, 32)}.tgz`);
+    const archive = path.join(ARCHIVE_DIR, `${sha256(JSON.stringify([this.config.apiUrl, this.config.template, pip, [...checked.packages].sort()])).slice(0, 32)}.tgz`);
     if (await fsp.stat(archive).then((s) => s.isFile(), () => false)) {
+      await fsp.utimes(archive, new Date(), new Date()).catch(() => {}); // pruneArchives removes the longest unused first
       session?.addPackages(archive, checked.packages);
       return { stdout: `Already downloaded: ${checked.packages.join(' ')}`, stderr: '', exitCode: 0, timedOut: false };
     }
@@ -358,14 +444,15 @@ export class RemoteBackend implements SandboxBackend {
       out = { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, timedOut: false };
       if (r.exitCode === 0) {
         const packed = await box.sandbox.run(`tar -czf ${AGENT_DIR}/packages.tgz -C ${AGENT_DIR}/packages .`, { timeoutMs: 120_000, signal: opts.signal });
-        if (packed.exitCode !== 0) throw new E2bError(`Packing the installed packages failed: ${packed.stderr.trim().slice(-300)}`);
-        await fsp.mkdir(dir, { recursive: true });
+        if (packed.exitCode !== 0) throw new E2bError('Packing the installed packages failed', undefined, 'packages', packed.stderr.trim().slice(-300));
+        await fsp.mkdir(ARCHIVE_DIR, { recursive: true });
         const partial = `${archive}.${randomUUID()}.part`;
         try {
           await box.sandbox.download(`${AGENT_DIR}/packages.tgz`, partial, { maxBytes: MAX_PACKAGE_BYTES, signal: opts.signal, timeoutMs: 180_000 });
           await fsp.rename(partial, archive);
         } finally { await fsp.rm(partial, { force: true }); }
         session?.addPackages(archive, checked.packages);
+        await pruneArchives().catch((error) => console.warn('[sandbox] could not clean the package archives:', error?.message || error));
       }
     } catch (error) {
       if (opts.signal?.aborted) out = { ...out, exitCode: null, aborted: true, stderr: '[aborted]' };
@@ -378,21 +465,29 @@ export class RemoteBackend implements SandboxBackend {
     return out;
   }
 
-  /** Removes what an earlier process of this instance left behind. */
-  async sweep(): Promise<number> {
-    if (!instanceId) return 0;
+  /** Removes what an earlier process of this instance left behind. Throws when something may be left. */
+  async sweep(): Promise<void> {
+    if (!instanceId) return;
     const left = (await this.client.list({ app: 'tangu', instance: instanceId })).filter((info) => info.metadata.boot !== bootId);
+    let removed = 0;
     for (const info of left) {
-      await this.client.kill(info.id);
+      if (!(await this.remove(info.id))) continue;
+      removed++;
       if (info.metadata.lease) await ledger?.close(info.metadata.lease).catch(() => {});
     }
-    if (left.length) console.log(`[sandbox] removed ${left.length} remote sandbox(es) left by an earlier process`);
-    return left.length;
+    if (removed) console.log(`[sandbox] removed ${removed} remote sandbox(es) left by an earlier process`);
+    if (removed < left.length) throw new Error(`${left.length - removed} of them could not be removed`);
   }
 }
 
-/** Removes every sandbox of this process (shutdown). */
+/** Removes every sandbox of this process that is known now. */
 export async function closeAllRemoteSandboxes(): Promise<void> { await Promise.all([...boxes].map((box) => box.backend.close(box))); }
+
+/** For the end of the process: starts no more and also waits for those still being created. The caller limits the wait. */
+export async function shutdownRemoteSandboxes(): Promise<void> {
+  stopping = true;
+  while (boxes.size + pending) { await closeAllRemoteSandboxes(); if (pending) await pause(50); }
+}
 
 /** Paths come from the sandbox, where the code that ran controls them. */
 function acceptablePath(rel: unknown): rel is string {
@@ -471,7 +566,7 @@ class RemoteSessionSandbox implements SessionSandbox {
       const target = `${AGENT_DIR}/${path.basename(archive)}`;
       await box.sandbox.write(target, { file: archive }, { signal, timeoutMs: 180_000 });
       const r = await box.sandbox.run(`tar -xzf ${target} -C ${REMOTE_PACKAGES} && rm -f ${target}`, { timeoutMs: 120_000, signal });
-      if (r.exitCode !== 0) throw new E2bError(`Unpacking installed packages in the sandbox failed: ${r.stderr.trim().slice(-300)}`);
+      if (r.exitCode !== 0) throw new E2bError('Unpacking installed packages in the sandbox failed', undefined, 'packages', r.stderr.trim().slice(-300));
       this.unpacked.add(archive);
     }
     return { removed, notSent: [...present].filter((rel) => !files.has(rel)) };
@@ -480,14 +575,18 @@ class RemoteSessionSandbox implements SessionSandbox {
   /** Brings back what the code created, changed or deleted. Returns notes about anything that stayed behind. */
   private async pull(box: Box, listing: any, signal?: AbortSignal): Promise<string[]> {
     const notes: string[] = [];
-    const rows: unknown[] = Array.isArray(listing?.files) ? listing.files : [];
+    if (!Array.isArray(listing?.files) || !Array.isArray(listing.other) || typeof listing.complete !== 'boolean') {
+      return ['The sandbox did not report its files, so nothing this call wrote was copied back'];
+    }
     const remote = new Map<string, { size: number; hash: string }>();
     let refused = 0;
-    for (const row of rows) {
+    for (const row of listing.files as unknown[]) {
       const [rel, size, hash] = Array.isArray(row) ? row : [];
-      if (acceptablePath(rel) && Number.isSafeInteger(size) && size >= 0 && typeof hash === 'string') remote.set(rel, { size, hash });
+      if (acceptablePath(rel) && !remote.has(rel) && Number.isSafeInteger(size) && size >= 0 && typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash)) remote.set(rel, { size, hash });
       else refused++;
     }
+    // Links and the like stay in the sandbox. A file here that one of them replaced there, or that now sits behind a linked folder, was not deleted.
+    const covered = (rel: string): boolean => listing.other.some((other: unknown) => rel === other || rel.startsWith(`${other}/`));
     const wanted: string[] = [];
     const left: string[] = [];
     let total = 0;
@@ -498,20 +597,24 @@ class RemoteSessionSandbox implements SessionSandbox {
       wanted.push(rel);
     }
     const conflicts: string[] = [];
+    let received = 0;
     await each(wanted, TRANSFERS, async (rel) => {
       try {
-        const data = await box.sandbox.read(`${REMOTE_WORKSPACE}/${rel}`, { maxBytes: MAX_FILE_BYTES, signal });
+        // The sizes in the list are claims; what counts is what arrives.
+        const data = await box.sandbox.read(`${REMOTE_WORKSPACE}/${rel}`, { maxBytes: Math.min(MAX_FILE_BYTES, Math.max(0, MAX_PULL_BYTES - received)), signal });
+        received += data.length;
         const hash = sha256(data);
         const current = await readConfined(this.dir, rel);
         const before = this.synced.get(rel);
         let target = rel;
-        // Another tool wrote the same file here while the code ran. Keep both.
-        if (current && sha256(current) !== before && sha256(current) !== hash) {
+        // Another tool wrote the same file here while the code ran, or what is here cannot be read. Keep both.
+        const differs = current ? sha256(current) !== before && sha256(current) !== hash : await fsp.lstat(path.join(this.dir, rel)).then(() => true, () => false);
+        if (differs) {
           const { dir, name, ext } = path.posix.parse(rel);
-          target = path.posix.join(dir, `${name}.sandbox-${Date.now().toString(36)}${ext}`);
-          conflicts.push(`${rel} → ${target}`);
+          target = path.posix.join(dir, `${name}.sandbox-${randomUUID().slice(0, 8)}${ext}`);
         }
         await writeConfined(this.dir, target, data);
+        if (differs) conflicts.push(`${rel} → ${target}`);
         if (target === rel) this.synced.set(rel, hash); else this.synced.set(rel, remote.get(rel)!.hash);
         this.remoteOnly.delete(rel);
       } catch (error) {
@@ -521,15 +624,16 @@ class RemoteSessionSandbox implements SessionSandbox {
       }
     });
     // A list that is cut short or partly unreadable cannot prove a file is gone.
-    if (listing?.complete === true && !refused) {
+    if (listing.complete && !refused) {
       for (const [rel, hash] of [...this.synced]) {
-        if (remote.has(rel)) continue;
+        if (remote.has(rel) || covered(rel)) continue;
         const current = await readConfined(this.dir, rel);
         if (current && sha256(current) === hash) await unlinkConfined(this.dir, rel);
         this.synced.delete(rel);
       }
     }
-    if (left.length) notes.push(`${left.length} file(s) could not be copied back from the sandbox and will be lost: ${left.slice(0, 10).join(', ')}${left.length > 10 ? ', …' : ''} (limits: ${MAX_FILE_BYTES >> 20} MB per file, ${MAX_FILES} files and ${MAX_PULL_BYTES >> 20} MB per call)`);
+    if (!listing.complete) notes.push('The workspace in the sandbox holds more than 2000 files or some that cannot be read. Only the files that were listed have been copied back');
+    if (left.length) notes.push(`${left.length} file(s) were not copied back and are lost when the sandbox ends: ${left.slice(0, 10).join(', ')}${left.length > 10 ? ', …' : ''} (limits: ${MAX_FILE_BYTES >> 20} MB per file, ${MAX_FILES} files and ${MAX_PULL_BYTES >> 20} MB per call)`);
     if (refused) notes.push(`${refused} file(s) with unusable names were not copied back from the sandbox`);
     if (conflicts.length) notes.push(`Changed in the workspace while the code ran, so the version from the sandbox was saved next to it: ${conflicts.join(', ')}`);
     return notes;
@@ -558,7 +662,7 @@ class RemoteSessionSandbox implements SessionSandbox {
 
   async run(code: string, opts: { signal?: AbortSignal; runId?: string; timeoutMs?: number }): Promise<ExecResult> {
     const { signal } = opts;
-    const timeoutMs = opts.timeoutMs ?? this.backend.config.execTimeoutSec * 1000;
+    const timeoutMs = this.backend.callTimeoutMs(opts.timeoutMs);
     this.busy = true;
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
     if (this.box) this.box.release = null;
@@ -597,7 +701,7 @@ class RemoteSessionSandbox implements SessionSandbox {
       }
       const notes = await this.pull(box, reply, signal);
       const ok = reply.ok === true && !notes.length;
-      if (notSent.length) notes.push(`Not available in the sandbox because they are larger than ${MAX_FILE_BYTES >> 20} MB: ${notSent.slice(0, 10).join(', ')}`);
+      if (notSent.length) notes.push(`Not available in the sandbox (larger than ${MAX_FILE_BYTES >> 20} MB, or not readable): ${notSent.slice(0, 10).join(', ')}`);
       return finish({
         stdout: String(reply.stdout ?? '').slice(0, MAX_CAPTURE),
         stderr: [String(reply.stderr ?? '').slice(0, MAX_CAPTURE), ...notes.map((note) => `[${note}]`)].filter(Boolean).join('\n'),
@@ -606,7 +710,9 @@ class RemoteSessionSandbox implements SessionSandbox {
     } catch (error) {
       const hadStarted = !!startedAt;
       finish({ stdout: '', stderr: '', exitCode: null, timedOut: false, aborted: !!signal?.aborted });
-      const notes = this.box ? await this.recover() : [];
+      // Before the code has started, the sandbox holds nothing but copies of files that are here, possibly cut short.
+      let notes: string[] = [];
+      if (hadStarted) notes = await this.recover(); else await this.dispose();
       if (signal?.aborted || error instanceof SandboxQuotaError) throw error;
       noteFailure(error);
       const lost = hadStarted ? ` ${notes.length ? `${notes.join('. ')}.` : 'Files the code had already written were copied back.'}` : '';

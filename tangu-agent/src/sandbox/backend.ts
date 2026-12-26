@@ -1,10 +1,11 @@
 /**
  * Where sandboxed code runs. Docker on this machine is one implementation, an E2B-compatible service is another
- * (remoteBackend.ts). Everything above this line is shared: the session directory, loading the cloud workspace into
+ * (remoteBackend.ts). sessionSandbox.ts does the rest for both: the session directory, loading the cloud workspace into
  * it, writing results back, and the per-session lock.
  *
  * The choice is per run: a run keeps the backend it started with (pinRunBackend), a changed setting applies from the
- * next run on. A process that was never told anything uses Docker.
+ * next run on. Runs that use the same project workspace at the same time share one backend, the one the first of them
+ * started with. A process that was never told anything uses Docker.
  */
 import type { ExecOpts, ExecResult } from './dockerProvider.js';
 
@@ -24,7 +25,7 @@ export interface SandboxBackend {
   /** Live sandboxes may be reused between two backends with the same id. */
   readonly id: string;
   openSession(session: { id: string; dir: string }): SessionSandbox;
-  /** Runs a script with `node -`, without network or workspace. */
+  /** Runs a script with `node -`, without the workspace and with the same network rule as Python. */
   runNode(script: string, opts?: ExecOpts): Promise<ExecResult>;
   /** Makes packages importable in `session`. Docker installs into a cache all sessions share and ignores it. */
   installPackages(packages: string[], opts?: ExecOpts & { session?: SessionSandbox }): Promise<ExecResult>;

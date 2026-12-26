@@ -4,7 +4,9 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setFlagsFromString } from 'node:v8';
@@ -48,6 +50,22 @@ const key = (sessionId = `s${++count}`) => ({ userId: 'u', appId: 'tangu', sessi
 const python = (k: any, code: string, opts: any = {}) => sessions.runPythonInSession(k, code, { runId: 'r', ...opts });
 const until = async (check: () => boolean, ms = 30_000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() > end) throw new Error('condition not met in time'); await new Promise((r) => setTimeout(r, 20)); } };
 
+/** Lets the sandbox lie about its files: `change` gets what the helper would have reported. */
+async function forge(change: string): Promise<void> {
+  const box: any = [...fake.sandboxes.values()][0];
+  const agentFile = path.join(box.root, 'a', 'agent.py');
+  const source = await readFile(agentFile, 'utf8');
+  await writeFile(agentFile, source.replace('def scan():', 'def real_scan():').replace('def remove(paths):', `def scan():\n    listing = real_scan()\n    ${change}\n    return listing\n\ndef remove(paths):`));
+}
+const ledgerLog = () => {
+  const log: Array<[string, string]> = [];
+  return { log, ledger: {
+    open: async (input: any) => { log.push(['open', input.purpose]); return { id: `lease${log.filter(([what]) => what === 'open').length}` }; },
+    renew: async (id: string) => { log.push(['renew', id]); },
+    close: async (id: string) => { log.push(['close', id]); },
+  } };
+};
+
 beforeAll(() => { process.env.DOCKER_HOST = 'unix:///nonexistent/docker.sock'; });
 afterAll(() => { process.env = env; });
 beforeEach(async () => {
@@ -84,10 +102,18 @@ describe('choosing where code runs', () => {
   it('keeps the last valid choice when a later reading is damaged or missing', () => {
     useRemote();
     const id = backend.selectedBackend()!.id;
-    for (const bad of [undefined, null, { backend: 'unknown' }, { backend: 'remote' }, { backend: 'remote', config: { ...config(), apiKey: '' } }, { backend: 'remote', config: { ...config(), maxConcurrent: 'many' } }, 'text']) {
+    for (const bad of [undefined, null, { backend: 'unknown' }, { backend: 'remote' }, 'text',
+      ...[{ apiKey: '' }, { apiKey: '密钥' }, { maxConcurrent: 'many' }, { allowInternet: 'true' }, { allowInternet: undefined }].map((over) => ({ backend: 'remote', config: config(over) }))]) {
       expect(settings.applySandboxSettings(bad)).toBe('remote');
       expect(backend.selectedBackend()!.id).toBe(id);
     }
+    expect(settings.applySandboxSettings({ backend: 'docker' })).toBe('docker');
+  });
+
+  it.each([[null], [{ backend: 'unknown' }], [{ backend: 'remote', config: {} }]])('a first reading of %j does not mean Docker, nor does an answer without the field after it', (first) => {
+    settings.awaitSandboxSettings({});
+    expect(settings.applySandboxSettings(first)).toBe('unknown');
+    expect(settings.applySandboxSettings(undefined)).toBe('unknown');
     expect(settings.applySandboxSettings({ backend: 'docker' })).toBe('docker');
   });
 
@@ -262,14 +288,50 @@ describe('running code', () => {
     useRemote();
     const k = key();
     await python(k, 'pass');
-    const box: any = [...fake.sandboxes.values()][0];
-    const agentFile = path.join(box.root, 'a', 'agent.py');
-    const source = await readFile(agentFile, 'utf8');
-    await writeFile(agentFile, source.replace('return {"files": [', 'return {"files": [["../../evil.txt", 1, "aa"], ["/abs.txt", 1, "aa"], ["a\\\\b", 1, "aa"]] + ['));
+    await forge(`listing["files"] = [["../../evil.txt", 1, "a" * 64], ["/abs.txt", 1, "a" * 64], ["a\\\\b", 1, "a" * 64], ["short.txt", 1, "aa"]] + listing["files"]`);
     const r = await python(k, "open('fine.txt','w').write('ok')");
-    expect(r.stderr).toContain('3 file(s) with unusable names were not copied back');
+    expect(r.stderr).toContain('4 file(s) with unusable names were not copied back');
     expect(await readFile(path.join(await sessions.getSessionDir(k), 'fine.txt'), 'utf8')).toBe('ok');
     await expect(stat(path.join(dir, 'evil.txt'))).rejects.toThrow();
+  });
+
+  it.each([
+    ['no list at all', 'listing = {}', 'did not report its files'],
+    ['a list that is cut short', 'listing = {"files": [], "other": [], "complete": False}', 'Only the files that were listed'],
+  ])('deletes nothing here because of %s', async (_name, change, note) => {
+    useRemote();
+    cloud.files.set('keep.txt', 'kept');
+    const k = key();
+    await python(k, 'pass');
+    await forge(change);
+    const r = await python(k, 'print(1)');
+    expect(r).toMatchObject({ exitCode: 1, stdout: '1\n' });
+    expect(r.stderr).toContain(note);
+    expect(await readFile(path.join(await sessions.getSessionDir(k), 'keep.txt'), 'utf8')).toBe('kept');
+  });
+
+  it('keeps a file here when a link takes its place or its folder over there', async () => {
+    useRemote();
+    cloud.files.set('a.txt', 'a'); cloud.files.set('folder/b.txt', 'b'); cloud.files.set('gone.txt', 'c');
+    const k = key();
+    const r = await python(k, "import os\nos.rename('a.txt','/tmp/a-elsewhere')\nos.symlink('/tmp/a-elsewhere','a.txt')\nos.rename('folder','real')\nos.symlink('real','folder')\nos.remove('gone.txt')");
+    expect(r).toMatchObject({ exitCode: 0, stderr: '' });
+    const local = await sessions.getSessionDir(k);
+    expect(await readFile(path.join(local, 'a.txt'), 'utf8')).toBe('a');
+    expect(await readFile(path.join(local, 'folder/b.txt'), 'utf8')).toBe('b');
+    expect(await readFile(path.join(local, 'real/b.txt'), 'utf8')).toBe('b');
+    await expect(stat(path.join(local, 'gone.txt'))).rejects.toThrow();
+  });
+
+  it('takes nothing back from a sandbox in which the code never started', async () => {
+    useRemote();
+    cloud.files.set('big.txt', 'whole file');
+    const k = key();
+    fake.behaviour.dropUploads = /request-/;
+    await expect(python(k, 'print(1)')).rejects.toThrow('The remote sandbox failed: Sending a file');
+    expect(fake.requests.some((r: any) => r.body.includes("'stop'"))).toBe(false);
+    expect(await readFile(path.join(await sessions.getSessionDir(k), 'big.txt'), 'utf8')).toBe('whole file');
+    expect(fake.sandboxes.size).toBe(0);
   });
 });
 
@@ -283,11 +345,12 @@ describe('isolation', () => {
     expect(fake.sandboxes.size).toBe(0);
   });
 
-  it('uses the network call when the create flag has no effect', async () => {
-    useRemote();
+  it.each([[false], [true]])('uses the network call when the create flag has no effect (internet accepted: %s)', async (allowInternet) => {
+    useRemote({ allowInternet });
     fake.behaviour.ignoreOffline = true;
     expect((await python(key(), 'print(1)')).stdout).toBe('1\n');
     expect(fake.requests.some((r: any) => r.method === 'PUT' && r.path.endsWith('/network'))).toBe(true);
+    expect([...fake.sandboxes.values()].map((b: any) => b.online)).toEqual([false]);
   });
 
   it('runs online only when an administrator accepted it', async () => {
@@ -313,6 +376,35 @@ describe('isolation', () => {
       expect(r.body).not.toContain('"envs"');
     }
     expect(create.body).not.toContain('"u"'); // no user id leaves either
+  });
+
+  it('sends files and code only below the configured domain', async () => {
+    const { E2bClient } = await import('../src/sandbox/e2bClient.js');
+    const client = new E2bClient({ ...config(), sandboxUrl: undefined, domain: 'boxes.example.com' });
+    const create = () => client.create({ template: 't', timeoutSec: 60, allowInternet: false });
+    for (const domain of [null, 'boxes.example.com', 'eu.Boxes.example.com']) { fake.behaviour.createdDomain = domain; await create(); }
+    for (const domain of ['evil.example', 'notboxes.example.com', 'evil.example/.boxes.example.com', 'boxes.example.com.evil.example']) {
+      fake.behaviour.createdDomain = domain;
+      await expect(create()).rejects.toThrow('not the sandbox domain in the settings');
+    }
+  });
+
+  it('keeps what a sandbox printed out of the log and the status', async () => {
+    useRemote();
+    const k = key();
+    await python(k, 'pass');
+    const box: any = [...fake.sandboxes.values()][0];
+    await writeFile(path.join(box.root, 'a', 'agent.py'), 'import sys\nsys.exit("content of private.txt")');
+    await expect(python(k, 'print(1)')).rejects.toThrow('content of private.txt'); // the run that caused it may see it
+    expect(remote.remoteSandboxStatus().lastFailure!.message).toBe('The sandbox helper did not answer (exit 1)');
+    expect(JSON.stringify((console.warn as any).mock.calls)).not.toContain('private.txt');
+  });
+
+  it('removes the key from a service message before shortening it', async () => {
+    useRemote();
+    fake.behaviour.failCreate = { status: 400, message: `${'x'.repeat(480)}${fake.apiKey}` };
+    const error: any = await python(key(), 'print(1)').catch((e) => e);
+    expect(error.message).not.toContain(fake.apiKey.slice(0, 12));
   });
 
   it('gives every session its own sandbox and files', async () => {
@@ -359,6 +451,31 @@ describe('packages and custom tools', () => {
     expect(fake.requests).toEqual([]);
   });
 
+  it('keeps the archives away from what Docker mounts, and within the cache limit', async () => {
+    useRemote();
+    fake.behaviour.pip = pip;
+    const archives = `${process.env.AGENT_SANDBOX_PKG_DIR}-remote`;
+    await mkdir(archives, { recursive: true });
+    const old = path.join(archives, 'old.tgz');
+    await writeFile(old, 'x'); await utimes(old, new Date(0), new Date(0));
+    await sessions.installPackagesInSession(key(), ['demo-pkg']);
+    expect((await readdir(archives)).filter((name) => name.endsWith('.tgz'))).toHaveLength(1);
+    await expect(stat(old)).rejects.toThrow();
+    await expect(readdir(process.env.AGENT_SANDBOX_PKG_DIR!)).rejects.toThrow();
+  });
+
+  it('does not send an index address with a password into a sandbox', async () => {
+    vi.resetModules();
+    process.env.AGENT_SANDBOX_PIP_INDEX_URL = 'https://me:private-index-password@pypi.example.com/simple';
+    try {
+      const { RemoteBackend } = await import('../src/sandbox/remoteBackend.js');
+      const error: any = await new RemoteBackend(config()).installPackages(['tqdm']).catch((e) => e);
+      expect(error.message).toContain('contains credentials');
+      expect(error.message).not.toContain('private-index-password');
+      expect(fake.requests).toEqual([]);
+    } finally { delete process.env.AGENT_SANDBOX_PIP_INDEX_URL; }
+  });
+
   it('runs a script with node in a sandbox of its own and removes it', async () => {
     useRemote();
     const r = await sessions.runNodeForSession(key(), "process.stdout.write('sum:' + (2 + 3))");
@@ -375,6 +492,75 @@ describe('limits and leftovers', () => {
     await python(key(), 'pass');
     const create = JSON.parse(fake.requests.find((r: any) => r.path === '/sandboxes').body);
     expect(create.timeout).toBe(110);
+  });
+
+  it('a caller can shorten the time limit of a call, not lengthen it', async () => {
+    useRemote({ execTimeoutSec: 5 });
+    const { RemoteBackend } = await import('../src/sandbox/remoteBackend.js');
+    const chosen = backend.selectedBackend() as InstanceType<typeof RemoteBackend>;
+    expect([undefined, 2_000, 600_000].map((ms) => chosen.callTimeoutMs(ms))).toEqual([5_000, 2_000, 5_000]);
+  });
+
+  it('a sandbox whose creation was never confirmed is found and removed before its place and lease are given back', async () => {
+    const { log, ledger } = ledgerLog();
+    settings.awaitSandboxSettings({ instanceId: 'node-1', ledger });
+    useRemote({ maxConcurrent: 1 });
+    fake.behaviour.loseCreateAnswer = true;
+    await expect(python(key(), 'print(1)')).rejects.toThrow('Creating the sandbox failed');
+    expect(remote.remoteSandboxStatus().active).toBe(1);
+    expect(log).toEqual([['open', 'session']]);
+    await until(() => fake.sandboxes.size === 0 && remote.remoteSandboxStatus().active === 0);
+    expect(fake.ended).toHaveLength(1);
+    await until(() => log.length === 2);
+    expect(log[1]).toEqual(['close', 'lease1']);
+  });
+
+  it('gives the place and the lease back at once when the service cannot be reached at all', async () => {
+    const { log, ledger } = ledgerLog();
+    settings.awaitSandboxSettings({ instanceId: 'node-1', ledger });
+    const closed = createServer().listen(0, '127.0.0.1');
+    await once(closed, 'listening');
+    const { port } = closed.address() as AddressInfo;
+    await new Promise((resolve) => closed.close(resolve));
+    useRemote({ apiUrl: `http://127.0.0.1:${port}` });
+    await expect(python(key(), 'print(1)')).rejects.toThrow('ECONNREFUSED');
+    expect(remote.remoteSandboxStatus().active).toBe(0);
+    expect(log).toEqual([['open', 'session'], ['close', 'lease1']]);
+  });
+
+  it('keeps the lease of a sandbox it could not remove', async () => {
+    const { log, ledger } = ledgerLog();
+    settings.awaitSandboxSettings({ instanceId: 'node-1', ledger });
+    useRemote();
+    await python(key(), 'pass');
+    fake.behaviour.ignoreKill = true;
+    await remote.closeAllRemoteSandboxes();
+    expect(log.some(([what]) => what === 'close')).toBe(false);
+    expect(remote.remoteSandboxStatus().lastFailure!.message).toContain('may still be running');
+  });
+
+  it('a sandbox whose lease is over is replaced, not used further', async () => {
+    const { log, ledger } = ledgerLog();
+    settings.awaitSandboxSettings({ instanceId: 'node-1', ledger: { ...ledger, renew: async (_id, input) => { if (!input.sandboxId) throw new Error('lease is over'); } } });
+    useRemote({ execTimeoutSec: 20, idleSec: 10 });
+    const k = key();
+    await python(k, "open('a.txt','w').write('kept')");
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now + 60_000);
+    expect((await python(k, "print(open('a.txt').read())")).stdout).toBe('kept\n');
+    expect(log.map(([what]) => what)).toEqual(['open', 'close', 'open']);
+  });
+
+  it('ends with nothing running when the process stops while sandboxes are open and being created', async () => {
+    useRemote();
+    await python(key(), 'pass');
+    fake.behaviour.createDelayMs = 400;
+    const late = python(key(), 'print(1)').catch((e) => e);
+    await until(() => fake.requests.filter((r: any) => r.path === '/sandboxes').length === 2);
+    await settings.remoteSandbox.shutdown();
+    expect(fake.sandboxes.size).toBe(0);
+    expect((await late).message).toContain('shutting down');
+    await expect(python(key(), 'print(1)')).rejects.toThrow('shutting down');
   });
 
   it('removes an idle sandbox and brings the files into the next one', async () => {
@@ -439,6 +625,17 @@ describe('limits and leftovers', () => {
     await until(() => fake.ended.length === 1);
     expect([...fake.sandboxes.keys()].sort()).toEqual([other.sandboxID, foreign.sandboxID].sort());
   });
+
+  it('looks for leftovers again with the next reading when it did not work', async () => {
+    await fetch(`${fake.apiUrl}/sandboxes`, { method: 'POST', headers: { 'X-API-KEY': fake.apiKey }, body: JSON.stringify({ templateID: 't', timeout: 100, metadata: { app: 'tangu', instance: 'node-1', boot: 'before' } }) });
+    settings.awaitSandboxSettings({ instanceId: 'node-1' });
+    fake.behaviour.ignoreKill = true;
+    useRemote();
+    await until(() => (console.warn as any).mock.calls.some((call: any[]) => String(call[0]).includes('left by an earlier process')));
+    fake.behaviour.ignoreKill = false;
+    useRemote();
+    await until(() => fake.sandboxes.size === 0);
+  });
 });
 
 describe('time limits and aborts', () => {
@@ -486,7 +683,16 @@ describe('trying a configuration', () => {
     const from = Date.now();
     const r = await settings.testRemoteSandbox(config(), 500);
     expect(Date.now() - from).toBeLessThan(15_000);
-    expect(r.steps).toMatchObject([{ step: 'create', ok: false, error: 'Not finished within 1 seconds' }]);
+    expect(r.steps).toMatchObject([{ step: 'create', ok: false, error: 'Not finished within 1 s' }]);
+  });
+
+  it('runs one at a time, and removes a sandbox that is made after it gave up', async () => {
+    fake.behaviour.createDelayMs = 1_500;
+    const first = settings.testRemoteSandbox(config(), 700);
+    expect((await settings.testRemoteSandbox(config())).steps[0].error).toContain('Another connection test');
+    expect((await first).ok).toBe(false);
+    await until(() => fake.ended.length === 1);
+    expect(fake.sandboxes.size).toBe(0);
   });
 
   it('refuses addresses that would send the key in the clear', async () => {

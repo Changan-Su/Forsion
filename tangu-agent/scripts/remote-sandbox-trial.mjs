@@ -7,10 +7,11 @@
  *   node scripts/remote-sandbox-trial.mjs --api-url https://api.<…> --domain <…> --template <…> [--out <dir>]
  *   node scripts/remote-sandbox-trial.mjs --fake        # against the local stand-in, no account needed
  *
- * The key is read from REMOTE_SANDBOX_API_KEY, from --env-file (same variable), or asked for without echo. It is never
- * written to the report. Every sandbox is created with a lifetime and removed at the end, also after Ctrl-C.
- * Unless --no-sdk is given, the official SDK (installed into a temporary folder) runs the basics too: when it works and
- * this repository's client does not, the fault is here; when both fail, the service differs from E2B.
+ * The key is read from REMOTE_SANDBOX_API_KEY, from --env-file (same variable), or asked for without echo. Texts are
+ * searched for it before they are written to the report. Every sandbox is created with a lifetime, removed at the end
+ * and after Ctrl-C, and the service is then asked whether any is left.
+ * Unless --no-sdk is given, the official SDK (installed into a temporary folder) runs the basics too. When it works and
+ * this repository's client does not, look for the fault here first; when both fail, look at the service.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -51,6 +52,7 @@ if (flag('fake')) {
   connection = { apiUrl: fake.apiUrl, sandboxUrl: fake.sandboxUrl, domain: fake.domain, apiKey: fake.apiKey };
 } else {
   let apiKey = process.env.REMOTE_SANDBOX_API_KEY;
+  delete process.env.REMOTE_SANDBOX_API_KEY; // npm and the SDK run in or under this process
   const envFile = option('env-file');
   if (!apiKey && envFile && existsSync(envFile)) apiKey = /^\s*REMOTE_SANDBOX_API_KEY\s*=\s*["']?([^"'\r\n]+)/m.exec(readFileSync(envFile, 'utf8'))?.[1]?.trim();
   if (!option('api-url') || !option('domain')) { console.error('--api-url and --domain are required (or --fake)'); process.exit(2); }
@@ -64,7 +66,7 @@ process.env.AGENT_SANDBOX_SESSION_DIR = path.join(scratch, 'sessions');
 if (option('pip-index')) process.env.AGENT_SANDBOX_PIP_INDEX_URL = option('pip-index');
 
 const { E2bClient } = await import(pathToFileURL(path.join(root, 'dist/sandbox/e2bClient.js')));
-const { RemoteBackend, NETWORK_TARGETS, closeAllRemoteSandboxes } = await import(pathToFileURL(path.join(root, 'dist/sandbox/remoteBackend.js')));
+const { RemoteBackend, NETWORK_TARGETS, shutdownRemoteSandboxes } = await import(pathToFileURL(path.join(root, 'dist/sandbox/remoteBackend.js')));
 const { AGENT_FILE, agentCommand, parseAgentReply, PREPARE_COMMAND, REMOTE_AGENT } = await import(pathToFileURL(path.join(root, 'dist/sandbox/remoteSandboxAgent.js')));
 
 const client = new E2bClient(connection);
@@ -73,8 +75,24 @@ let aliveMs = 0;
 const metadata = { app: 'tangu-trial', trial: String(Date.now()) };
 const create = async (allowInternet = false, timeoutSec = 300) => { const from = Date.now(); const box = await client.create({ template, timeoutSec, allowInternet, metadata }); alive.set(box.id, from); return box; };
 const remove = async (box) => { await client.kill(box.id); aliveMs += Date.now() - (alive.get(box.id) ?? Date.now()); alive.delete(box.id); };
-const cleanUp = async () => { await closeAllRemoteSandboxes().catch(() => {}); await Promise.allSettled([...alive.keys()].map((id) => client.kill(id))); rmSync(scratch, { recursive: true, force: true }); await fake?.stop(); };
-process.on('SIGINT', () => { void cleanUp().finally(() => process.exit(130)); });
+/** Returns what may still be running, in words, or ''. */
+async function cleanUp() {
+  await Promise.race([shutdownRemoteSandboxes(), new Promise((resolve) => setTimeout(resolve, 60_000))]);
+  await Promise.allSettled([...alive.keys()].map((id) => client.kill(id)));
+  let left = '';
+  try {
+    // Also finds one whose creation was cut off, so that its id never got here.
+    for (const box of await client.list(metadata)) await client.kill(box.id);
+    const still = (await client.list(metadata)).filter((box) => box.state !== 'killed').map((box) => box.id);
+    if (still.length) left = `still running: ${still.join(', ')}`;
+  } catch (error) { left = `could not ask the service what is left (${String(error?.message || error).split(connection.apiKey).join('[key]')})`; }
+  rmSync(scratch, { recursive: true, force: true });
+  await fake?.stop();
+  return left;
+}
+let cleaning = null;
+const cleanUpOnce = () => (cleaning ??= cleanUp());
+process.on('SIGINT', () => { void cleanUpOnce().then((left) => { if (left) console.error(`Check the console of the service: ${left}`); process.exit(130); }); });
 
 const rows = [];
 const clean = (value) => JSON.parse(JSON.stringify(value ?? null).split(connection.apiKey).join('[key]'));
@@ -125,10 +143,16 @@ try {
     return { data: names };
   });
 
-  let byFlag = null;
+  await check('access', 'The sandbox address refuses requests without its token', async () => {
+    const res = await fetch(`${main.base}/files?path=/etc/hostname&username=user`, { headers: { 'E2b-Sandbox-Id': main.id, 'E2b-Sandbox-Port': '49983' }, signal: AbortSignal.timeout(20_000) });
+    await res.body?.cancel();
+    if (![401, 403].includes(res.status)) throw new Error(`answered HTTP ${res.status}: whoever knows the address may be able to read files and run commands`);
+    return {};
+  });
+
   await check('offline-flag', 'Offline when created offline', async () => {
-    byFlag = (await ask(main, 'probe', ...NETWORK_TARGETS)).reached;
-    if (byFlag.length) throw new Error(`still reached ${byFlag.join(', ')}`);
+    const { reached } = await ask(main, 'probe', ...NETWORK_TARGETS);
+    if (reached.length) throw new Error(`still reached ${reached.join(', ')}`);
     return {};
   });
   await check('offline-update', 'Offline after changing the network of a running sandbox', async () => {
@@ -144,7 +168,8 @@ try {
     } finally { await remove(box); }
   });
   await check('metadata-service', 'Cloud metadata address not reachable', async () => {
-    const reached = fake ? [] : (await ask(main, 'probe', '100.100.100.200:80', '169.254.169.254:80')).reached;
+    if (fake) return { result: 'note', detail: 'skipped with --fake' };
+    const { reached } = await ask(main, 'probe', '100.100.100.200:80', '169.254.169.254:80');
     if (reached.length) throw new Error(`reached ${reached.join(', ')}`);
     return {};
   });
@@ -164,7 +189,7 @@ try {
     }
     return { data, detail: data.map((d) => `${d.bytes / 1e6} MB ↑${d.upMs} ↓${d.downMs} ms`).join(', ') };
   });
-  await check('output', 'Large output is cut, not lost', async () => {
+  await check('output', 'Large output is cut at the limit and the command still succeeds', async () => {
     const r = await main.run("python3 -c \"print('x'*5_000_000)\"", { timeoutMs: 60_000, maxOutputBytes: 1_000_000 });
     if (r.stdout.length !== 1_000_000 || !r.truncated || r.exitCode !== 0) throw new Error(`got ${r.stdout.length} bytes, exit ${r.exitCode}`);
     return {};
@@ -180,7 +205,7 @@ try {
     if (!found.some((s) => s.id === main.id)) throw new Error('not listed; sandboxes left by a crash will only end by their lifetime');
     return { detail: `${found.length} found` };
   });
-  await check('pause', 'Pause and resume keeps memory and files', async () => {
+  await check('pause', 'Pause and resume: how long, and whether processes survive', async () => {
     await main.run('mkdir -p /tmp/p; (while true; do date +%s%N > /tmp/p/tick; sleep 0.2; done) >/dev/null 2>&1 & echo $! > /tmp/p/pid', { timeoutMs: 20_000 });
     let from = Date.now(); await client.pause(main.id); const pauseMs = Date.now() - from;
     from = Date.now(); const again = await client.connect(main.id, 300); const r = await again.run('kill -0 $(cat /tmp/p/pid) && echo alive', { timeoutMs: 30_000 }); const resumeMs = Date.now() - from;
@@ -197,13 +222,16 @@ try {
   });
   await check('longest', 'Longest lifetime the service accepts', async () => {
     const accepted = [];
-    for (const hours of [1, 6, 24, 72]) { try { await client.extend(main.id, hours * 3600); accepted.push(hours); } catch (error) { return { result: 'note', detail: `accepted ${accepted.map((h) => `${h} h`).join(', ') || 'none'}; ${hours} h refused: ${error.message}` }; } }
-    return { result: 'note', detail: `accepted up to ${accepted.at(-1)} h (accepting is not proof it runs that long)` };
+    let refused = '';
+    try {
+      for (const hours of [1, 6, 24, 72]) { try { await client.extend(main.id, hours * 3600); accepted.push(hours); } catch (error) { refused = `; ${hours} h refused: ${error.message}`; break; } }
+    } finally { await client.extend(main.id, 300).catch(async () => { await remove(main); main = null; }); } // never leave it with days to live
+    return { result: 'note', detail: `accepted ${accepted.map((h) => `${h} h`).join(', ') || 'none'}${refused} (accepting is not proof it runs that long)` };
   });
-  await client.extend(main.id, 300).catch(() => {});
 
   // The path run_python really takes, including the offline check, file sync, stop and package install.
-  const backend = new RemoteBackend({ ...connection, template, allowInternet: !!byFlag?.length, maxConcurrent: 3, execTimeoutSec: 60, idleSec: 60, maxVcpu: 64, maxMemoryMB: 262_144 });
+  // Internet is allowed here so that the remaining checks run in any case; the code is harmless and the offline checks above have their own result.
+  const backend = new RemoteBackend({ ...connection, template, allowInternet: true, maxConcurrent: 3, execTimeoutSec: 60, idleSec: 60, maxVcpu: 64, maxMemoryMB: 262_144 });
   const workspace = path.join(scratch, 'workspace'); mkdirSync(workspace);
   const session = backend.openSession({ id: 'trial', dir: workspace });
   await check('engine', 'run_python as the engine does it', async () => {
@@ -219,8 +247,9 @@ try {
   await check('engine-install', 'pip_install, then import it offline', async () => {
     const installed = await backend.installPackages(['tqdm'], { session });
     if (installed.exitCode !== 0) throw new Error(installed.stderr.slice(-400) || installed.stdout.slice(-400));
-    const r = await session.run('import tqdm\nprint(tqdm.__version__)', {});
+    const r = await session.run('import tqdm\nprint(tqdm.__file__)', {});
     if (r.exitCode !== 0) throw new Error(r.stderr.slice(-300));
+    if (!r.stdout.includes('/pkgs/')) throw new Error(`imported a copy the template already had: ${r.stdout.trim()}`);
     return {};
   });
   await check('engine-timeout', 'A time limit brings files back and removes the sandbox', async () => {
@@ -257,20 +286,23 @@ try {
 } catch (error) { rows.push(clean({ id: 'stopped', title: 'Stopped early', result: 'fail', detail: String(error?.message || error), ms: 0 })); console.error(rows.at(-1).detail); }
 
 if (main) await remove(main).catch(() => {});
+const left = await cleanUpOnce();
+if (left) { rows.push(clean({ id: 'left', title: 'Nothing left running', result: 'fail', detail: `${left}. Check the console of the service`, ms: 0 })); console.error(rows.at(-1).detail); }
 const priceCpu = Number(option('price-vcpu-hour', 0)); const priceMemory = Number(option('price-gib-hour', 0));
 const hourly = (size.vcpu ?? 0) * priceCpu + ((size.memoryMB ?? 0) / 1024) * priceMemory;
 const cost = hourly ? { hourly, thisTrial: hourly * aliveMs / 3_600_000, per100Calls: hourly * 100 * (60 + 5) / 3600, currency: option('currency', 'CNY') } : null;
-const failed = rows.filter((r) => r.result === 'fail');
+const count = (result) => rows.filter((r) => r.result === result).length;
+const failed = count('fail');
+const summary = `${count('pass')} passed, ${failed} failed, ${count('note')} to read`;
 const report = clean({ at: new Date().toISOString(), service: fake ? 'fake' : connection.apiUrl, template, size, cost, aliveSeconds: Math.round(aliveMs / 1000), rows });
 const out = path.resolve(option('out', path.join(tmpdir(), `sandbox-trial-${Date.now()}`)));
 mkdirSync(out, { recursive: true });
 writeFileSync(path.join(out, 'results.json'), JSON.stringify(report, null, 2));
 const cell = (value) => String(value ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ');
 writeFileSync(path.join(out, 'report.md'), [
-  `# Sandbox trial: ${report.service}`, '', `${report.at} · template ${template} · ${size.vcpu ?? '?'} vCPU / ${size.memoryMB ?? '?'} MB · ${rows.length - failed.length}/${rows.length} without failure`, '',
+  `# Sandbox trial: ${report.service}`, '', `${report.at} · template ${template} · ${size.vcpu ?? '?'} vCPU / ${size.memoryMB ?? '?'} MB · ${summary}`, '',
   ...(cost ? [`Cost: ${cost.hourly.toFixed(4)} ${cost.currency} per sandbox hour; this trial about ${cost.thisTrial.toFixed(4)} (sandboxes alive ${report.aliveSeconds} s, engine checks not included); 100 separate calls that each keep a sandbox for 65 s about ${cost.per100Calls.toFixed(3)}.`, ''] : []),
   '| Check | Result | Seconds | Detail |', '|---|---|---|---|', ...rows.map((r) => `| ${cell(r.title)} | ${r.result} | ${(r.ms / 1000).toFixed(1)} | ${cell(r.detail)} |`), '',
 ].join('\n'));
-await cleanUp();
-console.log(`\n${failed.length ? `${failed.length} failed` : 'No failures'}. Report: ${path.join(out, 'report.md')}`);
-process.exit(failed.length ? 1 : 0);
+console.log(`\n${summary}. Report: ${path.join(out, 'report.md')}`);
+process.exit(failed ? 1 : 0);

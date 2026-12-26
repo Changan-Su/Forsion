@@ -24,6 +24,10 @@ export async function startFakeE2b(options = {}) {
     ignoreNetworkUpdate: false, // neither has PUT …/network
     createDelayMs: 0,
     failCreate: null,          // { status, message }
+    loseCreateAnswer: false,   // the sandbox is made, the connection breaks before the answer
+    createdDomain: null,       // the domain the create answer names
+    ignoreKill: false,         // DELETE fails with 500
+    dropUploads: null,         // RegExp: cut the connection of uploads whose path matches
     dropCommands: null,        // RegExp: cut the connection of matching commands after dropAfterMs
     dropAfterMs: 50,
     cpuCount: 1, memoryMB: 1024,
@@ -77,7 +81,8 @@ export async function startFakeE2b(options = {}) {
         online: input.allow_internet_access !== false || behaviour.ignoreOffline, children: new Set() };
       sandboxes.set(id, box);
       lifetime(box, input.timeout ?? 15);
-      return json(res, 201, publicView(box));
+      if (behaviour.loseCreateAnswer) return res.destroy();
+      return json(res, 201, { ...publicView(box), domain: behaviour.createdDomain });
     }
     if (req.method === 'GET' && url.pathname === '/v2/sandboxes') {
       const wanted = [...new URLSearchParams(url.searchParams.get('metadata') ?? '')].map(([k, v]) => [decodeURIComponent(k), decodeURIComponent(v)]);
@@ -87,6 +92,7 @@ export async function startFakeE2b(options = {}) {
     const box = sandboxes.get(id);
     if (!box) return json(res, 404, { code: 404, message: `sandbox ${id} not found` });
     if (req.method === 'GET' && !action) return json(res, 200, publicView(box));
+    if (req.method === 'DELETE' && !action && behaviour.ignoreKill) return json(res, 500, { code: 500, message: 'try later' });
     if (req.method === 'DELETE' && !action) { await end(box, 'killed'); res.writeHead(204); return res.end(); }
     if (req.method === 'POST' && action === 'timeout') { lifetime(box, input.timeout); res.writeHead(204); return res.end(); }
     if (req.method === 'POST' && action === 'pause') { box.state = 'paused'; clearTimeout(box.timer); res.writeHead(204); return res.end(); }
@@ -102,6 +108,7 @@ export async function startFakeE2b(options = {}) {
     if (url.pathname === '/files') {
       const file = map(box.root, url.searchParams.get('path'));
       if (req.method === 'POST') {
+        if (behaviour.dropUploads?.test(file)) return res.destroy();
         let data = body;
         if (/multipart/.test(req.headers['content-type'] ?? '')) {
           const form = await new Response(body, { headers: { 'content-type': req.headers['content-type'] } }).formData();

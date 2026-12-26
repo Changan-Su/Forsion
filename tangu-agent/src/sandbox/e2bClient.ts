@@ -1,6 +1,6 @@
 /**
- * Minimal client for E2B-compatible sandbox services. Plain HTTP on purpose: compatible services lag behind the
- * official SDK (some reject its newer versions), and only a handful of calls are needed.
+ * Minimal client for E2B-compatible sandbox services. It calls the HTTP API directly instead of using the official
+ * SDK: compatible services lag behind it (some reject its newer versions), and only a handful of calls are needed.
  *
  * Two planes:
  *   - control: `<apiUrl>/sandboxes…`, authenticated with the API key;
@@ -52,7 +52,14 @@ export interface E2bCommandResult {
 }
 
 export class E2bError extends Error {
-  constructor(message: string, readonly status?: number, readonly code?: string) { super(message); this.name = 'E2bError'; }
+  /**
+   * `output` is text that came out of a sandbox, where a user's code ran. It belongs in the message for the run that
+   * caused it. Logs and status pages, which others can read, use `summary`.
+   */
+  constructor(readonly summary: string, readonly status?: number, readonly code?: string, output = '') {
+    super(output ? `${summary}: ${output}` : summary);
+    this.name = 'E2bError';
+  }
 }
 
 /** Loopback may use http (tests, a local gateway); everything else carries the API key and must be https. */
@@ -104,22 +111,31 @@ function redact(text: string, secrets: Array<string | undefined>): string {
   return out;
 }
 
-async function bodyMessage(res: Response): Promise<string> {
-  const text = (await res.text().catch(() => '')).slice(0, 4_000);
+async function readText(body: AsyncIterable<Uint8Array>, maxBytes: number): Promise<string> {
+  const chunks: Uint8Array[] = []; let size = 0;
+  for await (const chunk of body) { size += chunk.length; if (size > maxBytes) throw new E2bError('The sandbox service sent an oversized answer', undefined, 'protocol'); chunks.push(chunk); }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** Credentials are removed before the text is shortened: a cut through a key would leave a part that no longer matches. */
+async function bodyMessage(res: Response, deadline: Deadline, secrets: Array<string | undefined>): Promise<string> {
+  const text = res.body ? await readText(deadline.chunks(res.body), 100_000).catch(() => '') : '';
   try {
     const body = JSON.parse(text);
     const message = body?.message ?? body?.error?.message ?? body?.error ?? body?.detail;
-    if (typeof message === 'string') return message.slice(0, 500);
+    if (typeof message === 'string') return redact(message, secrets).slice(0, 500);
   } catch { /* not JSON */ }
-  return text.replace(/\s+/g, ' ').trim().slice(0, 300);
+  return redact(text, secrets).replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
 function networkFailure(what: string, error: any, signal: AbortSignal | undefined, secrets: Array<string | undefined>): Error {
   if (signal?.aborted) return signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
   if (error instanceof E2bError) return error;
   if (error?.name === 'TimeoutError') return new E2bError(`${what} timed out`, undefined, 'timeout');
-  const cause = error?.cause?.code || error?.cause?.message || error?.message || String(error);
-  return new E2bError(redact(`${what} failed: ${cause}`, secrets), undefined, 'network');
+  const cause = String(error?.cause?.code || error?.cause?.message || error?.message || error);
+  // 'unreachable': there was no connection, so the request had no effect. After any other network failure it may have had.
+  const unreachable = /^(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|ERR_TLS|CERT_|DEPTH_ZERO|SELF_SIGNED|UNABLE_TO)/.test(cause);
+  return new E2bError(redact(`${what} failed: ${cause}`, secrets), undefined, unreachable ? 'unreachable' : 'network');
 }
 
 export class E2bClient {
@@ -144,10 +160,13 @@ export class E2bClient {
       });
       if (!res.ok) {
         if (res.status === 404 && opts.missingOk) { await res.body?.cancel(); return { data: null, headers: res.headers }; }
-        throw new E2bError(redact(`${what} failed: HTTP ${res.status} ${await bodyMessage(res)}`.trim(), secrets), res.status);
+        throw new E2bError(`${what} failed: HTTP ${res.status} ${await bodyMessage(res, deadline, secrets)}`.trim(), res.status);
       }
-      const text = await res.text();
-      return { data: text ? JSON.parse(text) as T : null, headers: res.headers };
+      const text = res.body ? await readText(deadline.chunks(res.body), 10_000_000) : '';
+      let data: T | null = null;
+      try { if (text) data = JSON.parse(text); }
+      catch { throw new E2bError(`${what} failed: the service sent an answer that is not JSON`, undefined, 'protocol'); }
+      return { data, headers: res.headers };
     };
     try { return await deadline.race(request()); }
     catch (error) { throw networkFailure(what, error, opts.signal, secrets); }
@@ -168,15 +187,25 @@ export class E2bClient {
       },
       signal: opts.signal, timeoutMs: CREATE_TIMEOUT_MS,
     });
-    if (typeof data?.sandboxID !== 'string' || !data.sandboxID) throw new E2bError('Creating the sandbox failed: the service returned no sandbox id');
-    return new E2bSandbox(this.connection, data.sandboxID, data.domain || this.connection.domain, data.envdAccessToken || undefined);
+    return this.attach(data?.sandboxID, data);
+  }
+
+  /** The id and the domain become the address that files and code are sent to, so neither may lead anywhere else. */
+  private attach(id: unknown, data: any): E2bSandbox {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new E2bError('The sandbox service returned no usable sandbox id', undefined, 'protocol');
+    const own = this.connection.domain.toLowerCase();
+    const domain = data?.domain ? String(data.domain).toLowerCase() : own;
+    if (!this.connection.sandboxUrl && domain !== own && !(/^[a-z0-9.-]+$/.test(domain) && domain.endsWith(`.${own}`))) {
+      throw new E2bError(`The service put the sandbox under "${domain.slice(0, 200)}", which is not the sandbox domain in the settings ("${own}")`, undefined, 'domain');
+    }
+    return new E2bSandbox(this.connection, id, domain, typeof data?.envdAccessToken === 'string' && data.envdAccessToken ? data.envdAccessToken : undefined);
   }
 
   /** Attaches to an existing sandbox and resumes it if it was paused. */
   async connect(id: string, timeoutSec: number, signal?: AbortSignal): Promise<E2bSandbox> {
     const { data } = await this.control<any>('POST', `/sandboxes/${encodeURIComponent(id)}/connect`, 'Connecting to the sandbox',
       { body: { timeout: Math.max(1, Math.ceil(timeoutSec)) }, signal, timeoutMs: CREATE_TIMEOUT_MS });
-    return new E2bSandbox(this.connection, id, data?.domain || this.connection.domain, data?.envdAccessToken || undefined);
+    return this.attach(id, data);
   }
 
   /** Counts the new lifetime from now. */
@@ -214,7 +243,8 @@ export class E2bClient {
     for (let page = 0; page < 20; page++) {
       const query = new URLSearchParams({ metadata: filter, limit: '100', ...(next ? { nextToken: next } : {}) });
       const { data, headers } = await this.control<any>('GET', `/v2/sandboxes?${query}`, 'Listing sandboxes', { signal });
-      const rows = Array.isArray(data) ? data : Array.isArray(data?.sandboxes) ? data.sandboxes : [];
+      const rows = Array.isArray(data) ? data : data?.sandboxes;
+      if (!Array.isArray(rows)) throw new E2bError('Listing sandboxes failed: the service sent no list', undefined, 'protocol');
       for (const row of rows) {
         const info = toInfo(row);
         if (info.id && Object.entries(metadata).every(([k, v]) => info.metadata[k] === v)) out.push(info);
@@ -274,10 +304,10 @@ export class E2bSandbox {
         headers: { ...this.headers(opts.user ?? 'user'), 'Content-Type': 'application/connect+json', 'Connect-Protocol-Version': '1',
           'Connect-Timeout-Ms': String(opts.timeoutMs), 'Keepalive-Ping-Interval': '50' },
       }));
-      if (!res.ok || !res.body) throw new E2bError(redact(`Running a command failed: HTTP ${res.status} ${await deadline.race(bodyMessage(res))}`.trim(), this.secrets), res.status);
+      if (!res.ok || !res.body) throw new E2bError(`Running a command failed: HTTP ${res.status}`, res.status, undefined, await bodyMessage(res, deadline, this.secrets));
       for await (const message of connectMessages(deadline.chunks(res.body), limit * 2 + 1_000_000)) {
         if (message.end) {
-          if (message.body?.error) throw new E2bError(redact(`Running a command failed: ${message.body.error.message || message.body.error.code}`, this.secrets), undefined, message.body.error.code);
+          if (message.body?.error) throw new E2bError('Running a command failed', undefined, message.body.error.code, redact(String(message.body.error.message || message.body.error.code), this.secrets).slice(0, 500));
           break;
         }
         const event = message.body?.event;
@@ -290,7 +320,7 @@ export class E2bSandbox {
     } catch (error) {
       if (deadline.timedOut && !opts.signal?.aborted) throw new E2bError(`The command did not finish within ${Math.round(opts.timeoutMs / 1000)} seconds`, undefined, 'timeout');
       const failure = networkFailure('Running a command', error, opts.signal, this.secrets);
-      throw failure instanceof E2bError && failure.code === 'network'
+      throw failure instanceof E2bError && (failure.code === 'network' || failure.code === 'unreachable')
         ? new E2bError(`The connection to the sandbox was lost while a command was running (${failure.message})`, undefined, 'disconnected') : failure;
     } finally { deadline.dispose(); }
     return { stdout: Buffer.concat(chunks.stdout).toString('utf8'), stderr: Buffer.concat(chunks.stderr).toString('utf8'), exitCode: end.exitCode, truncated };
@@ -304,7 +334,7 @@ export class E2bSandbox {
       const res = await deadline.race(fetch(`${this.base}/files?${new URLSearchParams({ path, username: user })}`, {
         method, headers: this.headers(user), body: opts.body, redirect: 'error', signal: deadline.signal,
       }));
-      if (!res.ok) throw new E2bError(redact(`${what} failed: HTTP ${res.status} ${await deadline.race(bodyMessage(res))}`.trim(), this.secrets), res.status);
+      if (!res.ok) throw new E2bError(`${what} failed: HTTP ${res.status}`, res.status, undefined, await bodyMessage(res, deadline, this.secrets));
       return await use(res.body ? deadline.chunks(res.body) : (async function* () {})());
     } catch (error) { throw networkFailure(what, error, opts.signal, this.secrets); }
     finally { deadline.dispose(); }

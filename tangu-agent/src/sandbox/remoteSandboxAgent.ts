@@ -20,6 +20,8 @@ export const PREPARE_COMMAND = [
   `mkdir -p ${REMOTE_WORKSPACE} ${REMOTE_PACKAGES} ${AGENT_DIR} /mnt`,
   '[ -e /mnt/data ] && [ ! -L /mnt/data ] && rmdir /mnt/data || true',
   `ln -sfn ${REMOTE_WORKSPACE} /mnt/data`,
+  // Files saved in a /mnt/data of the template's own would never be found.
+  `[ "$(readlink -f '/mnt/data')" = "$(readlink -f '${REMOTE_WORKSPACE}')" ] || { echo "/mnt/data is already used by this template" >&2; exit 1; }`,
   `chown "$(id -u user 2>/dev/null || id -u)" ${REMOTE_WORKSPACE} ${REMOTE_PACKAGES} ${AGENT_DIR}`,
 ].join('\n');
 
@@ -130,20 +132,21 @@ def scan():
             known = json.load(f)
     except (OSError, ValueError):
         known = {}
-    files, complete = {}, True
-    for folder, folders, names in os.walk(ROOT):
+    files, other, problems = {}, [], []
+    for folder, folders, names in os.walk(ROOT, onerror=problems.append):
         folders.sort()
-        for name in sorted(names):
+        for name in sorted(names) + [f for f in folders if os.path.islink(os.path.join(folder, f))]:
             path = os.path.join(folder, name)
             try:
                 info = os.lstat(path)
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                if len(files) >= MAX_FILES:
-                    complete = False
-                    continue
                 rel = os.path.relpath(path, ROOT)
                 rel.encode("utf-8")
+                if len(files) + len(other) >= MAX_FILES:
+                    problems.append(rel)
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    other.append(rel)
+                    continue
                 old = known.get(rel)
                 if old and old[0] == info.st_size and old[1] == info.st_mtime_ns:
                     files[rel] = old
@@ -153,17 +156,18 @@ def scan():
                     for chunk in iter(lambda: f.read(1 << 20), b""):
                         digest.update(chunk)
                 files[rel] = [info.st_size, info.st_mtime_ns, digest.hexdigest()]
-            except (OSError, UnicodeError):
-                complete = False
+            except (OSError, UnicodeError) as error:
+                problems.append(error)
     with open(SCAN, "w") as f:
         json.dump(files, f)
-    return {"files": [[rel, item[0], item[2]] for rel, item in files.items()], "complete": complete}
+    return {"files": [[rel, item[0], item[2]] for rel, item in files.items()], "other": other, "complete": not problems}
 
 def remove(paths):
     root = os.path.realpath(ROOT)
     for rel in paths:
         path = os.path.join(root, rel)
-        if os.path.realpath(os.path.dirname(path)).startswith(root):
+        folder = os.path.realpath(os.path.dirname(path))
+        if folder == root or folder.startswith(root + "/"):
             try:
                 os.unlink(path)
             except OSError:

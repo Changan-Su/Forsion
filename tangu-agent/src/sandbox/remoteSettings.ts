@@ -2,51 +2,62 @@
  * Applies the sandbox choice this process receives from its server, and tries a configuration out.
  *
  * What arrives is one of:
- *   - nothing at all: a server without this setting, which means Docker, as before the setting existed;
+ *   - undefined, the answer has no such field: a server from before the setting existed, which means Docker. Only as long
+ *     as this process has never seen the field; a server that stops sending it is a bad reading;
  *   - { backend: 'docker' };
  *   - { backend: 'remote', config };
- *   - anything else, including { backend: 'unknown' }: the server could not read it. The last valid choice stays.
+ *   - anything else, including null and { backend: 'unknown' }: a bad reading. The last valid choice stays, and without
+ *     one no code runs.
  */
 import { selectBackend, selectedBackend, selectedKind, type SandboxKind } from './backend.js';
-import { E2bClient, type E2bSandbox } from './e2bClient.js';
+import type { E2bSandbox } from './e2bClient.js';
 import {
-  configureRemoteSandboxes, closeAllRemoteSandboxes, NETWORK_TARGETS, parseRemoteConfig, RemoteBackend, remoteSandboxStatus, SandboxQuotaError,
-  type RemoteSandboxConfig, type SandboxLedger,
+  agent, configureRemoteSandboxes, goOffline, parseRemoteConfig, prepare, reachable, RemoteBackend, remoteSandboxStatus, SandboxQuotaError, shutdownRemoteSandboxes,
+  type SandboxLedger,
 } from './remoteBackend.js';
-import { AGENT_FILE, agentCommand, parseAgentReply, PREPARE_COMMAND, REMOTE_AGENT, REMOTE_WORKSPACE } from './remoteSandboxAgent.js';
+import { agentCommand, REMOTE_WORKSPACE } from './remoteSandboxAgent.js';
 
 export { SandboxQuotaError, type SandboxLedger };
 
-let known = false;
+/** The server has sent the field at least once. */
+let offered = false;
 let warned = '';
-let swept = false;
+let swept: 'no' | 'running' | 'yes' = 'no';
+let sweepProblem = '';
 
 /** Call before the first reading in a process that gets its choice from a server: until then nothing may run. */
 export function awaitSandboxSettings(opts: { instanceId?: string; ledger?: SandboxLedger | null }): void {
   configureRemoteSandboxes(opts);
-  known = false;
+  offered = false;
   selectBackend('unknown');
+}
+
+/** Once per process, repeated with the next reading until it worked. */
+function sweepOnce(backend: RemoteBackend): void {
+  if (swept !== 'no') return;
+  swept = 'running';
+  backend.sweep().then(() => { swept = 'yes'; }, (error) => {
+    swept = 'no';
+    const problem = String(error?.message || error);
+    if (problem !== sweepProblem) console.warn('[sandbox] could not remove remote sandboxes left by an earlier process, trying again later; the service ends them when their lifetime is over:', problem);
+    sweepProblem = problem;
+  });
 }
 
 /** Returns what is in force afterwards. Never throws: a bad reading must not stop the poll it came with. */
 export function applySandboxSettings(raw: unknown): SandboxKind {
   try {
-    if (raw === undefined || raw === null) {
-      if (!known) selectBackend('docker');
-      else throw new Error('the server stopped sending the setting');
-    } else if ((raw as any).backend === 'docker') {
-      known = true;
+    const before = offered;
+    if (raw !== undefined) offered = true;
+    if (raw === undefined) {
+      if (before) throw new Error('the server stopped sending the setting');
       selectBackend('docker');
-    } else if ((raw as any).backend === 'remote') {
+    } else if ((raw as any)?.backend === 'docker') {
+      selectBackend('docker');
+    } else if ((raw as any)?.backend === 'remote') {
       const next = new RemoteBackend(parseRemoteConfig((raw as any).config));
-      known = true;
-      if (selectedBackend()?.id !== next.id) {
-        selectBackend(next);
-        if (!swept) {
-          swept = true;
-          void next.sweep().catch((error) => console.warn('[sandbox] could not look for remote sandboxes left by an earlier process; they end by themselves:', error?.message || error));
-        }
-      }
+      if (selectedBackend()?.id !== next.id) selectBackend(next);
+      sweepOnce(next);
     } else throw new Error('the server could not read the setting');
     warned = '';
   } catch (error: any) {
@@ -78,48 +89,45 @@ export interface SandboxTestResult {
 }
 
 /** Two cold starts fit in it, and the answer is still back before a proxy in front of the admin page
- *  gives up on the request, commonly after a minute. */
+ *  gives up on the request, commonly after a minute. Removing the sandboxes may take 10 seconds more. */
 const TEST_DEADLINE_MS = 40_000;
+let testing = false;
 
-/** Creates two short-lived sandboxes, one offline and one online, runs a command in each and removes them. */
+/** Creates two short-lived sandboxes, one offline and one online, runs a command in each and removes them. One at a time per process. */
 export async function testRemoteSandbox(raw: unknown, deadlineMs = TEST_DEADLINE_MS): Promise<SandboxTestResult> {
-  const signal = AbortSignal.timeout(deadlineMs);
   const result: SandboxTestResult = { ok: false, steps: [], network: 'unknown' };
+  const refuse = (error: string): SandboxTestResult => { result.steps.push({ step: 'create', ok: false, ms: 0, error }); return result; };
+  if (testing) return refuse('Another connection test is still running on this node');
+  let backend: RemoteBackend;
+  try { backend = new RemoteBackend(parseRemoteConfig(raw)); }
+  catch (error: any) { return refuse(error.message); }
+  testing = true;
+  try { return await runTest(backend, result, deadlineMs); } finally { testing = false; }
+}
+
+async function runTest(backend: RemoteBackend, result: SandboxTestResult, deadlineMs: number): Promise<SandboxTestResult> {
+  const { client, config } = backend;
+  const signal = AbortSignal.timeout(deadlineMs);
   const step = async <T>(name: SandboxTestStep, work: () => Promise<T>): Promise<T | undefined> => {
     const from = Date.now();
     try { const value = await work(); result.steps.push({ step: name, ok: true, ms: Date.now() - from }); return value; }
     catch (error: any) {
-      const why = signal.aborted && name !== 'remove' ? `Not finished within ${Math.round(deadlineMs / 1000)} seconds` : String(error?.message || error).slice(0, 500);
+      const why = signal.aborted && name !== 'remove' ? `Not finished within ${Math.round(deadlineMs / 1000)} s` : String(error?.message || error).slice(0, 500);
       result.steps.push({ step: name, ok: false, ms: Date.now() - from, error: why });
       return undefined;
     }
   };
-  let config: RemoteSandboxConfig;
-  try { config = parseRemoteConfig(raw); }
-  catch (error: any) { result.steps.push({ step: 'create', ok: false, ms: 0, error: error.message }); return result; }
-  const client = new E2bClient(config);
-  const ask = async (sandbox: E2bSandbox, ...args: string[]): Promise<any> => {
-    const r = await sandbox.run(agentCommand(args[0], ...args.slice(1)), { timeoutMs: 30_000, signal });
-    const reply = parseAgentReply(r.stdout);
-    if (!reply) throw new Error(`No answer from Python in the sandbox (exit ${r.exitCode}): ${r.stderr.trim().slice(-200) || 'no output'}`);
-    return reply;
-  };
-  const create = (allowInternet: boolean): Promise<E2bSandbox> =>
-    client.create({ template: config.template, timeoutSec: 90, allowInternet, metadata: { app: 'tangu', purpose: 'test' }, signal });
-  const ready = async (sandbox: E2bSandbox): Promise<void> => {
-    const r = await sandbox.run(PREPARE_COMMAND, { user: 'root', timeoutMs: 30_000, signal });
-    if (r.exitCode !== 0) throw new Error(`Preparing the sandbox failed (exit ${r.exitCode}): ${r.stderr.trim().slice(-200)}`);
-    await sandbox.write(AGENT_FILE, REMOTE_AGENT, { signal });
-  };
+  const create = (online: boolean): Promise<E2bSandbox> => backend.create('test', { ttlSec: 90, online, signal });
 
   const offline = await step('create', () => create(false));
   if (!offline) return result;
   const second = create(true);
   second.catch(() => {}); // Reported by the 'control' step.
+  let reachedOffline: string[] | null = null;
   try {
     await step('command', async () => {
-      await ready(offline);
-      const about = await ask(offline, 'describe', ...EXPECTED_MODULES);
+      await prepare(offline, signal);
+      const about = await agent(offline, agentCommand('describe', ...EXPECTED_MODULES), { timeoutMs: 30_000, signal });
       result.python = String(about.python ?? '');
       result.node = about.node === true;
       result.missing = Array.isArray(about.missing) ? about.missing.map(String) : [];
@@ -132,28 +140,21 @@ export async function testRemoteSandbox(raw: unknown, deadlineMs = TEST_DEADLINE
       await offline.write(`${REMOTE_WORKSPACE}/check 文件.bin`, content, { signal });
       if (!(await offline.read(`${REMOTE_WORKSPACE}/check 文件.bin`, { maxBytes: 1_000, signal })).equals(content)) throw new Error('A file came back different from what was sent');
     });
-    let reachedOffline: string[] | null = null;
     await step('network', async () => {
-      let reached = (await ask(offline, 'probe', ...NETWORK_TARGETS)).reached as string[];
-      if (reached.length) {
-        await client.denyInternet(offline.id, signal).catch(() => {});
-        reached = (await ask(offline, 'probe', ...NETWORK_TARGETS)).reached;
-      }
-      reachedOffline = reached;
-      if (reached.length && !config.allowInternet) throw new Error(`The sandbox was asked to be offline but reached ${reached.join(', ')}`);
+      reachedOffline = await goOffline(client, offline, signal);
+      if (reachedOffline.length && !config.allowInternet) throw new Error(`The sandbox was asked to be offline but reached ${reachedOffline.join(', ')}`);
     });
     // Without this, "reaches nothing" could also mean the addresses never answer from there.
     await step('control', async () => {
       const online = await second;
-      await ready(online);
-      const reached = (await ask(online, 'probe', ...NETWORK_TARGETS)).reached as string[];
-      if (!reached.length) throw new Error('A sandbox with internet access reached none of the test addresses, so installing packages will not work and the offline check proves nothing');
-      if (reachedOffline) result.network = (reachedOffline as string[]).length ? 'online' : 'isolated';
+      await prepare(online, signal);
+      if (!(await reachable(online, signal)).length) throw new Error('A sandbox with internet access reached none of the test addresses, so installing packages will not work and the offline check proves nothing');
+      if (reachedOffline && !reachedOffline.length) result.network = 'isolated';
     });
-    if (reachedOffline && (reachedOffline as string[]).length) result.network = 'online';
+    if ((reachedOffline as string[] | null)?.length) result.network = 'online';
   } finally {
     await step('remove', async () => {
-      const online = await second.catch(() => undefined);
+      const online = await second.catch(() => undefined); // one that arrives later is removed by create()
       const removed = await Promise.allSettled([offline, online].filter((s): s is E2bSandbox => !!s).map((s) => client.kill(s.id, AbortSignal.timeout(10_000))));
       const failed = removed.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
       if (failed) throw failed.reason;
@@ -169,6 +170,6 @@ export const remoteSandbox = {
   apply: applySandboxSettings,
   status: sandboxSettingsStatus,
   test: testRemoteSandbox,
-  shutdown: closeAllRemoteSandboxes,
+  shutdown: shutdownRemoteSandboxes,
   QuotaError: SandboxQuotaError,
 };
