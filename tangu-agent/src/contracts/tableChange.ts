@@ -128,6 +128,15 @@ function rowsOk(raw: Record<string, unknown>): boolean {
 export const TABLE_WRITE_TOOLS: ReadonlySet<string> = new Set(['amadeus_add_rows', 'amadeus_edit_rows', 'amadeus_delete_rows']);
 export const TABLE_QUERY_TOOL = 'amadeus_query_table';
 
+/** Added to a turn that asks for a visual: figures from the user's own table are drawn by the table card. */
+export const TABLE_CHART_NOTE = 'Exception: a chart, calendar or board of rows in one of the user\'s tables is drawn by `amadeus_query_table` with show_as (load the table tools if needed). That card is the visual that was asked for: do not add another one for the same figures.';
+
+/** A query result that the chat already draws as a chart, calendar or board. */
+export const tableChartShown = (results: Array<{ name?: string; isError?: boolean; metadata?: unknown }>): boolean => results.some((r) => {
+  const as = r?.name && !r.isError ? tableResultMeta(r.name, r.metadata).dbCard?.as : undefined;
+  return !!as && as !== 'table';
+});
+
 /** What a client keeps of a table tool's result metadata. Only the table tools are read: any other tool (a plugin, an MCP
  *  server) naming its metadata the same way gets nothing. */
 export function tableResultMeta(tool: string, metadata: unknown): { tableChange?: TableChange; dbCard?: DbCardParams } {
