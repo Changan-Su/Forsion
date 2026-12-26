@@ -107,8 +107,8 @@ export function planTableCards(events: ToolEvent[] | undefined): Map<string, Tab
   }))
 }
 
-/** Tool call id → the query card drawn after it. One card per table per message: the last query wins (the earlier ones were
- *  tries), and a table the message also changed has its change card instead. */
+/** Tool call id → the query card drawn after it. One card per table per message: the last query wins, also when it has
+ *  no card, and a table the message also changed has its change card instead. */
 export function planTableQueries(events: ToolEvent[] | undefined): Map<string, TableQuerySpec> {
   const changed = new Set([...planTableCards(events).values()].map((c) => c.key))
   const byTable = new Map<string, TableQuerySpec>()
@@ -116,7 +116,8 @@ export function planTableQueries(events: ToolEvent[] | undefined): Map<string, T
     const c = ev.dbCard
     if (!c || !ev.done || ev.isError || ev.parked || isInflightTool(ev)) continue
     const key = `${c.vault ?? ''}|${c.db}`
-    if (!changed.has(key)) byTable.set(key, { key, query: ev, db: c.db, ...(c.vault ? { vault: c.vault } : {}) })
+    if (c.none) byTable.delete(key)
+    else if (!changed.has(key)) byTable.set(key, { key, query: ev, db: c.db, ...(c.vault ? { vault: c.vault } : {}) })
   }
   return new Map([...byTable.values()].map((s) => [s.query.id, s]))
 }
