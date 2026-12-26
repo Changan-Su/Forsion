@@ -68,6 +68,7 @@ const result = await build({
   platform: 'node',
   target: 'esnext',
   external: EXTERNAL,
+  nodePaths: [path.join(here, 'node_modules')], // for a --root without its own node_modules, such as an unpacked update
   metafile: true,
   legalComments: 'inline',
   logLevel: 'warning',
@@ -94,11 +95,13 @@ writeFileSync(path.join(outDir, 'LICENSES.txt'), `Third-party packages included 
 
 // A bundle that cannot even load must never be packaged. Installed roots may hold modules built for Electron, but
 // loading touches no native module. The engine reads (and may migrate) its config before it answers --version, so the
-// check gets an empty home.
-const home = mkdtempSync(path.join(os.tmpdir(), 'bundle-engine-'))
-const probe = spawnSync(process.execPath, [outFile, '--version'], {
-  encoding: 'utf8', timeout: 60_000, env: { ...process.env, HOME: home, USERPROFILE: home, TANGU_HOME: path.join(home, 'tangu') },
-})
-rmSync(home, { recursive: true, force: true })
-if (probe.status !== 0 || !probe.stdout.startsWith('tangu-server ')) fail(`The bundle does not load (exit ${probe.status}):\n${(probe.stderr || probe.stdout || String(probe.error)).slice(-2000)}`)
+// check gets an empty home. A root without node_modules only runs behind the launcher, which supplies the packages.
+if (existsSync(path.join(root, 'node_modules'))) {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'bundle-engine-'))
+  const probe = spawnSync(process.execPath, [outFile, '--version'], {
+    encoding: 'utf8', timeout: 60_000, env: { ...process.env, HOME: home, USERPROFILE: home, TANGU_HOME: path.join(home, 'tangu') },
+  })
+  rmSync(home, { recursive: true, force: true })
+  if (probe.status !== 0 || !probe.stdout.startsWith('tangu-server ')) fail(`The bundle does not load (exit ${probe.status}):\n${(probe.stderr || probe.stdout || String(probe.error)).slice(-2000)}`)
+}
 console.log(`${path.relative(process.cwd(), outFile)}: ${(result.metafile.outputs[Object.keys(result.metafile.outputs)[0]].bytes / 1e6).toFixed(1)} MB, ${packages.size} third-party packages`)
