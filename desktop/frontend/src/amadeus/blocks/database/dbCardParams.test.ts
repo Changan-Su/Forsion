@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { DbFile, DbView } from '@amadeus-shared/db/schema'
+import { FILTER_OPS } from '@amadeus-shared/db/viewQuery'
 import { componentKey, parseComponentKey } from '@amadeus-shared/componentRef'
 import { computeChartSlices } from '@amadeus-shared/dashboardData'
 import { setLocaleGlobal } from '../../../i18n'
@@ -26,6 +27,13 @@ describe('参数', () => {
   })
   it('有一项不认得就整份不认,不丢掉那一条条件接着画', () => {
     for (const bad of [null, { ...base, v: 2 }, { ...base, db: '../a.db' }, { ...base, db: '/a.db' }, { ...base, db: 'C:\\a.db' }, { ...base, db: 'a.md' }, { ...base, f: [{ c: 'c3', o: 'eq', v: { x: 1 } }] }, { ...base, f: [{ o: 'eq' }] }, { ...base, f: 'x' }, { ...base, view: 'v1' }, { ...base, extra: 1 }, { ...base, f: [{ c: 'c1', o: 'contains' }] }, { ...base, f: [{ c: 'c1', o: 'contains', v: '' }] }, { ...base, m: 'xor' }, { ...base, as: 'gantt' }, { ...base, was: { n: '1' } }]) expect(readDbCardParams(bad), JSON.stringify(bad)).toBeNull()
+  })
+  it('每一种列的每一个条件都有写法:要值的带值能过、不带值不过,不要值的不带也能过', () => {
+    const unary = ['empty', 'notempty', 'checked', 'unchecked']
+    for (const o of new Set(Object.values(FILTER_OPS).flat())) {
+      expect(!!readDbCardParams({ v: 1, db: 'a.db', f: [{ c: 'c', o, v: o === 'between' ? ['1', '2'] : 1 }] }), o).toBe(true)
+      expect(!!readDbCardParams({ v: 1, db: 'a.db', f: [{ c: 'c', o }] }), o).toBe(unary.includes(o))
+    }
   })
   it('标签参数里的 draft 同样收紧', () => {
     expect(readDraft(draftOf(base))).toMatchObject(draftOf(base))

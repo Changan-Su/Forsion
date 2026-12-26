@@ -30,8 +30,8 @@ async function open(browser, qs) {
   page.errors = []
   page.on('pageerror', (e) => page.errors.push(e.message))
   page.setDefaultTimeout(10000)
-  await page.goto(`${BASE}?${qs}`, { timeout: 60000 })
-  await page.waitForSelector('[data-dbcard]:not([data-dbcard="loading"])', { timeout: 60000 })
+  await page.goto(`${BASE}?${qs}`, { timeout: 30000 })
+  await page.waitForSelector('[data-dbcard]:not([data-dbcard="loading"])', { timeout: 30000 })
   await page.waitForTimeout(250)
   return page
 }
@@ -189,6 +189,38 @@ const CASES = {
     const one = await open(b, 'state=one')
     check('只有一个视图的表', await one.locator('.dbc-tr').count() > 3 && !one.errors.length, one.errors)
     await one.context().close()
+  },
+  async shared(b) {
+    const p = await open(b, 'state=query&shared')
+    await p.setViewportSize({ width: 800, height: 1250 })
+    await p.waitForSelector('[data-shared] .dash-line-axis span')
+    await p.waitForSelector('[data-dash-line] .dash-line-axis span')
+    await p.waitForTimeout(500)
+    await shot(p, 'shared')
+    const g = await p.evaluate(() => {
+      const read = (root) => [...root.querySelectorAll('.dash-line-axis span')].map((n) => { const r = n.getBoundingClientRect(); return { t: n.textContent, l: r.left, r: r.right } })
+      const root = document.querySelector('[data-shared]')
+      return { plain: root.querySelector('.plugin-tool-card').innerText, full: read(root.querySelector('.amx-db')), dash: read(root.querySelector('[data-dash-line]')) }
+    })
+    const fine = (a) => a.length > 2 && a.every((x, i) => /^\d+\/\d+$/.test(x.t) && (!i || x.l > a[i - 1].r))
+    check('完整折线视图和仪表盘折线卡:日期不截断、不重叠、没有「其他」', fine(g.full) && fine(g.dash), g)
+    check('普通小组件的卡头和三个去处照旧', ['示例组件', '放进卡片区', '存到仪表盘', '放到主页'].every((x) => g.plain.includes(x)) && !/\[object|undefined/.test(g.plain), g.plain)
+    const plain = p.locator('[data-shared] .plugin-tool-card').first()
+    await plain.getByText('存到仪表盘').click()
+    await plain.getByText('已在仪表盘').waitFor()
+    check('普通小组件照旧放得上仪表盘', /component: demo\/note/.test(await board(p)), await board(p))
+    await p.context().close()
+  },
+  async railAndHome(b) {
+    for (const [label, on] of [['放进卡片区', '已在卡片区'], ['放到主页', '已在主页']]) {
+      const p = await open(b, 'state=query')
+      await act(p, label).click()
+      await p.locator('.dbc-name input').fill('支出')
+      await p.locator('.dbc-name .btn.primary').click()
+      const done = await act(p, on).waitFor({ timeout: 5000 }).then(() => true, () => false)
+      check(`起名后${label}`, done && (await p.evaluate(() => window.__dbcard.dbs.get('账单.db').views.length)) === 8, await p.locator('body').innerText())
+      await p.context().close()
+    }
   },
   async looks(b) {
     const chip = (p) => p.evaluate(() => getComputedStyle(document.querySelector('.dbc .amx-db-chip')).backgroundColor)

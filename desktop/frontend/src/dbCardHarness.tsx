@@ -1,5 +1,5 @@
 // 多维表卡(core-database-views 的 `table` 组件)的台架:真 PluginToolCard / WidgetHost / DbCard / dbStore,桥是内存里的一个库。
-// 查询工具还没接过来,参数在这里写死。?state= 选状态,?view= 先切到哪个视图,?w= 卡片宽,?ui=mobile 手机,?dark ?skin= ?en ?web。
+// 查询工具还没接过来,参数在这里写死。?state= 选状态,?view= 先切到哪个视图,?w= 卡片宽,?ui=mobile 手机,?dark ?skin= ?en ?web ?shared。
 // window.__dbcard:files(库里的文本)、dbs(表)、writes(每次写表)、opened(打开原表的去向)、showPins(按引用画出固定处的那份)、failWrites(写表失败)。
 import './harnessBridge'
 import { createRoot } from 'react-dom/client'
@@ -101,7 +101,8 @@ void (async () => {
   ])
   useWorkspace.setState({ openView: ((type: string, p: unknown) => { probe.opened.push({ type, params: p }); return null }) as never })
   usePageStore.setState({ vaultRoot: '/harness', status: 'ready', pages: [], files: [...dbs.keys()] })
-  usePluginStore.getState().init([databaseCore])
+  const demo = { id: 'demo', name: '示例', builtin: true, version: '1.0.0', setup: (ctx: { registerWidget(d: unknown): void }) => { ctx.registerWidget({ id: 'note', title: (sep = '') => `示例组件${sep}`, mount: (el: HTMLElement) => { el.textContent = '普通小组件的内容' } }) } }
+  usePluginStore.getState().init([databaseCore, ...(q.has('shared') ? [demo as never] : [])])
   await new Promise((r) => setTimeout(r, 50))
   const owned = faces.findWidget(usePluginStore.getState().widgetFaces, 'core-database-views', 'table')
   if (!owned) throw new Error('table widget not registered')
@@ -111,12 +112,26 @@ void (async () => {
   const phone = UI_MODE === 'mobile'
   const width = Number(q.get('w')) || (phone ? 0 : 712)
 
+  // ?shared:和这张卡共用代码的几处 —— 普通小组件的卡头和去处、完整的折线视图、仪表盘折线卡
+  const shared = q.has('shared') ? await (async () => {
+    const [{ DatabaseEmbed }, { ChartCard }] = await Promise.all([import('./amadeus/blocks/database/DatabaseEmbed'), import('./views/dashDataCards')])
+    const own = faces.findWidget(usePluginStore.getState().widgetFaces, 'demo', 'note')!
+    return { DatabaseEmbed, ChartCard, widget: { pluginId: 'demo', item: own.item, key: componentKey('demo', 'note', { a: 1 })!, params: { a: 1 } } }
+  })() : null
+
   function Page() {
     const [pins, setPins] = useState<string[]>([])
     Object.assign(probe, { showPins: (refs: DbCardParams[]) => setPins(refs.map((r) => componentKey('core-database-views', 'table', r)!)) })
     return (
       <div className="t2-chat" style={{ padding: phone ? '14px 16px' : 24, boxSizing: 'border-box', width: width ? width + 48 : '100%' }} data-dbcard-harness>
         <PluginToolCard event={event} claim={{ pluginId: owned!.pluginId, item: faces.widgetAsRenderer(widget, 'query'), widget }} fallback={<div data-fallback>raw</div>} />
+        {shared && (
+          <div data-shared style={{ marginTop: 20, display: 'grid', gap: 20 }}>
+            <PluginToolCard event={event} claim={{ pluginId: 'demo', item: faces.widgetAsRenderer(shared.widget, 'show'), widget: shared.widget }} fallback={<div data-fallback>raw</div>} />
+            <div className="am-app tangu-lovable" data-mode={dark ? 'dark' : 'light'} style={{ height: 'auto', display: 'block' }}><shared.DatabaseEmbed target="账单.db" pagePath="账单.db" initialView="每天" /></div>
+            <div className="am-app tangu-lovable" data-mode={dark ? 'dark' : 'light'} style={{ height: 200, width: 260 }} data-dash-line><shared.ChartCard filters={[]} opts={{ source: '账单.db', group: '日期', value: '金额', agg: 'sum', chart: 'line', kind: 'line' }} /></div>
+          </div>
+        )}
         <p data-after style={{ margin: '14px 0', color: 'var(--text)', font: 'var(--ui-font-body, 14px)/1.7 var(--font-ui)' }}>十二月餐饮一共 ¥749，11 笔。最大的一笔是平安夜的火锅，¥268。</p>
         {pins.map((id) => <div key={id} data-pin style={{ width: Number(q.get('pw')) || 420, padding: 12, background: 'var(--bg-card)', borderRadius: 12 }}><WidgetHost id={id} surface="dashboard" size="wide" /></div>)}
       </div>
