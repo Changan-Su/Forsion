@@ -10,6 +10,7 @@
  *       mcp 仅 standalone/TUI(deps().mcp 装配了才有内容,云端恒 [])。
  */
 import { Router } from 'express';
+import { L } from '../tui/i18n.js';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
@@ -294,7 +295,11 @@ router.post('/agent/mcp/probe', authMiddleware, async (req: AuthRequest, res) =>
   if (!mcp) return res.status(404).json({ detail: 'MCP is not available in this engine' });
   const cfg = req.body?.config;
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg) || (!cfg.command && !cfg.url)) return res.status(400).json({ detail: 'config needs a command or url' });
-  res.json(await mcp.probe(cfg));
+  try {
+    res.json(await mcp.probe(cfg));
+  } catch {
+    if (!res.headersSent) res.status(500).json({ detail: L('MCP 连接测试失败', 'MCP probe failed') });
+  }
 });
 
 export default router;

@@ -11,6 +11,7 @@ import { normalizeSecretEnv, setRunSecretEnv } from '../sandbox/runSecretEnv.js'
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { Router } from 'express';
+import { L } from '../tui/i18n.js';
 import { isDeepStrictEqual } from 'node:util';
 import { currentCloudAccount, accountChanged } from '../services/cloudAccount.js';
 import { createHash } from 'node:crypto';
@@ -450,7 +451,13 @@ router.get('/agent/runs/:id/events', authMiddleware, async (req: AuthRequest, re
   const runId = req.params.id;
   const fromSeq = parseInt((req.query.fromSeq as string) || '0', 10) || 0;
 
-  const run = await getRunForUser(runId, userId);
+  let run: AgentRun | null;
+  try {
+    run = await getRunForUser(runId, userId);
+  } catch (err: any) {
+    if (res.headersSent) return;
+    return res.status(500).json({ detail: err?.message || L('无法读取运行记录', 'Failed to get run') });
+  }
   if (!run) return res.status(404).json({ detail: 'Run not found' });
 
   res.setHeader('Content-Type', 'text/event-stream');

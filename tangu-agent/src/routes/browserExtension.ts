@@ -2,6 +2,7 @@
  * Tangu for Chrome 扩展:给桌面设置页的状态 + 连接码。连接码等于配对凭据,只走带鉴权的引擎接口。
  */
 import { Router } from 'express';
+import { L } from '../tui/i18n.js';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { connectCode, extensionStatus, extensionToken, reloadExtensionClients } from '../services/browserExtension.js';
 import { listSiteGrants, revokeSite, siteOf } from '../services/browserSiteGrants.js';
@@ -31,9 +32,13 @@ router.post('/agent/browser-extension/reload-clients', authMiddleware, (_req: Au
  */
 router.get('/agent/browser-extension/sites', authMiddleware, async (req: AuthRequest, res) => {
   if (parseRemoteOrigin(req.headers)) return res.status(403).json({ detail: 'Site permissions can only be managed on this computer.' });
-  const r = await listSiteGrants();
-  if (!r.ok) return res.status(500).json({ detail: r.error, unreadable: true });
-  res.json({ sites: r.sites });
+  try {
+    const r = await listSiteGrants();
+    if (!r.ok) return res.status(500).json({ detail: r.error, unreadable: true });
+    res.json({ sites: r.sites });
+  } catch (e: any) {
+    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法读取网站权限', 'Failed to read site permissions'), unreadable: true });
+  }
 });
 
 router.delete('/agent/browser-extension/sites', authMiddleware, async (req: AuthRequest, res) => {

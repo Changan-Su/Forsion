@@ -9,6 +9,7 @@
  *   POST   /agent/teams/:slug/session/open  → { session, created }  该团队的活动会话,没有就建(§6.1 形状,与 solo/open 同形)
  */
 import { Router } from 'express';
+import { L } from '../tui/i18n.js';
 import { v4 as uuidv4 } from 'uuid';
 import { mkdirSync } from 'node:fs';
 import { authMiddleware, AuthRequest } from '../core/http.js';
@@ -47,9 +48,13 @@ router.put('/agent/teams-meta', authMiddleware, async (req: AuthRequest, res) =>
 
 router.get('/agent/teams/:slug', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  const team = await getTeam(req.params.slug);
-  if (!team) return res.status(404).json({ detail: 'team not found' });
-  res.json({ team });
+  try {
+    const team = await getTeam(req.params.slug);
+    if (!team) return res.status(404).json({ detail: 'team not found' });
+    res.json({ team });
+  } catch (e: any) {
+    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法读取团队信息', 'Failed to get team') });
+  }
 });
 
 /** 成员必须都能由本地 registry 解析(云端定义 / 已删 agent 存进去 = 首条消息就 group_needs_2_agents)。返回第一个解析不到的 slug。 */
@@ -152,9 +157,9 @@ router.delete('/agent/teams/:slug/avatar', authMiddleware, async (req: AuthReque
 
 router.delete('/agent/teams/:slug', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  const team = await getTeam(req.params.slug);
-  if (!team) return res.status(404).json({ detail: 'team not found' });
   try {
+    const team = await getTeam(req.params.slug);
+    if (!team) return res.status(404).json({ detail: 'team not found' });
     const userId = req.user!.userId;
     const appId = deps().profile.appId;
     // 有活动 run 的团队不能删(fs.rm 掉正在用的 cwd = run 在已删目录上失败或写出残留);409 让前端提示先停掉。
@@ -165,7 +170,7 @@ router.delete('/agent/teams/:slug', authMiddleware, async (req: AuthRequest, res
     await query(`UPDATE chat_sessions SET archived = ? WHERE user_id = ? AND app_id = ? AND kind = 'user' AND ${teamSlugPredicate('chat_sessions')}`, [true, userId, appId, team.slug]);
     res.json({ ok: true });
   } catch (e: any) {
-    res.status(500).json({ detail: e?.message || 'delete team failed' });
+    if (!res.headersSent) res.status(500).json({ detail: e?.message || 'delete team failed' });
   }
 });
 

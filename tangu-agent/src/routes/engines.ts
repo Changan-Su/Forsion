@@ -4,6 +4,7 @@
  * 仅 standalone/desktop(host-only)装配了 deps().engines → 返回清单;microserver/worker(云端)未装配 → []。
  */
 import { Router } from 'express';
+import { L } from '../tui/i18n.js';
 import { authMiddleware } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { listEngineAssets, importEngineSkill, importEngineMcp } from '../engines/assets.js';
@@ -65,9 +66,13 @@ router.post('/agent/engines/:id/hold', authMiddleware, async (req: any, res) => 
   if (req.headers['x-forsion-remote']) return res.status(403).json({ detail: 'Local only' });
   const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : '';
   if (!sessionId) return res.status(400).json({ detail: 'sessionId required' });
-  const r = await holdEngineConversation(req.params.id, sessionId, req.user.userId);
-  if (r.ok) return res.json({ engineSessionId: r.engineSessionId, state: r.state });
-  res.status(r.status).json({ detail: r.detail, ...(r.code ? { code: r.code } : {}) });
+  try {
+    const r = await holdEngineConversation(req.params.id, sessionId, req.user.userId);
+    if (r.ok) return res.json({ engineSessionId: r.engineSessionId, state: r.state });
+    res.status(r.status).json({ detail: r.detail, ...(r.code ? { code: r.code } : {}) });
+  } catch (e: any) {
+    if (!res.headersSent) res.status(500).json({ detail: e?.message || L('无法接入引擎会话', 'Failed to hold conversation') });
+  }
 });
 
 export default router;

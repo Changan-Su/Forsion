@@ -7,6 +7,7 @@
  *   POST /agent/log { text }          → { date, time }
  */
 import { Router } from 'express';
+import { L } from '../tui/i18n.js';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { syncNow, getSyncStatus } from '../services/memorySyncService.js';
@@ -87,7 +88,14 @@ router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,re
   }
   try{await markHumanLibrary();setContentSyncOwnership(identity.scope,{human:true},{abort:false});}
   catch(e){return void res.status(500).json({detail:'Content sync ownership failed'});}
-  const {drained,uncertain}=await drainHumanSync(identity.scope,waitMs);
+  let drain;
+  try {
+    drain = await drainHumanSync(identity.scope, waitMs);
+  } catch {
+    if (!res.headersSent) res.status(500).json({ detail: L('内容同步交接失败', 'Content sync handover failed') });
+    return;
+  }
+  const { drained, uncertain } = drain;
   let owns;
   try{owns=contentSyncOwnership(identity.scope);}catch(e){return void res.status(500).json({detail:'Content sync ownership unreadable'});}
   res.json({ok:true,...owns,drained,uncertain});
@@ -213,8 +221,12 @@ router.get('/agent/sync/status', authMiddleware, (req: AuthRequest, res) => {
 // sealed = Agents 同步先封着(AGENT_SYNC_SEALED):enabled 照实返回存着的值(human/ 的同意靠它),界面据 sealed 锁住开关。
 router.get('/agent/sync/default', authMiddleware, async (req: AuthRequest, res) => {
   if (!deps().profile.capabilities.hostExec) return void res.json({ enabled: null, agents: 0, available: false, sealed: AGENT_SYNC_SEALED });
-  const scope = agentSyncScope(deps().brain.agentFiles, req.user!.userId);
-  res.json({ enabled: agentSyncDefault(scope), agents: (await listAgents().catch(() => [])).length, available: !!scope, sealed: AGENT_SYNC_SEALED });
+  try {
+    const scope = agentSyncScope(deps().brain.agentFiles, req.user!.userId);
+    res.json({ enabled: agentSyncDefault(scope), agents: (await listAgents().catch(() => [])).length, available: !!scope, sealed: AGENT_SYNC_SEALED });
+  } catch {
+    if (!res.headersSent) res.status(500).json({ detail: L('无法读取内容同步设置', 'Content sync settings unreadable') });
+  }
 });
 router.put('/agent/sync/default', authMiddleware, (req: AuthRequest, res) => {
   if (!deps().profile.capabilities.hostExec) return void res.status(404).json({ detail: 'Agent sync is only available on desktop.' });

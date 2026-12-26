@@ -16,6 +16,7 @@ import { acknowledgeSessionRead } from '../services/sessionRead.js';
  *   POST   /agent/sessions/:id/suggest { run_id? }  输入建议(JSON { suggestion };空串 = 没有)
  */
 import { Router, type Response } from 'express';
+import { L } from '../tui/i18n.js';
 import { createHash } from 'node:crypto';
 import { usageSessionKeyOf } from '../core/usageSession.js';
 import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
@@ -1149,19 +1150,23 @@ router.delete('/agent/sessions/:id/asides/:asideId', authMiddleware, async (req:
 // JSON { suggestion, usage? };suggestion 为空串 = 没有(没开过快照 / 过期 / 模型说猜不准 / 出错,一律这个形状,不报错)。
 // 不落库、不进 run 队列。每个 run 的快照取走即删,所以一轮最多真调一次模型,不用另设并发闸。
 router.post('/agent/sessions/:id/suggest', authMiddleware, async (req: AuthRequest, res) => {
-  const userId = req.user!.userId;
-  const s = await getOwnSession(req.params.id, userId).catch(() => null);
-  if (!s) return res.status(404).json({ detail: 'Session not found' });
-  // 插件模式的会话不出建议:建议是另一次读历史 + 请求模型,不在模式的工具面和契约里
-  if (rawConfigIsPluginMode(s.agent_config)) return res.json({ suggestion: '' });
-  const ac = new AbortController();
-  res.on('close', () => { if (!res.writableEnded) ac.abort(); });
-  const out = await suggestNextPrompt({
-    sessionId: s.id, userId, appId: s.app_id,
-    runId: typeof req.body?.run_id === 'string' ? req.body.run_id : undefined,
-    client: normalizeClientTag(req.body?.client), signal: ac.signal,
-  });
-  if (!res.writableEnded) res.json(out);
+  try {
+    const userId = req.user!.userId;
+    const s = await getOwnSession(req.params.id, userId).catch(() => null);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    // 插件模式的会话不出建议:建议是另一次读历史 + 请求模型,不在模式的工具面和契约里
+    if (rawConfigIsPluginMode(s.agent_config)) return res.json({ suggestion: '' });
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+    const out = await suggestNextPrompt({
+      sessionId: s.id, userId, appId: s.app_id,
+      runId: typeof req.body?.run_id === 'string' ? req.body.run_id : undefined,
+      client: normalizeClientTag(req.body?.client), signal: ac.signal,
+    });
+    if (!res.writableEnded) res.json(out);
+  } catch (e: any) {
+    if (!res.headersSent && !res.writableEnded) res.status(500).json({ detail: e?.message || L('无法生成输入建议', 'Prompt suggestion failed') });
+  }
 });
 
 /**
