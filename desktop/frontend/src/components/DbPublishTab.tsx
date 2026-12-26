@@ -8,6 +8,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Bell, Check, Clock3, Copy, Hash, MessageSquare, QrCode, UserCheck, Users } from 'lucide-react'
 import { useDbStore } from '@amadeus/store/dbStore'
 import { fileReferenceKey } from '@amadeus/store/fileIdentity'
+import { shareStopOf } from '../services/desktopShare'
+import type { ShareApi } from '../stores/shareTarget'
 import { SettingsSwitch } from './SettingsPrimitives'
 import { dbIcon } from '@amadeus/blocks/database/databaseIcons'
 import { viewsOf, type DbView } from '@amadeus-shared/db/schema'
@@ -62,6 +64,7 @@ registerMessages({
 })
 
 export interface DbPublishTabProps {
+  collab: ShareApi
   /** 云端路径(建链接用)。 */
   path: string
   /** 本库里的路径(读视图用)。 */
@@ -85,9 +88,9 @@ const problemOf = (e: unknown): string => {
 /** 没有这个接口的服务端回 404,不带码。 */
 const outdated = (e: unknown): boolean => ['OUTDATED', '404'].includes(problemOf(e))
 
-export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublishTabProps): React.ReactElement {
+export function DbPublishTab({ collab, path, localPath, viewId, fail, toast }: DbPublishTabProps): React.ReactElement {
   const { t } = useI18n()
-  const collab = window.amadeusCollab!
+  const linkOf = (token: string): string => window.amadeusCollab?.publishUrl(token) ?? ''
   const entry = useDbStore((s) => s.entries[fileReferenceKey(localPath, localPath)])
   const db = entry?.data ?? null
   const [state, setState] = useState<State>({ kind: 'loading' })
@@ -103,7 +106,7 @@ export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublish
       (e) => { if (mine === seq.current) setState({ kind: outdated(e) ? 'outdated' : 'failed' }) },
     )
   }
-  useEffect(() => { setState({ kind: 'loading' }); void load(); return () => { seq.current++ } }, [path]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setState({ kind: 'loading' }); void load(); return () => { seq.current++ } }, [collab, path]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (state.kind === 'outdated') return <div className="amxc-hint">{t('dbpub.outdated')}</div>
   if (state.kind === 'failed') return <div className="amxc-hint">{t('dbpub.loadFailed')} <button className="amxc-link" onClick={() => { setState({ kind: 'loading' }); void load() }}>{t('dbpub.retry')}</button></div>
@@ -153,7 +156,8 @@ export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublish
       toast(t(`dbpub.${kind === 'form' ? 'form.' : ''}${on ? 'on' : 'off'}`))
     }, (e) => {
       const code = problemOf(e)
-      if (code === 'VIEW_BLOCKED') toast(t('dbpub.blockedInCloud'), true)
+      if (shareStopOf(e)) fail(e)
+      else if (code === 'VIEW_BLOCKED') toast(t('dbpub.blockedInCloud'), true)
       else if (['VIEW_NOT_FOUND', 'DB_UNREADABLE', 'STALE'].includes(code)) toast(t('dbpub.lagging'), true)
       else fail(Object.assign(new Error(String((e as Error)?.message ?? e).replace(/^.*?\[[A-Z_]+\] /, '')), { code }))
       return load()
@@ -172,12 +176,12 @@ export function DbPublishTab({ path, localPath, viewId, fail, toast }: DbPublish
         return (
           <ViewRow key={view.id} view={view} current={view.id === viewId} live={live} busy={busy === view.id}
             tag={block ? t(`dbpub.block.${block}`) : t(kind === 'form' ? 'dbpub.canFill' : 'dbpub.canView')}
-            disabled={!!busy || (!!block && !live)} onToggle={() => toggle(view, live)} onForm={setForm} url={live ? collab.publishUrl(live.token) : ''} toast={toast} />
+            disabled={!!busy || (!!block && !live)} onToggle={() => toggle(view, live)} onForm={setForm} url={live ? linkOf(live.token) : ''} toast={toast} />
         )
       })}
       {state.publishes.filter((p) => p.state !== 'paused' && !viewsOf(db).some((v) => v.id === p.viewId)).map((p) => (
         <ViewRow key={p.token} view={{ id: p.viewId, name: t('dbpub.orphan'), type: 'table' }} current={false} live={p} busy={busy === p.viewId} disabled={!!busy}
-          tag="" onToggle={() => toggle({ id: p.viewId }, p)} url={collab.publishUrl(p.token)} toast={toast} />
+          tag="" onToggle={() => toggle({ id: p.viewId }, p)} url={linkOf(p.token)} toast={toast} />
       ))}
       <div className="amxc-hint">{t('dbpub.count', { used: state.used, total: Number.isFinite(state.quota.publish) && state.quota.publish !== null ? state.quota.publish : t('share.unlimited') })}</div>
     </div>

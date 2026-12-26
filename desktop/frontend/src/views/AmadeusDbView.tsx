@@ -10,7 +10,7 @@ import { useDbStore } from '@amadeus/store/dbStore'
 import { DatabaseEmbed } from '@amadeus/blocks/database/DatabaseEmbed'
 import { draftViewOf, readDraft } from '@amadeus/blocks/database/dbCardParams'
 import { InDashboardCard } from '@amadeus/plugins/databaseCore'
-import { usePageStore } from '@amadeus/store/pageStore'
+import { useCanShare } from '../stores/shareTarget'
 import { ShareCard } from '../components/ShareCard'
 import '@amadeus/blocks' // 属性类型/块注册 side-effect,独立挂载时不能指望编辑器先加载
 
@@ -47,9 +47,9 @@ export function AmadeusDbView({ leaf }: ViewProps) {
     if (dbPath) void useDbStore.getState().load(dbPath, dbPath)
   }, [dbPath, gen])
   // 和笔记同一个入口、同一张卡;仪表盘卡片里不放(分不清分享的是仪表盘还是表)
-  const onlineVault = usePageStore((s) => s.onlineVault)
+  const sharable = useCanShare()
   const inCard = useContext(InDashboardCard)
-  const canShare = !onlineVault && !inCard && !!window.amadeusCollab && /\.db$/i.test(dbPath)
+  const canShare = sharable && !inCard && /\.db$/i.test(dbPath)
   const [share, setShare] = useState<{ x: number; y: number; viewId: string; tab?: 'publish' } | null>(null)
   // navigateLeaf 会把标题重置为 displayName,挂载/参数/名称变化后设回 db 名(WsFileView 同款)。
   useEffect(() => {

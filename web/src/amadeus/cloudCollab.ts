@@ -6,6 +6,7 @@
  * listVaults 语义不变(真 vault id,ownVaults / 跨库汇总要它)。
  * 原位置库以 `X/` 为根打开时,发给服务端的页面路径(共享 / 发布 / 在场 / 文件地址)经 activeCloudWirePath 补上前缀。
  */
+import { createShareActions, shareApiError } from './shareActions'
 import { subscribePresence, type PresenceUser } from './cloudPresence'
 import { activeCloudFileLocation, activeCloudNoteLocation, activeCloudViewPath, ensureActiveLibrary, ensureActiveVault } from './cloudBridge'
 import { CLOUD_CONTENT_CAPS, cloudLibraryKeys, rememberCloudLibrary, type LibraryDto } from './cloudScope'
@@ -13,7 +14,7 @@ import { cloudAccountIdentity } from '@/services/cloudAccountCache'
 import { libraryDeviceNames } from '@amadeus-shared/libraryDevices'
 import { fileAddress } from '../openTarget'
 import type { FormClaim } from '@amadeus-shared/db/formView'
-import type { AmadeusFormSettings, AmadeusPageShare, CloudTable, CloudTableRef, AmadeusViewPublish, CloudLibraryRow } from '@/types'
+import type { CloudTable, CloudTableRef, AmadeusViewPublish, CloudLibraryRow } from '@/types'
 
 export interface CollabCfg {
   apiBase: string
@@ -26,14 +27,7 @@ export interface CollabCfg {
 }
 
 const j = async <T>(res: Response): Promise<T> => {
-  if (!res.ok) {
-    let body: any = null
-    try { body = await res.json() } catch { /* non-json */ }
-    const err = new Error(body?.detail || `http ${res.status}`) as Error & { status?: number; code?: string }
-    err.status = res.status
-    err.code = body?.code
-    throw err
-  }
+  if (!res.ok) throw shareApiError(res.status, await res.json().catch(() => null))
   return res.json() as Promise<T>
 }
 
@@ -161,34 +155,8 @@ export function installCloudCollab(cfg: CollabCfg): void {
     fileUrl: (vaultId: string, path: string) => fileAddress(`${linkBase()}/`, vaultId, path),
     fileViewPath: (vaultId, path) => activeCloudViewPath(path, vaultId),
     noteLocation: activeCloudNoteLocation,
-    // ── 同步共享(owner)──
-    pageShare: async (path: string) => {
-      const target = await activeCloudFileLocation(path)
-      const result = await call<{ share: AmadeusPageShare | null; quota: { collab: number; publish: number } }>('GET', `/vaults/${encodeURIComponent(target.vaultId)}/page-shares?path=${encodeURIComponent(target.path)}`)
-      return { ...result, share: result.share && { ...result.share, vaultId: target.vaultId } }
-    },
-    createPageShare: async (path: string, opts: { role?: 'editor' | 'viewer'; expiresDays?: number | null; password?: string | null; attachments?: boolean }) => {
-      const target = await activeCloudFileLocation(path)
-      const share = await call<AmadeusPageShare>('POST', `/vaults/${encodeURIComponent(target.vaultId)}/page-shares`, { path: target.path, ...opts })
-      return { ...share, vaultId: target.vaultId }
-    },
-    updatePageShare: async (id: string, patch: { role?: 'editor' | 'viewer'; password?: string | null; expiresDays?: number | null; rotate?: boolean }, vaultId?: string) =>
-      call<any>('PATCH', `/vaults/${encodeURIComponent(vaultId ?? await vid())}/page-shares/${encodeURIComponent(id)}`, patch),
-    revokePageShare: async (id: string) => { await call('DELETE', `/vaults/${encodeURIComponent(await vid())}/page-shares/${encodeURIComponent(id)}`) },
-    setParticipantRole: async (id: string, userId: string, role: 'editor' | 'viewer', vaultId?: string) => {
-      await call('PATCH', `/vaults/${encodeURIComponent(vaultId ?? await vid())}/page-shares/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, { role })
-    },
-    removeParticipant: async (id: string, userId: string, vaultId?: string) => {
-      await call('DELETE', `/vaults/${encodeURIComponent(vaultId ?? await vid())}/page-shares/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`)
-    },
-    relatedItems: async (id: string, vaultId?: string) => {
-      const vault = vaultId ?? await vid()
-      const r = await call<{ items: Array<{ path: string; title: string; kind: 'page' | 'file'; included: boolean }>; subpages: number }>('GET', `/vaults/${encodeURIComponent(vault)}/page-shares/${encodeURIComponent(id)}/related`)
-      return { ...r, items: (r.items || []).map((it) => ({ ...it, vaultId: vault, displayPath: vp(it.path, vault) })) }
-    },
-    setShareItem: async (id: string, path: string, included: boolean, vaultId?: string) => {
-      await call('POST', `/vaults/${encodeURIComponent(vaultId ?? await vid())}/page-shares/${encodeURIComponent(id)}/items`, { path, included })
-    },
+    // 共享、发布、按视图发布(shareActions.ts)
+    ...createShareActions({ call, locate: activeCloudFileLocation, vault: vid, viewPath: vp, publishUrl: (token) => `${linkBase()}/share/${token}` }),
     // ── 参与者 ──
     sharedWithMe: () => call<{ items: Array<{ shareId: string; vaultId: string; path: string; title: string; role: string; ownerName: string | null; expiresAt: string | null; items: string[] }> }>('GET', '/shared-with-me').then((r) => r.items),
     // 退出的是别人的库,不能取当前活动库。
@@ -197,38 +165,8 @@ export function installCloudCollab(cfg: CollabCfg): void {
       if (me) await call('DELETE', `/vaults/${encodeURIComponent(vaultId ?? await vid())}/page-shares/${encodeURIComponent(id)}/members/${encodeURIComponent(me)}`)
     },
     inviteUrl: (token: string) => `${linkBase()}/invite/${token}`,
-    // ── 发布(公开链接)──
-    publishes: async (path?: string) => {
-      const target = path ? await activeCloudFileLocation(path) : undefined
-      const vaultId = target?.vaultId ?? await vid()
-      const r = await call<{ shares: Array<{ token: string; mode: string; path: string; createdAt: string }>; quota: { collab: number; publish: number } }>('GET', `/vaults/${encodeURIComponent(vaultId)}/shares`)
-      return { ...r, shares: r.shares.map((share) => ({ ...share, vaultId })), target }
-    },
-    createPublish: async (mode: 'page' | 'subtree', path: string) => {
-      const target = await activeCloudFileLocation(path)
-      const r = await call<{ token: string; mode: string; path: string }>('POST', `/vaults/${encodeURIComponent(target.vaultId)}/shares`, { mode, path: target.path })
-      return { ...r, url: `${linkBase()}/share/${r.token}` }
-    },
-    revokePublish: async (token: string) => { await call('DELETE', `/vaults/${encodeURIComponent(await vid())}/shares/${encodeURIComponent(token)}`) },
     publishUrl: (token: string) => `${linkBase()}/share/${token}`,
-    // ── 多维表按视图发布 ──
-    viewPublishes: async (path: string) => {
-      const target = await activeCloudFileLocation(path)
-      const r = await call<{ publishes: AmadeusViewPublish[]; quota: { collab: number; publish: number }; used: number }>('GET', `/vaults/${encodeURIComponent(target.vaultId)}/view-publishes?path=${encodeURIComponent(target.path)}`)
-      return { ...r, publishes: r.publishes.map((p) => ({ ...p, vaultId: target.vaultId })) }
-    },
-    publishView: async (path: string, viewId: string, guard?: string) => {
-      const target = await activeCloudFileLocation(path)
-      return { ...await call<AmadeusViewPublish>('POST', `/vaults/${encodeURIComponent(target.vaultId)}/view-publishes`, { path: target.path, viewId, guard }), vaultId: target.vaultId }
-    },
-    revokeViewPublish: async (token: string, vaultId?: string) => {
-      await call('DELETE', `/vaults/${encodeURIComponent(vaultId ?? await vid())}/view-publishes/${encodeURIComponent(token)}`)
-    },
     publishesOfView: async (viewId: string) => (await call<{ publishes: AmadeusViewPublish[] }>('GET', `/view-publishes?viewId=${encodeURIComponent(viewId)}`)).publishes,
-    updateViewPublish: async (token: string, patch: Partial<AmadeusFormSettings>, vaultId?: string) => {
-      const vault = vaultId ?? await vid()
-      return { ...await call<AmadeusViewPublish>('PATCH', `/vaults/${encodeURIComponent(vault)}/view-publishes/${encodeURIComponent(token)}`, patch), vaultId: vault }
-    },
     pendingResponses: () => call<{ pending: Array<CloudTableRef & { count: number }>; live: boolean }>('GET', '/form-responses/pending'),
     claimResponses: (target: CloudTableRef, device: string) => call<FormClaim>('POST', '/form-responses/claim', { ...target, device }),
     readCloudTable: ({ vaultId, path }: CloudTableRef) => call<CloudTable>('GET', `/vaults/${encodeURIComponent(vaultId)}/file?path=${encodeURIComponent(path)}`),
@@ -236,14 +174,6 @@ export function installCloudCollab(cfg: CollabCfg): void {
       call('PUT', `/vaults/${encodeURIComponent(vaultId)}/file`, { path, content, baseSeq: base.seq, expectedHash: base.hash, expectedFileId: base.id })
         .then(() => true, (e: { status?: number }) => { if (e.status === 409) return false; throw e }),
     ackResponses: (ids: string[]) => call<{ merged: number }>('POST', '/form-responses/ack', { ids }),
-    // Public View 跨库撤销:必须显式带 vaultId —— 上面两个默认变体只作用于当前 vault,
-    // 拿别的库的 token 去撤会零行更新还假成功(desktop ipc.ts 同款注释)。
-    revokePublishIn: async (vaultId: string, token: string) => {
-      await call('DELETE', `/vaults/${encodeURIComponent(vaultId)}/shares/${encodeURIComponent(token)}`)
-    },
-    revokePageShareIn: async (vaultId: string, id: string) => {
-      await call('DELETE', `/vaults/${encodeURIComponent(vaultId)}/page-shares/${encodeURIComponent(id)}`)
-    },
     // Public View:跨全部 vault 汇总「我发布的公开链接 + 我创建的页面协作共享」。
     // publishes/pageShare 都只覆盖当前 vault,这里遍历 listVaults 聚合(desktop ipc.ts listAllShares 同款)。
     listAllShares: async () => {
