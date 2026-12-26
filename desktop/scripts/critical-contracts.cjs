@@ -152,6 +152,7 @@ const suites = {
     'electron/amadeus/ipc.unitEvents.test.ts',
     'frontend/src/amadeus/store/fileIdentity.test.ts', 'frontend/src/amadeus/store/drawingCas.test.ts',
     'frontend/src/amadeus/blocks/database/combinedRows.test.ts',
+    'frontend/src/amadeus/blocks/database/dbRowLink.test.ts',
     'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts',
     'frontend/src/amadeus/store/pageStore.vaultswitch.test.ts',
     'frontend/src/amadeus/store/pageStore.filespending.test.ts',

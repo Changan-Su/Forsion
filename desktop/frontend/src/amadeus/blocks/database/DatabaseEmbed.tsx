@@ -1354,18 +1354,49 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         const raw = r.cells[col.id]
         return typeof raw === 'number' ? raw : Array.isArray(raw) ? raw.join(', ') : String(raw ?? '')
       }
-      // 关联表列:按目标行**标题**排(不是按 id 串);多选拼接。目标库没到 → 退回 id 串。
-      if (col.type === 'rowlink' || isLinksProjection(col)) {
-        const tgt = targetOf(col)
-        return rowLinkIds(r.cells[col.id]).map((id) => { const hit = tgt?.db.rows.find((x) => x.id === id); return hit ? linkLabel(tgt!.db, hit, col.titleCol) : id }).join(', ')
-      }
       const base = resolveBaseType(col.type)
       const v = coerceForDisplay(r.cells[col.id], base)
       if (base === 'number') return typeof v === 'number' ? v : Number.NEGATIVE_INFINITY
       if (base === 'checkbox') return v === true ? 1 : 0
       return Array.isArray(v) ? v.join(', ') : String(v ?? '')
     }
-    if (!foldRule) return applySorts(filtered, sorts, keyOf)
+    const linkCols = new Map<string, DbColumn>()
+    for (const { colId } of sorts) {
+      const col = db.columns.find((c) => c.id === colId)
+      if (!col || (col.type !== 'rowlink' && !isLinksProjection(col))) continue
+      if (!getPropertyType(col.type)?.sortValue) linkCols.set(colId, col)
+    }
+    // 折叠单元和成员共用行索引。列配置变化时目标行数组可能不变，标题只在本次排序内有效。
+    const indexes = new Map<DbRow[], Map<string, DbRow>>()
+    const sortLabel = (target: DbFile | undefined, id: string, titleCol?: string): string => {
+      if (!target) return id
+      let byId = indexes.get(target.rows)
+      if (!byId) {
+        byId = new Map()
+        for (const row of target.rows) {
+          const key = row.id
+          if (!byId.has(key)) byId.set(key, row) // 重复 ID 取首行，与 find 一致。
+        }
+        indexes.set(target.rows, byId)
+      }
+      const hit = byId.get(id)
+      return hit ? linkLabel(target, hit, titleCol) : id
+    }
+    const sortRows = (batch: DbRow[]): DbRow[] => {
+      if (!linkCols.size || batch.length < 2) return applySorts(batch, sorts, keyOf)
+      const linkKeys = new Map<string, Map<DbRow, string>>()
+      for (const col of linkCols.values()) {
+        const target = targetOf(col)?.db
+        const keys = new Map<DbRow, string>()
+        for (const row of batch) {
+          const ids = rowLinkIds(row.cells[col.id])
+          keys.set(row, ids.map((id) => sortLabel(target, id, col.titleCol)).join(', '))
+        }
+        linkKeys.set(col.id, keys)
+      }
+      return applySorts(batch, sorts, (row, id) => linkKeys.get(id)?.get(row) ?? keyOf(row, id))
+    }
+    if (!foldRule) return sortRows(filtered)
     // 行折叠:排序作用在**折叠单元**上(汇总行的值:数字 = 求和、日期 = 最晚),成员在单元内部按同一排序 ——
     // 逐行排再折会把「这半小时一共花了多少」排成「这半小时里最贵的那一条」。产出仍是平铺的成员行(单元相邻),
     // 分组 / 统计 / 导出照旧吃 rows,渲染处再按同一规则折一遍。
@@ -1376,7 +1407,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       unitOf.set(head.id, u)
       return head
     })
-    return applySorts(heads, sorts, keyOf).flatMap((h) => applySorts(unitOf.get(h.id)!.rows, sorts, keyOf))
+    return sortRows(heads).flatMap((h) => sortRows(unitOf.get(h.id)!.rows))
     // eslint-disable-next-line react-hooks/exhaustive-deps -- kindOf/rowTitle/groupKind 只依赖 db.columns,targetOf 只依赖 refPaths/refDbs(都已在列)
   }, [compRows, db.columns, sorts, view.filters, view.filterMode, q, refDbs, refPaths, foldRule, pageFilters, combined, opts, mine, point])
 
