@@ -27,6 +27,7 @@ import type { createAiStudioProfile, createTanguProfile } from '../profiles/inde
 import type { currentRunUserId } from '../seams/runContext.js';
 import type { activeRunCount } from '../services/agentLoop.js';
 import type { createThinWorker } from '../adapters/httpWorkerHost.js';
+import type { remoteSandbox } from '../sandbox/remoteSettings.js';
 import type { createProfileStore } from '../profiles/profileStore.js';
 import type { PluginSkillProvider } from '../skills/pluginSkills.js';
 import type { PluginModelProvider } from '../llm/pluginModels.js';
@@ -106,6 +107,8 @@ export interface TanguSdk {
   createThinWorker: typeof createThinWorker;
   /** 配置驱动 profile store(可注入取数源;thin worker 传 HTTP 版接收 admin 覆盖下达)。 */
   createProfileStore: typeof createProfileStore;
+  /** 由宿主下发「代码在哪跑」的进程用:收设置、报状态、试连第三方沙箱、退出时清掉自己开的。 */
+  remoteSandbox: typeof remoteSandbox;
   /** 插件设置/数据存储(读写自身设置 + image-list blob;按 id + scope)。folder 插件经此读写,不直接 import 核心。 */
   pluginStore: typeof PluginStore;
   /** 把媒体(图片/文件)发到当前微信会话连接的用户(send_sticker 等用;非微信会话返回 ok:false)。 */
