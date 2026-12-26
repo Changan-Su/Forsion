@@ -46,6 +46,8 @@ export interface RunDeps {
   call: HandoffCall
   /** 这个窗口打开的智库根;没打开 → null。 */
   root(): string | null
+  /** 一条对话的标题:交出方没起名时用它。 */
+  titleOf(sessionId: string): string
   quietMs?: number
   libraryMs?: number
 }
@@ -59,7 +61,7 @@ export interface RunAsk {
 const nameOf = (title: string, f: PluginHandoffOffer['files'][number]): string => ('path' in f ? f.path.split('/').pop() || title : `${title}.mp4`)
 export const titleAt = (offer: PluginHandoffOffer, i: number): string => String(offer.files[i]?.title ?? '').trim() || String(i + 1)
 
-export async function runHandoff({ call, root, quietMs = QUIET_MS, libraryMs = 5000 }: RunDeps, { from, target, offer, scope, onStep }: RunAsk): Promise<Failure | null> {
+export async function runHandoff({ call, root, titleOf, quietMs = QUIET_MS, libraryMs = 5000 }: RunDeps, { from, target, offer, scope, onStep }: RunAsk): Promise<Failure | null> {
   const fail = (code: FailCode, message = '', files: number[] = [], left: string | null = null): Failure => ({ code, message, files, left })
   // 智库是惰性恢复的(视图刚挂上那一下还是 null),等它一会儿
   for (const till = Date.now() + libraryMs; !root() && Date.now() < till;) await new Promise((r) => setTimeout(r, 100))
@@ -93,7 +95,7 @@ export async function runHandoff({ call, root, quietMs = QUIET_MS, libraryMs = 5
     await step(call('start', id, { from: from.id, to: target, scope, engines: from.engines, files }))
     const delivery: PluginHandoffDelivery = Object.freeze({
       from: Object.freeze({ id: from.id, name: from.name }),
-      title: String(offer.title ?? '').trim(),
+      title: String(offer.title ?? '').trim() || (offer.sessionId ? titleOf(offer.sessionId).trim() : ''),
       data: offer.data === undefined ? undefined : JSON.parse(JSON.stringify(offer.data)),
       files: Object.freeze(offer.files.map((f, i) => Object.freeze({ title: titleAt(offer, i), name: nameOf(titleAt(offer, i), f) }))),
       newFolder: async (parent: string, name: string) => { live(); const r = await step(call('folder', id, parent, name)); return { path: r.path, name: r.name } },
@@ -151,6 +153,7 @@ export function createHandoffApi(o: {
   claim(el: HTMLElement): () => boolean
   call: HandoffCall
   root(): string | null
+  titleOf(sessionId: string): string
   /** 前置插件那套判定:还差什么(pluginDeps.ts 的 UnmetReason),不差 → undefined。 */
   unmet(to: PluginDependency): string | undefined
   /** 清单里写的 id → 装上之后真正的 id。 */
@@ -165,7 +168,7 @@ export function createHandoffApi(o: {
     watch: (cb) => { const offs = [o.watchPlugins(cb), watchReceivers(cb)]; return () => offs.forEach((f) => f()) },
     solve: (offer, state) => o.solve(offer.to, o.idOf(offer.to.id), state),
     interrupted: (offer) => o.call('interrupted', o.pluginId, scopeOf(offer)),
-    run: (offer, onStep) => runHandoff({ call: o.call, root: o.root }, {
+    run: (offer, onStep) => runHandoff({ call: o.call, root: o.root, titleOf: o.titleOf }, {
       from: { id: o.pluginId, name: o.name(), engines: o.engines(), alive: o.alive },
       target: o.idOf(offer.to.id), offer, scope: scopeOf(offer), onStep,
     }),

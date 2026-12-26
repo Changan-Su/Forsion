@@ -56,7 +56,7 @@ Sender, in a view: `ctx.handoff?.mountButton(el, offer)` → `{ update(offer), d
 
 - `to: { id, name, minVersion?, market? }` (like `requiresPlugins`) and `receiver`: the other plugin and which of its receivers. Its README says what it takes.
 - `files`: `{ video, clip, title? }` = a finished clip from `ctx.media` in the chat `sessionId` (a chat of your own mode), or `{ path, title? }` = a file of the open library. Anything else is refused before a byte is written. Empty = the button is disabled.
-- `label` (a verb), `icon?`, `look?: 'main' | 'plain'`, `note?` (what goes along and what is skipped; the user reads it before pressing), `title?` (name of the result), `data?` (JSON up to 64 KB, defined by the receiver).
+- `label` (a verb), `icon?`, `look?: 'main' | 'plain'`, `note?` (what goes along and what is skipped; the user reads it before pressing), `title?` (name of the result; default: the title of that chat), `data?` (JSON up to 64 KB, defined by the receiver).
 - Drawn in two parts you can place in a grid: `[data-part="send"]`, `[data-part="said"]` (what could not be copied and why). Not installed / off / too old / no such receiver: the host changes the note and the button goes to the store or that plugin's settings page. Do not add the other plugin to `requiresPlugins`: yours would stop running without it.
 
 Receiver, in `setup`: `ctx.handoff?.receive({ id: 'video-project', open(delivery) })`. In `open`, in this order:

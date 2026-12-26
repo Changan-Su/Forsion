@@ -705,7 +705,8 @@ const send = ctx.handoff?.mountButton(el, {
 send?.update(next); send?.dispose()
 ```
 
-- `files` takes two kinds: a finished clip from `ctx.media` (its chat must be in a mode your plugin adds), or a file of the open library. A clip of another chat or a file outside the library is refused, and nothing is written. With no files the button is there but cannot be pressed.
+- `files` takes two kinds: a finished clip from `ctx.media` (its chat must be in a mode your plugin adds), or a file of the open library. A clip of another chat or a file outside the library is refused, and nothing is written. With no files the button is there but cannot be pressed, and a missing plugin is not mentioned yet.
+- `title` is the name for what is made; without one the title of that chat is used.
 - Use `note` to say what goes along and what is left out. The user should see it before pressing.
 - The button is drawn in two parts: `[data-part="send"]` (the `note` and the button) and `[data-part="said"]` (when it did not work: which files, and why).
 - While the other plugin is not installed, turned off, too old, or has no such `receiver`, the note says what is missing and the button takes the user to the plugin store or to that plugin's settings page. You need no check of your own. Do not list the plugin in `requiresPlugins`: your whole plugin would not run without it.

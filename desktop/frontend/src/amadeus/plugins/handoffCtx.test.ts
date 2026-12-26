@@ -19,6 +19,7 @@ const { usePluginStore } = await import('./pluginStore')
 const { usePageStore } = await import('../store/pageStore')
 const { useCommandStore } = await import('@lcl/engine')
 const { setLocaleGlobal } = await import('../../i18n')
+const { setTanguProbe } = await import('./tanguSeam')
 
 const ctxs: Record<string, PluginContext> = (globalThis as unknown as { __ctxs: Record<string, PluginContext> }).__ctxs = {}
 const st = () => usePluginStore.getState()
@@ -88,11 +89,20 @@ it('脚本点不动:click()、自己造的事件、从节点上取 React 的 onC
   await settle(100)
   expect(calls.filter((c) => c[0] !== 'interrupted')).toEqual([])
 })
-it('一个文件都没有:按不动', async () => {
-  await load(plugin('studio'), plugin('editor')); take(whole); await mount(offer({ files: [], note: '还没有拍好的镜头' }))
-  expect(button().disabled).toBe(true)
+it('一个文件都没有:按不动,也先不提缺哪个插件;有了一个才说', async () => {
+  await load(plugin('studio')); const h = await mount(offer({ files: [], note: '还没有拍好的镜头' }))
+  expect([part('send'), button().disabled]).toEqual(['还没有拍好的镜头去剪辑', true])
   await press(); await settle()
-  expect(calls.filter((c) => c[0] === 'start')).toEqual([])
+  expect([calls.filter((c) => c[0] === 'start'), went]).toEqual([[], []])
+  act(() => h.update(offer())); await settle()
+  expect(part('send')).toBe('要用 Editor，还没装安装 Editor')
+})
+it('没起名就用那条对话的标题', async () => {
+  setTanguProbe({ sessionTitle: (id: string) => (id === 's1' ? ' 展览短片 ' : '') } as never)
+  await load(plugin('studio'), plugin('editor')); const got: string[] = []
+  take(async (d) => { got.push(d.title); await whole(d) }); await mount(offer({ title: undefined }))
+  await press(); await settle(); setTanguProbe(null)
+  expect(got).toEqual(['展览短片'])
 })
 it('缺什么说什么,带去能解决的地方;装好登记上了按钮自己变回来', async () => {
   await load(plugin('studio')); await mount()
@@ -118,7 +128,7 @@ it('拷到一半断了:叫停,说清是哪几个、为什么;再按一次从头�
   fail = { save1: { ok: false, code: 'full', message: 'the disk is full', files: [1] }, stop: { left: 'P/潮汐 2' } }
   await press(); await settle()
   expect(calls.at(-1)![0]).toBe('stop'); expect(calls.some((c) => c[0] === 'finish')).toBe(false)
-  expect(part('said')).toBe('「展厅」没拷过去：磁盘满了。Editor 里没有新建东西，原来的文件没动。 「P/潮汐 2」里还留着东西：没法确认是不是这次拷的，请看一眼。')
+  expect(part('said')).toBe('「展厅」没拷过去：磁盘满了。「P/潮汐 2」里还留着东西：没法确认是不是这次拷的，请看一眼。')
   fail = {}
   await press(); await settle()
   expect(part('said')).toBeNull()

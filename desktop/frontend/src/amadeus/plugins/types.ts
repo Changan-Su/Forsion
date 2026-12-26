@@ -4018,7 +4018,7 @@ export interface PluginHandoffOffer {
   sessionId?: string
   /** In order. Empty = the button is there but cannot be pressed. */
   files: PluginHandoffFile[]
-  /** Suggested name of what is made from them. */
+  /** Suggested name of what is made from them. Left out = the title of the chat `sessionId`. */
   title?: string
   /** Anything else the receiver documents (JSON, up to 64 KB). */
   data?: unknown

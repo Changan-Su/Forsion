@@ -607,6 +607,7 @@ export function installTanguProbe(fromTangu: Pick<TanguProbe, 'askInChat' | 'vid
       const mode = useApp.getState().desktopConfig?.mode
       return mode === 'managed' ? null : mode === 'external' ? 'external-engine' : 'pending'
     },
+    sessionTitle: (id) => { const s = useApp.getState(); return [...s.sessions, ...s.archivedSessions].find((x) => x.id === id)?.title ?? '' },
     activeModel: readActiveModel,
     models: readModels,
     modelCatalog,

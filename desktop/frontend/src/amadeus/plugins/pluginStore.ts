@@ -4151,6 +4151,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
           claim: claimHostMount,
           call: (op, ...args) => amadeus.pluginHandoff!(op, ...args),
           root: () => usePageStore.getState().vaultRoot || null,
+          titleOf: (sessionId) => readTangu()?.sessionTitle?.(sessionId) ?? '',
           unmet: (to) => unmetPluginDeps({ id: '', version: '', requiresPlugins: [to] } as unknown as AmadeusPlugin, get())[0]?.reason,
           idOf: (id) => pluginDependencyIndex(get().plugins).get(id)?.id ?? id,
           watchPlugins: (cb) => usePluginStore.subscribe(cb),
