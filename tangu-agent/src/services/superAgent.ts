@@ -395,6 +395,12 @@ export function mind(s: State, slug: string): Mind {
   return s.minds[slug] ?? { last: 0, next: 0, interest: '', plan: '', impressions: {} };
 }
 export const visible = (e: Entry, slug: string) => e.from === slug || e.to.includes(slug);
+/** An agent's own posts that were written but not published. Entries from other agents never qualify, even when addressed to it. */
+export const unpublished = (s: State, slug: string) =>
+  s.entries
+    .filter((e) => e.from === slug && e.kind === 'draft' && !e.claimed)
+    .slice(-3)
+    .map((e) => ({ at: new Date(e.at).toISOString(), text: e.text.slice(0, 1000) }));
 export function control(s: State, slug: string, command: string) {
   const m = s.minds[slug],
     p = s.profiles[slug];
