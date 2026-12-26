@@ -56,7 +56,9 @@ afterPack 检查 Node 可执行文件及 npx 本体，运行 Python 原有库导
 
 新工作流 `.github/workflows/critical-contracts.yml` 的稳定 job 名是 **`critical-contracts`**。PR 无 paths 过滤，文档 PR 也会产生结论。`desktop/scripts/critical-contracts.cjs` 显式列举数据身份、CAS、watcher、切库 flush、HTTP、MCP、诊断、取消及依赖/发行回归；缺少任何文件即失败，避免拼错路径被 vitest 忽略。
 
-管理员须在 main 分支 ruleset / branch protection 中：要求 PR、将 `critical-contracts` 设为 required status check（按实际首次运行的 app/context 选择）、要求检查基于最新 main，按团队政策配置审查数与管理员绕过；紧急绕过保留审计原因。先在候选 PR 故意破坏缓存身份/HTTP redirect 断言，确认 job 失败且 GitHub 禁止合并，再恢复。
+管理员须在 main 分支的 ruleset 或 branch protection 中要求通过 PR 合并，并将 `critical-contracts` 和 `unit-tests` 的 `engine`、`desktop` 作业都设为必需检查（按实际运行的 app/context 选择）。合并前核对同一提交的三项结果，检查须基于最新 main。按团队政策配置所需批准数和管理员绕过权限，紧急绕过时记录原因。
+
+在候选 PR 中分别让桌面缓存身份断言和引擎 HTTP 重定向断言失败，确认前者使 `desktop` 失败，后者使 `engine` 失败。保留清单条目并移走对应文件，确认 `critical-contracts` 报出缺失路径。每次都要确认 GitHub 阻止合并，再恢复改动。
 
 2026-10-28 connector 读到 rulesets `[]`，经典 protection 查询 403。当前连接不能验证/修改该后台设置，未通过其他路径绕过权限；YAML 本身不会启用分支保护。上述后台步骤与真实 PR 负对照仍需管理员权限，不能标成已完成。
 
@@ -72,7 +74,14 @@ publish-engine 在准确 `$GITHUB_SHA` checkout 上执行 npm ci、完整 `npm r
 
 搜索单独运行 `node tangu-agent/scripts/session-search-bench.mjs --synthetic 10000 10 --json <报告路径>`（cwd 为 tangu-agent 时省掉目录前缀），记录 3 次热身、15 次样本、LIKE/FTS 分开分布、固定 seed/hash 和源码身份；不用真实用户库。真实模型延迟与完整 Electron 启动/RSS 另建基线，不能混入以上局部结果。
 
-自动验证命令：`cd desktop && npm run test:security-deps`；工作簿 vitest 为 `frontend/src/services/workbookParser.test.ts` 和 `workbookPreview.test.ts`；关键契约总入口为 `npm run check:critical`。引擎与桌面全量单测由 `.github/workflows/unit-tests.yml` 在每个 PR（无路径过滤，文档 PR 也跑）、main 合并和发布门禁上执行；引擎 job 先构建再断言 dist 测试实际执行，`macos` job 补跑只在 macOS 上执行的用例。
+从仓根分别运行以下命令。
+
+- `cd desktop && npm run test:security-deps` 验证依赖和发布规则。
+- `cd desktop && npm run check:critical` 只检查登记文件是否存在并运行两批 Node 测试。Vitest 用例须另行运行。
+- `cd tangu-agent && npm run build && npm test` 运行引擎全量单测。先构建才能执行 dist 测试。
+- `cd desktop && npm test` 运行桌面全量单测，包含工作簿测试 `frontend/src/services/workbookParser.test.ts` 和 `workbookPreview.test.ts`。
+
+`.github/workflows/unit-tests.yml` 在每个 PR（含文档 PR）、相关改动合入 main 时及发布门禁中运行全量单测，逐项核对引擎和桌面报告中的登记路径。引擎作业另核对 dist 测试和 Linux 沙箱中的 `gitCopy` 测试确实执行。`macos` 作业补跑只在 macOS 上执行的用例。
 
 ## 本轮验收状态（2026-10-28）
 
