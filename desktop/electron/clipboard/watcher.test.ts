@@ -171,6 +171,7 @@ describe('scripts', () => {
     const win = WIN_WATCH_SCRIPT.slice(WIN_WATCH_SCRIPT.indexOf('function Read-Clip'))
     expect(win.indexOf('Test-Marked')).toBeLessThan(win.indexOf('UnicodeText'))
     for (const m of ['ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory']) expect(WIN_WATCH_SCRIPT).toContain(m)
+    expect(WIN_WATCH_SCRIPT).not.toContain('GetFormats') // comes back short while another program has the clipboard open
   })
   // PowerShell gets its script as -EncodedCommand; CreateProcess refuses command lines of 32768 characters or more.
   it('fit on a Windows command line', () => {

@@ -26,13 +26,22 @@ public static class ForsionClipboardWatch {
   [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
   [DllImport("user32.dll")] private static extern int GetWindowTextLength(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+  private static string Class(IntPtr h) { var s = new StringBuilder(64); GetClassName(h, s, 64); return s.ToString(); }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterClipboardFormat(string name);
+  [DllImport("user32.dll")] private static extern bool IsClipboardFormatAvailable(uint format);
+  public static bool Has(string format) { return IsClipboardFormatAvailable(RegisterClipboardFormat(format)); }
   public static int Pid(IntPtr h) { uint p = 0; if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out p); return (int)p; }
   // Taskbar, Start, Search, Alt+Tab, the desktop: they come to the front on the way from one app to the next, and nobody
   // means them by "the app I was in". File Explorer's folder windows belong to the shell process too, and do count.
   public static bool Shell(IntPtr h) {
-    var s = new StringBuilder(64); GetClassName(h, s, 64);
-    var c = s.ToString();
+    var c = Class(h);
     return c == "Windows.UI.Core.CoreWindow" || (c != "CabinetWClass" && Pid(h) == Pid(GetShellWindow()));
+  }
+  // The app the user sees in this window. Store apps are drawn inside a frame that belongs to ApplicationFrameHost.exe, the
+  // same process for all of them; the app itself owns the window inside. Not there (still starting) = 0, not known.
+  public static int App(IntPtr h) {
+    return Class(h) == "ApplicationFrameWindow" ? Pid(FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null)) : Pid(h);
   }
   public static bool Titled(IntPtr h) { return GetWindowTextLength(h) > 0; }
 }
@@ -46,7 +55,7 @@ function Send($o, [byte[]]$data) {
   $stdout.Flush()
 }
 function Seq { return [ForsionClipboardWatch]::GetClipboardSequenceNumber() }
-# The process in front, 0 = not known. The poll reads only this number; names are looked up when something was copied.
+# The app in front, 0 = not known. The poll reads only this number; names are looked up when something was copied.
 $told = [IntPtr]::Zero
 function Front {
   $h = [ForsionClipboardWatch]::GetForegroundWindow()
@@ -60,7 +69,7 @@ function Front {
       Send $e $null
     }
   }
-  return $p
+  return [ForsionClipboardWatch]::App($h)
 }
 function Get-App([int]$p) {
   if (-not $p) { return $null }
@@ -79,9 +88,11 @@ function Add-From([int]$p) {
   $script:names[$p] = Get-App $p
   $script:from += $p
 }
-function Test-Marked($obj, $formats) {
-  if ($formats -contains 'ExcludeClipboardContentFromMonitorProcessing' -or $formats -contains 'Clipboard Viewer Ignore') { return $true }
-  if ($formats -contains 'CanIncludeInClipboardHistory') {
+# Asked of Windows directly: the list of formats a data object gives comes back short when another program has the
+# clipboard open at that moment.
+function Test-Marked($obj) {
+  if ([ForsionClipboardWatch]::Has('ExcludeClipboardContentFromMonitorProcessing') -or [ForsionClipboardWatch]::Has('Clipboard Viewer Ignore')) { return $true }
+  if ([ForsionClipboardWatch]::Has('CanIncludeInClipboardHistory')) {
     # Present but unreadable counts as "leave it out".
     try {
       $s = $obj.GetData('CanIncludeInClipboardHistory')
@@ -97,8 +108,7 @@ function Test-Marked($obj, $formats) {
 function Read-Clip($count) {
   $obj = [System.Windows.Forms.Clipboard]::GetDataObject()
   if ($null -eq $obj) { return $null }
-  $formats = @($obj.GetFormats($false))
-  if (Test-Marked $obj $formats) { return @{ event = @{ t = 'skip'; reason = 'concealed'; count = $count } } }
+  if (Test-Marked $obj) { return @{ event = @{ t = 'skip'; reason = 'concealed'; count = $count } } }
   $apps = @(foreach ($p in $from) { $names[$p] })
   if ($obj.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) {
     $files = @($obj.GetData([System.Windows.Forms.DataFormats]::FileDrop))
@@ -127,7 +137,7 @@ $parent = $null
 try { $parent = Get-Process -Id ([int]$cfg.parent) } catch {}
 # The process in front is always looked up before the counter; see macWatch.ts.
 $h = [ForsionClipboardWatch]::GetForegroundWindow()
-$app = [ForsionClipboardWatch]::Pid($h)
+$app = [ForsionClipboardWatch]::App($h)
 $now = Seq
 $last = if ([int64]$cfg.since -ge 0) { [uint32]$cfg.since } else { $now }
 Send @{ t = 'ready'; count = $last } $null

@@ -47,6 +47,16 @@ public static class ClipUser {
       if (hold > 0) Thread.Sleep(hold);
     } finally { CloseClipboard(); }
   }
+  // Another program that keeps opening the clipboard for a moment.
+  public static void Busy(int ms) {
+    new Thread(() => {
+      var r = new Random();
+      for (int end = Environment.TickCount + ms; Environment.TickCount < end;) {
+        if (OpenClipboard(IntPtr.Zero)) { Thread.SpinWait(r.Next(20000)); CloseClipboard(); }
+        Thread.SpinWait(r.Next(60000));
+      }
+    }) { IsBackground = true }.Start();
+  }
   public static uint FrontPid() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p; }
   public static void Place(IntPtr h, int x, int y, int w, int hgt) { ShowWindow(h, 9); MoveWindow(h, x, y, w, hgt, true); }
   public static void Minimize(IntPtr h) { ShowWindow(h, 6); }
@@ -105,6 +115,12 @@ function Invoke-Op($r) {
     'minimize' { [ClipUser]::Minimize([IntPtr][int64]$r.window); Start-Sleep -Milliseconds 400; return @{} }
     'click' { [ClipUser]::Click([int]$r.x, [int]$r.y); return @{ front = [ClipUser]::FrontPid() } }
     'ctrl' { [ClipUser]::Ctrl([byte][char]([string]$r.key)); return @{} }
+    'busy' { [ClipUser]::Busy([int]$r.ms); return @{} }
+    'settings' {
+      if ($r.close) { Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process; return @{} }
+      Start-Process ms-settings:about
+      return @{}
+    }
     'front' { return @{ front = [ClipUser]::FrontPid() } }
     'editText' { return @{ text = [ClipUser]::EditText([IntPtr][int64]$r.window) } }
     'children' {
