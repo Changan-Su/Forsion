@@ -10,6 +10,7 @@
 import '../core/socketTos.js'; // 排在最前,见该文件
 import express from 'express';
 import { readFileSync, writeSync } from 'node:fs';
+import * as nodeModule from 'node:module';
 import { createTanguModule } from '../index.js';
 import { createNoopBilling } from '../adapters/standalone/noopBilling.js';
 import { createTanguProfile } from '../profiles/index.js';
@@ -214,6 +215,9 @@ async function main(): Promise<void> {
     phoneHuman?.ready();
     console.log(`[tangu] standalone 已启动 http://${cfg.host}:${port}`);
     console.log(`[tangu] 启动耗时 ${bootTimer.summary()}`);
+    // Node writes the compile cache (boot/launch.ts) on a normal exit only, and the desktop may kill the engine instead.
+    // Writing it once the first requests are answered also covers the functions they compiled. No-op without a cache.
+    setTimeout(() => { try { nodeModule.flushCompileCache?.(); } catch { /* costs speed only */ } }, 5_000).unref();
     console.log(`[tangu] cloud=${cfg.cloudUrl} 存储=${storage} sandbox=${sandboxMode} model=${cfg.defaultModelId || '(run 指定)'}`);
     if (providers.length) {
       console.log(`[tangu] 直连 provider: ${providers.map((p) => p.providerId).join(', ')}(其余 LLM 走 Forsion 托管面)`);

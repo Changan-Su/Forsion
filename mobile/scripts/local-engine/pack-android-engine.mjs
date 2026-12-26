@@ -48,8 +48,9 @@ if (!existsSync(path.join(tangu, 'dist/standalone/main.js'))) fail('tangu-agent/
 rmSync(work, { recursive: true, force: true })
 mkdirSync(stage, { recursive: true })
 
-// 1. engine code: runtime .js only (same filter as tangu-agent/scripts/pack-engine.mjs), skills, licence
-cpSync(path.join(tangu, 'dist'), path.join(stage, 'dist'), { recursive: true, filter: (f) => !path.basename(f).includes('.') || /\.m?js$/.test(f) })
+// 1. engine code: runtime .js only (same filter as tangu-agent/scripts/pack-engine.mjs), skills, licence.
+// The phone runs the separate files; dist/bundle (left behind by a desktop packaging run) would also trip the DDL check below.
+cpSync(path.join(tangu, 'dist'), path.join(stage, 'dist'), { recursive: true, filter: (f) => f !== path.join(tangu, 'dist', 'bundle') && (!path.basename(f).includes('.') || /\.m?js$/.test(f)) })
 for (const d of ['skills', 'agent-skills']) if (existsSync(path.join(tangu, d))) cpSync(path.join(tangu, d), path.join(stage, d), { recursive: true })
 const licence = [path.join(tangu, 'LICENSE'), path.join(tangu, '..', 'LICENSE')].find(existsSync)
 if (!licence) fail('LICENSE not found')
