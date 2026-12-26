@@ -853,7 +853,8 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
   const syncGutter = (): void => {
     if (gutterHours.current && wrap.current) gutterHours.current.style.transform = `translateY(${-wrap.current.scrollTop}px)`
   }
-  const today = useMemo(() => startOfDay(new Date()), [])
+  const timeZone = timeGridZoneKey()
+  const today = useMemo(() => startOfDay(new Date()), [timeZone])
   const days = useMemo(() => {
     const b = addDays(today, -DAY_HALF)
     return Array.from({ length: DAY_HALF * 2 + 1 }, (_, i) => addDays(b, i))
@@ -939,7 +940,11 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
     return () => ro.disconnect()
   }, [n]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useLayoutEffect(measureAllday, [events, colw, n, draftGeom]) // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    // 换时区后同一列下标可能对应另一天，跨天条的首列标记也要重新挂到新节点。
+    lastRangeI.current = -1
+    updateTitle()
+  }, [days]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useLayoutEffect(() => {
     const el = wrap.current
@@ -1365,7 +1370,6 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
     try { onTodoDrop(JSON.parse(e.dataTransfer.getData(TODO_DRAG_MIME)), slot.value) } catch { /* 载荷坏了就不动 */ }
   }
 
-  const timeZone = timeGridZoneKey()
   const { columns, lane } = useMemo(() => {
     const dates = days.map((d) => +startOfDay(d))
     const byDay = new Map<number, { timed: CalEvent[]; allDay: CalEvent[] }>()
@@ -1394,7 +1398,8 @@ export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n,
       }
     }
     return { columns: dates.map((date) => byDay.get(date)!), lane }
-  }, [events, days, timeZone])
+  }, [events, days])
+  useLayoutEffect(measureAllday, [columns, colw, n, draftGeom]) // eslint-disable-line react-hooks/exhaustive-deps
   const draftCovers = (d: Date): boolean => !!draftAt && draftAt[2] === 'null' && iso(d) >= draftAt[0] && iso(d) <= draftAt[1]
 
   return (
