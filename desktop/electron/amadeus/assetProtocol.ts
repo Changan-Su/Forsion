@@ -7,6 +7,7 @@ import { Readable } from 'node:stream'
 import path from 'node:path'
 import { protocol } from 'electron'
 import { ASSET_SCHEME, ONLINE_ASSET_PLACEHOLDER } from '@amadeus-shared/assets'
+import { BareAttachmentIndex } from './fs/bareAttachmentIndex'
 import { insidePluginData, resolvePluginDataAsset } from './pluginStorage'
 
 /** 插件数据文件夹的地址前缀:amadeus-asset://plugin-data/<id>/<路径>(渲染层 ctx.storage.url 拼同一个)。 */
@@ -59,8 +60,7 @@ export function registerAssetSchemes(): void {
   ])
 }
 
-/** Find the first file with `basename` anywhere in the vault (for Obsidian-style `![[pic.png]]`).
- *  ponytail: linear walk on cache-miss (browser caches the served image); add a basename index if slow. */
+/** Find the first file with `basename` anywhere in the vault (for Obsidian-style `![[pic.png]]`). */
 async function findByBasename(root: string, basename: string): Promise<string | null> {
   const target = basename.toLowerCase()
   const walk = async (dir: string): Promise<string | null> => {
@@ -86,7 +86,12 @@ async function findByBasename(root: string, basename: string): Promise<string | 
 }
 
 /** Must run AFTER app 'ready'. */
-export function registerAssetProtocol(getVaultRoot: () => string | null, resolveShared?: (vaultRel: string) => string | null, pluginDataBase?: () => string): void {
+export function registerAssetProtocol(
+  getVaultRoot: () => string | null,
+  resolveShared?: (vaultRel: string) => string | null,
+  pluginDataBase?: () => string,
+  bareAttachments = new BareAttachmentIndex(),
+): void {
   protocol.handle(ASSET_SCHEME, async (request) => {
     let url: URL
     try {
@@ -144,11 +149,17 @@ export function registerAssetProtocol(getVaultRoot: () => string | null, resolve
       if (!st.isFile()) throw new Error('not a file')
     } catch {
       // Bare basename (e.g. `![[pic.png]]`) → locate it anywhere in the vault.
-      const found = vaultRel.includes('/') ? null : await findByBasename(root, path.basename(vaultRel))
+      if (vaultRel.includes('/') || getVaultRoot() !== root) return new Response('not found', { status: 404 })
+      const basename = path.basename(vaultRel)
+      const hit = await bareAttachments.find(root, basename.toLowerCase())
+      if (hit === null || getVaultRoot() !== root) return new Response('not found', { status: 404 })
+      if (hit) return serveFile(request, hit.abs, hit.stat.size)
+      const found = await findByBasename(root, basename)
       if (!found) return new Response('not found', { status: 404 })
       abs = found
       try {
         st = await fs.stat(abs)
+        if (getVaultRoot() !== root || !st.isFile()) return new Response('not found', { status: 404 })
       } catch {
         return new Response('not found', { status: 404 })
       }

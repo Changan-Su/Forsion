@@ -201,6 +201,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   landingHost?: Pick<ReturnType<typeof createOnlineLandingHost>, 'commitGuard' | 'committed' | 'localMounted' | 'blocksLocalWrite' | 'waitForLocalMount'>,
   engine: () => Promise<{ url: string; token: string } | null> = async () => null): {
   getVaultRoot: () => string | null
+  bareAttachments: VaultManager['bareAttachments']
   resolveSharedAsset: (vaultRel: string) => string | null
   restartSync: () => Promise<void>
   stopSync: () => Promise<void>
@@ -1655,6 +1656,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
 
   return {
     getVaultRoot: () => vault.getRoot(),
+    bareAttachments: vault.bareAttachments,
     drainLocalWrites,
     /** Before the notes folder is deleted: the watcher holds its folders open, and Windows cannot remove an open folder on exFAT or a network drive. */
     closeWatcher: () => watcher.close(),

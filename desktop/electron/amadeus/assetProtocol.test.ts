@@ -25,6 +25,7 @@ vi.mock('electron', () => ({
 
 import { ONLINE_ASSET_PLACEHOLDER, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from '@amadeus-shared/assets'
 import { registerAssetProtocol } from './assetProtocol'
+import { VaultManager } from './fs/vaultManager'
 
 let root = ''
 beforeEach(async () => {
@@ -35,7 +36,7 @@ beforeEach(async () => {
   await fs.writeFile(path.join(root, 'notes', 'note.md'), '# note\n')
   registerAssetProtocol(() => root)
 })
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }) })
+afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }) })
 
 /** 一行落盘的 markdown 在 `pageDir` 这篇笔记里显示时,<img> 去取的结果。 */
 async function load(stored: string, pageDir: string): Promise<{ status: number; body: string }> {
@@ -70,6 +71,42 @@ describe('asset protocol: which file a note image resolves to', () => {
     const res = await env.handler!(new Request(toAssetUrl('x.png')))
     expect(res.status).toBe(200)
     expect(await res.text()).toBe('ROOT')
+  })
+
+  it('reuses a bare lookup but still serves a direct root path first', async () => {
+    const get = async () => (await env.handler!(new Request(toAssetUrl('x.png')))).text()
+    const reads = vi.spyOn(fs, 'readdir')
+    expect(await get()).toBe('ROOT')
+    const initial = reads.mock.calls.length
+    expect(initial).toBeGreaterThan(0)
+    expect(await get()).toBe('ROOT')
+    await fs.writeFile(path.join(root, 'x.png'), 'DIRECT')
+    expect(await get()).toBe('DIRECT')
+    expect(reads).toHaveBeenCalledTimes(initial)
+    await fs.unlink(path.join(root, 'x.png'))
+    await fs.unlink(path.join(root, 'attachments', 'x.png'))
+    expect((await env.handler!(new Request(toAssetUrl('x.png')))).status).toBe(404)
+  })
+
+  it('shares the vault walk and follows a newly imported earlier match, moves and removals', async () => {
+    const vault = new VaultManager()
+    vault.setRoot(root)
+    registerAssetProtocol(() => vault.getRoot(), undefined, undefined, vault.bareAttachments)
+    const get = async () => (await env.handler!(new Request(toAssetUrl('photo.png')))).text()
+    const [first, last] = await fs.readdir(root)
+    await fs.writeFile(path.join(root, last, 'photo.png'), 'LATER')
+    const reads = vi.spyOn(fs, 'readdir')
+    expect(await vault.resolveAttachment('Page.md', 'photo.png')).toBe(path.join(root, last, 'photo.png'))
+    expect(await get()).toBe('LATER')
+    expect(reads).toHaveBeenCalledTimes(3)
+    await vault.writeAttachment('Page.md', 'Photo.PNG', Buffer.from('FIRST'), { mode: 'vault', folder: first })
+    expect(await get()).toBe('FIRST')
+    expect(await vault.resolveAttachment('', 'photo.png')).toBe(path.join(root, first, 'Photo.PNG'))
+    expect(reads).toHaveBeenCalledTimes(6)
+    await vault.moveEntry(`${first}/Photo.PNG`, `${first}/other.png`)
+    expect(await get()).toBe('LATER')
+    await vault.removeEntry(last)
+    expect((await env.handler!(new Request(toAssetUrl('photo.png')))).status).toBe(404)
   })
 
   it('⚠️存盘 → 重开取到的还是同一个文件:从别的文件夹贴进来的图(显示地址指着库根的 attachments/x.png)', async () => {
