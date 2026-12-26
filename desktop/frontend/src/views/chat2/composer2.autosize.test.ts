@@ -3,8 +3,10 @@ import fc from 'fast-check'
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useWorkspace } from '@lcl/engine'
 import { LocaleProvider } from '../../i18n'
 import type { VoicePreview } from '../../services/voiceInputStream'
+import { useApp } from '../../stores/appStore'
 import '../../tangu/store/standalone'
 import { Composer2 } from './Composer2'
 import { NEW_CHAT_DRAFT, clearDraft, setDraftField } from './composerDrafts'
@@ -69,6 +71,26 @@ function input(field: HTMLTextAreaElement, value: string) {
 }
 
 const nextFrame = () => act(async () => { vi.advanceTimersToNextFrame() })
+
+it.each([['/historian', 'click'], ['/muse', 'Enter']])('opens background agents for %s via %s and keeps the surrounding draft', async (command, trigger) => {
+  const field = await render()
+  const previous = useApp.getState().activeSpecial
+  const openView = vi.spyOn(useWorkspace.getState(), 'openView').mockReturnValue(null)
+  try {
+    await act(async () => input(field, `Notes ${command}`))
+    expect(host.querySelector('.t2c-menu-cmd')?.textContent).toBe(command)
+    await act(async () => {
+      if (trigger === 'click') host.querySelector<HTMLButtonElement>('.t2c-menu-item')!.click()
+      else field.dispatchEvent(new KeyboardEvent('keydown', { key: trigger, bubbles: true, cancelable: true }))
+    })
+    expect(openView).toHaveBeenCalledExactlyOnceWith('agents-detail', {}, 'main')
+    expect(field.value).toBe('Notes ')
+    expect(host.querySelector('.t2c-menu')).toBeNull()
+  } finally {
+    openView.mockRestore()
+    useApp.getState().setActiveSpecial(previous)
+  }
+})
 
 it('measures committed textarea input once and clears the inline height for an empty draft', async () => {
   const field = await render()

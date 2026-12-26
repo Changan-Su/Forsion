@@ -1,6 +1,7 @@
 import { useAgentVisibility } from '../../tangu/agentVisibility'
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
 import { chatModeIcon, isPluginModeId } from '../chatModes'
+import { openSpecial } from '../SpecialViews'
 import { useModeContinue } from './ModeContinue'
 import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
@@ -1147,9 +1148,9 @@ export const Composer2: React.FC<{
       '/memory': () => { app().openSettings('forsion/f-sync'); close() },
       '/config': () => { app().openSettings('general'); close() },
       '/login': window.tangu?.forsionLogin ? () => { app().openSettings('forsion'); close() } : undefined, // Forsion 账号面随 Extend 出现
-      // Historian / Muse 的桌面入口在「特殊 Agent」名册页(没有各自独立的视图)。
-      '/historian': () => { app().setActiveSpecial('agents'); close() },
-      '/muse': () => { app().setActiveSpecial('agents'); close() },
+      // 「后台 Agent」详情页同时展示 Historian 活动和 Muse 面板。
+      '/historian': () => { openSpecial('agents'); close() },
+      '/muse': () => { openSpecial('agents'); close() },
       '/groupchat': onGroupChange && !isChat ? () => { setGroupSetupOpen(true); close() } : undefined,
       '/sessions': () => { app().setActiveId(null); close() },
       '/cost': () => {
