@@ -149,6 +149,7 @@ import { stashSuggestionSeed } from './promptSuggestion.js';
 import { fitUserImages, normalizeImageAttachments, toImageParts } from './imageAttachments.js';
 import { describeImages, NO_VISION_NOTE, resolveVisionModelId, shouldDescribeImages, whyNoImages, type NoImagesReason } from './visionService.js';
 import { toolImageMessages, type ToolImage } from './toolImages.js';
+import { imageSearchReady } from './imageSearch.js';
 import { PLUGIN_MODEL_PREFIX } from '../llm/pluginModels.js';
 import { dropStaleToolImages } from './toolImageWindow.js';
 import { replayAssistantHistory, replayUserContext, stepLlmResponse, loadReplaySteps, dropCoveredCalls, reasoningAccountKey } from './historyReplay.js';
@@ -3458,6 +3459,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
         compactedLookback: topicReplay?.mode !== 'topic' || undefined, // 按话题记忆回放时只该带当前话题,不给查原话
         remote,
+        imageSearch: (profile.features.webSearch && await imageSearchReady()) || undefined,
         muse: !!agentConfig.muse,
         activityAccess: !!agentConfig.activityAccess,
         automationOrigin: typeof agentConfig.automationOrigin === 'string' ? agentConfig.automationOrigin : undefined,

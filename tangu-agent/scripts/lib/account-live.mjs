@@ -47,12 +47,12 @@ export async function startFakeCloud(token, { connect, market = MARKET } = {}) {
         up.on('error', (e) => send(502, { detail: `connect upstream: ${e.message}` }));
         return up.end(body);
       }
+      if (req.method === 'GET' && path === '/api/market/items') { seen.push({ method: req.method, path, body }); return send(200, { items: market }); } // public in the real service: the desktop store reads it without signing in
       if (req.headers.authorization !== `Bearer ${token}`) return send(401, { error: 'unauthorized' });
       seen.push({ method: req.method, path, body });
       const key = `${req.method} ${path}`;
       // 台架自查用:前置收到过几次「发布」(含被拒的)—— 真机那段判「批准前一个字节都没发」看这个
       if (key === 'GET /__harness/connect-posts') return send(200, { n: seen.filter((r) => r.method === 'POST' && r.path === '/api/connect/apps').length });
-      if (key === 'GET /api/market/items') return send(200, { items: market });
       if (req.method === 'GET' && path.startsWith('/api/market/items/')) { const hit = market.find((i) => i.id === decodeURIComponent(path.slice('/api/market/items/'.length))); return hit ? send(200, hit) : send(404, { detail: 'not found' }); }
       if (key === 'POST /api/wellness/agent/summary') return send(200, {
         provider: 'xiaomi', days: [{ date: '2025-03-30', steps: 7283, sleepMinutes: null, workouts: 0, workoutSeconds: 0 }],

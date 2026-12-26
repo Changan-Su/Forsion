@@ -210,6 +210,22 @@ export interface WebSearchContext {
 export interface SearchBrain {
   /** 返回 { provider, text, results } 或字符串(见 ai-studio webSearchService.runSearch)。 */
   runSearch(query: string, maxResults: number, context?: WebSearchContext): Promise<any>;
+  /** 按文字搜图。可选:老云端 / 没接的宿主没有;有没有可用的源看 canSearchImages。 */
+  searchImages?(query: string, maxResults: number, context?: WebSearchContext): Promise<{ provider: string; images: ImageSearchHit[] }>;
+  /** 现在有没有能搜图的源(配了 Key 且没停用)。引擎每个 run 起点问一次,决定给不给 image_search。 */
+  canSearchImages?(): Promise<boolean>;
+}
+
+/** 一张搜到的图。imageUrl / thumbnailUrl 是搜索服务的临时外链(DeepSeek 7 天后失效),originalUrl 是原站地址(不保证能打开)。 */
+export interface ImageSearchHit {
+  title: string;
+  pageUrl: string;
+  site?: string;
+  date?: string;
+  alt?: string;
+  imageUrl?: string;
+  thumbnailUrl?: string;
+  originalUrl?: string;
 }
 
 /** 模型目录(admin 列表用)。 */

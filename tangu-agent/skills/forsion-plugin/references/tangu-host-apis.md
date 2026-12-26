@@ -317,6 +317,24 @@ async function suggest(before, after, signal) {
 - 和 `complete` / `translate` 合计每个用户同时最多 3 个请求(超出 429):每次按键先 `abort` 上一次的 `signal`,停顿一会儿(200–400ms)再发。
 - 额度与用量按所用模型照常扣、记;插件被停用时在飞的请求被中止并 reject。旧宿主 / 非 Tangu 宿主没有:`ctx.tangu?.fim`,不要为它抬 `minAppVersion`。
 
+### 按文字搜图:ctx.tangu.searchImages(2026-12-25 起)
+
+```js
+if (ctx.tangu?.searchImages) {
+  try {
+    const images = await ctx.tangu.searchImages({ query: 'red panda in a tree', count: 4, signal })
+    for (const p of images) { /* p.dataUrl 直接当 <img src>;旁边标 p.site || p.pageUrl */ }
+  } catch (e) {
+    if (e?.message !== 'image_search_unavailable') throw e   // 没有能搜图的源:换别的办法,别反复试
+  }
+}
+```
+
+- 返回 0–8 张(`count` 缺省 4),按相关度排:`{ name, mime, dataUrl, title, pageUrl, site?, alt? }`。图已由宿主取回并核过格式,单张不超过 1.5 MB、一次合计不超过 6 MB;要留着用就自己存字节。
+- `title` / `alt` 是网页写的,当纯文本显示,不拼进 HTML。展示时标出来源网页;图片归原作者,别对用户说可以随便用。
+- 每次搜索都计费(用户自己的 DeepSeek 搜索 Key,或 Forsion 云端的),别在渲染循环或每次按键时调。每个用户同时最多 2 个请求(超出 429)。
+- 插件被停用时在飞的请求被中止并 reject。旧宿主 / 非 Tangu 宿主没有这个方法,不要为它抬 `minAppVersion`。
+
 ## Agent Desk 伴随面:ctx.desk(2026-09-19 起)
 
 往 Tangu 聊天右侧的 **Agent Desk**(右栏那张卡片 + 展开后的侧板)里挂一块自绘区域,典型用法是会跟着 agent 状态做反应的 3D 形象:

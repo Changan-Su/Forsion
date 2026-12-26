@@ -28,7 +28,7 @@ vi.mock('./forsionAuth', async (importOriginal) => {
   return { ...real, loadTanguCreds: vi.fn(real.loadTanguCreds) }
 })
 
-const { BackendManager, injectEngineLang, writeShutdownIntent, TERMINATE_GRACE_MS } = await import('./backendManager')
+const { BackendManager, HEALTH_TIMEOUT_MS, injectEngineLang, writeShutdownIntent, TERMINATE_GRACE_MS } = await import('./backendManager')
 const { loadTanguCreds } = await import('./forsionAuth')
 
 const writeAuth = (token: string): void =>
@@ -539,4 +539,48 @@ describe('按这一份的身份补的引擎环境', () => {
     expect(defaultCalendarFor({ ...m, home: '/tmp/h', workspace: '/u/Forsion' })).toBeNull()
     expect(defaultCalendarFor({ ...m, home: '/u/.forsion', workspace: '/tmp/w' })).toBeNull()
   })
+})
+
+describe('waiting for a slow engine', () => {
+  // Answers /health after `delayMs` and appends its pid on every spawn.
+  const slowEngine = (name: string, delayMs: number): { entry: string; spawns: () => number } => {
+    const entry = join(H.dir, `${name}.cjs`)
+    const pids = join(H.dir, `${name}.pids`)
+    writeFileSync(entry, [
+      `require('fs').appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n')`,
+      "const port = Number(process.argv[process.argv.indexOf('--port') + 1])",
+      `setTimeout(() => require('http').createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end('{"ok":true}') }).listen(port, '127.0.0.1'), ${delayMs})`,
+    ].join('\n'), 'utf8')
+    return { entry, spawns: () => (existsSync(pids) ? readFileSync(pids, 'utf8').trim().split('\n').length : 0) }
+  }
+  const start = async (entry: string, healthTimeoutMs?: number) => {
+    vi.spyOn(BackendManager, 'resolveEntry').mockReturnValue(entry)
+    vi.spyOn(BackendManager, 'resolveLaunch').mockReturnValue([entry])
+    const m = new BackendManager()
+    if (healthTimeoutMs) m.healthTimeoutMs = healthTimeoutMs
+    await m.start({ cloudUrl: '', sandbox: 'none' }, 'engine_restart')
+    return m
+  }
+
+  it('the limit leaves room for the engine to wait out one MCP connection (30s) and still load', () => {
+    expect(HEALTH_TIMEOUT_MS).toBeGreaterThanOrEqual(60_000)
+  })
+
+  it('an engine that is slow but within the limit is not killed and respawned', async () => {
+    const eng = slowEngine('slow-ok', 1500)
+    const m = await start(eng.entry)
+    try {
+      expect(m.getStatus().state).toBe('ready')
+      expect(eng.spawns()).toBe(1)
+    } finally { await m.stop() }
+  }, 30_000)
+
+  it('an engine that never answers is still given up on after three tries', async () => {
+    const eng = slowEngine('hung', 600_000)
+    const m = await start(eng.entry, 700)
+    try {
+      expect(m.getStatus().state).toBe('crashed')
+      expect(eng.spawns()).toBe(3)
+    } finally { await m.stop() }
+  }, 30_000)
 })

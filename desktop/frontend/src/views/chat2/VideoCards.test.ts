@@ -311,7 +311,7 @@ it('插件建的单子:没拍不进对话;拍过就画在建它之前最近的�
 })
 
 // ── form 样式(插件视图里的输入区) ──
-const Form = ({ t: x }: { t: VideoTicket }) => { const all = V.useSessionVideos(S).tickets; return React.createElement(VideoTicketCard, { ticket: all.find((y) => y.id === x.id) ?? x, sessionId: S, form: true }) }
+const Form = ({ t: x }: { t: VideoTicket }) => { const all = V.useSessionVideos(S).tickets; return React.createElement(VideoTicketCard, { ticket: all.find((y) => y.id === x.id) ?? x, sessionId: S, look: 'form' as const }) }
 const openForm = async (t: VideoTicket) => { engine(t); await act(async () => { await V.refreshVideoTickets(S); root.render(React.createElement(Form, { key: ++nth, t })) }); await settle(400) }
 const write = () => q<HTMLTextAreaElement>('textarea')!
 /** Agent 改了同一张。 */
@@ -401,7 +401,7 @@ it('form:正在开拍时不能再写(写了也没处存);插件还在往上放�
   expect(write().disabled).toBe(true)
   await act(async () => go()); await settle()
   V.resetVideoTickets(); engine(ticket())
-  const held = (hold: boolean) => act(async () => { await V.refreshVideoTickets(S); root.render(React.createElement(VideoTicketCard, { key: 'held', ticket: V.videosOf(S).tickets[0], sessionId: S, form: true, hold })) })
+  const held = (hold: boolean) => act(async () => { await V.refreshVideoTickets(S); root.render(React.createElement(VideoTicketCard, { key: 'held', ticket: V.videosOf(S).tickets[0], sessionId: S, look: 'form' as const, hold })) })
   await held(true); await settle(1000)
   expect(film().disabled).toBe(true)
   await held(false); await settle(1000)
@@ -442,6 +442,6 @@ it('等着存的工夫参数被别处改了、预计没变:不拍,说一声', as
   expect(q('[data-video-note]')?.textContent).toContain('刚被改过')
 })
 it('空白单子哪儿都不出卡;写了字或放了首帧才算', () => {
-  const at = (over: Partial<VideoTicket>) => V.pendingVideoCardsOf({ tickets: [ticket({ prompt: '', ...over })], models: [], canShoot: true, places: new Map() }).length
+  const at = (over: Partial<VideoTicket>) => V.pendingVideoCardsOf({ tickets: [ticket({ prompt: '', ...over })], models: [], canShoot: true, places: new Map(), board: null }).length
   expect([at({}), at({ prompt: 'x' }), at({ frames: { first: { name: 'a.png', version: '1' } } })]).toEqual([0, 1, 1])
 })

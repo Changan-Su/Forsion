@@ -16,9 +16,9 @@ import type { BtwSeed } from '@tangu/ui/views/chat2/btwStore'
 import type { FilesPanel } from '@tangu/ui/views/chat2/FilesPanel'
 import type { IntelligentUi, NativeDocument } from '@tangu/ui/components/IntelligentUi'
 import type { SpecialKind } from '@tangu/ui/tangu/store/tanguSlice'
-import type { mountPluginVideo } from '@tangu/ui/views/chat2/videoSurface'
+import type { mountPluginVideo, mountStoryboardBar } from '@tangu/ui/views/chat2/videoSurface'
 import type { mountPluginPicture } from '@tangu/ui/views/chat2/PictureForm'
-import type { actOnTicket, quoteTicket, takeTicket, videosOf, watchVideos } from '@tangu/ui/views/chat2/videoTickets'
+import type { actOnTicket, boardTurnOf, freshVideoTickets, quoteTicket, takeBoard, takeTicket, videosOf, watchVideos } from '@tangu/ui/views/chat2/videoTickets'
 import type { CtxItem } from '../../components/RightPanel'
 import type { ViewProps } from '@lcl/engine'
 import type { Attachment } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -236,7 +236,8 @@ export interface UsageChatMatch {
 /** 视频单子在界面这半的共用状态和卡片(ctx.media,mediaApi.ts):和对话里的卡是同一份。没有开拍。 */
 export interface TanguVideoCards {
   quoteTicket: typeof quoteTicket; actOnTicket: typeof actOnTicket; takeTicket: typeof takeTicket
-  videosOf: typeof videosOf; watchVideos: typeof watchVideos; mount: typeof mountPluginVideo; mountPicture: typeof mountPluginPicture
+  takeBoard: typeof takeBoard; boardTurnOf: typeof boardTurnOf; freshVideoTickets: typeof freshVideoTickets
+  videosOf: typeof videosOf; watchVideos: typeof watchVideos; mount: typeof mountPluginVideo; mountPicture: typeof mountPluginPicture; mountBar: typeof mountStoryboardBar
 }
 export interface TanguProbe {
   usageChats?(keys: readonly string[]): Promise<readonly UsageChatMatch[]>
@@ -331,6 +332,9 @@ export interface TanguProbe {
    *  模型:`req.modelId` → 「补全」模型槽(还在目录里)→ 目录 fimModels 第一个 → 都没有 reject `Error('fim_unavailable')`;
    *  引擎 / 云端回 fim_unsupported 也 reject 成 `fim_unavailable`(插件据此落回 `complete`)。只在给得出 `complete` 的宿主上有。 */
   fim?(req: TanguFimRequest, opts?: TanguCompleteOptions): Promise<TanguFimResult>
+  /** 按文字搜图(2026-12-25+):引擎 `/agent/image-search`,图已取回核过,给的是字节不是外链。
+   *  没有能搜图的源 / 引擎太老 → reject `Error('image_search_unavailable')`。 */
+  searchImages?(req: { query: string; count?: number }, opts?: { signal?: AbortSignal }): Promise<TanguFoundImage[]>
   /** 朗读(2026-11-21+):划线条的「朗读」、结果卡里的小喇叭和插件的 `ctx.tts` 都走这一个(全应用一个播放器,和聊天朗读共用)。
    *  只在能配朗读模型的宿主上给(桌面、手机;网页端没有地方配,不给 → 那里不出朗读按钮、插件拿到 `tts_unavailable`)。 */
   tts?: TanguTts
@@ -348,6 +352,20 @@ export interface TanguTts {
   subscribe(cb: () => void): () => void
   /** 打开「设置 → 模型 → 语音」。 */
   openSettings(): void
+}
+
+export interface TanguFoundImage {
+  /** 可直接当文件名用(带扩展名)。 */
+  name: string
+  mime: string
+  /** `data:<mime>;base64,…`,可直接当 `<img src>`。 */
+  dataUrl: string
+  /** 来源网页的标题。 */
+  title: string
+  /** 来源网页,展示时要标出来。 */
+  pageUrl: string
+  site?: string
+  alt?: string
 }
 
 export interface TanguFimRequest {

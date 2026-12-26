@@ -25,6 +25,7 @@ import { noteApprovalCap } from './delegatedAdmin'
 import { saveResponseAs } from './nativeDownload'
 import type { CardMarkRecord, MuseCardInfo, RelinkInfo, RelinkResult } from '../../../../tangu-agent/src/contracts/clientTypes'
 import type { VideoModel, VideoParams, VideoQuote, VideoTicket, VideoTicketList } from '../../../../tangu-agent/src/contracts/videoTickets'
+import type { Storyboard, StoryboardChange } from '../../../../tangu-agent/src/contracts/storyboard'
 import type { SessionPictureBatch } from '../../../../tangu-agent/src/contracts/sessionPictures'
 import { countTelemetry } from '../telemetrySend'
 import { REALTIME_BEARER_PROTOCOL } from '../../../shared/voiceInputStream' // 引擎握手认的子协议名,和听写共用一份
@@ -76,7 +77,7 @@ async function requestResponse(t: EngineTarget, path: string, init?: RequestInit
       const msg = unitFailureMessage(t, v, hubCode, j)
       if (msg && v !== 'fatal' && v !== 'local-only') { detail = msg; if (hubCode) code = hubCode }
     }
-    throw Object.assign(new Error(detail), { status: r.status }, code ? { code } : {}, info ? { info } : {})
+    throw Object.assign(new Error(detail), { status: r.status }, code ? { code } : {}, info ? { info } : {}, j?.storyboard ? { storyboard: j.storyboard } : {})
   }
   if (t.via === 'unit') noteReachable(t.key) // 2xx:这台此刻是通的(离线类不必干等探针,见 health.noteReachable)
   return r
@@ -341,14 +342,22 @@ export const listVideoModels = (t: EngineTarget) =>
 /** 插件建单:只出一张没拍的卡。 */
 export const createVideoTicket = (t: EngineTarget, sessionId: string, plugins: readonly string[], draft: VideoTicketPatch) =>
   request<{ ticket: VideoTicket }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/video-tickets`, { method: 'POST', body: JSON.stringify({ ...draft, plugins }) }, { timeoutMs: 60_000 })
-export const quoteVideoTicket = (t: EngineTarget, id: string, patch: VideoTicketPatch & { plugins?: readonly string[] }) =>
-  ticketPost<{ ticket: VideoTicket; quote: VideoQuote }>(t, id, 'quote', patch)
+/** look = 只问价,单子一个字不动;参数要先挪一档才拍得了时 quote 是 null。 */
+export const quoteVideoTicket = (t: EngineTarget, id: string, patch: VideoTicketPatch & { plugins?: readonly string[]; look?: true }) =>
+  ticketPost<{ ticket: VideoTicket; quote: VideoQuote | null }>(t, id, 'quote', patch)
 export const shootVideoTicket = (t: EngineTarget, id: string, rev: number, quoteId: string | null) =>
   ticketPost<{ ticket: VideoTicket; quote?: VideoQuote }>(t, id, 'shoot', { rev, quote_id: quoteId })
 export const actOnVideoTicket = (t: EngineTarget, id: string, act: 'cancel' | 'dismiss' | 'reopen', plugins?: readonly string[]) =>
   ticketPost<{ ticket: VideoTicket }>(t, id, act, plugins ? { plugins } : {})
 export const deriveVideoTicket = (t: EngineTarget, id: string, kind: 'again' | 'edit' | 'next', lastFrame?: string) =>
   ticketPost<{ ticket: VideoTicket }>(t, id, 'derive', { kind, ...(lastFrame ? { last_frame: lastFrame } : {}) })
+const storyboardPost = <T>(t: EngineTarget, sessionId: string, body: unknown): Promise<T> =>
+  request<T>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/storyboard`, { method: 'POST', body: JSON.stringify(body) }, { timeoutMs: 60_000 })
+/** 改分镜的一步。和别人刚改的对不上时抛 code 'changed',错误上带着最新的一份(storyboard)。 */
+export const changeStoryboard = (t: EngineTarget, sessionId: string, plugins: readonly string[], change: StoryboardChange) =>
+  storyboardPost<{ storyboard: Storyboard }>(t, sessionId, { plugins, change })
+/** 分镜文件不见了:重新来。找到的是旧的一份:就用它。 */
+export const settleStoryboard = (t: EngineTarget, sessionId: string, plugins: readonly string[]) => storyboardPost<object>(t, sessionId, { plugins, settle: true })
 /** 首尾帧和成片都要带登录头,`<img>` / `<video>` 直接指过去读不到 → 取成 blob。 */
 export async function videoTicketFile(t: EngineTarget, id: string, file: `frames/${'first' | 'last'}` | `clips/${number}`, plugins?: readonly string[]): Promise<Blob> {
   const r = await blobFetch(t, `${t.base}${ticketPath(id, file)}${forPlugins(plugins)}`)
@@ -1633,6 +1642,19 @@ export const getStoreOffers = (t: EngineTarget, ids: string[]) =>
 
 export const answerStoreOffer = (t: EngineTarget, id: string, action: 'dismiss' | 'undo' | 'installed') =>
   request<{ status: StoreOfferStatus }>(t, `/agent/store/offers/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ action }) })
+
+/** 每周的推荐名单和推荐设置(引擎 services/storePicks.ts)。 */
+/** canTurnOn false:从别的设备连过来的,只能关,打开要在那台电脑上点。 */
+export interface StorePicksInfo { on: boolean; canTurnOn?: boolean; picks: { id: string; reason: string }[]; madeAt: number; making: boolean; model: string; dismissed: string[] }
+export const getStorePicks = (t: EngineTarget, version: string, platform: string) =>
+  request<StorePicksInfo>(t, `/agent/store/picks?${new URLSearchParams({ version, platform })}`)
+/** 立即重做一份;等到做完才返回,用的是默认模型,可能要一两分钟。 */
+export const refreshStorePicks = (t: EngineTarget) =>
+  request<{ outcome: 'made' | 'kept' | 'fresh' | 'off' }>(t, '/agent/store/picks/refresh', { method: 'POST' }, { timeoutMs: 200_000 })
+export const setStoreSuggestions = (t: EngineTarget, on: boolean) =>
+  request<{ on: boolean }>(t, '/agent/store/suggestions', { method: 'PUT', body: JSON.stringify({ on }) })
+export const setPluginDismissed = (t: EngineTarget, id: string, dismissed: boolean) =>
+  request<{ dismissed: string[] }>(t, `/agent/store/dismissed/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ dismissed }) })
 
 export const editMuseSummary = (t: EngineTarget, id: string, body: { index: number; expected: string; text: string }) =>
   request<{ ok: boolean; card: MuseCardInfo }>(t, `/agent/special/muse/cards/${encodeURIComponent(id)}/summary-edit`, { method: 'POST', body: JSON.stringify(body) })

@@ -27,6 +27,7 @@ registerMessages({
   'modeContinue.tool.generate_image': { zh: '画图（会用额度）', en: 'Create images (uses your quota)' },
   'modeContinue.tool.edit_image': { zh: '改图（会用额度）', en: 'Edit images (uses your quota)' },
   'modeContinue.tool.generate_video': { zh: '出视频卡，你点开拍才拍', en: 'Prepare video cards; nothing is filmed until you press Film' },
+  'modeContinue.tool.edit_storyboard': { zh: '排分镜，不会开拍', en: 'Arrange the storyboard; nothing is filmed' },
   'modeContinue.tool.remember': { zh: '往这个 Agent 的记忆里写', en: 'Write to this agent’s memory' },
   'modeContinue.tool.log_event': { zh: '记日志', en: 'Write to the log' },
   'modeContinue.tool.read_log': { zh: '读日志', en: 'Read the log' },

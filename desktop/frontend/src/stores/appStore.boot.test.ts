@@ -93,6 +93,15 @@ describe('appStore.boot:ready 广播缺口 + managed 重连', () => {
     expect(testConnection).toHaveBeenCalledTimes(1)
   })
 
+  it('①d 引擎已经崩溃时重载窗口:回放的 crashed 不会被 boot 改回「启动中」', async () => {
+    const { broadcast } = arm({ snapshot: 'crashed', status: { ...ready, state: 'crashed' }, getConfigDelayMs: 50 })
+    const p = useApp.getState().boot()
+    broadcast({ ...ready, state: 'crashed', lastError: 'boom' }) // 注册即回放,先于 getConfig 返回
+    await vi.advanceTimersByTimeAsync(100)
+    await p
+    expect(useApp.getState().connState).toBe('err')
+  })
+
   it('② listProviders 永不 resolve,boot 照样 resolve(引导判定不阻塞)', async () => {
     arm({ snapshot: 'ready', listProvidersNever: true })
     let done = false
