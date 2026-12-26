@@ -90,6 +90,57 @@ it('checks the local vault registry separately from remote dispatch', async () =
   await expect(invoke(IPC.listVaults)).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ root: local })]))
 })
 
+it('keeps pending database edits in the other window when a path notification is refused', async () => {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const { emptyDb } = await import('@amadeus-shared/db/schema')
+  const file = 'Notes.db'
+  await invoke(IPC.dbWrite, file, emptyDb('Notes'))
+  const [source, peer] = env.wins.map(w => w.webContents)
+  const change = { from: file, kind: 'file', to: null, root: local } as const
+  const peerCall = (channel: string) => (...args: unknown[]) => env.handlers.get(channel)!(fromWindow(peer), ...args)
+  vi.doMock('@/amadeus/api', () => ({
+    amadeus: { readDatabase: peerCall(IPC.dbRead), writeDatabaseCas: peerCall(IPC.dbWriteCas) },
+  }))
+  vi.doMock('@/amadeus/store/pageStore', () => ({
+    usePageStore: { subscribe: vi.fn(), getState: () => ({ vaultRoot: local }) },
+    onNotePathGone: (listener: (from: string, kind: string, to: string | null) => void) => {
+      const send = peer.send
+      vi.spyOn(peer, 'send').mockImplementation((channel, payload) => {
+        if (channel === IPC.pathGone) {
+          const event = payload as typeof change
+          listener(event.from, event.kind, event.to)
+        }
+        return send(channel, payload)
+      })
+    },
+  }))
+  try {
+    const { useDbStore, dbBusy } = await import('@/amadeus/store/dbStore')
+    const db = useDbStore.getState()
+    await db.load(file, file)
+    db.mutate(file, data => ({ ...data, name: 'Work' }))
+    expect(dbBusy(file)).toBe(true)
+    env.sent.length = 0
+    remote.length = 0
+    const notify = env.handlers.get(IPC.pathGone)!
+    for (const event of [{ sender: source, senderFrame: {} }, { sender: source, senderFrame: null }, { sender: { id: 3 } }]) {
+      await notify(event, change)
+    }
+    await expect(runtime.vaultFace.call(IPC.pathGone, [change], 'peer')).rejects.toThrow('unknown vault channel')
+    expect(env.sent).toEqual([])
+    expect(remote).toEqual([])
+    await db.flushAll(true)
+    expect(await invoke(IPC.dbRead, file, file)).toMatchObject({ status: 'ok', data: { name: 'Work' } })
+    env.sent.length = 0
+    await invoke(IPC.pathGone, change)
+    expect(env.sent).toEqual([{ win: peer.id, channel: IPC.pathGone, payload: change }])
+    expect(useDbStore.getState().entries[file].status).toBe('missing')
+  } finally {
+    vi.doUnmock('@/amadeus/api')
+    vi.doUnmock('@/amadeus/store/pageStore')
+  }
+})
+
 it('另一台设备经 Unit RPC 写 v4 笔记 → 本机每个窗口收到 externalChange(开着的编辑器回灌),不是只进插件 watchFile 的 fileChange', async () => {
   const { IPC } = await import('@amadeus-shared/ipc')
   await runtime.vaultFace.call(IPC.writeTextFile, ['A.md', '# A\n\nfrom phone\n'], 'phone-1')

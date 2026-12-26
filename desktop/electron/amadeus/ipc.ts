@@ -246,6 +246,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   // 发起窗口的 realm 里跑,structureChange 又不带路径 → 分离窗 / Mini 卡一直攥着旧路径。发起窗口已处理过,不回发。
   // 直接挂 ipcMain,不走下面的 handle():那个会进 /vault/rpc 派发表,远端设备不该能往本机窗口里灌路径广播。
   ipcMain.handle(IPC.pathGone, (e, event) => {
+    if (!isTrustedSender(e)) return
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && w.webContents !== e.sender) w.webContents.send(IPC.pathGone, event)
   })
   /**
