@@ -122,6 +122,24 @@ async function turn(n: number, cfg: Record<string, unknown> = {}, extra: Record<
 const rows = async (session = 'S') => query<any[]>(`SELECT id, role, content, agent_slug FROM chat_messages WHERE session_id = ? ORDER BY timestamp, id`, [session]);
 
 describe('跑在外部引擎上的 Agent', () => {
+  it.each([
+    ['client', 'Continue?', false, true],
+    ['client', 'Finished.', false, false],
+    ['automation', 'Continue?', false, false],
+    ['client', 'Continue?', true, true],
+  ] as const)('发出 done 时已按发起方式判断末句 %s %s 私聊=%s', async (origin, message, solo, expected) => {
+    if (solo) await query(`UPDATE chat_sessions SET agent_config = '{"soloEngineId":"codex"}' WHERE id = 'S'`);
+    let atDone: Promise<any[]> | undefined;
+    const off = subscribe('r1', event => {
+      if (event.type === 'done') atDone = query<any[]>(`SELECT awaiting_user FROM chat_sessions WHERE id = 'S'`);
+    });
+    try {
+      expect((await turn(1, { engineId: 'codex', agentSlug: undefined }, { origin, message })).done).toBe(true);
+      expect(calls[0].engineId).toBe('codex');
+      expect((await atDone)?.[0].awaiting_user).toBe(Number(expected));
+    } finally { off(); }
+  });
+
   it('普通对话里选了它:交给 DSH;回答记在它名下;用户那一句落库;Historian 写它的记忆域;第二句接着第一句', async () => {
     expect((await turn(1)).done).toBe(true);
     expect((await turn(2)).done).toBe(true);
