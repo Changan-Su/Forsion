@@ -3917,6 +3917,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         !agentConfig.noChildSessions && !agentConfig.planMode && !effectiveRemote({ remote, runId })) {
       const { activityContext } = await import('./superRuntime.js');
       const { directTopics,existingTopic } = await import('./childSessions.js');
+      // 没发布的草稿正文只给用户自己发起的这一轮:别的会话、子任务回报、定时和后台续报唤醒的轮次不带,通道会话和分身也不带。
+      const ownTurn = !!dmContract && !standIn && !input.fromSession && !input.childReport && !input.trigger && !input.backgroundUpdate;
       const topics = await directTopics(sessionId, userId).catch(() => null);
       const exactTopic=topics&&input.origin==='client'?existingTopic(recallQuery,topics):undefined;
       const topicHint = topics?.length
@@ -3930,7 +3932,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       } : { start: '', follow: '', settle: '' };
       appendToLastUserMessage((dmDelegates
         ? 'Direct chat: answer here, and hand every new job (something to make, change, run or research) to start_session right away'
-        : 'Direct chat: answer short requests here. For a new substantial task the user asks you to do, keep this chat free by using start_session when available') + task.start + '. Give a self-contained brief with context fresh unless prior conversation is essential. For follow-ups reuse the uniquely matching topic via send_to_session.' + task.follow + ' If ambiguous, ask which title before acting. Use list_linked_sessions if the topic is missing. Answer status questions from current metadata without waking children; use read_session for details. Report progress, questions and outcomes briefly.' + task.settle + ' Never dispatch a status question or a child report as a new job.' + activityContext(agentConfig.soloAgentSlug) + topicHint +
+        : 'Direct chat: answer short requests here. For a new substantial task the user asks you to do, keep this chat free by using start_session when available') + task.start + '. Give a self-contained brief with context fresh unless prior conversation is essential. For follow-ups reuse the uniquely matching topic via send_to_session.' + task.follow + ' If ambiguous, ask which title before acting. Use list_linked_sessions if the topic is missing. Answer status questions from current metadata without waking children; use read_session for details. Report progress, questions and outcomes briefly.' + task.settle + ' Never dispatch a status question or a child report as a new job.' + activityContext(agentConfig.soloAgentSlug, ownTurn) + topicHint +
         (exactTopic?' The user ruled out a new task. For this update load send_to_session and use the exact existing session_id '+exactTopic+'. Never call start_session.'
           :exactTopic===null?' The user ruled out a new task: never call start_session for this message. If it clearly continues one of the recent topics, use send_to_session; otherwise do the work yourself right here in this turn.':''));
 
