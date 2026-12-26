@@ -295,7 +295,8 @@
     // the very flash this prevents. A reply that never comes ends at the ceiling below.
     try { whenShown().then(onShown, onShown); } catch (_) { onShown(); }
   }
-  var ceiling = setTimeout(function () {
+  // The separate desktop view has a host watchdog starting at handoff, after seeding.
+  var ceiling = window.tangu?.startupAppearance?.waitForHandoff ? undefined : setTimeout(function () {
     // Preserve the watchdog for a missing acknowledgement. If the reveal has just
     // started, let it finish even when the app itself never becomes ready.
     var remaining = !hidden && timeScale() > 1 ? 1300 * timeScale() - (Date.now() - shown) : 0;

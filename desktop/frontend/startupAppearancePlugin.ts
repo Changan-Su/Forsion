@@ -29,13 +29,17 @@ export function startupAppearanceHtml() {
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
         <script>
           // Only the application page performs preference migrations.
-          (function (localStorage) {
+          window.readSplashTheme = function (localStorage) {
             ${theme}
-          })({ getItem: key => window.localStorage.getItem(key), setItem: () => {} });
+          };
         </script>${style}<body>${body}
         <script>
-          window.paintSplash = (appearance) => {
-            window.tangu = { startupAppearance: { ...appearance, whenShown: () => new Promise(resolve => { window.splashShown = resolve }) } };
+          window.paintSplash = (appearance, look) => {
+            window.readSplashTheme({
+              getItem: key => look && Object.prototype.hasOwnProperty.call(look, key) ? look[key] : window.localStorage.getItem(key),
+              setItem: () => {},
+            });
+            window.tangu = { startupAppearance: { ...appearance, waitForHandoff: true, whenShown: () => new Promise(resolve => { window.splashShown = resolve }) } };
             ${script}
             return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
           };

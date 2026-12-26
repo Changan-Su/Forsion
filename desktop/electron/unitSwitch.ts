@@ -97,11 +97,13 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
     writeAtomicSync(requestFile, `${JSON.stringify({ schema: 1, nonce, from: d.self, to, at: now(), place, look: parseUnitLook(look) })}\n`, undefined, 0o600)
     return nonce
   }
-  /** 给自己的请求,取走即删;别人的、过期的、看不懂的 = null(别人的不删)。 */
-  const take = (): UnitSwitchRequest | null => {
+  /** 预览和取走用同一套校验。只有取走时才删给自己的请求。 */
+  const take = (consume = true): UnitSwitchRequest | null => {
     const r = readJson(requestFile)
     if (!r || r.schema !== 1 || r.to !== d.self || typeof r.nonce !== 'string' || !isRef(r.from) || typeof r.at !== 'number') return null
-    try { rmSync(requestFile, { force: true }) } catch { return null } // 删不掉就会反复收到:当没有
+    if (consume) {
+      try { rmSync(requestFile, { force: true }) } catch { return null } // 删不掉就会反复收到:当没有
+    }
     if (Math.abs(now() - r.at) > REQUEST_TTL_MS) return null
     return { nonce: r.nonce, from: r.from, to: d.self, place: parseUnitWindowPlace(r.place), look: parseUnitLook(r.look) }
   }
@@ -133,9 +135,9 @@ export function createUnitSwitch(d: UnitSwitchDeps) {
 
   return {
     // 开屏不能取走交接请求，主窗加载时还要用它恢复位置和外观。
-    pendingAtLaunch: () => arriving > 0 || readJson(requestFile)?.to === d.self,
+    pendingAtLaunch: () => take(false),
     /** 启动时有没有人正等着切过来。有 = 主窗先别自己显示,渲染层好了再调 arrive。 */
-    takeAtLaunch: take,
+    takeAtLaunch: () => take(),
     /** 启动时有人等着切过来,但这一份开不了:马上回,别让对方等满一分钟。 */
     refuseAtLaunch(): void {
       const r = take()

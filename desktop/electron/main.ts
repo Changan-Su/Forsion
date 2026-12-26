@@ -464,9 +464,8 @@ const unitSwitch: UnitSwitch | null = PRODUCT.agentBackend && !SANDBOX && (MACHI
   show: async (place) => {
     if (orgLockExit?.blocked()) throw new Error('locked') // 回「没显示」
     await Promise.race([mainRendererReady, new Promise((r) => setTimeout(r, 15_000))])
+    if (isQuitting || orgLockExit?.blocked()) throw new Error('locked')
     if (!mainWindow || mainWindow.isDestroyed()) {
-      // A second instance can request a handoff before startup finishes registering IPC.
-      if (startupWindowGate) throw new Error('Main window not ready')
       createWindow()
       const web = mainWindow!.webContents
       await Promise.race([new Promise<void>((r) => web.once('did-finish-load', () => r())), new Promise((r) => setTimeout(r, 15_000))])
@@ -597,19 +596,21 @@ else if (LOCAL_UNIT) {
 // 文件夹 Unit 各自一组(与它的桌面快捷方式同一个 id),任务栏上按 Unit 分开
 if (process.platform === 'win32') app.setAppUserModelId(LOCAL_UNIT ? localUnitAppUserModelId(LOCAL_UNIT.id) : app.isPackaged ? PRODUCT.appId : `${PRODUCT.appId}.dev`)
 app.on('second-instance', (_e, argv, cwd) => {
+  // 启动中的交接留到主窗加载时取，preload 才能在首帧前读到外观。
+  const receive = () => startupWindowGate ? !!unitSwitch?.pendingAtLaunch()?.place : !!unitSwitch?.receive()
   if (LOCAL_UNIT) {
     unitSecondInstance(argv, {
       quitArg: LOCAL_UNIT_QUIT_ARG, backgroundArg: LOCAL_UNIT_BACKGROUND_ARG,
       quit: () => { isQuitting = true; app.quit() },
       blocked: () => !!orgLockExit?.blocked(),
       forward: () => forwardToDefaultUnit([...argv.filter(isForsionUrl), ...filesFromArgv(argv.slice(1), cwd)]),
-      receive: () => !!unitSwitch?.receive(),
+      receive,
       showMain: () => showMainWindow(),
     })
     return
   }
   // Space 桌面快捷方式(win/linux 带着 forsion://space/<id>?window=standalone 二启):只开那个 Space 的窗,主窗不出来。
-  if (!argv.some((a) => spaceWindowIdFromUrl(a) || unitWindowIdFromUrl(a)) && !unitSwitch?.receive()) showMainWindow()
+  if (!argv.some((a) => spaceWindowIdFromUrl(a) || unitWindowIdFromUrl(a)) && !receive()) showMainWindow()
   for (const a of argv) if (isForsionUrl(a) && !routeSpaceWindowLink(a)) deliverDeepLink(a) // win/linux:二启的 forsion:// 在 argv 里
   for (const f of filesFromArgv(argv.slice(1), cwd)) deliverOpenFile(f) // win/linux:已开着时双击文件
 })
@@ -2620,6 +2621,13 @@ function createMainFrame(): BrowserWindow {
   // 开屏和主页面共用关窗偏好。隐藏保留后台任务，退出仍走 before-quit。
   win.on('close', (e) => {
     if (isQuitting) return
+    if (startupWindowGate && LOCAL_UNIT && unitCompanion) {
+      // 组织通道要等主窗就绪才连接。关掉开屏时先收起，连接后再按后台启动规则决定去留。
+      e.preventDefault()
+      orgClosedDuringStartup = true
+      win.hide()
+      return
+    }
     if (unitCompanion?.closing()) { e.preventDefault(); return } // 组织的 Unit，个人那份还开着时收起
     if (!MACHINE_OWNER) { isQuitting = true; app.quit(); return } // 沙箱与文件夹 Unit 没有托盘
     e.preventDefault()
@@ -2641,6 +2649,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void, splash?: Retu
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
     // 由 Space 桌面快捷方式冷启动:主窗照建(托盘 / 引擎 / Dock 点开都靠它),只是先不显示;之后任何 showMainWindow 照常叫出来。
     if (hideMainOnLaunch) { hideMainOnLaunch = false; return }
+    if (isQuitting || orgLockExit?.blocked()) return
     if (!covered && !presentEarly && created === mainWindow && !created.isDestroyed()) present(created)
     unitCompanion?.windowChanged()
   })
@@ -2741,11 +2750,20 @@ function loadRendererWith(win: BrowserWindow, params: Record<string, string>): v
 
 // 开屏期间的二次唤起不能提前加载主页面：内置包和 IPC 还没就绪。
 let startupWindowGate = true
+let orgClosedDuringStartup = false
 let startupSplash: ReturnType<typeof openFirstBootSplash> | undefined
 let startupMainPresentation: ((win: BrowserWindow) => void) | undefined
 function hiddenLaunch(): boolean {
   const background = !!LOCAL_UNIT && LOCAL_UNIT_ARGS.background
   return !!SANDBOX?.deepTrial || !mainRequested && (background || pendingSpaceWindows.length > 0 || pendingUnitWindows.length > 0)
+}
+function startupStopped(): boolean {
+  if (isQuitting) return true
+  if (!orgLockExit) return false
+  if (!hiddenLaunch() && !orgClosedDuringStartup) return orgLockExit.blocked()
+  // 后台也要重读锁定结论，但 blocked() 会要求退出后弹出锁定窗口。
+  orgLock?.look()
+  return orgLockExit.leaving()
 }
 /** 召回主窗:隐藏则显示、最小化则还原、销毁则重建。托盘/通知/单实例/activate 共用。 */
 /** before-quit fired since the unattended install's commit point (beginQuit resets it): its hand-off watchdog reads it.
@@ -2788,7 +2806,8 @@ async function readVoiceCallActive(): Promise<boolean | null> {
 }
 
 function showMainWindow(presentEarly?: (win: BrowserWindow) => void): void {
-  if (orgLockExit?.blocked()) return // 程序坞、托盘、点通知都走到这里
+  if (isQuitting || orgLockExit?.blocked()) return // 程序坞、托盘、点通知都走到这里
+  orgClosedDuringStartup = false
   unitSwitch?.stay()
   bringBackHidden()
   // 有人明确要主窗(正常二启 / 托盘 / 通知……):Space 快捷方式冷启动的「先不显示主窗」作废,启动途中来的也算(Codex 评审)。
@@ -4598,27 +4617,31 @@ app.whenReady().then(async () => {
   })
   // 只有开屏能在预取期间绘制。主页面的 preload 会同步查询播种后才确定的插件通道。
   const showPrefetchSplash = () => {
-    const hidden = () => hiddenLaunch() || unitSwitch?.pendingAtLaunch() || isQuitting || orgLockExit?.blocked()
-    if (hidden()) return
+    const pending = unitSwitch?.pendingAtLaunch()
+    if (hiddenLaunch() || pending?.place || isQuitting || orgLockExit?.blocked()) return
     let win: BrowserWindow | undefined
     try {
       win = createMainFrame()
       startupSplash = openFirstBootSplash(win, (frame) => {
-        if (hidden()) return false
+        if (hiddenLaunch() || unitSwitch?.pendingAtLaunch()?.place || isQuitting || orgLockExit?.blocked()) return false
         present(frame)
         return true
-      })
+      }, pending?.look)
     } catch (error) {
       if (win && !win.isDestroyed()) win.destroy()
       console.warn('[startup] Splash unavailable:', error)
     }
   }
+  app.on('activate', () => {
+    if (!startupWindowGate || startupSplash?.shown()) showMainWindow()
+  })
   const firstBootPrefetch = app.isPackaged && !SANDBOX
     ? await prefetchOnFirstBoot({
         markerFile: join(app.getPath('userData'), 'core-prefetch-version'), version: app.getVersion(),
         timeoutMs: 10_000, beforeCheck: showPrefetchSplash, check: corePluginUpdater.check,
       })
     : 'skipped'
+  if (startupStopped()) return
   // 匿名遥测 update(首启预取):超时 / 查到新版这一次就用上(applied)/ 都是最新 / 出错;不是装好后第一次启动(skipped)不报
   if (firstBootPrefetch !== 'skipped') {
     const items = corePluginUpdater.snapshot().items
@@ -4631,6 +4654,7 @@ app.whenReady().then(async () => {
   {
     await seedBuiltinBundles(join(forsionHomeDir(), 'plugins'), bundleSources, { appVersion: app.getVersion() })
       .catch((e) => console.warn('[builtin-plugins] 播种失败(忽略):', (e as Error)?.message))
+    if (startupStopped()) return
     if (firstBootPrefetch !== 'skipped') corePluginUpdater.reset()
     activeVaultHost.register(ipcMain)
     onlineLandingHost.register(ipcMain)
@@ -7505,17 +7529,20 @@ app.whenReady().then(async () => {
     })
     app.on('browser-window-focus', (_e, w) => { if (w !== autoMiniWindow) lastFocusedWindow = w; miniAutoPanel?.refresh() })
   }
+  if (startupStopped()) return
   startupWindowGate = false
   // 有人正等着切过来:主窗先不自己显示,由 unitSwitch 摆到对方的位置再显示
   const arriving = unitSwitch?.takeAtLaunch() ?? null
   launchLook = arriving?.look ?? null
-  hideMainOnLaunch = !!arriving?.place || hiddenLaunch()
-  createWindow(arriving?.place ? undefined : startupMainPresentation, startupSplash)
+  hideMainOnLaunch = !!arriving?.place || orgClosedDuringStartup || hiddenLaunch()
+  const orgSplash = !LOCAL_UNIT || arriving?.place ? undefined
+    : orgClosedDuringStartup ? 'closed' : startupSplash?.shown() ? 'visible' : undefined
+  createWindow(arriving?.place || orgClosedDuringStartup ? undefined : startupMainPresentation, startupSplash)
   startupSplash = undefined
   startupMainPresentation = undefined
   if (arriving) void unitSwitch?.arrive(arriving).catch((e) => { console.error('[unit-switch] could not take over:', e); showMainWindow() })
   unitSwitch?.listen()
-  unitCompanion?.start()
+  unitCompanion?.start(orgSplash)
   if (MACHINE_OWNER) restoreMiniWindows()
   if (SANDBOX) {
     startSandboxChild(SANDBOX, {
@@ -7601,7 +7628,6 @@ app.whenReady().then(async () => {
     if (stop) app.once('will-quit', stop)
   }
   registerSyncRecordsIpc() // 同步记录(同步面板 / 全部记录读;Extend 经 cloudHost.syncRecords 写)
-  app.on('activate', () => showMainWindow()) // dock/tray 唤起:隐藏则显示,销毁则重建
   // GPU 进程崩溃(Windows 驱动 TDR / 睡眠恢复常见)会级联拖垮渲染器 → 白屏。监听并自愈。
   app.on('child-process-gone', (_e, d) => {
     console.error('[tangu-desktop] child-process-gone', d.type, d.reason)

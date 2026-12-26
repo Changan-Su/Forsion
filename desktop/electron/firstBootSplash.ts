@@ -1,9 +1,10 @@
 import { WebContentsView, type BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { firstBootAppearance } from './startupAppearance'
+import type { UnitLook } from '../shared/unitSwitch'
 
 /** Leave the window's own webContents unloaded until seeding and IPC registration finish. */
-export function openFirstBootSplash(win: BrowserWindow, present: (win: BrowserWindow) => boolean) {
+export function openFirstBootSplash(win: BrowserWindow, present: (win: BrowserWindow) => boolean, look?: UnitLook | null) {
   const view = new WebContentsView({
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   })
@@ -32,17 +33,18 @@ export function openFirstBootSplash(win: BrowserWindow, present: (win: BrowserWi
 
   async function reveal() {
     try {
-      // dom-ready precedes React mounting. Only start the shared fade after the app has painted.
-      await win.webContents.executeJavaScript(`new Promise(resolve => {
+      // dom-ready precedes React mounting. Wait for paint unless the handoff watchdog closes the view.
+      const painted = await win.webContents.executeJavaScript(`new Promise(resolve => {
         const root = document.getElementById('root')
         const deadline = performance.now() + 10000
         const check = () => {
-          if (root.firstChild || performance.now() >= deadline) requestAnimationFrame(() => resolve(true))
+          if (root?.firstChild) requestAnimationFrame(() => resolve(true))
+          else if (performance.now() >= deadline) resolve(false)
           else requestAnimationFrame(check)
         }
         requestAnimationFrame(check)
       })`)
-      if (!closed) await web.executeJavaScript('window.finishSplash()')
+      if (painted && !closed) await web.executeJavaScript('window.finishSplash()')
     } catch { /* The main page can reload during handoff. */ }
     finally { close() }
   }
@@ -58,7 +60,7 @@ export function openFirstBootSplash(win: BrowserWindow, present: (win: BrowserWi
     win.once('closed', close)
     await web.loadFile(join(__dirname, '../renderer/firstBoot.html'))
     if (closed) return
-    await web.executeJavaScript(`window.paintSplash(${JSON.stringify(firstBootAppearance())})`)
+    await web.executeJavaScript(`window.paintSplash(${JSON.stringify(firstBootAppearance())}, ${JSON.stringify(look ?? null)})`)
     if (closed || win.isDestroyed() || !present(win)) return close()
     shown = true
     await web.executeJavaScript('window.splashShown?.(Date.now())')

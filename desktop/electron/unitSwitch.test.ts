@@ -29,10 +29,25 @@ describe('原地切换的交接', () => {
     const me = side('default')
     const org = side(ORG)
     me.u.sendLook(ORG, { forsion_theme: 'dark' })
-    expect(me.u.pendingAtLaunch()).toBe(false)
-    expect(org.u.pendingAtLaunch()).toBe(true)
+    expect(me.u.pendingAtLaunch()).toBeNull()
+    expect(org.u.pendingAtLaunch()).toMatchObject({ place: null, look: { forsion_theme: 'dark' } })
     expect(org.u.takeAtLaunch()?.look).toEqual({ forsion_theme: 'dark' })
-    expect(org.u.pendingAtLaunch()).toBe(false)
+    expect(org.u.pendingAtLaunch()).toBeNull()
+  })
+
+  it('开屏只为有效的位置交接让路，读取不删除请求', () => {
+    const file = join(dir, 'unit-switch.json')
+    const org = side(ORG)
+    const request = { schema: 1, nonce: 'n', from: 'default', to: ORG, at: Date.now(), place: PLACE, look: null }
+    for (const patch of [{ schema: 2 }, { at: 0 }, { from: 'invalid' }, { place: {} }]) {
+      writeFileSync(file, JSON.stringify({ ...request, ...patch }))
+      expect(org.u.pendingAtLaunch()?.place).toBeFalsy()
+      expect(existsSync(file)).toBe(true)
+    }
+    writeFileSync(file, JSON.stringify(request))
+    expect(org.u.pendingAtLaunch()?.place).toEqual(PLACE)
+    expect(org.u.takeAtLaunch()?.place).toEqual(PLACE)
+    expect(existsSync(file)).toBe(false)
   })
 
   it('对方在跑:收到请求、换外观、摆到同一个位置,回执之后这边才收起;不另起进程', async () => {

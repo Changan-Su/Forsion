@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
+import { runInNewContext } from 'node:vm'
+import { transform } from 'esbuild'
+import { Window } from 'happy-dom'
 import { BrowserWindow, WebContentsView } from 'electron'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -30,6 +33,12 @@ vi.mock('./systemIcon', () => ({
   windowsTaskbarFolders: async () => ['taskbar', 'implicit-taskbar'],
 }))
 import { registerStartupAppearance } from './startupAppearance'
+import { prefetchOnFirstBoot } from './corePluginUpdates'
+import { unitSecondInstance } from './orgLockExit'
+import { createUnitSideCompanion } from './unitCompanion'
+import { createUnitLinkClient } from './unitLink'
+import type { UnitSwitch } from './unitSwitch'
+vi.mock('./unitLink', () => ({ createUnitLinkClient: vi.fn() }))
 import { openFirstBootSplash } from './firstBootSplash'
 import { startupAppearanceHtml } from '../frontend/startupAppearancePlugin'
 import { setHostRole } from './hostRole'
@@ -52,22 +61,248 @@ afterEach(async () => {
 const update = (patch: unknown, owner?: string) => mock.handlers.get('appearance:update')!({ trusted: true }, patch, owner)
 const initial = () => { const event = { returnValue: undefined }; mock.listeners.get('appearance:initial')!(event); return event.returnValue as any }
 describe('first-boot splash', () => {
-  function frame(load = Promise.resolve()) {
+  afterEach(() => { vi.useRealTimers(); vi.mocked(WebContentsView).mockReset() })
+
+  function windowStub(load = Promise.resolve()) {
     const web = Object.assign(new EventEmitter(), {
       loadFile: vi.fn(() => load), executeJavaScript: vi.fn(async (_code: string) => true),
       setWindowOpenHandler: vi.fn(), close: vi.fn(), isDestroyed: () => false,
     })
     const view = { webContents: web, setBounds: vi.fn(), setBackgroundColor: vi.fn() }
     vi.mocked(WebContentsView).mockImplementationOnce(function () { return view as unknown as WebContentsView })
+    let visible = false
     const win = Object.assign(new EventEmitter(), {
       getContentSize: () => [1200, 820], isDestroyed: () => false,
-      webContents: Object.assign(new EventEmitter(), { executeJavaScript: vi.fn(async () => true) }),
+      show: vi.fn(() => { visible = true }), focus: vi.fn(), hide: () => { visible = false },
+      isVisible: () => visible, isMinimized: () => false, loadFile: vi.fn(), loadURL: vi.fn(),
+      webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn(), executeJavaScript: vi.fn(async (_code: string) => true) }),
       contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
     })
+    return { win, web }
+  }
+
+  function frame(load = Promise.resolve()) {
+    const { win, web } = windowStub(load)
     const present = vi.fn(() => true)
     const splash = openFirstBootSplash(win as unknown as BrowserWindow, present)
     return { win, present, web, splash }
   }
+
+  // Execute the startup and window code without importing unrelated services that touch the user's profile.
+  async function boot(org = false, request?: 'look' | 'switch', skip?: 'development' | 'sandbox' | 'marked') {
+    const source = (await readFile(join(__dirname, 'main.ts'), 'utf8')).replaceAll('\r\n', '\n')
+    let offset = 0
+    const part = (start: string, end: string) => {
+      const i = source.indexOf(start, offset), j = source.indexOf(end, i)
+      if (i < 0 || j < i) throw new Error(`Missing startup code near ${start}`)
+      offset = j
+      return source.slice(i, j)
+    }
+    const { code } = await transform([
+      part("ipcMain.on('unitSwitch:launchLook'", '\n/**'),
+      part("app.on('second-instance', (_e, argv, cwd)", '\n\n'),
+      part('function present(win:', 'function openUrlHandler('),
+      part('function createMainFrame(', 'let appQuitStarted'),
+      part('function showMainWindow(', '\n\n'),
+      part('app.whenReady().then(async () => {', '\n'),
+      part('  const showPrefetchSplash =', '    activeVaultHost.register('),
+      '}',
+      part('  registerPtyIpc(isTrustedSender)', '  if (MACHINE_OWNER) restoreMiniWindows()'),
+      '})',
+    ].join('\n'), { loader: 'ts', target: 'node20' })
+    const { win, web } = windowStub()
+    const ipcMain = new EventEmitter()
+    const preload = vi.fn(() => {
+      const event = { sender: win.webContents, returnValue: null }
+      ipcMain.emit('unitSwitch:launchLook', event)
+      return event.returnValue
+    })
+    win.loadFile.mockImplementation(preload)
+    win.loadURL.mockImplementation(preload)
+    const app = Object.assign(new EventEmitter(), {
+      whenReady: async () => {}, getVersion: () => '1.1.0', getPath: () => mock.dir, isPackaged: skip !== 'development', quit: vi.fn(),
+    })
+    if (skip === 'marked') await writeFile(join(mock.dir, 'core-prefetch-version'), app.getVersion())
+    let finish!: () => void, seeded!: () => void
+    const network = new Promise<void>(resolve => { finish = resolve })
+    const seeding = new Promise<void>(resolve => { seeded = resolve })
+    const check = vi.fn(() => network), seed = vi.fn(() => seeding), reset = vi.fn(), ipc = vi.fn()
+    const blocked = vi.fn(() => false)
+    const look = { forsion_theme: 'dark' }
+    const pending = { look, place: request === 'switch' ? { state: 'normal' } : null }
+    const pendingAtLaunch = () => request || pending.place ? pending : null
+    const unitSwitch = {
+      pendingAtLaunch, takeAtLaunch: vi.fn(pendingAtLaunch), arrive: vi.fn(async () => {}),
+      listen: vi.fn(), receive: vi.fn(() => !!pending.place), stay: vi.fn(),
+    }
+    const companion = { closing: () => false, start: vi.fn(), windowChanged: vi.fn() }
+    const create = vi.fn(function () { return win })
+    const host = {
+      app, ipcMain, join, __dirname, process: { platform: 'darwin', env: {}, uptime: () => 1 }, BrowserWindow: create,
+      LOCAL_UNIT: org ? { marker: { org: true } } : null, LOCAL_UNIT_ARGS: {}, MACHINE_OWNER: !org,
+      LOCAL_UNIT_QUIT_ARG: '--quit', LOCAL_UNIT_BACKGROUND_ARG: '--background', unitSecondInstance,
+      forwardToDefaultUnit: vi.fn(), filesFromArgv: () => [], isForsionUrl: () => false,
+      orgLockExit: { blocked, leaving: vi.fn(() => false) }, orgLock: { look: vi.fn() },
+      unitSwitch, unitCompanion: companion, launchLook: null,
+      QUIET_WINDOWS: false, SANDBOX: skip === 'sandbox' ? {} : null, PRODUCT: {}, MAIN_WINDOW_MIN_WIDTH: 640,
+      isQuitting: false, mainWindow: null, mainRequested: false, hideMainOnLaunch: false,
+      pendingSpaceWindows: [], pendingUnitWindows: [], bringBackHidden: vi.fn(),
+      loadConfig: async () => ({ closeAction: 'tray' }), storedCloseAction: (a: string) => a,
+      tabTitleBarOptions: () => ({}), watchTabTitleBar: vi.fn(), attachViewNavigation: vi.fn(),
+      openUrlHandler: vi.fn(), hardenNav: vi.fn(), desktopWindows: () => ({ attachMain: vi.fn() }),
+      telemetryStartup: { firstFrame: vi.fn() }, telemetry: { emit: vi.fn() }, updateProps: vi.fn(),
+      prefetchOnFirstBoot: vi.fn(prefetchOnFirstBoot), openFirstBootSplash, corePluginUpdater: { check, snapshot: () => ({ items: [] }), reset },
+      seedBuiltinBundles: seed, bundleSources: [], forsionHomeDir: () => mock.dir, registerPtyIpc: ipc, isTrustedSender: vi.fn(),
+    }
+    const done: Promise<void> = runInNewContext(code, host)
+    await vi.waitFor(() => expect(skip ? seed : check).toHaveBeenCalledTimes(1))
+    return { app, win, web, create, check, seed, reset, ipc, preload, blocked, host, pending, unitSwitch, companion, finish, seeded, done }
+  }
+
+  it('shows only the isolated view during prefetch and loads the application once after seeding and IPC', async () => {
+    const b = await boot(false, 'look')
+    expect(b.host.prefetchOnFirstBoot).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeoutMs: 10_000 }))
+    expect(b.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ show: false }))
+    expect(b.create).toHaveBeenCalledBefore(b.check)
+    expect(b.web.loadFile).toHaveBeenCalledTimes(1)
+    expect(b.web.executeJavaScript.mock.calls[0][0]).toContain('"forsion_theme":"dark"')
+    expect(b.win.show).toHaveBeenCalledTimes(1)
+    expect(b.seed).not.toHaveBeenCalled()
+    expect(b.preload).not.toHaveBeenCalled()
+    b.finish()
+    await vi.waitFor(() => expect(b.seed).toHaveBeenCalledTimes(1))
+    expect(b.ipc).not.toHaveBeenCalled()
+    expect(b.preload).not.toHaveBeenCalled()
+    b.seeded()
+    await b.done
+    expect(b.seed).toHaveBeenCalledBefore(b.reset)
+    expect(b.reset).toHaveBeenCalledBefore(b.ipc)
+    expect(b.ipc).toHaveBeenCalledBefore(b.win.loadFile)
+    expect(b.win.loadFile).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/index\.html$/), { query: { prefetchSplash: '1' } })
+    expect(b.preload).toHaveBeenCalledTimes(1)
+    expect(b.preload).toHaveReturnedWith(b.pending.look)
+    expect(b.host.launchLook).toBeNull()
+    b.win.emit('closed')
+  })
+
+  it.each(['development', 'sandbox', 'marked'] as const)('keeps the ordinary launch path for %s', async skip => {
+    const b = await boot(false, undefined, skip)
+    expect(b.create).not.toHaveBeenCalled()
+    expect(b.check).not.toHaveBeenCalled()
+    b.seeded()
+    await b.done
+    expect(b.web.loadFile).not.toHaveBeenCalled()
+    expect(b.win.loadFile).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/index\.html$/))
+  })
+
+  it('leaves a pending position handoff hidden until the destination takes over', async () => {
+    const b = await boot(true, 'switch')
+    expect(b.create).not.toHaveBeenCalled()
+    expect(b.web.loadFile).not.toHaveBeenCalled()
+    b.finish(); b.seeded()
+    await b.done
+    b.win.emit('ready-to-show')
+    expect(b.win.show).not.toHaveBeenCalled()
+    expect(b.preload).toHaveReturnedWith(b.pending.look)
+    expect(b.unitSwitch.arrive).toHaveBeenCalledExactlyOnceWith(b.pending)
+  })
+
+  it.each([true, false])('leaves a second-instance switch for the launch preload (organization %s)', async org => {
+    const b = await boot(org)
+    b.pending.place = { state: 'normal' }
+    b.app.emit('second-instance', {}, [], '')
+    expect(b.unitSwitch.receive).not.toHaveBeenCalled()
+    expect(b.unitSwitch.takeAtLaunch).not.toHaveBeenCalled()
+    expect(b.unitSwitch.arrive).not.toHaveBeenCalled()
+    b.finish(); b.seeded()
+    await b.done
+    expect(b.unitSwitch.takeAtLaunch).toHaveBeenCalledTimes(1)
+    expect(b.preload).toHaveReturnedWith(b.pending.look)
+    expect(b.unitSwitch.arrive).toHaveBeenCalledExactlyOnceWith(b.pending)
+    expect(b.win.isVisible()).toBe(false)
+  })
+
+  it('restores a dismissed splash on activation without loading the application early', async () => {
+    const b = await boot()
+    b.win.emit('close', { preventDefault: vi.fn() })
+    await vi.waitFor(() => expect(b.win.isVisible()).toBe(false))
+    b.app.emit('activate')
+    expect(b.win.isVisible()).toBe(true)
+    expect(b.win.loadFile).not.toHaveBeenCalled()
+    b.finish(); b.seeded()
+    await b.done
+    expect(b.create).toHaveBeenCalledTimes(1)
+    b.win.emit('closed')
+  })
+
+  it.each([
+    { duringCheck: true, connected: true }, { duringCheck: true, connected: false },
+    { duringCheck: false, connected: true },
+  ])('defers closing the organization splash until the owner can connect %o', async ({ duringCheck, connected }) => {
+    const b = await boot(true)
+    const client = { start: vi.fn(), up: vi.fn(() => false), send: vi.fn(), dispose: vi.fn() }
+    vi.mocked(createUnitLinkClient).mockReturnValueOnce(client)
+    const companion = createUnitSideCompanion({
+      unitId: '00000000-0000-4000-8000-000000000001', registryFile: mock.dir, background: false,
+      mainVisible: b.win.isVisible, unitSwitch: b.unitSwitch as unknown as UnitSwitch, quit: b.app.quit,
+      post: vi.fn(), showMain: vi.fn(), handOver: vi.fn(), hideMain: b.win.hide, dock: vi.fn(),
+      log: vi.fn(), applyLook: vi.fn(), recheckOrg: vi.fn(), idle: async () => true,
+    })
+    b.companion.start.mockImplementation(companion.start)
+    b.companion.closing = companion.closing
+    const preventDefault = vi.fn()
+    if (duringCheck) {
+      b.win.emit('close', { preventDefault })
+      expect(b.app.quit).not.toHaveBeenCalled()
+      expect(b.win.isVisible()).toBe(false)
+    }
+    b.finish()
+    await vi.waitFor(() => expect(b.seed).toHaveBeenCalledTimes(1))
+    vi.useFakeTimers()
+    b.seeded()
+    await b.done
+    if (!duringCheck) b.win.emit('close', { preventDefault })
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+    b.win.emit('ready-to-show')
+    expect(b.win.isVisible()).toBe(false)
+    expect(client.start).toHaveBeenCalledTimes(1)
+    expect(b.app.quit).not.toHaveBeenCalled()
+    client.up.mockReturnValue(connected)
+    if (connected) vi.mocked(createUnitLinkClient).mock.calls[0][0].onUp()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(b.app.quit).toHaveBeenCalledTimes(connected ? 0 : 1)
+    b.win.emit('closed')
+  })
+
+  it('checks for a lock after dismissal without requesting a visible lock window', async () => {
+    const b = await boot(true)
+    b.win.emit('close', { preventDefault: vi.fn() })
+    b.blocked.mockClear()
+    b.host.orgLockExit.leaving.mockReturnValue(true)
+    b.finish(); b.seeded()
+    await b.done
+    expect(b.host.orgLock.look).toHaveBeenCalled()
+    expect(b.blocked).not.toHaveBeenCalled()
+    expect(b.preload).not.toHaveBeenCalled()
+    b.win.emit('closed')
+  })
+
+  it.each(['prefetch', 'seeding', 'registration', 'quit'])('does not load a locked or quitting Unit during %s', async stage => {
+    const b = await boot(true)
+    if (stage === 'seeding') {
+      b.finish()
+      await vi.waitFor(() => expect(b.seed).toHaveBeenCalledTimes(1))
+    }
+    if (stage === 'registration') b.ipc.mockImplementation(() => b.blocked.mockReturnValue(true))
+    else if (stage === 'quit') b.host.isQuitting = true
+    else b.blocked.mockReturnValue(true)
+    b.finish(); b.seeded()
+    await b.done
+    if (stage === 'prefetch' || stage === 'quit') expect(b.seed).not.toHaveBeenCalled()
+    expect(b.preload).not.toHaveBeenCalled()
+    expect(b.unitSwitch.takeAtLaunch).not.toHaveBeenCalled()
+    b.win.emit('closed')
+  })
 
   it('paints the saved appearance without a preload or application entry, then detaches once', async () => {
     await writeFile(join(mock.dir, 'startup-appearance.json'), JSON.stringify({ version: 1, animation: 'none' }))
@@ -131,21 +366,82 @@ describe('first-boot splash', () => {
     }
   })
 
-  it('ships just the theme and inline artwork with a read-only theme lookup', () => {
+  function splashPage() {
     const html = startupAppearanceHtml().splashDocument()
     expect(html).not.toMatch(/<script[^>]+(src=|type="module")|ipcRenderer|\.invoke\(/)
     expect(html).toContain('window.FORSION_CRANE=')
     expect(html).toContain('window.FORSION_APP_VERSION=')
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1])
     expect(scripts).toHaveLength(2)
-    const storage = { getItem: (key: string) => ({ forsion_theme: 'dark', forsion_theme_lang: 'zhi' } as Record<string, string>)[key] ?? null, setItem: vi.fn() }
-    const root = { dataset: {}, classList: { add: vi.fn() }, style: {} }
-    const host = { localStorage: storage }
-    for (const script of scripts) new Function('window', 'document', 'location', script)(host, { documentElement: root }, { search: '' })
-    expect(root.dataset).toMatchObject({ mode: 'dark', skin: 'zhi' })
+    const page = new Window()
+    const document = page.document
+    document.body.innerHTML = html.split('<body>')[1].split('<script>')[0]
+    const storage = { getItem: (key: string) => ({ forsion_theme: 'light', forsion_theme_lang: 'zhi' } as Record<string, string>)[key] ?? null, setItem: vi.fn() }
+    const raf = (fn: () => void) => setTimeout(fn, 16)
+    const context = {
+      window: { localStorage: storage }, document, location: { protocol: 'file:', search: '' }, URLSearchParams,
+      Date, setTimeout, clearTimeout, requestAnimationFrame: raf, cancelAnimationFrame: clearTimeout,
+      innerWidth: 1200, innerHeight: 820, matchMedia: () => ({ matches: false }),
+    }
+    for (const script of scripts) runInNewContext(script, context)
+    const run = (code: string) => runInNewContext(code, context)
+    return { document, storage, run, raf, page }
+  }
+
+  it('keeps the complete artwork until handoff and fades only after the application paints', async () => {
+    await registerStartupAppearance(() => true)
+    vi.useFakeTimers()
+    const { document, run, raf, page } = splashPage()
+    const { win, present, web, splash } = frame()
+    web.executeJavaScript.mockImplementation(run)
+    const root = { firstChild: false }
+    win.webContents.executeJavaScript.mockImplementation((code: string) => runInNewContext(code, {
+      document: { getElementById: () => root }, performance, requestAnimationFrame: raf,
+    }))
+    await vi.advanceTimersByTimeAsync(12_100)
+    expect(present).toHaveBeenCalledTimes(1)
+    const art = document.getElementById('tangu-splash')
+    expect(art?.dataset.scene).toBe('crane')
+    expect(art?.hasAttribute('data-waiting')).toBe(false)
+    expect(art?.classList.contains('out')).toBe(false)
+    expect(splash.handoff(false)).toBe(true)
+    win.webContents.emit('dom-ready')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(art?.classList.contains('out')).toBe(false)
+    root.firstChild = true
+    await vi.advanceTimersByTimeAsync(160)
+    expect(art?.classList.contains('out')).toBe(true)
+    expect(web.close).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(document.getElementById('tangu-splash')).toBeNull()
+    expect(web.close).toHaveBeenCalledTimes(1)
+    page.close()
+  })
+
+  it('previews a transferred look without migrating storage and respects disabled artwork', async () => {
+    vi.useFakeTimers()
+    const { document, storage, run, page } = splashPage()
+    const paint = run('window.paintSplash({initial:{version:1, showSplash:false}}, {forsion_theme:"dark"})')
+    await vi.advanceTimersByTimeAsync(64)
+    expect(await paint).toBe(true)
+    expect(document.documentElement.dataset).toMatchObject({ mode: 'dark', skin: 'zhi' })
     expect(storage.setItem).not.toHaveBeenCalled()
-    expect(host).toHaveProperty('paintSplash')
-    expect(host).toHaveProperty('finishSplash')
+    expect(document.getElementById('tangu-splash')).toBeNull()
+    expect(await run('window.finishSplash()')).toBe(true)
+    page.close()
+  })
+
+  it('releases a stuck handoff once even when the main page never becomes ready', async () => {
+    await registerStartupAppearance(() => true)
+    vi.useFakeTimers()
+    const { win, web, splash } = frame()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(splash.handoff(false)).toBe(true)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(web.close).toHaveBeenCalledTimes(1)
+    expect(win.webContents.listenerCount('dom-ready')).toBe(0)
+    win.emit('closed')
+    expect(web.close).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -16,7 +16,7 @@ export interface AppNotice { title: string; body: string; /** 一直留着,不�
 export interface NoticeHandle { close(): void }
 
 export interface UnitCompanion {
-  start(): void
+  start(splash?: 'visible' | 'closed'): void
   /** 发一条系统通知;系统不支持 = null。 */
   notify(n: AppNotice): NoticeHandle | null
   /** 主窗露出来 / 收起了。 */
@@ -179,11 +179,12 @@ export function createUnitSideCompanion(d: Common & {
   let stopping = false
   /** 断着的时候组织列表变过:连上再说。 */
   let orgsDue = false
+  let connectingSplash: 'visible' | 'closed' | undefined
   const report = (): void => { client.send({ t: 'state', visible: d.mainVisible(), business, unread }) }
   const dock = (): void => d.dock(d.mainVisible() || !client.up())
   const client = createUnitLinkClient({
     registryFile: d.registryFile, unitId: d.unitId,
-    onUp: () => { stopping = false; report(); dock(); if (orgsDue) orgsDue = !client.send({ t: 'orgs' }) }, // 上次叫退时用户取消了,个人又回来了:照常跟着它
+    onUp: () => { connectingSplash = undefined; stopping = false; report(); dock(); if (orgsDue) orgsDue = !client.send({ t: 'orgs' }) }, // 上次叫退时用户取消了,个人又回来了:照常跟着它
     onDown: (asked) => {
       if (stopping) return
       if (asked || !d.mainVisible()) { stopping = true; d.quit() } else dock()
@@ -198,10 +199,15 @@ export function createUnitSideCompanion(d: Common & {
     },
   })
   return {
-    start() {
-      if (d.background) {
-        d.dock(false)
-        const t = setTimeout(() => { if (!stopping && !client.up() && !d.mainVisible()) { d.log('[unit-link] the default Forsion is gone; quitting'); stopping = true; d.quit() } }, ORPHAN_MS)
+    start(splash) {
+      connectingSplash = splash
+      if (d.background) d.dock(false)
+      if (d.background || splash) {
+        const t = setTimeout(() => {
+          const hidden = d.background || connectingSplash === 'closed'
+          connectingSplash = undefined
+          if (hidden && !stopping && !client.up() && !d.mainVisible()) { d.log('[unit-link] the default Forsion is gone; quitting'); stopping = true; d.quit() }
+        }, ORPHAN_MS)
         t.unref?.()
       }
       client.start()
@@ -215,7 +221,13 @@ export function createUnitSideCompanion(d: Common & {
     },
     windowChanged() { report(); dock() },
     closing() {
-      if (stopping || !client.up()) return false
+      if (stopping) return false
+      if (!client.up()) {
+        if (!connectingSplash) return false
+        connectingSplash = 'closed'
+        d.hideMain()
+        return true
+      }
       if (d.unitSwitch.handed()) d.handOver('default')
       else d.hideMain()
       return true
