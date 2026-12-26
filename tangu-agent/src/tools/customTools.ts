@@ -7,13 +7,13 @@
  *
  * 执行红线：
  *   - HTTP：模板插值 {{arg}} → SSRF 守卫(publicHttp，固定 DNS 地址和逐跳校验重定向) → 限时/限大小。
- *   - JavaScript：丢进 Docker node 沙箱（runNode，--network none）跑，绝不在主进程 eval。
+ *   - JavaScript：丢进断网的沙箱（本机 Docker 或第三方服务，见 sandbox/backend.ts）跑，绝不在主进程 eval。
  *     纯计算；需要联网的工具请用 http executor。
  */
 import type { Tool, CustomToolRecord } from '../core/types.js';
 import { deps } from '../seams/runtime.js';
 import { fetchPublic, httpDeadline, readBodyCapped, type FetchedPage } from '../core/util/publicHttp.js';
-import { runNode } from '../sandbox/dockerProvider.js';
+import { runNodeForSession } from '../sandbox/sessionSandbox.js';
 
 // ── 注入依赖的 lazy 别名(保持下方调用点不变)──
 const listCustomTools = (filter?: { appId?: string; market?: boolean; visibleOnly?: boolean }) =>
@@ -25,6 +25,8 @@ export interface CustomToolCtx {
   userId: string;
   sessionId: string;
   appId: string;
+  wsProject?: string | null;
+  runId?: string;
   signal?: AbortSignal;
 }
 
@@ -216,7 +218,7 @@ async function execJs(tool: LoadedCustomTool, args: Record<string, unknown>, ctx
     `  process.stdout.write("\\n${JS_SENTINEL}:" + JSON.stringify(__r === undefined ? null : __r));\n` +
     `})().catch((e) => { process.stderr.write(String((e && e.stack) || e)); process.exit(1); });\n`;
 
-  const res = await runNode(wrapper, { signal: ctx.signal, kind: `node:${tool.name}` });
+  const res = await runNodeForSession(ctx, wrapper, { signal: ctx.signal, runId: ctx.runId, kind: `node:${tool.name}` });
   if (res.aborted) return 'Error: tool execution aborted';
   if (res.timedOut) return 'Error: tool execution timed out';
 

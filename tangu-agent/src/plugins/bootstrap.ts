@@ -49,6 +49,7 @@ import { createAiStudioProfile, createTanguProfile } from '../profiles/index.js'
 import { currentRunUserId } from '../seams/runContext.js';
 import { activeRunCount } from '../services/agentLoop.js';
 import { createThinWorker } from '../adapters/httpWorkerHost.js';
+import { remoteSandbox } from '../sandbox/remoteSettings.js';
 import { createProfileStore } from '../profiles/profileStore.js';
 import {
   activatePlugin, assertNativePluginsAllowed, cannotHotSwap, compareVersions, discoverPlugins, inspectPluginDisk, loadPlugin, orderByRequires,
@@ -86,6 +87,7 @@ const sdk: Omit<TanguSdk, 'runs' | 'engines' | 'workspaces' | 'automation'> = {
   activeRunCount,
   createThinWorker,
   createProfileStore,
+  remoteSandbox,
   pluginStore,
   sendWechatMedia: (userId, sessionId, buffer, opts, signal) => wechatRemote.sendMediaForSession(userId, sessionId, buffer, opts, signal),
   channelSettings,
