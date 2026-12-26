@@ -116,7 +116,7 @@ import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../to
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
 import { fileChangeSection, wrapMidRunFileChanges } from '../tools/fileChangeNotice.js';
 import { loadCustomTools, type LoadedCustomTool } from '../tools/customTools.js';
-import { snapshotSession, refreshSessionWorkspace } from '../sandbox/sessionSandbox.js';
+import { beginSessionRun, endSessionRun, snapshotSession, refreshSessionWorkspace } from '../sandbox/sessionSandbox.js';
 import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { listFilesLocal, sanitizeProjectName } from '../tools/fileWorkspace.js';
@@ -150,6 +150,7 @@ import { stashSuggestionSeed } from './promptSuggestion.js';
 import { fitUserImages, normalizeImageAttachments, toImageParts } from './imageAttachments.js';
 import { describeImages, NO_VISION_NOTE, resolveVisionModelId, shouldDescribeImages, whyNoImages, type NoImagesReason } from './visionService.js';
 import { toolImageMessages, type ToolImage } from './toolImages.js';
+import { carriesPhoneScreen, hasPhoneScreen, isPhoneTool, withoutPhoneScreen } from './phoneScreenText.js';
 import { imageSearchReady } from './imageSearch.js';
 import { PLUGIN_MODEL_PREFIX } from '../llm/pluginModels.js';
 import { dropStaleToolImages } from './toolImageWindow.js';
@@ -2772,6 +2773,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   };
 
   try {
+    beginSessionRun(sessKey, runId); // 这个 run 用哪种沙箱到这里定下,后台中途改设置从下一个 run 起算;finally 里解除
     if (approvalTray) setApprovalTray(runId, true);
     runHostSandbox = execMode === 'host' ? resolveHostSandboxPolicy() : undefined;
     await updateRunStatus(runId, 'running');
@@ -4586,7 +4588,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       // 入列时定型(append-only):普通数据缩为可回读预览;按需加载的技能指令保留源工具限额内全文。
       // 类别来自引擎工具声明,不是调用参数/返回正文;隐私占位和 PTC 仍先走各自边界。
-      const privateResult = !result.isError && !!declaredPersistPlaceholder(result.name);
+      // 手机屏幕文字连出错结果里也有(stale_handle 附当前整屏),不看 isError。只认手机工具:别的工具读到同样的文字(源码、文档)照常落库。
+      const phoneScreen = isPhoneTool(result.name) && hasPhoneScreen(result.result);
+      const privateResult = phoneScreen || (!result.isError && !!declaredPersistPlaceholder(result.name));
       const outputKind = result.isError ? 'data' : getToolCapabilities(result.name, executionContext).outputKind;
       if (!ptc && !privateResult && outputKind === 'instructions') {
         // Latest tool batches cannot be compacted away. Refuse an instruction
@@ -4607,14 +4611,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         : await formatToolOutput(executionContext, result.name, result.result,
           result.isError ? 'data' : outputKind);
       const elapsedMs = Date.now() - startedAt;
-      const artifactPath = artifactPathFromText(result.name, capped, result.artifactPath);
+      // 产物路径会随事件落库:屏幕上碰巧有「文件 /xxx」这样的字不能被当成路径抄出去。
+      const artifactPath = artifactPathFromText(result.name, phoneScreen ? withoutPhoneScreen(capped) : capped, result.artifactPath);
       // 落库面(tool_result 事件 → agent_run_events、toolResult → agent_steps / chat_messages)与模型面(下面的 toolMessage)
       // 在这里分叉:声明了 persistPlaceholder 的工具(read_computer_history)只落占位,全文只进本轮 workingMessages。
-      // 出错结果不含数据,照常落库。占位查询不走 ctx 门禁(见 declaredPersistPlaceholder)。
+      // 出错结果不含数据,照常落库;手机屏幕文字(withoutPhoneScreen)例外,成功和出错都换占位。占位查询不走 ctx 门禁(见 declaredPersistPlaceholder)。
       const structuredRecommendation = !result.isError && result.name === MARKETPLACE_RECOMMENDATION_TOOL;
       // The model sees the context-budgeted preview. Live and restored cards need the complete, bounded JSON.
       const stored = ptc && !result.isError ? `[Read-only program consumed ${capped.length} characters; selected evidence is in the parent result.]`
-        : (!result.isError && declaredPersistPlaceholder(result.name)) || (structuredRecommendation ? result.result : capped);
+        : (!result.isError && declaredPersistPlaceholder(result.name)) || (structuredRecommendation ? result.result : phoneScreen ? withoutPhoneScreen(capped) : capped);
       // 发给模型前会被遮住的值在哪(位置 + 占位符,不含原值):界面在工具组上写「遮住 N 个值」并给这些值垫底色
       const masked = maskSkipped ? [] : [
         ...maskSpans(call.function.arguments || '').map((m) => ({ ...m, at: 'args' as const })),
@@ -6352,7 +6357,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 输入建议(services/promptSuggestion.ts):快照要在 done 发出**之前**就位 —— 客户端收到 done 立刻来拉,晚一步就是空。
     // 只存引用、不发请求;团队成员的会话没有人在里面打字,不存。强制收尾的那一轮也不存:那一发请求没带工具头、
     // 多了一条收尾说明,而快照恒带工具头 —— 前缀对不上那一发写下的缓存,这句建议就不止「多读一次缓存」的价了。
-    if (!isTeamMember && !finalTurnNoTools && !safetyStopped && !modeSpec) stashSuggestionSeed(sessionId, runId, historianSeed); // 插件模式不出建议
+    // 读过手机屏幕的 run 不出建议:快照会在 run 结束后把整屏内容再发一次给模型。
+    if (!workingMessages.some(carriesPhoneScreen) && !isTeamMember && !finalTurnNoTools && !safetyStopped && !modeSpec) stashSuggestionSeed(sessionId, runId, historianSeed); // 插件模式不出建议
     // toolOffsets = 本条落库消息的工具锚点(同 ui_content_offset)。客户端在 done 时据此按终稿重排直播段,
     // 与重开会话一致:否则引擎丢掉的流式正文(末轮手写成 DSML 的工具调用)一直挂在屏上,
     // 收尾才追加的停止说明/耗尽提示反而看不见(09-15 用户截图)。
@@ -6476,6 +6482,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     for (const id of liveMarked) unmarkLiveRow(id); // 本 run 的段不再算「在跑」:之后回放按三分法说
     // 兜底 snapshot（失败/中止路径未走到成功段时）；会话沙箱保持温，由空闲 TTL reaper 回收。
     await flush();
+    endSessionRun(sessKey, runId);
     parkAc.abort(); // 没等到拍板的挂起审批一并撤掉(登记表清空 → 事后点批准回 410)
     setApprovalTray(runId, false);
     unregisterLiveRun(runId);

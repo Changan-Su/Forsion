@@ -46,6 +46,7 @@ export function createHostPreload(ipc: Transport) {
       host: dataBridge(host),
       grant: (op, ...args) => host(grantWrites[op].channel, ...args),
       handoff: ((op: string, ...args: unknown[]) => host(IPC.pluginHandoff, op, ...args)) as HandoffCall,
+      signShoot: (id, rev, quoteId) => host(HOST_IPC.signShoot, id, rev, quoteId),
       open(id, version) {
         const stamp = ipc.sendSync(HOST_IPC.open, key, id, version)
         if (!stamp) return null

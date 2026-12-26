@@ -2,7 +2,7 @@
 name: forsion-plugin
 description: Skip this skill for local plugin ZIP installs. Use plugin_sandbox directly where available. 开发 Forsion / Tangu 插件、主题、Space、智能体(agent)、捆绑包(bundle)或上架扩展时使用。也用于排查已装插件、Space、视图消失、加载失败或更新后故障。含体检脚本 tools/check-plugin.mjs、五类官方模板(samples/)及两种插件各自的格式约束。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or a part of it without saying "plugin" (look in ~/.forsion/plugins/ before taking it for something else; an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
 metadata:
-  version: 1.194.0
+  version: 1.195.0
   author: Forsion
   category: Forsion
 ---
@@ -94,7 +94,7 @@ Read the matching `references/` file before using an API listed below or followi
 - [references/clipboard-and-files.md](references/clipboard-and-files.md): `ctx.clipboard` (capabilities `clipboard`, `pasteToApp`), `ctx.files`, `ctx.handoff` (desktop only): the user's copies, pasting into their app, dropped files, dragging files out, files to another plugin.
 - [references/host-data-sources.md](references/host-data-sources.md): where each host surface and mount reads its data, its side effects, whether it exists in the plugin sandbox and the demo stage and how to seed demo data, and which APIs need the local managed engine (`ctx.tangu.request`, host paths, channels). Read it while writing the plan.
 - [references/contribution-points.md](references/contribution-points.md): `ctx.workspace.open` 链接默认预览与 `mode`、`registerCommand` … `registerFont`、`notify`、`loadData`、manifest `events` / `onboarding` / `widgets` / `guide`、`view.extendView`、`invoke`、`checked`。
-- [references/motion.md](references/motion.md): motion in views you draw: which moments move, host attributes, keyframes to copy, full redraws, reduced motion.
+- [references/motion.md](references/motion.md): motion in views you draw: when, how, code to copy.
 - [references/view-runtime-rules.md](references/view-runtime-rules.md): behaviour with no open vault (per method), following the appearance switches, the dispose contract of host mounts, self-drawn floats / HUDs, pointer math under host zoom.
 - [references/vault-and-assets.md](references/vault-and-assets.md): read-only vault queries (`listPages` / `listFiles` / `searchVault` / `vaultRoot` / `reveal` / `platformAccounts` / `trash`), `ctx.app.onVaultEvent`, choosing a folder and listing local vaults (`pickFolder` / `vaults`, desktop only), binary assets and bundling third-party libraries, the working folder and automatic upgrade of old data, templates and new notes. Treat a `vaults()` rejection as an unknown list, including while recovery is pending after startup quarantines damaged settings.
 - [references/manifest-declarations.md](references/manifest-declarations.md): `onboarding.requires` and `registerReadiness`, `requiresPlugins` and the setup / dispose lifecycle, bilingual labels and icons, `guide` tips, home widgets (`widgets` + `ctx.widgets`).
@@ -162,13 +162,13 @@ Signatures and details: [references/host-ui-mounts.md](references/host-ui-mounts
 
 ### Motion: required in every view you draw (2026-12-24+)
 
-People have to see what changed. Build motion into the first version without being asked. Read [references/motion.md](references/motion.md) before writing the view: when, how, code to copy.
+People have to see what changed. Build motion into the first version without being asked. Read [references/motion.md](references/motion.md) before writing the view.
 
 - **Moves**: a new page or question, a list that arrives after an action, a result (right / wrong / done), one thing changing place, progress, late images or content, playing / processing. **Stays still**: what is there when the view opens, is restored or scrolls in; the view root.
-- **Host first**: `data-motion="enter"` / `"collapse"` / `"chevron"` and `ctx.ui` parts. Your own keyframes only for the rest: `--duration-*` and `--ease-*`, at most 250ms with delays, never blocking input, no motion setting.
-- **Redrawing with `innerHTML`**: a `transition` on a replaced node never runs. Build the progress bar once, outside the part you redraw. Redrawn rows get keyframes, only on what just happened, so a redraw replays nothing.
-- **Reduced motion**: the host cuts durations, not delays. When `ctx.app.motion?.().reduce`, attach no staggered animation.
-- **Before handing over**: go through every handler that changes what is shown (previous, next, filter, tick, data arriving): each has its motion, and ticking one row moves no other. `--style` only sees whether there is any motion at all.
+- **Host first**: `data-motion="enter"` (one block), `"list"` (rows one after another), `"shake"` (wrong), `"collapse"` / `"chevron"`, `ctx.ui?.slideFrom?.` (changed place), `ctx.ui` parts. Own keyframes only for the rest: host tokens, at most 250ms with delays, never blocking input, no motion setting.
+- **Redrawing with `innerHTML`**: a `transition` on a replaced node never runs. Build the progress bar once, outside the part you redraw. Set `data-motion` or keyframes only on the redraw where it just happened; in the template they replay every time.
+- **Reduced motion**: only your own delayed keyframes need care: none when `ctx.app.motion?.().reduce`.
+- **Before handing over**: go through every handler that changes what is shown (previous, next, filter, tick, data arriving): each has its motion, and ticking one row moves no other. `--style` can't see that.
 
 ### 样式契约:能依赖的宿主类名与 token(2026-10-26 起)
 
@@ -178,7 +178,7 @@ People have to see what changed. Build motion into the first version without bei
 - **公开类名**:`.btn`(`.primary` / `.ghost` / `.danger` / `.sm`)、`.ctx-menu` 外壳(直接子 `<button>` 是菜单项,`button.danger`、
   `.ctx-separator`、`.ctx-shortcut`、`.ctx-head`、`.ctx-menu-scroll`)、`.empty-state` / `.empty-title`。私有前缀 `.amx-*`(编辑器、数据库浮层、⌘P)、
   `.fc-*`(内置日历)、`.t2-*` 别借;自己的类名用自己的前缀。
-- **公开 token**:色、圆角 `--radius-*`、阴影、菜单尺寸 `--menu-*`、界面字号 `--ui-font-*` / `--ui-line-*`、动效 `--duration-*` / `--ease-*`,
+- **公开 token**:色、圆角 `--radius-*`、阴影、菜单尺寸 `--menu-*`、界面字号 `--ui-font-*` / `--ui-line-*`、动效 `--duration-*` / `--ease-*` / `--collapse-*`,
   外加 `--focus-ring`。契约只列名字不列值:值跟着设计语言 / 主题色 / 背景色走。`--ease-out`、`--ease-spring`、`--ease-apple`、`--dur-*`、`--radius-xl` 已弃用。
 - **圆角按尺寸选档**:短边 ≤ 18px 的小件(徽标、计数、kbd、行内代码、色块)`--radius-xs`;按钮、输入、下拉、菜单项、芯片 `--radius-sm`;
   菜单、浮层、普通卡 `--radius-md`;面板、对话框 `--radius-lg`;胶囊 `--radius-pill`,圆写 `50%`。和外框成对的内圆角写 `calc(var(--radius-md) - 4px)`,

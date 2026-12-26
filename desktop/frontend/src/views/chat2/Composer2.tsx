@@ -1,6 +1,7 @@
 import { useAgentVisibility } from '../../tangu/agentVisibility'
 import { useModelPickerPreferences } from '../../modelPickerPreferences'
 import { chatModeIcon, isPluginModeId } from '../chatModes'
+import { openSpecial } from '../SpecialViews'
 import { useModeContinue } from './ModeContinue'
 import { useModeRender } from './useModeRender'
 import { replyText } from './replyText'
@@ -123,6 +124,10 @@ registerMessages({
   'input.presetChat': { zh: 'Chat', en: 'Chat' }, // 产品词,中英同形(与侧栏胶囊 sidebar.mode.* 同一套)
   'input.presetWork': { zh: 'Work', en: 'Work' },
   'input.presetLocked': { zh: '模式在创建会话时确定；换模式请新建会话', en: 'Mode is fixed when the session is created; start a new session to change it' },
+  'input.backgroundAgentsUnavailable': {
+    zh: '查看后台 Agent 需要连接本地引擎，并至少开启记忆补记、会话摘要、自动起标题或 Muse 中的一项。',
+    en: 'To view background agents, connect to a local engine with memory fill-in, session summaries, automatic titles or Muse enabled.',
+  },
   // 团队成员子聊天:审批档读写的都是团队会话,选了对全队生效。
   'input.approvalSection.team': { zh: '团队审批档 · 改动对全队生效', en: 'Approval mode for the whole team' },
   // 团队模式下没有计划模式(成员不吃它,10-05 用户定):那一项置灰,原因直接写在项上 —— 触屏没有悬停说明。
@@ -795,6 +800,11 @@ export const Composer2: React.FC<{
     })
   }, draftKey)
   const voiceActive = voice.recording || voice.busy
+  useEffect(() => {
+    if (!disabled && !voiceActive && window.tangu?.mainPanelReady && document.documentElement.dataset.window === 'main') {
+      taRef.current?.dispatchEvent(new Event('forsion:composer-ready', { bubbles: true }))
+    }
+  }, [disabled, voiceActive])
   // 麦克风 → 录音条:从麦克风那颗圆钮拉开,录完倒放缩回(11-16 Chat Box 水滴方案 3.3)
   const voiceFlow = useVoiceBarFlow(voiceActive, cardRef)
   const pendingVoice = voice.preview?.pending || ''
@@ -1103,6 +1113,14 @@ export const Composer2: React.FC<{
   const slashItems = useMemo<SlashItem[]>(() => {
     const close = () => { replaceSlash(''); setSlashSubMenu(null) }
     const app = useApp.getState
+    const openBackgroundAgents = () => {
+      const { specialEnabled } = app()
+      if (window.tangu?.backendStatus && (specialEnabled.historian || specialEnabled.muse)) {
+        setHint(null)
+        openSpecial('agents')
+      } else setHint(t('input.backgroundAgentsUnavailable'))
+      close()
+    }
     /** 命令名 → 本端实现。**没有条目 = 本端不露出该命令**(catalog 里声明了也不显示)。
      *  加命令:先进 tangu-agent 的 core/commandCatalog(TUI 一起吃到),再在这里补 handler。 */
     const handlers: Record<string, (() => void) | undefined> = {
@@ -1147,9 +1165,8 @@ export const Composer2: React.FC<{
       '/memory': () => { app().openSettings('forsion/f-sync'); close() },
       '/config': () => { app().openSettings('general'); close() },
       '/login': window.tangu?.forsionLogin ? () => { app().openSettings('forsion'); close() } : undefined, // Forsion 账号面随 Extend 出现
-      // Historian / Muse 的桌面入口在「特殊 Agent」名册页(没有各自独立的视图)。
-      '/historian': () => { app().setActiveSpecial('agents'); close() },
-      '/muse': () => { app().setActiveSpecial('agents'); close() },
+      '/historian': openBackgroundAgents,
+      '/muse': openBackgroundAgents,
       '/groupchat': onGroupChange && !isChat ? () => { setGroupSetupOpen(true); close() } : undefined,
       '/sessions': () => { app().setActiveId(null); close() },
       '/cost': () => {

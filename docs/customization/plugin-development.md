@@ -181,10 +181,10 @@ Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚
 
 | 时刻 | 怎么动 | 用什么写 |
 |---|---|---|
-| 换一页、换一题 | 新内容淡入，从下方 8px 上来；旧的直接消失 | 关键帧；整块一起来就用 `data-motion="enter"`（宿主的是 4px） |
-| 列表依次出现（用户刚触发的） | 同上，每行比上一行晚 25ms，第 5 行往后和第 5 行同时 | 关键帧加延迟 |
-| 答对、答错、成功、失败 | 颜色渐变到位，对勾淡入；错的那一行左右轻晃一次（±4px） | 关键帧 |
-| 同一个东西从一处挪到另一处 | 从原来的位置滑到新位置，不是一处消失、另一处出现 | 关键帧加位置差 |
+| 换一页、换一题 | 新内容淡入，从下方上来一点；旧的直接消失 | 整块一起来用 `data-motion="enter"`（4px）；是一列就用 `"list"`（8px） |
+| 列表依次出现（用户刚触发的） | 同上，每行比上一行晚 25ms，第 5 行往后和第 5 行同时 | `data-motion="list"`，写在容器上 |
+| 答对、答错、成功、失败 | 颜色渐变到位，对勾淡入；错的那一行左右轻晃一次（±4px） | 晃动用 `data-motion="shake"`，其余用关键帧 |
+| 同一个东西从一处挪到另一处 | 从原来的位置滑到新位置，不是一处消失、另一处出现 | `ctx.ui?.slideFrom?.(el, was)` |
 | 进度变了 | 从刚才的长度走到新的长度 | 节点一直留着，用 `transition` |
 | 图或内容晚到 | 先把位置留好，到了再淡入，周围的东西不跳 | `data-motion="enter"` |
 | 点开、收起一块 | 展开、收起 | `data-motion="collapse"` 和 `"chevron"` |
@@ -194,22 +194,24 @@ Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚
 
 ### 先用宿主现成的
 
-`data-motion="enter"`、`data-motion="collapse"`、`data-motion="chevron"`、原生 `<details>` / `<dialog>` / `popover`，以及 `ctx.ui` 的菜单、对话框、提示框、分段控件，动画都由宿主负责，写法见[可复用界面组件](./ui-components.md)「宿主自动给的动效」。宿主没有的（错开出现、换位置、对错反馈）再自己写关键帧。
+`data-motion="enter"`、`"list"`、`"shake"`、`"collapse"`、`"chevron"`，`ctx.ui.slideFrom`，原生 `<details>` / `<dialog>` / `popover`，以及 `ctx.ui` 的菜单、对话框、提示框、分段控件，动画都由宿主负责，写法见[可复用界面组件](./ui-components.md)「宿主自动给的动效」。宿主没有的（颜色渐变到位、对勾淡入、正在播放）再自己写关键帧。
+
+`"list"`、`"shake"`、`ctx.ui.slideFrom` 是 2026-12-26 加的，2.15.16 和更早的版本没有：在那些版本上界面照常显示，只是这几处不动，不用另写一份。
 
 ### 自己写时的规矩
 
-- 时长和缓动只用宿主的：`--duration-instant` / `--duration-fast` / `--duration-slow`（100 / 150 / 250ms）；出现用 `--ease-surface`，离开用 `--ease-exit`，颜色和透明度用 `--ease-calm`，大块布局挪动用 `--ease-drawer`。
+- 时长和缓动只用宿主的：`--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow`（100 / 150 / 200 / 250ms）；出现用 `--ease-surface`，离开用 `--ease-exit`，颜色和透明度用 `--ease-calm`，大块布局挪动用 `--ease-drawer`。
 - 一次变化从开始到停下不超过 250ms，错开的延迟也算在内。「正在播放」这种循环除外。
 - 不挡输入：动到一半，按键和点击照常生效，不等动画放完。
 - 只有刚发生的那一处动。点一行打勾，动的是这一行，不是整页。
 - 只动透明度、`translate`、`scale` 和颜色，不动宽高和边距。想让自定义属性本身渐变（数字滚动、底色浓度），先用 `@property` 登记它的类型。
-- 同一个元素上的两条动画别写同一个属性：后一条会整个盖掉前一条，不会叠加。进场还没放完就要晃动时，进场写 `translate`，晃动写 `transform`，并把两条列在同一个 `animation` 里。
+- 同一个元素上的两条动画别写同一个属性：后一条会整个盖掉前一条，不会叠加。宿主的 `shake` 可以和 `enter` 或 `list` 的进场同时放，不会互相盖。你自己给这个元素写了 `animation`，宿主的就整条不放了。
 - 不做动画强弱、开关之类的设置项。动画风格由用户在 Forsion 的外观设置里选，插件不读也不写 `<html>` 上的 `data-motion-theme`、`data-motion-fade`。
 
 ### 两个容易踩的坑
 
-1. **整页重画时 `transition` 不会动。** `el.innerHTML = …` 换掉了节点，新节点一出来就是终点的样子，`transition` 没有起点。最常见的是进度条：写了 `transition: width .3s`，因为每次点击都整页重画，实际从来没动过。两种办法：会连续变的东西（进度条）只建一次，放在重画的那块外面，以后只改样式，用 `transition`；非重画不可的用关键帧，并且只在刚发生时挂上。漏了「刚发生」这个判断，后面每次重画都会把动画再放一遍。动到一半又重画，新节点直接到终点就可以；想接着放，重画前读 `row.getAnimations()[0]?.currentTime`，重画后从延迟里减掉它（延迟可以是负的）。别拿时钟去推算，会往前蹦一帧。
-2. **减少动态效果时，错开的动画会晚一拍才冒出来。** 用户开了系统的「减少动态效果」或 Forsion 的「只淡入淡出」，宿主会把动画时长压到接近 0，但不压延迟，错开的那几行要空等一会儿才出现。这时一条都不要挂。用 `ctx.app.motion?.().reduce` 判断（两个开关都算在内），旧宿主没有这个接口就看 `prefers-reduced-motion`。
+1. **整页重画时 `transition` 不会动。** `el.innerHTML = …` 换掉了节点，新节点一出来就是终点的样子，`transition` 没有起点。最常见的是进度条：写了 `transition: width .3s`，因为每次点击都整页重画，实际从来没动过。两种办法：会连续变的东西（进度条）只建一次，放在重画的那块外面，以后只改样式，用 `transition`；非重画不可的用关键帧，并且只在刚发生时挂上。`data-motion` 也一样：写死在模板里，每次重画都是新节点，每次都会再放一遍。动到一半又重画，新节点直接到终点就可以；想接着放，重画前读 `row.getAnimations()[0]?.currentTime`，重画后从延迟里减掉它（延迟可以是负的）。别拿时钟去推算，会往前蹦一帧。
+2. **减少动态效果时，自己写的延迟会晚一拍。** 宿主的 `data-motion` 和 `ctx.ui.slideFrom` 已经处理好，不用判断。自己写了带延迟的关键帧才要管：用户开了系统的「减少动态效果」或 Forsion 的「只淡入淡出」时，2.15.16 和更早的版本只把时长压到接近 0，不压延迟，内容要空等一会儿才出现，所以 `ctx.app.motion?.().reduce` 为真时一条都不要挂（两个开关都算在内；没有这个接口就看 `prefers-reduced-motion`）。之后的版本在插件界面里连延迟一起去掉。靠延迟防闪的（进度圈 300ms 后才出现）写 `animation-delay: 300ms !important` 留住。
 
 ### 最小例子
 
@@ -219,8 +221,6 @@ Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚
 ctx.addStyle(`
 .pk-bar { height: 6px; border-radius: var(--radius-pill); background: var(--overlay-medium); overflow: hidden; }
 .pk-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transition: scale var(--duration-slow) var(--ease-surface); }
-@keyframes pk-in { from { opacity: 0; translate: 0 8px; } }
-.pk-row[data-in] { animation: pk-in var(--duration-fast) var(--ease-surface) calc(var(--i) * 25ms) backwards; }
 `)
 ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
   const items = Array.from({ length: 12 }, (_, i) => ({ name: `物品 ${i + 1}`, done: false }))
@@ -228,16 +228,15 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
   root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">下一页</button>'
   const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
   let page = 0, just = null                       // just：刚刚发生了什么，下一次重画用掉
-  const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
 
   function draw() {
-    const now = calm() ? null : just; just = null // 用完就清：同一页再画一遍不会重放
+    const now = just; just = null                 // 用完就清：同一页再画一遍不会重放
     bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // 进度条一直是同一个节点，transition 就够
     list.innerHTML = items.slice(page * 5, page * 5 + 5)
       .map((x) => `<div class="pk-row"><button class="btn ghost sm">${x.done ? '✓' : '○'}</button> ${x.name}</div>`).join('')
+    list.dataset.motion = now === 'page' ? 'list' : '' // 换页：一行接一行进来；别的重画都清掉
     list.querySelectorAll('.pk-row').forEach((row, i) => {
-      if (now === 'page') { row.style.setProperty('--i', Math.min(i, 4)); row.dataset.in = '' } // 换页：一行接一行进来
-      if (now === i) row.firstChild.dataset.motion = 'enter' // 打勾：只有这一格动，用宿主现成的
+      if (now === i) row.firstChild.dataset.motion = 'enter' // 打勾：只有这一格动
       row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
     })
   }
@@ -247,27 +246,23 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
 } })
 ```
 
-同一个东西换位置（比如单词从题目滑到词卡），重画前后各量一次，把差值交给关键帧。界面有缩放，差值要除以 `currentCSSZoom`：
+同一个东西换位置（比如单词从题目滑到词卡），重画前量一次，重画后交给宿主。从旧位置滑到新位置要 250ms，界面缩放和减少动态效果由宿主处理。行内元素（`<span>`）要写 `display: inline-block` 才滑得动：
 
 ```js
-// CSS：@keyframes pk-move { from { translate: var(--dx) var(--dy); } }
-//      .pk-word[data-move] { animation: pk-move var(--duration-slow) var(--ease-surface); }
-const was = box.querySelector('.pk-word')?.getBoundingClientRect() // 上一次还没走完时，量到的就是半路的位置，会从那里接着走
+const was = box.querySelector('.pk-word')?.getBoundingClientRect() // 上一次还没滑完时，量到的就是半路的位置，会从那里接着走
 redraw()
-const word = box.querySelector('.pk-word')
-if (was && word && !calm()) {
-  const is = word.getBoundingClientRect(), z = word.currentCSSZoom || 1
-  word.style.setProperty('--dx', `${(was.left - is.left) / z}px`)
-  word.style.setProperty('--dy', `${(was.top - is.top) / z}px`)
-  word.dataset.move = ''
-}
+ctx.ui?.slideFrom?.(box.querySelector('.pk-word'), was)            // 没有旧位置、没挪动，就什么都不做
 ```
 
-答错时晃一下、声音播放时图标闪动：
+答错时晃一下，只在答完后的那次重画写上：
+
+```js
+if (now === 'wrong') row.dataset.motion = 'shake' // 左右各 4px，240ms；放完宿主会摘掉这个属性
+```
+
+声音播放时图标闪动，宿主没有现成的：
 
 ```css
-@keyframes pk-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
-.pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* 只在答完后的那次重画写上 */
 @keyframes pk-pulse { 50% { opacity: 0.3; } }
 .pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* 放完、出错或换页时去掉这个属性 */
 ```
@@ -374,7 +369,7 @@ const cookie = await acc.cookie('bilibili')     // Cookie 请求头;没登录 / 
 ```
 
 - 目前只有 `bilibili`（`platforms()` 列出当前宿主支持的）。平台名单由宿主写死，不能传任意域名。
-- 登录信息只在内置浏览器里（与内置浏览器共用登录状态），不进智库、不随云同步。`pasteCookie(platform, text)` 是给高级用户的兜底，也是写进内置浏览器。`disconnect` 会让内置浏览器退出这个平台，并撤回所有插件的授权。
+- 登录信息只在内置浏览器里（与内置浏览器共用登录状态），不进智库、不参与在线同步。`pasteCookie(platform, text)` 是给高级用户的兜底，也是写进内置浏览器。`disconnect` 会让内置浏览器退出这个平台，并撤回所有插件的授权。
 - 授权按「插件 × 平台」：用户在你的插件里点了连接 / 粘贴即视为同意你的插件使用；没授权过的插件调 `cookie()` 时，宿主先弹框问用户。
 - **登录信息别写进智库、日志、插件数据或提示词。**要交给 Agent 跑的脚本，放进 `POST /agent/runs` 的 `secret_env`（如 `{ "BLUEBIRD_COOKIE": cookie }`）：它只在内存里、只给这次 run 的 `run_bash` 子进程，脚本打印出来也会在交给模型前被替换成 `[REDACTED:名字]`；远程来源的 run 不收。变量名须全大写（`^[A-Z][A-Z0-9_]{2,63}$`），最多 8 个，不能用 `PATH`、`TANGU_*`、`FORSION_*` 等保留名。旧引擎会忽略这个字段（等于不带登录去取）。提示词里只告诉模型「变量已经设好、不要打印」。
 - 只有 `run_bash` 拿得到 `secret_env`，`run_background` 起的后台进程拿不到。Cookie 这种 `a=b; c=d` 的值会逐项打码。打码挡的是无意中打印；变量交给了模型能编程的 shell，存心编码绕得过，所以只交给你信任的脚本要用的东西。
@@ -2004,7 +1999,7 @@ ctx.summary?.registerCard({ id, title: { zh, en }, defaultCollapsed, mount(el, h
 
 ## 主页小组件（2026-11-07 起）
 
-主页左右两栏和下排可以放小组件。插件可以出自己的卡：卡长什么样声明在 manifest，数据由插件喂、卡由宿主画，和内置的「收件箱」「最近笔记」同一套样子。用户在主页右键 →「编辑主页」→「添加组件」，插件的卡在「插件」那一组里；插件停用时卡上留一个「已停用」占位，插件卸载了卡就不画（摆放留着，装回来就回来）。
+主页是一块仪表盘，上面可以放小组件。插件可以出自己的卡：卡长什么样声明在 manifest，数据由插件喂、卡由宿主画，和内置的「收件箱」「最近笔记」同一套样子。用户在主页点「编辑布局」→「添加组件」，插件的卡在「内容」那一组里；插件停用时卡上留一个「已停用」占位，插件卸载了卡就不画（摆放留着，装回来就回来）。
 
 这一版只开**列表型**：一行是左边的时间或勾选框、标题、右边一小段说明，可以分组（比如「明天」），底下可以有一行小字。卡只读，点卡头或点行会打开你声明的 Space；第一版不能在卡上勾选或写回。
 
@@ -2041,14 +2036,14 @@ ctx.widgets?.invalidate('today') // 数据变了，请宿主重拿
 
 ### 小 / 中 / 大三档，放进仪表盘（2026-12-19 起）
 
-卡也能摆进仪表盘（包括当主页用的仪表盘）：编辑仪表盘 →「添加组件」，在「内容」组里。仪表盘上的卡按三档取数：`sm` 是小，`md` / `wide` 是中，`lg` / `full` 是大。经典主页这一版不分档，按中档取数、整份画。
+卡也能摆进仪表盘（包括当主页用的仪表盘）：编辑仪表盘 →「添加组件」，在「内容」组里。仪表盘上的卡按三档取数：`sm` 是小，`md` / `wide` 是中，`lg` / `full` 是大。换成插件画的主页时不分档，按中档取数、整份画。
 
 `provide` 的回调第一个参数是 `{ size, surface }`：`size` 是 `'s'` / `'m'` / `'l'`，`surface` 是 `'home'` 或 `'dashboard'`。同一张卡在两处、两种大小，宿主会各调一次、各存一份。旧宿主传 `{}`，按中档处理。
 
 ```js
 ctx.widgets?.provide('today', async ({ size = 'm', surface } = {}, { signal }) => {
   const events = await readToday(signal)
-  // 经典主页(surface 是 home 或没给)整份画:只在仪表盘上按档出行
+  // 插件画的主页(surface 是 home 或没给)整份画:只在仪表盘上按档出行
   if (surface !== 'dashboard') return { rows: events }
   if (size === 's') return { rows: events.slice(0, 1), footer: `还有 ${Math.max(0, events.length - 1)} 个` }
   return { rows: events.slice(0, size === 'l' ? 12 : 4) }
@@ -2262,7 +2257,7 @@ else button.hidden = true
 
 #### 写回原文档：条件提交（2026-12-19 起，桌面本机智库）
 
-往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节、版本（内容的 sha256）和文档身份，提交时带上；宿主在云同步下载用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
+往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节、版本（内容的 sha256）和文档身份，提交时带上；宿主在「在线同步」下载时用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
 
 ```js
 if (!ctx.app.commitBytes || !ctx.app.readVersioned) return showReadOnly()   // 网页 / 手机 / 旧宿主：只读
