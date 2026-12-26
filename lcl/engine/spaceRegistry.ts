@@ -227,7 +227,7 @@ let layoutsResetThisBoot = false
  *  Space 的现场 —— 异步就位的 Space 据此重建自己的默认布局,而不是把回落 Space 的内容认成自己的。 */
 export const spaceLayoutsWereReset = (): boolean => layoutsResetThisBoot
 
-export function resetSpaceLayouts(only?: string): boolean {
+export function resetSpaceLayouts(only?: string, beforeClear?: () => boolean): boolean {
   const table = desktopLayouts.read()
   const cur = readLayout()
   if (!table || cur === undefined) return false
@@ -235,7 +235,7 @@ export function resetSpaceLayouts(only?: string): boolean {
   if (names.some(name => table.get(name) === undefined)) return false
   // 两个壳共用活动键。单列老存档没有归属时，只凭主区的固定视图认领。
   const mainTypes = useSpaceStore.getState().spaces.find(space => space.id === only)?.pinned?.main?.map(view => view.type) ?? []
-  if (!clearSingleColumnLayouts(only ? { space: only, mainTypes } : undefined)) return false
+  if (!clearSingleColumnLayouts(only ? { space: only, mainTypes } : undefined, beforeClear)) return false
   for (const name of names) delete table.entries[name]
   if (names.length && !table.write(table.entries)) return false
   if ((!only || (cur?.space ?? BOOT_ACTIVE_SPACE_ID) === only) && !clearLayout()) return false

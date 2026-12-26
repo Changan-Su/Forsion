@@ -6,7 +6,7 @@
  * 跑的是手机构建里的接线:spaceRegistry 经 workspaceStore 拿到的是单列 store(mobile vite 的 engineSwap)。
  * 只经改动前就有的入口驱动(adoptSpaceLayoutCold / restoreSingleColumnLayout / setActiveSpace…),同一份测试在旧代码上是红的。
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { SpaceDefinition } from './types'
 
 import { useSpaceStore, setActiveSpaceCold, adoptSpaceLayoutCold, setActiveSpace, getActiveSpace } from './spaceRegistry'
@@ -28,6 +28,7 @@ const mkSpace = (id: string, main: string, left: string[] = []): SpaceDefinition
 const SPACES = [mkSpace('home', 'homev'), mkSpace('tangu', 'chat', ['sessions']), mkSpace('agents', 'agentsv')]
 
 beforeEach(() => {
+  vi.useFakeTimers()
   disk = new Map()
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => disk.get(k) ?? null,
@@ -38,6 +39,7 @@ beforeEach(() => {
   for (const type of ['homev', 'chat', 'agentsv', 'sessions', 'note']) registerView({ type, displayName: type, factory: () => null })
   boot('home', 'home') // 首启:什么都没存
 })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 /** 一次进程启动:内存清空,盘上的留着。顺序照 installEngine(定位 → 交接 → 画像)+ SingleColumnHost(还原,落空才建默认)。 */
 function boot(lastExit: string, target: string, spaces: SpaceDefinition[] = SPACES): void {
@@ -68,27 +70,60 @@ function leaveInTangu(): void {
 }
 
 describe('手机 App 冷启动:单列存档的交接', () => {
-  it('冷启动读不出命名表时只显示目标的默认布局，切换和退出都不写回', () => {
+  it.each(['{"space:work":', '', 'null', '[]', 'denied', 'quota'])('冷启动读不出命名表时只显示目标的默认布局，切换和退出都不写回 (%j)', failure => {
     leaveInTangu()
     const current = disk.get(LAYOUT)
-    const raw = '{"space:work":'
+    const restored = JSON.stringify({ 'space:work': JSON.parse(current!) })
+    const raw = failure === 'denied' ? restored : failure === 'quota' ? '{' : failure
     disk.set(NAMED, raw)
+    const get = localStorage.getItem, set = localStorage.setItem
+    localStorage.getItem = key => {
+      if (key === NAMED && failure === 'denied') throw Error('unavailable')
+      return get(key)
+    }
+    localStorage.setItem = (key, value) => {
+      if (key.startsWith('lcl_layout_backup:') && failure === 'quota') throw Error('quota')
+      set(key, value)
+    }
     boot('tangu', 'home')
     expect(main()).toEqual(['homev'])
+    vi.advanceTimersByTime(300)
     quit()
     setActiveSpace('agents')
     expect(main()).toEqual(['agentsv'])
+    vi.advanceTimersByTime(300)
     quit()
     expect(disk.get(LAYOUT)).toBe(current)
     expect(disk.get(NAMED)).toBe(raw)
-    expect(disk.get(`lcl_layout_backup:${NAMED}`)).toBe(raw)
-    disk.set(NAMED, '{}')
+    expect(disk.get(`lcl_layout_backup:${NAMED}`)).toBe(['denied', 'quota'].includes(failure) ? undefined : raw)
+    localStorage.getItem = get
+    localStorage.setItem = set
+    disk.set(NAMED, restored)
     boot(disk.get(ACTIVE)!, 'home')
     expect(slot('tangu')?.main[1].params.sessionId).toBe('left-here')
     quit()
     expect(inUse()?.space).toBe('home')
     setActiveSpace('tangu')
     expect(main()).toEqual(['chat', 'chat:left-here'])
+    expect(slot('work')).toEqual(JSON.parse(current!))
+  })
+
+  it('归档写入被忽略，原槽未变时补存切走前刚开的标签', () => {
+    leaveInTangu()
+    const old = disk.get(LAYOUT)!
+    disk.set(NAMED, JSON.stringify({ 'space:tangu': JSON.parse(old) }))
+    useWorkspace.getState().openView('note', { id: 'new' }, 'main', { newTab: true })
+    const set = localStorage.setItem
+    localStorage.setItem = (key, value) => { if (key !== NAMED) set(key, value) }
+    setActiveSpace('home')
+    vi.advanceTimersByTime(300)
+    expect(disk.get(LAYOUT)).toBe(old)
+    expect(slot('tangu')).toEqual(JSON.parse(old))
+    localStorage.setItem = set
+    setActiveSpace('agents')
+    expect(slot('tangu')?.main[2]).toMatchObject({ type: 'note', params: { id: 'new' } })
+    setActiveSpace('tangu')
+    expect(main()).toEqual(['chat', 'chat:left-here', 'note'])
   })
 
   it('切换时存储拒读，恢复后切走不把临时布局写进刚恢复的槽', () => {

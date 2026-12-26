@@ -68,6 +68,70 @@ describe('桌面布局的交接', () => {
     vi.unstubAllGlobals()
   })
 
+  it.each(['{"space:work":', '', 'null', '[]', 'denied', 'quota'])('命名表不可读，默认布局、自动和退出保存都保留原件 (%j)', failure => {
+    const current = disk.get(LAYOUT_KEY)!
+    const other = { ...JSON.parse(current), space: 'other' }
+    const restored = JSON.stringify({ 'space:other': other })
+    const raw = failure === 'denied' ? restored : failure === 'quota' ? '{' : failure
+    disk.set(NAMED_LAYOUTS_KEY, raw)
+    const get = localStorage.getItem, set = localStorage.setItem
+    localStorage.getItem = key => {
+      if (key === NAMED_LAYOUTS_KEY && failure === 'denied') throw Error('unavailable')
+      return get(key)
+    }
+    localStorage.setItem = (key, value) => {
+      if (key.startsWith('lcl_layout_backup:') && failure === 'quota') throw Error('quota')
+      set(key, value)
+    }
+    adoptSpaceLayoutCold('work', 'work')
+    expect(tryRestoreLayout(api as unknown as DockviewApi)).toBe(false)
+    api.clear()
+    useWorkspace.getState().defaultBuilder?.()
+    scheduleWorkspaceSave()
+    vi.advanceTimersByTime(200)
+    setActiveSpace('notes')
+    vi.advanceTimersByTime(200)
+    ws.saveCurrent()
+    expect(api.toJSON().tag).toBe('cleared')
+    expect(disk.get(LAYOUT_KEY)).toBe(current)
+    expect(disk.get(NAMED_LAYOUTS_KEY)).toBe(raw)
+    expect(disk.get(`lcl_layout_backup:${NAMED_LAYOUTS_KEY}`)).toBe(['denied', 'quota'].includes(failure) ? undefined : raw)
+    localStorage.getItem = get
+    localStorage.setItem = set
+    disk.set(NAMED_LAYOUTS_KEY, restored)
+    setActiveSpace('work')
+    ws.saveCurrent()
+    expect(loadNamedLayout('space:other')).toEqual(other)
+    expect(loadNamedLayout('space:work')).toEqual(JSON.parse(current))
+    expect(loadLayout()?.space).toBe('work')
+  })
+
+  it.each([false, true])('归档写入被忽略，只有原槽未变才补存最新标签（槽已变 %s）', changed => {
+    const current = disk.get(LAYOUT_KEY)!
+    disk.set(NAMED_LAYOUTS_KEY, JSON.stringify({ 'space:work': JSON.parse(current) }))
+    api.panelsJson = { ...api.panelsJson, note: { id: 'new' } }
+    const latest = api.toJSON()
+    const set = localStorage.setItem
+    localStorage.setItem = (key, value) => { if (key !== NAMED_LAYOUTS_KEY) set(key, value) }
+    setActiveSpace('notes')
+    vi.advanceTimersByTime(200)
+    expect(disk.get(LAYOUT_KEY)).toBe(current)
+    expect(loadNamedLayout('space:work')).toEqual(JSON.parse(current))
+    localStorage.setItem = set
+    const other = { ...JSON.parse(current), dockview: { panels: { tab: { id: 'other' } } } }
+    if (changed) disk.set(NAMED_LAYOUTS_KEY, JSON.stringify({ 'space:work': other }))
+    setActiveSpace('other')
+    vi.advanceTimersByTime(200)
+    if (changed) {
+      expect(loadNamedLayout('space:work')).toEqual(other)
+      expect(disk.get(LAYOUT_KEY)).toBe(current)
+      expect(ws.layoutTemporary()).toBe(true)
+    } else {
+      expect(loadNamedLayout('space:work')?.dockview).toEqual(latest)
+      expect(ws.layoutTemporary()).toBe(false)
+    }
+  })
+
   it.each(['corrupt', 'first', 'ignored'])('归档失败后切换和延时保存保留原布局，修好后能回到原标签 (%s)', (failure) => {
     const current = disk.get(LAYOUT_KEY)
     const get = localStorage.getItem, set = localStorage.setItem

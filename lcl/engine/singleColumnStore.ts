@@ -95,7 +95,7 @@ interface SCBlob {
 /** 丢掉本窗的单列布局存档(当前布局 + 各 Space 的命名槽)。spaceRegistry.resetSpaceLayouts 的单列半身。
  *  给了 `only` 就只丢那一个 Space 的:命名槽按名字丢;当前布局认它自己记的归属,老存档没记才看主区里摆没摆着
  *  `mainTypes`(那个 Space 的固定主视图)之一,认不出就留着。 */
-export function clearSingleColumnLayouts(only?: { space: string; mainTypes: readonly string[] }): boolean {
+export function clearSingleColumnLayouts(only?: { space: string; mainTypes: readonly string[] }, beforeClear?: () => boolean): boolean {
   const table = singleLayouts.read()
   const cur = readCurrent()
   if (!table || cur === undefined) return false
@@ -103,6 +103,7 @@ export function clearSingleColumnLayouts(only?: { space: string; mainTypes: read
   const mine = !only || (stamp ? stamp === only.space : cur?.main.some(leaf => only.mainTypes.includes(leaf.type)))
   const names = Object.keys(table.entries).filter((name) => only ? name === `space:${only.space}` : name.startsWith('space:'))
   if (names.some(name => table.get(name) === undefined)) return false
+  if (beforeClear && !beforeClear()) return false
   for (const name of names) delete table.entries[name]
   if (names.length && !table.write(table.entries)) return false
   return !mine || replaceCurrent(null)
@@ -138,6 +139,8 @@ function decodeBlob(value: unknown): SCBlob | null {
 const knownLeaves = (arr: LeafRec[]): LeafRec[] => arr.filter(r => validLeaf(r) && !!getView(r.type))
 
 let autoSaveArmed = false
+// 无归属字段的原件只认交接时的主人。挂载时的画像可能属于回落 Space。
+let coldOwner: string | null = null
 
 /** 宿主钩子:主区布局**整份换新**之后调(冷启动还原 / 切 Space / 重置 / 关掉最后一个主区视图)。
  *  SingleColumnHost 的两级导航用它落回「列表层」。做成钩子而不是让宿主去订阅 activeSpaceId:切 Space 是一串
@@ -158,14 +161,18 @@ export function setBeforeMainOpenHook(fn: ((type: string) => boolean) | null): v
  *  发令枪照样要响 —— 以前是壳自己跳过这一步,那一程的改动一个都不落盘(Codex 评审抓的 High)。 */
 export function restoreSingleColumnLayout(): boolean {
   // 窄屏网页可能直接挂载，未经过冷启动交接。显示时可保留能用的标签，不能把过滤结果写回。
+  const archived = coldOwner
+  coldOwner = null
+  const protect = () => archived ? singleLayouts.pause() : singleLayouts.protectCurrent()
   const table = singleLayouts.read()
-  if (!table || (profileKey && table.get(`space:${profileKey}`) === undefined)) singleLayouts.protectCurrent(profileKey)
+  if (!table || (profileKey && table.get(`space:${profileKey}`) === undefined)) protect()
   if (useWorkspace.getState().mainLeaves.length) { autoSaveArmed = true; saveSoon(); return true }
   restoredOwner = undefined
   const raw = singleLayouts.temporary ? null : readStoredLayout(SC_LAYOUT_KEY, value => isBlob(value) ? value : null)
   const ok = applySCBlob(raw)
-  if (raw === undefined || (raw && !allViewsRegistered(raw))) singleLayouts.protectCurrent(profileKey)
-  if (ok && raw) restoredOwner = stampOf(raw)
+  const owner = stampOf(raw ?? null) ?? archived
+  if (raw === undefined || (raw && (!owner || !allViewsRegistered(raw)))) protect()
+  if (ok && raw) restoredOwner = owner
   autoSaveArmed = true
   return ok
 }
@@ -207,7 +214,9 @@ export const liveLayoutOwner = (): string | null => {
  *  此刻活动 Space(activeId)自己的就原样留着。归档读回来**逐字**对上之前不动在用的键:那是仅存的一份。
  *  只查形状、不滤视图:插件在这之后才装,滤了就把插件视图丢了。 */
 export function adoptSingleColumnLayoutCold(fromId: string, toId: string, activeId: string): boolean {
-  return !IS_TRANSIENT_MINI_PANEL && singleLayouts.adopt(fromId, toId, activeId)
+  const ready = !IS_TRANSIENT_MINI_PANEL && singleLayouts.adopt(fromId, toId, activeId)
+  coldOwner = ready ? fromId : null
+  return ready
 }
 
 /** 存档里还记着旧名字的 leaf 改成现在的名字(宿主的别名规则,见 viewAlias.ts)。改了的计数;坏条目原样交给 knownLeaves 剔。 */
@@ -321,7 +330,7 @@ export function activeMainPanel(): null { return null }
  *  (UI_MODE 在那里是 'desktop')。单列的还原逐个剔除认不出的视图、剩下的照用,不报桌面那种「整份落空」:还原不了(在用的键
  *  空着,或主区的视图一个都还没注册)屏上就是活动 Space 的默认布局,归属随之是它(liveLayoutOwner)—— 补定位按「归属对不上」
  *  那条路把目标 Space 的归档接回来。
- *  只还原出部分标签时可以继续显示，自动保存暂停，切走时按未过滤的存档归档。 */
+ *  只还原出部分标签时可以继续显示，自动保存暂停，已归档的原件不再随画面保存。 */
 export function bootLayoutFellThrough(): boolean { return false }
 /** 同 dockviewStore.onLeafClose 的契约;单列宿主(手机)不挂 Desk,没有消费者 → 只登记、不发。 */
 export function onLeafClose(_fn: (leaf: { id: string; type: string; params: Record<string, unknown> }) => void): () => void { return () => {} }
@@ -845,7 +854,12 @@ export const useWorkspace = create<WS>((set, get) => {
     rememberActive: singleLayouts.rememberActive,
     saveNamed(name, leaving) {
       if (IS_TRANSIENT_MINI_PANEL) return false
-      if (leaving) return singleLayouts.leave(name, singleLayouts.temporary || notLaidOut() ? null : snapshot())
+      if (leaving && notLaidOut()) {
+        const raw = coldOwner && !singleLayouts.temporary ? readCurrent() : null
+        if (raw && !stampOf(raw)) return true
+        return singleLayouts.leave(null, null)
+      }
+      if (leaving) return singleLayouts.leave(name, singleLayouts.temporary ? null : snapshot())
       if (singleLayouts.temporary) return false
       const blob = notLaidOut() ? readCurrent() : snapshot()
       return !!blob && singleLayouts.save(name, blob)

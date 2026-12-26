@@ -270,7 +270,7 @@ export function createNamedLayoutStore<T extends { space?: string }>(
 
   // 只有实际换布局才能改变写保护。切换失败时，屏上的默认布局与当前键的主人已经不同。
   let temporary = false
-  let pending: (() => boolean) | undefined
+  let pending: { name: string | null; blob: T | null; before?: unknown } | undefined
   let deferredOwner: { key: string; id: string } | undefined
 
   function rememberActive(activeKey: string, id: string): void {
@@ -287,32 +287,50 @@ export function createNamedLayoutStore<T extends { space?: string }>(
   }
 
   /** 跳过启动交接的宿主也可能有一份尚未归档的当前布局。只保留原件，不存过滤后的画面。 */
-  function protectCurrent(owner: string | null): void {
+  function protectCurrent(): void {
     if (temporary) return
     temporary = true
-    pending = () => {
-      const blob = current.read()
-      if (!blob) return blob === null
-      const id = blob.space || owner
-      return !!id && save(`space:${id}`, blob)
+    pending = { name: null, blob: null }
+  }
+
+  function same(a: unknown, b: unknown): boolean {
+    try { return JSON.stringify(a) === JSON.stringify(b) } catch { return false }
+  }
+
+  // 后台卡片从已落盘的快照更新成功，也能证明该快照已归档。
+  function confirmArchive(name: string, source: T): void {
+    if (pending?.name === name && same(pending.blob, source)) pending = undefined
+  }
+
+  function archive(disk: T | null | undefined, fallback: string | null, live: T | null, cold = false): boolean {
+    const blob = live ?? disk
+    if (blob === null) return true
+    const name = blob?.space ? `space:${blob.space}` : fallback
+    const table = name && disk !== undefined ? read() : null
+    const before = name ? table?.entries[name] : undefined
+    if (name && table && blob && table.get(name) !== undefined && decode(blob)) {
+      if (cold && name !== fallback && before !== undefined) return true
+      // 写后读回可能失败。原槽变过时不能重放快照，只有缺槽或确认原值未变才补写。
+      if (pending) {
+        if (same(before, blob)) return true
+        if (!same(before, pending.before)) return false
+      }
+      if (table.write({ ...table.entries, [name]: blob })) return true
     }
+    pending ??= { name, blob: blob ?? null, before }
+    temporary = true
+    return false
   }
 
   function retryArchive(): boolean {
-    if (pending && !pending()) { temporary = true; return false }
+    if (pending && !archive(current.read(), pending.name, pending.blob)) return false
     pending = undefined
     return true
   }
 
   /** 只在切走时调用。尚未挂载时从当前键取原件，挂载后保留尚未写入的最新快照。 */
-  function leave(name: string, live: T | null): boolean {
-    if (!temporary) pending = () => {
-      const disk = current.read()
-      if (disk === undefined) return false
-      const blob = live ?? disk
-      return !blob || save(blob.space ? `space:${blob.space}` : name, blob)
-    }
-    return retryArchive()
+  function leave(name: string | null, live: T | null): boolean {
+    return temporary ? retryArchive() : archive(current.read(), name, live)
   }
 
   function beginRestore(name: string): T | null | undefined {
@@ -326,19 +344,10 @@ export function createNamedLayoutStore<T extends { space?: string }>(
   function adopt(from: string, to: string, active: string): boolean {
     temporary = true
     deferredOwner = undefined
-    let owner = from
-    pending = () => {
-      const blob = current.read()
-      if (blob === undefined) return false
-      owner = blob?.space || from
-      if (!blob) return true
-      const name = `space:${owner}`
-      const table = read()
-      const previous = table?.get(name)
-      if (!table || previous === undefined) return false
-      return (owner !== from && !!previous) || table.write({ ...table.entries, [name]: blob })
-    }
-    if (!retryArchive()) return false
+    pending = undefined
+    const blob = current.read()
+    const owner = blob?.space || from
+    if (!archive(blob, `space:${from}`, null, true)) return false
     const keep = owner === to || (owner !== from && owner === active)
     const next = read()?.get(`space:${keep ? owner : to}`)
     if (next === undefined || (!keep && !current.replace(next && { ...next, space: to }))) return false
@@ -358,7 +367,7 @@ export function createNamedLayoutStore<T extends { space?: string }>(
     return table ? Object.keys(table.entries).filter(name => table.get(name)) : null
   }
 
-  return { read, save, names, leave, beginRestore, adopt, reset, rememberActive, saveCurrent, protectCurrent,
+  return { read, save, names, leave, beginRestore, adopt, reset, rememberActive, saveCurrent, protectCurrent, confirmArchive,
     pause() { temporary = true }, get temporary() { return temporary } }
 }
 

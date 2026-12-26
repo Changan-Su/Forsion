@@ -8,7 +8,7 @@ import type { PersistedFloat } from './layoutPersist'
 
 export interface FloatPersistence {
   /** 这个 Space 现在该记进布局的卡:开着的,加上布局里记着、还没开回来的(视图没注册 / 浮层宿主还没挂上)。 */
-  collect(space: string): PersistedFloat[]
+  collect(space: string, forUndo?: boolean): PersistedFloat[]
   /** 布局换上来了(启动还原 / 切 Space / 撤销重置):把它记着的卡开回来。已经开着的不动;开不了的先挂起,等到了再开。 */
   restore(space: string, floats: unknown): void
   /** 用户「恢复默认布局」:收掉这个 Space 的卡(撤销重置走 restore 开回来)。 */

@@ -236,7 +236,7 @@ export interface FloatViewRec {
 
 const recs = new Map<string, FloatViewRec>()
 // 卡切走后仍能收到参数和关闭回调。它能否写回取决于打开它的布局。
-const temporaryFloats = new WeakSet<FloatViewRec>()
+const temporaryFloats = new WeakSet<FloatViewRec | PersistedFloat>()
 const listeners = new Set<() => void>()
 let snapshot: readonly FloatViewRec[] = []
 let seq = 0
@@ -269,7 +269,7 @@ function displayTitle(type: string): string {
 }
 
 /** restoreAnchor:从布局还原时按布局里记的锚点放(盖过本机记忆);平常开不给。 */
-function openViewFloat(targetType: string, plan: Extract<OpenPlan, { kind: 'float' }>, opts: OpenOptions, layer: OpenLayer, restoreAnchor?: FloatAnchor): FloatViewRec {
+function openViewFloat(targetType: string, plan: Extract<OpenPlan, { kind: 'float' }>, opts: OpenOptions, layer: OpenLayer, restoreAnchor?: FloatAnchor, temporaryRestore = false): FloatViewRec {
   const fl = 'float' in layer && layer.float !== 'desktop' && layer.float === plan.scope ? layer : undefined
   const host = plan.scope === 'view' ? fl?.host : undefined
   let hostId = ''
@@ -283,7 +283,7 @@ function openViewFloat(targetType: string, plan: Extract<OpenPlan, { kind: 'floa
   // 换了样子(mini ↔ main、抽屉与否)= 换一张卡:尺寸、卡头、视图拿到的 surface 都不一样,原地改不干净
   if (prev && !prev.handle.closed && (prev.form !== plan.form || prev.sheet !== plan.sheet || prev.view.type !== plan.view.type)) prev.close()
   const persisted = plan.scope === 'space'
-  const temporary = persisted && desktopLayouts.temporary && space === (floatLayoutOwner() ?? useSpaceStore.getState().activeSpaceId)
+  const temporary = persisted && (temporaryRestore || (desktopLayouts.temporary && space === (floatLayoutOwner() ?? useSpaceStore.getState().activeSpaceId)))
   const changed = () => { if (persisted && !temporary) spaceChanged(space) }
   if (prev && !prev.handle.closed && temporaryFloats.has(prev) !== temporary) prev.close()
   if (prev && !prev.handle.closed) {
@@ -375,7 +375,7 @@ function patchArchivedFloats(space: string): void {
   const floats = collectFloats(space)
   const { floats: _old, ...rest } = blob
   void _old
-  table.write({ ...table.entries, [name]: floats.length ? { ...rest, floats } : rest })
+  if (table.write({ ...table.entries, [name]: floats.length ? { ...rest, floats } : rest })) desktopLayouts.confirmArchive(name, blob)
 }
 const spaceIdent = (space: string, type: string, key: string): string => `space|${space}|${type}|${key}`
 
@@ -405,7 +405,7 @@ function flushPendingFloats(): void {
       const anchor = (FLOAT_ANCHORS as readonly string[]).includes(f.anchor) ? f.anchor as FloatAnchor : undefined
       try {
         openViewFloat(f.type, { kind: 'float', scope: 'space', form: f.form, view: f.view, mainView: f.mainView, sheet: mobile && f.form === 'mini' },
-          { key: f.key, title: f.title }, { float: 'space', space }, anchor)
+          { key: f.key, title: f.title }, { float: 'space', space }, anchor, temporaryFloats.has(f))
       } catch (e) { console.error('[lcl] restore float failed', f.type, e) }
     }
     if (pendingFloats.get(space) !== list) continue // 开的途中又换了一份(重入):以新的为准
@@ -414,16 +414,19 @@ function flushPendingFloats(): void {
   }
 }
 
-function collectFloats(space: string): PersistedFloat[] {
+function collectFloats(space: string, forUndo = false): PersistedFloat[] {
   const out: PersistedFloat[] = []
   const live = new Set<string>()
   for (const r of recs.values()) {
-    if (r.scope !== 'space' || r.space !== space || r.handle.closed || temporaryFloats.has(r)) continue
+    if (r.scope !== 'space' || r.space !== space || r.handle.closed || (!forUndo && temporaryFloats.has(r))) continue
     live.add(r.ident)
     const f = toPersisted(r)
     if (f) out.push(f)
   }
-  for (const f of pendingFloats.get(space) ?? []) if (!live.has(spaceIdent(space, f.type, f.key ?? ''))) out.push(f)
+  for (const f of pendingFloats.get(space) ?? []) {
+    if (!forUndo && temporaryFloats.has(f)) continue
+    if (!live.has(spaceIdent(space, f.type, f.key ?? ''))) out.push(f)
+  }
   return out
 }
 
@@ -432,6 +435,8 @@ setFloatPersistence({
   restore(space, floats) {
     for (const r of [...recs.values()]) if (r.space === space && temporaryFloats.has(r)) r.close()
     const list = readPersistedFloats(floats)
+    // 撤销时视图可能还没注册，等到它能打开时用户可能已切走。
+    if (desktopLayouts.temporary) for (const f of list) temporaryFloats.add(f)
     if (list.length) pendingFloats.set(space, list)
     else pendingFloats.delete(space)
     watchUnregister()

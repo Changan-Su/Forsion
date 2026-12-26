@@ -20,7 +20,7 @@ import type { LucideIcon } from 'lucide-react'
 import {
   registerSpace, unregisterSpace, addRibbonIcon, removeRibbonIcon, setActiveSpace, useSpaceStore,
   useWorkspace, deleteNamedLayout, clearLayout, getActiveSpace, getView, label, spaceLayoutName,
-  setActiveSpaceCold, BOOT_ACTIVE_SPACE_ID, UI_MODE, WINDOW_SPACE_ID,
+  setActiveSpaceCold, adoptSpaceLayoutCold, BOOT_ACTIVE_SPACE_ID, UI_MODE, WINDOW_SPACE_ID,
   spaceLayoutsWereReset, bootLayoutFellThrough, liveLayoutOwner, landOnMainPage, useRibbonStore,
 } from '@lcl/engine'
 import type { Leaf, SpaceDefinition, SpaceIcon, PersistedPanel } from '@lcl/engine'
@@ -134,6 +134,7 @@ const toPanels = (list: SpacePanelSpec[]): PersistedPanel[] => list.map((p) => (
  *  只在 version 真的变化时动手:用户自己调的布局照常保存,不受影响。 */
 const RECIPE_VER_KEY = 'forsion_space_recipe_ver'
 function migrateRecipeLayout(spec: SpaceSpec): void {
+  if (windowKind() === 'detached' && WINDOW_SPACE_ID !== spec.id) return
   if (ws().layoutTemporary()) return
   if (WINDOW_SPACE_ID && window.tangu?.mobile) {
     migrateSingleColumnSpaceWindow(spec.id, spec.version)
@@ -329,6 +330,16 @@ export function settleAsyncStartupSpace(): void {
   // 改动一起丢掉(Codex 评审;check:spacefallback 的 R)。走下面的正常切换 —— setActiveSpace 先把它存进它自己的槽,
   // 本 Space 的槽已被迁移 / 重置清掉,照新配方重建。
   if (migrated && !late) {
+    // Dockview 挂载前无法用普通切换替换当前键。交接失败时只配置目标，挂载时按默认布局显示。
+    if (!ws().api && hasBottomPanel() && state.activeSpaceId !== want) {
+      setActiveSpaceCold(want, false)
+      if (!ws().layoutTemporary()) adoptSpaceLayoutCold(BOOT_ACTIVE_SPACE_ID, want)
+      setActiveSpaceCold(want)
+      configure()
+      pendingRecipeLayouts.delete(want)
+      if (final) asyncStartupSpaceResolved = true
+      return
+    }
     // Clear the current-layout blob too, not only `space:<id>`. If Dockview is already mounted resetLayout
     // replaces the live legacy tree; if it is not, onReady sees the cleared blob and builds the new recipe.
     if (ws().layoutTemporary() || desktopLayouts.read()?.get(spaceLayoutName(want)) === undefined) return

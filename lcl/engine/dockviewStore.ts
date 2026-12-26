@@ -657,9 +657,12 @@ let restoredOwner: string | null | undefined
 export const liveLayoutOwner = (): string | null => restoredOwner === undefined ? useWorkspace.getState().sideProfileKey : restoredOwner
 
 /** 这个 Space 开着的浮层卡(workspace.open 的 Space 作用域,经 floatPersistSeam 问)。归属不明不记;问挂了也不连累布局。 */
-function floatsOf(space: string | null): LayoutEnvelopeV4['floats'] {
+function floatsOf(space: string | null, forUndo: boolean): LayoutEnvelopeV4['floats'] {
   if (!space) return undefined
-  try { const f = floatPersistence()?.collect(space); return f?.length ? f : undefined } catch (e) { console.error('[lcl] collect floats failed', e); return undefined }
+  try {
+    const f = forUndo ? floatPersistence()?.collect(space, true) : floatPersistence()?.collect(space)
+    return f?.length ? f : undefined
+  } catch (e) { console.error('[lcl] collect floats failed', e); return undefined }
 }
 /** 布局换上来以后把它记着的卡开回来,开进 `into` 那个 Space(缺省 = 信封记的归属;没有归属的布局不动卡)。 */
 function restoreFloats(blob: Pick<LayoutEnvelopeV4, 'space' | 'floats'>, into: string | null | undefined = blob.space): void {
@@ -667,9 +670,9 @@ function restoreFloats(blob: Pick<LayoutEnvelopeV4, 'space' | 'floats'>, into: s
   try { floatPersistence()?.restore(into, blob.floats) } catch (e) { console.error('[lcl] restore floats failed', e) }
 }
 
-function envelope(api: DockviewApi, state: Pick<WorkspaceState, 'leftVisible' | 'rightVisible' | 'stash' | 'sideProfileKey'>): LayoutEnvelopeV4 {
+function envelope(api: DockviewApi, state: Pick<WorkspaceState, 'leftVisible' | 'rightVisible' | 'stash' | 'sideProfileKey'>, forUndo = false): LayoutEnvelopeV4 {
   const space = restoredOwner === undefined ? state.sideProfileKey : restoredOwner
-  const floats = floatsOf(space)
+  const floats = floatsOf(space, forUndo)
   return {
     version: 4,
     ...(space ? { space } : {}),
@@ -1407,7 +1410,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // 只有用户亲手重置才拍;拍不下来就不给撤销,重置照做。自动重置同时作废旧快照。
     let snap: Omit<NonNullable<typeof layoutUndo>, 'shape' | 'metrics' | 'settleUntil' | 'dismiss'> | null = null
     if (opts?.undoable) {
-      try { snap = { env: envelope(api, get()), api, profile: get().sideProfileKey, owner: restoredOwner, temporary: desktopLayouts.temporary, stashActive: { ...get().stashActive }, sideWidths: { ...get().sideWidths } } } catch { snap = null }
+      try { snap = { env: envelope(api, get(), true), api, profile: get().sideProfileKey, owner: restoredOwner, temporary: desktopLayouts.temporary, stashActive: { ...get().stashActive }, sideWidths: { ...get().sideWidths } } } catch { snap = null }
     }
     dropLayoutUndo() // 旧快照(连同它的提示)先作废:自动重置不给撤销,手动重置换一份新的
     // 用户亲手「恢复默认布局」:这个 Space 浮着的卡也是布局的一部分,一起收(快照里记着,撤销会开回来)。自动重置不碰卡
@@ -1460,6 +1463,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (!u || !api || u.profile !== get().sideProfileKey || !undoStillMatches(u, api)) return false
     const currentWidths = get().sideWidths
     set({ sideWidths: { ...u.sideWidths } }) // Restore targets before applyLayout asks the coordinator to size the groups.
+    // 卡在打开时记录能否写回，切走后仍会收到参数和关闭回调。
+    if (u.temporary) desktopLayouts.pause()
     const ok = get().applyLayout(u.env)
     if (ok) {
       if (u.profile) {
@@ -1469,7 +1474,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
           else localStorage.setItem(`lcl.sideWidth2.${u.profile}`, JSON.stringify({ left, right, bottomH: bottom }))
         } catch { /* private mode */ }
       }
-      if (u.temporary) desktopLayouts.pause()
       restoredOwner = u.owner // 撤回来的是重置前那份:归属也回到拍快照那一刻的(画像没变过,上面刚核过)
       set({ stashActive: u.stashActive }) // 信封不带它:不还原的话,展开收起的侧栏会落到第一个视图而不是原来选中的那个
       scheduleWorkspaceSave()

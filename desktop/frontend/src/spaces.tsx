@@ -399,6 +399,14 @@ function resetDesktopLayouts(ids: string[]): boolean {
   return !owner || !ids.includes(owner) || clearLayout()
 }
 
+// 两套布局均可读才允许开始。清理一旦开始就不再整批重试，否则重启时会删掉新开的标签。
+function resetOnce(key: string, only?: string): void {
+  resetSpaceLayouts(only, () => {
+    localStorage.setItem(key, '1')
+    return localStorage.getItem(key) === '1'
+  })
+}
+
 export function registerSpaces(): void {
   stopWatchingStudios?.()
   stopWatchingStudios = useBuiltins.subscribe((next, prev) => {
@@ -435,7 +443,7 @@ export function registerSpaces(): void {
   // 只在主窗做:卫星窗的 clearLayout 清的是它自己那把键,却会把这面旗子先插上,主窗的当前布局就漏掉了。
   try {
     if (windowKind() === 'main' && localStorage.getItem('forsion_pinned_layout_v1') !== '1') {
-      if (resetSpaceLayouts()) localStorage.setItem('forsion_pinned_layout_v1', '1')
+      resetOnce('forsion_pinned_layout_v1')
     }
   } catch { /* ignore */ }
   // 图像工作室改成「项目 + 详情」(2026-10-04):对话的固定位从左栏换到右栏,左栏换成项目导航。此前存下的布局里对话还在
@@ -443,7 +451,7 @@ export function registerSpaces(): void {
   // 只在主窗做(理由同上);别的 Space 的布局不动。只影响 10-03 之后跑过这个 Space 的人:更早的存档已被上面那面旗整份清掉。
   try {
     if (windowKind() === 'main' && localStorage.getItem('forsion_image_studio_layout_v2') !== '1') {
-      if (resetSpaceLayouts('image-studio')) localStorage.setItem('forsion_image_studio_layout_v2', '1')
+      resetOnce('forsion_image_studio_layout_v2', 'image-studio')
     }
   } catch { /* ignore */ }
   // 日历 Space 桌面两侧对调(2026-10-16 用户定方案 B):左 = 小月历 + 日历列表,右 = 待办 / 事件详情。旧存档里左边还是待办、
@@ -455,7 +463,8 @@ export function registerSpaces(): void {
       const named = desktopLayouts.read()?.get(spaceLayoutName(calendarSpace.id))
       if (cur !== undefined && named !== undefined) {
         const blob = (cur?.space ?? BOOT_ACTIVE_SPACE_ID) === calendarSpace.id ? cur : named
-        if (!calendarSidesAreOld(blob) || resetSpaceLayouts(calendarSpace.id)) localStorage.setItem('forsion_calendar_layout_v2', '1')
+        if (calendarSidesAreOld(blob)) resetOnce('forsion_calendar_layout_v2', calendarSpace.id)
+        else localStorage.setItem('forsion_calendar_layout_v2', '1')
       }
     }
   } catch { /* ignore */ }
