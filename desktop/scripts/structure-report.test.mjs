@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
-import { kindOf, linesOf, measure, netLines } from './lib/structure.mjs'
-import { createBaseline, summary, validBaseline } from './structure-report.mjs'
+import { isInput, kindOf, linesOf, measure, netLines } from './lib/structure.mjs'
+import { createBaseline, globRegExp, measureKernel, summary, validBaseline } from './structure-report.mjs'
 
 const files = entries => new Map(Object.entries(entries))
 const frontend = 'desktop/frontend/src/'
@@ -206,6 +206,46 @@ test('large product files include exactly 3000 physical lines and exclude test a
   assert.deepEqual(result.largeFiles, { 'large.ts': 3000, 'other.java': 3001 })
 })
 
+test('kernel manifest patterns all match product files and do not overlap kernel and module ownership', () => {
+  const repo = fileURLToPath(new URL('../../', import.meta.url))
+  const files = new Map()
+  for (const file of spawnSync('git', ['ls-files'], { cwd: repo, encoding: 'utf8' }).stdout.trim().split('\n')) {
+    if (file && isInput(file)) files.set(file, readFileSync(join(repo, file), 'utf8'))
+  }
+  const result = measureKernel(files, { isInput, kindOf, linesOf })
+  assert.ok(result, 'every manifest pattern must match and ownership must be disjoint')
+  assert.deepEqual(Object.keys(result.parts), [
+    'engine', 'main-process', 'lcl-workbench', 'renderer-state-services', 'plugin-host', 'desktop-shared', 'unit',
+  ])
+  assert.ok(result.unclassified > 0)
+})
+
+test('kernel references count distinct runtime and type-only file pairs', () => {
+  const manifest = { groups: [
+    { kind: 'kernel', id: 'core', label: 'Core', patterns: ['desktop/frontend/src/kernel.ts'], matchers: [globRegExp('desktop/frontend/src/kernel.ts')] },
+    { kind: 'module', id: 'feature', label: 'Feature', patterns: ['desktop/frontend/src/feature.ts'], matchers: [globRegExp('desktop/frontend/src/feature.ts')] },
+    { kind: 'module', id: 'types', label: 'Types', patterns: ['desktop/frontend/src/types.ts'], matchers: [globRegExp('desktop/frontend/src/types.ts')] },
+  ] }
+  const files = new Map([
+    ['desktop/frontend/src/kernel.ts', "import { feature } from './feature'\nimport { T } from './types'\nlet value: T\nfeature()\n"],
+    ['desktop/frontend/src/feature.ts', 'export const feature = () => {}\n'],
+    ['desktop/frontend/src/types.ts', 'export type T = string\n'],
+  ])
+  const result = measureKernel(files, { isInput, kindOf, linesOf }, manifest)
+  assert.deepEqual(result.references['core\0feature'], { kernel: 'core', module: 'feature', runtime: 1, typeOnly: 0 })
+  assert.deepEqual(result.references['core\0types'], { kernel: 'core', module: 'types', runtime: 0, typeOnly: 1 })
+})
+
+test('missing kernel manifest leaves the report available and marks new tables unknown', () => {
+  const now = measure(files({ 'desktop/electron/main.ts': 'run()' }))
+  now.kernel = null
+  const body = summary(now, null)
+  assert.match(body, /Kernel sections/)
+  assert.match(body, /Kernel sections[\s\S]*未知 \/ Unknown/)
+  assert.match(body, /Unclassified files: 未知 \/ Unknown/)
+  assert.equal(body.match(/^### /gm)?.length, 7)
+})
+
 test('summary reports signed changes, threshold crossings and unknown values without assuming zero', () => {
   const now = measure(files({ 'desktop/electron/main.ts': 'run()' }))
   now.largeFiles = { 'new|note.ts': 3000, 'work.js': 3100, 'note##[warning]work.ts': 3000 }
@@ -282,7 +322,7 @@ test('baseline creation publishes complete files only and never replaces an exis
   }
 })
 
-test('the command appends five sections and compares divergent commits at their merge base', () => {
+test('the command appends seven sections and compares divergent commits at their merge base', () => {
   const script = fileURLToPath(new URL('./structure-report.mjs', import.meta.url))
   const dir = mkdtempSync(join(process.cwd(), '.structure-test-'))
   const output = join(dir, 'summary.md')
@@ -296,7 +336,7 @@ test('the command appends five sections and compares divergent commits at their 
     assert.equal(result.status, 0, result.stderr)
     const body = readFileSync(output, 'utf8')
     assert.match(body, /^Notes\n## .*Structure report/)
-    assert.equal(body.match(/^### /gm)?.length, 5)
+    assert.equal(body.match(/^### /gm)?.length, 7)
     assert.match(body, /Main window \| 1681 /)
     assert.match(body, /Renderer \| 89 /)
     assert.match(body, /Product files .*\(17\)/)

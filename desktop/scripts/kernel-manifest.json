@@ -1,0 +1,206 @@
+{
+  "version": 1,
+  "kernel": {
+    "engine": {
+      "label": "引擎 / Engine",
+      "reason": "主循环、模型、会话、审批、沙箱、技能、MCP 与插件宿主是独立引擎运行所需的能力。 / The loop, models, sessions, approvals, sandbox, skills, MCP, and plugin host are required by the standalone engine.",
+      "patterns": [
+        "tangu-agent/src/agents/**",
+        "tangu-agent/src/boot/**",
+        "tangu-agent/src/contracts/**",
+        "tangu-agent/src/core/**",
+        "tangu-agent/src/db/**",
+        "tangu-agent/src/hooks/**",
+        "tangu-agent/src/knowledge/**",
+        "tangu-agent/src/llm/**",
+        "tangu-agent/src/mcp/**",
+        "tangu-agent/src/plugins/**",
+        "tangu-agent/src/profiles/**",
+        "tangu-agent/src/sandbox/**",
+        "tangu-agent/src/seams/**",
+        "tangu-agent/src/skills/**",
+        "tangu-agent/src/standalone/**",
+        "tangu-agent/src/workspace/**",
+        "tangu-agent/src/services/agent*.ts",
+        "tangu-agent/src/services/approval*.ts",
+        "tangu-agent/src/services/compaction*.ts",
+        "tangu-agent/src/services/context*.ts",
+        "tangu-agent/src/services/historian*.ts",
+        "tangu-agent/src/services/memory*.ts",
+        "tangu-agent/src/services/model*.ts",
+        "tangu-agent/src/services/session*.ts",
+        "tangu-agent/src/services/tool*.ts"
+      ]
+    },
+    "main-process": {
+      "label": "主进程 / Main process",
+      "reason": "Electron 主进程承载窗口、更新、权限、IPC、账号与 Unit 的安全边界。 / The Electron main process owns the window, update, permission, IPC, account, and Unit security boundaries.",
+      "patterns": ["desktop/electron/**"]
+    },
+    "lcl-workbench": {
+      "label": "LCL 工作台 / LCL workbench",
+      "reason": "LCL 负责 Space、View、布局和插件挂载的工作台生命周期。 / LCL owns the Space, View, layout, and plugin-mounting workbench lifecycle.",
+      "patterns": ["lcl/**"]
+    },
+    "renderer-state-services": {
+      "label": "渲染层公共状态和服务 / Renderer state and services",
+      "reason": "这些公共入口和状态服务连接各界面与宿主能力，缺失会让渲染层无法启动或失去共享状态。 / These shared entry points and state services connect views to host capabilities and shared state.",
+      "patterns": [
+        "desktop/frontend/src/services/**",
+        "desktop/frontend/src/stores/**",
+        "desktop/frontend/src/amadeus/store/**",
+        "desktop/frontend/src/bootstrapEngine.tsx",
+        "desktop/frontend/src/main.tsx",
+        "desktop/frontend/src/Root.tsx"
+      ]
+    },
+    "plugin-host": {
+      "label": "插件宿主（不含拓展层） / Plugin host (without extensions)",
+      "reason": "插件登记、类型与生命周期接缝决定宿主如何发现和运行插件，拓展层单独列出。 / Plugin registration, types, and lifecycle seams define how the host discovers and runs plugins, while the extension layer is listed separately.",
+      "patterns": [
+        "desktop/frontend/src/amadeus/plugins/*.ts",
+        "desktop/frontend/src/amadeus/plugins/*.tsx",
+        "desktop/frontend/src/amadeusPlugins.ts"
+      ]
+    },
+    "desktop-shared": {
+      "label": "desktop/shared / Desktop shared",
+      "reason": "desktop/shared 中的契约和跨进程工具同时服务主进程与渲染层。 / Contracts and cross-process utilities in desktop/shared serve both the main process and renderer.",
+      "patterns": ["desktop/shared/**"]
+    },
+    "unit": {
+      "label": "unit / Unit",
+      "reason": "Unit 是独立的插件宿主与窗口边界，负责 Unit 生命周期和宿主桥接。 / Unit is an independent plugin host and window boundary for Unit lifecycle and host bridging.",
+      "patterns": ["unit/**"]
+    }
+  },
+  "modules": {
+    "notes-editor": {
+      "label": "笔记和编辑器 / Notes and editor",
+      "reason": "笔记、块编辑器、统一页面和笔记目录直接实现内容编辑。 / Note, block-editor, unified-page, and notebook code implements content editing.",
+      "patterns": [
+        "desktop/frontend/src/amadeus/blocks/**",
+        "desktop/frontend/src/amadeus/unified/**",
+        "desktop/frontend/src/amadeus/notebook/**"
+      ]
+    },
+    "tangu-ui": {
+      "label": "Tangu 界面 / Tangu interface",
+      "reason": "Tangu 目录和核心 Tangu 视图提供对话与 Tangu 工作区界面。 / The Tangu directories provide the conversation and Tangu workbench interface.",
+      "patterns": ["desktop/frontend/src/tangu/**", "desktop/frontend/src/coreTangu/**"]
+    },
+    "homepage": {
+      "label": "主页 / Homepage",
+      "reason": "内置主页卡片和主页入口组成产品首屏功能。 / Built-in home cards and the home entry form the product landing surface.",
+      "patterns": ["desktop/frontend/src/builtins/home*"]
+    },
+    "market": {
+      "label": "市场 / Market",
+      "reason": "Market 组件负责浏览、详情、升级和市场内容呈现。 / Market components render browsing, details, upgrades, and marketplace content.",
+      "patterns": ["desktop/frontend/src/components/Market*"]
+    },
+    "automation": {
+      "label": "自动化 / Automation",
+      "reason": "自动化专属视图和插件自动化分组提供排程与自动执行界面。 / Automation views and the plugin automation group provide scheduling and automated execution UI.",
+      "patterns": [
+        "desktop/frontend/src/views/automation/**",
+        "desktop/frontend/src/components/PluginAutomationGroup.tsx"
+      ]
+    },
+    "muse": {
+      "label": "Muse / Muse",
+      "reason": "Muse 视图、简报和运行日志提供 Muse 的交互界面。 / Muse views, briefs, and runtime logs provide the Muse interface.",
+      "patterns": [
+        "desktop/frontend/src/views/muse*/**",
+        "desktop/frontend/src/components/Muse*.tsx"
+      ]
+    },
+    "studios": {
+      "label": "Studio / Studios",
+      "reason": "Coding、Image 和 Creation 目录承载几个 Studio 的编辑与生成界面。 / Coding, Image, and Creation directories implement the Studio editing and generation surfaces.",
+      "patterns": [
+        "desktop/frontend/src/views/coding/**",
+        "desktop/frontend/src/views/imageStudio/**",
+        "desktop/frontend/src/views/creation/**",
+        "desktop/frontend/src/builtins/imageStudio*"
+      ]
+    },
+    "activity": {
+      "label": "活动 / Activity",
+      "reason": "活动目录和活动视图呈现运行通知与活动收件箱。 / Activity directories and views render runtime notices and the activity inbox.",
+      "patterns": ["desktop/frontend/src/activity/**", "desktop/frontend/src/views/activity/**"]
+    },
+    "release": {
+      "label": "发布 / Release",
+      "reason": "版本与更新日志文件提供发布信息的展示和解析。 / Version and changelog files display and parse release information.",
+      "patterns": ["desktop/frontend/src/changelog*.ts"]
+    },
+    "dashboard": {
+      "label": "仪表盘 / Dashboard",
+      "reason": "Dashboard 视图目录负责仪表盘卡片、背景和布局。 / Dashboard views own dashboard cards, backgrounds, and layout.",
+      "patterns": ["desktop/frontend/src/views/dashboard*"]
+    },
+    "computer-history": {
+      "label": "电脑历史 / Computer history",
+      "reason": "电脑历史组件与入口呈现系统活动记录和相关设置。 / Computer history components and entry points render system activity records and settings.",
+      "patterns": [
+        "desktop/frontend/src/components/ComputerHistory*.tsx",
+        "desktop/frontend/src/computerHistoryHarness.tsx"
+      ]
+    },
+    "dictation": {
+      "label": "听写 / Dictation",
+      "reason": "听写目录承载录音、转写和听写窗口的渲染侧功能。 / The dictation directory contains recording, transcription, and dictation-window renderer features.",
+      "patterns": ["desktop/frontend/src/dictation/**"]
+    },
+    "remote-sync": {
+      "label": "远端同步 / Remote sync",
+      "reason": "同步目录和同步设置组件负责远端内容同步的用户流程。 / Sync directories and settings components implement the remote-content sync flow.",
+      "patterns": [
+        "desktop/frontend/src/sync/**",
+        "desktop/frontend/src/components/*Sync*.tsx"
+      ]
+    },
+    "plugin-sandbox": {
+      "label": "插件沙箱 / Plugin sandbox",
+      "reason": "渲染层沙箱目录承载插件演示和隔离界面。 / The renderer sandbox directory contains plugin demonstration and isolation surfaces.",
+      "patterns": ["desktop/frontend/src/sandbox/**"]
+    },
+    "extension": {
+      "label": "拓展层 / Extension layer",
+      "reason": "拓展目录和拓展专属面板实现对插件的二次扩展能力。 / Extension directories and extension panels implement second-layer plugin capabilities.",
+      "patterns": [
+        "desktop/frontend/src/amadeus/plugins/addons/**",
+        "desktop/frontend/src/components/Addon*.tsx",
+        "desktop/frontend/src/components/PluginAddon*.tsx"
+      ]
+    },
+    "message-channels": {
+      "label": "消息渠道 / Message channels",
+      "reason": "渠道服务、路由和渠道台架连接外部消息通道与会话。 / Channel services, routes, and the channel harness connect external messaging channels to sessions.",
+      "patterns": [
+        "tangu-agent/src/channels/**",
+        "tangu-agent/src/routes/channels.ts",
+        "desktop/frontend/src/channelsHarness.tsx"
+      ]
+    },
+    "external-engines": {
+      "label": "外部引擎 / External engines",
+      "reason": "engines 目录实现外部引擎接入、驻留和工具服务。 / The engines directory implements external-engine integration, residency, and tool services.",
+      "patterns": ["tangu-agent/src/engines/**"]
+    },
+    "image-video-tools": {
+      "label": "图像和视频工具 / Image and video tools",
+      "reason": "媒体目录和图像组件负责图像、视频及其查看工具。 / Media directories and image components implement image, video, and viewing tools.",
+      "patterns": [
+        "desktop/frontend/src/media/**",
+        "desktop/frontend/src/components/Image*.tsx"
+      ]
+    }
+  },
+  "unclassified": {
+    "label": "未归类 / Unclassified",
+    "reason": "没有足够依据划入内核或功能模块的产品文件保留在这里，供人工补充清单。 / Product files without enough evidence for either side remain here for manual follow-up.",
+    "patterns": []
+  }
+}
