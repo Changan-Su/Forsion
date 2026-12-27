@@ -298,6 +298,10 @@ export function intakeText(text: string, before: DbFile, after: DbFile): string 
   return `${JSON.stringify(raw, null, 2)}\n`
 }
 
+/** 建行时只有客户端才算得出值的列:自动编号,和插件注册的列(可能有自己的初值)。有这种列的表,答案留给客户端来并。 */
+const SERVER_KNOWN = new Set([...Object.keys(QUESTION), 'page', 'rowlink', 'relation', 'person', 'file', 'formula', 'lookup', 'created', 'updated'])
+export const needsClientIntake = (d: DbFile): boolean => !!d.source || d.columns.some((c) => !SERVER_KNOWN.has(c.type))
+
 export const responseRowId = (id: string): string => `fr_${id}`
 /** 交的时候选项还叫旧名字:换成现在的。旧名字又被重新加成了选项,就照原样。 */
 const nowNamed = (c: DbColumn, v: CellValue): CellValue => {
@@ -308,7 +312,7 @@ const nowNamed = (c: DbColumn, v: CellValue): CellValue => {
 /** 把一批答案并进表。纯函数,重放多次结果一样:
  *  已经并到第几份记在 intake 里,和新行一起写盘;小于等于它的跳过,用户删掉的行不会再冒出来;行编号由答案编号定。
  *  stamp = 建行时程序写的格子(自动编号等),按当时的表算。 */
-export function mergeResponses(d: DbFile, items: FormResponse[], names: FormColumnNames, opts: { hideIn?: string[]; resets?: FormClaim['resets']; stamp?: (d: DbFile) => Record<string, CellValue> } = {}): DbFile {
+export function mergeResponses(d: DbFile, items: FormResponse[], names: FormColumnNames, opts: { hideIn?: string[]; resets?: FormClaim['resets']; stamp?: (d: DbFile) => Record<string, CellValue>; /** 时刻 → 写进「提交时间」的字;缺 = 本机时区。 */ at?: (d: Date) => string } = {}): DbFile {
   let next = d
   const intake = { ...(d.intake ?? {}) }
   // 只认服务端看见的那个坏值:别的设备可能刚并过更新的答案,进度比手里这批大是正常的
@@ -322,7 +326,7 @@ export function mergeResponses(d: DbFile, items: FormResponse[], names: FormColu
     const cells: Record<string, CellValue> = {}
     for (const c of next.columns) if (isFillable(c.type) && Object.hasOwn(it.cells, c.id) && it.cells[c.id] != null) cells[c.id] = nowNamed(c, it.cells[c.id])
     Object.assign(cells, opts.stamp?.(next))
-    for (const c of next.columns) if (c.type === 'created') cells[c.id] = localMinuteStamp(new Date(it.submittedAt))
+    for (const c of next.columns) if (c.type === 'created') cells[c.id] = (opts.at ?? localMinuteStamp)(new Date(it.submittedAt))
     const user = it.submitter ? viewsOf(next).find((v) => v.id === it.viewId)?.form?.submitterCol ?? SUBMITTER_COL : null
     if (user && next.columns.some((c) => c.id === user)) cells[user] = it.submitter!
     next = { ...next, rows: [...next.rows, { id, cells } satisfies DbRow] }

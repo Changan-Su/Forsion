@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { addFill, checkAnswers, fillCols, formFields, keepOf, mergeResponses, pinFields, pruneWhen, publicForm, shownIds, withFields, withKeep, type FormResponse } from './formView'
+import { addFill, checkAnswers, fillCols, formFields, keepOf, mergeResponses, needsClientIntake, pinFields, pruneWhen, publicForm, shownIds, withFields, withKeep, type FormResponse } from './formView'
+import { zonedMinuteStamp } from './stamp'
 import { removeOption, renameOption } from './options'
 import { parseDb, serializeDb, type DbFile, type DbView, type DbViewForm } from './schema'
 
@@ -105,5 +106,23 @@ describe('老客户端和存盘', () => {
     // 旧名字又加回来当成新的一项:不换
     const back = { ...d, columns: d.columns.map((c) => (c.id === 'freq' ? { ...c, options: [...c.options!, '偶尔'] } : c)) }
     expect(mergeResponses(back, [item], names).rows.at(-1)!.cells.freq).toBe('偶尔')
+  })
+})
+
+describe('服务端替主人并进表', () => {
+  it('提交时间按主人的时区写,跨日和零点也对', () => {
+    expect(zonedMinuteStamp(new Date('2026-01-02T16:05:00Z'), 'Asia/Shanghai')).toBe('2026-01-03T00:05')
+    expect(zonedMinuteStamp(new Date('2026-07-02T03:04:00Z'), 'America/New_York')).toBe('2026-07-01T23:04')
+    expect(() => zonedMinuteStamp(new Date(), 'Mars/Base')).toThrow()
+    const item: FormResponse = { id: 'a1', token: 't', viewId: 'f', seq: 1, cells: { more: '好' }, submittedAt: '2026-01-02T16:05:00Z' }
+    const d = mergeResponses(db(), [item], { time: '提交时间', submitter: '提交人' }, { at: (x) => zonedMinuteStamp(x, 'Asia/Shanghai') })
+    expect(d.rows.at(-1)!.cells.form_time).toBe('2026-01-03T00:05')
+  })
+  it('有自动编号、插件列,或者行来自笔记的表留给客户端', () => {
+    const add = (type: string): DbFile => ({ ...db(), columns: [...db().columns, { id: 'z', name: 'Z', type }] })
+    expect(needsClientIntake(db())).toBe(false)
+    expect(['created', 'updated', 'rowlink', 'formula'].map((t) => needsClientIntake(add(t)))).toEqual([false, false, false, false])
+    expect(['autonumber', 'my-plugin-type'].map((t) => needsClientIntake(add(t)))).toEqual([true, true])
+    expect(needsClientIntake({ ...db(), source: { folder: '' } })).toBe(true)
   })
 })
