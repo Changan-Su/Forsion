@@ -71,6 +71,11 @@ describe('笔记视图改属性名', () => {
     expect(next.views).toEqual(views('新名'))
     expect(Object.keys(next.views![1].form!)).toEqual(['fields', 'required', 'labels'])
   })
+  it('问卷的填空和条件里记的列名也换', () => {
+    const form = (id: string) => ({ fills: { [id]: { 红: { col: 'c' } }, a: { 甲: { col: id } } }, when: { c: { col: id, in: ['红'] }, [id]: { col: 'a', in: ['甲'] } } })
+    const at = (id: string) => [{ id: 'f', name: 'F', type: 'form', form: form(id) }]
+    expect(renameColumnId(db({ views: at('b') } as never), 'b', '新名').views).toEqual(at('新名'))
+  })
   it('原来的没了、新名字已经有了:不动', () => {
     const d = db()
     expect([renameColumnId(d, '没了', 'x'), renameColumnId(d, 'b', 'c')].every((x) => x === d)).toBe(true)
