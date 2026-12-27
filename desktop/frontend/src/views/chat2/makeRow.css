@@ -1,5 +1,5 @@
 /* 输入框里的图片 / 视频参数行(MakeRow.tsx)。小胶囊、菜单用视频单那一套(videoCards.css);这里只管一行怎么摆、类型切换和图上的位置名。 */
-.mk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 2px 0 8px; }
+.mk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 0; }
 .mk-row > .t2v-chips { min-width: 0; flex: 0 1 auto; }
 .mk-kinds { display: inline-flex; flex: none; padding: 2px; border-radius: var(--radius-pill); background: var(--overlay-light); }
 .mk-kinds > button {

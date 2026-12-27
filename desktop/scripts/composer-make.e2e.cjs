@@ -3,7 +3,7 @@
  * 输入框里的图片 / 视频参数行,整条链:真 Electron × 真托管引擎 × 签过名的测试插件(fixtures/composer-make)× 假对话模型 × 假生图 × 假视频云端 × 隔离 home。
  *
  * 量的是:只有点名 composer.make 的模式出这一行;切类型字和图都在;选择记住、下一条对话接着用;窄了折行不裁字;
- * 设置随消息补给画图和拍视频的工具;插话、排队、编辑重发、重新生成都用发出那一刻的;描述照原文只建单、建不成字还在;全程没有开拍。
+ * 设置随消息补给画图和拍视频的工具;插话、排队、没发出去的重发都用发出那一刻的;描述照原文只建单、建不成字还在;全程没有开拍。
  *
  * 用法(cd desktop;先 npm run build + tangu-agent 里 npm run build,本脚本不替你 build;过设备锁):
  *   node <仓根>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="composer make e2e" --eta=3 -- node scripts/composer-make.e2e.cjs
@@ -51,14 +51,16 @@ const model = http.createServer((req, res) => {
     if (/\/images\/(generations|edits)$/.test(req.url)) { drawn.push(body); return json({ created: 1, data: Array.from({ length: Number(body.n) || 1 }, () => ({ b64_json: FRAME.toString('base64') })) }) }
     if (!/\/chat\/completions$/.test(req.url)) return json({ error: { message: 'no route' } }, 404)
     const messages = body.messages || []
+    // 引擎把本轮的说明另放一条用户消息跟在原话后面:连着的几条合起来才是这一轮
     const at = messages.map((m) => m.role).lastIndexOf('user')
-    const said = at >= 0 ? textOf(messages[at].content) : ''
+    let from = at
+    while (from > 0 && messages[from - 1].role === 'user') from--
+    const said = at >= 0 ? messages.slice(from, at + 1).map((m) => textOf(m.content)).join('\n\n') : ''
     const used = messages.slice(at + 1).some((m) => m.role === 'tool')
-    const chat = !!body.tools?.length
+    const chat = !!body.tools?.length && !/^Start this round/.test(said) // 后台自己跑的那一轮不算
     if (chat && !used) asked.push(said)
     if (chat && /等一等/.test(said) && !used) await new Promise((r) => { release = r })
-    const words = said.split('[Composer set')[0]
-    const step = !chat || used ? null : /画/.test(words) ? ['generate_image', { prompt: 'a quiet bay at dusk' }] : /拍/.test(words) ? ['generate_video', { prompt: '海面，镜头慢慢推近。' }] : null
+    const step = !chat || used ? null : /画一片海/.test(said) ? ['generate_image', { prompt: 'a quiet bay at dusk' }] : /拍一段海/.test(said) ? ['generate_video', { prompt: '海面，镜头慢慢推近。', first_frame: 'none' }] : null
     const base = { id: 'chatcmpl_stub', created: 1, model: MODEL }, usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
     const tool_calls = step && [{ index: 0, id: `call_${Math.random().toString(36).slice(2, 9)}`, type: 'function', function: { name: step[0], arguments: JSON.stringify(step[1]) } }]
     const text = step ? '' : '好了。', finish = step ? 'tool_calls' : 'stop'
@@ -175,7 +177,7 @@ async function main() {
     await idle(); await sleep(500)
     check('气泡里看不到那行说明', !(await win.locator('.t2-user').allInnerTexts()).join().includes('Composer set'))
 
-    // ④ 插话、排队、编辑重发、重新生成:都用发出那一刻的
+    // ④ 插话、排队、重发:都用发出那一刻的
     await to('video')
     await say('等一等，先想想这段')
     await heard('先想想这段')
@@ -189,14 +191,16 @@ async function main() {
     check('插话带着它自己的设置', !!await heard('镜头慢一点') && /video: .*8 seconds, 9:16/.test(lineOf('镜头慢一点')), lineOf('镜头慢一点'))
     check('排队的带着排队时的设置', !!await heard('最后说一句颜色') && /video: .*15 seconds/.test(lineOf('最后说一句颜色')), lineOf('最后说一句颜色'))
     await idle(); await sleep(600)
-    const last = () => win.locator('.t2-userwrap').last()
-    await last().hover(); await last().locator('button[title="编辑"]').click()
-    await win.locator('.t2-edit-ta').fill('最后说一句颜色，暖一些')
-    await win.locator('.t2-edit-foot .t2-btn.primary').click()
-    check('编辑重发用原来那份', !!await heard('暖一些') && /video: .*15 seconds/.test(lineOf('暖一些')) && await kind() === 'picture', lineOf('暖一些'))
-    await idle(); await sleep(800)
-    await say('/retry')
-    check('再来一次用原来那份', !!await heard('暖一些', 2) && /video: .*15 seconds/.test(lineOf('暖一些')), lineOf('暖一些'))
+    // 没发出去的那条(引擎回 400):换了设置再点重试。编辑重发和重新生成在插件模式里被引擎挡着(要先分出一份旧版),那两条路由单测看
+    await to('video'); await pick('duration', '10 秒')
+    await app.context().route((u) => u.pathname.endsWith('/agent/runs'), (r) => r.request().method() === 'POST' ? r.fulfill({ status: 400, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: '{"detail":"stub refused"}' }) : r.continue())
+    await say('这句先没发出去')
+    const failedRow = win.locator('.t2-failed').last()
+    await failedRow.waitFor({ timeout: 15_000 })
+    await app.context().unrouteAll({ behavior: 'ignoreErrors' })
+    await pick('duration', '5 秒'); await to('picture')
+    await failedRow.locator('.t2-failed-btn').last().click()
+    check('没发出去的重发,用原来那份', !!await heard('这句先没发出去') && /video: .*10 seconds/.test(lineOf('这句先没发出去')) && await kind() === 'picture', lineOf('这句先没发出去'))
     await idle(); await sleep(400)
 
     // ⑤ 图:首帧、尾帧、参考图
@@ -252,7 +256,9 @@ async function main() {
 
     // ⑧ 窄了折行,不裁字;暗色
     await addFiles(files(1, 'a')); await addFiles(files(1, 'b')); await ta().fill('有人从窗前慢慢走过，镜头不动。')
-    await win.evaluate(() => { document.documentElement.dataset.mode = 'dark'; document.documentElement.classList.add('dark') }); await sleep(400)
+    await win.evaluate(() => { document.documentElement.dataset.mode = 'dark'; document.documentElement.classList.add('dark') }); await sleep(900)
+    const ink = await row().locator('[data-make-kind]').evaluateAll((all) => all.map((b) => getComputedStyle(b).color))
+    check('暗色里看得出选了哪个', ink[0] !== ink[1], ink.join(' / '))
     await shot('7-dark')
     await win.evaluate(() => { document.documentElement.dataset.mode = 'light'; document.documentElement.classList.remove('dark') })
     await win.click('.dv-edge-toggle:not(.dv-edge-right)').catch(() => {})
