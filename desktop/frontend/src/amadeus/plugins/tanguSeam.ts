@@ -142,11 +142,17 @@ export interface TanguChatMountOptions {
   resolveCwd?: () => string | null
   /** 新建会话时的标题(重连既有会话时不改它)。 */
   title?: string
+  /** 把对话定死在插件自己的一个模式上(2026-12-27+):模式全名的候选(`plugin:<引擎插件>/<模式>`,pluginStore 只拼本包的)。
+   *  给了(哪怕是空数组)就必须是这个模式:引擎清单里一个都没有 → ready 给 ok:false,绝不退成普通对话。 */
+  modes?: string[]
+  /** 每次接上一条会话时调(第一次、重试、另开一条)。 */
+  onSession?: (sessionId: string) => void
 }
 
-/** 挂载出来的对话在引用通道里的目标名(也是它的 `data-chat-surface`)。跟着(插件, 工作文件夹)走、不跟着挂载实例走:
+/** 挂载出来的对话在引用通道里的目标名(也是它的 `data-chat-surface`)。跟着(插件, 工作文件夹, 模式)走、不跟着挂载实例走:
  *  视图卸了重挂的那一拍里投的引用,新挂上的对话照样接得住。 */
-export const pluginChatType = (o: Pick<TanguChatMountOptions, 'owner' | 'folder'>): string => `plugin-chat:${o.owner}:${o.folder ?? ''}`
+export const pluginChatType = (o: Pick<TanguChatMountOptions, 'owner' | 'folder' | 'modes'>): string =>
+  `plugin-chat:${o.owner}:${o.folder ?? ''}${o.modes ? `#${o.modes[0] ?? ''}` : ''}`
 
 /** `mountComposer` 入参(2026-10-18+,主页插件化 S2)。新对话输入区整块挂进插件的 DOM;建会话、切到 Tangu、发送都由宿主做。 */
 export interface TanguComposerOptions {
@@ -179,6 +185,9 @@ export interface TanguChatMount {
   quote(text: string): void
   /** 把一段文字放进输入框(接在已有草稿后面)并聚焦:不发送,由用户按回车。对话要看得见才落进去。 */
   prefill(text: string): void
+  /** 在原地另开一条(2026-12-27+):同样的 Agent / 文件夹 / 模式,换掉这个位置记住的那条;原来那条还在会话列表里。
+   *  没开成 → ok:false,原来那条照旧显示。 */
+  renew(): Promise<TanguStartChatResult>
   dispose(): void
 }
 

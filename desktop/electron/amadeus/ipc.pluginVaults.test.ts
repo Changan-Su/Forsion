@@ -40,8 +40,8 @@ async function boot() {
   const factory = ((deps: { activateRoot: typeof activateRoot }) => {
     activateRoot = deps.activateRoot
     return { start: () => {}, restartAllSync: async () => {}, stopAllSync: async () => {} }
-  }) as unknown as Parameters<typeof registerIpc>[1]
-  const runtime = registerIpc(() => null, factory)
+  }) as unknown as Parameters<typeof registerIpc>[2]
+  const runtime = registerIpc(() => true, () => null, factory)
   return { IPC, runtime, activateRoot: (root: string) => activateRoot!(root, false) }
 }
 

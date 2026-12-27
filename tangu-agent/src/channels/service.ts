@@ -366,6 +366,9 @@ export class ChannelService {
     return !!this.prompts.get(this.peerKey(accountId, peerId))?.length;
   }
 
+  /** Invalidate the computer task currently shown in this channel chat before an agent-written message arrives. */
+  dropComputerView(): void { this.computer.dropView(); }
+
   rememberNotice(bindingId: string, reply: string, pending: () => boolean): void {
     this.computer.noticed(bindingId, reply, pending);
   }

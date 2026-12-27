@@ -323,6 +323,8 @@ interface ToolBinding {
   source: object;
   signature: string;
   execute?: ToolDef['execute'];
+  /** 自动化授权只认与执行函数同一次解析得到的声明。 */
+  automation?: { provider: ToolProvider; capabilities?: ToolDef['capabilities'] };
   guarded: boolean;
 }
 export interface ToolStep {
@@ -421,6 +423,7 @@ export function getToolDefinitions(ctx: ToolContext, bindings?: Map<string, Tool
     const caps = mergeCapabilities(name, tool);
     bindings.set(name, {
       source, signature: bindingSignature(definition, tool), execute: tool?.execute,
+      ...(ctx.automationOrigin && provider && { automation: { provider, capabilities: tool?.capabilities } }),
       guarded: !provider || provider.origin === 'plugin' || !!caps.approval || !['none', 'read'].includes(caps.sideEffect || ''),
     });
   }

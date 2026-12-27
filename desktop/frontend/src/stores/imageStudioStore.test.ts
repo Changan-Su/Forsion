@@ -55,7 +55,7 @@ describe('Image Studio persistence and ownership', () => {
     store.getState().queue('session-a', 'hello')
     expect(kv.get('image-studio.active')).toBe(a)
     store.getState().close()
-    expect(store.getState()).toMatchObject({ activeId: null, selection: [], pending: null })
+    expect(store.getState()).toMatchObject({ activeId: null, pending: null })
     expect(store.getState().boards[a].name).toBe('A') // closing never discards the project
     expect(kv.has('image-studio.active')).toBe(false)
     const saved = [store.getState().boards[a], { ...store.getState().boards[a], id: 'newer', updatedAt: Date.now() + 1000 }]

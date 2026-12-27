@@ -872,11 +872,18 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
 
   // ---- 事件回调三组 + 派发 ----------------------------------------------------
   const extCbs = new Set<(p: string) => void>()
-  const structCbs = new Set<() => void>()
+  const structCbs = new Set<(reason?: 'replay-gap') => void>()
   const dbCbs = new Set<(p: string) => void>()
   const fileCbs = new Set<(p: string) => void>()
   const fireExternal = (p: string): void => { for (const cb of [...extCbs]) { try { cb(p) } catch { /* 单回调失败不断链 */ } } }
-  const fireStructure = (): void => { for (const cb of [...structCbs]) { try { cb() } catch { /* 同上 */ } } }
+  const fireStructure = (reason?: 'replay-gap'): void => {
+    for (const cb of [...structCbs]) {
+      try {
+        if (reason === undefined) cb()
+        else cb(reason)
+      } catch { /* 同上 */ }
+    }
+  }
   const fireDb = (p: string): void => { for (const cb of [...dbCbs]) { try { cb(p) } catch { /* 同上 */ } } }
   /** 别处改名 / 挪走(评审 G2-03):交给 pageStore 的 onPathGone —— 退休旧路径的 v4 实例(未落盘的字存成新路径的草稿)、
    *  标签改指新路径。不转的话开着旧路径的编辑器成僵尸:保存经 movedTo 改投新路径,回灌却只认旧路径、永远落空。 */
@@ -1083,23 +1090,24 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       onStructuralEvent: handleStructuralEvent,
       onSequenceGap: requireTreeRefresh,
       // 结构事件没有可用明细时才整体作废。带路径的事件已在上面按路径提交树补丁。
-      onStructureChange: () => {
+      onStructureChange: (reason) => {
+        if (v !== vid() || !isActive()) return
         if (structureRefreshRequired) {
           structureRefreshRequired = false
           structuralPatches = 0
           pageCache.clear()
-          fireStructure()
+          fireStructure(reason)
           return
         }
         if (structuralPatches > 0) {
           structuralPatches = 0
           pageCache.clear()
-          fireStructure()
+          fireStructure(reason)
           return
         }
         invalidateTree()
         pageCache.clear()
-        fireStructure()
+        fireStructure(reason)
       },
       onPresence: cfg.transport ? undefined : pushPresence,
       onPresenceRoster: cfg.transport ? undefined : setRoster,

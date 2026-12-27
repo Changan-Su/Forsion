@@ -174,7 +174,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
 
     loadPage: async (pagePath) => {
       await ensureVault()
-      const page = await loadPage(vault.pageIO(pagePath), pagePath, nowIso())
+      const page = await loadPage(vault.pageIO(pagePath), pagePath, nowIso(), { createIfMissing: false })
       rememberPage(pagePath)
       return page
     },
@@ -206,7 +206,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       if (base.toLowerCase().endsWith('.md')) base = base.slice(0, -3)
       const newPath = dir === '.' ? `${base}.md` : `${dir}/${base}.md`
       if (newPath === oldPath) {
-        return { newPath: oldPath, page: await loadPage(vault.pageIO(oldPath), oldPath, nowIso()) }
+        return { newPath: oldPath, page: await loadPage(vault.pageIO(oldPath), oldPath, nowIso(), { createIfMissing: false }) }
       }
       if (await vault.pathExists(newPath)) throw new Error(translate('amxbridge.pageExists'))
       const pagesBefore = await vault.listPages() // 引用重写要的「操作前」快照,须在移动前取
@@ -215,12 +215,12 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       await index.rename(oldPath, newPath)
       rememberPage(newPath)
       await propagateRenames({ [oldPath]: newPath }, pagesBefore) // 先重写再 loadPage:自链接也进返回值(桌面同序)
-      const page = await loadPage(vault.pageIO(newPath), newPath, nowIso())
+      const page = await loadPage(vault.pageIO(newPath), newPath, nowIso(), { createIfMissing: false })
       return { newPath, page }
     },
     reconcilePage: async (pagePath) => {
       await ensureVault()
-      const page = await loadPage(vault.pageIO(pagePath), pagePath, nowIso())
+      const page = await loadPage(vault.pageIO(pagePath), pagePath, nowIso(), { createIfMissing: false })
       await index.update(pagePath)
       return page
     },

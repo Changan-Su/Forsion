@@ -1,5 +1,6 @@
 import type { GrantOperations } from './addonDataAccess'
 import type { HandoffCall } from './pluginHandoff'
+import type { PluginSitesAdmin, PluginSitesCall } from './pluginSites'
 import { IPC, type AmadeusApi } from './amadeus/ipc'
 import type { PluginStorageRequest } from './amadeus/pluginStorage'
 
@@ -46,7 +47,11 @@ export interface HostUsageRow {
 }
 export type HostUsageSummary = Pick<HostUsageRow, 'caller' | 'operation' | 'count'>[]
 export type DataBridge = Required<Pick<AmadeusApi, 'pluginStorage' | 'readPluginData' | 'writePluginData' | 'peekPluginData'>>
-export interface IssuedBridge extends DataBridge { close(): void }
+export interface IssuedBridge extends DataBridge {
+  /** ctx.sites, ctx.net on allowed websites, and video playback. Signed with this activation, so a plugin cannot use another one's permission. */
+  sites: PluginSitesCall
+  close(): void
+}
 export interface HostFactory {
   open(pluginId: string, version: string): IssuedBridge | null
   host: DataBridge
@@ -55,6 +60,9 @@ export interface HostFactory {
   handoff: HandoffCall
   /** 开拍凭证,同样只在这里给。托管引擎没在跑 → null。 */
   signShoot(id: string, rev: number, quoteId: string | null): Promise<string | null>
+  /** Settings → Plugins. The plugin itself never gets this. */
+  sites: PluginSitesAdmin
+  watchSites(listener: (pluginId: string) => void): void
   track(url: string, pluginId: string): () => void
   watch(listener: (rows: HostUsageSummary, initial: boolean) => void): void
 }

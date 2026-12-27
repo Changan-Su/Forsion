@@ -28,6 +28,7 @@ import { createWinDriver } from './winDriver'
 
 export interface DictationHostDeps {
   isTrustedSender(e: IpcMainEvent | IpcMainInvokeEvent): boolean
+  bindCapsule(getWindow: () => BrowserWindow | null): void
   globalHotkeyPause: GlobalHotkeyPause
   /** 写字要借用剪贴板再放回:这期间的变化不是用户复制的,别报给插件(electron/clipboard/service.ts)。 */
   borrowClipboard<T>(run: () => Promise<T>): Promise<T>
@@ -78,6 +79,7 @@ export function registerDictation(h: DictationHostDeps): DictationController | n
   const win = platform === 'win32' ? createWinDriver() : null
   const file = join(h.userData, 'dictation.json')
   const capsule = createCapsuleWindow({ dirname: h.dirname, rendererUrl: h.rendererUrl, title: 'Forsion voice input' })
+  h.bindCapsule(capsule.window)
   const accels = new Map<string, string>() // hotkey → 注册时用的 accelerator
   const owners = new Map<number, () => void>() // 租约:webContents id → 撤监听
 

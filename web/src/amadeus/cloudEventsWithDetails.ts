@@ -43,7 +43,7 @@ export interface CloudEventsCfg {
   /** 别处删了整个文件夹(op=delete-folder)。 */
   onFolderDeleted?(path: string): void
   /** 已在此处 300ms 防抖。 */
-  onStructureChange(): void
+  onStructureChange(reason?: 'replay-gap'): void
   /** Structural event details, before the debounced subscriber notification. */
   onStructuralEvent?(event: {
     path: string | null
@@ -96,17 +96,30 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
   /** 已**收到**的最大事件序号(change.seq;hello.seq 只在没有待重放的缺口时计入)—— 重连的 since 就用它。 */
   let lastSeq: number | null = null
 
+  let gapPending = false
+  let relayDisconnected = false
   const fireStructure = (): void => {
     if (structTimer) return
     structTimer = setTimeout(() => {
       structTimer = null
       if (stopped) return
-      cfg.onStructureChange()
+      const gap = gapPending
+      gapPending = false
+      if (gap) cfg.onStructureChange('replay-gap')
+      else cfg.onStructureChange()
     }, 300)
   }
 
   /** 兜底补课(重放不可用):结构刷一次 + 开着的笔记逐篇走 external-change(既有回灌通道)。 */
   const recoverGap = (): void => {
+    if (stopped) return
+    gapPending = true
+    cfg.onSequenceGap?.()
+    fireStructure()
+    for (const p of new Set([cfg.lastLoadedPage(), ...(cfg.openPages?.() ?? [])])) if (p) cfg.onPageChange(p)
+  }
+
+  const recoverConnection = (): void => {
     if (stopped) return
     cfg.onSequenceGap?.()
     fireStructure()
@@ -137,6 +150,12 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
     const typeValue = typeof c.type === 'string' ? c.type.toLowerCase() : ''
     const opValue = typeof c.op === 'string' ? c.op.toLowerCase() : ''
     const kindValue = typeof c.kind === 'string' ? c.kind.toLowerCase() : typeValue
+    // A structural event without a type carries no details to patch the tree with: refetch the whole tree.
+    // It is an ordinary event, not a gap, so subscribers are not told to reload cached tables and drawings.
+    if (!typeValue && STRUCTURAL_RE.test(`${opValue} ${kindValue}`)) {
+      recoverConnection()
+      return
+    }
     if (!KNOWN_TYPES.has(typeValue) || !KNOWN_OPS.has(opValue)) {
       recoverGap()
       return
@@ -216,7 +235,15 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
     }
     es = src
     let opened = false
-    src.onopen = () => { if (!stopped) { opened = true; backoff = 1000 } }
+    src.onopen = () => {
+      if (stopped || es !== src) return
+      opened = true
+      backoff = 1000
+      if (relayDisconnected) {
+        relayDisconnected = false
+        recoverGap()
+      }
+    }
     src.addEventListener('hello', (e) => {
       if (stopped) return
       let seq: number | null = null
@@ -270,7 +297,8 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
       if (stopped || es !== src) return
       es = null
       if (!opened) cfg.onHandshakeFailure?.()
-      recoverGap()
+      if (cfg.relaySource) relayDisconnected = true
+      else recoverConnection()
       scheduleRetry()
     }
   }

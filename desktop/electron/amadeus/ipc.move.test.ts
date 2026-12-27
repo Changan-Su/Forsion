@@ -30,7 +30,7 @@ beforeEach(async () => {
   await writeConfig({ localVault: local, lastVault: local })
   const { registerIpc } = await import('./ipc')
   const { IPC } = await import('@amadeus-shared/ipc')
-  const runtime = registerIpc(() => null)
+  const runtime = registerIpc(() => true, () => null)
   stop = runtime.stopSync
   await invoke(IPC.restoreVault)
 })
@@ -61,7 +61,7 @@ it('a cloud move hook that throws makes movePage reject and the file is put back
   env.handlers.clear()
   const { registerIpc } = await import('./ipc')
   const { IPC } = await import('@amadeus-shared/ipc')
-  const runtime = registerIpc(() => null, (deps) => {
+  const runtime = registerIpc(() => true, () => null, (deps) => {
     deps.setMutationHooks(() => {}, async () => { throw Object.assign(new Error('ENOSPC journal'), { code: 'ENOSPC' }) }, () => undefined)
     return { start() {}, stopAllSync: async () => {}, restartAllSync: async () => {} }
   })
@@ -160,7 +160,7 @@ it('recovers a split note after interrupted rollback on restart', async () => {
   await stop?.()
   env.handlers.clear()
   const { registerIpc } = await import('./ipc')
-  stop = registerIpc(() => null).stopSync
+  stop = registerIpc(() => true, () => null).stopSync
   await invoke(IPC.restoreVault)
   expect(await fs.readFile(path.join(local, 'A.md'), 'utf8')).toContain('Original')
   expect(await fs.readdir(path.join(local, 'B'))).toEqual([])

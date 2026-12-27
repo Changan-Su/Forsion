@@ -109,7 +109,7 @@ it('refuses to move while a sealed remote round is still draining', async () => 
     await held
     return runSync(options)
   })
-  registerRemoteSync()
+  registerRemoteSync(() => true)
   await legacyRemoteSync.touch()
   const invokeRun = env.handlers.get('remotesync:run')!
   const round = invokeRun({}, { dryRun: true })
@@ -169,7 +169,7 @@ it('keeps the old root after seal, after archive, and throughout hand-back to th
     reader.mockRestore()
   }
   expect(await moveSyncVaultPin(pinned())).toBe('legacy-remotesync-not-paused')
-  registerRemoteSync()
+  registerRemoteSync(() => true)
   expect((await env.handlers.get('remotesync:run')!({})).ok).toBe(true)
   expect(await fs.readFile(join(remote, 'Plan.md'), 'utf8')).toBe('original vault')
 })
@@ -193,7 +193,7 @@ it('checks for legacy config inside its write queue when legacy settings are con
   const { legacyRemoteSync, registerRemoteSync } = await import('../remotesyncIpc')
   const { moveSyncVaultPin } = await import('./settings')
   await legacyRemoteSync.touch()
-  registerRemoteSync()
+  registerRemoteSync(() => true)
   const before = await readBytes()
   const file = join(env.root, 'remotesync.json')
   let resume!: () => void

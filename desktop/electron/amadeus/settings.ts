@@ -2,7 +2,7 @@
 // stable Forsion account at one cloud origin, independent of token renewal.
 import { promises as fs, lstatSync, readFileSync, readdirSync, realpathSync, renameSync } from 'node:fs'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { app } from 'electron'
 import { isDevMode } from '../forsionHome'
@@ -15,6 +15,7 @@ import { loadTanguCreds } from '../forsionAuth'
 import { forsionAccountId } from '../../shared/forsionAccount'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import { defaultSyncOwnership } from './cloudSeam'
+import { writeFileDurable } from './fs/renameAtomic'
 import { normalizeLocal, samePath, syncVaultRoot, vaultList } from './vaultList'
 
 export type { OnlineVaultRef }
@@ -895,31 +896,20 @@ async function replaceStored(out: StoredConfig, canCommit?: () => boolean): Prom
   const cached = canCommit ? normalizeStored({ ...out }) : out
   const file = configFile()
   await fs.mkdir(path.dirname(file), { recursive: true })
-  const tmp = `${file}.tmp-${process.pid}`
-  let committed = false
-  try {
-    await fs.writeFile(tmp, JSON.stringify(out, null, 2), 'utf8')
-    return await publishSyncRootConfig(async () => {
+  const tmp = `${file}.tmp-${process.pid}-${randomUUID()}`
+  return writeFileDurable(file, tmp, JSON.stringify(out, null, 2), (from, to) =>
+    publishSyncRootConfig(async () => {
       // Q present: admission, the caller's final check and the rename in one synchronous stretch (no await between them).
       // Admission runs before canCommit so a callback with side effects never sees "true" for a write that is then refused.
       const qPresent = legacyCutoverQPresent()
       if (qPresent) admitLegacyCutoverReservations(out, file)
       // No event-loop gap between the final check and the guarded commit.
       if (canCommit && !canCommit()) return false
-      if (qPresent) {
-        renameSync(tmp, file)
-      } else if (canCommit) {
-        renameSync(tmp, file)
-      } else {
-        await fs.rename(tmp, file)
-      }
-      committed = true
+      if (qPresent || canCommit) renameSync(from, to)
+      else await fs.rename(from, to)
       commitCache(cached)
       return true
-    })
-  } finally {
-    if (!committed) await fs.rm(tmp, { force: true }).catch(() => {})
-  }
+    }))
 }
 
 /** 停止落盘前释放指定的旧钉子。先拿旧远程同步的封口锁,再进配置队列:在途同步也会读配置。 */

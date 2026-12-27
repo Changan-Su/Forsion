@@ -74,6 +74,8 @@ export interface ApprovalDeliveryDeps {
   now?: () => number
   setTimeout?: (fn: () => void, ms: number) => unknown
   clearTimeout?: (h: unknown) => void
+  /** Has the user left this computer? The engine asks before it sends an agent's message to a chat channel. */
+  isAway?: () => boolean
 }
 
 export interface ApprovalDelivery {
@@ -298,6 +300,15 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
     let f: any
     try { f = JSON.parse(data) } catch { return }
     if (f?.type === 'ownerNoticeChanged') { d.onNoticeSettings?.(); return }
+    if (f?.type === 'presenceQuery' && typeof f.id === 'string') {
+      const { url, token } = d.getEngine()
+      if (url && d.isAway) void doFetch(`${url}/agent/channels/presence`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: f.id, away: d.isAway() }),
+        signal: AbortSignal.timeout(3000),
+      }).catch(() => {}) // no answer counts as "at the computer"
+      return
+    }
     if (f?.type === 'snapshot' && Array.isArray(f.items)) onSnapshot(f.items)
     else if (f?.type === 'added' && f.item?.id) onAdded(f.item)
     else if (f?.type === 'removed' && typeof f.id === 'string') onRemoved(f.id)

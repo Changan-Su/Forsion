@@ -5,10 +5,11 @@
 import { Router, type RequestHandler } from 'express';
 import { isMultiAccount } from '../core/accountScope.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
-import { readNoticeConfig, saveNoticeSettings } from '../channels/config.js';
+import { readAgentMessagesConfig, readNoticeConfig, saveAgentMessagesSettings, saveNoticeSettings } from '../channels/config.js';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { channelHub } from '../channels/hub.js';
 import type { ChannelKind, ChannelSettings } from '../channels/types.js';
+import { answerPresence } from '../services/presenceQuery.js';
 
 const router = Router();
 
@@ -49,10 +50,12 @@ router.get('/agent/channels', authMiddleware, async (req: AuthRequest, res) => {
     const available = channelHub.available();
     // Search needs to know which controls exist before the channel page is mounted.
     let ownerNoticeEnabled: boolean | undefined;
+    let agentMessagesEnabled: boolean | undefined;
     if (available && !isMultiAccount() && !parseRemoteOrigin(req.headers)) {
       try { ownerNoticeEnabled = readNoticeConfig().settings.enabled; } catch { /* unavailable */ }
+      try { agentMessagesEnabled = readAgentMessagesConfig().enabled; } catch { /* unavailable */ }
     }
-    res.json({ available, channels: await channelHub.statusAll(req.user!.userId), ownerNoticeEnabled });
+    res.json({ available, channels: await channelHub.statusAll(req.user!.userId), ownerNoticeEnabled, agentMessagesEnabled });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'channels status failed' });
   }
@@ -63,6 +66,10 @@ const localChannel: RequestHandler = (req, res, next) => {
   if (parseRemoteOrigin(req.headers) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) { res.status(403).json({ code: 'LOCAL_ONLY' }); return; }
   next();
 };
+
+router.post('/agent/channels/presence', authMiddleware, localChannel, (req, res) => {
+  res.json({ ok: answerPresence(req.body?.id, req.body?.away) });
+});
 
 router.get('/agent/channels/owner-notice', authMiddleware, localChannel, async (req: AuthRequest, res) => {
   try { res.json(await channelHub.ownerNoticeStatus(req.user!.userId)); }
@@ -81,6 +88,22 @@ router.put('/agent/channels/owner-notice', authMiddleware, localChannel, async (
   try {
     saveNoticeSettings(patch);
     res.json(await channelHub.ownerNoticeStatus(req.user!.userId));
+  } catch { res.sendStatus(503); }
+});
+
+router.get('/agent/channels/agent-messages', authMiddleware, localChannel, (_req, res) => {
+  try { res.json(channelHub.agentMessageSettings()); }
+  catch { res.sendStatus(503); }
+});
+
+router.put('/agent/channels/agent-messages', authMiddleware, localChannel, (req, res) => {
+  const { enabled, channels, ...rest } = req.body ?? {};
+  if (Object.keys(rest).length || (enabled !== undefined && typeof enabled !== 'boolean')
+    || (channels !== undefined && (!channels || typeof channels !== 'object' || Array.isArray(channels)
+      || Object.entries(channels).some(([kind, on]) => !channelHub.kinds().includes(kind) || typeof on !== 'boolean')))) return res.sendStatus(400);
+  try {
+    saveAgentMessagesSettings({ enabled, channels });
+    res.json(channelHub.agentMessageSettings());
   } catch { res.sendStatus(503); }
 });
 

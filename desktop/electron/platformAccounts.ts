@@ -242,13 +242,15 @@ const browserSession = (): Session => session.fromPartition(BROWSER_PARTITION)
 const senderWindow = (e: Electron.IpcMainInvokeEvent): BrowserWindow | null => BrowserWindow.fromWebContents(e.sender)
 const validPluginId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v)
 
-export function registerPlatformAccountsIpc(): void {
+export function registerPlatformAccountsIpc(isTrustedSender: (e: Electron.IpcMainInvokeEvent) => boolean): void {
   ipcMain.handle('platformAccounts:status', async (_e, id: unknown) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     if (!isPlatformId(id)) throw new Error('unknown-platform')
     return accountStatus(browserSession(), id)
   })
   /** 已登录就直接回;没登录打开平台自己的登录页,登好自动关。用户从这个插件发起 = 同意这个插件使用。 */
   ipcMain.handle('platformAccounts:connect', async (e, id: unknown, pluginId: unknown, pluginName: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
     if (!isPlatformId(id) || !validPluginId(pluginId)) throw new Error('bad-request')
     const s = browserSession()
     let st = await accountStatus(s, id)
@@ -276,6 +278,7 @@ export function registerPlatformAccountsIpc(): void {
     return st
   })
   ipcMain.handle('platformAccounts:paste', async (_e, id: unknown, pluginId: unknown, text: unknown) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     if (!isPlatformId(id) || !validPluginId(pluginId) || typeof text !== 'string' || text.length > 16_384) throw new Error('bad-request')
     const s = browserSession()
     if (!(await setPastedCookie(s, id, text))) return { platform: id, state: 'invalid' as const }
@@ -284,6 +287,7 @@ export function registerPlatformAccountsIpc(): void {
     return st
   })
   ipcMain.handle('platformAccounts:disconnect', async (_e, id: unknown) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     if (!isPlatformId(id)) throw new Error('unknown-platform')
     await clearPlatform(browserSession(), id)
     await revokePlatform(id)
@@ -291,6 +295,7 @@ export function registerPlatformAccountsIpc(): void {
   })
   /** 登录信息本身。没授权过的插件,主进程弹框问;拒绝 = null(和没登录一样,插件照常不带登录信息去取)。 */
   ipcMain.handle('platformAccounts:cookie', async (e, id: unknown, pluginId: unknown, pluginName: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
     if (!isPlatformId(id) || !validPluginId(pluginId)) throw new Error('bad-request')
     const s = browserSession()
     const header = await cookieHeader(s, id)

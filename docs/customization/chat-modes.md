@@ -93,6 +93,7 @@ ctx.tangu?.registerChatMode?.({
     head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
     rail: { open: 'auto', cards: ['plugin:forsion-study:progress', 'summary', 'sources'] },
     // side: { view: 'bench' },                   // 进入会话时在右侧打开你的一个视图,见下文
+    // desk: { canvas: true, storyboard: 'bench' }, // 这条对话的作品放上 Agent Desk,见下文
   },
   empty: { card: 'plugin:forsion-study:start' },
   terms: async (sessionId) => [{ term: '光反应', def: '在学 · 下次 12-24' }],
@@ -108,7 +109,11 @@ ctx.tangu?.registerChatMode?.({
 - `composer.ticket`：还没拍的视频卡放在哪。不写时在对话末尾的卡片堆里。`'above'` 放在输入区上方。`'view'` 表示你的视图里有放卡的地方：视图露在屏上、并且正用 `ctx.media.mountVideo` 摆着这条对话的单子时，对话末尾不再出同一批卡，消息下面只写「视频卡 · 在右边」；视图关着或被挡住时照常出在对话末尾，用户总有地方点「开拍」。
 - `composer.make`：宿主在输入框的文字和底排按钮之间画一行图片 / 视频设置（类型、模型、时长、画幅、清晰度、张数或条数），文字上方摆参考图或首尾帧。写 `['picture', 'video']`、`['picture']` 或 `['video']`，第一个是缺省的类型。设置跟着每条消息发出，`generate_image`、`edit_image`、`generate_video` 里模型没填的参数用它补，模型填了的以模型为准；模式的 `run.tools.host` 里没有对应工具的那一类不出现。放不下的图（参考图最多 4 张，视频按模型收首帧、尾帧）发送时会拿掉，发送前先写明张数。视频还有一个「描述照原文」开关，缺省关：打开后发送不经过模型，直接按输入框里的文字和设置建一张视频卡，仍要用户点「开拍」；建卡失败时文字和图留在输入框里。用户上次选的值由宿主记着，插件读不到也改不了。
 - `surround.side: { view }`：进入这个模式的会话时，在右侧打开你用 `ctx.registerView` 登记的一个视图，会话号从 `view.getParams().sessionId` 取。换到另一条会话时宿主只改这个值、不重挂视图，要用 `view.onParamsChanged` 跟着换。`view` 写视图短名，只能是自己的。用户关掉它或收起右栏后，这条会话不再自动打开；插件停用时视图一起收掉。换到别的模式的对话时，右侧这份跟着收起，不算用户关的；用户放在主区的不动。手机上不自动打开。
-- 桌面 2.15.15 和更早的版本会忽略 `composer.ticket` 和 `surround.side`，2.15.16 和更早的版本会忽略 `composer.make`，模式的其余部分照常。
+- `surround.desk: { canvas?: true, storyboard? }`（桌面 2.15.17 起）：这条对话的作品放上 Agent Desk。
+  - `canvas: true`：对话里出了第一张图，宿主就给这条对话建一块画布，用「作品」这个名字放上 Desk，之后做的图自动收进来；点对话里的图，会在「作品」里选中它。它和图像工作室里的同名项目是同一份。每条对话只自动展开一次 Desk，用户收起后不再自动展开。
+  - `storyboard`：你画分镜的那个视图的短名，只能是自己的，会话号从 `view.getParams().sessionId` 取。对话有了分镜、或者 Agent 改了分镜，宿主把它换到「作品」那一格；用户自己换过那一格后不再替他换。分镜里的视频卡不再逐张出现在对话末尾，只留一行「分镜 · N 个镜头」；分镜读不出来时照常全部显示。
+  - 写了 `desk` 就不看 `side`。Desk 用不了时（设置里关了、对话列太窄），点图改在新标签里打开「作品」。手机上没有 Agent Desk，这一项不生效。
+- 桌面 2.15.15 和更早的版本会忽略 `composer.ticket` 和 `surround.side`，2.15.17 之前的版本会忽略 `surround.desk` 和 `composer.make`，模式的其余部分照常。要兼顾旧版本就把 `desk` 和 `side` 都写上：旧版本用 `side`，新版本用 `desk`。
 
 ### 卡片
 
@@ -122,6 +127,27 @@ ctx.tangu?.registerChatMode?.({
 ### 另开一条这个模式的会话：`ctx.tangu.startChatMode(modeId, { draft })`
 
 只能开本包引擎插件声明的模式。`modeId` 写短名（`study`，不是 `plugin:…/study`）。`draft` 放进输入框，不发送，用户按回车才发。不抛错：模式不可用时返回 `{ ok: false, error }`。
+
+### 在自己的视图里放一条只能用这个模式的对话：`ctx.tangu.mountChat(el, { mode })`
+
+2026-12-27 起，先看 `ctx.tangu.chatModeLock` 是不是 `true`。更早的版本不认 `mode`，会挂上一条带全部工具的普通对话，这时改用 `startChatMode`。
+
+```js
+if (ctx.tangu?.chatModeLock) {
+  const chat = ctx.tangu.mountChat(el, {
+    mode: 'study',                       // 短名，同 startChatMode
+    title: '学习',
+    onSession: (sessionId) => show(sessionId), // 每次接上一条会话时调：第一次、重试、另开一条
+  })
+  newButton.onclick = () => chat.renew() // 在原地另开一条，原来那条还在会话列表里
+}
+```
+
+- 输入框上写着模式名，没有换模式、计划和团队的入口。模式的审批上限是 `auto-edit` 时，点它只能调审批。
+- 模式不可用时 `ready` 给 `{ ok: false, error: 'mode is not available' }`，视图里显示原因和「重试」，不会换成普通对话。
+- 一个（插件, `folder`, `mode`）记住一条会话，下次挂载接回同一条。
+- 插件更新之后，旧会话能看不能接着发，模式按钮变成「模式已更新 · 另开」，点了和 `renew()` 一样。官方签名的插件写「用新版本继续」，点了留在原来那条，见「声明指纹」。
+- `renew()` 没开成时给 `{ ok: false, error }`，原来那条照旧显示。
 
 ## 视频和图片：`ctx.media`
 

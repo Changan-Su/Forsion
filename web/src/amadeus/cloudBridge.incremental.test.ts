@@ -187,6 +187,7 @@ const boot = async () => {
 }
 
 const treeGets = () => cloud.requests.filter((request) => request.method === 'GET' && request.path === '/tree').length
+const waitForStructure = async (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 350))
 const expectMountedTree = async (bridge: ReturnType<typeof createCloudAmadeusBridge>): Promise<void> => {
   const expected = cloud.tree()
   expect(await bridge.listPages()).toEqual(expected.pages)
@@ -303,6 +304,64 @@ describe('cloud bridge incremental structure updates', () => {
     await bridge.listPages()
     expect(treeGets()).toBe(initialGets + 1)
     stop()
+  })
+
+  it('notifies once with replay-gap and reloads the whole tree after a sequence gap', async () => {
+    cloud.seed('A.md', 'a')
+    const { bridge, stop, events } = await boot()
+    const initialGets = treeGets()
+    const structure = vi.fn()
+    const unsubscribe = bridge.onStructureChange(structure)
+    events().emit('hello', { seq: 1 })
+    cloud.seed('Gap.md', 'gap')
+    events().emit('change', { seq: 3, type: 'page', op: 'write', path: 'A.md', fileSeq: 1 })
+
+    await waitForStructure()
+    expect(structure).toHaveBeenCalledTimes(1)
+    expect(structure).toHaveBeenCalledWith('replay-gap')
+    expect(await bridge.listPages()).toContain('Gap.md')
+    expect(treeGets()).toBe(initialGets + 1)
+    unsubscribe()
+    stop()
+  })
+
+  it('notifies without a reason for an ordinary path-bearing event', async () => {
+    cloud.seed('A.md', 'a')
+    const { bridge, stop, events } = await boot()
+    const structure = vi.fn()
+    const unsubscribe = bridge.onStructureChange(structure)
+    cloud.rows.delete('A.md')
+    cloud.rows.set('B.md', { content: 'a', kind: 'page', seq: 1 })
+    events().emit('change', { seq: 1, type: 'page', op: 'move', path: 'A.md', newPath: 'B.md', fileSeq: 1 })
+
+    await waitForStructure()
+    expect(structure).toHaveBeenCalledTimes(1)
+    expect(structure).toHaveBeenCalledWith()
+    unsubscribe()
+    stop()
+  })
+
+  it('does not notify an inactive bridge after the library switches', async () => {
+    cloud.seed('A.md', 'a')
+    const first = await boot()
+    const structure = vi.fn()
+    const unsubscribe = first.bridge.onStructureChange(structure)
+    const secondController = new AbortController()
+    const second = createCloudAmadeusBridge({
+      apiBase: 'https://cloud.test/api',
+      getToken: () => 'token',
+      onAuthError: vi.fn(),
+      signal: secondController.signal,
+      library: { vaultId: 'vault', libraryId: 'vault' },
+    })
+    second.activate()
+    first.events().emit('change', { seq: 1, type: 'structure', op: 'mkdir', path: 'New' })
+
+    await waitForStructure()
+    expect(structure).not.toHaveBeenCalled()
+    unsubscribe()
+    first.stop()
+    secondController.abort()
   })
 
   it('refreshes when a move response disagrees with the requested target', async () => {

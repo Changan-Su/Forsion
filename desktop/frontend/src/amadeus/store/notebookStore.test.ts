@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
-import { readNotebook } from '@amadeus-shared/notebook'
+import { readNotebook, readNotebookView } from '@amadeus-shared/notebook'
 import { DEFAULT_BOARD, pageRect, readBoard, writeBoard } from '@amadeus-shared/excalidraw/board'
 import { blankDrawing, parseDrawing, withSceneJson } from '@amadeus-shared/excalidraw/format'
 
@@ -82,6 +82,57 @@ it('two adds at once both end up in the directory', async () => {
   expect(s.pages()).toEqual(expect.arrayContaining([a, b]))
 })
 
+it('changes the notebook view without changing pages and keeps no-op identity', async () => {
+  const before = s.book().books[PATH]
+  expect(await s.setNotebookView(PATH, 'flip')).toBe(true)
+  expect(s.book().books[PATH]).toBe(before)
+  expect(readNotebookView(h.disk.get(PATH)!)).toBe('flip')
+  expect(await s.setNotebookView(PATH, 'vertical')).toBe(true)
+  const vertical = s.book().books[PATH]
+  expect(vertical).not.toBe(before)
+  expect(vertical.view).toBe('vertical')
+  expect(vertical.pages).toEqual(s.pages())
+  expect(await s.setNotebookView(PATH, 'vertical')).toBe(true)
+  expect(s.book().books[PATH]).toBe(vertical)
+  expect(await s.setNotebookView(PATH, 'flip')).toBe(true)
+  expect(s.book().books[PATH].view).toBe('flip')
+  expect(h.disk.get(PATH)).toBe(`---\nforsion-notebook: 1\nforsion-notebook-view: flip\n---\n\n${s.pages().map((file) => `![[${file}]]`).join('\n')}\n`)
+})
+
+it('concurrent insert and view edits both survive, including a compare-and-set retry', async () => {
+  const initial = [...s.pages()]
+  const [file, viewed] = await Promise.all([s.addPage(PATH, PAPER), s.setNotebookView(PATH, 'vertical')])
+  expect(file).not.toBeNull()
+  expect(viewed).toBe(true)
+  expect(s.pages()).toEqual([...initial, file!])
+  expect(s.book().books[PATH].view).toBe('vertical')
+
+  let once = true
+  h.before = () => {
+    if (!once) return
+    once = false
+    h.disk.set(PATH, h.disk.get(PATH)!.trimEnd() + '\n![[theirs-view00.excalidraw.md]]\n')
+  }
+  const beforeRetry = [...s.pages()]
+  expect(await s.setNotebookView(PATH, 'flip')).toBe(true)
+  expect(once).toBe(false)
+  expect(s.pages()).toEqual([...beforeRetry, 'theirs-view00.excalidraw.md'])
+  expect(readNotebookView(h.disk.get(PATH)!)).toBe('flip')
+})
+
+it('does not write a view when the vault changes or the directory cannot be read', async () => {
+  const was = h.disk.get(PATH)!
+  h.before = () => { h.before = null; usePageStore.getState().vaultRoot = '/other' }
+  expect(await s.setNotebookView(PATH, 'vertical')).toBe(false)
+  expect(h.disk.get(PATH)).toBe(was)
+
+  usePageStore.getState().vaultRoot = '/vault'
+  h.fail = (op, p) => op === 'read' && p === PATH
+  expect(await s.setNotebookView(PATH, 'vertical')).toBe(false)
+  expect(h.disk.get(PATH)).toBe(was)
+  expect(s.book().books[PATH].view).toBe('flip')
+})
+
 it('keeps a page another device added between the read and the write', async () => {
   let once = true
   h.before = () => {
@@ -93,6 +144,23 @@ it('keeps a page another device added between the read and the write', async () 
   const mine = await s.addPage(PATH, PAPER)
   expect(once).toBe(false)
   expect(s.pages()).toEqual([expect.any(String), 'theirs00.excalidraw.md', mine])
+})
+
+it('follows an external view change while keeping the current page', async () => {
+  const [one] = s.pages()
+  s.book().goTo(PATH, one)
+  h.disk.set(PATH, h.disk.get(PATH)!.replace('forsion-notebook: 1\n', 'forsion-notebook: 1\nforsion-notebook-view: vertical\n'))
+  h.external.forEach((f) => f(PATH))
+  await vi.waitFor(() => expect(s.book().books[PATH].view).toBe('vertical'))
+  expect(s.book().at[PATH]).toBe(one)
+})
+
+it('uses flip for missing and bad notebook records', async () => {
+  await s.book().load('课/缺失.notebook.md')
+  expect(s.book().books['课/缺失.notebook.md']).toEqual({ status: 'missing', pages: [], view: 'flip' })
+  h.disk.set('课/坏.notebook.md', '# ordinary note\n')
+  await s.book().load('课/坏.notebook.md')
+  expect(s.book().books['课/坏.notebook.md']).toEqual({ status: 'bad', pages: [], view: 'flip' })
 })
 
 it('a directory that cannot be read is never written', async () => {
@@ -134,7 +202,7 @@ it('deleting saves a stroke that was still waiting, so undo brings it back', asy
   s.draw.getState().save(page, JSON.stringify({ elements: [{ id: 'late', version: 1, versionNonce: 1 }], files: {} }))
   const undo = await s.removePages(PATH, [two])
   await undo!()
-  expect(h.disk.get(page)).toContain('"late"')
+  expect(h.disk.get(page)!.includes('"late"')).toBe(true)
 })
 
 it('a page whose last strokes cannot be saved is neither deleted nor copied', async () => {
@@ -149,7 +217,7 @@ it('a page whose last strokes cannot be saved is neither deleted nor copied', as
   expect(h.disk.has(page)).toBe(true)
   h.fail = null
   expect(await s.duplicatePage(PATH, two)).not.toBeNull()
-  expect(h.disk.get(page)).toContain('"late"')
+  expect(h.disk.get(page)!.includes('"late"')).toBe(true)
 })
 
 it('a stroke written while the page is on its way out survives an undo', async () => {
@@ -162,7 +230,7 @@ it('a stroke written while the page is on its way out survives an undo', async (
   }
   const undo = await s.removePages(PATH, [two])
   await undo!()
-  expect(h.disk.get(page)).toContain('"last"')
+  expect(h.disk.get(page)!.includes('"last"')).toBe(true)
 })
 
 it('switching vaults halfway through adding a page writes nothing into the new vault', async () => {
@@ -215,7 +283,7 @@ it('changing the paper of a page keeps its ink', async () => {
   h.disk.set(page, withSceneJson(h.disk.get(page)!, JSON.stringify({ elements: [{ id: 'x', version: 1 }] }))!)
   await s.setPagePaper(PATH, [one], { gridH: 24, gridV: 24, pattern: 'dots' })
   expect(readBoard(h.disk.get(page)!)).toMatchObject({ paper: 'A4', gridH: 24, gridV: 24, pattern: 'dots' })
-  expect(h.disk.get(page)).toContain('"x"')
+  expect(h.disk.get(page)!.includes('"x"')).toBe(true)
 })
 
 it('remembers the page, follows a rename, and steps aside when the page it is on goes away', async () => {
@@ -245,7 +313,7 @@ it('turns a paper whiteboard into a notebook beside it and leaves the whiteboard
   expect(h.log).toEqual([...pages.map((f) => `write 课/力学.notebook.fd/${f}`), 'write 课/力学.notebook.md'])
   expect(pages.map((f) => JSON.parse(parseDrawing(h.disk.get(`课/力学.notebook.fd/${f}`)!)!.sceneJson).elements[0].id)).toEqual(['e0', 'e1'])
   expect(h.disk.get(BOARD)).toBe(text)
-  expect(s.book().books['课/力学.notebook.md']).toEqual({ status: 'ok', pages })
+  expect(s.book().books['课/力学.notebook.md']).toEqual({ status: 'ok', pages, view: 'flip' })
 })
 
 it('numbers the notebook when the name is taken, and never touches the one that has it', async () => {

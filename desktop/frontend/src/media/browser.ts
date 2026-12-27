@@ -19,6 +19,11 @@ function resolve(ref: MediaRef): MediaInput | null {
   if (ref.source === 'embed') return streamInput(ref.resourceId)
   // Existing View URLs come from the host's vault / file bridges, never a plugin.
   if (ref.source === 'file' && ref.resourceId) return { format: 'file', url: ref.resourceId }
+  // A plugin's video, read through a handle the main process made. mountVideoPlayer is the only caller that knows one.
+  if (ref.source === 'site') {
+    const m = /^(hls|file) (forsion-media:\/\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/.exec(ref.resourceId)
+    return m ? { format: m[1] as 'hls' | 'file', url: m[2] } : null
+  }
   return null
 }
 
