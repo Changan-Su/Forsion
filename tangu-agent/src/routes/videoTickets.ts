@@ -8,6 +8,7 @@
  *   POST /agent/video-tickets/:id/derive { kind, last_frame? } → { ticket }
  *   GET  /agent/video-tickets/:id/frames/:slot、/clips/:index  → 图 / 视频字节
  *   GET  /agent/video-models                          → { models, defaultModelId }
+ *   POST /agent/video-quote { params, first_frame?, last_frame? } → { quote }  输入框参数行的价钱(first_frame / last_frame 是有没有图),什么都不建
  *   POST /agent/sessions/:id/video-tickets { plugins, prompt?, params?, first_frame?, last_frame? } → { ticket }  插件建单,什么都不拍
  *   POST /agent/sessions/:id/storyboard { plugins, change } → { storyboard }  改分镜的一步(services/storyboard.ts);对不上时 409 带最新的一份
  *   POST /agent/sessions/:id/storyboard { plugins, settle: true } → 文件不见了或读不懂就重新来(坏的那份改名留着);找到的是旧的一份就用它
@@ -77,6 +78,14 @@ const ticketForPlugin = async (req: AuthRequest, res: Response, next: NextFuncti
 router.get('/agent/video-models', authMiddleware, answer(async () => {
   const { models, defaultModelId } = await videosBrain().models();
   return { models, defaultModelId: pickVideoModel({ models, defaultModelId }) ?? null };
+}));
+
+router.post('/agent/video-quote', authMiddleware, owner, answer(async (req) => {
+  const body = req.body || {};
+  const params = paramsIn(body.params);
+  const model = params.model ?? pickVideoModel(await videosBrain().models());
+  if (!model) throw new VideoTicketError(409, 'no_model', 'No video model is available.');
+  return { quote: await videosBrain().quote({ ...params, model, firstFrame: body.first_frame === true, lastFrame: body.last_frame === true }) };
 }));
 
 router.get('/agent/sessions/:id/video-tickets', authMiddleware, answer(async (req, res): Promise<VideoTicketList | void> => {
