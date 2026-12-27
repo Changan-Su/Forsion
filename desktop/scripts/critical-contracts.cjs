@@ -57,7 +57,7 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/routes/inbox.pointSuggestion.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
-    'frontend/src/stores/appStore.target.test.ts',
+    'electron/backendManager.startup.test.ts', 'frontend/src/stores/appStore.target.test.ts',
     'frontend/src/media/runtime.test.ts',
     'frontend/src/media/resilience.test.ts',
     'frontend/src/media/playerView.test.tsx',

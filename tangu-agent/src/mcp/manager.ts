@@ -69,7 +69,7 @@ export interface McpServerStatus {
 export interface McpManagerOptions {
   /** Host run barrier; configuration changes may close stdio processes and must wait until idle. */
   canReload?: () => boolean;
-  /** 先监听的宿主允许启动中取快照。只有首轮为已选的连接共用这段等待时间。 */
+  /** 大于 0 时允许启动中取快照，首轮为已选的连接共用这段等待时间。 */
   firstRunWaitMs?: number;
   reconnectCooldownMs?: number;
   retryBaseMs?: number;
@@ -152,7 +152,7 @@ async function waitOrAbort(p: Promise<unknown>, signal?: AbortSignal): Promise<b
 }
 
 export interface McpManager {
-  /** 工具权限立即生效，空闲时才替换服务。先监听的启动期只等配置生效，其他时候还等旧连接关闭、新连接列完工具。 */
+  /** 工具权限立即生效，空闲时才替换服务。允许启动中取快照时，启动期只等配置生效，其他时候还等旧连接关闭、新连接列完工具。 */
   reloadConfig(): Promise<void>;
   /** 进程共用一次等待。首个可使用 MCP 的轮次即使没有在连的服务也会用掉它。中止时正常返回，不取消连接。 */
   waitForStartup?(enabledServerNames: string[] | undefined, signal: AbortSignal): Promise<void>;
