@@ -3,17 +3,20 @@
  *
  * 没提交的内容存在这台浏览器里,关掉再打开还在。提交钥匙 = 草稿的 key + 答案的指纹:提交后断网、再点一次,服务端认得出是同一份;
  * 改过内容再交就是另一把钥匙,不会被当成重复的丢掉。
+ *
+ * 主人打开「填写人能看自己的回答」时,登录过的人先看到自己交过的那份(view.mine),能改的点「修改」。改到一半的内容另存一份草稿,按回答编号分开。
  */
 import React, { Fragment, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { CircleCheck, Lock } from 'lucide-react'
+import { CircleCheck, Lock, PenLine } from 'lucide-react'
 import '@/styles/base.css'
 import '@/theme/skins.css'
-import { formatDateTime } from '@/format/time'
+import { formatDate, formatDateTime } from '@/format/time'
 import { LocaleProvider, registerMessages, useI18n } from '@/i18n'
 import { AnimatedCollapse } from '@lcl/components/Collapse'
 import { answersOf, FormControl, openFills } from '@amadeus/blocks/database/FormControl'
+import { changesOf, distinct, editDraftKey, editProblems, editQuestions, leftover, newDraftKey, ownQuestions, saveProblem, touchedOf, type OwnResponse } from '@amadeus/blocks/database/ownResponse'
 import { checkAnswers, fingerprint, shownIds, type AnswerProblem, type FormQuestion, type PublicForm } from '@amadeus-shared/db/formView'
 import type { CellValue } from '@amadeus-shared/db/schema'
 
@@ -37,6 +40,43 @@ registerMessages({
   'shareform.submitting': { zh: '提交中…', en: 'Submitting…' },
   'shareform.done': { zh: '已收到，谢谢', en: 'Got it, thank you' },
   'shareform.again': { zh: '再填一份', en: 'Submit another response' },
+  'shareform.own': { zh: '这是你交的回答', en: 'This is your response' },
+  'shareform.ownUntil': { zh: '{at} 提交。提交后 30 天内能看，到 {until}为止。', en: 'Submitted {at}. You can view it for 30 days, until {until}.' },
+  'shareform.ownLeft': { zh: '你交的内容还能看到 {until}。', en: 'You can still view what you submitted until {until}.' },
+  'shareform.ownPick': { zh: '你交过 {n} 份，现在看的是', en: 'You submitted {n} responses. Showing' },
+  'shareform.ownPickLatest': { zh: '{at} 提交（最近一份）', en: 'Submitted {at} (latest)' },
+  'shareform.ownPickAt': { zh: '{at} 提交', en: 'Submitted {at}' },
+  'shareform.ownShow': { zh: '看我填的', en: 'View my response' },
+  'shareform.none': { zh: '没有填', en: 'Not answered' },
+  'shareform.edit': { zh: '修改', en: 'Edit' },
+  'shareform.editMore': { zh: '继续修改', en: 'Continue editing' },
+  'shareform.editPending': { zh: '上次改的内容还没保存。', en: 'Your last changes are not saved yet.' },
+  'shareform.editing': { zh: '正在修改你的回答', en: 'Editing your response' },
+  'shareform.save': { zh: '保存修改', en: 'Save changes' },
+  'shareform.saving': { zh: '保存中…', en: 'Saving…' },
+  'shareform.saved': { zh: '改好了', en: 'Changes saved' },
+  'shareform.cancel': { zh: '取消', en: 'Cancel' },
+  'shareform.cancelAsk': { zh: '改的内容还没保存，不要了吗？', en: 'Your changes are not saved. Discard them?' },
+  'shareform.cancelYes': { zh: '不要了', en: 'Discard' },
+  'shareform.cancelNo': { zh: '接着改', en: 'Keep editing' },
+  'shareform.stale': { zh: '这份回答在别处改过了', en: 'This response was edited somewhere else' },
+  'shareform.staleHint': { zh: '你没动的题已经换成最新的，你写的还在。', en: 'Questions you did not touch now show the latest answers. What you wrote is still here.' },
+  'shareform.staleShow': { zh: '看最新的', en: 'View the latest' },
+  'shareform.staleKeep': { zh: '用我写的覆盖', en: 'Replace with mine' },
+  'shareform.locked': { zh: '这份回答已经不能修改', en: 'This response can no longer be edited' },
+  'shareform.editClosed': { zh: '问卷现在不接受修改', en: 'This form is not accepting edits right now' },
+  'shareform.expired': { zh: '提交已经超过 30 天', en: 'This response is more than 30 days old' },
+  'shareform.expiredHint': { zh: '过了 30 天就不能再看、再改了。', en: 'Responses can be viewed and edited for 30 days.' },
+  'shareform.ownGone': { zh: '看不到这份回答了', en: 'This response is no longer available' },
+  'shareform.ownGoneHint': { zh: '可能是分享撤销了，或者问卷的主人不再开放查看。', en: 'The share may have been revoked, or the owner may have turned off viewing.' },
+  'shareform.back': { zh: '回到问卷', en: 'Back to the form' },
+  'shareform.left': { zh: '没有存上的内容', en: 'Not saved' },
+  'shareform.leftHint': { zh: '文字可以选中复制。', en: 'You can select and copy the text.' },
+  'shareform.leftDrop': { zh: '不用留了', en: 'Discard' },
+  'shareform.editOffline': { zh: '没有保存上。改的内容还在，请再点一次。', en: 'Your changes were not saved. They are still here, so save again.' },
+  'shareform.editBusy': { zh: '保存太频繁，过几分钟再试。改的内容还在。', en: 'Too many attempts. Try again in a few minutes. Your changes are still here.' },
+  'shareform.editLarge': { zh: '内容太多，删短一些再保存。', en: 'There is too much text. Shorten your answers and save again.' },
+  'shareform.editChanged': { zh: '问卷刚改过，看一下再保存。你改的内容还在。', en: 'This form was just changed. Check it before saving. Your changes are still here.' },
   'shareform.fix': { zh: '还有 {n} 题需要看一下', en: '{n} questions need another look' },
   'shareform.fix1': { zh: '还有 1 题需要看一下', en: '1 question needs another look' },
   'shareform.changed': { zh: '问卷刚改过，请看一下再提交。填的内容还在。', en: 'This form was just changed. Check it before submitting. Your answers are still here.' },
@@ -73,10 +113,17 @@ export interface ShareFormAccount {
 }
 interface View {
   state: 'open' | 'closed'; login: boolean; once: boolean; closesAt?: string; me?: string; answered?: boolean
+  /** 自己交过的,新的在前。没登录、主人没打开时没有这个键。 */
+  mine?: OwnResponse[]
   form: Pick<PublicForm, 'title' | 'intro'> & Partial<PublicForm>
 }
 /** 答案里的 null = 主动清空过,缺省值不再填回来。收起来的题、没选中的选项,写过的字也留着,提交时才挑。 */
 interface Draft { key: string; answers: Record<string, CellValue> }
+/** 现在在做哪件事。缺省 = 交过就看自己的,没交过就填。 */
+type Mode = { at: 'own'; id?: string } | { at: 'edit'; id: string } | { at: 'fill' }
+type LeftItems = Array<ReturnType<typeof leftover>[number] & { answers: Record<string, CellValue | null> }>
+/** 改不了、看不了的原因。left = 他写了但没存上的。 */
+interface Notice { why: 'saved' | 'locked' | 'closed' | 'expired' | 'gone'; id: string; left?: LeftItems }
 type Load = { kind: 'loading' } | { kind: 'failed' } | { kind: 'gone' } | { kind: 'ok'; view: View }
 
 const PAGE_CSS = `
@@ -112,7 +159,24 @@ body { margin: 0; }
 .shf-report { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; width: 100%; }
 .shf-report .fq-tiles { width: 100%; }
 .shf-row { display: flex; gap: 8px; }
+.shf-bar { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: var(--radius-md); background: var(--overlay-light); }
+.shf-bar > svg { flex: none; color: var(--text-muted); }
+.shf-bar[data-ok] > svg { color: var(--accent-ink); }
+.shf-bar > div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; }
+.shf-bar b { font-weight: 600; }
+.shf-bar span { color: var(--text-muted); font-size: var(--ui-font-meta); }
+.shf-btn[data-small] { flex: none; min-width: 0; padding: 7px 16px; }
+.shf-own { animation: shf-in var(--duration-slow) var(--ease-surface); }
+.shf-own .fq-tiles { grid-template-columns: 1fr; }
+.shf-own textarea.fq-input { max-height: none; }
+.shf-own .shf-none { color: var(--text-muted); }
+.shf-pick { display: flex; flex-direction: column; gap: 7px; }
+.shf-ask { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.shf-ask p { margin: -6px 0 0; color: var(--text-muted); }
 @media (max-width: 640px) {
+  .shf-row { width: 100%; }
+  .shf-row > .shf-btn { flex: 1; min-width: 0; padding-inline: 12px; }
+  .shf-ask { width: 100%; }
   .shf { padding: 28px 18px 32px; --fq-pad: 12px; --fq-text: 16px; }
   .shf h1 { font-size: 23px; }
   .shf .fq-tiles { grid-template-columns: 1fr; gap: 8px; }
@@ -120,23 +184,30 @@ body { margin: 0; }
 }
 `
 
-const draftKey = (token: string): string => `forsion.form.draft:${token}`
 const newKey = (): string => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''))
-/** 浏览器不让存时留在页面里:题目改了重新取一遍,填的内容不丢。 */
-let unsaved: Draft | null = null
-function readDraft(token: string): Draft | null {
-  if (unsaved) return unsaved
+/** 浏览器不让存时留在页面里:题目改了重新取一遍,填的内容不丢。按草稿键分开。 */
+const unsaved = new Map<string, Draft>()
+function readDraft(key: string): Draft | null {
+  const kept = unsaved.get(key)
+  if (kept) return kept
   try {
-    const d = JSON.parse(localStorage.getItem(draftKey(token)) ?? 'null') as Draft | null
+    const d = JSON.parse(localStorage.getItem(key) ?? 'null') as Draft | null
     return d && typeof d.key === 'string' && d.answers && typeof d.answers === 'object' ? d : null
   } catch { return null }
 }
-const writeDraft = (token: string, d: Draft | null): void => {
-  unsaved = null
-  try { if (d) localStorage.setItem(draftKey(token), JSON.stringify(d)); else localStorage.removeItem(draftKey(token)) } catch { unsaved = d }
+const writeDraft = (key: string, d: Draft | null): void => {
+  unsaved.delete(key)
+  try { if (d) localStorage.setItem(key, JSON.stringify(d)); else localStorage.removeItem(key) } catch { if (d) unsaved.set(key, d) }
 }
 /** 交上去以后清草稿。另一个标签页可能已经在写下一份了:存着的不是刚交的这份就留着。 */
-const dropDraft = (token: string, sent: Draft): void => { if (JSON.stringify(readDraft(token)) === JSON.stringify(sent)) writeDraft(token, null) }
+const dropDraft = (key: string, sent: Draft): void => { if (JSON.stringify(readDraft(key)) === JSON.stringify(sent)) writeDraft(key, null) }
+/** 这份回答改到一半、还没存上的内容。存上了但没收到回执的,和现在的内容一样,不算。 */
+function pendingOf(token: string, questions: FormQuestion[], own: OwnResponse): Record<string, CellValue> {
+  const had = readDraft(editDraftKey(token, own.id))
+  return had ? touchedOf(questions, own.cells, { ...own.cells, ...had.answers }) as Record<string, CellValue> : {}
+}
+const leftOf = (questions: FormQuestion[], cells: Record<string, CellValue>, changes: Record<string, CellValue | null>): LeftItems => leftover(questions, cells, changes).map((x) => ({ ...x, answers: { ...cells, ...changes } }))
+const one = (mine: unknown, id: string): OwnResponse | undefined => ([mine].flat() as Array<OwnResponse | undefined>).find((m) => m?.id === id)
 /** 这道题自己的编号,加上它后面要填空的那几格。 */
 const idsOf = (q: FormQuestion): string[] => [q.id, ...(q.fill ?? []).map((f) => f.id)]
 const defaultsOf = (qs: FormQuestion[]): Record<string, CellValue> => Object.fromEntries(qs.flatMap((q) => (q.value === undefined ? [] : [[q.id, q.value]])))
@@ -159,6 +230,9 @@ function App({ token, base, account }: { token: string; base: string; account: A
   const { t } = useI18n()
   const [load, setLoad] = useState<Load>({ kind: 'loading' })
   const [done, setDone] = useState<{ thanks: string } | null>(null)
+  const [mode, setMode] = useState<Mode>({ at: 'own' })
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const scroller = useRef<HTMLDivElement>(null)
   const [changed, setChanged] = useState(false)
   const who = useRef<ShareFormAccount | null>(null)
   const fetchView = async (): Promise<void> => {
@@ -173,6 +247,11 @@ function App({ token, base, account }: { token: string; base: string; account: A
     } catch (e) { setLoad({ kind: (e as { status?: number }).status === 404 ? 'gone' : 'failed' }) }
   }
   useEffect(() => { void fetchView() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const go = (next: Mode, why: Notice | null = null): void => { setChanged(false); setDone(null); setNotice(why); setMode(next) }
+  const again = (next: Mode): void => { go(next); setLoad({ kind: 'loading' }); void fetchView() }
+  const patch = (f: (v: View) => Partial<View>): void => setLoad((l) => (l.kind === 'ok' ? { kind: 'ok', view: { ...l.view, ...f(l.view) } } : l))
+  const putMine = (mine: OwnResponse): void => patch((v) => ({ mine: v.mine?.map((m) => (m.id === mine.id ? mine : m)) }))
+  useEffect(() => { scroller.current?.scrollTo(0, 0) }, [mode.at, notice, done])
   const title = load.kind === 'ok' ? load.view.form.title : ''
   useEffect(() => { if (title) document.title = `${title} · Forsion` }, [title])
 
@@ -181,23 +260,62 @@ function App({ token, base, account }: { token: string; base: string; account: A
   else if (load.kind === 'gone') body = <StatePage title={t('shareform.gone')} />
   else if (load.kind === 'failed') body = <StatePage title={t('shareform.loadFailed')}><button className="shf-btn" data-soft="" onClick={() => { setLoad({ kind: 'loading' }); void fetchView() }}>{t('shareform.retry')}</button></StatePage>
   else {
-    const { view } = load
-    if (done) {
+    const { view } = load, mine = view.mine ?? []
+    const editing = mode.at === 'edit' ? mine.find((m) => m.id === mode.id && m.editable) : undefined
+    const showOwn = mine.length > 0 && <button type="button" className="shf-btn" data-soft="" onClick={() => go({ at: 'own' })}>{t('shareform.ownShow')}</button>
+    if (notice?.why === 'expired' || notice?.why === 'gone') {
+      const gone = notice.why === 'gone'
+      body = (
+        <div className="shf-page">
+          <StatePage heading={view.form.title} title={t(gone ? 'shareform.ownGone' : 'shareform.expired')} hint={t(gone ? 'shareform.ownGoneHint' : 'shareform.expiredHint')}>
+            <button className="shf-btn" data-soft="" onClick={() => again({ at: 'own' })}>{t('shareform.back')}</button>
+          </StatePage>
+          {!!notice.left?.length && <Leftover items={notice.left} />}
+        </div>
+      )
+    } else if (done) {
       body = (
         <StatePage ok heading={view.form.title} title={done.thanks || t('shareform.done')}>
-          {!(view.login && view.once) && <button className="shf-btn" data-soft="" onClick={() => { setDone(null); setLoad({ kind: 'loading' }); void fetchView() }}>{t('shareform.again')}</button>}
+          <div className="shf-row">
+            {showOwn}
+            {!(view.login && view.once) && <button className="shf-btn" data-soft="" onClick={() => again({ at: 'fill' })}>{t('shareform.again')}</button>}
+          </div>
         </StatePage>
       )
-    } else if (view.state === 'closed') body = <StatePage heading={view.form.title} title={t('shareform.closed')} hint={t('shareform.closedHint')} />
+    } else if (editing) {
+      body = <Fill key={`${editing.id} ${view.form.rev}`} token={token} base={base} view={view} who={who.current} changed={changed} onDone={() => {}}
+        onStale={() => { setChanged(true); void fetchView() }}
+        edit={{
+          own: editing,
+          onFresh: putMine,
+          onBack: () => go({ at: 'own', id: editing.id }),
+          onSaved: (now) => { go({ at: 'own', id: editing.id }, { why: 'saved', id: editing.id }); if (now) putMine(now); else void fetchView() },
+          onForm: (form, now) => { setChanged(true); patch((v) => ({ form, mine: now ? v.mine?.map((m) => (m.id === now.id ? now : m)) : v.mine })) },
+          onEnded: (why, left, stopped) => {
+            // 关了修改、停了收集,每一份都改不了;主人删掉那一行只影响这一份
+            patch((v) => ({ ...(stopped ? { state: 'closed' as const } : {}), mine: v.mine?.map((m) => (why === 'closed' || m.id === editing.id ? { ...m, editable: false } : m)) }))
+            go({ at: 'own', id: editing.id }, { why, id: editing.id, left })
+          },
+        }} />
+    } else if (mine.length && mode.at !== 'fill') {
+      const own = mine.find((m) => m.id === (mode as { id?: string }).id) ?? mine[0]
+      body = <Own key={own.id} token={token} view={view} own={own} notice={notice?.id === own.id ? notice : null} onPick={(id) => go({ at: 'own', id })} onEdit={() => go({ at: 'edit', id: own.id })}
+        onAgain={view.state === 'open' && !view.once ? () => go({ at: 'fill' }) : undefined} />
+    } else if (view.state === 'closed') body = <StatePage heading={view.form.title} title={t('shareform.closed')} hint={t('shareform.closedHint')}>{showOwn}</StatePage>
     else if (view.login && view.me === undefined) {
       body = <StatePage heading={view.form.title} intro={view.form.intro} title={t('shareform.login')} hint={t(who.current ? 'shareform.loginHint' : 'shareform.noSignIn')}>{who.current && <button className="shf-btn" onClick={() => who.current?.signIn()}>{t('shareform.signIn')}</button>}</StatePage>
     } else if (view.answered) body = <StatePage ok heading={view.form.title} title={t('shareform.answered')} hint={t('shareform.answeredHint')} />
     else {
-      body = <Fill key={view.form.rev} token={token} base={base} view={view} who={view.login ? who.current : null} changed={changed} onDone={(d) => { setChanged(false); setDone(d) }}
-        onStale={(patch) => { if (patch) setLoad({ kind: 'ok', view: { ...view, ...patch } }); else { setChanged(true); void fetchView() } }} />
+      body = <Fill key={view.form.rev} token={token} base={base} view={view} who={view.login ? who.current : null} changed={changed} onOwn={mine.length ? () => go({ at: 'own' }) : undefined}
+        onDone={(d) => { go({ at: 'own' }); setDone(d); if (d.mine) patch(() => ({ mine: d.mine })) }}
+        onStale={(p) => {
+          if (p) patch(() => p); else setChanged(true)
+          if (p?.answered) setMode({ at: 'own' }) // 在别处交过了:重新取一遍,看得到那一份
+          if (!p || p.answered) void fetchView()
+        }} />
     }
   }
-  return <div className="shf"><main className="shf-page">{body}{load.kind === 'ok' && <Foot base={base} />}</main></div>
+  return <div className="shf" ref={scroller}><main className="shf-page">{body}{load.kind === 'ok' && <Foot base={base} />}</main></div>
 }
 
 function StatePage({ title, hint, heading, intro, ok, children }: { title: string; hint?: string; heading?: string; intro?: string; ok?: boolean; children?: React.ReactNode }): React.ReactElement {
@@ -214,31 +332,125 @@ function StatePage({ title, hint, heading, intro, ok, children }: { title: strin
   )
 }
 
-function Fill({ token, base, view, who, changed, onDone, onStale }: {
-  token: string; base: string; view: View; who: ShareFormAccount | null; changed: boolean; onDone: (d: { thanks: string }) => void; onStale: (patch?: Partial<View>) => void
+/** 一道题:题目、说明、填写控件、报错。看自己的回答和填写是同一套。idBase:同一页会出现两遍的题编号要分开。 */
+function Question({ q, answers, empty, idBase = 'q', wrong, bad, onChange, readOnly }: {
+  q: FormQuestion; answers: Record<string, CellValue | null | undefined>; empty?: boolean; idBase?: string; wrong?: string | false; bad?: Record<string, AnswerProblem>; onChange?: (id: string, v: CellValue | undefined) => void; readOnly?: boolean
+}): React.ReactElement {
+  const { t } = useI18n()
+  const id = `${idBase}-${q.id}`, hint = [q.desc && `${id}-desc`, wrong && `${id}-bad`].filter(Boolean).join(' ')
+  return (
+    <div className="shf-q" data-q={q.id} data-bad={bad?.[q.id] ? '' : undefined}>
+      <span className="shf-label" id={id}>{q.label}{q.required && <i aria-hidden>*</i>}</span>
+      {q.desc && <span className="shf-desc" id={`${id}-desc`}>{q.desc}</span>}
+      {empty ? <div className="fq-input shf-none">{t('shareform.none')}</div>
+        : <FormControl q={q} value={answers[q.id] ?? undefined} labelId={id} hintId={hint || undefined} bad={!!bad?.[q.id]} readOnly={readOnly} onChange={(v) => onChange?.(q.id, v)} fills={answers} onFill={onChange} badFills={bad} />}
+      {wrong && <span className="shf-bad" id={`${id}-bad`}>{wrong}</span>}
+    </div>
+  )
+}
+
+function Header({ form, children }: { form: View['form']; children?: React.ReactNode }): React.ReactElement {
+  return <header><h1>{form.title}</h1>{form.intro && <p className="shf-intro">{form.intro}</p>}{children}</header>
+}
+
+/** 他写了但没存上的。只列动过的题。 */
+function Leftover({ items, onDrop }: { items: LeftItems; onDrop?: () => void }): React.ReactElement {
+  const { t } = useI18n()
+  return (
+    <section className="shf-page shf-own" aria-label={t('shareform.left')} data-left="">
+      <div className="shf-bar"><div><b>{t('shareform.left')}</b><span>{t('shareform.leftHint')}</span></div>{onDrop && <button className="shf-btn" data-soft="" data-small="" onClick={onDrop}>{t('shareform.leftDrop')}</button>}</div>
+      <div className="shf-qs">{items.map(({ q, empty, answers }) => <Question key={q.id} q={q} empty={empty} answers={answers} idBase="left" readOnly />)}</div>
+    </section>
+  )
+}
+
+/** 自己交过的一份,只读。 */
+function Own({ token, view, own, notice, onPick, onEdit, onAgain }: {
+  token: string; view: View; own: OwnResponse; notice: Notice | null; onPick: (id: string) => void; onEdit: () => void; onAgain?: () => void
+}): React.ReactElement {
+  const { t } = useI18n()
+  const questions = (view.form as PublicForm).questions, mine = view.mine!
+  const [pending, setPending] = useState(() => pendingOf(token, questions, own))
+  const [dropped, setDropped] = useState(false)
+  const until = formatDate(own.until), has = Object.keys(pending).length > 0
+  const left = dropped ? [] : notice?.left ?? (has && !own.editable ? leftOf(questions, own.cells, pending) : [])
+  const stop = notice?.why === 'locked' || notice?.why === 'closed'
+  const labels = distinct(mine.map((m, i) => t(i ? 'shareform.ownPickAt' : 'shareform.ownPickLatest', { at: formatDateTime(m.submittedAt) })))
+  const Icon = stop ? Lock : CircleCheck
+  return (
+    <div className="shf-page">
+      <Header form={view.form} />
+      {mine.length > 1 && <label className="shf-pick"><span className="shf-note">{t('shareform.ownPick', { n: mine.length })}</span>
+        <select className="fq-input" value={own.id} onChange={(e) => onPick(e.target.value)}>{mine.map((m, i) => <option key={m.id} value={m.id}>{labels[i]}</option>)}</select></label>}
+      <section className="shf-bar" data-ok={notice?.why === 'saved' || undefined}>
+        <Icon size={18} aria-hidden />
+        <div role="status">
+          <b>{t(notice?.why === 'saved' ? 'shareform.saved' : notice?.why === 'locked' ? 'shareform.locked' : notice?.why === 'closed' ? 'shareform.editClosed' : 'shareform.own')}</b>
+          <span>{stop ? t('shareform.ownLeft', { until }) : t('shareform.ownUntil', { at: formatDateTime(own.submittedAt), until })}</span>
+          {has && own.editable && <span>{t('shareform.editPending')}</span>}
+        </div>
+        {own.editable && <button className="shf-btn" data-soft="" data-small="" onClick={onEdit}>{t(has ? 'shareform.editMore' : 'shareform.edit')}</button>}
+      </section>
+      {left.length > 0 && <Leftover items={left} onDrop={() => { writeDraft(editDraftKey(token, own.id), null); setPending({}); setDropped(true) }} />}
+      <div className="shf-qs shf-own">{ownQuestions(questions, own.cells).map(({ q, empty }) => <Question key={q.id} q={q} empty={empty} answers={own.cells} readOnly />)}</div>
+      {onAgain && <div className="shf-foot"><button className="shf-btn" data-soft="" onClick={onAgain}>{t('shareform.again')}</button></div>}
+    </div>
+  )
+}
+
+/** 修改自己交过的一份。没有 = 填新的。 */
+interface Edit {
+  own: OwnResponse
+  /** 别处改过:换上服务端现在的那份,表单留着。 */
+  onFresh: (mine: OwnResponse) => void
+  /** 不存,回去看。 */
+  onBack: () => void
+  /** 存上了。null = 回执没读出来。 */
+  onSaved: (mine: OwnResponse | null) => void
+  /** 题目改过了。 */
+  onForm: (form: PublicForm, mine: OwnResponse | undefined) => void
+  /** 改不了了。stopped = 整份问卷停收。 */
+  onEnded: (why: 'locked' | 'closed' | 'expired' | 'gone', left: LeftItems, stopped: boolean) => void
+}
+
+function Fill({ token, base, view, who, changed, edit, onDone, onStale, onOwn }: {
+  token: string; base: string; view: View; who: ShareFormAccount | null; changed: boolean; edit?: Edit; onDone: (d: { thanks: string; mine?: OwnResponse[] }) => void; onStale: (patch?: Partial<View>) => void
+  /** 交过别的:回去看。 */
+  onOwn?: () => void
 }): React.ReactElement {
   const { t } = useI18n()
   const form = view.form as PublicForm
+  const key = edit ? editDraftKey(token, edit.own.id) : newDraftKey(token)
+  /** 改的时候拿来比的那一份:比出改了哪几题,交上去也按它的版本。 */
+  const [origin, setOrigin] = useState(edit?.own)
+  const cells = origin?.cells ?? {}
+  const questions = edit ? editQuestions(form.questions, cells) : form.questions
+  /** 存着的样子。修改只存动过的格子:没动的下次照那时最新的来。 */
+  const stored = (d: Draft): Draft => (edit ? { key: 'edit', answers: touchedOf(questions, cells, d.answers) as Draft['answers'] } : d)
+  const [stale, setStale] = useState(false)
+  const [asking, setAsking] = useState(false)
   const [draft, setDraft] = useState<Draft>(() => {
-    const had = readDraft(token)
+    const had = readDraft(key)
     // 题目换过:草稿里还在、还对得上的题接着用
-    const all = form.questions.flatMap((q) => [q, ...(q.fill ?? []).map((f): FormQuestion => ({ id: f.id, label: '', type: 'text' }))])
+    const all = questions.flatMap((q) => [q, ...(q.fill ?? []).map((f): FormQuestion => ({ id: f.id, label: '', type: 'text' }))])
     const kept = Object.fromEntries(all.flatMap((q) => { const v = fitting(q, had?.answers[q.id]); return v === undefined ? [] : [[q.id, v]] }))
-    return { key: had?.key ?? newKey(), answers: { ...defaultsOf(form.questions), ...kept } }
+    return { key: had?.key ?? newKey(), answers: { ...(edit ? cells : defaultsOf(questions)), ...kept } }
   })
   const [bad, setBad] = useState<Record<string, AnswerProblem>>({})
-  const [error, setError] = useState<string | null>(changed ? t('shareform.changed') : null)
+  const [error, setError] = useState<string | null>(changed ? t(edit ? 'shareform.editChanged' : 'shareform.changed') : null)
   const [busy, setBusy] = useState(false)
   const page = useRef<HTMLFormElement>(null)
   const set = (id: string, v: CellValue | undefined): void => {
     if (busy) return // 发出去的就是屏幕上这份,结果没回来之前不能改
     const next = { ...draft, answers: { ...draft.answers, [id]: v ?? null } }
-    setDraft(next); writeDraft(token, next); setError(null)
+    setDraft(next); setError(null); setAsking(false)
+    const keep = stored(next)
+    writeDraft(key, edit && !Object.keys(keep.answers).length ? null : keep)
     if (bad[id]) setBad(({ [id]: _drop, ...rest }) => rest)
   }
   const show = (problems: Record<string, AnswerProblem>): void => {
     setBad(problems)
-    const wrong = form.questions.filter((q) => idsOf(q).some((id) => problems[id])), first = wrong[0]
+    const wrong = questions.filter((q) => idsOf(q).some((id) => problems[id])), first = wrong[0]
     if (!first) { setError(t('shareform.nothing')); return }
     const n = wrong.length
     setError(n === 1 ? t('shareform.fix1') : t('shareform.fix', { n }))
@@ -248,14 +460,47 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
     const box = problems[first.id] ? undefined : first.fill?.find((f) => problems[f.id])
     el?.querySelector<HTMLElement>(box ? `[data-fill="${CSS.escape(box.id)}"]` : 'input, textarea, select')?.focus({ preventScroll: true })
   }
+  const cancel = (): void => { if (Object.keys(stored(draft).answers).length) setAsking(true); else discard() }
+  const discard = (): void => { writeDraft(key, null); edit!.onBack() }
+  const saveEdit = async (own: OwnResponse, { onFresh, onSaved, onForm, onEnded }: Edit): Promise<void> => {
+    const changes = changesOf(questions, cells, draft.answers)
+    if (!Object.keys(changes).length) { discard(); return }
+    const problems = editProblems(form.questions, cells, draft.answers)
+    if (Object.keys(problems).length) { show(problems); return }
+    const sent = stored(draft)
+    writeDraft(key, sent)
+    setBusy(true); setError(null); setAsking(false)
+    try {
+      const r = await send(who, `${base}/responses/${encodeURIComponent(own.id)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ base: own.rev, rev: form.rev, changes }) })
+      // 回执读不出来也算存上了,重新取一遍
+      if (r.ok) { const now = await r.json().then((x) => one(x?.mine, own.id), () => undefined); dropDraft(key, sent); onSaved(now ?? null); return }
+      const err = await r.json().catch(() => ({})) as { code?: string; state?: string; problems?: Record<string, AnswerProblem>; mine?: unknown; form?: PublicForm }
+      const why = saveProblem(r.status, err.code), now = one(err.mine, own.id)
+      flushSync(() => setBusy(false))
+      if (why === 'invalid') {
+        const live = new Set(answersOf(questions, draft.answers).asked)
+        if (Object.keys(err.problems ?? {}).every((id) => live.has(id))) show(err.problems ?? {})
+        else { setError(t('shareform.editChanged')); onStale() }
+      } else if (why === 'changed') {
+        setError(t('shareform.editChanged'))
+        if (err.form?.questions) onForm(err.form, now); else onStale()
+      } else if (why === 'stale' && now) {
+        // 没动的题换成最新的:屏幕上看到的就是覆盖以后存下的
+        setOrigin(now); setDraft({ ...draft, answers: { ...now.cells, ...sent.answers } }); setBad({}); setStale(true); onFresh(now)
+      } else if (why === 'login' || why === 'stale') onStale()
+      else if (why === 'locked' || why === 'closed' || why === 'expired' || why === 'gone') onEnded(why, leftOf(questions, cells, sent.answers), !!err.state && err.state !== 'open')
+      else setError(t(why === 'busy' ? 'shareform.editBusy' : why === 'large' ? 'shareform.editLarge' : 'shareform.editOffline'))
+    } catch { setError(t('shareform.editOffline')) } finally { setBusy(false) }
+  }
   const submit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault()
     if (busy) return
+    if (edit) { await saveEdit(origin!, edit); return }
     const { asked, answers } = answersOf(form.questions, draft.answers)
     const check = checkAnswers(form.questions, answers)
     if (!check.ok) { show(check.problems); return }
     if (!Object.keys(check.cells).length) { show({}); return }
-    writeDraft(token, draft) // 只用缺省值、一题没动过的也要记下钥匙
+    writeDraft(key, draft) // 只用缺省值、一题没动过的也要记下钥匙
     setBusy(true); setError(null)
     try {
       const r = await send(who, `${base}/responses`, {
@@ -263,7 +508,7 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
         body: JSON.stringify({ key: `${draft.key}-${fingerprint(JSON.stringify(answers))}`, rev: form.rev, asked, answers }),
       })
       // 收下了就算交上,回执读不出来也一样:说「没有发出去」会让人再交一遍
-      if (r.ok) { dropDraft(token, draft); onDone(await r.json().then((x) => ({ thanks: String(x?.thanks ?? '') }), () => ({ thanks: '' }))); return }
+      if (r.ok) { dropDraft(key, draft); onDone(await r.json().then((x) => ({ thanks: String(x?.thanks ?? ''), ...(Array.isArray(x?.mine) ? { mine: x.mine as OwnResponse[] } : {}) }), () => ({ thanks: '' }))); return }
       const err = await r.json().catch(() => ({})) as { code?: string; problems?: Record<string, AnswerProblem> }
       flushSync(() => setBusy(false)) // 先放开输入框,下面才能把光标落进去
       if (err.code === 'INVALID') {
@@ -279,36 +524,45 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
     } catch { setError(t('shareform.e.offline')) } finally { setBusy(false) }
   }
   const problemText = (q: FormQuestion, p: AnswerProblem): string => t(`shareform.p.${p === 'type' && (q.type === 'number' || q.type === 'url') ? q.type : p}`)
-  const shown = shownIds(form.questions, draft.answers)
+  const shown = shownIds(questions, draft.answers)
   return (
     <form className="shf-page" ref={page} onSubmit={(e) => void submit(e)} noValidate
       onKeyDown={(e) => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') e.preventDefault() }}>
-      <header>
-        <h1>{form.title}</h1>
-        {form.intro && <p className="shf-intro">{form.intro}</p>}
-        {(view.closesAt || view.me !== undefined) && <p className="shf-meta">
+      <Header form={form}>
+        {(view.closesAt || (view.me !== undefined && !edit) || onOwn) && <p className="shf-meta">
           {view.closesAt && <span>{t('shareform.closesAt', { at: formatDateTime(view.closesAt) })}</span>}
-          {view.me !== undefined && <span>{t('shareform.as', { name: view.me })}</span>}
+          {view.me !== undefined && !edit && <span>{t('shareform.as', { name: view.me })}</span>}
+          {onOwn && <button type="button" className="shf-link" disabled={busy} onClick={onOwn}>{t('shareform.ownShow')}</button>}
         </p>}
-      </header>
-      {!form.questions.length && <p className="shf-note">{t('shareform.empty')}</p>}
-      <fieldset className="shf-qs" disabled={busy}>{form.questions.map((q) => {
+      </Header>
+      {edit && <section className="shf-bar"><PenLine size={18} aria-hidden /><div><b>{t('shareform.editing')}</b><span>{t('shareform.ownPickAt', { at: formatDateTime(edit.own.submittedAt) })}</span></div></section>}
+      {!questions.length && <p className="shf-note">{t('shareform.empty')}</p>}
+      <fieldset className="shf-qs" disabled={busy}>{questions.map((q) => {
         const short = openFills(q, draft.answers[q.id]).find((f) => bad[f.id])
         const wrong = bad[q.id] ? problemText(q, bad[q.id]) : short && t(bad[short.id] === 'required' ? 'dbq.fillMissing' : `shareform.p.${bad[short.id]}`)
-        const id = `q-${q.id}`, hint = [q.desc && `${id}-desc`, wrong && `${id}-bad`].filter(Boolean).join(' ')
-        const body = (
-          <div className="shf-q" data-q={q.id} data-bad={bad[q.id] ? '' : undefined}>
-            <span className="shf-label" id={id}>{q.label}{q.required && <i aria-hidden>*</i>}</span>
-            {q.desc && <span className="shf-desc" id={`${id}-desc`}>{q.desc}</span>}
-            <FormControl q={q} value={draft.answers[q.id] ?? undefined} labelId={id} hintId={hint || undefined} bad={!!bad[q.id]} onChange={(v) => set(q.id, v)}
-              fills={draft.answers} onFill={set} badFills={bad} />
-            {wrong && <span className="shf-bad" id={`${id}-bad`}>{wrong}</span>}
-          </div>
-        )
+        const body = <Question q={q} answers={draft.answers} wrong={wrong} bad={bad} onChange={set} />
         return q.when ? <AnimatedCollapse key={q.id} open={shown.has(q.id)}>{body}</AnimatedCollapse> : <Fragment key={q.id}>{body}</Fragment>
       })}</fieldset>
-      {form.questions.length > 0 && <div className="shf-foot">
-        <button className="shf-btn" type="submit" disabled={busy}>{busy ? t('shareform.submitting') : form.submitText || t('shareform.submit')}</button>
+      {questions.length > 0 && <div className="shf-foot">
+        {!edit ? <button className="shf-btn" type="submit" disabled={busy}>{busy ? t('shareform.submitting') : form.submitText || t('shareform.submit')}</button>
+          : stale ? (
+            <div className="shf-ask" role="alert"><b>{t('shareform.stale')}</b><p>{t('shareform.staleHint')}</p>
+              <div className="shf-row">
+                <button className="shf-btn" type="submit" disabled={busy}>{t(busy ? 'shareform.saving' : 'shareform.staleKeep')}</button>
+                <button className="shf-btn" type="button" data-soft="" disabled={busy} onClick={edit.onBack}>{t('shareform.staleShow')}</button>
+              </div></div>
+          ) : asking ? (
+            <div className="shf-ask" role="alert"><b>{t('shareform.cancelAsk')}</b>
+              <div className="shf-row">
+                <button className="shf-btn" type="button" data-soft="" autoFocus onClick={() => setAsking(false)}>{t('shareform.cancelNo')}</button>
+                <button className="shf-btn" type="button" data-soft="" onClick={discard}>{t('shareform.cancelYes')}</button>
+              </div></div>
+          ) : (
+            <div className="shf-row">
+              <button className="shf-btn" type="submit" disabled={busy}>{t(busy ? 'shareform.saving' : 'shareform.save')}</button>
+              <button className="shf-btn" type="button" data-soft="" disabled={busy} onClick={cancel}>{t('shareform.cancel')}</button>
+            </div>
+          )}
         {error && <span className="shf-bad" role="alert">{error}</span>}
       </div>}
     </form>

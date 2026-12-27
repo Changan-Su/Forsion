@@ -20,8 +20,11 @@ const blank = (v: unknown): boolean => v == null || v === '' || v === false || (
 const picksOf = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === 'string' && v ? [v] : [])
 const isChoice = (q: FormQuestion): boolean => q.type === 'select' || q.type === 'multiselect'
 /** 每一格的编号和题型,补充的格子算文字。 */
-const slots = (questions: FormQuestion[]): Map<string, Pick<FormQuestion, 'type'>> =>
-  new Map(questions.flatMap((q) => [[q.id, q] as const, ...(q.fill ?? []).map((f) => [f.id, { type: 'text' }] as const)]))
+const slots = (questions: FormQuestion[]): Map<string, Pick<FormQuestion, 'type'>> => {
+  const out = new Map<string, Pick<FormQuestion, 'type'>>()
+  for (const q of questions) { out.set(q.id, q); for (const f of q.fill ?? []) out.set(f.id, { type: 'text' }) }
+  return out
+}
 
 /** 只读时的一道题:选项只留他选的,已经删掉的也在;没选中的选项后面写过的字不带。 */
 function answered(q: FormQuestion, cells: Raw): { q: FormQuestion; empty: boolean } {
