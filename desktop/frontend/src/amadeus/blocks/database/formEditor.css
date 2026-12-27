@@ -22,6 +22,7 @@
 .amx-fe-bar-text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; column-gap: 10px; }
 .amx-fe-bar-text b { font-weight: 550; color: var(--text); }
 .amx-fe-bar:is([data-state='expired'], [data-state='full'], [data-state='blocked']) b { color: var(--warning); }
+.amx-fe-bar-text > [data-warn] { flex-basis: 100%; color: var(--warning); }
 .amx-fe-bar-btn { flex: none; border: 0; background: none; padding: 2px 4px; border-radius: var(--radius-sm); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
 .amx-fe-bar-btn:hover { background: var(--overlay-medium); }
 
@@ -30,6 +31,12 @@
 .amx-fe:not([data-locked]) .amx-fe-q { cursor: pointer; }
 .amx-fe-q[data-on] { background: var(--bg-card); box-shadow: var(--card-shadow); }
 .amx-fe-q[data-dragging] { opacity: .45; }
+/* 有出现条件的题:往右缩一点,上方一行小字写条件 */
+.amx-fe-q[data-child] { margin-inline-start: 26px; }
+.amx-fe-why { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: 1.5; }
+.amx-fe-why > svg { flex: none; }
+.amx-fe-why > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amx-fe-body { position: relative; }
 /* 右边给题型和必填留着地方,没选中也留:选中时长题目才不会重新折行 */
 .amx-fe-head { display: flex; align-items: baseline; gap: 5px; padding-inline-end: 214px; }
 .amx-fe-label { width: auto; max-width: calc(100% - 14px); min-width: 1.5em; font-size: var(--ui-font-body); font-weight: 600; }
@@ -56,16 +63,20 @@
 .amx-fe-opts[data-dropdown] > .amx-fe-opt { padding-block: 4px; }
 .amx-fe-opts[data-dropdown] > .amx-fe-opt:not(:hover, :focus-within) { background: none; }
 .amx-fe-opt { cursor: text; }
+.amx-fe-opt[data-fill] { padding-inline-end: 36px; } /* 右边给「更多」留着地方 */
+.amx-fe-opt[data-fill] > .amx-fe-optname { width: auto; flex: 0 1 auto; min-width: 2em; max-width: 45%; }
+.amx-fe-opt > .amx-fe-optfill { flex: 1; min-width: 0; margin-block: -1px; padding: 0 10px; border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amx-fe-opt > .amx-fe-optreq { flex: none; display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); }
 .amx-fe-opt[data-held] { opacity: .45; }
 .amx-fe-opt > span { flex: 1; }
 .amx-fe-opt:has(> .amx-fe-optname:focus) { box-shadow: inset 0 0 0 1px var(--accent-line); }
 .amx-fe-opt > .amx-fe-optname:focus-visible { box-shadow: none; } /* 框画在整项上 */
-.amx-fe-optgrip, .amx-fe-optdrop { position: absolute; top: 0; bottom: 0; margin: auto; display: grid; place-items: center; height: 20px; padding: 0; border: 0; color: var(--text-muted); opacity: 0; transition: opacity var(--duration-fast); }
+.amx-fe-optgrip, .amx-fe-optmore { position: absolute; top: 0; bottom: 0; margin: auto; display: grid; place-items: center; height: 20px; padding: 0; border: 0; color: var(--text-muted); opacity: 0; transition: opacity var(--duration-fast); }
 .amx-fe-optgrip { left: -12px; z-index: 1; width: 12px; border-radius: var(--radius-xs); background: none; cursor: grab; touch-action: none; }
 .amx-fe-optgrip:active { cursor: grabbing; }
-.amx-fe-optdrop { right: 4px; width: 20px; border-radius: var(--radius-sm); background: var(--bg-card); cursor: pointer; }
-.amx-fe-optdrop:hover { color: var(--text); }
-.amx-fe-opt:is(:hover, :focus-within) > :is(.amx-fe-optgrip, .amx-fe-optdrop), .amx-fe-opt[data-held] > .amx-fe-optgrip { opacity: 1; }
+.amx-fe-optmore { right: 4px; width: 20px; border-radius: var(--radius-sm); background: var(--bg-card); cursor: pointer; }
+.amx-fe-optmore:hover { color: var(--text); }
+.amx-fe-opt:is(:hover, :focus-within) > :is(.amx-fe-optgrip, .amx-fe-optmore), .amx-fe-opt[data-held] > .amx-fe-optgrip { opacity: 1; }
 /* 落点线画在两项中间的缝里 */
 .amx-fe-opt[data-drop]::after { content: ''; position: absolute; border-radius: 1px; background: var(--signal-line); pointer-events: none; }
 .amx-fe-opts[data-column] > .amx-fe-opt[data-drop]::after { left: 0; right: 0; height: 2px; }
@@ -74,14 +85,16 @@
 .amx-fe-opts:not([data-column]) > .amx-fe-opt[data-drop]::after { top: 0; bottom: 0; width: 2px; }
 .amx-fe-opts:not([data-column]) > .amx-fe-opt[data-drop='before']::after { left: -4px; }
 .amx-fe-opts:not([data-column]) > .amx-fe-opt[data-drop='after']::after { right: -4px; }
-.amx-fe-optnew { display: flex; align-items: center; gap: 9px; margin-top: 4px; padding: 5px 12px; color: var(--text-muted); font-size: var(--ui-font-body); line-height: 1.5; cursor: text; }
+.amx-fe-optadds { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-top: 4px; }
+.amx-fe-optadds > .amx-fe-btn { gap: 9px; padding: 5px 8px; font-size: var(--ui-font-body); }
+.amx-fe-optnew { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 9px; padding: 5px 12px; color: var(--text-muted); font-size: var(--ui-font-body); line-height: 1.5; cursor: text; }
 .amx-fe-optnew > svg { flex: none; }
-.amx-fe-optnew > input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; background: none; color: var(--text); font: inherit; }
+.amx-fe-optnew > input { field-sizing: content; min-width: 5em; max-width: 100%; padding: 0; border: 0; outline: none; background: none; color: var(--text); font: inherit; }
 .amx-fe-optnew > input:focus-visible { outline: none; box-shadow: none; } /* 光标就够了,不套全局的焦点框 */
 .amx-fe-optnew > input::placeholder { color: var(--text-muted); }
 
 /* 题内设置 */
-.amx-fe-tools { position: absolute; top: 7px; right: 12px; display: flex; align-items: center; gap: 8px; height: 24px; }
+.amx-fe-tools { position: absolute; top: -2px; right: 0; display: flex; align-items: center; gap: 8px; height: 24px; }
 .amx-fe-tools > .amx-fe-btn { max-width: 112px; }
 .amx-fe-reqset { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--ui-font-meta); }
 .amx-fe-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; margin: 6px -5px -4px; }
@@ -95,6 +108,19 @@
 .amx-fe-btn:is(:hover:not(:disabled), [aria-expanded='true']) { background: var(--overlay-light); color: var(--text); }
 .amx-fe-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-line); }
 .amx-fe-btn:disabled { cursor: default; }
+.amx-fe-btn[data-off] { opacity: .5; }
+/* 出现条件那句话 */
+.amx-fe-cond { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-muted); font-size: var(--ui-font-meta); line-height: 1.5; cursor: default; }
+.amx-fe-cond > svg { flex: none; }
+.amx-fe-chip { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 2px 8px; border: 0; border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text-muted); font: inherit; cursor: pointer; }
+.amx-fe-chip b { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amx-fe-chip svg { flex: none; }
+.amx-fe-chip > button { display: inline-flex; align-items: center; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; cursor: pointer; }
+.amx-fe-chip > button:last-child { flex: none; }
+.amx-fe-chip:is(button):hover, .amx-fe-chip > button:hover, .amx-fe-chip:is(button)[aria-expanded='true'] { color: var(--text); }
+.amx-fe-chip:is(button):focus-visible, .amx-fe-chip > button:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-line); }
+.amx-fe-optmenu { min-width: 200px; }
+.amx-fe-optmenu > .amx-db-opt > svg { flex: none; }
 .amx-fe-default { display: flex; align-items: flex-start; gap: 10px; margin-top: 8px; font-size: var(--ui-font-meta); color: var(--text-muted); cursor: default; }
 .amx-fe-default > span:first-child { flex: none; line-height: 28px; }
 .amx-fe-default > .amx-db-pop-input { box-sizing: border-box; flex: 1; min-width: 0; min-height: 28px; margin: 0; padding: 4px 8px; border: 0; border-radius: var(--radius-sm); outline: none; background: var(--overlay-light); color: var(--text); font: inherit; }
@@ -121,7 +147,7 @@
 .amx-fe-submit::placeholder { color: var(--on-action); }
 
 /* 两边留出拖动柄的地方 */
-@container form-editor (max-width: 640px) { .amx-fe-page { width: min(100% - 36px, 580px); } }
+@container form-editor (max-width: 640px) { .amx-fe-page { width: min(100% - 36px, 580px); } .amx-fe-q[data-child] { margin-inline-start: 14px; } }
 /* 题目这一行放不下题型和必填:挪到题底,和其他按钮排在一起 */
 @container form-editor (max-width: 520px) {
   .amx-fe-head { padding-inline-end: 0; }
@@ -129,13 +155,17 @@
 }
 /* 触屏没有悬停,手柄和去掉一直在,点得着 */
 @media (hover: none) {
-  .amx-fe-grip, .amx-fe-optgrip, .amx-fe-optdrop { opacity: 1; }
+  .amx-fe-grip, .amx-fe-optgrip, .amx-fe-optmore { opacity: 1; }
   .amx-fe-grip { left: -24px; top: 2px; width: 24px; height: 36px; }
   .fq-tiles.amx-fe-opts { grid-template-columns: 1fr; }
   .amx-fe-opt { padding-block: 0; padding-inline: 0; gap: 4px; min-height: 40px; }
-  .amx-fe-optgrip, .amx-fe-optdrop { position: static; flex: none; width: 36px; height: 40px; margin: 0; background: none; }
+  .amx-fe-optgrip, .amx-fe-optmore { position: static; flex: none; width: 36px; height: 40px; margin: 0; background: none; }
   .amx-fe-opts[data-dropdown] > .amx-fe-opt { padding-block: 0; }
   .amx-fe-optname { margin-inline-start: 5px; padding-block: 9px; }
   .amx-fe-optnew { min-height: 40px; box-sizing: border-box; }
   .amx-fe-btn, .amx-fe-note > button { min-height: 36px; padding-inline: 9px; }
+  .amx-fe-opt[data-fill] { padding-inline-end: 0; }
+  .amx-fe-chip { min-height: 36px; }
+  .amx-fe-chip > button { min-height: 36px; }
+  .amx-fe-chip > button:last-child { min-width: 32px; justify-content: center; margin-inline-end: -8px; }
 }

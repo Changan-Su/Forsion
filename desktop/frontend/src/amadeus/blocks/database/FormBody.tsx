@@ -6,12 +6,13 @@
  * 都是 DatabaseEmbed 的模块私有,这里经 renderCell / renderOptions 回调拿到,别反向 import 成环。
  * 字段集 / 必填 / 清洗的规则全在 formLogic.ts(纯逻辑,有单测)。
  */
-import { useId, useState, type FocusEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { Fragment, useId, useState, type FocusEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { CellValue, DbColumn, DbFile, DbRow, DbView } from '@amadeus-shared/db/schema'
 import { coerceForDisplay } from '@amadeus-shared/db/coerce'
-import { formLabel, questionOf } from '@amadeus-shared/db/formView'
-import { FormControl } from './FormControl'
-import { cleanDraft, formDefaults, formFields, missingRequired } from './formLogic'
+import { formLabel, questionOf, submitterCols } from '@amadeus-shared/db/formView'
+import { AnimatedCollapse } from '../../../components/AnimatedUI'
+import { FormControl, openFills } from './FormControl'
+import { formDefaults, formFields, onScreen, readyRow } from './formLogic'
 import { resolveBaseType } from './propertyTypes'
 import { registerMessages, useI18n } from '../../../i18n'
 import './formBody.css'
@@ -74,9 +75,9 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
     if (errs.has(colId)) setErrs((e) => { const n = new Set(e); n.delete(colId); return n })
   }
   const submit = (): void => {
-    const miss = missingRequired(fields, cfg.required, draft)
-    if (miss.length) { setErrs(new Set(miss.map((c) => c.id))); return }
-    onSubmit(cleanDraft(draft, fields))
+    const { missing, cells } = readyRow(db, view, draft)
+    if (missing.length) { setErrs(new Set(missing)); return }
+    onSubmit(cells)
     // 先清草稿再跳:库里没有表格视图时 onGoTable 是空操作,表单仍挂着,留着刚提交的值 = 再点一下就重复建行
     setDraft(blank())
     setErrs(new Set())
@@ -86,32 +87,37 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
 
   if (!fields.length) return <div className="amx-db-state">{t('dbform.noFields')}</div>
   const required = new Set(cfg.required ?? [])
+  const secret = submitterCols(db), columns = db.columns.filter((c) => !secret.has(c.id))
+  const shown = new Set(onScreen(db, view, draft).fields)
   return (
     <div className="amx-db-form" data-view={view.id}>
       <div className="amx-db-form-title">{cfg.title?.trim() || view.name}</div>
       {cfg.intro?.trim() && <div className="amx-db-form-intro">{cfg.intro.trim()}</div>}
-      {fields.map((col) => {
+      <div className="amx-db-form-fields">{fields.map((col) => {
         const bad = errs.has(col.id)
         // 单选、多选只能从已有的选项里挑:表格的选项弹层能新建,填一份问卷不该改到这一列的选项
-        const q = col.type === 'select' || col.type === 'multiselect' ? questionOf(view, col) : null
-        return (
-          <div key={col.id} className="amx-db-form-field" data-col={col.id} data-required={required.has(col.id) || undefined} data-err={bad || undefined}>
+        const q = col.type === 'select' || col.type === 'multiselect' ? questionOf(view, col, columns) : null
+        const short = q ? openFills(q, draft[col.id]).filter((f) => errs.has(f.id)) : []
+        const field = (
+          <div className="amx-db-form-field" data-col={col.id} data-required={required.has(col.id) || undefined} data-err={bad || undefined}>
             <span className="amx-db-form-label" id={`${uid}-${col.id}`}>
               <span className="amx-db-th-icon" aria-hidden>{colIcon(col.type)}</span>
               {formLabel(view, col)}
               {required.has(col.id) && <span className="amx-db-form-req" aria-label={t('dbform.required')}>*</span>}
             </span>
             {cfg.desc?.[col.id] && <span className="amx-db-form-desc">{cfg.desc[col.id]}</span>}
-            {q ? <FormControl q={q} value={draft[col.id]} bad={bad} labelId={`${uid}-${col.id}`} nameOf={(o) => col.optionLabels?.[o] ?? o} onChange={(v) => setCell(row.id, col.id, v)} /> : <div className="amx-db-form-cell">
+            {q ? <FormControl q={q} value={draft[col.id]} bad={bad} labelId={`${uid}-${col.id}`} nameOf={(o) => col.optionLabels?.[o] ?? o} onChange={(v) => setCell(row.id, col.id, v)}
+              fills={draft} onFill={(id, v) => setCell(row.id, id, v)} badFills={Object.fromEntries(short.map((f) => [f.id, true]))} hintId={bad || short.length ? `${uid}-${col.id}-bad` : undefined} /> : <div className="amx-db-form-cell">
               {renderCell(row, col, setCell, (e) => {
                 const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
                 setOpt({ colId: col.id, x: r.left, y: r.bottom + 4, anchorTop: r.top - 4 }) // 落位交给 PopShell 里的 OverlayAt:量真实尺寸,下方放不下翻到格子上方(上下都留 4px)
               })}
             </div>}
-            {bad && <span className="amx-db-form-err">{t('dbform.required')}</span>}
+            {(bad || short.length > 0) && <span className="amx-db-form-err" id={`${uid}-${col.id}-bad`}>{t(bad ? 'dbform.required' : 'dbq.fillMissing')}</span>}
           </div>
         )
-      })}
+        return cfg.when?.[col.id] ? <AnimatedCollapse key={col.id} open={shown.has(col)}>{field}</AnimatedCollapse> : <Fragment key={col.id}>{field}</Fragment>
+      })}</div>
       <div className="amx-db-form-foot">
         <button className="amx-db-newbtn amx-db-form-submit" onClick={submit}>{cfg.submitText?.trim() || t('dbform.submit')}</button>
         {done > 0 && <span className="amx-db-form-done">{t('dbform.done', { n: done })}</span>}
