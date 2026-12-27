@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { buildSync } from 'esbuild';
 import os from 'node:os';
 import path from 'node:path';
 import { PNG } from 'pngjs';
@@ -116,5 +118,85 @@ describe('view_image 缩图接线', () => {
     const missing = await view('gone.png', null);
     expect(missing.text).toBe('Error: file not found: gone.png');
     expect([...txt.images, ...missing.images]).toEqual([]);
+  });
+});
+
+// Vitest loads TypeScript in the main thread only. Compile the worker in memory.
+const workers = vi.hoisted(() => [] as import('node:worker_threads').Worker[]);
+vi.mock('node:worker_threads', async importOriginal => {
+  const original = await importOriginal<typeof import('node:worker_threads')>();
+  return { ...original, Worker: class extends original.Worker {
+    constructor(entry: URL, options: import('node:worker_threads').WorkerOptions) {
+      const source = fileURLToPath(entry).replace(/\.js$/, '.ts');
+      const script = buildSync({ entryPoints: [source], bundle: true, platform: 'node', write: false, logLevel: 'silent' });
+      super(script.outputFiles[0].text, { ...options, eval: true });
+      workers.push(this);
+    }
+  } };
+});
+
+describe('view_image cancellation', () => {
+  afterEach(() => { vi.restoreAllMocks(); workers.length = 0; });
+
+  function request(bytes: Buffer, ac: AbortController, afterRead?: () => void) {
+    const collectImage = vi.fn();
+    const ctx = { cwd: process.cwd(), signal: ac.signal, collectImage } as unknown as ToolContext;
+    vi.spyOn(fs, 'stat').mockResolvedValueOnce({ isFile: () => true, size: bytes.length } as any);
+    const read = vi.spyOn(fs, 'readFile').mockImplementationOnce(async () => {
+      afterRead?.();
+      return bytes;
+    });
+    const pending = HOST_TOOLS.view_image.execute({ path: 'preview.png' }, ctx);
+    return { pending, read, collectImage };
+  }
+
+  it('passes the signal to the read and skips decode if the read returns after Stop', async () => {
+    const ac = new AbortController();
+    const bytes = shot(800, 600, 0.6);
+    const decode = vi.spyOn(PNG.sync, 'read');
+    const { pending, read, collectImage } = request(bytes, ac, () => ac.abort());
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(read).toHaveBeenCalledWith(expect.any(String), { signal: ac.signal });
+    expect(decode).not.toHaveBeenCalled();
+    expect(collectImage).not.toHaveBeenCalled();
+  });
+
+  it('drops an image when Stop arrives during decode', async () => {
+    const ac = new AbortController();
+    const bytes = shot(800, 600, 0.6);
+    const decode = PNG.sync.read;
+    vi.spyOn(PNG.sync, 'read').mockImplementationOnce(buf => { ac.abort(); return decode(buf); });
+    const { pending, collectImage } = request(bytes, ac);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(collectImage).not.toHaveBeenCalled();
+  });
+
+  it('checks again after encoding the image URL', async () => {
+    const ac = new AbortController();
+    const bytes = shot(32, 32, 0);
+    const stringify = bytes.toString.bind(bytes);
+    vi.spyOn(bytes, 'toString').mockImplementation((format, start, end) => {
+      if (format === 'base64') ac.abort();
+      return stringify(format, start, end);
+    });
+    const { pending, collectImage } = request(bytes, ac);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(collectImage).not.toHaveBeenCalled();
+  });
+
+  it('cancels large decodes in a worker and can resize the next image', async () => {
+    const bytes = shot(2500, 2000, 0.3);
+    const ac = new AbortController();
+    const { pending, collectImage } = request(bytes, ac);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(workers).toHaveLength(1);
+    const terminate = vi.spyOn(workers[0], 'terminate');
+    ac.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(collectImage).not.toHaveBeenCalled();
+    const next = request(bytes, new AbortController());
+    expect(await next.pending).toContain('2500x2000 px on disk');
+    expect(next.collectImage.mock.calls[0][0].url).toMatch(/^data:image\/jpeg;base64,/);
   });
 });

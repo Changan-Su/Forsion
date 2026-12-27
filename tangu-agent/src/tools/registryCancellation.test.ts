@@ -4,10 +4,12 @@ import type { ToolContext } from './toolTypes.js';
 import { withWriteLock } from './writeLock.js';
 import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 
-const effects = vi.hoisted(() => ({ snapshot: vi.fn(), activity: vi.fn() }));
-vi.mock('../services/checkpoints.js', () => ({ snapshotBeforeWrite: effects.snapshot, recordPostWrite: vi.fn() }));
+const effects = vi.hoisted(() => ({ snapshot: vi.fn(), activity: vi.fn(), postWrite: vi.fn() }));
+vi.mock('../services/checkpoints.js', () => ({ snapshotBeforeWrite: effects.snapshot, recordPostWrite: effects.postWrite }));
 vi.mock('../services/userActivity.js', () => ({ appendActivityLine: effects.activity }));
 import { executeTool } from './registry.js';
+import * as custom from './customTools.js';
+import * as runtime from '../seams/runtime.js';
 
 const call = { id: 'write1', type: 'function' as const, function: { name: 'write_file', arguments: '{"path":"audit.txt","content":"test"}' } };
 function context(execute: (args: any, ctx: ToolContext) => Promise<string> | string, signal?: AbortSignal, timeoutMs = 1000): ToolContext {
@@ -83,4 +85,122 @@ describe('tool cancellation lifecycle', () => {
     expect((await second).isError).toBe(false);
     expect(secondExecute).toHaveBeenCalledOnce();
   });
+});
+
+describe('bounded tool waits', () => {
+  const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+  it.each(['stop', 'timeout'] as const)('releases the caller on %s but keeps the writer and checkpoint isolated', async cause => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ac = new AbortController();
+    let finish!: (value: string) => void;
+    let scoped!: ToolContext;
+    const undo = vi.fn();
+    effects.snapshot.mockResolvedValueOnce(undo);
+    const displayFile = vi.fn();
+    const ctx = context((_args, value) => {
+      scoped = value;
+      return new Promise(resolve => { finish = resolve; });
+    }, ac.signal, 25);
+    const pending = executeTool(call, { ...ctx, displayFile }).catch(e => e.name);
+    const next = vi.fn(async () => {});
+    await turn();
+    const queued = withWriteLock(next);
+    try {
+      if (cause === 'stop') ac.abort();
+      else await vi.advanceTimersByTimeAsync(25);
+      expect(scoped.signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(await Promise.race([pending, 'pending'])).toBe('pending');
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await Promise.race([pending, 'pending']);
+      if (cause === 'stop') expect(result).toBe('AbortError');
+      else expect(result).toMatchObject({ isError: true, result: expect.stringContaining('timed out') });
+      expect(next).not.toHaveBeenCalled();
+      expect(undo).not.toHaveBeenCalled();
+      scoped.displayFile!({ name: 'late', path: 'late' });
+      expect(displayFile).not.toHaveBeenCalled();
+    } finally {
+      finish('late');
+      await Promise.all([pending, queued]);
+      vi.useRealTimers();
+    }
+    expect(next).toHaveBeenCalledOnce();
+    expect(effects.activity).not.toHaveBeenCalled();
+    expect(effects.postWrite).not.toHaveBeenCalled();
+  });
+
+  it('Stop interrupts the soft timeout grace of a read and closes output channels', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const ac = new AbortController();
+    const send = vi.fn();
+    let ctx!: ToolContext;
+    const base = context(() => '', ac.signal);
+    const name = 'test_probe';
+    base.profile!.toolLoadout.providers = [{ id: 'test:read', tools: () => [{
+      name, mode: 'host', capabilities: { sideEffect: 'none', defaultTimeoutMs: 50 }, clientCapability: 'test.actions',
+      definition: { type: 'function', function: { name, description: 'Read', parameters: { type: 'object' } } },
+      execute: (_args, value) => { ctx = value; return new Promise<never>(() => {}); },
+    }] }];
+    const pending = executeTool({ ...call, function: { name, arguments: '{}' } }, {
+      ...base, client: 'mobile/2.12.0', clientCapabilities: ['test.actions'], collectImage: send, displayFile: send, presentDesk: send, persistImageFiles: send, requestClientAction: send,
+    }).catch(e => e.name);
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+      expect(ctx.signal?.aborted).toBe(true);
+      expect(await Promise.race([pending, 'pending'])).toBe('pending');
+      ac.abort();
+      await turn();
+      expect(await Promise.race([pending, 'pending'])).toBe('AbortError');
+      expect(ctx.collectImage!({ url: 'late' })).toBe(false);
+      ctx.presentDesk!({ views: [] });
+      ctx.displayFile!({ name: 'late' });
+      await expect(ctx.persistImageFiles!([])).rejects.toMatchObject({ name: 'AbortError' });
+      expect(await ctx.requestClientAction!({ ns: 'test', op: 'late' })).toMatchObject({ ok: false });
+      expect(send).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('stops waiting for the lock before the holder finishes', async () => {
+    const ac = new AbortController();
+    let release!: () => void;
+    const held = withWriteLock(() => new Promise<void>(resolve => { release = resolve; }));
+    const execute = vi.fn(() => 'unreachable');
+    const pending = executeTool(call, context(execute, ac.signal)).catch(e => e.name);
+    await turn();
+    try {
+      ac.abort();
+      await turn();
+      expect(await Promise.race([pending, 'pending'])).not.toBe('pending');
+    } finally {
+      release();
+      await Promise.all([held, pending]);
+    }
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
+
+it.each(['custom', 'mcp'])('detaches an unresponsive %s call and observes its late rejection', async kind => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const ac = new AbortController();
+  let fail!: () => void;
+  const execute = vi.fn(() => new Promise<never>((_, reject) => { fail = () => reject(new Error('late')); }));
+  vi.spyOn(custom, 'executeCustomTool').mockImplementation(execute);
+  vi.spyOn(runtime, 'deps').mockReturnValue({ mcp: { callTool: execute } } as any);
+  try {
+    const name = 'slow_external';
+    const tool = { name, serverName: 'test', definition: { type: 'function', function: { name, parameters: {} } } };
+    const ctx = context(() => 'unused', ac.signal);
+    ctx.preset = 'coding';
+    ctx[kind === 'custom' ? 'customTools' : 'mcpTools'] = new Map([[name, tool as any]]);
+    const pending = executeTool({ ...call, function: { name, arguments: '{}' } }, ctx).catch(e => e.name);
+    expect(execute).toHaveBeenCalledOnce();
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await Promise.race([pending, 'pending'])).toBe('AbortError');
+  } finally {
+    fail?.();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
 });

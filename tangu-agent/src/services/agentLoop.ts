@@ -19,6 +19,7 @@ import { tagMessageEvidence } from './compactionSources.js';
 import { browserToolsProvider } from '../tools/builtin/browserTools.js';
 import { deskPresentProvider } from '../tools/builtin/deskPresent.js';
 import { loadToolsProvider } from '../tools/builtin/loadTools.js';
+import { toolWait } from '../tools/toolWait.js';
 import { displayFileProvider } from '../tools/builtin/displayTools.js';
 import { workspaceFilesProvider } from '../tools/builtin/workspaceFiles.js';
 import { imageGenProvider } from '../tools/builtin/imageTools.js';
@@ -192,7 +193,7 @@ import { makeForTools, makeNote, type ComposerMake } from '../contracts/composer
 import { channelHub } from '../channels/hub.js';
 import { isDmTaskSession, markIfAsked, onRunSettled as onChildRunSettled, onRunStart as onChildRunStart } from './childSessions.js';
 import { deliverHandoffWake, hasHandoffUpdates, installHandoffDelivery, releaseHandoffUpdates, stopRunHandoffs, takeHandoffUpdates } from './steerHandoff.js';
-import { onHandoffClosed } from '../tools/processRegistry.js';
+import { cancelRunHandoffs, onHandoffClosed } from '../tools/processRegistry.js';
 
 // ── 注入依赖的 lazy 别名:保持下方调用点不变(接缝装配后才会真正取到 deps)──
 const resolveModelAndKey = (modelId: string) => deps().brain.llm.resolveModelAndKey(modelId);
@@ -1271,7 +1272,10 @@ function abortRunInAccount(runId: string, opts?: { reason?: string; byUser?: boo
   if (ac) {
     // byUser = 用户自己按的停(停止键 / TUI Esc / 通道里的停止指令),不是团队级联、急停或通道下线。只对在跑的 run 记:
     // 后台复盘据此认「折腾了半天被用户叫停」(services/judgeSignals.ts)。
-    if (opts?.byUser) userStopped.add(ac);
+    if (opts?.byUser) {
+      userStopped.add(ac);
+      cancelRunHandoffs(runId);
+    }
     ac.abort();
     return;
   }
@@ -2787,7 +2791,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   };
   /** 一个调用有了结果(真结果 / 拒绝 / 挂起占位):记进这一批的已完成表,合并式落一次进度(并行工具各自完成时都会来)。 */
   const noteCallDone = (toolResult: any): Promise<void> => {
-    if (!progressOn || !toolResult || typeof toolResult.tool_call_id !== 'string') return Promise.resolve();
+    if (!toolResult || typeof toolResult.tool_call_id !== 'string') return Promise.resolve();
     callProgress.delete(toolResult.tool_call_id);
     batchDone.set(toolResult.tool_call_id, toolResult);
     return requestProgress().then(() => {});
@@ -4744,6 +4748,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const toolResults: any[] = [];
       batchCommandRunning = false;
       for (let i = 0; i < calls.length;) {
+        ac.signal.throwIfAborted();
         if (!canRunToolInParallel(calls[i])) {
           const single = await executeOneToolCall(calls[i]);
           if (single.toolResult.metadata?.shellRunning) batchCommandRunning = true;
@@ -4761,10 +4766,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         }
         const parallelGroup = batch.length > 1 ? uuidv4() : undefined;
         // 并行的各自一完成就记(合并式进度写,谁先完成谁先落);整批跑完再按调用顺序并进累加器,同今天。
-        const executed = batch.length > 1
-          ? await Promise.all(batch.map((call) => executeOneToolCall(call, parallelGroup).then((r) => { void noteCallDone(r.toolResult); return r; })))
-          : [await executeOneToolCall(batch[0]).then((r) => { void noteCallDone(r.toolResult); return r; })];
+        // A cancelled read must not cut short a sibling's cleanup or discard its result.
+        const executed = await Promise.all(batch.map(async call => {
+          try {
+            const done = await executeOneToolCall(call, parallelGroup);
+            void noteCallDone(done.toolResult);
+            return done;
+          } catch (error) {
+            if (!ac.signal.aborted || error instanceof DockerCleanupError) throw error;
+          }
+        }));
+        ac.signal.throwIfAborted();
         for (const item of executed) {
+          if (!item) continue;
           toolResults.push(item.toolResult);
           if (hasMarketplaceCards([item.toolResult])) marketplaceCardsShown = true;
           visible.push(item.toolMessage);
@@ -6202,7 +6216,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             let shown = 0;
             for (const p of tool ? paths : []) {
               ac.signal.throwIfAborted();
-              const out = await Promise.resolve(tool!.execute({ path: p }, toolCtx)).catch((e) => { if (ac.signal.aborted) throw e; return 'Error'; });
+              const timed = toolWait(toolCtx, tool!.capabilities);
+              const out = await timed.wait(() => tool!.execute({ path: p }, timed.scopedCtx)).catch((e) => { if (ac.signal.aborted) throw e; return 'Error'; });
+              ac.signal.throwIfAborted();
               if (!/^Error/.test(String(out))) shown++;
             }
             if (paths.length) void publish(runId, 'status', { phase: 'dm_file_card_fallback', iteration, tried: paths.length, shown });
@@ -6349,6 +6365,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
 
       const { toolResults, visible } = await executeToolCallsInOrder(executionCalls);
+      ac.signal.throwIfAborted();
       if (toolResults.some(r => r.name === 'todo_write' && r.isError === false && !r.parked)) auditCurrentTodos = true;
       // 工具(view_image)读到的图片 → 物化成一条 user 图像消息追加到尾部,下一轮模型即可"看见"。
       // 仅 in-memory(不落库):本 run 内多轮可见即可,避免历史每轮重发多 MB base64(对齐附件物化纪律)。
@@ -6545,7 +6562,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 任何终态(中断 / 用户按停 / 出错)都带上这一批的进度(评审 #11):做完的真结果照留 —— 进度写早已把它们落了库,
       // 不带就会被这一笔整行盖掉;没做完的留在飞记录(没开始 / 开始了),回放据此说清。这是这一 run 的最后一笔,之后进度写作废。
       await finalizeSegment(
-        currentAssistantId, finalContent, finalReasoning, allToolCalls, progressOn ? progressResults() : allToolResults,
+        currentAssistantId, finalContent, finalReasoning, allToolCalls, progressOn || (aborted && batchDone.size) ? progressResults() : allToolResults,
         pendingDisplayFiles.splice(0), { seal: true, close: true },
       ).catch((e) => console.warn('[agent-core] persist partial on abort failed:', e));
       // 半截段落库了 → 本 run 压缩覆盖到它的检查点一并补落(否则下个 run 又把整段原样回放再总结一遍)

@@ -67,6 +67,8 @@ export interface ForegroundHandoff {
   deadlineAt: number;
   /** 到点被停。 */
   timedOut?: boolean;
+  /** Stop also suppresses a result that closed before the run consumed it. */
+  runStopped?: boolean;
   /** 真正收尾(close,或 exit 后管道迟迟不关的兜底)。结局判定与交回都等它。 */
   closed?: boolean;
   /** 结局已经处理过(交进某一轮 / 起了一轮 / 不用交)。同步翻,防两处各交一次。 */
@@ -312,10 +314,7 @@ export function adoptForegroundProcess(o: {
       if (p.status === 'running') p.status = code === null ? 'killed' : 'exited';
       if (p.exitCode === null) p.exitCode = code;
       p.endedAt = p.endedAt ?? Date.now();
-      try {
-        killTree(child, 'SIGTERM');
-        if (process.platform !== 'win32') setTimeout(() => killTree(child), 3000).unref?.();
-      } catch { /* 组已空 */ }
+      if (!p.handoff?.runStopped) stopTree(child);
       emitChange();
       closeHandoff(p);
     }, EXIT_CLOSE_GRACE_MS);
@@ -327,6 +326,8 @@ export function adoptForegroundProcess(o: {
   const stopTimers = (): void => { clearTimeout(deadline); if (exitTimer) clearTimeout(exitTimer); };
   endListenersOnce(p, stopTimers);
   procs.set(id, p);
+  // The foreground listener is removed one microtask before adoption.
+  if (o.ctx?.signal?.aborted) cancelRunHandoffs(o.runId);
   ensureReaper();
   emitChange();
   return p;
@@ -350,19 +351,46 @@ export function getProcess(sessionId: string, id: string): BackgroundProcess | n
   return p && p.sessionId === sessionId ? p : null;
 }
 
-/** SIGTERM 整组 → 3s 后 SIGKILL(不等它退出;close 事件照常收尾)。 */
-function terminate(p: BackgroundProcess): void {
+const escalations = new WeakMap<ChildProcess, ReturnType<typeof setTimeout>>();
+
+function stopTree(child: ChildProcess, force = false): void {
+  if (force) {
+    clearTimeout(escalations.get(child));
+    escalations.delete(child);
+    return killTree(child);
+  }
+  killTree(child, 'SIGTERM');
+  if (process.platform !== 'win32' && !escalations.has(child)) {
+    const timer = setTimeout(() => {
+      escalations.delete(child);
+      killTree(child);
+    }, 3000);
+    timer.unref?.();
+    escalations.set(child, timer);
+  }
+}
+
+function terminate(p: BackgroundProcess, force = false): void {
   if (!p.child) return;
   p.killRequested = true;
   p.status = 'killed';
   p.endedAt = Date.now();
-  try {
-    killTree(p.child, 'SIGTERM');
-    const child = p.child;
-    if (process.platform !== 'win32') setTimeout(() => killTree(child), 3000).unref?.();
-  } catch {
-    /* 已退出 */
+  stopTree(p.child, force);
+}
+
+export function cancelRunHandoffs(runId: string): void {
+  let changed = false;
+  for (const p of procs.values()) {
+    const h = p.handoff;
+    if (!h || h.runId !== runId || h.runStopped) continue;
+    h.runStopped = h.delivered = true;
+    // A deadline may already have sent SIGTERM while the tree still owns pipes.
+    if (p.child && (!h.closed || escalations.has(p.child))) {
+      terminate(p, true);
+      changed = true;
+    }
   }
+  if (changed) emitChange();
 }
 
 export function killProcess(sessionId: string, id: string): string {

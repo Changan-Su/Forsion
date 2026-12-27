@@ -103,6 +103,7 @@ import { loadToolsProvider } from './builtin/loadTools.js';
 import { appendActivityLine } from '../services/userActivity.js';
 import { recordExclusiveCreate, recordPostWrite, snapshotBeforeWrite } from '../services/checkpoints.js';
 import { WRITE_TOOLS, writeTargetsOf } from './writeTargets.js';
+import { toolWait } from './toolWait.js';
 import { withWriteLock } from './writeLock.js';
 import path from 'node:path';
 import type { ToolContext, ToolResult, ToolImpl, ToolCapabilities } from './toolTypes.js';
@@ -175,22 +176,6 @@ export function getToolCapabilities(raw: string, ctx: ToolContext): ToolCapabili
   if (impl) return mergeCapabilities(name, impl);
   // custom/MCP 工具副作用不可知，默认不并发。
   return { ...SERIAL_TOOL_CAPABILITIES };
-}
-
-function withTimeoutSignal(ctx: ToolContext, timeoutMs?: number): { scopedCtx: ToolContext; cleanup: () => void } {
-  if (!timeoutMs || timeoutMs <= 0) return { scopedCtx: ctx, cleanup: () => {} };
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  const onAbort = (): void => ac.abort(ctx.signal?.reason);
-  if (ctx.signal?.aborted) onAbort();
-  else ctx.signal?.addEventListener('abort', onAbort, { once: true });
-  return {
-    scopedCtx: { ...ctx, signal: ac.signal },
-    cleanup: () => {
-      clearTimeout(timer);
-      ctx.signal?.removeEventListener('abort', onAbort);
-    },
-  };
 }
 
 // ── 内置 provider 注册。顺序 = 原 TOOLS 字面量字段顺序(get_datetime → remember/log_event/read_log
@@ -676,8 +661,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     const cutoverError = amadeusCutoverToolError(canonicalCall, ctx);
     if (cutoverError) return { toolCallId: call.id, name, result: cutoverError, isError: true };
     const caps = mergeCapabilities(name, impl);
-    const timed = withTimeoutSignal(ctx, caps.defaultTimeoutMs);
-    const cleanup = timed.cleanup;
+    const timed = toolWait(ctx, caps);
     // 客户端原生动作按工具收窄:没声明 clientCapability 的工具拿不到 requestClientAction,声明了的只能发自己的 ns
     // (否则任何插件工具都能直调它绕过中央闸)。⚠️ 这一行被 clientCapabilityGate.test.ts 的执行侧用例覆盖。
     // 结构化来源(web_search / web_fetch):收集器每次调用一份、只挂给这两个内置工具 —— 并行搜索互不串,别的工具(含插件)看不到它。
@@ -727,13 +711,10 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     // 只有写类工具进锁:读类工具没必要排队(判据与 snapshotForCheckpoint 内的门禁同一份)。
     const changesWork = !!ctx.amadeusWorkAccess && (WRITE_TOOLS.has(name) || name === 'run_bash');
     const needsLock = changesWork || ctx.execMode === 'host' && WRITE_TOOLS.has(name) && !!ctx.sessionId && !!ctx.runId;
-    const inLock = <T,>(fn: () => Promise<T>): Promise<T> => (needsLock ? withWriteLock(fn) : fn());
-    // 抛出路径已在锁内撤销过时置回 null,免得外层 catch 再撤一次(第二次撤会拿「已恢复」的现状
-    // 当 pre-image 比对,把本该删掉的新建文件误判成用户改过)。
-    let undoSnapshot: (() => Promise<void>) | null = null;
-    try {
+    const inLock = <T,>(fn: () => Promise<T>): Promise<T> => (needsLock ? withWriteLock(fn, scopedCtx.signal) : fn());
+    const run = async () => {
       await prepareAmadeusTool(scopedCtx, canonicalCall, args);
-      const text = await inLock(async () => {
+      return inLock(async () => {
         // 排队等写锁时也可能被停;尚未开始的工具不得在稍后拿锁时复活。
         scopedCtx.signal?.throwIfAborted();
         if (step?.signal?.aborted && (binding?.guarded || ctx.userConfirmedCall)) throw new BeforeToolStart('steered');
@@ -750,7 +731,6 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
           };
         }
         const undo = restricted || revisions ? null : await snapshotForCheckpoint(name, call, ctx);
-        undoSnapshot = undo;
         try {
           scopedCtx.signal?.throwIfAborted();
           const execute = async () => {
@@ -765,6 +745,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
             name === 'run_bash' ? undefined : writeTargetsOf(canonicalCall).map(target => path.resolve(ctx.cwd || process.cwd(), target)),
             result => !shellExitFailed && !result.startsWith('Error:'))
             : await execute();
+          if (timed.detached()) return out;
           if (undo && out.startsWith('Error')) await undo();
           else if (undo) {
             const targets = writeTargetsAbs(call, ctx);
@@ -774,12 +755,14 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
           return out;
         } catch (err) {
           // A container may still be mutating its mount. Do not rollback into it or hide this as a tool timeout.
-          if (err instanceof DockerCleanupError) { undoSnapshot = null; throw err; }
+          if (err instanceof DockerCleanupError || timed.detached()) throw err;
           if (undo) await undo(); // 撤销也留在锁内:它是写盘
-          undoSnapshot = null;
           throw err;
         }
       });
+    };
+    try {
+      const text = await timed.wait(run);
       if (!ctx.amadeusWorkAccess) logAgentEdit(name, args, ctx, text);
       // 内置工具**用返回串表达失败**(不抛),此前一律标 isError:false —— 于是真失败在 SSE/hooks/
       // 持久化里都是「成功」。与下面自定义工具分支(早就按 'Error:' 判)口径统一。
@@ -794,7 +777,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
       return { toolCallId: call.id, name, result: text, isError, ...executionMetadata(metadata) };
     } catch (e: any) {
       if (e instanceof DockerCleanupError) throw e;
-      if (undoSnapshot) await (undoSnapshot as () => Promise<void>)();
+      if (timed.detached()) ctx.signal?.throwIfAborted();
       if (e instanceof BeforeToolStart) return notStarted(e.reason);
       if (scopedCtx.signal?.aborted && !ctx.signal?.aborted) {
         return { toolCallId: call.id, name, result: `Error: tool timed out after ${caps.defaultTimeoutMs}ms. If you retry, narrow the operation (smaller file / shorter command) or split it into steps.`, isError: true, ...executionMetadata() };
@@ -803,8 +786,6 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
         return { toolCallId: call.id, name, result: `Error: ${e.message}`, isError: true, ...executionMetadata({ computerUseRecoveryExhausted: true }) };
       }
       return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true, ...executionMetadata() };
-    } finally {
-      cleanup();
     }
   }
 
@@ -812,12 +793,13 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   const custom = externalOk ? ctx.customTools?.get(name) : undefined;
   if (custom && usableToolDefinition(custom.definition, 'custom', custom.name)) {
     const origin = trackOrigin ? { resolvedToolOrigin: { source: 'plugin' as const } } : {};
+    const timed = toolWait(ctx);
     try {
-      const result = await executeCustomTool(custom, args, ctx);
+      const result = await timed.wait(() => executeCustomTool(custom, args, timed.scopedCtx));
       const isError = typeof result === 'string' && result.startsWith('Error:');
       return { toolCallId: call.id, name, result: String(result), isError, ...origin };
     } catch (e: any) {
-      if (e instanceof DockerCleanupError) throw e;
+      if (e instanceof DockerCleanupError || timed.detached()) throw e;
       return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true, ...origin };
     }
   }
@@ -826,7 +808,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
   // 结果是第三方内容:文本已在 manager 圈进不可信围栏;图片经 collectImage 回灌并带不可信前言(M6)。
   const mcpTool = externalOk ? ctx.mcpTools?.get(name) : undefined;
   if (mcpTool && usableToolDefinition(mcpTool.definition, `mcp:${mcpTool.serverName}`, mcpTool.name) && deps().mcp) {
-    const r = await deps().mcp!.callTool(mcpTool, args, ctx.signal);
+    const timed = toolWait(ctx);
+    const r = await timed.wait(() => deps().mcp!.callTool(mcpTool, args, ctx.signal));
     return { toolCallId: call.id, name, result: mcpResultForModel(r, mcpTool, ctx.collectImage), isError: r.isError, ...(trackOrigin ? { resolvedToolOrigin: { source: 'mcp' } } : {}) };
   }
 
