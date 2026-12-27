@@ -17,6 +17,7 @@ const path = require('node:path')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
+const { enterSpace } = require('./lib/uiux-electron.cjs')
 
 const ROOT = path.resolve(__dirname, '..')
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-memory-settings-'))
@@ -51,7 +52,7 @@ const agents = ['xyra','muse'].map((slug) => ({ slug, name: slug==='muse'?'卜�
 const special = {
   historian: { enabled: true, modelId: '', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', prompt: '', harnessCandidates: true, autoEmoji: true },
   muse: { enabled: true, modelId: '', restartWindowHours: 1, maxRestartsPerWindow: 3, maxIterationsPerCycle: 20, maxTodosPerWindow: 5, supervisorPollMinutes: 5, activeHours: null, allowedFolders: [], mode: 'ask', heartbeatMinutes: 120, notify: 'immediate', escalateTo: '' },
-  memory: { remember: true, pastSessions: true, dailyTidy: true, fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true },
+  memory: { remember: true, pastSessions: true, dailyTidy: true, chatModelFallback: true, fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true },
 }
 const posts = []
 let historianPolls = 0
@@ -110,14 +111,16 @@ async function main() {
 
     // ── E 聊天右栏 ──
     // 首启落在主页:点 Tangu 卡上的「继续:记忆页会话」(右侧最近那张会被首启提示盖住)
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 6; i++) {
       const row = main.getByText(/继续[:：]\s*记忆页会话/).first()
       if (await row.count().catch(() => 0)) { await row.click().catch(() => {}); break }
       await pause(500)
     }
     const surface = `[data-chat-surface="chat"][data-session-id="${SESSION}"]`
     let opened = await main.waitForSelector(surface, { timeout: 8000 }).then(() => true, () => false)
-    if (!opened) { // 卡片只进了 Tangu Space(新会话):点左栏里那一行
+    if (!opened) { // 主页没有这张卡,或者卡片只进了 Tangu Space(新会话):进 Tangu Space 点左栏里那一行
+      await enterSpace(main, 'tangu').catch(() => {})
+      await main.getByText('记忆页会话', { exact: true }).first().waitFor({ timeout: 10000 }).catch(() => {})
       await main.getByText('记忆页会话', { exact: true }).first().click().catch(() => {})
       opened = await main.waitForSelector(surface, { timeout: 15000 }).then(() => true, () => false)
     }

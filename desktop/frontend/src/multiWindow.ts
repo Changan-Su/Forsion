@@ -7,7 +7,7 @@ import { acceptCrossWindowDrop, previewCrossWindowDrop } from '@lcl/engine/Works
 /** 桌面多窗接线:把引擎的 detach 缝(detachSeam)接到 window.tangu 多窗 IPC;订阅跨窗拖入(accept-view)
  *  与实时落点预览(drag-preview)。非桌面(web/移动)window.tangu.openDetached 缺省 → 整体 no-op。
  *  三种窗口(主/独立/mini)都调:mini 不是 dockview 落点(主进程 windowAtPoint 已排除),订阅空转无害。 */
-import { setDetachApi, useWorkspace, useSpaceStore, setActiveSpace, getView, subscribeViews, liveLayoutOwner, spaceLayoutName } from '@lcl/engine'
+import { setDetachApi, UI_MODE, useWorkspace, useSpaceStore, setActiveSpace, getView, subscribeViews, liveLayoutOwner, spaceLayoutName } from '@lcl/engine'
 
 export function installMultiWindow(): void {
   const t = window.tangu
@@ -46,7 +46,13 @@ export function installMultiWindow(): void {
     t.onChatHandoff?.(({ files, thinkingLevel, ...draft }) => { void readTangu()?.startChat?.({ ...draft, images: files, thinkingLevel: thinkingLevel as never }) })
     subscribeViews(apply)
     let announced = false
+    let waitingForSingleColumn = UI_MODE === 'mobile'
     useWorkspace.subscribe((s) => {
+      // 单列宿主挂载后登记布局构造函数，没有 Dockview API。这个通知只用于启动计时。
+      if (waitingForSingleColumn && s.defaultBuilder) {
+        waitingForSingleColumn = false
+        document.dispatchEvent(new Event('forsion:single-column-ready'))
+      }
       if (!s.api) return
       if (!announced) { announced = true; t.mainPanelReady?.() }
       apply()

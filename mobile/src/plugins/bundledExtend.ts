@@ -14,6 +14,9 @@ export const extendCoreBundle: CoreBundle = {
   verify: (files) => verifyMobileExtend(files),
 }
 
+/** The bundled copy as is (its signature was checked at build time): the sign-in sheet runs it before the plugin host exists. */
+export const bundledExtendCode = (): { manifest: typeof bundle.manifest & { mobileSignIn?: unknown }; code: string } => bundle
+
 /** verified = downloaded copies coreUpdates verified on this launch, with their verified bytes. A newer one is rendered
  *  from that snapshot (code, docs, Space recipes); whatever sits on disk under the Extend id is never used. */
 export function withBundledExtend(host: MobilePluginHost, appVersion: () => string | null, verified: Promise<ReadonlyMap<string, VerifiedCopy>>): MobilePluginHost {

@@ -1,10 +1,10 @@
 /** Standalone host for the signed Forsion account bundle: the same `registerCloud` entry the desktop loads, without Electron.
  * Lives in the Unit main process, one bundle per process (the bundle keeps its sync environment in module state).
  * Credentials stay in <dataDir>/cloud with owner-only files and never reach the Web UI or the local engine. */
-import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
+import { join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
 import bundles from '../desktop/electron/builtinBundles.json'
 import { createAccountCore, type ExternalCredsChange } from '../desktop/electron/accountCore'
 import { loadBuiltinDesktopEntries, type CloudHost } from '../desktop/electron/cloudHost'
@@ -14,7 +14,7 @@ import { makeCallerHeaders } from '../desktop/electron/unitCaller'
 import { engineCapsState, pairingWriters, type UnitHubFactory, type UnitHubInstance, type UnitPairing } from '../desktop/electron/unitHubSeam'
 import type { AmadeusConfig, AmadeusSyncFactory, AmadeusSyncHostDeps, AmadeusSyncInstance } from '../desktop/electron/amadeus/cloudSeam'
 import type { LocalRuntime, RuntimeVault } from './runtimeTypes'
-import { createNotesLink, vaultLink, type VaultConnect } from './notesLink'
+import { createNotesLink, vaultLink, writeDurable, type VaultConnect } from './notesLink'
 
 const DEFAULT_CLOUD_URL = 'https://api.forsion.net'
 /** Relay caps feature: this Unit accepts hub operator claims and enforces the delegated admin tier itself (unitWeb.ts). */
@@ -36,11 +36,7 @@ export function readJson(file: string): JsonRead {
   } catch { return { state: 'unknown' } }
 }
 export function writePrivateJson(file: string, value: unknown): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  const temp = `${file}.${randomUUID()}.tmp`
-  writeFileSync(temp, JSON.stringify(value, null, 2), { mode: 0o600 })
-  chmodSync(temp, 0o600)
-  renameSync(temp, file)
+  writeDurable(file, value, temp => chmodSync(temp, 0o600))
 }
 const namespace = (account: string) => createHash('sha256').update(account).digest('hex')
 

@@ -1,8 +1,42 @@
-import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+import { describe, expect, it, vi } from 'vitest'
 import { downloadUrlFor, installCommandFor, requiredProgram } from './envInstall'
 import { KNOWN_APPS } from '../shared/knownApps'
 
 const NON_INTERACTIVE = ['--source winget', '--accept-source-agreements', '--accept-package-agreements']
+
+it('五项版本探测只等一轮超时，按原顺序返回，内置版本随后补探', async () => {
+  // 导入主进程入口会启动 Electron，只取实际的检测函数，注入可控的探测和安装环境。
+  const source = ts.createSourceFile('main.ts', readFileSync(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest)
+  const check = source.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === 'runEnvCheck')!
+  const js = ts.transpile(`${check.getText(source)}\nrunEnvCheck()`, { target: ts.ScriptTarget.ES2022 })
+  const timeouts: Array<() => void> = []
+  const probeVersion = vi.fn((cmd: string) => {
+    if (cmd.startsWith('bundled-')) return Promise.resolve(cmd)
+    return new Promise<null>(resolve => timeouts.push(() => resolve(null)))
+  })
+  const programExists = vi.fn(async () => true)
+  const result = runInNewContext(js, {
+    process: { platform: 'win32' }, loadConfig: () => ({ mirror: 'default' }), pendingInstallCommands: new Map(),
+    probeVersion, programExists, requiredProgram, installCommandFor, downloadUrlFor,
+    bundledPythonBin: () => 'bundled-python', resolveBundledNode: () => null, resolveBundledGit: () => ({ gitBin: 'bundled-git' }),
+    join, tanguHomeDir: () => 'Work', existsSync: () => false,
+  }) as Promise<Array<{ tool: string; version: string | null }>>
+
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(timeouts).toHaveLength(5)
+  expect(probeVersion.mock.calls.map(([cmd]) => cmd)).toEqual(['node', 'npm', 'python', 'git', 'docker'])
+  for (const expire of timeouts.reverse()) expire()
+  const rows = await result
+  expect(programExists.mock.calls).toEqual([['winget']])
+  expect(probeVersion.mock.calls.slice(5)).toEqual([['bundled-python', ['--version']], ['bundled-git', ['--version'], false]])
+  expect(rows.map(row => row.tool)).toEqual(['node', 'npm', 'python3', 'git', 'docker', 'tangu'])
+  expect(rows[2].version).toBe('bundled-python · bundled')
+  expect(rows[3].version).toBe('bundled-git · bundled')
+})
 
 describe('引导安装命令表', () => {
   it('Windows 的每条 winget 命令都带非交互参数(缺了新机器会卡在 msstore 协议提示上)', () => {

@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
+import { HostLocaleProvider, setLocaleGlobal } from '../../i18n'
 import { fileViewKey, flushFileViews, writeFileView } from '../lib/fileViewMemory'
 import { PdfAnnotator } from './PdfAnnotator'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -32,7 +33,6 @@ vi.mock('pdfjs-dist/legacy/web/pdf_viewer.mjs', () => {
   return { EventBus: Bus, PDFViewer: Viewer, PDFLinkService: Link, PDFFindController: Find }
 })
 vi.mock('../api', () => ({ amadeus: { readVaultBytes: async () => new Uint8Array([1]) } }))
-vi.mock('../../i18n', () => ({ registerMessages() {}, useI18n: () => ({ t: (s: string) => s }) }))
 vi.mock('./hlBand', () => ({ paintHlBands: () => 0 }))
 afterEach(() => { flushFileViews(); localStorage.clear() })
 
@@ -63,4 +63,29 @@ it('restores a PDF page point using the current pane dimensions', async () => {
   expect(probe.viewer.currentPageNumber).toBe(4)
   expect(mounted.container.scrollTop).toBeCloseTo(3 * 700 + (792 - 500) * 700 / 792)
   await mounted.close()
+})
+
+it.each([
+  { locale: 'en', unsupported: 'This environment cannot open files outside the vault', tooLarge: 'This file is too large to preview' },
+  { locale: 'zh', unsupported: '当前环境不支持打开库外文件', tooLarge: '文件过大，无法预览' },
+] as const)('库外 PDF 读取失败和重试时按当前语言报错 ($locale)', async ({ locale, unsupported, tooLarge }) => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  try {
+    setLocaleGlobal(locale)
+    vi.stubGlobal('tangu', {})
+    await act(async () => root.render(createElement(HostLocaleProvider, null,
+      createElement(PdfAnnotator, { pdfPath: '/Work/Notes.pdf', embed: true }))))
+    expect(error).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: unsupported }))
+    expect(host.querySelector('.pdfa-state-err span')?.textContent).toBe(locale === 'en' ? 'Could not load this PDF' : '无法加载此 PDF')
+    vi.stubGlobal('tangu', { readHostFile: async () => ({ tooLarge: true }) })
+    await act(async () => { host.querySelector<HTMLButtonElement>('.pdfa-state-err button')!.click() })
+    expect(error).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: tooLarge }))
+  } finally {
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+    error.mockRestore()
+    setLocaleGlobal('zh')
+  }
 })

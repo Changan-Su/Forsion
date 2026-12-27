@@ -79,8 +79,6 @@ export const PHONE_GUIDE_REV = 1
 export const PHONE_GUIDE_REV_KEY = 'forsion_phone_guide_rev'
 /** 做到哪一屏了(App 被杀后回到那一屏)。走完 / 跳过时清掉。 */
 export const PHONE_GUIDE_STEP_KEY = 'forsion_phone_guide_step'
-/** 主页那四条建议:走完完整的手机引导后记上,发出第一条消息后清掉。只有手机引导会写它。 */
-export const PHONE_GUIDE_SUGGEST_KEY = 'forsion_phone_guide_suggest'
 
 /**
  * 哪一版手机引导起有这一屏 —— 走过旧引导的老用户只补看比他记下的版本新的屏。没记 = 只在完整引导里有。
@@ -154,20 +152,10 @@ export function notePhoneGuideStep(step: Step): void {
 
 /**
  * 走完 / 跳过时调:记下看到了这一版,清掉「做到哪」。
- * @param suggest 走的是完整引导(不是老用户补看):主页出那四条建议。
  */
-export function finishPhoneGuide(suggest: boolean): void {
+export function finishPhoneGuide(): void {
   try {
     localStorage.setItem(PHONE_GUIDE_REV_KEY, String(PHONE_GUIDE_REV))
     localStorage.removeItem(PHONE_GUIDE_STEP_KEY)
-    if (suggest) localStorage.setItem(PHONE_GUIDE_SUGGEST_KEY, '1')
   } catch { /* 隐私模式 */ }
-}
-
-export function phoneSuggestPending(): boolean {
-  try { return read(PHONE_GUIDE_SUGGEST_KEY) === '1' } catch { return false }
-}
-
-export function clearPhoneSuggest(): void {
-  try { localStorage.removeItem(PHONE_GUIDE_SUGGEST_KEY) } catch { /* 隐私模式 */ }
 }

@@ -529,6 +529,16 @@ a:hover { color: var(--accent-ink); }
   }
 }
 
+/* 减少动态效果 / 只淡入淡出:插件界面([data-plugin-surface],motionSurface 挂)和 data-motion="list" 的行连延迟一起去掉,
+   不然错开出现的行要等延迟走完才冒出来。不管整个应用。:not() 里是宿主靠延迟防闪的零件(骨架屏晚 150ms、上传进度晚 300ms 才现身),
+   它们会挂进插件界面;新加这类零件要写进来。不放进 forsion-guard:插件自己靠延迟防闪的,写 `animation-delay: 300ms !important` 能留住。 */
+@media (prefers-reduced-motion: reduce) {
+  :where(:is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late)), :where(:is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late))::before,
+  :where(:is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late))::after { animation-delay: 0s !important; transition-delay: 0s !important; }
+}
+:where(:root[data-motion-fade='on'] :is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late)), :where(:root[data-motion-fade='on'] :is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late))::before,
+:where(:root[data-motion-fade='on'] :is([data-plugin-surface], [data-plugin-surface] *, [data-motion~='list'] > *):not(.sk, .lcl-upring, .lcl-upbar, .lcl-up-late))::after { animation-delay: 0s !important; transition-delay: 0s !important; }
+
 /* ─── 应用骨架 ─── */
 .app {
   display: flex;
@@ -1091,7 +1101,7 @@ a:hover { color: var(--accent-ink); }
   box-shadow: var(--card-shadow-front, var(--card-shadow));
   animation: fade-up var(--duration-fast) var(--ease-out);
 }
-/* 项数不定的菜单(插件的 ctx.ui.contextMenu):限高自己滚,同内置主页的 .hp-cards-menu */
+/* 项数不定的菜单(插件的 ctx.ui.contextMenu):限高自己滚 */
 .ctx-menu[data-menu-capped] { overflow-y: auto; overscroll-behavior: contain; }
 .ctx-menu-scroll { max-height: min(70vh, 520px); overflow-y: auto; }
 .ctx-menu button {
@@ -4541,6 +4551,11 @@ html.dark .brand-logo--dark { display: inline-block; }
   display: flex; flex-direction: column; gap: 10px;
   padding: 10px 14px 14px; border-top: var(--border-width) solid var(--border);
 }
+/* 「主动找你」:和通道卡同款的卡;勾选框下面的行缩进到文字左缘。 */
+.settings-body .field.chan-notice { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px 14px; }
+.chan-notice .settings-sec { margin-top: 0; }
+.settings-body .chan-notice > .check-row { display: flex; }
+.chan-notice > .chan-row, .chan-notice > .hint { padding-inline: 30px 8px; }
 .chan-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chan-row > label { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); min-width: 84px; }
 .chan-row select { max-width: 260px; }
@@ -5922,7 +5937,30 @@ html:root :is(.ctx-menu, .ui-popover, .amx-db-pop, .slash-menu, .wiki-suggest, .
    全是 :where() 零特异性:组件自己写了 animation / transition 就以组件为准。减少动态效果由上面的全局规则一并收掉。 */
 @keyframes ui-enter { from { opacity: 0; translate: 0 4px; } }
 @keyframes ui-fade-in { from { opacity: 0; } }
+/* data-motion="list":写在容器上,直接子元素依次出现,每行晚 25ms,第 5 行往后和第 5 行同时(100 + 150 = 250ms 到头)。
+   写在 enter 前面:行自己又写了 enter 时以行为准。--ui-list-wait 先归零,免得嵌套的列表继承到外层那一行的。 */
+@keyframes ui-list-in { from { opacity: 0; translate: 0 8px; } }
+:where([data-motion~='list'] > *) {
+  --ui-list-wait: 0s;
+  animation: ui-list-in var(--duration-fast) var(--ease-surface) var(--ui-list-wait) backwards;
+}
+:where([data-motion~='list'] > :nth-child(2)) { --ui-list-wait: calc(var(--duration-instant) * .25); }
+:where([data-motion~='list'] > :nth-child(3)) { --ui-list-wait: calc(var(--duration-instant) * .5); }
+:where([data-motion~='list'] > :nth-child(4)) { --ui-list-wait: calc(var(--duration-instant) * .75); }
+:where([data-motion~='list'] > :nth-child(n + 5)) { --ui-list-wait: var(--duration-instant); }
 :where([data-motion~='enter']) { animation: ui-enter var(--menu-enter-duration) var(--ease-surface) backwards; }
+/* data-motion="shake":答错时左右轻晃一次,±4px,240ms。写 transform,接在元素自己的 transform 后面。
+   下面两条合写的规则管「还在进场就晃」,别删:animation 是后一条整个换掉前一条,少了它们进场会断,晃完还会再进场一次。 */
+@keyframes ui-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+:where([data-motion~='shake']) { animation: ui-shake calc(var(--duration-slow) * .96) ease-in-out; animation-composition: add; }
+:where([data-motion~='list'] > [data-motion~='shake']) {
+  animation: ui-list-in var(--duration-fast) var(--ease-surface) var(--ui-list-wait) backwards, ui-shake calc(var(--duration-slow) * .96) ease-in-out;
+  animation-composition: replace, add;
+}
+:where([data-motion~='enter'][data-motion~='shake']) {
+  animation: ui-enter var(--menu-enter-duration) var(--ease-surface) backwards, ui-shake calc(var(--duration-slow) * .96) ease-in-out;
+  animation-composition: replace, add;
+}
 /* data-motion="toast"(走查续八 8.5 A):底部居中的轻吐司(.amx-toast)从下沿 6px 滑进 + 淡入,退场由卸载时的替身(useExitGhost)
    淡出 + 往下 6px 回去。右上通知卡(NotificationHost,framer)同一套数:进 180ms 6px,出 160ms 右移 16px。 */
 @keyframes ui-toast-in { from { opacity: 0; translate: 0 6px; } }

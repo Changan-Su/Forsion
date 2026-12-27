@@ -15,6 +15,9 @@ import { storageVaultKey } from '@amadeus-shared/pluginStorage'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { denyFixtureReads } from '../fsPermissions.testutil'
 
+// 每条都重新加载整个 ipc.ts,机器忙时光加载就可能超过缺省的 5 秒。
+vi.setConfig({ testTimeout: 30_000 })
+
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false, engine: false }))
 vi.mock('electron', () => ({
   app: { getPath: () => env.root, getVersion: () => '9.9.9', once: vi.fn(), removeListener: vi.fn() },
@@ -320,15 +323,19 @@ it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件�
   const readSpy = vi.spyOn(fs, 'readFile')
   try {
     const p = await list()
-    const reads = readSpy.mock.calls.map((c) => String(c[0]))
+    const rawReads = readSpy.mock.calls.map((c) => String(c[0]))
     readSpy.mockRestore()
-    expect(reads).toContain(path.join(plugins, 'flashcards', 'main.js')) // 正对照:探针看得见装载器读入口
+    // 装载器读入口用 realpath 后的路径(resolvePluginMain),读清单用原路径;macOS 的临时目录 /var 是 /private/var 的软链,两种写法不同。
+    // 两边都 realpath 再比,否则下面的「没读过」恒真。入口文件在盘上,realpath 失败就让测试红。
+    const reads = await Promise.all(rawReads.map((file) => fs.realpath(file).catch(() => file)))
+    const entryOf = (dir: string) => fs.realpath(path.join(plugins, dir, 'main.js'))
+    expect(reads).toContain(await entryOf('flashcards')) // 正对照:探针看得见装载器读入口
     expect(p['broken-json']).toBeUndefined()
-    expect(reads).not.toContain(path.join(plugins, 'broken-json', 'main.js'))
+    expect(reads).not.toContain(await entryOf('broken-json'))
     expect(Object.values(p).some((x) => /broken_json/.test(x.code ?? ''))).toBe(false)
     if (unreadable) {
       expect(p['no-read']).toBeUndefined()
-      expect(reads).not.toContain(path.join(plugins, 'no-read', 'main.js'))
+      expect(reads).not.toContain(await entryOf('no-read'))
       expect(Object.values(p).some((x) => /no_read/.test(x.code ?? ''))).toBe(false)
     } else {
       expect(p['no-read']).toMatchObject({ code: 'ctx.no_read = 1' }) // 读得了:就是一个合规的拓展,照常列

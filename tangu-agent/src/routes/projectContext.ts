@@ -49,7 +49,8 @@
  * project_path(桌面项目分组键)—— 能写的只有用户已经在里面工作的目录,`hostExec` 说明的是引擎形态,不是路径授权(codex 评审)。
  */
 import { Router, type Response } from 'express';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { L } from '../tui/i18n.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import {
@@ -491,8 +492,12 @@ router.get('/agent/project-context/git/hosting', authMiddleware, async (req: Aut
 
 /** Forsion Git 上等这个人审的合并请求(Git 卡的那一行;人是用户层的,不按项目筛)。只读;读不到 = null。 */
 router.get('/agent/project-context/git/reviews', authMiddleware, async (req: AuthRequest, res) => {
-  if (!(await projectDirOf(req, res, req.query.sessionId))) return;
-  res.json({ reviews: await Promise.resolve(forsionGit()?.reviewRequests() ?? null).catch(() => null) });
+  try {
+    if (!(await projectDirOf(req, res, req.query.sessionId))) return;
+    res.json({ reviews: await Promise.resolve(forsionGit()?.reviewRequests() ?? null).catch(() => null) });
+  } catch (e) {
+    sendInternalError(res, e, L('无法读取待处理的合并请求', 'Git review lookup failed'));
+  }
 });
 
 router.get('/agent/project-context/git/pull-review', authMiddleware, async (req: AuthRequest, res) => {

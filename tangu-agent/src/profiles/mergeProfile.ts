@@ -5,7 +5,7 @@
  *  - result.appId = **传入的 appId**(会话/沙箱/资产作用域键)——一个 baseline 可服务多 app。
  *  - sandboxMode / capabilities.hostExec / features.historian / toolLoadout.providers 恒取 base
  *    (部署级强制字段,绝不可经覆盖授予;云端永不可拿 host-exec —— 与 agentLoop.ts:228 双保险)。
- *  - features.sandbox 受 worker 实际沙箱能力 AND-gate(none worker 不可开 run_python/pip_install)。
+ *  - features.sandbox 受实际沙箱能力 AND-gate(没有 Docker 又没选第三方沙箱,不可开 run_python/pip_install)。
  *  - toolBuiltins 白名单按已注册工具名校验,未知名丢弃(typo 不致清空工具集)。
  */
 import type {
@@ -14,6 +14,7 @@ import type {
   PromptSectionCtx,
   PromptSections,
 } from '../seams/appProfile.js';
+import { sandboxAvailable } from '../sandbox/backend.js';
 import { canonicalToolName, listToolProviders } from '../tools/toolRegistry.js';
 
 let _knownTools: Set<string> | null = null;
@@ -41,8 +42,13 @@ export function mergeProfile(
   base: AppProfile,
   ov?: AppProfileOverride | null,
 ): AppProfile {
+  // 第三方沙箱不依赖本机 Docker(sandbox/backend.ts):选了它,没有 Docker 的部署也有 run_python,
+  // 而这种部署的基线是因为没有 Docker 才关着的,没被覆盖就按开算。
+  const available = sandboxAvailable(base.sandboxMode);
+  const sandbox = (ov?.features?.sandbox ?? (base.features.sandbox || base.sandboxMode === 'none')) && available;
   if (!ov) {
     // 无覆盖:仍把 appId 落到结果(多 app 共享一个 baseline 时,appId 必须是请求的 app)。
+    if (sandbox !== base.features.sandbox) return { ...base, appId, features: { ...base.features, sandbox } };
     return appId === base.appId ? base : { ...base, appId };
   }
 
@@ -64,8 +70,8 @@ export function mergeProfile(
       ov.defaultModelId !== undefined ? ov.defaultModelId || undefined : base.defaultModelId,
     sandboxMode: base.sandboxMode, // 强制(部署能力)
     features: {
-      // 受 worker 实际沙箱能力 AND-gate:none worker 即便覆盖 true 也开不了沙箱工具。
-      sandbox: (ov.features?.sandbox ?? base.features.sandbox) && base.sandboxMode === 'docker',
+      // 受实际沙箱能力 AND-gate:没有 Docker 又没选第三方沙箱的部署,覆盖 true 也开不了沙箱工具。
+      sandbox,
       webSearch: ov.features?.webSearch ?? base.features.webSearch,
       historian: base.features.historian, // 强制(进程级全局任务)
       customTools: ov.features?.customTools ?? base.features.customTools,

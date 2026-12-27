@@ -174,7 +174,7 @@ describe('special-agent enable migration', () => {
       '[specialAgents] historian retired (12-04): mode=fork, prompt(8 chars) kept in config.json but no longer used',
     ]);
     said.mockRestore();
-    expect(c.memory).toEqual({ fillIn: true, everyRounds: 5, summary: true, autoTitle: true, titleFollows: false, autoEmoji: false, harnessCandidates: false, remember: true, pastSessions: true, dailyTidy: true });
+    expect(c.memory).toEqual({ fillIn: true, everyRounds: 5, summary: true, autoTitle: true, titleFollows: false, autoEmoji: false, harnessCandidates: false, remember: true, pastSessions: true, dailyTidy: true, chatModelFallback: true });
     expect(c.muse.enabled).toBe(false);
     const raw = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
     expect(raw.specialAgentMigrations.memoryUpkeepVersion).toBe(1);

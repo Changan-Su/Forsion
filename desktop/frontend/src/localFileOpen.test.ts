@@ -18,7 +18,7 @@ beforeEach(() => {
     <div class="dv-tabs-and-actions-container"><div class="dv-tab"></div><button class="dv-new-tab"></button></div>
     <div class="dv-tabs-and-actions-container"><div id="side"></div></div>
     <div class="wb-view wb-view--main"><div class="newtab"><span></span></div>
-      <div class="wb-home"></div><div class="amx-welcome"></div><div class="hp-root"></div>
+      <div class="wb-home"></div><div class="amx-welcome"></div>
       <div class="agent-desk"><div class="wsfile-body"></div></div><div class="t2-chat-view"><div class="t2-stream"><div class="t2-stream-inner"></div></div><div class="t2c-card"><textarea></textarea></div></div><div contenteditable="true" class="ProseMirror"></div>
     </div><div class="wb-view wb-view--left"><div class="amx-tree"></div></div>`
   const off = installLocalFileOpen(f => f.name === 'virtual' ? '' : '/local/' + f.name, open)
@@ -68,7 +68,7 @@ function drag(selector: string, type = 'drop', types = ['Files']) {
   return dataTransfer.dropEffect
 }
 
-it.each(['.dv-tab', '.newtab span', '.wb-home', '.amx-welcome', '.hp-root'])('opens only disk files over %s, once per path', selector => {
+it.each(['.dv-tab', '.newtab span', '.wb-home', '.amx-welcome'])('opens only disk files over %s, once per path', selector => {
   drag(selector, 'dragenter')
   expect(document.documentElement.hasAttribute('data-local-file-drag')).toBe(true)
   expect(drag(selector, 'dragover')).toBe('copy')

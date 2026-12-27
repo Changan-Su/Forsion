@@ -12,6 +12,7 @@ import { publishedBrief } from './AgentBrief'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const actions = vi.hoisted(() => ({ ask: vi.fn(), write: vi.fn(), open: vi.fn(), enabled: true }))
 vi.mock('@lcl/engine', () => ({
+  beginReturnTrip: vi.fn(),
   getView: (type: string) => type === 'calendar' ? undefined : { icon: () => <i data-view={type}/> },
   useSpaceStore: (select: (state: unknown) => unknown) => select({ spaces: actions.enabled
     ? [{ id: 'muse', icon: () => <i data-muse=""/> }, { id: 'tangu', icon: () => <i data-tangu=""/> }] : [] }),

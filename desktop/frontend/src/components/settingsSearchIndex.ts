@@ -35,6 +35,8 @@ export interface SettingsSearchEntry {
 }
 
 export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
+  { id: 'owner-notice', tab: 'channels', anchor: 'owner-notice', labelKey: 'channels.notice.enable', keywords: '主动找你 离开电脑 提醒 任务等你 proactive messages away reminder', needs: ['host', 'managed'] },
+  { id: 'owner-notice-channel', tab: 'channels', anchor: 'owner-notice-channel', labelKey: 'channels.notice.sendTo', keywords: '提醒通道 发到 自动 send to reminder channel', needs: ['host', 'managed'] },
   { id: 'workspace-dir', tab: 'general', sub: 'g-basic', anchor: 'workspace-dir', labelKey: 'settings.workspace.label', keywords: '工作目录 工作区 目录 workspace folder directory', needs: ['stored'] },
   { id: 'keep-awake', tab: 'general', sub: 'g-basic', anchor: 'keep-awake', labelKey: 'settingsmodal.keepAwake.title', keywords: '休眠 睡眠 唤醒 sleep awake', needs: ['stored'] },
   { id: 'muse-cache-keepalive', tab: 'agents', labelKey: 'musePref.heart', keywords: '卜算子 定时心跳 云端默认 跟随云端 运行时段 权限 通知 续缓存 提示词 前缀 频率 间隔 muse cache keepalive heartbeat prefix', needs: ['host','tangu'] },
@@ -61,6 +63,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'memory-harness', tab: 'memory', anchor: 'memory-harness', labelKey: 'memoryUi.harness', keywords: '工作方法 进化 自进化 提名 working method evolution', needs: ['desktop'] },
   { id: 'memory-rounds', tab: 'memory', anchor: 'memory-rounds', labelKey: 'memoryUi.rounds', keywords: '轮数 每几轮 rounds every' },
   { id: 'memory-tidy', tab: 'memory', anchor: 'memory-tidy', labelKey: 'memoryUi.tidy', keywords: '整理 Dream 合并 tidy consolidate', needs: ['desktop'] },
+  { id: 'memory-fallback', tab: 'memory', anchor: 'memory-fallback', labelKey: 'memoryUi.fallback', keywords: '额度用完 后台额度 对话模型 quota runs out fallback', needs: ['desktop'] },
   { id: 'memory-model', tab: 'memory', anchor: 'memory-model', labelKey: 'memoryUi.model', keywords: '补记模型 后台额度 model background quota' },
   { id: 'memory-title', tab: 'memory', anchor: 'memory-title', labelKey: 'memoryUi.autoTitle', keywords: '标题 起标题 会话标题 title' },
   { id: 'memory-emoji', tab: 'memory', anchor: 'memory-emoji', labelKey: 'memoryUi.autoEmoji', keywords: '图标 emoji 会话图标 icon' },
@@ -79,7 +82,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'ui-zoom', tab: 'theme', anchor: 'ui-zoom', labelKey: 'settings.theme.zoomLabel', keywords: '缩放 界面大小 zoom scale' },
   { id: 'glass', tab: 'theme', anchor: 'glass', labelKey: 'settings.theme.glassLabel', keywords: '毛玻璃 透明 glass blur' },
   { id: 'glass-window', tab: 'theme', anchor: 'glass-window', labelKey: 'settings.theme.glassWindow', keywords: '侧栏 透明 桌面 窗口玻璃 亚克力 sidebar window glass acrylic vibrancy translucent' },
-  { id: 'home-motion', tab: 'theme', anchor: 'home-motion', labelKey: 'settings.theme.homeMotion', keywords: '主页 壁纸 动效 动画 星轨 日行 home wallpaper motion animation orbit' },
   { id: 'ambient', tab: 'theme', anchor: 'ambient', labelKey: 'settings.theme.ambient', keywords: '取色 染色 外壳 内容 颜色 ambient tint chrome color' },
   { id: 'visuals', tab: 'model', sub: 'm-models', anchor: 'visuals', labelKey: 'settings.theme.visuals', keywords: 'Intelligent UI 智能界面 可视化 图文 图片 来源 图表 Sketch visuals interactive display' },
   { id: 'smooth-caret', tab: 'theme', anchor: 'smooth-caret', labelKey: 'settings.theme.smoothCaret', keywords: '光标 caret cursor' },
