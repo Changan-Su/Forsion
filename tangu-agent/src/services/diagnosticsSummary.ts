@@ -14,7 +14,10 @@ const RUN_MODES: Record<string, string> = {
 const APPROVAL_REASON_KINDS = new Set(['custom-ask', 'escalate', 'mode', 'protected', 'control', 'always']);
 const APPROVAL_MODES = new Set(['readonly', 'auto-edit', 'full-auto', 'custom']);
 const OUTCOMES: Record<string, string> = { done: 'done', failed: 'error', aborted: 'aborted' };
-const SAFE_ID = /^[A-Za-z0-9._:@+-]{1,128}$/;
+const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const BARE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const HOSTED_MODEL = /^pr-[a-f0-9]{48}$/;
+const EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 const SAFE_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const SAFE_SQL_TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 
@@ -45,12 +48,10 @@ export interface SessionsSummary {
     parent?: string;
     app?: string;
     model?: string;
-    archived: boolean;
+    archived?: true;
     createdAt: string | null;
     updatedAt: string | null;
-    changedAt: string | null;
     messageCount: number;
-    errorCount: number;
     toolCallCount: number;
     toolArgChars: number;
     toolResultChars: number;
@@ -86,12 +87,9 @@ export interface RunSummary {
   llmMs: number;
   ttftMaxMs: number;
   requestMaxBytes: number;
-  errorCount: number;
   tools: RunToolSummary[];
-  outcome: string;
-  durationMs?: number;
-  errorClass?: string;
   partial?: boolean;
+  computerUse?: ComputerUseSummary;
   muse?: {
     trigger: string;
     run: UsageCounters;
@@ -105,6 +103,13 @@ export interface UsageCounters {
   output: number;
   reportedInput: number;
   cached: number;
+}
+
+export interface ComputerUseSummary {
+  version: 1;
+  outcomes: Record<string, number>;
+  reasons?: Record<string, number>;
+  unreported?: number;
 }
 
 export interface RunTelemetryEvent {
@@ -158,19 +163,21 @@ const recordOf = (value: unknown): AnyRecord | undefined => {
 
 const arrayOf = (value: unknown): unknown[] => {
   if (Array.isArray(value)) return value;
-  if (typeof value !== 'string') return [];
+  if (value === undefined || value === null) return [];
+  if (typeof value !== 'string') throw new Error('invalid JSON array');
   try {
     const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) throw new Error('invalid JSON array');
+    return parsed;
   } catch {
-    return [];
+    throw new Error('invalid JSON array');
   }
 };
 
 const toolArgCharsOf = (value: unknown): number => arrayOf(value).reduce<number>((total, call) => {
   const item = recordOf(call);
   const fn = recordOf(item?.function);
-  const args = fn?.arguments ?? item?.arguments;
+  const args = fn?.arguments;
   return total + (typeof args === 'string' ? args.length : 0);
 }, 0);
 
@@ -194,7 +201,7 @@ const positive = (value: unknown): number => {
 
 const safeId = (value: unknown, max = 128): string | undefined => {
   if (typeof value !== 'string' || value.length === 0 || value.length > max || !SAFE_ID.test(value)) return undefined;
-  if (/^(?:bearer|sk-|ghp_)/i.test(value)) return undefined;
+  if (EMAIL.test(value) || /^(?:bearer|sk-|ghp_)/i.test(value)) return undefined;
   if (!/^pr-[a-f0-9]{48}$/i.test(value) && !/^market-[0-9a-f-]{36}$/i.test(value)
       && (/^[0-9a-f]{32,}$/i.test(value) || /^[A-Za-z0-9+/]{40,}={0,2}$/.test(value) || /^[A-Za-z0-9_-]{40,}$/.test(value))) return undefined;
   return value;
@@ -213,13 +220,15 @@ const safePluginId = (value: unknown, official: unknown): string | undefined => 
   if (typeof value !== 'string' || !value) return undefined;
   const market = /^market-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(value);
   if (market) return market[1].toLowerCase();
-  return (official === true || official === 1) && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value) ? value : undefined;
+  return (official === true || official === 1) && /^[a-z0-9][a-z0-9-]{0,79}$/.test(value) ? safeId(value, 80) : undefined;
 };
 
 const safeModel = (value: unknown): string | undefined => {
   if (typeof value !== 'string' || !value) return undefined;
-  const last = value.slice(value.lastIndexOf('/') + 1);
-  return safeId(last, 80);
+  const provider = /^codex\//.test(value) || HOSTED_MODEL.test(value) ? value : value.slice(value.lastIndexOf('/') + 1);
+  return BARE_MODEL.test(provider) || /^codex\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(provider) || HOSTED_MODEL.test(provider)
+    ? provider
+    : undefined;
 };
 
 const safeTime = (value: unknown): string | null => {
@@ -238,6 +247,8 @@ const sqlTime = (value: Date | number): string => {
   const date = value instanceof Date ? value : new Date(value);
   return date.toISOString().slice(0, 19).replace('T', ' ');
 };
+
+const rawSqlTime = (value: unknown): string | null => typeof value === 'string' && SAFE_SQL_TIME.test(value) ? value : null;
 
 const dayOf = (value: Date | number): string => {
   const date = value instanceof Date ? value : new Date(value);
@@ -343,7 +354,6 @@ interface RunEventAggregate {
   ttftMaxMs: number;
   requestMaxBytes: number;
   retries: number;
-  errorCount: number;
   tools: Map<string, RunToolSummary>;
   telemetryTools: Map<string, { tool: string; toolSource: 'builtin' | 'mcp' | 'plugin' | 'other'; pluginId?: string; calls: number; failures: number; totalMs: number; maxMs: number }>;
   runUsage: UsageCounters;
@@ -353,11 +363,13 @@ interface RunEventAggregate {
   pluginByCall: Map<string, { id?: unknown; official?: unknown }>;
   approvals: Map<string, ApprovalGroup>;
   answers: Map<string, { action?: string; via?: string; at: number }>;
+  computerUse?: ComputerUseSummary;
+  partial?: boolean;
 }
 
 function emptyAggregate(): RunEventAggregate {
   return {
-    llmCalls: 0, prompt: 0, completion: 0, cached: 0, reasoning: 0, llmMs: 0, ttftMaxMs: 0, requestMaxBytes: 0, retries: 0, errorCount: 0,
+    llmCalls: 0, prompt: 0, completion: 0, cached: 0, reasoning: 0, llmMs: 0, ttftMaxMs: 0, requestMaxBytes: 0, retries: 0,
     tools: new Map(), telemetryTools: new Map(), runUsage: usageCounters(), keepaliveUsage: usageCounters(), sourceByCall: new Map(), pluginByCall: new Map(), approvals: new Map(), answers: new Map(),
   };
 }
@@ -385,7 +397,15 @@ const projectedEventPayload = (row: AnyRecord): AnyRecord => {
     action: row.payload_action,
     pluginId: row.payload_plugin_id,
     pluginOfficial: row.payload_plugin_official,
-    sections: row.payload_sections,
+    parked: row.payload_parked,
+    computerUseVersion: row.payload_computer_use_version,
+    computerUseOutcome: row.payload_computer_use_outcome,
+    computerUseReason: row.payload_computer_use_reason,
+    sectionsType: row.payload_sections_type,
+    memoryTokens: row.payload_memory_tokens,
+    humanTokens: row.payload_human_tokens,
+    profileTokens: row.payload_profile_tokens,
+    projectTokens: row.payload_project_tokens,
     telemetry: {
       agentRole: row.payload_agent_role,
       recallEntries: row.payload_recall_entries,
@@ -431,22 +451,21 @@ function readUsage(aggregate: RunEventAggregate, event: AnyRecord): void {
 }
 
 function readContext(aggregate: RunEventAggregate, payload: AnyRecord): void {
-  const sections = arrayOf(payload.sections);
   const values: AnyRecord = {};
   const telemetry = recordOf(payload.telemetry);
   if (telemetry) {
     for (const key of ['agentRole', 'recallEntries', 'recallHistory', 'recallTruncated']) {
       const value = telemetry[key];
       if (key === 'agentRole' && typeof value === 'string' && ['xyra', 'aria', 'recita', 'coding', 'muse', 'historian', 'custom'].includes(value)) values[key] = value;
-      else if (key === 'recallTruncated' && (value === true || value === false)) values[key] = value;
+      else if (key === 'recallTruncated' && (value === true || value === false || value === 1 || value === 0)) values[key] = value === true || value === 1;
       else if (key !== 'agentRole' && key !== 'recallTruncated' && value !== undefined) values[key] = nonNegative(value);
     }
   }
-  for (const section of sections) {
-    const row = recordOf(section);
-    const key = row?.k;
-    if (!row || typeof key !== 'string' || !['memory', 'human', 'profile', 'project'].includes(key)) continue;
-    values[`${key}Tokens`] = (values[`${key}Tokens`] as number | undefined ?? 0) + nonNegative(row.tokens);
+  if (payload.sectionsType === 'array') {
+    for (const key of ['memory', 'human', 'profile', 'project']) {
+      const raw = payload[`${key}Tokens`];
+      if (typeof raw === 'number' && Number.isFinite(raw)) values[`${key}Tokens`] = nonNegative(raw);
+    }
   }
   aggregate.context = Object.keys(values).length ? values : undefined;
 }
@@ -454,6 +473,9 @@ function readContext(aggregate: RunEventAggregate, payload: AnyRecord): void {
 function readEventRows(rows: AnyRecord[]): RunEventAggregate {
   const aggregate = emptyAggregate();
   const asks = new Map<string, { tool?: string; toolSource: string; reasonKind: string; mode: string; at: number }>();
+  const cuResults: Array<{ seq: number; id: string; parked: boolean; outcome?: string; reason?: string }> = [];
+  const cuStarts: Array<{ seq: number; id: string }> = [];
+  let contextSeen = false;
   for (const row of rows) {
     const payload = projectedEventPayload(row);
     const type = row.type;
@@ -461,14 +483,27 @@ function readEventRows(rows: AnyRecord[]): RunEventAggregate {
       const id = typeof payload.id === 'string' ? payload.id : undefined;
       if (id && payload.source != null) aggregate.sourceByCall.set(id, payload.source);
       if (id && (payload.pluginId != null || payload.pluginOfficial != null)) aggregate.pluginByCall.set(id, { id: payload.pluginId, official: payload.pluginOfficial });
+      if (type === 'tool_call' && id && payload.source === 'plugin' && payload.pluginId === 'computer-use' && payload.name === 'act_ui') {
+        cuStarts.push({ seq: Number(row.seq), id });
+      }
     }
     if (type === 'usage') readUsage(aggregate, payload);
     else if (type === 'tool_result') {
       const source = payload.source ?? (typeof payload.id === 'string' ? aggregate.sourceByCall.get(payload.id) : undefined);
+      const summaryName = safeId(payload.name, 80) ?? '?';
       const name = safeTool(payload.name, source) ?? '?';
       const failed = payload.isError === true || payload.isError === 1;
       const elapsed = positive(payload.elapsedMs);
-      addTool(aggregate.tools, name, failed, elapsed);
+      addTool(aggregate.tools, summaryName, failed, elapsed);
+      if (payload.source === 'plugin' && payload.pluginId === 'computer-use' && payload.name === 'act_ui'
+          && typeof payload.id === 'string' && payload.id.length >= 1 && payload.id.length <= 256
+          && (payload.parked === true || payload.parked === 1 || payload.parked === false || payload.parked === 0)) {
+        const outcome = (payload.computerUseVersion === 1 && ['not_sent', 'sent_unverified', 'confirmed', 'partial', 'unknown'].includes(String(payload.computerUseOutcome)))
+          ? String(payload.computerUseOutcome) : undefined;
+        const reason = (payload.computerUseVersion === 1 && ['focus_changed', 'stale_state', 'policy', 'helper_unavailable', 'unsafe_text', 'cancelled'].includes(String(payload.computerUseReason)))
+          ? String(payload.computerUseReason) : undefined;
+        cuResults.push({ seq: Number(row.seq), id: payload.id, parked: payload.parked === true || payload.parked === 1, outcome, reason });
+      }
       const toolSource = safeToolSource(source ?? (name === 'mcp' ? 'mcp' : undefined));
       const callId = typeof payload.id === 'string' ? payload.id : undefined;
       const plugin = callId ? aggregate.pluginByCall.get(callId) : undefined;
@@ -480,9 +515,11 @@ function readEventRows(rows: AnyRecord[]): RunEventAggregate {
       group.totalMs += elapsed;
       group.maxMs = Math.max(group.maxMs, elapsed);
       aggregate.telemetryTools.set(key, group);
-    } else if (type === 'error') aggregate.errorCount++;
-    else if (type === 'status' && payload.phase === 'llm_retry') aggregate.retries++;
-    else if (type === 'status' && payload.phase === 'context_info') readContext(aggregate, payload);
+    } else if (type === 'status' && payload.phase === 'llm_retry') aggregate.retries++;
+    else if (type === 'status' && payload.phase === 'context_info' && !contextSeen) {
+      contextSeen = true;
+      readContext(aggregate, payload);
+    }
     else if (type === 'approval_request') {
       if (typeof payload.name !== 'string' || !payload.name) continue;
       const toolCallId = typeof payload.toolCallId === 'string' ? payload.toolCallId : undefined;
@@ -526,6 +563,56 @@ function readEventRows(rows: AnyRecord[]): RunEventAggregate {
     if (Number.isFinite(sec) && sec > 0) group.decideSecTotal += sec;
     if (answer.via && answer.via !== 'local') group.remoteAnswers++;
   }
+  if (cuResults.some((result) => !result.parked && result.outcome !== undefined)) {
+    const lastResultSeq = cuResults[cuResults.length - 1]?.seq ?? 0;
+    const starts = cuStarts.filter((start) => start.seq < lastResultSeq);
+    const latestStart = new Map<string, number>();
+    const parked = new Set<string>();
+    const finalResults = new Map<string | number, typeof cuResults[number]>();
+    const legacyRound = new Map<string, number>();
+    let cursor = 0;
+    let ambiguous = false;
+    for (const result of cuResults) {
+      while (cursor < starts.length && starts[cursor].seq < result.seq) {
+        const start = starts[cursor++];
+        if (parked.has(start.id)) ambiguous = true;
+        latestStart.set(start.id, start.seq);
+      }
+      if (ambiguous) break;
+      const start = latestStart.get(result.id);
+      const legacyKey = (round: number) => `${result.id}\u0000${round}`;
+      if (result.parked) {
+        if (start === undefined) {
+          const round = legacyRound.get(result.id) ?? 0;
+          if (finalResults.has(legacyKey(round))) legacyRound.set(result.id, round + 1);
+        }
+        parked.add(result.id);
+        continue;
+      }
+      parked.delete(result.id);
+      finalResults.set(start ?? legacyKey(legacyRound.get(result.id) ?? 0), result);
+    }
+    if (ambiguous) {
+      aggregate.partial = true;
+    } else {
+      const outcomes: Record<string, number> = {};
+      const reasons: Record<string, number> = {};
+      let reported = 0;
+      let unreported = 0;
+      for (const result of finalResults.values()) {
+        if (!result.outcome) { unreported++; continue; }
+        reported++;
+        outcomes[result.outcome] = (outcomes[result.outcome] ?? 0) + 1;
+        if (result.reason) reasons[result.reason] = (reasons[result.reason] ?? 0) + 1;
+      }
+      if (reported) aggregate.computerUse = {
+        version: 1,
+        outcomes,
+        ...(Object.keys(reasons).length ? { reasons } : {}),
+        ...(unreported ? { unreported } : {}),
+      };
+    }
+  }
   return aggregate;
 }
 
@@ -565,10 +652,10 @@ function makeRunSummary(row: AnyRecord, aggregate: RunEventAggregate, diagnostic
   const run: RunSummary = {
     id: safeId(row.id) ?? 'unknown',
     status: statusOf(row.status),
-    createdAt: safeTime(row.created_at), updatedAt: safeTime(row.updated_at), steps: nonNegative(row.current_step), tokens: nonNegative(row.tokens_total),
+    createdAt: rawSqlTime(row.created_at), updatedAt: rawSqlTime(row.updated_at), steps: nonNegative(row.current_step), tokens: nonNegative(row.tokens_total),
     retries: aggregate.retries, llmCalls: aggregate.llmCalls, prompt: aggregate.prompt, completion: aggregate.completion, cached: aggregate.cached,
     reasoning: aggregate.reasoning, llmMs: aggregate.llmMs, ttftMaxMs: aggregate.ttftMaxMs, requestMaxBytes: aggregate.requestMaxBytes,
-    errorCount: aggregate.errorCount, tools: [...aggregate.tools.values()], outcome: outcomeOf(row.status),
+    tools: [...aggregate.tools.values()],
   };
   const session = safeId(row.session_id);
   const kind = sessionKind(row.kind);
@@ -578,32 +665,25 @@ function makeRunSummary(row: AnyRecord, aggregate: RunEventAggregate, diagnostic
   if (kind !== 'other') run.kind = kind;
   if (app) run.app = app;
   if (model) run.model = model;
-  const created = safeTime(row.created_at);
-  const updated = safeTime(row.updated_at);
-  if (created && updated) {
-    const duration = Date.parse(updated) - Date.parse(created);
-    if (Number.isFinite(duration) && duration >= 0) run.durationMs = duration;
-  }
-  const errorClass = errorClassOf(row.error, row.status);
-  if (errorClass) run.errorClass = errorClass;
   if (row.kind === 'muse' && row.muse_background === 'muse') {
     const raw = typeof row.muse_trigger === 'string' ? row.muse_trigger.split(':')[0] : 'unknown';
     const trigger = ['manual', 'heartbeat', 'rule', 'schedule'].includes(raw) ? raw : 'unknown';
     run.muse = { trigger, run: aggregate.runUsage, keepalive: aggregate.keepaliveUsage };
   }
+  if (aggregate.computerUse) run.computerUse = aggregate.computerUse;
+  if (aggregate.partial) run.partial = true;
   return run;
 }
 
-async function readSessions(since: string, until: string, runQuery: DiagnosticsQuery): Promise<SessionsSummary> {
+async function readSessions(since: string, until: string, timestampSince: string, runQuery: DiagnosticsQuery): Promise<SessionsSummary> {
   const rows = await runQuery<AnyRecord[]>(
     `SELECT s.id AS session_id, s.kind, s.parent_session_id, s.app_id, s.model_id, s.archived, s.created_at, s.updated_at,
-            m.role, m.timestamp, m.model_id AS message_model_id, m.is_error, m.tool_calls,
-            length(CAST(m.tool_results AS TEXT)) AS tool_result_chars, m.attachments, m.updated_at AS message_updated_at
+            m.tool_calls, length(CAST(m.tool_results AS TEXT)) AS tool_result_chars, m.attachments
        FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id
       WHERE s.kind IN (${SESSION_KINDS.map(() => '?').join(', ')})
         AND m.updated_at >= ? AND m.updated_at < ? AND m.timestamp >= ?
       ORDER BY m.updated_at DESC, s.id, m.timestamp DESC`,
-    [...SESSION_KINDS, since, until, Date.parse(`${since.replace(' ', 'T')}Z`)],
+    [...SESSION_KINDS, since, until, Date.parse(`${timestampSince.replace(' ', 'T')}Z`)],
   );
   const sessions = new Map<string, SessionsSummary['sessions'][number]>();
   for (const row of rowsOf<AnyRecord>(rows)) {
@@ -616,17 +696,17 @@ async function readSessions(since: string, until: string, runQuery: DiagnosticsQ
     let session = sessions.get(id);
     if (!session) {
       session = {
-        id, kind: sessionKind(row.kind), archived: row.archived === true || row.archived === 1,
-        createdAt: safeTime(row.created_at), updatedAt: safeTime(row.updated_at), changedAt: safeTime(row.message_updated_at),
-        messageCount: 0, errorCount: 0, toolCallCount: 0, toolArgChars: 0, toolResultChars: 0, attachmentCount: 0,
+        id, kind: sessionKind(row.kind),
+        ...(row.archived === true || row.archived === 1 ? { archived: true as const } : {}),
+        createdAt: rawSqlTime(row.created_at), updatedAt: rawSqlTime(row.updated_at),
+        messageCount: 0, toolCallCount: 0, toolArgChars: 0, toolResultChars: 0, attachmentCount: 0,
       };
       const parent = safeId(row.parent_session_id); if (parent) session.parent = parent;
       const app = safeId(row.app_id, 50); if (app) session.app = app;
       const model = safeModel(row.model_id); if (model) session.model = model;
       sessions.set(id, session);
-    } else if (compareTime(row.message_updated_at, session.changedAt) > 0) session.changedAt = safeTime(row.message_updated_at);
+    }
     session.messageCount++;
-    if (row.is_error === true || row.is_error === 1) session.errorCount++;
     session.toolCallCount += rowToolCalls;
     session.toolArgChars += rowToolArgChars;
     session.toolResultChars += rowToolResultChars;
@@ -636,14 +716,15 @@ async function readSessions(since: string, until: string, runQuery: DiagnosticsQ
 }
 
 async function readRuns(request: DiagnosticsSummaryRequest, since: string, until: string, runQuery: DiagnosticsQuery): Promise<RunsSummary> {
-  const now = request.now ?? new Date();
-  const cursorAt = parseDateParam(request.runCursorAt, sqlTime(now));
-  const cursorId = request.runCursorId === undefined || request.runCursorId === '~' ? '~' : safeId(request.runCursorId) ?? (() => { throw new Error('invalid cursor'); })();
+  const cursorAt = parseDateParam(request.runCursorAt, since);
+  const cursorId = request.runCursorId === undefined
+    ? (request.runCursorAt === undefined ? '' : '~')
+    : request.runCursorId === '~' ? '~' : safeId(request.runCursorId) ?? (() => { throw new Error('invalid cursor'); })();
   const before = parseDateParam(request.runBefore, until);
   const earliest = compareTime(cursorAt, since) < 0 ? cursorAt : since;
   const owner = ownerHash(request.accountId);
   const runRows = await runQuery<AnyRecord[]>(
-    `SELECT r.id, r.session_id, r.app_id, r.status, r.current_step, r.model_id, r.error, r.tokens_total, r.created_at, r.updated_at,
+    `SELECT r.id, r.session_id, r.app_id, r.status, r.current_step, r.model_id, substr(r.error, 1, 2000) AS error, r.tokens_total, r.created_at, r.updated_at,
             s.kind,
             CASE WHEN s.kind = 'muse' AND json_valid(r.input) THEN json_extract(r.input, '$.background') END AS muse_background,
             CASE WHEN s.kind = 'muse' AND json_valid(r.input) THEN substr(COALESCE(json_extract(r.input, '$.museTrigger'), ''), 1, 11) END AS muse_trigger
@@ -658,43 +739,53 @@ async function readRuns(request: DiagnosticsSummaryRequest, since: string, until
   const eventRows = await runQuery<AnyRecord[]>(
     ids.length
       ? `SELECT run_id, seq, type, created_at,
-                json_extract(payload, '$.id') AS payload_id,
-                json_extract(payload, '$.name') AS payload_name,
-                json_extract(payload, '$.source') AS payload_source,
-                json_extract(payload, '$.isError') AS payload_is_error,
-                json_extract(payload, '$.elapsedMs') AS payload_elapsed_ms,
-                json_extract(payload, '$.prompt') AS payload_prompt,
-                json_extract(payload, '$.completion') AS payload_completion,
-                json_extract(payload, '$.cached') AS payload_cached,
-                json_extract(payload, '$.cacheWritten') AS payload_cache_written,
-                json_extract(payload, '$.cacheReported') AS payload_cache_reported,
-                json_extract(payload, '$.promptEstimated') AS payload_prompt_estimated,
-                json_extract(payload, '$.reasoningTokens') AS payload_reasoning,
-                json_extract(payload, '$.llmMs') AS payload_llm_ms,
-                json_extract(payload, '$.ttftMs') AS payload_ttft_ms,
-                json_extract(payload, '$.requestBytes') AS payload_request_bytes,
-                json_extract(payload, '$.phase') AS payload_phase,
-                json_extract(payload, '$.approvalId') AS payload_approval_id,
-                json_extract(payload, '$.toolCallId') AS payload_tool_call_id,
-                json_extract(payload, '$.action') AS payload_action,
-                json_extract(payload, '$.pluginId') AS payload_plugin_id,
-                json_extract(payload, '$.pluginOfficial') AS payload_plugin_official,
-                json_extract(payload, '$.sections') AS payload_sections,
-                json_extract(payload, '$.telemetry.agentRole') AS payload_agent_role,
-                json_extract(payload, '$.telemetry.recallEntries') AS payload_recall_entries,
-                json_extract(payload, '$.telemetry.recallHistory') AS payload_recall_history,
-                json_extract(payload, '$.telemetry.recallTruncated') AS payload_recall_truncated,
-                json_extract(payload, '$.reason.kind') AS payload_reason_kind,
-                json_extract(payload, '$.reason.mode') AS payload_reason_mode,
-                json_extract(payload, '$.by.via') AS payload_by_via
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.id') END AS payload_id,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.name') END AS payload_name,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.source') END AS payload_source,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.isError') END AS payload_is_error,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.elapsedMs') END AS payload_elapsed_ms,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.prompt') END AS payload_prompt,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.completion') END AS payload_completion,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.cached') END AS payload_cached,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.cacheWritten') END AS payload_cache_written,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.cacheReported') END AS payload_cache_reported,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.promptEstimated') END AS payload_prompt_estimated,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.reasoningTokens') END AS payload_reasoning,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.llmMs') END AS payload_llm_ms,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.ttftMs') END AS payload_ttft_ms,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.requestBytes') END AS payload_request_bytes,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.phase') END AS payload_phase,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.approvalId') END AS payload_approval_id,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.toolCallId') END AS payload_tool_call_id,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.action') END AS payload_action,
+                json_valid(payload) AS payload_valid,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.pluginId') END AS payload_plugin_id,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.pluginOfficial') END AS payload_plugin_official,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.parked') END AS payload_parked,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.metadata.computerUse.version') END AS payload_computer_use_version,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.metadata.computerUse.outcome') END AS payload_computer_use_outcome,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.metadata.computerUse.reason') END AS payload_computer_use_reason,
+                CASE WHEN json_valid(payload) THEN json_type(payload, '$.sections') END AS payload_sections_type,
+                CASE WHEN json_valid(payload) THEN (SELECT total(json_extract(s.value, '$.tokens')) FROM json_each(payload, '$.sections') s WHERE json_extract(s.value, '$.k') = 'memory') END AS payload_memory_tokens,
+                CASE WHEN json_valid(payload) THEN (SELECT total(json_extract(s.value, '$.tokens')) FROM json_each(payload, '$.sections') s WHERE json_extract(s.value, '$.k') = 'human') END AS payload_human_tokens,
+                CASE WHEN json_valid(payload) THEN (SELECT total(json_extract(s.value, '$.tokens')) FROM json_each(payload, '$.sections') s WHERE json_extract(s.value, '$.k') = 'profile') END AS payload_profile_tokens,
+                CASE WHEN json_valid(payload) THEN (SELECT total(json_extract(s.value, '$.tokens')) FROM json_each(payload, '$.sections') s WHERE json_extract(s.value, '$.k') = 'project') END AS payload_project_tokens,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.telemetry.agentRole') END AS payload_agent_role,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.telemetry.recallEntries') END AS payload_recall_entries,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.telemetry.recallHistory') END AS payload_recall_history,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.telemetry.recallTruncated') END AS payload_recall_truncated,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.reason.kind') END AS payload_reason_kind,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.reason.mode') END AS payload_reason_mode,
+                CASE WHEN json_valid(payload) THEN json_extract(payload, '$.by.via') END AS payload_by_via
            FROM agent_run_events WHERE run_id IN (${ids.map(() => '?').join(', ')})
             AND type IN ('usage', 'tool_call', 'tool_result', 'error', 'status', 'approval_request', 'approval_result')
-            AND json_valid(payload) ORDER BY run_id, seq`
+            ORDER BY run_id, seq`
       : `SELECT run_id, seq, type, created_at FROM agent_run_events WHERE 1 = 0`,
     ids.length ? ids : [],
   );
   const eventsByRun = new Map<string, AnyRecord[]>();
   for (const event of rowsOf<AnyRecord>(eventRows)) {
+    if (event.payload_valid !== 1 && event.payload_valid !== true) throw new Error('invalid event JSON');
     const id = safeId(event.run_id);
     if (!id) continue;
     const list = eventsByRun.get(id) ?? [];
@@ -734,7 +825,7 @@ async function readMemory(since: string, until: string, runQuery: DiagnosticsQue
   );
   return {
     activity: rowsOf<AnyRecord>(rows).map((row) => ({
-      at: safeTime(row.created_at),
+      at: rawSqlTime(row.created_at),
       ...(safeId(row.agent, 64) ? { agent: safeId(row.agent, 64)! } : {}),
       ...(safeId(row.action, 64) ? { action: safeId(row.action, 64)! } : {}),
       ...(safeId(row.session_ref) ? { session: safeId(row.session_ref)! } : {}),
@@ -798,19 +889,20 @@ export async function readDiagnosticsSummary(
 ): Promise<DiagnosticsSummary> {
   const now = request.now ?? new Date();
   const until = parseDateParam(request.until, sqlTime(now));
-  const defaultSince = sqlTime(now.getTime() - 7 * DAY_MS);
+  const horizonStart = Date.parse(`${dayOf(now)}T00:00:00Z`) - 6 * DAY_MS;
+  const defaultSince = sqlTime(horizonStart);
   const sessionsSince = parseDateParam(request.sessionsSince, defaultSince);
   const runsSince = parseDateParam(request.runsSince, defaultSince);
   const sections = selectedSections(request.sections);
   const out: DiagnosticsSummary = { version: DIAGNOSTICS_SUMMARY_VERSION };
   if (sections.includes('sessions')) {
-    try { out.sessions = await readSessions(sessionsSince, until, runQuery); } catch { out.sessions = fixedError(); }
+    try { out.sessions = await readSessions(sessionsSince, until, defaultSince, runQuery); } catch { out.sessions = fixedError(); }
   }
   if (sections.includes('runs')) {
     try { out.runs = await readRuns({ ...request, now }, runsSince, until, runQuery); } catch { out.runs = fixedError(); }
   }
   if (sections.includes('memory')) {
-    try { out.memory = await readMemory(runsSince, until, runQuery); } catch { out.memory = fixedError(); }
+    try { out.memory = await readMemory(defaultSince, until, runQuery); } catch { out.memory = fixedError(); }
   }
   if (sections.includes('ledger')) {
     try { out.ledger = await readLedger({ ...request, now }, runQuery); } catch { out.ledger = fixedError(); }
