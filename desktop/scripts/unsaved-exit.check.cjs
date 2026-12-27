@@ -3,7 +3,8 @@
  * note 在主窗测退出和重载。主窗关闭会询问是否常驻，close 用独立窗测真正关窗。
  * 编辑后 exit 和 quit 都要求目标窗口一问一答。exit 用 app.exit 模拟托管引擎退出，跳过卸载事件。
  * quit 不启动内置引擎，要求目标窗口触发 beforeunload，应用触发 will-quit。
- * close 只关独立窗，reload 由主进程重载目标窗口。未编辑对照在 exit 后逐字节比对，笔记用原文件，其余用启动稳定后的文件。
+ * close 只关独立窗，reload 由主进程直接重载目标窗口。未编辑对照在 exit 后逐字节比对，笔记用初始夹具，其余用启动稳定后的文件。
+ * 笔记退出时一起核对文件和问询记录，区分丢字和问询次数不符。
  * 干净的白板和表格问询 0 次。可写笔记和上下滚动的画布在打开时就登记，未编辑也要一问一答。
  * 不覆盖崩溃、强杀、远端并发写或真实引擎停机。
  *
@@ -275,8 +276,6 @@ function checkFiles(file, pages, kind, baseline) {
     for (const [name, bytes] of baseline) {
       assert(fs.readFileSync(name).equals(bytes), `打开未编辑,退出后 ${path.basename(name)} 字节变了`)
     }
-  } else if (kind === 'note') {
-    assert.equal(fs.readFileSync(file, 'utf8'), note + lastEdit + '\n', '笔记正文与最后一次输入不符')
   } else if (kind === 'db') {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'))
     assert.equal(data.rows.find(row => row.id === 'r1')?.cells.memo, 'LASTEDIT', '最后一次单元格编辑未保存')
@@ -321,7 +320,7 @@ async function trial({ kind, mode, delay, untouched }) {
         }, { once: true })
       })
     }
-    const baseline = untouched ? new Map([file, ...pages].map(name => [name, kind === 'note' ? Buffer.from(note) : fs.readFileSync(name)])) : null
+    const baseline = untouched && kind !== 'note' ? new Map([file, ...pages].map(name => [name, fs.readFileSync(name)])) : null
     if (delay) await sleep(delay)
     if (mode === 'exit' || mode === 'quit') {
       await app.evaluate(({ app: a }) => { setTimeout(() => a.quit(), 0) })
@@ -337,8 +336,20 @@ async function trial({ kind, mode, delay, untouched }) {
       ])
       await sleep(3500) // 主进程仍在运行,等它处理关窗时已经发出的写入。
     }
-    if (mode === 'exit' || mode === 'quit') {
-      const { asks, replies, beforeUnload, willQuit } = JSON.parse(fs.readFileSync(log, 'utf8'))
+    const events = mode === 'exit' || mode === 'quit' ? JSON.parse(fs.readFileSync(log, 'utf8')) : null
+    if (kind === 'note') {
+      const expected = Buffer.from(untouched ? note : note + lastEdit + '\n')
+      const actual = fs.readFileSync(file)
+      const differences = []
+      if (!actual.equals(expected)) differences.push('笔记字节不符')
+      if (events && (events.asks.length !== 1 || events.replies.length !== 1)) differences.push('应有一次问询和一次回执')
+      if (differences.length) {
+        const detail = { expected: expected.toString(), actual: actual.toString(), asks: events?.asks, replies: events?.replies }
+        assert.fail(`${differences.join('，')} ${JSON.stringify(detail)}`)
+      }
+    } else checkFiles(file, pages, kind, baseline)
+    if (events) {
+      const { asks, replies, beforeUnload, willQuit } = events
       const count = untouched && kind !== 'strip' && kind !== 'note' ? 0 : 1
       assert.equal(asks.length, count, `问询 ${asks.length} 次,回执 ${replies.length} 次`)
       assert.equal(replies.length, count, `问询 ${asks.length} 次,回执 ${replies.length} 次`)
@@ -352,7 +363,6 @@ async function trial({ kind, mode, delay, untouched }) {
         assert.ok(beforeUnload.includes(target.sender), '目标窗口未触发 beforeunload')
       }
     }
-    checkFiles(file, pages, kind, baseline)
   } finally {
     try {
       if (child && child.exitCode === null && child.signalCode === null) {

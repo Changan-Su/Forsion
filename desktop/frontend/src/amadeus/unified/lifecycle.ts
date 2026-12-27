@@ -66,8 +66,10 @@ export interface UnifiedPipeHandle {
   patchFm?: (patch: Record<string, unknown>, follow?: boolean) => Promise<void> | null
   /** 手里有没有还没落盘的用户改动。同篇多开打 fm 补丁时由它负责写盘:它的全文(新 fm + 自己的字)是超集。 */
   dirty?: () => boolean
-  /** 正在写时即使撤回到旧基线，也要等写完后按新基线再判。 */
-  quitState?: () => 'inactive' | 'idle' | 'edited' | 'writing'
+  /** 上报只看可写性。退出检查才提交字段草稿、核对正文并标记待写。 */
+  needsQuitSave?: (checkEdits: boolean) => boolean
+  /** 移动中不能写旧路径。等放手时的交接写入，下一轮再查仍然活跃的实例。 */
+  waitForMove?: () => Promise<void> | undefined
   /** 登记者身份(实例私有的任意对象):announceUnifiedWrite 靠它把发起者自己排除在外。 */
   owner?: object
   /** 所属 leaf(PageScopeCtx 的值;不在任何面板里 = null)。openNote 据此把「已开着这篇」落到最近用过的那个标签。 */
@@ -97,11 +99,8 @@ const handles = new Set<UnifiedPipeHandle>()
 
 // 主进程只问已经上报的窗口。可写实例在挂载时就占位，不能等正文监听器收到第一击。
 function needsQuitSave(h: UnifiedPipeHandle, checkEdits: boolean): boolean {
-  if (!h.dirty) return false
   try {
-    const state = h.quitState?.()
-    if (state === 'inactive') return false
-    return !checkEdits || state === 'writing' || (state !== 'idle' && h.dirty())
+    return h.needsQuitSave?.(checkEdits) ?? (!!h.dirty && (!checkEdits || h.dirty()))
   } catch {
     return false // 取不到正文就跳过该实例，其他笔记照常保存。
   }
@@ -111,7 +110,7 @@ export const unifiedQuitSaveChanged = registerQuitSave({
   unsaved: retry => [...handles].some(h => needsQuitSave(h, !!retry)),
   save: async () => {
     await Promise.allSettled([...handles].map(async h => {
-      if (needsQuitSave(h, true)) await h.flush()
+      if (needsQuitSave(h, true)) await (h.waitForMove?.() ?? h.flush())
     }))
   },
 })

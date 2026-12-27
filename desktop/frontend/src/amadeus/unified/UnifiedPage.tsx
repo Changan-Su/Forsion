@@ -321,6 +321,8 @@ interface Pipe {
   /** 该文件在磁盘上的行尾(D-19,见 ./eol):内存一律 LF,只在 readTextFile / writeTextFile 边界换。 */
   eol: Eol
   pending: boolean
+  /** 正文事务早于监听器。打开时的内存转换和整篇回灌都不算本地输入。 */
+  sawDocEdit?: boolean
   timer: ReturnType<typeof setTimeout> | null
   /** 进行中的回灌**层数**(不是布尔):押后回灌期间冻结防抖保存。两次回灌重叠时(外部改动 + 同窗实例写盘通知),
    *  布尔量会被先结束的那次清掉,后一次还在等静默时保存就解冻了 —— 正是「押后回灌必须冻结 save」要挡的那条。 */
@@ -1907,8 +1909,6 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // 分栏列节点 schema + per-page fold(闭包现读 pipe.fm,多页并发不串,Codex 终审 P1)+ 嵌入层。
   // ⚠️ 稳定引用:MilkdownInner 只建一次编辑器。
   const typingDraft = useRef<TypingDraftPacer | null>(null) // 连打期间的草稿节拍(见 typingDraft.ts),装在下面 G2-08 那条 effect 里
-  // 打开时的内存转换也可能与磁盘不同。正文事务早于监听器，退出时只对动过的正文核对差异。
-  const sawDocEdit = useRef(false)
   const recoveryOpen = useRef(false) // 「恢复草稿」条还在等用户决定:那份草稿和本实例同一格,连打节拍不许盖掉它
   // 版块工具条(sections.ts):插件 + 小 store,工具条组件只订阅它。每个实例一份,稳定引用。
   const sectionTb = useMemo(() => createSectionToolbar(), [])
@@ -1955,7 +1955,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       }),
       touchScrollMarginPlugin(), // 触屏:光标行不滚到悬浮胶囊底下(G2-11)
       turnPageUndoPlugin, // 转成页面后 ⌘Z / ⌘⇧Z:子页面跟着进回收站 / 建回来(turnIntoPage.ts)
-      typingDraftPlugin(() => { sawDocEdit.current = true; typingDraft.current?.edit() }),
+      typingDraftPlugin(() => { pipe.sawDocEdit = true; typingDraft.current?.edit() }),
       ...createPendingInsert(), // 异步 slash 项的锚与「进行中」占位(G3-06)
       // 画布模式的两个编辑器侧插件(2026-08-18):跨卡选区夹断 + 统一撤销时间线的 PM 记账。
       // 都经闭包/共享对象现读状态,文档模式下零行为(夹断有 inCanvas 闸,记账在文档模式照记 ——
@@ -3390,6 +3390,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         pipe.lastSaved = raw
         pipe.foreignBase = false
         pipe.pending = false
+        pipe.sawDocEdit = false // applyBody 的同步事务也会触发正文通知
         // 采纳了盘上版本 = 本地与盘上重新一致(收口 N-4):写失败后撤回、外部改动随后被采纳时,退避重试 / 恢复信号
         // 都因 !pending 直接返回,不在这里收,「未保存」条就一直挂着,失败时存的旧草稿留到下次提示恢复。
         settleUnsaved()
@@ -3644,6 +3645,13 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // 生命周期登记(Codex P0):换库前 flushAllScopes 要等我们落盘;删除/改名/移动要能叫停本实例
   // (防抖写复活刚删/刚移走的文件)。
   useLayoutEffect(() => {
+    let moveDone: Promise<void> | undefined
+    let resumeQuit: ((writes: Promise<void>) => void) | undefined
+    const dirty = (): boolean => {
+      if (pipe.readOnly || pipe.retired || pipe.dead) return false
+      syncFromEditor() // 防抖窗里的最后几击也算
+      return composeFm(pipe.fm, pipe.body) !== pipe.lastSaved && !isPristine()
+    }
     return registerUnifiedPipe({
       path,
       owner: pipe, // 同窗同篇通知时排除自己(announceUnifiedWrite)
@@ -3651,15 +3659,21 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       // ── 同篇多开的路由依据(G1-02):按路径的操作落到最近用过的实例;fm 补丁交给手里有待写的那个写。 ──
       scope,
       lastActive: () => lastActive.current,
-      quitState: () => {
-        if (pipe.readOnly || pipe.retired || pipe.dead) return 'inactive'
-        if (pipe.writing) return 'writing'
-        return pipe.pending || sawDocEdit.current ? 'edited' : 'idle'
-      },
-      dirty: () => {
+      dirty,
+      needsQuitSave: (checkEdits) => {
         if (pipe.readOnly || pipe.retired || pipe.dead) return false
-        syncFromEditor() // 防抖窗里的最后几击也算
-        return composeFm(pipe.fm, pipe.body) !== pipe.lastSaved && !isPristine()
+        if (!checkEdits) return true
+        flushPropDrafts()
+        if (pipe.writing) return true // 在途写入会改变基线，撤销回旧基线也要等
+        if (!pipe.pending && !pipe.sawDocEdit && pipe.stashed == null) return false
+        // 回灌的读取可能已发出。退出写入排队前就要让它看见本地改动。
+        pipe.pending = dirty()
+        if (!pipe.pending && (pipe.failed || pipe.stashed != null)) settleUnsaved()
+        return pipe.pending
+      },
+      waitForMove: () => {
+        if (!pipe.held) return
+        return moveDone ??= new Promise<void>(resolve => { resumeQuit = resolve })
       },
       flush: (strict = false) => {
         if (pipe.readOnly) return Promise.resolve() // 只读实例没有待写内容,换库/切号屏障不必等它
@@ -3676,7 +3690,17 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         pipe.held = (pipe.held ?? 0) + 1
         return pipe.chain // 已经发出的那发写先落定(在主进程动文件之前);链恒不 reject
       },
-      release: (movedTo, wholeFolder) => handOver(movedTo, wholeFolder),
+      release: (movedTo, wholeFolder) => {
+        try {
+          return handOver(movedTo, wholeFolder)
+        } finally {
+          // handOver 同步把新路径交接或原路径补写排进同一条写链。
+          if (!pipe.held && resumeQuit) {
+            resumeQuit(pipe.chain)
+            resumeQuit = moveDone = undefined
+          }
+        }
+      },
       // G1-05:外科写 fm 的实例写口 —— 与 chrome 改图标同一条路(setFm:patchFm → 立即写盘,CAS 带基线)。
       patchFm: (patch, follow = false) => {
         if (pipe.readOnly || pipe.retired || pipe.dead) return null
