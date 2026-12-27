@@ -478,14 +478,14 @@ const viewMeta = (type: string): { icon: ReactNode; labelKey: string } => VIEW_M
 const LAYOUTS = (Object.keys(VIEW_META) as DbViewType[]).filter((type) => type !== 'form')
 const canChangeLayout = (view: DbView): boolean => (LAYOUTS as string[]).includes(view.type)
 /** 换布局后的视图名:名字还是旧布局的缺省名(任一语言,可带序号)才跟着换,用户起的名字不动。 */
-const layoutName = (views: DbView[], view: DbView, type: DbViewType): string => {
+const layoutName = (views: DbView[], view: DbView, type: DbViewType, t: (key: string) => string): string => {
   const key = viewMeta(view.type).labelKey
   const auto = (['zh', 'en'] as const).some((locale) => {
     const label = translateFor(locale, key)
     return view.name === label || (view.name.startsWith(label + ' ') && /^\d{1,2}$/.test(view.name.slice(label.length + 1)))
   })
   if (!auto) return view.name
-  const base = translate(VIEW_META[type].labelKey)
+  const base = t(VIEW_META[type].labelKey)
   let name = base
   for (let i = 2; (resolveViewSelector(views, name)?.id ?? view.id) !== view.id; i++) name = `${base} ${i}`
   return name
@@ -916,7 +916,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const changeLayout = (target: DbView, type: DbViewType): void => {
     if (readOnly || target.type === type || !canChangeLayout(target)) return
     const was = target.name
-    const name = layoutName(views, target, type)
+    const name = layoutName(views, target, type, t)
     patchView(target.id, { type, name }, (latest) => {
       const now = latest.find((v) => v.id === target.id)
       if (!now || now.name === was) return { type, name }
