@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { DbFile } from '@amadeus-shared/db/schema'
 vi.mock('./pageStore', () => ({ onNotePathGone: () => () => {}, usePageStore: { getState: () => ({ vaultRoot: '/vault' }), subscribe: () => () => {} } }))
 vi.mock('./automationKick', () => ({ kickAutomation: () => {} }))
@@ -29,6 +29,8 @@ async function setup() {
 }
 let t: Awaited<ReturnType<typeof setup>>
 beforeEach(async () => { t = await setup() })
+// 存盘是延后的:不等它写完,机器忙的时候会写进下一条测试的盘里
+afterEach(() => t.flush())
 
 it('撤销、重做一步步来;又改了新的就没有重做', () => {
   t.mutateWithUndo('a.db', set('1', 'x1')); t.mutateWithUndo('a.db', drop('2'), { label: '删行' })
