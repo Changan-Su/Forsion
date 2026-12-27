@@ -138,6 +138,69 @@ describe('会话规则(ensurePluginChat)', () => {
     expect(slots()['p\n/v/A']).toBe('s3')
   })
 
+  // 负对照(2026-12-27,都实跑红过):模式不在时改成照常往下建 → 「模式不在」红;接回时不核 session.mode → 「接回的不是这个模式」红;
+  // 建完不核 created.mode → 「引擎没按模式建」红;槽键不带模式 → 「和不带模式的那条各记各的」红;renew 失败也重画 → 「没开成」红
+  const MODE = 'plugin:vocab/words'
+  const withMode = (ids: string[]) => useApp.setState({ pluginModes: ids.map((id) => ({ id })), refreshPluginModes: vi.fn(async () => {}) } as never)
+
+  it('定死模式:新建的带模式名、在本机宿主上跑;清单里没有就再要一次', async () => {
+    withMode([])
+    useApp.setState({ refreshPluginModes: vi.fn(async () => { withMode([MODE]) }) } as never)
+    api.createSession.mockResolvedValue(rec('s1', { mode: MODE, agent_config: { mode: MODE, modeFingerprint: 'f' } }))
+    expect(await ensurePluginChat({ owner: 'vocab', modes: ['plugin:other/words', MODE] })).toEqual({ ok: true, sessionId: 's1' })
+    const cfg = api.createSession.mock.calls[0][1].agent_config
+    expect(cfg).toMatchObject({ mode: MODE, execMode: 'host' })
+    for (const k of ['workspaceProject', 'groupChat', 'planMode']) expect(cfg).not.toHaveProperty(k)
+    expect(useApp.getState().configBySession.s1).toMatchObject({ modeFingerprint: 'f' }) // 药丸据此判「模式已更新」
+  })
+
+  it('定死模式:模式不在 / 名单是空的 / 引擎没按模式建 → 报错,绝不给一条普通对话', async () => {
+    withMode(['plugin:other/words'])
+    expect(await ensurePluginChat({ owner: 'vocab', modes: [MODE] })).toEqual({ ok: false, error: 'mode is not available' })
+    expect(await ensurePluginChat({ owner: 'vocab', modes: [] })).toEqual({ ok: false, error: 'mode is not available' })
+    expect(api.createSession).not.toHaveBeenCalled()
+    withMode([MODE])
+    api.createSession.mockResolvedValue(rec('s1', { mode: 'task' }))
+    expect(await ensurePluginChat({ owner: 'vocab', modes: [MODE] })).toEqual({ ok: false, error: 'mode is not available' })
+    expect(slots()).toEqual({})
+    expect(useApp.getState().sessions).toEqual([])
+  })
+
+  it('定死模式:和不带模式的那条各记各的;接回的不是这个模式就另建', async () => {
+    withMode([MODE])
+    localStorage.setItem(SLOTS, JSON.stringify({ 'vocab\n': 'plain', [`vocab\n\n${MODE}`]: 'old' }))
+    api.getSessionDetail.mockResolvedValueOnce(rec('old', { mode: MODE }))
+    expect(await ensurePluginChat({ owner: 'vocab', modes: [MODE] })).toEqual({ ok: true, sessionId: 'old' })
+    api.getSessionDetail.mockResolvedValueOnce(rec('old', { mode: 'task' }))
+    api.createSession.mockResolvedValue(rec('s2', { mode: MODE }))
+    expect(await ensurePluginChat({ owner: 'vocab', modes: [MODE] })).toEqual({ ok: true, sessionId: 's2' })
+    expect(slots()).toEqual({ 'vocab\n': 'plain', [`vocab\n\n${MODE}`]: 's2' })
+  })
+
+  it('另开一条:不接回、换掉记住的那条;每次接上都告诉插件;没开成时原来那条照旧', async () => {
+    withMode([MODE])
+    localStorage.setItem(SLOTS, JSON.stringify({ [`vocab\n\n${MODE}`]: 'old' }))
+    api.getSessionDetail.mockResolvedValue(rec('old', { mode: MODE }))
+    const seen: string[] = [], toast = vi.fn()
+    useApp.setState({ toast } as never)
+    let m!: ReturnType<typeof mountPluginChat>
+    await act(async () => { m = mountPluginChat(el, { owner: 'vocab', modes: [MODE], onSession: (id) => seen.push(id) }); await m.ready })
+    cleanups.push(() => m.dispose())
+    expect(api.seen.at(-1)!.params).toMatchObject({ sessionId: 'old', childSurface: true })
+    api.createSession.mockRejectedValueOnce(new Error('offline'))
+    await act(async () => { expect(await m.renew()).toEqual({ ok: false, error: 'offline' }) })
+    expect(api.seen.at(-1)!.params.sessionId).toBe('old')
+    expect(toast).toHaveBeenCalledTimes(1)
+    expect((await m.latest()).sessionId).toBe('old')
+    api.createSession.mockResolvedValue(rec('s2', { mode: MODE }))
+    // 输入框药丸上的「模式已更新 · 另开」走的是同一条路
+    await act(async () => { (api.seen.at(-1)!.params.modeLock as { renew(): void }).renew(); await flush() })
+    await act(async () => { await vi.waitFor(() => expect(api.seen.at(-1)!.params.sessionId).toBe('s2')) })
+    expect(seen).toEqual(['old', 's2'])
+    expect((await m.latest()).sessionId).toBe('s2')
+    expect(slots()).toEqual({ [`vocab\n\n${MODE}`]: 's2' })
+  })
+
   it('工作目录等后端就绪后才解析;给了文件夹却落不到本机路径 → ok:false,不退成沙箱对话', async () => {
     // 应用刚启动:后端没连上、桌面配置没回来 → 此刻解析只会得到 null
     useApp.setState({ connState: 'err' } as never)
@@ -386,7 +449,7 @@ describe('探针(tanguProbe.mountChat)', () => {
 })
 
 describe('放行规则(ctx.tangu.mountChat)', () => {
-  const inner = { ready: Promise.resolve({ ok: true, sessionId: 's1' }), quote: vi.fn(), prefill: vi.fn(), dispose: vi.fn() }
+  const inner = { ready: Promise.resolve({ ok: true, sessionId: 's1' }), quote: vi.fn(), prefill: vi.fn(), renew: vi.fn(async () => ({ ok: true, sessionId: 's2' })), dispose: vi.fn() }
   const mountChat = vi.fn((_el: HTMLElement, _o: import('../amadeus/plugins/tanguSeam').TanguChatMountOptions) => inner)
   const probe = (over: Record<string, unknown> = {}) => ({
     activeModel: () => null, models: () => [], activeSpace: () => null, subscribe: () => () => {}, hostExecution: () => true, ...over,
@@ -429,6 +492,32 @@ describe('放行规则(ctx.tangu.mountChat)', () => {
     ctx.tangu!.mountChat!(el)
     expect(last()).toEqual({ owner: 'fvs' })
     expect(() => ctx.tangu!.mountChat!({} as never)).toThrow(TypeError)
+  })
+
+  // 负对照(2026-12-27,实跑红过):短名写错 / 没有引擎插件时不带 modes 往下走(= 退成普通对话)→ 「写错的名字」那几条红
+  it('mode → 只拼本包引擎插件名下的全名;写错的名字、没有引擎插件 → 空名单,不当成没给', async () => {
+    const seen: string[] = []
+    const ctx = ctxOf('vocab')
+    const last = () => mountChat.mock.calls.at(-1)![1]
+    expect(ctx.tangu!.chatModeLock).toBe(true)
+    ctx.tangu!.mountChat!(el, { mode: 'words' })
+    expect(last()).toEqual({ owner: 'vocab', modes: [] })
+    usePluginStore.setState({ plugins: usePluginStore.getState().plugins.map((p) => ({ ...p, bundle: { dir: 'vocab', enginePlugins: ['vocab'] } })) as never })
+    const chat = ctx.tangu!.mountChat!(el, { mode: 'words', onSession: (id) => { seen.push(id); throw new Error('plugin bug') } })
+    expect(last()).toMatchObject({ owner: 'vocab', modes: ['plugin:vocab/words'] })
+    for (const bad of ['plugin:other/words', 'Words', '', 3]) {
+      ctx.tangu!.mountChat!(el, { mode: bad as string })
+      expect(last().modes, String(bad)).toEqual([])
+    }
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(() => mountChat.mock.calls[1][1].onSession!('s1')).not.toThrow()
+    report.mockRestore()
+    expect(seen).toEqual(['s1'])
+    expect(await chat.renew()).toEqual({ ok: true, sessionId: 's2' })
+    usePluginStore.getState().disable('vocab')
+    expect(await chat.renew()).toEqual({ ok: false, error: 'plugin disabled' })
+    mountChat.mock.calls[1][1].onSession!('s3')
+    expect(seen).toEqual(['s1'])
   })
 
   it('禁用即收:宿主卸掉挂载,旧句柄的 quote / prefill 不再转发,再挂不碰探针', async () => {

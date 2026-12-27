@@ -120,6 +120,7 @@ registerMessages({
   'input.quick.more': { zh: '更多快捷动作', en: 'More quick actions' },
   'input.mode.unavailable': { zh: '插件模式（不可用）', en: 'Plugin mode (unavailable)' },
   'input.mode.updated': { zh: '模式已更新 · 另开', en: 'Mode updated · New chat' },
+  'input.mode.locked': { zh: '这里只用「{name}」模式', en: 'Only {name} mode is used here' },
   'input.pillPlan': { zh: '计划', en: 'Plan' },
   'input.presetChat': { zh: 'Chat', en: 'Chat' }, // 产品词,中英同形(与侧栏胶囊 sidebar.mode.* 同一套)
   'input.presetWork': { zh: 'Work', en: 'Work' },
@@ -443,6 +444,8 @@ export const Composer2: React.FC<{
   groupTempAgents?: NormalAgentDef[]
   onAddAgent?: () => void
   onNormalWork?: () => void
+  /** 对话挂在插件的视图里、模式由插件定死(mountChat 的 mode):不给换模式的入口;`renew` = 在原地另开一条同模式的。 */
+  modeLock?: { renew(): void }
   onGroupChange?: (patch: Pick<AgentConfig, 'groupChat' | 'groupAgents' | 'groupTempAgents'>) => void
   skills?: SkillInfo[] | null
   /** 敲出 `/` 时调一下:调用方借机重拉技能清单(项目技能是磁盘上的,刚新建的要能出现)。 */
@@ -529,7 +532,7 @@ export const Composer2: React.FC<{
   maxIterations, onMaxIterationsChange,
   verifyCommand, onVerifyCommandChange,
   preset, onPresetChange, planMode, onPlanModeChange, noChildSessions, onNoChildSessionsChange, voiceMode, onVoiceModeChange, liveOwner, liveSessionKey, prepareLiveSession, skills, onSkillsWanted, skillScope,
-  groupChat, groupAgents, groupTempAgents, onGroupChange, onAddAgent, onNormalWork,
+  groupChat, groupAgents, groupTempAgents, onGroupChange, onAddAgent, onNormalWork, modeLock,
   agents, onAgentSwitch, currentAgentSlug, recipientChip, mentionProjects, onNewSession, onBranch, onOpenSettings,
   onExecConfigChange, onSend, onStop,
   quotes = NO_QUOTES, quoteNotes, onRemoveQuote, onClearQuote, onBtw, onQuoteNote,
@@ -540,10 +543,11 @@ export const Composer2: React.FC<{
   const { t, locale } = useI18n()
   const storeActiveSessionId = useApp((s) => s.activeId)
   const pluginModes = useApp((s) => s.pluginModes)
-  const activeSessionMode = useApp((s) => s.sessions.find((x) => x.id === s.activeId)?.mode)
-  // 会话建时记下的模式声明指纹(引擎落库;undefined = 配置还没载到,不判)
-  const activeModeCfg = useApp((s) => (s.activeId ? s.configBySession[s.activeId] : undefined) as Record<string, unknown> | undefined)
   const activeSessionId = sessionId === undefined ? storeActiveSessionId : sessionId
+  // 模式认这个输入框自己的会话,不认主区那条:挂在插件视图里的对话(mountChat)和主区那条可以是两条
+  const activeSessionMode = useApp((s) => s.sessions.find((x) => x.id === activeSessionId)?.mode)
+  // 会话建时记下的模式声明指纹(引擎落库;undefined = 配置还没载到,不判)
+  const activeModeCfg = useApp((s) => (activeSessionId ? s.configBySession[activeSessionId] : undefined) as Record<string, unknown> | undefined)
   // 没发出去的输入按会话存(composerDrafts),切会话 = 换一份,不把上一个会话打了一半的字带过来。
   // 没给 sessionId 的(设置里的预览)用自己的私有一份,不碰真会话的草稿。
   const previewKey = useId()
@@ -1972,14 +1976,16 @@ export const Composer2: React.FC<{
   // 插件升级后声明变了:引擎不再接着跑这条(指纹对不上),药丸改成「模式已更新 · 另开」,点了另开一条同模式的会话
   const pluginModeStale = !!activePluginMode && !!activeModeCfg && activeModeCfg.modeFingerprint !== activePluginMode.fingerprint
   // 官方插件的不用另开:在这条对话里换到新版本(ModeContinue)
-  const modeContinue = useModeContinue(storeActiveSessionId, pluginModeStale && activePluginMode?.official ? activePluginMode : null, activeModeCfg?.modeGrant, !!running)
+  const modeContinue = useModeContinue(activeSessionId, pluginModeStale && activePluginMode?.official ? activePluginMode : null, activeModeCfg?.modeGrant, !!running)
   const modeLabel = pluginModeStale ? t(activePluginMode?.official ? 'modeContinue.pill' : 'input.mode.updated')
     : activePluginMode !== undefined ? (activePluginMode ? (locale === 'zh' ? activePluginMode.name.zh : activePluginMode.name.en) : t('input.mode.unavailable'))
     : isChat ? t('input.presetChat')
     : groupActive ? `${t('input.teamMode')} · ${t('group.modeLabel', { n: groupAgents!.length })}`
     : planMode ? `${t('input.normalWork')} · ${t('input.pillPlan')}`
     : t('input.normalWork')
-  const modeTitle = isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
+  // 模式定死、又没有审批可调(只读模式)、也没有「已更新」要处理:药丸只是个名字,点了没有菜单
+  const modeFixed = !!modeLock && !pluginModeStale && activePluginMode?.approvalCeiling !== 'auto-edit'
+  const modeTitle = modeFixed ? t('input.mode.locked', { name: modeLabel }) : isHost ? `${modeLabel} · ${t(curApproval.key)}` : modeLabel
   const ModeIcon = (activePluginMode && chatModeIcon(activePluginMode.id)) || Bot
   // 「完全放行」药丸整颗染风险色(U-07):药丸上总带着审批小图标,计划 / 团队下生效的也是这一档,一样染。
   const dangerPill = !isChat && isHost && curApproval.id === 'full-auto'
@@ -2510,7 +2516,13 @@ export const Composer2: React.FC<{
             {voiceFlow.shown ? (
               <VoiceRecordingBar analyser={voice.analyser} recording={voice.recording} busy={voice.busy} onStop={() => { if (voiceActive) voice.toggle() }} stopTitle={voice.preview ? t('input.micStopRecording') : undefined} t={t} />
             ) : (<>
-            {showModeChip && !modeMerged && (
+            {showModeChip && !modeMerged && modeFixed && (
+              <span className="t2c-pill mode-pill-btn" data-mode-fixed title={modeTitle}>
+                <ModeIcon size={13} />
+                <span className="t2c-pill-mid"><span className="t2c-pill-label">{modeLabel}</span></span>
+              </span>
+            )}
+            {showModeChip && !modeMerged && !modeFixed && (
               <span ref={modeAnchorRef} className={`mode-pill-wrap t2c-capsule-peer${capsule.expanded('mode') ? ' is-open' : ''}${openMenu === 'mode' ? ' t2c-capsule-held' : ''}`} data-cmenu>
                 <button
                   className={`t2c-pill mode-pill-btn capsule-pill${capsule.pillClass('mode')}${planMode && !isChat ? ' active' : ''}`}
@@ -2519,7 +2531,7 @@ export const Composer2: React.FC<{
                   aria-expanded={capsule.expanded('mode')}
                   onClick={(e) => {
                     if (pluginModeStale && activePluginMode?.official) { modeContinue.press(e.nativeEvent); return }
-                    if (pluginModeStale && activePluginMode) { void useApp.getState().newModeSession(activePluginMode.id); return }
+                    if (pluginModeStale && activePluginMode) { if (modeLock) modeLock.renew(); else void useApp.getState().newModeSession(activePluginMode.id); return }
                     // Android:原生半屏;没有原生宿主(桌面 / 网页)照旧展开 Web 菜单,宿主呈现失败也回落 Web。
                     if (openMenu !== 'mode' && openNativeSheetMenu(modeSheet, { onFallback: () => setOpenMenu('mode') })) { setOpenMenu(null); return }
                     capsule.toggle('mode')

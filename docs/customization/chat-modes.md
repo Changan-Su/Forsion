@@ -121,6 +121,27 @@ ctx.tangu?.registerChatMode?.({
 
 只能开本包引擎插件声明的模式。`modeId` 写短名（`study`，不是 `plugin:…/study`）。`draft` 放进输入框，不发送，用户按回车才发。不抛错：模式不可用时返回 `{ ok: false, error }`。
 
+### 在自己的视图里放一条只能用这个模式的对话：`ctx.tangu.mountChat(el, { mode })`
+
+2026-12-27 起，先看 `ctx.tangu.chatModeLock` 是不是 `true`。更早的版本不认 `mode`，会挂上一条带全部工具的普通对话，这时改用 `startChatMode`。
+
+```js
+if (ctx.tangu?.chatModeLock) {
+  const chat = ctx.tangu.mountChat(el, {
+    mode: 'study',                       // 短名，同 startChatMode
+    title: '学习',
+    onSession: (sessionId) => show(sessionId), // 每次接上一条会话时调：第一次、重试、另开一条
+  })
+  newButton.onclick = () => chat.renew() // 在原地另开一条，原来那条还在会话列表里
+}
+```
+
+- 输入框上写着模式名，没有换模式、计划和团队的入口。模式的审批上限是 `auto-edit` 时，点它只能调审批。
+- 模式不可用时 `ready` 给 `{ ok: false, error: 'mode is not available' }`，视图里显示原因和「重试」，不会换成普通对话。
+- 一个（插件, `folder`, `mode`）记住一条会话，下次挂载接回同一条。
+- 插件更新之后，旧会话能看不能接着发，模式按钮变成「模式已更新 · 另开」，点了和 `renew()` 一样。
+- `renew()` 没开成时给 `{ ok: false, error }`，原来那条照旧显示。
+
 ## 视频和图片：`ctx.media`
 
 桌面 2.15.15 之后的版本才有，只在有本机引擎的桌面上给，先判断再用：`ctx.media?.listVideos(sessionId)`。

@@ -111,6 +111,8 @@
 /* 模型药丸(ModelPill 用 base.css .composer-chip)与模式药丸统一到 12px；作用域限定，不动别处的 chip。 */
 .t2c-row .composer-chip { font-size: var(--t2c-font-control, 12px); }
 .t2c-pill:hover { background: var(--overlay-medium, rgba(127, 127, 127, 0.18)); }
+/* 模式定死的对话(插件视图里挂的):只是个名字,不能点 */
+.t2c-pill[data-mode-fixed] { cursor: default; background: transparent; color: var(--text-muted); }
 .t2c-pill.active { background: color-mix(in srgb, var(--accent-ink) 16%, transparent); color: var(--accent-ink); }
 .t2c-pill-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 模式药丸中格 = 字 + 审批小图标(B2):字可收,小图标不收;危险色时跟 currentColor */
