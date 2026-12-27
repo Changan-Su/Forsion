@@ -11,6 +11,7 @@ import { vaultRel } from './vaultRel'
 export class VaultIndex extends LocalVaultIndex<VaultManager> {
   protected relative = vaultRel
   protected terms = searchTerms
+  private readonly marksCache = new WeakMap<object, MdMark[]>()
   protected readText(p: string): Promise<string> {
     return fs.readFile(this.vault.absPath(p), 'utf8')
   }
@@ -147,7 +148,12 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
   marks(): MdMark[] {
     const out: MdMark[] = []
     for (const e of [...this.entries.values()].sort((a, b) => a.path.localeCompare(b.path))) {
-      out.push(...parseMdMarks(e.text, e.path, e.title))
+      let marks = this.marksCache.get(e)
+      if (!marks) {
+        marks = parseMdMarks(e.text, e.path, e.title)
+        this.marksCache.set(e, marks)
+      }
+      out.push(...marks)
     }
     return out
   }

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { parseCalDate } from './db/calDate'
-import { findMarkLine, parseMdMarks, resolveMark, withChecked, withDue } from './mdMarks'
-import { stripForIndex } from './links'
+import { CALLOUT_TOKEN_SRC } from './calloutToken'
+import { isRealDate, parseCalDate } from './db/calDate'
+import { parseTags, stripForIndex } from './links'
+import { findMarkLine, parseMdMarks, resolveMark, withChecked, withDue, type MdMark } from './mdMarks'
 
 const P = 'note.md'
 const T = 'note'
@@ -9,7 +10,163 @@ const parse = (md: string) => parseMdMarks(md, P, T)
 const D = '2026-09-01'
 const DT = '2026-09-01T14:30'
 
+// This is the parser body from before the early-return optimization. Keep it
+// here as a byte-for-byte behavior oracle for the optimization fixtures below.
+const legacyHeadingRe = /^ {0,3}(#{1,6})\s+(.*\S)\s*$/
+const legacyTaskRe = /^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/
+const legacyFenceRe = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/
+const legacyLeadRe = /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?/
+const legacyCalloutRe = new RegExp(`^${CALLOUT_TOKEN_SRC}[+-]?\s*`)
+const legacySide = String.raw`\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?`
+const legacyBlockedBefore = /[A-Za-z0-9._%+-]/
+const legacyMarkRe = new RegExp(
+  String.raw`(?<!${legacyBlockedBefore.source})@(remind:)?(${legacySide}(?:/${legacySide})?)(?=$|[\s,;.。，、；)）\]】!?！？])`,
+  'g',
+)
+const legacyTodoRe = new RegExp(String.raw`(?<!${legacyBlockedBefore.source})@todo(?=$|[\s,;.。，、；)）\]】!?！？])`, 'gi')
+
+const legacyIndentOf = (s: string): number => {
+  let n = 0
+  for (const c of s) {
+    if (c === ' ') n++
+    else if (c === '\t') n += 4
+    else break
+  }
+  return n
+}
+
+const legacyQuoteParts = (raw: string): { body: string; prefix: number; depth: number } => {
+  let body = raw
+  let depth = 0
+  for (;;) {
+    const quote = /^ {0,3}>[ \t]?/.exec(body)
+    if (!quote) return { body, prefix: raw.length - body.length, depth }
+    body = body.slice(quote[0].length)
+    depth++
+  }
+}
+
+const legacyTodoHits = (s: string): Array<{ index: number; len: number }> => {
+  const code: Array<[number, number]> = []
+  for (const c of s.matchAll(/(`+)[^`]*?\1/g)) code.push([c.index!, c.index! + c[0].length])
+  const out: Array<{ index: number; len: number }> = []
+  legacyTodoRe.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = legacyTodoRe.exec(s))) {
+    const i = m.index
+    if (!code.some(([a, b]) => i >= a && i < b)) out.push({ index: i, len: m[0].length })
+  }
+  return out
+}
+
+const legacyHasContent = (s: string): boolean => s.replace(/<[^>]*>/g, '').trim().length > 0
+type LegacyMarks = { due: string; remind?: string; todo?: boolean; rest: string }
+
+function* legacyMarksIn(s: string): Generator<{ index: number; whole: string; remind: boolean; val: string }> {
+  legacyMarkRe.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = legacyMarkRe.exec(s))) {
+    if (!m[2].split('/').every(isRealDate)) continue
+    yield { index: m.index, whole: m[0], remind: !!m[1], val: m[2] }
+  }
+}
+
+const legacyExtractMarks = (s: string): LegacyMarks | null => {
+  let due = ''
+  let remind = ''
+  let rest = ''
+  let at = 0
+  for (const mk of legacyMarksIn(s)) {
+    if (mk.remind) { if (!remind) remind = mk.val }
+    else if (!due) due = mk.val
+    rest += s.slice(at, mk.index) + ' '
+    at = mk.index + mk.whole.length
+  }
+  rest += s.slice(at)
+  const hits = legacyTodoHits(rest)
+  const todo = hits.length > 0
+  for (const h of [...hits].reverse()) rest = rest.slice(0, h.index) + ' ' + rest.slice(h.index + h.len)
+  if (!due && !remind && !todo) return null
+  return { due: due || remind, remind: remind || undefined, ...(todo ? { todo: true } : {}), rest: rest.replace(/\s+/g, ' ').trim() }
+}
+
+const legacyDated = (m: LegacyMarks | null): LegacyMarks | null => (m && m.due ? m : null)
+const legacyPlainText = (rest: string): string => {
+  const a = rest.replace(legacyLeadRe, '').trim()
+  return legacyCalloutRe.test(a) ? a.replace(legacyCalloutRe, '').replace(legacyLeadRe, '').trim() : a
+}
+
+function legacyParseMdMarks(text: string, path: string, title: string): MdMark[] {
+  const out: MdMark[] = []
+  let heading = ''
+  let fence: string | null = null
+  let fenceDepth = 0
+  let quoteDepth = 0
+  const lines = text.split(/\r?\n/)
+  const seen = new Map<string, number>()
+  const push = (m: LegacyMarks, body: string, isTask: boolean, checked: boolean, line: number, raw: string, occ: number, parentId?: string): boolean => {
+    if (!legacyHasContent(body)) return false
+    const tags = parseTags(body)
+    out.push({ path, title, heading, text: body, isTask, checked, due: m.due, remind: m.remind, line, raw, occ, ...(parentId ? { parentId } : {}), ...(tags.length ? { tags } : {}) })
+    return true
+  }
+  let chain: Array<{ indent: number; line: number; depth: number }> = []
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]
+    const occ = seen.get(raw) ?? 0
+    seen.set(raw, occ + 1)
+    const { body, depth } = legacyQuoteParts(raw)
+    if (fence !== null && depth < fenceDepth) fence = null
+    if (fence === null && depth !== quoteDepth) { chain = []; quoteDepth = depth }
+    const f = legacyFenceRe.exec(body)
+    if (f) {
+      if (fence === null) { fence = f[1]; fenceDepth = depth }
+      else if (depth === fenceDepth && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null
+      continue
+    }
+    if (fence !== null) continue
+    const h = legacyHeadingRe.exec(body)
+    if (h) {
+      chain = []
+      const m = legacyDated(legacyExtractMarks(h[2]))
+      if (m) push(m, m.rest, false, false, i + 1, raw, occ)
+      heading = m ? m.rest : h[2]
+      continue
+    }
+    const t = legacyTaskRe.exec(body)
+    if (t) {
+      const m = legacyExtractMarks(t[3])
+      const indent = legacyIndentOf(t[1])
+      while (chain.length && chain[chain.length - 1].indent >= indent) chain.pop()
+      const up = chain[chain.length - 1]
+      if (up && up.depth < 2) {
+        const sub = m ?? { due: '', rest: t[3].replace(/\s+/g, ' ').trim() }
+        if (push(sub, sub.rest, true, t[2].toLowerCase() === 'x', i + 1, raw, occ, `${path}:${up.line}`)) chain.push({ indent, line: i + 1, depth: up.depth + 1 })
+      } else if (m && push(m, m.rest, true, t[2].toLowerCase() === 'x', i + 1, raw, occ) && !up) chain = [{ indent, line: i + 1, depth: 0 }]
+      continue
+    }
+    if (body.trim() && chain.length && legacyIndentOf(body) <= chain[0].indent) chain = []
+    const m = legacyDated(legacyExtractMarks(body))
+    if (m) push(m, legacyPlainText(m.rest), false, false, i + 1, raw, occ)
+  }
+  return out
+}
+
 describe('parseMdMarks', () => {
+  it('优化前后的解析结果逐字相同', () => {
+    const fixtures = [
+      '- [ ] 没有标记\n普通文字\n＠2026-09-01',
+      `# 计划\n- [ ] 交周报 @${D}\n周会 @${DT}`,
+      '全角＠2026-09-01 只保留原文',
+      `\`\`\`md\n- [ ] 代码里的 @${D}\n\`\`\`\n- [ ] 真的 @${D}`,
+      `---\ntitle: "frontmatter @${D}"\n---\n- [ ] 正文`,
+    ]
+    for (const fixture of fixtures) {
+      const text = stripForIndex(fixture)
+      expect(parseMdMarks(text, P, T)).toEqual(legacyParseMdMarks(text, P, T))
+    }
+  })
+
   it('无 @ 标记 = 什么都不出(旧「任何 - [ ] 都算待办」口径已废)', () => {
     expect(parse('- [ ] a\n* [x] b\n普通一行\n# 标题')).toEqual([])
   })
