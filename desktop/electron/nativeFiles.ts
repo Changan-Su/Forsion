@@ -5,14 +5,14 @@ import { basename, dirname, join } from 'node:path'
 // Node does not expose renameat or directory sharing flags. Use the native
 // bridge shipped with the bundled engine, never a downloaded engine overlay.
 export type Library = { func(signature: string): (...args: unknown[]) => number | bigint }
-export function systemLibrary(): Library {
+export function systemLibrary(windows = 'kernel32.dll'): Library {
   const load = createRequire(import.meta.url)
   const app = process.versions.electron ? (load('electron') as typeof import('electron')).app : undefined
   const root = !app ? '../../tangu-agent' : app.isPackaged
     ? join(process.resourcesPath, 'tangu-server')
     : join(app.getAppPath(), '..', 'tangu-agent')
   const bridge = load(join(root, 'node_modules', 'koffi')) as { load(name: string | null): Library }
-  return bridge.load(process.platform === 'win32' ? 'kernel32.dll' : null)
+  return bridge.load(process.platform === 'win32' ? windows : null)
 }
 
 // A check followed by fs.rename can overwrite a directory created in between.

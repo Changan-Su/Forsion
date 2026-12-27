@@ -76,6 +76,19 @@ describe('notificationStore', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('Windows 上窗口没抢到前台时页面仍说有焦点:外壳说不在前台,就照后台发系统通知', () => {
+    const notify = vi.fn(), inForeground = vi.fn(() => false)
+    vi.stubGlobal('window', { tangu: { notify, inForeground } })
+    vi.stubGlobal('document', { hasFocus: () => true, visibilityState: 'visible' })
+    try {
+      notifyApp({ text: '在等你批准', event: 'agent.waiting' })
+      expect(notify).toHaveBeenCalledTimes(1)
+      inForeground.mockReturnValue(true)
+      notifyApp({ text: '又一条', event: 'agent.waiting' })
+      expect(notify).toHaveBeenCalledTimes(1)
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('系统通知点了去哪(os):卡收了照样能点,只跑一次;settle 换字不重发、不出 ×N;收走后点了没反应', () => {
     const notify = vi.fn(), closeNotice = vi.fn(), open = vi.fn()
     vi.stubGlobal('window', { tangu: { notify, closeNotice } })

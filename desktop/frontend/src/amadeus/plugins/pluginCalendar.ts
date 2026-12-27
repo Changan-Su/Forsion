@@ -83,6 +83,10 @@ const icsText = (raw: unknown): string | null =>
   typeof raw === 'string' && new TextEncoder().encode(raw).length <= MAX_IMPORT_BYTES ? raw : null
 
 export function createCalendarApi(scope: DataScope): CalendarApi {
+  const reportSave = (callback: ((saved: boolean) => void) | undefined, saved: boolean): void => {
+    if (typeof callback !== 'function' || !scope.alive()) return
+    try { callback(saved) } catch { /* 回调抛错不能让插件把已导入的日历当成无效文件。 */ }
+  }
   // 设置按 vaultRoot 存(calendarConfigStore 的键),不是 pluginData 的 `side:root` —— 键对不上,插件改的颜色宿主看不见。
   const vault = (): string | null => (scope.alive() ? usePageStore.getState().vaultRoot : null)
   const path = (p: unknown): string => (typeof p === 'string' ? p === HUMAN_CAL ? HUMAN_CAL : normalizeVaultRel(p) : '')
@@ -192,14 +196,16 @@ export function createCalendarApi(scope: DataScope): CalendarApi {
         if (!url) return null
         return (syncIcsSubs().find((x) => x.url === url) ?? useIcsCalendars.getState().add(url)).id // 同一个地址不订两份
       },
-      importText: (name, text) => {
+      importText: (name, text, onSaved) => {
         const body = scope.alive() ? icsText(text) : null
         if (body === null) return null
-        return useIcsCalendars.getState().importText(typeof name === 'string' ? name.slice(0, 200) : '', body)?.id ?? null
+        const sub = useIcsCalendars.getState().importText(typeof name === 'string' ? name.slice(0, 200) : '', body)
+        if (sub) reportSave(onSaved, sub.saved)
+        return sub?.id ?? null
       },
-      replaceText: (id, text) => {
+      replaceText: (id, text, onSaved) => {
         const body = scope.alive() && typeof id === 'string' ? icsText(text) : null
-        return body !== null && useIcsCalendars.getState().replaceText(id, body)
+        return body !== null && useIcsCalendars.getState().replaceText(id, body, (saved) => reportSave(onSaved, saved))
       },
       rename: (id, name) => {
         if (!scope.alive() || typeof name !== 'string' || !name.trim() || !syncIcsSubs().some((x) => x.id === id)) return false
@@ -214,9 +220,9 @@ export function createCalendarApi(scope: DataScope): CalendarApi {
       refresh: async (id) => {
         const sub = scope.alive() ? syncIcsSubs().find((x) => x.id === id) : undefined
         if (!sub?.url) return false // 导入的快照没有地址,刷不了
-        await useIcsCalendars.getState().refresh(sub.id)
+        const saved = await useIcsCalendars.getState().refresh(sub.id)
         const { subs, errors } = useIcsCalendars.getState()
-        return scope.alive() && !errors[sub.id] && subs.some((x) => x.id === sub.id) // 拉取期间被删 = 没成
+        return saved === true && scope.alive() && !errors[sub.id] && subs.some((x) => x.id === sub.id) // 拉取期间被删 = 没成
       },
     },
   }

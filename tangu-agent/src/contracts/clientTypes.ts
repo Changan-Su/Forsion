@@ -157,8 +157,10 @@ export interface SessionRecord {
   busy?: boolean
   /** 这个会话的模型请求正在通道闸前排队(同一通道撞了限流 / 到了并发上限;列表接口现算,11-23):子会话那行写「排队中」。 */
   queued?: boolean
-  /** 子会话最近一轮失败了(没在跑;列表接口现算,只给子会话):kind = 类别(contracts/runErrorKind.ts),error = 原文一行。 */
-  last_failure?: { kind: RunErrorKind; error: string }
+  /** 空闲会话最近一轮的失败，归档列表只给子会话。error 是单行原文，at 是失败落库的毫秒时间，run_id 是失败的那一轮。旧引擎不带后两个。 */
+  last_failure?: { kind: RunErrorKind; error: string; at?: number; run_id?: string }
+  /** 在等回复的普通会话(非私聊、未归档)结尾那句问话，id 是那条助手消息，写已读回执用。没有 = 不知道，界面写通用的一句。 */
+  last_question?: { id: string; text: string; at: number }
   /** Agent 私聊的最后一句人说的话(列表接口现算、只读;左栏私聊行名字下面那行)。没有 = 不知道,不是「没聊过」。 */
   last_line?: { role: 'user' | 'assistant'; text: string; at: number }
   created_at: string
@@ -634,6 +636,12 @@ export interface FailedRunRecord {
 export interface UIStateSeenRecord {
   user_message_id: string
   cards: UIStateReceiptCard[]
+}
+
+/** The composer settings a user message was sent with (services/messageMakes.ts); sending it again uses these. */
+export interface MessageMakeRecord {
+  user_message_id: string
+  make: import('./composerMake.js').ComposerMake
 }
 
 export interface ModelInfo {
@@ -1283,6 +1291,8 @@ export interface UiMessage {
   /** 本会话任务清单(todo 事件;渲染为 todolist,整单替换)。 */
   todos?: TodoItem[]
   attachments?: Attachment[]
+  /** User rows: the picture / video settings the composer sent with it. */
+  make?: import('./composerMake.js').ComposerMake
   /** agent 在对话区展示的文件(display_file 事件 / 历史 display_files);图片渲染为可点击放大的缩略图。 */
   displayFiles?: DisplayFile[]
   /** sketch 工具画的 HTML 卡片;按 callId 嵌回对应顺序段,旧历史无锚点时才回退到消息末尾。 */

@@ -13,7 +13,7 @@ import { parseComponentKey } from '@amadeus-shared/componentRef'
 import { registerMessages, useI18n } from '../i18n'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
-import { drawsOwnHead, findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
+import { motionSurface, drawsOwnHead, findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
 import { clampTier, findListWidget, invalidatePluginWidget, tierOfSize } from '../amadeus/plugins/pluginWidgets'
 import { isPhoneHost, pickWidgetFace } from '../amadeus/plugins/widgetData'
 import { WidgetDataFace } from './WidgetDataFace'
@@ -69,7 +69,7 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
   const reg = usePluginStore((s) => (ref ? findWidget(s.widgetFaces, ref.pluginId, ref.widgetId) : undefined))
   const blocked = usePluginStore((s) => !!(ref && s.plugins.find((p) => p.id === ref.pluginId)?.blocked))
   const { owner } = usePluginWidgetTitle(id)
-  // 仪表盘上参数为空的键先认 manifest 列表卡(同 id 的自绘组件让开);别处(卡片区、聊天、经典主页)只认自绘组件
+  // 仪表盘上参数为空的键先认 manifest 列表卡(同 id 的自绘组件让开);别处(卡片区、聊天、插件画的主页)只认自绘组件
   const list = usePluginStore((s) => (surface === 'dashboard' ? findListWidget(s.plugins, ref)?.spec : undefined))
   const item = reg && !blocked && !list ? reg.item : undefined
   // 「已删除」只认这一份注册报的:插件重载(换了注册)后重新读、重新判
@@ -87,6 +87,7 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
     let cleanup: (() => void) | void
     const mc = mountContext({ key: id, item, params: ref.params, surface, size, state: pinnedStateHandle(id, surface) })
     try {
+      motionSurface(el)
       cleanup = item.mount(el, mc.ctx)
     } catch (e) {
       console.error(`[plugin:${ref.pluginId}] 组件 ${ref.widgetId} 挂载失败(${surface})`, e)

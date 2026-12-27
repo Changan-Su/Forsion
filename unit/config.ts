@@ -1,11 +1,16 @@
-import { readFile, writeFile, rename, mkdir, realpath } from 'node:fs/promises'
+import { readFile, mkdir, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { UnitConfig, PluginInstallation } from './host'
+import { replaceWithSyncedFile } from './memberDurability'
 
 export async function readConfig(file: string): Promise<UnitConfig> {
+  return (await readConfigSnapshot(file)).config
+}
+export async function readConfigSnapshot(file: string) {
   const path = resolve(file), root = dirname(path)
-  const config: UnitConfig = JSON.parse(await readFile(path, 'utf8'))
+  const original = await readFile(path)
+  const config: UnitConfig = JSON.parse(original.toString('utf8'))
   if (!Array.isArray(config.plugins)) throw new Error('unit.json plugins must be an array')
   config.webDist = resolve(root, config.webDist)
   config.dataDir = resolve(root, config.dataDir || 'data')
@@ -13,13 +18,16 @@ export async function readConfig(file: string): Promise<UnitConfig> {
   if (config.workerFile) config.workerFile = resolve(root, config.workerFile)
   if (config.management?.installDir !== undefined) config.management.installDir = resolve(root, checkedInstallDir(config.management.installDir))
   config.plugins = config.plugins.map((p) => typeof p === 'string' ? { path: resolve(root, p) } : { ...p, path: resolve(root, p.path) })
-  return config
+  return { config, original }
 }
-export async function writeConfig(file: string, config: UnitConfig): Promise<void> {
+export async function writeConfig(file: string, config: UnitConfig, original?: Buffer): Promise<void> {
   await mkdir(dirname(resolve(file)), { recursive: true, mode: 0o700 })
   const temp = `${file}.${randomUUID()}.tmp`
-  await writeFile(temp, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 })
-  await rename(temp, file)
+  const guard = original === undefined ? undefined : async () => {
+    if (!(await readFile(file)).equals(original)) throw new Error('Unit configuration conflict. Retry the command. / Unit 配置冲突，请重新执行命令。')
+  }
+  // Syncing the directory here could persist the install lock before its removal.
+  await replaceWithSyncedFile(temp, file, JSON.stringify(config, null, 2) + '\n', guard)
 }
 export const installations = (config: UnitConfig) => config.plugins as PluginInstallation[]
 

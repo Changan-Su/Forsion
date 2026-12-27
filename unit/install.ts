@@ -5,7 +5,7 @@ import { dirname, join, resolve, sep, relative, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { readPackage, packagePath } from './packages'
-import { readConfig, writeConfig, installations, pluginInstallRoot, assertInstallDir } from './config'
+import { readConfigSnapshot, writeConfig, installations, pluginInstallRoot, assertInstallDir } from './config'
 import { sendControl, unitIsOffline } from './control'
 import { OperationError, RollbackIncomplete } from './errors'
 
@@ -97,7 +97,7 @@ export async function installPackage(configPath: string, source: string, options
   const lock = await open(lockPath, 'wx', 0o600).catch(() => { throw new Error('Another install is in progress') })
   let stage: string | undefined, committed = false
   try {
-    const config = await readConfig(file), sourceRoot = await realpath(source)
+    const { config, original } = await readConfigSnapshot(file), sourceRoot = await realpath(source)
     const forScripts = process.platform !== 'win32' && config.visitorEngine?.deviceCredential !== undefined
     if (!(await lstat(sourceRoot)).isDirectory()) throw new Error('Install expects an unpacked plugin directory')
     const pack = await readPackage(sourceRoot, config.version)
@@ -175,7 +175,7 @@ export async function installPackage(configPath: string, source: string, options
       entries.push({ path: target, enabled: true })
     }
     if (!config.defaultSpace && ready.spaceIds.size) config.defaultSpace = [...ready.spaceIds][0]
-    await writeConfig(file, config)
+    await writeConfig(file, config, original)
     committed = true
     return installed
   } finally {

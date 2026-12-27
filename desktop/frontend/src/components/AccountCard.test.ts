@@ -202,6 +202,21 @@ it('shows working sign-in and sign-out actions for a minimal Unit without unavai
   expect(window.tangu!.forsionLogout).toHaveBeenCalledOnce()
 })
 
+it('treats a closed sign-in dialog as no change: no telemetry, no reconnect, the account comes back', async () => {
+  const { track } = await import('../achievements/store')
+  vi.mocked(track).mockClear()
+  window.tangu!.forsionLogin = vi.fn().mockResolvedValue({ ok: false, cancelled: true, cloudUrl: 'https://example.test' })
+  await mount()
+  await click('Alice')
+  await tick()
+  await click('登录其他账号')
+  await tick()
+  expect(window.tangu!.forsionLogin).toHaveBeenCalledOnce()
+  expect(track).not.toHaveBeenCalledWith('account.login')
+  expect(onToast).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('Alice')
+})
+
 const QUOTA = { dailyLimit: 1000, dailyRemaining: 4, dailyPercent: 99.6, weeklyLimit: 1000, weeklyRemaining: 725, weeklyPercent: 27.5, weeklyResetAt: '2026-10-05', resetCards: 2 }
 
 // 09-29:额度详情与用卡回到菜单(09-28 曾收进设置页,用户要回)。收起一行摘要,点开看各项、用卡、升级、去「额度与积分」。

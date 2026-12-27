@@ -346,8 +346,10 @@ export function resetNotificationThrottle(): void {
   gapUntil = 0
 }
 
-/** 窗口在前台(有焦点且可见);和 store 里判「在后台」的 away 同一口径。没有 document(测试 / 非浏览器)当在前台。 */
-export const windowInFront = (): boolean => typeof document === 'undefined' || (document.hasFocus() && document.visibilityState !== 'hidden')
+/** 窗口在前台(有焦点且可见);store 里判「在后台」的 away 就是它的反面。没有 document(测试 / 非浏览器)当在前台。
+ *  Windows 上窗口没抢到前台时 hasFocus() 也是 true,再问一次外壳。 */
+export const windowInFront = (): boolean => typeof document === 'undefined'
+  || (document.hasFocus() && document.visibilityState !== 'hidden' && (typeof window === 'undefined' || window.tangu?.inForeground?.() !== false))
 
 /** 系统通知的编号 → 点了做什么。卡收起后通知还在通知中心里,所以不跟卡走;到 200 条丢最早的。 */
 const osOpens = new Map<string, () => void>()
@@ -451,7 +453,7 @@ export const useNotifications = create<NtfState>((set, get) => {
   // 交给桥的 meta:event = 来源;有人在等的(urgent)且有 dedupeKey 才带 key。安卓按「来源 + key」分条(同一条只留最新的),
   // 没有 key 按来源一条 —— 有人在等的审批各有自己的键,不会被后来的普通通知顶掉;其余照旧每个来源一条:宿主不少键是逐条的
   // (Agent 私聊的键带最新一条消息的时刻),都带上的话每条消息各占一条系统通知。
-  const away = (): boolean => typeof document !== 'undefined' && (!document.hasFocus() || document.visibilityState === 'hidden')
+  const away = (): boolean => !windowInFront()
   type OsCard = Pick<AppNotification, 'id' | 'title' | 'sourceLabel' | 'text' | 'dedupeKey' | 'urgent' | 'os'>
   /** 返回这一刻能确定投递了:桥同步回来、回话算投了(旧外壳 / 桌面回 undefined,见 osDelivered)。网页版没有系统通知,那里「发了」不算数。
    *  桥回 Promise(安卓)的,这一刻还不知道:返回 false,调用方照「没发出去」记 osOwed;回话说投了再清掉那张卡(按 id + 这一发的序号,

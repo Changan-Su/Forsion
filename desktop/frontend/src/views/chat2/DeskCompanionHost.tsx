@@ -3,6 +3,7 @@
  *  切会话、always ↔ idle 切模式都不重挂(重挂 = 插件重新解析模型 / 重建 WebGL 上下文),
  *  会话变化只经 host.onStatus 推一份新状态。第三方回调一律 try/catch:插件炸了只打日志,卡片照常活着。 */
 import { useEffect, useRef } from 'react'
+import { motionSurface } from '@amadeus/plugins/deskCompanion'
 import type { DeskCompanionEntry, DeskCompanionHost as HostApi, DeskCompanionSurface } from '@amadeus/plugins/deskCompanion'
 import { idleAgentStatus, readTangu, type TanguAgentStatus } from '@amadeus/plugins/tanguSeam'
 
@@ -37,6 +38,7 @@ export function DeskCompanionHost({ entry, surface, sessionId }: { entry: DeskCo
     }
     let dispose: void | (() => void)
     try {
+      motionSurface(el)
       dispose = entry.mount(el, host)
     } catch (e) {
       console.error('[desk-companion] mount failed', entry.key, e)
