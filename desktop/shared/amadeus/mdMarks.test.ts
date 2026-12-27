@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CALLOUT_TOKEN_SRC } from './calloutToken'
 import { isRealDate, parseCalDate } from './db/calDate'
 import { parseTags, stripForIndex } from './links'
@@ -10,34 +10,14 @@ const parse = (md: string) => parseMdMarks(md, P, T)
 const D = '2026-09-01'
 const DT = '2026-09-01T14:30'
 
-// This is the parser body from before the early-return optimization. Keep it
-// here as a byte-for-byte behavior oracle for the optimization fixtures below.
+// Keep the reference independent of parseMdMarks so parser changes cannot alter the expected output.
 const legacyHeadingRe = /^ {0,3}(#{1,6})\s+(.*\S)\s*$/
+const legacyMaxSubDepth = 2
+const legacyIndentOf = (s: string): number => { let n = 0; for (const c of s) { if (c === ' ') n++; else if (c === '\t') n += 4; else break } return n }
 const legacyTaskRe = /^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/
-const legacyFenceRe = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/
-const legacyLeadRe = /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?/
-const legacyCalloutRe = new RegExp(`^${CALLOUT_TOKEN_SRC}[+-]?\s*`)
-const legacySide = String.raw`\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?`
-const legacyBlockedBefore = /[A-Za-z0-9._%+-]/
-const legacyMarkRe = new RegExp(
-  String.raw`(?<!${legacyBlockedBefore.source})@(remind:)?(${legacySide}(?:/${legacySide})?)(?=$|[\s,;.。，、；)）\]】!?！？])`,
-  'g',
-)
-const legacyTodoRe = new RegExp(String.raw`(?<!${legacyBlockedBefore.source})@todo(?=$|[\s,;.。，、；)）\]】!?！？])`, 'gi')
 
-const legacyIndentOf = (s: string): number => {
-  let n = 0
-  for (const c of s) {
-    if (c === ' ') n++
-    else if (c === '\t') n += 4
-    else break
-  }
-  return n
-}
-
-const legacyQuoteParts = (raw: string): { body: string; prefix: number; depth: number } => {
-  let body = raw
-  let depth = 0
+function legacyQuoteParts(raw: string): { body: string; prefix: number; depth: number } {
+  let body = raw, depth = 0
   for (;;) {
     const quote = /^ {0,3}>[ \t]?/.exec(body)
     if (!quote) return { body, prefix: raw.length - body.length, depth }
@@ -46,7 +26,17 @@ const legacyQuoteParts = (raw: string): { body: string; prefix: number; depth: n
   }
 }
 
-const legacyTodoHits = (s: string): Array<{ index: number; len: number }> => {
+const legacyFenceRe = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/
+const legacyLeadRe = /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?/
+const legacySide = String.raw`\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?`
+const legacyBlockedBefore = /[A-Za-z0-9._%+-]/
+const legacyMarkRe = new RegExp(
+  String.raw`(?<!${legacyBlockedBefore.source})@(remind:)?(${legacySide}(?:/${legacySide})?)(?=$|[\s,;.。，、；)）\]】!?！？])`,
+  'g',
+)
+const legacyTodoRe = new RegExp(String.raw`(?<!${legacyBlockedBefore.source})@todo(?=$|[\s,;.。，、；)）\]】!?！？])`, 'gi')
+
+function legacyTodoHits(s: string): Array<{ index: number; len: number }> {
   const code: Array<[number, number]> = []
   for (const c of s.matchAll(/(`+)[^`]*?\1/g)) code.push([c.index!, c.index! + c[0].length])
   const out: Array<{ index: number; len: number }> = []
@@ -59,8 +49,15 @@ const legacyTodoHits = (s: string): Array<{ index: number; len: number }> => {
   return out
 }
 
+const legacyCalloutRe = new RegExp(`^${CALLOUT_TOKEN_SRC}[+-]?\\s*`)
 const legacyHasContent = (s: string): boolean => s.replace(/<[^>]*>/g, '').trim().length > 0
-type LegacyMarks = { due: string; remind?: string; todo?: boolean; rest: string }
+
+interface LegacyMarks {
+  due: string
+  remind?: string
+  todo?: boolean
+  rest: string
+}
 
 function* legacyMarksIn(s: string): Generator<{ index: number; whole: string; remind: boolean; val: string }> {
   legacyMarkRe.lastIndex = 0
@@ -71,7 +68,7 @@ function* legacyMarksIn(s: string): Generator<{ index: number; whole: string; re
   }
 }
 
-const legacyExtractMarks = (s: string): LegacyMarks | null => {
+function legacyExtractMarks(s: string): LegacyMarks | null {
   let due = ''
   let remind = ''
   let rest = ''
@@ -139,7 +136,7 @@ function legacyParseMdMarks(text: string, path: string, title: string): MdMark[]
       const indent = legacyIndentOf(t[1])
       while (chain.length && chain[chain.length - 1].indent >= indent) chain.pop()
       const up = chain[chain.length - 1]
-      if (up && up.depth < 2) {
+      if (up && up.depth < legacyMaxSubDepth) {
         const sub = m ?? { due: '', rest: t[3].replace(/\s+/g, ' ').trim() }
         if (push(sub, sub.rest, true, t[2].toLowerCase() === 'x', i + 1, raw, occ, `${path}:${up.line}`)) chain.push({ indent, line: i + 1, depth: up.depth + 1 })
       } else if (m && push(m, m.rest, true, t[2].toLowerCase() === 'x', i + 1, raw, occ) && !up) chain = [{ indent, line: i + 1, depth: 0 }]
@@ -153,18 +150,35 @@ function legacyParseMdMarks(text: string, path: string, title: string): MdMark[]
 }
 
 describe('parseMdMarks', () => {
-  it('优化前后的解析结果逐字相同', () => {
+  it('标记的字段和序列化结果与对照实现逐字相同', () => {
     const fixtures = [
-      '- [ ] 没有标记\n普通文字\n＠2026-09-01',
+      '- [ ] 没有标记\n普通文字',
       `# 计划\n- [ ] 交周报 @${D}\n周会 @${DT}`,
+      `> [!tip]sync @${D}\n> [!tip]s @${D}`,
+      `- [ ] 归档 #work @todo\n  - [ ] 附件\n会议 @remind:${DT}`,
       '全角＠2026-09-01 只保留原文',
       `\`\`\`md\n- [ ] 代码里的 @${D}\n\`\`\`\n- [ ] 真的 @${D}`,
       `---\ntitle: "frontmatter @${D}"\n---\n- [ ] 正文`,
     ]
     for (const fixture of fixtures) {
       const text = stripForIndex(fixture)
-      expect(parseMdMarks(text, P, T)).toEqual(legacyParseMdMarks(text, P, T))
+      const expected = legacyParseMdMarks(text, P, T)
+      const actual = parseMdMarks(text, P, T)
+      expect(actual).toStrictEqual(expected)
+      expect(JSON.stringify(actual)).toBe(JSON.stringify(expected))
     }
+  })
+
+  it('没有半角 @ 的正文不切行', () => {
+    const split = vi.spyOn(String.prototype, 'split')
+    let calls: number
+    try {
+      parse('普通文字\n全角＠2026-09-01')
+      calls = split.mock.calls.length
+    } finally {
+      split.mockRestore()
+    }
+    expect(calls).toBe(0)
   })
 
   it('无 @ 标记 = 什么都不出(旧「任何 - [ ] 都算待办」口径已废)', () => {
