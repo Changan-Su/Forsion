@@ -44,5 +44,5 @@ textarea.fq-input { display: block; resize: none; field-sizing: content; max-hei
 .fq-empty { color: var(--text-muted); font-size: var(--ui-font-meta); padding: var(--fq-pad, 7px) 0; }
 
 @media (hover: hover) {
-  .fq-tile:not([data-on], :has(> input:disabled)):hover, .fq-input:not(:disabled, :focus-visible, .fq-fillwrap > *):hover { background: var(--overlay-medium); }
+  .fq-tile:not([data-on], :has(> input:disabled)):hover, .fq-input:not(:disabled, [readonly], :focus-visible, .fq-fillwrap > *):hover { background: var(--overlay-medium); }
 }
