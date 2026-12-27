@@ -14,7 +14,8 @@
  *  · 响应(解压后)≤ 10 MB,边读边数、超了就断;超时缺省 30 s、最多 60 s,覆盖全部跳转与读正文。
  * 失败不抛:回 `{ ok: false, code }`(ipcRenderer.invoke 会把抛出的错误包一层,码就丢了),渲染层再还原成带 code 的 Error。
  *
- * ctx.net.download(pluginNetDownload.ts)的联网部分也走这里的 followHops,同一套检查只有这一份。
+ * ctx.net.download(pluginNetDownload.ts)、用户逐个允许的网站和视频读取(pluginSites/)的联网部分也走这里的 followHops,
+ * 同一套检查只有这一份。用户允许的网站不经 `plugins:net-request` 放行:那条通道认不出是哪个插件在叫,只认清单里的域名。
  */
 import https from 'node:https'
 import { promises as dns } from 'node:dns'
@@ -38,7 +39,8 @@ export type PluginNetErrorCode =
   | 'net_write_failed' // 只有 ctx.net.download 用:网络没问题,是文件存不下来
 
 export interface PluginNetResponse { status: number; headers: Record<string, string>; bytes: Uint8Array; url: string }
-export type PluginNetResult = ({ ok: true } & PluginNetResponse) | { ok: false; code: PluginNetErrorCode; message: string }
+/** host:只有 net_domain_not_declared 带,是被拦下的那个主机名(可能是中途某次跳转的目标)。 */
+export type PluginNetResult = ({ ok: true } & PluginNetResponse) | { ok: false; code: PluginNetErrorCode; message: string; host?: string }
 
 export const NET_MAX_BYTES = 10 * 1024 * 1024
 export const NET_DEFAULT_TIMEOUT_MS = 30_000
@@ -58,8 +60,8 @@ const CREDENTIAL_HEADERS = ['authorization', 'cookie']
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 
 export class NetError extends Error {
-  /** status:服务器回了话但不是成功,HTTP 状态码。 */
-  constructor(readonly code: PluginNetErrorCode, message: string, readonly status?: number) { super(message) }
+  /** status:服务器回了话但不是成功,HTTP 状态码。host:没有允许访问的那个主机名。 */
+  constructor(readonly code: PluginNetErrorCode, message: string, readonly status?: number, readonly host?: string) { super(message) }
 }
 
 /** DNS 解析的接缝(测试替换):全部地址,带族。 */
@@ -88,9 +90,16 @@ export interface NetHopResponse {
 }
 export type NetTransport = (hop: NetHop) => Promise<NetHopResponse>
 
+/** 哪些主机名放行。函数形每一跳现问,中途收回许可,下一跳就过不去。 */
+export type HostRule = readonly string[] | ((hostname: string) => boolean)
+
 export interface PluginNetDeps {
   /** 这个插件的 manifest `network`(规范形),主进程自己从磁盘读;插件不存在 → null。 */
-  patternsFor(pluginId: string): Promise<readonly string[] | null>
+  patternsFor(pluginId: string): Promise<HostRule | null>
+  /** 用户在验证窗口里通过之后留下的 Cookie(pluginSites/pages.ts),每一跳按地址现取。给了它,响应里的 Set-Cookie 就不交给插件。 */
+  cookieFor?(url: URL): Promise<string>
+  /** 停用插件时断掉在途的请求。 */
+  signal?: AbortSignal
   resolve?: NetResolver
   transport?: NetTransport
   /** 测试用:把本机地址当公网(仅限集成测试连本机 TLS 服务)。生产恒为 isPrivateIp。 */
@@ -189,7 +198,7 @@ export function createHttpsTransport(tls: { ca?: string; rejectUnauthorized?: bo
 const defaultTransport = createHttpsTransport()
 
 /** URL 一跳的闸:返回规范化后的 URL(去掉主机名末尾的点)或抛 NetError。 */
-function checkUrl(raw: string | URL, patterns: readonly string[]): URL {
+function checkUrl(raw: string | URL, patterns: HostRule): URL {
   let url: URL
   try { url = new URL(String(raw)) } catch { throw new NetError('net_bad_url', 'not a valid absolute URL') }
   if (url.protocol !== 'https:') throw new NetError('net_bad_url', 'only https URLs are allowed')
@@ -198,8 +207,10 @@ function checkUrl(raw: string | URL, patterns: readonly string[]): URL {
   const bare = url.hostname.replace(/^\[|\]$/g, '')
   if (isIP(bare)) throw new NetError('net_blocked_address', 'IP address targets are not allowed; declare and use a host name')
   if (url.hostname.endsWith('.')) url.hostname = url.hostname.slice(0, -1)
-  if (!hostMatchesNetworkPatterns(url.hostname, patterns)) {
-    throw new NetError('net_domain_not_declared', `${url.hostname} is not in this plugin's manifest "network" list`)
+  if (typeof patterns === 'function' ? !patterns(url.hostname) : !hostMatchesNetworkPatterns(url.hostname, patterns)) {
+    throw new NetError('net_domain_not_declared', typeof patterns === 'function'
+      ? `${url.hostname} has not been allowed for this plugin`
+      : `${url.hostname} is not in this plugin's manifest "network" list`, undefined, url.hostname)
   }
   url.hash = ''
   return url
@@ -250,7 +261,7 @@ export interface FollowOptions {
   method: string
   headers: Record<string, string>
   body: Uint8Array | null
-  patterns: readonly string[]
+  patterns: HostRule
   signal: AbortSignal
   /** DNS 闸拒过一次就置真,供 netFailure 归类。 */
   state: { blocked: boolean }
@@ -259,7 +270,7 @@ export interface FollowOptions {
   onHop?(): void
 }
 /** 发请求并跟重定向,回最后一跳的响应,正文还没读(不要了由调用方 discard)。每一跳都重过 checkUrl 和连接时的 DNS 闸。 */
-export async function followHops(o: FollowOptions, deps: Pick<PluginNetDeps, 'resolve' | 'transport' | 'isBlockedIp' | 'userAgent'>): Promise<{ res: NetHopResponse; url: URL; method: string }> {
+export async function followHops(o: FollowOptions, deps: Pick<PluginNetDeps, 'resolve' | 'transport' | 'isBlockedIp' | 'userAgent' | 'cookieFor'>): Promise<{ res: NetHopResponse; url: URL; method: string }> {
   if (typeof o.rawUrl !== 'string' || o.rawUrl.length > 8192) throw new NetError('net_bad_url', 'url must be a string')
   const transport = deps.transport ?? defaultTransport
   const lookup = guardedLookup(deps.resolve ?? systemResolver, deps.isBlockedIp ?? isPrivateIp, o.state)
@@ -267,7 +278,10 @@ export async function followHops(o: FollowOptions, deps: Pick<PluginNetDeps, 're
   let { method, body } = o
   const headers: Record<string, string> = { 'user-agent': deps.userAgent ?? 'Forsion', ...o.headers }
   for (let hop = 0; ; hop++) {
-    const res = await transport({ url, method, headers: { ...headers }, body, lookup, signal: o.signal, ...(o.wholeFile ? { wholeFile: true } : {}) })
+    const jar = await deps.cookieFor?.(url)
+    const sent = jar ? { ...headers, cookie: [headers.cookie, jar].filter(Boolean).join('; ') } : { ...headers }
+    const res = await transport({ url, method, headers: sent, body, lookup, signal: o.signal, ...(o.wholeFile ? { wholeFile: true } : {}) })
+    if (deps.cookieFor) delete res.headers['set-cookie']
     o.onHop?.()
     const location = res.headers.location
     if (!REDIRECTS.has(res.status) || !location) return { res, url, method }
@@ -317,11 +331,11 @@ export async function pluginNetRequest(pluginId: unknown, rawUrl: unknown, rawIn
 }
 
 async function requestOnce(pluginId: string, rawUrl: unknown, rawInit: unknown, deps: PluginNetDeps): Promise<PluginNetResult> {
-  const fail = (code: PluginNetErrorCode, message: string): PluginNetResult => ({ ok: false, code, message })
+  const fail = (code: PluginNetErrorCode, message: string, host?: string): PluginNetResult => ({ ok: false, code, message, ...(host ? { host } : {}) })
   if (typeof rawUrl !== 'string' || rawUrl.length > 8192) return fail('net_bad_url', 'url must be a string')
   let init: ParsedInit
   try { init = parseInit(rawInit) } catch (e) { return e instanceof NetError ? fail(e.code, e.message) : fail('net_bad_request', 'invalid init') }
-  let patterns: readonly string[]
+  let patterns: HostRule
   try { patterns = (await deps.patternsFor(pluginId)) ?? [] } catch { patterns = [] }
 
   const ctl = new AbortController()
@@ -330,7 +344,10 @@ async function requestOnce(pluginId: string, rawUrl: unknown, rawInit: unknown, 
   let current: NetHopResponse | null = null
   // 超时:断掉在途的请求,并销毁正在读的正文(只 abort 请求的话,读到一半的响应可能被静默截断而不是报错)
   const timer = setTimeout(() => { timedOut = true; ctl.abort(); current?.discard() }, init.timeoutMs)
+  const stop = (): void => { ctl.abort(); current?.discard() }
+  deps.signal?.addEventListener('abort', stop, { once: true })
   try {
+    if (deps.signal?.aborted) throw new NetError('net_failed', 'plugin disabled')
     const { res, url, method } = await followHops({ rawUrl, method: init.method, headers: init.headers, body: init.body, patterns, signal: ctl.signal, state }, deps)
     current = res
     const declared = Number(res.headers['content-length'])
@@ -357,8 +374,9 @@ async function requestOnce(pluginId: string, rawUrl: unknown, rawInit: unknown, 
     current?.discard()
     if (timedOut) return fail('net_timeout', `request timed out after ${init.timeoutMs} ms`)
     const failure = netFailure(e, state)
-    return fail(failure.code, failure.message)
+    return fail(failure.code, failure.message, failure.host)
   } finally {
+    deps.signal?.removeEventListener('abort', stop)
     clearTimeout(timer)
   }
 }
@@ -372,6 +390,17 @@ export interface ManifestLookupDeps {
   warn?(msg: string): void
 }
 
+/** 按插件 id 读它此刻被装载的那份 manifest。读不到、解析不了、id 对不上 → null。 */
+export function createManifestReader(deps: Pick<ManifestLookupDeps, 'sourceDir' | 'idOf'>): (pluginId: string) => Promise<Record<string, unknown> | null> {
+  return async (pluginId) => {
+    const dir = await deps.sourceDir(pluginId).catch(() => null)
+    if (!dir) return null
+    let m: Record<string, unknown>
+    try { m = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8')) } catch { return null }
+    return m && typeof m === 'object' && !Array.isArray(m) && deps.idOf(path.basename(dir), m.id) === pluginId ? m : null
+  }
+}
+
 /**
  * 按插件 id 从磁盘读它的 `network` 白名单(ctx.net 唯一信的来源)。目录由 sourceDir 给(= 装载器选中的那份),
  * manifest 每次请求都重读:插件升级删掉一个域名,下一次请求就不再放行;目录里的 manifest 换成了别的 id → 不认。
@@ -379,12 +408,10 @@ export interface ManifestLookupDeps {
  */
 export function createManifestPatternLookup(deps: ManifestLookupDeps): (pluginId: string) => Promise<string[] | null> {
   const warned = new Set<string>()
+  const read = createManifestReader(deps)
   return async (pluginId) => {
-    const dir = await deps.sourceDir(pluginId).catch(() => null)
-    if (!dir) return null
-    let m: { id?: unknown; network?: unknown }
-    try { m = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8')) } catch { return null }
-    if (!m || typeof m !== 'object' || deps.idOf(path.basename(dir), m.id) !== pluginId) return null
+    const m = await read(pluginId)
+    if (!m) return null
     const { patterns, invalid } = sanitizeNetworkPatterns(m.network)
     const key = `${pluginId}:${invalid.join(',')}`
     if (invalid.length && !warned.has(key)) {
