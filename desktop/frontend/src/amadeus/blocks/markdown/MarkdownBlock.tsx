@@ -85,6 +85,7 @@ import { amadeus } from '../../api'
 import { getAttachmentPrefs } from '../../lib/attachments'
 import { birthNavGuard, usePageStore, useScopedPageStore } from '../../store/pageStore'
 import { registerBlockType, type BlockEditorProps, type FocusPlace } from '../registry'
+import { markNoteSwitchTiming, type NoteSwitchTiming } from '../../unified/noteSwitchTiming'
 import { usePluginStore } from '../../plugins/pluginStore'
 import {
   BookmarkIcon, BulletedListIcon, CheckBoxCheckLinearIcon, CodeBlockIcon, DatabaseListViewIcon, DatabaseTableViewIcon,
@@ -617,6 +618,7 @@ export function MilkdownInner({
   extraPlugins,
   onAskTangu,
   aiMenu,
+  switchTiming,
 }: {
   initial: string
   onChange: (md: string) => void
@@ -668,6 +670,8 @@ export function MilkdownInner({
   aiMenu?: { items: ToolbarAiItem[]; translate?: boolean; more?: (from: number, to: number) => ToolbarAiItem[]; onPick: (id: string, view: EditorView) => void
     /** 动作区整份(2026-11-21):给了就由它画动作区与 ⋯。close = 收起格式栏(动作带走了选区时调)。 */
     bar?: (from: number, to: number, close: () => void) => ToolbarBarModel }
+  /** UnifiedPage 的本地切换计时，不参与编辑器行为。 */
+  switchTiming?: NoteSwitchTiming
 }) {
   const ready = useRef(false)
   const pagePathRef = useRef(attachmentPagePath)
@@ -1163,7 +1167,7 @@ export function MilkdownInner({
       return true
     }
 
-    return Editor.make()
+    const editor = Editor.make()
       .config((ctx) => {
         ctx.set(rootCtx, root)
         ctx.set(defaultValueCtx, initial)
@@ -1420,6 +1424,8 @@ export function MilkdownInner({
       // ProseMirror 按注册序问 handleKeyDown/handleTextInput,内置行为先说了算,插件只捡没人处理的。
       .use(pluginEditorExtensions('normal', { pagePath: () => pagePathRef.current }))
       .use(extraPlugins ?? [])
+    if (unified) markNoteSwitchTiming(switchTiming, 'editorConstructed')
+    return editor
   }, [])
 
   // slash 选中 → 由外部(applySlash)驱动编辑器:consume 消费触发 '/',transform 原地转换。
@@ -1450,6 +1456,13 @@ export function MilkdownInner({
     }
     return () => { if (slashOpsRef) slashOpsRef.current = null }
   }, [slashOpsRef, getInstance])
+
+  useLayoutEffect(() => {
+    if (!unified || loading) return
+    markNoteSwitchTiming(switchTiming, 'bodyParsed')
+    const frame = requestAnimationFrame(() => markNoteSwitchTiming(switchTiming, 'firstPaint'))
+    return () => cancelAnimationFrame(frame)
+  }, [loading, switchTiming, unified])
 
   useEffect(() => {
     const id = requestAnimationFrame(() => {

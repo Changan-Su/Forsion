@@ -143,6 +143,7 @@ import { registerMessages, translate, useI18n } from '../../i18n'
 import { registerFindProvider, textareaFindProvider } from '../../findInPage'
 import { pmFindProvider } from './findReplace'
 import { claimMoveHandoff, hasMoveHandoff, registerMoveHandoff, type MoveHandoff, type MoveSnapshot } from './moveHandoff'
+import { beginNoteSwitchTiming, markNoteSwitchTiming, type NoteSwitchTiming } from './noteSwitchTiming'
 
 registerMessages({
   'selbar.speakFailedNote': { zh: '朗读没有完成：{e}', en: 'Read aloud did not finish: {e}' },
@@ -442,7 +443,7 @@ interface HostApi {
   posAfterPrefix: (md: string) => number | null
 }
 
-function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, deferSlashRestore, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt }: {
+function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, deferSlashRestore, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt, switchTiming }: {
   path: string
   pageDir: string
   body: string
@@ -474,6 +475,8 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     bar?: (from: number, to: number, close: () => void) => ToolbarBarModel }
   /** `/ai`(G3-07):消费掉 '/ai' 之后在光标处开 AI 面板。 */
   onAiPrompt?: (view: EditorView) => void
+  /** UnifiedPage 的本地切换计时，不参与编辑器行为。 */
+  switchTiming?: NoteSwitchTiming
 }): ReactElement {
   const [, getInstance] = useInstance()
   const store = useScopedPageStore()
@@ -1160,6 +1163,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
         attachmentPagePath={path}
         extraPlugins={extraPlugins}
         readOnly={readOnly}
+        switchTiming={switchTiming}
         onAskTangu={onAskTangu}
         aiMenu={aiMenu}
       />
@@ -1392,6 +1396,11 @@ function mainCardTitle(path: string): string | null {
 export function UnifiedPage(props: Parameters<typeof UnifiedPageInner>[0]): ReactElement | null {
   const root = useScopedPageStore().getState().vaultRoot
   const scope = useContext(PageScopeCtx)
+  const switchTimingRef = useRef<NoteSwitchTiming | null>(null)
+  if (!switchTimingRef.current || switchTimingRef.current.path !== props.path) {
+    switchTimingRef.current = beginNoteSwitchTiming(props.path)
+  }
+  const switchTiming = switchTimingRef.current!
   const [needsHandoff] = useState(() => !props.readOnly && hasMoveHandoff(root, scope, props.path))
   const [prepared, setPrepared] = useState<{ initial: string; diskRaw: string; inheritedMove: boolean; moveCaret?: MoveSnapshot['caret'] } | null>(null)
   const preparedRef = useRef<typeof prepared>(null)
@@ -1407,10 +1416,12 @@ export function UnifiedPage(props: Parameters<typeof UnifiedPageInner>[0]): Reac
     setPrepared(next)
   }, [needsHandoff, prepared, props, root, scope])
   if (needsHandoff && !prepared) return null
-  return <UnifiedPageInner {...props} {...prepared} />
+  // `initial` and `diskRaw` only arrive after the route has finished its file read.
+  markNoteSwitchTiming(switchTiming, 'routeRead')
+  return <UnifiedPageInner {...props} {...prepared} switchTiming={switchTiming} />
 }
 
-function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMode, historyRef, filesRef, mdRef, onUnlock, onExitCenterLine, initialReading = false, onReadingMode, onReadingChange, compact = false, readOnly = false, hardBreaks = false, inheritedMove = false, moveCaret }: {
+function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMode, historyRef, filesRef, mdRef, onUnlock, onExitCenterLine, initialReading = false, onReadingMode, onReadingChange, compact = false, readOnly = false, hardBreaks = false, inheritedMove = false, moveCaret, switchTiming }: {
   /** Present only while this note has opted into centering the typing line. */
   onExitCenterLine?: () => void
   initialReading?: boolean
@@ -1418,6 +1429,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   onReadingChange?: (reading: boolean) => void
   inheritedMove?: boolean
   moveCaret?: MoveSnapshot['caret']
+  switchTiming?: NoteSwitchTiming
   /** Mini Panel keeps a small editable title and body, without page decoration or metadata. */
   compact?: boolean
   path: string
@@ -3314,7 +3326,12 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         // **自己**刚写出去的那版,而 lastSaved 还停在上一版 → 下面会把它当外部改动保全成冲突副本。
         // chain 恒不 reject;写链从不等回灌(CAS 让位那条是 fire-and-forget),这里等不出死锁。
         await pipe.chain
-        const rawDisk = await amadeus.readTextFile(path)
+        let rawDisk: string | null
+        try {
+          rawDisk = await amadeus.readTextFile(path)
+        } finally {
+          markNoteSwitchTiming(switchTiming, 'secondRead')
+        }
         if (rawDisk == null || pipe.dead || pipe.retired) return // 读失败/已卸载:保持现状,绝不清空
         const read = fromDisk(rawDisk) // D-19:内存一律 LF,行尾跟盘上走
         pipe.eol = read.eol
@@ -4448,6 +4465,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 deferSlashRestore={(restore) => deferredSlashRestores.current.push(restore)}
                 apiRef={hostRaw}
                 probe={probe}
+                switchTiming={switchTiming}
                 extraPlugins={editorPlugins}
                 focusPlace={bodyFocus != null && typeof bodyFocus === 'object' ? 'start' : bodyFocus}
                 onFocused={() => {
