@@ -49,7 +49,13 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
   const { t } = useI18n()
   const fields = formFields(db.columns, view)
   const cfg = view.form ?? {}
-  const [draft, setDraft] = useState<Record<string, CellValue>>(() => formDefaults(view, fields))
+  /** 一份空白的问卷。默认值照对外那份的口径:换过题型、对不上的不带。 */
+  const blank = (): Record<string, CellValue> => {
+    const all = formDefaults(view, fields)
+    for (const c of fields) { const q = questionOf(view, c); if (q && q.value === undefined) delete all[c.id] }
+    return all
+  }
+  const [draft, setDraft] = useState<Record<string, CellValue>>(blank)
   const [errs, setErrs] = useState<Set<string>>(new Set())
   const [done, setDone] = useState(0) // 本次挂载已提交条数(留在表单时给个回执)
   const [opt, setOpt] = useState<{ colId: string; x: number; y: number; anchorTop: number } | null>(null)
@@ -72,7 +78,7 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
     if (miss.length) { setErrs(new Set(miss.map((c) => c.id))); return }
     onSubmit(cleanDraft(draft, fields))
     // 先清草稿再跳:库里没有表格视图时 onGoTable 是空操作,表单仍挂着,留着刚提交的值 = 再点一下就重复建行
-    setDraft(formDefaults(view, fields))
+    setDraft(blank())
     setErrs(new Set())
     setDone((n) => n + 1)
     if (cfg.after === 'table') onGoTable()
@@ -121,7 +127,12 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
 export function FormDefaultInput({ col, value, onChange }: { col: DbColumn; value: CellValue | undefined; onChange: (v: CellValue | undefined) => void }) {
   const { t } = useI18n()
   const base = resolveBaseType(col.type)
-  const blurEnter = (e: KeyboardEvent<HTMLInputElement>): void => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur() }
+  const blurEnter = (e: KeyboardEvent<HTMLInputElement>): void => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    const at = e.currentTarget
+    if (e.key === 'Enter') at.blur()
+    if (e.key === 'Escape') { e.preventDefault(); at.value = at.defaultValue; at.closest<HTMLElement>('.amx-fe-q')?.focus({ preventScroll: true }); at.blur() }
+  }
   /** defaultValue = 打开时框里的字。 */
   const save = (parse: (text: string) => CellValue | undefined) => (e: FocusEvent<HTMLInputElement>): void => { if (e.target.value !== e.target.defaultValue) onChange(parse(e.target.value)) }
   if (col.type === 'rowlink' || col.type === 'file') return <span className="amx-db-blank amx-db-formcfg-na">{t('dbform.defaultUnsupported')}</span>

@@ -832,7 +832,7 @@ if (allowed.includes('www.example.com')) {
 
 - 许可窗口由 Forsion 的主进程画，插件碰不到。窗口列出每个主机和你写的 `reason`（一行，最多 80 个字符），用户可以只允许其中几个。一次最多问 20 个。
 - 已经答过的不会再问，每次用之前都可以直接调 `request`。用户关掉窗口不算拒绝，但这次运行里不再问同一个主机；连着 3 次没有得到允许，插件重新启动之前不再弹窗。
-- 允许按完整主机名算，不含子域名。允许之后 `ctx.net.request` 就能访问它，规则和上面一样：只走 https、内网地址一律拒绝、重定向逐跳核对。跳到没允许的主机时报 `net_domain_not_declared`，`err.host` 是那个主机名，可以拿去再问用户。
+- 许可按完整主机名记录，不含子域名。申请时只传主机名，省略端口。`ctx.net.request` 仍只走 HTTPS 的 443 端口，拒绝内网地址，重定向逐跳核对。跳到没允许的主机时报 `net_domain_not_declared`，`err.host` 是那个主机名，可以拿去再问用户。
 - 用户在「设置 → 插件 → 这个插件」里能看到所有答过的网站，逐个收回。收回对下一次请求立即生效，正在放的视频也会断。`ctx.sites.subscribe(cb)` 在答案变化时通知，`list()` 读现状，`forget(hosts)` 放弃不再需要的网站（拒绝过的不会因此消失）。
 - 许可只属于这个插件和这台电脑，卸载插件时清掉。
 
@@ -845,7 +845,8 @@ const [video] = await ctx.sites.findVideo('https://www.example.com/play/1-1', { 
 // { id, url, referer, kind: 'hls' | 'file' }
 ```
 
-- 你只拿得到地址，拿不到网页内容和 Cookie。页面不带任何登录；只有用户在这个网站完成过 `openCheck` 时，才带上那次验证留下的状态。页面不能开新窗口、下载或申请权限，用完就销毁。它可以像在浏览器里一样，从别的公网主机加载脚本和内嵌页面。缺省等 25 秒，最多 45 秒；每个插件同时最多 2 页。
+- `findVideo` 和 `openCheck` 的顶层页面只能通过 HTTPS 访问 443 端口。页面可以从其他公网主机加载脚本和内嵌播放器，页面内的 HTTPS 和 WSS 请求可用 443 或 1024–65535 端口，浏览器自己禁用的端口（如 6000）仍打不开。
+- 你只拿得到地址，拿不到网页内容和 Cookie。页面默认不带登录状态，只有用户在这个网站完成过 `openCheck` 时，才带上那次验证留下的状态。页面不能开新窗口、下载或申请权限，用完就销毁。缺省等 25 秒，最多 45 秒。每个插件同时最多打开 2 页。
 - 失败看 `err.code`：`sites_not_allowed`（`err.hosts` 是还要用户允许的主机）、`sites_no_video`、`sites_timeout`、`sites_busy`、`sites_check_needed`（网站回了 401、403、429 或 503）、`sites_bad_request`、`sites_unreadable`（本机的许可记录读不出来，全部按不允许处理）、`sites_failed`。
 - 网站要求人工验证时，调 `ctx.sites.openCheck(page)` 打开一个看得见的窗口，由用户自己完成，关掉窗口后再重试。验证留下的状态只用于这个插件之后对那个网站的访问，插件停用就没了。Forsion 不会代替用户完成验证。
 
@@ -867,7 +868,8 @@ const player = ctx.ui.mountVideoPlayer(el, {
 ```
 
 - 用的是 Forsion 自己的播放器和控制条，支持 HLS（m3u8）和浏览器能放的单个文件（mp4、webm 等）。`el` 要有高度。
-- 视频由主进程代读，带上网站自己播放器用的 Referer。读到的每个地址、每一跳重定向都核对许可，播放列表里的分片也算。
+- 播放 `findVideo` 找到的视频时，传 `source: { found: video.id }`。这类视频可通过 HTTPS 使用 443 或 1024–65535 端口。插件直接传 `source: { url }` 时，起始地址只许用 HTTPS 的 443 端口。
+- 两种来源的子播放列表、分片、密钥和视频重定向都可通过 HTTPS 使用 443 或 1024–65535 端口。主进程读取视频时带上网站播放器用的 Referer，每个地址和每一跳重定向都按主机名核对许可，拒绝 IP 直连和内网地址。
 - 视频常常放在另一个主机，并且会换。带着 `videosFrom` 去问，窗口里会多一个选项「以后这个网站的视频放在别的地址，也直接播放」。它只对 `findVideo` 在那个网站的页面上见到的视频有效，用户拒绝过的主机仍然拒绝。带 `videosFrom` 时，主机必须是 `findVideo` 或播放器的 `not-allowed` 报出来的，否则报 `sites_bad_request`。
 - `onError` 的 `reason` 可以是 `not-allowed`（看 `hosts`）、`expired`（网站回了 401、403、404 或 410，重新 `findVideo`）、`unsupported`（格式或加密放不了）、`network`（读取中断）。同一次启用中打开第五个播放器时，最早的播放器会停播并报告 `network`。`position` 是停在哪里，重试时当 `startAt` 传回去。不给 `onError` 时播放器自己显示原因。
 - `phase` 是 `opening`、`playing`、`paused`、`buffering` 或 `ended`；播放中大约每秒通知一次。进度由插件自己存。

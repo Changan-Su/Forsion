@@ -392,4 +392,10 @@ describe('db schema', () => {
       expect(serializeDb(r.data)).toBe(serializeDb(db)) // 旧单值不被升格成数组
     }
   })
+
+  it('冻结到哪一列存得下来', () => {
+    const db: DbFile = { ...SAMPLE, views: [{ id: 'v', name: '表', type: 'table', freezeCol: 'c2' }] }
+    const r = parseDb(serializeDb(db))
+    expect(r.ok && r.data.views![0].freezeCol).toBe('c2')
+  })
 })

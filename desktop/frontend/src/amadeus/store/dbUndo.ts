@@ -2,7 +2,7 @@
  *
  *  只有用户在界面上动的手才经这里;问卷答案并入、自动化、插件和别的设备的改动都不经过,所以按 ⌘Z 永远不会把它们退掉。
  *  撤销和重做都再走一次 `mutate`,和普通改动一样排队、存盘、冲突后重放;改回哪几处的规矩见 shared/amadeus/db/undo.ts。 */
-import { applyUndo, diffDb, isUndoable, type UndoPatch } from '@amadeus-shared/db/undo'
+import { applyUndo, diffDb, isUndoable, type UndoPatch, type UndoResult } from '@amadeus-shared/db/undo'
 import type { DbFile } from '@amadeus-shared/db/schema'
 import { useDbStore } from './dbStore'
 
@@ -14,6 +14,7 @@ export interface UndoEntry { /** 给提示条用的话,如「删除 2 行」。 
 const LIMIT = 100
 const stacks = new Map<string, { undo: UndoEntry[]; redo: UndoEntry[] }>()
 let open: { key: string; entry: UndoEntry } | null = null
+let quiet = false
 
 const keyOf = (ref: string): string => useDbStore.getState().entries[ref]?.identity ?? ref
 const stackOf = (key: string): { undo: UndoEntry[]; redo: UndoEntry[] } => {
@@ -33,10 +34,19 @@ export function mutateWithUndo(ref: string, fn: (d: DbFile) => DbFile, opts: { o
   let first: { before: DbFile; after: DbFile } | undefined
   // mutate 当场就跑一次 fn;之后冲突重放再跑的不看,撤销要改回去的是用户当时看到的那几处
   useDbStore.getState().mutate(ref, (d) => { const after = fn(d); first ??= { before: d, after }; return after })
-  if (!first || first.before === first.after) return
+  if (quiet || !first || first.before === first.after) return
   const patch = diffDb(first.before, first.after)
-  if (isUndoable(patch)) push(opts.on ?? ref, { ref, patch }, opts.label)
+  // 记身份不记路径:文件挪走以后,原来的路径上可能是另一张表
+  if (isUndoable(patch)) push(opts.on ?? ref, { ref: keyOf(ref), patch }, opts.label)
 }
+/** 照常写,但不进撤销记录。给不是「编辑」的改动用:交一份问卷、把老问卷的题目清单写死、连笔记一起改的属性名。只包同步的部分。 */
+export function withoutUndo(act: () => void): void {
+  const was = quiet
+  quiet = true
+  try { act() } finally { quiet = was }
+}
+/** 清掉这张表的记录。给退不了的改动用(改笔记属性名会改写整个文件夹的笔记):不清的话,紧接着的 ⌘Z 退掉的是它前面那一步。 */
+export const forgetUndo = (ref: string): void => { stacks.delete(keyOf(ref)) }
 /** 不落在表文件里的改动。run 返回真改回去几处、跳过几处。 */
 export const recordUndo = (on: string, run: (dir: 'undo' | 'redo') => UndoCount, label?: string): void => push(on, { run }, label)
 
@@ -57,19 +67,26 @@ export function undoGroup(on: string, label: string | undefined, act: () => void
 
 type Undone = UndoCount & { label?: string }
 function run(s: { undo: UndoEntry[]; redo: UndoEntry[] }, entry: UndoEntry, dir: 'undo' | 'redo'): Undone {
-  const sum = { done: 0, skipped: 0 }
-  for (const part of dir === 'undo' ? [...entry.parts].reverse() : entry.parts) {
-    let n: UndoCount = { done: 0, skipped: 0 }
-    if ('run' in part) n = part.run(dir)
-    else {
-      let first: UndoCount | undefined
-      useDbStore.getState().mutate(part.ref, (d) => { const r = applyUndo(d, part.patch, dir); first ??= r; return r.db })
-      if (first) n = first
+  const sum = { done: 0, skipped: 0 }, back: Part[] = []
+  try {
+    for (const part of dir === 'undo' ? [...entry.parts].reverse() : entry.parts) {
+      let n: UndoCount
+      if ('run' in part) { n = part.run(dir); if (n.done) back.push(part) }
+      else {
+        let first: UndoResult | undefined
+        useDbStore.getState().mutate(part.ref, (d) => { const r = applyUndo(d, part.patch, dir); first ??= r; return r.db })
+        n = first ?? { done: 0, skipped: part.patch.length } // 表已经关掉或删了
+        if (first?.done) back.push({ ref: part.ref, patch: first.applied })
+      }
+      sum.done += n.done; sum.skipped += n.skipped
     }
-    sum.done += n.done; sum.skipped += n.skipped
+  } catch (e) {
+    // 表正在改名,这会儿写不了:这一步放回去,已经退掉的几处再走一次会自己跳过
+    s[dir].push(entry)
+    throw e
   }
-  // 一处都没改回去(全被别处改掉了)就不留反向的那一步:它照样什么也不做
-  if (sum.done) s[dir === 'undo' ? 'redo' : 'undo'].push(entry)
+  // 反方向只留真改回去的几处:跳过的那些已经是别人的内容,重做不能去动
+  if (back.length) s[dir === 'undo' ? 'redo' : 'undo'].push({ label: entry.label, parts: dir === 'undo' ? back.reverse() : back })
   return { ...sum, label: entry.label }
 }
 const step = (ref: string, dir: 'undo' | 'redo'): Undone | null => {

@@ -65,7 +65,7 @@
 .amx-fe-optgrip:active { cursor: grabbing; }
 .amx-fe-optdrop { right: 4px; width: 20px; border-radius: var(--radius-sm); background: var(--bg-card); cursor: pointer; }
 .amx-fe-optdrop:hover { color: var(--text); }
-.amx-fe-opt:hover > :is(.amx-fe-optgrip, .amx-fe-optdrop), .amx-fe-opt[data-held] > .amx-fe-optgrip, :is(.amx-fe-optgrip, .amx-fe-optdrop):focus-visible { opacity: 1; }
+.amx-fe-opt:is(:hover, :focus-within) > :is(.amx-fe-optgrip, .amx-fe-optdrop), .amx-fe-opt[data-held] > .amx-fe-optgrip { opacity: 1; }
 /* 落点线画在两项中间的缝里 */
 .amx-fe-opt[data-drop]::after { content: ''; position: absolute; border-radius: 1px; background: var(--signal-line); pointer-events: none; }
 .amx-fe-opts[data-column] > .amx-fe-opt[data-drop]::after { left: 0; right: 0; height: 2px; }
