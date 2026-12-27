@@ -24,6 +24,8 @@ import { query } from '../src/core/db.js';
 
 const cfg = vi.hoisted(() => ({
   modelId: 'codex/gpt-6-luna', heartbeatMinutes: 120, relay: {} as Record<string, unknown>,
+  /** 卜算子开没开;follow = 没指定模型的自动化落到的后台模型;account = 云端余额接口回的那份(null = 读不到)。 */
+  enabled: true, follow: 'codex/gpt-6-luna', account: null as Record<string, any> | null, fallbackOn: true, memory: {} as Record<string, unknown>,
   launched: [] as string[], forwarded: [] as unknown[],
 }));
 vi.mock('../src/services/agentLoop.js', async (orig) => ({
@@ -39,8 +41,8 @@ vi.mock('../src/services/specialAgentsConfig.js', async (orig) => {
   const real = await orig<typeof import('../src/services/specialAgentsConfig.js')>();
   const base = real.SPECIAL_AGENTS_DEFAULTS;
   return {
-    ...real, resolveBackgroundModelId: async (id: string) => id,
-    loadSpecialAgentsConfig: () => ({ ...base, muse: { ...base.muse, enabled: true, modelId: cfg.modelId, activeHours: null,
+    ...real, resolveBackgroundModelId: async (id: string) => id || cfg.follow, memoryUpkeepModelId: async () => cfg.modelId, chatModelFallbackOn: () => cfg.fallbackOn,
+    loadSpecialAgentsConfig: () => ({ ...base, memory: { ...base.memory, ...cfg.memory }, muse: { ...base.muse, enabled: cfg.enabled, modelId: cfg.modelId, activeHours: null,
       heartbeatMinutes: cfg.heartbeatMinutes, heartbeatMode: 'fixed', heartbeatFirstRun: false, notify: 'off', cacheKeepalive: false, maxRestartsPerWindow: 500, maxTokensPerWindow: 0 } }),
   };
 });
@@ -72,10 +74,11 @@ const load = async (): Promise<void> => {
 const restart = async (): Promise<void> => {
   vi.resetModules();
   const rt = await import('../src/seams/runtime.js');
-  rt.configureTangu({ host, brain: {} as never, billing: {} as never, profile });
+  rt.configureTangu({ host, brain: brain as never, billing: {} as never, profile });
   await load();
 };
 let host: ReturnType<typeof createSqliteHost>['host'];
+const brain = { cloud: { request: async () => (cfg.account ? { status: 200, json: cfg.account } : { status: 503, json: null }) } };
 const profile = createTanguProfile({ sandboxMode: 'none' });
 
 beforeAll(async () => {
@@ -89,7 +92,7 @@ beforeAll(async () => {
   const local = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: user });
   ({ db, host } = local);
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
-  configureTangu({ host, brain: {} as never, billing: {} as never, profile });
+  configureTangu({ host, brain: brain as never, billing: {} as never, profile });
   await runMigration();
 });
 afterAll(() => {
@@ -104,7 +107,7 @@ beforeEach(async () => {
   rmSync(join(home, 'muse-state.json'), { force: true });
   rmSync(join(home, 'agents', 'muse', 'triggers.json'), { force: true });
   rmSync(join(home, 'agents', 'muse', 'CALENDAR.db'), { force: true });
-  Object.assign(cfg, { modelId: 'codex/gpt-6-luna', heartbeatMinutes: 120, relay: {}, launched: [], forwarded: [] });
+  Object.assign(cfg, { modelId: 'codex/gpt-6-luna', heartbeatMinutes: 120, relay: {}, launched: [], forwarded: [], enabled: true, follow: 'codex/gpt-6-luna', account: null, fallbackOn: true, memory: {} });
   vi.setSystemTime(T0);
   await restart();
 });
@@ -198,7 +201,9 @@ it('信:停下时只有一封、不转发、带停摆编号;恢复后原信改�
   expect(rest).toHaveLength(0);
   expect(first.title).toBe('后台停下了：ChatGPT 额度用完');
   expect(first.title_en).toBe('Background runs paused: ChatGPT quota used up');
-  expect(first.body_en).toMatch(/^Muse runs in the background on your ChatGPT plan\./);
+  expect(first.body_en).toMatch(/^Your ChatGPT quota ran out on /);
+  expect(first.body_en).toContain('Paused: Muse. It picks up by itself then.');
+  expect(first.body).toContain('停着的：卜算子。到点会自己接着跑。');
   expect(JSON.parse(first.thread)).toEqual({ kind: 'quota-pause', pauseId: (await pause())!.id });
   expect(cfg.forwarded).toHaveLength(0);
   await query('UPDATE inbox_messages SET read_at = ? WHERE id = ?', [sql(Date.now()), first.id]);
@@ -420,21 +425,22 @@ it('换到同一份订阅的别的模型:允许试一次,没成只更新状态,�
   expect(rows[0].body_en).toContain(`resets on ${new Date(later).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`);
 });
 
-it('没说几点恢复:每小时试一次;停满六小时才发信', async () => {
+it('没说几点恢复:用完就发信;每小时试一次,一直是同一封', async () => {
   await tick();
   await hitQuota(undefined);
+  const [first] = await letters();
+  expect(first.body).toContain('没说几点恢复');
+  expect(first.body).toContain('额度回来后会自己接着跑');
   await go(T0 + 50 * M);
   expect(cfg.launched).toHaveLength(1);
-  for (let h = 1; h <= 5; h++) {
+  for (let h = 1; h <= 3; h++) {
     await go(T0 + h * H + h * 5 * M);
     expect(cfg.launched).toHaveLength(1 + h);
     await hitQuota(undefined);
-    expect(await letters()).toHaveLength(0);
   }
-  await go(T0 + 6 * H + 26 * M);
-  if (cfg.launched.length === 7) await hitQuota(undefined);
-  expect(await letters()).toHaveLength(1);
-  expect((await letters())[0].body).toContain('没说几点恢复');
+  const rows = await letters();
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ id: first.id, body: first.body });
 });
 
 it('六小时内能恢复的不发信,到点自己接着跑', async () => {
@@ -737,4 +743,202 @@ it('最近几轮:停下的那一轮写停到几点,补跑的那一轮列出补�
   const [catchup, stopped] = await mods.muse.museRecentRounds(3);
   expect(catchup).toMatchObject({ trigger: 'catchup', caught: { done: [{ name: 'Weekly review' }], skipped: [{ name: 'rule once' }], half: [] } });
   expect(stopped.stopped!.until).toBeGreaterThanOrEqual(RESET);
+});
+
+// ── 自动化自己撞上额度、信的内容、云端额度的恢复时刻(automationQuota.ts、superQuota.ts hostedQuota)────────────
+const HOSTED = 'cloud-luna';
+const BEIJING_MIDNIGHT = at('2026-12-27T16:00:00Z'); // 北京 12-28 零点
+const account = (left: number, extra: Record<string, unknown> = {}): Record<string, any> => ({
+  dailyLimit: -1, dailyRemaining: -1, weeklyLimit: 100, weeklyRemaining: 72, weeklyResetAt: '2026-12-28',
+  background: { dailyLimit: -1, dailyRemaining: -1, weeklyLimit: 15, weeklyRemaining: left, autoMain: false, modelId: HOSTED, ...extra },
+});
+/** 建一个 Agent,给它几条自动日程。 */
+const agentWith = async (slug: string, entries: string[], model = ''): Promise<void> => {
+  mkdirSync(join(home, 'agents', slug), { recursive: true });
+  writeFileSync(join(home, 'agents', slug, 'config.toml'), `name = "${slug}"\n${model ? `model = "${model}"\n` : ''}`);
+  const { manageScheduleProvider } = await import('../src/tools/builtin/manageSchedule.js');
+  for (const name of entries) {
+    const out = String(await manageScheduleProvider.tools()[0].execute({ action: 'set', auto: true, name, date: '2027-01-05T09:00@UTC', repeat: '1d', prompt: `Do ${name}` },
+      { userId: user, appId: 'tangu', agentSlug: slug, timeZone: 'UTC', runId: 'setup', profile, execMode: 'host' } as never));
+    if (/^Error/.test(out)) throw new Error(out);
+  }
+};
+let autoN = 0;
+/** 一轮收尾了的自动化。 */
+const autoRun = async (status: string, error: string | null, model = HOSTED, ms = Date.now(), kind = 'automation'): Promise<string> => {
+  const id = `auto-${++autoN}`;
+  const sid = kind === 'automation' ? 'AUTO' : 'DRAFT';
+  await query("INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES (?, ?, 'tangu', 'Auto', ?, ?) ON CONFLICT (id) DO NOTHING", [sid, user, model, kind]);
+  await query('INSERT INTO agent_runs (id, session_id, user_id, app_id, status, error, model_id, input, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [id, sid, user, 'tangu', status, error, model, JSON.stringify({ client: 'automation/1', agentConfig: { automationOrigin: 'sched:aria:x' } }), sql(ms), sql(ms)]);
+  return id;
+};
+const gone = 'token_quota_exceeded';
+const onlyAutomations = (): void => { Object.assign(cfg, { enabled: false, follow: HOSTED, modelId: HOSTED, account: account(0), memory: { fillIn: true, summary: true } }); };
+
+it('卜算子关着,自动化因后台额度用完没跑成:也有一封信,写明停了哪些、几点恢复、记忆改用对话的模型;连着失败还是同一封;到点改写成结果', async () => {
+  onlyAutomations();
+  await agentWith('aria', ['Morning brief', 'Evening brief']);
+  await agentWith('kimi', ['Own model'], 'kimi/k3');
+  await autoRun('failed', gone);
+  await tick();
+  const [first, ...rest] = await letters();
+  expect(rest).toHaveLength(0);
+  expect(first.title).toBe('后台停下了：后台额度用完');
+  expect(first.title_en).toBe('Background runs paused: background quota used up');
+  expect(first.body).toMatch(/^本周后台额度在 .+ 用完，.+ 恢复。/);
+  expect(first.body).toContain('停着的：2 个自动化。');
+  expect(first.body).toContain('记忆照常：补记和摘要先用你正在聊的模型，计入它的额度。');
+  expect(first.body_en).toContain('Paused: 2 automations.');
+  expect(cfg.launched).toHaveLength(0);
+  const [row] = await query<any[]>('SELECT * FROM muse_quota_pauses');
+  expect(JSON.parse(row.state)).toMatchObject({ kind: 'automation', resetAt: BEIJING_MIDNIGHT });
+  expect(await pause()).toBeNull(); // 不是卜算子停着
+  for (const h of [3, 27]) { vi.setSystemTime(T0 + h * H); await autoRun('failed', gone); await go(T0 + h * H + M); }
+  await restart();
+  await go(T0 + 30 * H);
+  expect(await letters()).toHaveLength(1);
+  cfg.account = account(15);
+  await go(BEIJING_MIDNIGHT + M);
+  const rows = await letters();
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ id: first.id, title: '后台已恢复：额度回来了' });
+  expect(rows[0].body).toContain('这段时间有 3 次没跑成，不会补跑。');
+  await go(BEIJING_MIDNIGHT + 2 * H);
+  expect(await letters()).toHaveLength(1); // 旧失败不会再开一次
+  vi.setSystemTime(BEIJING_MIDNIGHT + 60 * H);
+  cfg.account = { ...account(0), weeklyResetAt: '2027-01-04' };
+  await autoRun('failed', gone);
+  await go(BEIJING_MIDNIGHT + 60 * H + M);
+  expect(await letters()).toHaveLength(2); // 下一周又用完 = 新的一次
+});
+
+it('开关关着:信里写记忆停着;补记和摘要都关着就不提记忆;拨了开关原信跟着改', async () => {
+  onlyAutomations();
+  cfg.fallbackOn = false;
+  await autoRun('failed', gone);
+  await tick();
+  expect((await letters())[0].body).toContain('记忆停着：补记和摘要等额度恢复后继续。');
+  cfg.fallbackOn = true;
+  await go(T0 + 10 * M);
+  expect((await letters())[0].body).toContain('记忆照常');
+  cfg.memory = { fillIn: false, summary: false };
+  await go(T0 + 20 * M);
+  const rows = await letters();
+  expect(rows).toHaveLength(1);
+  expect(rows[0].body).not.toContain('记忆');
+});
+
+it('额度提前回来(转入、重置卡):不等到重置日就改写', async () => {
+  onlyAutomations();
+  await autoRun('failed', gone);
+  await tick();
+  cfg.account = account(4);
+  await go(T0 + 10 * M);
+  expect((await letters())[0].title).toBe('后台已恢复：额度回来了');
+});
+
+it('自动化跑成了一轮、换了后台模型:都收信', async () => {
+  onlyAutomations();
+  cfg.account = null; // 读不到余额:没有恢复时刻
+  await autoRun('failed', gone);
+  await tick();
+  expect((await letters())[0].body).toContain('没说几点恢复。');
+  await go(T0 + 5 * H);
+  expect((await letters())[0].title).toContain('后台停下了');
+  await autoRun('done', null);
+  await go(T0 + 6 * H);
+  expect((await letters())[0].title).toBe('后台已恢复：额度回来了');
+  await autoRun('failed', gone, HOSTED, T0 + 7 * H);
+  await go(T0 + 7 * H);
+  expect(await letters()).toHaveLength(2);
+  Object.assign(cfg, { follow: 'kimi/k3', modelId: 'kimi/k3' });
+  await go(T0 + 8 * H);
+  expect((await letters()).map((l) => l.title)).toContain('后台已恢复：换了后台模型');
+});
+
+it('替自动化写消息的那种轮次撞上额度:一样有信,也数进停着的', async () => {
+  onlyAutomations();
+  await agentWith('aria', []);
+  await (await import('../src/services/museTriggers.js')).saveTriggers([{ id: 'w-note', createdAt: new Date().toISOString(), lastFiredAt: null, ...{ desc: 'Morning note', cond: { type: 'daily_at', time: '08:00' }, enabled: true, cooldownHours: 1, actions: [{ type: 'send_message', source: 'agent', agentSlug: 'aria', delivery: 'inbox', prompt: 'Say hi' }] } } as any]);
+  await autoRun('failed', gone, HOSTED, Date.now(), 'automation_draft');
+  await tick();
+  expect((await letters())[0].body).toContain('停着的：1 个自动化。');
+});
+
+it('没说几点恢复、自动化也没有下一轮:记忆用同一个模型跑成了,那封信就收掉', async () => {
+  onlyAutomations();
+  Object.assign(cfg, { follow: 'grok/fast', modelId: 'grok/fast' });
+  await agentWith('aria', ['Morning brief']);
+  await autoRun('failed', 'usage_limit_reached', 'grok/fast');
+  await tick();
+  expect((await letters())[0].title).toBe('后台停下了：后台模型的额度用完');
+  await go(T0 + 90 * M);
+  expect((await letters())[0].title).toBe('后台停下了：后台模型的额度用完');
+  const { withQuotaFallback } = await import('../src/services/memoryQuotaFallback.js');
+  await withQuotaFallback({ userId: user, modelId: 'grok/fast', client: 'muse/1', chat: async () => null, log: () => {} }, async () => 'ok');
+  await go(T0 + 95 * M);
+  const rows = await letters();
+  expect(rows).toHaveLength(1);
+  expect(rows[0].title).toBe('后台已恢复：额度回来了');
+});
+
+it('不发:六小时内恢复的、别的原因失败的、自己选了别的模型的、早就过去的', async () => {
+  onlyAutomations();
+  cfg.account = { ...account(5), background: { ...account(5).background, dailyLimit: 5, dailyRemaining: 0 } };
+  vi.setSystemTime(at('2026-12-21T12:00:00Z')); // 北京 20 点,四小时后换日
+  await autoRun('failed', gone);
+  await tick();
+  expect(await letters()).toHaveLength(0);
+  vi.setSystemTime(T0 + 24 * H);
+  cfg.account = account(15);
+  await autoRun('failed', 'fetch failed');
+  await autoRun('failed', limit(RESET), 'kimi/k3');
+  await go(T0 + 24 * H + M);
+  expect(await letters()).toHaveLength(0);
+});
+
+it('自动化先撞上、卜算子后撞上同一份额度:接手原来那封,不发第二封;卡指到卜算子那次停摆', async () => {
+  Object.assign(cfg, { follow: HOSTED, modelId: HOSTED, account: account(0), memory: { fillIn: true } });
+  await agentWith('aria', ['Morning brief']);
+  await autoRun('failed', gone);
+  await tick(); // 同一次巡检里卜算子的心跳也起了一轮
+  const [first] = await letters();
+  expect(first.body).toMatch(/停着的：\d+ 个自动化/);
+  expect(cfg.launched).toHaveLength(1);
+  await stampCreated();
+  await finish('failed', gone);
+  await tick();
+  const rows = await letters();
+  expect(rows).toHaveLength(1);
+  expect(rows[0].id).toBe(first.id);
+  expect(rows[0].body).toMatch(/停着的：卜算子、\d+ 个自动化。到点会自己接着跑。/);
+  expect(JSON.parse(rows[0].thread).pauseId).toBe((await pause())!.id);
+  expect((await pause())!.resetAt).toBe(BEIJING_MIDNIGHT);
+  await autoRun('failed', gone);
+  await go(T0 + 3 * H);
+  expect(await letters()).toHaveLength(1);
+  expect(cfg.launched).toHaveLength(1);
+  cfg.account = account(15);
+  await go(BEIJING_MIDNIGHT + M);
+  await succeed();
+  const done = await letters();
+  expect(done).toHaveLength(1);
+  expect(done[0]).toMatchObject({ id: first.id, title: '后台已恢复：额度回来了' });
+});
+
+it('卜算子先停:自动化再失败不另发;云端额度提前回来,下一次巡检就接着跑,不等到重置日', async () => {
+  Object.assign(cfg, { follow: HOSTED, modelId: HOSTED, account: account(0) });
+  await tick();
+  await stampCreated();
+  await finish('failed', gone);
+  await tick();
+  expect(await pause()).toMatchObject({ resetAt: BEIJING_MIDNIGHT });
+  await autoRun('failed', gone);
+  await go(T0 + 2 * H);
+  expect(await letters()).toHaveLength(1);
+  expect(cfg.launched).toHaveLength(1); // 有了恢复时刻就不再每小时撞一次
+  cfg.account = account(4);
+  await go(T0 + 3 * H);
+  expect(cfg.launched).toHaveLength(2);
 });

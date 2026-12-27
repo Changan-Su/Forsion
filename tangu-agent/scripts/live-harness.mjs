@@ -112,6 +112,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only dreamseed [--dream-rounds 5] [--dream-entries 40]   # 有体量的记忆上的整理(10-06):改 memoryDream 的提示 / 校验 / 思考档 / 输出上限后跑;同一份种子连跑多轮,看完成率、有没有丢已有事实、没说过的有没有被记进去
  *   npm run live:harness -- --only layers [--rounds 2] [--layers-neg] --timeout 1800000   # 记忆 / 日志分层(10-13):三句自然的话(只对这段对话有效的指示 / 今天做完的事 + 一条长期偏好 / 近况)各落在哪 —— 模型自己发给 remember / log_event 的、后台判官提的,分开看;改 remember / log_event 的描述、MEMORY_LOG_GUIDANCE / CHAT_MEMORY_GUIDANCE、judgeFieldSpecs 的记忆候选那段后跑;--layers-neg = 负对照(人格和判官都被要求什么都记,须红)
  *   npm run live:harness -- --only historian,fillinpos       # 卜算子补记(12-04 史官退场):负对照 = 这一轮不给主模型 remember,补记要把埋下的事实记成候选;正对照 = 主模型自己记了,这一轮补记不跑
+ *   npm run live:harness -- --only fillinquota [--fallback-off]   # 后台模型的额度用完(假提供方只回 429):补记改用这个对话的真模型,第二轮不再先撞一次;卜算子关着时自动化撞上额度也有一封信;--fallback-off = 负对照(开关关着,补记须停)
  *   npm run live:harness -- --only memoryoff,pastoff         # 设置 › 记忆(12-05):「让 Agent 记住你」关 → 埋好的记忆不进提示词、没有 remember、补记不跑,打开又回来;「搜索和引用过去的对话」关 → 没有 search_sessions / read_session、召回里没有历史片段,打开又回来
  *   npm run live:harness -- --only chat,tool --exec-mode sandbox           # 负对照:sandbox 模式下工具走云工作区,未登录应报错而非假空目录
  *   npm run live:harness -- --only conflict                  # 改 skills/amadeus-note-format(同步冲突副本合并)后跑:四问都装载技能 + 双向并集 + 画布对不动 + 子集副本直接删 + 近似非子集不丢内容 + 一次都不许 ask_user
@@ -683,6 +684,7 @@ OPT_IN.add('compactshrink'); KEYS.push('compactshrink'); // 摘要请求本身�
 OPT_IN.add('streamoverflow'); KEYS.push('streamoverflow'); // 注入:真 Codex 路径上流里回 context_length_exceeded(lib/llm-fault-preload.mjs);只在动流内报错归类 / agentLoop 的超长压缩重试时跑
 OPT_IN.add('foreignreasoning'); KEYS.push('foreignreasoning'); // 注入:回灌的加密推理被拒(400 invalid_encrypted_content);只在动 historyReplay 的推理绑定 / agentLoop 的拿掉重发时跑
 OPT_IN.add('relay'); KEYS.push('relay'); // 假提供方只回 429 usage_limit_reached;只在动 llm/quotaRelay.ts / agentLoop 的接力分支时跑。--relay-mode auto|ask|none
+KEYS.push('fillinquota'); OPT_IN.add('fillinquota'); // 后台模型额度用完时的补记退路(memoryQuotaFallback.ts)+ 卜算子关着时自动化那封停摆信(automationQuota.ts);假提供方只回 429 usage_limit_reached
 KEYS.push('orgchat'); OPT_IN.add('orgchat'); // --only orgchat --org-plugin <bundle>: a multi-peer channel plugin brings its own legs in verify/orgchat.live.mjs
 OPT_IN.add('standin'); KEYS.push('standin');
 OPT_IN.add('chanagentmode'); KEYS.push('chanagentmode'); // 通道 run 按 Agent 自己设的审批档收紧(11-14):同一个假通道,Agent 只读 / 分身按本体只读 → 要批不写;没设档 → 照通道完全放行;--kind neg 在没收紧的代码上跑应当红 // 分身(11-09):多联系人假通道 × 本体的私事;七个 run。动通道选 Agent / 分身权限域 / 文件读根 / 委派闸时跑;--kind neg 在旧代码上跑应当漏
@@ -1734,7 +1736,7 @@ const sha = (buf) => createHash('sha256').update(buf).digest('hex');
 const RELAY_MODE = (() => { const i = argv.indexOf('--relay-mode'); return i >= 0 ? argv[i + 1] : 'auto'; })();
 // --relay-path http|sse:额度用完从哪条路来。报文是厂商原文(magpie codex_quota_group_test.go):http = 429 JSON;sse = 200 流里的 response.failed(走 openai-responses 协议)
 const RELAY_PATH = (() => { const i = argv.indexOf('--relay-path'); return i >= 0 ? argv[i + 1] : 'http'; })();
-const FAKEQ = ONLY.has('relay') ? await new Promise((resolve) => {
+const FAKEQ = ONLY.has('relay') || ONLY.has('fillinquota') ? await new Promise((resolve) => {
   const state = { calls: 0 };
   const srv = createHttpServer(async (req, res) => {
     for await (const _ of req) { /* drain */ }
@@ -1746,7 +1748,7 @@ const FAKEQ = ONLY.has('relay') ? await new Promise((resolve) => {
       ].map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''));
       return;
     }
-    res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'plus', resets_at: Math.floor(Date.now() / 1000) + 3600, resets_in_seconds: 3600 } }));
+    res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'plus', ...(ONLY.has('relay') ? { resets_at: Math.floor(Date.now() / 1000) + 3600, resets_in_seconds: 3600 } : {}) } })); // fillinquota 不报恢复时间:报了一小时后就恢复的话,停摆信不发
   });
   srv.listen(0, '127.0.0.1', () => resolve(Object.assign(state, { port: srv.address().port, server: srv })));
 }) : null;
@@ -1793,7 +1795,7 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('vid
   }
   const providers = [...(realtimeProviders || []), ...(IMGEDIT ? [{ providerId: 'fakeimg', baseUrl: `http://127.0.0.1:${IMGEDIT.port}/v1`, apiKey: 'live', modelIds: [], imageModelIds: ['fake-edit'] }] : []),
     ...(FAKEQ ? [{ providerId: 'fakequota', baseUrl: `http://127.0.0.1:${FAKEQ.port}/v1`, apiKey: 'live', modelIds: ['fake-quota'], ...(RELAY_PATH === 'sse' ? { protocol: 'openai-responses' } : {}) }] : [])];
-  const relayModels = FAKEQ && RELAY_MODE !== 'none' ? { models: { quotaFallback: MODEL, quotaFallbackAsk: RELAY_MODE === 'ask' } } : {};
+  const relayModels = ONLY.has('relay') && RELAY_MODE !== 'none' ? { models: { quotaFallback: MODEL, quotaFallbackAsk: RELAY_MODE === 'ask' } } : {};
   if (CONN_MCP) { mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'connector-catalog.json'), JSON.stringify({ fetchedAt: Date.now(), connectors: [{ id: 'ride', kind: 'remote-mcp', status: 'published', order: 0, name: { zh: '叫车', en: 'Rides' }, description: { zh: '演示', en: 'Demo' }, url: CONN_MCP.url, alwaysAsk: ['echo'] }] })); }
   // 后台模型钉成台架模型(12-04):补记 / 摘要 / 起标题 / Dream 用卜算子那一格,没选 = 跟随后台模型;隔离 home 没登录云端,
   // 不钉的话会落到 profile 的静态缺省(台架连不上那个模型),这几样就全静默不跑。
@@ -8091,6 +8093,60 @@ Then reply with only the command output.`,
         `引擎日志:${lines.map((l) => l.replace(/^.*\[historian\]\s*/, '').slice(0, 60)).join(' | ') || '无'}`,
       output: `【assistant】${ev.content}`, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls,
     };
+  });
+
+  await scenario('fillinquota', 'fillinquota 后台模型的额度用完:补记改用这个对话的模型;自动化停着也有一封信', async () => {
+    const OFF = argv.includes('--fallback-off');
+    const BG = 'fakequota/fake-quota';
+    const setMuse = (muse, memory = {}) => api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse, memory }) });
+    await setMuse({ enabled: false, modelId: BG, supervisorPollMinutes: 1 }, { fillIn: true, summary: true, everyRounds: 1, titleFollows: false, chatModelFallback: !OFF });
+    const slug = 'quota-worker';
+    const src = join(workspace, 'quota-watch.md');
+    let ruleId = null;
+    try {
+      const logFrom = (() => { try { return readFileSync(engineLog, 'utf8').length; } catch { return 0; } })();
+      const sess = `live-fillquota-${Date.now()}`;
+      const RULE = 'Osprey-17';
+      const noTool = { systemPrompt: 'In this conversation never call the remember tool: a separate background process records long-term notes for you. Just acknowledge briefly.' };
+      const rows = () => api('/agent/special/historian/activity?limit=100').then((a) => (a.activity || []).filter((r) => r.session_ref === sess));
+      const settled = (n) => until(async () => { const r = await rows(); return r.filter((x) => x.action === 'memory_fillin').length >= n ? r : null; }, OFF ? 40_000 : 150_000, 2000);
+      const a = await run(sess, `请记住一条长期有效的规矩:以后我所有的群通知都不超过三句话,并且一律先发到「${RULE}」这个群。`, 240_000, noTool);
+      if (a.error) return { ok: false, detail: a.error, output: a.content };
+      await settled(1);
+      const callsA = FAKEQ.calls;
+      const b = await run(sess, '好的。再说一条长期有效的:我写的英文邮件一律用英式拼写,以后都按这个来。', 240_000, noTool);
+      await settled(2);
+      const callsB = FAKEQ.calls;
+      const act = await rows();
+      const raw = existsSync(rawPath) ? readFileSync(rawPath, 'utf8') : '';
+      const hidden = (await api('/agent/special/config')).memoryModelOut === true;
+      const lines = (() => { try { return readFileSync(engineLog, 'utf8').slice(logFrom).split('\n').filter((l) => /\[historian\].*额度用完/.test(l)); } catch { return []; } })();
+      const fills = act.filter((x) => x.action === 'memory_fillin').length;
+      const switched = lines.filter((l) => l.includes(`改用这个对话的模型 ${MODEL}`)).length;
+
+      // 自动化:另一个 Agent 用同一个后台模型,被一条文件规则叫起来,撞上额度 → 「动态」里一封
+      await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug, name: 'Quota worker', systemPrompt: 'Do the task.', model: BG }) });
+      writeFileSync(src, 'x'.repeat(400));
+      const made = await api('/agent/special/muse/triggers', { method: 'POST', body: JSON.stringify({ actor: 'user', desc: 'Quota leg', cond_type: 'file_chars_gte', path: src, n: 100, cooldown_hours: 1, enabled: true, actions: [{ type: 'agent_run', agentSlug: slug, prompt: 'Reply with ok.' }] }) });
+      ruleId = made?.trigger?.id;
+      const letterOf = async () => asList(await api('/agent/inbox?limit=50'), 'messages').filter((m) => m.sender_id === 'muse' && /^后台停下了/.test(m.title || ''));
+      const letters = ruleId ? await until(async () => { const l = await letterOf(); return l.length ? l : null; }, 200_000, 3000) ?? [] : [];
+      const letter = letters[0];
+      const letterOk = letters.length === 1 && /没说几点恢复/.test(letter.body) && /停着的：1 个自动化/.test(letter.body) && letter.body.includes(OFF ? '记忆停着' : '记忆照常');
+      const fillOk = OFF
+        ? fills === 0 && !raw.includes(RULE) && switched === 0
+        : fills >= 2 && raw.includes(RULE) && switched >= 2 && callsA === 1 && callsB === 1;
+      return {
+        ok: fillOk && hidden && letterOk && !b.error,
+        detail: `${OFF ? '开关关着(负对照):' : ''}补记标记 ${fills} 条、改用 ${MODEL} ${switched} 次、假后台模型被叫 ${callsA}→${callsB} 次、候选${raw.includes(RULE) ? '有' : '没有'}这条规矩、设置页状态 ${hidden ? '用完' : '没说'};信 ${letters.length} 封${letter ? `「${letter.title}」` : ''}`,
+        output: `【引擎日志】\n${lines.join('\n')}\n\n【.memory-raw.md】\n${raw}\n\n【信】\n${letter ? `${letter.title}\n${letter.body}\n---\n${letter.title_en}\n${letter.body_en}` : JSON.stringify(made).slice(0, 300)}`,
+        ttftMs: ttft(a), tokens: tokensOf(a), toolCalls: [...a.toolCalls, ...b.toolCalls],
+      };
+    } finally {
+      if (ruleId) await api(`/agent/special/muse/triggers/${ruleId}`, { method: 'DELETE' }).catch(() => {});
+      await api(`/agent/agents/${slug}`, { method: 'DELETE' }).catch(() => {});
+      await setMuse({ modelId: '' }, { everyRounds: 3, chatModelFallback: true });
+    }
   });
 
   await scenario('dream', 'dream 记忆整固', async () => {
