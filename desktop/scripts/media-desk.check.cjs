@@ -87,7 +87,7 @@ async function main() {
       if (m && method === 'GET') return { tickets: m[1] === 'film' ? film.tickets : [], models: [], canShoot: true, ...(m[1] === 'film' && film.storyboard ? { storyboard: film.storyboard } : {}) }
       // 价钱由假引擎报;没有「开拍」的路由,谁都拍不出来
       m = route.match(/^\/agent\/video-tickets\/([^/]+)\/quote$/)
-      if (m) { const one = film.tickets.find((x) => x.id === m[1]); return { ticket: one, quote: { params: one.params, adjusted: [], estimate: { source: 'points', points: 30 }, quote: { id: `q-${one.id}`, expiresAt: '' } } } }
+      if (m) { const one = film.tickets.find((x) => x.id === m[1]); return { ticket: one, quote: { params: one.params, adjusted: [], options: { model: [], duration: [], resolution: [], count: [] }, estimate: { source: 'points', points: 30 }, quote: { id: `q-${one.id}`, expiresAt: '' } } } }
       return undefined
     },
   })
@@ -128,6 +128,8 @@ async function main() {
     const chat = (sid) => win.locator(`.t2-chat-view[data-session-id="${sid}"]`).first()
     const open = async (sid) => {
       const row = win.locator('.t2s-srow, .t2o-row').filter({ hasText: S[sid].title }).first()
+      // 图像工作室在前面时,左栏是图层:先回到一条对话的标签
+      if (!await win.locator('.t2s-srow, .t2o-row').count()) { await win.locator('.wb-tab:visible').filter({ hasText: new RegExp(Object.values(S).map((x) => x.title).join('|')) }).first().click().catch(() => {}); await sleep(900) }
       for (let i = 0; i < 25 && !await row.count(); i++) {
         const more = win.getByText(/^查看更多/).first()
         if (i > 2 && await more.count()) await more.click().catch(() => {})
@@ -167,7 +169,8 @@ async function main() {
     const deskOf = (sid) => win.evaluate((s) => { try { const d = JSON.parse(localStorage.getItem('forsion.deskBySession') || '{}')[s]; return d ? { mode: d.mode || 'card', items: d.items.map((x) => x.view?.type || x.name), pin: d.items.map((x) => !!x.pin), recent: (d.recent || []).map((x) => x.view?.type || x.name) } : null } catch { return null } }, sid)
     const isOpen = () => win.locator('.agent-desk.open').first().isVisible().catch(() => false)
     const works = (at = '.agent-desk') => win.evaluate((sel) => {
-      const root = document.querySelector(`${sel} .ims-works`)
+      const seen = [...document.querySelectorAll('.ims-works')].filter((e) => e.getClientRects().length && e.querySelector('.ims-stage'))
+      const root = seen.find((e) => sel === 'tab' ? !e.closest('.agent-desk') : e.closest(sel))
       if (!root) return null
       const area = root.querySelector('.ims-stage').getBoundingClientRect()
       return { images: [...root.querySelectorAll('.ims-image')].map((e) => { const r = e.getBoundingClientRect(); return { name: e.querySelector('.ims-image-label')?.textContent, on: e.classList.contains('is-selected'), x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), inside: r.top >= area.top - 2 && r.bottom <= area.bottom + 2 } }),
@@ -180,7 +183,7 @@ async function main() {
       if (only && !only.includes(name)) return
       out.ran.push(name)
       try { await fn() } catch (e) { out.errors.push({ step: name, err: String(e && e.stack || e).slice(0, 700) }); console.log('ERROR', name, String(e && e.message || e).slice(0, 400)); await shot(`error-${name}`).catch(() => {}) }
-      const crash = await win.evaluate(() => document.querySelector('.sk-error-details pre')?.textContent || '').catch(() => '')
+      const crash = await win.evaluate(() => document.querySelector('[data-error-boundary] pre')?.textContent || '').catch(() => '')
       if (crash) { out.errors.push({ step: name, err: `页面崩了:${crash.slice(0, 1500)}` }); console.log('ERROR', name, '页面崩了', crash.slice(0, 1500)) }
       save()
     }
@@ -337,7 +340,7 @@ async function main() {
       await sleep(1000)
       check('h 窄:不自动展开', !(await isOpen()), { width, desk: await deskOf('narrow') })
       await image('narrow', P.third.name).click()
-      const tab = await until(async () => { const v = await works('.dv-groupview'); return v?.images.some((i) => i.on) && v })
+      const tab = await until(async () => { const v = await works('tab'); return v?.images.some((i) => i.on) && v })
       check('h 窄:点图在标签页打开「作品」并选中', !!tab && !(await isOpen()), tab)
       await shot('tab')
       const tabs = () => win.evaluate(() => [...document.querySelectorAll('.dv-tab, .dv-default-tab')].filter((e) => e.getClientRects().length && /作品/.test(e.textContent || '')).length)
@@ -349,7 +352,7 @@ async function main() {
       await open('off'); await say('off', '画一张', draws(P.wide))
       check('h 关掉 Desk:照样收图', await until(async () => (await board('off'))?.images.length === 1), await board('off'))
       await image('off', P.wide.name).click()
-      check('h 关掉 Desk:点图开标签页', await until(async () => (await works('.dv-groupview'))?.images.some((i) => i.on)), await works('.dv-groupview'))
+      check('h 关掉 Desk:点图开标签页', await until(async () => (await works('tab'))?.images.some((i) => i.on)), await works('tab'))
       await win.evaluate(() => window.tangu.setConfig({ agentDeskEnabled: true })); await win.reload({ waitUntil: 'domcontentloaded' }); await sleep(3500)
     })
     await step('i', async () => {
@@ -358,17 +361,21 @@ async function main() {
       await sleep(1500)
       const d = await deskOf('old')
       check('i 旧对话:图收进画布,放上卡片,不展开', !!b && d?.items.includes('chat-works') && !(await isOpen()), { d, b })
-      await win.locator('.wb-tab').filter({ hasText: S.old.title }).first().click({ button: 'right' }); await sleep(500)
-      const acts = await win.evaluate(() => [...document.querySelectorAll('button[data-act]')].map((x) => x.dataset.act))
-      const [second] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), win.click(`button[data-act="${acts.includes('open-window') ? 'open-window' : 'move-window'}"]`)])
-      await second.waitForSelector('#root', { timeout: 30_000 }); await sleep(4000)
-      const extra = pic('旧海报-新版.png', 900, 675, 0)
-      if (!(await chat('old').count())) await open('old')
+      const extra = pic('旧海报-新版.png', 900, 675, 0), late = pic('旧海报-夜景.png', 900, 675, 1)
+      const mine = () => boards().then((all) => all.filter((x) => x.sessionId === 'old'))
+      // 这一张只有第二扇窗读得到:它收进去之后,第一扇窗再收别的不能盖掉它
+      history.old.push(...drawn('old', [late], 9))
+      await win.locator('.wb-tab:visible').filter({ hasText: S.old.title }).first().click({ button: 'right' }); await sleep(500)
+      const [second] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), win.click('button[data-act="open-window"]')])
+      await second.waitForSelector('#root', { timeout: 30_000 })
+      const other = await until(async () => (await mine())[0]?.images.some((i) => i.name === late.name), 20_000)
+      if (!other) await second.screenshot({ path: path.join(OUT, 'second.png') }).catch(() => {})
+      check('i 另一扇窗也收图', other, await mine())
+      check('i 这扇窗跟着看到', await until(async () => await win.evaluate(() => document.querySelectorAll('.agent-desk-card .ims-works-card figure > svg').length) === 3), null)
       await say('old', '再改一版', draws(extra))
-      const seen = await until(() => second.evaluate((name) => !!document.querySelector(`img[alt="${name}"], button[title="${name}"] img`), extra.name), 20_000)
-      await sleep(3000)
-      const list = (await boards()).filter((x) => x.sessionId === 'old')
-      check('i 两扇窗都看着这条对话:一块画布,每张一份', seen && list.length === 1 && list[0].images.length === 3 && list[0].collected === 3, { seen, acts, list })
+      await until(async () => (await mine())[0]?.images.length === 4); await sleep(3000)
+      const list = await mine()
+      check('i 两扇窗都看着这条对话:一块画布,每张一份', list.length === 1 && list[0].images.length === 4 && list[0].collected === 4, list)
       await second.close().catch(() => {})
     })
     await step('j', async () => {
@@ -388,7 +395,7 @@ async function main() {
         await open(sid); await sleep(1200)
         check(`k ${sid}:没有作品`, !(await board(sid)) && !((await deskOf(sid))?.items || []).includes('chat-works'), await deskOf(sid))
         await image(sid, P.plain.name).click(); await sleep(900)
-        check(`k ${sid}:点图照旧开看图器`, await win.evaluate(() => !!document.querySelector('.image-viewer, .imgv, [class*="viewer"] img')) && !(await works('body')), null)
+        check(`k ${sid}:点图照旧开看图器`, await win.evaluate(() => !!document.querySelector('.forsion-image-viewer')) && !(await works('body')), null)
         await win.keyboard.press('Escape'); await sleep(400)
       }
     })
