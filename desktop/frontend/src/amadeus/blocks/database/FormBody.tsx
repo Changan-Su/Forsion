@@ -6,9 +6,11 @@
  * 都是 DatabaseEmbed 的模块私有,这里经 renderCell / renderOptions 回调拿到,别反向 import 成环。
  * 字段集 / 必填 / 清洗的规则全在 formLogic.ts(纯逻辑,有单测)。
  */
-import { useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useId, useState, type FocusEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import type { CellValue, DbColumn, DbFile, DbRow, DbView } from '@amadeus-shared/db/schema'
-import { formLabel } from '@amadeus-shared/db/formView'
+import { coerceForDisplay } from '@amadeus-shared/db/coerce'
+import { formLabel, questionOf } from '@amadeus-shared/db/formView'
+import { FormControl } from './FormControl'
 import { cleanDraft, formDefaults, formFields, missingRequired } from './formLogic'
 import { resolveBaseType } from './propertyTypes'
 import { registerMessages, useI18n } from '../../../i18n'
@@ -22,8 +24,9 @@ registerMessages({
   'dbform.defaultUnsupported': { zh: '不支持', en: 'Not supported' },
   'dbform.defaultChecked': { zh: '默认勾选', en: 'Checked by default' },
   'dbform.defaultValue': { zh: '无', en: 'None' },
+  'dbform.default': { zh: '默认值', en: 'Default value' },
+  'dbform.defaultNoOptions': { zh: '还没有选项', en: 'No options yet' },
   'dbform.defaultNone': { zh: '无', en: 'None' },
-  'dbform.defaultCsv': { zh: '用逗号分隔', en: 'Comma-separated' },
 })
 
 export type FormSetCell = (rowId: string, colId: string, v: CellValue | undefined) => void
@@ -50,6 +53,7 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
   const [errs, setErrs] = useState<Set<string>>(new Set())
   const [done, setDone] = useState(0) // 本次挂载已提交条数(留在表单时给个回执)
   const [opt, setOpt] = useState<{ colId: string; x: number; y: number; anchorTop: number } | null>(null)
+  const uid = useId()
   const row: DbRow = { id: FORM_DRAFT_ROW_ID, cells: draft }
   const optCol = opt ? fields.find((c) => c.id === opt.colId) : undefined
 
@@ -82,20 +86,22 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
       {cfg.intro?.trim() && <div className="amx-db-form-intro">{cfg.intro.trim()}</div>}
       {fields.map((col) => {
         const bad = errs.has(col.id)
+        // 单选、多选只能从已有的选项里挑:表格的选项弹层能新建,填一份问卷不该改到这一列的选项
+        const q = col.type === 'select' || col.type === 'multiselect' ? questionOf(view, col) : null
         return (
           <div key={col.id} className="amx-db-form-field" data-col={col.id} data-required={required.has(col.id) || undefined} data-err={bad || undefined}>
-            <span className="amx-db-form-label">
+            <span className="amx-db-form-label" id={`${uid}-${col.id}`}>
               <span className="amx-db-th-icon" aria-hidden>{colIcon(col.type)}</span>
               {formLabel(view, col)}
               {required.has(col.id) && <span className="amx-db-form-req" aria-label={t('dbform.required')}>*</span>}
             </span>
             {cfg.desc?.[col.id] && <span className="amx-db-form-desc">{cfg.desc[col.id]}</span>}
-            <div className="amx-db-form-cell">
+            {q ? <FormControl q={q} value={draft[col.id]} bad={bad} labelId={`${uid}-${col.id}`} nameOf={(o) => col.optionLabels?.[o] ?? o} onChange={(v) => setCell(row.id, col.id, v)} /> : <div className="amx-db-form-cell">
               {renderCell(row, col, setCell, (e) => {
                 const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
                 setOpt({ colId: col.id, x: r.left, y: r.bottom + 4, anchorTop: r.top - 4 }) // 落位交给 PopShell 里的 OverlayAt:量真实尺寸,下方放不下翻到格子上方(上下都留 4px)
               })}
-            </div>
+            </div>}
             {bad && <span className="amx-db-form-err">{t('dbform.required')}</span>}
           </div>
         )
@@ -109,37 +115,48 @@ export function FormBody({ db, view, renderCell, renderOptions, colIcon, onSubmi
   )
 }
 
-/** 视图菜单里的「默认值」编辑:按列基类给最朴素的控件(勾选/数字/日期/单选/文本;多选按逗号拆)。
- *  值语义与 coerceForDisplay 同款。ponytail: 关联表/附件列不给默认值(picker 太重,表单里现选)。 */
+/** 一道题的「默认值」:按列基类给最朴素的控件(勾选/数字/日期/单选/文本;多选从选项里点)。
+ *  值语义与 coerceForDisplay 同款。关联表/附件列不给默认值(picker 太重,表单里现选)。
+ *  ⚠️ 换过题型以后存着的默认值可能显示不出来(数字题存着「30 分钟」):框里的字没动过就不写,不能因为点一下就清掉。 */
 export function FormDefaultInput({ col, value, onChange }: { col: DbColumn; value: CellValue | undefined; onChange: (v: CellValue | undefined) => void }) {
   const { t } = useI18n()
   const base = resolveBaseType(col.type)
   const blurEnter = (e: KeyboardEvent<HTMLInputElement>): void => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur() }
-  /** 没改就不写。 */
-  const save = (v: CellValue | undefined): void => { if (JSON.stringify(v ?? null) !== JSON.stringify(value ?? null)) onChange(v) }
+  /** defaultValue = 打开时框里的字。 */
+  const save = (parse: (text: string) => CellValue | undefined) => (e: FocusEvent<HTMLInputElement>): void => { if (e.target.value !== e.target.defaultValue) onChange(parse(e.target.value)) }
   if (col.type === 'rowlink' || col.type === 'file') return <span className="amx-db-blank amx-db-formcfg-na">{t('dbform.defaultUnsupported')}</span>
   const k = JSON.stringify(value ?? null) // 外部值变了(切视图 / 别处改)重置非受控输入
+  const shown = coerceForDisplay(value, base)
   switch (base) {
     case 'checkbox':
       return <label className="amx-db-formcfg-chk"><input type="checkbox" checked={value === true} onChange={(e) => onChange(e.target.checked ? true : undefined)} /> {t('dbform.defaultChecked')}</label>
     case 'number':
-      return <input key={k} type="number" className="amx-db-pop-input" placeholder={t('dbform.defaultValue')} defaultValue={typeof value === 'number' ? value : ''} onKeyDown={blurEnter}
-        onBlur={(e) => { const n = Number.parseFloat(e.target.value); save(Number.isFinite(n) ? n : undefined) }} />
+      return <input key={k} type="number" className="amx-db-pop-input" aria-label={t('dbform.default')} placeholder={t('dbform.defaultValue')} defaultValue={typeof value === 'number' ? value : ''} onKeyDown={blurEnter}
+        onBlur={save((s) => { const n = Number.parseFloat(s); return Number.isFinite(n) ? n : undefined })} />
     case 'date':
-      return <input key={k} type="date" className="amx-db-pop-input" defaultValue={typeof value === 'string' ? value : ''} onKeyDown={blurEnter}
-        onBlur={(e) => save(e.target.value || undefined)} />
-    case 'select':
+      return <input key={k} type="date" className="amx-db-pop-input" aria-label={t('dbform.default')} defaultValue={typeof value === 'string' ? value : ''} onKeyDown={blurEnter} onBlur={save((s) => s || undefined)} />
+    case 'select': {
+      const now = typeof shown === 'string' ? shown : '', options = col.options ?? []
       return (
-        <select className="amx-db-pop-input" value={typeof value === 'string' ? value : ''} onChange={(e) => onChange(e.target.value || undefined)}>
+        <select className="amx-db-pop-input" aria-label={t('dbform.default')} value={now} onChange={(e) => onChange(e.target.value || undefined)}>
           <option value="">{t('dbform.defaultNone')}</option>
-          {(col.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
+          {(now && !options.includes(now) ? [now, ...options] : options).map((o) => <option key={o} value={o}>{o}</option>)}
         </select>
       )
-    case 'multiselect':
-      return <input key={k} className="amx-db-pop-input" placeholder={t('dbform.defaultCsv')} defaultValue={Array.isArray(value) ? value.join(', ') : ''} onKeyDown={blurEnter}
-        onBlur={(e) => { const arr = e.target.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean); save(arr.length ? arr : undefined) }} />
+    }
+    case 'multiselect': {
+      const now = Array.isArray(shown) ? shown.map(String) : [], options = [...new Set([...(col.options ?? []), ...now])]
+      if (!options.length) return <span className="amx-db-blank amx-db-formcfg-na">{t('dbform.defaultNoOptions')}</span>
+      return (
+        <div className="amx-db-formcfg-picks" role="group" aria-label={t('dbform.default')}>
+          {options.map((o) => {
+            const on = now.includes(o), next = on ? now.filter((x) => x !== o) : [...now, o]
+            return <button key={o} type="button" aria-pressed={on} onClick={() => onChange(next.length ? next : undefined)}>{o}</button>
+          })}
+        </div>
+      )
+    }
     default:
-      return <input key={k} className="amx-db-pop-input" placeholder={t('dbform.defaultValue')} defaultValue={typeof value === 'string' ? value : ''} onKeyDown={blurEnter}
-        onBlur={(e) => save(e.target.value.trim() || undefined)} />
+      return <input key={k} className="amx-db-pop-input" aria-label={t('dbform.default')} placeholder={t('dbform.defaultValue')} defaultValue={typeof value === 'string' ? value : ''} onKeyDown={blurEnter} onBlur={save((s) => s.trim() || undefined)} />
   }
 }
