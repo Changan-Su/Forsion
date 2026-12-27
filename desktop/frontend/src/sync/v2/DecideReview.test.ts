@@ -7,7 +7,7 @@ import { followedText, movePlaces, recordSummary, vaultSyncTip, vaultSyncWords }
 import { normalizeReply } from './client'
 import { DECIDE_SCENES, MISSING_ITEMS, SURE_ITEMS, countsOf, view } from './decideFixture'
 import { applyErrorText, groupItems, loadAll, placeText, resultText } from './DecideReview'
-import { v2Feed } from './feed'
+import { v2Feed, type StatusBindingExtras } from './feed'
 import { VAULT_SYNC_CHANNELS as CH, type DecideView, type VaultSyncStatus } from './types'
 
 type SB = VaultSyncStatus['bindings'][number]
@@ -55,7 +55,7 @@ describe('状态', () => {
     expect(words(b).w.text).toBe('5 个文件等你定')
   })
   it('刚启动还没核对完、带着上次没定的:写「正在核对」,不写「已同步」', () => {
-    const b = binding(null)
+    const b = binding(null) as SB & StatusBindingExtras
     expect(words(b)).toMatchObject({ v: { state: 'checking' }, w: { text: '正在核对' } })
     b.review!.deletes = null
     expect(words(b).v.state).toBe('synced') // 没有留下来的:照旧
