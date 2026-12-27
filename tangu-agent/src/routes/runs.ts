@@ -511,6 +511,8 @@ router.get('/agent/runs/:id/events', authMiddleware, async (req: AuthRequest, re
   heartbeat = setInterval(() => safeWrite(': hb\n\n'), 15_000);
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
   const writeEvent = (ev: AgentEvent) => {
+    // 起始序号未知的终态仅供在线收尾，和从运行状态补发时一样接在本连接的游标之后。
+    if (ev.seq === 0 && (ev.type === 'done' || ev.type === 'error')) ev = { ...ev, seq: lastSent + 1 };
     if (ended || ev.seq <= lastSent) return; // seq 去重
     lastSent = ev.seq;
     safeWrite(`data: ${JSON.stringify(ev)}\n\n`);

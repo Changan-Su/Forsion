@@ -310,6 +310,22 @@ describe('#4 a call with side effects does not start unless "started" is on disk
 });
 
 describe('#5 #6 #7 how a finished turn is committed', () => {
+  it('commits the complete answer even when the stream contains only its first word', async () => {
+    script = [async o => {
+      o.onToken('Full');
+      return { content: 'Full answer', reasoning: '', finishReason: 'stop', usage: { prompt_tokens: 10, completion_tokens: 5 }, toolCalls: [] };
+    }];
+    const { runId, off } = await startRun();
+    try {
+      const run = await settled(runId);
+      expect(run.status).toBe('done');
+      const frames = await query<any[]>("SELECT payload FROM agent_run_events WHERE run_id = ? AND type = 'token' ORDER BY seq", [runId]);
+      expect(frames.map(r => JSON.parse(r.payload).delta)).toEqual(['Full']);
+      expect(await query('SELECT content FROM chat_messages WHERE id = ?', [run.assistant_message_id])).toEqual([{ content: 'Full answer' }]);
+      expect(JSON.parse(run.result).content).toBe('Full answer');
+    } finally { off(); }
+  });
+
   it('#5 the final row and done are one transaction: if done cannot be written, the final row is not there either', async () => {
     await seedSession('T1');
     await seedRun({ id: 't1', session: 'T1', status: 'running', owner: null });

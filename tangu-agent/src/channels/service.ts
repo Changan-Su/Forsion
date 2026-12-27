@@ -1384,7 +1384,8 @@ export class ChannelService {
     let chain = Promise.resolve();
     st.off = subscribe(st.runId, (ev) => {
       if (!RECOVERED_EVENTS.has(ev.type)) return;
-      chain = chain.then(() => (ev.seq > seen ? handle(ev) : undefined)).catch(warn);
+      const liveTerminal = ev.seq === 0 && (ev.type === 'done' || ev.type === 'error');
+      chain = chain.then(() => (liveTerminal || ev.seq > seen ? handle(ev) : undefined)).catch(warn);
     });
     chain = chain.then(async () => {
       const past = (await listEventsFrom(st.runId, 0)).filter((e) => RECOVERED_EVENTS.has(e.type));

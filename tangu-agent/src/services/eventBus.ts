@@ -1,33 +1,36 @@
 /**
  * 进程内事件总线：每个 run 一个 EventEmitter。
- * publish = 同步分配单调 seq（从 DB MAX 播种，跨重启安全）+ 立即 emit 给在线订阅者
- * 流式帧按 run 合批写入，每帧一行。终稿直接来自本轮回答，不从这些帧重建。
- * drain(runId) 立即冲刷并等待该 run 的写入完成。
- *
- * 多实例扩展接缝：把 emit 换成 Redis pub/sub（host 已有 redis），SSE 订阅 channel agent:run:{id}。
+ * 每轮首次发布先异步读库，之后在本进程内按发布顺序分配序号并立即通知订阅方。
+ * 合批只改变写入时机，每帧一行。终稿直接来自完整回答，不从这些帧重建。
  */
 import { EventEmitter } from 'events';
-import { bindAccount } from '../core/accountScope.js';
+import { bindAccount, isMultiAccount } from '../core/accountScope.js';
 import { query } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
 import { isProcessExiting } from './runProgress.js';
 
 export interface AgentEvent {
+  /** 正常从 1 起。0 只用于读不到序号时通知本进程的订阅方收尾，不写库。 */
   seq: number;
   type: string;
   payload: any;
 }
 
 const emitters = new Map<string, EventEmitter>();
-const seqCounters = new Map<string, number>();
-const seedPromises = new Map<string, Promise<number | null>>();
-const writeChains = new Map<string, Promise<void>>();
+type Counter = { seq: number; mode: 'single' | 'shared' | 'batch' };
+const seqCounters = new Map<string, Counter>();
+const seedPromises = new Map<string, Promise<Counter | null>>();
+const writeChains = new Map<string, { tail: Promise<void>; batched: boolean }>();
 const INSERT_EVENT = `INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES (?, ?, ?, ?)
+         ON CONFLICT (run_id, seq) DO NOTHING`;
+// SQLite 的事件表没有外键。删除可能先于定时器或逐行回退完成，检查和插入必须在同一条语句里。
+const INSERT_LOCAL = `INSERT INTO agent_run_events (run_id, seq, type, payload, created_at)
+         SELECT ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP) FROM agent_runs WHERE id = ?
          ON CONFLICT (run_id, seq) DO NOTHING`;
 const STREAM_TYPES = new Set(['token', 'reasoning', 'tool_stream']);
 const FLUSH_MS = 50;
 const BATCH_SIZE = 64;
-type EventRow = { seq: number; type: string; json: string };
+type EventRow = { seq: number; type: string; createdAt: string | null; json?: string };
 const pending = new Map<string, { rows: EventRow[]; flush: () => void }>();
 
 function getEmitter(runId: string): EventEmitter {
@@ -40,21 +43,23 @@ function getEmitter(runId: string): EventEmitter {
   return e;
 }
 
-/** 首次为某 run 发布前，从 DB 播种 seq（COALESCE(MAX(seq),0)），保证跨进程重启单调、不撞 UNIQUE。 */
-function seedSeq(runId: string): Promise<number | null> {
+function seedSeq(runId: string): Promise<Counter | null> {
   let p = seedPromises.get(runId);
   if (!p) {
     // 清理后仍可能为同一轮追加事件。重新读序号之前要等最后一批提交。
-    const tail = writeChains.get(runId);
-    const read = () => query<any[]>(`SELECT COALESCE(MAX(seq), 0) AS m FROM agent_run_events WHERE run_id = ?`, [runId]);
+    const tail = writeChains.get(runId)?.tail;
+    // 个人文件库可由桌面和终端同时打开，另一进程无法冲刷这里的队列。多账号库由同一引擎服务。
+    const enabled = !!deps().host.transactionSync && process.env.TANGU_EVENT_BATCH !== '0';
+    const local = enabled && !isMultiAccount() ? ", (SELECT file = '' FROM pragma_database_list WHERE name = 'main') AS in_memory" : '';
+    const read = () => query<any[]>(`SELECT COALESCE(MAX(seq), 0) AS m${local} FROM agent_run_events WHERE run_id = ?`, [runId]);
     p = (tail ? tail.then(read) : read())
-      .then((rows) => {
+      .then((rows): Counter => {
         const value = rows?.[0]?.m;
         if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value))) throw new Error('Invalid event sequence');
-        return Number(value);
+        const mode = !enabled ? 'single' : isMultiAccount() || rows[0].in_memory === 1 ? 'batch' : 'shared';
+        return { seq: Number(value), mode };
       })
       .catch((err) => {
-        seedPromises.delete(runId);
         console.error(`[agent-core] read event sequence failed run=${runId}:`, err);
         return null;
       });
@@ -69,42 +74,50 @@ export function subscribe(runId: string, listener: (ev: AgentEvent) => void): ()
   return () => e.off('event', listener);
 }
 
-/** 发布一个事件(对外):路由到 deps().state.appendEvent —— SqlStateStore 走本地机制,HttpStateStore 走 NDJSON 上报。 */
+/** 返回本地分配的序号。远程上报或无法读取起始序号时返回 0。 */
 export function publish(runId: string, type: string, payload: any): Promise<number> {
   return deps().state.appendEvent(runId, type, payload);
 }
 
-/** 等待该 run 已发布事件全部落库/上报(对外):路由到 deps().state.drain。 */
+/** 立即冲刷，等待调用时已发布的事件结束写入或上报。单行写失败只记录日志。 */
 export function drain(runId: string): Promise<void> {
   return deps().state.drain(runId);
 }
 
-function enqueueWrite(runId: string, events: EventRow[] | AgentEvent): void {
-  const prev = writeChains.get(runId) ?? Promise.resolve();
-  const next = prev.then(async () => {
+function enqueueWrite(runId: string, events: EventRow[] | EventRow | AgentEvent): Promise<void> {
+  const prev = writeChains.get(runId);
+  const next = (prev?.tail ?? Promise.resolve()).then(async () => {
     const host = deps().host;
-    const params = (e: EventRow | AgentEvent) => [
-      runId, e.seq, e.type, 'json' in e ? e.json : JSON.stringify(e.payload ?? null),
-    ];
+    const sql = host.transactionSync ? INSERT_LOCAL : INSERT_EVENT;
+    const params = (e: EventRow | AgentEvent) => {
+      const values = [runId, e.seq, e.type, 'createdAt' in e ? e.json : JSON.stringify(e.payload ?? null)];
+      return host.transactionSync ? [...values, 'createdAt' in e ? e.createdAt : null, runId] : values;
+    };
+    const rows = Array.isArray(events) ? events.filter(e => e.json !== undefined) : [events];
+    if (!rows.length) return;
     if (Array.isArray(events) && host.transactionSync) {
       try {
         host.transactionSync(run => {
-          for (const event of events) run(INSERT_EVENT, params(event));
+          for (const event of rows) run(sql, params(event));
         });
         return;
       } catch {
-        // 整批已回滚。逐行写一次，让坏行之后的帧也能落库。
+        // 单行失败不能挡住后面的帧。
       }
     }
-    for (const event of Array.isArray(events) ? events : [events]) {
+    for (const event of rows) {
       try {
-        await host.query(INSERT_EVENT, params(event));
+        await host.query(sql, params(event));
       } catch (err) {
         console.error(`[agent-core] persist event failed run=${runId} seq=${event.seq}:`, err);
       }
     }
   });
-  writeChains.set(runId, next);
+  writeChains.set(runId, { tail: next, batched: Array.isArray(events) || !!prev?.batched });
+  void next.then(() => {
+    if (writeChains.get(runId)?.tail === next) writeChains.delete(runId);
+  });
+  return next;
 }
 
 function bufferFrame(runId: string, row: EventRow): void {
@@ -126,50 +139,68 @@ function bufferFrame(runId: string, row: EventRow): void {
 }
 
 /**
- * 本地事件发布(seq 播种 + emit + per-run 写链落库)——SqlStateStore.appendEvent 透传到此。
- * 仅持库进程(microserver/standalone/TUI/网关/server 状态端点)走这里;worker 经 HttpStateStore 上报。
+ * 并发的首次发布共用一次读取。读失败不推算序号、不落库，只有终态仍通知在线订阅方。
  */
 export async function appendEventLocal(runId: string, type: string, payload: any): Promise<number> {
-  if (!seqCounters.has(runId)) {
-    const base = await seedSeq(runId);
-    if (base === null) return 0;
-    if (!seqCounters.has(runId)) seqCounters.set(runId, base);
-  }
-  const seq = (seqCounters.get(runId) ?? 0) + 1;
-  seqCounters.set(runId, seq);
-
-  // 订阅者可以在回调里续播或发布下一帧。先按序入队，实际写入在 emit 返回后才开始。
-  const stream = STREAM_TYPES.has(type === 'subagent' ? payload?.phase : type);
-  if (stream && deps().host.transactionSync && process.env.TANGU_EVENT_BATCH !== '0' && !isProcessExiting()) {
-    try {
-      bufferFrame(runId, { seq, type, json: JSON.stringify(payload ?? null) });
-    } catch (err) {
-      console.error(`[agent-core] persist event failed run=${runId} seq=${seq}:`, err);
+  let counter = seqCounters.get(runId);
+  if (!counter) {
+    const seed = seedSeq(runId);
+    const base = await seed;
+    if (seedPromises.get(runId) === seed) seedPromises.delete(runId);
+    if (!base) {
+      if (type === 'done' || type === 'error') getEmitter(runId).emit('event', { seq: 0, type, payload });
+      return 0;
     }
+    counter = base;
+    seqCounters.set(runId, counter);
+  }
+  const seq = ++counter.seq;
+  const stream = STREAM_TYPES.has(type === 'subagent' ? payload?.phase : type);
+  // 回调内就能续播或发布下一帧。先占好顺序，回调返回时取载荷，写链最早在下一个微任务执行。
+  const row: EventRow | undefined = stream && deps().host.transactionSync ? { seq, type, createdAt: null } : undefined;
+  const batch = counter.mode === 'batch' && !isProcessExiting();
+  if (row && batch) {
+    row.createdAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    bufferFrame(runId, row);
   } else {
     pending.get(runId)?.flush();
-    enqueueWrite(runId, { seq, type, payload });
   }
   getEmitter(runId).emit('event', { seq, type, payload } as AgentEvent);
+  if (row) {
+    try {
+      row.json = JSON.stringify(payload ?? null) ?? 'null';
+    } catch (err) {
+      console.error(`[agent-core] persist event failed run=${runId} seq=${seq}:`, err);
+      return seq;
+    }
+    if (batch) return seq;
+  }
+  const write = enqueueWrite(runId, row ?? { seq, type, payload });
+  if (row && counter.mode === 'shared') await write;
   return seq;
 }
 
-/** 本地写链 drain(finalize / done 前)——SqlStateStore.drain 透传到此。 */
+/** 逐条写的宿主可以在写入等锁时读取已提交的历史。 */
+export function hasLocalBatch(runId: string): boolean {
+  return pending.has(runId) || !!writeChains.get(runId)?.batched ||
+    (seedPromises.has(runId) && !!deps().host.transactionSync && process.env.TANGU_EVENT_BATCH !== '0');
+}
+
+/** 只等待本进程这一次冲刷时的队尾。 */
 export async function drainLocal(runId: string): Promise<void> {
   // 首次发布可能还在等 MAX(seq)，调用方不一定 await 了 publish。
   if (!seqCounters.has(runId) && seedPromises.has(runId)) await seedPromises.get(runId);
   pending.get(runId)?.flush();
-  await writeChains.get(runId);
+  await writeChains.get(runId)?.tail;
 }
 
-/** 删除会话前只排空该会话，进程退出时排空所有账号。 */
-export async function drainLocalEvents(sessionId?: string): Promise<void> {
-  const active = new Set([...seedPromises.keys(), ...writeChains.keys()]);
-  if (!active.size || !deps().host.transactionSync) return;
-  const ids = sessionId === undefined ? active :
-    (await query<{ id: string }[]>('SELECT id FROM agent_runs WHERE session_id = ?', [sessionId]))
-      .map(row => row.id).filter(id => active.has(id));
-  await Promise.all(Array.from(ids, drainLocal));
+/** 退出期间还可能有别的轮次在收尾。每次等待后重新核对所有账号。 */
+export async function drainLocalEvents(): Promise<void> {
+  while (pending.size || seedPromises.size || writeChains.size) {
+    if (!deps().host.transactionSync) return;
+    const active = new Set([...pending.keys(), ...seedPromises.keys(), ...writeChains.keys()]);
+    await Promise.all(Array.from(active, drainLocal));
+  }
 }
 
 /** run 结束后清理内存（延迟，给订阅者收尾）。 */
@@ -180,8 +211,4 @@ export function cleanup(runId: string): void {
   emitters.delete(runId);
   seqCounters.delete(runId);
   seedPromises.delete(runId);
-  const tail = writeChains.get(runId);
-  if (tail) void tail.then(() => {
-    if (writeChains.get(runId) === tail) writeChains.delete(runId);
-  });
 }

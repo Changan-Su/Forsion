@@ -30,8 +30,10 @@ it('flushes from outside the account scope using one compiled insert per connect
     const prepare = vi.spyOn(Database.prototype, 'prepare');
     for (const id of ids) {
       await runWithAccount(id, async () => {
+        await multi.host.query("INSERT INTO agent_runs (id, session_id, user_id) VALUES (?, ?, ?)", [id, id, id]);
         await publish(id, 'token', { delta: id });
         await publish(id, 'reasoning', { delta: id });
+        expect(await multi.host.query('SELECT seq FROM agent_run_events')).toEqual([]);
       });
     }
     for (const id of ids) await drain(id);
@@ -45,5 +47,33 @@ it('flushes from outside the account scope using one compiled insert per connect
     multi.close();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  }
+});
+
+it('checks that the run still exists after a deletion from another connection', async () => {
+  const multi = createMultiAccountSqliteHost({ localToken: 'local-' + 'fixture', provision: runMigration });
+  try {
+    configureTangu({ host: multi.host, profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: [] }), brain: {} as any, billing: {} as any });
+    await multi.ensureAccount('work');
+    vi.useFakeTimers();
+    await runWithAccount('work', async () => {
+      await multi.host.query("INSERT INTO agent_runs (id, session_id, user_id) VALUES ('r', 'session', 'work')");
+      const [{ file }] = await multi.host.query('PRAGMA database_list');
+      const other = new Database(file);
+      try {
+        await publish('r', 'token', { delta: 'a' });
+        expect(other.prepare('SELECT seq FROM agent_run_events').all()).toEqual([]);
+        other.exec("DELETE FROM agent_runs WHERE id = 'r'");
+        await drain('r');
+        expect(other.prepare('SELECT seq FROM agent_run_events').all()).toEqual([]);
+      } finally {
+        other.close();
+      }
+    });
+  } finally {
+    await drain('r');
+    cleanup('r');
+    multi.close();
+    vi.useRealTimers();
   }
 });

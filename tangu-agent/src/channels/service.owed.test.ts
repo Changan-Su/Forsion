@@ -254,6 +254,18 @@ describe('undelivered', () => {
 describe('a resumed run that is still going', () => {
   const request = { seq: 3, type: 'approval_request', payload: { approvalId: 'a1', name: 'run_bash', preview: 'rm x', arguments: '{}' } };
 
+  it('finishes a recovered reply on a live terminal event without a stored sequence', async () => {
+    addResumed({ status: 'running' });
+    state.events.set('r2', [{ seq: 2, type: 'approval_result', payload: { approvalId: 'a1' } }]);
+    const { sent, run } = make();
+    await run();
+    emit('r2', 0, 'done', { content: 'ANSWER' });
+    exec(`UPDATE agent_runs SET status = 'done', result = '{"content":"ANSWER"}' WHERE id = 'r2'`);
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('ANSWER');
+  });
+
   it('shows the card it asked for before the channel was up, and sends the result once', async () => {
     addResumed({ status: 'running' });
     state.events.set('r2', [{ seq: 1, type: 'approval_request', payload: { approvalId: 'a0', preview: 'old' } }, { seq: 2, type: 'approval_result', payload: { approvalId: 'a0' } }, request]);

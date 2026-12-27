@@ -1666,9 +1666,14 @@ export async function drainRunsForExit(timeoutMs: number, reason?: InterruptReas
     }
   }
   abortAllRuns();
-  const tasks = [...runTasks.values(), drainLocalEvents()];
+  const drained = Promise.allSettled([...runTasks.values(), drainLocalEvents()]).then(() => drainLocalEvents());
   let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([Promise.allSettled(tasks), new Promise<void>((r) => { timer = setTimeout(r, timeoutMs); })]);
+  await Promise.race([drained, new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      console.warn('[agent-core] shutdown deadline reached before runs and events finished draining');
+      resolve();
+    }, timeoutMs);
+  })]);
   if (timer) clearTimeout(timer);
 }
 
