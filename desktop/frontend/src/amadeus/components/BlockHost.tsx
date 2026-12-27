@@ -15,7 +15,7 @@ import { MediaPlayer } from './MediaPlayer'
 import { WebEmbed } from './WebEmbed'
 import type { EmbedResolved } from '@amadeus-shared/ipc'
 import { getBlockType } from '../blocks/registry'
-import { DatabaseEmbed } from '../blocks/database/DatabaseEmbed'
+import { EmbeddedDatabase, ShareTables } from '../blocks/database/EmbeddedDatabase'
 import { ExcalidrawEmbed } from '../blocks/excalidraw/ExcalidrawEmbed'
 import { BookmarkCard } from './BookmarkCard'
 import { ButtonBlock } from '../blocks/button/ButtonBlock'
@@ -210,6 +210,7 @@ export const BlockHost = memo(function BlockHost({
     (s) => s.dndOverId === blockId && s.dndActiveId !== null && s.dndActiveId !== blockId,
   )
   const pagePath = usePageStore((s) => s.activePage ?? '')
+  const shareTables = useContext(ShareTables)
   const surface = useContext(BlockSurfaceContext) // mindmap 等宿主:接管结构语义(见 context 注释)
   const embedRenderers = usePluginStore((s) => s.embedRenderers)
   const selected = useBlockSelection((s) => s.ids.has(blockId))
@@ -705,11 +706,12 @@ export const BlockHost = memo(function BlockHost({
         {gutter}
         {embedSrcLine}
         <div className="block-body">
-          <DatabaseEmbed
+          <EmbeddedDatabase
             placement={blockId}
             target={embedDb.name}
             pagePath={pagePath}
             initialView={embedDb.view}
+            share={shareTables && !readOnly && !surface}
             onViewChange={(v) => setBlockContent(blockId, v ? `![[${embedDb.name}|${v}]]` : `![[${embedDb.name}]]`)}
           />
         </div>
