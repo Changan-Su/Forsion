@@ -50,19 +50,7 @@ const workspaceEnv = exports.workspaceEnv = (env) => {
  *  进不去(10-31 实测;应用里 --disable-features=IsolateSandboxedIframes 不起作用)。要摸卡内元素的台架加上这个参数。 */
 exports.NESTED_SANDBOX_ARGS = ['--disable-site-isolation-trials']
 
-/** Windows 上主进程退了之后,`app.close()` 还会多等约 60 秒:双 Ctrl 全局手势会拉起常驻的录制助手
- *  (electron/computerHistoryWin.ts 的 launchWindowsRecorder),它把 Playwright 接在主进程上的 4 条管道(stdout、stderr 和 3、4 号)一起继承了过去,
- *  最后一个订阅者断开约 60 秒后才自己退;Playwright 等的是子进程的 `close`(进程退了、管道也关了),不是 `exit`。
- *  这里在主进程退出后留 graceMs 就把管道全关掉(漏一条都没用):读完剩下的输出,也等 Electron 自己的子进程放开 userData(不少脚本关完马上删目录)。
- *  等的仍是主进程真的退出:它卡住不退,close() 照样卡住。
- *  录制助手不杀:它是整机共用的,可能正服务着另一个 Forsion。 */
-const releaseOutputAfterExit = exports.releaseOutputAfterExit = (child, graceMs = 2000) => {
-  const release = () => setTimeout(() => { for (const pipe of child.stdio) pipe?.destroy() }, graceMs)
-  if (child.exitCode !== null || child.signalCode !== null) release()
-  else child.once('exit', release)
-}
-
-exports.launch = async (opts = {}) => {
+exports.launch = (opts = {}) => {
   // 台架实例缺省不开 Forsion Clip 的本机固定口(8792 / 8794):否则用户真浏览器里的 Clip 会找到它、向它请求配对。
   // 要测 Clip 连接的台架显式传 FORSION_CLIP_ENTRANCE=1。
   // 盘上没写 `mode` 的配置缺省起本机内置引擎(electron/engineMode.ts)。台架没预置 `mode` 时按外部连接跑,不各自拉起真引擎;
@@ -70,7 +58,5 @@ exports.launch = async (opts = {}) => {
   const env = { FORSION_CLIP_ENTRANCE: '0', TANGU_BACKEND_URL: 'http://localhost:8787', ...(workspaceEnv(opts.env) ?? process.env) }
   const desktop = env?.FORSION_TEST_DESKTOP === 'left' && process.platform === 'win32'
     ? ['-r', path.join(__dirname, 'background-desktop.cjs')] : []
-  const app = await _electron.launch({ ...opts, env, args: [...desktop, ...(opts.args ?? []), ...MAC_FLAGS] })
-  if (process.platform === 'win32') releaseOutputAfterExit(app.process())
-  return app
+  return _electron.launch({ ...opts, env, args: [...desktop, ...(opts.args ?? []), ...MAC_FLAGS] })
 }
