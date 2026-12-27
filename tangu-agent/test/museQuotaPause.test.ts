@@ -859,6 +859,7 @@ it('自动化跑成了一轮、换了后台模型:都收信', async () => {
 
 it('替自动化写消息的那种轮次撞上额度:一样有信,也数进停着的', async () => {
   onlyAutomations();
+  rmSync(join(home, 'agents', 'aria'), { recursive: true, force: true }); // 前面几条留下的日程也会数进去
   await agentWith('aria', []);
   await (await import('../src/services/museTriggers.js')).saveTriggers([{ id: 'w-note', createdAt: new Date().toISOString(), lastFiredAt: null, ...{ desc: 'Morning note', cond: { type: 'daily_at', time: '08:00' }, enabled: true, cooldownHours: 1, actions: [{ type: 'send_message', source: 'agent', agentSlug: 'aria', delivery: 'inbox', prompt: 'Say hi' }] } } as any]);
   await autoRun('failed', gone, HOSTED, Date.now(), 'automation_draft');
