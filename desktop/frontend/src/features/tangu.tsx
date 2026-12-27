@@ -196,7 +196,11 @@ export function registerTanguCommands(): void {
     keywords: 'chat panel side conversation 侧栏 对话 面板',
     run: () => ws().showSideView('right', 'chat-panel'),
   })
-  addCommand({ id: 'stop-run', title: () => app().tr('command.stop'), keywords: 'stop 停止', run: async () => { await app().stop() } })
+  addCommand({ id: 'stop-run', title: () => app().tr('command.stop'), keywords: 'stop 停止', run: async () => {
+    const leaf = ws().getActiveLeaf()
+    const pinned = leaf && ['chat', 'chat-panel', 'activity-chat', 'mini-tangu'].includes(leaf.type) && leaf.params.followActive === false
+    await app().stop(pinned ? (typeof leaf.params.sessionId === 'string' ? leaf.params.sessionId : null) : app().activeId)
+  } })
   addCommand({ id: 'compact', title: () => app().tr('command.compact'), keywords: 'compact 压缩', run: () => void app().compact() })
   addCommand({ id: 'branch', title: () => app().tr('command.branch'), keywords: 'branch 分支', run: () => void app().branchFromMessage() })
 }

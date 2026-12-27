@@ -726,7 +726,7 @@ export const useApp = create<AppState>((set, get) => ({
           sessions: [], archivedSessions: [], activeId: null, messagesBySession: {}, configBySession: {},
           historyLoading: {}, deskBySession: {}, unread: new Set<string>(),
           // 下面 abort 的订阅静默退出、不走 endRun:不清就永远「运行中」(防休眠跟着卡住不放)
-          runningBySession: {}, uiRunCheckBySession: {},
+          runningBySession: {}, runControlBySession: {}, stoppingBySession: {}, uiRunCheckBySession: {},
         } : {}),
       }))
       if (!managed) {

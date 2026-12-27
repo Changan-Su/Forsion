@@ -149,6 +149,15 @@ export function appendToDraft(key: string, text: string) {
   setDraftField(key, 'text', prev => prev ? `${prev}\n\n${text}` : text)
 }
 
+/** A rejected in-flight steer can still be present in the shared draft. */
+export function restoreStoppedInput(key: string, items: { text: string; attachments?: Attachment[] }[], inFlight = false) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  const text = items.map(item => item.text).join('\n\n')
+  const files = items.flatMap(item => item.attachments ?? [])
+  if (text) setDraftField(key, 'text', prev => inFlight && prev === text ? prev : prev ? `${text}\n\n${prev}` : text)
+  if (files.length) setDraftField(key, 'attachments', prev => [...files.filter(file => !prev.includes(file)), ...prev])
+}
+
 export function appendReviewDraft(key: string, text: string) {
   for (const restore of recalls.get(key) ?? []) restore()
   setDraftField(key, 'text', prev => prev.includes(text) ? prev : [prev, text].filter(Boolean).join('\n\n'))

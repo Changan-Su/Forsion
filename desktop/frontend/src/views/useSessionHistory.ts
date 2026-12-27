@@ -12,7 +12,7 @@ import { useTargetHealth } from '../services/engine/health'
  * 读到一次就算完：之后断线重连不重读，也不再清一次未读。没读到的（没连上、途中换号或会话改指另一台电脑、读失败）
  * 等下一次连接变化再读，读失败只提示第一次。
  */
-export function useSessionHistory(sessionId: string | null | undefined, preserveUnread: boolean): void {
+export function useSessionHistory(sessionId: string | null | undefined, preserveUnread: boolean, watchRuns = false): void {
   const target = targetKeyOf(useComposerRef(sessionId))
   const connState = useApp((s) => s.connState)
   const health = useTargetHealth((s) => s.byKey[target]?.state)
@@ -48,6 +48,26 @@ export function useSessionHistory(sessionId: string | null | undefined, preserve
     return () => { pending.current = null }
     // target 只取打开那一刻的；它后来变了走下面的补读，不算重新打开
   }, [sessionId, preserveUnread])
+
+  // The main window polls only its active chat. Pinned and Mini chats can outlive that selection.
+  useEffect(() => {
+    if (!watchRuns || !sessionId || tanguDelegatedAdmin()) return
+    const scope = historyReadState(sessionId).connection
+    let checking = false
+    const check = () => {
+      const s = useApp.getState()
+      if (checking || s.runningBySession[sessionId]) return
+      const starting = s.runControlBySession[sessionId]?.starting
+      if ((s.stoppingBySession[sessionId] || starting) && !starting?.discovered) return
+      const history = historyReadState(sessionId)
+      if (!history.loaded || history.connection !== scope || !sessionReachable(s, sessionId)) return
+      checking = true
+      void s.attachSessionRuns(sessionId).finally(() => { checking = false })
+    }
+    check()
+    const timer = setInterval(check, target === 'home' ? 4000 : 12000)
+    return () => clearInterval(timer)
+  }, [watchRuns, sessionId, target, connState, health])
 
   const opened = useRef<string | null>(null)
   useEffect(() => {

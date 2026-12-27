@@ -280,6 +280,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     draftRefs: state.draftRefs,
     appendRefs: state.appendRefs,
     clearDraftRefs: state.clearDraftRefs,
+    queuePaused: !!(activeId && state.runControlBySession[activeId]?.paused),
     steerPending: (activeId && state.steerPendingBySession[activeId]) || EMPTY_STEER,
     steerSent: (activeId && state.steerSentBySession[activeId]) || EMPTY_STRS,
     steerRestore: (activeId && state.steerRestoreBySession[activeId]) || null,
@@ -395,13 +396,14 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     const msgs: UiMessage[] = list.map((p) => ({ id: p.id, role: 'user', content: p.text, attachments: p.attachments, status: 'done', timestamp: 0 }))
     const props = new Map<string, PendingSend>(list.map((p, i) => [p.id, {
       local: !!p.localOnly,
+      paused: !!p.localOnly && s.queuePaused,
       hint: i === list.length - 1,
       // 撤回交给输入框做(和 ↑ 同一条路:文字接回草稿前面,不顶掉打了一半的字)
       onWithdraw: () => setRecallSteer(p.id),
       onSteerNow: p.localOnly || !activeId ? undefined : () => { void useApp.getState().steerNow(activeId) },
     }]))
     return { msgs, props }
-  }, [s.steerPending, activeId])
+  }, [s.steerPending, s.queuePaused, activeId])
   // 分支里最后一条做完的回答带「带回这里」:作为引用挂进来源那一支的输入框(由用户发,agent 不往别的支写)
   const bringBackTo = activeSession?.fork_message_id ? (activeSession.fork_session_id || activeSession.parent_session_id || null) : null
   const bringBackMsgId = bringBackTo && !params.childSurface ? [...activeMessages].reverse().find((m) => m.role === 'assistant' && m.status === 'done')?.id : undefined
@@ -626,7 +628,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     return () => ro.disconnect()
   }, [])
 
-  useSessionHistory(activeId, activityChat)
+  useSessionHistory(activeId, activityChat, !!params.miniSurface || activeId !== globalActiveId)
 
   const soloAgentSlug = activeSession?.agent_config?.soloAgentSlug
   const soloAgent = soloAgentSlug ? s.agentDefs.find((a) => a.slug === soloAgentSlug) : undefined

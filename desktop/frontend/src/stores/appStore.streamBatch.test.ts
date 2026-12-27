@@ -281,3 +281,22 @@ describe('sequence gap recovery', () => {
     expect(useApp.getState().runningBySession['batch-session']).toBe('another')
   })
 })
+
+describe('unconfirmed Stop', () => {
+  it.each(['watchdog', 'gap', 'transport'])('allows %s recovery after cancellation fails', async path => {
+    service.stop.mockRejectedValueOnce(new Error('timeout'))
+    expect(await useApp.getState().stop('batch-session')).toBe(false)
+    expect(message().status).toBe('streaming')
+    if (path === 'gap') {
+      service.messages.mockResolvedValue([{ id: 'a', role: 'model', content: 'AB' }])
+      await service.subscribe.mock.calls[0][4]()
+    }
+    if (path === 'watchdog') await vi.advanceTimersByTimeAsync(30000)
+    if (path === 'transport') {
+      reject(new Error('lost stream'))
+      await vi.advanceTimersByTimeAsync(1)
+    }
+    expect(message().status).toBe(path === 'transport' ? 'error' : 'done')
+    expect(useApp.getState().runningBySession['batch-session']).toBeUndefined()
+  })
+})

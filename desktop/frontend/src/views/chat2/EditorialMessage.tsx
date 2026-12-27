@@ -493,6 +493,7 @@ export interface FileCtx {
 
 /** 运行中已经发出、Agent 还没读到的那条(ChatView 按 steerPending 画在对话末尾,读到后同 id 原地转正)。 */
 export interface PendingSend {
+  paused?: boolean
   /** 本轮结束后才发(外部引擎 / /refine / /compact 等不能中途插话的):小字换成「本轮结束后发送」,没有「立即插话」。 */
   local: boolean
   /** 连发多条时小字只挂最后一条下面。 */
@@ -1126,7 +1127,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               {pending.hint && (
                 <span className="t2-pending-cap" role="status">
                   <Clock size={11} />
-                  {t(pending.local ? 'chat.pending.afterTurn' : 'chat.pending.waiting')}
+                  {t(pending.paused ? 'chat.pending.paused' : pending.local ? 'chat.pending.afterTurn' : 'chat.pending.waiting')}
                   <span className="t2-pending-tip">{t(nativeSheetPresenter() ? 'chat.pending.tipHold' : 'chat.pending.tipRecall')}</span>
                 </span>
               )}
