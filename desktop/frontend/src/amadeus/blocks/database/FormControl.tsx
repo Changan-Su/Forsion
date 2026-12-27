@@ -84,11 +84,13 @@ export function useStacked(ref: RefObject<HTMLElement | null>, options: string[]
   return stacked
 }
 
-export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad, nameOf = (o) => o, fills, onFill, badFills }: {
+export function FormControl({ q, value, onChange, disabled, readOnly, labelId, hintId, bad, nameOf = (o) => o, fills, onFill, badFills }: {
   q: FormQuestion
   value?: CellValue
   onChange?: (v: CellValue | undefined) => void
   disabled?: boolean
+  /** 只给人看:文字能选中复制,不能改,没写的补充不留空框。 */
+  readOnly?: boolean
   labelId?: string
   /** 说明或报错那段文字的 id。 */
   hintId?: string
@@ -110,18 +112,18 @@ export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad
   const tiles = useRef<HTMLDivElement>(null)
   const stacked = useStacked(tiles, (q.options ?? []).map(nameOf), (q.type === 'select' || q.type === 'multiselect') && q.layout !== 'menu')
   const aria = { 'aria-labelledby': labelId, 'aria-describedby': hintId, 'aria-invalid': bad || undefined, 'aria-required': q.required }
-  const common = { className: 'fq-input', disabled, ...aria }
+  const common = { className: 'fq-input', disabled, ...aria }, still = disabled || readOnly, hint = (key: string) => (readOnly ? undefined : t(key))
   // 刚选中的那一项:填空框出现时光标直接进去。用方向键挑选项时只是路过,不抢焦点
   const [just, setJust] = useState('')
   const byArrow = useRef(false)
   const box = useRef<HTMLInputElement | null>(null)
   useLayoutEffect(() => { if (just && !byArrow.current) box.current?.focus({ preventScroll: true }) }, [just])
   const how = { onKeyDown: (e: ReactKeyboardEvent) => { byArrow.current = e.key.startsWith('Arrow') }, onPointerDown: () => { byArrow.current = false } }
-  const open = openFills(q, value)
+  const open = openFills(q, value).filter((f) => !readOnly || fills?.[f.id])
   const fillBox = (f: FormFill) => {
     const now = fills?.[f.id]
     return (
-      <input key={f.id} className="fq-input fq-fill" data-fill={f.id} type="text" value={typeof now === 'string' ? now : ''} disabled={disabled} placeholder={t('dbq.fill')} aria-label={`${nameOf(f.option)} · ${t('dbq.fill')}`}
+      <input key={f.id} className="fq-input fq-fill" data-fill={f.id} type="text" value={typeof now === 'string' ? now : ''} disabled={disabled} readOnly={readOnly} placeholder={hint('dbq.fill')} aria-label={`${nameOf(f.option)} · ${t('dbq.fill')}`}
         aria-required={f.required || undefined} aria-invalid={!!badFills?.[f.id] || undefined} aria-describedby={badFills?.[f.id] ? hintId : undefined}
         data-motion={just === f.option ? 'enter' : undefined} ref={just === f.option ? box : undefined}
         onChange={(e) => onFill?.(f.id, e.target.value || undefined)} />
@@ -134,7 +136,7 @@ export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad
     if (menu && !multi) {
       return (
         <div className="fq-menu">
-          <select {...common} {...how} value={text} data-empty={!text || undefined} onChange={(e) => { setJust(e.target.value); set(e.target.value || undefined) }}>
+          <select {...common} {...how} disabled={still} value={text} data-empty={!text || undefined} onChange={(e) => { setJust(e.target.value); set(e.target.value || undefined) }}>
             <option value="">{t('dbq.pick')}</option>
             {options.map((o) => <option key={o} value={o}>{nameOf(o)}</option>)}
           </select>
@@ -150,7 +152,7 @@ export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad
           const Tile = q.fill?.some((f) => f.option === o) ? 'div' : 'label'
           return (
             <Tile key={o} className="fq-tile" data-on={on || undefined} data-fill={fill ? '' : undefined}>
-              <input type={multi ? 'checkbox' : 'radio'} name={name} checked={on} disabled={disabled} aria-label={Tile === 'div' ? nameOf(o) : undefined}
+              <input type={multi ? 'checkbox' : 'radio'} name={name} checked={on} disabled={still} aria-label={Tile === 'div' ? nameOf(o) : undefined}
                 // 单选再点一次就取消:没有「不选」这一项时,点错了也退得回去
                 onClick={() => { if (!multi && on) { setJust(''); set(undefined) } }}
                 onChange={() => { setJust(on ? '' : o); set(multi ? (on ? picked.filter((x) => x !== o) : [...picked, o]) : o) }} />
@@ -167,14 +169,14 @@ export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad
   if (q.type === 'checkbox') {
     return (
       <label className="fq-tile fq-check" data-on={value === true || undefined}>
-        <input type="checkbox" checked={value === true} disabled={disabled} {...aria} onChange={(e) => set(e.target.checked || undefined)} />
+        <input type="checkbox" checked={value === true} disabled={still} {...aria} onChange={(e) => set(e.target.checked || undefined)} />
         <i className="fq-mark" data-multi aria-hidden />
         <span>{t('dbq.yes')}</span>
       </label>
     )
   }
-  if (q.type === 'text') return <textarea {...common} ref={area} rows={1} value={text} placeholder={t('dbq.text')} onChange={(e) => set(e.target.value || undefined)} />
-  if (q.type === 'date') return <input {...common} type="date" value={text} data-empty={!text || undefined} onChange={(e) => set(e.target.value || undefined)} />
+  if (q.type === 'text') return <textarea {...common} ref={area} rows={1} readOnly={readOnly} value={text} placeholder={hint('dbq.text')} onChange={(e) => set(e.target.value || undefined)} />
+  if (q.type === 'date') return <input {...common} readOnly={readOnly} type="date" value={text} data-empty={!text || undefined} onChange={(e) => set(e.target.value || undefined)} />
   return <input {...common} type={q.type === 'url' ? 'url' : 'text'} inputMode={q.type === 'number' ? 'decimal' : 'url'} value={text}
-    placeholder={t(q.type === 'number' ? 'dbq.number' : 'dbq.url')} onChange={(e) => set(e.target.value || undefined)} />
+    readOnly={readOnly} placeholder={hint(q.type === 'number' ? 'dbq.number' : 'dbq.url')} onChange={(e) => set(e.target.value || undefined)} />
 }

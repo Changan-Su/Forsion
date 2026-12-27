@@ -321,9 +321,9 @@ export const needsClientIntake = (d: DbFile): boolean => !!d.source || d.columns
 
 export const responseRowId = (id: string): string => `fr_${id}`
 /** 交的时候选项还叫旧名字:换成现在的。旧名字又被重新加成了选项,就照原样。 */
-const nowNamed = (c: DbColumn, v: CellValue): CellValue => {
+export const nowNamed = (c: DbColumn, v: CellValue): CellValue => {
   const one = (s: string): string => (c.options?.includes(s) ? s : own(c.optionWas, s) ?? s)
-  return !isChoice(c.type) || !c.optionWas ? v : Array.isArray(v) ? [...new Set(v.map(one))] : typeof v === 'string' ? one(v) : v
+  return !isChoice(c.type) || !c.optionWas ? v : Array.isArray(v) ? !v.every((x) => typeof x === 'string') ? v : [...new Set(v.map(one))] : typeof v === 'string' ? one(v) : v
 }
 
 /** 把一批答案并进表。纯函数,重放多次结果一样:

@@ -2147,6 +2147,7 @@ textarea.amx-cal-card-title { display: block; resize: none; field-sizing: conten
 .amxc-form { display: flex; flex-direction: column; }
 .amxc-form-row { min-height: 32px; }
 .amxc-form-row .amxc-row-name { flex: 1 0 auto; font-size: var(--ui-font-body, 13px); }
+.amxc-form-row[data-off] .amxc-row-name { color: var(--text-muted); }
 .amxc-view-row .amxc-form-sub { margin: -4px 0 4px 20px; }
 .amxc-form-in {
   box-sizing: border-box; min-width: 0; max-width: 190px; padding: 4px 6px; border: 0; border-radius: var(--radius-sm, 8px); outline: none; background: none;
