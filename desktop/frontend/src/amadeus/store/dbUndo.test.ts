@@ -85,3 +85,16 @@ it('不在表文件里的改动自己给撤法', () => {
   t.redoDb('a.db')
   expect(run.mock.calls).toEqual([['undo'], ['redo']])
 })
+it('不算编辑的改动照写,不进记录', () => {
+  t.withoutUndo(() => t.mutateWithUndo('a.db', drop('2')))
+  expect(t.text()).toBe('1x')
+  expect(t.undoDb('a.db')).toBeNull()
+})
+it('一组里有一张表正在改名写不了:这一步还在,改完名再撤就好', () => {
+  t.undoGroup('a.db', '删行', () => { t.mutateWithUndo('a.db', set('1', 'p')); t.mutateWithUndo('b.db', drop('1'), { on: 'a.db' }) })
+  t.useDbStore.setState({ renaming: new Set(['a.db']) })
+  expect(() => t.undoDb('a.db')).toThrow()
+  t.useDbStore.setState({ renaming: new Set() })
+  expect(t.undoDb('a.db')).toMatchObject({ done: 1 })
+  expect([t.text(), t.text('b.db')]).toEqual(['1x 2y', '1x 2y'])
+})

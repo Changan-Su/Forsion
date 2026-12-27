@@ -49,7 +49,7 @@ describe('多维表撤销', () => {
   it('我改过的格子又被别处改了:不覆盖,记成没动', () => {
     const before = db(), patch = diffDb(before, setCell('1', 'a', 'mine')(before))
     const live = setCell('1', 'a', 'theirs')(before)
-    expect(applyUndo(live, patch, 'undo')).toEqual({ db: live, done: 0, skipped: 1 })
+    expect(applyUndo(live, patch, 'undo')).toEqual({ db: live, done: 0, skipped: 1, applied: [] })
   })
   it('撤销新加的行:后来被别处填过就留着', () => {
     const before = db(), after = { ...before, rows: [...before.rows, { id: '6', cells: {} }] }, patch = diffDb(before, after)
@@ -63,6 +63,28 @@ describe('多维表撤销', () => {
     expect(ids(applyUndo(dropRows('2')(after), patch, 'undo').db)).toBe('1345')
     expect(ids(applyUndo(dropRows('2', '4')(after), patch, 'undo').db)).toBe('153')
     expect(applyUndo(before, patch, 'undo').db).toBe(before)
+  })
+  it('连着删的几行,前后的邻居分别没了,还是挨着、不乱序', () => {
+    const before = db(), after = dropRows('2', '3', '4')(before), patch = diffDb(before, after)
+    expect(ids(applyUndo(dropRows('1')(after), patch, 'undo').db)).toBe('2345')
+    expect(ids(applyUndo(dropRows('5')(after), patch, 'undo').db)).toBe('1234')
+    expect(ids(applyUndo(dropRows('1', '5')(after), patch, 'undo').db)).toBe('234')
+  })
+  it('撤销时跳过的,重做也不动它', () => {
+    const before = db(), after = dropRows('2', '3')(before), patch = diffDb(before, after)
+    const back = { ...after, rows: [after.rows[0], before.rows[1], ...after.rows.slice(1)] } // 别处先把 2 加了回来
+    const r = applyUndo(back, patch, 'undo')
+    expect([ids(r.db), r.skipped]).toEqual(['12345', 1])
+    expect(ids(applyUndo(r.db, r.applied, 'redo').db)).toBe('1245')
+  })
+  it('撤销新加的列:别处又填了格子或改了列名就留着;删掉的列里不往回写格子', () => {
+    const before = db(), after = { ...before, columns: [...before.columns, { id: 'n', name: '新', type: 'text' }] }, patch = diffDb(before, after)
+    const live = setCell('1', 'n', 'theirs')(after)
+    expect(applyUndo(live, patch, 'undo').db).toBe(live)
+    const renamed = { ...after, columns: after.columns.map((c) => (c.id === 'n' ? { ...c, name: '改过' } : c)) }
+    expect(applyUndo(renamed, patch, 'undo').db).toBe(renamed)
+    const edit = diffDb(before, setCell('1', 'a', 'mine')(before)), gone = { ...setCell('1', 'a', 'mine')(before), columns: before.columns.slice(1) }
+    expect(applyUndo(gone, edit, 'undo').done).toBe(0)
   })
   it('存盘冲突后重放两次,结果一样', () => {
     const before = db(), after = dropRows('2', '4')(before), patch = diffDb(before, after)
@@ -78,6 +100,7 @@ describe('多维表撤销', () => {
   it('行编号重复的表不记', () => {
     const d = { ...db(), rows: [{ id: '1', cells: { a: 'p' } }, { id: '1', cells: { a: 'q' } }] }
     expect(diffDb(d, setCell('1', 'a', 'z')(d))).toEqual([])
+    expect(applyUndo(d, [{ t: 'cell', row: '1', col: 'a', was: 'old', now: 'p' }], 'undo').db).toBe(d)
   })
   it('删几千行再撤销不卡', () => {
     const rows = Array.from({ length: 6000 }, (_, i) => ({ id: `r${i}`, cells: { a: i } }))

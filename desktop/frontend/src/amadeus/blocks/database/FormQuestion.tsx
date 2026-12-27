@@ -47,8 +47,8 @@ registerMessages({
   'dbfe.opt.clashUsed': { zh: '已经有「{to}」了。要把「{from}」并进去吗？选了它的 {n} 份回答会跟着改。', en: '“{to}” already exists. Merge “{from}” into it? The answers that picked it will change too ({n}).' },
   'dbfe.opt.merge': { zh: '合并', en: 'Merge' },
   'dbfe.opt.noMerge': { zh: '先不改', en: 'Leave it' },
-  'dbfe.conv.first': { zh: '{filled} 格里有 {n} 格选了多项，换成{type}后只留第一项。', en: '{n} of {filled} cells have several options picked. As {type}, only the first one shows.' },
-  'dbfe.conv.digits': { zh: '{filled} 格里有 {n} 格还写着别的字，换成{type}后只留数字。', en: '{n} of {filled} cells contain other text too. As {type}, only the number shows.' },
+  'dbfe.conv.first': { zh: '{filled} 格里有 {n} 格选了多项，换成{type}后只显示第一项，其余的换回来还在。', en: '{n} of {filled} cells have several options picked. As {type}, only the first one shows. Change it back to see the rest.' },
+  'dbfe.conv.digits': { zh: '{filled} 格里有 {n} 格还写着别的字，换成{type}后只显示数字，原文换回来还在。', en: '{n} of {filled} cells contain other text too. As {type}, only the number shows. Change it back to see the full text.' },
   'dbfe.conv.none': { zh: '{filled} 格里有 {n} 格换不成{type}，原来的字会留着。', en: '{n} of {filled} cells can’t become {type}. Their original text is kept.' },
   'dbfe.conv.many': { zh: '会多出 {n} 个选项，这些更像是随便写的文字。', en: 'This would add {n} options. They look more like free text.' },
   'dbfe.conv.go': { zh: '换成{type}', en: 'Change to {type}' },
@@ -88,11 +88,17 @@ export function EditText({ value, placeholder, label, className, disabled, multi
 }) {
   const [draft, setDraft] = useState(value)
   const last = useRef(value)
-  if (last.current !== value) { last.current = value; setDraft(value) }
+  const sent = useRef<string | null>(null) // 交出去了、新值还没传回来
+  if (last.current !== value) { last.current = value; sent.current = null; setDraft(value) }
   const el = useRef<HTMLTextAreaElement>(null)
   useAutoHeight(el, draft)
   useEffect(() => { if (autoFocus) el.current?.focus() }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  const commit = (): void => { const v = draft.trim(); if (v === value.trim() || (!v && needed) || onCommit(v) === false) setDraft(value) }
+  const commit = (): void => {
+    const v = draft.trim()
+    if (v === sent.current) return
+    if (v === value.trim() || (!v && needed) || onCommit(v) === false) setDraft(value)
+    else sent.current = v
+  }
   // 切页签、关页签时输入框直接没了,收不到失焦:走之前交出去
   const leave = useRef(commit)
   leave.current = commit
@@ -101,7 +107,7 @@ export function EditText({ value, placeholder, label, className, disabled, multi
   const done = (at: HTMLElement): void => { at.blur(); at.closest<HTMLElement>('.amx-fe-q, .amx-fe')?.focus({ preventScroll: true }) }
   return (
     <textarea ref={el} className={`amx-fe-text ${className}`} rows={1} onFocus={onFocus} value={draft} placeholder={placeholder} aria-label={label} disabled={disabled} onPaste={onPaste}
-      onChange={(e) => setDraft(multiline ? e.target.value : e.target.value.replace(/\s*\n\s*/g, ' '))}
+      onChange={(e) => { sent.current = null; setDraft(multiline ? e.target.value : e.target.value.replace(/\s*\n\s*/g, ' ')) }}
       onBlur={() => { commit(); onLeave?.() }}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return

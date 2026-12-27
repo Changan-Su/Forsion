@@ -15,11 +15,14 @@ const swap = (v: CellValue | undefined, from: string, to: string): CellValue | u
   Array.isArray(v) ? (v.includes(from) ? [...new Set(v.map((x) => (x === from ? to : x)))] : v)
     : v === from || (typeof v === 'number' && String(v) === from) ? to : v
 
-const rekey = (map: Record<string, string> | undefined, from: string, to: string): Record<string, string> | undefined => {
-  if (!map || !Object.hasOwn(map, from)) return map
+/** merge = 并进已有的那项:用那项自己的颜色,没选过也不拿 from 的。 */
+const rekey = (map: Record<string, string>, from: string, to: string, merge: boolean): Record<string, string> => {
+  if (!Object.hasOwn(map, from)) return map
   const { [from]: value, ...rest } = map
-  return Object.hasOwn(rest, to) ? rest : { ...rest, [to]: value }
+  return merge ? rest : { ...rest, [to]: value }
 }
+/** 这些类型的列没有选项。列换过类型以后 options 还留着(换回来要用),这时改选项名会改到格子里的普通文字。 */
+const NO_OPTIONS = new Set(['text', 'number', 'checkbox', 'date', 'url', 'page', 'todo', 'calendarDate', 'rowlink', 'lookup', 'formula', 'file', 'person', 'relation', 'autonumber', 'created', 'updated'])
 const strip = (c: DbColumn): DbColumn => {
   const next = { ...c }
   for (const k of ['optionColors', 'optionLabels'] as const) if (next[k] && !Object.keys(next[k]!).length) delete next[k]
@@ -27,7 +30,7 @@ const strip = (c: DbColumn): DbColumn => {
 }
 
 /** 视图里按选项名记着的那几处:筛选条件、分组的先后和隐藏、问卷的默认值。 */
-function swapInView(v: DbView, colId: string, from: string, to: string): DbView {
+function swapInView(v: DbView, colId: string, from: string, to: string, merge: boolean): DbView {
   let next = v
   if (v.filters?.some((f) => f.colId === colId && swap(f.value, from, to) !== f.value)) {
     next = { ...next, filters: v.filters.map((f) => (f.colId === colId ? { ...f, value: swap(f.value, from, to) } : f)) }
@@ -36,7 +39,8 @@ function swapInView(v: DbView, colId: string, from: string, to: string): DbView 
     const a = groupValueKey(from), b = groupValueKey(to)
     for (const k of ['groupOrder', 'groupHidden'] as const) {
       const list = v[k]
-      if (list?.includes(a)) next = { ...next, [k]: [...new Set(list.map((x) => (x === a ? b : x)))] }
+      // 合并时那一组的位置和隐藏都照已有的那项
+      if (list?.includes(a)) next = { ...next, [k]: merge ? list.filter((x) => x !== a) : list.map((x) => (x === a ? b : x)) }
     }
   }
   const def = v.form?.defaults?.[colId]
@@ -47,13 +51,15 @@ function swapInView(v: DbView, colId: string, from: string, to: string): DbView 
 /** 改名。已经填过的格子、筛选、分组和问卷默认值跟着改。新名字已经有了 = 两项并成一项,位置和颜色用已有的那项。 */
 export function renameOption(d: DbFile, colId: string, from: string, to: string): DbFile {
   const name = to.trim(), col = d.columns.find((c) => c.id === colId)
-  if (!col || !name || name === from) return d
+  if (!col || !name || name === from || NO_OPTIONS.has(col.type)) return d
   const options = col.options ?? []
   const listed = options.includes(from), clash = options.includes(name)
+  // 重放时这一项已经被别处改名或删掉了:没有东西可改,别凭空加一个新选项
+  if (!listed && !d.rows.some((r) => swap(r.cells[colId], from, name) !== r.cells[colId])) return d
   const columns = d.columns.map((c) => (c.id !== colId ? c : strip({
     ...c,
     options: clash ? options.filter((o) => o !== from) : listed ? options.map((o) => (o === from ? name : o)) : [...options, name],
-    ...(c.optionColors ? { optionColors: rekey(c.optionColors, from, name) } : {}),
+    ...(c.optionColors ? { optionColors: rekey(c.optionColors, from, name, clash) } : {}),
     // 显示名是插件给旧值配的翻译,改过名就不该再盖住新名字
     ...(c.optionLabels ? { optionLabels: Object.fromEntries(Object.entries(c.optionLabels).filter(([k]) => k !== from)) } : {}),
   })))
@@ -64,7 +70,7 @@ export function renameOption(d: DbFile, colId: string, from: string, to: string)
     touched = true
     return { ...r, cells: { ...r.cells, [colId]: v! } }
   })
-  const views = d.views?.map((v) => swapInView(v, colId, from, name))
+  const views = d.views?.map((v) => swapInView(v, colId, from, name, clash))
   return { ...d, columns, rows: touched ? rows : d.rows, ...(views && views.some((v, i) => v !== d.views![i]) ? { views } : {}) }
 }
 
@@ -72,11 +78,17 @@ export function renameOption(d: DbFile, colId: string, from: string, to: string)
 export const mergeOption = (d: DbFile, colId: string, from: string, into: string): DbFile =>
   d.columns.find((c) => c.id === colId)?.options?.includes(into) ? renameOption(d, colId, from, into) : d
 
-/** 从选项列表里删掉。格子里已经选了它的字留着,换回来或再加同名选项还能对上。 */
+/** 从选项列表里删掉。格子里已经选了它的字留着,再加同名选项还能对上;问卷默认值里的去掉,不然新填的行还会带着它。 */
 export function removeOption(d: DbFile, colId: string, label: string): DbFile {
   if (!d.columns.find((c) => c.id === colId)?.options?.includes(label)) return d
   const without = (m: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(m).filter(([k]) => k !== label))
-  return { ...d, columns: d.columns.map((c) => (c.id !== colId ? c : strip({
+  const views = d.views?.map((v) => {
+    const def = v.form?.defaults?.[colId]
+    if (def === undefined || !labelsIn(def).includes(label)) return v
+    const { [colId]: _gone, ...rest } = v.form!.defaults!, left = Array.isArray(def) ? def.filter((x) => x !== label) : []
+    return { ...v, form: { ...v.form, defaults: left.length ? { ...rest, [colId]: left } : rest } }
+  })
+  return { ...d, ...(views?.some((v, i) => v !== d.views![i]) ? { views } : {}), columns: d.columns.map((c) => (c.id !== colId ? c : strip({
     ...c, options: c.options!.filter((o) => o !== label), ...(c.optionColors ? { optionColors: without(c.optionColors) } : {}), ...(c.optionLabels ? { optionLabels: without(c.optionLabels) } : {}),
   }))) }
 }
