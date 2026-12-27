@@ -29,6 +29,7 @@ const suites = {
     'test/multiAccountLeak.tickets.test.ts', 'test/confinedFs.race.test.ts',
     'src/mcp/redirects.test.ts', 'src/mcp/manager.test.ts',
     'src/tools/registryCancellation.test.ts', 'src/tools/registrySandbox.test.ts',
+    'src/engines/toolServerHooks.test.ts', 'test/automationActions.test.ts', 'test/automationToolOwnership.test.ts',
     // 工作间命令行:真起进程去读主人的文件、连网、改写目录,都要被拒;没有沙箱就不给命令行
     'src/sandbox/workspaceSandbox.test.ts', 'src/sandbox/workspaceSandbox.selftest.test.ts',
     // 第三方沙箱:失败不退回 Docker、断不了网不跑、密钥不外传、计费的沙箱不留下
