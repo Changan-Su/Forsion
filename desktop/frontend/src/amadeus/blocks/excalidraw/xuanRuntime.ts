@@ -103,6 +103,17 @@ export function loadXuanPages(): Promise<XuanPages | null> {
 export function xuanCanScroll(): Promise<boolean> {
   return loadXuan().then((r) => r.pages?.version === 1 && r.pages.vertical === 1, () => false)
 }
+let canScroll: boolean | null = null
+/** The same for a component; null until the renderer has loaded. Asking loads it, so ask only where a notebook is in view. */
+export function useXuanCanScroll(): boolean | null {
+  const [can, setCan] = React.useState(canScroll)
+  React.useEffect(() => {
+    let here = true
+    void xuanCanScroll().then((value) => { canScroll = value; if (here) setCan(value) })
+    return () => { here = false }
+  }, [])
+  return can
+}
 /** What a PDF page is drawn from: the ink as SVG paths, and the page picture (it also loads the fonts the page's text uses).
  *  null = this Xuan build has no notebook pages, or it failed to load. */
 export function loadXuanPrint(): Promise<{ svg: Renderer['pluginBoardToSvg']; image: XuanPages['image'] } | null> {

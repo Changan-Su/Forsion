@@ -328,3 +328,53 @@ describe('release:把翻远了的页从内存里放掉', () => {
     expect(store.getState().entries[REF]?.status).toBe('ok')
   })
 })
+
+describe('写在没有画布的页上的笔', () => {
+  beforeEach(() => { readDrawing.mockReset().mockImplementation(async () => ({ status: 'ok', path: REF, source: blankDrawing(BLANK_SCENE_JSON) })) })
+  const stroke = (id: string, index = 'a0') => ({ id, type: 'freedraw', version: 3, index })
+  const written = (): { id: string; index?: unknown }[] => JSON.parse(parseDrawing((writeDrawing.mock.calls.at(-1) as unknown as [string, string])[1])!.sceneJson).elements
+
+  it('当场接在已有内容后面并写下去;给第二遍不变', async () => {
+    const store = await freshStore()
+    await store.getState().load(REF, REF)
+    store.getState().save(REF, SCENE2)
+    expect(mod.appendInk(REF, [stroke('i1'), stroke('i2')])).toBe(true)
+    expect(mod.drawingUnsaved(REF)).toBe(true)
+    await vi.runAllTimersAsync()
+    expect(written().map((e) => e.id)).toEqual(['e1', 'i1', 'i2'])
+    expect(written()[1].index).toBeNull()
+    const times = writeDrawing.mock.calls.length
+    expect(mod.appendInk(REF, [stroke('i2')])).toBe(true)
+    await vi.runAllTimersAsync()
+    expect(writeDrawing.mock.calls.length).toBe(times)
+  })
+
+  it('睡着的画布同一刻收到:它下次整份存场景不会把这几笔冲掉', async () => {
+    const store = await freshStore()
+    await store.getState().load(REF, REF)
+    const got = vi.fn()
+    mod.registerDrawingApplier(REF, got)
+    mod.appendInk(REF, [stroke('i1')])
+    expect(got).toHaveBeenCalledTimes(1)
+    expect(got.mock.calls[0][0].elements.map((e: { id: string }) => e.id)).toEqual(['i1'])
+  })
+
+  it('写着的时候盘上又多了别人的:两边都在', async () => {
+    const store = await freshStore()
+    await store.getState().load(REF, REF)
+    readDrawing.mockResolvedValueOnce({ status: 'ok', path: REF, source: blankDrawing(SCENE2) })
+    mod.appendInk(REF, [stroke('i1')])
+    await vi.runAllTimersAsync()
+    expect(written().map((e) => e.id).sort()).toEqual(['e1', 'i1'])
+  })
+
+  it('没读进来、坏档:不收,一个字节也不写', async () => {
+    const store = await freshStore()
+    expect(mod.appendInk(REF, [stroke('i1')])).toBe(false)
+    readDrawing.mockResolvedValueOnce({ status: 'ok', path: REF, source: '# not a drawing' })
+    await store.getState().load(REF, REF)
+    expect(mod.appendInk(REF, [stroke('i1')])).toBe(false)
+    await vi.runAllTimersAsync()
+    expect(writeDrawing).not.toHaveBeenCalled()
+  })
+})
