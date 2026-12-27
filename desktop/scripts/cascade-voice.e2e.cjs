@@ -302,6 +302,9 @@ async function main() {
     active.delete(p2?.id)
 
     const ta = win.locator('.t2c-ta:visible').first()
+    await win.addStyleTag({ content: '.sync-setup-backdrop { display: none !important; }' }) // first sync card after sign-in
+    // The main window may open on its home page.
+    if (!await ta.isVisible()) await win.getByText('问 Agent', { exact: true }).first().click({ timeout: 8000 })
     await ta.fill('写个今天的总结')
     await ta.press('Enter')
     const p3 = await until(() => log.posts.find((x) => x.message === '写个今天的总结'), 8000, 100)
