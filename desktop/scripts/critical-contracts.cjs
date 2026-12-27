@@ -208,7 +208,7 @@ const suites = {
     'frontend/src/components/intelligentUiInputs.test.ts', 'frontend/src/components/intelligentUiPersist.test.ts',
     'frontend/src/components/intelligentUiSnapshot.test.ts',
     'frontend/src/components/intelligentUiData.test.ts', 'frontend/src/components/SubChatsTab.test.ts',
-    'frontend/src/stores/appStore.continue.test.ts',
+    'frontend/src/stores/appStore.continue.test.ts', 'frontend/src/stores/appStore.stop.test.ts', 'frontend/src/stores/appStore.queue.test.ts',
     'frontend/src/services/agentRunService.renew.test.ts', 'frontend/src/stores/appStore.streamBatch.test.ts',
     'frontend/src/services/uiRendererCapabilities.test.ts', 'frontend/src/services/agentRunService.client.test.ts',
     'frontend/src/stores/appStore.clientCmd.test.ts',

@@ -561,6 +561,11 @@ export const Composer2: React.FC<{
   const previewKey = useId()
   const draftKey = sessionId === undefined ? `preview:${previewKey}` : sessionId ?? draftScope ?? NEW_CHAT_DRAFT
   const draftSending = useDraftSending(draftKey)
+  const runControl = useApp(s => sessionId ? s.runControlBySession[sessionId] : undefined)
+  const stopping = useApp(s => !!(sessionId && s.stoppingBySession[sessionId]))
+  const busy = useApp(s => !!sessionId && !!s.sessions.find(item => item.id === sessionId)?.busy)
+  const canStop = running || stopping || (runControl?.detached ?? busy) ||
+    (!runControl?.starting?.stoppedId && (!!runControl?.starting || !!(sessionId && draftSending)))
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
   const [draft, setDraft] = useDraftField(draftKey, 'text')
@@ -1139,7 +1144,7 @@ export const Composer2: React.FC<{
     /** 命令名 → 本端实现。**没有条目 = 本端不露出该命令**(catalog 里声明了也不显示)。
      *  加命令:先进 tangu-agent 的 core/commandCatalog(TUI 一起吃到),再在这里补 handler。 */
     const handlers: Record<string, (() => void) | undefined> = {
-      '/stop': running ? () => { onStop(); close() } : undefined,
+      '/stop': canStop ? () => { onStop(); close() } : undefined,
       '/new': onNewSession ? () => { onNewSession(); close() } : undefined,
       '/branch': onBranch ? () => { onBranch(); close() } : undefined,
       '/compact': onCompact ? () => { onCompact(); close() } : undefined,
@@ -1219,7 +1224,7 @@ export const Composer2: React.FC<{
     }
 
     const items: SlashItem[] = []
-    if (running) {
+    if (canStop) {
       const stop = handlers['/stop']
       if (stop) items.push({ cmd: '/stop', desc: describe('/stop'), run: stop })
     }
@@ -1281,7 +1286,7 @@ export const Composer2: React.FC<{
     }
     return items
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modeNoMenu, effortChoices, feedbackChannel, running, onStop, planMode, voiceMode, onVoiceModeChange, thinkingLevel, maxIterations, onMaxIterationsChange, verifyCommand, onVerifyCommandChange, models, modelId, skills, onPlanModeChange, onThinkingChange, onModelChange, onNewSession, onBranch, onCompact, onGroupChange, isChat, onPresetChange, engineId, engineCommands, customCommands, describe, execConfig, agentDef, sessionTokens, ctxTokens, ringWindow, runCost, costLimit, ctxInfo, !!onBtw, allowUltra, ultraOn])
+  }, [modeNoMenu, effortChoices, feedbackChannel, canStop, running, onStop, planMode, voiceMode, onVoiceModeChange, thinkingLevel, maxIterations, onMaxIterationsChange, verifyCommand, onVerifyCommandChange, models, modelId, skills, onPlanModeChange, onThinkingChange, onModelChange, onNewSession, onBranch, onCompact, onGroupChange, isChat, onPresetChange, engineId, engineCommands, customCommands, describe, execConfig, agentDef, sessionTokens, ctxTokens, ringWindow, runCost, costLimit, ctxInfo, !!onBtw, allowUltra, ultraOn])
 
   const slash = useMemo(() => {
     if (disabled || slashDismissed) return null
@@ -2121,7 +2126,7 @@ export const Composer2: React.FC<{
     sections: [...modeSections(), ...(approvalSheetItem ? [{ items: [approvalSheetItem] }] : [])],
   })
 
-  // 发送 / 停止 / 通话键:桌面在底排末尾,手机在输入框右边(见上)。录音时两处都不出(录音条自带停止和发送)。
+  // Run cancellation remains independent of upload and recording controls.
   const inputEmpty = !draft.trim() && !allRefChips.length && !attachments.length && !wsFiles.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length
   const sendingLabel = t('inbox.feedback.sending')
   const sendingButton = draftSending ? (
@@ -2129,12 +2134,21 @@ export const Composer2: React.FC<{
       <Loader2 size={16} className="spin" />
     </ChatBoxSubmit>
   ) : null
-  const submitKeys = running ? (
+  const stoppingLabel = stopping || runControl?.unconfirmed
+  const stopLabel = t(stoppingLabel ? 'input.stopping' : 'input.stop')
+  const stopButton = canStop && (
+    <button type="button" className="t2c-stop" onClick={onStop} aria-busy={stopping} disabled={stopping}
+      title={runControl?.unconfirmed && !stopping ? t('input.retryStop') : stopLabel} aria-label={stopLabel}>
+      {stoppingLabel ? <Loader2 size={12} className="spin" /> : <Square size={10} />}
+      <span className="t2c-stop-label">{stopLabel}</span>
+    </button>
+  )
+  const submitKeys = canStop ? (
     <>
       {sendingButton ?? ((!!draft.trim() || allRefChips.length > 0 || quotedNote || pastes.length > 0 || elements.length > 0) && (
         <ChatBoxSubmit {...runningSendProps} disabled={disabled || !!uploadGate} title={t('input.send')} aria-label={t('input.send')} aria-haspopup={dm ? undefined : 'menu'} />
       ))}
-      <button className="t2c-stop" onClick={onStop} title={t('input.stop')} aria-label={t('input.stop')}><Square size={10} /><span className="t2c-stop-label">{t('input.stop')}</span></button>
+      {stopButton}
     </>
   ) : sendingButton ? sendingButton : dm && phoneCard && inputEmpty ? (
     // 私聊 · 手机:右端只有一颗 —— 空着是话筒,打了字变发送(私聊聊天化方案 A)
@@ -2212,7 +2226,7 @@ export const Composer2: React.FC<{
               </div>
             ))}
             <div className="t2c-steer-foot">
-              <span className="t2c-steer-hint">{t(pendingSteer.some((p) => p.localOnly) ? 'input.steer.queuedHint' : 'input.steer.hint')}</span>
+              <span className="t2c-steer-hint">{t(runControl?.paused ? 'chat.pending.paused' : pendingSteer.some((p) => p.localOnly) ? 'input.steer.queuedHint' : 'input.steer.hint')}</span>
               {onSteerNow && pendingSteer.some((p) => !p.localOnly) && (
                 <button className="t2c-steer-now" onClick={onSteerNow}><Zap size={11} /> {t('input.steer.now')}</button>
               )}
@@ -2298,7 +2312,7 @@ export const Composer2: React.FC<{
               ))}
             </div>
           )}
-          {((field: React.ReactNode) => phoneCard ? <div className="t2c-field">{field}{!voiceActive && submitKeys}</div> : field)(
+          {((field: React.ReactNode) => phoneCard ? <div className="t2c-field">{field}{voiceActive ? stopButton : submitKeys}</div> : field)(
           <><div className="t2c-input-wrap" data-suggestion={showSuggestion || undefined}><ChatBoxInput
             autoSize={false}
             ref={taRef}
@@ -2547,9 +2561,10 @@ export const Composer2: React.FC<{
               onPickFiles={pickMixedFiles}
               onAddReference={addContentReference}
             />
-            {voiceFlow.shown ? (
+            {voiceFlow.shown ? (<>
               <VoiceRecordingBar analyser={voice.analyser} recording={voice.recording} busy={voice.busy} onStop={() => { if (voiceActive) voice.toggle() }} stopTitle={voice.preview ? t('input.micStopRecording') : undefined} t={t} />
-            ) : (<>
+              {!phoneCard && stopButton}
+            </>) : (<>
             {showModeChip && !modeMerged && modeFixed && (
               <span className="t2c-pill mode-pill-btn" data-mode-fixed title={modeTitle}>
                 <ModeIcon size={13} />

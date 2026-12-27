@@ -32,7 +32,7 @@ const toast = vi.fn()
 let root: Root
 
 function Probe({ id, preserveUnread = false }: { id: string; preserveUnread?: boolean }) {
-  useSessionHistory(id, preserveUnread)
+  useSessionHistory(id, preserveUnread, id === 'pinned')
   return null
 }
 const open = (id: string, preserveUnread?: boolean) => act(async () => { root.render(createElement(Probe, { id, preserveUnread })) })
@@ -178,4 +178,26 @@ it.each([[404, 0], [500, 1]])('a late read failing with %i shows %i notices', as
   await vi.waitFor(() => expect(useApp.getState().historyLoading.a).toBeUndefined())
   expect(env.reads).toEqual(['a'])
   expect(toast).toHaveBeenCalledTimes(notices)
+})
+
+
+it('checks a pinned chat for queued work after load until a stream is attached', async () => {
+  await connection('ok')
+  await open('pinned')
+  await vi.waitFor(() => expect(messages('pinned')).toEqual(['Saved']))
+  const check = vi.spyOn(useApp.getState(), 'attachSessionRuns').mockResolvedValue(undefined)
+  vi.useFakeTimers()
+  try {
+    await open('other')
+    await open('pinned')
+    await act(async () => vi.advanceTimersByTimeAsync(4000))
+    expect(check).toHaveBeenCalledWith('pinned')
+    check.mockClear()
+    await act(async () => useApp.setState({ runningBySession: { pinned: 'r' } }))
+    await act(async () => vi.advanceTimersByTimeAsync(4000))
+    expect(check).not.toHaveBeenCalled()
+  } finally {
+    check.mockRestore()
+    vi.useRealTimers()
+  }
 })

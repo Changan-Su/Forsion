@@ -325,7 +325,7 @@ export async function cancelSteer(
 export async function listActiveRuns(
   t: EngineTarget,
   sessionId: string,
-): Promise<Array<{ id: string; status: string; assistant_message_id: string | null }>> {
+): Promise<Array<{ id: string; status: string; session_id?: string; sessionId?: string; assistant_message_id: string | null }>> {
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(new DOMException('Run status request timed out', 'TimeoutError')), 5000)
   try {
