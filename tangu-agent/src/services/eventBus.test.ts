@@ -7,12 +7,16 @@ import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { toSqliteDDL } from '../core/dialectDDL.js';
 import { runMigration } from '../db/migrate.js';
 import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
+import { callPluginExternalTool } from '../plugins/externalTools.js';
 import { createTanguProfile } from '../profiles/index.js';
 import runs from '../routes/runs.js';
 import sessions from '../routes/sessions.js';
 import { configureTangu, deps } from '../seams/runtime.js';
+import { registerToolProvider, unregisterToolProvider } from '../tools/toolRegistry.js';
 import { __resetExitForTests, drainRunsForExit } from './agentLoop.js';
+import { resolveApproval } from './approvals.js';
 import { cleanup, drain, publish, subscribe, type AgentEvent } from './eventBus.js';
+import { bumpHistoryRevision } from './historyRevision.js';
 import { listEventsFrom } from './runStore.js';
 import { deleteSessionCascade } from './sessionCleanup.js';
 
@@ -38,8 +42,8 @@ beforeEach(async () => {
   configureTangu({ host: local.host, profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: [] }), brain: {} as any, billing: {} as any });
   await runMigration();
   db.exec(`INSERT INTO chat_sessions (id, user_id) VALUES ('session', 'reader'), ('work', 'reader');
-    INSERT INTO agent_runs (id, session_id, user_id, status) VALUES
-      ('r', 'session', 'reader', 'running'), ('other', 'work', 'reader', 'running')`);
+    INSERT INTO agent_runs (id, session_id, user_id, status, assistant_message_id) VALUES
+      ('r', 'session', 'reader', 'running', 'reply'), ('other', 'work', 'reader', 'running', 'other-reply')`);
   vi.useFakeTimers();
 });
 
@@ -91,6 +95,7 @@ it('stores 1,000 live deltas in at most 16 commits with the same rows as 1,000 i
   expect(batched.map(({ seq, type, payload }) => ({ seq, type, payload: JSON.parse(payload) }))).toEqual(frames);
   expect(visible.size - 1).toBeLessThanOrEqual(16);
   expect([...visible]).toEqual([...Array.from({ length: 16 }, (_, i) => i * 64), 1000]);
+  expect(prepare.mock.calls.filter(([sql]) => sql.includes('MAX(seq)'))).toHaveLength(1);
   expect(inserts(prepare.mock.calls)).toHaveLength(1);
 
   cleanup('r');
@@ -151,6 +156,16 @@ it('makes frames visible to an independent reader of the shared SQLite file with
   }
 });
 
+it.each([null, ''])('writes each frame immediately without a usable assistant message id (%s)', async id => {
+  db.prepare("UPDATE agent_runs SET assistant_message_id = ? WHERE id = 'r'").run(id);
+  const tx = vi.spyOn(deps().host, 'transactionSync');
+  await publish('r', 'token', { delta: 'a' });
+  expect(rows().map(r => r.seq)).toEqual([1]);
+  await publish('r', 'token', { delta: 'b' });
+  expect(rows().map(r => r.seq)).toEqual([1, 2]);
+  expect(tx).not.toHaveBeenCalled();
+});
+
 it('drains even unawaited first publishes, in order, without flushing other runs', async () => {
   await publish('other', 'subagent', { phase: 'reasoning', delta: 'wait' });
   const first = publish('r', 'token', { delta: 'a' });
@@ -184,6 +199,13 @@ it('does not put buffered frames back after their session is deleted', async () 
   expect(rows('other')).toHaveLength(1);
 });
 
+it('keeps the published sequence when a history edit leaves the same run in place', async () => {
+  await publish('r', 'token', { delta: 'a' });
+  bumpHistoryRevision('session');
+  expect(await publish('r', 'token', { delta: 'b' })).toBe(2);
+  expect((await listEventsFrom('r', 0)).map(e => e.payload.delta)).toEqual(['a', 'b']);
+});
+
 it('deletes the events and their run atomically', async () => {
   await publish('r', 'token', { delta: 'a' });
   await drain('r');
@@ -193,9 +215,9 @@ it('deletes the events and their run atomically', async () => {
   expect(rows().map(r => r.seq)).toEqual([1]);
 });
 
-async function openStream(fromSeq: string) {
+async function openStream(fromSeq: string, runId = 'r') {
   const route = runs.stack.find((l: any) => l.route?.path === '/agent/runs/:id/events')!.route!;
-  const req = Object.assign(new EventEmitter(), { params: { id: 'r' }, user: { userId: 'reader' }, query: { fromSeq } });
+  const req = Object.assign(new EventEmitter(), { params: { id: runId }, user: { userId: 'reader' }, query: { fromSeq } });
   const received: AgentEvent[] = [];
   const res = { setHeader: vi.fn(), end: vi.fn(), write: (s: string) => {
     if (s.startsWith('data: ')) received.push(JSON.parse(s.slice(6)));
@@ -241,6 +263,89 @@ it.each(['error', 'done'])('delivers a live %s to an open SSE connection when th
   expect(res.end).toHaveBeenCalledTimes(1);
   expect(error).toHaveBeenCalledTimes(1);
   expect(rows().map(r => r.seq)).toEqual([7]);
+});
+
+it.each(['1', '0'])('delivers and replays the first Desktop MCP approval after a failed sequence read with batching set to %s', async setting => {
+  vi.stubEnv('TANGU_EVENT_BATCH', setting);
+  const name = 'test_write';
+  const execute = vi.fn(async () => 'ok');
+  registerToolProvider({ id: 'external-test', origin: 'plugin', tools: () => [{
+    name, execute, capabilities: { externalMcp: true, sideEffect: 'write' },
+    definition: { type: 'function', function: { name, description: 'Test', parameters: { type: 'object', properties: {} } } },
+  }] });
+  const { host } = deps();
+  configureTangu({ ...deps(), profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: [name] }) });
+  const live: AgentEvent[] = [];
+  let runId = '';
+  let reads = 0;
+  const query = host.query.bind(host);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  let started!: () => void;
+  const reading = new Promise<void>(resolve => { started = resolve; });
+  vi.spyOn(host, 'query').mockImplementation(async (sql, params) => {
+    if (sql.includes('MAX(seq)') && ++reads === 1) {
+      runId = params![0];
+      subscribe(runId, event => live.push(event));
+      started();
+      throw new Error('unavailable');
+    }
+    return query(sql, params);
+  });
+  const controller = new AbortController();
+  const operation = callPluginExternalTool('reader', name, {}, controller.signal);
+  try {
+    await Promise.race([reading, operation]);
+    expect(runId).toBeTruthy();
+    await drain(runId);
+    expect(reads).toBe(1);
+    expect(live).toEqual([{ seq: 1, type: 'approval_request', payload: expect.objectContaining({ name, approvalId: expect.any(String) }) }]);
+    const { req, received } = await openStream('0', runId);
+    req.emit('close');
+    expect(received).toEqual(live);
+    expect(execute).not.toHaveBeenCalled();
+    const { approvalId } = received[0].payload;
+    expect(resolveApproval(approvalId, { action: 'approve' }, runId)).toBe(true);
+    expect(resolveApproval(approvalId, { action: 'approve' }, runId)).toBe(false);
+    expect(await operation).toMatchObject({ result: 'ok' });
+    expect(execute).toHaveBeenCalledTimes(1);
+    await drain(runId);
+    expect(live.map(e => [e.seq, e.type])).toEqual([[1, 'approval_request'], [2, 'approval_result']]);
+    expect(await listEventsFrom(runId, 0)).toEqual(live);
+  } finally {
+    controller.abort();
+    await operation.catch(() => {});
+    unregisterToolProvider('external-test');
+    if (runId) { await drain(runId); cleanup(runId); }
+  }
+});
+
+it('does not insert an approval before existing history when the initial sequence read fails', async () => {
+  db.exec("INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES ('r', 7, 'status', 'null')");
+  const live = vi.fn();
+  subscribe('r', live);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(deps().host, 'query').mockRejectedValueOnce(new Error('unavailable'));
+  expect(await publish('r', 'approval_request', { approvalId: 'pending' })).toBe(0);
+  expect(live).not.toHaveBeenCalled();
+  expect(await listEventsFrom('r', 0)).toEqual([{ seq: 7, type: 'status', payload: null }]);
+  expect(await publish('r', 'status', { state: 'running' })).toBe(8);
+  await drain('r');
+  expect(rows().map(r => r.seq)).toEqual([7, 8]);
+});
+
+it.each(['missing run', 'failed insert'])('never announces an unconfirmed first approval after a failed read (%s)', async reason => {
+  if (reason === 'missing run') db.exec("DELETE FROM agent_runs WHERE id = 'r'");
+  else db.exec(`CREATE TRIGGER refuse_approval BEFORE INSERT ON agent_run_events
+    BEGIN SELECT RAISE(ABORT, 'write failed'); END`);
+  const live = vi.fn();
+  subscribe('r', live);
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const query = vi.spyOn(deps().host, 'query').mockRejectedValueOnce(new Error('unavailable'));
+  expect(await publish('r', 'approval_request', { approvalId: 'pending' })).toBe(0);
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(errors).toHaveBeenCalledTimes(reason === 'missing run' ? 1 : 2);
+  expect(live).not.toHaveBeenCalled();
+  expect(rows()).toEqual([]);
 });
 
 it.each(['disabled', 'no synchronous transactions'])('reads committed history without waiting for an individual write (%s)', async mode => {

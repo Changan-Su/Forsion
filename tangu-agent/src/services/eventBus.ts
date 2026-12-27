@@ -7,6 +7,7 @@ import { EventEmitter } from 'events';
 import { bindAccount, isMultiAccount } from '../core/accountScope.js';
 import { query } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
+import { historyRevision } from './historyRevision.js';
 import { isProcessExiting } from './runProgress.js';
 
 export interface AgentEvent {
@@ -17,15 +18,21 @@ export interface AgentEvent {
 }
 
 const emitters = new Map<string, EventEmitter>();
-type Counter = { seq: number; mode: 'single' | 'shared' | 'batch' };
+type Counter = {
+  seq: number;
+  mode: 'single' | 'shared' | 'batch';
+  assistantMessageId: string | null;
+  sessionId?: string;
+  revision?: number;
+};
 const seqCounters = new Map<string, Counter>();
 const seedPromises = new Map<string, Promise<Counter | null>>();
 const writeChains = new Map<string, { tail: Promise<void>; batched: boolean }>();
 const INSERT_EVENT = `INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES (?, ?, ?, ?)
          ON CONFLICT (run_id, seq) DO NOTHING`;
-// SQLite 的事件表没有外键。删除可能先于定时器或逐行回退完成，检查和插入必须在同一条语句里。
+// 同一请求重建时会复用运行 ID，助手消息 ID 会变。批量和逐条回退都要在插入时核对两者。
 const INSERT_LOCAL = `INSERT INTO agent_run_events (run_id, seq, type, payload, created_at)
-         SELECT ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP) FROM agent_runs WHERE id = ?
+         SELECT ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP) FROM agent_runs WHERE id = ? AND assistant_message_id IS ?
          ON CONFLICT (run_id, seq) DO NOTHING`;
 const STREAM_TYPES = new Set(['token', 'reasoning', 'tool_stream']);
 const FLUSH_MS = 50;
@@ -43,21 +50,35 @@ function getEmitter(runId: string): EventEmitter {
   return e;
 }
 
-function seedSeq(runId: string): Promise<Counter | null> {
+function seedSeq(runId: string, previous?: Counter): Promise<Counter | null> {
   let p = seedPromises.get(runId);
   if (!p) {
-    // 清理后仍可能为同一轮追加事件。重新读序号之前要等最后一批提交。
-    const tail = writeChains.get(runId)?.tail;
+    // 只有清理后丢了计数器才要等最后一批提交。核对会话变更时，同一轮沿用已发布的序号。
+    const tail = previous ? undefined : writeChains.get(runId)?.tail;
     // 个人文件库可由桌面和终端同时打开，另一进程无法冲刷这里的队列。多账号库由同一引擎服务。
-    const enabled = !!deps().host.transactionSync && process.env.TANGU_EVENT_BATCH !== '0';
+    const sqlite = !!deps().host.transactionSync;
+    const enabled = sqlite && process.env.TANGU_EVENT_BATCH !== '0';
     const local = enabled && !isMultiAccount() ? ", (SELECT file = '' FROM pragma_database_list WHERE name = 'main') AS in_memory" : '';
-    const read = () => query<any[]>(`SELECT COALESCE(MAX(seq), 0) AS m${local} FROM agent_run_events WHERE run_id = ?`, [runId]);
+    const max = 'SELECT COALESCE(MAX(seq), 0) AS m FROM agent_run_events WHERE run_id = ?';
+    const read = () => sqlite
+      ? query<any[]>(`SELECT e.m, r.session_id, r.assistant_message_id${local}
+          FROM (${max}) e LEFT JOIN agent_runs r ON r.id = ?`, [runId, runId])
+      : query<any[]>(max, [runId]);
     p = (tail ? tail.then(read) : read())
       .then((rows): Counter => {
         const value = rows?.[0]?.m;
         if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value))) throw new Error('Invalid event sequence');
-        const mode = !enabled ? 'single' : isMultiAccount() || rows[0].in_memory === 1 ? 'batch' : 'shared';
-        return { seq: Number(value), mode };
+        const { session_id: sessionId, assistant_message_id: assistantMessageId, in_memory: inMemory } = rows[0];
+        // 删除后还可能收到迟到的帧。保留旧标识和旧版本号，不能把它们认作下一轮的首帧。
+        if (previous && !sessionId) return previous;
+        const revision = sessionId ? historyRevision(sessionId) : undefined;
+        if (previous && previous.assistantMessageId === assistantMessageId) {
+          previous.revision = revision;
+          return previous;
+        }
+        const canBatch = typeof assistantMessageId === 'string' && assistantMessageId.trim().length > 0 && (isMultiAccount() || inMemory === 1);
+        const mode = !enabled ? 'single' : canBatch ? 'batch' : 'shared';
+        return { seq: Number(value), mode, assistantMessageId: assistantMessageId ?? null, sessionId, revision };
       })
       .catch((err) => {
         console.error(`[agent-core] read event sequence failed run=${runId}:`, err);
@@ -74,7 +95,7 @@ export function subscribe(runId: string, listener: (ev: AgentEvent) => void): ()
   return () => e.off('event', listener);
 }
 
-/** 返回本地分配的序号。远程上报或无法读取起始序号时返回 0。 */
+/** 返回本地分配的序号。远程上报或无法确认本地序号时返回 0。 */
 export function publish(runId: string, type: string, payload: any): Promise<number> {
   return deps().state.appendEvent(runId, type, payload);
 }
@@ -84,14 +105,14 @@ export function drain(runId: string): Promise<void> {
   return deps().state.drain(runId);
 }
 
-function enqueueWrite(runId: string, events: EventRow[] | EventRow | AgentEvent): Promise<void> {
+function enqueueWrite(runId: string, events: EventRow[] | EventRow | AgentEvent, assistantMessageId: string | null): Promise<void> {
   const prev = writeChains.get(runId);
   const next = (prev?.tail ?? Promise.resolve()).then(async () => {
     const host = deps().host;
     const sql = host.transactionSync ? INSERT_LOCAL : INSERT_EVENT;
     const params = (e: EventRow | AgentEvent) => {
       const values = [runId, e.seq, e.type, 'createdAt' in e ? e.json : JSON.stringify(e.payload ?? null)];
-      return host.transactionSync ? [...values, 'createdAt' in e ? e.createdAt : null, runId] : values;
+      return host.transactionSync ? [...values, 'createdAt' in e ? e.createdAt : null, runId, assistantMessageId] : values;
     };
     const rows = Array.isArray(events) ? events.filter(e => e.json !== undefined) : [events];
     if (!rows.length) return;
@@ -120,7 +141,7 @@ function enqueueWrite(runId: string, events: EventRow[] | EventRow | AgentEvent)
   return next;
 }
 
-function bufferFrame(runId: string, row: EventRow): void {
+function bufferFrame(runId: string, row: EventRow, assistantMessageId: string | null): void {
   let batch = pending.get(runId);
   if (!batch) {
     const rows: EventRow[] = [];
@@ -128,7 +149,7 @@ function bufferFrame(runId: string, row: EventRow): void {
     const flush = bindAccount(() => {
       clearTimeout(timer);
       pending.delete(runId);
-      enqueueWrite(runId, rows);
+      enqueueWrite(runId, rows, assistantMessageId);
     });
     const timer = setTimeout(flush, FLUSH_MS);
     batch = { rows, flush };
@@ -138,16 +159,41 @@ function bufferFrame(runId: string, row: EventRow): void {
   if (batch.rows.length >= BATCH_SIZE) batch.flush();
 }
 
-/**
- * 并发的首次发布共用一次读取。读失败不推算序号、不落库，只有终态仍通知在线订阅方。
- */
+// 桌面 MCP 的首条事件就是审批卡。读号失败时，只有数据库确认运行存在且没有历史，才能发出序号 1。
+function insertFirstApproval(runId: string, payload: unknown): boolean {
+  const { host } = deps();
+  if (!host.transactionSync) return false;
+  try {
+    const rows = host.transactionSync(run => run(
+      `INSERT INTO agent_run_events (run_id, seq, type, payload)
+       SELECT id, 1, 'approval_request', ? FROM agent_runs
+       WHERE id = ? AND NOT EXISTS (SELECT 1 FROM agent_run_events WHERE run_id = agent_runs.id)
+       RETURNING seq`, [JSON.stringify(payload ?? null), runId],
+    ));
+    return rows[0]?.seq === 1;
+  } catch (err) {
+    console.error(`[agent-core] persist first approval failed run=${runId}:`, err);
+    return false;
+  }
+}
+
+/** 并发的首次发布共用一次读取。 */
 export async function appendEventLocal(runId: string, type: string, payload: any): Promise<number> {
   let counter = seqCounters.get(runId);
-  if (!counter) {
-    const seed = seedSeq(runId);
+  // 删除后再用同一请求键创建运行时，旧批次仍按原助手消息写，新运行重新读号。
+  if (!counter || (counter.sessionId && counter.revision !== historyRevision(counter.sessionId))) {
+    if (counter) {
+      pending.get(runId)?.flush();
+      seqCounters.delete(runId);
+    }
+    const seed = seedSeq(runId, counter);
     const base = await seed;
     if (seedPromises.get(runId) === seed) seedPromises.delete(runId);
     if (!base) {
+      if (!counter && type === 'approval_request' && insertFirstApproval(runId, payload)) {
+        getEmitter(runId).emit('event', { seq: 1, type, payload });
+        return 1;
+      }
       if (type === 'done' || type === 'error') getEmitter(runId).emit('event', { seq: 0, type, payload });
       return 0;
     }
@@ -161,7 +207,7 @@ export async function appendEventLocal(runId: string, type: string, payload: any
   const batch = counter.mode === 'batch' && !isProcessExiting();
   if (row && batch) {
     row.createdAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
-    bufferFrame(runId, row);
+    bufferFrame(runId, row, counter.assistantMessageId);
   } else {
     pending.get(runId)?.flush();
   }
@@ -175,7 +221,7 @@ export async function appendEventLocal(runId: string, type: string, payload: any
     }
     if (batch) return seq;
   }
-  const write = enqueueWrite(runId, row ?? { seq, type, payload });
+  const write = enqueueWrite(runId, row ?? { seq, type, payload }, counter.assistantMessageId);
   if (row && counter.mode === 'shared') await write;
   return seq;
 }

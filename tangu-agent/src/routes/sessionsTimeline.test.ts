@@ -90,7 +90,7 @@ describe('GET /agent/sessions', () => {
     vi.stubEnv('TANGU_EVENT_BATCH', undefined);
     try {
       await query("INSERT INTO chat_sessions (id, user_id) VALUES ('session', 'reader')");
-      await query("INSERT INTO agent_runs (id, session_id, user_id, status) VALUES ('stream', 'session', 'reader', 'running')");
+      await query("INSERT INTO agent_runs (id, session_id, user_id, status, assistant_message_id) VALUES ('stream', 'session', 'reader', 'running', 'reply')");
       await publish('stream', 'token', { delta: 'a' });
       await publish('stream', 'token', { delta: 'b' });
       expect(await query("SELECT seq FROM agent_run_events WHERE run_id = 'stream'")).toEqual([]);
