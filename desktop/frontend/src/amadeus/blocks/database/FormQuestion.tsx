@@ -45,6 +45,7 @@ registerMessages({
   'dbfe.opt.more': { zh: '「{name}」的更多操作', en: 'More for “{name}”' },
   'dbfe.opt.rename': { zh: '改名', en: 'Rename' },
   'dbfe.opt.color': { zh: '换颜色', en: 'Change color' },
+  'dbfe.opt.colorOf': { zh: '「{name}」的颜色', en: 'Color of “{name}”' },
   'dbfe.opt.fill': { zh: '选中后填空', en: 'Ask for details' },
   'dbfe.opt.follow': { zh: '选了它，追问一题', en: 'Add a follow-up question' },
   'dbfe.opt.fillRequired': { zh: '必须填写', en: 'Required' },
@@ -417,9 +418,9 @@ function OptionList({ col, q, stacked, rows, hold, canRename, Menu, act }: {
     </div>
     {menu && (
       <Menu key={menu.on} x={menu.x} y={menu.y} anchorTop={menu.anchorTop} alignEnd onClose={() => setMenu(null)}>
-        {menu.coloring ? <div key="color" role="menu" aria-label={t('dbembed.optColorOf', { name: menu.on })} ref={focusMenu} onKeyDown={menuKeys}>
+        {menu.coloring ? <div key="color" role="menu" aria-label={t('dbfe.opt.colorOf', { name: menu.on })} ref={focusMenu} onKeyDown={menuKeys}>
           <button className="amx-db-opt amx-db-menu-back" role="menuitem" data-do="back" onClick={() => setMenu({ ...menu, coloring: false })}><ChevronLeft size={14} aria-hidden /><span>{t('dbfe.opt.back', { name: menu.on })}</span></button>
-          <div className="amx-db-pop-sec" aria-hidden>{t('dbembed.optColorOf', { name: menu.on })}</div>
+          <div className="amx-db-pop-sec" aria-hidden>{t('dbfe.opt.colorOf', { name: menu.on })}</div>
           <div className="amx-db-pop-list">
             {[undefined, ...OPTION_COLOR_NAMES].map((c) => <button key={c ?? 'auto'} className="amx-db-opt" role="menuitemradio" data-color={c ?? 'auto'} aria-checked={optionColorOf(menu.on, col.optionColors) === c} onClick={from((o) => act.optionColor(o, c))}>
               {c && <span className={`amx-db-opt-swatch ${optionColorClass(c)}`} aria-hidden />}<span>{t(c ? `dbembed.optColor.${c}` : 'dbembed.optColorAuto')}</span>
