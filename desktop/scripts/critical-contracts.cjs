@@ -71,6 +71,8 @@ const suites = {
     'frontend/src/services/backendService.target.test.ts', 'frontend/src/components/ChannelsTab.test.tsx', 'frontend/src/amadeus/plugins/connectChannelCtx.test.ts',
     'electron/awayReminder.test.ts', 'electron/approvalDelivery.test.ts',
     'electron/backendManager.startup.test.ts', 'frontend/src/stores/appStore.target.test.ts',
+    // 对话页先于引擎连上时挂载，历史要补读一次
+    'frontend/src/views/useSessionHistory.test.ts',
     'frontend/src/media/runtime.test.ts',
     'frontend/src/media/resilience.test.ts',
     'frontend/src/media/playerView.test.tsx',

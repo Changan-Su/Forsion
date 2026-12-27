@@ -62,6 +62,7 @@ import { SessionOpening } from '../components/SessionOpening'
 import { ExtraFolders } from '../components/ExtraFolders'
 import { inRunWindow } from '../stores/runStats'
 import { EmptyState2 } from './chat2/EmptyState2'
+import { useSessionHistory } from './useSessionHistory'
 import { MuseStarters } from './chat2/MuseStarters'
 import { freshCenterOn, startersPlace } from './chat2/freshLayout'
 import { NEW_CHAT_DRAFT } from './chat2/composerDrafts'
@@ -625,9 +626,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     return () => ro.disconnect()
   }, [])
 
-  useEffect(() => {
-    if (activeId) void useApp.getState().loadSessionHistory(activeId, { preserveUnread: activityChat })
-  }, [activeId, activityChat])
+  useSessionHistory(activeId, activityChat)
 
   const soloAgentSlug = activeSession?.agent_config?.soloAgentSlug
   const soloAgent = soloAgentSlug ? s.agentDefs.find((a) => a.slug === soloAgentSlug) : undefined

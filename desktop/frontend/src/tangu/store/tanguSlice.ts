@@ -1367,6 +1367,12 @@ function historyConnectionKey(target: EngineTarget): string {
   return JSON.stringify([sessionTargetScope(target), host.connectionGen?.(target.key)])
 }
 
+/** 这条会话的历史读到没有（正在读不算），以及它此刻要向哪个连接读。连接变了，途中的读取会作废。 */
+export function historyReadState(sid: string): { loaded: boolean; connection: string; home: boolean } {
+  const target = targetForSession(sid)
+  return { loaded: loadedHistory.has(sid) && !historyInflight.has(sid), connection: historyConnectionKey(target), home: target.ref.kind === 'home' }
+}
+
 function historyProtocol(target: EngineTarget, scope = historyConnectionKey(target)): boolean | undefined {
   const known = historyProtocols.get(target.key)
   return known?.scope === scope ? known.paged : undefined
@@ -1510,7 +1516,8 @@ export interface TanguState {
   /** A pending run lookup guards the history tail. Known unsuccessful replies are guarded by id. */
   uiRunCheckBySession: Record<string, 'pending' | readonly string[] | undefined>
   clearUnread(ids: readonly string[]): void
-  loadSessionHistory(sessionId: string, options?: { preserveUnread?: boolean }): Promise<void>
+  /** quiet：给不是用户点出来的补读用。missing = 会话已经不在了（404）时不弹提示，恢复出来的旧标签页可能指着删掉的会话；all = 失败都不弹。 */
+  loadSessionHistory(sessionId: string, options?: { preserveUnread?: boolean; quiet?: 'missing' | 'all' }): Promise<void>
   historyTail(sessionId: string): api.ChatPage | undefined
   readTranscriptPage(sessionId: string, cursor: api.ChatPageCursor): Promise<TranscriptPage>
   ensureHistoryDepth(sessionId: string, messageId?: string, needPrompt?: boolean): Promise<boolean>
@@ -3114,6 +3121,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     } catch (e: any) {
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
       loadedHistory.delete(sessionId)
+      if (options?.quiet === 'all' || (options?.quiet === 'missing' && e?.status === 404)) return
       get().toast(t('app.historyLoadFail', { e: e?.message || e }), true)
     } finally {
       landed()
