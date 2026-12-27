@@ -6366,12 +6366,30 @@ app.whenReady().then(async () => {
     },
     needsElevation: () => process.platform === 'win32' && !installDirWritable(),
     prepare: process.platform === 'darwin' ? prepareInstall : undefined,
-    // 无人值守:冲刷没超时、新同步也不是「还在同步」才装(同步门禁不弹卡,syncQuitGate.unattended)
-    flush: async () => {
-      await editorQuitSave.quit()
-      return (await contentFlush.quit()) !== 'timeout' && await syncQuitGate.unattended()
-    },
-    resetFlush: () => { contentFlush.reset(); editorQuitSave.reset() },
+    ...(() => {
+      // beginQuit 前若用户主动退出，窗口可能已有新输入。安装接手后则要沿用保存结果，避免拦截 quitAndInstall。
+      const onQuit = () => { if (!syncGatePassed) editorQuitSave.reset() }
+      const resetFlush = () => {
+        app.removeListener('before-quit', onQuit)
+        contentFlush.reset()
+        editorQuitSave.reset()
+      }
+      return {
+        flush: async () => {
+          await editorQuitSave.quit()
+          app.prependOnceListener('before-quit', onQuit)
+          return (await contentFlush.quit()) !== 'timeout' && await syncQuitGate.unattended()
+        },
+        resetFlush,
+        abortQuit: () => {
+          isQuitting = false
+          quitGuards.reset()
+          syncGatePassed = false
+          resetFlush()
+          void ensureBackend('engine_restart').catch((err) => console.error('[idle-install] engine restart failed:', err))
+        },
+      }
+    })(),
     beginQuit: () => { appQuitStarted = false; isQuitting = true; quitGuards.pass(); syncGatePassed = true; deferredEngineRestart.cancel() },
     stopEngine: () => backend.stop('app_update'),
     install: (v) => installPinned(v),
@@ -6381,14 +6399,6 @@ app.whenReady().then(async () => {
       const on = (): void => { clearTimeout(t); resolve(true) }
       app.once('before-quit', on)
     }),
-    abortQuit: () => {
-      isQuitting = false
-      quitGuards.reset()
-      syncGatePassed = false
-      contentFlush.reset()
-      editorQuitSave.reset()
-      void ensureBackend('engine_restart').catch((err) => console.error('[idle-install] engine restart failed:', err))
-    },
     log: (m) => console.log(m),
   })
   ipcMain.handle('updater:installIfIdle', async (e, args: unknown) => {

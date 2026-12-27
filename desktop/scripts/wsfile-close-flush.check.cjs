@@ -26,7 +26,7 @@
  *                 exited · ENGINE=1 trial emulates the managed engine's exit (before-quit prevented, app.exit(0) 50ms
  *                 later: no unload events) · file changed on disk → external kept, B in exactly one sidecar · untouched
  *                 stays byte-identical. Vault notes: quit at 0 / 300 ms with the managed engine running, then relaunch
- *                 with the same home and check the file and the editor.
+ *                 with the same home and check the file and the editor. Reject trials over 50 ms late.
  * INFO lines: whether an async write fired from `pagehide` lands on each exit route, and whether before-quit was
  * already prevented when the probe's listener ran (after the app's own).
  * Not covered: a renderer that crashed or hangs (render-process-gone / unresponsive → reload) cannot run anything.
@@ -83,7 +83,10 @@ async function main() {
       }))
     }
     const env = { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url, TANGU_HARNESS_QUIET: '1', PI_CU_SOCKET_PATH: path.join(home, 'bridge.sock') }
-    if (managed) Object.assign(env, { TANGU_BACKEND_URL: '', FORSION_WORKSPACE_DIR: work, TANGU_CLOUD_URL: 'http://127.0.0.1:1', TANGU_BROWSER_CDP: 'off' })
+    if (managed) Object.assign(env, {
+      TANGU_BACKEND_URL: '', FORSION_WORKSPACE_DIR: work, FORSION_DEFAULT_CALENDAR: '',
+      TANGU_CLOUD_URL: 'http://127.0.0.1:1', TANGU_BROWSER_CDP: 'off', TANGU_BROWSER_EXTENSION: '0',
+    })
     app = await electron.launch({
       args: [`--user-data-dir=${ud}`, '--lang=zh-CN', DESK], cwd: DESK,
       env,
@@ -385,16 +388,30 @@ async function main() {
       const { state, pid } = await win.evaluate(() => window.tangu.backendStatus())
       if (state !== 'ready' || !pid) throw new Error('Managed engine is not running')
       rec.enginePid = pid
+      const targetId = await (await app.browserWindow(win)).evaluate(w => w.webContents.id)
       // Observe the application's own preventDefault, shutdown and app.exit. Never initiate any of them here.
-      await app.evaluate(({ app: a, ipcMain }, { traceFile, pid, file, text }) => {
+      await app.evaluate(({ app: a, ipcMain, webContents }, { traceFile, pid, file, text, targetId }) => {
         const fs = process.getBuiltinModule('fs')
-        const trace = { acknowledgments: 0 }
-        a.once('before-quit', (e) => {
+        const trace = { targetId, requests: 0, acknowledgments: 0 }
+        const target = webContents.fromId(targetId)
+        const send = target.send.bind(target)
+        target.send = (channel, ...args) => {
+          if (channel === 'wsfile:quit-save' && trace.quitAt != null) {
+            trace.requests++
+            trace.requestId = args[0]?.requestId
+          }
+          return send(channel, ...args)
+        }
+        a.prependOnceListener('before-quit', () => {
           trace.quitAt = Date.now()
-          trace.prevented = e.defaultPrevented
           trace.alreadySaved = fs.readFileSync(file, 'utf8').includes(text)
         })
-        ipcMain.on('wsfile:quit-saved', () => { trace.acknowledgments++ })
+        a.once('before-quit', (e) => { trace.prevented = e.defaultPrevented })
+        ipcMain.on('wsfile:quit-saved', (event, requestId) => {
+          if (event.sender.id !== targetId || !trace.requestId || requestId !== trace.requestId) return
+          trace.acknowledgments++
+          trace.savedAtAck = fs.readFileSync(file, 'utf8').includes(text)
+        })
         const exit = a.exit.bind(a)
         a.exit = (code) => {
           try {
@@ -404,12 +421,12 @@ async function main() {
             fs.writeFileSync(traceFile, JSON.stringify(trace))
           } finally { exit(code) }
         }
-      }, { traceFile, pid, file, text: B.trim() })
+      }, { traceFile, pid, file, text: B.trim(), targetId })
       const exited = new Promise((res) => app.process().once('exit', (code, sig) => res(code ?? sig)))
       await typeAB(file, 'lib', rec)
       const lastKey = await win.evaluate(() => performance.timeOrigin + window.__wsflushLastKey)
       if (!Number.isFinite(lastKey)) throw new Error('Missing last keyup')
-      await app.evaluate(({ app: a }, due) => { setTimeout(() => a.quit(), Math.max(0, due - Date.now())) }, lastKey + delay)
+      await app.evaluate(({ app: a }, due) => { setTimeout(() => a.quit(), Math.max(0, Math.ceil(due - Date.now()))) }, lastKey + delay)
       rec.exit = await Promise.race([exited, sleep(30_000).then(() => 'timeout')])
       if (rec.exit !== 0) throw new Error(`Unexpected exit: ${rec.exit}`)
       app = null; win = null
@@ -426,18 +443,23 @@ async function main() {
       rec.error = String(e && e.message || e).slice(0, 400)
       out.errors.push({ trial: name, err: rec.error })
     } finally {
-      await app?.close().catch(() => {})
+      // A second app.quit() can wait forever on the same unanswered dialog.
+      if (rec.exit === 'timeout') app?.process().kill('SIGKILL')
+      else await app?.close().catch(() => {})
       app = null; win = null
     }
     logTrial(rec)
     const { trace, intent } = rec
+    check(`${name}: quit within 50 ms of the requested delay`,
+      rec.gap >= delay && rec.gap <= delay + 50, { delay, gap: rec.gap })
     check(`${name}: running engine → before-quit prevented → engine stopped → app.exit(0)`,
-      trace?.prevented && trace.acknowledgments > 0 && intent?.reason === 'app_quit' && intent.pid === rec.enginePid
+      trace?.prevented && trace.requests === 1 && trace.acknowledgments === 1 && intent?.reason === 'app_quit' && intent.pid === rec.enginePid
         && trace.engineStopped && trace.exitCode === 0 && rec.exit === 0,
       { enginePid: rec.enginePid, trace, intent, error: rec.error })
-    check(`${name}: last edit on disk at exit and in the reopened note`,
-      !rec.error && rec.aBefore && !trace.alreadySaved && rec.a && rec.b && !rec.sidecars.length && rec.editorShowsB && rec.bAfter,
-      { gap: rec.gap, b: rec.b, bAfter: rec.bAfter, editorShowsB: rec.editorShowsB, error: rec.error })
+    check(`${name}: last edit on disk at acknowledgment, at exit and in the reopened note`,
+      !rec.error && rec.aBefore && trace.alreadySaved === false && trace.savedAtAck
+        && rec.a && rec.b && !rec.sidecars.length && rec.editorShowsB && rec.bAfter,
+      { gap: rec.gap, savedAtAck: trace?.savedAtAck, b: rec.b, bAfter: rec.bAfter, editorShowsB: rec.editorShowsB, error: rec.error })
   }
 
   try {

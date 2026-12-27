@@ -104,6 +104,36 @@ describe('unified editor account-switch persistence barrier', () => {
     expect(h.pipe.lastSaved).toBe(composeFm('', 'Newer edit during write'))
     expect(h.writeTextFile).toHaveBeenCalledTimes(2)
   })
+
+  it('quit drains edits arriving during a write even if another note fails', async () => {
+    const failed = harness()
+    failed.writeTextFile.mockRejectedValueOnce(new Error('Offline'))
+    const live = harness()
+    let finish!: () => void
+    live.writeTextFile.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+    const answered = vi.fn()
+    const saving = flushUnifiedScopes('quit').then(() => answered('done'), () => answered('failed'))
+    await vi.waitFor(() => expect(failed.noteWriteFailed).toHaveBeenCalledTimes(1))
+    expect(answered).not.toHaveBeenCalled()
+    live.pipe.body = 'Newer edit'
+    finish()
+    await saving
+    expect(answered).toHaveBeenCalledWith('done')
+    expect(live.writeTextFile).toHaveBeenCalledTimes(2)
+    expect(live.pipe.lastSaved).toBe('Newer edit')
+    expect(live.pipe.pending).toBe(false)
+  })
+
+  it('quit uses the non-deferred conflict path while composing', async () => {
+    const h = harness()
+    h.writeTextFile.mockResolvedValueOnce({ ok: false, current: 'Changed on disk' }).mockResolvedValueOnce()
+    h.mergeIntoEditor.mockImplementation((_text, _raw, canDefer) => canDefer ? 'later' : null)
+    await flushUnifiedScopes('quit')
+    expect(h.reconcileNow).not.toHaveBeenCalled()
+    expect(h.preserveExternal).toHaveBeenCalledWith('Changed on disk')
+    expect(h.writeTextFile).toHaveBeenCalledTimes(2)
+    expect(h.pipe.lastSaved).toBe('Unsaved note')
+  })
 })
 
 describe('unified editor write safety (review 2026-09-27 D-03 / D-04 / G1-01)', () => {

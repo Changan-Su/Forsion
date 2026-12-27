@@ -6,6 +6,7 @@
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
+import { transform } from 'sucrase'
 import { describe, expect, it, vi } from 'vitest'
 import { createEditorQuitSave, QUIT_SAVE_DONE } from './editorQuitSave'
 
@@ -47,34 +48,52 @@ function setup(over: Partial<Parameters<typeof createIdleInstall>[0]> = {}) {
   return { run: createIdleInstall(deps), calls, state, lock }
 }
 
-// 导入 main.ts 会启动 Electron。只取无人值守安装的保存、重置和中止回调，交给实际的安装流程执行。
+// 导入 main.ts 会启动 Electron。只取无人值守安装的回调，交给实际的安装流程执行。
 const main = readFileSync(new URL('./main.ts', import.meta.url), 'utf8')
 const idle = main.slice(main.indexOf('const idleInstall = createIdleInstall({'))
-const callbacks = idle.slice(idle.indexOf('    flush:'), idle.indexOf('    beginQuit:'))
-  + idle.slice(idle.indexOf('    abortQuit:'), idle.indexOf('    log:'))
+const callbacks = idle.slice(idle.indexOf('\n', idle.indexOf('    prepare:')), idle.indexOf('    log:'))
+const { code } = transform(`({${callbacks}})`, { transforms: ['typescript'] })
 
 function setupWithEditorQuitSave(installResult: boolean, contentResult = 'ok') {
   const events = new EventEmitter()
-  const saver = createEditorQuitSave({ events, newId: () => 'request' })
-  const answer = () => events.emit(QUIT_SAVE_DONE, { sender: { id: 1 } }, 'request')
-  const send = vi.fn(() => queueMicrotask(answer))
+  const saver = createEditorQuitSave({ events })
+  let request = ''
+  const answer = () => events.emit(QUIT_SAVE_DONE, { sender: { id: 1 } }, request)
+  const reply = vi.fn(() => queueMicrotask(answer))
+  const send = vi.fn((_channel: string, payload: unknown) => {
+    request = (payload as { requestId: string }).requestId
+    reply()
+  })
   saver.report(Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false, send }), 1)
+  const app = new EventEmitter()
+  const beforeQuit = vi.fn(() => saver.quit())
   const context = {
+    app, setTimeout, clearTimeout,
+    appQuitStarted: false,
+    backend: { stop: async () => {} },
+    deferredEngineRestart: { cancel: vi.fn() },
+    installPinned: () => {
+      if (installResult) app.emit('before-quit')
+      return installResult
+    },
     editorQuitSave: saver,
     contentFlush: { quit: vi.fn(async () => contentResult), reset: vi.fn() },
     syncQuitGate: { unattended: async () => true },
-    quitGuards: { reset: vi.fn() },
+    quitGuards: { pass: vi.fn(), reset: vi.fn() },
     ensureBackend: async () => {},
     isQuitting: false, syncGatePassed: false,
   }
-  const wiring = runInNewContext(`({${callbacks}})`, context) as Pick<Parameters<typeof createIdleInstall>[0], 'flush' | 'resetFlush' | 'abortQuit'>
+  app.on('before-quit', () => {
+    context.appQuitStarted = true
+    context.isQuitting = true
+    beforeQuit()
+  })
+  const wiring = runInNewContext(code, context) as Partial<Parameters<typeof createIdleInstall>[0]>
   const { run } = setup({
     ...wiring,
     quitting: () => context.isQuitting,
-    beginQuit: () => { context.isQuitting = true },
-    install: () => installResult,
   })
-  return { run, saver, send, answer, contentFlush: context.contentFlush }
+  return { run, saver, send, reply, answer, app, beforeQuit, contentFlush: context.contentFlush }
 }
 
 describe('installIfIdle', () => {
@@ -85,40 +104,59 @@ describe('installIfIdle', () => {
     expect(state.pinned).toBe(V) // the pin stays through the shutdown
   })
 
-  it('after a successful unattended install, the following before-quit editor save ask is empty', async () => {
-    const { run, saver, send, answer, contentFlush } = setupWithEditorQuitSave(true)
-    send.mockImplementationOnce(() => {})
+  it('before-quit sees an empty save request at installer hand-off', async () => {
+    const { run, send, reply, answer, beforeQuit, contentFlush } = setupWithEditorQuitSave(true)
+    reply.mockImplementationOnce(() => {})
     const installing = run(ARGS)
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1))
     expect(contentFlush.quit).not.toHaveBeenCalled()
     answer()
     expect(await installing).toEqual({ ok: true })
-    expect(saver.quit()).toBeNull()
+    expect(beforeQuit).toHaveBeenCalledTimes(1)
+    expect(beforeQuit).toHaveReturnedWith(null)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('a manual quit during content sync asks again after the install pre-save', async () => {
+    const { run, app, send, beforeQuit, contentFlush } = setupWithEditorQuitSave(true)
+    let finish!: (result: string) => void
+    contentFlush.quit.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const installing = run(ARGS)
+    await vi.waitFor(() => expect(contentFlush.quit).toHaveBeenCalledTimes(1))
+    expect(send).toHaveBeenCalledTimes(1)
+    app.emit('before-quit')
+    expect(beforeQuit.mock.results[0].value).not.toBeNull()
+    expect(send).toHaveBeenCalledTimes(2)
+    finish('ok')
+    expect(await installing).toEqual({ ok: false, reason: 'in_progress' })
+    expect(app.listenerCount('before-quit')).toBe(1)
   })
 
   it('an unanswered editor ask reaches the existing cap without refusing the install', async () => {
     vi.useFakeTimers()
     try {
-      const { run, saver, send } = setupWithEditorQuitSave(true)
-      send.mockImplementationOnce(() => {})
+      const { run, beforeQuit, send, reply } = setupWithEditorQuitSave(true)
+      reply.mockImplementationOnce(() => {})
       const installing = run(ARGS)
       await vi.runAllTimersAsync()
       expect(await installing).toEqual({ ok: true })
       expect(send).toHaveBeenCalledTimes(1)
-      expect(saver.quit()).toBeNull()
+      expect(beforeQuit).toHaveReturnedWith(null)
     } finally { vi.useRealTimers() }
   })
 
   it('a content timeout refuses the install and resets editor quit-save before commit', async () => {
-    const { run, saver, send } = setupWithEditorQuitSave(true, 'timeout')
+    const { run, saver, send, app } = setupWithEditorQuitSave(true, 'timeout')
     expect(await run(ARGS)).toEqual({ ok: false, reason: 'extend_busy' })
+    expect(app.listenerCount('before-quit')).toBe(1)
     await expect(saver.quit()).resolves.toBeUndefined()
     expect(send).toHaveBeenCalledTimes(2)
   })
 
   it('an install failure after commit resets editor quit-save so the next quit asks again', async () => {
-    const { run, saver, send } = setupWithEditorQuitSave(false)
+    const { run, saver, send, app } = setupWithEditorQuitSave(false)
     expect(await run(ARGS)).toEqual({ ok: false, reason: 'install_failed' })
+    expect(app.listenerCount('before-quit')).toBe(1)
     await expect(saver.quit()).resolves.toBeUndefined()
     expect(send).toHaveBeenCalledTimes(2)
   })

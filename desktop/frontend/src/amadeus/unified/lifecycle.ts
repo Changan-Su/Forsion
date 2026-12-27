@@ -1,10 +1,5 @@
-/** unified 实例的生命周期登记处(Codex 评审 P0,2026-08-13):
- *  UnifiedPage 的写盘管线是组件私有的,pageStore 的三道全局防线(flushAllScopes 换库前落盘 /
- *  删除清 saveTimer / remapScopePaths 改名跟队)全都看不见它 —— 换库时防抖写把旧库内容写进新库、
- *  删除/改名/移动后防抖写复活旧文件,全是这一个盲区。本模块是唯一登记点:
- *  - flushUnifiedScopes():换库/全局落盘前,所有 unified 实例待写先落地(pageStore.flushAllScopes 调)。
- *  - retireUnifiedPath(path):该路径(或其子树)的 unified 实例全部退休 —— 此后任何写盘一律跳过。
- *    删除/改名/移动的发起方在动文件**之前**调它。
+/** UnifiedPage 的写入由实例管理。退出按打开的实例数登记，退出和换库前由 flushUnifiedScopes 等待保存。
+ *  删除、改名或移动前调用 retireUnifiedPath，防止旧路径被延迟写入重建。
  *  pageStore 会引入这里，不能反向引入 pageStore 或 UnifiedPage。 */
 import { registerQuitSaveParticipant } from '../../views/openMdEditors'
 
@@ -92,6 +87,7 @@ export interface ReplyAnchor {
 }
 
 const handles = new Set<UnifiedPipeHandle>()
+const moves = new Set<{ editors: UnifiedPipeHandle[]; done: Promise<void> }>()
 
 // 实例集合的版本号:只读面板(大纲/字数)靠它知道「实例挂上来了/走了」。登记发生在 effect 里,
 // 比面板首渲染晚 —— 没有这一声,打开 v4 笔记时大纲会一直停在「没有标题」直到下一次保存。
@@ -164,9 +160,17 @@ export function unifiedPatchFm(path: string, patch: Record<string, unknown>): Pr
   return done
 }
 
-/** 全部 unified 实例待写落盘(单实例失败不拖累别家)。 */
-export async function flushUnifiedScopes(strict = false): Promise<void> {
-  await Promise.all([...handles].map((h) => strict ? h.flush(true) : h.flush().catch(() => {})))
+/** 换库的严格保存要把失败交给调用方。退出时各自排尽写入，一篇失败仍要等其余实例。 */
+export async function flushUnifiedScopes(strict: boolean | 'quit' = false): Promise<void> {
+  if (strict !== 'quit') {
+    await Promise.all([...handles].map((h) => strict ? h.flush(true) : h.flush().catch(() => {})))
+    return
+  }
+  await Promise.allSettled([...handles].map(async h => {
+    // 挪动在途时不能写旧路径。成功由交接写新路径，失败后由原实例继续保存。
+    for (const move of moves) if (move.editors.includes(h)) await move.done
+    return h.flush(true)
+  }))
 }
 
 /** path 上的实例待写先落盘(换实例前用:锁定页面 = 按新 key 重挂,新实例要读到旧实例刚打的字,C-07)。
@@ -214,9 +218,18 @@ export function pathHit(p: string, from: string, kind: 'file' | 'prefix' = 'file
  *  句柄在按住时取好:期间关掉标签的实例照样放手、照样交接。同篇多开逐个放手,后一个并进前一个写下的版本。 */
 export async function holdUnifiedPath(path: string, kind: 'file' | 'prefix' = 'file'): Promise<(to: string | null) => Promise<void>> {
   const hs = [...handles].filter((h) => h.hold && h.release && pathHit(h.path, path, kind))
-  await Promise.all(hs.map((h) => h.hold!().catch(() => {})))
+  const held = Promise.all(hs.map((h) => h.hold!().catch(() => {})))
+  let finish!: () => void
+  const move = { editors: hs, done: new Promise<void>(resolve => { finish = resolve }) }
+  if (hs.length) moves.add(move)
+  await held
   return async (to) => {
-    for (const h of hs) await h.release!(to == null ? undefined : kind === 'file' ? to : to + h.path.slice(path.length), kind === 'prefix').catch(() => {})
+    try {
+      for (const h of hs) await h.release!(to == null ? undefined : kind === 'file' ? to : to + h.path.slice(path.length), kind === 'prefix').catch(() => {})
+    } finally {
+      moves.delete(move)
+      finish()
+    }
   }
 }
 

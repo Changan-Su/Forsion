@@ -32,7 +32,8 @@ export interface OpenMdEditor {
 }
 
 const editors = new Set<OpenMdEditor>()
-const participants = new Map<() => Promise<void>, number>()
+type QuitSave = (reason: 'quit') => Promise<void>
+const participants = new Map<QuitSave, number>()
 let installed = false
 let quitSaveInstalled = false
 
@@ -41,7 +42,7 @@ function reportQuitSaveParticipants(): void {
   if (!quitSaveInstalled && window.tangu?.onQuitSave) {
     window.tangu.onQuitSave(async () => {
       // A closed workspace tab can still have writes in flight. Wait for the other editors even if one fails.
-      await Promise.allSettled([saveOpenMdEditors, ...participants.keys()].map(async (save) => save()))
+      await Promise.allSettled([saveOpenMdEditors, ...participants.keys()].map(async (save) => save('quit')))
     })
     quitSaveInstalled = true
   }
@@ -50,8 +51,9 @@ function reportQuitSaveParticipants(): void {
   window.tangu?.reportOpenEditors?.(count)
 }
 
-/** Use the same flush function for every count update. Zero removes the participant. */
-export function registerQuitSaveParticipant(flush: () => Promise<void>, open: number): void {
+/** Report the current number open for one editor kind. Reuse the same function, passing zero to unregister.
+ *  Each update reports the window total. Saves run in parallel and failures still allow an acknowledgment. */
+export function registerQuitSaveParticipant(flush: QuitSave, open: number): void {
   if (typeof window === 'undefined' || !window.tangu?.onQuitSave) return
   if (open > 0) participants.set(flush, open)
   else participants.delete(flush)

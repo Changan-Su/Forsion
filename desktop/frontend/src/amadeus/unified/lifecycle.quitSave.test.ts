@@ -20,12 +20,15 @@ async function setup() {
   const onQuitSave = vi.spyOn(bridge, 'onQuitSave')
   ;(window as { tangu?: unknown }).tangu = bridge
   const ask = () => ipcRenderer.emit('wsfile:quit-save', {}, { requestId: 'request' })
+  const editors = await import('../../views/openMdEditors')
   const lifecycle = await import('./lifecycle')
-  const { registerOpenMdEditor } = await import('../../views/openMdEditors')
-  return { ...lifecycle, registerOpenMdEditor, ask, send, onQuitSave }
+  return { ...lifecycle, editors, registerOpenMdEditor: editors.registerOpenMdEditor, ask, send, onQuitSave }
 }
 
-afterEach(() => { delete (window as { tangu?: unknown }).tangu })
+afterEach(() => {
+  vi.restoreAllMocks()
+  delete (window as { tangu?: unknown }).tangu
+})
 
 const handle = (flush: () => Promise<void>) => ({
   path: 'Notes/One.md',
@@ -63,6 +66,63 @@ describe('unified quit-save participation', () => {
     expect(send).not.toHaveBeenCalled()
     release()
     await vi.waitFor(() => expect(send.mock.calls).toEqual([['wsfile:quit-saved', 'request']]))
+  })
+
+  it('calls the registered flushUnifiedScopes exactly once per request', async () => {
+    const { editors, registerUnifiedPipe, flushUnifiedScopes, ask, send } = await setup()
+    const register = editors.registerQuitSaveParticipant
+    const flush = vi.fn(flushUnifiedScopes)
+    const registration = vi.spyOn(editors, 'registerQuitSaveParticipant').mockImplementation((_save, count) => register(flush, count))
+    registerUnifiedPipe(handle(async () => {}))
+    registerUnifiedPipe(handle(async () => {}))
+    expect(registration.mock.calls).toEqual([[flushUnifiedScopes, 1], [flushUnifiedScopes, 2]])
+    send.mockClear()
+    ask()
+    await vi.waitFor(() => expect(send.mock.calls).toEqual([['wsfile:quit-saved', 'request']]))
+    expect(flush).toHaveBeenCalledTimes(1)
+    expect(flush).toHaveBeenCalledWith('quit')
+  })
+
+  it('a synchronous failure neither skips a later editor nor releases a pending write', async () => {
+    const { registerUnifiedPipe, ask, send } = await setup()
+    let finish!: () => void
+    const first = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    const broken = vi.fn(() => { throw new Error('Cannot serialize') })
+    const last = vi.fn(async () => {})
+    for (const save of [first, broken, last]) registerUnifiedPipe(handle(save))
+    send.mockClear()
+    ask()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(broken).toHaveBeenCalledTimes(1)
+    expect(last).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+    finish()
+    await vi.waitFor(() => expect(send.mock.calls).toEqual([['wsfile:quit-saved', 'request']]))
+  })
+
+  it.each(['Work/One.md', null])('waits for a move to settle before acknowledging (%s)', async (to) => {
+    const { registerUnifiedPipe, holdUnifiedPath, ask, send } = await setup()
+    let finish!: () => void
+    const handOver = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    const save = vi.fn(async () => {})
+    const other = vi.fn(async () => {})
+    registerUnifiedPipe({ ...handle(save), hold: async () => {}, release: handOver })
+    registerUnifiedPipe({ ...handle(other), path: 'Notes/Other.md' })
+    const release = await holdUnifiedPath('Notes/One.md')
+    send.mockClear()
+    ask()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(other).toHaveBeenCalledTimes(1)
+    expect(save).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    const moving = release(to)
+    await vi.waitFor(() => expect(handOver).toHaveBeenCalledTimes(1))
+    expect(send).not.toHaveBeenCalled()
+    finish()
+    await moving
+    await vi.waitFor(() => expect(send.mock.calls).toEqual([['wsfile:quit-saved', 'request']]))
+    expect(save).toHaveBeenCalledTimes(1)
   })
 
   it('acknowledges a failed flush and an empty participant set', async () => {
