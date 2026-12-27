@@ -211,6 +211,8 @@ const suites = {
     // samples never released on an unknown data choice.
     'frontend/src/amadeus/plugins/hostContext.test.ts', 'frontend/src/amadeus/plugins/contractDocs.test.ts', 'frontend/src/amadeus/plugins/partsSurface.test.ts',
     'electron/pluginHostIdentity.test.ts', 'electron/pluginHostUsage.test.ts',
+    // Websites the user allows: one plugin's permission never serves another, unreadable answers allow nothing.
+    'electron/pluginSites/pluginSites.test.ts',
     'frontend/src/components/AmadeusPluginsTab.host.test.ts', 'frontend/src/amadeus/bridgeShell.test.ts',
     'frontend/src/amadeus/plugins/agentSpaceSource.test.ts',
     'frontend/src/amadeus/plugins/addons/surface.test.ts', 'frontend/src/amadeus/plugins/addons/state.test.ts',

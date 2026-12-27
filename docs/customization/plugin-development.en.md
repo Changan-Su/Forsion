@@ -148,6 +148,8 @@ The desktop runs the Tangu engine either itself ("managed", the default install)
 | `ctx.agent` | engine Muse endpoints; only for an Agent's own Space plugin (today only Muse) | patches its to-dos | unverified | engine yes |
 | `ctx.internals` | frozen copies of host state; `internals-raw` = live host modules; Electron desktop only | raw: anything | the sandbox counts as desktop | no |
 | `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests; `download` creates files in the current local vault | the sandbox reads `network` from your dev manifest | no |
+| `ctx.sites` | the main process; websites the user allowed one by one in a window of Forsion's own, kept per plugin on this computer, not synced. Needs `userSites` in the manifest; desktop only | opens the permission window and hidden pages, network requests | asks again inside the sandbox | no |
+| `ctx.ui.mountVideoPlayer` | video read by the main process, which checks the `ctx.sites` permission on every read | plays; stores no progress | asks again inside the sandbox | no |
 
 ### Identity and routes
 
@@ -827,6 +829,61 @@ if (ctx.net?.download) {
 - Cancelling through `signal` throws an `AbortError`. For other failures read `err.code`: in addition to the codes above there are `net_exists` and `net_write_failed` (the network was fine but the file could not be saved: disk full, no permission, or the vault was closed or switched; retrying the same link will not help). A 4xx or 5xx answer is `net_failed` with the status in `err.status`; an expired signed link is usually 403, so fetch a new link and try again.
 
 The web and mobile versions have different CSPs; test there separately.
+
+## Websites the user adds, and playing video from them: `ctx.sites`, `ctx.ui.mountVideoPlayer` (2026-12-27+)
+
+When you know the hosts in advance, `network` is enough. A plugin whose websites are added by the user while using it (subscriptions, rules, a self-hosted service) puts `"userSites": true` in its manifest and asks for each one with `ctx.sites`. Desktop only, so check `if (ctx.sites)`.
+
+```js
+const { allowed, refused } = await ctx.sites.request([{ host: 'www.example.com', reason: 'Search and episodes' }])
+if (allowed.includes('www.example.com')) {
+  const res = await ctx.net.request('https://www.example.com/search?q=…')
+}
+```
+
+- Forsion's main process draws the permission window, out of the plugin's reach. It lists each host with your `reason` (one line, up to 80 characters), and the user can allow only some of them. Ask for up to 20 at a time.
+- Hosts already answered are not asked about again, so call `request` before every use. Closing the window is not a refusal, but the same host is not asked about again during this run; after 3 windows in a row without a yes no more open until the plugin restarts.
+- Permission is for the exact host name, not its subdomains. Once allowed, `ctx.net.request` reaches it under the rules above: https only, no private addresses, every redirect checked. A redirect to a host that was not allowed fails with `net_domain_not_declared`, and `err.host` names it so you can ask the user.
+- In Settings → Plugins → your plugin the user sees every website they answered about and can take each one back. That applies to the next request at once and cuts video that is playing. `ctx.sites.subscribe(cb)` tells you when answers change, `list()` reads them, and `forget(hosts)` gives up websites you no longer need (refusals stay).
+- Permission belongs to this plugin on this computer and is removed when the plugin is uninstalled.
+
+### Finding the video of a page: `ctx.sites.findVideo`
+
+On many websites the video address only appears after the page's scripts ran. `findVideo` opens the page in a hidden, separate browser session and reports the video addresses it asked for, playlists first:
+
+```js
+const [video] = await ctx.sites.findVideo('https://www.example.com/play/1-1', { timeoutMs: 20000, signal })
+// { id, url, referer, kind: 'hls' | 'file' }
+```
+
+- You get addresses, never the page's content or cookies. The page starts signed out; only when the user completed an `openCheck` on that website does it use what the check left behind. It cannot open windows, download or ask for permissions, and is destroyed afterwards. As in a browser, it may load scripts and frames from other public hosts. It waits 25 seconds by default, 45 at most; 2 pages at a time per plugin.
+- On failure read `err.code`: `sites_not_allowed` (`err.hosts` are the hosts the user still has to allow), `sites_no_video`, `sites_timeout`, `sites_busy`, `sites_check_needed` (the website answered 401, 403, 429 or 503), `sites_bad_request`, `sites_unreadable` (the saved permissions cannot be read, so nothing counts as allowed), `sites_failed`.
+- When a website wants to check that a person is there, `ctx.sites.openCheck(page)` shows the page in a window. The user completes the check and closes the window, then you try again. What the check left behind is used only for this plugin's later access to that website and goes away when the plugin stops. Forsion never completes a check for the user.
+
+### Playing it: `ctx.ui.mountVideoPlayer`
+
+```js
+const player = ctx.ui.mountVideoPlayer(el, {
+  source: { found: video.id },            // or { url, referer }; the host must be allowed
+  startAt: 312,
+  next: { label: 'Next episode', run: playNext },
+  onState: ({ phase, position, duration }) => {},
+  onError: async (e) => {
+    if (e.reason === 'not-allowed') {
+      const { allowed } = await ctx.sites.request(e.hosts, { videosFrom: 'www.example.com' })
+      if (allowed.length) player.update({ source: { found: video.id }, startAt: e.position })
+    }
+  },
+})
+```
+
+- This is Forsion's own player and controls. It plays HLS (m3u8) and single files the browser supports (mp4, webm and so on). Give `el` a height.
+- The main process reads the video and sends the Referer the website's own player used. It checks permission for every address and every redirect, including the segments of a playlist.
+- Video is often stored on another host, and that host changes. Ask with `videosFrom` and the window also offers to play this website's videos from other addresses later without asking. That covers only videos `findVideo` saw on that website's pages, and a host the user refused stays refused. With `videosFrom`, every host must be one that `findVideo` or the player's `not-allowed` reported; anything else rejects with `sites_bad_request`.
+- `reason` in `onError`: `not-allowed` (see `hosts`), `expired` (the website answered 401, 403, 404 or 410; call `findVideo` again), `unsupported` (the format or its encryption), `network`. `position` is where it stopped; pass it back as `startAt`. Without `onError` the player shows the reason itself.
+- `phase` is `opening`, `playing`, `paused`, `buffering` or `ended`, reported about once a second while playing. Storing the position is up to the plugin.
+- `update({ source })` switches to another video, or retries the same one; `play()`, `pause()`, `seek(seconds)`, `state()` and `dispose()` do what they say.
+- No DRM, no downloads.
 
 ## Secrets and translation services: `ctx.secrets`, `ctx.registerTranslationEngine` (2026-11-24+)
 

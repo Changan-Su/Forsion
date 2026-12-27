@@ -2104,7 +2104,8 @@ export interface PluginAccountStatus {
 
 /** Error codes `ctx.net.request` and `ctx.net.download` reject with (on `err.code`). */
 export type PluginNetErrorCode =
-  /** The URL's host is not covered by the manifest `network` list (also: the plugin declares none). */
+  /** The URL's host is not covered by the manifest `network` list or by what the user allowed through `ctx.sites`.
+   *  `err.host` names it when it is known. */
   | 'net_domain_not_declared'
   /** The host is an IP address, or resolves (at connect time, every redirect hop included) to a loopback,
    *  private, link-local, CGNAT, multicast or reserved address. */
@@ -2203,6 +2204,129 @@ export interface PluginNetApi {
     /** The server's Content-Type as sent, e.g. `image/png`; null when it sent none. */
     contentType: string | null
   }>
+}
+
+// ── Websites the user allows at run time, and video from them ────────────────────────────────────────────────────
+
+/** Error codes the promises of `ctx.sites` reject with (on `err.code`). */
+export type PluginSitesErrorCode =
+  /** A host the user has not allowed. `err.hosts` names it: it can be one a redirect led to, not the one you asked for. */
+  | 'sites_not_allowed'
+  /** The saved answers cannot be read or written, so nothing is allowed. Nothing was overwritten. */
+  | 'sites_unreadable'
+  | 'sites_bad_request'
+  /** Too many pages at once (2 per plugin, 4 for all), or a check window is already open. */
+  | 'sites_busy'
+  /** The page did not load in time. */
+  | 'sites_timeout'
+  /** The page loaded but asked for no video. */
+  | 'sites_no_video'
+  /** The website refused the page (`err.status`: 401, 403, 429 or 503). Offer the user `openCheck`. */
+  | 'sites_check_needed'
+  /** Anything else: no connection, the page crashed, the plugin was disabled. */
+  | 'sites_failed'
+
+export interface PluginSite {
+  /** One exact host name; `www.` and other subdomains are separate. */
+  host: string
+  state: 'allowed' | 'refused'
+  /** The user also allowed the video hosts that pages on this site load from. */
+  videos: boolean
+}
+export interface PluginFoundVideo {
+  /** Pass it to `mountVideoPlayer` as `source: { found: id }`. Good until the plugin stops. */
+  id: string
+  url: string
+  /** The page address the website's own player sent along. */
+  referer: string
+  /** `hls` = an m3u8 playlist, `file` = one file such as mp4 or webm. */
+  kind: 'hls' | 'file'
+}
+
+/**
+ * Websites the user adds while using the plugin (desktop only; absent on web, mobile and older hosts, so check
+ * `if (ctx.sites)`). For hosts you know in advance use the manifest's `network` list instead.
+ *
+ * The manifest must say `"userSites": true`. Each host is then allowed by the user in a window of Forsion's own that no
+ * plugin code can reach, and can be taken back any time in Settings → Plugins; that takes effect on the next request and
+ * cuts video that is playing. Once allowed, `ctx.net.request` reaches the host under its usual rules (https on the
+ * default port, no private addresses, every redirect checked). When something leads to a host that was not allowed,
+ * `ctx.net.request` rejects with `net_domain_not_declared` and `err.host` names it.
+ *
+ * Permission belongs to this plugin on this computer. It is not synced and is removed when the plugin is uninstalled.
+ */
+export interface PluginSitesApi {
+  /**
+   * Ask for up to 20 hosts in one dialog. `reason` is one short line shown under the host as written by you. Resolves
+   * once the user answered. Hosts already allowed or refused are not asked about again, so it is safe to call before
+   * every use; after three dialogs in a row without a yes no more open until the plugin restarts.
+   *
+   * `videosFrom`: a site already allowed whose page led to these video hosts, as reported by `findVideo` or by the
+   * player's `not-allowed`; other hosts reject with `sites_bad_request`. The dialog then offers to allow video hosts
+   * that this site uses later as well. A host the user refused stays refused.
+   */
+  request(sites: ReadonlyArray<string | { host: string; reason?: string }>, opts?: { videosFrom?: string }): Promise<{ allowed: string[]; refused: string[] }>
+  list(): Promise<PluginSite[]>
+  /** Give up sites that are no longer needed, for example when the user removes one from your plugin. Refused ones stay refused. */
+  forget(hosts: readonly string[]): Promise<void>
+  /** Called when the user's answers for this plugin change. Read them with `list()`. */
+  subscribe(cb: () => void): () => void
+  /**
+   * Open a page of an allowed site in a hidden, separate browser session and report the video it loads, playlists first.
+   * For websites whose video address only appears after their scripts ran. You get addresses, never page content or
+   * cookies. The page starts signed out, except that it uses what an earlier `openCheck` on that site left behind. It
+   * cannot open windows, download or ask for permissions, and is destroyed afterwards. Like in a browser, it may load
+   * scripts and frames from other public hosts. Default limit 25 seconds, at most 45. DRM-protected video is not supported.
+   */
+  findVideo(page: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<PluginFoundVideo[]>
+  /**
+   * Show the page in a window so the user can complete the website's own check (a captcha, an age question). Resolves when
+   * the user closes it. What the check left behind is used by this plugin's later `ctx.net.request`, `findVideo` and
+   * video reads on that site until the plugin stops; you never see it. Nothing fills the check in for the user.
+   */
+  openCheck(page: string): Promise<void>
+}
+
+export type PluginVideoSource =
+  /** From `ctx.sites.findVideo`. */
+  | { found: string }
+  /** An address you know. Its host must be allowed. */
+  | { url: string; referer?: string }
+export interface PluginVideoState {
+  phase: 'opening' | 'playing' | 'paused' | 'buffering' | 'ended'
+  /** Seconds. */
+  position: number
+  /** Seconds; null while unknown, and for live video. */
+  duration: number | null
+}
+/** `position`: where playback stopped, in seconds. Pass it as `startAt` to go on from there. */
+export type PluginVideoError =
+  /** Ask for `hosts` with `ctx.sites.request`. */
+  | { reason: 'not-allowed'; hosts: string[]; position: number }
+  /** `expired`: the website no longer serves the address (`status` 401, 403, 404 or 410), find it again. `unsupported`: the
+   *  format or its protection. `network`: the connection or the server. */
+  | { reason: 'expired' | 'unsupported' | 'network'; status?: number; position: number }
+export interface PluginVideoPlayerOptions {
+  source: PluginVideoSource
+  /** Seconds. Ignored within the last 3 seconds of the video. */
+  startAt?: number
+  /** Default true. */
+  autoplay?: boolean
+  /** Adds a button next to the controls. */
+  next?: { label: string; run(): void } | null
+  /** On every change of phase, and about once a second while the position moves. */
+  onState?(state: PluginVideoState): void
+  /** Without it the player shows the message itself. */
+  onError?(error: PluginVideoError): void
+}
+export interface PluginVideoPlayerHandle {
+  /** Naming `source` starts it from `startAt` (0 if left out), also when it is the one that just failed. */
+  update(patch: Partial<PluginVideoPlayerOptions>): void
+  play(): void
+  pause(): void
+  seek(seconds: number): void
+  state(): PluginVideoState
+  dispose(): void
 }
 
 /** Error codes `ctx.secrets` rejects with (on `err.code`). */
@@ -2948,6 +3072,9 @@ export interface PluginContext {
   /** Host-made HTTPS requests to the domains in manifest `network` (2026-11-16+, desktop only; see {@link PluginNetApi}).
    *  Absent on web, mobile and older hosts. */
   net?: PluginNetApi
+  /** Websites the user allows one by one, for plugins whose manifest says `userSites` (desktop only; {@link PluginSitesApi}).
+   *  `if (ctx.sites)`. */
+  sites?: PluginSitesApi
   /** Small secrets (third-party API keys) kept in this computer's system keychain (2026-11-24+, desktop only;
    *  see {@link PluginSecretsApi}). Absent on web, mobile and older hosts. */
   secrets?: PluginSecretsApi
@@ -3339,6 +3466,9 @@ export interface PluginContext {
      *  notifications — only clipboard writes. Keyboard focus inside it stays with the page (as in the built-in browser).
      *  The host removes it on disable / reload. */
     mountWebSurface?(el: HTMLElement, opts: PluginWebSurfaceOptions): PluginWebSurfaceHandle
+    /** Forsion's video player with its own controls, for video on websites the user allowed. Present together with
+     *  `ctx.sites`. It fills `el`, which needs a height of its own. Not related to `ctx.media`, which makes videos. */
+    mountVideoPlayer?(el: HTMLElement, opts: PluginVideoPlayerOptions): PluginVideoPlayerHandle
     /** Your view's head row (2026-10-26+): the same 32px row `setViewModes` draws, without needing view modes — a title
      *  at the left and your buttons at the right (`handle.actions`). Works together with `setViewModes`: the switch comes
      *  first, then the title, then the buttons of both. `el` = the element `mount()` received. Calling it again on the
@@ -4637,6 +4767,8 @@ export interface AmadeusPlugin extends PluginExtensionFields {
   internalsVerified?: string[]
   /** ctx.net 能访问的主机名模式(manifest `network`,2026-11-16+):只给详情页 / 商店展示;主进程每次请求都从磁盘重读。 */
   network?: string[]
+  /** Manifest `userSites`: may ask for websites the user adds. The main process re-reads the manifest on every call. */
+  userSites?: boolean
   /** README.md content for the detail page (external plugins only). */
   readme?: string
   /** CHANGELOG.md content — rendered as the "更新日志" section on the detail page (external plugins only). */
