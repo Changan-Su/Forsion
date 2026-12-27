@@ -8,6 +8,7 @@ import path from 'node:path';
 import { promises as fsp } from 'node:fs';
 import { tanguHome } from '../core/tanguHome.js';
 import { channelSettings } from './config.js';
+import { isGroupPeer } from './groupPeer.js';
 import type { ChannelDriver, ChannelInbound, InboundFile, InboundImage, SendResult } from './types.js';
 
 const TG_API = 'https://api.telegram.org';
@@ -151,22 +152,23 @@ export class TelegramChannel implements ChannelDriver {
     const from = msg?.from;
     if (chatId === undefined || chatId === null || from?.is_bot) return;
     const peerId = String(chatId);
+    const group = isGroupPeer(this.kind, peerId);
     let text = String(msg.text ?? msg.caption ?? '').trim();
     const attachments: InboundImage[] = [];
     const files: InboundFile[] = [];
     // 图片:取最大尺寸那档(photo[] 按尺寸升序)。
-    if (Array.isArray(msg.photo) && msg.photo.length) {
+    if (!group && Array.isArray(msg.photo) && msg.photo.length) {
       const best = msg.photo[msg.photo.length - 1];
       const dl = await this.download(best.file_id).catch(() => null);
       if (dl) attachments.push({ name: 'photo.jpg', mimeType: 'image/jpeg', data: dl.buffer.toString('base64') });
       else text = [text, '(The user sent an image, but downloading it failed; tell the user.)'].filter(Boolean).join('\n');
     }
-    if (msg.document?.file_id) {
+    if (!group && msg.document?.file_id) {
       const dl = await this.download(msg.document.file_id).catch(() => null);
       if (dl) files.push({ name: String(msg.document.file_name || path.basename(dl.filePath)), mimeType: String(msg.document.mime_type || 'application/octet-stream'), buffer: dl.buffer });
       else text = [text, `(The user sent the file ${msg.document.file_name || ''}, but downloading it failed, possibly because it is over 20 MB; tell the user.)`].filter(Boolean).join('\n');
     }
-    if (msg.voice?.file_id) {
+    if (!group && msg.voice?.file_id) {
       const dl = await this.download(msg.voice.file_id).catch(() => null);
       if (dl) files.push({ name: 'voice-message.oga', mimeType: 'audio/ogg', buffer: dl.buffer });
       else text = [text, '(The user sent a voice message, but downloading it failed; tell the user.)'].filter(Boolean).join('\n');

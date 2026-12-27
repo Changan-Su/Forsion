@@ -116,7 +116,7 @@ import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../to
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
 import { fileChangeSection, wrapMidRunFileChanges } from '../tools/fileChangeNotice.js';
 import { loadCustomTools, type LoadedCustomTool } from '../tools/customTools.js';
-import { snapshotSession, refreshSessionWorkspace } from '../sandbox/sessionSandbox.js';
+import { beginSessionRun, endSessionRun, snapshotSession, refreshSessionWorkspace } from '../sandbox/sessionSandbox.js';
 import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { listFilesLocal, sanitizeProjectName } from '../tools/fileWorkspace.js';
@@ -150,6 +150,7 @@ import { stashSuggestionSeed } from './promptSuggestion.js';
 import { fitUserImages, normalizeImageAttachments, toImageParts } from './imageAttachments.js';
 import { describeImages, NO_VISION_NOTE, resolveVisionModelId, shouldDescribeImages, whyNoImages, type NoImagesReason } from './visionService.js';
 import { toolImageMessages, type ToolImage } from './toolImages.js';
+import { carriesPhoneScreen, hasPhoneScreen, isPhoneTool, withoutPhoneScreen } from './phoneScreenText.js';
 import { imageSearchReady } from './imageSearch.js';
 import { PLUGIN_MODEL_PREFIX } from '../llm/pluginModels.js';
 import { dropStaleToolImages } from './toolImageWindow.js';
@@ -187,6 +188,7 @@ import { sessionRemoteTainted } from './remoteTaint.js';
 import './remoteTaint.js'; // 首次远程染色 → 落进 run 行(input.remoteTainted),会话级污点判据据此跨重启认得(P1 · M1A)
 import { buildProbe, promptSlots, currentDateSection, formatCwdListing, processTimeZone, type ProbeSegment } from './promptHead.js';
 import { isSafetyStop, safetyStopNotice, SAFETY_STOP_ORIGIN } from '../contracts/safetyStop.js';
+import { makeForTools, makeNote, type ComposerMake } from '../contracts/composerMake.js';
 import { channelHub } from '../channels/hub.js';
 import { isDmTaskSession, markIfAsked, onRunSettled as onChildRunSettled, onRunStart as onChildRunStart } from './childSessions.js';
 import { deliverHandoffWake, hasHandoffUpdates, installHandoffDelivery, releaseHandoffUpdates, stopRunHandoffs, takeHandoffUpdates } from './steerHandoff.js';
@@ -227,7 +229,7 @@ const VERIFY_MAX_ROUNDS = 2;
 // 接受注入；排队中的 run 还没 AC → 拒收（前端回退起新 run）。
 /** newTopic = 用户在跑的时候选了「另起话题」(⌘Enter / 发送键菜单):这一句另起一件事,手头没做完的挪到独立会话(hand_off_task)。 */
 /** viaRemote:远端发来的插话(不移交本机前台命令,见 steerHandoff);machine:引擎自己写的结局行(不拼用户刚上传的附件)。 */
-interface SteerMsg { receivedTurn?: string; id: string; content: string; attachments?: any[]; newTopic?: boolean; viaRemote?: boolean; machine?: boolean }
+interface SteerMsg { receivedTurn?: string; id: string; content: string; attachments?: any[]; newTopic?: boolean; viaRemote?: boolean; machine?: boolean; make?: ComposerMake }
 const steerQueue = new Map<string, SteerMsg[]>();
 // Remains current while a drained batch waits for pending approvals to settle.
 interface UserTurnScope { id: string; lifetime: AbortController; approvals: AbortController; pending: Set<string> }
@@ -1075,7 +1077,7 @@ async function externalEngineLoop(runId: string, ac: AbortController, run: any, 
     await publish(runId, 'status', { state: 'running' });
     // 起标题(12-04 起只在 run 起点那一路,done 判官不再兜底):跑在引擎上的 Agent 也要有;引擎私聊照旧不碰(没有 Tangu 记忆那一层)。
     if (!engineSolo && !input.childReport && !input.fromSession && input.trigger !== 'recovery' && !input.backgroundUpdate) onUserRunStart(sessionId, userId, String(input.message || ''), input.userMessageId,
-      (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); });
+      (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); }, runId);
     // 工作区:引擎私聊由引擎身份派生;Agent 私聊由 Agent 身份派生(它的 Library,不信 run 值,同 bindSessionFacts);其余取 run 的 cwd,
     // 由 Agent 来跑、对话又没给目录时落在这个 Agent 的 Library(不落在本进程的当前目录)。
     const runCwd = typeof agentConfig.cwd === 'string' && agentConfig.cwd ? agentConfig.cwd : undefined;
@@ -1200,6 +1202,7 @@ async function externalEngineLoop(runId: string, ac: AbortController, run: any, 
       assistantId, sessionId, modelId, finalContent, result.reasoning || '', allCalls, allResults, handoffFiles.length ? handoffFiles : undefined,
     );
     await drain(runId);
+    await markIfAsked(sessionId, userId, input, finalContent).catch(() => {});
     await publish(runId, 'done', { content: finalContent, ...(toolServer && engineAgent ? { toolOffsets: allCalls.map((c: any) => ({ id: c.id, offset: c.ui_content_offset })) } : {}) });
     await updateRunStatus(runId, 'done', { tokensTotal: result.tokensTotal, result: { content: finalContent, externalSessionId: result.externalSessionId, ...(pointer ? { externalSession: pointer } : {}) } });
     // Historian 从会话解析记忆域；文件同步使用已捕获的展示身份，不能拿共享记忆桶替代。
@@ -2772,6 +2775,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   };
 
   try {
+    beginSessionRun(sessKey, runId); // 这个 run 用哪种沙箱到这里定下,后台中途改设置从下一个 run 起算;finally 里解除
     if (approvalTray) setApprovalTray(runId, true);
     runHostSandbox = execMode === 'host' ? resolveHostSandboxPolicy() : undefined;
     await updateRunStatus(runId, 'running');
@@ -2780,7 +2784,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 子会话回报那一轮(childReport)/ 会话消息那一轮(fromSession)的「用户消息」是机器写的,不拿它起标题
     // 自动续跑那一轮(trigger: recovery)的「用户消息」是续跑行,也不是用户的话
     if (!workRun && !input.childReport && !input.fromSession && input.trigger !== 'recovery' && !input.backgroundUpdate) onUserRunStart(sessionId, userId, String(input.message || ''), input.userMessageId,
-      (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); });
+      (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); }, runId);
     // 经工作区上传进来的附件(手机 / 桌面原生选择器读成工作区附件的文件)落在会话沙箱目录,host 工具的 cwd 是工作区 —— 按桌面本机附件
     // 同一格式(正文第一行的路径 token)把它们的绝对路径拼进**落库**的这条用户消息:模型这一轮与之后每一轮回放都看得见。
     // 只认输入区起的 run(派生 / 后台 run 不吃别人的上传);sandbox 会话也取走(它们有 list_files),只是不拼。
@@ -3764,6 +3768,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // Append runtime context after the current user message. Keep durable snapshots
     // separate from revocable/transient inputs and leave original chat rows unchanged.
     const runtimeStart = workingMessages.length;
+    const makeTools = modeSpec ? modeToolFace(modeSpec).host : undefined;
+    const activeMake = makeForTools(input.make, makeTools);
     let tailUserIndex = -1;
     const appendToLastUserMessage = (text: string): void => {
       if (tailUserIndex < 0) {
@@ -3915,6 +3921,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         !agentConfig.noChildSessions && !agentConfig.planMode && !effectiveRemote({ remote, runId })) {
       const { activityContext } = await import('./superRuntime.js');
       const { directTopics,existingTopic } = await import('./childSessions.js');
+      // 没发布的草稿正文只给用户自己发起的这一轮:别的会话、子任务回报、定时和后台续报唤醒的轮次不带,通道会话和分身也不带。
+      const ownTurn = !!dmContract && !standIn && !input.fromSession && !input.childReport && !input.trigger && !input.backgroundUpdate;
       const topics = await directTopics(sessionId, userId).catch(() => null);
       const exactTopic=topics&&input.origin==='client'?existingTopic(recallQuery,topics):undefined;
       const topicHint = topics?.length
@@ -3928,7 +3936,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       } : { start: '', follow: '', settle: '' };
       appendToLastUserMessage((dmDelegates
         ? 'Direct chat: answer here, and hand every new job (something to make, change, run or research) to start_session right away'
-        : 'Direct chat: answer short requests here. For a new substantial task the user asks you to do, keep this chat free by using start_session when available') + task.start + '. Give a self-contained brief with context fresh unless prior conversation is essential. For follow-ups reuse the uniquely matching topic via send_to_session.' + task.follow + ' If ambiguous, ask which title before acting. Use list_linked_sessions if the topic is missing. Answer status questions from current metadata without waking children; use read_session for details. Report progress, questions and outcomes briefly.' + task.settle + ' Never dispatch a status question or a child report as a new job.' + activityContext(agentConfig.soloAgentSlug) + topicHint +
+        : 'Direct chat: answer short requests here. For a new substantial task the user asks you to do, keep this chat free by using start_session when available') + task.start + '. Give a self-contained brief with context fresh unless prior conversation is essential. For follow-ups reuse the uniquely matching topic via send_to_session.' + task.follow + ' If ambiguous, ask which title before acting. Use list_linked_sessions if the topic is missing. Answer status questions from current metadata without waking children; use read_session for details. Report progress, questions and outcomes briefly.' + task.settle + ' Never dispatch a status question or a child report as a new job.' + activityContext(agentConfig.soloAgentSlug, ownTurn) + topicHint +
         (exactTopic?' The user ruled out a new task. For this update load send_to_session and use the exact existing session_id '+exactTopic+'. Never call start_session.'
           :exactTopic===null?' The user ruled out a new task: never call start_session for this message. If it clearly continues one of the recent topics, use send_to_session; otherwise do the work yourself right here in this turn.':''));
 
@@ -3938,6 +3946,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const hint = typeof input.ephemeralHint === 'string' ? input.ephemeralHint.trim() : '';
       if (hint) appendToLastUserMessage(hint);
+      if (activeMake) appendToLastUserMessage(makeNote(activeMake, normalizeImageAttachments(input.attachments).length, makeTools));
       // 商店里像是用得上的插件(services/storeMatch.ts)。只给用户自己在本机发起、能画出推荐卡的这一轮;日志只记长度。
       if (!planMode && !channelSession && !input.background && !input.childReport && !input.fromSession && !input.trigger && !input.backgroundUpdate
         && deps().profile.capabilities.hostExec && clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && promptTools.has(MARKETPLACE_RECOMMENDATION_TOOL)) {
@@ -4043,6 +4052,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           finalizedWithParked.set(finalizedId, { content: finalContent, reasoning: finalReasoning, toolCalls: [...allToolCalls], toolResults: [...allToolResults], displayFiles: files });
         }
       }
+      // Tools called from here on answer the newest of these messages, with the settings it was sent with.
+      if (humanSteers.length) toolCtx.make = makeForTools(humanSteers.at(-1)!.make, makeTools);
       await persistSteers(msgs, firstUser);
       // The batch has already left the steer queue. Save every message before a
       // photo decoder can reject one, so later accepted messages remain recoverable.
@@ -4060,6 +4071,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (note) {
           if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${note}`;
           else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: note });
+        }
+        const made = m.machine ? undefined : makeForTools(m.make, makeTools);
+        if (made) {
+          const line = makeNote(made, originals.length, makeTools);
+          if (typeof pushed.content === 'string') pushed.content = `${pushed.content}\n\n${line}`;
+          else if (Array.isArray(pushed.content)) (pushed.content as any[]).push({ type: 'text', text: line });
         }
         workingMessages.push(pushed);
         const ts = await messageTimestamp(m.id); // 刚落库的转向消息也是已落库行
@@ -4080,7 +4097,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       await publish(runId, 'turn_boundary', {
         finalizedAssistantId: finalizedId,
         finalizedContent,
-        userMessages: msgs.map((m) => ({ id: m.id, content: m.content })),
+        userMessages: msgs.map((m) => ({ id: m.id, content: m.content, ...(m.make ? { make: m.make } : {}) })),
         newAssistantId: currentAssistantId,
       });
     };
@@ -4169,6 +4186,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       } : undefined,
       imageModelId: typeof agentConfig.imageModelId === 'string' ? agentConfig.imageModelId : undefined,
       videoModelId: typeof agentConfig.videoModelId === 'string' ? agentConfig.videoModelId : undefined,
+      make: activeMake,
       visionModelId: typeof agentConfig.visionModelId === 'string' ? agentConfig.visionModelId : undefined,
       approvalDeferral,
       unlockedTools,
@@ -4586,7 +4604,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       // 入列时定型(append-only):普通数据缩为可回读预览;按需加载的技能指令保留源工具限额内全文。
       // 类别来自引擎工具声明,不是调用参数/返回正文;隐私占位和 PTC 仍先走各自边界。
-      const privateResult = !result.isError && !!declaredPersistPlaceholder(result.name);
+      // 手机屏幕文字连出错结果里也有(stale_handle 附当前整屏),不看 isError。只认手机工具:别的工具读到同样的文字(源码、文档)照常落库。
+      const phoneScreen = isPhoneTool(result.name) && hasPhoneScreen(result.result);
+      const privateResult = phoneScreen || (!result.isError && !!declaredPersistPlaceholder(result.name));
       const outputKind = result.isError ? 'data' : getToolCapabilities(result.name, executionContext).outputKind;
       if (!ptc && !privateResult && outputKind === 'instructions') {
         // Latest tool batches cannot be compacted away. Refuse an instruction
@@ -4607,14 +4627,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         : await formatToolOutput(executionContext, result.name, result.result,
           result.isError ? 'data' : outputKind);
       const elapsedMs = Date.now() - startedAt;
-      const artifactPath = artifactPathFromText(result.name, capped, result.artifactPath);
+      // 产物路径会随事件落库:屏幕上碰巧有「文件 /xxx」这样的字不能被当成路径抄出去。
+      const artifactPath = artifactPathFromText(result.name, phoneScreen ? withoutPhoneScreen(capped) : capped, result.artifactPath);
       // 落库面(tool_result 事件 → agent_run_events、toolResult → agent_steps / chat_messages)与模型面(下面的 toolMessage)
       // 在这里分叉:声明了 persistPlaceholder 的工具(read_computer_history)只落占位,全文只进本轮 workingMessages。
-      // 出错结果不含数据,照常落库。占位查询不走 ctx 门禁(见 declaredPersistPlaceholder)。
+      // 出错结果不含数据,照常落库;手机屏幕文字(withoutPhoneScreen)例外,成功和出错都换占位。占位查询不走 ctx 门禁(见 declaredPersistPlaceholder)。
       const structuredRecommendation = !result.isError && result.name === MARKETPLACE_RECOMMENDATION_TOOL;
       // The model sees the context-budgeted preview. Live and restored cards need the complete, bounded JSON.
       const stored = ptc && !result.isError ? `[Read-only program consumed ${capped.length} characters; selected evidence is in the parent result.]`
-        : (!result.isError && declaredPersistPlaceholder(result.name)) || (structuredRecommendation ? result.result : capped);
+        : (!result.isError && declaredPersistPlaceholder(result.name)) || (structuredRecommendation ? result.result : phoneScreen ? withoutPhoneScreen(capped) : capped);
       // 发给模型前会被遮住的值在哪(位置 + 占位符,不含原值):界面在工具组上写「遮住 N 个值」并给这些值垫底色
       const masked = maskSkipped ? [] : [
         ...maskSpans(call.function.arguments || '').map((m) => ({ ...m, at: 'args' as const })),
@@ -6352,7 +6373,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 输入建议(services/promptSuggestion.ts):快照要在 done 发出**之前**就位 —— 客户端收到 done 立刻来拉,晚一步就是空。
     // 只存引用、不发请求;团队成员的会话没有人在里面打字,不存。强制收尾的那一轮也不存:那一发请求没带工具头、
     // 多了一条收尾说明,而快照恒带工具头 —— 前缀对不上那一发写下的缓存,这句建议就不止「多读一次缓存」的价了。
-    if (!isTeamMember && !finalTurnNoTools && !safetyStopped && !modeSpec) stashSuggestionSeed(sessionId, runId, historianSeed); // 插件模式不出建议
+    // 读过手机屏幕的 run 不出建议:快照会在 run 结束后把整屏内容再发一次给模型。
+    if (!workingMessages.some(carriesPhoneScreen) && !isTeamMember && !finalTurnNoTools && !safetyStopped && !modeSpec) stashSuggestionSeed(sessionId, runId, historianSeed); // 插件模式不出建议
     // toolOffsets = 本条落库消息的工具锚点(同 ui_content_offset)。客户端在 done 时据此按终稿重排直播段,
     // 与重开会话一致:否则引擎丢掉的流式正文(末轮手写成 DSML 的工具调用)一直挂在屏上,
     // 收尾才追加的停止说明/耗尽提示反而看不见(09-15 用户截图)。
@@ -6476,6 +6498,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     for (const id of liveMarked) unmarkLiveRow(id); // 本 run 的段不再算「在跑」:之后回放按三分法说
     // 兜底 snapshot（失败/中止路径未走到成功段时）；会话沙箱保持温，由空闲 TTL reaper 回收。
     await flush();
+    endSessionRun(sessKey, runId);
     parkAc.abort(); // 没等到拍板的挂起审批一并撤掉(登记表清空 → 事后点批准回 410)
     setApprovalTray(runId, false);
     unregisterLiveRun(runId);

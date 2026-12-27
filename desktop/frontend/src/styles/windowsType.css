@@ -17,8 +17,8 @@
   .settings-panel-head p, .settings-control-copy small, .settings-panel > .hint, .win-type-row small,
   .t2sf-size, .t2s-deep-snip, .t2s-deep-date, .t2s-deep-head, .t2s-branch-source,
   .t2s-kids, .t2s-bg, .t2s-vaultseg-hint, .ctx-menu .ctx-detail, .cmd-hotkey, .cmd-foot,
-  .sb, .t2-toolbar-pill, .t2c-hint, .t2c-menu-sec, .t2c-menu-empty, .hp-folder-identity small,
-  .hp-organizer-head small, .hp-wallpaper-head span, .wsd-card-time, .agentsd-time
+  .sb, .t2-toolbar-pill, .t2c-hint, .t2c-menu-sec, .t2c-menu-empty,
+  .hp-organizer-head small, .wsd-card-time, .agentsd-time
 ) {
   font-family: var(--win-ui-font);
   font-weight: var(--win-weight-caption);
@@ -27,8 +27,8 @@
 :root[data-win-type~='meta'] :is(
   .settings-font-row > span, .win-type-row > label, .settings-nav-list .settings-nav-subitem:not(.active),
   .wb-tab-name, .t2s-hint, .t2sw-empty, .t2sf-empty, .t2sf-loading, .t2sf-showall,
-  .t2s-srow-time, .t2-runstats, .t2c-reflabel, .hp-date, .hp-status-card-status,
-  .hp-spaces-empty, .rb-fly-empty
+  .t2s-srow-time, .t2-runstats, .t2c-reflabel,
+  .rb-fly-empty
 ) {
   font-family: var(--win-ui-font);
   font-weight: var(--win-weight-meta);
@@ -37,7 +37,7 @@
 :root[data-win-type~='body'] :is(
   .settings-nav-list button:not(.active,.settings-nav-subitem), .t2sf-name, .t2sf-input, .t2s-rename,
   .t2s-srow:not(.active,.is-unread) .t2s-srow-title, .t2s-special:not(.active) .t2s-special-title,
-  .cmd-title, .hp-meta, .hp-greet
+  .cmd-title
 ) {
   font-family: var(--win-ui-font);
   font-weight: var(--win-weight-body);

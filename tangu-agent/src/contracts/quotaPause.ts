@@ -7,6 +7,8 @@ export interface QuotaPauseView {
   id: string;
   /** stopped = 停着;resuming = 可以跑了,还没跑成;done = 已经恢复。 */
   phase: 'stopped' | 'resuming' | 'done';
+  /** 只有自动化停着(卜算子关着,或者没受影响):没有「试一次」,恢复后各自到点接着跑,没跑成的不补。 */
+  automationOnly?: true;
   chatgpt: boolean;
   /** 额度用完的那个模型。 */
   modelId: string;

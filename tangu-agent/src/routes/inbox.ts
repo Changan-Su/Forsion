@@ -26,6 +26,7 @@ import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import { pullBroadcastsOnce } from '../services/inboxPull.js';
+import { NOT_PAIRING_LETTER } from '../services/inboxCategory.js';
 import { forwardInboxToChannels } from '../channels/forward.js';
 
 const router = Router();
@@ -271,11 +272,12 @@ router.get('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
     const limit = Math.floor(Math.min(Math.max(1, Number(req.query.limit) || 50), 200));
     const offset = Math.floor(Math.max(0, Number(req.query.offset) || 0));
     const now = nowUtc();
+    const shown = parseRemoteOrigin(req.headers) ? ` AND ${NOT_PAIRING_LETTER}` : '';
     // Combined views read headers only. Never archive or download letter bodies on passive display.
     if (req.query.projection === 'headers') {
       const rows = await query<any[]>(`SELECT id,title,title_en,sender_kind,sender_id,origin_broadcast_id,read_at,created_at
         FROM inbox_messages WHERE user_id=? AND deleted_at IS NULL AND archived_at IS NULL
-        AND (deliver_at IS NULL OR deliver_at<=?) AND (expires_at IS NULL OR expires_at>?)
+        AND (deliver_at IS NULL OR deliver_at<=?) AND (expires_at IS NULL OR expires_at>?)${shown}
         ORDER BY created_at DESC,id DESC LIMIT ${limit} OFFSET ${offset}`, [userId,now,now]);
       return res.json({messages: rows.map(serialize)});
     }
@@ -294,6 +296,7 @@ router.get('/agent/inbox', authMiddleware, async (req: AuthRequest, res) => {
       order = `created_at DESC, id DESC`;
       params = [userId, now];
     }
+    where += shown;
     const rows = await query<any[]>(
       `SELECT ${COLS} FROM inbox_messages WHERE ${where} ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`,
       params,
@@ -317,7 +320,7 @@ router.get('/agent/inbox/unread-count', authMiddleware, async (req: AuthRequest,
     const userId = req.user!.userId;
     const now = nowUtc();
     await archiveExpired(userId, now); // 15s 轮询顺手扫:过期件不用等用户开列表就消失于未读
-    const visible = `user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?)`;
+    const visible = `user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?)${parseRemoteOrigin(req.headers) ? ` AND ${NOT_PAIRING_LETTER}` : ''}`;
     const cntRows = await query<any[]>(
       `SELECT COUNT(*) AS n FROM inbox_messages WHERE ${visible} AND read_at IS NULL`,
       [userId, now],

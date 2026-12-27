@@ -54,6 +54,8 @@
 .mk-chat-card-top strong { font-size: var(--ui-font-heading); overflow-wrap: anywhere; }
 .mk-chat-card-top span:not(.mk-compat) { color: var(--text-muted); font-size: var(--ui-font-meta); }
 .mk-chat-icon { display: grid; place-items: center; flex-shrink: 0; color: var(--accent-ink); background: var(--bg-hover); width: 38px; height: 38px; border-radius: var(--radius-md); }
+.mk-chat-icon > * { grid-area: 1 / 1; }
+.mk-chat-icon .mk-icon-img[data-ready="false"] { opacity: 0; }
 .mk-chat-card > p { margin: 12px 0; color: var(--text-muted); font-size: var(--ui-font-body); line-height: 1.6; overflow-wrap: anywhere; }
 .mk-chat-card-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .mk-chat-search { display: flex; align-items: center; gap: 8px; color: var(--text-muted); padding: 12px 0; }

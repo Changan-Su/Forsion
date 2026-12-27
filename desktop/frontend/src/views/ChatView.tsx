@@ -9,6 +9,7 @@ import type { FailedSend } from '../tangu/store/failedSend'
 import { trackChatReadReceipt } from './chat2/chatReadReceipt'
 import { useCreationDesk } from './chat2/useCreationDesk'
 import { useKnownModeRenders, useModeRender } from './chat2/useModeRender'
+import { isPluginModeId } from './chatModes'
 import { EmptyModeCard, ModeCardSlot, useModeCardMount } from './chat2/ModeCards'
 import { Composer2 } from './chat2/Composer2'
 import { chatReadingKey, readChatPosition, trackChatReading, type ChatReadingController } from './chat2/chatReadingPosition'
@@ -22,7 +23,7 @@ import { useRemoteNewChatWorkspaces } from '../stores/newChatWorkspaces'
 import { WorkspaceFilePreview } from '../components/WorkspaceFilePreview'
 import { CreationContext, targetFor } from '../components/InlineFiles'
 import { openWsFile } from './wsFileNav'
-import { openNewChat, openSession, rotateSolo, taskJumpLeaf, useDmTaskJump } from '../sessionNav'
+import { openNewChat, openSession, openTaskChat, rotateSolo, taskJumpLeaf, useDmTaskJump } from '../sessionNav'
 import { TeamEditor } from '../components/TeamEditor'
 import { postMuseFeedback, saveAgentScheduleEntry } from '../services/backendService'
 import { runTaskCard } from './chat2/taskLanding'
@@ -1570,6 +1571,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
           onAddAgent={mvCfg.soloAgentSlug ? () => setRaiseTeam(true) : undefined}
           // 成员会话不给「任务」行(现状)。点「任务」只关计划和团队,不动审批档(B2,12-18)。
           onNormalWork={teamCfg ? undefined : () => {
+            if (activeId && isPluginModeId(modeRender.modeId)) return openTaskChat(activeId)
             const patch: Partial<AgentConfig> = { planMode: false, groupChat: false }
             if (mvCfg.teamSlug && !mvCfg.agentSlug) patch.agentSlug = mvCfg.groupAgents?.[0] || s.defaultAgentSlug
             if (activeId) s.setExecConfig(patch, activeId)

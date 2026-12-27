@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { duringUserPress } from '@lcl/components'
 import type { AmadeusApi } from '@amadeus-shared/ipc'
 import type { GrantOperations } from '../../../../shared/addonDataAccess'
 import { grantWrites, type DataBridge, type GrantWrite, type HostFactory, type HostUsageSummary, type IssuedBridge, type TakeHostFactory } from '../../../../shared/pluginHostChannels'
@@ -123,6 +124,23 @@ export function hostHandoff(): HandoffCall | null {
     if (op === 'start') moving.add(args[0])
     return shell ? shell.runLocal(() => send(op, ...args)) : send(op, ...args)
   }) as HandoffCall
+}
+
+/** 一次按下能签多久。比「拍剩下的」一批(videoBoard.ts 的 BATCH_MS)长一点。 */
+const PRESS_MS = 5 * 60_000
+let claimed = false
+/** 开拍凭证(tangu-agent/src/contracts/shootPermit.ts)的领取口。一页只给一次:装插件之前由 bootstrapEngine 领走、交给 Tangu 界面,
+ *  之后谁再来领都是 undefined。领到的函数在用户按着按钮的那一下调,换来的签名函数 PRESS_MS 后失效。
+ *  没有宿主钥匙(网页、手机、设备页)时换来 null。
+ *  本文件不进共享模块表(coreTangu/sharedModules.generated.ts):那张表插件也读得到。 */
+export function claimShootPress(): (() => HostFactory['signShoot'] | null) | undefined {
+  if (claimed) return undefined
+  claimed = true
+  return () => {
+    if (!duringUserPress()) throw new Error('only a real press on the button films a video')
+    const sign = factory?.signShoot, until = Date.now() + PRESS_MS
+    return sign ? async (...ticket) => (Date.now() < until ? sign(...ticket) : null) : null
+  }
 }
 
 export function dataFor(fallback: AmadeusApi, scope?: EffectScope): Partial<DataBridge> {

@@ -122,7 +122,7 @@ export function useShowableIds(ids: readonly string[]): string[] {
 }
 
 // ── 卡身 ──
-/** 经典主页这一轮不分档:插件自绘组件按位置给个具名档(栏 = md、下排 1 格 = sm、2 格 = md),和仪表盘同一套词。 */
+/** 插件画的主页不分档:插件自绘组件按位置给个具名档(栏 = md、下排 1 格 = sm、2 格 = md),和仪表盘同一套词。 */
 export function HomeWidgetBody({ id, wide, onRemove, faceSize }: { id: string; wide?: boolean; onRemove: () => void; faceSize?: 'sm' | 'md' | 'lg' }): React.JSX.Element {
   if (id === 'builtin:muse') return <MuseBody wide={!!wide} />
   if (id === 'builtin:inbox') return <InboxBody />

@@ -21,7 +21,7 @@ vi.mock('../services/backendService', () => ({
 }))
 vi.mock('./ModelSelect', () => ({ ModelSelect: () => React.createElement('div', { 'data-model-select': '' }) }))
 
-const MEMORY = { remember: true, pastSessions: true, dailyTidy: true, fillIn: true, everyRounds: 4, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true }
+const MEMORY = { remember: true, pastSessions: true, dailyTidy: true, fillIn: true, everyRounds: 4, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true, chatModelFallback: true }
 const LOCAL: SpecialAgentsConfig = {
   historian: { enabled: true, modelId: '', everyRounds: 4, firstRoundTrigger: true, mode: 'independent', prompt: '', harnessCandidates: true },
   muse: { enabled: false, modelId: '', restartWindowHours: 1, maxRestartsPerWindow: 3, maxIterationsPerCycle: 20, maxTodosPerWindow: 5, supervisorPollMinutes: 5, activeHours: null, allowedFolders: [], mode: 'ask', heartbeatMinutes: 120, notify: 'immediate', escalateTo: '' },
@@ -50,7 +50,7 @@ describe('MemorySettings', () => {
     expect(anchors()).toEqual([
       'memory-chat', 'memory-remember', 'memory-past-sessions',
       'memory-yours', 'memory-portrait', 'memory-agents', 'memory-projects',
-      'memory-fill', 'memory-fillin', 'memory-harness', 'memory-rounds', 'memory-tidy', 'memory-model',
+      'memory-fill', 'memory-fillin', 'memory-harness', 'memory-rounds', 'memory-tidy', 'memory-model', 'memory-fallback',
       'memory-titles', 'memory-title', 'memory-emoji', 'memory-summary', 'memory-title-follows',
     ])
     expect(host.querySelector('[data-setting-anchor="memory-fillin"]')!.textContent).toContain('memoryUi.museOff')
@@ -162,6 +162,33 @@ describe('MemorySettings', () => {
     const plus = [...host.querySelectorAll<HTMLButtonElement>('[data-setting-anchor="memory-rounds"] button')].at(-1)!
     await act(async () => plus.click())
     expect(vi.mocked(api.saveSpecialConfig).mock.calls.at(-1)?.[1]).toEqual({ memory: { everyRounds: 5 }, historian: { everyRounds: 5 } })
+  })
+
+  it('额度用完时改用对话的模型:只发这一个键;状态行跟着开关写,平时、补记和摘要都关着时不画', async () => {
+    const out = () => host.querySelector('[data-setting-anchor="memory-model"] [data-memory-model-out]')
+    const fill = () => host.querySelector('[data-setting-anchor="memory-fill"]')!.textContent
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: LOCAL })
+    await render()
+    expect(out()).toBeNull()
+    expect(fill()).toContain('memoryUi.fill.descFallback')
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: LOCAL, memoryModelOut: true })
+    vi.mocked(api.saveSpecialConfig).mockResolvedValue({ ...LOCAL, memory: { ...MEMORY, chatModelFallback: false } })
+    await render()
+    expect(out()!.textContent).toBe('memoryUi.modelOut.chat')
+    await act(async () => sw('memory-fallback').click())
+    expect(vi.mocked(api.saveSpecialConfig).mock.calls.at(-1)?.[1]).toEqual({ memory: { chatModelFallback: false } })
+    expect(out()!.textContent).toBe('memoryUi.modelOut.paused')
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: { ...LOCAL, memory: { ...MEMORY, fillIn: false, summary: false } }, memoryModelOut: true })
+    await render()
+    expect(out()).toBeNull()
+  })
+
+  it('旧引擎不认这个键:开关不画,说明还是原来那句', async () => {
+    const { chatModelFallback: _c, ...old } = MEMORY
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: { ...LOCAL, memory: old as any } })
+    await render()
+    expect(anchors()).not.toContain('memory-fallback')
+    expect(host.querySelector('[data-setting-anchor="memory-fill"]')!.textContent).toMatch(/memoryUi\.fill\.desc(?!Fallback)/)
   })
 
   it('本机老引擎(memory 段没有 remember / pastSessions / dailyTidy):这三项不画', async () => {

@@ -16,16 +16,18 @@ import { acknowledgeSessionRead } from '../services/sessionRead.js';
  *   POST   /agent/sessions/:id/suggest { run_id? }  输入建议(JSON { suggestion };空串 = 没有)
  */
 import { Router, type Response } from 'express';
+import { L } from '../tui/i18n.js';
 import { createHash } from 'node:crypto';
 import { usageSessionKeyOf } from '../core/usageSession.js';
 import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { getDbType, messageTimeOrder, query } from '../core/db.js';
-import { liveRunStatus } from '../services/runStatus.js';
+import { dbTimeMs, liveRunStatus } from '../services/runStatus.js';
 import { chatCardRows, chatHistoryPage } from '../services/chatHistoryPage.js';
 import { failedRunsFor } from '../services/failedRuns.js';
 import { uiStateSeenFor } from '../services/uiStateSeen.js';
+import { messageMakesFor } from '../services/messageMakes.js';
 import { normalizeSessionEmoji } from '../core/sessionEmoji.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import { compactSession, getLatestSummary, rowCoverage, type Checkpoint } from '../services/compaction.js';
@@ -37,7 +39,7 @@ import { activeSessionIds, sessionHasActiveRun } from '../services/agentLoop.js'
 import { queuedSessionIds } from '../llm/channelGate.js';
 import { CHILD_RETRY_MESSAGE, resolveChildModel, sendToChildSession, startChildSession } from '../services/childSessions.js';
 import { errorKindOfRun } from '../llm/runErrorKind.js';
-import { soloLastLines } from '../services/soloLastLine.js';
+import { lastQuestions, soloLastLines } from '../services/soloLastLine.js';
 import type { RunErrorKind } from '../contracts/runErrorKind.js';
 import { museDmSessionId } from '../services/museDm.js';
 import { DM_MOVE_MAX, cleanTopic, isAgentDmConfig, listDmTopics, moveDmMessages, renameDmTopic } from '../services/dmTopics.js';
@@ -177,25 +179,27 @@ async function getOwnSession(sessionId: string, userId: string): Promise<any | n
   return s;
 }
 
-/** 这些子会话里最近一轮是失败的那些:{ kind, error }(error 截一行)。读不到当没有,不挡列表。 */
-async function childFailures(ids: string[]): Promise<Map<string, { kind: RunErrorKind; error: string }>> {
-  const out = new Map<string, { kind: RunErrorKind; error: string }>();
+/** 先按会话挑最后一轮，只读失败轮的结果正文。 */
+async function latestFailures(ids: string[]) {
+  const out = new Map<string, { kind: RunErrorKind; error: string; at?: number; run_id: string }>();
   if (!ids.length) return out;
   try {
+    const tie = getDbType() === 'sqlite' ? 'rowid' : 'updated_at';
     const rows = await query<any[]>(
-      `SELECT session_id, status, error, result FROM agent_runs WHERE session_id IN (${ids.map(() => '?').join(', ')})
-       ORDER BY created_at DESC${getDbType() === 'sqlite' ? ', rowid DESC' : ', updated_at DESC'}`,
-      ids,
-    );
-    const seen = new Set<string>();
+      `SELECT id, session_id, error, result, updated_at FROM agent_runs WHERE id IN (
+         SELECT id FROM (
+           SELECT id, status, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY created_at DESC, ${tie} DESC) AS rn
+           FROM agent_runs WHERE session_id IN (${ids.map(() => '?').join(', ')})
+         ) ranked WHERE rn = 1 AND status = 'failed'
+       )`, ids);
     for (const r of rows) {
-      const id = String(r.session_id);
-      if (seen.has(id)) continue;
-      seen.add(id);
-      if (r.status === 'failed') out.set(id, { kind: errorKindOfRun(r), error: String(r.error || '').replace(/\s+/g, ' ').trim().slice(0, 300) });
+      out.set(String(r.session_id), {
+        kind: errorKindOfRun(r), error: String(r.error || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+        at: dbTimeMs(r.updated_at), run_id: String(r.id),
+      });
     }
   } catch (e: any) {
-    console.warn('[sessions] child failure lookup failed:', e?.message || e);
+    console.warn('[sessions] failure lookup failed:', e?.message || e);
   }
   return out;
 }
@@ -219,15 +223,17 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
     const busy = activeSessionIds();
     // queued = 这个会话的模型请求正在通道闸前排队(llm/channelGate.ts:同一通道撞了限流 / 到了并发上限),子会话那行写「排队中」。
     const queued = queuedSessionIds();
-    // last_failure = 子会话最近一轮失败了(没在跑):父会话里那一行画「失败」、写原因、给「重试」。只查子会话,一条 SQL。
-    const failures = await childFailures(rows.filter((r) => r.parent_session_id && !r.fork_message_id && !busy.has(r.id)).map((r) => String(r.id)));
-    // last_line = Agent 私聊的最后一句话(左栏私聊行名字下面那行,只读;私聊聊天化方案 A)。只给私聊算。
     const sessions = rows.map(rowToSession);
+    const failures = await latestFailures(sessions.filter((x) => !busy.has(x.id)
+      && (!archived || (x.parent_session_id && !x.fork_message_id))).map((x) => String(x.id)));
     const lastLines = archived ? new Map() : await soloLastLines(sessions.filter((x) => x.agent_config?.soloAgentSlug).map((x) => String(x.id)));
+    const questions = archived ? new Map() : await lastQuestions(sessions.filter((x) => x.awaiting_user
+      && !x.agent_config?.soloAgentSlug && !x.agent_config?.soloEngineId).map((x) => String(x.id)));
     res.json({ sessions: sessions.map((x, i) => ({
       ...x, busy: busy.has(rows[i].id),
       ...(queued.has(rows[i].id) ? { queued: true } : {}),
       ...(failures.has(rows[i].id) ? { last_failure: failures.get(rows[i].id) } : {}),
+      ...(questions.has(String(x.id)) ? { last_question: questions.get(String(x.id)) } : {}),
       ...(lastLines.has(String(x.id)) ? { last_line: lastLines.get(String(x.id)) } : {}),
     })) });
   } catch (e: any) {
@@ -514,7 +520,7 @@ router.post('/agent/sessions/:id/children/:childId/retry', authMiddleware, async
     if (rawConfigIsPluginMode(s.agent_config)) return res.status(409).json({ detail: 'Not available in this mode', code: 'mode_entry_denied' });
     // 只重试「最近一轮失败、眼下没在跑」的子会话:失败行是列表快照,重试成功后再点(或两台设备各点一次)不能再开一轮重复副作用。
     // 读不到最近一轮(查询失败)按不知道处理,同样拒绝。
-    if (activeSessionIds().has(req.params.childId) || !(await childFailures([req.params.childId])).has(req.params.childId)) {
+    if (activeSessionIds().has(req.params.childId) || !(await latestFailures([req.params.childId])).has(req.params.childId)) {
       return res.status(409).json({ detail: 'child session is not in a failed state' });
     }
     const remote = parseRemoteOrigin(req.headers);
@@ -676,6 +682,7 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
       failed_runs: window ? window.failed : await failedRunsFor(req.params.id, rows),
       // Card state each user message carried to the model (#1097): the receipt under the message, after a reopen.
       ui_state_seen: window ? window.uiStateSeen : await uiStateSeenFor(req.params.id, rows),
+      makes: window ? window.makes : await messageMakesFor(req.params.id, rows),
       messages: rows.map((r) => ({
         ...r,
         ...(deliveries?.has(r.id) && { delivery: deliveries.get(r.id) }),
@@ -1146,22 +1153,27 @@ router.delete('/agent/sessions/:id/asides/:asideId', authMiddleware, async (req:
 });
 
 // 输入建议(services/promptSuggestion.ts):客户端收到 done 后来拉「用户下一句最可能发什么」,显示成输入框里的灰字。
-// JSON { suggestion, usage? };suggestion 为空串 = 没有(没开过快照 / 过期 / 模型说猜不准 / 出错,一律这个形状,不报错)。
+// JSON { suggestion, usage? }。缺少有效快照、模型猜不准或服务已处理生成错误时，suggestion 为空串。
+// 会话查询失败或不属于当前用户时返回 404。建议服务意外抛错时返回 500。
 // 不落库、不进 run 队列。每个 run 的快照取走即删,所以一轮最多真调一次模型,不用另设并发闸。
 router.post('/agent/sessions/:id/suggest', authMiddleware, async (req: AuthRequest, res) => {
-  const userId = req.user!.userId;
-  const s = await getOwnSession(req.params.id, userId).catch(() => null);
-  if (!s) return res.status(404).json({ detail: 'Session not found' });
-  // 插件模式的会话不出建议:建议是另一次读历史 + 请求模型,不在模式的工具面和契约里
-  if (rawConfigIsPluginMode(s.agent_config)) return res.json({ suggestion: '' });
-  const ac = new AbortController();
-  res.on('close', () => { if (!res.writableEnded) ac.abort(); });
-  const out = await suggestNextPrompt({
-    sessionId: s.id, userId, appId: s.app_id,
-    runId: typeof req.body?.run_id === 'string' ? req.body.run_id : undefined,
-    client: normalizeClientTag(req.body?.client), signal: ac.signal,
-  });
-  if (!res.writableEnded) res.json(out);
+  try {
+    const userId = req.user!.userId;
+    const s = await getOwnSession(req.params.id, userId).catch(() => null);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    // 插件模式的会话不出建议:建议是另一次读历史 + 请求模型,不在模式的工具面和契约里
+    if (rawConfigIsPluginMode(s.agent_config)) return res.json({ suggestion: '' });
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+    const out = await suggestNextPrompt({
+      sessionId: s.id, userId, appId: s.app_id,
+      runId: typeof req.body?.run_id === 'string' ? req.body.run_id : undefined,
+      client: normalizeClientTag(req.body?.client), signal: ac.signal,
+    });
+    if (!res.writableEnded) res.json(out);
+  } catch (e) {
+    sendInternalError(res, e, L('无法生成输入建议', 'Prompt suggestion failed'));
+  }
 });
 
 /**

@@ -10,6 +10,7 @@ import { makeImageEditTool, imageQuality, imageOutputSchema, imageOutputOptions,
 import { deps } from '../../seams/runtime.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
+import { fillPictureArgs } from '../../contracts/composerMake.js';
 
 /** 生图模型缺省解析:admin 的 app 级生图默认槽 > 第一个可用云端生图模型 > 直连 provider 的 imageModelIds。
  *  ⚠️解不出来时必须区分两种成因:云端目录一条都没返回(未登录 / token 过期 / 断网,httpBrain 的 catch 把
@@ -93,6 +94,7 @@ export const imageGenProvider: ToolProvider = {
           return 'Error: 当前环境未接入生图后端(请在桌面端使用,或检查 Forsion 云端连接)。';
         }
 
+        args = fillPictureArgs(args, ctx.make, ctx.currentImageOutputs?.().length);
         let modelId = String(args.model ?? '').trim() || (ctx.imageModelId || '').trim();
         if (!modelId) {
           const pick = await firstImageModelId(ctx.appId);

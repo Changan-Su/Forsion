@@ -10,11 +10,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import * as storageScope from '@lcl/engine/contentStorageScope'
+import { createBrowserAccount } from '../../../../web/src/account'
 import { activeCloudViewPath, activeCloudWirePath, createCloudAmadeusBridge, setCloudNotify, type CloudBridgeCfg } from '../../../../web/src/amadeus/cloudBridge'
 import { buildAssetUrl } from '../../../../web/src/amadeus/cloudAssets'
 import { installCloudCollab } from '../../../../web/src/amadeus/cloudCollab'
 import { cloudLibraryState, onCloudLibraryState, readCloudLibrary, rememberCloudLibrary, setPendingOpenNote, type CloudLibraryState } from '../../../../web/src/amadeus/cloudScope'
 import { cloudLibraryRoot } from '../amadeus/lib/cloudLibraryRoot'
+import { watchCloudLibraryNotices } from '../amadeus/lib/cloudLibraryNotice'
+import { useUiStore } from '../amadeus/store/uiStore'
+import { useNotifications } from '../stores/notificationStore'
+import { setLocaleGlobal } from '../i18n'
 import { readDraft, stashDraft } from '../amadeus/unified/draftStorage'
 import { readNoteSurfaceMode, writeNoteSurfaceMode } from '../amadeus/unified/viewMemory'
 import { clearCloudAccountCache } from './cloudAccountCache'
@@ -51,6 +57,7 @@ function fakeServer() {
   const reqs: Req[] = []
   const state = {
     librariesStatus: 200,
+    splitName: 'Notes' as string | undefined,
     /** 写 X/ 回的 409 VAULT_MOVED 带不带 vaultId(false = 认不出新库,B 组)。 */
     movedBodyHasVault: true,
     /** 删进回收站的库。 */
@@ -93,7 +100,7 @@ function fakeServer() {
         if (!caps.split(',').includes('vaults')) return json(409, { code: 'CLIENT_UPGRADE_REQUIRED' })
         const libs: unknown[] = [{ id: V, kind: 'default', vaultId: V, prefix: 'Amadeus/', name: 'My Vault' }]
         if (!splits.some((s) => s.prefix === 'Notes/')) libs.push({ id: LEGACY, kind: 'legacy', vaultId: V, prefix: 'Amadeus/Notes/', name: 'Notes' })
-        else libs.push({ id: T, kind: 'own', vaultId: T, prefix: 'Amadeus/', name: 'Notes', splitFrom: { splitId: 's1', vaultId: V, prefix: 'Amadeus/Notes/', at: 'x' } })
+        else libs.push({ id: T, kind: 'own', vaultId: T, prefix: 'Amadeus/', name: state.splitName, splitFrom: { splitId: 's1', vaultId: V, prefix: 'Amadeus/Notes/', at: 'x' } })
         return json(200, { generatedAt: 'x', libraries: libs })
       }
       if (route === '/vaults') return json(200, { vaults: [{ id: V, name: 'My Vault' }, { id: T, name: 'Notes' }] })
@@ -239,6 +246,212 @@ const writesTo = (v: string) => srv.reqs.filter((r) => r.vault === v && r.method
 const putsTo = (v: string) => srv.reqs.filter((r) => r.vault === v && (r.route === '/file' && r.method === 'PUT' || r.route === '/binary'))
 const getsOf = (v: string, path: string) => srv.reqs.filter((r) => r.vault === v && r.method === 'GET' && r.route === '/file' && r.path === path)
 const flush = () => new Promise((r) => setTimeout(r, 0))
+
+function listenForNotices() {
+  const auth = new Set<() => void>()
+  Object.assign(window, { tangu: { cloudWeb: true, onAuthChanged: (fn: () => void) => {
+    auth.add(fn)
+    return () => { auth.delete(fn) }
+  } } })
+  const refresh = vi.fn()
+  const fallback = vi.fn()
+  const stop = watchCloudLibraryNotices(refresh, fallback)
+  return { stop, auth, refresh, fallback }
+}
+
+describe('cloud vault notices', () => {
+  afterEach(() => {
+    setLocaleGlobal('zh')
+    useNotifications.getState().dismissAll()
+    useNotifications.getState().setBanner(false)
+  })
+
+  it('shows a deletion that preceded mount, and leaves the unsaved warning and draft alone on cleanup', async () => {
+    const b = await boot()
+    stashDraft(b.info.root, 'a.md', 'pending', '# a')
+    b.es().emit('vault-deleted', {})
+    const unsaved = useNotifications.getState().notify({ text: 'Unsaved', level: 'error', inAppOnly: true })
+    const { stop } = listenForNotices()
+    expect(useNotifications.getState().items).toMatchObject([
+      { id: unsaved }, { level: 'error', title: '智库已删除', text: '之后的改动不会保存。请先复制未保存的内容。' },
+    ])
+    stop()
+    expect(useNotifications.getState().items).toMatchObject([{ id: unsaved }])
+    expect(readDraft(b.info.root, 'a.md')?.text).toBe('pending')
+  })
+
+  it('warns once in the phone banner on a write response, then retires the notice with the bridge', async () => {
+    const b = await boot()
+    useNotifications.getState().setBanner(true)
+    const { auth } = listenForNotices()
+    expect(useNotifications.getState().items).toHaveLength(0)
+    setLocaleGlobal('en')
+    srv.state.deleted.add(V)
+    await expect(b.bridge.writeTextFile('a.md', 'pending')).rejects.toMatchObject({ status: 410 })
+    await expect(b.bridge.writeTextFile('a.md', 'again')).rejects.toMatchObject({ status: 410 })
+    expect(useNotifications.getState().items).toMatchObject([{ level: 'error', title: 'Vault deleted', text: expect.stringMatching(/^Edits won’t be saved\./) }])
+    expect(useNotifications.getState().queue).toHaveLength(0)
+    b.stop()
+    expect(auth.size).toBe(0)
+    expect(useNotifications.getState().items).toHaveLength(0)
+  })
+
+  it('does not subscribe in the desktop host', async () => {
+    const b = await boot()
+    const stop = watchCloudLibraryNotices(vi.fn(), vi.fn())
+    b.es().emit('vault-deleted', {})
+    expect(useNotifications.getState().items).toHaveLength(0)
+    stop()
+  })
+
+  it('still warns on a 410 after a failed web sign-out keeps the session', async () => {
+    const b = await boot()
+    store.setItem('forsion_token', jwt)
+    const account = createBrowserAccount({
+      apiBase: 'https://cloud.test/api', storage: store, fetch: async () => Response.json({}, { status: 503 }),
+    })
+    Object.assign(window, { tangu: { cloudWeb: true, onAuthChanged: account.subscribe } })
+    const stop = watchCloudLibraryNotices(vi.fn(), vi.fn())
+    try {
+      await expect(account.logout()).rejects.toMatchObject({ status: 503 })
+      srv.state.deleted.add(V)
+      await expect(b.bridge.writeTextFile('a.md', 'pending')).rejects.toMatchObject({ status: 410 })
+      expect(cloudLibraryState()?.kind).toBe('deleted')
+      expect(useNotifications.getState().items).toMatchObject([{ level: 'error' }])
+    } finally { stop() }
+  })
+
+  it('withdraws the old account warning on a web storage event even when the page stays open', async () => {
+    store.setItem('forsion_token', jwt)
+    const fetcher = vi.fn(async (input: string, init?: RequestInit) => new URL(input).pathname.endsWith('/auth/me')
+      ? Response.json({ id: 'u', username: 'user', role: 'user' }) : srv.handle(input, init))
+    vi.stubGlobal('fetch', fetcher)
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { fetch: fetcher }))
+    const { installWebShim } = await import('../../../../web/src/webShim')
+    try {
+      expect(await installWebShim()).toBe(true)
+      const b = await boot()
+      const stop = watchCloudLibraryNotices(vi.fn(), vi.fn())
+      try {
+        b.es().emit('vault-deleted', {})
+        expect(useNotifications.getState().items).toHaveLength(1)
+        const key = 'forsion_token'
+        const next = `header.${btoa(JSON.stringify({ userId: 'other' }))}.signature`
+        store.setItem(key, next)
+        window.dispatchEvent(Object.assign(new Event('storage'), { key, oldValue: jwt, newValue: next }))
+        expect(location.reload).toHaveBeenCalledOnce()
+        expect(cloudLibraryState()).toBeNull()
+        expect(useNotifications.getState().items).toHaveLength(0)
+      } finally { stop() }
+    } finally { storageScope.setContentStorageScope('') }
+  })
+
+  it.each(['unmount', 'account'])('ignores late events after %s', async (reason) => {
+    const b = await boot()
+    const { auth, stop } = listenForNotices()
+    expect(auth.size).toBe(1)
+    if (reason === 'account') auth.forEach((fn) => fn())
+    else stop()
+    expect(auth.size).toBe(0)
+    b.es().emit('vault-deleted', {})
+    expect(useNotifications.getState().items).toHaveLength(0)
+  })
+
+  it.each(['before', 'after'])('ignores a deletion received %s the account changed while the old bridge is still active', async (when) => {
+    const b = await boot()
+    if (when === 'before') b.es().emit('vault-deleted', {})
+    const key = vi.spyOn(storageScope, 'contentStorageKey').mockImplementation((base) => 'other:' + base)
+    try {
+      listenForNotices()
+      if (when === 'after') b.es().emit('vault-deleted', {})
+      expect(useNotifications.getState().items).toHaveLength(0)
+    } finally {
+      key.mockRestore()
+    }
+  })
+
+  it('discards a previous bridge’s cached state before the replacement opens', async () => {
+    const b = await boot()
+    const { auth, refresh } = listenForNotices()
+    b.es().emit('vault-deleted', {})
+    expect(useNotifications.getState().items).toHaveLength(1)
+    const ctrl = new AbortController()
+    ac.add(ctrl)
+    const next = createCloudAmadeusBridge({ apiBase: 'https://cloud.test/api', getToken: () => jwt, onAuthError: vi.fn(), signal: ctrl.signal })
+    expect(auth.size).toBe(0)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(cloudLibraryState()).toBeNull()
+    listenForNotices()
+    expect(useNotifications.getState().items).toHaveLength(0)
+    await next.restoreVault()
+    await vi.waitFor(() => expect(cloudLibraryState()?.kind).toBe('open'))
+    FakeES.last().emit('vault-deleted', {})
+    expect(useNotifications.getState().items).toHaveLength(1)
+  })
+
+  it('uses the existing toast if notifications are off and leaves a later toast intact', async () => {
+    const b = await boot()
+    const { prefs } = useNotifications.getState()
+    useNotifications.setState({ prefs: { ...prefs, enabled: false } })
+    const { stop, fallback } = listenForNotices()
+    try {
+      b.es().emit('vault-deleted', {})
+      expect(fallback).toHaveBeenLastCalledWith(expect.stringContaining('之后的改动不会保存'))
+      useUiStore.getState().notify('Unsaved')
+      stop()
+      expect(fallback).toHaveBeenLastCalledWith(null)
+      expect(useUiStore.getState().toast).toBe('Unsaved')
+    } finally {
+      useNotifications.setState({ prefs })
+      useUiStore.setState({ toast: null })
+    }
+  })
+
+  it('does not announce a successful save when the new location rejects the redirected write', async () => {
+    const b = await openedThenSplit()
+    listenForNotices()
+    srv.state.intercept = (r) => r.vault === T && r.method === 'PUT' ? Response.json({}, { status: 503 }) : undefined
+    await expect(b.bridge.writeTextFile('a.md', 'pending')).rejects.toMatchObject({ status: 503 })
+    expect(putsTo(V)).toHaveLength(1)
+    expect(putsTo(T)).toHaveLength(1)
+    expect(useNotifications.getState().items).toMatchObject([{ level: 'info', text: expect.stringContaining('保存请求') }])
+  })
+
+  it('keeps the deletion warning if a pending asset grant returns 410 during snapshot recovery', async () => {
+    srv.put(V, 'Notes/a.md', 'legacy')
+    const first = await boot()
+    srv.split('Notes/', T)
+    first.es().emit('vault-moved', { prefix: 'Notes/', vaultId: T })
+    await first.bridge.listPages()
+    first.stop()
+
+    let finishGrant!: (response: Response) => void
+    let finishMigration!: () => void
+    const grant = new Promise<Response>((resolve) => { finishGrant = resolve })
+    const migrating = new Promise<void>((resolve) => { finishMigration = resolve })
+    const migratePluginStorage = vi.fn(() => migrating)
+    srv.state.intercept = (r) => r.route === '/asset-token' ? grant : undefined
+    vi.useFakeTimers()
+    try {
+      const booting = boot(null, { migratePluginStorage })
+      await vi.advanceTimersByTimeAsync(3_000)
+      const next = await booting
+      await vi.waitFor(() => expect(migratePluginStorage).toHaveBeenCalledOnce())
+      listenForNotices()
+      finishGrant(Response.json({ code: 'VAULT_DELETED' }, { status: 410 }))
+      await vi.waitFor(() => expect(cloudLibraryState()?.kind).toBe('deleted'))
+      finishMigration()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(cloudLibraryState()?.kind).toBe('deleted')
+      expect(useNotifications.getState().items).toMatchObject([{ level: 'error' }])
+      await expect(next.bridge.writeTextFile('a.md', 'pending')).rejects.toBeTruthy()
+      expect(putsTo(T)).toHaveLength(0)
+    } finally {
+      finishMigration()
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('B9 / E3: library views', () => {
   it('legacy library opens with Notes/ as its root; cloud notes hide the legacy prefix; root identity carries the library', async () => {
@@ -424,11 +637,15 @@ describe('E1 / E2: library list and choice', () => {
     expect(readDraft(next.info.root, 'a.md')?.text).toBe('on the old root')
   })
 
-  it('asks the host to reopen if the split is confirmed after the legacy snapshot was published', async () => {
+  it.each([
+    { locale: 'zh', name: 'Work', title: '智库已移至「Work」', text: /^之后的改动不会保存。.*复制.*智库列表/ },
+    { locale: 'en', name: undefined, title: 'Vault moved', text: /^Edits won’t be saved\. Copy .*vault list/ },
+  ] as const)('asks the host to reopen after a delayed split with display name $name', async ({ locale, name, title, text }) => {
     srv.put(V, 'Notes/a.md', '# a')
     const first = await boot()
     first.stop()
     srv.split('Notes/', T)
+    srv.state.splitName = name
     let release!: () => void
     const delayed = new Promise<void>((resolve) => { release = resolve })
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
@@ -441,8 +658,11 @@ describe('E1 / E2: library list and choice', () => {
       await vi.advanceTimersByTimeAsync(3_000)
       const stale = await booting
       expect(stale.info.root).toBe(first.info.root)
+      setLocaleGlobal(locale)
+      listenForNotices()
       release()
       await vi.waitFor(() => expect(cloudLibraryState()).toMatchObject({ kind: 'moved', reopen: true, prefix: 'Notes/' }))
+      expect(useNotifications.getState().items).toMatchObject([{ level: 'error', title, text: expect.stringMatching(text) }])
       expect(readCloudLibrary()).toBe(T)
       stashDraft(stale.info.root, 'a.md', 'typed before the delayed reopen', '# a')
       await vi.advanceTimersByTimeAsync(0)
@@ -457,6 +677,7 @@ describe('E1 / E2: library list and choice', () => {
       expect(readDraft(next.info.root, 'a.md')?.text).toBe('typed before the delayed reopen')
       await vi.waitFor(() => expect(cloudLibraryState()).toMatchObject({ kind: 'open', vaultId: T, libraryId: T }))
     } finally {
+      setLocaleGlobal('zh')
       vi.useRealTimers()
     }
   })
@@ -738,10 +959,12 @@ describe('B11: the first sign of a split can be a 404 (no shadow for vault-moves
   it('SSE vault-moved alone reopens on the new vault (state reopen:true), writes follow', async () => {
     srv.put(V, 'Notes/a.md', '# a\n')
     const b = await boot(LEGACY)
+    listenForNotices()
     await b.bridge.loadPage('a.md')
     srv.split('Notes/', T)
     b.es().emit('vault-moved', { prefix: 'Notes/', vaultId: T })
     expect(cloudLibraryState()).toEqual({ kind: 'moved', from: { vaultId: V, libraryId: LEGACY }, to: { vaultId: T, libraryId: T }, prefix: 'Notes/', reopen: true })
+    expect(useNotifications.getState().items).toMatchObject([{ level: 'info', title: '智库已移走', text: '后续保存请求将发往新位置。' }])
     await b.bridge.writeTextFile('a.md', 'x')
     expect(srv.files(T).get('a.md')!.content).toBe('x')
     expect(putsTo(V)).toHaveLength(0)
@@ -764,6 +987,7 @@ describe('B11: the first sign of a split can be a 404 (no shadow for vault-moves
     srv.put(V, 'Notes/a.md', '# a\n')
     srv.state.librariesStatus = 404 // 不知道原位置库:Notes/ 露在整库里(老服务端那种),然后分库
     const b = await boot(V)
+    listenForNotices()
     await b.bridge.loadPage('Notes/a.md')
     srv.state.librariesStatus = 200
     srv.split('Notes/', T)
@@ -771,6 +995,7 @@ describe('B11: the first sign of a split can be a 404 (no shadow for vault-moves
     expect(srv.files(T).get('a.md')!.content).toBe('stale editor')
     expect(await b.bridge.listPages()).toEqual(['top.md'])
     expect(cloudLibraryState()).toMatchObject({ kind: 'moved', prefix: 'Notes/', reopen: false })
+    expect(useNotifications.getState().items).toHaveLength(0)
   })
 })
 

@@ -326,10 +326,14 @@ export function reloadDesktopConfig(source: 'agent' | 'desktop' = 'agent'): void
   void window.tangu?.getConfig?.().then((c) => {
     if (generation !== authGeneration) return // 期间换了号:那份配置是上个账号的
     if (seq !== desktopConfigReloadSeq) return // 后面又发起了一次读取:以那次为准
+    const restoringModels = source === 'desktop' && window.tangu?.modelConfigOnly
+    if (restoringModels && c.token !== useApp.getState().cfg.token) return
     const syncImage = pendingImageReload === generation && typeof c.imageModelId === 'string'
     if (syncImage) pendingImageReload = undefined
     useApp.setState((s) => ({
-      desktopConfig: c, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '',
+      // 网页补读的配置没有本页记住的思考档等选项。
+      desktopConfig: restoringModels ? { ...s.desktopConfig, ...c } : c,
+      homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '',
       cfg: { ...s.cfg, modelId: c.modelId, ...(syncImage ? { imageModelId: c.imageModelId } : {}), visionModelId: c.visionModelId, visionMode: c.visionMode },
     }))
   }).catch(() => { /* 读不到就保留本地:关设置 / 下次启动都会再读 */ })
@@ -614,6 +618,7 @@ export const useApp = create<AppState>((set, get) => ({
       // 生图模型也得回灌:run 透传的是 cfg.imageModelId,不回灌就是「设置里选了、重启后设置页空着、
       // 发出去还是 ''」—— 设置页那一行看着存上了其实没有(移动端尤其:云端没有本机 config.json 兜底)。
       imageModelId: stored?.imageModelId ?? prev.imageModelId,
+      ...(window.tangu?.modelConfigOnly ? { visionModelId: stored?.visionModelId } : {}),
     }
     set({ cfg: merged, cfgLoaded: true })
     // P1-K6 S2:恢复上次的焦点(只有手机 / 网页版可能是「我的电脑」;桌面 / 设备页恒 home)。首次 connect 本来就按焦点连。
@@ -758,7 +763,10 @@ export const useApp = create<AppState>((set, get) => ({
         }).catch(() => {})
       } else void relay.then(() => window.tangu?.getConfig?.()).then((c) => {
         if (!c || generation !== authGeneration) return
-        const effective = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId, imageModelId: c.imageModelId }
+        const effective = {
+          backendUrl: c.backendUrl, token: c.token, modelId: c.modelId, imageModelId: c.imageModelId,
+          ...(window.tangu?.modelConfigOnly ? { visionModelId: c.visionModelId } : {}),
+        }
         set({ desktopConfig: c, cfg: effective })
         resetEngineScope()
         if (effective.token) void get().connect(effective)

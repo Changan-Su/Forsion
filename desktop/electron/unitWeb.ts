@@ -31,6 +31,7 @@ import { IPC } from '../shared/amadeus/ipc'
 import type { VaultFace } from './amadeus/ipc'
 import { PRODUCT, type ProductProfile } from './product'
 import { ENGINE_ROUTES } from './engineRoutes.generated'
+import { SHOOT_PERMIT_HEADER } from '../../tangu-agent/src/contracts/shootPermit'
 import { callerOf, encodeEngineCaller, ENGINE_CALLER_HEADER, gcSeenCallers, UNIT_CALLER_HEADER, verifyProxyCaller, type ProxyCaller, type ProxyOperator, type UnitCaller } from './unitCaller'
 import { baseTierOnly } from './remoteSessionGate' // P1-K4
 import { lockedEngineAllowed, lockedRequestAllowed, REMOTE_LOCKED_BODY, VAULT_RPC_READ } from './remoteLockGate' // P1-K2
@@ -227,8 +228,9 @@ export interface UnitWebDeps {
   routeRequest?: (req: http.IncomingMessage, res: http.ServerResponse) => boolean | Promise<boolean>
   routeUpgrade?: (req: http.IncomingMessage, socket: Duplex, head: Buffer) => boolean
   /** 本机 managed 引擎(未就绪 url=null → /engine 回 503)。token = 本机引擎令牌(TANGU_LOCAL_TOKEN,契约 C2);
-   *  remoteMark = 远端来源标记密钥(TANGU_REMOTE_MARK_SECRET,契约 C1),缺省则只盖来源不盖标记。 */
-  getEngine: () => { url: string | null; token: string; remoteMark?: string }
+   *  remoteMark = 远端来源标记密钥(TANGU_REMOTE_MARK_SECRET,契约 C1),缺省则只盖来源不盖标记。
+   *  signShoot = 给一张视频单子签开拍凭证(tangu-agent/src/contracts/shootPermit.ts);这台引擎不要凭证就不给。 */
+  getEngine: () => { url: string | null; token: string; remoteMark?: string; signShoot?: (ticketId: string) => string | null }
   /** A successful remote write changed the local workspace session list. */
   onSessionsChanged?: () => void
   /** B 侧原生确认框:展示设备名+6 位码,用户点允许=true。 */
@@ -578,6 +580,10 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     // 模型票同理:只有 visitorEngine.modelTicket 给的那一张;浏览器带来的同名头不在白名单里,带不过去。
     if (visitor !== undefined && modelTicket) headers['x-forsion-model-ticket'] = modelTicket
     const route = path.split('?', 1)[0]
+    // 开拍:登录同一账号的设备(隧道 / P2P)由这里签凭证。局域网配对的和委托管理员不能开拍,不签。
+    const shot = (via === 'tunnel' || via === 'p2p') && !delegated && req.method === 'POST' ? /^\/agent\/video-tickets\/(\w+)\/shoot\/?$/i.exec(route) : null
+    const permit = shot && engine.signShoot?.(shot[1])
+    if (permit) headers[SHOOT_PERMIT_HEADER] = permit
     const changesSessions = via && !delegated && deps.onSessionsChanged && (
       (req.method === 'POST' && startsWorkspaceSession(route)) ||
       (req.method === 'PATCH' && /^\/agent\/sessions\/[^/]+$/i.test(route))

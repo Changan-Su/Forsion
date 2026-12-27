@@ -1,5 +1,6 @@
 import { memberCore } from '../desktop/shared/memberCores'
 import { memberCalendar } from './memberCalendar'
+import { syncMemberEntry } from './memberDurability'
 import { recoverableMemberFile } from './memberRecovery'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -111,6 +112,8 @@ export function memberData(dataDir: string, unit: string, check: Check, notes: (
         if (!await allowed(commit!)) return error(403)
         signal.throwIfAborted()
         await rename(temp, file)
+        // The new revision is already authoritative, including for the next queued write.
+        await syncMemberEntry(file, dataDir).catch(() => console.warn('[unit] Member data replaced but directory sync failed'))
       } finally { await rm(temp, { force: true }) }
       return { status: 200, body: { result, revision: digest([true, result]) } }
     })

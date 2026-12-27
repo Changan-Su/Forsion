@@ -69,6 +69,24 @@ export function byRunOrder(a: any, b: any): number {
   return timeMs(a.created_at) - timeMs(b.created_at) || ev(a) - ev(b) || String(a.id).localeCompare(String(b.id));
 }
 
+/** 触发维护的那一轮用的模型和标签(后台模型的额度用完时改用它,memoryQuotaFallback.ts);runId 不给 = 最近的一轮。
+ *  那一轮自己换过后备模型(额度接力)的,以换过去的为准:原来那个已经用完了。
+ *  它之后又来了一轮、选的是别的模型 → null:手上的内容可能已经带着新一轮的话,不发给用户刚换掉的模型;反过来也不抢用新选的。 */
+export async function conversationRoute(sessionId: string, runId?: string): Promise<{ modelId: string; client?: string } | null> {
+  const rows = await query<any[]>(
+    `SELECT r.id, r.model_id, r.input, r.created_at, ${RUN_FIRST_EVENT_SQL} FROM agent_runs r WHERE r.session_id = ?`,
+    [sessionId],
+  );
+  rows.sort(byRunOrder);
+  const at = runId ? rows.findIndex((r) => String(r.id) === runId) : rows.length - 1;
+  const run = rows[at];
+  if (!run || rows.slice(at + 1).some((r) => String(r.model_id) !== String(run.model_id))) return null;
+  const { relayedTo } = await import('./museQuota.js');
+  const modelId = (await relayedTo(String(run.id))) || String(run.model_id || '');
+  const client = parse(run.input)?.client;
+  return modelId ? { modelId, ...(typeof client === 'string' && client && { client }) } : null;
+}
+
 export async function fillInCursor(sessionId: string): Promise<FillInCursor> {
   const runs = await query<any[]>(
     `SELECT r.id, r.status, r.created_at, ${RUN_FIRST_EVENT_SQL} FROM agent_runs r WHERE r.session_id = ?`,

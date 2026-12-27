@@ -29,6 +29,7 @@ import { applyUiFonts, readFont, subscribeAppliedFonts, writeFont, type FontSlot
 import { listFonts, getFont } from '../fontPresets'
 import { canAdjustFont, getStrength, setStrength, subscribeStrength, supportsWindowsType } from '../windowsType'
 import { isSmoothCaretOn, setSmoothCaret as persistSmoothCaret } from '../smoothCaret'
+import { useHomepageClaimed } from '../builtins/homepage'
 import { loadHomepageWallpaperPrefs, onHomepageWallpaperPrefsChange, setHomepageWallpaperMotion } from '../views/homepageWallpaper'
 import { selectionBarOrder, setSelectionBarOrder } from '../selectionActions'
 import { SelectionActionsTable } from './SelectionActionsTable'
@@ -91,6 +92,7 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
   // 丝滑光标(默认关;localStorage,smoothCaret.ts 全局模块即时生效)
   const [smoothCaret, setSmoothCaret] = useState<boolean>(isSmoothCaretOn)
   // 主页壁纸动效:和主页壁纸面板里的开关是同一个值(主页那边听同一份偏好)
+  const homeClaimed = useHomepageClaimed()
   const [homeMotion, setHomeMotion] = useState(() => loadHomepageWallpaperPrefs().motion)
   useEffect(() => onHomepageWallpaperPrefsChange(() => setHomeMotion(loadHomepageWallpaperPrefs().motion)), [])
   // 划线菜单的排法(缺省视图工具在前;localStorage,条每次出现时现读)
@@ -290,8 +292,9 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
         value: fadeChosen || systemReduce, disabled: systemReduce, onChange: (on) => setFadeOnly(on) },
       { type: 'switch', id: 'calm-motion', anchor: 'calm-motion', title: t('settings.theme.calmMotion'), desc: t('settings.theme.calmMotionHint'),
         value: calm.motion, onChange: (on) => toggleCalm('motion', on) },
-      { type: 'switch', id: 'home-motion', anchor: 'home-motion', title: t('settings.theme.homeMotion'), desc: t('settings.theme.homeMotionHint'),
-        value: homeMotion, onChange: (on) => { setHomeMotion(on); setHomepageWallpaperMotion(on) } },
+      // 壁纸只有主页插件接管主页时才画
+      ...(homeClaimed ? [{ type: 'switch', id: 'home-motion', anchor: 'home-motion', title: t('settings.theme.homeMotion'), desc: t('settings.theme.homeMotionHint'),
+        value: homeMotion, onChange: (on) => { setHomeMotion(on); setHomepageWallpaperMotion(on) } }] satisfies HostSettingsItem[] : []),
     ],
   }
 

@@ -2,6 +2,8 @@
  * 后台模型的额度用完了:停住、说一声、到点补上。
  *
  * 一次停摆 = 第一次因额度失败的那一轮,到下一轮跑成为止;一行 muse_quota_pauses,一封信。
+ * 自动化自己撞上额度的停摆(卜算子关着,或者它还没醒)在 automationQuota.ts:同一张表,state.kind = 'automation',不进这里的状态机;
+ * 同一份额度两边都撞上时合成一封信(卜算子接手原来那封)。
  * 巡检(muse.ts tick)是唯一的写者:settleQuota 按 agent_runs 里收尾了的轮次推进状态,noteOwed 记下被挡住的事。
  * 界面(状态、信里的卡、最近几轮)只经 currentPause / readPause / roundQuotas 读这一行,不各算各的。
  *
@@ -29,13 +31,17 @@ import { executionRevision, scheduleInput, type MuseReceipt } from './agentSched
 import { parseRepeat, restoreEntryRun, type ScheduleEntry } from './agentSchedule.js';
 import { museSlot } from './museSchedule.js';
 import { getTriggerSource } from './triggerRegistry.js';
+import { forgetQuotaOut, isDirectModel } from './memoryQuotaFallback.js';
+import { hostedQuota, readBalance, type HostedQuota } from './superQuota.js';
 import { parseEveryInterval, parseLocalMinute, restoreTriggers, triggerEpoch, type EventCursor, type MuseTrigger, type TriggerMark } from './museTriggers.js';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+/** 停着时隔这么久再看一次云端余额。 */
+const BALANCE_EVERY_MS = 60_000;
 /** 看时候的事,晚过这么久就不补。 */
 export const STALE_AFTER_MS = 12 * HOUR;
-/** 停这么久以内的不发信;没说几点恢复的,停满这么久才发。 */
+/** 说了几点恢复、停不到这么久的不发信;没说几点恢复的,用完就发。 */
 export const LETTER_AFTER_MS = 6 * HOUR;
 /** 没说几点恢复:隔这么久试一次。 */
 export const RETRY_EVERY_MS = HOUR;
@@ -56,7 +62,15 @@ export interface MuseCarry {
 }
 
 interface PauseResult { runId: string; sessionId: string; at: number; via: 'quota' | 'model' | 'fallback' }
-interface PauseState {
+export interface PauseState {
+  /** 自动化自己的停摆(automationQuota.ts);不写 = 卜算子的。 */
+  kind?: 'automation';
+  /** 托管模型用完的是哪一桶哪一档(从云端余额推;读不到就没有)。有它时 resetAt 也来自余额。 */
+  hosted?: Pick<HostedQuota, 'background' | 'period'> | null;
+  /** 接手的那封信属于哪次停摆;不写 = 自己的。 */
+  letterOf?: string;
+  /** 自动化的停摆:因额度没跑成的次数。 */
+  failed?: number;
   /** 最近一次因额度失败的模型。 */
   modelId: string;
   startedAt: number;
@@ -89,6 +103,7 @@ export interface Pause { id: string; userId: string; endedAt: number | null; sta
 export interface QuotaRun { r: { id: string; session_id: unknown; status: string; error: unknown; model_id: unknown; created_at: unknown; updated_at: unknown }; input: Record<string, any> }
 
 const PAUSE_NS = uuidv5('tangu:muse-quota-pause', uuidv5.URL);
+export const pauseIdOf = (userId: string, runId: string): string => uuidv5(`${userId}:${runId}`, PAUSE_NS);
 const letterIdOf = (pauseId: string): string => uuidv5(`letter:${pauseId}`, PAUSE_NS);
 const itemKey = (i: QuotaItem): string => `${i.kind}:${i.id}`;
 const log = (m: string): void => { try { deps().host.log?.(`[muse] ${m}`); } catch { /* 宿主还没接上 */ } };
@@ -105,7 +120,7 @@ export function quotaResetFrom(error: unknown): number | null {
   const at = Date.parse(/\bat (\d{4}-\d\d-\d\dT[\d:.]+Z)\)/.exec(String(error || ''))?.[1] || '');
   return Number.isFinite(at) ? at : null;
 }
-const isQuotaFailure = (run: QuotaRun): boolean => run.r.status === 'failed' && classifyRunErrorText(String(run.r.error || '')) === 'quota';
+export const isQuotaFailure = (run: Pick<QuotaRun, 'r'>): boolean => run.r.status === 'failed' && classifyRunErrorText(String(run.r.error || '')) === 'quota';
 
 // ── 存取 ────────────────────────────────────────────────────────────────────
 
@@ -114,16 +129,20 @@ function parsePause(row: any): Pause {
   if (!state || typeof state.modelId !== 'string' || !Array.isArray(state.owed) || !Number.isFinite(state.startedAt)) throw new Error('Invalid quota pause');
   return { id: String(row.id), userId: String(row.user_id), endedAt: row.ended_at == null ? null : Number(row.ended_at), state };
 }
-/** 开着的那次停摆;没有 → null。读不出、解析不了 → 抛(不知道),调用方照常起跑、不写回。 */
-export async function openPause(userId: string): Promise<Pause | null> {
-  const [row] = await query<any[]>('SELECT * FROM muse_quota_pauses WHERE user_id = ? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', [userId]);
-  return row ? parsePause(row) : null;
-}
+/** 还没结束的停摆,新 → 旧,两种都在。 */
+export const openPauses = async (userId: string): Promise<Pause[]> =>
+  (await query<any[]>('SELECT * FROM muse_quota_pauses WHERE user_id = ? AND ended_at IS NULL ORDER BY started_at DESC', [userId])).map(parsePause);
+/** 卜算子开着的那次停摆;没有 → null。读不出、解析不了 → 抛(不知道),调用方照常起跑、不写回。 */
+export const openPause = async (userId: string): Promise<Pause | null> => (await openPauses(userId)).find((p) => p.state.kind !== 'automation') ?? null;
+/** 记忆用:这个模型是不是已经知道停着(卜算子或自动化撞上的)。 */
+export const pausedOn = async (userId: string, modelId: string): Promise<boolean> =>
+  (await openPauses(userId)).some(({ state: s }) => s.modelId === modelId && s.nextTryAt !== null && Date.now() < s.nextTryAt);
+export const anyPaused = async (userId: string): Promise<boolean> => (await openPauses(userId)).length > 0;
 export async function readPause(userId: string, id: string): Promise<Pause | null> {
   const [row] = await query<any[]>('SELECT * FROM muse_quota_pauses WHERE id = ? AND user_id = ?', [id, userId]);
   return row ? parsePause(row) : null;
 }
-async function savePause(p: Pause): Promise<void> {
+export async function savePause(p: Pause): Promise<void> {
   await query(
     `INSERT INTO muse_quota_pauses (id, user_id, started_at, ended_at, state) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET ended_at = excluded.ended_at, state = excluded.state`,
@@ -252,7 +271,7 @@ async function usedTools(runId: string): Promise<boolean> {
   return steps.some((s) => !['', '[]', 'null'].includes(typeof s.tool_calls === 'string' ? s.tool_calls : JSON.stringify(s.tool_calls)));
 }
 /** 这一轮因为额度用完换过的后备模型(agentLoop 的 model_fallback 状态行)。 */
-async function relayedTo(runId: string): Promise<string | null> {
+export async function relayedTo(runId: string): Promise<string | null> {
   const rows = await query<any[]>("SELECT payload FROM agent_run_events WHERE run_id = ? AND type = 'status'", [runId]);
   for (const { payload } of rows) {
     const p = typeof payload === 'string' ? JSON.parse(payload) : payload;
@@ -260,8 +279,36 @@ async function relayedTo(runId: string): Promise<string | null> {
   }
   return null;
 }
+/** 402 不带恢复时刻:托管模型从云端余额推。自己接的来源、读不到余额 → undefined。 */
+export const hostedState = async (modelId: string): Promise<HostedQuota | undefined> => (isDirectModel(modelId) ? undefined : hostedQuota(await readBalance().catch(() => undefined), modelId, true));
 const merge = (into: QuotaItem[], add: QuotaItem[]): QuotaItem[] => [...new Map([...into, ...add].map((i) => [`${itemKey(i)}:${i.dueAt}`, i])).values()];
 const without = (from: QuotaItem[], drop: QuotaItem[]): QuotaItem[] => { const keys = new Set(drop.map(itemKey)); return from.filter((i) => !keys.has(itemKey(i))); };
+
+/** 几点恢复:报错里写了就用它,没写又是托管模型就看余额。 */
+export async function noteReset(s: PauseState, error: unknown, at: number): Promise<void> {
+  const told = quotaResetFrom(error);
+  const hosted = told === null ? await hostedState(s.modelId) : undefined;
+  if (hosted) balanceSeenAt.set(s.modelId, Date.now());
+  s.hosted = hosted?.out ? { background: hosted.background, period: hosted.period } : null;
+  s.resetAt = told !== null ? (told > at ? told : null) : hosted?.out ? hosted.resetAt : null;
+}
+const balanceSeenAt = new Map<string, number>();
+/**
+ * 停着的时候再看一眼余额:额度提前回来了(转入、重置卡、打开「用完后改用 AI 额度继续」)就不用等到重置日。
+ * 只认之前余额确实说过「用完了」的那种:余额一直说还有、调用却被拒,是别的原因,照每小时一次试。
+ * 返回 true = 回来了。
+ */
+export async function hostedBack(s: PauseState, now: number): Promise<boolean> {
+  const due = s.resetAt !== null && s.resetAt <= now; // 说好的时刻到了:一定看一眼,可能还欠着上一期的
+  if (!s.hosted || (!due && now - (balanceSeenAt.get(s.modelId) ?? 0) < BALANCE_EVERY_MS)) return false;
+  balanceSeenAt.set(s.modelId, now);
+  const q = await hostedState(s.modelId);
+  if (!q) return false;
+  if (!q.out) return true;
+  s.hosted = { background: q.background, period: q.period };
+  if (q.resetAt !== null && q.resetAt !== s.resetAt) s.nextTryAt = s.resetAt = q.resetAt;
+  return false;
+}
 
 async function absorb(p: Pause, run: QuotaRun): Promise<void> {
   const s = p.state;
@@ -276,10 +323,9 @@ async function absorb(p: Pause, run: QuotaRun): Promise<void> {
     if (touched) s.half = merge(s.half, items);
     else if (items.length) s.releaseRunId = run.r.id;
     s.owed = touched ? without(s.owed, items) : [...new Map([...s.owed, ...items].map((i) => [itemKey(i), i])).values()];
-    const reset = quotaResetFrom(run.r.error);
     s.modelId = model;
     s.fallback = relayed ?? usableFallback();
-    s.resetAt = reset !== null && reset > at ? reset : null;
+    await noteReset(s, run.r.error, at);
     s.nextTryAt = s.resetAt ?? at + RETRY_EVERY_MS;
     s.clearedAt = null;
     s.triedAt = manual ? at : null;
@@ -328,7 +374,7 @@ function detect(userId: string, runs: readonly QuotaRun[]): { pause: Pause; runs
   if (!first) return null;
   const startedAt = dbTimeMs(first.r.created_at) || Date.now();
   return { runs: since.slice(0, since.indexOf(first) + 1), pause: {
-    id: uuidv5(`${userId}:${first.r.id}`, PAUSE_NS), userId, endedAt: null,
+    id: pauseIdOf(userId, first.r.id), userId, endedAt: null,
     state: { modelId: String(ended[0].r.model_id || ''), startedAt, firstRunId: first.r.id, resetAt: null, nextTryAt: null, resumeAt: null, triedAt: null, fallback: null, clearedAt: null,
       owed: [], done: [], skipped: [], half: [], lastRunId: '', releaseRunId: null, letter: null, result: null },
   } };
@@ -339,7 +385,8 @@ function detect(userId: string, runs: readonly QuotaRun[]): { pause: Pause; runs
  * 抛错 = 不知道(见头注第 3 条)。runs(n) 给最近 n 轮后台周期,新 → 旧。
  */
 export async function settleQuota(userId: string, modelId: string, runs: (n: number) => Promise<QuotaRun[]>,
-  rules: { load: () => Promise<MuseTrigger[] | undefined>; isMuse: (t: MuseTrigger) => boolean }): Promise<Pause | null> {
+  rules: { load: () => Promise<MuseTrigger[] | undefined>; isMuse: (t: MuseTrigger) => boolean },
+  facts: (modelId: string) => Promise<LetterFacts>): Promise<Pause | null> {
   let p = await openPause(userId);
   const recent = await runs(20);
   let fresh: QuotaRun[];
@@ -357,6 +404,9 @@ export async function settleQuota(userId: string, modelId: string, runs: (n: num
     // 早就过去的失败(升级前的、关机期间恢复了的),又没有要退回的事:没什么可停的。
     if (!fresh.some((x) => isQuotaFailure(x) && (x.input.museCarry as MuseCarry | undefined)?.items.length) &&
       (quotaResetFrom(r.error) ?? (dbTimeMs(r.updated_at) || 0) + RETRY_EVERY_MS) <= Date.now()) return null;
+    // 自动化先撞上了同一份额度、信也发过:接手那封信,不发第二封
+    const twin = (await openPauses(userId)).find((x) => x.state.kind === 'automation' && quotaSource(x.state.modelId) === quotaSource(p!.state.modelId));
+    if (twin) { p.state.letter = twin.state.letter; p.state.letterOf = twin.id; }
   }
   const pause = p;
   // releaseRunId 先落库再退:退到一半断电,下次巡检接着退完,才往下算
@@ -382,7 +432,14 @@ export async function settleQuota(userId: string, modelId: string, runs: (n: num
     if (owed.length !== p.state.owed.length) { p.state.owed = owed; await savePause(p); }
   }
   if (p.state.result && !stillOwed(p.state)) { await closePause(p); return null; }
-  await writeLetter(p, modelId);
+  const now = Date.now();
+  if (p.state.nextTryAt !== null && now < p.state.nextTryAt) {
+    const before = JSON.stringify([p.state.resetAt, p.state.hosted]);
+    const back = await hostedBack(p.state, now);
+    if (back) { p.state.nextTryAt = now; p.state.clearedAt = now; }
+    if (back || JSON.stringify([p.state.resetAt, p.state.hosted]) !== before) await savePause(p);
+  }
+  await writeLetter(p, modelId, facts);
   return p;
 }
 
@@ -390,28 +447,54 @@ export async function settleQuota(userId: string, modelId: string, runs: (n: num
 
 const two = (n: number): string => String(n).padStart(2, '0');
 const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const when = { zh: (ms: number): string => { const d = new Date(ms); return `${d.getMonth() + 1}月${d.getDate()}日 ${two(d.getHours())}:${two(d.getMinutes())}`; },
+export const when = { zh: (ms: number): string => { const d = new Date(ms); return `${d.getMonth() + 1}月${d.getDate()}日 ${two(d.getHours())}:${two(d.getMinutes())}`; },
   en: (ms: number): string => { const d = new Date(ms); return `${EN_MONTHS[d.getMonth()]} ${d.getDate()} at ${two(d.getHours())}:${two(d.getMinutes())}`; } };
-interface Copy { title: string; body: string; en: { title: string; body: string } }
+export interface Copy { title: string; body: string; en: { title: string; body: string } }
 
-function stoppedCopy(s: PauseState): Copy {
-  const gpt = isChatgptPlan(s.modelId);
-  const zhBack = s.resetAt ? `预计 ${when.zh(s.resetAt)} 恢复。` : '没说几点恢复，每小时看一次。';
-  const enBack = s.resetAt ? `and resets on ${when.en(s.resetAt)}.` : 'with no reset time given, so Muse checks once an hour.';
+/** 信里「哪些停了、记忆怎么样」。memory:chat = 改用对话的模型;paused = 开关关着,停着;null = 记忆不用这份额度,或补记和摘要都关着,不提。 */
+export interface LetterFacts { muse: boolean; automations: number; memory: 'chat' | 'paused' | null }
+
+/** 用完的是哪份额度,写进标题和正文。 */
+export function quotaName(s: PauseState): { zh: string; en: string; title: { zh: string; en: string } } {
+  if (isChatgptPlan(s.modelId)) return { zh: 'ChatGPT 额度', en: 'Your ChatGPT quota', title: { zh: 'ChatGPT 额度用完', en: 'ChatGPT quota used up' } };
+  if (!s.hosted) return { zh: '后台模型的额度', en: 'The background model’s quota', title: { zh: '后台模型的额度用完', en: 'model quota used up' } };
+  const period = s.hosted.period === 'daily' ? { zh: '今日', en: 'Today’s' } : { zh: '本周', en: 'This week’s' };
+  return s.hosted.background
+    ? { zh: `${period.zh}后台额度`, en: `${period.en} background quota`, title: { zh: '后台额度用完', en: 'background quota used up' } }
+    : { zh: `${period.zh} AI 额度`, en: `${period.en} AI quota`, title: { zh: 'AI 额度用完', en: 'AI quota used up' } };
+}
+
+export function stoppedCopy(s: PauseState, f: LetterFacts): Copy {
+  const name = quotaName(s);
+  const many = f.automations > 0;
+  const who = {
+    zh: [f.muse && '卜算子', many && `${f.automations} 个自动化`].filter(Boolean).join('、'),
+    en: [f.muse && 'Muse', many && `${f.automations} automation${f.automations === 1 ? '' : 's'}`].filter(Boolean).join(' and '),
+  };
+  const self = many ? 'They pick up by themselves' : 'It picks up by itself';
+  // 卜算子会补上欠下的;自动化没跑成的那几次不补,下一次触发时接着跑
+  const next = f.muse
+    ? s.resetAt ? { zh: '到点会自己接着跑。', en: `${self} then.` } : { zh: '额度回来后会自己接着跑。', en: `${self} once the quota is back.` }
+    : { zh: '额度恢复后，下一次触发时照常跑。', en: `${f.automations === 1 ? 'It runs again the next time it is triggered' : 'They run again the next time they are triggered'}, once the quota is back.` };
+  // 一次性的自动化没跑成之后就不在「开着的」里了
+  const missed = !who.zh && s.failed ? { zh: `有 ${s.failed} 次自动化没跑成，不会补跑。`, en: `${s.failed} automation run${s.failed === 1 ? '' : 's'} did not finish and will not be repeated.` } : null;
+  const memory = f.memory === 'chat'
+    ? { zh: '记忆照常：补记和摘要先用你正在聊的模型，计入它的额度。', en: 'Memory keeps working: fill-in and summaries use the model you are chatting with for now and count against its quota.' }
+    : f.memory === 'paused' ? { zh: '记忆停着：补记和摘要等额度恢复后继续。', en: 'Memory is paused: fill-in and summaries continue once the quota is back.' } : null;
   return {
-    title: gpt ? '后台停下了：ChatGPT 额度用完' : '后台停下了：后台模型的额度用完',
+    title: `后台停下了：${name.title.zh}`,
     body: [
-      gpt ? `卜算子在后台走的是你的 ChatGPT 订阅。额度在 ${when.zh(s.startedAt)} 用完，${zhBack}` : `卜算子的后台模型在 ${when.zh(s.startedAt)} 用完了额度，${zhBack}`,
-      s.resetAt ? '在那之前它不再自己醒来。到点后它会接着跑，并补上这段时间欠下的事。' : '额度回来之后它会接着跑，并补上这段时间欠下的事。',
-      gpt ? '想现在就继续，给它换一个不走 ChatGPT 订阅的后台模型。' : '想现在就继续，给它换一个后台模型。',
-    ].join('\n\n'),
+      `${name.zh}在 ${when.zh(s.startedAt)} 用完，${s.resetAt ? `${when.zh(s.resetAt)} 恢复。` : `没说几点恢复${f.muse ? '，每小时试一次' : ''}。`}`,
+      who.zh ? `停着的：${who.zh}。${next.zh}` : missed?.zh,
+      memory?.zh,
+    ].filter(Boolean).join('\n\n'),
     en: {
-      title: gpt ? 'Background runs paused: ChatGPT quota used up' : 'Background runs paused: model quota used up',
+      title: `Background runs paused: ${name.title.en}`,
       body: [
-        gpt ? `Muse runs in the background on your ChatGPT plan. The quota ran out on ${when.en(s.startedAt)} ${enBack}` : `The quota for Muse’s background model ran out on ${when.en(s.startedAt)} ${enBack}`,
-        s.resetAt ? 'Until then Muse won’t wake on its own. After that it picks up again and catches up on what it missed.' : 'Once the quota is back it picks up again and catches up on what it missed.',
-        gpt ? 'To continue now, give it a background model that doesn’t use your ChatGPT plan.' : 'To continue now, give it another background model.',
-      ].join('\n\n'),
+        `${name.en} ran out on ${when.en(s.startedAt)} ${s.resetAt ? `and resets on ${when.en(s.resetAt)}.` : `with no reset time given${f.muse ? ', so Muse checks once an hour' : ''}.`}`,
+        who.en ? `Paused: ${who.en}. ${next.en}` : missed?.en,
+        memory?.en,
+      ].filter(Boolean).join('\n\n'),
     },
   };
 }
@@ -443,32 +526,39 @@ function resultCopy(s: PauseState): Copy {
   };
 }
 
-async function sendLetter(p: Pause, copy: Copy): Promise<void> {
-  const r = await sendInboxMessage(p.userId, { ...copy, senderId: MUSE_SENDER_ID, forward: false, thread: { kind: 'quota-pause', pauseId: p.id } }, letterIdOf(p.id));
+const letterKey = (p: Pause): string => letterIdOf(p.state.letterOf ?? p.id);
+const threadOf = (p: Pause): { kind: 'quota-pause'; pauseId: string } => ({ kind: 'quota-pause', pauseId: p.id });
+export async function sendLetter(p: Pause, copy: Copy): Promise<void> {
+  const r = await sendInboxMessage(p.userId, { ...copy, senderId: MUSE_SENDER_ID, forward: false, thread: threadOf(p) }, letterKey(p));
   if (!r.ok) throw new Error(r.error);
 }
 const sqlUtc = (ms: number): string => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 /** 改写原信;用户删掉或归档了的不碰。again = 重新变成未读、排回最前(桌面据此再弹一次)。 */
-async function rewriteLetter(p: Pause, copy: Copy, again: boolean): Promise<void> {
+export async function rewriteLetter(p: Pause, copy: Copy, again: boolean): Promise<void> {
   const now = sqlUtc(Date.now());
-  await query(`UPDATE inbox_messages SET title = ?, body = ?, title_en = ?, body_en = ?, revised_at = ?${again ? ', read_at = NULL, read_by = NULL, created_at = ?' : ''}
+  await query(`UPDATE inbox_messages SET title = ?, body = ?, title_en = ?, body_en = ?, thread = ?, revised_at = ?${again ? ', read_at = NULL, read_by = NULL, created_at = ?' : ''}
     WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND archived_at IS NULL`,
-  [copy.title, copy.body, copy.en.title, copy.en.body, now, ...(again ? [now] : []), letterIdOf(p.id), p.userId]);
+  [copy.title, copy.body, copy.en.title, copy.en.body, JSON.stringify(threadOf(p)), now, ...(again ? [now] : []), letterKey(p), p.userId]);
 }
 
 /** 停着的那封信:第一次够条件时发,之后内容变了就改原信。发不出去(频次上限、库忙)下次巡检再来,不影响停。 */
-async function writeLetter(p: Pause, modelId: string): Promise<void> {
+async function writeLetter(p: Pause, modelId: string, facts: (modelId: string) => Promise<LetterFacts>): Promise<void> {
+  if (!isPaused(p, modelId)) return;
+  const f = await facts(p.state.modelId).catch((e: any) => { log(`停摆信要写的情况读不出,下次巡检再写:${e?.message || e}`); return null; });
+  if (f) await writeStopped(p, { ...f, muse: true });
+}
+/** 说了几点恢复、停不到六小时的不发;发过的按 digest 判内容变没变。 */
+export async function writeStopped(p: Pause, f: LetterFacts): Promise<void> {
   const s = p.state;
-  const now = Date.now();
-  if (!isPaused(p, modelId, now)) return;
-  const copy = stoppedCopy(s);
-  const digest = JSON.stringify([s.modelId, s.startedAt, s.resetAt]);
-  if (s.letter ? s.letter.digest === digest : !(s.resetAt ? s.resetAt - s.startedAt > LETTER_AFTER_MS : now - s.startedAt >= LETTER_AFTER_MS)) return;
+  if (!s.letter && s.resetAt && s.resetAt - s.startedAt <= LETTER_AFTER_MS) return;
+  const digest = JSON.stringify([p.id, s.modelId, s.startedAt, s.resetAt, s.hosted, f]);
+  if (s.letter?.digest === digest) return;
+  const copy = stoppedCopy(s, f);
   try {
     if (s.letter) await rewriteLetter(p, copy, false);
     else await sendLetter(p, copy);
   } catch (e: any) { log(`额度停摆的信没写成:${e?.message || e}`); return; }
-  s.letter = { sentAt: s.letter?.sentAt ?? now, digest };
+  s.letter = { sentAt: s.letter?.sentAt ?? Date.now(), digest };
   await savePause(p);
 }
 
@@ -480,6 +570,7 @@ async function closePause(p: Pause): Promise<void> {
   else if (s.skipped.length) { await sendLetter(p, copy); s.letter = { sentAt: Date.now(), digest: '' }; }
   p.endedAt = Date.now();
   await savePause(p);
+  forgetQuotaOut(s.modelId); // 补记和摘要跟着换回后台模型
 }
 
 // ── 给界面 ──────────────────────────────────────────────────────────────────
@@ -488,7 +579,8 @@ const viewItem = ({ name, dueAt, lasting }: QuotaItem): QuotaItemView => ({ name
 export function pauseView(p: Pause, modelId: string, now = Date.now()): QuotaPauseView {
   const s = p.state;
   return {
-    id: p.id, phase: p.endedAt ? 'done' : isPaused(p, modelId, now) ? 'stopped' : 'resuming',
+    id: p.id, phase: p.endedAt ? 'done' : s.kind === 'automation' || isPaused(p, modelId, now) ? 'stopped' : 'resuming',
+    ...(s.kind === 'automation' && { automationOnly: true as const }),
     chatgpt: isChatgptPlan(s.modelId), modelId: s.modelId, startedAt: s.startedAt, resetAt: s.resetAt, triedAt: s.triedAt, owed: s.owed.map(viewItem),
     result: p.endedAt && s.result ? { ...s.result, done: s.done.map(viewItem), skipped: s.skipped.map(viewItem), half: s.half.map(viewItem) } : null,
   };
@@ -506,8 +598,9 @@ export async function roundQuotas(userId: string, runs: readonly QuotaRun[]): Pr
   const out = new Map<string, RoundQuota>();
   for (const run of runs) if (isQuotaFailure(run)) out.set(run.r.id, { quota: isChatgptPlan(String(run.r.model_id || '')) ? 'chatgpt' : 'other' });
   try {
-    for (const row of await query<any[]>('SELECT * FROM muse_quota_pauses WHERE user_id = ? ORDER BY started_at DESC LIMIT 10', [userId])) {
+    for (const row of await query<any[]>('SELECT * FROM muse_quota_pauses WHERE user_id = ? ORDER BY started_at DESC LIMIT 40', [userId])) {
       const p = parsePause(row);
+      if (p.state.kind === 'automation') continue;
       const { firstRunId, result, done, skipped, half } = p.state;
       if (out.has(firstRunId)) out.get(firstRunId)!.stopped = { until: p.endedAt ? result?.at ?? p.endedAt : null };
       if (p.endedAt && result) out.set(result.runId, { ...out.get(result.runId), caught: { done: done.map(viewItem), skipped: skipped.map(viewItem), half: half.map(viewItem) } });
