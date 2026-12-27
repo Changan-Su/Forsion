@@ -221,7 +221,7 @@ export function fitViewedImage(buf: Buffer, signal?: AbortSignal): Promise<Fitte
       // A worker that fails, like a picture that cannot be decoded, leaves the original picture in use.
       await new Promise<void>((resolve) => {
         worker.once('message', (value: FittedImage | null) => { fit = value && { ...value, buf: Buffer.from(value.buf) }; });
-        worker.once('error', (error) => console.warn('[image] resize worker failed:', error?.message));
+        worker.once('error', (error) => console.warn('[image] resize worker failed:', error));
         worker.once('exit', () => resolve());
       });
       signal?.throwIfAborted();
