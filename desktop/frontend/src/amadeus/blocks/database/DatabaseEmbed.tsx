@@ -53,7 +53,10 @@ import './databaseSurface.css'
 import { RowPeek } from './RowPeek'
 import { optionColorClass, optionColorOf, withOptionColor, type OptionColorName } from './optionColors'
 import { ListBody } from './ListBody'
-import { CellHint, LeftoverText, leftoverOf, noteCellValue } from './LeftoverText'
+import { CellHint, LeftoverText, isValueType, leftoverOf, noteCellValue } from './LeftoverText'
+import { FrozenColumns } from './FrozenColumns'
+import { copyColumn, insertColumn, keepQuestionLabels } from '@amadeus-shared/db/columnOps'
+import { LongTextInput } from './LongTextInput'
 import { OptionMenu, type OptionTools } from './OptionMenu'
 import { optionRanks } from './optionSort'
 import { optionUsage } from '@amadeus-shared/db/options'
@@ -228,6 +231,16 @@ registerMessages({
   // 单元格
   'dbembed.openRow': { zh: '打开详情', en: 'Open details' },
   'dbembed.searchOptions': { zh: '搜索或创建选项…', en: 'Search or create an option…' },
+  'dbcol.name': { zh: '列名', en: 'Column name' },
+  'dbcol.type': { zh: '类型', en: 'Type' },
+  'dbcol.moreTypes': { zh: '更多类型', en: 'More types' },
+  'dbcol.insertLeft': { zh: '在左边插入', en: 'Insert left' },
+  'dbcol.insertRight': { zh: '在右边插入', en: 'Insert right' },
+  'dbcol.copy': { zh: '复制这一列', en: 'Duplicate column' },
+  'dbcol.hide': { zh: '在视图里隐藏', en: 'Hide in this view' },
+  'dbcol.show': { zh: '在视图里显示', en: 'Show in this view' },
+  'dbcol.freeze': { zh: '冻结到这一列', en: 'Freeze up to this column' },
+  'dbcol.unfreeze': { zh: '取消冻结', en: 'Unfreeze columns' },
   'dbembed.createOption': { zh: '创建「{name}」', en: 'Create “{name}”' },
   'dbembed.duplicateView': { zh: '复制视图', en: 'Duplicate view' },
   'dbembed.viewCopyName': { zh: '{name} 副本', en: '{name} copy' },
@@ -602,6 +615,8 @@ interface Pop {
   y: number
   /** 触发按钮的上沿:弹层在下方放不下时翻到它之上(见 engine/menuAnchor)。 */
   anchorTop?: number
+  /** 刚加的列:菜单只问名字和类型,列名已选中。 */
+  naming?: boolean
 }
 
 /** 只读单元格的**装饰**数据:宿主(插件表)按 rowId/colId 给,不进 DbFile 的 cells ——
@@ -1113,19 +1128,32 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     withUndoToast(undoRef, t('dbundo.rowDeleted'), () => m((d) => dropSelfRefs({ ...d, rows: d.rows.filter((r) => r.id !== rowId) }, rowId, [dbPath, dbRef])))
     keepFocus(tableRef.current)
   }
-  const addCol = (): void => {
+  /** 加一列(给了 at 就挨着那一列),跟着打开它的菜单、选中列名,接着就能起名和选类型。
+   *  笔记视图的列编号 = 笔记里的属性名,要看着最新的列取一个没用过的,只能在函数里定。 */
+  const addCol = (e: ReactMouseEvent | null, at?: { colId: string; side: 'left' | 'right' }): void => {
     if (readOnly) return
-    const newId = dbId() // 同 addRow:回调外定 id,重放才是确定的
+    const r = (e?.currentTarget as HTMLElement | undefined)?.getBoundingClientRect()
+    const rid = dbId() // 同 addRow:回调外定 id,重放才是确定的
+    let newId = rid
     m((d) => {
-      // 笔记视图:新列 id = frontmatter 键(取唯一默认键);普通表:随机 id + 显示名。
-      // 新列的**缺省显示名**按当前语言给(落盘后就是普通用户数据,之后改语言不动它);笔记视图那支的 id = frontmatter 键,恒中文不可翻。
-      if (!isNoteView) return { ...d, columns: [...d.columns, { id: newId, name: t('dbembed.newColName', { n: d.columns.length + 1 }), type: 'text' }] }
-      const have = new Set(d.columns.map((c) => c.id))
-      let id = '属性'
-      let i = 1
-      while (have.has(id)) id = `属性${++i}`
-      return { ...d, columns: [...d.columns, { id, name: id, type: 'text' }] }
+      // 普通表的缺省显示名按当前语言给(落盘后就是普通用户数据,之后改语言不动它);笔记视图那支恒中文不可翻。
+      let col: DbColumn = { id: rid, name: t('dbembed.newColName', { n: d.columns.length + 1 }), type: 'text' }
+      if (isNoteView) {
+        const have = new Set(d.columns.map((c) => c.id))
+        newId = '属性'
+        for (let i = 2; have.has(newId); i++) newId = `属性${i}`
+        col = { id: newId, name: newId, type: 'text' }
+      }
+      return at ? insertColumn(d, view.id, col, at.colId, at.side) : { ...d, columns: [...d.columns, col] }
     })
+    if (!isTableLike) return
+    setPop({ kind: 'colmenu', colId: newId, naming: true, ...(at && pop ? { x: pop.x, y: pop.y, anchorTop: pop.anchorTop } : r ? { x: r.left, y: r.bottom + 4, anchorTop: r.top } : { x: 0, y: 0 }) })
+  }
+  /** 连数据复制一列。笔记视图的数据在各篇笔记里,不给这一项。 */
+  const duplicateCol = (col: DbColumn): void => {
+    if (readOnly || isNoteView) return
+    const newId = dbId(), name = t('dbembed.viewCopyName', { name: col.name })
+    m((d) => copyColumn(d, view.id, col.id, newId, name))
   }
   /** 改列配置的唯一写口(改名/改类型/列菜单各项都经这里)。
    *  关联列**换目标表** → 依赖它的正向 lookup 作废(lookupRel/lookupCol 置空,ColMenu 显示「待重新配置」:lookupCol 是旧目标表的列 id,
@@ -1164,7 +1192,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         renameNoteKey(dbRef, noteFolder as string, col.id, name)
       })
     } else {
-      m(d => ({ ...d, columns: renameColumnAndFormulas(d.columns, col.id, name) }))
+      m((d) => { const kept = keepQuestionLabels(d, col.id); return { ...kept, columns: renameColumnAndFormulas(kept.columns, col.id, name) } })
     }
   }
   /**
@@ -1774,6 +1802,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     return w === undefined ? 'minmax(140px, 1fr)' : `${clampW(w)}px`
   }
   const draftStale = draftMode && view.id === DRAFT_VIEW_ID && !!staleCondition(view, db, kindOf)
+  const frozenCols = view.freezeCol ? visCols.findIndex((c) => c.id === view.freezeCol) + 1 : 0
   const gridCols = `28px ${visCols.map(colW).join(' ')} 36px`
   const popCol = pop ? db.columns.find((c) => c.id === pop.colId) : undefined
   // 从合成后的 rows 找(而非 db.rows):笔记视图的行 id = 笔记路径,db.rows 恒空,
@@ -1781,6 +1810,41 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   useEffect(() => {
     if (openRowId) { setPop({ kind: 'row', rowId: openRowId, x: 0, y: 0 }); onRowOpened?.() }
   }, [openRowId])
+  const renderColMenu = (col: DbColumn, at: Pick<Pop, 'x' | 'y' | 'anchorTop' | 'naming'>, close: () => void, inRecord = false): ReactNode => (
+    <PopShell x={at.x} y={at.y} anchorTop={at.anchorTop} onClose={close}>
+      <ColMenu
+        key={col.id} // 引用列的正/反向模式是本地 state:换列打开菜单必须重挂,别把上一列的模式带过来
+        col={col}
+        sort={sortOf(col.id)?.dir ?? null}
+        onSort={(dir) => { setColSort(col.id, dir); close() }}
+        onRename={(name) => renameCol(col, name)}
+        onSetType={(type, opts) => setColType(col, type, opts)}
+        rows={baseRows}
+        canSplit={!isNoteView}
+        onDelete={() => { delCol(col.id); close() }}
+        naming={at.naming}
+        onDone={close}
+        onInsert={(side) => addCol(null, { colId: col.id, side })}
+        onCopy={isNoteView ? undefined : () => { duplicateCol(col); close() }}
+        frozen={view.freezeCol === col.id}
+        onFreeze={isTableLike && visCols.some((c) => c.id === col.id) ? () => { patchView(view.id, { freezeCol: view.freezeCol === col.id ? undefined : col.id }); close() } : undefined}
+        inRecord={inRecord}
+        hidden={!!view.hidden?.includes(col.id)}
+        onToggleHidden={() => { const cur = view.hidden ?? [], next = cur.includes(col.id) ? cur.filter((x) => x !== col.id) : [...cur, col.id]; patchView(view.id, { hidden: next.length ? next : undefined }); close() }}
+        locked={isIdentity(col.id)}
+        readOnly={readOnly}
+        onMove={(dir) => moveColBy(col.id, dir)}
+        canMoveLeft={!isIdentity(col.id) && visCols.findIndex((c) => c.id === col.id) > 1}
+        canMoveRight={!isIdentity(col.id) && visCols.findIndex((c) => c.id === col.id) < visCols.length - 1}
+        columns={db.columns}
+        dbPath={dbPath}
+        dbFiles={dbFiles}
+        targetColsOf={targetColsOf}
+        targetDbOf={(p) => useDbStore.getState().entries[p]?.data ?? null}
+        onPatchCol={(patch) => patchCol(col.id, patch)}
+      />
+    </PopShell>
+  )
   const popRow = pop?.rowId ? compRows.find((r) => r.id === pop.rowId) : undefined
   if (invalidBinding || invalidField) {
     if (opts?.dashTableId && db.tableId !== opts.dashTableId) return <LostSource path={dbPath} table={opts.dashTableId} card />
@@ -1961,7 +2025,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       ) : <div className="amx-db-state">{t('dbembed.inactive')}</div> : db.columns.length === 0 ? (
         <div className="amx-db-state">
           {t('dbembed.noColumns')}
-          {!readOnly && <button className="amx-db-linkbtn" onClick={addCol}>{t('dbembed.addColumn')}</button>}
+          {!readOnly && <button className="amx-db-linkbtn" onClick={(e) => addCol(e)}>{t('dbembed.addColumn')}</button>}
         </div>
       ) : view.type === 'list' ? (
         <ListBody rows={rows} columns={visCols} titleOf={rowTitle} onOpen={openRow} onAdd={readOnly ? undefined : () => addRow()}
@@ -1997,6 +2061,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           data-tree={treeCol ? (tree.flat ? `flat:${tree.reason ?? ''}` : 'tree') : undefined}
           data-orphans={treeCol && tree.orphanIds.length ? String(tree.orphanIds.length) : undefined}
         >
+          {frozenCols > 0 && <FrozenColumns count={frozenCols} layout={gridCols} />}
           <div className="amx-db-row amx-db-hrow" style={{ gridTemplateColumns: gridCols }}>
             <div />
             {visCols.map((col) => {
@@ -2054,7 +2119,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
               )
             })}
             {/* ⚠️ 只读也必须留一个末位子元素:`.amx-db-th:nth-last-child(2)` 的「末列不画竖线」靠它数位置 */}
-            {readOnly ? <div /> : <button className="amx-db-addcol" onClick={addCol} title={t('dbembed.addColumnTitle')}>＋</button>}
+            {readOnly ? <div /> : <button className="amx-db-addcol" onClick={(e) => addCol(e)} title={t('dbembed.addColumnTitle')}>＋</button>}
           </div>
 
           {(() => {
@@ -2284,32 +2349,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         </div>
       )}
 
-      {pop && popCol && pop.kind === 'colmenu' && (
-        <PopShell x={pop.x} y={pop.y} anchorTop={pop.anchorTop} onClose={() => setPop(null)}>
-          <ColMenu
-            key={popCol.id} // 引用列的正/反向模式是本地 state:换列打开菜单必须重挂,别把上一列的模式带过来
-            col={popCol}
-            sort={sortOf(popCol.id)?.dir ?? null}
-            onSort={(dir) => { setColSort(popCol.id, dir); setPop(null) }}
-            onRename={(name) => renameCol(popCol, name)}
-            onSetType={(type, opts) => setColType(popCol, type, opts)}
-            rows={baseRows}
-            canSplit={!isNoteView}
-            onDelete={() => { delCol(popCol.id); setPop(null) }}
-            locked={isIdentity(popCol.id)}
-            readOnly={readOnly}
-            onMove={(dir) => moveColBy(popCol.id, dir)}
-            canMoveLeft={!isIdentity(popCol.id) && visCols.findIndex((c) => c.id === popCol.id) > 1}
-            canMoveRight={!isIdentity(popCol.id) && visCols.findIndex((c) => c.id === popCol.id) < visCols.length - 1}
-            columns={db.columns}
-            dbPath={dbPath}
-            dbFiles={dbFiles}
-            targetColsOf={targetColsOf}
-            targetDbOf={(p) => useDbStore.getState().entries[p]?.data ?? null}
-            onPatchCol={(patch) => patchCol(popCol.id, patch)}
-          />
-        </PopShell>
-      )}
+      {pop && popCol && pop.kind === 'colmenu' && renderColMenu(popCol, pop, () => setPop(null))}
       {pop && popCol && popRow && pop.kind === 'options' && (
         <OptionsPop x={pop.x} y={pop.y} anchorTop={pop.anchorTop} col={popCol} row={popRow} setCell={setCell} createOption={createOption} setOptionColor={setOptionColor} tools={optionTools} onClose={() => setPop(null)} />
       )}
@@ -2468,7 +2508,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         >
           <RowEditor key={popRow.id} onUndoKey={undoRef === undefined ? undefined : (e) => { handleUndoKey(e, undoRef) }}
             db={db} row={popRow} pagePath={pagePath} env={cellEnv} setCell={setCell}
-            createOption={createOption} setOptionColor={setOptionColor} optionTools={optionTools} readOnly={readOnly} titleColId={peekTitleCol}
+            createOption={createOption} setOptionColor={setOptionColor} optionTools={optionTools} colMenu={(at, close) => { const col = db.columns.find((c) => c.id === at.colId); return col ? renderColMenu(col, at, close, true) : null }} readOnly={readOnly} titleColId={peekTitleCol}
             onDelete={() => { delRow(popRow.id); setPop(null) }}
           />
         </RowPeek>
@@ -2583,7 +2623,7 @@ function ValueCell({ row, col, pagePath, setCell }: {
   const [draft, setDraft] = useState(textValue)
   const [wikiPick, setWikiPick] = useState<{ x: number; y: number; anchorTop: number; caret: number } | null>(null)
   const host = useRef<HTMLDivElement>(null)
-  const input = useRef<HTMLInputElement>(null)
+  const input = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
   const finished = useRef(false)
   const opened = useRef(textValue)
   const begin = (seed?: string): void => {
@@ -2614,9 +2654,11 @@ function ValueCell({ row, col, pagePath, setCell }: {
     const next = cellDraftValue(col.type, raw, row.cells[col.id])
     if (next !== row.cells[col.id]) setCell(row.id, col.id, next)
   }
-  const keyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+  const keyDown = (event: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>): void => {
     event.stopPropagation()
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    // 记录页的文本属性里 Shift+回车换行;表格里它是「写完往上走」,标题只有一行
+    if (event.key === 'Enter' && event.shiftKey && col.type === 'text' && event.currentTarget.closest('.amx-db-rowed-field:not(.amx-db-rowed-title)')) return
     if (!['Enter', 'Tab', 'Escape'].includes(event.key)) return
     event.preventDefault()
     const cell = host.current?.closest<HTMLElement>('[data-db-cell]') ?? null
@@ -2627,26 +2669,31 @@ function ValueCell({ row, col, pagePath, setCell }: {
     requestAnimationFrame(() => focusGridCell(target ?? cell, event.key === 'Tab'))
   }
   const isText = !['number', 'date', 'url', 'page'].includes(col.type)
+  const onDraft = (event: ReactChangeEvent<HTMLInputElement | HTMLTextAreaElement>): void => {
+      const next = event.target.value
+      setDraft(next)
+      const caret = event.target.selectionStart ?? next.length
+      if (isText && WIKI_OPEN_RE.test(next.slice(0, caret))) {
+        const rect = event.target.getBoundingClientRect()
+        setWikiPick({ x: rect.left, y: rect.bottom + 4, anchorTop: rect.top, caret })
+      } else setWikiPick(null)
+  }
   const shown = col.type === 'number' && typeof value === 'number' ? formatNumber(value, col) : textValue
   return (
     <div className="amx-db-value" data-db-value="" data-editing={editing || undefined} ref={host}>
-      {editing ? <input
-        ref={input}
+      {editing && col.type === 'text' ? <LongTextInput
+        ref={(el) => { input.current = el }}
+        aria-label={col.name} autoFocus value={draft} onChange={onDraft}
+        onBlur={() => { if (!wikiPick) commit() }} onKeyDown={keyDown}
+      /> : editing ? <input
+        ref={(el) => { input.current = el }}
         className="amx-db-input"
         type={col.type === 'date' && kept === null ? 'date' : 'text'}
         inputMode={col.type === 'number' ? 'decimal' : undefined}
         aria-label={col.name}
         autoFocus
         value={draft}
-        onChange={(event) => {
-          const next = event.target.value
-          setDraft(next)
-          const caret = event.target.selectionStart ?? next.length
-          if (isText && WIKI_OPEN_RE.test(next.slice(0, caret))) {
-            const rect = event.target.getBoundingClientRect()
-            setWikiPick({ x: rect.left, y: rect.bottom + 4, anchorTop: rect.top, caret })
-          } else setWikiPick(null)
-        }}
+        onChange={onDraft}
         onBlur={() => { if (!wikiPick) commit() }}
         onKeyDown={keyDown}
       /> : <div className="amx-db-value-display" onClick={() => begin()} title={t('dbembed.clickToEdit')}>
@@ -3253,6 +3300,15 @@ function ColMenu({
   rows,
   canSplit,
   onDelete,
+  naming: startNaming,
+  onDone,
+  onInsert,
+  onCopy,
+  frozen,
+  onFreeze,
+  inRecord,
+  hidden,
+  onToggleHidden,
   locked,
   onMove,
   canMoveLeft,
@@ -3274,6 +3330,20 @@ function ColMenu({
   /** 换多选时能不能拆开格子里的字。 */
   canSplit: boolean
   onDelete: () => void
+  /** 刚加的列:只问名字和类型。 */
+  naming?: boolean
+  /** 名字定了,收起菜单。 */
+  onDone: () => void
+  onInsert: (side: 'left' | 'right') => void
+  /** 缺 = 不给复制。 */
+  onCopy?: () => void
+  frozen: boolean
+  /** 缺 = 这个视图冻不了列。 */
+  onFreeze?: () => void
+  /** 从记录页的属性名打开:没有表头可参照,排序、挪位置、插入这些收掉。 */
+  inRecord?: boolean
+  hidden: boolean
+  onToggleHidden: () => void
   /** 首列(Name)身份列:锁定类型 + 禁删 + 位置固定。 */
   locked: boolean
   /** 列序左右挪一格(拖拽之外的入口:触屏拖不动,键盘也够得着)。 */
@@ -3296,6 +3366,9 @@ function ColMenu({
 }) {
   const { t } = useI18n()
   const [typesOpen, setTypesOpen] = useState(false)
+  /** 选了公式、关联这些还要接着配置的类型,就换成完整的菜单。 */
+  const [naming, setNaming] = useState(!!startNaming)
+  const chooseType = (ty: string, opts?: ConvertOptions): void => { onSetType(ty, opts); if (!isValueType(ty)) setNaming(false) }
   /** 选了哪个类型、正在看换过去是什么样。 */
   const [look, setLook] = useState<string | null>(null)
   const [aggsOpen, setAggsOpen] = useState(false)
@@ -3315,7 +3388,7 @@ function ColMenu({
   useEffect(() => { if (typesOpen && look === null) typeBack.current?.focus() }, [typesOpen, look])
   if (look !== null && !readOnly && !locked) return <TypeChange key={look} col={col} type={look} label={t(colMeta(look).labelKey)} rows={rows} split={canSplit}
     chip={(label, options) => chipClass(label, options, col.optionColors)} onBack={() => setLook(null)}
-    onApply={(opts) => { onSetType(look, opts); setLook(null); closeTypes() }} />
+    onApply={(opts) => { chooseType(look, opts); setLook(null); closeTypes() }} />
   if (typesOpen && !readOnly && !locked) return <div className="amx-db-type-menu" onKeyDown={(event) => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeTypes() }
   }}>
@@ -3324,7 +3397,7 @@ function ColMenu({
     </button>
     <div className="amx-db-pop-list">
       {[...COLUMN_TYPES, ...EXTRA_TYPES, ...allPropertyTypes().map((p) => p.type)].filter((ty) => ty !== 'date' && ty !== 'todo').map((ty) => (
-        <button key={ty} className="amx-db-opt" aria-pressed={col.type === ty} onClick={() => { if (wantsLook(rows, col, ty, canSplit)) setLook(ty); else { onSetType(ty); closeTypes() } }}>
+        <button key={ty} className="amx-db-opt" aria-pressed={col.type === ty} onClick={() => { if (wantsLook(rows, col, ty, canSplit)) setLook(ty); else { chooseType(ty); closeTypes() } }}>
           <span className="amx-db-th-icon" aria-hidden>{colMeta(ty).icon}</span>{t(colMeta(ty).labelKey)}
           {col.type === ty && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
         </button>
@@ -3358,15 +3431,30 @@ function ColMenu({
       <input
         className="amx-db-pop-input"
         autoFocus
+        aria-label={t('dbcol.name')} placeholder={t('dbcol.name')}
+        onFocus={naming ? (e) => e.target.select() : undefined}
         defaultValue={col.name}
         onBlur={(e) => { const n = e.target.value.trim(); if (n && n !== col.name) onRename(n) }}
-        onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { (e.target as HTMLInputElement).blur(); if (naming) onDone() } }}
       />
       )}
+      {naming && !readOnly ? <>
+        <div className="amx-db-pop-sec">{t('dbcol.type')}</div>
+        <div className="amx-db-pop-list">
+          {[...new Set(['text', 'number', 'select', 'multiselect', 'calendarDate', col.type])].map((ty) => <button key={ty} type="button" className="amx-db-opt" aria-pressed={col.type === ty} onClick={() => { if (ty !== col.type) chooseType(ty) }}>
+            <span className="amx-db-th-icon" aria-hidden>{colMeta(ty).icon}</span>{t(colMeta(ty).labelKey)}
+            {col.type === ty && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
+          </button>)}
+          <button ref={typeTrigger} type="button" className="amx-db-opt" aria-expanded={typesOpen} onClick={() => setTypesOpen(true)}>
+            {dbIcon('more')}{t('dbcol.moreTypes')}<span className="amx-db-opt-check">{dbIcon('submenu')}</span>
+          </button>
+        </div>
+      </> : <>
       {!readOnly && !locked && <button ref={typeTrigger} className="amx-db-opt amx-db-type-trigger" aria-expanded={typesOpen} onClick={() => setTypesOpen(true)}>
         <span className="amx-db-th-icon" aria-hidden>{colMeta(col.type).icon}</span>{t('dbembed.changeType')}
         <span className="amx-db-opt-check">{dbIcon('submenu')}</span>
       </button>}
+      {!inRecord && <>
       <div className="amx-db-pop-sec">{t('dbembed.sortSec')}</div>
       <div className="amx-db-pop-list">
         <button className="amx-db-opt" onClick={() => onSort('asc')}>
@@ -3379,20 +3467,23 @@ function ColMenu({
           <button className="amx-db-opt amx-db-opt-clear" onClick={() => onSort(null)}>{dbIcon('clear')}{t('dbembed.clearSort')}</button>
         )}
       </div>
+      </>}
       {readOnly ? null : (
         <ColMenuConfig
           col={col} locked={locked} onRename={onRename} onDelete={onDelete}
           back={lookupBack} setBack={setLookupBack} aggTrigger={aggTrigger} onOpenAggs={() => setAggsOpen(true)}
           onMove={onMove} canMoveLeft={canMoveLeft} canMoveRight={canMoveRight}
           columns={columns} dbPath={dbPath} dbFiles={dbFiles} targetColsOf={targetColsOf} targetDbOf={targetDbOf} onPatchCol={onPatchCol}
+          onInsert={onInsert} onCopy={onCopy} frozen={frozen} onFreeze={onFreeze} inRecord={inRecord} hidden={hidden} onToggleHidden={onToggleHidden}
         />
       )}
+      </>}
     </>
   )
 }
 
 /** ColMenu 的配置区(改名之外的一切:列序/公式/数字格式/关联/引用/类型/删除)。只读表整段不渲染。 */
-function ColMenuConfig({ col, locked, onDelete, onMove, canMoveLeft, canMoveRight, columns, dbPath, dbFiles, targetColsOf, targetDbOf, onPatchCol, back, setBack, aggTrigger, onOpenAggs }: {
+function ColMenuConfig({ col, locked, onDelete, onMove, canMoveLeft, canMoveRight, columns, dbPath, dbFiles, targetColsOf, targetDbOf, onPatchCol, back, setBack, aggTrigger, onOpenAggs, onInsert, onCopy, frozen, onFreeze, inRecord, hidden, onToggleHidden }: {
   col: DbColumn
   locked?: boolean
   onRename: (name: string) => void
@@ -3410,6 +3501,13 @@ function ColMenuConfig({ col, locked, onDelete, onMove, canMoveLeft, canMoveRigh
   setBack: (back: boolean) => void
   aggTrigger: RefObject<HTMLButtonElement | null>
   onOpenAggs: () => void
+  onInsert: (side: 'left' | 'right') => void
+  onCopy?: () => void
+  frozen: boolean
+  onFreeze?: () => void
+  inRecord?: boolean
+  hidden: boolean
+  onToggleHidden: () => void
 }) {
   const { t } = useI18n()
   const relCols = columns.filter((c) => c.type === 'rowlink')
@@ -3435,6 +3533,7 @@ function ColMenuConfig({ col, locked, onDelete, onMove, canMoveLeft, canMoveRigh
   return (
     <>
       {/* 列顺序(拖表头的等价入口:触屏拖不动、键盘也用得上;菜单不关,可以连点挪好几格) */}
+      {inRecord ? !locked && <button className="amx-db-opt" data-act="hide" onClick={onToggleHidden}>{dbIcon(hidden ? 'visible' : 'hidden')}{t(hidden ? 'dbcol.show' : 'dbcol.hide')}</button> : <>
       <div className="amx-db-pop-sec">{locked ? t('dbembed.colOrderFixed') : t('dbembed.colOrder')}</div>
       {!locked && (
         <div className="amx-db-pop-list amx-db-pop-row">
@@ -3442,6 +3541,13 @@ function ColMenuConfig({ col, locked, onDelete, onMove, canMoveLeft, canMoveRigh
           <button className="amx-db-opt" disabled={!canMoveRight} onClick={() => onMove(1)}>{dbIcon('moveRight')}{t('dbembed.moveRight')}</button>
         </div>
       )}
+      <div className="amx-db-pop-list amx-db-col-ops">
+        {!locked && <button className="amx-db-opt" data-act="insert-left" onClick={() => onInsert('left')}>{dbIcon('insertLeft')}{t('dbcol.insertLeft')}</button>}
+        <button className="amx-db-opt" data-act="insert-right" onClick={() => onInsert('right')}>{dbIcon('insertRight')}{t('dbcol.insertRight')}</button>
+        {onCopy && <button className="amx-db-opt" data-act="copy" onClick={onCopy}>{dbIcon('duplicate')}{t('dbcol.copy')}</button>}
+        {onFreeze && <button className="amx-db-opt" data-act="freeze" onClick={onFreeze}>{dbIcon('pin')}{t(frozen ? 'dbcol.unfreeze' : 'dbcol.freeze')}</button>}
+      </div>
+      </>}
       {col.type === 'formula' && (
         <>
           <div className="amx-db-pop-sec" title={t('dbembed.formulaSecHint')}>{t('dbembed.formulaSec')}</div>
@@ -4168,7 +4274,8 @@ function FilterRowsEditor({ filters, mode, columns, kindOf, targetOf, onChange, 
 }
 
 /** 行详情编辑:全列纵排,复用表格同款 Cell(看板/日历/画廊点卡即编辑);select 选项开嵌套弹层。 */
-function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionColor, optionTools, readOnly, titleColId, onDelete, onUndoKey }: {
+interface PropMenu { colId: string; x: number; y: number; anchorTop: number }
+function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionColor, optionTools, colMenu, readOnly, titleColId, onDelete, onUndoKey }: {
   db: DbFile
   row: DbRow
   pagePath: string
@@ -4177,6 +4284,8 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
   createOption: (colId: string, label: string) => void
   setOptionColor: (colId: string, label: string, color?: OptionColorName) => void
   optionTools: OptionTools
+  /** 点属性名打开的列菜单,跟表头那张是同一个。 */
+  colMenu: (at: PropMenu, close: () => void) => ReactNode
   /** 只读挂载:格子换只读渲染 + 砍掉删除行(只读表若没给 onRowOpen,卡片视图仍会开到这里)。 */
   readOnly?: boolean
   /** 记录页(走查续六 6.14):这一列就是页面大标题 —— 排第一、不写列名,标题本身就是它的编辑框(不再在属性里重复一行)。
@@ -4187,6 +4296,7 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
   onUndoKey?: (e: KeyboardEvent) => void
 }) {
   const { t } = useI18n()
+  const [menu, setMenu] = useState<PropMenu | null>(null)
   const [opt, setOpt] = useState<{ colId: string; x: number; y: number; anchorTop: number } | null>(null)
   const optCol = opt ? db.columns.find((c) => c.id === opt.colId) : undefined
   const titleCol = titleColId ? db.columns.find((c) => c.id === titleColId) : undefined
@@ -4196,10 +4306,16 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
       {cols.map((col) => (
         <div key={col.id} className={col === titleCol ? 'amx-db-rowed-field amx-db-rowed-title' : 'amx-db-rowed-field'} data-coltype={resolveBaseType(col.type)}
           {...(col === titleCol ? { role: 'heading', 'aria-level': 1 } : {})}>
-          {col !== titleCol && <span className="amx-db-rowed-label">
+          {col !== titleCol && (readOnly ? <span className="amx-db-rowed-label">
             <span className="amx-db-th-icon" aria-hidden>{colMeta(col.type).icon}</span>
             {col.name}
-          </span>}
+          </span> : <button type="button" className="amx-db-rowed-label" onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            setMenu({ colId: col.id, x: r.left, y: r.bottom + 4, anchorTop: r.top })
+          }}>
+            <span className="amx-db-th-icon" aria-hidden>{colMeta(col.type).icon}</span>
+            {col.name}
+          </button>)}
           <div className="amx-db-rowed-cell" data-db-cell={readOnly ? undefined : col.id}
             tabIndex={readOnly ? undefined : 0} onKeyDown={readOnly ? undefined : gridCellKeyDown}>
             {readOnly ? <ReadOnlyCell row={row} col={col} env={env} pagePath={pagePath} /> : (
@@ -4219,6 +4335,7 @@ function RowEditor({ db, row, pagePath, env, setCell, createOption, setOptionCol
         </div>
       ))}
       {!readOnly && <button className="amx-db-opt amx-db-opt-danger" onClick={onDelete}>{t('dbembed.deleteRow')}</button>}
+      {menu && colMenu(menu, () => setMenu(null))}
       {opt && optCol && (
         <OptionsPop x={opt.x} y={opt.y} anchorTop={opt.anchorTop} col={optCol} row={row} setCell={setCell} createOption={createOption} setOptionColor={setOptionColor} tools={optionTools} onClose={() => setOpt(null)} />
       )}

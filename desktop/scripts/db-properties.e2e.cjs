@@ -139,6 +139,7 @@ async function main() {
     await shoot('2-colors')
     await pop().locator('[data-color="brown"]').click()
     check('picking a color returns to the option', await pop().locator('[data-act="color"]').isVisible())
+    await pop().locator('.amx-db-menu-back').click()
     await until('color reaches the disk', async () => column('state').optionColors?.['In progress'] === 'brown')
     check('the format version is unchanged', disk().version === 2)
     await win.keyboard.press('Escape')

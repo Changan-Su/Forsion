@@ -50,7 +50,7 @@ function type(cell: string, text: string): void {
   click($(`${cell} .amx-db-value-display`))
   const input = $<HTMLInputElement>(`${cell} .amx-db-input`)!
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(input, text)
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
   act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })

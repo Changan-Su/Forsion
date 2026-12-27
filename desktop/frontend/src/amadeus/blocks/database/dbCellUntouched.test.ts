@@ -53,7 +53,7 @@ const press = (el: HTMLElement, key: string): Promise<void> => act(async () => {
 /** 受控 input 的真打字:走原生 setter + input 事件,React 的 onChange 才会触发。 */
 const type = (value: string): Promise<void> => act(async () => {
   const el = input()
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(el, value)
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!.call(el, value)
   el.selectionStart = el.selectionEnd = value.length
   el.dispatchEvent(new Event('input', { bubbles: true }))
 })
