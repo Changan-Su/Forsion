@@ -49,7 +49,7 @@ async function engineAgent(slug: string, marker: string | null): Promise<void> {
 async function owned(): Promise<(pluginId: unknown, slug: unknown) => Promise<boolean>> {
   const { registerIpc } = await import('./ipc')
   const { IPC } = await import('@amadeus-shared/ipc')
-  stop = registerIpc(() => null).stopSync
+  stop = registerIpc(() => true, () => null).stopSync
   const h = env.handlers.get(IPC.bundleAgentOwned)
   expect(h, 'IPC.bundleAgentOwned 没注册').toBeTypeOf('function')
   return (pluginId, slug) => h!({ sender: { id: 1 } }, pluginId, slug)

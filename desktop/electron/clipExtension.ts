@@ -181,8 +181,9 @@ export function startClipVersionSync(engine: EngineRef): void {
   setInterval(tick, 5 * 60_000).unref?.()
 }
 
-export function registerClipExtensionIpc(): void {
+export function registerClipExtensionIpc(isTrustedSender: (e: Electron.IpcMainInvokeEvent) => boolean): void {
   ipcMain.handle('clipExt:prepare', (_e, update?: boolean) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     const src = clipSourceDir()
     const result = ensureClipCopy(src, clipCopyDir(), update === true)
     return 'error' in result && versionOf(src) ? { ...result, fallbackDir: src } : result

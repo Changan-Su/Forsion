@@ -68,7 +68,7 @@ async function installed(dir: string, manifest: Record<string, unknown>, opts: {
 
 async function boot(): Promise<void> {
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void> }
   stop = runtime.stopSync
 }
 const list = (mode?: string): Promise<ExternalPluginSource[]> => invoke('plugins:list', ...(mode ? [mode] : [])) as Promise<ExternalPluginSource[]>

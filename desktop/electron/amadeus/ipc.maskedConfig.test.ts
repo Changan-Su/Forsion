@@ -74,7 +74,7 @@ const corruptCopies = async () => (await fs.readdir(env.root)).filter((f) => f.s
 async function hostDeps() {
   const { registerIpc } = await import('./ipc')
   let deps: import('./cloudSeam').AmadeusSyncHostDeps | null = null
-  registerIpc(() => null, (d) => { deps = d; return { start() {}, stopAllSync: async () => {}, restartAllSync: async () => {} } })
+  registerIpc(() => true, () => null, (d) => { deps = d; return { start() {}, stopAllSync: async () => {}, restartAllSync: async () => {} } })
   return deps!
 }
 
@@ -531,7 +531,7 @@ describe('ownership.patchMirrorRetired', () => {
       await settings.updateConfig(() => false, ACCOUNT)
       expect((await settings.readSyncOwnershipV2(ACCOUNT))?.entryRoots).toEqual([await fs.realpath(vaultA)])
     })
-    const runtime = registerIpc(() => null, () => ({ start() {}, stopAllSync, restartAllSync }))
+    const runtime = registerIpc(() => true, () => null, () => ({ start() {}, stopAllSync, restartAllSync }))
     restartSync.mockImplementation(() => {
       const restart = runtime.restartSync()
       if (restartSync.mock.calls.length === 2) secondRestart()
@@ -554,7 +554,7 @@ describe('ownership.patchMirrorRetired', () => {
     const pending = new Promise<void>((resolve) => { release = resolve })
     const stopAllSync = vi.fn(() => pending)
     const restartAllSync = vi.fn(async () => {})
-    const runtime = registerIpc(() => null, () => ({ start() {}, stopAllSync, restartAllSync }))
+    const runtime = registerIpc(() => true, () => null, () => ({ start() {}, stopAllSync, restartAllSync }))
     const cancelled = runtime.restartSync()
     const stop = runtime.stopSync()
     release()
