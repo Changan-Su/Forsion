@@ -801,7 +801,7 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
           <VaultRow key={r.root} row={r} binding={bindingOf(r.root)} data={data} names={names[r.root]} message={msg[r.root]}
             busy={busy || pending?.root === r.root} expanded={expanded === r.root} entries={r.current && entries?.root === r.root ? entries : null}
             v2={v2?.bindings.find((x) => x.id === bindingOf(r.root)?.id) as StatusBindingExtras | undefined}
-            decideV1={v2?.decideV1 === true}
+            decideV1={(v2 ?? data).decideV1 === true}
             onExpand={() => setExpanded((e) => (e === r.root ? null : r.root))}
             onToggle={async (on) => {
               const b = bindingOf(r.root)

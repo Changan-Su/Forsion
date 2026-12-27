@@ -421,13 +421,15 @@ export function resultText(r: DecideResult, remote: boolean, base: T): string {
   return parts.join(t('ssync.dc.done.sep')) + t('ssync.dc.done.end')
 }
 
-function applyErrorText(error: string, block: string | undefined, t: T, name: string): string {
+export function applyErrorText(error: string, block: string | undefined, t: T, name: string): string {
   if (error === 'list_changed' || error === 'count_mismatch' || error === 'not_found') return t('ssync.dc.err.changed')
   if (error === 'not_available') return t(`ssync.dc.block.${block ?? 'target_unready'}`)
   if (error === 'nothing_to_do') return t('ssync.dc.backBlocked')
   if (error === 'busy') return t('ssync.dc.err.busy')
   if (error === 'first_round') return t('ssync.dc.err.firstRound')
   if (error === 'invalid') return t('ssync.dc.err.invalid')
+  // 跟过去改了范围,引擎重建的那一刻:这次没记下,再点一次就行
+  if (/\bcontent_sync_closed\b/.test(error)) return t('ssync.dc.err.restarting')
   return syncErrorText(error, t, name)
 }
 
@@ -435,9 +437,9 @@ export function DecideReview({ bindingId, name, decide, waiting, remote, busy, o
   bindingId: string
   /** 库名(报错时用) */
   name: string
-  /** null = 这个绑定没在跑 */
+  /** null = 引擎还没和云端核对完(刚启动、正在重建、断网),或这个绑定没在跑 */
   decide: DecideView | null
-  /** 引擎报的等用户定的个数(没在跑时只有它) */
+  /** 引擎报的等用户定的个数(decide 为 null 时只有它) */
   waiting: number
   remote: boolean
   busy: boolean
@@ -488,7 +490,7 @@ export function DecideReview({ bindingId, name, decide, waiting, remote, busy, o
   const restFiles = groups.slice(shown.length).reduce((n, g) => n + (g.sure?.count ?? 0) + (g.maybe?.count ?? 0), 0)
   return (
     <div className="ssync-dc" data-ssync-decide="">
-      {!decide && waiting > 0 && <div className="ssync-note ssync-faint">{t('ssync.dc.notRunning', { n: waiting })}</div>}
+      {!decide && waiting > 0 && <div className="ssync-note ssync-faint">{c.t('ssync.dc.notRunning', { n: waiting })}</div>}
       {shown.map((g) => <Moved key={g.id} c={c} g={g} />)}
       {groups.length > shown.length && (
         <div className="ssync-dc-box ssync-dc-parked">

@@ -6,7 +6,7 @@ import { takeFollowed } from '../syncNotices'
 import { followedText, movePlaces, recordSummary, vaultSyncTip, vaultSyncWords } from '../vaultSyncText'
 import { normalizeReply } from './client'
 import { DECIDE_SCENES, MISSING_ITEMS, SURE_ITEMS, countsOf, view } from './decideFixture'
-import { groupItems, loadAll, placeText, resultText } from './DecideReview'
+import { applyErrorText, groupItems, loadAll, placeText, resultText } from './DecideReview'
 import { v2Feed } from './feed'
 import { VAULT_SYNC_CHANNELS as CH, type DecideView, type VaultSyncStatus } from './types'
 
@@ -114,6 +114,9 @@ describe('说法', () => {
     expect(recordSummary(rec({ pending: { total: 0, aside: 0 } }), t)).toBe('没有变化')
     expect(recordSummary(rec({ pending: { total: 113, aside: 0 } }), t)).toBe('没有传输 · 113 个文件等你定')
     expect(recordSummary(rec({ uploaded: 3, pending: { total: 113, aside: 113 } }), t)).toBe('上传 3 · 放着 113 个')
+  })
+  it('引擎重建的那一刻没记下:说清再点一次,不露代码', () => {
+    for (const e of ['content_sync_closed', 'Error: content_sync_closed']) expect(applyErrorText(e, undefined, t, '库')).toBe('同步刚刚在重新准备，这次没记下，什么都没动。请再点一次。')
   })
   it('结果句:云端 / 那边,中英', () => {
     const r = { decisionId: 'd', target: { block: 'missing' as const }, action: 'deleteCloud' as const, done: 2, reuploaded: 0, skipped: 0, failed: 1, items: [], finishedAt: 1 }
