@@ -1,4 +1,4 @@
-import { isImageBoard, type ImageBoard } from './model'
+import { cleanVideos, isImageBoard, type ImageBoard } from './model'
 
 // A database handle belongs to exactly one account. Never fall back to a device
 // database if mobile account identification failed.
@@ -20,7 +20,7 @@ export function boardStorage(scope: string | null | undefined) {
       const request = db.transaction('boards').objectStore('boards').getAll()
       request.onsuccess = () => {
         if (!request.result.every(isImageBoard)) { reject(new Error('Image Studio contains an unreadable project')); return }
-        resolve(request.result)
+        resolve(request.result.map(cleanVideos))
       }
       request.onerror = () => reject(request.error)
     })

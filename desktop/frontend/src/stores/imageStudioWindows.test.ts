@@ -86,6 +86,23 @@ describe('collecting a chat\'s images', () => {
     expect(keys(a.getState().boards[id])).toEqual(['one', 'two'])
     expect(a.getState().boards[id].images.find(i => i.sourceKey === 'one')!.x).toBe(0)
   })
+  it('collecting after another window did keeps the undo steps, whether or not anything is left to add', async () => {
+    for (const mine of ['two', 'three']) {
+      disk.boards.clear()
+      const a = await openWindow(), id = chatBoardId('s1')
+      await a.getState().collect('s1', 'Poster', [image('one')])
+      a.getState().update(id, board => ({ ...board, images: board.images.map(i => ({ ...i, x: 500 })) }))
+      await a.getState().flush()
+      const b = await openWindow()
+      await b.getState().collect('s1', 'Poster', [image('two')])
+      await a.getState().collect('s1', 'Poster', [image(mine)])
+      const all = [...new Set(['one', 'two', mine])].sort()
+      expect(keys(a.getState().boards[id])).toEqual(all)
+      a.getState().undo(id)
+      expect(keys(a.getState().boards[id])).toEqual(all)
+      expect(a.getState().boards[id].images.find(i => i.sourceKey === 'one')!.x).toBe(0)
+    }
+  })
   it('still reports a real conflict instead of writing over the other window', async () => {
     const a = await openWindow()
     await a.getState().collect('s1', 'Poster', [image('one')])

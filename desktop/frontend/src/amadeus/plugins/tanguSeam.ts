@@ -20,6 +20,7 @@ import type { tableCardTitle, tableUndoNote } from '@tangu/ui/views/chat2/TableC
 import type { TableRowsView } from '@tangu/ui/views/chat2/TableRowsView'
 import type { SpecialKind } from '@tangu/ui/tangu/store/tanguSlice'
 import type { mountPluginVideo, mountStoryboardBar } from '@tangu/ui/views/chat2/videoSurface'
+import type { WorksPicking } from '@tangu/ui/views/chat2/worksPick'
 import type { mountPluginPicture } from '@tangu/ui/views/chat2/PictureForm'
 import type { actOnTicket, boardTurnOf, freshVideoTickets, quoteTicket, takeBoard, takeTicket, videosOf, watchVideos } from '@tangu/ui/views/chat2/videoTickets'
 import type { CtxItem } from '../../components/RightPanel'
@@ -693,6 +694,8 @@ export interface TanguChatViews {
   Chat: ComponentType<ViewProps>
   /** 外观预览窗口里的样例对话。 */
   Preview: ComponentType
+  /** 套在对话的「作品」画布外面,交出画布和输入框、分镜之间的几件事。没交 → 画布照常,只是没有这几件。 */
+  WorksPicking?: typeof WorksPicking
 }
 
 let chatViews: TanguChatViews | null = null
