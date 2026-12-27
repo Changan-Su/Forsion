@@ -595,6 +595,9 @@ function inPlainTextblock(doc: ProseNode, from: number, to: number): boolean {
   return $from.parent.isTextblock && $from.depth > 0 && $from.sameParent(doc.resolve(to)) && !embedMatches($from.parent, $from.before()).length
 }
 
+const DB_DRAG = 'application/x-amadeus-embed-drag'
+const DB_DRAG_SCOPE = '.amx-db-kanban, .amx-db'
+
 export function createEmbedLayer(opts: {
   path: string
   readOnly?: boolean
@@ -608,6 +611,67 @@ export function createEmbedLayer(opts: {
   const plugin = $prose(() => {
     const key = embedSourceKey
     const roots = new Map<string, WidgetEntry>() // key → 活 widget(同 key 复用,PM 不重建 DOM)
+    let dbDrag: { widget: string; source: Element; scope: Element; id: string; cancel: () => void } | null = null
+
+    const stopDbDrag = (event: Event, widget: string): boolean => {
+      if ((event.type !== 'mousedown' && event.type !== 'dragstart') || !(event.target instanceof Element)) return false
+      const source = event.target.closest('[draggable="true"]')
+      if (!source?.matches('.amx-db-card, .amx-db-rowdrag, .amx-db-thbtn, .amx-db-group-option')) return false
+      // PM 在 dragstart 解除按下时的鼠标监听，两件事要一起留给表内控件。
+      if (event.type === 'mousedown') return (event as MouseEvent).button === 0
+      const data = (event as DragEvent).dataTransfer
+      const id = data?.getData('text/plain')
+      const scope = source.closest(DB_DRAG_SCOPE)
+      if (!data || !id || !scope) {
+        event.preventDefault()
+        return true
+      }
+      // 笔记视图的行 ID 是文件路径。原生拖动只带标记，不能把路径交给窗口外的接收方。
+      data.clearData()
+      data.setData(DB_DRAG, '1')
+      dbDrag?.cancel()
+      const controller = new AbortController()
+      const { signal } = controller
+      const cancel = (): void => {
+        controller.abort()
+        dbDrag = null
+      }
+      dbDrag = { widget, source, scope, id, cancel }
+      source.addEventListener('dragend', cancel, { signal })
+      window.addEventListener('blur', cancel, { signal })
+      window.addEventListener('dragstart', cancel, { signal, capture: true })
+      return true
+    }
+
+    // 块层先于编辑器捕获 drop。即使失焦或来源已卸载，也不能让它按当前选区搬走正文。
+    const onDbDrop = (drop: DragEvent): void => {
+      if (!drop.dataTransfer?.types.includes(DB_DRAG) || drop.dataTransfer.types.includes('Files')) return
+      drop.preventDefault()
+      drop.stopPropagation()
+      if (!dbDrag) return
+      const { source, scope, id } = dbDrag
+      dbDrag.cancel()
+      const view = viewRef
+      const target = drop.target
+      if (!view || !view.dom.contains(source) || !(target instanceof Element) || target.closest(DB_DRAG_SCOPE) !== scope) return
+      if (source.matches('.amx-db-card') && target.closest('.amx-db-lane')?.parentElement !== scope) return
+
+      const sel = view.state.selection
+      if (sel instanceof NodeSelection || (sel instanceof TextSelection && !sel.$from.sameParent(sel.$to))) {
+        const caret = TextSelection.findFrom(sel.$head, 1, true) ?? TextSelection.findFrom(sel.$head, -1, true)
+        if (!caret) return
+        view.dispatch(view.state.tr.setSelection(caret))
+      }
+      // 原生 drop 的数据只读。仅在来源组件内按原坐标交付标识，禁止默认的正文插入。
+      const dataTransfer = new DataTransfer()
+      dataTransfer.setData('text/plain', id)
+      const local = new DragEvent('drop', {
+        bubbles: true, cancelable: true, dataTransfer, clientX: drop.clientX, clientY: drop.clientY,
+      })
+      local.preventDefault()
+      target.dispatchEvent(local)
+    }
+
     // Async tasks follow the original node, never a later copy with the same persisted ID.
     const taskSources = new Set<{ from: number; to: number; deleted: boolean }>()
     // 目录块订阅「文档变了」:装饰快路径下 widget 不重渲染(别处标题改了,本块文字没变),它得自己知道。
@@ -921,18 +985,7 @@ export function createEmbedLayer(opts: {
               //  普通字母没事只因它压根没进 keymap —— 都不是防线。)
               stopEvent: (e: Event) => {
                 if (/^(key|composition|beforeinput|input|paste|cut|copy)/.test(e.type)) return true
-                // 多维表已写入拖动标识。外层编辑器接手 dragstart 会用笔记选区覆盖它。
-                if (kind.k !== 'db' || e.type !== 'dragstart' || !(e.target instanceof Element) || !e.target.matches('[draggable="true"]')) return false
-                // 松在正文上时事件不经过嵌入块。只取消这次拖动的默认插入，落点仍能收到 drop。
-                const editor = viewRef?.dom
-                const id = (e as DragEvent).dataTransfer?.getData('text/plain')
-                const preventInsert = (drop: DragEvent): void => {
-                  const data = drop.dataTransfer
-                  if (id && data && !data.types.includes('Files') && data.getData('text/plain') === id) drop.preventDefault()
-                }
-                editor?.addEventListener('drop', preventInsert, { capture: true, once: true })
-                e.target.addEventListener('dragend', () => editor?.removeEventListener('drop', preventInsert, true), { once: true })
-                return true
+                return kind.k === 'db' && stopDbDrag(e, dkey)
               },
               destroy: () => {
                 const entry = roots.get(dkey)
@@ -943,6 +996,7 @@ export function createEmbedLayer(opts: {
                 // 同一棵。PM 渲染周期内本来也不许同步 unmount —— 推到微任务再复核一遍。
                 queueMicrotask(() => {
                   if (entry.refs > 0 || roots.get(dkey) !== entry) return
+                  if (dbDrag?.widget === dkey) dbDrag.cancel()
                   roots.delete(dkey)
                   entry.root.unmount()
                 })
@@ -968,11 +1022,14 @@ export function createEmbedLayer(opts: {
       key,
       view: (v) => {
         viewRef = v
+        document.addEventListener('drop', onDbDrop, true)
         return {
           update: (view, prev) => {
             if (view.state.doc !== prev.doc) for (const fn of docListeners) fn()
           },
           destroy: () => {
+            document.removeEventListener('drop', onDbDrop, true)
+            dbDrag?.cancel()
             for (const source of taskSources) source.deleted = true
             viewRef = null
             // 插件表原地重配(评审 G1-06:插件扩展启停)时 PM 会拆掉**全部**插件视图再同步建回来,而嵌入 widget 的 DOM
