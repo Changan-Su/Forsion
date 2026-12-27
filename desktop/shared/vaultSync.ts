@@ -232,7 +232,8 @@ export interface VaultSyncView {
   scope: SyncScope | null
   progress: SyncProgress | null
   review: SyncReviewItem[]
-  setAside: { count: number; blocksDeletes: boolean }
+  /** 放着几个;缺 = 没有 */
+  setAside?: { count: number; blocksDeletes: boolean }
   failures: SyncFailure[]
   error: string | null
   lastSyncAt: number | null
@@ -323,6 +324,7 @@ export function composeVaultSync(feeds: SyncFeedReport[], vault: { root: string 
   }
   const review = mine.flatMap((f) => f.review)
   const failures = mine.flatMap((f) => f.failures)
+  const aside = mine.reduce((n, f) => n + (f.setAside?.count ?? 0), 0)
   const active = mine.filter((f) => ACTIVE.has(f.phase))
   const progress = mergeProgress(active.map((f) => f.progress).filter((p): p is SyncProgress => !!p))
   const lastSyncAt = mine.reduce<number | null>((a, f) => (f.lastSyncAt !== null && (a === null || f.lastSyncAt > a) ? f.lastSyncAt : a), null)
@@ -347,7 +349,7 @@ export function composeVaultSync(feeds: SyncFeedReport[], vault: { root: string 
     scope: mine.length === 1 ? first.scope : mine.length ? mergeScope(mine.map((f) => f.scope)) : null,
     progress: state === 'syncing' || state === 'checking' ? progress : null,
     review,
-    setAside: { count: mine.reduce((n, f) => n + (f.setAside?.count ?? 0), 0), blocksDeletes: mine.some((f) => !!f.setAside?.blocksDeletes) },
+    ...(aside ? { setAside: { count: aside, blocksDeletes: mine.some((f) => !!f.setAside?.blocksDeletes) } } : {}),
     failures,
     error: engineError?.error ?? mine.find((f) => f.phase === 'signed-out')?.error ?? null,
     lastSyncAt,

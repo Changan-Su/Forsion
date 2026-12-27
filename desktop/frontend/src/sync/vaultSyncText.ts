@@ -307,7 +307,7 @@ export function vaultSyncWords(view: VaultSyncView, now = Date.now(), t: T = tr)
     case 'on': return { text: t('vsync.on'), short: { kind: 'text', text: t('vsync.on') }, tone: 'muted' }
     default: {
       const text = view.lastSyncAt ? t('vsync.synced', { ago: agoText(view.lastSyncAt, now, t) }) : t('vsync.syncedPlain')
-      return { text: view.setAside.count ? t('vsync.withAside', { text, n: view.setAside.count }) : text, short: { kind: 'check' }, tone: 'muted' }
+      return { text: view.setAside ? t('vsync.withAside', { text, n: view.setAside.count }) : text, short: { kind: 'check' }, tone: 'muted' }
     }
   }
 }
@@ -316,7 +316,7 @@ export function vaultSyncWords(view: VaultSyncView, now = Date.now(), t: T = tr)
 export function vaultSyncTip(view: VaultSyncView, words: VaultSyncWords, t: T = tr): string {
   if (view.state === 'off' || view.state === 'signed-out' || !view.scope) return words.text
   const tip = t('vsync.tip', { text: words.text, scope: scopeText(view.scope, t), target: targetName(view.target, t) })
-  return view.setAside.blocksDeletes ? `${tip} · ${t('vsync.asideDeletes')}` : tip
+  return view.setAside?.blocksDeletes ? `${tip} · ${t('vsync.asideDeletes')}` : tip
 }
 
 /** 一轮用了多久(记录里「第一次同步 · 上传 471 · 用时 1 分 06 秒」那一段;不到 1 秒不写)。 */
