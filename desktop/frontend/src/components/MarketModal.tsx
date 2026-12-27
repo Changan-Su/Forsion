@@ -4,6 +4,7 @@ import { capabilityLabels } from './pluginCapabilityLabels'
 import { marketplaceCompatibility } from '../../../shared/marketplace'
 import { storeNeedScore, storeNeedsOf } from '../../../shared/storeNeeds'
 import { MarketRequirements, marketPlatform, requirementsText, useMarketVersion } from './MarketRequirements'
+import { ItemIcon, TypeGlyph } from './MarketItemIcon'
 import { MarketDiscussion, MarketVersions } from './MarketDiscussion'
 import { AddonCountChip, AddonSubscribe, AddonSubscribeDialog, canSubscribeHere, MarketAddons, MarketSubscriptions, useAccount, useAddonsLive, useMarketAddonsTab, type AddonStore } from './MarketAddons'
 import { isKnownKind } from '../services/marketAddons'
@@ -20,8 +21,8 @@ import './MarketBrowse.css'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   AlertCircle, ArrowLeft, ArrowRight, SlidersHorizontal, Bot, Check, Coins, Compass, Crown, Download, ExternalLink,
-  GitBranch, Globe, KeyRound, LayoutGrid, Library, Loader2, Monitor, Package, PackageOpen, Palette, Puzzle,
-  RefreshCw, Search, Send, Settings, ShieldAlert, ShieldCheck, Sparkles, Trash2, Wrench, X, ChevronDown, Plug, Workflow, Plus,
+  GitBranch, Globe, KeyRound, Library, Loader2, Monitor, Package, PackageOpen, Palette,
+  RefreshCw, Search, Send, Settings, ShieldAlert, ShieldCheck, Sparkles, Trash2, Wrench, X, ChevronDown, Plus,
 } from 'lucide-react'
 import type { PluginDependency } from '@amadeus-shared/ipc'
 import { Skeleton, useNativeChromeClaim, useNativeChromeInstalled } from '@lcl/engine'
@@ -207,29 +208,6 @@ function categoryTabsFor(types: MarketType[]): Tab[] {
 
 /** url 是后端那一侧的相对路径(老客户端拼 base);publicUrl 是 server 给的规范地址(forsion.app 上线后是 forsion.app/<地址>/<作品>/),老 server 没有、没配时是相对路径 */
 interface WebApp { name: string; summary: string; handle: string; slug: string; url: string; publicUrl?: string; updatedAt?: string }
-
-function TypeGlyph({ type, size = 20 }: { type: MarketType | 'webapp' | 'connector'; size?: number }) {
-  const Icon = type === 'connector' ? Plug : type === 'automation' ? Workflow : type === 'skill' ? Wrench
-    : type === 'agent' ? Bot
-      : type === 'plugin' || type === 'amadeus-plugin' ? Puzzle
-        : type === 'space' ? LayoutGrid
-          : type === 'theme' ? Palette
-            : Globe
-  return <Icon size={size} strokeWidth={1.7} />
-}
-
-/** 卡片图标:投稿包里的 icon.png(服务端已校验 PNG/正方形/64~512px)。
- *  没有图标、或图片加载失败(离线/被删)→ 回落到类型字形,绝不留白框。 */
-function ItemIcon({ url, type, size }: { url?: string | null; type: MarketType | 'webapp'; size?: number }) {
-  const [readyUrl, setReadyUrl] = useState<string>()
-  const [failedUrl, setFailedUrl] = useState<string>()
-  const ready = !!url && url === readyUrl
-  return <>
-    {!ready && <TypeGlyph type={type} size={size} />}
-    {url && failedUrl !== url && <img className="mk-icon-img" src={url} alt="" loading="lazy" draggable={false}
-      data-ready={ready} onLoad={() => setReadyUrl(url)} onError={() => { setReadyUrl(undefined); setFailedUrl(url) }} />}
-  </>
-}
 
 /** 最新版本是否比已装的新(仅数值 semver 比较;不可比/未知已装版本 → 不提示,避免误报)。 */
 function isNewer(latest: string | null | undefined, installed: string | null): boolean {

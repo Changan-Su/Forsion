@@ -1,3 +1,8 @@
+---
+title: Windows 系统设置与原生交互验证
+description: 记录 Windows 上的系统设置、原生输入和多屏启动测试，并指向后续拖拽与开屏性能测试。
+---
+
 # Windows 原生验收补充（2026-10-06）
 
 后续继续排查和补修见[拖拽与开屏性能报告](windows-pointer-performance-2026-10-06.md)：Windows 指针捕获解决窗外 / guest 上 Esc 歧义，原生副屏及 webview 释放已补验，开屏新增软件渲染和连续慢帧降级。本文保留此前那一轮的结果。

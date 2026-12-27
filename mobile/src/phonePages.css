@@ -24,6 +24,8 @@
 .pp-row-copy { flex: 1; min-width: 0; }
 .pp-row-title { display: block; overflow-wrap: anywhere; font-size: var(--ui-font-heading); line-height: 1.3; }
 .pp-row-copy > small { display: block; margin-top: 2px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: 1.3; }
+.pp-row-copy > small[data-tone='danger'] { color: var(--danger); }
+.pp-row-copy > small[data-tone='text'] { color: var(--text); }
 .pp-row-value { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--ui-font-meta); }
 .pp-row-chevron { flex: none; color: var(--text-muted); }
 

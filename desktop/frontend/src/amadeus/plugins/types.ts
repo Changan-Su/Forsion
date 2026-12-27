@@ -1552,8 +1552,8 @@ export interface WidgetMountContext {
   params: Readonly<Record<string, unknown>>
   /** Where this mount lives. The host mounts again on every move; clean up in the returned function. */
   surface: WidgetSurface
-  /** The card size where the place has named sizes (`sm` … `full` on dashboards; on the classic Home `md` in a side
-   *  column and `sm` / `md` in the bottom row by its width, `md` on a Home drawn by a home plugin, 2026-12-19+); `auto` everywhere else. Lay out
+  /** The card size where the place has named sizes (`sm` … `full` on dashboards; `md` on a Home drawn by
+   *  a home plugin, 2026-12-19+); `auto` everywhere else. Lay out
    *  with CSS (container queries), not with this value alone. */
   size: 'auto' | 'sm' | 'md' | 'wide' | 'lg' | 'full'
   /** The tool call this widget came from, only on `chat` and `desk`. Pinned copies have none: read the object again. */
@@ -3348,6 +3348,12 @@ export interface PluginContext {
      *  'select' | 'emptyState' | 'webCard' | 'icon', el, props)` → `{ update, dispose }`. Same parts as the calls above; meant for
      *  React / Vue plugins, which mount on a ref and dispose in their effect cleanup. Feature-detect: `ctx.ui?.mount`. */
     mount?<K extends keyof PluginUiParts>(name: K, el: HTMLElement, props: PluginUiParts[K]): PluginUiPartHandle<PluginUiParts[K]>
+    /** (2026-12-26+) The same thing changed place: slide `el` from where it was to where it is now (250ms).
+     *  `from` = the `getBoundingClientRect()` you took before the redraw; `el` = its element after the redraw, the same
+     *  node or a new one. The host handles interface zoom and reduced motion. Nothing happens when `from` or `el` is
+     *  missing or it did not move; an inline element (`<span>`) needs `display: inline-block` to move. Calling it again
+     *  replaces a slide that is still running. Feature-detect on older hosts (`ctx.ui?.slideFrom?.(…)`): there it is simply in place. */
+    slideFrom?(el: Element | null | undefined, from: { left: number; top: number } | null | undefined): void
     /** The host tooltip on one of your own elements (2026-10-23+), instead of a native `title` or a hand-made one:
      *  the same tooltip as the host's own buttons and sidebar rows. It appears after 300ms of hovering; moving to a
      *  neighbouring element that also has one hands the open tooltip over without replaying its animation; keyboard
@@ -3505,7 +3511,7 @@ export interface PluginContext {
    *  不当成空。`id` 必须是 manifest 里声明过的。停用 / 重载宿主统一收。
    *  `invalidate(id?)`:数据变了,请宿主重拿(不给 id = 你的全部卡)。旧宿主没有:`ctx.widgets?.provide(…)`。
    *  **三档(2026-12-19+)**:fn 的第一个参数是 `{ size: 's' | 'm' | 'l', surface }`(小 / 中 / 大;放在哪:`home` / `dashboard`)。
-   *  卡能摆进仪表盘(组件库「内容」组),仪表盘的 sm = 小、md / wide = 中、lg / full = 大;经典主页按中档取数、整份画。
+   *  卡能摆进仪表盘(组件库「内容」组),仪表盘的 sm = 小、md / wide = 中、lg / full = 大;插件画的主页按中档取数、整份画。
    *  manifest 里可写 `sizes`(这张卡支持哪几档,缺省三档)和 `defaultSize`(新放上去的档,缺省 m)。**写了 `sizes`** = 你按
    *  size 自己出行,宿主原样画;**没写** = 宿主按档截:小 = 第一行放大 + 「还有 N 条」、中 = 前 4 行不画分组、大 = 最多 12 行 + 分组 + 底栏。
    *  同一张卡不同档 / 位置各调一次 fn、各存一份。仪表盘上列表卡优先:别给 `ctx.registerWidget` 的组件用和列表卡相同的 id。
@@ -3538,9 +3544,10 @@ export interface PluginContext {
     /** Fill in and connect a channel registered by an engine plugin in this bundle, so the plugin's own UI can replace
      *  the settings card. Desktop with a local engine only. Any other kind is refused, and only the credential keys the
      *  channel declares are accepted; both checks run in the host. `options.modelId` is the channel's default model when
-     *  it has none yet; a model chosen in the channel's settings stays. Returns `{ ok: false, error }` instead of throwing. */
+     *  it has none yet; a model chosen in the channel's settings stays. Show the six-digit pairing code locally
+     *  until expiresAt (Unix milliseconds). Older hosts, older engines and multi-peer channels omit pairing. Returns `{ ok: false, error }` instead of throwing. */
     connectChannel?(kind: string, fields: Partial<Record<'appId' | 'appSecret' | 'botToken', string>>, options?: { modelId?: string }): Promise<
-      { ok: true; accountId: string; label: string; sessionId: string } | { ok: false; error: string }>
+      { ok: true; accountId: string; label: string; sessionId: string; pairing?: { code: string; expiresAt: number } } | { ok: false; error: string }>
     /** Create an agent on this device's engine (2026-11-16+). Declared `"agentImport"` only; desktop writes to the local
      *  engine, phone and web to the cloud — nothing crosses devices. A Chinese-only `name` needs `slug` or `nameEn`.
      *  A clashing derived id gets a suffix; an existing agent is never overwritten. Returns `{ ok: false, error }`, never throws. */
@@ -3591,7 +3598,10 @@ export interface PluginContext {
      *  (host blocks 'steps' | 'hint' | 'terms' | 'cite'), `composer.placeholder` / `composer.quick` (up to four
      *  buttons that only put text in the input box; they never send), `composer.ticket` (`'above'`: video cards waiting to
      *  be filmed sit above the input box instead of at the end of the chat; `'view'`: the chat leaves them out while your own view
-     *  shows one, and has them at its end again when the view is closed or hidden), `surround.side` ({ view: '<your view id>' }:
+     *  shows one, and has them at its end again when the view is closed or hidden), `composer.make` (an array of `'picture'` and/or `'video'`:
+     *  the host draws a settings row in the input box for them, the first one being the default; what the user picks is sent with each
+     *  message and fills the parameters the model leaves out of `generate_image`, `edit_image` and `generate_video`, for the kinds whose
+     *  tool your mode lists; the row never starts a video), `surround.side` ({ view: '<your view id>' }:
      *  entering a chat of this mode opens that view on the right with `params.sessionId`; once the user closes it, this
      *  chat no longer opens it by itself; switching to a chat of another mode takes it away again), `surround.head` ({ kind: 'subject', card })
      *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`; the host rewrites the prefix to the id your cards were registered under (a store install uses `market-…`), so writing your package id works and a reference can only reach your own cards.
@@ -3600,7 +3610,7 @@ export interface PluginContext {
      *  Head and empty cards never appear in a summary rail. Cards you do not name in any mode show as usual.
      *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
      *  no session handle. Hosts before 2.15.4 do not have this method; hosts up to 2.15.15 ignore `composer.ticket`
-     *  and `surround.side`. */
+     *  and `surround.side`; hosts before 2.15.17 ignore `composer.make`. */
     registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void
     /** Open a new chat in one of your own modes on this computer (2026-12-19+). `modeId` is the short mode id
      *  from your `tangu-plugin.json` (`study`, not `plugin:…/study`); only modes declared by the engine plugin in
@@ -3814,7 +3824,8 @@ export interface PluginContext {
    *  · `ics`:管理 .ics 订阅(和宿主日历设置里「添加订阅 / 导入」同一处,全局、不分库)。`add(url)` 只收 http(s) / webcal
    *    地址,返回订阅 id(同一个地址已订过就返回那一个);拉取在宿主主进程做(订阅地址都不发 CORS 头),回环 / 私网地址
    *    一律被拒,结果看快照里的 `icsSubscriptions[].error`。`importText(name, text)` 导入一份 .ics 文件内容(≤ 8MB、
-   *    得像日历),返回 id 或 null;内容更新用 `replaceText(id, text)`,别每次导入新的再删旧的(编号一变,颜色和显隐就丢了)。`rename` / `remove` 返回是否改了;`refresh(id)` 立刻拉一次,成功 true(导入的快照没地址 → false)。 */
+   *    得像日历),返回 id 或 null;内容更新用 `replaceText(id, text)`,别每次导入新的再删旧的(编号一变,颜色和显隐就丢了)。`rename` / `remove` 返回是否改了。
+   *    `refresh(id)` 只在本次拉取结果已应用并保存时返回 true。导入的快照没有地址，返回 false。 */
   calendar?: {
     /** Shared record clipboard and conditional undo/redo (2026-10-21+). Requires calendar capability.
      *  Paths refer to the current vault; copy/clone/reschedule reject a changed date value.
@@ -3830,15 +3841,20 @@ export interface PluginContext {
     removeMember?(path: string): boolean
     ics?: {
       add(url: string): string | null
-      importText(name: string, text: string): string | null
+      /** 导入和原地替换在内容生效后同步调用可选的 onSaved。保存失败仍返回编号或 true，新日程只保证在当前窗口可用。
+       *  Both import and replacement call onSaved synchronously after applying the content. If saving fails, the id or true
+       *  still indicates that the events are available in this window. Older hosts ignore the callback. */
+      importText(name: string, text: string, onSaved?: (saved: boolean) => void): string | null
       /** 原地换掉一份导入件的内容(2026-12-24+):编号、名字、颜色、显隐都不变。`id` 必须是 `importText` 加的那种(`url` 为空),
        *  `text` 的限制同 `importText`;返回是否换了。旧宿主没有,先判再用:`ctx.calendar?.ics?.replaceText?.(…)`。
        *  EN (2026-12-24+): replace the content of an imported calendar in place. Its id, name, color and visibility stay the same.
        *  `id` must belong to an imported calendar (empty `url`); `text` has the same limits as in `importText`. Returns whether the
        *  content was replaced. Absent on older hosts, so check first: `ctx.calendar?.ics?.replaceText?.(…)`. */
-      replaceText?(id: string, text: string): boolean
+      replaceText?(id: string, text: string, onSaved?: (saved: boolean) => void): boolean
       rename(id: string, name: string): boolean
       remove(id: string): boolean
+      /** 保存失败时本窗口仍有更新，快照的 error 只表示拉取错误。
+       *  True only if this request was applied and saved. A failed save leaves updates in this window without a fetch error. */
       refresh(id: string): Promise<boolean>
     }
     /** 按来源打开一条日程 / 待办(2026-12-19+;需 calendar 能力):Muse 起手卡、Muse 建议、主页建议卡里的日历 / 待办来源
@@ -4473,7 +4489,7 @@ export interface PluginAutomationRule {
 
 /** `ctx.widgets.provide` 的 fn 收到的第一个参数(2026-12-19+):这张卡现在多大、放在哪。老宿主传 `{}`,两个字段都可能缺:按中档处理。
  *  fn 返回什么跟着 manifest 的 `layout`:`list` 返回行的数组或 `{ rows, … }`,`stat` / `progress` / `item` 返回带同名 `layout` 的对象(`WidgetData`)。
- *  `surface` 只有 `home`(经典主页:按中档取数、整份画,别按中档截)和 `dashboard`(按档画)。 */
+ *  `surface` 只有 `home`(插件画的主页:按中档取数、整份画,别按中档截)和 `dashboard`(按档画)。 */
 export interface PluginWidgetListParams {
   size?: 's' | 'm' | 'l'
   surface?: 'home' | 'dashboard'
@@ -4534,7 +4550,7 @@ export interface PluginHomeApi {
   library(): Promise<PluginHomeWidgetInfo[]>
   /** 卡的头信息可能变了(插件装上 / 停用、切语言、宿主的卡头词条载入)。返回退订。 */
   subscribe(cb: () => void): () => void
-  /** 宿主把卡画进 `el`。卜算子·建议没内容时这一格改画最近对话(和内置主页同一条规则,宿主算)。同一个 `el` 再挂会顶掉上一份。
+  /** 宿主把卡画进 `el`。卜算子·建议没内容时这一格改画最近对话(宿主算)。同一个 `el` 再挂会顶掉上一份。
    *  返回卸载函数,带 `update(opts)`:换选项(进出编辑态、宽窄)不重挂,卡里的状态留着。 */
   mount(el: HTMLElement, id: string, opts?: PluginHomeMountOptions): (() => void) & { update?(opts?: PluginHomeMountOptions): void }
   /** 宿主自己的小件画进 `el`。现在只有 `'computer-history-ask'`(首启跳过「电脑历史」后主页再问一次那张卡;不需要问时它什么都不画)。
@@ -4550,7 +4566,7 @@ export interface PluginHomeApi {
   }
   /** 命令「编辑主页」(命令面板 / 快捷键)来了。主页还没挂上时宿主先记着,你登记的那一刻补发一次;同一时刻只认最后登记的那个。返回退订。 */
   onEditRequest(cb: () => void): () => void
-  /** 官方计数(不带 `plugin:` 前缀,和内置主页记的是同一个)。只收 `'home.edit'`(进了编辑态;主页小组件那条上手提示据此算「会了」),别的名字忽略。 */
+  /** 官方计数(不带 `plugin:` 前缀)。只收 `'home.edit'`(进了编辑态;主页小组件那条上手提示据此算「会了」),别的名字忽略。 */
   track(event: 'home.edit' | (string & {})): void
 }
 

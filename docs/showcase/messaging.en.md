@@ -1,3 +1,8 @@
+---
+title: Forsion messaging guide
+description: The Forsion messaging guide was checked against v2.14.0 and forsion.net on November 10, 2026.
+---
+
 # Forsion messaging guide
 
 2026-11-10 · Checked against v2.14.0 and [forsion.net](https://forsion.net).

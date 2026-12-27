@@ -45,18 +45,30 @@ function readLink(file: string, root: string, account: string): { state: VaultLi
 export const vaultLink = (file: string, root: string, account: string): VaultLinkState => readLink(file, root, account).state
 
 function syncDirectory(dir: string): void {
-  let fd: number
-  try { fd = openSync(dir, 'r') } catch { return } // Windows cannot open a directory
-  try { fsyncSync(fd) } catch { /* not supported on this file system */ } finally { closeSync(fd) }
+  if (process.platform === 'win32') return
+  try {
+    const fd = openSync(dir, 'r')
+    try { fsyncSync(fd) } finally { closeSync(fd) }
+  } catch { /* Directory sync is best effort after the rename. */ }
 }
-function writeDurable(file: string, value: unknown): void {
+/** Returns after flushing and renaming the file. Directory sync is best effort.
+ * If writing or renaming fails, we try to remove our temp file without masking the error. */
+export function writeDurable(file: string, value: unknown, setPermissions?: (temp: string) => void): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const temp = `${file}.${randomUUID()}.tmp`
+  const fd = openSync(temp, 'wx', 0o600)
   try {
-    const fd = openSync(temp, 'wx', 0o600)
-    try { writeFileSync(fd, JSON.stringify(value, null, 2)); fsyncSync(fd) } finally { closeSync(fd) }
+    try {
+      writeFileSync(fd, JSON.stringify(value, null, 2))
+      setPermissions?.(temp)
+      fsyncSync(fd)
+    } finally { closeSync(fd) }
     renameSync(temp, file)
-  } catch (error) { rmSync(temp, { force: true }); throw error }
+  } catch (error) {
+    try { rmSync(temp, { force: true }) }
+    catch { console.warn('[unit] Could not remove the temporary file after a failed write') }
+    throw error
+  }
   syncDirectory(dirname(file))
 }
 

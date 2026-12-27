@@ -70,7 +70,8 @@ const atCenter = (win) => win.evaluate(() => {
   await win.waitForTimeout(700)
 
   // 不悬停时照旧自行消失。theme.change 那条已被上面消耗(goal=1 只跨线一次),换 chat.send 触发另一条。
-  await win.click('.hp-composer textarea')
+  await win.click('.rb [data-space-id="tangu"]')
+  await win.locator('.t2c-ta:visible').first().click()
   await win.keyboard.type('hi')
   await win.keyboard.press('Enter')
   await win.waitForSelector('.ach-toast', { timeout: 8000 })

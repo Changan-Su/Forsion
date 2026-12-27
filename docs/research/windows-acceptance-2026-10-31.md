@@ -1,3 +1,8 @@
+---
+title: Windows 11 acceptance tests at 125% scaling
+description: Both displays ran at 125% scaling with Electron 40.10.2. No display was available for a 150% test.
+---
+
 # Windows acceptance — 2026-10-31
 
 Windows 11 26200, Electron 40.10.2. The current H27T22S and CFORCE displays both use real 125% scaling; the user confirmed that no 150% display is available. No display setting, installed Forsion profile, production configuration, or release was changed.

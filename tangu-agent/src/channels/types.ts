@@ -19,6 +19,7 @@ export interface InboundFile { name: string; mimeType: string; buffer: Buffer }
 /** 通道入站消息(驱动 → 管线)。 */
 export interface ChannelInbound {
   accountId: string;
+  /** 单联系人插件通道的群聊 ID 必须以 `group:` 开头，引擎据此拒绝群消息。multiPeer 通道由驱动决定准入。 */
   peerId: string;
   text: string;
   messageId?: string;
@@ -139,6 +140,8 @@ export type ChannelApprovalOutcome = 'approved' | 'rejected' | 'timeout' | 'canc
 
 /** 通道驱动(传输层):连接生命周期 + 收发。会话映射/审批/slash/交付全在通道无关管线里。 */
 export interface ChannelDriver {
+  /** 主人最后一次私聊后,多少小时内还能主动给他发消息(有限正数)。省略 = 不限时。写了它,不知道上次来信时间时按发不到算。multiPeer 通道不收提醒,不用写。 */
+  readonly proactiveWindowHours?: number;
   readonly kind: ChannelKind;
   /**
    * 启动底层连接(长轮询/WS)。入站消息回调 onMessage(由 hub 接到管线)。幂等。
@@ -215,7 +218,7 @@ export interface PluginChannelSpec {
   };
   /**
    * 一个账号服务多个 peer:每个 peer 一条绑定 + 一个会话 + 一个工作目录,互不相通。缺省 false = 内置通道的单联系人语义
-   * (第一个发消息的 peer 认领,其余拒绝)。准入归驱动:它交上来的 peer 都会开会话,跑在连接这个账号的用户身份下。
+   * (私聊发对 6 位配对码的 peer 成为主人，别的 peer 发对新码就换主人，其余拒绝)。启用 multiPeer 后准入归驱动:它交上来的 peer 都会开会话,跑在连接这个账号的用户身份下。
    * 这些 peer 不是通道主人,所以只有 /stop 算命令(其余 /x 当普通消息),收件箱不转发,桌面也不能切换连接的会话。
    */
   multiPeer?: boolean;

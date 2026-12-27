@@ -23,7 +23,7 @@ import { MUSE_DISMISS_REASONS, type MuseCardInfo, type MuseCardKind, type MuseDi
 import { loadSpecialAgentsConfig, memoryUse, updateMuseConfig, type MuseConfig } from './specialAgentsConfig.js';
 import { MUSE_ONBOARDING_MS, ensureMuseOnboarding, patchMuseOnboarding } from './museState.js';
 import { normalizeMemoryFact } from './memoryRepository.js';
-import { AUTO_READ_CATEGORIES, NEEDS_USER, inboxCategory, unclaimedAttachment, type InboxCategory } from './inboxCategory.js';
+import { AUTO_READ_CATEGORIES, NEEDS_USER, NOT_PAIRING_LETTER, inboxCategory, unclaimedAttachment, type InboxCategory } from './inboxCategory.js';
 import { inboxListings, listedBefore } from './inboxListed.js';
 import { ledger, isCardKind, isGaugeField, isLedgerField } from './telemetryLedger.js';
 import { offeredBefore } from './storeOffers.js';
@@ -186,7 +186,7 @@ export async function inboxHint(userId: string, cfg: MuseConfig, now = Date.now(
   try {
     const nowUtc = new Date(now).toISOString().slice(0, 19).replace('T', ' ');
     const rows = await query<any[]>(
-      `SELECT id, body, sender_kind, sender_id, thread, attachments, expires_at, broadcast_kind FROM inbox_messages WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND read_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?) LIMIT 300`,
+      `SELECT id, body, sender_kind, sender_id, thread, attachments, expires_at, broadcast_kind FROM inbox_messages WHERE user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND read_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?) AND ${NOT_PAIRING_LETTER} LIMIT 300`,
       [userId, nowUtc],
     );
     // 进过清单的信不再计数:简报里看不到,模型就没有由头再提(卡和纯文字私聊一起管住)。不看现在的类别 ——

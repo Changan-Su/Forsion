@@ -6,6 +6,7 @@
  * 认领同结果卡片(toolResultCards.ts):只认本插件捆绑包引擎半身此刻名下的工具,名单没拉到一律不认。组件先于旧的结果卡片认领;
  * 旧的 registerToolResultRenderer 照旧,视作「只有自绘脸、只去聊天」的组件(没有参数,不去重、不折叠、不能固定)。
  */
+export { motionSurface } from './pluginMotion' // 挂载前标成插件界面;Tangu 界面只经这里拿
 import { DB_CARD_PLUGIN, DB_CARD_WIDGET, readDbCardParams } from '../blocks/database/dbCardParams'
 import { lazy } from 'react'
 import { create } from 'zustand'

@@ -24,6 +24,7 @@ import type { ChatMessage, ToolCall } from '../core/types.js';
 import { learnedWindow } from './contextWindowStore.js';
 import { modelOverrides } from './modelOverrides.js';
 import { headChars, tailChars } from '../core/util/textCut.js';
+import { withoutPhoneScreen } from './phoneScreenText.js';
 
 /**
  * 锚定消息(借 Codex「reference context item」):注入的 system/skills/memory 块等——compactContext 永不折叠。
@@ -390,7 +391,9 @@ export function compactContext(msgs: ChatMessage[]): CompactResult {
     if (typeof m?.content !== 'string') continue;
     const len = m.content.length;
     if (m.role === 'tool' && len > TOOL_FOLD_THRESHOLD) {
-      m.content =
+      // 手机屏幕文字整块换占位,不留头尾:折掉开头的前言之后,后续摘要就认不出剩下那截是屏幕内容了。
+      const bare = withoutPhoneScreen(m.content);
+      m.content = bare !== m.content ? bare :
         headChars(m.content, TOOL_FOLD_HEAD) +
         `\n…[context compacted: tool output folded, was ${len} chars]…\n` +
         tailChars(m.content, TOOL_FOLD_TAIL);

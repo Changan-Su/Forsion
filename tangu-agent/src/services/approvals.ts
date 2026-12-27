@@ -752,7 +752,10 @@ function requestApprovalNow(
       ...(opts?.table ? { table: opts.table } : {}), // 改多维表:逐行列出;旧客户端忽略,照旧显示 preview
       toolCallId: call.id, // 客户端据此把审批挂回对应的工具卡(挂起的调用在卡上显示「等你批准」)
     });
-    trackPrompt({ id: approvalId, kind: 'approval', runId, tool: call.function.name, localOnly, origin });
+    trackPrompt({
+      id: approvalId, kind: 'approval', runId, tool: call.function.name, localOnly, origin,
+      content: { kind: 'approval', tool: call.function.name, args: call.function.arguments, preview, computerOnly: localOnly || !!opts?.table },
+    });
   }), signal);
 }
 
