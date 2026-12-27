@@ -1,10 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
 import { pickRecoveryDestination } from './recoveryDestination'
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
+import { withoutAccountSync } from './accountSyncGate'
+import * as diagnostics from './engineDiagnostics'
 import type { BuiltinSource } from './builtinPlugins'
 import { signDir, testKeyPair } from './bundleSignature.testutil'
 
@@ -54,8 +58,8 @@ const host: CloudHost = {
   addFlushHook: () => () => {},
 }
 const imported: string[] = []
-const load = () => loadBuiltinDesktopEntries({
-  pluginsRoot: root, sources: [source()], appVersion: '2.11.5', host, log: (m) => logs.push(m), tempRoot: tmp,
+const load = (target = host) => loadBuiltinDesktopEntries({
+  pluginsRoot: root, sources: [source()], appVersion: '2.11.5', host: target, log: (m) => logs.push(m), tempRoot: tmp,
   importer: (file) => { imported.push(file); return import(/* @vite-ignore */ `${pathToFileURL(file).href}?t=${Date.now()}`) },
 })
 
@@ -74,6 +78,45 @@ afterEach(async () => {
 })
 
 describe('loadBuiltinDesktopEntries', () => {
+  it('签名包只在允许账号同步的桌面宿主上拿到可调用的引擎诊断方法', async () => {
+    // 导入 main.ts 会启动 Electron。只执行诊断成员的初始化和装载时的宿主选择。
+    const main = ts.createSourceFile('main.ts', await fs.readFile(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
+    let member = '', selection = ''
+    function visit(node: ts.Node) {
+      if (ts.isPropertyAssignment(node)) {
+        const owner = node.parent.parent
+        if (node.name.getText() === 'engineDiagnostics' && ts.isVariableDeclaration(owner) && owner.name.getText() === 'host' && owner.type?.getText() === 'CloudHost') {
+          member = node.getText()
+        }
+        if (node.name.getText() === 'host' && ts.isCallExpression(owner) && owner.expression.getText() === 'loadBuiltinDesktopEntries') {
+          selection = node.initializer.getText()
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(main)
+    const script = ts.transpile(`(async () => { const host = { ...base, ${member} }; return ${selection} })()`,
+      { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS })
+    const getStatus = vi.fn(() => ({ state: 'starting', url: null }))
+    async function register(allowed: boolean, agentBackend: boolean) {
+      const selected: CloudHost = await runInNewContext(script, {
+        base: host, PRODUCT: { agentBackend }, backend: { getStatus }, accountSyncAllowed: () => allowed, withoutAccountSync,
+        require: (id: string) => id === './engineDiagnostics' ? diagnostics : undefined,
+      })
+      expect(await load(selected)).toEqual(['forsion-extend'])
+      return (globalThis as typeof globalThis & { __extendLoaded: { host: CloudHost } }).__extendLoaded.host
+    }
+    const ordinary = await register(true, true)
+    expect(ordinary.engineDiagnostics).toBeTypeOf('function')
+    expect(getStatus).not.toHaveBeenCalled()
+    expect(await ordinary.engineDiagnostics?.({})).toEqual({ status: 'failed', reason: 'engine-not-ready' })
+    expect(getStatus).toHaveBeenCalledOnce()
+    const noEngine = await register(true, false)
+    expect(await noEngine.engineDiagnostics?.({})).toEqual({ status: 'failed', reason: 'engine-not-ready' })
+    expect(await register(false, true)).not.toHaveProperty('engineDiagnostics')
+    expect(getStatus).toHaveBeenCalledOnce()
+  })
+
   it('卡三 §7:验签通过、马上要 register 时先报这次装载的版本;验签不过的不报', async () => {
     const seen: Array<[string, string, number]> = []
     const opts = { pluginsRoot: root, sources: [source()], appVersion: '2.11.5', host, log: (m: string) => logs.push(m), tempRoot: tmp,
