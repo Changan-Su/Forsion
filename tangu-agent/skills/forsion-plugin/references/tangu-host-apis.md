@@ -193,7 +193,7 @@ if (!ok) { /* 这个窗口没有侧栏对话:退回 file.extendView + mountChat,
 ### 新对话输入区:mountComposer(2026-10-18 起)
 
 要一个「在这里打字、按发送就去 Tangu 开新对话」的输入区(主页就是这么用的),别自己拼 `mountChatBox` + `startChat`:
-那样没有附件、模式、项目栏、运行位置、额外文件夹、Agent 条、语音、通话和技能。`mountComposer` 挂的就是内置主页那一整块。
+那样没有附件、模式、项目栏、运行位置、额外文件夹、Agent 条、语音、通话和技能。`mountComposer` 挂的就是这一整块。
 
 ```js
 const box = ctx.tangu?.mountComposer?.(el, {
@@ -212,7 +212,9 @@ const box = ctx.tangu?.mountComposer?.(el, {
 
 ### 代填通道凭据:connectChannel(2026-10-31 起)
 
-`ctx.tangu.connectChannel?.(kind, fields, { modelId })` 给**本包捆绑的引擎插件**注册的通道存凭据并连接,回 `{ ok: true, accountId, label, sessionId }` 或 `{ ok: false, error }`。`fields` 只收通道 `fields` 声明过的键。只在有本机引擎的桌面上有,先判存在;别的插件的通道一律拒绝,判定在宿主。重复调用幂等。
+`ctx.tangu.connectChannel?.(kind, fields, { modelId })` 给**本包捆绑的引擎插件**注册的通道存凭据并连接,回 `{ ok: true, accountId, label, sessionId, pairing?: { code: string, expiresAt: number } }` 或 `{ ok: false, error }`，不抛。`fields` 只收通道 `fields` 声明过的键。只在有本机引擎的桌面上有,先判存在;别的插件的通道一律拒绝,判定在宿主。
+
+单联系人通道每次连接都会新建会话并换码。收到 `pairing` 时，只在本机显示 6 位数字字符串 `code`，保留开头的零。提示用户 10 分钟内把数字单独私聊发给机器人，别发到群里。`expiresAt` 是到期时的 Unix 毫秒时间戳。驱动将消息原样交给引擎，不存储、记录或转发配对码。引擎负责核对和回复，配对消息不进入会话。旧宿主、旧引擎和 `multiPeer` 通道不返回 `pairing`。`multiPeer` 重复连接保留已有联系人和会话。
 
 ## 正文 AI:ctx.tangu.complete 与 registerSelectionAction(2026-09-28 起)
 

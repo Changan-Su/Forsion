@@ -1,6 +1,6 @@
 /**
  * 主页上按卡 id 找到那张卡(系统桌面小组件点按 / forsion://widget/<id>,deepLinkInstall.focusHomeWidget 用)。
- * 经典主页:栏 / 下排里的卡是 data-home-id;窄窗下侧栏收成图标条时是 data-home-strip-id(要点开浮层)。
+ * 插件画的主页:卡标 data-home-id;收成图标条的标 data-home-strip-id(要点开浮层)。
  * 主页是仪表盘:卡外壳上的 data-dash-home-id(widgetBoard.homeIdOfBlock 算的,插件组件 = plugin:<插件>/<组件>,
  * Agent 小组件 = w_…);只认主页容器(.home-grid)里的;同一个组件摆了几张,取文档顺序第一张。
  */

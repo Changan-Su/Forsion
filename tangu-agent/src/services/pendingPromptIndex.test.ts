@@ -20,6 +20,7 @@ import { runMigration } from '../db/migrate.js';
 import { query } from '../core/db.js';
 import { requestApproval, resolveApproval } from './approvals.js';
 import { requestInquiry, resolveInquiry } from './inquiries.js';
+import approvalsRouter from '../routes/approvals.js';
 import { taintRunRemote } from './remoteOrigin.js';
 import {
   __resetPromptIndexForTests, listPrompts, onPromptChange, promptsRev, sessionAttention, sweepTerminal, trackPrompt, untrackPrompt, type PromptChange,
@@ -53,6 +54,35 @@ beforeEach(() => {
 });
 
 describe('上架 / 下架', () => {
+  it('keeps only the channel kind from the source on both feed paths', async () => {
+    await addRun('R-chat', 'S-chat', { source: { channel: 'chat', openid: 'private-peer', accountId: 'private-account' } });
+    trackPrompt({ id: 'chat', kind: 'plan', runId: 'R-chat' });
+    await waitAdded(1);
+    expect(added()[0].item).toMatchObject({ remote: null, channel: 'chat', sessionId: 'S-chat' });
+    expect(listPrompts()).toEqual([added()[0].item]);
+    expect(JSON.stringify(listPrompts())).not.toContain('private-');
+    expect(sessionAttention()[0]).not.toHaveProperty('channel');
+
+    const frames: any[] = [];
+    let close = () => {};
+    const req = {
+      method: 'GET', url: '/agent/approvals/stream', headers: { authorization: 'Bearer x' },
+      on: (_name: string, callback: () => void) => { close = callback; },
+    };
+    const res = {
+      setHeader: vi.fn(),
+      write: (line: string) => { if (line.startsWith('data: ')) frames.push(JSON.parse(line.slice(6))); },
+    };
+    try {
+      approvalsRouter(req as any, res as any, () => {});
+      await vi.waitFor(() => expect(frames[0]?.items[0].channel).toBe('chat'));
+      trackPrompt({ id: 'second', kind: 'inquiry', runId: 'R-chat' });
+      await waitAdded(2);
+      expect(frames[1]).toMatchObject({ type: 'added', item: { channel: 'chat', id: 'second' } });
+      expect(JSON.stringify(frames)).not.toContain('private-');
+    } finally { close(); }
+  });
+
   it('审批:发出请求 → added(会话 / 标题 / 工具);兑现 → removed(approved,带 by);rev 单调前进', async () => {
     await addSession('S-a', '修 CI');
     await addRun('R-a', 'S-a');

@@ -192,10 +192,10 @@ In Forsion's own interface, whatever just changed moves a little, so people see 
 
 | Moment | How it moves | Written with |
 |---|---|---|
-| The next page, the next question | the new content fades in and rises 8px; the old one is simply gone | keyframes; `data-motion="enter"` when it arrives as one block (the host's rises 4px) |
-| A list appearing row by row (because of what the user just did) | the same, each row 25ms after the one before; rows after the fifth arrive with the fifth | keyframes plus a delay |
-| Right, wrong, done, failed | the colour fades to its new value and the check mark fades in; a wrong row shakes sideways once (±4px) | keyframes |
-| The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | keyframes plus the distance |
+| The next page, the next question | the new content fades in and rises a little; the old one is simply gone | `data-motion="enter"` when it arrives as one block (4px), `"list"` when it is a list (8px) |
+| A list appearing row by row (because of what the user just did) | the same, each row 25ms after the one before; rows after the fifth arrive with the fifth | `data-motion="list"` on the container |
+| Right, wrong, done, failed | the colour fades to its new value and the check mark fades in; a wrong row shakes sideways once (±4px) | `data-motion="shake"` for the shake, keyframes for the rest |
+| The same thing moving from one place to another | it slides from the old position to the new one, instead of vanishing here and appearing there | `ctx.ui?.slideFrom?.(el, was)` |
 | Progress | from the previous length to the new one | keep the node, use `transition` |
 | An image or content that arrives late | its place is reserved, then it fades in; nothing around it jumps | `data-motion="enter"` |
 | Opening and closing a block | it expands and collapses | `data-motion="collapse"` and `"chevron"` |
@@ -205,22 +205,24 @@ What stays still: content that is there when the view opens, is restored or scro
 
 ### Use what the host has first
 
-The host animates `data-motion="enter"`, `data-motion="collapse"`, `data-motion="chevron"`, native `<details>` / `<dialog>` / `popover`, and the menus, dialogs, tooltips and segmented controls of `ctx.ui`. How to write them: [Reusable UI components](./ui-components.en.md), "Motion the host applies for you". Write your own keyframes only for what the host lacks: rows arriving one after another, things changing place, right / wrong feedback.
+The host animates `data-motion="enter"`, `"list"`, `"shake"`, `"collapse"` and `"chevron"`, `ctx.ui.slideFrom`, native `<details>` / `<dialog>` / `popover`, and the menus, dialogs, tooltips and segmented controls of `ctx.ui`. How to write them: [Reusable UI components](./ui-components.en.md), "Motion the host applies for you". Write your own keyframes only for what the host lacks: a colour fading to its new value, a check mark fading in, "now playing".
+
+`"list"`, `"shake"` and `ctx.ui.slideFrom` were added on 2026-12-26; 2.15.16 and earlier don't have them. There the view looks the same and these moments simply don't move, so you don't need a second version.
 
 ### Rules for your own motion
 
-- Durations and easings come from the host: `--duration-instant` / `--duration-fast` / `--duration-slow` (100 / 150 / 250ms); `--ease-surface` for appearing, `--ease-exit` for leaving, `--ease-calm` for colour and opacity, `--ease-drawer` for large layout moves.
+- Durations and easings come from the host: `--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow` (100 / 150 / 200 / 250ms); `--ease-surface` for appearing, `--ease-exit` for leaving, `--ease-calm` for colour and opacity, `--ease-drawer` for large layout moves.
 - One change takes at most 250ms from start to rest, delays included. Loops such as "playing" are the exception.
 - Never block input: keys and clicks work while something is still moving; don't wait for an animation to finish.
 - Only the thing that just happened moves. Ticking a row moves that row, not the page.
 - Animate opacity, `translate`, `scale` and colour, not width, height or margins. To animate a custom property itself (a rolling number, the strength of a tint), register its type with `@property` first.
-- Two animations on one element must not write the same property: the later one replaces the earlier one, they don't add up. For a shake that can start while the row is still arriving, let the entrance use `translate` and the shake `transform`, and list both in one `animation`.
+- Two animations on one element must not write the same property: the later one replaces the earlier one, they don't add up. The host's `shake` can run together with the entrance of `enter` or `list`; neither replaces the other. An `animation` you write on that element replaces the host's altogether.
 - No settings for motion strength or for turning motion off. The user picks the motion style in Forsion's appearance settings; a plugin neither reads nor writes `data-motion-theme` and `data-motion-fade` on `<html>`.
 
 ### Two common traps
 
-1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes. The new ones start out in their final state, so the `transition` has nothing to start from. The usual victim is a progress bar: it says `transition: width .3s`, every click redraws the page, and it has never moved. Either build things that change continuously (a progress bar) once, outside the part you redraw, then change only their style and use `transition`; or, where you must redraw, use keyframes and attach them only when the change has just happened. Without that "just happened" check, every later redraw plays the animation again. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative). Don't work it out from a clock: it jumps ahead by a frame.
-2. **Under reduced motion, staggered rows show up late.** When the user turns on the system's reduced motion or Forsion's "Fade only", the host cuts animation durations to almost zero but leaves delays alone, so staggered rows stay invisible until their delay is over. Attach none of it then. Ask `ctx.app.motion?.().reduce` (it covers both switches); on older hosts without it, look at `prefers-reduced-motion`.
+1. **A `transition` does nothing across a full redraw.** `el.innerHTML = …` replaces the nodes. The new ones start out in their final state, so the `transition` has nothing to start from. The usual victim is a progress bar: it says `transition: width .3s`, every click redraws the page, and it has never moved. Either build things that change continuously (a progress bar) once, outside the part you redraw, then change only their style and use `transition`; or, where you must redraw, use keyframes and attach them only when the change has just happened. The same goes for `data-motion`: hard-coded in the template it lands on new nodes at every redraw, and plays every time. When a redraw lands in the middle of a motion, letting the new node start at its final state is fine; to carry on instead, read `row.getAnimations()[0]?.currentTime` before the redraw and subtract it from the delay afterwards (delays may be negative). Don't work it out from a clock: it jumps ahead by a frame.
+2. **Under reduced motion, a delay you wrote yourself shows up late.** The host's `data-motion` values and `ctx.ui.slideFrom` take care of it; you don't check anything. It matters only for your own keyframes with a delay: when the user turns on the system's reduced motion or Forsion's "Fade only", 2.15.16 and earlier cut durations to almost zero but leave delays alone, so the content stays invisible until the delay is over. Attach none of it when `ctx.app.motion?.().reduce` is true (it covers both switches; without it, look at `prefers-reduced-motion`). Later versions drop delays in plugin views too. A delay that is there to avoid a flash (a progress ring that appears after 300ms) stays if you write `animation-delay: 300ms !important`.
 
 ### Smallest example
 
@@ -230,8 +232,6 @@ A list with pages, check marks and a progress bar that avoids both traps. Copy i
 ctx.addStyle(`
 .pk-bar { height: 6px; border-radius: var(--radius-pill); background: var(--overlay-medium); overflow: hidden; }
 .pk-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transition: scale var(--duration-slow) var(--ease-surface); }
-@keyframes pk-in { from { opacity: 0; translate: 0 8px; } }
-.pk-row[data-in] { animation: pk-in var(--duration-fast) var(--ease-surface) calc(var(--i) * 25ms) backwards; }
 `)
 ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
   const items = Array.from({ length: 12 }, (_, i) => ({ name: `Item ${i + 1}`, done: false }))
@@ -239,16 +239,15 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
   root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">Next page</button>'
   const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
   let page = 0, just = null                       // just: what has just happened; the next redraw uses it up
-  const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
 
   function draw() {
-    const now = calm() ? null : just; just = null // cleared at once: drawing the same page again replays nothing
-    bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // the bar is always the same node, so a transition is enough
+    const now = just; just = null                 // cleared at once: drawing the same page again replays nothing
+    bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // always the same node, so a transition is enough
     list.innerHTML = items.slice(page * 5, page * 5 + 5)
       .map((x) => `<div class="pk-row"><button class="btn ghost sm">${x.done ? '✓' : '○'}</button> ${x.name}</div>`).join('')
+    list.dataset.motion = now === 'page' ? 'list' : '' // new page: one row after another; any other redraw clears it
     list.querySelectorAll('.pk-row').forEach((row, i) => {
-      if (now === 'page') { row.style.setProperty('--i', Math.min(i, 4)); row.dataset.in = '' } // new page: one row after another
-      if (now === i) row.firstChild.dataset.motion = 'enter' // ticked: only this mark moves, with the host's own motion
+      if (now === i) row.firstChild.dataset.motion = 'enter' // ticked: only this mark
       row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
     })
   }
@@ -258,27 +257,23 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
 } })
 ```
 
-For the same thing changing place (a word sliding from the question to its card), measure before and after the redraw and hand the difference to the keyframes. The interface can be zoomed, so divide the difference by `currentCSSZoom`:
+For the same thing changing place (a word sliding from the question to its card), measure once before the redraw and hand it to the host afterwards. It slides from the old position to the new one in 250ms; the host handles interface zoom and reduced motion. An inline element (`<span>`) needs `display: inline-block` to slide:
 
 ```js
-// CSS: @keyframes pk-move { from { translate: var(--dx) var(--dy); } }
-//      .pk-word[data-move] { animation: pk-move var(--duration-slow) var(--ease-surface); }
-const was = box.querySelector('.pk-word')?.getBoundingClientRect() // still moving from last time? this is where it is now, and it goes on from there
+const was = box.querySelector('.pk-word')?.getBoundingClientRect() // still sliding from last time? this is where it is now, and it goes on from there
 redraw()
-const word = box.querySelector('.pk-word')
-if (was && word && !calm()) {
-  const is = word.getBoundingClientRect(), z = word.currentCSSZoom || 1
-  word.style.setProperty('--dx', `${(was.left - is.left) / z}px`)
-  word.style.setProperty('--dy', `${(was.top - is.top) / z}px`)
-  word.dataset.move = ''
-}
+ctx.ui?.slideFrom?.(box.querySelector('.pk-word'), was)            // does nothing when there is no old place or it did not move
 ```
 
-A shake for a wrong answer, and an icon that pulses while sound plays:
+A shake for a wrong answer, only on the redraw right after it:
+
+```js
+if (now === 'wrong') row.dataset.motion = 'shake' // 4px each way, 240ms; the host takes the attribute off when it is over
+```
+
+An icon that pulses while sound plays has no host version:
 
 ```css
-@keyframes pk-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
-.pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* set it only on the redraw right after the answer */
 @keyframes pk-pulse { 50% { opacity: 0.3; } }
 .pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* remove the attribute when it ends, fails or the page changes */
 ```
@@ -532,6 +527,10 @@ Calendar, to-do and habit plugins need to read and edit the tables in your vault
 ### Calendar overlays and calendar settings
 
 A calendar plugin also needs the read-only sources the host calendar layers in: Agent schedules, the .ics subscriptions you added, and tables in the vault on the other side (Local↔Cloud), plus your calendar settings (which tables are in the calendar and which columns they use for the date and the done checkbox, colours, hidden sources, and the table new events go into by default). A plugin gets them only if its manifest declares `calendar`; plugins that do not declare it can still only add their own table to the calendar. Once granted, a plugin changing a colour or adding or removing a table in the calendar changes the same settings as the "Calendars" list in the calendar's left panel, for the current vault only; overlays can be read but not changed. While a plugin is subscribed, the host refreshes these sources on schedule for it (.ics subscriptions go online; the timer is shared with an open calendar, so nothing is fetched twice). The same capability lets a plugin add, remove, rename and immediately refresh .ics subscriptions or import a local .ics text; it is the same list as "Subscriptions" in the calendar settings. Since 2026-12-24 it can also replace the content of an imported calendar in place (`ctx.calendar.ics.replaceText`), keeping its name, color and visibility; subscriptions with an address cannot be replaced this way. The detail page line gains "read Agent schedules, .ics subscriptions and calendars in the vault on the other side, manage .ics subscriptions and change calendar settings". Plugins can also open a note and jump straight to a heading (`ctx.app.openNote(path, { heading })`); add `preview: true` to open it in the link preview card first (the same card as clicking `[[note#heading]]` in a note, with Expand, New tab and Split in its header, the last two not on phones; when the person has link previews off, it opens as usual), put one button (such as Undo) on a notification, and, if they declare `databases`, mount the field list from the host's event card (title, time, properties) into their own card with `ctx.ui.mountRecord`; edits go straight back to the table. Dashboard cards and a plugin's own scheduled reminders are not open yet. Since 2026-11-15, an .ics subscription or imported calendar whose events have a location, description or link gains `location`, `description` and `url` columns (named in the interface language); an event without that item leaves the cell empty. Older hosts only have the name and date columns. API details are in the section on the `calendar` tier of `ctx.calendar` in the plugin development skill. A plugin that declares `calendar` can also take over the calendar and to-do sources in Muse cards with `ctx.calendar.registerSourceOpener`: when you click such a source, the host hands the plugin whether it is an event or a to-do, the linked words, the date if there is one and where you clicked, and the plugin shows a small card for that item in place (⌘ / Ctrl-click, or an entry with no click position such as the home suggestion card, switches to the calendar on that day instead). If the plugin can't tell which item it is, it opens the calendar on that day itself; if it returns false, the host only switches to the calendar, as before.
+
+With `ctx.calendar.ics`, an ID from `importText(name, text, onSaved?)` or `true` from `replaceText(id, text, onSaved?)` means the events are available in this window. Both methods call the optional `onSaved(saved)` callback synchronously after applying the events to report whether the changes were saved. A `null` import result or a `false` replacement result leaves the content unchanged and skips the callback. Older hosts ignore the callback. Treat the save status as unknown if you receive no result.
+
+`refresh(id)` returns `true` only when this request's updates were applied and saved. It returns `false` if another refresh supersedes it, the calendar was removed, it has no subscription URL, or fetching or saving failed. If saving fails, the host warns the user. Events remain available in this window and may be lost when it closes. The snapshot field `icsSubscriptions[].error` reports fetch errors only.
 
 ### Spaces and the Ribbon shelf
 
@@ -1689,11 +1688,17 @@ off?.()
 
 An engine plugin can bring in another chat app (WeCom, for example) and reuse everything the built-in WeChat, Telegram and QQ channels have: a fresh session on connect, remote approvals, commands such as `/new` and `/model`, inbox forwarding, and the channel folder in the sidebar. Once installed, Settings → Channels shows a card for it; fill in the credentials the plugin asks for and click Connect. Disabling the plugin stops the channel and keeps the sessions it was bound to. For the API, see `ctx.registerChannel` in the engine plugin section of the plugin development skill; the WeCom plugin is a working example.
 
+For a single-contact channel, the owner sends the six-digit code displayed on their computer to the bot in a direct message. Pass the message to the engine unchanged without logging the code. The engine handles pairing and keeps the code out of agent conversations. Unless you enable `multiPeer`, your driver must prefix each group chat’s `peerId` with `group:` so the engine can reject group bindings and messages.
+
+If the platform limits proactive messages, set `ChannelDriver.proactiveWindowHours` to a positive number of hours. With `24`, for example, the engine sends desktop task reminders only if the owner sent a direct message less than 24 hours ago. It skips the channel if that time is unknown. Omit the field for no time limit. Channels with `multiPeer` enabled never receive these reminders.
+
 One account can also serve many contacts: with `multiPeer: true`, each contact gets its own binding, session and working folder, so their conversations stay apart. They all use the same agent under the same account, so agent memory is shared, and these sessions have no project memory. The working folder only keeps files apart and is not a sandbox: tools running on the host can still read other folders, so be careful about who may talk and how tools are approved. The driver decides who may talk. These contacts do not own the channel, so `/stop` is the only command, inbox messages are not forwarded, and the desktop cannot switch the connected session. Older engines silently ignore the key, so check `ctx.channelCapabilities?.multiPeer` first. An inbound message can carry `agentSlug` to pin an agent for that contact.
 
-For an unattended deployment whose credentials are written straight into the config, with nobody to press Connect, add `selfConnect: true`: on an account that has never connected, the first contact your driver hands over connects it for the local user. An account the user disconnected stays disconnected.
+For unattended deployments with credentials in the config, use `selfConnect: true` with `multiPeer: true`. The first incoming message starts the connection for an account that has never connected. An account the user disconnected stays disconnected.
 
 When a driver implements `sendApproval`, approvals stop being text cards: the driver receives the tool name, arguments and preview, draws them itself, and answers through `respond`. Chat text can neither approve nor dismiss such a card, and it is rejected after 10 minutes with no answer. Implement `settleApproval` to learn how a card ended. A plugin's UI can fill in and connect a channel from its own bundle with `ctx.tangu.connectChannel(kind, fields, { modelId })`. This is desktop only, and other plugins' channels are refused. `modelId` becomes the channel's default model when it has none yet; a model the user chose stays.
+
+A successful call returns `{ ok: true, accountId, label, sessionId, pairing?: { code: string, expiresAt: number } }`. When `pairing` is present, show the six-digit `code` locally, including any leading zeros. Ask the user to send it to the bot in a direct message within 10 minutes. The expiry time `expiresAt` is in Unix milliseconds. Never store, log or forward the code. Older hosts, older engines and `multiPeer` channels omit `pairing`. If your plugin does not show the code, the user can get a new one in Settings → Channels.
 
 A driver can let someone else's request be worked on in a folder of the owner. Check `ctx.channelCapabilities?.workspace`, add `workspace: { root, autonomy, requester, taskKey }` to the inbound message, and implement `onTaskEvent` to receive progress and the result. The driver decides who may use which folder, from the owner's settings on this computer; the host takes the field as the owner's permission. A git repository is worked on in a separate copy that holds committed content only. Any other folder is worked on in place, one task at a time. Pushes go to new branches only. Pushing, deleting existing files and going online each ask the owner through `sendApproval`; those cards carry `ownerOnly`, and the person who asked for the work must not be able to answer them. A push card has to show the owner the remote address, branch, commit id and commit message in `change`. Implement `workspaceStillGranted` too: the engine asks once more right before work starts, so read the owner's settings again and return `true` only if they still allow it. Throwing from `onTaskEvent` means "send it again later", so return normally when an event can never be delivered. `ctx.channelWorkspace` checks a folder, reports whether this computer has a command line for such work, and cancels or continues a task. A `taskKey` is worked on once.
 
@@ -2015,7 +2020,7 @@ ctx.summary?.registerCard({ id, title: { zh, en }, defaultCollapsed, mount(el, h
 
 ## Home widgets (since 2026-11-07)
 
-Home has widgets in its left and right columns and in the row under the chat box. A plugin can add its own cards: the plugin declares the card in its manifest and supplies the data, and the host draws it in the same style as the built-in Inbox and Recent notes cards. People add cards from Home → right-click → Edit Home → Add, where plugin cards sit in the Plugins group. When a plugin is turned off, its card shows a placeholder; when it is uninstalled, the card is not drawn (the placement is kept and comes back if the plugin does).
+Home is a dashboard that holds widgets. A plugin can add its own cards: the plugin declares the card in its manifest and supplies the data, and the host draws it in the same style as the built-in Inbox and Recent notes cards. People add cards from Home → Edit layout → Add widget, where plugin cards sit in the Content group. When a plugin is turned off, its card shows a placeholder; when it is uninstalled, the card is not drawn (the placement is kept and comes back if the plugin does).
 
 This version supports **list cards** only: each row has a time or a checkbox on the left, a title, and a short note on the right, rows can be grouped (for example "Tomorrow"), and there can be a footer line. Cards are read-only. Clicking the header or a row opens the Space you declare; the first version cannot check items off or write back.
 
@@ -2052,14 +2057,14 @@ ctx.widgets?.invalidate('today') // data changed: ask the host to fetch again
 
 ### Small, medium and large, and on dashboards (since 2026-12-19)
 
-Cards can also go on dashboards, including a dashboard used as Home: edit the dashboard → Add widget, in the Content group. On a dashboard the card asks for one of three sizes: `sm` is small, `md` / `wide` is medium, and `lg` / `full` is large. The classic Home has no sizes in this version: it asks for medium and draws the whole list.
+Cards can also go on dashboards, including a dashboard used as Home: edit the dashboard → Add widget, in the Content group. On a dashboard the card asks for one of three sizes: `sm` is small, `md` / `wide` is medium, and `lg` / `full` is large. A Home drawn by a plugin has no sizes: it asks for medium and draws the whole list.
 
 The first argument of the `provide` callback is `{ size, surface }`. `size` is `'s'`, `'m'` or `'l'`; `surface` is `'home'` or `'dashboard'`. When the same card is in two places or at two sizes, the host calls once for each and keeps each result separately. Older hosts pass `{}`: treat that as medium.
 
 ```js
 ctx.widgets?.provide('today', async ({ size = 'm', surface } = {}, { signal }) => {
   const events = await readToday(signal)
-  // The classic Home (surface 'home', or none on older hosts) draws the whole list: shape rows by size only on dashboards
+  // A Home drawn by a plugin (surface 'home', or none on older hosts) draws the whole list: shape rows by size only on dashboards
   if (surface !== 'dashboard') return { rows: events }
   if (size === 's') return { rows: events.slice(0, 1), footer: `${Math.max(0, events.length - 1)} more` }
   return { rows: events.slice(0, size === 'l' ? 12 : 4) }
@@ -2250,7 +2255,7 @@ When you subscribe to the calendar, `myCalendar` in the snapshot tells you how t
 
 ### Shared account
 
-Desktop (with Forsion Extend loaded), Unit web account hosts and the mobile app all provide `ctx.account`, so the same plugin code runs on all three. Check that it exists before using `status()`, `login()`, `logout()`, `request(path, init)` and `subscribe(listener)`. `request` only reaches the account API and accepts no other origin; the host supplies credentials and preserves FormData/Blob file uploads. Switching accounts cancels old requests and makes reads from old response bodies fail; plugins must still cancel their own deferred tasks and clear the previous account's UI. The optional `saveDownload(blob, name)` returns `{ ok, cancelled?, error? }`: Android saves to the system Downloads, iOS asks the user where to save, and browsers save a download file. `cancelled: true` (with `ok: false`) means the user closed that sheet without saving; do not report it as an error. Never store, import or forward account tokens.
+Desktop (with Forsion Extend loaded), Unit web account hosts and the mobile app all provide `ctx.account`, so the same plugin code runs on all three. Check that it exists before using `status()`, `login()`, `logout()`, `request(path, init)` and `subscribe(listener)`. `request` only reaches the account API and accepts no other origin; the host supplies credentials and preserves FormData/Blob file uploads. Switching accounts cancels old requests and makes reads from old response bodies fail; plugins must still cancel their own deferred tasks and clear the previous account's UI. The optional `saveDownload(blob, name)` returns `{ ok, cancelled?, error? }`: Android saves to the system Downloads, iOS asks the user where to save, and browsers save a download file. `cancelled: true` (with `ok: false`) means the user closed that sheet without saving; do not report it as an error. Never store, import or forward account tokens. `login()` resolving does not mean the user signed in: on desktop it also resolves when they close the dialog, and on mobile it resolves as soon as the dialog opens. It rejects when another sign-in, an account switch or a sign-out takes over. `subscribe` tells you when the account really changed; read `status()` then.
 
 On desktop, `request` is sent by the main process, which brings a few limits: request bodies must be JSON strings (FormData and Blob throw; use a presigned URL for large files), responses are JSON only, custom headers do not travel, each call has a 120-second cap, and DELETE sends no body. `abort` rejects at once, but a request already sent runs to completion and its result is dropped. Desktop `status()` has no `userId`. Paths are always relative to `/api`.
 

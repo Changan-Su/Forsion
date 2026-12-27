@@ -52,7 +52,7 @@ vi.mock('../services/replySegment.js', () => ({ resolveReplySegment: () => ({ en
 vi.mock('../services/voiceMessage.js', () => ({ resolveVoiceMessage: () => ({ enabled: false, wechat: false, model: '' }), synthesizeVoiceWav: vi.fn(), VOICE_MESSAGE_PLUGIN_ID: 'voice-message' }));
 vi.mock('../plugins/settingsStore.js', () => ({ setPluginEnabled: vi.fn(), setScopeSettings: vi.fn() }));
 vi.mock('./config.js', () => ({
-  channelSettings: () => ({ enabled: true, sessions: true, agentSlug: '', modelId: 'model-1', imageModelId: '', ttsModelId: '', ttsVoice: '', approvalMode: 'auto-edit', inboxForward: { enabled: false, senders: 'all' } }),
+  channelSettings: () => ({ enabled: true, sessions: true, locale: 'zh', agentSlug: '', modelId: 'model-1', imageModelId: '', ttsModelId: '', ttsVoice: '', approvalMode: 'auto-edit', inboxForward: { enabled: false, senders: 'all' } }),
   channelWorkspaceDir: (kind: string) => `/tmp/${kind}`,
 }));
 

@@ -30,6 +30,8 @@ import { amadeusConfigPath } from './amadeus/settings'
 import { COMPUTER_HISTORY_DESKTOP_CONFIG_ENV, COMPUTER_HISTORY_DESKTOP_CONFIG_FILE } from '../shared/computerHistory'
 import { REMOTE_LOCK_FILE, REMOTE_LOCK_FILE_ENV } from '../shared/remoteSafety' // P1-K2
 import { composeEnginePath, pathKeyOf, withBundledGit } from './envPath'
+import type { ShootClaim } from '../../tangu-agent/src/contracts/shootPermit'
+import { signShootPermit } from './shootPermit'
 import { SHUTDOWN_INTENT_FILE, type ShutdownIntentReason } from '../../tangu-agent/src/contracts/shutdownIntent'
 import { accountSyncAllowed, isFolderUnit } from './hostRole'
 import { FOLDER_UNIT_PATH_ENV } from './localUnits'
@@ -255,6 +257,8 @@ export class BackendManager {
   private readonly localEngineToken = randomBytes(32).toString('hex')
   /** 远端来源标记密钥(TANGU_REMOTE_MARK_SECRET):同样每次启动一枚,只在主进程与引擎之间。 */
   private readonly remoteMark = randomBytes(32).toString('hex')
+  /** 开拍凭证的钥匙(tangu-agent/src/contracts/shootPermit.ts)。每次拉起引擎换一把,同样只经 stdin 交。 */
+  private shootKey: Buffer | null = null
   /** 电脑历史数据钥匙(hex)。经 stdin 私有通道交给引擎:每次拉起时发一次,钥匙后到(引导里才打开电脑历史)就当场补发 ——
    *  不走 env(要换就得重起引擎,会断掉在跑的会话;env 还会出现在 ps 里),不走 HTTP(本机令牌渲染层 / 设备页反代也有)。 */
   private computerHistoryKeyHex: string | null = null
@@ -347,6 +351,11 @@ export class BackendManager {
   /** unitWeb 盖 x-forsion-remote-mark 用的密钥(与 spawn 时的 TANGU_REMOTE_MARK_SECRET 同一枚)。 */
   remoteMarkSecret(): string {
     return this.remoteMark
+  }
+
+  /** 签一张开拍凭证。托管引擎没在跑 = null。签出来的不能经普通 IPC 或 HTTP 回包给出去。 */
+  signShoot(claim: ShootClaim): string | null {
+    return this.state === 'ready' && this.shootKey ? signShootPermit(this.shootKey, claim) : null
   }
 
   /** 实时 forsion_token(~/.forsion/auth.json,登录态唯一真源);未登录 = null。只用于引擎调云端(TANGU_TOKEN)。 */
@@ -494,7 +503,7 @@ export class BackendManager {
       env.TANGU_HOME = tanguDataDir() // 三重保险之③:软链被删也不分脑(引擎私有数据在 tangu/ 子目录;auth/config/activity 引擎经 forsionSharedDir 落父目录=共享域)
       env.TANGU_LOCAL_TOKEN = this.localEngineToken
       env.TANGU_REMOTE_MARK_SECRET = this.remoteMark
-      // stdin 是主进程独占的私有通道(电脑历史钥匙,见 setComputerHistoryKey);引擎读完这个开关就从自己的 env 删掉
+      // stdin 是主进程独占的私有通道(电脑历史和开拍凭证的钥匙,见 sendHostMessage);引擎读完这个开关就从自己的 env 删掉
       env.FORSION_HOST_STDIN = '1'
       const cloudToken = this.cloudToken()
       env.TANGU_TOKEN = cloudToken ?? ''
@@ -591,6 +600,8 @@ export class BackendManager {
         windowsHide: true,
       })
       child.stdin?.on('error', () => { /* 引擎退出后写 = EPIPE,忽略(下次拉起重发) */ })
+      this.shootKey = randomBytes(32)
+      this.sendHostMessage(child, { shootKey: this.shootKey.toString('hex') })
       if (this.computerHistoryKeyHex) this.sendHostMessage(child, { computerHistoryKey: this.computerHistoryKeyHex })
       this.spawnedEntry = entry
       this.spawnedAt = Date.now()

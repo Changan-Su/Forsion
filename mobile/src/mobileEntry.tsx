@@ -10,6 +10,7 @@ import { WINDOW_SPACE_ID } from '@lcl/engine'
 import { createRoot } from 'react-dom/client'
 import { HostMotionConfig } from '@/theme/motionTheme'
 import { MobileRoot } from './MobileRoot'
+import { IcsSaveToast } from '@/amadeusOverlays'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import '@/styles/base.css'
 import '@/amadeus-host.css'
@@ -137,6 +138,7 @@ createRoot(document.getElementById('root')!).render(
     <HostMotionConfig>
       <ErrorBoundary>
         <MobileRoot />
+        <IcsSaveToast />
       </ErrorBoundary>
     </HostMotionConfig>
   </LocaleProvider>,

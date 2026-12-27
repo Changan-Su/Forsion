@@ -1,3 +1,8 @@
+---
+title: Windows Space 窗口与 Ribbon 验证
+description: 在 Windows 11 上使用隔离配置和模拟后端，验证 Space 窗口和 Ribbon 的行为。
+---
+
 # Windows Space 窗口与 Ribbon 验证（2026-10-05）
 
 对应 [Issue #7](https://github.com/Changan-Su/Forsion/issues/7)。基线为 `feat/space-window-recent` 的 `021d2cb8`；该功能尚未合入 main，所以本修复以功能分支为目标。环境为 Windows 11 Pro 10.0.26200、Node 22.22.3、Electron 40，使用隔离的应用配置及桩后端。

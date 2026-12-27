@@ -19,11 +19,10 @@ import { ContextMenu, type CtxMenu } from '../../components/RightPanel'
 import { panelToast } from '../../components/PanelNotice'
 import { MuseIcon } from '../../components/HomeAgentIcon'
 import { EmptyState } from '../../components/EmptyState'
-import { WidgetHost, useWidgetTitle } from '../../components/WidgetHost'
+import { WidgetHost, usePlaces, useWidgetTitle } from '../../components/WidgetHost'
 import { listWidgets, type WidgetListItem } from '../../services/widgetClient'
 import { placeOnBoard } from '../../services/widgetPlaces'
-import { isOnHome, placeOnHome, readHomeLayout, saveHomeLayout } from '../homeWidgets'
-import { trackDrag } from '../HomeWidgetParts'
+import { trackDrag } from './trackDrag'
 import { formatDayTime, formatRelative } from '../../format/time'
 import { wakeMuse } from '../../services/backendService'
 import { homeTarget } from '../../services/engine/targets'
@@ -186,6 +185,7 @@ function CardShell({ card, editing, off, proposal, onHide, onGrip, onAccept, onR
   const { t } = useI18n()
   const widgetId = 'widgetId' in card.ref ? card.ref.widgetId : ''
   const w = useWidgetTitle(widgetId)
+  const toHome = usePlaces(widgetId || null, {}).acts.find((a) => a.kind === 'home')
   const [menu, setMenu] = useState<CtxMenu>(null)
   const builtin = 'builtin' in card.ref ? card.ref.builtin : null
   const Icon = builtin ? BUILTIN_ICON[builtin] : LayoutGrid
@@ -197,16 +197,10 @@ function CardShell({ card, editing, off, proposal, onHide, onGrip, onAccept, onR
           : <WidgetHost id={widgetId} titled />
   const widgetMenu = (e: React.MouseEvent<HTMLButtonElement>): void => {
     const r = e.currentTarget.getBoundingClientRect()
-    const home = readHomeLayout()
-    const onHome = isOnHome(home, widgetId)
     setMenu({
       x: r.right, y: r.bottom + 4, anchorTop: r.top,
       items: [
-        { label: t(onHome ? 'museBrief.onHome' : 'museBrief.toHome'), icon: <House size={14} />, checked: onHome, disabled: onHome, run: () => {
-          const next = placeOnHome(readHomeLayout(), widgetId)
-          if (!next) { panelToast(t('museBrief.homeFull'), true); return }
-          saveHomeLayout(next)
-        } },
+        ...(toHome ? [{ label: t(toHome.on ? 'museBrief.onHome' : 'museBrief.toHome'), icon: <House size={14} />, checked: toHome.on, disabled: toHome.on, run: () => toHome.run() }] : []),
         { label: t('museBrief.toRail'), icon: <PanelRight size={14} />, run: () => void placeOnBoard('rail', { id: widgetId }).catch((err: unknown) => panelToast(t('museBrief.failed', { e: err instanceof Error ? err.message : String(err) }), true)) },
         ...(onHide ? [{ label: t('museBrief.hide'), icon: <EyeOff size={14} />, separatorBefore: true, run: onHide }] : []),
       ],

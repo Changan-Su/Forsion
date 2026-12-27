@@ -88,10 +88,10 @@ async function main() {
     // ── 880 窄窗 ──
     await resize(app, 880, 900)
 
-    // B 主页坞
+    // B 主页的 Space 一节
     if (await enterSpace(win, 'home')) {
       await sleep(600)
-      const dock = await win.evaluate(() => [...document.querySelectorAll('.hp-space-row .hp-tile')].map((t) => {
+      const dock = await win.evaluate(() => [...document.querySelectorAll('.home-spaces-grid .hp-tile')].map((t) => {
         const n = t.querySelector('.hp-tile-name'); if (!n) return null
         const lh = parseFloat(getComputedStyle(n).lineHeight)
         // 每个词单独量:任何一个词比格子宽 = 被从词中间截 / 折
@@ -100,7 +100,7 @@ async function main() {
         probe.remove()
         return { name: n.textContent.trim(), lines: Math.round(n.getBoundingClientRect().height / lh), clipped: n.scrollHeight > n.clientHeight + 1, widest: Math.ceil(widest), box: Math.floor(n.clientWidth), tile: Math.round(t.getBoundingClientRect().width) }
       }).filter(Boolean))
-      check('B 坞上的名字最多两行、没被截', dock.length > 0 && dock.every((d) => d.lines <= 2 && !d.clipped), JSON.stringify(dock))
+      check('B Space 一节的名字最多两行、没被截', dock.length > 0 && dock.every((d) => d.lines <= 2 && !d.clipped), JSON.stringify(dock))
       check('B 没有词被从中间断(格子按最长的词放开)', dock.every((d) => d.widest <= d.box + 1), JSON.stringify(dock.filter((d) => d.widest > d.box + 1)))
       check('B 格子最窄 64px', dock.every((d) => d.tile >= 64), JSON.stringify(dock.map((d) => d.tile)))
       const long = dock.find((d) => /Achievements|Coding Studio|Image Studio/.test(d.name))

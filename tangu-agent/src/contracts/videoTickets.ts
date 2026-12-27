@@ -1,6 +1,8 @@
 /**
  * Video cards: what the engine stores for one requested clip and what the clients draw.
- * A card only becomes a paid video through POST /agent/video-tickets/:id/shoot, i.e. a press on the card.
+ * A card only becomes a paid video through POST /agent/video-tickets/:id/shoot. An engine started by the desktop app
+ * also asks that request for a one-time permit, which the app signs for a press on the button or for a request from
+ * another device of the same account (contracts/shootPermit.ts).
  */
 import type { StoryboardView } from './storyboard.js';
 

@@ -12,6 +12,7 @@
  * 跨窗口的代价(手册写明):视图里的元素属于子窗的 document,插件代码里的 `document` / `window` 仍指主窗;
  * 跨窗口 `instanceof HTMLElement` 判不对,宿主那些按 instanceof 核参数的挂载件(ctx.ui.mount* 等)暂不支持挂进小窗。
  */
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import { getView, subscribeViews, type BareDesktopResult, type OpenOptions, type OpenTarget } from '@lcl/engine'
 import { notePluginGesture, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { recordDevMountError } from '@amadeus/plugins/devRecords'
@@ -341,6 +342,7 @@ function mount(
   win.addEventListener('pagehide', () => close()) // 窗口被系统关了(主进程已经回过 closed 的话这里是空操作)
 
   try {
+    motionSurface(root)
     const mounted = def.mount(root, {
       surface: 'desktop',
       desktop: controller,

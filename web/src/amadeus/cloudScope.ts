@@ -124,31 +124,40 @@ export function setPendingOpenNote(vault: string, note: string): void { pendingO
 export const pendingOpenNote = (): { vault: string; note: string } | null => pendingOpen
 
 // ---------------------------------------------------------------------------
-// 交给上层的状态(B12 / E4):分库换了库、库被删进回收站。提示画法等用户定(方案图第 ⑫ 样),这里只出状态。
+// 云端智库的打开、迁移和删除状态。
 // ---------------------------------------------------------------------------
 
 export type CloudLibraryState =
   | { kind: 'open'; vaultId: string; libraryId: string }
   /** 打开的这个库(或整库视图里的某个前缀)分成了独立的库。to = 现在写到哪里;整个视图搬走了时 reopen = true(上层该按新库重开)。 */
-  | { kind: 'moved'; from: { vaultId: string; libraryId: string }; to: { vaultId: string; libraryId: string }; prefix: string; reopen: boolean }
+  | { kind: 'moved'; from: { vaultId: string; libraryId: string }; to: { vaultId: string; libraryId: string; name?: string }; prefix: string; reopen: boolean }
   /** 库被删进回收站(410 VAULT_DELETED / SSE vault-deleted):桥已停写、停事件流,本机什么都没删。 */
   | { kind: 'deleted'; vaultId: string; libraryId: string; purgeAt: string | null }
 
 let current: CloudLibraryState | null = null
-const listeners = new Set<(s: CloudLibraryState) => void>()
+let currentOwner: string | undefined
+const listeners = new Map<(s: CloudLibraryState) => void, (() => void) | undefined>()
 
-/** 当前活动桥的库状态(没装桥 = null)。 */
-export const cloudLibraryState = (): CloudLibraryState | null => current
+/** 只补发当前账号的状态，换号和界面挂载可能都早于新桥就绪。 */
+export const cloudLibraryState = (): CloudLibraryState | null =>
+  currentOwner === cloudLibraryKeys().library ? current : null
 
-/** 订阅库状态变化;回退订函数。只收活动桥的(旧账号 / 退役的桥不再发)。 */
-export function onCloudLibraryState(cb: (s: CloudLibraryState) => void): () => void {
-  listeners.add(cb)
+/** 只接收活动桥后续的状态，订阅后用 cloudLibraryState() 补读已有状态。
+ *  桥退出和新桥激活前（包括首次激活）调用 onReset。返回值用于退订。 */
+export function onCloudLibraryState(cb: (s: CloudLibraryState) => void, onReset?: () => void): () => void {
+  listeners.set(cb, onReset)
   return () => { listeners.delete(cb) }
 }
 
 /** 桥内部用:发一条状态。 */
-export function emitCloudLibraryState(s: CloudLibraryState | null): void {
+export function emitCloudLibraryState(s: CloudLibraryState | null, keys = cloudLibraryKeys()): void {
+  if (s && keys.library !== cloudLibraryKeys().library) return
   current = s
-  if (!s) return
-  for (const cb of [...listeners]) { try { cb(s) } catch { /* 单个订阅者抛错不影响别的 */ } }
+  currentOwner = keys.library
+  for (const [cb, reset] of [...listeners]) {
+    try {
+      if (s) cb(s)
+      else reset?.()
+    } catch { /* 单个订阅者抛错不影响别的 */ }
+  }
 }

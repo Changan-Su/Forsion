@@ -10,6 +10,7 @@
  *  - 列表页(左栏「另外 N 个…」):全部有设置的插件 + 筛选。
  * 插件不许仿 `.settings-*` 宿主样式(作者手册写明);这里的零件都是宿主自己的。
  */
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import React, { useEffect, useReducer, useRef, useState } from 'react'
 import { ArrowRight, ChevronRight, Search, SlidersHorizontal, X } from 'lucide-react'
 import { setActiveSpace, useSpaceStore } from '@lcl/engine'
@@ -175,6 +176,7 @@ function writeSetting(pluginId: string, def: SettingContribution, next: string):
 /** registerSettingsView 的面板挂进自定义块:mount 抛错就清空;收尾抛错只记一行,块里不留残渣。 */
 const mountView = (pluginId: string, def: SettingsViewContribution) => (el: HTMLElement): (() => void) => {
   let off: unknown
+  motionSurface(el)
   try { off = def.mount(el) } catch (e) {
     console.error(`[amadeus] 插件 ${pluginId} 的设置面板 mount 抛错`, e)
     el.textContent = ''

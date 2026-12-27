@@ -55,6 +55,7 @@ import { installBoardEdge } from './boardEdge'
 import { BrowserChrome, browserChromeInstalled } from './browserChrome'
 import { installBrowserBack, type BrowserBackPlan } from './browserBack'
 import { subscribeBrowserSheet } from './browserSheet'
+import { isSignInOpen, subscribeSignInOpen } from './signInState'
 
 /** 主页上两次返回之间最多隔多久算「再返回一次」(= 系统短 Toast 显示的时长)。 */
 const EXIT_WINDOW_MS = 2000
@@ -302,8 +303,9 @@ export function MobileRoot() {
   const unitsOpen = useUnitsSheet((s) => s.open)
   const achievementsShown = useAchievementsShown() // 成就入口缺省隐藏,解锁 toast 跟着它
   const callLayer = useSyncExternalStore(subscribeCallLayer, getCallLayer)
+  const signInOpen = useSyncExternalStore(subscribeSignInOpen, isSignInOpen)
   const btwPage = useSyncExternalStore(subscribeBtwPage, () => readTanguShell()?.btwPageVisible(a.activeId) ?? false)
-  useNativeChromeClaim(a.onboarding || a.achievementsOpen || a.feedbackOpen || unitsOpen || btwPage ? CHROME_HIDDEN : null)
+  useNativeChromeClaim(a.onboarding || a.achievementsOpen || a.feedbackOpen || unitsOpen || btwPage || signInOpen ? CHROME_HIDDEN : null)
   // 同 Root:全屏引导开着时,协议更新 / What's new / 插件公告先排着
   useEffect(() => setPopupsBlocked(!!a.onboarding), [a.onboarding])
   // 原生外壳(Android)把账号入口画成顶栏右侧的头像,左栏底部那一排不再渲染 —— 账号卡在这儿隐身挂着:

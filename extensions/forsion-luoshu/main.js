@@ -989,7 +989,8 @@ async function leaveThread() {
     observer = active.arrangement;
     observer?.observe(root.querySelector('.ls-scroll'));
     observe();
-    for (const img of root.querySelectorAll('.ls-cover:not([src])')) mediaObserver.observe(img);
+    for (const item of root.querySelectorAll('.ls-cover:not([src]),.ls-web:not([data-ready])'))
+      mediaObserver.observe(item);
     detail = null;
     panel = '';
     side();
@@ -1184,12 +1185,13 @@ function follow(parent, uid, cls = 'ls-soft') {
   if (!mine() || uid === snapshot.viewer || !keyFor(uid)) return;
   toggle(parent, 'following', uid, [tr('关注', 'Follow'), tr('已关注', 'Following')], ['plus', 'check'], cls);
 }
-async function asset(p, path, target) {
+async function asset(p, path, target, limit = Infinity) {
   const parts = [];
   let offset = 0,
     type;
   while (target.isConnected) {
     const r = await api(target.dataset.working ? 'workingMedia' : 'media', { target: p.id, path, offset });
+    if (r.total > limit) throw Error('large');
     const bytes = Uint8Array.from(atob(r.data), (x) => x.charCodeAt(0));
     parts.push(bytes);
     offset += bytes.length;
@@ -1222,6 +1224,10 @@ function observe() {
       for (const { target, isIntersecting } of entries) {
         if (!isIntersecting) continue;
         observing.unobserve(target);
+        if (target.classList.contains('ls-web')) {
+          void loadWeb(target);
+          continue;
+        }
         asset({ id: target.dataset.post }, target.dataset.path, target)
           .then((blob) => {
             if (!blob || !target.isConnected) return;
@@ -1244,61 +1250,163 @@ function mediaLabel(file) {
       ? ['video', tr('视频', 'Video')]
       : ['code', 'HTML'];
 }
+// Parse as inert template content and rebuild an allowlist of text elements with
+// their CSS: no links, forms, scripts, SVG or event handlers. CSS may still name a
+// url() or @import; the frame's CSP is what stops those requests.
+function staticHtml(source) {
+  const template = document.createElement('template');
+  template.innerHTML = source;
+  const safe = template.content.ownerDocument.createElement('div');
+  const copy = (from, to, depth) => {
+    if (depth > 40) return;
+    for (const n of from.childNodes) {
+      if (n.nodeType === 3) to.append(n.data);
+      else if (
+        n.nodeType === 1 &&
+        n.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
+        !/^(SCRIPT|TEMPLATE|IFRAME|OBJECT|NOSCRIPT|TITLE)$/.test(n.tagName)
+      ) {
+        const child =
+          /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|H[1-6]|EM|B|I|STRONG|SMALL|SPAN|UL|LI|OL|BR|HR|CODE|PRE|BLOCKQUOTE|TABLE|TR|TD|TH|STYLE)$/.test(
+            n.tagName,
+          )
+            ? el(to, n.tagName)
+            : to;
+        if (child !== to && n.hasAttribute('style')) child.style.cssText = n.getAttribute('style');
+        if (n.tagName === 'STYLE') child.textContent = n.textContent.replace(/</g, '');
+        else copy(n, child, depth + 1);
+      }
+    }
+  };
+  copy(template.content, safe, 0);
+  return safe.innerHTML;
+}
+// A web work renders by itself when it scrolls into view. `cover` is the clipped,
+// non-interactive version on a gallery tile.
+function web(parent, p, file, cover = false) {
+  const box = el(parent, 'div', cover ? 'ls-web ls-web-cover' : 'ls-work ls-web');
+  if (cover) box.inert = true;
+  box.dataset.path = file.path;
+  box.dataset.post = p.id;
+  mediaObserver.observe(box);
+}
+const autoHtml = 512 * 1024;
+// data-ready: loading, done or failed. Set before the first await, so a feed that
+// is observed again on return never starts a second load in the same box.
+async function loadWeb(box, limit = autoHtml) {
+  if (box.dataset.ready) return;
+  box.dataset.ready = 'loading';
+  const cover = box.classList.contains('ls-web-cover');
+  const label = (text) => {
+    const line = row(box, 'ls-kind');
+    icon(line, 'code', 22);
+    el(line, 'span', '', text);
+  };
+  let html;
+  try {
+    const blob = await asset({ id: box.dataset.post }, box.dataset.path, box, limit);
+    if (!blob) return;
+    html = staticHtml(await blob.text());
+  } catch (e) {
+    if (!box.isConnected) return;
+    box.dataset.ready = 'failed';
+    if (cover) label('HTML');
+    else
+      button(
+        box,
+        e.message === 'large' ? tr('显示 HTML 预览', 'Show HTML preview') : tr('重新加载 HTML 预览', 'Reload HTML preview'),
+        () => {
+          delete box.dataset.ready;
+          box.replaceChildren();
+          return loadWeb(box, Infinity);
+        },
+        'code',
+        'ls-soft',
+      );
+    return;
+  }
+  if (!box.isConnected) return;
+  const max = cover ? 260 : 520;
+  // Pages sized by the viewport have no height of their own; give them a stage.
+  const stage = Math.min(360, max);
+  const viewport = /\d[dsl]?v(?:h|b|min|max)\b|height:\s*100%/i.test(html);
+  const frame = el(box, 'iframe', 'ls-html');
+  frame.title = tr('离线静态预览', 'Offline static preview');
+  // Same origin lets this page measure the document inside. Scripts must stay off:
+  // allow-scripts next to allow-same-origin would undo the sandbox.
+  frame.setAttribute('sandbox', 'allow-same-origin');
+  frame.style.height = '0';
+  let width = 0;
+  const fit = (body) => {
+    const page = body.ownerDocument.documentElement;
+    const measure = (from) => {
+      frame.style.height = from + 'px';
+      return page.scrollHeight;
+    };
+    page.style.overflowY = 'hidden';
+    let height = measure(viewport ? stage : 0);
+    // Fixed or absolute content has no height in an empty viewport.
+    if (!height && body.innerText.trim()) height = measure(stage);
+    // The final size can match other media queries. Grow once, then scroll.
+    if (height) height = Math.max(height, measure(Math.min(height, max)));
+    frame.style.height = Math.min(height, max) + 'px';
+    if (!cover && page.scrollHeight > frame.clientHeight) page.style.overflowY = '';
+    return height;
+  };
+  // Runs again after a width change or a move between columns, which reloads the frame.
+  const settle = () => {
+    const body = frame.contentDocument?.body;
+    width = box.clientWidth;
+    if (!loaded || !body || !width) return;
+    // Bare text would touch the rounded corners, so inset it unless the page has
+    // its own left padding or ground.
+    const bare = (n) => {
+      const style = getComputedStyle(n);
+      return parseFloat(style.paddingLeft) === 0 && /^(transparent|rgba\(0, 0, 0, 0\))$/.test(style.backgroundColor);
+    };
+    if (body.offsetHeight && body.innerText.trim() && parseFloat(getComputedStyle(body).paddingLeft) === 0 && [...body.children].every(bare))
+      body.style.padding = '12px 14px';
+    const height = fit(body);
+    if (box.dataset.ready === 'done') return;
+    box.dataset.ready = 'done';
+    if (height) frame.dataset.motion = 'enter';
+    else if (cover) label('HTML');
+    if (!cover)
+      el(
+        box,
+        'small',
+        '',
+        height
+          ? tr('离线预览 · 已禁用脚本和外部资源', 'Offline preview · Scripts and external resources disabled')
+          : tr('这个网页没有可以静态显示的内容', 'No static content to display'),
+      );
+  };
+  let loaded = false;
+  frame.onload = () => {
+    loaded = true;
+    settle();
+  };
+  frame.onanimationend = () => delete frame.dataset.motion;
+  frame.srcdoc =
+    "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>body{margin:0;background:white;color:black}</style>" +
+    html;
+  new ResizeObserver(() => {
+    if (box.clientWidth !== width) settle();
+  }).observe(box);
+}
 function playable(parent, p, file) {
   if (file.type.startsWith('image/')) return preview(parent, p, file, true);
+  if (file.type === 'text/html') return web(parent, p, file);
   const box = el(parent, 'div', 'ls-work');
   const [key, label] = mediaLabel(file);
   button(
     box,
-    file.type === 'text/html' ? tr('查看 HTML 静态预览', 'View static HTML preview') : tr('加载', 'Load ') + label,
+    tr('加载', 'Load ') + label,
     async () => {
       notice = tr('加载中…', 'Loading…');
       status();
       const blob = await asset(p, file.path, box);
       if (!blob) return;
-      if (file.type === 'text/html') {
-        // Parse as inert template content. Rebuild a static subset; no URLs, forms,
-        // scripts, SVG, event handlers, navigations or access to the document.
-        const template = document.createElement('template');
-        template.innerHTML = await blob.text();
-        const safe = document.createElement('div');
-        const copy = (from, to, depth) => {
-          if (depth > 40) return;
-          for (const n of from.childNodes) {
-            if (n.nodeType === 3) to.append(document.createTextNode(n.data));
-            else if (
-              n.nodeType === 1 &&
-              n.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
-              !/^(SCRIPT|TEMPLATE|IFRAME|OBJECT|NOSCRIPT|TITLE)$/.test(n.tagName)
-            ) {
-              const child =
-                /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|H[1-6]|EM|B|I|STRONG|SMALL|SPAN|UL|LI|OL|BR|HR|CODE|PRE|BLOCKQUOTE|TABLE|TR|TD|TH|STYLE)$/.test(
-                  n.tagName,
-                )
-                  ? el(to, n.tagName)
-                  : to;
-              if (child !== to && n.hasAttribute('style')) child.style.cssText = n.getAttribute('style');
-              if (n.tagName === 'STYLE') child.textContent = n.textContent.replace(/</g, '');
-              else copy(n, child, depth + 1);
-            }
-          }
-        };
-        copy(template.content, safe, 0);
-        box.replaceChildren();
-        const frame = el(box, 'iframe', 'ls-html');
-        frame.title = tr('离线静态预览', 'Offline static preview');
-        frame.setAttribute('sandbox', '');
-        frame.srcdoc =
-          "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>body{background:white;color:black}</style>" +
-          safe.innerHTML;
-        el(
-          box,
-          'small',
-          '',
-          tr('离线预览 · 已禁用脚本和外部资源', 'Offline preview · Scripts and external resources disabled'),
-        );
-        return;
-      }
       const url = URL.createObjectURL(blob);
       urls.add(url);
       box.replaceChildren();
@@ -1439,7 +1547,9 @@ function tile(parent, p, wall) {
   }
   const [title, ...rest] = p.summary.split('\n').filter(Boolean);
   const open = button(card, title || tr('查看帖子', 'Open post'), () => openPost(p), '', 'ls-open', true);
-  if (wall && p.cover) {
+  const page = !p.cover && p.files[0]?.type === 'text/html' ? p.files[0] : null;
+  if (wall && page) web(open, p, page, true);
+  else if (wall && p.cover) {
     preview(open, p, { path: p.cover });
     const count = p.files.filter((f) => f.type.startsWith('image/')).length;
 
@@ -1447,7 +1557,7 @@ function tile(parent, p, wall) {
     if (count > 1) el(open, 'span', 'ls-count', tr(count + ' 张', count + ' photos'));
     if (track) el(open, 'span', 'ls-count ls-duration', mediaCaption(p, track));
   } else if (wall) open.classList.add('ls-note');
-  if (!p.cover && p.files.length) {
+  if (!p.cover && !page && p.files.length) {
     const [key] = mediaLabel(p.files[0]);
     const lead = row(open, 'ls-kind');
     icon(lead, key, 22);
@@ -1768,7 +1878,8 @@ function renderPosts(scroll, posts) {
         heights[column] += post.cover
           ? 96 +
             Math.min(500, (scroll.clientWidth - 54 - 20 * (n - 1)) / n / (post.hints?.[post.cover] || 1.1))
-          : 122 + Math.min(6, Math.ceil((post.summary ?? post.lead ?? '').length / 22)) * 22;
+          : (post.files?.[0]?.type === 'text/html' ? 260 : 122) +
+            Math.min(6, Math.ceil((post.summary ?? post.lead ?? '').length / 22)) * 22;
       });
     };
     posts.slice(0, more).forEach((p, index) => {
@@ -4021,7 +4132,10 @@ ctx.addStyle(`
 .luoshu .ls-wide .ls-cover{width:auto;max-width:100%;max-height:550px;object-fit:contain;margin:12px 0}
 .luoshu .ls-work{padding:10px 0}
 .luoshu .ls-player,.luoshu .ls-html{width:100%;max-height:520px;border:0;border-radius:var(--radius-md)}
-.luoshu .ls-html{height:360px}
+.luoshu .ls-html{display:block;background:white}
+.luoshu .ls-web>small{display:block;padding-top:6px}
+.luoshu .ls-web:is(:not([data-ready]),[data-ready=loading]){min-height:96px}
+.luoshu .ls-web-cover{pointer-events:none}
 .luoshu .ls-narrow{max-width:734px;margin:auto;padding:6px 25px 64px}
 .luoshu .ls-post{padding:14px 0}
 .luoshu .ls-post+.ls-post,.luoshu .ls-line{border-top:1px solid var(--border)}

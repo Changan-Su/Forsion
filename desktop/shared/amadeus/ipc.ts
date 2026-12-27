@@ -5,6 +5,7 @@ import type { AddonDeep, DeepReason } from '../addonDeep'
 import { cmpVersion } from '../../../tangu-agent/src/contracts/lenientVersion'
 import type { LoadedPage, PageManifest } from './compiler/types'
 import type { DbFile } from './db/schema'
+import type { TrashPolicy } from './trashPolicy'
 import type { MdMark } from './mdMarks'
 import { isDesktopPermissionId, type DesktopPermissionId } from '../desktopPermissions'
 
@@ -75,6 +76,8 @@ export const IPC = {
   restoreTrash: 'trash:restore',
   deleteTrashEntry: 'trash:delete',
   emptyTrash: 'trash:empty',
+  trashPolicy: 'trash:policy',
+  setTrashDays: 'trash:set-days',
   pageIcons: 'vault:page-icons',
   pageAliases: 'vault:page-aliases',
   unresolvedLinks: 'vault:unresolved-links',
@@ -1558,6 +1561,10 @@ export interface AmadeusApi {
   deleteTrashEntry?(name: string): Promise<void>
   /** 清空回收站。 */
   emptyTrash?(): Promise<void>
+  /** 自动清理的设置;null = 当前库不自动清(云镜像),或存着的天数认不出。读不出就抛。缺位的端不显示这一项。 */
+  getTrashPolicy?(): Promise<TrashPolicy | null>
+  /** 改自动清理的天数(TRASH_DAY_CHOICES 之一,0 = 从不)。这台设备上的所有本机库共用。 */
+  setTrashDays?(days: number): Promise<TrashPolicy | null>
   /** 页面版本历史(评审 C-20,可选:只有桌面主进程实现;缺位端 ⋯ 菜单不出「版本历史」,判据单源 amadeus/lib/hostCaps)。
    *  快照由主进程在笔记的比对交换写里用手里的旧文顺手留(同一篇按时间窗最多一份),存在库外,不往智库里写任何东西。
    *  列出 = 新 → 旧。 */

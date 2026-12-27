@@ -1,3 +1,8 @@
+---
+title: Note reading renderers
+description: Use ctx.registerNoteRenderer to customize the reading view in Amadeus while the host handles editing and saving.
+---
+
 # Note reading renderers
 
 `ctx.registerNoteRenderer` replaces the Amadeus reading surface while the host retains the editor and save pipeline. It is available on desktop, web and mobile; feature-detect it on older hosts. Reading mode is independent of page locking. The note View provides its toggle; mobile users enter from the more menu and return to editing from the header.

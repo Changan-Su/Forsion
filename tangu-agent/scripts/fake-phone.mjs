@@ -113,6 +113,7 @@ export class FakePhone {
     const obs = ++this.obs;
     const nodes = this.nodes();
     this.snaps.set(obs, { where: this.where(), nodes });
+    this.seenPkg = this.cur.pkg;
     const a = this.app();
     // 照 TreeSerializer.line:`[n] Cls "label" {flags} hint="…" id=… (x,y)`;label = text 否则 desc,
     // 纯图标(label 空)才补 id= 短名;flags 顺序 clk, edit, scroll, focused, checked|unchecked。
@@ -217,6 +218,9 @@ export class FakePhone {
       target = h.n;
       note = h.note || '';
     } else if (op === 'tap') {
+      // 坐标必须来自最新一份 observation,且窗口没换(原生 ObsGuard;假手机里一个 App = 一个窗口)。
+      if (!Number.isInteger(args.obs)) return { ok: false, code: 'invalid_args' };
+      if (args.obs !== this.obs || this.seenPkg !== this.cur.pkg) return { ok: false, code: 'stale_handle', text: this.observation().text };
       const x = Number(args.x);
       const y = Number(args.y);
       target = this.nodes().filter((n) => Math.abs(n.x - x) <= 80 && Math.abs(n.y - y) <= 60)
