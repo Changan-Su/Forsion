@@ -56,6 +56,7 @@ import { PluginEmbed } from '../blocks/plugin/PluginEmbed'
 import { amadeus } from '../api'
 import { resolveFileName, isAmbiguousFileRef } from '../lib/vaultFiles'
 import { attachResizeHandle } from '../lib/imageResize'
+import { hasDbRowDrag } from '../lib/dbRowDrag'
 import { attachOpenButton, attachSourceButton } from '../blocks/markdown/sourceToggle'
 import { editorFocused } from '../blocks/markdown/editorFocus'
 import { getAttachmentPrefs } from '../lib/attachments'
@@ -926,7 +927,10 @@ export function createEmbedLayer(opts: {
               //  只是公式框是第一个让人连按删除键的地方。Enter 没事只因各控件自己 preventDefault 了,
               //  普通字母没事只因它压根没进 keymap —— 都不是防线。)
               // 只拦键盘/输入/剪贴板族:鼠标族留给 PM(块拖拽、宽度把手、整块选中都在这层附近)。
-              stopEvent: (e: Event) => /^(key|composition|beforeinput|input|paste|cut|copy)/.test(e.type),
+              // 例外是从嵌入的表里起拖一行：放给 PM 的话，它会清掉行的拖动数据、换成外层选区。表的 React 根在 widget 里，
+              // dragstart 先到它、后到 PM，所以这里看得到类型。只拦这一种，其余拖放事件（拖段落到嵌入上、只读嵌入里拖字）照常传播。
+              stopEvent: (e: Event) => /^(key|composition|beforeinput|input|paste|cut|copy)/.test(e.type)
+                || (e.type === 'dragstart' && hasDbRowDrag((e as DragEvent).dataTransfer)),
               destroy: () => {
                 const entry = roots.get(dkey)
                 if (!entry) return

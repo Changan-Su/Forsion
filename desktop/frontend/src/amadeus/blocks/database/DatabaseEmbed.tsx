@@ -107,6 +107,7 @@ import { MemberColPicker } from '../../../views/calendar/MemberColPicker'
 import { daysRange, monthGridDays, useWeekStart, weekdays } from '../../../views/calendar/dateUtils'
 import { act, actDebounced, shortVal } from '../../../activity/log'
 import { OverlayAt } from '../../lib/clampMenu'
+import { readDbRowDrag, setDbRowDrag } from '../../lib/dbRowDrag'
 import { dropAfter, dropAfterX, moveColumn, moveRow, sameOrder } from './rowOrder'
 import { detachLookups, dropSelfRefs, isComputedCol, linkLabel, normDbPath, resolveTreeCol, rowLinkIds, titleColOf, treeColsOf } from './rowLink'
 import './treeBody.css'
@@ -2047,7 +2048,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         const inBody = files.length ? undefined : firstBodyImage(r.body)
         return [...files, inBody?.kind === 'md' ? inBody.src : ''].some((x) => /^https?:/i.test(x)) ? null : coverOf(r)
       }}
-      renderKanban={(p) => <KanbanBody {...shared} {...p} visCols={visCols} setCell={() => {}} addStatusCol={() => {}} />}
+      renderKanban={(p) => <KanbanBody {...shared} {...p} dbPath={dbPath} visCols={visCols} setCell={() => {}} addStatusCol={() => {}} />}
       renderCalendar={(p) => <CalendarBody {...shared} {...p} addDateCol={() => {}} />} />
   }
   const popView = pop?.viewId ? views.find((v) => v.id === pop.viewId) : undefined
@@ -2174,7 +2175,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         <ListBody rows={rows} columns={visCols} titleOf={rowTitle} onOpen={openRow} onAdd={readOnly ? undefined : () => addRow()}
           renderProperty={(row, col) => cellPreview(col, row.cells[col.id])} rowAttrs={rowAttrs} />
       ) : view.type === 'kanban' ? (
-        <KanbanBody db={db} rows={rows} view={view} visCols={visCols} setCell={setCell} addRow={addRow} openRow={openRow} rowTitle={rowTitle} addStatusCol={addStatusCol} readOnly={readOnly} rowAttrs={rowAttrs} />
+        <KanbanBody db={db} dbPath={dbPath} rows={rows} view={view} visCols={visCols} setCell={setCell} addRow={addRow} openRow={openRow} rowTitle={rowTitle} addStatusCol={addStatusCol} readOnly={readOnly} rowAttrs={rowAttrs} />
       ) : view.type === 'calendar' ? (
         <CalendarBody db={db} rows={rows} view={view} addRow={addRow} openRow={openRow} rowTitle={rowTitle} addDateCol={addDateCol} readOnly={readOnly} rowAttrs={rowAttrs} />
       ) : view.type === 'gallery' ? (
@@ -2320,7 +2321,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                     className="amx-db-rowdrag"
                     draggable={canReorder}
                     title={canReorder ? t('dbembed.dragRow') : t('dbembed.dragRowBlocked')}
-                    onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', row.id); setDrag({ id: row.id, overId: row.id, after: false }) }}
+                    onDragStart={(e) => { setDbRowDrag(e.dataTransfer, { db: dbPath, id: row.id }); setDrag({ id: row.id, overId: row.id, after: false }) }}
                     onDragEnd={() => setDrag(null)}
                   >
                     ⠿
@@ -4548,11 +4549,13 @@ function RowCard({ db, row, title, onClick, cols, skipColId, max = 3, draggable,
 }
 
 /** 看板:按单选列分组为泳道(选项序 + 未分组),HTML5 拖卡跨道改组值;组内顺序 = 行序。 */
-function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitle, addStatusCol, readOnly, rowAttrs, compact, valueCol }: {
+function KanbanBody({ db, dbPath, rows, view, visCols, setCell, addRow, openRow, rowTitle, addStatusCol, readOnly, rowAttrs, compact, valueCol }: {
   /** 紧凑档:没有卡的列不出,每列只露几张,每张留标题和 valueCol 一格。 */
   compact?: KanbanCompact
   valueCol?: DbColumn
   db: DbFile
+  /** 只收从同一张表拖来的行。 */
+  dbPath: string
   rows: DbRow[]
   view: DbView
   visCols: DbColumn[]
@@ -4585,9 +4588,11 @@ function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitl
     })
   const onDrop = (opt: string | null, lane: DbRow[]) => (e: ReactDragEvent): void => {
     e.preventDefault()
-    const id = e.dataTransfer.getData('text/plain')
+    const drag = readDbRowDrag(e.dataTransfer)
+    // 复制出来的表行 id 相同；笔记视图里 setCell 按 id（路径）写笔记。只认同一张表、此刻还在看板上的行。
+    if (!drag || drag.db !== dbPath || !rows.some((r) => r.id === drag.id)) return
     // 未分组也包含不在选项中的原值，同组放下不能清空它。
-    if (id && !lane.some((r) => r.id === id)) setCell(id, groupCol.id, opt ?? undefined)
+    if (!lane.some((r) => r.id === drag.id)) setCell(drag.id, groupCol.id, opt ?? undefined)
   }
   const shownLanes = compact ? lanes.filter((opt) => laneRows(opt).length).slice(0, compact.lanes) : lanes
   return (
@@ -4613,7 +4618,7 @@ function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitl
                   unit={!!compact}
                   attrs={rowAttrs?.(r)}
                   draggable={!readOnly}
-                  onDragStart={(e) => { e.dataTransfer.setData('text/plain', r.id); e.dataTransfer.effectAllowed = 'move' }}
+                  onDragStart={(e) => setDbRowDrag(e.dataTransfer, { db: dbPath, id: r.id })}
                   onClick={(e) => openRow(e, r.id)}
                 />
               ))}
