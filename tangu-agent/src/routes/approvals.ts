@@ -27,6 +27,7 @@ import { listPrompts, onPromptChange, promptsRev, sessionAttention, sweepTermina
 import { resolveClientAction } from '../services/clientAck.js';
 import { resolveRenderReceipt } from '../services/renderReceipts.js';
 import { remoteModeDenied } from '../services/remotePromptPolicy.js';
+import { registerPresenceSink } from '../services/presenceQuery.js';
 
 const router = Router();
 
@@ -151,6 +152,7 @@ router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
     if (ended || res.writableEnded) return;
     try { res.write(s); (res as any).flush?.(); } catch { /* socket closed */ }
   };
+  const offPresence = registerPresenceSink((frame) => safeWrite(`data: ${JSON.stringify(frame)}\n\n`));
   const unsub = onPromptChange((c) => {
     safeWrite(`data: ${JSON.stringify(c.type === 'added' ? { type: 'added', rev: c.rev, item: wireOf(c.item) } : c)}\n\n`);
   });
@@ -161,6 +163,7 @@ router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
     ended = true;
     unsub();
     offNotice();
+    offPresence();
     clearInterval(heartbeat);
   });
   safeWrite(': open\n\n');

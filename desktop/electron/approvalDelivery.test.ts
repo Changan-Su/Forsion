@@ -98,6 +98,7 @@ function harness(opts: { creds?: boolean; streamStatus?: number } = {}) {
     onPending: items => pending.push(items),
     onNoticeSettings: () => { changes++ },
     onEngineStopped: () => pending.push([]),
+    isAway: () => true,
     log: (m) => logs.push(m),
     fetch: fetchImpl,
     now: c.now, setTimeout: c.setTimeout, clearTimeout: c.clearTimeout,
@@ -137,6 +138,17 @@ it('feeds complete prompt snapshots, settings and stream gaps to the reminder', 
   expect(h.changes()).toBe(1)
   h.status(false)
   expect(h.pending.at(-1)).toEqual([])
+})
+
+it('answers a one-shot presence query through the local engine route', async () => {
+  const h = harness()
+  await started(h)
+  h.last().push({ type: 'presenceQuery', id: 'presence-1' })
+  await flush()
+  const post = h.posts.find(p => p.url.endsWith('/agent/channels/presence'))
+  expect(post).toBeDefined()
+  expect(post?.init.method).toBe('POST')
+  expect(JSON.parse(String(post?.init.body))).toEqual({ id: 'presence-1', away: true })
 })
 
 describe('通知', () => {

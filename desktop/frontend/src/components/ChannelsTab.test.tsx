@@ -117,6 +117,37 @@ it('keeps an unavailable explicit selection when saving fails', async () => {
   expect(host.querySelector('[role=alert]')!.textContent).toBe(translate('channels.notice.failed'))
 })
 
+it.each(['zh', 'en'] as const)('shows agent message controls and saves a channel selection (%s)', async locale => {
+  setLocaleGlobal(locale)
+  const notice = { enabled: true, channel: 'auto', available: false, reason: 'expired' }
+  const agent = {
+    enabled: true,
+    channels: [
+      { kind: 'telegram', selected: true, hours: 24, name: { zh: 'Telegram', en: 'Telegram' } },
+      { kind: 'qq', selected: false, name: { zh: 'QQ', en: 'QQ' } },
+    ],
+  }
+  request.mockImplementation(async (_target, path, opts) => {
+    if (path.endsWith('/owner-notice')) return notice
+    if (opts) {
+      const patch = JSON.parse(opts.body)
+      if (patch.channels?.qq !== undefined) agent.channels[1].selected = patch.channels.qq
+      return agent
+    }
+    return agent
+  })
+  await showNotice()
+  act(() => useChannels.setState({ channels: [channel, { ...channel, kind: 'qq', enabled: true }] }))
+  await act(async () => root.render(<HostLocaleProvider><ChannelsTab cfg={{} as TanguDesktopConfig} /></HostLocaleProvider>))
+  expect(host.querySelector('[data-setting-anchor="agent-messages"]')).toBeTruthy()
+  expect(host.textContent).toContain(translate('channels.agentMessages.description'))
+  expect(host.textContent).toContain(translate('channels.agentMessages.window', { names: 'Telegram', hours: '24' }))
+  const qq = [...host.querySelectorAll<HTMLButtonElement>('.chan-chip')].find(b => b.textContent === 'QQ')!
+  await act(async () => qq.click())
+  expect(agent.channels[1].selected).toBe(true)
+  expect(request.mock.calls.some(([, path, opts]) => path.endsWith('/agent-messages') && opts && JSON.parse(opts.body).channels.qq === true)).toBe(true)
+})
+
 const unpaired = { ...channel, connectedSessionId: 'session', pairingSupported: true, paired: false }
 const button = (key: string) => [...host.querySelectorAll('button')].find(b => b.textContent === translate(key))
 

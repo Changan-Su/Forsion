@@ -82,16 +82,23 @@ export function createAwayReminder(d: Deps) {
     if (awake) deadline = set(() => { deadline = null; force(false) }, ms)
   }
 
+  function idleTime(): number | null {
+    try {
+      const idle = d.idleSeconds()
+      return Number.isFinite(idle) && idle >= 0 ? idle : null
+    } catch { return null } // Lock events are independent evidence.
+  }
+  function isAway(idle = idleTime()): boolean {
+    return (lockedSince !== null && now() - lockedSince >= MIN_WAIT) || (idle !== null && idle >= 180)
+  }
   function away(): boolean {
-    let idle = NaN
-    try { idle = d.idleSeconds() } catch { /* Lock events are independent evidence. */ }
-    const known = Number.isFinite(idle) && idle >= 0
-    if (lockedSince === null && known) {
+    const idle = idleTime()
+    if (lockedSince === null && idle !== null) {
       // Input may have happened while there were no pending prompts and no timer.
       if (idle < 180 || (checkGap && lastSent !== null && now() - idle * 1000 > lastSent + 1000)) lastSent = null
       checkGap = false
     }
-    return (lockedSince !== null && now() - lockedSince >= MIN_WAIT) || (known && idle >= 180)
+    return isAway(idle)
   }
   function active() {
     return connected && !unsupported && !d.isLocked() && fresh().length > 0
@@ -154,6 +161,8 @@ export function createAwayReminder(d: Deps) {
     void check()
   }
   return {
+    /** The same answer the reminder uses, without touching its state. */
+    isAway: () => isAway(),
     pending(items: Prompt[] | null) {
       connected = items !== null
       if (items) {

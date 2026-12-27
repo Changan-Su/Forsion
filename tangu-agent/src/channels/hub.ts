@@ -13,13 +13,20 @@ import { ChannelService } from './service.js';
 import { WechatChannel } from './wechat.js';
 import { TelegramChannel } from './telegram.js';
 import { QQChannel } from './qq.js';
-import { CHANNEL_DIR_NAME, channelHasCredentials, channelSettings, readNoticeConfig, saveChannelSettings } from './config.js';
+import { agentMessagesChannelEnabled, CHANNEL_DIR_NAME, channelHasCredentials, channelSettings, readAgentMessagesConfig, readNoticeConfig, saveChannelSettings } from './config.js';
 import type { ChannelKind, ChannelOwner, ChannelSettings, PluginChannelSpec, SendResult } from './types.js';
 import { CHANNEL_KINDS } from './types.js';
 import { CHANNEL_NAME } from './messages.js';
 import { isProcessExiting } from '../services/runProgress.js';
+import { getAgent } from '../agents/agentRegistry.js';
+import { requestPresence } from '../services/presenceQuery.js';
+import { appendProactiveMessage } from '../services/proactiveMessage.js';
+import { agentMessageText, setAgentMessageHub, type AgentMessage, type AgentMessageHub, type AgentMessageOutcome, type DeliveryStatus } from './agentMessages.js';
 
-class ChannelHub {
+/** Inbox messages sent to a channel by agents, all agents together. */
+const AGENT_MESSAGES_PER_HOUR = 3;
+
+class ChannelHub implements AgentMessageHub {
   readonly wechatDriver = new WechatChannel();
   readonly telegramDriver = new TelegramChannel();
   readonly qqDriver = new QQChannel();
@@ -221,10 +228,11 @@ class ChannelHub {
   private readonly reminded = new Set<string>();
   private firstNoticePendingWrite = false;
 
-  private async noticeTargets(userId: string) {
+  /** `only` limits the search to some channels and ignores the channel picked for reminders. */
+  private async noticeTargets(userId: string, only?: (kind: ChannelKind) => boolean) {
     const config = readNoticeConfig();
     const bindings = await Promise.all([...this.services].map(async ([kind, svc]) => {
-      if (svc.multiPeer || !config.enabled(kind)) return null;
+      if (svc.multiPeer || !config.enabled(kind) || only?.(kind) === false) return null;
       const binding = await svc.activeBinding(userId).catch(() => null); // 一个通道读不出来,别的照样能用
       return binding?.peer_id ? { kind, svc, binding, peer: binding.peer_id } : null;
     }));
@@ -239,7 +247,7 @@ class ChannelHub {
         hours: svc.driver.proactiveWindowHours,
       }];
     });
-    return { settings: current.settings, ...selectNoticeTargets(targets, current.settings.channel, Date.now()) };
+    return { settings: current.settings, ...selectNoticeTargets(targets, only ? 'auto' : current.settings.channel, Date.now()) };
   }
 
   async ownerNoticeStatus(userId: string) {
@@ -290,6 +298,105 @@ class ChannelHub {
         tried.add(target.kind);
       }
     });
+  }
+
+  /** Goes by settings alone: a dropped connection must not change the tool definition agents see. */
+  agentMessageSettings() {
+    const config = readNoticeConfig();
+    const settings = readAgentMessagesConfig();
+    return {
+      enabled: settings.enabled,
+      channels: this.kinds().filter(kind => !this.service(kind).multiPeer && config.enabled(kind)).map(kind => ({
+        kind, name: this.channelName(kind), hours: this.service(kind).driver.proactiveWindowHours,
+        selected: agentMessagesChannelEnabled(settings, kind),
+      })),
+    };
+  }
+
+  agentMessageKinds() {
+    try {
+      const { enabled, channels } = this.agentMessageSettings();
+      return enabled && !isMultiAccount() && this.available() ? channels.filter(c => c.selected) : [];
+    } catch { return []; } // unreadable settings count as off
+  }
+
+  async deliverAgentMessage(m: AgentMessage): Promise<AgentMessageOutcome> {
+    const may = (kind: ChannelKind) => !remoteLocked() && this.agentMessageKinds().some(c => c.kind === kind);
+    const note = (channel?: string, status?: DeliveryStatus) => query(`UPDATE inbox_messages SET delivery = ? WHERE id = ?`,
+      [channel && status ? JSON.stringify({ channel, status }) : null, m.inboxId]);
+    // One at a time, so messages sent together cannot all see a free place under the limit.
+    return withKeyLock('agent-messages', async () => {
+      const tried = new Set<ChannelKind>();
+      let failed: ChannelKind | undefined;
+      for (let checked = false; ;) {
+        if (remoteLocked() || !this.agentMessageKinds().length) return { result: 'off' };
+        const ready = (await this.noticeTargets(m.userId, may)).ready.filter(t => !tried.has(t.kind));
+        const target = ready.find(t => t.kind === m.channel) ?? ready[0];
+        if (target && m.forwarded && this.forwardsInbox(target.kind, m.senderId)) {
+          if (failed) await note();
+          return { result: 'forwarded', channel: target.kind };
+        }
+        if (!checked) {
+          if (await this.agentMessagesThisHour(m.userId) >= AGENT_MESSAGES_PER_HOUR) return { result: 'limit' };
+          if (!m.userAsked && await requestPresence() !== true) return { result: 'computer' };
+          checked = true;
+          continue; // asking the desktop takes a while, so look at the channels again
+        }
+        if (!target) {
+          // Forwarding also tries channels that look out of reach here, so the letter must not say that nothing was sent.
+          const relay = m.forwarded ? await this.forwardingChannel(m.userId, m.senderId) : undefined;
+          if (relay) {
+            if (failed) await note();
+            return { result: 'forwarded', channel: relay };
+          }
+          if (failed) return { result: 'failed', channel: failed };
+          if (m.channel) await note(m.channel, 'failed');
+          return { result: 'unreachable', channel: m.channel };
+        }
+        tried.add(target.kind);
+        const text = await this.renderAgentMessage(m);
+        // Written before sending. If the engine stops halfway, the message still counts and is shown as uncertain.
+        await note(target.kind, 'unconfirmed');
+        const owner = await target.svc.activeBinding(m.userId);
+        if (owner?.id !== target.binding.id || owner.peer_id !== target.peer || !may(target.kind)
+          || target.svc.hasPendingCard(target.binding.account_id, target.peer)) { await note(failed, failed && 'failed'); continue; }
+        // The message may itself ask for a reply such as “approve”. That reply must not decide the computer task last shown in this chat.
+        target.svc.dropComputerView();
+        let sent: SendResult | undefined;
+        try { sent = await target.svc.driver.send(target.binding.account_id, target.peer, text); } catch { /* may have arrived */ }
+        if (sent?.ok === false) { failed ??= target.kind; await note(failed, 'failed'); continue; }
+        if (sent?.ok !== true) return { result: 'unconfirmed', channel: target.kind };
+        await note(target.kind, 'sent').catch(() => {});
+        // The reply goes to the channel session, which has to know what it answers.
+        if (owner.session_id && owner.session_id !== m.sessionId) {
+          await appendProactiveMessage({ sessionId: owner.session_id, agentSlug: m.senderId, content: text, origin: 'proactive:channel', ask: false })
+            .catch(() => console.warn('[channels] Could not add the agent message to the channel session'));
+        }
+        return { result: 'sent', channel: target.kind };
+      }
+    });
+  }
+
+  private async forwardingChannel(userId: string, senderKey: string): Promise<ChannelKind | undefined> {
+    for (const kind of this.kinds()) {
+      const svc = this.service(kind);
+      if (!svc.multiPeer && this.forwardsInbox(kind, senderKey) && (await svc.activeBinding(userId))?.peer_id) return kind;
+    }
+    return undefined;
+  }
+
+  private async agentMessagesThisHour(userId: string): Promise<number> {
+    const since = new Date(Date.now() - 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+    const rows = await query<any[]>(`SELECT delivery FROM inbox_messages WHERE user_id = ? AND created_at >= ? AND delivery IS NOT NULL`, [userId, since]);
+    return rows.filter(r => JSON.parse(String(r.delivery)).status !== 'failed').length;
+  }
+
+  private async renderAgentMessage(m: AgentMessage): Promise<string> {
+    const [agent, rows] = await Promise.all([
+      getAgent(m.senderId).catch(() => null),
+      query<any[]>(`SELECT title FROM chat_sessions WHERE id = ? AND user_id = ?`, [m.sessionId, m.userId]).catch(() => []),
+    ]);
+    return agentMessageText(m.title, m.body, agent?.name || m.senderId, String(rows[0]?.title ?? ''));
   }
 
   /** 各通道状态汇总(供设置 UI;secrets 不回显,只给布尔)。 */
@@ -371,6 +478,11 @@ class ChannelHub {
     }
   }
 
+  private forwardsInbox(kind: ChannelKind, senderKey: string): boolean {
+    const { enabled, inboxForward } = channelSettings(kind);
+    return enabled && inboxForward.enabled && (inboxForward.senders === 'all' || inboxForward.senders.includes(senderKey));
+  }
+
   /**
    * 收件箱转发:把一条收件箱消息推送到所有「已启用 + 开了转发 + 发件人在允许名单」的通道。
    * 与 Channel Session 完全独立(sessions 关闭也照转)。fire-and-forget,失败只记日志。
@@ -380,10 +492,9 @@ class ChannelHub {
     const senderKey = input.senderKind === 'agent' ? (input.senderId || '') : input.senderKind;
     const text = [`📥 ${input.title}`, (input.body || '').trim()].filter(Boolean).join('\n\n').slice(0, 3500);
     for (const kind of this.kinds()) {
-      const st = channelSettings(kind);
-      if (!st.enabled || !st.inboxForward.enabled) continue;
-      if (st.inboxForward.senders !== 'all' && !st.inboxForward.senders.includes(senderKey)) continue;
+      if (!this.forwardsInbox(kind, senderKey)) continue;
       const svc = this.service(kind);
+      svc.dropComputerView(); // same reason as in deliverAgentMessage
       void svc.sendToOwner(input.userId, text).then((r) => {
         if (!r.ok) console.warn(`[channels] inbox 转发到 ${kind} 失败:`, r.error);
       }).catch((e: any) => console.warn(`[channels] inbox 转发到 ${kind} 失败:`, e?.message || e));
@@ -392,6 +503,7 @@ class ChannelHub {
 }
 
 export const channelHub = new ChannelHub();
+setAgentMessageHub(channelHub);
 
 export async function startChannels(): Promise<void> {
   await channelHub.startAll();

@@ -4,6 +4,7 @@
  * ?open(默认展开企业微信卡)/ ?saved(凭据已存:Secret 只显示占位)/ ?connected(已连接)/ ?groupreleased(绑过的群已断开)/ ?reject(「连接」返回网关拒绝)/ ?dark / ?lang=en。
  * ?pairing=code / expired / used（码被用光或在别的窗口换过） / legacy / paired / old / success（首次刷新时配对成功）
  * ?notice / ?notice=off / ?notice=expired(顶上的「主动找你」:开着 / 关着 / 现在发不到)。
+ * ?notice&agent / ?notice&agent=off(同一张卡里「允许 Agent 主动给你发消息」:开着,列出四个通道 / 关着)。
  * __channelsHarness.saves 记录 PUT 的补丁。
  */
 import { createRoot } from 'react-dom/client'
@@ -64,6 +65,15 @@ const wecom = () => base('wecom', {
     ],
   },
 })
+const agent = {
+  enabled: params.get('agent') !== 'off',
+  channels: [
+    { kind: 'wechat', name: { zh: '微信', en: 'WeChat' }, hours: 24, selected: true },
+    { kind: 'telegram', name: { zh: 'Telegram', en: 'Telegram' }, selected: true },
+    { kind: 'qq', name: { zh: 'QQ', en: 'QQ' }, selected: false },
+    { kind: 'wecom', name: { zh: '企业微信', en: 'WeCom' }, hours: 24, selected: true },
+  ],
+}
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 const realFetch = window.fetch.bind(window)
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -74,6 +84,13 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     const n = params.get('notice')
     if (n === null) return json({ detail: 'Not found' }, 404)
     return json({ enabled: n !== 'off', channel: 'auto', available: n !== 'expired', reason: n === 'expired' ? 'expired' : null })
+  }
+  if (path === '/agent/channels/agent-messages') {
+    if (!params.has('agent')) return json({ detail: 'Not found' }, 404)
+    const patch = JSON.parse(String(init?.body || '{}'))
+    agent.enabled = patch.enabled ?? agent.enabled
+    for (const c of agent.channels) c.selected = patch.channels?.[c.kind] ?? c.selected
+    return json(agent)
   }
   if (path === '/agent/channels') {
     if (scenario === 'success' && issueCount) paired = true
