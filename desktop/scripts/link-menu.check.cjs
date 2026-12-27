@@ -7,7 +7,7 @@
 //  M2 文件链接(PDF 带页码)右键 → 多一项「用系统程序打开」;「复制路径」写进剪贴板的是库内路径(不带 #page)
 //  M3 「在新标签页打开」→ 走 openWikiLink 的 newTab(PDF 的打开事件带 newTab、带页码)
 //  M4 「在文件管理器中显示」「用系统程序打开」→ 用解析出来的库内路径调桥
-//  M5 库里没有的链接 → 只有「创建笔记」和「编辑链接」;点「创建笔记」进询问创建
+//  M5 库里没有的链接 → 创建、复制和编辑;点「创建笔记」进询问创建
 //  M6 外链 `[[https://…]]` → 不接(不出菜单、不拦系统菜单)
 //  M7 「编辑链接」→ 光标进到那条 `[[…]]` 源码里(那一行露出源码)
 //  M8 点菜单外 / 按 Esc → 收起
@@ -62,8 +62,21 @@ async function open(browser) {
 const link = (p, text) => p.locator(`${PM} .wikilink`, { hasText: text }).first()
 const rclick = async (p, text) => { await link(p, text).click({ button: 'right' }); await p.waitForTimeout(150) }
 const acts = (p) => p.evaluate((sel) => [...document.querySelectorAll(`${sel} button`)].map((b) => b.dataset.act), MENU)
+const hasSystem = async p => {
+  await p.click(MENU + ' [data-act="open-as"]')
+  await p.waitForSelector('[data-menu-branch]')
+  const found = await p.locator('[data-menu-branch] [data-act="system"]').count()
+  await p.keyboard.press('ArrowLeft')
+  await p.waitForSelector('[data-menu-branch]', { state: 'hidden' })
+  return found > 0
+}
 const lastCtx = (p) => p.evaluate(() => window.__lm.ctx[window.__lm.ctx.length - 1])
-const pick = async (p, act) => { await p.click(`${MENU} button[data-act="${act}"]`); await p.waitForTimeout(150) }
+const pick = async (p, act) => {
+  const parent = ['copyabsolutepath', 'copypath'].includes(act) ? 'links' : act === 'system' ? 'open-as' : null
+  if (parent) await p.click(`${MENU} button[data-act="${parent}"]`)
+  await p.click(`${parent ? '[data-menu-branch]:not([data-lcl-exit])' : MENU} button[data-act="${act}"]`)
+  await p.waitForTimeout(150)
+}
 const menuOpen = (p) => p.evaluate((sel) => !!document.querySelector(sel), MENU)
 
 async function main() {
@@ -75,7 +88,7 @@ async function main() {
     await rclick(p, 'Imaginary Time')
     let a = await acts(p)
     record('M1 笔记链接右键 → 出菜单、系统菜单被拦;没有「用系统程序打开」',
-      a.includes('newtab') && a.includes('reveal') && a.includes('copypath') && a.includes('edit') && !a.includes('system') && !a.includes('create') && (await lastCtx(p)) === true,
+      a.includes('newtab') && a.includes('reveal') && a.includes('links') && a.includes('edit') && !a.includes('system') && (!a.includes('open-as') || !(await hasSystem(p))) && !a.includes('create') && (await lastCtx(p)) === true,
       `${JSON.stringify(a)} prevented=${await lastCtx(p)}`)
     await p.keyboard.press('Escape'); await p.waitForTimeout(100)
     const closedByEsc = !(await menuOpen(p))
@@ -83,10 +96,11 @@ async function main() {
     // M2
     await rclick(p, 'project_book')
     a = await acts(p)
+    const system = await hasSystem(p)
     await pick(p, 'copypath')
     let st = await p.evaluate(() => window.__lm)
     record('M2 文件链接右键 → 多「用系统程序打开」;复制的是库内路径',
-      a.includes('system') && a.includes('newtab') && st.clip[st.clip.length - 1] === 'docs/project_book (1).pdf' && !(await menuOpen(p)),
+      system && a.includes('open-as') && a.includes('newtab') && st.clip[st.clip.length - 1] === 'docs/project_book (1).pdf' && !(await menuOpen(p)),
       `${JSON.stringify(a)} clip=${JSON.stringify(st.clip)}`)
 
     await rclick(p, 'project_book')
@@ -119,7 +133,7 @@ async function main() {
     a = await acts(p)
     await pick(p, 'create')
     const pending = await p.evaluate(() => window.__upage.pageStore.getState().pendingWikiCreate)
-    record('M5 库里没有的链接 → 只有「创建笔记 / 编辑链接」;创建进询问', JSON.stringify(a) === JSON.stringify(['create', 'edit']) && pending?.name === 'Missing Note', `${JSON.stringify(a)} pending=${JSON.stringify(pending)}`)
+    record('M5 库里没有的链接 → 创建、复制和编辑;创建进询问', JSON.stringify(a) === JSON.stringify(['create', 'copywikilink', 'edit']) && pending?.name === 'Missing Note', `${JSON.stringify(a)} pending=${JSON.stringify(pending)}`)
     await p.evaluate(() => window.__upage.pageStore.setState({ pendingWikiCreate: null }))
 
     // M6
@@ -149,6 +163,11 @@ async function main() {
     // M9
     await p.locator(`${PM} p`, { hasText: '结尾一段' }).click({ button: 'right' }); await p.waitForTimeout(150)
     record('M9 正文文字上右键 → 不出这份菜单', !(await menuOpen(p)) && (await lastCtx(p)) === false, `open=${await menuOpen(p)} prevented=${await lastCtx(p)}`)
+
+    await rclick(p, 'Imaginary Time')
+    await pick(p, 'unlink')
+    const unlinked = await p.evaluate(() => window.__upage.probe.view().state.doc.textContent)
+    record('M10 移除链接保留正文和相邻双链', unlinked.includes('Imaginary Time') && !unlinked.includes('[[Imaginary Time]]') && unlinked.includes('[[project_book (1).pdf#page=12]]'), unlinked)
 
     if (process.argv.some((x) => x.startsWith('--shot'))) {
       const dir = (process.argv.find((x) => x.startsWith('--shot=')) || '').slice(7) || os.tmpdir()

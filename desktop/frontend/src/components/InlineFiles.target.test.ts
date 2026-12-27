@@ -79,3 +79,23 @@ describe('InlineFiles.Thumb × 目标', () => {
     expect(calls).toEqual([])
   })
 })
+
+it('groups recovered and legacy edits after reload but keeps a plain resend separate', async () => {
+  const image = { name: 'a.png', mime: 'image/png', dataUrl: 'data:image/png;base64,iVBORw0K' }
+  const files = JSON.parse(JSON.stringify([{ ...image, source: 'edit_image' }, { ...image, name: 'b.png', source: 'recover_image' }, image]))
+  await act(async () => root.render(React.createElement(InlineFiles, { files, cfg, sessionId: 's1', execMode: 'host' })))
+  expect(host.querySelectorAll('.inline-set-thumb')).toHaveLength(2)
+  expect(host.querySelectorAll('.inline-file-img')).toHaveLength(1)
+  expect(host.textContent).toMatch(/来自图像工具|From an image tool/)
+  expect(host.textContent).toMatch(/来源未核实|Source unverified/)
+})
+
+it('does not label replacement bytes at a recovered host path as image-tool output', async () => {
+  ;(window as any).tangu = { readHostFile: async () => ({ mimeType: 'image/png', content: 'iVBORw0K', size: 6 }) }
+  const files = [{ name: 'a.png', path: '/a.png', mime: 'image/png', source: 'recover_image' as const, sha256: '0'.repeat(64) }]
+  await act(async () => root.render(React.createElement(InlineFiles, { files, cfg, sessionId: 's1', execMode: 'host' })))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
+  expect(img()).toBeNull()
+  expect(host.textContent).toContain('a.png')
+  expect(host.textContent).not.toMatch(/来自图像工具|From an image tool/)
+})

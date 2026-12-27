@@ -7,8 +7,8 @@
  *  ② 首帧出来后真的会撤吗 —— 撤不掉 = 整个应用被一层 fixed 盖住,灾难;
  *  ③ 首帧**永远**出不来(初始化抛错)时的天花板 —— 这是唯一的"把用户锁死"路径。
  *
- * 内置画面有两个:默认的「树影」(startupAppearance.js 现画,2026-10-05)与「经典图标」(index.html 里
- * 的树标循环动画,原来的默认)。两条都在这里钉:树影要钉的是 —— 画布真画出来了、诗句落在墙上而不是
+ * 默认「扶桑」之外，保留「树影」(startupAppearance.js 现画,2026-10-05)与「经典图标」(index.html 里
+ * 的树标循环动画,原来的默认)。三条都在这里钉:树影要钉的是 —— 画布真画出来了、诗句落在墙上而不是
  * 窗光里、不跟随应用图标、只让位给用户选的开屏素材、只动 transform / opacity、沙箱预览里不抛错。
  *
  * 直接喂仓里真实的 index.html 与运行时(不复制样式/脚本,故不会与源码漂移)。页面经 splash.test 路由
@@ -35,10 +35,11 @@ function check(name, ok, detail) {
 const MUTANT = process.env.STARTUP_RUNTIME
 const OUT = MUTANT ? fs.mkdtempSync(path.join(os.tmpdir(), 'splash-mutant-')) : path.join(__dirname, '../outputs/splash')
 const RUNTIME = fs.readFileSync(MUTANT || path.join(__dirname, '../frontend/startupAppearance.js'), 'utf8')
+const plates = ['light', 'dark'].map(mode => fs.readFileSync(path.join(__dirname, '../frontend/src/assets/crane-' + mode + '.webp'), 'base64'))
 const ENTRIES = ['../frontend/index.html', '../../web/index.html', '../../mobile/index.html']
 /** 真实入口 + 真实运行时;config 给了就当作宿主已存的开屏设置(否则走各端自己的缺省读取)。函数替换:运行时文本里的 `$'` 不许被展开。 */
 function html(config, entry = ENTRIES[0], version = STAMP, nativeReducedMotion = false, softwareRendering = false) {
-  const host = `<script>window.FORSION_APP_VERSION=${JSON.stringify(version)};</script>` + (config || nativeReducedMotion || softwareRendering ? `<script>window.tangu={startupAppearance:{prefersReducedMotion:${nativeReducedMotion},softwareRendering:${softwareRendering},initial:${JSON.stringify({ version: 1, ...config })}}};</script>` : '')
+  const host = `<script>window.FORSION_CRANE=${JSON.stringify(plates)};window.FORSION_APP_VERSION=${JSON.stringify(version)};</script>` + (config || nativeReducedMotion || softwareRendering ? `<script>window.tangu={startupAppearance:{prefersReducedMotion:${nativeReducedMotion},softwareRendering:${softwareRendering},initial:${JSON.stringify({ version: 1, ...config })}}};</script>` : '')
   return fs.readFileSync(path.join(__dirname, entry), 'utf8').replace('<!-- forsion-startup-runtime -->', () => `${host}<script>${RUNTIME}</script>`)
 }
 const CYCLE = 1600
@@ -145,12 +146,81 @@ async function main() {
   /** 桌面端的「窗口露出来了」:宿主给一个 whenShown,页面里调 __show() 才兑现(不调 = 回信丢了)。 */
   const hiddenWindow = (config) => html({ ...config }).replace('initial:', 'whenShown:function(){return new Promise(function(done){window.__show=function(){done(Date.now())}})},initial:')
 
-  // ═══ 树影(内置默认)═══
-  // ── ① 没存过任何设置 → 树影;画布画出来了,诗句是五句之一 ──
-  await open(html())
+  // Freeze the actual gradient wipes on either side of the feather reveal. No translation or rotation.
+  for (const mode of ['light', 'dark']) {
+    await open(html())
+    await page.evaluate(m => localStorage.setItem('forsion_theme', m), mode)
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await open(html())
+    const sheet = page.locator('.crane')
+    check(mode + ': Genesis 2.0 background', await sheet.evaluate(el => getComputedStyle(el).backgroundColor) ===
+      (mode === 'dark' ? 'rgb(26, 26, 26)' : 'rgb(248, 247, 246)'))
+    check(mode + ': half-speed wordmark', await sheet.evaluate(el => {
+      const timing = el.querySelector('.fts-brand').getAnimations()[0].effect.getTiming()
+      return timing.delay === 100 && timing.duration === 690
+    }))
+    const seek = ms => sheet.evaluate((el, ms) => {
+      for (const a of el.getAnimations({ subtree: true })) { a.pause(); a.currentTime = ms }
+      const feather = el.querySelector('.feather')
+      const style = getComputedStyle(feather)
+      const rect = feather.getBoundingClientRect()
+      const wipe = feather.querySelector('.ink-wipe').getBoundingClientRect()
+      // The 42–58% gradient must begin wholly left of the feather and finish wholly right.
+      return { x: rect.x, transform: style.transform, clear: wipe.x + .42 * wipe.width - rect.right,
+        opaque: wipe.x + .58 * wipe.width - rect.left }
+    }, ms)
+    check(mode + ': feather mask runs rightward after all ink', await sheet.evaluate(el => {
+      const feather = el.querySelector('.feather')
+      const wipe = feather.querySelector('.ink-wipe')
+      const timing = wipe.getAnimations()[0].effect.getComputedTiming()
+      return getComputedStyle(wipe).backgroundImage.startsWith('linear-gradient(90deg,') &&
+        [...el.querySelectorAll('.ink-wipe')].every(node => node.getAnimations()[0].effect.getKeyframes().every(frame =>
+          frame.transform && Object.keys(frame).every(key => ['transform', 'offset', 'computedOffset', 'easing', 'composite'].includes(key)))) &&
+        timing.delay === 1970 && timing.duration === 580 && [...el.querySelectorAll('.crane-part:not(.feather)')].every(part =>
+          part.getAnimations({ subtree: true })[0].effect.getComputedTiming().endTime <= timing.delay)
+    }))
+    check(mode + ': restoring UI zoom does not move the print or version', await sheet.evaluate(el => {
+      const rects = () => [...el.querySelectorAll('.crane-part, .fts-brand')].flatMap(node => {
+        const { x, y, width, height } = node.getBoundingClientRect()
+        return [x, y, width, height]
+      })
+      const initial = rects()
+      return [1.1, 0.8, 1.5, 1].map(zoom => {
+        document.body.style.zoom = String(zoom)
+        document.documentElement.style.setProperty('--uiz', String(zoom))
+        return rects().every((v, i) => Math.abs(v - initial[i]) < .1)
+      }).every(Boolean)
+    }))
+    const before = await seek(1920), during = await seek(2240), after = await seek(2600)
+    check(mode + ': feather reveals left to right last, in place', before.opaque <= 0 && after.clear >= 0 &&
+      during.opaque > 0 && during.clear < 0 && [before, during, after].every(v => v.transform === 'none' && v.x === before.x))
+    await page.setViewportSize({ width: 320, height: 320 })
+    check(mode + ': wipes paint below the wordmark in square panes', await sheet.evaluate(el => {
+      const brand = el.querySelector('.fts-brand')
+      return !!(el.querySelector('.crane-sheet').compareDocumentPosition(brand) & Node.DOCUMENT_POSITION_FOLLOWING)
+    }))
+    check(mode + ': selected print and dynamic version', await sheet.evaluate((el, plate) =>
+      getComputedStyle(el.querySelector('.bird')).backgroundImage.includes(plate) &&
+      el.querySelector('.fts-ver').textContent === '9.8.7', plates[mode === 'dark' ? 1 : 0]))
+    for (const [width, height] of [[1280, 720], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      check(mode + ' ' + width + ': crane, signature and feather fit', await sheet.evaluate(el =>
+        [...el.querySelectorAll('.crane-part')].every(part => {
+          const r = part.getBoundingClientRect()
+          return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
+        })))
+      await page.screenshot({ path: path.join(OUT, 'crane-' + mode + '-' + width + '.png') })
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.evaluate(() => localStorage.removeItem('forsion_theme'))
+  const tree = (config, entry, version) => html({ scene: 'treeShadow', ...config }, entry, version)
+  // ═══ 树影(手动切回)═══
+  // ── ① 用户明确选回 → 树影;画布画出来了,诗句是五句之一 ──
+  await open(tree())
   await page.waitForTimeout(2600)
   const shadow = await page.evaluate(shadowState)
-  check('缺省 = 树影(不是树标)', !!shadow.mounted && !shadow.logo && shadow.img === 0)
+  check('手动选回树影(不是树标)', !!shadow.mounted && !shadow.logo && shadow.img === 0)
   check('三张图层都画出来了(远影 / 近影 / 带窗格洞的暗墙)',
     shadow.far > .01 && shadow.near > .01 && shadow.wallCorner[3] === 255 && shadow.paneAlpha < 30,
     `far=${shadow.far?.toFixed(3)} near=${shadow.near?.toFixed(3)} corner=${shadow.wallCorner} pane=${shadow.paneAlpha}`)
@@ -167,14 +237,14 @@ async function main() {
   check('首帧画出后闪屏被移除(没有循环接缝要等)', (await page.evaluate(shadowState)).gone)
   // 没盖版本号(老构建 / 别处拼的页面)→ 不出这一行;盖进来的不是版本号 → 一个字都不进页面
   for (const [name, value] of [['没盖版本号', ''], ['盖进来的是一段标记', '1.2.3<img src=x onerror=alert(1)>'], ['盖进来的不是字符串', ['1.2.3']]]) {
-    await open(html(undefined, undefined, value))
+    await open(tree(undefined, undefined, value))
     await page.waitForTimeout(400)
     const bare = await page.evaluate(shadowState)
     check(`${name}:只有字标,没有版本那一行`, !!bare.mounted && bare.word === 'FORSION' && bare.ver === null && bare.brandKids === 3 && !!bare.brandOnWall && Math.abs(bare.lockup[0] + bare.lockup[1]) < LOCKUP, `ver=${bare.ver} kids=${bare.brandKids} ${lockupNote(bare)}`)
   }
 
   // ── ② 最短展示:首帧来得再早也守到 1.3 秒 ──
-  await open(html())
+  await open(tree())
   await firstFrame()
   await page.waitForTimeout(800)
   const early = await page.evaluate(shadowState)
@@ -183,7 +253,7 @@ async function main() {
   check('首帧很早:过了最短展示就撤走', (await page.evaluate(shadowState)).gone)
 
   // ── ②b 桌面端窗口先藏着、首帧画完才露出来(Windows 上这段不短):最短展示从露出来那一刻算 ──
-  await open(hiddenWindow())
+  await open(hiddenWindow({ scene: 'treeShadow' }))
   await firstFrame()
   await page.waitForTimeout(1700)
   const unseen = await page.evaluate(shadowState)
@@ -193,7 +263,21 @@ async function main() {
   const justSeen = await page.evaluate(shadowState)
   check('窗口露出来之后再守满最短展示', !justSeen.gone && !justSeen.out)
   check('守满之后撤走', await page.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 1500 }).then(() => true, () => false))
-  await open(hiddenWindow())
+  await open(hiddenWindow().replace('done(Date.now())', 'done(Date.now()-850)'))
+  await firstFrame()
+  await page.waitForTimeout(8500) // The original watchdog would cut off the half-speed feather.
+  check('hidden crane waits for the window before drawing', await page.locator('.feather .ink-wipe').evaluate(el => el.getAnimations()[0].playState === 'paused'))
+  await page.evaluate(() => window.__show())
+  await page.waitForTimeout(2200)
+  check('late show acknowledgement leaves time for the feather', await page.locator('.feather .ink-wipe').evaluate(el =>
+    !el.closest('#tangu-splash').classList.contains('out') && el.getAnimations()[0].playState === 'running'))
+  await leaving()
+  check('animated crane fades at half speed after the feather', await page.locator('#tangu-splash').evaluate(el =>
+    getComputedStyle(el).animationDuration === '0.76s' && el.querySelector('.feather .ink-wipe').getAnimations()[0].playState === 'finished'))
+  await page.waitForTimeout(520)
+  check('fade survives the former 450ms cleanup timer', await page.locator('#tangu-splash.out').count() === 1)
+  check('crane exits after the first frame and minimum display', await page.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 1600 }).then(() => true, () => false))
+  await open(hiddenWindow({ scene: 'treeShadow' }))
   await firstFrame()
   await page.waitForTimeout(4000)
   check('窗口迟迟不露出来(慢机器要好几秒):一直等着,不抢在它前面退场', !(await page.evaluate(shadowState)).gone)
@@ -208,37 +292,37 @@ async function main() {
   check('经典图标:下一个接缝退场', await page.locator('#tangu-splash').waitFor({ state: 'detached', timeout: 2200 }).then(() => true, () => false))
 
   // ── ③ 天花板:首帧永远不来也必须自己撤(10s) ──
-  await open(html())
+  await open(tree())
   await page.waitForTimeout(9000)
   check('天花板前不早退(9s 仍在)', !(await page.evaluate(shadowState)).gone)
   await page.waitForTimeout(2000)
   check('10s 天花板:首帧永远不来也会自己撤走', (await page.evaluate(shadowState)).gone)
 
   // ── ④ 不跟随应用图标;只让位给用户选的开屏素材 ──
-  await open(html({ icon: { image: png } }))
+  await open(tree({ icon: { image: png } }))
   const withIcon = await page.evaluate(shadowState)
   check('换了应用图标:树影照常,画面上没有那张图标', !!withIcon.mounted && withIcon.img === 0 && withIcon.motion === null)
   await open(html({ scene: 'classic', icon: { image: png } }))
   const classicIcon = await page.evaluate(shadowState)
   check('对照:经典图标仍跟随应用图标(呼吸)', !classicIcon.mounted && classicIcon.img === 1 && classicIcon.motion === 'pulse')
-  await open(html({ splash: { image: svg } }))
+  await open(tree({ splash: { image: svg } }))
   const artwork = await page.evaluate(shadowState)
   check('选了开屏素材:显示素材,不挂树影', !artwork.mounted && artwork.img === 1)
-  await open(html({ splash: { image: broken } }))
+  await open(tree({ splash: { image: broken } }))
   await page.locator('#tangu-splash .fts').waitFor()
   check('损坏的开屏素材回落到树影', (await page.evaluate(shadowState)).img === 0)
   for (const animation of ['pulse', 'spin']) {
-    await open(html({ animation }))
+    await open(tree({ animation }))
     const s = await page.evaluate(shadowState)
     check(`加载动画选「${animation}」:树影照常(呼吸 / 旋转只作用于图标类开屏)`, !!s.mounted && s.motion === null && s.loopNames.length === 3)
   }
 
   // ── ⑤ 静止 / 减少动态效果:停在一帧,画面完整 ──
-  await open(html({ animation: 'none' }))
+  await open(tree({ animation: 'none' }))
   const still = await page.evaluate(shadowState)
   check('静止:树影停在一帧(没有任何动画,云已散、诗句可见)', !!still.mounted && still.still && still.names.length === 0 && still.cloudOpacity === '0' && still.verseOpacity === '1')
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await open(html())
+  await open(tree())
   const reduced = await page.evaluate(shadowState)
   check('减少动态效果:树影停在一帧', !!reduced.mounted && reduced.names.length === 0 && reduced.cloudOpacity === '0')
   await firstFrame()
@@ -250,12 +334,12 @@ async function main() {
   // 选了开屏素材又开着减少动态效果:经典是换成应用图标;树影这边不许拿图标顶替 —— 用素材自己的静帧,
   // 没有静帧又可能会动的(SVG / GIF / WebP)停在树影的一帧,解不开的照样回落树影。
   const iconSrc = () => page.locator('#tangu-splash img').evaluateAll((imgs) => imgs.map((i) => i.src))
-  await open(html({ icon: { image: svg }, splash: { image: svg, poster: png } }))
+  await open(tree({ icon: { image: svg }, splash: { image: svg, poster: png } }))
   check('减少动态效果 + 素材有静帧:显示静帧,不是应用图标', (await iconSrc()).join() === png)
-  await open(html({ icon: { image: png }, splash: { image: svg } }))
+  await open(tree({ icon: { image: png }, splash: { image: svg } }))
   const noPoster = await page.evaluate(shadowState)
   check('减少动态效果 + 会动的素材没有静帧:停在树影,不是应用图标', !!noPoster.mounted && noPoster.img === 0 && noPoster.names.length === 0)
-  await open(html({ icon: { image: png }, splash: { image: broken } }))
+  await open(tree({ icon: { image: png }, splash: { image: broken } }))
   await page.locator('#tangu-splash .fts').waitFor({ timeout: 5000 }).catch(() => {})
   const brokenReduced = await page.evaluate(shadowState)
   check('减少动态效果 + 损坏的素材:回落树影,不是应用图标', !!brokenReduced.mounted && brokenReduced.img === 0)
@@ -264,10 +348,10 @@ async function main() {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
 
   // ── ⑥ 暗色 = 月光;每次换一句,不连着出同一句 ──
-  await open(html())
+  await open(tree())
   await page.evaluate(() => localStorage.setItem('forsion_theme', 'dark'))
   const picks = []
-  for (let i = 0; i < 14; i++) { await open(html()); picks.push(VERSES.indexOf((await page.evaluate(shadowState)).lines[0])) }
+  for (let i = 0; i < 14; i++) { await open(tree()); picks.push(VERSES.indexOf((await page.evaluate(shadowState)).lines[0])) }
   check('连开 14 次:都在五句之内,且不连着出同一句', picks.every((v, i) => v >= 0 && (!i || v !== picks[i - 1])) && new Set(picks).size >= 3, picks.join(''))
   await page.waitForTimeout(2600)
   const dark = await page.evaluate(shadowState)
@@ -279,7 +363,7 @@ async function main() {
     for (const mode of shot === 'portrait' ? ['dark', 'light'] : ['light']) {
       await page.setViewportSize({ width: w, height: h })
       await page.evaluate((m) => localStorage.setItem('forsion_theme', m), mode)
-      await open(html())
+      await open(tree())
       await page.waitForTimeout(shot ? 2600 : 50)
       const s = await page.evaluate(shadowState)
       check(`${w}×${h} ${mode}:画出来了,诗句与字标(连同版本号)在墙上、在画内`, !!s.mounted && !!s.verseOnWall && !!s.brandOnWall && !!s.inView && s.ver === STAMP && !!s.verUnder && aligned(s) && s.paneAlpha < 30 && s.far > .005, lockupNote(s))
@@ -294,7 +378,7 @@ async function main() {
     await scaled.addInitScript((mode) => localStorage.setItem('forsion_theme', mode), mode)
     const shot = await scaled.newPage()
     await shot.route('https://splash.test/**', (route) => new URL(route.request().url()).pathname === '/'
-      ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: html() }) : route.abort())
+      ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: tree() }) : route.abort())
     await shot.goto('https://splash.test/', { waitUntil: 'domcontentloaded' })
     await shot.waitForTimeout(2600)
     const s = await shot.evaluate(shadowState)
@@ -305,7 +389,7 @@ async function main() {
 
   // ── ⑧ 设置里的「预览开屏」:沙箱 iframe 没有同源,localStorage 一碰就抛;运行时不许因此停在半路 ──
   const framed = fs.readFileSync(path.join(__dirname, ENTRIES[0]), 'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace('<!-- forsion-startup-runtime -->', () => `<script>window.FORSION_APP_VERSION=${JSON.stringify(STAMP)};window.tangu={startupAppearance:{initial:{"version":1,"showSplash":true}}};</script><script>${RUNTIME}</script><script>setTimeout(function(){document.getElementById('root').textContent=' ';},600);</script>`)
+    .replace('<!-- forsion-startup-runtime -->', () => `<script>window.FORSION_APP_VERSION=${JSON.stringify(STAMP)};window.tangu={startupAppearance:{initial:{"version":1,"showSplash":true,"scene":"treeShadow"}}};</script><script>${RUNTIME}</script><script>setTimeout(function(){document.getElementById('root').textContent=' ';},600);</script>`)
   await page.setContent(`<iframe sandbox="allow-scripts" style="width:900px;height:600px;border:0"></iframe>`)
   await page.locator('iframe').evaluate((el, doc) => { el.srcdoc = doc }, framed)
   const frame = page.frameLocator('iframe')
@@ -354,12 +438,26 @@ async function main() {
     check(`${kind} 卫星窗口从未挂载启动闪屏`, await page.locator('#tangu-splash').count() === 0)
   }
 
+  // The list can be ready before the off-screen main leaf mounts.
+  await open(html({ animation: 'none' }, '../../mobile/index.html'))
+  await page.evaluate(() => {
+    document.getElementById('root').innerHTML = '<div class="shell-host"><div class="mb-shell" data-nav="list"><div class="mb-drawer--left"><div class="mb-view"><button>Session</button></div></div></div></div>'
+  })
+  check('mobile: list-first does not wait for the deferred chat', !!await leaving())
+  await open(html({ animation: 'none' }, '../../mobile/index.html'))
+  await page.evaluate(() => {
+    document.getElementById('root').innerHTML = '<div class="ob-shell" data-step="signin">Sign in</div>'
+  })
+  check('mobile: sign-in does not need a workspace', !!await leaving())
+
   // ═══ 三个真实入口用的是同一份运行时 ═══
   for (const entry of ENTRIES) {
     const at = (config) => open(html(config, entry))
     await at(null)
-    check(`${entry}: 缺省挂树影`, await page.locator('#tangu-splash .fts canvas').count() === 3 && await page.locator('#tangu-splash .tangu-splash-logo').count() === 0)
+    check(`${entry}: 缺省挂扶桑`, await page.locator('#tangu-splash .crane-part').count() === 5 && await page.locator('#tangu-splash .tangu-splash-logo').count() === 0)
     await at({ animation: 'none' })
+    check(entry + ': still crane', await page.locator('.crane').evaluate(s => s.getAnimations({ subtree: true }).length === 0 && !s.querySelector('.ink-wipe')))
+    await at({ scene: 'treeShadow', animation: 'none' })
     check(`${entry}: 静止时树影没有任何动画`, await page.locator('#tangu-splash').evaluate((s) => !!s.querySelector('.fts') && s.getAnimations({ subtree: true }).length === 0))
     await at({ scene: 'classic', animation: 'none' })
     check(`${entry}: 经典 + 静止关闭树标的所有内部动画`, await page.locator('#tangu-splash').evaluate((s) => !!s.querySelector('.tangu-splash-logo') && s.getAnimations({ subtree: true }).length === 0))
@@ -370,14 +468,18 @@ async function main() {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await at({ scene: 'classic', animation: 'spin', icon: { image: png }, splash: { image: svg } })
     check(`${entry}: 经典 + 减少动态效果,开屏素材换成静态图标`, await page.locator('#tangu-splash').evaluate((s) => s.querySelector('img')?.src.startsWith('data:image/png') && s.getAnimations({ subtree: true }).length === 0))
-    await at({ animation: 'spin', icon: { image: png }, splash: { image: svg } })
+    await at({ scene: 'treeShadow', animation: 'spin', icon: { image: png }, splash: { image: svg } })
     check(`${entry}: 减少动态效果下树影不拿应用图标顶替素材`, await page.locator('#tangu-splash').evaluate((s) => !!s.querySelector('.fts') && !s.querySelector('img') && s.getAnimations({ subtree: true }).length === 0))
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     await open(html(null, entry, STAMP, true))
+    check(entry + ': native reduced motion shows full crane', await page.locator('.crane').evaluate(s => s.getAnimations({ subtree: true }).length === 0 && !s.querySelector('.ink-wipe')))
+    await open(html({ scene: 'treeShadow' }, entry, STAMP, true))
     check(`${entry}: Windows 原生减少动画覆盖失真的媒体查询,树影是完整静帧`, await page.locator('#tangu-splash').evaluate((s) => !matchMedia('(prefers-reduced-motion:reduce)').matches && s.hasAttribute('data-reduced-motion') && s.getAnimations({ subtree: true }).length === 0 && getComputedStyle(s.querySelector('.fts-verse p')).opacity === '1'))
     await open(html({ scene: 'classic', animation: 'spin', icon: { image: png } }, entry, STAMP, true))
     check(`${entry}: Windows 原生减少动画同样停止经典和自定义图标`, await page.locator('#tangu-splash').evaluate((s) => s.getAnimations({ subtree: true }).length === 0))
     await open(html(null, entry, STAMP, false, true))
+    check(entry + ': software renders full crane', await page.locator('.crane').evaluate(s => s.getAnimations({ subtree: true }).length === 0 && !s.querySelector('.ink-wipe')))
+    await open(html({ scene: 'treeShadow' }, entry, STAMP, false, true))
     check(`${entry}: 软件渲染显示完整静帧并限制位图`, await page.locator('#tangu-splash').evaluate(s => s.dataset.performanceStill === 'software' && s.getAnimations({ subtree: true }).length === 0 && getComputedStyle(s.querySelector('.fts-verse p')).opacity === '1' && s.querySelector('canvas').width <= 960))
     await firstFrame()
     await page.waitForTimeout(600)
@@ -387,7 +489,7 @@ async function main() {
     await open(html({ scene: 'classic', animation: 'spin', icon: { image: png } }, entry, STAMP, false, true))
     check(`${entry}: 软件渲染降级不覆盖用户的经典图标动画`, await page.locator('#tangu-splash').evaluate(s => !s.hasAttribute('data-performance-still') && s.querySelector('img').getAnimations()[0]?.animationName === 'forsion-spin'))
     const slowClock = '<script>var raf=requestAnimationFrame,stamp=0;requestAnimationFrame=function(cb){return raf(function(){cb(stamp+=80)})};</script>'
-    await open(html(null, entry).replace('<head>', '<head>' + slowClock))
+    await open(html({ scene: 'treeShadow' }, entry).replace('<head>', '<head>' + slowClock))
     await page.waitForTimeout(300)
     check(`${entry}: 主线程慢帧不降级(图层动画在合成线程上,不看主线程)`, await page.locator('#tangu-splash').evaluate(s => !s.hasAttribute('data-performance-still') && s.getAnimations({ subtree: true }).length >= 3))
     await at({ showSplash: false })

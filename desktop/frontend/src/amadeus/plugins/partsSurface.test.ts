@@ -23,6 +23,37 @@ const ctxOf = (id: string) => {
 /** 等宿主那次动态 import 落地。 */
 const settle = async () => { await act(async () => { await import('./partsSurface'); await import('./contextMenuSurface'); await new Promise((r) => setTimeout(r, 0)) }) }
 
+it('mountSurface validates before claiming, preserves content and releases it on replacement or disable', async () => {
+  const { ui, disable } = ctxOf('surface')
+  const root = document.body.appendChild(document.createElement('div'))
+  const content = document.createElement('div')
+  const row = content.appendChild(document.createElement('button'))
+  const handle = ui.mountSurface!(root, { type: 'card', content })
+  handle.update({ type: 'group' })
+  await settle()
+  expect(root.querySelector('[data-surface=group][data-elevation=flat] button')).toBe(row)
+  expect(() => ui.mountSurface!(root, { type: 'list', content: root })).toThrow(TypeError)
+  expect(() => handle.update({ elevation: 'bad' as never })).toThrow(TypeError)
+  act(() => handle.update({ type: 'card', elevation: 'raised' }))
+  expect(root.querySelector('[data-elevation=raised] button')).toBe(row)
+  handle.dispose()
+  expect(content.parentNode).toBeNull()
+  const reused = ui.mountSurface!(root, { type: 'list', content })
+  await settle()
+  expect(root.querySelector('[data-surface=list] button')).toBe(row)
+  const next = document.createElement('div')
+  const replacement = ui.mountSurface!(root, { type: 'card', content: next })
+  await settle()
+  reused.dispose()
+  expect(root.querySelector('[data-elevation=low]')?.firstChild).toBe(next)
+  expect(content.parentNode).toBeNull()
+  act(() => disable())
+  await settle()
+  replacement.update({ elevation: 'flat' })
+  expect(root.children).toHaveLength(0)
+  expect(next.parentNode).toBeNull()
+})
+
 afterEach(() => { setLocale('zh'); document.body.replaceChildren() })
 
 describe('8.20 文案', () => {

@@ -171,6 +171,7 @@ function RelationCell({ value, onChange }: PropCellProps) {
             className="amx-db-wikilink"
             onClick={() => { if (!openAppRefInner(inner)) usePageStore.getState().openWikiLink(inner.split('|')[0].trim().replace(/\.md$/i, '')) }}
             title={inner}
+            data-hover-wiki={/^(?:app|window):\/\//i.test(inner) ? undefined : inner.split('|')[0].split('#')[0].trim() || undefined}
           >
             {label}
           </button>

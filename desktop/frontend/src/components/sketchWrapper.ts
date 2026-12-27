@@ -28,6 +28,7 @@ import sketchCss from './sketch.css?raw'
 import sketchGuard from './sketchGuard.js?raw'
 import sketchRuntime from './sketchRuntime.js?raw'
 import sketchFigures from './sketchFigures.js?raw'
+import { layersFigureIssue } from '../../../../tangu-agent/src/contracts/intelligentUiLayers'
 import { serializeSketchState } from './sketchState'
 import { currentPlatform } from '../services/platform'
 
@@ -84,6 +85,7 @@ export const SKETCH_VARS: ReadonlyArray<readonly [string, string]> = [
   ['--fs-radius', '--radius-sm'],
   ['--fs-font', '--font-ui'],
   ['--fs-mono', '--font-mono'],
+  ['--fs-signal', '--signal'],
 ]
 
 /** token 值是半可信输入(磁盘主题包/自定义配色):掐掉能提前闭合 <style>/开标签的字符。 */
@@ -140,13 +142,18 @@ function varsBlock(vars: Record<string, string>): string {
 }
 
 /** 模型 HTML → 完整 srcdoc 文档:CSP 置顶 + 主题变量 + 基础排版 + 高度上报 + 锚点导航拦截。 */
-export function buildSketchDoc(html: string, vars: Record<string, string> = {}, state: unknown = null, nonce = ''): string {
+export function buildSketchDoc(html: string, vars: Record<string, string> = {}, state: unknown = null, nonce = '', rev = 0): string {
   // State is data, including when it contains HTML or a closing script tag.
   const initial = (serializeSketchState(state) ?? 'null')
     .replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
   // nonce 是宿主生成的随机串(ask / copy 的授权令牌,见 sketchRuntime.js 头注);只允许 [A-Za-z0-9-],拼不出提前闭合的引号
   const libBase = iuiLibBase()
-  const runtime = sketchRuntime.replace('__SKETCH_INITIAL_STATE__', () => initial).replace('__SKETCH_NONCE__', () => nonce.replace(/[^A-Za-z0-9-]/g, ''))
+  // rev:这份文档的修订号(用户点「重新加载」+1),渲染回执带着它;只拼整数
+  // ⚠️先填 nonce / rev、最后才放状态:状态是卡自己写的(setState),写进一个 '__SKETCH_NONCE__' 字样,先放状态的话下一次挂载
+  //    (「重新加载」、切会话回来)那一处就被换成真 nonce 交到卡手里(评审 12-11 P2)。
+  const runtime = sketchRuntime.replace('__SKETCH_NONCE__', () => nonce.replace(/[^A-Za-z0-9-]/g, ''))
+    .replace('__SKETCH_REV__', () => String(Number.isSafeInteger(rev) && rev >= 0 ? rev : 0))
+    .replace('__SKETCH_INITIAL_STATE__', () => initial)
   // 属性位置的 shadowrootmode 改掉,初始解析就建不出 shadow 树(值可以写成字符引用,不能按值匹配)。
   // ponytail: 不做 HTML 分词,脚本里恰好写 `shadowrootmode =` 也会被改到;真碰上再换分词。
   return '<!doctype html><html><head>' +
@@ -156,9 +163,14 @@ export function buildSketchDoc(html: string, vars: Record<string, string> = {}, 
     iuiImportMap(libBase) +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     `<style>${varsBlock(vars)}${SKETCH_SERIES_CSS}${sketchCss}</style>` +
-    `<script>${runtime};\n${sketchFigures}</script>` +
+    `<script>${runtime};\n${FS_LAYERS_ISSUE_SCRIPT}\n${sketchFigures}</script>` +
     `</head><body>${html.replace(/([\s/"'])shadowrootmode(?=\s*=)/gi, '$1data-shadowrootmode')}</body></html>`
 }
+
+/** 分层结构图的唯一一份校验(contracts/intelligentUiLayers.ts)。卡片 iframe 不能 import,就把函数源码注成全局 fsLayersIssue,
+ *  放在 sketchFigures 之前(Layers.valid 调它)。函数自包含,toString 出来单独也能跑;desktop intelligentUiLayers.inject.test.ts
+ *  用 esbuild minify 后的源码与这里拼出的这一段在空 vm 里各跑一遍语料。拼接不用 String.replace(源码里的 $ 会被当替换模式)。 */
+export const FS_LAYERS_ISSUE_SCRIPT = 'const fsLayersIssue = (' + layersFigureIssue.toString() + ');'
 
 /** 壳里只有这段中转:宿主和卡片两边都照旧 postMessage,event.source 对宿主来说就是壳。卡片的明暗跟着改,
  *  不然壳和卡片的 color-scheme 不一致时浏览器给卡片铺一层不透明底。 */

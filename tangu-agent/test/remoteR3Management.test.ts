@@ -204,17 +204,23 @@ describe('E6 manage_automation / manage_schedule 远程硬拒', () => {
   });
 
   it('全链路:远程 run 建 auto 日程 / agent_run 自动化 → 不弹卡、被拒、什么都没落盘(修复前:弹卡、远端批准后落盘);本机照建', async () => {
-    script = [toolCall('manage_schedule', scheduleSet), toolCall('manage_automation', automationSet), final()];
+    script = [
+      toolCall('manage_schedule', { action: { toString: false } }),
+      toolCall('manage_schedule', scheduleSet), toolCall('manage_automation', automationSet), final(),
+    ];
     const r = await run({ approvalMode: 'auto-edit' }, true);
     expect(r.status).toBe('done');
     expect(r.asked).toEqual([]);
-    expect(r.results.map((x) => x.name)).toEqual(['manage_schedule', 'manage_automation']);
+    expect(r.results.map((x) => x.name)).toEqual(['manage_schedule', 'manage_schedule', 'manage_automation']);
     for (const x of r.results) expect(x.result).toMatch(/host computer/);
     expect(existsSync(scheduleFile('yolo'))).toBe(false);
     expect(existsSync(triggersFile())).toBe(false);
-    // 负对照:本机 full-auto run 同一脚本照建
-    script = [toolCall('manage_schedule', scheduleSet), final()];
+    // 本机负对照按目录先加载,下一轮再调度。远程未声明的调用仍须被明确拒绝。
+    script = [toolCall('load_tools', { names: ['manage_schedule'] }), toolCall('manage_schedule', scheduleSet), final()];
     const l = await run({ approvalMode: 'full-auto' }, false);
+    expect(l.status).toBe('done');
+    expect(l.results.map(x => x.name)).toEqual(['load_tools', 'manage_schedule']);
+    expect(l.results[0].result).toContain('Loaded tool(s): manage_schedule');
     expect(l.asked).toEqual([]);
     expect(existsSync(scheduleFile('yolo'))).toBe(true);
   });

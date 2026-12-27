@@ -20,9 +20,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { BrowserWindow, BrowserWindowConstructorOptions, HandlerDetails, WebContents } from 'electron'
 import {
-  DESKTOP_WINDOW_FRAME_PREFIX, DESKTOP_WINDOW_LIMIT, clampDesktopBounds, clampDesktopSize, defaultDesktopBounds, desktopWindowIdent,
+  DESKTOP_WINDOW_CHANNELS, DESKTOP_WINDOW_FRAME_PREFIX, DESKTOP_WINDOW_LIMIT, clampDesktopBounds, clampDesktopSize, defaultDesktopBounds, desktopWindowIdent,
   normalizePrepareRequest, screenOf,
-  type DesktopRect, type DesktopScreen, type DesktopWindowGrant, type DesktopWindowPrepareReply,
+  type DesktopPoint, type DesktopRect, type DesktopScreen, type DesktopWindowGrant, type DesktopWindowPrepareReply,
 } from '../shared/desktopWindow'
 
 export interface DesktopWindowRow { id: string; pluginId: string; pluginName: string; title: string; visible: boolean }
@@ -36,6 +36,10 @@ export interface PluginDesktopDeps {
   screens(): DesktopScreen[]
   /** 鼠标所在那块屏的工作区:第一次开、没记住位置时放这里。 */
   cursorWorkArea(): DesktopRect
+  windowsCursor?: {
+    screenPoint(): DesktopPoint
+    clientPoint(win: BrowserWindow, cursor: DesktopPoint): DesktopPoint | null
+  }
   /** 第一次询问(挂主窗的对话框):true = 允许。 */
   confirm(plugin: { id: string; name: string }): Promise<boolean>
   /** 名册变了(托盘重建)。 */
@@ -63,6 +67,7 @@ interface Entry {
   /** 宿主已叫它关、Electron 还没关完:不再算「开着」(同 key 能马上重开)、不算上限。 */
   closing: boolean
   ignoring: boolean
+  cursorInside: boolean
   /** mac:鼠标进到宠物上那一刻的前台应用(松手后交还)。 */
   front: number | null
   frontAt: number
@@ -106,6 +111,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
   const clickThrough = d.platform === 'darwin' || d.platform === 'win32'
   let hiddenAll = false
   let seq = 0
+  let cursorTimer: ReturnType<typeof setInterval> | undefined
 
   // ── 位置记忆:启动后第一次用时读一次;读不出来 = 本次运行都不写回 ──
   let positions: Record<string, DesktopRect> | null = null
@@ -171,6 +177,33 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
 
   const alive = (e: Entry): boolean => !!e.win && !e.win.isDestroyed()
   const live = (e: Entry): boolean => alive(e) && !e.closing
+  // Windows' forwarded mouse moves can stop while the window is click-through.
+  // Sample once for all live plugin windows and send only their local coordinates.
+  const sampleCursor = (): void => {
+    const contents = d.mainContents()
+    const source = d.windowsCursor
+    if (!contents || contents.isDestroyed() || !source) return
+    const observedAt = Date.now()
+    const cursor = source.screenPoint()
+    for (const e of entries.values()) {
+      if (!e.ignoring) { e.cursorInside = false; continue }
+      const win = e.win
+      const point = win && live(e) && win.isVisible() ? source.clientPoint(win, cursor) : null
+      if (point || e.cursorInside) contents.send(DESKTOP_WINDOW_CHANNELS.cursor, e.id, point, observedAt)
+      e.cursorInside = point !== null
+    }
+  }
+  const updateCursorPolling = (): void => {
+    const contents = d.mainContents()
+    if (d.windowsCursor && contents && !contents.isDestroyed() && !hiddenAll &&
+        [...entries.values()].some(e => e.ignoring && live(e) && e.win!.isVisible())) {
+      cursorTimer ??= setInterval(sampleCursor, 16).unref()
+    } else if (cursorTimer) {
+      clearInterval(cursorTimer)
+      cursorTimer = undefined
+      sampleCursor()
+    }
+  }
   const byIdent = (ident: string): Entry | undefined => [...entries.values()].find((e) => e.ident === ident && live(e))
   const countOf = (pluginId: string): number =>
     [...entries.values()].filter((e) => e.pluginId === pluginId && live(e)).length + [...pending.values()].filter((e) => e.pluginId === pluginId).length
@@ -213,7 +246,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
     }
     const e: Entry = {
       id: `dw${++seq}`, ident, pluginId: req.pluginId, pluginName: req.pluginName, key: req.key, title: req.title,
-      frameName: `${DESKTOP_WINDOW_FRAME_PREFIX}${randomUUID()}`, pin: req.pin, bounds, userBounds, win: null, closing: false, ignoring: false, front: null, frontAt: 0, expire: null,
+      frameName: `${DESKTOP_WINDOW_FRAME_PREFIX}${randomUUID()}`, pin: req.pin, bounds, userBounds, win: null, closing: false, ignoring: false, cursorInside: false, front: null, frontAt: 0, expire: null,
     }
     e.expire = setTimeout(() => { if (pending.get(e.frameName) === e) pending.delete(e.frameName) }, PENDING_MS)
     pending.set(e.frameName, e)
@@ -263,6 +296,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
     win.on('closed', () => {
       if (entries.get(e.id) !== e) return
       entries.delete(e.id)
+      updateCursorPolling()
       remember(e)
       persistNow()
       const m = d.mainContents()
@@ -270,6 +304,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
       d.onChanged()
     })
     if (!hiddenAll) win.showInactive()
+    updateCursorPolling()
     remember(e)
     d.onChanged()
   }
@@ -297,12 +332,25 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
       if (next) e.frontAt = 0 // 鼠标离开了宠物:下次进来重新记前台(这期间用户可能换了应用)
       if (next) e.win!.setIgnoreMouseEvents(true, { forward: true })
       else e.win!.setIgnoreMouseEvents(false)
+      updateCursorPolling()
     }
     // 鼠标在宠物上(渲染层停着时每秒报一次「接住」,整扇接住的模式也报):记下此刻的前台应用 —— 还没点,前台还是用户在用的那个
     if (!next && mac && d.mac && Date.now() - e.frontAt > FRONT_TTL_MS) {
       e.frontAt = Date.now()
       void d.mac.front().then((f) => { e.front = f?.pid ?? null }).catch(() => { e.front = null })
     }
+  }
+
+  function captureCursor(sender: WebContents | null | undefined, id: unknown, point: unknown): boolean {
+    if (!isMain(sender) || typeof id !== 'string' || !isObj(point)) return false
+    const e = entries.get(id)
+    const source = d.windowsCursor
+    if (!source || !e?.ignoring || !live(e) || !e.win!.isVisible()) return false
+    // IPC can arrive after the mouse has left the sampled pixel.
+    const current = source.clientPoint(e.win!, source.screenPoint())
+    if (!current || point.x !== current.x || point.y !== current.y) return false
+    passThrough(sender, id, false)
+    return true
   }
 
   /** 渲染层:一次点按 / 拖动在小窗上结束了。mac 上把这一下激活的 Forsion 交还给原来的应用。 */
@@ -318,6 +366,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
     const e = entries.get(id)
     if (!e || !alive(e) || e.closing) return
     e.closing = true
+    updateCursorPolling()
     e.win!.close()
   }
   function closePlugin(pluginId: string): void {
@@ -364,6 +413,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
       if (hidden) e.win!.hide()
       else e.win!.showInactive()
     }
+    updateCursorPolling()
     d.onChanged()
   }
 
@@ -378,7 +428,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
   }
 
   return {
-    prepare, handleWindowOpen, onDidCreateWindow, setBounds, passThrough, released, close, closePlugin, closeAll, attachMain,
+    prepare, handleWindowOpen, onDidCreateWindow, setBounds, passThrough, captureCursor, released, close, closePlugin, closeAll, attachMain,
     screensChanged, setHidden, hidden: () => hiddenAll, list, grantOf, revoke, clickThrough, persistNow,
     /** 测试用 */
     _entries: entries, _pending: pending,

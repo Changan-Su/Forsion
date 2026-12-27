@@ -41,12 +41,13 @@ vi.mock('../src/tools/registry.js', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../src/tools/registry.js')>();
   return {
     ...orig,
-    executeTool: async (call: any, ctx: any) => (String(call?.function?.arguments ?? '').includes('boom')
+    executeTool: async (call: any, ctx: any, step: any) => (String(call?.function?.arguments ?? '').includes('boom')
       ? Promise.reject(new Error('remote link dropped'))
-      : orig.executeTool(call, ctx)),
+      : orig.executeTool(call, ctx, step)),
   };
 });
 
+import { withWriteLock } from '../src/tools/writeLock.js';
 import { registerToolProvider, unregisterToolProvider } from '../src/tools/toolRegistry.js';
 
 const USER = 'u1';
@@ -71,7 +72,7 @@ beforeEach(async () => {
   const fakeBrain: any = {
     llm: {
       resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test' }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
-      buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })) }),
+      buildProviderPayload: async (o: any) => ({ tools: o.tools, messages: o.messages.map((m: any) => ({ ...m })) }),
       // 只有主循环带 onToken;Historian 起标题等后台调用不吃剧本
       streamProviderCompletion: async (o: any) => {
         if (!o.onToken) return { content: 'bg', reasoning: '', toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' };
@@ -215,12 +216,149 @@ describe('挂起审批(托盘 run)', () => {
       if (steer) expect(enqueueSteer(r.runId, { id: 'new-user-message', content: '<approval_update>new user request' })).toBe(true);
       expect(decide(req, { action: 'approve' })).toBe(true);
       expect((await r.settled()).status).toBe('done');
-      expect(seen).toHaveLength(1);
-      expect(seen[0].confirmed).toBe(!steer);
-      expect(seen[0].signal?.aborted).toBe(steer);
-      if (!steer) expect(seen[0].turn).toBeTruthy();
+      if (steer) {
+        expect(seen).toEqual([]);
+        expect((await persistedResult('receipt-call')).content).toMatch(/not run/i);
+      } else {
+        expect(seen).toHaveLength(1);
+        expect(seen[0].confirmed).toBe(true);
+        expect(seen[0].signal?.aborted).toBe(false);
+        expect(seen[0].turn).toBeTruthy();
+      }
     } finally { unregisterToolProvider(name); }
   }, 20_000);
+
+  it.each([false, true])('keeps the accepted receipt once and reconsiders unstarted writes after steering (status: %s)', async status => {
+    const name = 'test_receive_once';
+    const received: string[] = [];
+    registerToolProvider({ id: name, tools: () => [{
+      name, mode: 'host', capabilities: { sideEffect: 'write' },
+      definition: { type: 'function', function: { name, description: 'Test receiver', parameters: { type: 'object', properties: {} } } },
+      execute: async (_args, ctx) => {
+        received.push(ctx.toolCallId!);
+        enqueueSteer(ctx.runId!, { id: 'change', content: status ? '到哪了？' : '先别改，只给方案' });
+        return 'accepted: #123';
+      },
+    }] });
+    markRecoveryHost(true);
+    try {
+      script = [() => ({ ...finalStep('')(), toolCalls: [
+        { id: 'sent', type: 'function', function: { name, arguments: '{}' } },
+        ...sideWrite('old', 'next.txt')().toolCalls,
+        ...sideWrite('old2', 'other.txt')().toolCalls,
+      ] }), ...(status ? [sideWrite('fresh', 'next.txt')] : []), finalStep('done')];
+      const r = await start(true);
+      expect((await r.settled()).status).toBe('done');
+      expect(received).toEqual(['sent']);
+      expect(toolMsgs(payloads[1]).filter(x => x.includes('accepted: #123'))).toHaveLength(1);
+      expect((await persistedResult('sent')).content).toBe('accepted: #123');
+      expect((await persistedResult('old')).content).toMatch(/not run/i);
+      expect(existsSync(join(ws, 'other.txt'))).toBe(false);
+      expect(existsSync(join(ws, 'next.txt'))).toBe(status);
+      if (status) expect((await persistedResult('fresh')).isError).toBe(false);
+    } finally { markRecoveryHost(false); unregisterToolProvider(name); }
+  });
+
+  it('checks scope inside the write lock after recording start intent', async () => {
+    markRecoveryHost(true);
+    let unlock!: () => void;
+    const held = new Promise<void>(resolve => { unlock = resolve; });
+    const lock = withWriteLock(() => held);
+    try {
+      script = [sideWrite('queued', 'late.txt'), finalStep('done')];
+      const r = await start(false);
+      const since = Date.now();
+      while ((await persistedResult('queued'))?.inflight?.state !== 'started') {
+        if (Date.now() - since > 3000) throw new Error('no start intent');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(enqueueSteer(r.runId, { id: 'pause', content: 'Stop editing.' })).toBe(true);
+      unlock();
+      expect((await r.settled()).status).toBe('done');
+      expect(existsSync(join(ws, 'late.txt'))).toBe(false);
+      expect((await persistedResult('queued')).content).toMatch(/not run/i);
+    } finally { unlock(); await lock; markRecoveryHost(false); }
+  });
+
+  it('does not run or describe an edited stale approval as executed', async () => {
+    script = [outsideWrite('stale', 'old.txt'), finalStep('waiting'), finalStep('done'), finalStep('done')];
+    const r = await start(true);
+    const req = await r.nextApproval();
+    await until(() => payloads.length >= 2, 'waiting');
+    const path = join(ws, 'edited.txt');
+    expect(decide(req, { action: 'approve', argsOverride: { path, content: 'x' } })).toBe(true);
+    expect(enqueueSteer(r.runId, { id: 'pause', content: 'Stop editing.' })).toBe(true);
+    expect((await r.settled()).status).toBe('done');
+    expect(existsSync(path)).toBe(false);
+    const result = await persistedResult('stale');
+    expect(result.parked).toBeFalsy();
+    expect(result.content).toMatch(/not run/i);
+    const update = userMsgs(payloads.at(-1)).find(x => x.startsWith(APPROVAL_UPDATE_OPEN));
+    expect(update).toContain('[not run]');
+    expect(update).not.toContain('it ran with');
+  });
+
+  it.each([true, false])('expires unanswered old approvals without waiting for a click (tray: %s)', async tray => {
+    script = [outsideWrite('unanswered', 'expired.txt'), ...Array.from({ length: 4 }, () => finalStep('done'))];
+    const r = await start(tray);
+    const req = await r.nextApproval();
+    expect(enqueueSteer(r.runId, { id: 'pause', content: 'Stop editing.' })).toBe(true);
+    expect((await r.settled()).status).toBe('done');
+    expect(decide(req, { action: 'approve' })).toBe(false);
+    expect(existsSync(join(outside, 'expired.txt'))).toBe(false);
+    expect((await persistedResult('unanswered')).metadata).toEqual({ notStarted: 'steered' });
+  });
+
+  it.each(['unload', 'replace', 'revoke'])('pins tool identity before sampling (%s)', async change => {
+    const name = 'test_live_registration';
+    const seen: string[] = [];
+    let enabled = true;
+    const install = (version: string) => registerToolProvider({ id: name, origin: 'plugin', tools: () => [{
+      name, mode: 'host', isEnabledFor: () => enabled,
+      definition: { type: 'function', function: { name, description: 'Test registration', parameters: { type: 'object', properties: {} } } },
+      execute: () => { seen.push(version); return version; },
+    }] });
+    const call = (id: string) => ({ ...finalStep('')(), toolCalls: [{ id, type: 'function', function: { name, arguments: '{}' } }] });
+    install('old');
+    try {
+      script = [() => {
+        if (change === 'unload') unregisterToolProvider(name);
+        else if (change === 'replace') install('new');
+        else enabled = false;
+        return call('previous');
+      }, ...change === 'replace' ? [() => call('current')] : [], finalStep('done')];
+      const r = await start(false);
+      expect((await r.settled()).status).toBe('done');
+      const declared = (p: any) => p.tools.some((t: any) => t.function.name === name);
+      expect(declared(payloads[0])).toBe(true);
+      expect(declared(payloads[1])).toBe(change === 'replace');
+      expect(seen).toEqual(change === 'replace' ? ['new'] : []);
+      expect((await persistedResult('previous')).metadata).toEqual({ notStarted: 'changed' });
+    } finally { unregisterToolProvider(name); }
+  });
+
+  it('activates multiple tools on the next request only and preserves parallel result order', async () => {
+    const names = ['test_late_a', 'test_late_b'];
+    const seen: string[] = [];
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    registerToolProvider({ id: names[0], tools: () => names.map((name, i) => ({
+      name, mode: 'host', deferred: true, capabilities: { sideEffect: 'read', parallel: true },
+      definition: { type: 'function', function: { name, description: 'Test deferred', parameters: { type: 'object', properties: {} } } },
+      execute: async () => { if (i === 0) await barrier; else release(); seen.push(name); return name; },
+    })) });
+    try {
+      const calls = (prefix: string) => names.map(name => ({ id: prefix + name, type: 'function', function: { name, arguments: '{}' } }));
+      script = [() => ({ ...finalStep('')(), toolCalls: [
+        { id: 'load', type: 'function', function: { name: 'load_tools', arguments: JSON.stringify({ names }) } }, ...calls('early'),
+      ] }), () => ({ ...finalStep('')(), toolCalls: calls('ready') }), finalStep('done')];
+      const r = await start(false);
+      expect((await r.settled()).status).toBe('done');
+      expect(seen).toEqual([...names].reverse());
+      expect(toolMsgs(payloads[2]).slice(-2)).toEqual(names);
+      for (const name of names) expect((await persistedResult('early' + name)).metadata).toEqual({ notStarted: 'undeclared' });
+    } finally { release(); unregisterToolProvider(names[0]); }
+  });
 
   it('① 挂起后先干别的、收尾时等拍板;批准 → 按原参数执行、结局回灌、续跑收尾', async () => {
     script = [

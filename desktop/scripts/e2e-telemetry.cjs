@@ -197,6 +197,10 @@ async function main() {
     const install = market.locator(`[data-market-install="${ITEM.id}"]`).first()
     await install.waitFor()
     await install.click()
+    // a Store plugin with code: Install on the list card first opens its detail with the install confirmation
+    const codeConfirm = market.locator(`[data-market-code-confirm="${ITEM.id}"]:not([data-store-source-confirm-install]) [data-store-source-install]`)
+    await codeConfirm.waitFor()
+    await codeConfirm.click()
     await market.waitForFunction((id) => document.querySelector(`[data-market-install="${id}"]`)?.getAttribute('data-install-state') === 'failed', ITEM.id, { timeout: 30000 })
     await shot(market, 'market-install-failed')
     await market.close()

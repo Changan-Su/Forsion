@@ -289,6 +289,7 @@ html[data-window='mini'], html[data-window='mini'] body, html[data-window='mini'
 }
 .mini-card-shell .agent-select-strip { display: none; }
 .mini-card-shell .newchat-projectbar { max-width: none; padding: 0 8px 2px; }
+.mini-card-shell .t2-bgstrip { max-width: none; padding-inline: 8px; } /* 同 .t2c-inner 的 8 */
 .mini-card-shell .newchat-projectbar-inner { padding-top: 0; }
 .mini-card-shell .project-pill {
   gap: 4px;

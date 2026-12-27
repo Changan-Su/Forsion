@@ -1,0 +1,64 @@
+name: probe-windows-plugin-desktop
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/probe-windows-plugin-desktop.yml'
+      - 'desktop/electron/pluginDesktopWindows*.ts'
+      - 'desktop/frontend/src/pluginDesktopWindow*.ts'
+      - 'desktop/shared/desktopWindow*.ts'
+      - 'desktop/scripts/desktop-window.check.cjs'
+      - 'desktop/scripts/lib/mini-native-input.ps1'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/probe-windows-plugin-desktop.yml'
+      - 'desktop/electron/pluginDesktopWindows*.ts'
+      - 'desktop/frontend/src/pluginDesktopWindow*.ts'
+      - 'desktop/shared/desktopWindow*.ts'
+      - 'desktop/scripts/desktop-window.check.cjs'
+      - 'desktop/scripts/lib/mini-native-input.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  native-plugin:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install dependencies and build the desktop
+        run: |
+          npm ci --prefix desktop --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --prefix tangu-agent --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build --prefix desktop
+          exit $LASTEXITCODE
+      - name: Verify plugin window contracts
+        working-directory: desktop
+        run: |
+          node node_modules/vitest/vitest.mjs run shared/desktopWindow.test.ts electron/pluginDesktopWindows.test.ts frontend/src/pluginDesktopWindow.test.ts
+          exit $LASTEXITCODE
+      - name: Verify native click-through, focus, and dragging
+        timeout-minutes: 5
+        working-directory: desktop
+        env:
+          FORSION_PLUGIN_NATIVE_PROBE: '1'
+        run: |
+          New-Item -ItemType Directory -Force outputs/desktop-window-native | Out-Null
+          git rev-parse HEAD | Set-Content outputs/desktop-window-native/source-commit.txt
+          node scripts/desktop-window.check.cjs 2>&1 | Tee-Object -FilePath outputs/desktop-window-native/run.log
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-plugin-native-evidence
+          path: desktop/outputs/desktop-window-native/

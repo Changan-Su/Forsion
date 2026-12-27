@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, unlinkSync, statSync, utimesSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HOST_TOOLS } from '../src/tools/hostExec.js';
@@ -90,4 +90,64 @@ describe('write_file 读后指纹闸(G3-02)', () => {
     expect(await T.write_file.execute({ path: 'x.txt', content: 'recreated\n' }, a)).toMatch(/^wrote /);
     expect(existsSync(path.join(dir, 'x.txt'))).toBe(true);
   });
+});
+
+it('binds the prepared column diff to original bytes even when an unrelated line changes', async () => {
+  const { ColumnRead } = await import('../src/tools/noteColumns.js');
+  const note = 'Atlas.md', file = path.join(dir, note);
+  const text = '# Page\n\nNorth\n\nSouth\n\nUnrelated\n';
+  writeFileSync(file, text);
+  const c = new ColumnRead();
+  const ctx = { ...ctxFor('col' + n), onNoteRead: c.remember.bind(c) };
+  const prepare = () => JSON.parse(c.expand({ id: 'c', type: 'function', function: { name: 'multi_edit',
+    arguments: JSON.stringify({ path: note, edits: [], note_columns: ['3,5'] }) } }, p => path.join(dir, p), new WeakMap()).function.arguments);
+  await T.read_file.execute({ path: note, limit: 2 }, ctx);
+  expect(prepare().edits).toHaveLength(0);
+  await T.read_file.execute({ path: note }, ctx);
+  const prepared = prepare();
+  expect(prepared.edits).toHaveLength(2);
+  writeFileSync(file, text + 'Changed\n');
+  expect(await T.multi_edit.execute(prepared, ctx)).toMatch(/^Error: Note changed/);
+  expect(disk(note)).toBe(text + 'Changed\n');
+  await T.read_file.execute({ path: note }, ctx);
+  expect(await T.multi_edit.execute(prepare(), ctx)).toContain('applied 2');
+  expect(disk(note)).toContain('Unrelated\nChanged\n');
+});
+
+it('rechecks the whole note after waiting for an editor save', async () => {
+  const { withDbLock } = await import('../src/services/amadeusDb.js');
+  const { contentFingerprint } = await import('../src/tools/readState.js');
+  const { createHash } = await import('node:crypto');
+  const file = path.join(dir, 'WaitingForDesktop.md');
+  const key = path.join(os.tmpdir(), 'forsion-md-' + createHash('sha256').update('waitingfordesktop.md').digest('hex'));
+  const text = 'North\n\nSouth\n';
+  writeFileSync(file, text);
+  let pending!: Promise<unknown>;
+  await withDbLock(key, async () => {
+    pending = T.multi_edit.execute({ path: file, note_revision: contentFingerprint(text),
+      edits: [{ old_string: 'North', new_string: 'West' }] }, ctxFor('lock' + n));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(disk('WaitingForDesktop.md')).toBe(text);
+    writeFileSync(file, text + 'Saved in editor');
+  });
+  expect(await pending).toMatch(/^Error: Note changed/);
+  expect(disk('WaitingForDesktop.md')).toBe(text + 'Saved in editor');
+});
+
+it('preserves the revision on a byte-identical replay and distinguishes CRLF', async () => {
+  const ctx = ctxFor(`s${n}`);
+  const file = path.join(dir, 'result.txt');
+  const args = { path: 'result.txt', content: 'answer\n' };
+  writeFileSync(file, args.content);
+  utimesSync(file, 1000, 1000);
+  expect(await T.write_file.execute(args, ctxFor('fresh-' + n))).toMatch(/^unchanged /);
+  expect(statSync(file).mtimeMs).toBe(1000000);
+  expect(await T.read_file.execute({ path: args.path }, ctx)).toContain('File ending: LF');
+  expect(await T.write_file.execute(args, ctx)).toMatch(/^unchanged /);
+  expect(statSync(file).mtimeMs).toBe(1000000);
+  writeFileSync(file, 'answer\r\n');
+  expect(await T.write_file.execute(args, ctx)).toMatch(STALE);
+  expect(await T.read_file.execute({ path: args.path }, ctx)).toContain('File ending: CRLF');
+  expect(await T.write_file.execute(args, ctx)).toMatch(/^wrote /);
+  expect(disk(args.path)).toBe(args.content);
 });

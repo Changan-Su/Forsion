@@ -88,19 +88,19 @@ export function redo(h: History, cur: Mark[]): { h: History; marks: Mark[] } | n
 export interface MarkupEntry { name: string; marks: Mark[] }
 
 /** 发出去的正文。附件顺序:每张图先原图,有标记的紧跟它的标注副本(和 buildAttachments 一致)。 */
-export function buildMarkupMessage(entries: MarkupEntry[], overall: string): string {
+export function buildMarkupMessage(entries: MarkupEntry[], overall: string, offset = 0): string {
   const lines: string[] = []
   const markLines = (marks: Mark[]): string[] =>
     marks.map((m) => tr('markup.msg.line', { n: m.id, where: whereOf(m), kind: kindLabel(m.kind), text: m.text.trim() || tr('markup.msg.noText') }))
   const extra = overall.trim()
   if (entries.length === 1) {
     const [e] = entries
-    lines.push(e.marks.length ? tr('markup.msg.single', { a: 1, b: 2 }) : tr('markup.msg.singlePlain', { a: 1 }))
+    lines.push(e.marks.length ? tr('markup.msg.single', { a: offset + 1, b: offset + 2 }) : tr('markup.msg.singlePlain', { a: offset + 1 }))
     lines.push(...markLines(e.marks))
     if (extra) lines.push(e.marks.length ? tr('markup.msg.also', { text: extra }) : extra)
   } else {
     lines.push(tr('markup.msg.multi', { count: entries.length }))
-    let a = 1
+    let a = offset + 1
     entries.forEach((e, i) => {
       lines.push(e.marks.length ? tr('markup.msg.itemMarked', { i: i + 1, name: e.name, a, b: a + 1 }) : tr('markup.msg.item', { i: i + 1, name: e.name, a }))
       lines.push(...markLines(e.marks))

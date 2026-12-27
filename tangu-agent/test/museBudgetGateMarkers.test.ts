@@ -21,14 +21,14 @@ const MUSE = read('../src/services/muse.ts');
 const HARNESS = read('../scripts/live-harness.mjs');
 
 /**
- * muse.ts 的 `if (cfg.maxTokensPerWindow > 0) { … }` 那一段(两道 token 预算闸),到重启闸为止。
+ * muse.ts 的 `if (cfg.maxTokensPerWindow > 0 || pool.cap) { … }` 那一段(两道 token 预算闸),到重启闸为止。
  * ponytail: 只覆盖这一段;重启闸(`本窗口预算用尽`)不算 token 预算,台架配 maxRestartsPerWindow=3
  * 也不可能在周期 2 之前触发 —— 台架那侧同理不收它。
  */
 const budgetBlock = (): string => {
-  const start = MUSE.indexOf('if (cfg.maxTokensPerWindow > 0) {');
+  const start = MUSE.indexOf('if (cfg.maxTokensPerWindow > 0 || pool.cap) {');
   const end = MUSE.indexOf('if (restartsThisWindow >=', start + 1);
-  expect(start, 'muse.ts 的 token 预算闸结构变了:锚点 `if (cfg.maxTokensPerWindow > 0) {` 没找到').toBeGreaterThanOrEqual(0);
+  expect(start, 'muse.ts 的 token 预算闸结构变了:锚点 `if (cfg.maxTokensPerWindow > 0 || pool.cap) {` 没找到').toBeGreaterThanOrEqual(0);
   expect(end, 'muse.ts 的重启闸锚点 `if (restartsThisWindow >=` 没找到(或跑到了预算闸前面)').toBeGreaterThan(start);
   return MUSE.slice(start, end);
 };

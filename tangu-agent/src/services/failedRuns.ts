@@ -22,14 +22,16 @@ export async function failedRunsFor(sessionId: string, rows: Row[]): Promise<Fai
   if (!users.length) return [];
   try {
     const uidExpr = getDbType() === 'sqlite' ? `json_extract(input, '$.userMessageId')` : `input->>'userMessageId'`;
+    const retryExpr = getDbType() === 'sqlite' ? `json_extract(input, '$.retryOf')` : `input->>'retryOf'`;
     const runs = await query<any[]>(
-      `SELECT status, assistant_message_id, error, ${uidExpr} AS uid FROM agent_runs
+      `SELECT id, ${retryExpr} AS retry_of, status, assistant_message_id, error, ${uidExpr} AS uid FROM agent_runs
         WHERE session_id = ? AND ${uidExpr} IN (${users.map(() => '?').join(',')})`,
       [sessionId, ...users],
     );
     const owned = new Set(runs.map((r) => String(r.uid)));
+    const superseded = new Set(runs.map(r => r.retry_of).filter(Boolean));
     const failed = new Map<string, any>();
-    for (const r of runs) if (r.status === 'failed' && r.assistant_message_id) failed.set(String(r.uid), r);
+    for (const r of runs) if (!superseded.has(r.id) && r.status === 'failed' && r.assistant_message_id) failed.set(String(r.uid), r);
     const out: FailedRunRecord[] = [];
     rows.forEach((row, i) => {
       if (row.role !== 'user') return;
@@ -40,7 +42,7 @@ export async function failedRunsFor(sessionId: string, rows: Row[]): Promise<Fai
         if (owned.has(String(rows[j].id))) break;
         return; // 夹着插话:见文件头
       }
-      out.push({ assistant_message_id: String(run.assistant_message_id), user_message_id: String(row.id), error: String(run.error || ''), timestamp: (Number(row.timestamp) || 0) + 1 });
+      out.push({ ...(/^[0-9a-f-]{36}$/i.test(run.id) ? { failedRunId: run.id } : {}), assistant_message_id: String(run.assistant_message_id), user_message_id: String(row.id), error: String(run.error || ''), timestamp: (Number(row.timestamp) || 0) + 1 });
     });
     return out;
   } catch (e: any) {

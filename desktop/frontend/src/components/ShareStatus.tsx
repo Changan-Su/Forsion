@@ -1,4 +1,4 @@
-import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
 // 编辑器工具条状态指示(字数统计左边):本页正在「协作共享」或「公开发布」时露出小标记,
 // 点击打开 ShareCard。发布态含「被上级文件夹发布覆盖」(与 ShareCard 共用 publishStateFor)。
 // 无 collab(纯本地/无云)或两态皆无 → 不渲染。
@@ -6,8 +6,7 @@ import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
 import { useEffect, useState, type MouseEvent } from 'react'
 import { Users, Globe2 } from 'lucide-react'
 import { usePageStore } from '@amadeus/store/pageStore'
-import { useEntrySync, cloudPathFor } from '../stores/entrySyncStore'
-import { useSyncMode } from '../sync/v2/mode'
+import { useShareTarget, type ShareApi } from '../stores/shareTarget'
 import { sharedEntryFor, useSharedVault } from '../stores/sharedVaultStore'
 import { publishStateFor, type PublishState } from '../amadeus/lib/shareState'
 import { registerMessages, useI18n } from '../i18n'
@@ -34,16 +33,13 @@ interface ShareStatusProps {
 }
 
 export function ShareStatus({ path: localPath, refreshKey, onOpen }: ShareStatusProps) {
-  // 共享/发布记录键的是**云端路径**;本地侧要先按注册表翻成 `<云名>/<path>`,未同步的页没有云端对象。
-  const vaultRoot = usePageStore((s) => s.vaultRoot)
-  const kind = usePageStore(vaultKindOf)
+  // 共享 / 发布记录键的是**云端路径**;查不准这一篇在云端哪里就不显示状态
   const identity = usePageStore(vaultScopeKey)
-  const vaults = useEntrySync((s) => s.vaults)
-  // 完整模式下本机库的旧注册前缀不可信(见 ShareCard):不按它显示共享 / 发布状态
-  const full = useSyncMode((s) => s.mode === 'full')
-  const path = kind === 'local' && full ? null : cloudPathFor(vaults, vaultRoot, kind, localPath)
+  const onlineVault = usePageStore((s) => s.onlineVault)
+  const { target } = useShareTarget(localPath)
+  const path = target.kind === 'ready' ? target.path : null
   const { t } = useI18n()
-  const shared = useSharedVault((s) => sharedEntryFor(s, localPath))
+  const shared = useSharedVault((s) => sharedEntryFor(s, localPath, onlineVault))
   if (shared) {
     const role = t(shared.role === 'viewer' ? 'sharestatus.readOnly' : 'sharestatus.canEdit')
     return (
@@ -54,11 +50,10 @@ export function ShareStatus({ path: localPath, refreshKey, onOpen }: ShareStatus
       </span>
     )
   }
-  return <ShareStatusTarget key={JSON.stringify([identity, localPath, path])} path={path ?? ''} refreshKey={refreshKey} onOpen={onOpen} />
+  return <ShareStatusTarget key={JSON.stringify([identity, localPath, path])} collab={target.kind === 'ready' ? target.api : null} path={path ?? ''} refreshKey={refreshKey} onOpen={onOpen} />
 }
 
-function ShareStatusTarget({ path, refreshKey, onOpen }: ShareStatusProps) {
-  const collab = window.amadeusCollab
+function ShareStatusTarget({ collab, path, refreshKey, onOpen }: ShareStatusProps & { collab: ShareApi | null }) {
   const [shared, setShared] = useState(false)
   const [pub, setPub] = useState<PublishState>({ kind: 'none' })
   const { t } = useI18n()

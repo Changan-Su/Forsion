@@ -4,7 +4,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react'
 import type { DisplayFile, TanguDesktopConfig } from '../../types'
-import { targetFor, useMediaSrc, type ExecMode } from '../../components/InlineFiles'
+import { targetFor, useMediaSrc, useCreationEntry, type ExecMode } from '../../components/InlineFiles'
 import type { PreviewTarget } from '../../components/WorkspaceFilePreview'
 import { viewableProps } from '../../components/ImageViewer'
 import type { ProcessEvidence } from '../../components/ToolGroup'
@@ -35,12 +35,13 @@ const LazyThumb: React.FC<{ ctx: Ctx; path: string; name: string }> = ({ ctx, pa
 }
 
 const LoadedThumb: React.FC<{ ctx: Ctx; path: string; name: string }> = ({ ctx, path, name }) => {
+  const entry = useCreationEntry(ctx.sessionId)
   const f = fileOf(ctx, path, name)
   const { src, failed, setFailed } = useMediaSrc(f, ctx.cfg, ctx.sessionId, ctx.execMode, 'image', true)
   if (failed) return null
   return (
     <span className="tool-thumb" title={name}>
-      {src && <img src={src} alt={name} draggable={false} onError={() => setFailed(true)} {...viewableProps({ name, edit: { sessionId: ctx.sessionId } })} />}
+      {src && <img src={src} alt={name} draggable={false} onError={() => setFailed(true)} {...viewableProps({ name, edit: { sessionId: ctx.sessionId, canvas: entry?.images } })} />}
     </span>
   )
 }

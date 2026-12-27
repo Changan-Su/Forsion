@@ -3,11 +3,13 @@
  * 文案都是 PluginText,画的那一刻求值;开着的零件跟着切语言重画。插件回调一律经 `guard`(插件停用后不再调它、抛错只记一行)。
  * 生命周期由 pluginStore 记账(停用 / 重载统一收);这里只管画与关。
  */
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import type { PluginSurfaceOptions, PluginSurfaceHandle } from './types'
+import { observeViewport } from '../components/useAvailableViewport'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, Check } from 'lucide-react'
-import { removeOverlayWithExit, OverlayAt, ViewModeSwitch, followAnchor, nativeSheetPresenter, presentNativeConfirm, runNativeSheetMenu } from '@lcl/engine'
-import { mountHostReact } from '@lcl/components'
+import { removeOverlayWithExit, claimMenuSession, useMenuSession, OverlayAt, ViewModeSwitch, followAnchor, nativeSheetPresenter, presentNativeConfirm, runNativeSheetMenu } from '@lcl/engine'
+import { Surface, mountHostReact } from '@lcl/components'
 import { HostLocaleProvider, registerMessages, subscribeLocale, translate, useI18n } from '../../i18n'
 import { EmptyState } from '../../components/EmptyState'
 import { WebCard, type WebCardAction } from '../../components/WebCard'
@@ -85,11 +87,13 @@ export function openPluginDialog(opts: PluginDialogOptions, guard: Guard, onClos
     if (keep) paint(); else close()
   }
   const unsub = subscribeLocale(paint)
+  let stopViewport: (() => void) | undefined
   let cleanup: unknown
   const close = (): void => {
     if (!open) return
     open = false
     unsub()
+    stopViewport?.()
     runCleanup(cleanup)
     if (dlg.open) dlg.close()
     dlg.remove()
@@ -113,6 +117,7 @@ export function openPluginDialog(opts: PluginDialogOptions, guard: Guard, onClos
   if (owner) markPluginSurface(dlg, owner)
   cleanup = guard(() => cur.mount?.(content))
   dlg.showModal()
+  stopViewport = observeViewport(dlg)
   const first = focus === 'cancel' ? bar.querySelector<HTMLButtonElement>('[data-secondary]') : null
   ;(first ?? primaryBtn ?? bar.querySelector('button'))?.focus()
   return {
@@ -148,6 +153,9 @@ function ToolbarSelect({ c, pick }: { c: PluginToolbarControl; pick(v: string): 
   const btn = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const [at, setAt] = useState<{ x: number; y: number; top: number; kb: boolean } | null>(null)
+  const pending = useRef<AbortController | null>(null)
+  useLayoutEffect(() => () => pending.current?.abort(), [])
+  useMenuSession(!!at, () => setAt(null))
   const [q, setQ] = useState('')
   const cur = c.options.find((o) => o.value === c.value) ?? c.options[0]
   const label = (o: PluginControlOption | undefined): string => (o ? pluginText(o.label) : '')
@@ -168,8 +176,13 @@ function ToolbarSelect({ c, pick }: { c: PluginToolbarControl; pick(v: string): 
     const kb = e.detail === 0
     if (at) { setAt(null); return }
     if (nativeSheetPresenter()) {
-      void runNativeSheetMenu({ ...(c.label ? { title: pluginText(c.label) } : {}), sections: [{ items: c.options.map((o) => { const G = vocabIcon(o.icon); return { id: o.value, label: label(o), ...(G ? { icon: <G size={16} /> } : {}), checked: o.value === c.value, run: () => pick(o.value) } }) }] })
-        .then((shown) => { if (!shown) place(kb) })
+      const controller = new AbortController()
+      pending.current = controller
+      const release = claimMenuSession(() => controller.abort())
+      controller.signal.addEventListener('abort', release, { once: true })
+      void runNativeSheetMenu({ ...(c.label ? { title: pluginText(c.label) } : {}), sections: [{ items: c.options.map((o) => { const G = vocabIcon(o.icon); return { id: o.value, label: label(o), ...(G ? { icon: <G size={16} /> } : {}), checked: o.value === c.value, run: () => pick(o.value) } }) }] }, { signal: controller.signal })
+        .then((shown) => { if (!shown && !controller.signal.aborted) place(kb) })
+        .finally(() => { release(); if (pending.current === controller) pending.current = null })
       return
     }
     place(kb)
@@ -222,6 +235,32 @@ function Control({ c, pick }: { c: PluginToolbarControl; pick(v: string): void }
     modes: c.options.map((o) => ({ value: o.value, label: pluginText(o.label), icon: vocabIcon(o.icon) as never })),
     value: c.value, onChange: pick, ...(c.label ? { ariaLabel: pluginText(c.label) } : {}),
   }} />
+}
+
+function PluginContent({ content, owner, ...style }: PluginSurfaceOptions & { owner: { release?: () => void } }) {
+  const host = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const target = host.current!
+    if (content.parentNode && content.parentNode !== target) return
+    target.appendChild(content)
+    const release = () => { if (content.parentNode === target) content.remove() }
+    owner.release = release
+    return () => { release(); if (owner.release === release) delete owner.release }
+  }, [content, owner])
+  return <Surface ref={host} type={style.type} elevation={style.elevation} />
+}
+
+export function mountPluginSurface(el: HTMLElement, options: PluginSurfaceOptions): PluginSurfaceHandle {
+  let current = options
+  const owner: { release?: () => void } = {}
+  const tree = () => <PluginContent {...current} owner={owner} />
+  // React unmount is deferred by the host. Release the plugin's actual node
+  // synchronously, including when another component claims this mount point.
+  const m = mountHostReact(el, tree(), () => { owner.release?.(); delete owner.release })
+  return {
+    update(patch) { current = { ...current, ...patch }; m.render(tree()) },
+    dispose: m.dispose,
+  }
 }
 
 /** 半受控:用户点了先自己挪过去再告诉插件(插件不回 update 也不会卡在旧值);插件 update 的 value 为准。 */

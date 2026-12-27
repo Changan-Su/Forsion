@@ -16,6 +16,10 @@ export interface SheetMenuItem {
   id: string
   label: string
   detail?: string
+  /** Short value at the end of the row (a price, a count). Native sheets have no such column and show it as the detail line. */
+  aside?: string
+  /** Additional search terms, never rendered. */
+  searchText?: string
   icon?: ReactNode
   checked?: boolean
   danger?: boolean
@@ -26,7 +30,9 @@ export interface SheetMenuItem {
   children?: SheetMenuSection[]
   /** Search field on that nested page. */
   search?: NativeMenuSearch
-  /** What picking the item does. Items with neither `run` nor `children` are informational (shown disabled). */
+  /** Capture the target before dismissal and return a callback to run afterwards.
+   * Items without prepare, run or children are disabled. */
+  prepare?: () => () => void
   run?: () => void
 }
 /** `footer`: muted note under the rows (native sheet; web menus place their own note). */
@@ -50,11 +56,12 @@ const toNative = (sections: SheetMenuSection[]): NativeMenuSection[] => sections
       return {
         id: it.id,
         label: it.label,
-        ...(it.detail ? { detail: it.detail } : {}),
+        ...(it.detail || it.aside ? { detail: [it.detail, it.aside].filter(Boolean).join(' · ') } : {}),
+        ...(it.searchText ? { searchText: it.searchText } : {}),
         ...(it.icon != null && it.icon !== false ? { icon: it.icon } : {}),
         ...(it.checked ? { checked: true } : {}),
         ...(it.danger ? { danger: true } : {}),
-        ...(it.disabled || (!it.run && !kids?.length) ? { disabled: true } : {}),
+        ...(it.disabled || (!it.prepare && !it.run && !kids?.length) ? { disabled: true } : {}),
         ...(kids?.length ? { children: toNative(kids), ...(it.search ? { search: it.search } : {}) } : {}),
       }
     }),
@@ -62,6 +69,7 @@ const toNative = (sections: SheetMenuSection[]): NativeMenuSection[] => sections
 
 function findItem(sections: SheetMenuSection[], id: string): SheetMenuItem | undefined {
   for (const s of sections) for (const it of s.items) {
+    if (it.disabled) continue
     if (it.id === id) return it
     const nested = it.children ? findItem(it.children, id) : undefined
     if (nested) return nested
@@ -86,11 +94,8 @@ export async function runNativeSheetMenu(menu: SheetMenu, opts: { signal?: Abort
   }, opts.signal)
   if (opts.signal?.aborted) return true
   if (!out.handled) return false
-  try { opts.onClose?.() } catch (e) { console.error('[native sheet] onClose failed', e) }
   const picked = out.value && !out.value.trailing ? findItem(menu.sections, out.value.id) : undefined
-  if (picked && !picked.disabled && picked.run) {
-    try { picked.run() } catch (e) { console.error('[native sheet] menu action failed', e) }
-  }
+  pickSheetItem(picked, opts.onClose)
   return true
 }
 
@@ -129,4 +134,16 @@ export function useNativeSheetMenu(open: unknown, build: () => SheetMenu | null,
     return () => ctl.abort()
   }, [open, failed, active])
   return !native
+}
+
+
+/** Capture transient subjects before dismissal, invoke only after dismissal. */
+export function pickSheetItem(item?: SheetMenuItem, close?: () => void): void {
+  let run: SheetMenuItem['run']
+  try {
+    if (item && !item.disabled && !item.children?.some(s => s.items.length)) run = item.prepare ? item.prepare() : item.run
+  } catch (error) { console.error('[menu] prepare failed', error) }
+  try { close?.() } catch (error) { console.error('[menu] close failed', error) }
+  try { if (run) void Promise.resolve(run()).catch(error => console.error('[menu] action failed', error)) }
+  catch (error) { console.error('[menu] action failed', error) }
 }

@@ -77,3 +77,21 @@ describe('ctx.app.showResetCardCeremony 只放行首方内置包', () => {
     expect(seen).toEqual([{ before: { dailyLimit: 10, dailyRemaining: 0 }, after: { dailyLimit: 10, dailyRemaining: 10 }, remainingCards: 1 }])
   })
 })
+
+// ctx.app.accountQuotaChanged:插件(Extend 背包 / 额度页用完卡)让宿主重读一次额度。不收参数,只能触发重读;只认首方内置包。
+describe('ctx.app.accountQuotaChanged 触发宿主重读额度', () => {
+  it('locked 包调用 → 宿主 GET 一次;普通插件调用 → 不读', async () => {
+    const accountQuota = vi.fn().mockResolvedValue({ status: 200, json: { dailyLimit: 10, dailyRemaining: 10, weeklyLimit: 10, weeklyRemaining: 10, resetCards: 0 } })
+    const prev = (globalThis as any).window?.tangu
+    ;(globalThis as any).window.tangu = { ...(prev || {}), accountQuota }
+    const code = 'ctx.app.accountQuotaChanged({ resetCards: 99 })'
+    env.sources = [
+      src({ id: 'forsion-extend', preinstalled: true, locked: true, bundleOff: false, code }),
+      src({ id: 'third', code }),
+    ]
+    await usePluginStore.getState().loadExternal()
+    await new Promise((r) => setTimeout(r, 0))
+    ;(globalThis as any).window.tangu = prev
+    expect(accountQuota).toHaveBeenCalledTimes(1)
+  })
+})

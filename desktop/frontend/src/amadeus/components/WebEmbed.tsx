@@ -1,4 +1,7 @@
-import { useState, type ReactElement } from 'react'
+import { MediaControls, mediaErrorKey } from '../../media/MediaControls'
+import { streamInput } from '../../media/browser'
+import { useMediaSurface } from '../../media/useMediaSurface'
+import { useRef, useState, type ReactElement } from 'react'
 import { webviewUrlAllowed } from '@amadeus-shared/dashboard'
 import { Webview } from '../../builtins/browserView'
 import { BROWSER_PARTITION } from '../../../../shared/browser'
@@ -6,6 +9,9 @@ import { BookmarkCard, VideoIframe, youtubeId, bilibiliRef } from './BookmarkCar
 import { registerMessages, useI18n } from '../../i18n'
 
 registerMessages({
+  'webembed.loadVideo': { zh: '加载视频', en: 'Load video' },
+  'webembed.previewLimit': { zh: 'MP4 优先分段读取。整段下载时上限为 64 MiB。', en: 'MP4 uses range requests when available. Whole-file downloads are limited to 64 MiB.' },
+  'webembed.closeVideo': { zh: '关闭视频', en: 'Close video' },
   'webembed.blocked': { zh: '已拦截：网页嵌入只允许公网 http(s) 地址（拒绝 file/data/javascript、localhost 与内网）。', en: 'Blocked: web embeds only allow public http(s) addresses — file/data/javascript, localhost and private networks are rejected.' },
   'webembed.toCard': { zh: '转为书签卡', en: 'Convert to bookmark card' },
   'webembed.toCardTitle': { zh: '改回裸 URL 一行（书签卡）', en: 'Turn it back into a plain URL line (bookmark card)' },
@@ -43,6 +49,7 @@ export function WebEmbed({ url, toCard }: { url: string; toCard: () => void }): 
       </div>
     )
   }
+  if (streamInput(url)) return <StreamEmbed key={url} url={url} toCard={toCard} />
   // web/移动端没有 <webview>(要主进程开 webviewTag)→ 降级书签卡,别渲染个空洞。
   if (!window.tangu) {
     return (
@@ -80,4 +87,30 @@ export function WebEmbed({ url, toCard }: { url: string; toCard: () => void }): 
 
 const hostOf = (u: string): string => {
   try { return new URL(u).hostname.replace(/^www\./, '') } catch { return u }
+}
+
+function StreamEmbed({ url, toCard }: { url: string; toCard: () => void }): ReactElement {
+  const { t } = useI18n()
+  const ref = useRef<HTMLVideoElement>(null)
+  const [open, setOpen] = useState(false)
+  const [failure, setFailure] = useState('')
+  const playback = useMediaSurface(ref, 'embed', open ? url : '', reason => {
+    setOpen(false)
+    setFailure(mediaErrorKey(reason))
+  })
+  return (
+    <div className="amx-web media-player-view">
+      {open && <video ref={ref} className="embed-video" controls playsInline preload="metadata" />}
+      {!open && streamInput(url)?.format === 'direct' && <div className="amx-web-note">{t('webembed.previewLimit')}</div>}
+      {failure && <div role="status" className="amx-web-note">{t(failure)}</div>}
+      <div className="amx-web-foot">
+        <button className="embed-media-btn" onClick={() => { setFailure(''); setOpen(!open) }}>
+          {t(open ? 'webembed.closeVideo' : 'webembed.loadVideo')}
+        </button>
+        {open && <MediaControls surface={ref} playback={playback} />}
+        <span className="amx-web-host">{new URL(url).hostname}</span>
+        <button className="embed-media-btn" onClick={toCard}>{t('webembed.toCard')}</button>
+      </div>
+    </div>
+  )
 }

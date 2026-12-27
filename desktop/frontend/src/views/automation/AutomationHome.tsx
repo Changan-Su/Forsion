@@ -17,7 +17,8 @@ export const AutomationHome: React.FC = () => {
   // 等你答复的规则卡最前,然后是 Muse 建议;不满 HOME_SLOTS 格时用模板补位,都没有就是原来的四个模板
   const items: MuseHomeItem[] = [...pendingRules.map((card) => ({ kind: 'rule' as const, card })), ...suggestions.map((s) => ({ kind: 'suggestion' as const, s }))]
   const { shown, extra, starters } = homeSlots(items, expanded)
-  const blank = <button className="btn ghost sm" onClick={() => openBuilder()}><Plus size={13} />{t('automation.ux.blank')}</button>
+  const restricted = window.tangu?.automationActions
+  const blank = restricted?.length === 0 ? null : <button className="btn ghost sm" onClick={() => openBuilder()}><Plus size={13} />{t('automation.ux.blank')}</button>
   return (
     <div className="auto-home">
       <div className="auto-home-kicker"><Workflow size={16} /> {t('automation.ux.workspace')}</div>
@@ -31,7 +32,7 @@ export const AutomationHome: React.FC = () => {
       {shown.length > 0 && <MuseSuggestionSection shown={shown} extra={extra} onMore={() => setExpanded(true)} action={starters.length ? undefined : blank} />}
       {starters.length > 0 && <div className="auto-home-section">{shown.length > 0 ? <h2>{t('automation.ux.orTemplate')}</h2> : <h2>{t('automation.ux.startWith')}</h2>}{blank}</div>}
       <div className="auto-starters">
-        {starters.map((starter) => {
+        {starters.filter(starter => !restricted || (restricted.length && starter === 'reminder')).map((starter) => {
           const Icon = icons[starter]
           return <button key={starter} className="auto-starter" onClick={() => openBuilder(undefined, starter)}>
             <Icon size={20} /><strong>{t(`automation.ux.${starter}.name`)}</strong>

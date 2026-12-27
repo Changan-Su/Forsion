@@ -1,6 +1,7 @@
 /** 压缩检查点的同毫秒邻行(through_peer_ids,11-20):与边界同一毫秒、整行进了摘要的其他行记进清单,压缩 / 回放 / /usage /
  *  窗口外惰性检查点共用 rowCoverage 这一把尺。真 SQLite(内存库)+ 真压缩,不 mock 查询。
  *  场景来源:中止一轮时半截回答 a1 与打断标记 m1 本机实测 20 次里 11 次同一毫秒(#778)。 */
+import { summaryReply } from '../../test/summaryReply.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,11 +16,14 @@ import { query } from '../core/db.js';
 import { boundaryGrows, compactSession, getLatestSummary, normalizePeerIds, parsePeerIds, persistCheckpoint, rowCoverage, PEER_IDS_MAX } from './compaction.js';
 import { rowsFromBoundary, sessionContextTokens } from '../routes/sessions.js';
 import { checkpointRowsOutsideWindow, hydrateHistory } from './agentLoop.js';
+import { bumpHistoryRevision } from './historyRevision.js';
 import { DEFAULT_COMPACTION_SETTINGS } from './compactionSettings.js';
 
 const TS = 1_795_000_000_000;
 let home: string;
 let summaryCalls = 0;
+let summaryWindow = 128_000;
+let summarize: ((text: string) => string) | undefined;
 
 const session = (id: string) => query(
   `INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES (?, 'u1', 'tangu', ?, 'm1', 'user')`, [id, id],
@@ -32,14 +36,14 @@ const call = (id: string) => ({ id, type: 'function', function: { name: 'todo_re
 const result = (id: string) => ({ tool_call_id: id, name: 'todo_read', content: `${id} result` });
 /** 中止的那一轮:半截回答(带一个工具调用,回放出来是两条消息)落库后紧跟打断标记,两行同一毫秒 */
 async function abortedTurn(sessionId: string) {
-  await msg('u1', sessionId, 'user', 'Explain the plan in detail', TS);
+  await msg('u1', sessionId, 'user', 'Explain the plan in detail. ' + 'context '.repeat(50), TS);
   await msg('a1', sessionId, 'model', 'The plan has three parts. First', TS + 50, { calls: [call('c1')], results: [result('c1')] });
   await msg('m1', sessionId, 'user', '[The previous turn was interrupted by the user]', TS + 50);
 }
 const summaryRows = async (sessionId: string) => query<any[]>(`SELECT * FROM session_summaries WHERE session_id = ?`, [sessionId]);
 
 beforeEach(async () => {
-  summaryCalls = 0;
+  summaryCalls = 0; summaryWindow = 128_000; summarize = undefined;
   home = mkdtempSync(join(tmpdir(), 'tangu-peers-'));
   process.env.TANGU_HOME = home;
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: 'u1' });
@@ -47,11 +51,12 @@ beforeEach(async () => {
   configureTangu({ host, profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: [] }),
     brain: {
       llm: {
-        resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test', contextWindow: 128_000 }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
+        resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'test', contextWindow: summaryWindow }, apiKey: 'k', baseUrl: 'b', apiModelId: 'm' }),
         buildProviderPayload: async (o: any) => ({ messages: o.messages.map((m: any) => ({ ...m })), tools: o.tools }),
-        streamProviderCompletion: async () => {
+        streamProviderCompletion: async ({ payload }: any) => {
           summaryCalls++;
-          return { content: `## Goal\nThe user asked a question and stopped the answer halfway (summary ${summaryCalls}).`, toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' };
+          const reply = (goal: string) => (goal ? summaryReply(goal) : '');
+          return { content: reply(summarize?.(payload.messages[1].content) ?? `The user asked a question and stopped the answer halfway (summary ${summaryCalls}).`), toolCalls: [], usage: { prompt_tokens: 1, completion_tokens: 1 }, finishReason: 'stop' };
         },
       },
       users: { getUserById: async () => ({ id: 'u1', username: 'u' }) }, memory: { getMemory: async () => ({ content: '' }) }, models: { hasDirectModel: () => false },
@@ -136,7 +141,7 @@ describe('同一毫秒的邻行进清单', () => {
 describe('Codex 11-20 复核补的两条', () => {
   it('没往摘要输入里写东西的行(纯图片、空正文)不记成邻行', async () => {
     await session('S');
-    await msg('u1', 'S', 'user', 'Look at this', TS);
+    await msg('u1', 'S', 'user', 'Look at this. ' + 'context '.repeat(50), TS);
     await msg('a0', 'S', 'model', 'Sure', TS + 10);
     await msg('img', 'S', 'user', '', TS + 50); // 纯图片消息:正文空,转写里什么都没有
     await msg('m1', 'S', 'user', 'What do you see?', TS + 50);
@@ -207,5 +212,74 @@ describe('窗口外惰性检查点', () => {
     await checkpointRowsOutsideWindow('S', 'm1', 'tangu', DEFAULT_COMPACTION_SETTINGS, 'off');
     expect(summaryCalls).toBe(0);
     expect(await summaryRows('S')).toHaveLength(1);
+  });
+});
+
+describe('small summarizer checkpoints on durable rows', () => {
+  const long = 'context '.repeat(1400);
+  it('batches a manual selection, then updates the same-ms checkpoint without reviving a superseded goal', async () => {
+    await session('S');
+    summaryWindow = 8192;
+    await msg('u', 'S', 'user', 'Never send. Draft A. ' + long, TS);
+    await msg('a', 'S', 'model', 'First draft. ' + long, TS + 1);
+    const inputs: string[] = [];
+    summarize = text => {
+      inputs.push(text);
+      if (!text.includes('Never send.')) return 'lost constraint';
+      return text.includes('Only B.') ? 'Never send. Only B.' : 'Never send. Draft A.';
+    };
+    expect((await compactSession('S', 'm1')).ok).toBe(true);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[0]).toContain('Never send. Draft A.');
+    expect(inputs[1]).toContain('[Existing Summary]\n## Goal\nNever send. Draft A.');
+    await msg('u2', 'S', 'user', 'Only B. ' + long, TS + 1);
+    await msg('b', 'S', 'model', 'B only. ' + long, TS + 1);
+    expect((await compactSession('S', 'm1')).ok).toBe(true);
+    expect(inputs).toHaveLength(4);
+    expect(inputs.every(x => !x.includes('earlier entries omitted') && !x.includes('chars omitted'))).toBe(true);
+    const cp = await getLatestSummary('S');
+    expect(cp).toMatchObject({ throughMessageId: 'b', throughPeerIds: ['a', 'u2'], summary: expect.stringContaining('Never send. Only B.') });
+    expect(await summaryRows('S')).toHaveLength(1);
+    await msg('late', 'S', 'model', 'late', TS + 1, { calls: [call('late-call')], results: [result('late-call')] });
+    const restored = (await hydrateHistory('S', 'none')).messages;
+    expect(restored[0].content).toContain('Never send. Only B.');
+    expect(restored[0].content).not.toContain('Draft A.');
+    expect(restored[1].tool_calls?.[0].id).toBe('late-call');
+    expect(restored[2]).toMatchObject({ role: 'tool', tool_call_id: 'late-call', content: 'late-call result' });
+    expect((await query<any[]>("SELECT content FROM chat_messages WHERE id='u'"))[0].content).toBe('Never send. Draft A. ' + long);
+  });
+
+  it.each(['empty', 'edit', 'oversize', 'expansion', 'abort'])('does not commit the first batch on later %s', async failure => {
+    await session('S');
+    summaryWindow = 8192;
+    const ac = new AbortController();
+    await msg('u', 'S', 'user', 'Never send. ' + long, TS);
+    await msg('a', 'S', 'model', failure === 'oversize' ? long.repeat(3) : long, TS + 1);
+    summarize = () => {
+      if (summaryCalls === 1) return 'Never send.';
+      if (failure === 'edit') bumpHistoryRevision('S');
+      if (failure === 'abort') ac.abort();
+      return failure === 'empty' ? '' : failure === 'expansion' ? long.repeat(2) : 'Never send.';
+    };
+    const attempt = compactSession('S', 'm1', 'tangu', ac.signal, { throughTs: TS + 1 });
+    if (failure === 'abort') await expect(attempt).rejects.toMatchObject({ name: 'AbortError' });
+    else expect((await attempt).ok).toBe(false);
+    expect(summaryCalls).toBe(failure === 'oversize' ? 1 : failure === 'empty' ? 4 : 2); // an empty reply is asked for again, twice at most
+    expect(await summaryRows('S')).toEqual([]);
+    expect((await hydrateHistory('S', 'none')).messages[0].content).toContain('Never send.');
+  });
+
+  it('lazy compaction refuses an indivisible entry and leaves the opening and tool pair on disk', async () => {
+    await session('S');
+    summaryWindow = 8192;
+    await msg('u', 'S', 'user', 'Never send. ' + long.repeat(3), TS);
+    await msg('a', 'S', 'model', 'result', TS + 1, { calls: [call('t')], results: [result('t')] });
+    for (let i = 2; i < 60; i++) await msg('m' + i, 'S', i % 2 ? 'user' : 'model', 'message ' + i, TS + i);
+    await checkpointRowsOutsideWindow('S', 'm1', 'tangu', DEFAULT_COMPACTION_SETTINGS, 'off');
+    expect(summaryCalls).toBe(0);
+    expect(await getLatestSummary('S')).toBeNull();
+    const rows = await query<any[]>("SELECT content,tool_results FROM chat_messages WHERE session_id='S' ORDER BY timestamp");
+    expect(rows[0].content).toContain('Never send.');
+    expect(JSON.parse(rows[1].tool_results)).toEqual([result('t')]);
   });
 });

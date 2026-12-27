@@ -33,7 +33,7 @@ button {
 button:hover { background: var(--fs-surface); }
 button:disabled { opacity: .5; cursor: default; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-  outline: 2px solid var(--fs-accent); outline-offset: 2px;
+  outline: var(--focus-ring, 1px) solid var(--fs-accent); outline-offset: 2px;
 }
 input, select, textarea { accent-color: var(--fs-accent); }
 .fs-header { display: grid; gap: 4px; margin: 0 0 16px; }
@@ -117,8 +117,27 @@ fs-chart + fs-flow, fs-flow + fs-chart, fs-chart + fs-chart { margin-top: 28px; 
 .fs-points { margin: 0; padding-left: 18px; font-size: 13px; display: grid; gap: 3px; }
 .fs-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .fs-callout { padding: 10px 14px; border-left: 2px solid var(--fs-accent); background: var(--fs-surface); border-radius: 0 var(--fs-radius) var(--fs-radius) 0; font-size: 13px; }
-fs-compare, fs-choice, fs-checklist { display: block; min-width: 0; }
-fs-compare + fs-choice, fs-choice + fs-compare, fs-checklist + fs-choice, fs-chart + fs-compare, fs-compare + fs-chart, fs-flow + fs-checklist, fs-checklist + fs-flow { margin-top: 24px; }
+fs-compare, fs-choice, fs-checklist, fs-layers { display: block; min-width: 0; } /* fs-layers 要块级:按 clientWidth 定栏数,0 宽就不会变单栏 */
+fs-compare + fs-choice, fs-choice + fs-compare, fs-checklist + fs-choice, fs-chart + fs-compare, fs-compare + fs-chart, fs-flow + fs-checklist, fs-checklist + fs-flow,
+fs-layers + :is(fs-chart, fs-flow, fs-compare, fs-choice, fs-checklist, fs-layers), :is(fs-chart, fs-flow, fs-compare, fs-choice, fs-checklist) + fs-layers { margin-top: 24px; }
+/* fs-layers(12-18):栏 / 层 / 框的分层结构图。层次只靠底色台阶:栏 --fs-surface → 框 5% → strong 9%,不描边、不画虚线;warn 走 --fs-danger。 */
+.fs-ly-cols { display: grid; grid-template-columns: repeat(var(--fs-ly-n, 1), minmax(0, 1fr)); gap: 12px; }
+.fs-ly-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 14px 14px 16px; border-radius: 12px; background: var(--fs-surface); }
+.fs-ly-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; font-weight: 600; line-height: 1.35; }
+.fs-ly-badge { font-size: 11px; font-weight: 500; color: var(--fs-signal, var(--fs-accent)); }
+.fs-ly-stack { display: flex; flex-direction: column; }
+.fs-ly-box { display: grid; gap: 2px; min-width: 0; padding: 8px 11px; border-radius: 8px; background: color-mix(in srgb, var(--fs-text) 5%, transparent); }
+.fs-ly-box[data-tone="strong"], .fs-ly-item[data-tone="strong"] { background: color-mix(in srgb, var(--fs-text) 9%, transparent); }
+.fs-ly-box[data-tone="warn"], .fs-ly-item[data-tone="warn"] { background: color-mix(in srgb, var(--fs-danger) 13%, transparent); }
+.fs-ly-label { font-size: 13px; font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; }
+.fs-ly-detail { font-size: 12px; line-height: 1.5; color: var(--fs-muted); overflow-wrap: anywhere; }
+.fs-ly-items { display: grid; gap: 4px; margin: 6px 0 2px; }
+.fs-ly-item { font-size: 12px; line-height: 1.45; padding: 4px 8px; border-radius: 6px; background: color-mix(in srgb, var(--fs-text) 5%, transparent); overflow-wrap: anywhere; }
+.fs-ly-row { display: grid; grid-template-columns: repeat(var(--fs-ly-k), minmax(0, 1fr)); gap: 6px; }
+.fs-ly-row .fs-ly-box { text-align: center; padding: 7px 6px; }
+.fs-ly-link { position: relative; height: 14px; }
+.fs-ly-link > i { position: absolute; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, var(--fs-text) 22%, transparent); }
+.fs-ly-notes { margin: auto 0 0; padding: 2px 0 0; list-style: none; font-size: 12px; line-height: 1.6; color: var(--fs-muted); }
 .fs-choice-question { margin: 0 0 10px; font-size: 14px; font-weight: 500; }
 .fs-choice-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .fs-checklist-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }

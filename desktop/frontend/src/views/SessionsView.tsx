@@ -4,7 +4,7 @@ import { useEffect, useMemo } from 'react'
 import { SidebarPane } from './chat2/SidebarPane'
 import { useApp } from '../stores/appStore'
 import { openSpecial } from './SpecialViews'
-import { openSession, openNewChat } from '../sessionNav'
+import { openSessionHome, openNewChat } from '../sessionNav'
 import { useShallow } from 'zustand/react/shallow'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { currentPlatform } from '../services/agentRunService'
@@ -12,6 +12,7 @@ import { effectiveSessionMode, sessionsInMode, workspacesInMode } from './sessio
 import { showDetails } from '../stores/detailsSubject'
 import { useSessionAttention } from '../stores/attentionStore' // P1-K3
 import { isHomeSession } from '../../../../tangu-agent/src/contracts/clientTypes'
+import { dmTaskParents } from '../../../../tangu-agent/src/contracts/dmTasks'
 import { amadeusAvailable, runLocationsAvailable } from '../features/runtime'
 import { ensureAmadeusReady } from '../amadeusPlugins'
 import { useRemoteCapability } from '../services/engine/targets'
@@ -23,6 +24,7 @@ export function SessionsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } 
   useRemoteCapability((c) => c.epoch) // 桌面:中转口到位 / 换号后 runLocationsAvailable() 才变,订阅它好重渲染「我的电脑」分组
   const s = useApp(useShallow((state) => ({
     runningBySession: state.runningBySession,
+    configBySession: state.configBySession,
     sessions: state.sessions,
     archivedSessions: state.archivedSessions,
     activeId: state.activeId,
@@ -74,9 +76,14 @@ export function SessionsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } 
   // P1-K7a:本端分组只列本端会话;在「我的电脑」上的会话(已注入的那几条)归 DeviceSessionSections
   const homeSessions = useMemo(() => s.sessions.filter(isHomeSession), [s.sessions])
   const homeArchived = useMemo(() => s.archivedSessions.filter(isHomeSession), [s.archivedSessions])
-  const sessions = useMemo(() => sessionsInMode(homeSessions, mode, sideOf), [homeSessions, sideFilter, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 私聊的后台任务只在私聊里露面,不进左栏(判据同 OrbitsView)
+  const dmTasks = useMemo(() => dmTaskParents(s.sessions, s.configBySession), [s.sessions, s.configBySession])
+  const sessions = useMemo(() => sessionsInMode(homeSessions.filter((x) => !dmTasks.has(x.id)), mode, sideOf), [homeSessions, dmTasks, sideFilter, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const archivedSessions = useMemo(() => sessionsInMode(homeArchived, mode, sideOf), [homeArchived, sideFilter, mode]) // eslint-disable-line react-hooks/exhaustive-deps
-  const deviceFilter = useMemo(() => (rows: typeof s.sessions) => sessionsInMode(rows, mode), [mode])
+  const deviceFilter = useMemo(() => (rows: typeof s.sessions) => {
+    const hidden = dmTaskParents(rows, s.configBySession)
+    return sessionsInMode(rows.filter((x) => !hidden.has(x.id)), mode)
+  }, [mode, s.configBySession])
   const workspaces = useMemo(() => {
     const all = s.workspaces()
     const sideKeep = sideFilter ? (w: (typeof all)[number]) => (sideFilter === 'cloud' ? w.kind === 'cloud' || w.kind === 'rootless' : w.kind !== 'cloud' && w.kind !== 'rootless') : undefined
@@ -99,7 +106,7 @@ export function SessionsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } 
       cfg={s.cfg}
       modelId={activeSession?.model_id || s.cfg.modelId || s.modelsResp?.defaultModelId || ''}
       activeSession={activeSession}
-      onSelect={(id, o) => openSession(id, o)}
+      onSelect={(id, o) => openSessionHome(id, o)}
       showSpecial={true} // 新对话 = createSession HTTP,云 web(无本地后端)同样可用,不 gate backendStatus
       onNewChat={() => openNewChat()}
       mode={mode}

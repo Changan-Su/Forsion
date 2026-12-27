@@ -1,0 +1,125 @@
+.lcl-preview-mask {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-window-float);
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  background: color-mix(in srgb, var(--overlay-scrim) 58%, transparent);
+  overscroll-behavior: contain;
+  -webkit-app-region: no-drag;
+}
+.lcl-preview {
+  display: flex;
+  flex-direction: column;
+  width: min(800px, 92%);
+  height: 85%;
+  min-height: 0;
+  overflow: hidden;
+  outline: none;
+  border-radius: var(--radius-lg);
+  color: var(--text);
+  background: var(--bg-card);
+  box-shadow: var(--card-shadow), 0 22px 70px color-mix(in srgb, var(--overlay-scrim) 50%, transparent);
+}
+.lcl-preview-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.lcl-preview-body > * { flex: 1; min-height: 0; min-width: 0; }
+.lcl-preview-head,
+.lcl-preview-foot {
+  container-type: inline-size;
+  flex: none;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--ui-font-meta);
+  color: var(--text-muted);
+  border-bottom: var(--border-width) solid var(--border);
+  user-select: none;
+}
+.lcl-preview-foot {
+  gap: 4px;
+  padding-block: 5px;
+  border-top: var(--border-width) solid var(--border);
+  border-bottom: 0;
+}
+.lcl-preview-head button,
+.lcl-preview-foot button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  padding: 0 7px;
+  height: 30px;
+  font: inherit;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.lcl-preview-foot button { gap: 7px; }
+.lcl-preview-foot button[data-mode='current'] { color: var(--text); }
+.lcl-preview-foot kbd {
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  font: inherit;
+  font-size: var(--ui-font-caption, 11px);
+  line-height: 15px;
+  white-space: nowrap;
+  color: var(--text-muted);
+  background: var(--overlay-light);
+}
+:is(.lcl-preview-head, .lcl-preview-foot) button:not(:disabled):hover { color: var(--text); background: var(--bg-hover); }
+:is(.lcl-preview-head, .lcl-preview-foot) button:disabled { cursor: default; opacity: 0.34; }
+.lcl-preview-head i { background: var(--border); width: var(--border-width); height: 15px; margin: 0 6px; }
+.lcl-preview-source { margin: 0 8px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lcl-preview > [role="alert"] { padding: 6px 16px; font-size: var(--ui-font-meta); color: var(--text); background: var(--accent-soft); }
+.lcl-preview-mask[data-sheet] .lcl-preview {
+  align-self: end;
+  width: 100%;
+  height: 92%;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+
+}
+.lcl-preview-mask[data-sheet] .lcl-preview-head button { min-width: 40px; height: 38px; }
+@media (max-width: 560px) {
+  .lcl-preview-head { padding-inline: 4px; }
+  .lcl-preview-head button { padding-inline: 4px; }
+}
+@container (max-width: 535px) {
+  .lcl-preview-mask[data-sheet] .lcl-preview-head button[data-mode] svg { display: none; }
+}
+/* Room for the longest set: Windows key names with English labels. */
+@container (max-width: 580px) {
+  .lcl-preview-foot kbd { display: none; }
+}
+@container (max-width: 320px) {
+  .lcl-preview-source { margin-inline: 0; }
+}
+/* Fade a single composite. Keep desktop text at its final pixels from the first frame. */
+.lcl-preview-mask {
+  transition: opacity var(--menu-enter-duration, 180ms) var(--ease-calm, cubic-bezier(.33, 1, .68, 1));
+}
+@starting-style {
+  .lcl-preview-mask { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion-fade='on']) .lcl-preview-mask[data-sheet] .lcl-preview {
+    transition: translate var(--menu-enter-duration, 180ms) var(--ease-calm, cubic-bezier(.33, 1, .68, 1));
+  }
+  @starting-style {
+    :root:not([data-motion-fade='on']) .lcl-preview-mask[data-sheet] .lcl-preview { translate: 0 12px; }
+  }
+}
+
+.lcl-preview-mask[data-viewport-layer] :is(.lcl-preview-head, .lcl-preview-foot) { flex-wrap: wrap; max-height: 45%; overflow: auto; }
+.lcl-preview-mask[data-viewport-layer] .lcl-preview { min-width: 0; overflow-wrap: anywhere; }

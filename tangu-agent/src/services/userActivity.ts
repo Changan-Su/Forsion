@@ -61,21 +61,32 @@ export function formatActivityLine(event: string, detail?: Record<string, unknow
   return line.slice(0, LINE_CAP);
 }
 
+// 还在写的几笔:调用方不等它们;测试删临时目录前用 settleActivityWrites 等完,
+// 不然写失败后的补建目录会把刚删的目录又建出来(rm 报 ENOTEMPTY)
+const inflight = new Set<Promise<void>>();
+
 /** 引擎侧写入口:fire-and-forget,懒建目录,绝不抛。 */
 export function appendActivityLine(event: string, detail?: Record<string, unknown>): void {
   try {
     const line = formatActivityLine(event, detail);
     if (!line) return;
     const file = join(activityDir(), `${localDateStr()}.log`);
-    void fs
+    const write: Promise<void> = fs
       .appendFile(file, line + '\n', 'utf8')
       .catch(async () => {
         try {
           await fs.mkdir(activityDir(), { recursive: true });
           await fs.appendFile(file, line + '\n', 'utf8');
         } catch { /* 装饰性数据,失败即弃 */ }
-      });
+      })
+      .finally(() => { inflight.delete(write); });
+    inflight.add(write);
   } catch { /* 绝不拖累调用方 */ }
+}
+
+/** 等此刻还在写的活动行写完(测试收尾删临时目录前用)。 */
+export async function settleActivityWrites(): Promise<void> {
+  while (inflight.size) await Promise.allSettled([...inflight]);
 }
 
 export interface ReadActivityOptions {
@@ -184,6 +195,25 @@ export function activitySince(stamps: string[], sinceMs: number, minuteLines?: n
     if (t === since) same++;
   }
   return minuteLines !== undefined && same > minuteLines;
+}
+
+/** 数得出用途的扩展名。只认这张表:名字里的点(「合同.zhang」)不会被当成扩展名带出去。 */
+const FILE_TYPES = new Set('md txt pdf doc docx xls xlsx csv tsv ppt pptx epub mobi html htm xml json yaml yml toml ipynb py js ts tsx jsx css java kt swift go rs c cc cpp h cs rb php sh sql r m tex bib ris png jpg jpeg gif webp svg heic bmp tiff mp3 wav m4a flac ogg mp4 mov mkv webm avi srt vtt psd ai sketch fig drawio excalidraw canvas base stl step stp obj dwg dxf zip'.split(' '));
+
+/** 最近 days 天用户打开、新建、保存过的文件各是什么类型、多少次,多的在前。只有扩展名和次数,没有文件名和路径;Agent、后台和远端写的行不算。 */
+export async function readFileTypeCounts(days: number, now = new Date()): Promise<{ type: string; count: number }[]> {
+  const counts = new Map<string, number>();
+  for (let i = Math.max(1, days) - 1; i >= 0; i--) {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i, 12);
+    let raw: string;
+    try { raw = await fs.readFile(join(activityDir(), `${localDateStr(day)}.log`), 'utf8'); } catch { continue; }
+    for (const line of raw.split('\n')) {
+      if (!/^\d{12} (view\.open|file\.(save|create)|note\.create) /.test(line) || !isUserActivityLine(line) || isRemoteActivityLine(line)) continue;
+      const type = /\sf=(?:"[^"]*\.([a-z0-9]{1,10})"|\S*\.([a-z0-9]{1,10}))(?:\s|$)/i.exec(line)?.slice(1).find(Boolean)?.toLowerCase();
+      if (type && FILE_TYPES.has(type)) counts.set(type, (counts.get(type) ?? 0) + 1);
+    }
+  }
+  return [...counts].map(([type, count]) => ({ type, count })).sort((a, b) => b.count - a.count || a.type.localeCompare(b.type));
 }
 
 export interface ActivityRhythm {

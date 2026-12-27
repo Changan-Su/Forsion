@@ -4,17 +4,22 @@ import { vaultKindOf } from '@amadeus/store/vaultKind'
 // 一个编辑器都没有(全被关掉)→ 带 notePath 新开;否则在当前(最近活动)编辑器里加载。
 import { activePageScope, pageStoreFor, setActivePageScope, usePageStore } from '@amadeus/store/pageStore'
 import { UNTITLED_RE } from '@amadeus/chrome/pageChrome'
-import { useWorkspace, activeMainPanel, mainOpensBeside } from '@lcl/engine'
+import { useWorkspace, activeMainPanel, inSingleColumnShell, mainOpensBeside, setActiveSpace } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
-import { hasUnifiedInstance, unifiedFocusBody, unifiedFocusTitle, unifiedHeadings, unifiedRevealBlock, unifiedRevealHeading, unifiedRevealText, unifiedScopeFor } from '@amadeus/unified/lifecycle'
-import { findHeadingIndex, isMediaPath } from '@amadeus-shared/pdfLink'
+import { hasUnifiedInstance, unifiedFocusBody, unifiedFocusTitle, unifiedHeadings, unifiedRevealBlock, unifiedRevealHeading, unifiedRevealText, unifiedScopeFor, unifiedScopeLive } from '@amadeus/unified/lifecycle'
+import { findHeadingIndex, isMediaPath, parseBlockSubpath } from '@amadeus-shared/pdfLink'
 import { askString } from '@amadeus/components/askString'
 import { askNewDrawing } from '@amadeus/components/askNewDrawing'
 import { BLANK_SCENE_JSON, blankDrawing, isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { DEFAULT_BOARD, writeBoard } from '@amadeus-shared/excalidraw/board'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
+import { isNotebookPath, notebookOfPage } from '@amadeus-shared/notebook'
+import { convertBoard, createNotebookFiles, useNotebooks } from '@amadeus/store/notebookStore'
+import { askNewNotebook } from '@amadeus/components/askNewNotebook'
+import { revealRightView } from './views/revealRight'
 import { COMPILER_VERSION, PAGE_SCHEMA, compile, generatePageId, type PageManifest } from '@amadeus-shared/compiler'
 import { matchFileType } from '@amadeus/plugins/pluginStore'
+import { openCalendarSourceVia } from '@amadeus/plugins/calendarSourceOpener'
 import { isOverridableBuiltinType } from '@amadeus-shared/builtinTypes'
 import { extHit } from './viewFileMatch'
 import { act, actThrottled } from './activity/log'
@@ -22,6 +27,7 @@ import { track } from './achievements/store'
 import { openLocalHtml } from './builtins'
 import { registerMessages, translate } from './i18n'
 import { isCoarsePointer } from './touch'
+import { isDelegatedAdmin } from './services/delegatedAdmin'
 import { countTelemetry } from './telemetrySend'
 
 // 本文件自己的文案(命名空间 `amnav.*`,勿与 i18n.tsx 的 `amadeus.*` 基础词条混用)。
@@ -37,6 +43,22 @@ registerMessages({
   'amnav.drawingRenamedSuffixBroken': {
     zh: '已存在同名文件，新建的白板被改名成「{name}」，后缀已破坏。请重命名为 .excalidraw.md 后再打开。',
     en: 'A file with that name already exists, so the new whiteboard was saved as “{name}” and its suffix is broken. Rename it to .excalidraw.md before opening it.',
+  },
+  'amnav.toNotebook.unsaved': {
+    zh: '这块白板还有没存好的笔迹，没有转。等它存好再试。',
+    en: 'This whiteboard still has unsaved ink, so it was not turned into a notebook. Try again once it is saved.',
+  },
+  'amnav.toNotebook.unreadable': {
+    zh: '读不出这块白板，没有转。',
+    en: 'This whiteboard cannot be read, so it was not turned into a notebook.',
+  },
+  'amnav.toNotebook.failed': {
+    zh: '没有转成：笔记本写不下去。原来的白板没有动。',
+    en: 'The notebook could not be written. The whiteboard is unchanged.',
+  },
+  'amnav.notebookCreateFailed': {
+    zh: '新建笔记本失败，没有留下文件。请再试一次。',
+    en: 'Could not create the notebook. No files were left behind. Try again.',
   },
   'amnav.drawingCreateFailed': {
     zh: '新建白板失败：{msg}',
@@ -59,6 +81,17 @@ export async function openNote(path: string, opts?: OpenWhere & { reuseKey?: str
   // 未命名笔记先落标题(已挂着的实例路径没变、挂载 effect 不重跑,所以这里显式要一次);没有标题可聚焦(画布满铺等)才回正文。
   if (UNTITLED_RE.test((path.split('/').pop() ?? '').replace(/\.md$/i, '')) && await focusTitleWhenReady(path)) return
   await focusBodyWhenReady(path)
+}
+
+/** Select an ordinary note without navigating to files handled by another view. */
+export async function pickNote(title: string, onPick: (path: string) => void): Promise<void> {
+  const { useQuickFind } = await import('./quickFind')
+  if (isDelegatedAdmin()) return
+  useQuickFind.getState().openPicker({
+    title,
+    accept: (kind, path) => kind === 'note' && fileViewRef(path)?.type === 'amadeus-editor',
+    onPick,
+  })
 }
 
 async function focusTitleWhenReady(path: string): Promise<boolean> {
@@ -85,6 +118,11 @@ async function openNoteInner(path: string, opts?: OpenWhere & { reuseKey?: strin
     openDrawing(path, viewOpts(opts))
     return
   }
+  // 笔记本的目录(.notebook.md)是一篇合法笔记,掉进编辑器也不会坏文件;打开它 = 接着写上次那一页。
+  if (isNotebookPath(path)) {
+    openNotebook(path, viewOpts(opts))
+    return
+  }
   // 仪表盘改道网格视图。它**是**一份合法笔记(掉进编辑器也不会坏文件,布局键走 fmExtra 原样保留),
   // 所以这里只是「打开对的那个视图」,不是毁档防线。
   if (isDashboardPath(path)) {
@@ -94,6 +132,11 @@ async function openNoteInner(path: string, opts?: OpenWhere & { reuseKey?: strin
   // 插件声明的文件类型同理:磁盘是 .md 但绝不进笔记编辑器 → 改道其专属文件类型视图。
   if (matchFileType(path)) {
     openFile(path, viewOpts(opts))
+    return
+  }
+  // 共享列表、深链按路径开,可能是单独分享的多维表;进笔记编辑器会被当成 .md 存坏
+  if (/\.db$/i.test(path)) {
+    openDb(path, viewOpts(opts))
     return
   }
   countTelemetry('openNote') // 匿名遥测只数「开了哪类文件」,路径不报;改道白板 / 仪表盘 / 插件文件的由它们自己数
@@ -175,20 +218,20 @@ export async function openNoteAtHeading(path: string, heading: string, opts?: Op
 /** openNoteAtHeading 的后半段(「已经在打开了,等实例挂上再滚到标题」),单独导出给不走 openNote 门面的
  *  打开路径复用 —— 编辑器里点 `[[笔记#标题]]` / `[[#标题]]`(pageStore.openWikiLink,评审 L-05)。
  *  重试节拍、600ms 补跳、「找不到就不动」全部与聊天引用条同一份,别在调用方另写一套。 */
-export async function revealHeadingWhenReady(path: string, heading: string): Promise<void> {
+export async function revealHeadingWhenReady(path: string, heading: string, scope?: string): Promise<void> {
   for (let tries = 0; tries < 5; tries++) {
-    const hs = unifiedHeadings(path)
+    const hs = unifiedHeadings(path, scope)
     if (hs && hs.length) {
       const hit = findHeadingIndex(hs, heading)
       if (hit >= 0) {
-        unifiedRevealHeading(path, hit, hs[hit].text)
+        unifiedRevealHeading(path, hit, hs[hit].text, false, scope)
         // 补一跳(600ms 后):当年「立即 reveal 不滚、600ms 后正常」的真因不是布局未稳,而是 reveal 先
         // dispatch scrollIntoView 再 focus —— PM 只在 DOM 选区已在编辑器里时才滚(C-03 已改为先 focus、
         // 显式贴顶滚动,首跳即生效)。补跳留着兜真正的晚到布局:目标上方的嵌入 / 图片异步撑高会把落点
         // 顶下去。reveal 幂等,落点没漂时第二跳视觉上是 no-op。e2e:filecite F7 钉这条。
         // 落点提醒动画只挂在**补跳**这一次:首跳之后落点还可能被晚到布局顶走,那时闪也闪在别处;
         // 两次都闪则是「闪到一半重来」的抖动。代价是反馈晚 600ms,换来必定闪在用户眼前。
-        setTimeout(() => unifiedRevealHeading(path, hit, hs[hit].text, true), 600)
+        setTimeout(() => unifiedRevealHeading(path, hit, hs[hit].text, true, scope), 600)
       }
       return
     }
@@ -207,15 +250,22 @@ export async function openNoteAtBlock(path: string, blockId: string, opts?: Open
   await revealBlockWhenReady(path, blockId)
 }
 
+export async function revealNoteSubpath(path: string, subpath: string, scope?: string): Promise<void> {
+  await waitForActive(path, 3000, scope)
+  const block = parseBlockSubpath(subpath)
+  if (block) await revealBlockWhenReady(path, block, scope)
+  else if (!subpath.startsWith('^')) await revealHeadingWhenReady(path, subpath, scope)
+}
+
 /** openNoteAtBlock 的后半段,复用口径同 revealHeadingWhenReady(编辑器里点 `[[笔记#^块]]`,评审 L-05)。 */
-export async function revealBlockWhenReady(path: string, blockId: string): Promise<void> {
+export async function revealBlockWhenReady(path: string, blockId: string, scope?: string): Promise<void> {
   for (let tries = 0; tries < 5; tries++) {
     // 一次调用同时回答「实例挂上了吗」与「这篇里有没有这个块」—— 两种 false 都该再等一拍
     // (编辑器刚挂载时 doc 常常还是空的,与 openNoteAtHeading 轮询 headings 同一个理由)。
-    if (unifiedRevealBlock(path, blockId)) {
+    if (unifiedRevealBlock(path, blockId, false, scope)) {
       // 补跳同标题锚:兜目标上方晚到的布局(嵌入 / 图片异步撑高);首跳本身已即时生效(C-03)。
       // 落点提醒动画只挂在补跳这一次(首跳之后落点还可能漂)。
-      setTimeout(() => unifiedRevealBlock(path, blockId, true), 600)
+      setTimeout(() => unifiedRevealBlock(path, blockId, true, scope), 600)
       return
     }
     await new Promise((r) => setTimeout(r, 250))
@@ -264,6 +314,21 @@ export function openDb(dbPath: string, opts?: OpenWhere): void {
     return
   }
   ws.openView('amadeus-db', { dbPath }, 'main', viewOpts(opts))
+}
+
+/** 打开多维表并停在一个视图上:view = 存好的视图(选择符),draft = 没存的条件(只在那个标签里有效,见 DatabaseEmbed 的 draftView);
+ *  row = 顺手打开那条记录。已经有停在同一处的标签就激活它;别的标签不动 —— 不替用户把正开着的表换到别的视图。 */
+export function openDbAt(dbPath: string, at: { view?: string; draft?: object; row?: string; table?: string }, opts?: OpenWhere): void {
+  const ws = useWorkspace.getState()
+  const api = (ws as unknown as { api?: { panels: PanelLike[] } }).api
+  const draft = at.draft // 空对象也算:没有条件的「这次查的」不等于表里带筛选的第一个视图
+  const same = (p: PanelLike): boolean => p.params?.__type === 'amadeus-db' && p.params?.dbPath === dbPath && (!p.params?.requiredTable || p.params.requiredTable === at.table) &&
+    (p.params?.view ?? undefined) === (draft ? undefined : at.view) && JSON.stringify(p.params?.draft ?? null) === JSON.stringify(draft ?? null)
+  const hit = at.row || opts?.newTab ? undefined : api?.panels.find(same)
+  if (hit) { ws.activateLeaf(hit.id); return }
+  actThrottled('view.open', { f: dbPath }, `view.open|${dbPath}`)
+  countTelemetry('openDatabase')
+  ws.openView('amadeus-db', { dbPath, ...(draft ? { draft } : at.view ? { view: at.view } : {}), ...(at.row ? { row: at.row } : {}), ...(at.table ? { requiredTable: at.table } : {}) }, 'main', viewOpts(opts))
 }
 
 /** 打开内置 PDF 阅读器(只读):已有认领该文件的 tab → 激活(带页号则广播跳页);否则主区打开。page = 1-based。 */
@@ -332,8 +397,43 @@ export function openMedia(vaultRel: string, loc?: { at: number; to?: number }, o
   ws.openView('amadeus-media', params, 'main', viewOpts(opts))
 }
 
-/** 打开独立白板视图(.excalidraw.md 画布,兼容 Obsidian Excalidraw 插件):已有认领该文件的 tab → 激活;否则主区打开。 */
+/** 打开笔记本视图(.notebook.md):已有认领该文件的 tab → 激活;否则主区打开。停在上次看的那一页;要停在别的页先 `goTo`。 */
+export function openNotebook(notebookPath: string, opts?: OpenWhere): void {
+  actThrottled('view.open', { f: notebookPath }, `view.open|${notebookPath}`)
+  countTelemetry('openBoard')
+  const ws = useWorkspace.getState()
+  const api = (ws as unknown as { api?: { panels: PanelLike[] } }).api
+  const hit = api?.panels.find((p) => p.params?.__type === 'amadeus-notebook' && p.params?.notebookPath === notebookPath)
+  if (hit && !opts?.newTab) {
+    ws.activateLeaf(hit.id)
+    return
+  }
+  ws.openView('amadeus-notebook', { notebookPath }, 'main', viewOpts(opts))
+}
+
+/** 这份白板是不是某本笔记本的一页(目录文件还在才算;目录没了,页就是普通白板)。 */
+function homeOfPage(path: string): { notebook: string; file: string } | null {
+  const home = notebookOfPage(path)
+  return home && usePageStore.getState().pages.some((p) => p.replace(/\\/g, '/') === home.notebook) ? home : null
+}
+
+/** 打开笔记本的一页。目录里没排它(「没排进来」的那些)→ 当普通白板打开,不然人会停在另一页上还不知道为什么。 */
+async function openNotebookPage(home: { notebook: string; file: string }, path: string, opts?: OpenWhere): Promise<void> {
+  await useNotebooks.getState().load(home.notebook)
+  if (!useNotebooks.getState().books[home.notebook]?.pages.includes(home.file)) { showDrawing(path, opts); return }
+  useNotebooks.getState().goTo(home.notebook, home.file)
+  openNotebook(home.notebook, opts)
+}
+
+/** 打开独立白板视图(.excalidraw.md 画布,兼容 Obsidian Excalidraw 插件):已有认领该文件的 tab → 激活;否则主区打开。
+ *  笔记本里的一页打开它所在的本子,停在这一页。 */
 export function openDrawing(drawingPath: string, opts?: OpenWhere): void {
+  const home = homeOfPage(drawingPath)
+  if (home) { void openNotebookPage(home, drawingPath, opts); return }
+  showDrawing(drawingPath, opts)
+}
+
+function showDrawing(drawingPath: string, opts?: OpenWhere): void {
   actThrottled('view.open', { f: drawingPath }, `view.open|${drawingPath}`)
   countTelemetry('openBoard')
   const ws = useWorkspace.getState()
@@ -422,18 +522,22 @@ function blankDashboard(title: string): string {
 /** openFile 会不会把这份文件开成主区里的一个标签(= 认得「新标签页 / 开在旁边」)。本地 .html(内置浏览器不认落点)、
  *  没人认领的类型(交系统默认程序)不算 —— 双链右键菜单据此决定给不给那两项。次序照 openFile。 */
 export function opensAsTab(path: string): boolean {
-  if (isDrawingPath(path) || isDashboardPath(path)) return true
+  if (isDrawingPath(path) || isNotebookPath(path) || isDashboardPath(path)) return true
   if (!(isOverridableBuiltinType(path) && matchFileType(path)) && ['amadeus-db', 'amadeus-pdf', 'amadeus-image'].some((t) => extHit(path, t))) return true
   return isMediaPath(path) || (!/\.html?$/i.test(path) && !!matchFileType(path))
 }
 
 /** 这份库内文件「打开」会开成哪个主区视图({type, params}),只算不开 —— Desk ⋯ 的「向右 / 向下拆分」「在新窗口中打开」
  *  要先知道开成什么,才能拆到指定的组、交给新窗口重建(11-23 Desk 标签栏互通方案)。
- *  ⚠️ 次序 = openNote 与 openFile 的分派次序(白板、仪表盘、未被插件接管的内置类型、音视频、插件文件类型、笔记)。
+ *  ⚠️ 次序 = openNote 与 openFile 的分派次序(白板、笔记本、仪表盘、未被插件接管的内置类型、音视频、插件文件类型、笔记)。
  *  改那两处时这里同改:插件文件类型或 .db 开进笔记编辑器 = 毁档。仪器 amadeusNav.fileViewRef.test.ts。
  *  开不成主区标签的(本地 .html 交内置浏览器、没人认领的交系统默认程序)回 null。 */
 export function fileViewRef(path: string): { type: string; params: Record<string, unknown> } | null {
-  if (isDrawingPath(path)) return { type: 'amadeus-drawing', params: { drawingPath: path } }
+  if (isDrawingPath(path)) {
+    const home = homeOfPage(path)
+    return home ? { type: 'amadeus-notebook', params: { notebookPath: home.notebook, page: home.file } } : { type: 'amadeus-drawing', params: { drawingPath: path } }
+  }
+  if (isNotebookPath(path)) return { type: 'amadeus-notebook', params: { notebookPath: path } }
   if (isDashboardPath(path)) return { type: 'dashboard', params: { dashPath: path } }
   if (!(isOverridableBuiltinType(path) && matchFileType(path))) {
     if (extHit(path, 'amadeus-db')) return { type: 'amadeus-db', params: { dbPath: path } }
@@ -456,6 +560,7 @@ export function openFile(path: string, opts?: OpenWhere & { page?: number; quote
   // 内置文件类型先接管:插件的 ctx.app.openFile('x.excalidraw.md') 也落在这里,而 matchFileType 已经
   // 拒绝内置后缀(内置优先),不特判的话它会掉到下面的「非插件文件类型 → 交给系统默认程序」。
   if (isDrawingPath(path)) { openDrawing(path, opts); return }
+  if (isNotebookPath(path)) { openNotebook(path, opts); return }
   if (isDashboardPath(path)) { openDashboard(path, opts); return }
   // 单后缀分派查声明单源表(viewFileMatch;复合后缀在上面两行走 shared 判定函数=毁档防线,次序不动)。
   // 可覆盖的内置类型(目前只有 .pdf)被启用的插件以 override 认领了 → 不走内置分派,落到下面的插件文件视图。
@@ -542,6 +647,51 @@ export async function createDrawing(parent: string): Promise<string | null> {
   }
 }
 
+/** 新建笔记本(.notebook.md + 同名 .fd 里的第一页),建成即打开;返回 vault 相对路径(取消 / 失败 null)。 */
+export async function createNotebook(parent: string): Promise<string | null> {
+  const dir = parent.replace(/\\/g, '/').replace(/\/+$/, '')
+  const picked = await askNewNotebook(
+    dir ? translate('amadeus.new.notebookIn', { folder: dir.split('/').pop() }) : translate('amadeus.new.notebook'),
+    translate('amadeus.default.notebook'),
+  )
+  const name = picked?.name.trim().replace(/[\\/]/g, '').replace(/\.notebook(\.md)?$/i, '')
+  if (!picked || !name) return null
+  const path = `${dir ? `${dir}/` : ''}${name}.notebook.md`
+  const made = await createNotebookFiles(path, picked.paper)
+  if (made !== 'ok') {
+    window.alert(made === 'exists' ? translate('amadeus.exists', { name: `${name}.notebook.md` }) : translate('amnav.notebookCreateFailed'))
+    return null
+  }
+  act('notebook.create', { f: path })
+  await usePageStore.getState().refreshStructure()
+  openNotebook(path)
+  // 新本子第一次打开就看得见「页面」在哪;以后右栏开不开随用户
+  if (!inSingleColumnShell()) revealRightView('notebook-pages')
+  return path
+}
+
+/** 正在转的白板:连点两下不出两本。 */
+const converting = new Set<string>()
+/** 白板「⋯」里的「转成笔记本」:在旁边新写一本,转完打开。原来的白板不动。 */
+export async function boardToNotebook(path: string): Promise<string | null> {
+  if (converting.has(path)) return null
+  converting.add(path)
+  const vault = usePageStore.getState().vaultRoot
+  try {
+    const made = await convertBoard(path)
+    if (usePageStore.getState().vaultRoot !== vault) return null // 换到别的库了:不在那边打开
+    if (typeof made === 'string') {
+      window.alert(translate(`amnav.toNotebook.${made}`))
+      return null
+    }
+    act('notebook.create', { f: made.path })
+    openNotebook(made.path)
+    return made.path
+  } finally {
+    converting.delete(path)
+  }
+}
+
 /** 打开全文搜索视图(singleton:已开即激活)。 */
 export function openSearch(): void {
   const ws = useWorkspace.getState()
@@ -561,13 +711,15 @@ export function openSearch(): void {
 const noteReady = (path: string): boolean =>
   usePageStore.getState().activePage === path || hasUnifiedInstance(path)
 
-function waitForActive(path: string, timeoutMs = 3000): Promise<void> {
-  if (noteReady(path)) return Promise.resolve()
+function waitForActive(path: string, timeoutMs = 3000, scope?: string): Promise<void> {
+  // A link can open another instance of a note that is already mounted behind it.
+  const ready = (): boolean => scope ? unifiedScopeLive(path, scope) : noteReady(path)
+  if (ready()) return Promise.resolve()
   return new Promise((resolve) => {
     // unified 实例的登记不经 store,靠 store 通知轮询它(笔记切换必然带来若干次 store 变更;
     // 真错过了还有 250ms 的兜底轮询,最坏仍受 timeoutMs 封顶)。
     const done = (): boolean => {
-      if (!noteReady(path)) return false
+      if (!ready()) return false
       clearTimeout(t)
       clearInterval(poll)
       off()
@@ -578,4 +730,27 @@ function waitForActive(path: string, timeoutMs = 3000): Promise<void> {
     const poll = setInterval(done, 250)
     const t = setTimeout(() => { clearInterval(poll); off(); resolve() }, timeoutMs)
   })
+}
+
+/** 日历 / 待办来源(Muse 起手卡、Muse 建议、主页建议卡;2026-12-19 随用随走第 4 项):先交给日历插件 —— 有锚点、不是 ⌘ / Ctrl 点
+ *  = 在链接旁弹那一条的卡;⌘ / Ctrl 点 / 没有锚点 = 整页定位到那一天 / 那一条。插件没登记(旧插件)或认不了 → 照旧切到日历 Space。
+ *  只有最后一次点击能退回切 Space:前一次还在等插件时又点了别的,前一次的回落作废(别把人从新弹的卡上拽走)。 */
+let calendarSourceClicks = 0
+/** 'YYYY-MM-DD' 且这一天真的存在(`2026-02-31` 不算:日历按本地日期换算会落到三月)。 */
+const realDay = (v: unknown): string | undefined => {
+  const s = typeof v === 'string' ? v.trim() : ''
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+  if (!m) return undefined
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  return d.getFullYear() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? s : undefined
+}
+export async function openCalendarSource(src: { kind: 'calendar' | 'todo'; label: string; ref?: unknown },
+  at?: { anchor?: HTMLElement | null; metaKey?: boolean; ctrlKey?: boolean }): Promise<boolean> {
+  const mine = ++calendarSourceClicks
+  const date = src.kind === 'calendar' ? realDay(src.ref) : undefined
+  const anchor = at?.anchor && !at.metaKey && !at.ctrlKey ? at.anchor : undefined
+  const ok = await openCalendarSourceVia({ kind: src.kind, label: typeof src.label === 'string' ? src.label : '', ...(date ? { date } : {}),
+    ...(anchor ? { mode: 'peek' as const, anchor } : { mode: 'page' as const }) })
+  if (!ok && mine === calendarSourceClicks) setActiveSpace('calendar')
+  return ok
 }

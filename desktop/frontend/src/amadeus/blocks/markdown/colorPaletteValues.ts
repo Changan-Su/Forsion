@@ -4,6 +4,7 @@
 // 落盘存字面亮色 hex(Obsidian 可渲染);暗色由 marks.ts 的 data-hl/data-hlc 语义名 + styles.css
 // 覆盖切换 —— 改这里的值必须同步 marks.ts 的 HL_BG_NAMES/HL_FG_NAMES 与 styles.css 暗色段。
 // ⚠️ `nameKey` / `labelKey` 存的是 i18n 键,不是文案 —— 模块作用域求值会把文案冻死在加载语言上。
+export const MARK_ACCENT_FILL = 'var(--amx-accent-fill)'
 export const TEXT_COLORS: Array<{ nameKey: string; v: string }> = [
   { nameKey: 'itb.color.default', v: '' },
   { nameKey: 'itb.color.red', v: '#c62222' },

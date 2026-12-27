@@ -1,3 +1,5 @@
+import { singleColumnKey } from './singleColumnKey'
+import { namedTableForWrite } from './layoutPersist'
 import { navigationSig } from './navigationTarget'
 /**
  * 单列 workspace store：桌面 Dockview store(./dockviewStore)的**单列替身**,住在引擎里。
@@ -12,7 +14,7 @@ import { navigationSig } from './navigationTarget'
  */
 import { create } from 'zustand'
 import { routeMiniView } from './miniPanel'
-import { IS_MINI_PANEL, IS_TRANSIENT_MINI_PANEL } from './uiMode'
+import { IS_MINI_PANEL, IS_TRANSIENT_MINI_PANEL, WINDOW_SPACE_ID } from './uiMode'
 import type { ExtendViewPresenter } from './extendView'
 import { nativeExtendTargets } from './nativeExtendView'
 import type { Leaf, ViewLocation, SidebarDefaults } from './types'
@@ -23,7 +25,7 @@ import { navSpaceSwitching, useNav } from './navStore'
 import type { PersistedPanel } from './layoutPersist'
 import { contentStorageKey } from './contentStorageScope'
 import { isLastPinned, isPinned, missingPinned, type PinnedViews } from './pinnedViews'
-import { arrangeRight, baseKeyOf, planRight, rightExtrasFrom, rightGroupFor, type RightRef } from './rightRules'
+import { arrangeRight, groupChanged, planRight, upgradeHead, upgradePlan, rightExtrasFrom, rightGroupFor, type RightRef } from './rightRules'
 
 /** 主区 leaf 快照(供顶栏/读者)。字段与桌面同名以兼容读者 —— ⚠️ 桌面 dockviewStore 那份加字段时
  *  这里必须同步:移动构建把整个 workspaceStore 换成本文件,漏一个字段就是静默少功能(typecheck 也不红,
@@ -51,21 +53,25 @@ function makeId(type: string, existing: Iterable<string>): string {
 
 /* ── 布局持久化 ────────────────────────────────────────────────────────────────
  * 桌面靠 Dockview 的 toJSON/fromJSON,单列这边没有 api —— 三桶 leaf 本身就是纯数据,直接序列化。
- * **不与桌面共用键**:两边的 blob 形状互不兼容,而 layoutPersist 的命名表在写入时会把校验不过的
- * 条目顺手丢掉(同源同 origin 的 web 端可能两种壳都跑过)→ 各用各的键,谁也别踩谁。
+ * **不与桌面共用键**:两边的 blob 形状互不兼容,同名的 Space 槽会互相顶掉(同源同 origin 的 web 端
+ * 可能两种壳都跑过)→ 各用各的键,谁也别踩谁。
  */
 /** 卫星窗(mini 悬浮卡 / detached)按 `?window=` 各自命名空间 —— 与 layoutPersist.computeLayoutKey
  *  同一套语义。不隔离的话:主窗切到 mobile UI 预览时和 mini 卡共用一份存档,两个 realm 各 200ms
  *  节流写同一个键,后写的整份盖掉前一个(Codex 评审抓的 Medium)。同 origin 开两个普通标签页仍共用
  *  —— 那和桌面 LAYOUT_KEY 的天花板一样(没有可区分的窗口 id),不另造。 */
-function scKey(base: string): string {
-  try {
-    const w = new URLSearchParams(location.search).get('window')
-    return w && w !== 'main' ? `${base}_${w}` : base
-  } catch { return base } // node 测试无 location
+const SC_LAYOUT_KEY = contentStorageKey(singleColumnKey('lcl_sc_layout_v1'))
+const SC_NAMED_KEY = contentStorageKey(singleColumnKey('lcl_sc_named_layouts_v1'))
+
+/** Seed a new document from the main window once, using its current layout only if it belongs
+ * to this Space. Subsequent launches restore the document’s own layout. */
+export function seedSingleColumnSpaceWindow(): void {
+  if (!WINDOW_SPACE_ID || readJSON(SC_LAYOUT_KEY)) return
+  const live = readJSON<unknown>(contentStorageKey('lcl_sc_layout_v1'))
+  const named = readJSON<Record<string, unknown>>(contentStorageKey('lcl_sc_named_layouts_v1'))
+  const source = isBlob(live) && live.space === WINDOW_SPACE_ID ? live : named?.[`space:${WINDOW_SPACE_ID}`]
+  if (isBlob(source)) writeJSON(SC_LAYOUT_KEY, { ...source, space: WINDOW_SPACE_ID })
 }
-const SC_LAYOUT_KEY = contentStorageKey(scKey('lcl_sc_layout_v1'))
-const SC_NAMED_KEY = contentStorageKey(scKey('lcl_sc_named_layouts_v1'))
 
 interface SCBlob {
   v: 1
@@ -93,9 +99,10 @@ export function clearSingleColumnLayouts(only?: { space: string; mainTypes: read
     const mine = !only || (stamp ? stamp === only.space
       : Array.isArray(main) && main.some((leaf) => only.mainTypes.includes((leaf as { type?: string } | null)?.type ?? '')))
     if (mine) localStorage.removeItem(SC_LAYOUT_KEY)
-    const all = readJSON<Record<string, unknown>>(SC_NAMED_KEY)
-    if (!all) return
-    for (const name of Object.keys(all)) if (only ? name === `space:${only.space}` : name.startsWith('space:')) delete all[name]
+    const all = namedTableForWrite(SC_NAMED_KEY)
+    const drop = Object.keys(all ?? {}).filter((name) => only ? name === `space:${only.space}` : name.startsWith('space:'))
+    if (!all || !drop.length) return
+    for (const name of drop) delete all[name]
     localStorage.setItem(SC_NAMED_KEY, JSON.stringify(all))
   } catch { /* 私密模式 */ }
 }
@@ -111,6 +118,11 @@ function writeJSON(key: string, value: unknown): void {
   // 出声再吞:配额满 / 私密模式 / 某个 leaf 的 params 塞了循环引用 —— 任一情形都是「布局从此不再持久化」,
   // 静默失败的话下次只会收到一句「进去又是新页」,查无对证。
   try { localStorage.setItem(key, JSON.stringify(value)) } catch (e) { console.warn('[lcl] 单列布局存盘失败', key, e) }
+}
+/** 往命名表里放一条,其余条目原样留着;表读不出来时不写(见 namedTableForWrite)。 */
+function putNamed(name: string, blob: SCBlob): void {
+  const all = namedTableForWrite(SC_NAMED_KEY)
+  if (all) writeJSON(SC_NAMED_KEY, { ...all, [name]: blob })
 }
 
 function isBlob(v: unknown): v is SCBlob {
@@ -167,6 +179,8 @@ export function restoreSingleColumnLayout(): boolean {
 let profileKey: string | null = null
 /** 右栏主视图规则最近一次对账到的组(同桌面 dockviewStore 的 rightKey):null = 换了整份布局、还没对过。 */
 let rightKey: string | null = null
+/** 同桌面版:rightKey 刚从存档还原、还没对过账。 */
+let rightRestored = false
 let rightQueued = false
 const usableRight = (type: string): boolean => { const def = getView(type); return !!def && def.kind !== 'entity' }
 function rightGroupNow(s: { mainLeaves: LeafRec[]; activeMainId: string | null; sidebarDefaults: Record<'left' | 'right', PersistedPanel[]> }): ReturnType<typeof rightGroupFor> {
@@ -202,7 +216,7 @@ export function adoptSingleColumnLayoutCold(fromId: string, toId: string, active
   const named = (): Record<string, unknown> => readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {}
   const mismatch = owner !== fromId
   const archive = !!cur && (!mismatch || !isBlob(named()[slot]))
-  if (archive) writeJSON(SC_NAMED_KEY, { ...named(), [slot]: cur })
+  if (archive) putNamed(slot, cur)
   if (owner === toId) return
   if (mismatch && owner === activeId) return
   if (archive && JSON.stringify(named()[slot]) !== JSON.stringify(cur)) return
@@ -240,6 +254,7 @@ function applySCBlobNow(stored: unknown): boolean {
   // 换布局:旧 leaf id 的历史全失效(还原出来的 id 与旧布局重合 = 安卓返回退进别的 Space 的内容)。
   // 须在下面 refreshTabs 之前,那一刷给前台文件视图记的栈底要留着。
   useNav.getState().reset()
+  rightRestored = true
   rightKey = typeof raw.rightRule === 'string' ? raw.rightRule : null // 同组就不再对账(见桌面 applyLayout)
   useWorkspace.setState({
     mainLeaves: main, leftLeaves: left, rightLeaves: right,
@@ -330,11 +345,18 @@ export function onLeafClose(_fn: (leaf: { id: string; type: string; params: Reco
 export function namedLayoutRestorable(name: string): boolean {
   const b = (readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {})[name]
   if (!isBlob(b)) return false
+  return allViewsRegistered(b)
+}
+function allViewsRegistered(b: SCBlob): boolean {
   const all = [...b.main, ...b.left, ...b.right]
   return knownLeaves(all).length === all.length
 }
-/** 桌面 Space 窗口挂 Dockview 前用;单列壳没有这种窗口。保留导出以满足 barrel。 */
-export function savedLayoutRestorable(): boolean { return true }
+/** Give plugins a chance to register saved tabs before the window restores its layout. */
+export function savedLayoutRestorable(): boolean {
+  const b = readJSON<unknown>(SC_LAYOUT_KEY)
+  return !isBlob(b) || [...b.main, ...b.left, ...b.right].every((leaf) =>
+    !leaf || typeof leaf.type !== 'string' || !!getView(aliasViewType(leaf.type) ?? leaf.type))
+}
 
 interface WS {
   api: null
@@ -370,7 +392,7 @@ interface WS {
   syncPanelState(): void
   refreshTabs(): void
   /** opts.split:单列壳没有分屏,不认(照旧就地打开);签名与 dockviewStore 对齐。 */
-  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean }): Leaf | null
+  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean; sourceId?: string }): Leaf | null
   navigateLeaf(leafId: string, type: string, params?: Record<string, unknown>): Leaf | null
   getActiveLeaf(): Leaf | null
   getActiveSideLeaf(side: 'left' | 'right'): Leaf | null
@@ -517,8 +539,12 @@ export const useWorkspace = create<WS>((set, get) => {
       if (IS_MINI_PANEL) return
       const s = get()
       const g = rightGroupNow(s)
-      if (!g || g.key === rightKey) return
-      const changed = rightKey !== null && baseKeyOf(rightKey) !== g.base // 同桌面版:只是补项变了不算换组
+      if (!g) return
+      const firstAfterRestore = rightRestored
+      rightRestored = false
+      if (g.key === rightKey) return
+      const head = firstAfterRestore ? upgradeHead(rightKey, g.base) : null // 同桌面版:还原后第一次对账的升级迁移只开新的那一项
+      const changed = !head && groupChanged(rightKey, g.base)
       rightKey = g.key
       const defaults = s.sidebarDefaults.right
       const extras = s.rightLeaves.filter((r) => r.type === '__extend') // 抽屉里的临时 View 跟它的主人走,不归规则
@@ -528,7 +554,8 @@ export const useWorkspace = create<WS>((set, get) => {
         : defaults.filter((v) => !!getView(v.type)).map((v, i) => ({ id: `\0default${i}`, type: v.type, loc: 'right', params: v.params ?? {}, title: '' }))
       const refs: RightRef[] = list.map((r) => ({ id: r.id, type: r.type, tagged: r.by === 'rule', active: r.id === s.rightActiveId }))
       const elsewhere = new Set([...s.mainLeaves, ...s.leftLeaves].map((r) => r.type).filter((t) => getView(t)?.singleton)) // 同桌面版:只认单例
-      const plan = planRight({ group: g.group, pinned: pins().right ?? [], spaceDefaults: defaults, current: refs, changed, elsewhere })
+      const plan0 = planRight({ group: g.group, pinned: pins().right ?? [], spaceDefaults: defaults, current: refs, changed, elsewhere })
+      const plan = head ? upgradePlan(plan0, head) : plan0
       if (!plan.open.length && !plan.close.length && !plan.activate) return
       const used = new Set(allRecs().map((r) => r.id))
       const realRec = (type: string, params: Record<string, unknown>, by?: 'rule'): LeafRec => {
@@ -609,8 +636,16 @@ export const useWorkspace = create<WS>((set, get) => {
       // 可能同步换了 Space(moved):下面一律现读 get()
       const moved = loc === 'main' && !IS_MINI_PANEL && beforeMainOpen?.(type) === true
       const def = getView(type)
+      // A link handoff may have awaited an editor save. Only a deliberate Space redirect
+      // may change its destination. Never replace a different tab that happened to get focus.
+      if (loc === 'main' && opts?.sourceId && !moved && !opts.newTab) {
+        const origin = find(opts.sourceId)
+        if (origin?.loc !== 'main') return null
+        setActive('main', origin.id)
+        return get().navigateLeaf(origin.id, type, params)
+      }
       // singleton 复用(跨桶;reuseKey 语义对齐桌面)
-      if (def?.singleton) {
+      if (def?.singleton && !(opts?.sourceId && opts.newTab)) {
         const reuseKey = params.reuseKey
         const existing = allRecs().find((r) => {
           if (r.type !== type) return false
@@ -641,7 +676,7 @@ export const useWorkspace = create<WS>((set, get) => {
       }
       // 新建 leaf
       const rec: LeafRec = {
-        id: def?.singleton ? type : makeId(type, allRecs().map((r) => r.id)),
+        id: def?.singleton && !find(type) ? type : makeId(type, allRecs().map((r) => r.id)),
         type, loc, params, title: def ? label(def.displayName) : type,
       }
       set((s) => ({ [bucketOf(loc)]: [...s[bucketOf(loc)], rec] } as Partial<WS>))
@@ -719,6 +754,7 @@ export const useWorkspace = create<WS>((set, get) => {
     closeLeaf(id, force) {
       const rec = find(id)
       if (!rec) return
+      if (!force && getView(rec.type)?.closeGuard?.() === false) return // 同桌面版:视图自己拦
       if (rec.type === '__extend') {
         const lease = drawerExtensions[rec.loc as 'left' | 'right']
         lease?.dismiss(); lease?.dispose(); return
@@ -804,6 +840,7 @@ export const useWorkspace = create<WS>((set, get) => {
     resetLayout() { rebuild(() => {
       restoredOwner = undefined // 默认布局按当前画像的 Space 建,不再是启动时还原出来的那份
       rightKey = null
+      rightRestored = false
       set({
         mainLeaves: [], leftLeaves: [], rightLeaves: [],
         activeMainId: null, leftActiveId: null, rightActiveId: null,
@@ -830,9 +867,7 @@ export const useWorkspace = create<WS>((set, get) => {
       // 存它原样,不存空快照(空快照会把冷启动刚归档的现场盖掉)。
       const blob = notLaidOut() ? readJSON<unknown>(SC_LAYOUT_KEY) : snapshot()
       if (!isBlob(blob)) return
-      const all = readJSON<Record<string, SCBlob>>(SC_NAMED_KEY) ?? {}
-      all[name] = blob
-      writeJSON(SC_NAMED_KEY, all)
+      putNamed(name, blob)
     },
     applyNamed(name) {
       return applySCBlob((readJSON<Record<string, unknown>>(SC_NAMED_KEY) ?? {})[name])

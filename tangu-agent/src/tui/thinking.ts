@@ -1,5 +1,5 @@
 /** TUI 的思考档小工具:Shift+Tab 循环、/think 参数解析。纯函数,单测见 tui.commands.test.ts。 */
-import { THINKING_LEVELS, normalizeThinkingLevel, type ThinkingLevel } from '../llm/modelCapabilities.js';
+import { THINKING_LEVELS, normalizeThinkingLevel, thinkingCommandAlias, type ThinkingLevel } from '../llm/modelCapabilities.js';
 
 /**
  * Shift+Tab 的下一档(PI 口径):只在当前模型支持的档里转,转到头回到第一档。
@@ -20,7 +20,7 @@ export function nextThinkingLevel(current: ThinkingLevel, supported: readonly Th
  * 两个不同兜底值归一出同一档 = 认得这个写法,否则 normalizeThinkingLevel 会静默落到兜底档。
  */
 export function parseThinkingArg(raw: string): ThinkingLevel | null {
-  const s = raw.trim();
+  const s = thinkingCommandAlias(raw);
   if (!s) return null;
   const a = normalizeThinkingLevel(s, 'off');
   return a === normalizeThinkingLevel(s, 'max') ? a : null;

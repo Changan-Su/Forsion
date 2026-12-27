@@ -11,6 +11,7 @@
  */
 
 export interface DesktopRect { x: number; y: number; width: number; height: number }
+export interface DesktopPoint { x: number; y: number }
 export interface DesktopScreen { id: number; bounds: DesktopRect; workArea: DesktopRect; scaleFactor: number }
 
 export const DESKTOP_WINDOW_LIMIT = 3
@@ -25,6 +26,7 @@ export const DESKTOP_WINDOW_CHANNELS = {
   prepare: 'desktopWindow:prepare',
   setBounds: 'desktopWindow:setBounds',
   passThrough: 'desktopWindow:passThrough',
+  captureCursor: 'desktopWindow:captureCursor',
   released: 'desktopWindow:released',
   close: 'desktopWindow:close',
   closePlugin: 'desktopWindow:closePlugin',
@@ -35,6 +37,7 @@ export const DESKTOP_WINDOW_CHANNELS = {
   closed: 'desktopWindow:closed',
   /** 主进程 → 主窗:屏幕变了(插拔显示器、改缩放),附新的屏幕表。 */
   screensChanged: 'desktopWindow:screensChanged',
+  cursor: 'desktopWindow:cursor',
 } as const
 
 export interface DesktopWindowPrepareRequest {

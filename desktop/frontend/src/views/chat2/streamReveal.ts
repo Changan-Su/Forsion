@@ -22,7 +22,8 @@ const MAX_CHARS = 220
 const NAME = 't2-reveal-'
 
 interface Run { start: number; end: number; at: number }
-interface Root { el: HTMLElement; seen: number; runs: Run[]; live: boolean; nodes: Text[]; dirty: boolean; observer: MutationObserver }
+interface TextIndex { nodes: Text[]; ends: number[]; length: number }
+interface Root { el: HTMLElement; seen: number; runs: Run[]; live: boolean; text: TextIndex; dirty: boolean; observer: MutationObserver }
 
 const roots = new Set<Root>()
 let highlights: Highlight[] | null = null
@@ -31,23 +32,44 @@ let raf = 0
 const supported = (): boolean => typeof Highlight === 'function' && typeof CSS !== 'undefined' && 'highlights' in CSS
 
 /** 回答里属于正文的文本节点(工具行、过程行、卡片不算:它们的字变了不该淡入)。 */
-function textNodes(el: HTMLElement): Text[] {
-  const out: Text[] = []
+function indexText(el: HTMLElement): TextIndex {
+  const nodes: Text[] = []
+  const ends: number[] = []
+  let length = 0
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
     acceptNode: (n) => (n.parentElement?.closest('.t2-content') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
   })
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) out.push(n as Text)
-  return out
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const text = n as Text
+    const size = text.length
+    if (!size) continue
+    nodes.push(text)
+    length += size
+    ends.push(length)
+  }
+  return { nodes, ends, length }
+}
+
+/** Find the first node whose end is past the offset. */
+function nodeAt(ends: number[], offset: number): number {
+  let left = 0
+  let right = ends.length
+  while (left < right) {
+    const mid = (left + right) >>> 1
+    if (ends[mid] <= offset) left = mid + 1
+    else right = mid
+  }
+  return left
 }
 // The tail fades over many frames, but the Markdown DOM changes only on commits.
 // Avoid walking every formula/code node on every frame. Child-only commits (lazy
 // highlighting/embeds) invalidate too, so ranges never point at replaced text nodes.
-function nodesOf(root: Root): Text[] {
+function textOf(root: Root): TextIndex {
   if (root.observer.takeRecords().length) root.dirty = true
   // The observer is disconnected at completion/unmount. A final fade can still run
   // for 240ms while lazy child components commit, so re-scan those few closing frames.
-  if (root.dirty || !root.live) { root.nodes = textNodes(root.el); root.dirty = false }
-  return root.nodes
+  if (root.dirty || !root.live) { root.text = indexText(root.el); root.dirty = false }
+  return root.text
 }
 
 function ensureHighlights(): Highlight[] {
@@ -77,7 +99,7 @@ function paint(now: number): void {
     root.runs = reducedMotion() ? [] : root.runs.filter((r) => now < r.at + MAX_STAGGER + DURATION)
     if (!root.runs.length) { if (!root.live) roots.delete(root); continue }
     pending = true
-    const nodes = nodesOf(root)
+    const { nodes, ends } = textOf(root)
     // 新字一律在尾巴上:从后往前数够 220 个就停,更早的那些直接算落定
     let budget = MAX_CHARS
     const marks: Array<{ i: number; level: number }> = []
@@ -91,12 +113,13 @@ function paint(now: number): void {
       }
     }
     marks.reverse()
-    // 字的偏移 → (文本节点, 节点内偏移);marks 升序,节点指针只往前走
-    let ni = 0
-    let base = 0
+    if (!marks.length) continue
+    // Seek to the first fading character without walking the already visible prefix.
+    // Remaining offsets are in order, so advances only traverse the active tail.
+    let ni = nodeAt(ends, marks[0].i)
     const locate = (i: number): [Text, number] | null => {
-      while (ni < nodes.length && base + nodes[ni].length <= i) { base += nodes[ni].length; ni++ }
-      return ni < nodes.length ? [nodes[ni], i - base] : null
+      while (ni < ends.length && ends[ni] <= i) ni++
+      return ni < ends.length ? [nodes[ni], i - (ends[ni - 1] ?? 0)] : null
     }
     for (let k = 0; k < marks.length;) {
       let j = k
@@ -124,9 +147,9 @@ export function useStreamReveal(ref: RefObject<HTMLElement | null>, streaming: b
   useLayoutEffect(() => {
     const el = ref.current
     if (!streaming || !el || !supported() || reducedMotion()) return
-    const nodes = textNodes(el)
+    const text = indexText(el)
     const observer = new MutationObserver(() => { r.dirty = true })
-    const r: Root = { el, nodes, seen: nodes.reduce((s, n) => s + n.length, 0), runs: [], live: true, dirty: false, observer }
+    const r: Root = { el, text, seen: text.length, runs: [], live: true, dirty: false, observer }
     observer.observe(el, { childList: true, characterData: true, subtree: true })
     root.current = r
     roots.add(r)
@@ -135,7 +158,7 @@ export function useStreamReveal(ref: RefObject<HTMLElement | null>, streaming: b
   useLayoutEffect(() => {
     const r = root.current
     if (!r) return
-    const len = nodesOf(r).reduce((s, n) => s + n.length, 0)
+    const len = textOf(r).length
     if (len > r.seen && !reducedMotion()) { r.runs.push({ start: r.seen, end: len, at: performance.now() }); kick() }
     else if (len < r.seen) r.runs = r.runs.filter((run) => run.start < len).map((run) => ({ ...run, end: Math.min(run.end, len) }))
     r.seen = len

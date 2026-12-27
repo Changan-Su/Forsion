@@ -14,8 +14,7 @@ import { query } from '../core/db.js';
 import { forwardInboxToChannels } from '../channels/forward.js';
 import { broadcastKind } from './inboxCategory.js';
 
-let timer: ReturnType<typeof setInterval> | null = null;
-let kickTimer: ReturnType<typeof setTimeout> | null = null;
+let timer: ReturnType<typeof setTimeout> | null = null;
 let running = false;
 
 const POLL_MS = 5 * 60_000;
@@ -108,31 +107,44 @@ export async function pullBroadcastsOnce(userId: string): Promise<{ added: numbe
   return { added };
 }
 
+/** 当前的轮询间隔:平时 POLL_MS;这份凭据被拒(401)时每轮翻倍,最长 MAX_BACKOFF_MS,拉成功一次就回到 POLL_MS。 */
+let delay = POLL_MS;
+const MAX_BACKOFF_MS = 6 * 60 * 60_000;
+/** 拒绝的是凭据本身(没有登录、或凭据的使用范围不含这条接口):下一轮照样会拒 */
+const refused = (e: any): boolean => /\s401$/.test(String(e?.message ?? ''));
+
 async function tick(): Promise<void> {
   if (running) return;
   running = true;
   try {
     await pullBroadcastsOnce(pullUserId());
+    delay = POLL_MS;
   } catch (e: any) {
-    // 静默策略:单行日志,不抛、不额外重试(5min 间隔本身即温和退避)、不打扰用户。
-    try { deps().host.log(`[inbox] pull failed: ${e?.message || e}`); } catch { /* 日志失败也不抛 */ }
+    // 静默策略:单行日志,不抛、不打扰用户。凭据被拒时拉长间隔,同一段连续被拒只记第一次 —— 不然每 5 分钟一行刷满日志
+    const first = !refused(e) || delay === POLL_MS;
+    if (refused(e)) delay = Math.min(delay * 2, MAX_BACKOFF_MS);
+    if (first) try { deps().host.log(`[inbox] pull failed: ${e?.message || e}${refused(e) ? ' (backing off)' : ''}`); } catch { /* 日志失败也不抛 */ }
   } finally {
     running = false;
   }
 }
 
-/** 启动广播拉取(幂等)。每 5 分钟一轮;开机 15s 后首拉。 */
+function schedule(ms: number): void {
+  timer = setTimeout(() => {
+    void tick().finally(() => { if (timer) schedule(delay); });
+  }, ms);
+  (timer as any).unref?.();
+}
+
+/** 启动广播拉取(幂等)。开机 15s 后首拉,之后每轮按 delay(平时 5 分钟)。 */
 export function startInboxPull(): void {
   if (timer) return;
   if (!isLocal()) return;
   if (!seam()) return;
-  timer = setInterval(() => { void tick(); }, POLL_MS);
-  (timer as any).unref?.();
-  kickTimer = setTimeout(() => { void tick(); }, 15_000);
-  (kickTimer as any).unref?.();
+  delay = POLL_MS;
+  schedule(15_000);
 }
 
 export function stopInboxPull(): void {
-  if (timer) { clearInterval(timer); timer = null; }
-  if (kickTimer) { clearTimeout(kickTimer); kickTimer = null; }
+  if (timer) { clearTimeout(timer); timer = null; }
 }

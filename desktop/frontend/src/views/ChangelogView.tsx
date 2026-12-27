@@ -3,10 +3,12 @@
  * 检测到新版时由 bootstrap 自动弹出(每版本一次);开发者模式按钮可强制弹出测试。
  */
 import { useEffect, useState } from 'react'
+import { useApp } from '../stores/appStore'
 import { CHANGELOG, changelogFor, changelogMarkdown } from '../changelog'
 import { Markdown } from '../components/Markdown'
 import { CorePluginUpdates } from '../components/CorePluginUpdates'
 import { UpdateActions } from '../components/UpdateActions'
+import { subscribeUpdaterStatus } from '../components/updaterStatus'
 import { useI18n } from '../i18n'
 import { useWorkspace } from '@lcl/engine'
 import type { UpdaterStatusInfo } from '../types'
@@ -39,8 +41,9 @@ export function ChangelogView() {
   const { t, locale } = useI18n()
   const [upd, setUpd] = useState<UpdaterStatusInfo>({ phase: 'idle' })
   useEffect(() => {
-    const off = window.tangu?.onUpdaterStatus?.((st) => setUpd(st))
-    void window.tangu?.checkForUpdates?.() // 打开即刷新:状态是一次性广播,重查以填充顶部「新版本」区
+    // 先订阅、再补读一次快照(打开前就广播过的状态);再重查一次刷新顶部「新版本」区
+    const off = subscribeUpdaterStatus(setUpd)
+    void window.tangu?.checkForUpdates?.()
     return () => off?.()
   }, [])
   const hasUpdate = upd.phase === 'available' || upd.phase === 'downloaded'
@@ -64,7 +67,8 @@ export function ChangelogView() {
             <Markdown content={releaseNotesFor(upd, locale)!} />
           </div>
         )}
-        <ChangelogEntries />
+        {!!window.tangu?.envCheck && !!window.tangu.appVersion && <button type="button" className="btn ghost" onClick={() => useApp.setState({ onboarding: true, onboardingUpdate: 'replay' })}>{t('guide.replay')}</button>}
+      <ChangelogEntries />
       </div>
     </div>
   )

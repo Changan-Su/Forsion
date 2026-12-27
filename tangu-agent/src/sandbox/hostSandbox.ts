@@ -89,7 +89,10 @@ export function seatbeltPolicy(roots: string[], scratch: string, network: HostSa
   return [
     '(version 1)', '(deny default)',
     '(allow process-exec process-fork)', '(allow signal (target same-sandbox))',
-    '(allow process-info* (target same-sandbox))', '(allow sysctl-read)',
+    // A command may look at itself and its own children, not at other processes of the user. The two denies only work
+    // together: with either one missing, macOS still answers through the other.
+    '(deny process-info*)', '(allow process-info* (target same-sandbox))',
+    '(allow sysctl-read)', '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     '(allow file-read*)', '(allow file-write* (literal "/dev/null"))',
     '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
     '(allow ipc-posix-sem)',

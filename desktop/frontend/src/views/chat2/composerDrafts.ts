@@ -2,12 +2,17 @@ import { useRef, type Dispatch, type SetStateAction } from 'react'
 import { create } from 'zustand'
 import type { Attachment, SkillInfo } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { RefChip } from './Composer2'
+import { NO_QUOTE_DRAFT, type QuoteDraft } from './quotes'
 import type { ElementPick } from './elementPick'
+import type { useApp } from '../../stores/appStore'
 
 /** 一个会话里写了还没发出去的那份输入:输入框里的字,连同挂在它上面的附件 / 引用 / 技能和 @ 选出来的绑定。
  *  它们是一份东西 —— 只按会话存文字的话,切走再回来 `@某人` 三个字还在,绑定却已经被别的会话里的打字清掉了。 */
 export interface ComposerDraft {
+  /** Only drafts originating from an account's inbox are scoped by default. */
+  inboxAccount?: string
   text: string
+  quoteDraft: QuoteDraft
   attachments: Attachment[]
   wsFiles: Attachment[]
   /** 显式加的引用芯片(自动那条是主区当前文件的派生量,不存)。 */
@@ -22,7 +27,7 @@ export interface ComposerDraft {
   elements: ElementPick[]
 }
 
-const EMPTY: ComposerDraft = { text: '', attachments: [], wsFiles: [], refChips: [], pinnedSkills: [], mentionedSlug: '', mentionAgents: [], mentionedProjects: [], pastes: [], elements: [] }
+const EMPTY: ComposerDraft = { quoteDraft: NO_QUOTE_DRAFT, text: '', attachments: [], wsFiles: [], refChips: [], pinnedSkills: [], mentionedSlug: '', mentionAgents: [], mentionedProjects: [], pastes: [], elements: [] }
 
 /** 还没有会话的「新对话」那一份:主页、主区的空白对话、侧栏聊天共用。会话 id 是 UUID,撞不上。 */
 export const NEW_CHAT_DRAFT = 'new'
@@ -40,17 +45,64 @@ export function setDraftField<K extends keyof ComposerDraft>(key: string, field:
 }
 
 /** 发出去了 → 清掉那一份。keepText:这次发的不是输入框里的字(实时转写),字留着。 */
-export function clearDraft(key: string, keepText = false): void {
+export function clearDraft(key: string, keepText = false, sentText?: string, sentElements?: readonly ElementPick[]): void {
   useComposerDrafts.setState((all) => {
     const cur = all[key]
     if (!cur) return all
     const { [key]: _sent, ...rest } = all
-    return keepText && cur.text ? { ...rest, [key]: { ...EMPTY, text: cur.text } } : rest
+    // A review or another view may append text while the send is pending.
+    const text = keepText ? cur.text : sentText !== undefined && cur.text !== sentText
+      ? (cur.text.startsWith(sentText) ? cur.text.slice(sentText.length).replace(/^\n\n/, '') : cur.text)
+      : ''
+    const elements = sentElements ? cur.elements.filter(el => !sentElements.includes(el)) : []
+    return text || elements.length ? { ...rest, [key]: { ...EMPTY, text, elements, ...(cur.inboxAccount && { inboxAccount: cur.inboxAccount }) } } : rest
   }, true)
 }
 
 const isBlank = (d: ComposerDraft | undefined): boolean =>
-  !d || (!d.text && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
+  !d || (!d.text && !d.quoteDraft.list.length && !d.attachments.length && !d.wsFiles.length && !d.refChips.length && !d.pinnedSkills.length && !d.pastes.length && !d.elements.length)
+
+export function fillBlankDraft(key: string, text: string, account: string): boolean {
+  const draft = useComposerDrafts.getState()[key]
+  if (!account || !isBlank(draft) || draft?.mentionedSlug || draft?.mentionAgents.length || draft?.mentionedProjects.length) return false
+  const inserted = { ...(draft ?? EMPTY), text, inboxAccount: account }
+  useComposerDrafts.setState({ [key]: inserted })
+  return useComposerDrafts.getState()[key] === inserted
+}
+
+/** Keep parked drafts out of the active store and its snapshot readers, even after edits or a chat move. */
+export function watchInboxDraftAccounts(app: typeof useApp): () => void {
+  const parked = new Map<string, Map<string, ComposerDraft>>()
+  return app.subscribe((current, previous) => {
+    if (current.authInfo === previous.authInfo) return
+    const account = current.authInfo?.loggedIn ? current.authInfo.accountId : null
+    const prior = previous.authInfo?.loggedIn ? previous.authInfo.accountId : null
+    if (account === prior) return
+    useComposerDrafts.setState(all => {
+      const next = { ...all }
+      let changed = false
+      for (const [key, draft] of Object.entries(all)) {
+        // When another account used this slot while the handoff was away, keep its work too.
+        const owner = draft.inboxAccount || (parked.has(key) && prior)
+        if (!owner || owner === account) continue
+        const byAccount = parked.get(key) ?? new Map<string, ComposerDraft>()
+        byAccount.set(owner, draft)
+        parked.set(key, byAccount)
+        delete next[key]
+        changed = true
+      }
+      if (account) for (const [key, byAccount] of parked) {
+        const draft = byAccount.get(account)
+        if (!draft || next[key]) continue
+        next[key] = draft
+        byAccount.delete(account)
+        if (!byAccount.size) parked.delete(key)
+        changed = true
+      }
+      return changed ? next : all
+    }, true)
+  })
+}
 
 /** 把一份草稿挪到另一个会话名下;那边已经有东西就不动(谁的草稿都不许被顶掉)。 */
 export function moveDraft(from: string, to: string): void {
@@ -70,4 +122,69 @@ export function useDraftField<K extends keyof ComposerDraft>(key: string, field:
   keyRef.current = key
   const set = useRef<Dispatch<SetStateAction<ComposerDraft[K]>>>((v) => setDraftField(keyRef.current, field, v)).current
   return [value, set]
+}
+
+// A recalled message is a temporary preview, not the user's draft. Restore the stash
+// before an external review action edits the session, even with two views open.
+const recalls = new Map<string, Set<() => void>>()
+export function bindDraftRecall(key: string, restore: () => void) {
+  const set = recalls.get(key) ?? new Set()
+  set.add(restore)
+  recalls.set(key, set)
+  return () => { set.delete(restore); if (!set.size) recalls.delete(key) }
+}
+export function appendCanvasReferences(key: string, files: Attachment[]) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  setDraftField(key, 'attachments', prev => [...prev, ...files])
+}
+
+export function appendCreationPick(key: string, pick: ElementPick) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  setDraftField(key, 'elements', prev => [...prev, pick])
+}
+
+/** 接到指定会话的草稿末尾,已有的字原样保留(不一定是眼前这个会话)。 */
+export function appendToDraft(key: string, text: string) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  setDraftField(key, 'text', prev => prev ? `${prev}\n\n${text}` : text)
+}
+
+export function appendReviewDraft(key: string, text: string) {
+  for (const restore of recalls.get(key) ?? []) restore()
+  setDraftField(key, 'text', prev => prev.includes(text) ? prev : [prev, text].filter(Boolean).join('\n\n'))
+}
+
+// A pending send can outlive its composer or overlap another view of the same draft.
+// Each key maps to the send that holds it, so a send still releases its own lock after the lock has moved.
+const pendingReplies = create<ReadonlyMap<string, symbol>>(() => new Map<string, symbol>())
+export const useDraftSending = (key: string) => pendingReplies(keys => keys.has(key))
+export async function sendReplyOnce(key: string, send: () => Promise<boolean> | undefined): Promise<boolean> {
+  if (pendingReplies.getState().has(key)) return false
+  const mine = Symbol(key)
+  pendingReplies.setState(keys => new Map(keys).set(key, mine), true)
+  try { return (await send()) ?? false }
+  finally { pendingReplies.setState(keys => new Map([...keys].filter(([, holder]) => holder !== mine)), true) }
+}
+
+// First messages whose session does not exist yet, by the exact text handed to the store. The session is matched to its
+// send by that text: other sessions can be created or opened while the request is out.
+const firstSends = new Map<string, (sessionId: string) => void>()
+export function awaitSession(outgoing: string, onCreated: (sessionId: string) => void): () => void {
+  firstSends.set(outgoing, onCreated)
+  return () => { if (firstSends.get(outgoing) === onCreated) firstSends.delete(outgoing) }
+}
+/** Called by the store when a send has created its session, before that session is shown. */
+export function sessionCreatedFor(outgoing: string, sessionId: string): void { firstSends.get(outgoing)?.(sessionId) }
+
+/** The first message of a new chat creates its session partway through the send, and the composer on screen switches to
+ *  that session. What is being sent and its lock go along, so the message stays in view until the engine has it. */
+export function moveDraftSend(from: string, to: string): void {
+  moveDraft(from, to)
+  pendingReplies.setState(keys => {
+    const mine = keys.get(from)
+    if (!mine || keys.has(to)) return keys
+    const next = new Map(keys).set(to, mine)
+    next.delete(from)
+    return next
+  }, true)
 }

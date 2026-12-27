@@ -191,13 +191,11 @@ async function main() {
     await win.waitForTimeout(1200)
     // ⚠️ e2e 与用户 dev 实例共用 renderer 存储(dev userData 恒为 forsion-desktop-dev),
     // 「上次 Space」谁最后用谁说了算 —— 不显式切,断言会跑在根本没有聊天侧栏的界面上。
-    const spaceBtn = win.locator('.rb-space[aria-label="Agent"]').first()
-    if (await spaceBtn.count().catch(() => 0)) { await spaceBtn.click().catch(() => {}); await win.waitForTimeout(1000) }
-    if (!(await win.locator('.t2s-mode').first().count().catch(() => 0))) {
-      await win.click('.dv-edge-left').catch(() => {})
-      await win.waitForTimeout(700)
-    }
-    await win.locator('.t2s-srow', { hasText: '媒体引用会话' }).first().click().catch(() => {})
+    await win.locator('.rb-space[aria-label="Tangu"]').first().click({ timeout: 10_000 })
+    await win.waitForTimeout(1500)
+    const row = win.getByText('媒体引用会话', { exact: true }).filter({ visible: true }).first()
+    if (!await row.isVisible()) await win.locator('.dv-edge-left').first().click({ timeout: 3000 })
+    await row.click({ timeout: 8000 })
     await win.waitForTimeout(1200)
     try {
       await win.waitForSelector('.t2-content a.wikilink', { timeout: 30_000 })
@@ -230,19 +228,19 @@ async function main() {
 
     // ── M2 库内媒体 → amadeus-media 视图,真的停在 95 秒 ───────────────────────────
     await clickChip(win, chips, 0)
-    await win.waitForSelector('.agent-desk .amx-mediaview', { timeout: 20_000 }).catch(() => {})
-    const s1 = await waitSeek(win, '.agent-desk .amx-mediaview audio', 95)
+    await win.waitForSelector(':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .amx-mediaview', { timeout: 20_000 }).catch(() => {})
+    const s1 = await waitSeek(win, ':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .amx-mediaview audio', 95)
     check('M2 点库内时刻引用条 → Desk 开 amadeus-media 播放器并 seek 到 95 秒',
       s1.found && Math.abs((s1.at ?? -1) - 95) < 1.5, `found=${s1.found} at=${s1.at} ready=${s1.ready}`)
     // 载体校验:必须走 amadeus-asset:// 流式,而不是 WsFileView 的 blob:(GB 级视频的分水岭)
-    const src1 = await win.evaluate(() => document.querySelector('.agent-desk .amx-mediaview audio')?.getAttribute('src') || '')
+    const src1 = await win.evaluate(() => document.querySelector(':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .amx-mediaview audio')?.getAttribute('src') || '')
     check('M2b 载体是 amadeus-asset:// 流式协议(不是把整份文件读成 blob:)',
       src1.startsWith('amadeus-asset://'), `src=${src1.slice(0, 40)}`)
 
     // ── M3 同一份媒体的第二个时刻 → 就地 seek,播放器不重挂 ─────────────────────────
-    await win.evaluate(() => { const el = document.querySelector('.agent-desk .amx-mediaview audio'); if (el) el.dataset.e2emark = 'keep' })
+    await win.evaluate(() => { const el = document.querySelector(':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .amx-mediaview audio'); if (el) el.dataset.e2emark = 'keep' })
     await clickChip(win, chips, 1)
-    const s2 = await waitSeek(win, '.agent-desk .amx-mediaview audio', 140)
+    const s2 = await waitSeek(win, ':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .amx-mediaview audio', 140)
     check('M3 同一份媒体的第二个时刻就地跳到 140 秒(播放器不重挂:身份戳还在、只有一个元素)',
       Math.abs((s2.at ?? -1) - 140) < 1.5 && s2.mark === 'keep' && s2.count === 1,
       `at=${s2.at} mark=${s2.mark} count=${s2.count}`)
@@ -251,9 +249,9 @@ async function main() {
     // ⚠️ props 的 loc 是冷挂载那一次的锚,已挂载后 params 到不了视图 —— 只 seek 不更新 to
     //    = 到点不暂停,而且是静默的(Codex 二审)。所以必须在**同一个播放器**上点第二条区间引用。
     await clickChip(win, chips, base + 3)
-    const s3b = await waitSeek(win, '.agent-desk .amx-mediaview audio', 95)
+    const s3b = await waitSeek(win, ':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .amx-mediaview audio', 95)
     const p3b = await win.evaluate(async () => {
-      const el = document.querySelector('.agent-desk .amx-mediaview audio')
+      const el = document.querySelector(':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .amx-mediaview audio')
       if (!el) return null
       el.muted = true
       el.currentTime = 119.4
@@ -276,7 +274,7 @@ async function main() {
     // ── M2v 视频档:同一条码路,验 <video> 也认(ffmpeg 缺席则 SKIP)────────────────
     if (mp4) {
       await clickChip(win, chips, 7)
-      const sv = await waitSeek(win, '.agent-desk .amx-mediaview video', 95)
+      const sv = await waitSeek(win, ':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .amx-mediaview video', 95)
       check('M2v 视频时刻引用条 → amadeus-media 里 <video> seek 到 95 秒',
         sv.found && Math.abs((sv.at ?? -1) - 95) < 1.5, `found=${sv.found} at=${sv.at} ready=${sv.ready}`)
     }
@@ -290,7 +288,7 @@ async function main() {
 
     // ── M4 库外媒体 → WsFileView 也要 seek(本轮之前这里静默从 0 秒起播)────────────
     await clickChip(win, chips, 2)
-    const s3 = await waitSeek(win, '.agent-desk .wsfile-media audio', 20)
+    const s3 = await waitSeek(win, ':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .wsfile-media audio', 20)
     check('M4 库外绝对路径的时刻引用条 → WsFileView 里 seek 到 20 秒(不再静默吃掉时间戳)',
       s3.found && Math.abs((s3.at ?? -1) - 20) < 1.5, `found=${s3.found} at=${s3.at} ready=${s3.ready}`)
 
@@ -299,7 +297,7 @@ async function main() {
     let s9 = { found: false }
     for (let i = 0; i < 30; i++) {
       s9 = await win.evaluate(() => {
-        const el = document.querySelector('.agent-desk .wsfile-media audio')
+        const el = document.querySelector(':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .wsfile-media audio')
         return { found: !!el, dur: el ? el.duration : null, at: el ? el.currentTime : null }
       }).catch(() => s9)
       if (s9.found && s9.dur > 100 && s9.dur < 140) break // 120 秒那份 = bad.wav 换进来了
@@ -312,10 +310,10 @@ async function main() {
 
     // ── M10 区间锚 `#t=95,120`:库外那条也要「到点暂停」(库内走 MediaPlayer 本来就有)──────
     await clickChip(win, chips, base + 1)
-    const s10 = await waitSeek(win, '.agent-desk .wsfile-media audio', 95)
+    const s10 = await waitSeek(win, ':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .wsfile-media audio', 95)
     // 直接播到终点太慢:推到 119.4 秒再放,timeupdate 一到 120 就该 pause。muted 免得撞自动播放策略。
     const paused = await win.evaluate(async () => {
-      const el = document.querySelector('.agent-desk .wsfile-media audio')
+      const el = document.querySelector(':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .wsfile-media audio')
       if (!el) return null
       el.muted = true
       el.currentTime = 119.4
@@ -333,7 +331,7 @@ async function main() {
     await clickChip(win, chips, base + 4)
     await win.waitForTimeout(1500)
     const p12 = await win.evaluate(async () => {
-      const el = document.querySelector('.agent-desk .wsfile-media audio')
+      const el = document.querySelector(':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .wsfile-media audio')
       if (!el) return null
       el.muted = true
       el.currentTime = 119.4
@@ -379,7 +377,7 @@ async function main() {
     // (M1 已逐字比对过 `长文 › t=90` 这条文案 —— 一旦被抢走会变成 `长文.md @01:30`。)
     await clickChip(win, chips, 6)
     await win.waitForTimeout(1500)
-    const stolen = await win.evaluate(() => document.querySelectorAll('.agent-desk .amx-mediaview').length)
+    const stolen = await win.evaluate(() => document.querySelectorAll(':is(.agent-desk,.agent-desk-card,.agent-desk-livepane) .amx-mediaview').length)
     check('M8 负对照:`[[笔记.md#t=90]]` 走笔记标题锚,没被媒体分支抢走(没开出播放器)',
       stolen === 0, `mediaViews=${stolen}`)
 

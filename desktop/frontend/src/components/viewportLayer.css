@@ -1,0 +1,35 @@
+/* The fixed layer owns system insets. Embedded panels never use this class. */
+[data-viewport-layer]:is(.u-backdrop, .memv-modal, .modal-overlay, .voice-create-overlay, .csx-pub-overlay) {
+  --layer-gap: clamp(8px, 2vmin, 24px);
+  container: viewport-layer / size;
+}
+[data-viewport-layer].csx-pub-overlay { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+[data-viewport-layer] > :is(.modal, .voice-create, .csx-pub-card) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+[data-viewport-layer] > :is(.modal, .voice-create, .csx-pub-card) > * { min-width: 0; }
+[data-viewport-layer] :is(.imp-foot, .msvc-dialog-foot, .terms-foot, .relink-foot, .provider-import-foot,
+  .voice-create-foot, .csx-pub-actions, .feedback-footer, .terms-links, .modal-head) { flex-wrap: wrap; flex-shrink: 0; }
+[data-viewport-layer] > :is(.modal, .voice-create, .csx-pub-card) :is(.btn, input, select, textarea) { min-width: 0; max-width: 100%; }
+[data-viewport-layer] > :is(.voice-create, .mcp-import-dialog) > * { flex-shrink: 0; }
+[data-viewport-layer].pc-sheet-scrim > .pc-card--sheet { padding-bottom: 14px; overflow-wrap: anywhere; }
+@container viewport-layer (max-width: 420px) {
+  [data-viewport-layer] > :is(.modal, .voice-create, .csx-pub-card) .btn { white-space: normal; overflow-wrap: anywhere; height: auto; }
+  [data-viewport-layer] .provider-import-row { flex-wrap: wrap; }
+}
+@container viewport-layer (max-height: 380px) {
+  [data-viewport-layer] > .modal:not(.wn-modal) > * { flex: none; }
+  [data-viewport-layer] > .modal > :is(.imp-body, .terms-body, .msvc-dialog-body, .provider-import-list, .feedback-body, .relink-body) { overflow: visible; }
+}
+[data-viewport-layer].ct-sheet-scrim > .ct-sheet { padding-bottom: 14px; overflow: auto; overflow-wrap: anywhere; }
+[data-viewport-layer] .ct-sheet-list { flex: 1 0 auto; overflow: visible; }
+[data-viewport-layer].reset-ceremony-backdrop { --layer-gap: 12px; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+[data-viewport-layer] > .reset-ceremony { box-sizing: border-box; max-height: 100%; overflow-wrap: anywhere; }
+[data-viewport-layer] .reset-ceremony-footer { flex-wrap: wrap; }
+[data-viewport-layer].apvr-modal { --layer-gap: 10px; }

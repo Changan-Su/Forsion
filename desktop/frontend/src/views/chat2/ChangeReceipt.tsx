@@ -4,6 +4,7 @@
  * 停在一行上露「撤销」,最下面「撤销这一轮的改动」。手机上点开是贴底抽屉。
  * 数据见 changeTrail.ts;只在这一轮最后一条助手消息上画,运行中不画(最新一轮还在变)。
  */
+import { ModalLayer } from '../../amadeus/components/Dialogs'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronRight, ExternalLink, FileCode, FileDiff as FileDiffIcon, FileMinus2, FilePlus2, FileText, Undo2 } from 'lucide-react'
@@ -191,13 +192,13 @@ export function ChangeReceipt({ sessionId, msgId }: { sessionId: string; msgId: 
       </button>
       {open && <ChangeList sid={sessionId} win={win} files={files} latest={latest} cwd={cwd} />}
       {sheet && createPortal(
-        <div className="ct-sheet-scrim" onClick={() => setSheet(false)} data-change-sheet>
+        <ModalLayer onEscape={() => setSheet(false)} className="ct-sheet-scrim" onClick={() => setSheet(false)} data-change-sheet>
           <div className="ct-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={t('changes.rcpt.title', { n: files.length })}>
             <div className="ct-sheet-grip" />
             <div className="ct-sheet-head">{head}<span className="sp" /></div>
             <div className="ct-sheet-list ct-rcpt"><ChangeList sid={sessionId} win={win} files={files} latest={latest} cwd={cwd} /></div>
           </div>
-        </div>,
+        </ModalLayer>,
         document.body,
       )}
     </div>

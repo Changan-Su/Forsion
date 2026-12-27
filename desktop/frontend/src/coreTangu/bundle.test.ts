@@ -2,10 +2,10 @@
  * 界面热更新 4a 的仪器:build-tangu-ui.mjs 的核对规则(负对照)+ 包的求值约定(小样真构建、真求值)。
  * 真仓那次构建由 `node scripts/build-tangu-ui.mjs` 跑(CI:.github/workflows/tangu-ui.yml)。
  */
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { build } from 'esbuild'
 // @ts-expect-error 构建脚本是 .mjs,没有类型声明
@@ -59,6 +59,9 @@ describe('analyzeBuild', () => {
   it('a default import of a host module from a .mjs/.mts file is red (esbuild hands it the whole namespace)', () => {
     expect(run({ code: 'var import_i18n=__toESM(__require("host:desktop/frontend/src/i18n.tsx"),1);' })).toMatch(/\.mjs\/\.mts file default-imports host:/)
     expect(run({ code: 'var import_i18n=__toESM(__require("host:desktop/frontend/src/i18n.tsx"));' })).toBe('')
+  })
+  it('the real table never carries the module that signs shoot permits (plugins can read the table)', () => {
+    expect(readFileSync(fileURLToPath(new URL('./sharedModules.generated.ts', import.meta.url)), 'utf8')).not.toContain('hostRuntime')
   })
   it('a dynamic import left for the host is red', () => {
     expect(run({ code: 'import("host:desktop/frontend/src/i18n.tsx")' })).toMatch(/survived the build/)

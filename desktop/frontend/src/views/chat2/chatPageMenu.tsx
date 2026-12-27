@@ -3,7 +3,7 @@
  *  只是把行交给外壳(useNativeChromeExtras 的 more):画不画「⋯」、怎么呈现由外壳定,别的形态(桌面、平板横屏)不认这些行。 */
 import { useEffect, useState } from 'react'
 import { Archive, ArchiveRestore, Pencil, Pin, PinOff, Search } from 'lucide-react'
-import { dispatchNativeChromeAction, listFirstNow, useCommandStore, useNativeChromeExtras, useWorkspace, type NativeChromePageAction } from '@lcl/engine'
+import { dispatchNativeChromeAction, listFirstNow, useCommandStore, useNativeChromeExtras, useWorkspace, type NativeChromeExtras, type NativeChromePageAction } from '@lcl/engine'
 import { useApp } from '../../stores/appStore'
 import { registerMessages, useI18n } from '../../i18n'
 import { displaySessionTitle } from '../../sessionTitle'
@@ -21,8 +21,9 @@ const FIND_COMMAND = 'find-in-page'
 /** 查找条靠 CSS 自定义高亮画命中;浏览器不支持时宿主不开条,这一行也就不列(同宿主那边的特性探测)。 */
 const canFind = typeof CSS !== 'undefined' && 'highlights' in CSS
 
-/** `sessionId` = 这一页的会话;null(新对话还没落库、右栏里的对话面板、子会话)= 这一页没有自己的菜单。 */
-export function useChatPageMenu(sessionId: string | null): void {
+/** `sessionId` = 这一页的会话;null(新对话还没落库、右栏里的对话面板、子会话)= 这一页没有自己的菜单。
+ *  `dm` = Agent 私聊交给顶栏的联系人(头像、状态小字、「话题 N」,DmParts.useDmNativeChrome):并进同一份 extras(一页只认最后一份)。 */
+export function useChatPageMenu(sessionId: string | null, dm?: Pick<NativeChromeExtras, 'title' | 'contact' | 'chip'> & { topicsRow?: NativeChromePageAction }): void {
   const { t } = useI18n()
   const title = useApp((s) => (sessionId ? (s.sessions.find((x) => x.id === sessionId) || s.archivedSessions.find((x) => x.id === sessionId))?.title : undefined))
   const known = useApp((s) => !!sessionId && (s.sessions.some((x) => x.id === sessionId) || s.archivedSessions.some((x) => x.id === sessionId)))
@@ -69,5 +70,7 @@ export function useChatPageMenu(sessionId: string | null): void {
     },
     ...(canFind ? [{ id: 'find', label: t('chat.pageMenu.find'), icon: Search, section: 1, run: () => useCommandStore.getState().run(FIND_COMMAND) }] : []),
   ]
-  useNativeChromeExtras(rows ? { where: 'main', more: rows } : null)
+  const { topicsRow, ...dmChrome } = dm ?? {}
+  const more = rows && topicsRow ? [topicsRow, ...rows] : rows
+  useNativeChromeExtras(more || dm ? { where: 'main', ...dmChrome, ...(more ? { more } : {}) } : null)
 }

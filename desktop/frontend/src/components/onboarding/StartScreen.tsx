@@ -1,6 +1,6 @@
 /**
  * ① 开始:Forsion 账号 + 其他模型渠道,两边可以同时接(11-05 用户定:不是二选一)。
- * - 账号卡只在装了 Forsion Extend(桥键 forsionLogin)时出现:权益六样、浏览器登录、登录后的同步勾(10-20:勾着的开、没勾的关、
+ * - 账号卡只在装了 Forsion Extend(桥键 forsionLogin)时出现:权益六样、登录按钮、登录后的同步勾(10-20:勾着的开、没勾的关、
  *   没看到不替你开;11-06 拿掉「Agents 与记忆」,新同步里它不起作用,换成一行指向 蓬洲云 › 同步 的说明;
  *   11-08 标 Beta、缺省关,勾的初值按现在开没开,读到之前不露),
  *   卡底「帮助改进 Forsion」开关 + ⓘ。没登录时开关灰着(只在登录后能开);登录那一刻详情自动弹一次 = 看过告知。
@@ -27,6 +27,7 @@ const SUB_HINTS: Record<string, string> = { codex: 'ob3.channels.sub.codex', xai
 const errText = (e: unknown): string => String((e as Error)?.message || e).replace(/^Error invoking remote method '[^']+': Error: /, '')
 
 export interface StartProps {
+  welcomed?: boolean
   /** 现读主机连接(外壳给;登录 / 加渠道后 token 可能刚换过)。 */
   resolveTarget: () => Promise<EngineTarget>
   returning: boolean
@@ -106,7 +107,7 @@ export function StartScreen(p: StartProps): React.ReactNode {
     try {
       const cloudUrl = auth?.cloudUrl || ''
       await window.tangu.setConfig({ mode: 'managed', cloudUrl })
-      await window.tangu.forsionLogin(cloudUrl)
+      if ((await window.tangu.forsionLogin(cloudUrl))?.ok === false) return // 用户自己关掉了登录框
       track('account.login')
       refresh()
       p.onReconnect()
@@ -152,7 +153,7 @@ export function StartScreen(p: StartProps): React.ReactNode {
       </ul>
       <div className="ob3-fill" />
       <div className="ob3-actions"><button type="button" className="btn primary" disabled={loggingIn} onClick={() => void login()}>
-        {loggingIn ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <LogIn size={14} aria-hidden="true" />}{t('onboarding.connect.loginViaBrowser')}</button></div>
+        {loggingIn ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <LogIn size={14} aria-hidden="true" />}{t('onboarding.connect.signIn')}</button></div>
       {device && <div className="ob3-feedback">{t('onboarding.connect.browserNotOpened')} <a href={device.url} target="_blank" rel="noreferrer">{device.url} <ExternalLink size={10} aria-hidden="true" /></a>
         {device.userCode ? <> · {t('onboarding.connect.verifyCode')} <b>{device.userCode}</b></> : null}</div>}
     </>}
@@ -180,8 +181,8 @@ export function StartScreen(p: StartProps): React.ReactNode {
   </section>
 
   return <div className={`ob3-col ${canForsion ? 'mid' : 'narrow'}`}>
-    <div className="ob3-head"><div className="ob3-brand" aria-hidden="true">Forsion is All You Need</div>
-      <h1 tabIndex={-1} data-ob-title="">{t(p.returning ? 'ob3.start.titleBack' : 'ob3.start.title')}</h1>
+    <div className="ob3-head">{!p.welcomed && <div className="ob3-brand" aria-hidden="true">Forsion is All You Need</div>}
+      <h1 tabIndex={-1} data-ob-title="">{t(p.welcomed ? 'guide.connect' : p.returning ? 'ob3.start.titleBack' : 'ob3.start.title')}</h1>
       <p>{t(p.returning ? 'ob3.start.descBack' : canForsion ? 'ob3.start.desc' : 'ob3.start.descNoExt')}</p></div>
     {canForsion ? <div className="ob3-two">{accountCard}{channelsCard}</div> : channelsCard}
     {msg && <div className="ob3-feedback" role="status">{msg}</div>}

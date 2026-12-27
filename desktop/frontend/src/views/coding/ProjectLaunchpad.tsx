@@ -1,3 +1,4 @@
+import { useApp } from '../../stores/appStore'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, Bot, Check, ChevronDown, Code2, Folder, FolderOpen, Image, LayoutDashboard, Lightbulb, Loader2, MessageSquare, Palette, Plus, Puzzle, Search, UserRound, WandSparkles, X, RotateCw } from 'lucide-react'
 import { useI18n } from '../../i18n'
@@ -31,7 +32,7 @@ function ProjectIcon({ project }: { project: Project }) {
 export function ProjectLaunchpad({ root, recentProjects, onOpen, onCreate }: ProjectLaunchpadProps) {
   const { t, locale } = useI18n()
   const id = useId()
-  const [selection, setSelection] = useChatBoxSelection('coding')
+  const [selection, setSelection] = useChatBoxSelection(useApp(s => s.newChatCfg?.agentSlug || s.defaultAgentSlug))
   const [idea, setIdea] = useState('')
   const [audience, setAudience] = useState('')
   const [constraints, setConstraints] = useState('')
@@ -107,6 +108,14 @@ export function ProjectLaunchpad({ root, recentProjects, onOpen, onCreate }: Pro
   const formatOpened = (timestamp?: number) => timestamp && Number.isFinite(timestamp)
     ? formatDate(timestamp, { locale, year: 'always' })
     : t('csl.notOpened')
+
+  const intent = useLaunchNavigation(s=>s.intent)
+  useEffect(()=>{
+    if (!intent) return
+    useLaunchNavigation.setState({intent:null})
+    if (intent.plugin) chooseTemplate(STUDIO_TEMPLATES.find(t=>t.kind==='plugin')!)
+    else { setTemplateId(undefined); setIdea(''); setName(''); setCapabilities([]) }
+  },[intent])
 
   function chooseTemplate(template: StudioTemplate) {
     const previous = STUDIO_TEMPLATES.find((v) => v.id === templateId)

@@ -114,3 +114,37 @@ describe('native parts', () => {
     expect(el.querySelectorAll('.fs-option').length).toBe(0)
   })
 })
+
+describe('sketch runtime wheel forwarding', () => {
+  // A wheel inside the frame never reaches the chat outside; the runtime forwards its direction so the chat can stop
+  // following the bottom when the reader scrolls up over a card (12-11).
+  it('forwards the wheel direction once a frame, and ignores pinch zoom', async () => {
+    const seen: any[] = []
+    const onMsg = (e: MessageEvent): void => { if (e.data?.type === 'sketch-wheel') seen.push(e.data) }
+    window.addEventListener('message', onMsg)
+    const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()))
+    const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
+    // A reader's wheel is trusted; one dispatched by card script is not and must not be forwarded.
+    const wheel = (deltaY: number, extra: Record<string, unknown> = { isTrusted: true }): void => {
+      const e = new WheelEvent('wheel', { deltaY, bubbles: true })
+      for (const [k, value] of Object.entries(extra)) Object.defineProperty(e, k, { value }) // happy-dom drops ctrlKey from WheelEventInit
+      document.body.dispatchEvent(e)
+    }
+    try {
+      await frame()
+      wheel(-40, {}) // forged by card script
+      await settle()
+      expect(seen).toEqual([])
+      wheel(-40); wheel(-40)
+      await settle()
+      expect(seen).toEqual([{ type: 'sketch-wheel', dir: -1, nonce: 'test-nonce' }])
+      wheel(40)
+      await settle()
+      expect(seen.at(-1)).toMatchObject({ dir: 1 })
+      await frame()
+      wheel(-40, { isTrusted: true, ctrlKey: true })
+      await settle()
+      expect(seen.length).toBe(2)
+    } finally { window.removeEventListener('message', onMsg) }
+  })
+})

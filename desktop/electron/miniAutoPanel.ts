@@ -6,6 +6,8 @@ interface AutoMiniDeps {
   hasForsionFocus(): boolean
   manualMiniVisible(): boolean
   session(): MiniSessionContext
+  /** 有没有对话在跑,包括没显示出来的。任何对话都算:事先不知道哪一轮会用到电脑操作。全部停下才不轮询。 */
+  active(): boolean
   open(sessionId: string): void
   close(): void
   restore(sessionId: string, targetPid: number): Promise<void>
@@ -18,6 +20,7 @@ export function startMiniAutoPanel(deps: AutoMiniDeps) {
   let owner: ForegroundLease | null = null, requested: string | null = null
   let dismissed = false, generation = 0
   let relinquished: string | undefined
+  let timer: ReturnType<typeof setInterval> | undefined
 
   function display(next: string | null): void {
     if (requested === next) return
@@ -32,8 +35,15 @@ export function startMiniAutoPanel(deps: AutoMiniDeps) {
     if ((!observed && last.runId !== previous.runId) || (last.id && last.id === relinquished)) return
     await deps.restore(previous.sessionId, last.targetPid)
   }
+  /** 收到对话开始 / 结束的上报时,refresh 按当时的状态起停;刚起时先查一次,不等第一拍。漏报了结束就会一直查。 */
+  function pace(): void {
+    const on = !stopped && deps.active()
+    if (on && timer === undefined) { timer = setInterval(() => void poll(), 60); void poll() }
+    else if (!on && timer !== undefined) { clearInterval(timer); timer = undefined }
+  }
   function refresh(lease?: ForegroundLease | null): void {
     if (stopped) return
+    pace()
     const next = deps.session()
     if (context.sessionId !== next.sessionId || context.runId !== next.runId) {
       const previous = context, observed = owner, wasDismissed = dismissed
@@ -57,13 +67,12 @@ export function startMiniAutoPanel(deps: AutoMiniDeps) {
     checking = true
     try { refresh(await deps.readForeground()) } catch { refresh() } finally { checking = false }
   }
-  const timer = setInterval(() => void poll(), 60)
-  void poll()
+  pace()
   return {
     refresh,
     dismiss(): void { dismissed = true; owner = null; generation++; display(null) },
     wants(sessionId: string): boolean { return !stopped && requested === sessionId },
     following(): boolean { return !stopped && !!owner && !deps.hasForsionFocus() },
-    stop(): void { stopped = true; generation++; clearInterval(timer); owner = null; display(null) },
+    stop(): void { stopped = true; generation++; pace(); owner = null; display(null) },
   }
 }

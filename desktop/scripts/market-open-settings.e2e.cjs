@@ -53,6 +53,21 @@ async function main() {
       market.setDefaultTimeout(15000)
       await market.getByRole('button', { name: '已安装', exact: true }).click()
       await market.locator('.mk-card-title', { hasText: name }).click(); await market.locator('.mk-detail-sidebar').waitFor()
+      if (name === 'UI Plugin') {
+        const status = market.locator('.mk-muted [role="status"]').filter({ hasText: '本机安装 1.0.0' })
+        const retry = market.getByRole('button', { name: '重新检查', exact: true })
+        const same = status.filter({ hasText: '本窗已加载相同入口代码' })
+        await same.waitFor()
+        await market.screenshot({ path: path.join(OUT, 'local-inventory.png') })
+        const entry = path.join(home, 'plugins', 'ui-dir', 'main.js')
+        fs.writeFileSync(entry, '// same version, different entry')
+        await retry.click()
+        await status.filter({ hasText: '本窗代码或加载来源与安装项不同' }).waitFor()
+        await market.screenshot({ path: path.join(OUT, 'local-difference.png') })
+        fs.writeFileSync(entry, '')
+        await retry.click()
+        await same.waitFor()
+      }
       await market.locator('.mk-detail-actions').getByRole('button', { name: '打开设置' }).click()
       let settings
       await until(async () => { for (const w of floating()) if (await w.locator(selector).count().catch(() => 0)) settings = w; return !!settings }, `${name} → ${selector}`)

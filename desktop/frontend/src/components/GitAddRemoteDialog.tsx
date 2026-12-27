@@ -1,3 +1,4 @@
+import { isImeKeyEvent } from '@lcl/engine/ime'
 import { useEffect, useState, type ReactNode } from 'react'
 import { create } from 'zustand'
 import { Check } from 'lucide-react'
@@ -99,7 +100,7 @@ function GitAddRemoteDialog({ load, onDone }: { load: () => Promise<AddRemoteOpt
     </button>
 
   return (
-    <DialogOverlay onMouseDown={close}>
+    <DialogOverlay trapFocus onMouseDown={close}>
       <div className="dialog git-clone-dialog git-add-remote-dialog" role="dialog" aria-modal="true" aria-label={t('gitAddRemote.title')} data-git-add-remote-dialog onMouseDown={(e) => e.stopPropagation()}>
         <div>
           <div className="dialog-title">{t('gitAddRemote.title')}</div>
@@ -117,7 +118,7 @@ function GitAddRemoteDialog({ load, onDone }: { load: () => Promise<AddRemoteOpt
             <input id="git-add-remote-value" className="dialog-input" autoFocus spellCheck={false} data-git-add-remote-value
               value={kind === 'url' ? url : nameOf(kind)} maxLength={kind === 'url' ? 2000 : 100} placeholder={kind === 'url' ? t('gitAddRemote.urlPlaceholder') : undefined}
               onChange={(e) => (kind === 'url' ? setUrl(e.target.value) : setNames((cur) => ({ ...cur, [kind]: e.target.value })))}
-              onKeyDown={(e) => { if (e.key === 'Enter') submit() }} />
+              onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKeyEvent(e)) submit() }} />
             {nameBad && <><span /><small className="git-add-remote-bad" role="alert">{t('gitAddRemote.repoNameHint')}</small></>}
           </div>}
         {opts?.hasRemotes && !githubBlocked && <label className="git-add-remote-target" data-git-add-remote-target>

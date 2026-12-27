@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ publish: vi.fn(async () => 1) }));
+const state = vi.hoisted(() => ({ publish: vi.fn(async (..._args: any[]) => 1) }));
 vi.mock('./eventBus.js', () => ({ publish: state.publish }));
 vi.mock('../hooks/index.js', () => ({ runHooks: vi.fn(async () => ({})) }));
 
@@ -201,6 +201,23 @@ describe('按网站放行 × 审批闸', () => {
     expect((await gate('sg14', call('browser_console', { expression: '2' }), gateCtx(ctx))).card).not.toBeNull(); // 运行 JS 照旧每次问
   });
 
+  it('does not persist a site grant if the turn changes before the answer settles', async () => {
+    const ctx = await pickUserTab();
+    let current = true;
+    const pending = gateToolCall('sg-stale', call('browser_click'), gateCtx(ctx, { approvalTurnIsCurrent: () => current }));
+    const card = await vi.waitFor(() => {
+      const hit = state.publish.mock.calls.find((a: any[]) => a[0] === 'sg-stale' && a[1] === 'approval_request');
+      if (!hit) throw new Error('missing approval');
+      return hit[2];
+    });
+    expect(card.browser.siteGrant).toBe(true);
+    expect(resolveApproval(card.approvalId, { action: 'approve_site' }, 'sg-stale')).toBe(true);
+    current = false;
+    expect(await pending).toMatchObject({ userConfirmed: true, expectSite: card.browser.site });
+    expect(await isSiteGranted(card.browser.site)).toBe(false);
+    expect((await gate('sg-fresh', call('browser_click'), gateCtx(ctx))).card.browser.site).toBe(card.browser.site);
+  });
+
   it('an approval edited on the card does not remember the site', async () => {
     const ctx = await pickUserTab();
     state.publish.mockClear();
@@ -232,10 +249,11 @@ describe('按网站放行 × 审批闸', () => {
     const src = (f: string): string => readFileSync(fileURLToPath(new URL(f, import.meta.url)), 'utf8');
     // 少了哪一处,执行前现核在那一路就静默跳过(子代理的 ctx 从父 run 展开而来,不能靠继承)
     const loop = src('./agentLoop.ts');
-    expect(loop).toMatch(/const executionContext = \{[^\n]*\bexpectSite\b/);
-    expect(loop).toMatch(/return runApprovedCall\([^\n]*decision\.expectSite\);/);
-    expect(loop).toMatch(/done = await runApprovedCall\([^\n]*d\.expectSite\);/);
-    expect(src('./subAgent.ts')).toMatch(/const execCtx = \{\s*\.\.\.subCtx,\s*expectSite: decision\?\.expectSite,/);
+    expect(loop).toMatch(/return runApprovedCall\(call, withArgsOverride\(effCall, decision\), [^\n]*step, decision, ptc\);/);
+    expect(loop).toMatch(/done = await runApprovedCall\(e\.call, withArgsOverride\(e\.effCall, d\), [^\n]*e\.step, d\);/);
+    expect(loop).toMatch(/const runApprovedCall = async \([^\n]*decision: ApprovalDecision[^\n]*\{\s*const \{[^}]*\bexpectSite\b[^}]*\} = decision;/);
+    expect(loop).toMatch(/const executionContext = \{[^\n]*toolCallId: call\.id, expectSite,/);
+    expect(src('./subAgent.ts')).toMatch(/const execCtx = \{\s*\.\.\.subCtx,\s*toolCallId: call\.id,\s*expectSite: decision\?\.expectSite,/);
   });
 
   it('the grant file is a protected config path, and a link to a missing file reads as "unknown", not empty', async () => {

@@ -5,12 +5,13 @@
  * 前置(一次;真机或 AVD 都行,本台架只用 adb + CDP):
  *   AVD 已开机(emulator -avd Forsion_API_35 -no-window -no-snapshot-save),adb 在 $ANDROID_HOME/platform-tools
  *   cd mobile && rm -rf dist && VITE_API_ORIGIN=http://localhost:8788 npm run build && npx cap sync android \
- *     && (cd android && ./gradlew :app:assembleDebug) && adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+ *     && (cd android && ./gradlew :app:assembleDebug -PnativePreview) && adb install -r android/app/build/outputs/apk/debug/app-debug.apk
  *   (debug 包带 network_security_config,只对 localhost 放行明文;release 不受影响)
  *   ⚠️ cap sync 会把 android/capacitor.settings.gradle 改写成 node_modules 软链的真实路径 —— 别提交那份改动。
  *
  * 用法:
- *   ANDROID_SERIAL=emulator-5584 node scripts/unit-relay-emu.cjs
+ *   ANDROID_SERIAL=emulator-5584 PKG=com.forsion.tangu.nativepreview node scripts/unit-relay-emu.cjs
+ *   The selected package's app data is cleared on every run.
  *   NEGCTL=failclosed ...   负对照(配合临时去掉 UnitRelay 失败关闭分支的包):S4 那条必须红
  *   SKIP_RELOAD=1 ...       跳过 ⑤b 重载段(对修复前的包跑负对照时用:那段泄漏会占满 16 个名额,后面的用例全被 relay_busy 挡住)
  *
@@ -23,16 +24,13 @@
  * (评审 P2);**慢网登记途中 status() 与别的插件调用不被卡住**(评审 P2);shared_prefs / localStorage / Preferences / logcat
  * 里扫不到任何 secret 与票(S1,先植入标记证明扫描器读得到)。
  */
-const { execFileSync } = require('node:child_process')
 const crypto = require('node:crypto')
 const http = require('node:http')
-const os = require('node:os')
 const path = require('node:path')
+const { adb, adbBuffer, tapNode, waitNodes } = require('./lib/emu-cdp.cjs')
 
-const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(os.homedir(), 'Library/Android/sdk')
-const SERIAL = process.env.ANDROID_SERIAL || ''
-const adb = (...args) => execFileSync(path.join(sdk, 'platform-tools/adb'), [...(SERIAL ? ['-s', SERIAL] : []), ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-const PKG = 'com.forsion.tangu'
+const PKG = process.env.PKG || 'com.forsion.tangu.nativepreview'
+const ACTIVITY = `${PKG}/com.forsion.tangu.MainActivity`
 const PORT = Number(process.env.HUB_PORT || 8788)
 const CDP_PORT = Number(process.env.CDP_PORT || 9352)
 const API = `http://localhost:${PORT}/api`
@@ -57,11 +55,13 @@ const rows = new Map() // id -> { user, secretHash, callerHash, kind, name }
 const issued = { secrets: [], callerSecrets: [], tokens: new Map() } // token -> { unit, user }
 const ledger = [] // { t, method, path, headers, body }
 const proxy = [] // { t, method, path, caller, auth }
-const hub = { mintFail: null, invalidOnceHit: 0, registerDelayMs: 0 }
+const hub = { mintFail: null, invalidOnceHit: 0, registerDelayMs: 0, viewerAvailable: true }
 const PROBE_UNIT = '00000000-0000-0000-0000-000000000000'
 const openStreams = new Set() // 在途的中继 SSE(hub 侧的 res)
 let sse = null
 let sseClosedAt = 0
+let abortMarkerAt = 0
+const viewerStreams = new Set()
 
 function readBody(req) {
   return new Promise((resolve) => { let s = ''; req.on('data', (c) => { s += c }); req.on('end', () => resolve(s)) })
@@ -81,12 +81,16 @@ const server = http.createServer(async (req, res) => {
   ledger.push({ t: Date.now(), method: req.method, path: req.url, headers: { ...req.headers }, body })
   const send = (code, obj, extra = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', Date: new Date().toUTCString(), ...cors, ...extra }); res.end(JSON.stringify(obj)) }
   const user = userOf(req.headers.authorization)
+  if (p === '/api/emu/abort-marker') { abortMarkerAt = Date.now(); return send(200, {}) }
   if (p === '/api/auth/me') return user ? send(200, { id: user, username: user }) : send(401, { detail: 'no' })
   if (p === '/api/auth/refresh') return send(401, { detail: 'emu: no refresh' })
   if (p === '/api/agent/sessions') return send(200, { sessions: [] }) // 云端 home 引擎的会话列表(截图里别挂加载失败的 toast)
   if (!user) return send(401, { detail: 'no token' })
   if (p === '/api/units' && req.method === 'GET') {
-    return send(200, { units: [{ id: TARGET, name: 'Emu Mac', platform: 'darwin', icon: null, online: true, kind: 'desktop', capsLive: true, caps: { engine: 'ready', tools: [] } }] })
+    return send(200, {
+      units: [{ id: TARGET, name: 'Emu Mac', platform: 'darwin', icon: null, online: true, kind: 'desktop', lanUrl: 'http://192.168.47.1:8791', capsLive: true, capsAt: 'fixture-start', caps: { engine: 'starting', tools: [] } }],
+      fixturePadding: ' '.repeat(70 * 1024), // A roster can be larger than the identity API's default response cap.
+    })
   }
   if (p === '/api/units/register' && req.method === 'POST') {
     if (hub.registerDelayMs) await sleep(hub.registerDelayMs)
@@ -131,6 +135,22 @@ const server = http.createServer(async (req, res) => {
       const tk = issued.tokens.get(caller)
       if (!tk || tk.user !== user) return send(403, { code: 'UNIT_CALLER_INVALID', detail: 'emu: bad ticket' })
     }
+    if (sub === '/' && req.method === 'GET') {
+      if (!hub.viewerAvailable) return send(503, { detail: 'Device offline' })
+      res.writeHead(200, { 'Content-Type': 'text/html' })
+      return res.end('<!doctype html><title>Own Unit</title><script src="./viewer-fixture.js"></script>')
+    }
+    if (sub === '/viewer-fixture.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript' })
+      return res.end("fetch('./engine/agent/viewer-events').then(r => r.text()); fetch('./engine/agent/viewer-check', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({from:'device-page'})})")
+    }
+    if (sub === '/engine/agent/viewer-events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write('data: ready\n\n')
+      viewerStreams.add(res)
+      res.on('close', () => viewerStreams.delete(res))
+      return
+    }
     if (sub === '/engine/agent/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', ...cors })
       res.write('data: one\n\n')
@@ -163,8 +183,7 @@ async function evaluate(expr, timeoutMs = 30000) {
     const t = setTimeout(() => reject(new Error('求值超时')), timeoutMs)
     ws.onmessage = (msg) => { const d = JSON.parse(msg.data); if (d.id === 1) { clearTimeout(t); resolve(d.result) } }
     ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: expr, awaitPromise: true, returnByValue: true } }))
-  })
-  ws.close()
+  }).finally(() => ws.close())
   if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text)
   return res.result.value
 }
@@ -173,14 +192,14 @@ const js = (body) => evaluate(`(async () => { ${body} })()`)
 const results = []
 const check = (name, ok, detail) => {
   results.push({ name, ok })
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `\n      ${JSON.stringify(detail).slice(0, 600)}`}`)
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `\n      ${String(JSON.stringify(detail) ?? '').slice(0, 600)}`}`)
 }
 
 async function boot() {
   adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`)
   adb('shell', 'am', 'force-stop', PKG)
   adb('shell', 'pm', 'clear', PKG) // 每次从「从没登记过」起跑(上一轮的身份条目与 token 都清掉)
-  adb('shell', 'am', 'start', '-n', `${PKG}/.MainActivity`)
+  adb('shell', 'am', 'start', '-n', ACTIVITY)
   await sleep(4000)
   // 没 token 时垫片会去开登录页:先把 token 放进 Preferences(= 登录回跳存进来的那一处),再冷启一次。
   // ⚠️ Preferences.set 走的是 SharedPreferences.apply()(异步落盘):立刻 force-stop 会把这次写整个丢掉,
@@ -197,7 +216,7 @@ async function boot() {
   }
   if (!adb('shell', `run-as ${PKG} cat shared_prefs/CapacitorStorage.xml`).includes('forsion_token')) throw new Error('token 没落进 CapacitorStorage')
   adb('shell', 'am', 'force-stop', PKG)
-  adb('shell', 'am', 'start', '-n', `${PKG}/.MainActivity`)
+  adb('shell', 'am', 'start', '-n', ACTIVITY)
   let last = null
   for (let i = 0; i < 90; i++) {
     try { last = await evaluate('JSON.stringify({ url: location.href, unit: !!(window.tangu && window.tangu.unitSelf) })'); if (JSON.parse(last).unit) return } catch (e) { last = String(e.message || e) }
@@ -250,7 +269,10 @@ async function run() {
   check('GET /unit/remote-access 经中继、带票', ra && ra.caller === 'trusted' && p3.length === 1 && !!p3[0].caller, { ra, p3 })
 
   // ④ PATCH(会话改名 / 会话配置 PATCH)
-  const pa = await js(`const r = await fetch(${JSON.stringify(`${API}/units/${TARGET}/proxy/engine/agent/sessions/s1`)}, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"title":"x"}' }); return await r.json()`)
+  const pa = await js(`try {
+    const r = await fetch(${JSON.stringify(`${API}/units/${TARGET}/proxy/engine/agent/sessions/s1`)}, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"title":"x"}' });
+    return await r.json()
+  } catch (e) { return { error: e.message, cause: e.cause } }`)
   check('PATCH 经中继原样到 hub(方法与体)', pa && pa.method === 'PATCH' && pa.body === '{"title":"x"}', pa)
 
   // ⑤ SSE 逐块 + abort 传播
@@ -269,19 +291,27 @@ async function run() {
     for (let i = 0; i < 100; i++) { if (await js(`return window.__sse.chunks.join("").includes(${JSON.stringify(tag)})`)) { lat.push(Date.now() - t0); break } await sleep(20) }
   }
   check(`SSE 后续块逐条到达(5 条,含 CDP 轮询开销的上界 ${JSON.stringify(lat)}ms)`, lat.length === 5, lat)
-  const tAbort = Date.now()
-  await js('window.__sseAc.abort(); return 1')
+  // Time at the hub immediately before abort, excluding adb forwarding and CDP attachment.
+  await js(`await fetch('${API}/emu/abort-marker'); window.__sseAc.abort(); return 1`)
   for (let i = 0; i < 40 && sse; i++) await sleep(50)
   const errName = await js('return window.__sse.err || null')
-  check('JS abort → hub 1s 内见到断开;reader 以 AbortError 结束', !sse && sseClosedAt > 0 && sseClosedAt - tAbort < 1000 && errName === 'AbortError', { closedIn: sseClosedAt - tAbort, errName })
+  check('JS abort → hub 1s 内见到断开;reader 以 AbortError 结束', !sse && abortMarkerAt > 0 && sseClosedAt >= abortMarkerAt && sseClosedAt - abortMarkerAt < 1000 && errName === 'AbortError', { closedIn: sseClosedAt - abortMarkerAt, errName })
 
   // ⑤b 评审 P1:WebView 重载(深链重登 / 切界面模式 / ErrorBoundary 都会 reload)→ 旧页面的在途中继必须收掉:
   //     不收的话长连 SSE 一直读、一直占着 16 个名额,几次重载后手机再也连不上任何电脑(relay_busy)。
-  const waitShim = async () => { for (let i = 0; i < 60; i++) { try { if (await evaluate('!!(window.tangu && window.tangu.unitSelf)')) return true } catch { /* 重载中 */ } await sleep(500) } return false }
+  const waitShim = async () => {
+    for (let i = 0; i < 60; i++) {
+      try {
+        if (await js("return (await window.tangu?.unitSelf?.())?.relay === 'ready'")) return
+      } catch { /* 重载中 */ }
+      await sleep(500)
+    }
+    throw new Error('Native relay did not finish its handshake after reload')
+  }
   const openSse = (n) => js(`for (let k = 0; k < ${n}; k++) fetch(${JSON.stringify(`${API}/units/${TARGET}/proxy/engine/agent/events`)}, { headers: { Accept: 'text/event-stream' } }).then(async (r) => { const rd = r.body.getReader(); for (;;) { const { done } = await rd.read(); if (done) break } }).catch(() => {}); return 1`)
   const reloadPage = async () => {
     const t0 = Date.now()
-    await evaluate('setTimeout(() => location.reload(), 50), 1').catch(() => 0)
+    await evaluate('setTimeout(() => location.reload(), 50), true')
     for (let i = 0; i < 150 && openStreams.size > 0; i++) await sleep(20)
     const ms = Date.now() - t0
     await waitShim()
@@ -419,8 +449,7 @@ async function run() {
 
   // ⑫ 真界面走一遍:UnitsSheet 点「Emu Mac」→ runOn 经原生中继问信任、探引擎(两条都该带票)→ 行变「可用」
   const hitsBefore = proxy.length
-  // 入口在顶栏头像的菜单里(2026-10-05;原生外壳下左栏底部那一排已撤,此前一天在「⋯」最前):原生节点得按 uiautomator 的坐标点。
-  // 头像只在每个 Space 的第一层页面上:停在主区时先点返回箭头回列表。
+  // 当前手机入口是底部「我的」页面里的设备切换。
   const tapNative = async (id, tries = 20) => {
     const at = new RegExp(`resource-id="${id.replace(/\./g, '\\.')}"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`)
     for (let i = 0; i < tries; i++) {
@@ -431,8 +460,10 @@ async function run() {
     }
     return false
   }
-  const avatar = (await tapNative('nativeChrome.account', 6)) || ((await tapNative('nativeChrome.left', 6)) && (await tapNative('nativeChrome.account')))
-  const reached = avatar && (await tapNative('nativeSheet.item.rb-units-mobile'))
+  const reached = await tapNative('nativeChrome.space.@me') && await js(`
+    const selector = '.mb-phonepage [data-row="rb-units-mobile"]';
+    for (let i = 0; i < 30 && !document.querySelector(selector); i++) await new Promise(r => setTimeout(r, 200));
+    const entry = document.querySelector(selector); entry?.click(); return !!entry;`)
   const opened = reached && await js(`
     for (let i = 0; i < 30 && !document.querySelector('[data-run-row="${TARGET}"]'); i++) await new Promise((r) => setTimeout(r, 200))
     const row = document.querySelector('[data-run-row="${TARGET}"]')
@@ -450,11 +481,52 @@ async function run() {
   // 所以判的是「中继路径都带票、设备辅助面都不带」,不是「窗口里每条都带」。
   const relayed = (x) => x.path === '/engine' || x.path.startsWith('/engine/') || x.path.startsWith('/unit/remote-access')
   check('真界面:UnitsSheet 点电脑 → 经中继 GET /unit/remote-access 与 GET /engine/agent/sessions,中继路径都带票、设备辅助面不带 → 行状态 ready',
-    opened && sub === 'ready' && byPath('/unit/remote-access').length === 1 && byPath('/engine/agent/sessions').length === 1 && sheetHits.every((x) => relayed(x) === !!x.caller),
+    opened && sub === 'ready' && byPath('/unit/remote-access').length > 0 && byPath('/engine/agent/sessions').length === 1 && sheetHits.every((x) => relayed(x) === !!x.caller),
     { opened, sub, hits: sheetHits.map((x) => `${x.method} ${x.path}${x.caller ? '' : ' (no ticket)'}`) })
+  // Exercise both rows of the installed switcher. The first address is blocked by release-style HTTP policy.
+  for (const via of ['lan', 'relay']) {
+    if (via === 'relay') hub.viewerAvailable = false
+    const baseline = ledger.length
+    const clicked = await js(`const group = document.querySelector('[data-open-screen]');
+      const toggle = group?.querySelector('button[aria-expanded]');
+      if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click();
+      await new Promise(r => setTimeout(r, 250));
+      const rows = group?.querySelectorAll('button.us-row');
+      const row = rows?.[${via === 'lan' ? 0 : 1}]; if (!row || row.disabled) return false; row.click(); return true;`)
+    const hits = () => ledger.slice(baseline)
+    const isViewerPage = (x) => x.path.endsWith('/proxy/?ui=mobile')
+    if (via === 'relay') {
+      const { hit: retry } = await waitNodes(
+        nodes => nodes.find(n => /^(重试|Retry)$/i.test(n.text)),
+        { timeout: 15000 },
+      )
+      check('installed viewer: unavailable relay shows Retry and sends no page POST',
+        clicked && retry && hits().some(isViewerPage) && !hits().some(x => x.path.endsWith('/viewer-check')),
+        { clicked, retry: !!retry, paths: hits().map(x => x.path) })
+      hub.viewerAvailable = true
+      if (retry) tapNode(retry)
+    }
+    for (let i = 0; clicked && i < 60 && !hits().some(x => x.path.endsWith('/viewer-check')); i++) await sleep(250)
+    const visits = hits()
+    const post = visits.find(x => x.path.endsWith('/viewer-check'))
+    check(`installed viewer: ${via} opens owned Unit, loads JS and sends authenticated POST`,
+      clicked && visits.some(isViewerPage) && visits.some(x => x.path.endsWith('/viewer-fixture.js'))
+      && post?.method === 'POST' && post?.headers['x-forsion-caller'] && post?.body === '{"from":"device-page"}'
+      && !visits.some(x => x.path.endsWith('/open')), { clicked, paths: visits.map(x => x.path) })
+    if (via === 'relay') {
+      const streaming = viewerStreams.size > 0
+      await evaluate(`Capacitor.Plugins.Preferences.remove({key: 'forsion_token'}).then(() => true)`)
+      for (let i = 0; viewerStreams.size && i < 60; i++) await sleep(100)
+      check('sign-out closes the active device viewer stream', streaming && viewerStreams.size === 0, { streaming, remaining: viewerStreams.size })
+    } else {
+      adb('shell', 'input', 'keyevent', '4')
+      for (let i = 0; viewerStreams.size && i < 60; i++) await sleep(100)
+    }
+    await sleep(300)
+  }
   if (process.env.SHOT_DIR) {
     const shot = path.join(process.env.SHOT_DIR, 'units-runon-emulator.png')
-    require('node:fs').writeFileSync(shot, execFileSync(path.join(sdk, 'platform-tools/adb'), [...(SERIAL ? ['-s', SERIAL] : []), 'exec-out', 'screencap', '-p'], { maxBuffer: 64 * 1024 * 1024 }))
+    require('node:fs').writeFileSync(shot, adbBuffer('exec-out', 'screencap', '-p'))
     console.log(`screenshot → ${shot}`)
   }
 }

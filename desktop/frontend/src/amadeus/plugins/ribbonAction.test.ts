@@ -7,6 +7,7 @@
  * reorderCommandsOnce:老存档的命令格还是 11-02 默认才换成 11-07 默认;去掉形状判断 →「用户自己摆过」红,去掉收纳夹判断 →「收纳夹」红。
  */
 import { beforeEach, describe, expect, it } from 'vitest'
+import { Gift, Tent } from 'lucide-react'
 import { rankIds, useRibbonStore } from '@lcl/engine'
 import { RIBBON_ACTION_PREFIX, addRibbonAction, moveModeLastOnce, reorderCommandsOnce } from './ribbonAction'
 
@@ -16,6 +17,12 @@ const shown = (): string[] => { const s = useRibbonStore.getState(); return rank
 const opts = { id: 'events', icon: 'gift', title: '活动', run: () => {} }
 
 beforeEach(() => { useRibbonStore.setState({ items: base, bottomOrder: [], folders: [] }); localStorage.clear() })
+
+describe('ribbon action icons', () => {
+  const iconOf = (icon: string) => { addRibbonAction({ ...opts, icon }); return useRibbonStore.getState().items.find((i) => i.id === ID)?.icon }
+  it('draws the tent when asked for it', () => { expect(iconOf('tent')).toBe(Tent) })
+  it('falls back to the gift for words it does not know', () => { expect(iconOf('nope')).toBe(Gift) })
+})
 
 describe('addRibbonAction', () => {
   it('没排过序:按注册序插在商店上面', () => {

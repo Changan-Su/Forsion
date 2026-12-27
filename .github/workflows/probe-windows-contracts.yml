@@ -28,6 +28,7 @@ on:
       - 'tangu-agent/scripts/git-credentials.gitea.mjs'
       - 'tangu-agent/scripts/live-harness.mjs'
       - 'tangu-agent/scripts/lib/plugin-diag-live.mjs'
+      - 'tangu-agent/scripts/lib/addon-rebase-live.mjs'
 permissions:
   contents: read
 jobs:
@@ -50,12 +51,15 @@ jobs:
         run: |
           npx vitest run src/services/gitActions.test.ts src/services/gitActions.credentials.test.ts src/services/gitCredentials.test.ts src/services/forsionGit.test.ts src/services/forsionGitPublish.test.ts src/services/gitTrust.test.ts test/forsionPluginCheck.test.ts --maxWorkers=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The add-on sample controls use the built host contract to validate command results.
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/live-harness.mjs --selftest
           exit $LASTEXITCODE
       - name: Build and verify desktop contracts
         working-directory: desktop
         run: |
-          npx tsc --noEmit
+          node node_modules/@typescript/native/bin/tsc --noEmit
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx vitest run electron/amadeus/fs/workFolderMigration.test.ts electron/amadeus/fs/vaultRel.test.ts frontend/src/amadeus/lib/slashRel.test.ts electron/amadeus/ipc.move.test.ts electron/amadeus/ipc.moveFileRefs.test.ts shared/amadeus/assets.test.ts shared/amadeus/propagateNoteRenames.test.ts electron/startupAppearance.test.ts electron/systemIcon.test.ts shared/miniPanel.test.ts frontend/src/amadeus/unified/moveHandoff.test.ts frontend/src/amadeus/unified/writeFailures.test.ts frontend/src/amadeus/unified/writeSafety.merge.test.ts frontend/src/amadeus/unified/lifecycle.hold.test.ts frontend/src/amadeus/store/pageStore.move-race.test.ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

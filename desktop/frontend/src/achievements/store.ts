@@ -272,7 +272,7 @@ function deviceId(): string {
 /** 「已在 Mac 上领取」的那个名字 */
 function deviceLabel(): string {
   const t = typeof window !== 'undefined' ? window.tangu : undefined
-  if (t?.mobile) return 'Android'
+  if (t?.mobile) return t.mobilePlatform === 'ios' ? 'iOS' : 'Android'
   return ({ darwin: 'Mac', win32: 'Windows', linux: 'Linux' } as Record<string, string>)[t?.platform || ''] || 'Web'
 }
 /** 云端成就用到的事件 → 本机累计值(只报 >0 的);没有可报的回 null */

@@ -39,6 +39,7 @@ export interface RunOnDeps {
   /** 经 window.fetch(中继面由原生带票)。网络错抛出。 */
   fetchJson(url: string, init?: RequestInit): Promise<{ status: number; json: unknown }>
   /** 生效:切运行位置。UnitsSheet 注入它那一个 selectRunLocation(= setFocusTarget)。 */
+  observedCapsAt?(): string | null | undefined
   select(ref: TargetRef): void | Promise<void>
   sleep(ms: number): Promise<void>
   now(): number
@@ -163,13 +164,14 @@ export async function runOn(apiBase: string, unitId: string, deps: RunOnDeps, si
   }
 
   // ② 探一次引擎(读会话列表 = 基础档;离线 / 引擎没起在这里现形)
+  const observedCapsAt = deps.observedCapsAt?.()
   const probe = await get('/engine/agent/sessions')
   if (aborted()) return { kind: 'cancelled' }
   if (probe === null) return { kind: 'device', probe: { ok: false, status: 0 } }
   const probeIssue = phoneLevel(probe)
   if (probeIssue) return { kind: 'phone', issue: probeIssue }
   if (probe.status < 200 || probe.status >= 300) return { kind: 'device', probe: failOf(probe.status, probe.json) }
-  deps.progress?.({ probe: { ok: true } })
+  deps.progress?.({ probe: observedCapsAt ? { ok: true, observedCapsAt } : { ok: true } })
   await deps.select({ kind: 'unit', unitId })
   return { kind: 'selected' }
 }

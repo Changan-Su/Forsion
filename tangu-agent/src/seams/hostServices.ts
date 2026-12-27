@@ -10,6 +10,8 @@ export interface HostServices {
   /** PostgreSQL 查询(MySQL-style ? 占位符自动转 $1/$2…)。 */
   query<T = any>(sql: string, params?: any[]): Promise<T>;
   getDbType(): string;
+  /** PGlite 也返回 postgres，但独占本地库，不参与外部 PostgreSQL 的跨实例迁移锁。 */
+  readonly isPGlite?: boolean;
   getNowSql(): string;
   getDateSql(column: string): string;
   getDateSubSql(days: number): string;
@@ -32,6 +34,8 @@ export interface HostServices {
   /** 管理员鉴权中间件(需配合 authMiddleware)。 */
   adminMiddleware: RequestHandler;
 
+  /** Only a local host may opt in to logging send timings. */
+  readonly localSendTiming?: true;
   log(msg: string, ...args: any[]): void;
   warn(msg: string, ...args: any[]): void;
   error(msg: string, ...args: any[]): void;

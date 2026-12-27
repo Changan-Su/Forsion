@@ -99,7 +99,7 @@ Moved out of SKILL.md (2026-11-23) verbatim.
 { "schemaVersion": 1, "id": "today", "title": "今天", "titleEn": "Today", "summary": "…", "summaryEn": "…", "layout": "list", "icon": "date", "space": "calendar" }
 ```
 
-- `id` `^[a-z0-9][a-z0-9-]{0,47}$`,插件内唯一;主页摆放里存 `plugin:<插件 id>/<id>`(摆放只在本机)。`title` 必填,`titleEn` 英文界面用。`layout` 这一版只认 `"list"`(别的整张丢)。
+- `id` `^[a-z0-9][a-z0-9-]{0,47}$`,插件内唯一;主页摆放里存 `plugin:<插件 id>/<id>`(摆放只在本机)。`title` 必填,`titleEn` 英文界面用。`layout` 认 `"list"`;2026-12-19 起还认 `"stat"` / `"progress"` / `"item"`(数据脸版式,`provide` 返回带同名 `layout` 的对象,字段见 tool-cards.md「Two faces」;写的和返回的对不上 = 「暂时读不到」),别的整张丢(旧宿主只认 list)。可选 `"private": true`:系统桌面小组件上只显示标题和条数。
 - `icon` = 插件图标词表里的名字(同 `registerView` 的 `icon`:`date` / `todo` / `cloud` …),没写用插件 icon.png。`space` = 点了打开的 Space id,不写不跳。目录只认插件根里的相对路径,最多 8 张,坏的那张单独丢。
 - 停用 → 卡上留「已停用」占位 + 启用按钮;卸载 / 旧版没声明这张 → 不画、不占位(摆放留着)。
 
@@ -115,5 +115,12 @@ ctx.widgets?.invalidate('today') // 不给 id = 你的全部卡
 - 宿主什么时候来要:卡挂上、你 `invalidate`、窗口回前台(距上次 ≥30 秒)。同一张同一时刻一次,新的一次 abort 旧的 `signal`;**10 秒没回 / 抛错 = 卡上写「暂时读不到」,不当成空**(数据还没准备好就抛,别回空数组)。
 - `provide` 的 `id` 必须是 manifest 里声明过的,否则忽略并在控制台警告。停用 / 重载宿主统一撤。
 - 卡不在主页上宿主就不来要 → **别在外面常驻轮询**;要按时间变的文字(「还有 1 小时」)就在被要过之后自己定时 `invalidate`,几分钟没被要就停(范本:Forsion-Calendar `src/widgets.ts`)。
-- 台架范本:Genesis `desktop/scripts/home-widgets.check.cjs`(临时家目录装好插件 → 主页右栏、收纳面板、窄窗图标条)。
+- 台架范本:Genesis `desktop/scripts/widget-size.check.cjs`(临时家目录装好插件 → 卡摆进当主页用的仪表盘 → 三档)。
 - 旧宿主不认 `widgets`、没有 `ctx.widgets`:一律 `?.`,不用抬 `minAppVersion`。
+- **Three sizes and dashboards (2026-12-19+).** List cards can also be placed on dashboards (Add widget → Content), including a dashboard used as Home. `provide`'s first argument is `{ size?: 's' | 'm' | 'l', surface?: 'home' | 'dashboard' }` (older hosts pass `{}`: treat as `m`). Dashboard sizes map `sm` → s, `md`/`wide` → m, `lg`/`full` → l; a Home drawn by a plugin (`surface: 'home'`) asks for `m` and draws the whole list, so shape rows by size only when `surface === 'dashboard'`. Each size × surface is its own call and cache.
+- Card manifest may add `"sizes": ["s","m","l"]` (default all three) and `"defaultSize"` (missing / unsupported → m; m unsupported → first of sizes). **Declared `sizes`** = you shape the rows per `size`, the host draws them as given (group headings kept). **Not declared** = the host trims: s = first row enlarged + "N more", m = first 4 rows without group headings, l = up to 12 rows + groups + footer.
+- On dashboards the manifest list card wins over a `ctx.registerWidget` widget with the same id: don't reuse a list card's id for a registered widget.
+
+## `platforms`:手机上怎么算
+
+手机插件只跑页面里的 JS,所以写了 `android` 的在 iOS 上也算支持。反过来不算:只写 `ios` 的在安卓上装不了。

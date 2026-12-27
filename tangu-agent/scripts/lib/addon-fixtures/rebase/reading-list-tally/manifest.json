@@ -1,0 +1,12 @@
+{
+  "id": "reading-list-tally",
+  "name": "读完计数",
+  "nameEn": "Finished count",
+  "version": "0.2.0",
+  "apiVersion": 2,
+  "description": "在阅读清单的「已归档」栏头上显示一共读完了几本,每归档一本就报一下数。",
+  "descriptionEn": "Shows how many books you finished at the top of Reading list's archive, and tells you the count each time you archive one.",
+  "main": "main.js",
+  "extends": { "id": "reading-list", "minVersion": "1.4.0" },
+  "samples": "samples.json"
+}

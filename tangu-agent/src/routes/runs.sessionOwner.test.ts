@@ -20,6 +20,7 @@ import runsRouter from './runs.js';
 
 const sessions = new Map<string, string>(); // 会话 id → 归属
 const runs: Array<{ sessionId: string; userId: string }> = [];
+const accepted = new Map<string, any>();
 let ownerReads = 0;
 /** 非空时:接下来的 left 次「读归属」各自先读完,再等到全部到齐才返回 —— 几个请求都在别人插入之前读到了「没有」。 */
 let together: { left: number; go: Array<() => void> } | null = null;
@@ -48,7 +49,19 @@ beforeAll(() => {
       },
       // INSERT … ON CONFLICT (id) DO NOTHING
       autoCreateSession: async (s: { id: string; userId: string }) => { if (!sessions.has(s.id)) sessions.set(s.id, s.userId); },
-      createRun: async (r: { sessionId: string; userId: string }) => { runs.push({ sessionId: r.sessionId, userId: r.userId }); },
+      countSessionMessages: async () => 1,
+      listSessionMessagesWindow: async () => {
+        const first = [...accepted.values()][0];
+        if (first.answer) return [first.answer];
+        return [{ id: first.input.userMessageId, role: 'user', content: first.input.message }];
+      },
+      listSteps: async (id: string) => accepted.get(id)?.steps || [],
+      getRunForUser: async (id: string, user: string) => accepted.get(id)?.userId === user ? accepted.get(id) : null,
+      createRun: async (r: any) => {
+        if (accepted.has(r.id)) throw new Error('duplicate primary key');
+        accepted.set(r.id, { ...r, session_id: r.sessionId, assistant_message_id: r.assistantMessageId });
+        runs.push({ sessionId: r.sessionId, userId: r.userId });
+      },
     }),
   });
   const app = express();
@@ -58,7 +71,7 @@ beforeAll(() => {
   base = `http://127.0.0.1:${(srv.address() as any).port}`;
 });
 afterAll(() => { srv?.close(); });
-beforeEach(() => { sessions.clear(); runs.length = 0; ownerReads = 0; together = null; enqueueRun.mockClear(); });
+beforeEach(() => { sessions.clear(); accepted.clear(); runs.length = 0; ownerReads = 0; together = null; enqueueRun.mockClear(); });
 
 const send = async (user: string, sessionId: string): Promise<{ status: number; body: any }> => {
   const r = await fetch(`${base}/agent/runs`, {
@@ -104,4 +117,98 @@ describe('POST /agent/runs:会话归属', () => {
     expect(runs).toEqual([{ sessionId: 's-race', userId: owner }]);
     expect(enqueueRun).toHaveBeenCalledTimes(1);
   });
+});
+
+it('accepts one request once even if the first receipt was lost', async () => {
+  const post = async (message = 'hi', id = 'a9f13970-48de-4395-9747-f11a3d227487') => {
+    const response = await fetch(base + '/agent/runs', {
+      method: 'POST', headers: { Authorization: 'Bearer u1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: 's', model_id: 'm1', message, client_request_id: id }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const [a, b] = await Promise.all([post(), post()]);
+  expect(enqueueRun).toHaveBeenCalledTimes(1);
+  expect(a.status).toBe(200);
+  expect(b).toEqual(a);
+  const receipt = await fetch(base + '/agent/runs/receipt?session_id=s&client_request_id=a9f13970-48de-4395-9747-f11a3d227487', { headers: { Authorization: 'Bearer u1' } });
+  expect(await receipt.json()).toEqual({ accepted: true });
+  expect(receipt.headers.get('cache-control')).toBe('no-store');
+  const other = await fetch(receipt.url, { headers: { Authorization: 'Bearer u2' } });
+  expect(other.status).toBe(404);
+  const absent = await fetch(receipt.url.replace(/7$/, '8'), { headers: { Authorization: 'Bearer u1' } });
+  expect(await absent.json()).toEqual({ accepted: false });
+  expect((await post('changed')).status).toBe(409);
+  expect((await post('hi', 'a9f13970-48de-4395-9747-f11a3d227488')).status).toBe(200);
+  expect(enqueueRun).toHaveBeenCalledTimes(2);
+});
+
+async function postRetry(retryOf: string, id: string, message = 'hi', attachments: unknown[] = []) {
+  const response = await fetch(base + '/agent/runs', {
+    method: 'POST', headers: { Authorization: 'Bearer u1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: 's', model_id: 'm1', message, attachments, retry_of: retryOf, client_request_id: id }),
+  });
+  const body = await response.json() as { runId: string; assistantMessageId: string; userMessageId: string };
+  return { status: response.status, body };
+}
+
+it('reuses only a failed original row and blocks tool side effects or changed attachments', async () => {
+  const original = await send('u1', 's');
+  const run = accepted.get(original.body.runId);
+  const retry = (attachments?: unknown[]) => postRetry(run.id, 'test-retry-123456789', 'hi', attachments);
+  expect((await retry()).status).toBe(409);
+  run.status = 'failed';
+  expect((await retry([{ name: 'other' }])).status).toBe(409);
+  run.steps = [{ toolCalls: [{}] }];
+  expect((await retry()).status).toBe(409);
+  run.steps = [];
+  const result = await retry();
+  expect(result.status).toBe(200);
+  expect(result.body.userMessageId).toBe(original.body.userMessageId);
+  expect(result.body.runId).not.toBe(original.body.runId);
+  expect(enqueueRun).toHaveBeenCalledTimes(2);
+});
+
+it('arbitrates two windows by failed run and replays only the winning receipt after the answer lands', async () => {
+  const original = await send('u1', 's');
+  const run = accepted.get(original.body.runId);
+  run.status = 'failed';
+  const post = (id: string, message?: string) => postRetry(run.id, id, message);
+  const receipt = async (id: string) => {
+    const res = await fetch(base + '/agent/runs/receipt?session_id=s&retry_of=' + run.id + '&client_request_id=' + id,
+      { headers: { Authorization: 'Bearer u1' } });
+    return res.json();
+  };
+  const ids = ['window-a-123456789', 'window-b-123456789'];
+  together = { left: 2, go: [] };
+  const results = await Promise.all(ids.map(id => post(id)));
+  expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  const winner = results.findIndex(r => r.status === 200);
+  expect(await receipt(ids[winner])).toEqual({ accepted: true });
+  expect(await receipt(ids[1 - winner])).toEqual({ accepted: false });
+  run.answer = { id: results[winner].body.assistantMessageId, role: 'assistant', content: 'done' };
+  expect(await post(ids[winner])).toEqual(results[winner]);
+  expect((await post(ids[winner], 'changed')).status).toBe(409);
+  expect((await post(ids[1 - winner])).status).toBe(409);
+  expect(enqueueRun).toHaveBeenCalledTimes(2);
+  expect(runs).toHaveLength(2);
+});
+
+it('replays a lost retry response after the tail changes and allows a new retry of a failed retry', async () => {
+  const original = await send('u1', 's');
+  const first = accepted.get(original.body.runId);
+  first.status = 'failed';
+  const retry = async (retryOf: string, id: string) => {
+    const result = await postRetry(retryOf, id);
+    expect(result.status).toBe(200);
+    return result.body;
+  };
+  const second = await retry(first.id, 'window-a-123456789');
+  accepted.get(second.runId).status = 'failed';
+  const third = await retry(second.runId, 'window-a-123456780');
+  expect(third.runId).not.toBe(second.runId);
+  expect(third.userMessageId).toBe(original.body.userMessageId);
+  first.answer = { id: third.assistantMessageId, role: 'assistant', content: 'done' };
+  expect(await retry(second.runId, 'window-a-123456780')).toEqual(third);
+  expect(enqueueRun).toHaveBeenCalledTimes(3);
 });

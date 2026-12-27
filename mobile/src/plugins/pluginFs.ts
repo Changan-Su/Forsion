@@ -34,7 +34,9 @@ export interface PluginFs {
 // 同一份 PluginFs 上「动插件目录」的操作(装 / 卸 / 恢复 + 清点)串行:清点时顺手做的中断恢复会删暂存目录、
 // 挪备份目录,绝不能撞上正在进行的另一次安装;安装切换到一半时清点也不该看到「旧的已挪走、新的还没到」。
 const dirLocks = new WeakMap<PluginFs, Promise<unknown>>()
-export function withPluginDirLock<T>(fs: PluginFs, job: () => Promise<T>): Promise<T> {
+export async function withPluginDirLock<T>(fs: PluginFs, job: () => Promise<T>): Promise<T> {
+  // Main and Space WebViews share the same app-private plugin directory.
+  if (globalThis.navigator?.locks) return await navigator.locks.request('forsion-mobile-plugin-directory', job)
   const run = (dirLocks.get(fs) ?? Promise.resolve()).then(job, job)
   dirLocks.set(fs, run.catch(() => {}))
   return run

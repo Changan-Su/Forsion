@@ -244,6 +244,10 @@ async function main() {
       env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1', TANGU_HOME: testDir, TANGU_BACKEND_URL: stub.url }, timeout: 45000,
     })
     win = await app.firstWindow()
+    // Exercise standalone layouts on hosts with Creations switched off.
+    await win.waitForSelector('#root', { state: 'attached' })
+    await win.evaluate(() => localStorage.setItem('builtin.artificial.enabled', '0'))
+    await win.reload()
     win.setDefaultTimeout(12000)
     win.on('pageerror', error => rendererErrors.push(error.message))
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]?.setSize(1540, 1040) })

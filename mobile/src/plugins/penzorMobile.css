@@ -1,0 +1,16 @@
+/* Extend 0.10.25 uses one fixed-height toolbar. On phones let the path
+   share a row with upload, then let search and sort wrap together. */
+@media (max-width: 540px) {
+  .mb-shell .pz .pz-top {
+    height: auto;
+    min-height: 40px;
+    flex-wrap: wrap;
+    padding: 6px 12px;
+    gap: 8px;
+  }
+  .mb-shell .pz-top > .pz-crumb { flex: 1 1 96px; overflow-x: auto; }
+  .mb-shell .pz-top > .pz-crumb > * { flex-shrink: 0; }
+  .mb-shell .pz-top > .pz-sp { display: none; }
+  .mb-shell .pz-top > .pz-find { flex: 1 1 100px; }
+  .mb-shell .pz-top > .pz-chip { height: auto; min-height: 28px; max-width: 100%; }
+}

@@ -95,6 +95,18 @@ function isContextOverflowText(text: string | undefined): boolean {
 const NOT_OVERFLOW = /rate[_ ]?limit|quota|budget|billing|usage[_ ]?limit|insufficient|concurrent|per[ _]?(?:minute|min|second|hour|day|month)\b|daily|monthly|\b[RT]PM\b/i;
 
 /**
+ * 摘要请求被拒后该不该缩小重发:在 isContextOverflowError 之上再排除限流 / 额度措辞(「too many tokens per minute」
+ * 「token budget exceeded: N tokens > M maximum」也会以 400 送来)。错误码明确写着超长的不受正文影响。
+ */
+export function isSummaryInputOverflow(err: unknown): boolean {
+  if (!isContextOverflowError(err)) return false;
+  const { code, message } = err as LlmError & { code?: string };
+  if (/^(?:context_length_exceeded|request_too_large|model_context_window_exceeded)$/i.test(String(code || ''))) return true;
+  const t = `${code || ''} ${message || ''}`;
+  return !NOT_OVERFLOW.test(t) && !quotaExhaustedText(t);
+}
+
+/**
  * 流里来的失败(Responses 的 error / response.failed、Anthropic 的 error 事件)是不是输入超长 —— 客户端据此按 400 抛
  * (agentLoop 压缩后重试、学真实上限)还是按 502 抛。没有状态码可看,只能靠 code 和正文:
  *  - code 写明超长 → 是;

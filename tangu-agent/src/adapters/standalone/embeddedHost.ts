@@ -47,11 +47,13 @@ export async function createEmbeddedHost(cfg: EmbeddedHostConfig): Promise<{ hos
       return r.rows as unknown as T;
     },
     getDbType: () => 'postgres',
+    isPGlite: true,
     getNowSql: () => 'CURRENT_TIMESTAMP',
     getDateSql: (column: string) => `DATE(${column})`,
     getDateSubSql: (days: number) => `CURRENT_DATE - INTERVAL '${days} days'`,
     authMiddleware,
     adminMiddleware: (req, res, next) => next(), // 单用户即 admin
+    localSendTiming: true,
     log: (msg, ...a) => console.log('[tangu]', msg, ...a),
     warn: (msg, ...a) => console.warn('[tangu]', msg, ...a),
     error: (msg, ...a) => console.error('[tangu]', msg, ...a),

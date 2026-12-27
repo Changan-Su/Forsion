@@ -1,0 +1,530 @@
+{
+  "algorithm": "ft1",
+  "contract": "docs/ToBeImproved/\u63d2\u4ef6\u4e8c\u6b21\u62d3\u5c55\u65b9\u6848_2026-11-27/contract-addon-digest.md (Forsion-Root). The server keeps a byte-identical copy at microserver/market/services/addonDigest.vectors.json; change both together.",
+  "how": "\"entries\" are archive entries (zip entry names, or npm tarball paths with the leading \"package/\" removed), in archive order. \"tree\" is what lands in the installed folder (paths relative to it, NFC, sorted by UTF-8 bytes); build a folder from it to test the folder side. \"digest\" null = unknown.",
+  "vectors": [
+    {
+      "name": "plain",
+      "note": "manifest.json at the archive root.",
+      "entries": [
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "tree": [
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:426ed5b7b6f8e1bc1477cbf6b0b130b1b1c4fb0c71d29e1af074f43cb60005ee"
+    },
+    {
+      "name": "reordered",
+      "note": "Same files, different entry order: same digest as \"plain\".",
+      "entries": [
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        }
+      ],
+      "tree": [
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:426ed5b7b6f8e1bc1477cbf6b0b130b1b1c4fb0c71d29e1af074f43cb60005ee"
+    },
+    {
+      "name": "outer-directory",
+      "note": "Everything under one outer folder (GitHub source zip, Finder \"Compress\"): same digest as \"plain\".",
+      "entries": [
+        {
+          "path": "anki-export-1.0.0/manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "anki-export-1.0.0/main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "anki-export-1.0.0/styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "tree": [
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:426ed5b7b6f8e1bc1477cbf6b0b130b1b1c4fb0c71d29e1af074f43cb60005ee"
+    },
+    {
+      "name": "side-branch",
+      "note": "Files outside the folder of the shallowest manifest.json are not installed: same digest as \"plain\".",
+      "entries": [
+        {
+          "path": "plugin/manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "plugin/main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "plugin/styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        },
+        {
+          "path": "README-outside.md",
+          "utf8": "not installed\n"
+        },
+        {
+          "path": "docs/extra.txt",
+          "utf8": "not installed either\n"
+        }
+      ],
+      "tree": [
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:426ed5b7b6f8e1bc1477cbf6b0b130b1b1c4fb0c71d29e1af074f43cb60005ee"
+    },
+    {
+      "name": "excluded-names",
+      "note": "Excluded names (__MACOSX/, .DS_Store, Thumbs.db, desktop.ini, any name starting with \"._\"; case-insensitive) do not count: same digest as \"plain\".",
+      "entries": [
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        },
+        {
+          "path": "__MACOSX/._main.js",
+          "base64": "AAUWBwACAAA="
+        },
+        {
+          "path": ".DS_Store",
+          "base64": "AAAAAUJ1ZDE="
+        },
+        {
+          "path": "assets/THUMBS.DB",
+          "utf8": "x"
+        },
+        {
+          "path": "Desktop.ini",
+          "utf8": "[.ShellClassInfo]\n"
+        },
+        {
+          "path": "._styles.css",
+          "base64": "AAUWBw=="
+        }
+      ],
+      "tree": [
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:426ed5b7b6f8e1bc1477cbf6b0b130b1b1c4fb0c71d29e1af074f43cb60005ee"
+    },
+    {
+      "name": "non-ascii-nfc",
+      "note": "A non-ASCII path written in NFC.",
+      "entries": [
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        },
+        {
+          "path": "notes/caf\u00e9 \u8bf4\u660e.md",
+          "utf8": "# \u8bf4\u660e\n"
+        }
+      ],
+      "tree": [
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "notes/caf\u00e9 \u8bf4\u660e.md",
+          "utf8": "# \u8bf4\u660e\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:35170c23ab0dccc825ac7a51753255d7489f2bb759ef8f1e7ff9824381a1427c"
+    },
+    {
+      "name": "non-ascii-nfd",
+      "note": "The same path written in NFD (as HFS+ stores it): same digest as \"non-ascii-nfc\".",
+      "entries": [
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        },
+        {
+          "path": "notes/cafe\u0301 \u8bf4\u660e.md",
+          "utf8": "# \u8bf4\u660e\n"
+        }
+      ],
+      "tree": [
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "notes/caf\u00e9 \u8bf4\u660e.md",
+          "utf8": "# \u8bf4\u660e\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:35170c23ab0dccc825ac7a51753255d7489f2bb759ef8f1e7ff9824381a1427c"
+    },
+    {
+      "name": "utf8-byte-order",
+      "note": "Paths sort by UTF-8 bytes, not by UTF-16 code units (the default JavaScript string order): \"assets/\uff71.txt\" (U+FF71) comes before \"assets/\ud83d\ude00.txt\" (U+1F600). Sorting the other way gives a different digest.",
+      "entries": [
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        },
+        {
+          "path": "assets/\ud83d\ude00.txt",
+          "utf8": "smile\n"
+        },
+        {
+          "path": "assets/\uff71.txt",
+          "utf8": "a\n"
+        }
+      ],
+      "tree": [
+        {
+          "path": "assets/\uff71.txt",
+          "utf8": "a\n"
+        },
+        {
+          "path": "assets/\ud83d\ude00.txt",
+          "utf8": "smile\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:0fbd8bfb11f5e46ee4a086856aa885c0aca72702ac03ceb28bae3d09e0c8a18a"
+    },
+    {
+      "name": "empty-file",
+      "note": "An empty file counts (its path and a zero length): differs from \"plain\".",
+      "entries": [
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        },
+        {
+          "path": "empty.txt",
+          "utf8": ""
+        }
+      ],
+      "tree": [
+        {
+          "path": "empty.txt",
+          "utf8": ""
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:f828aea458be4dc383c60250a91d9e96bc45ab24d8f679d7da19ac65ad3caaf4"
+    },
+    {
+      "name": "one-byte-changed",
+      "note": "main.js differs by one byte: differs from \"plain\".",
+      "entries": [
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.exporT', () => {}) } }\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "tree": [
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.exporT', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:5e5b586238c6ed16daf4ab151e3406a3930c34956665f1d124e053b8f0cc5cc5"
+    },
+    {
+      "name": "backslash-paths",
+      "note": "Backslash separators (some Windows zip tools) are read as \"/\": same digest as \"outer-directory\".",
+      "entries": [
+        {
+          "path": "anki-export-1.0.0\\manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "anki-export-1.0.0\\main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "anki-export-1.0.0\\styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "tree": [
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "digest": "ft1:426ed5b7b6f8e1bc1477cbf6b0b130b1b1c4fb0c71d29e1af074f43cb60005ee"
+    },
+    {
+      "name": "two-shallowest-manifests",
+      "note": "Two manifest.json at the same shallowest depth in different folders: which one is installed depends on entry order, so the digest is unknown (null).",
+      "entries": [
+        {
+          "path": "a/manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "a/main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "a/styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        },
+        {
+          "path": "b/manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "b/main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "b/styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        }
+      ],
+      "tree": null,
+      "digest": null
+    },
+    {
+      "name": "case-collision",
+      "note": "Two paths that differ only in letter case collide on case-insensitive disks: unknown (null).",
+      "entries": [
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        },
+        {
+          "path": "Main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        }
+      ],
+      "tree": null,
+      "digest": null
+    },
+    {
+      "name": "no-manifest",
+      "note": "No manifest.json: not a Forsion plugin package, unknown (null).",
+      "entries": [
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        }
+      ],
+      "tree": null,
+      "digest": null
+    },
+    {
+      "name": "duplicate-records",
+      "note": "The zip central directory has two records with the same name (main.js twice, different bytes). Some unzip tools keep the first, others the last, so the installed folder depends on the tool: unknown (null). In an npm tarball the same path twice is the same collision. Build the zip with raw records: most zip writers cannot produce this.",
+      "entries": [
+        {
+          "path": "manifest.json",
+          "utf8": "{\n  \"id\": \"anki-export\",\n  \"name\": \"Anki export\",\n  \"version\": \"1.0.0\",\n  \"apiVersion\": 2,\n  \"main\": \"main.js\",\n  \"extends\": { \"id\": \"flashcards\" }\n}\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.after('flashcards.export', () => {}) } }\n"
+        },
+        {
+          "path": "styles.css",
+          "utf8": ".anki { color: #333; }\n"
+        },
+        {
+          "path": "main.js",
+          "utf8": "module.exports = { onload(ctx) { ctx.base.commands.before('flashcards.export', () => {}) } }\n"
+        }
+      ],
+      "tree": null,
+      "digest": null
+    }
+  ]
+}

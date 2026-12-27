@@ -75,6 +75,25 @@ describe('openWsFile × 本机 PDF', () => {
     expect(m.match).not.toHaveBeenCalled()
     expect(m.openView).toHaveBeenCalledWith('wsfile', expect.objectContaining({ tkey: expect.any(String) }), 'main', { newTab: true })
   })
+  it('Office 三种同 PDF:认领了进插件视图(库里按库内路径),没认领 / 选了「不用插件」照旧 wsfile;宏格式不问插件', async () => {
+    m.claimed = true
+    openWsFile(target('/Users/a/Desktop/Report.DOCX'))
+    await settle()
+    expect(m.openFile).toHaveBeenCalledWith('/Users/a/Desktop/Report.DOCX', { newTab: true })
+    m.rel = 'Docs/Sheet.xlsx'
+    openWsFile(target('/Users/a/Vault/Docs/Sheet.xlsx'))
+    await settle()
+    expect(m.match).toHaveBeenCalledWith('Docs/Sheet.xlsx')
+    expect(m.openFile).toHaveBeenCalledWith('Docs/Sheet.xlsx', { newTab: true })
+    m.claimed = false // 没认领,或默认打开方式选了「不用插件」(findFileType 回 undefined)
+    m.rel = null
+    openWsFile(target('/Users/a/Desktop/Deck.pptx'))
+    await settle()
+    expect(m.openView).toHaveBeenCalledWith('wsfile', { path: '/Users/a/Desktop/Deck.pptx', name: 'Deck.pptx' }, 'main', { newTab: true })
+    m.match.mockClear()
+    openWsFile(target('/Users/a/Desktop/Macro.docm'))
+    expect(m.match).not.toHaveBeenCalled()
+  })
   it('别的后缀照旧同步开(不多等一拍)', () => {
     m.claimed = true
     openWsFile(target('/Users/a/notes.txt'))

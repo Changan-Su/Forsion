@@ -63,3 +63,16 @@ describe('home widget layout', () => {
     expect(moveOnHome({ ...l, row: [{ id: 'w_a', w: 1 }] }, STATUS_CARD, { area: 'row', index: 0 })).toBeNull()
   })
 })
+
+describe('插件组件的引用键(pw:…)', () => {
+  it('能摆、存了不被 sanitize 丢掉;同一组件两组参数是两张', async () => {
+    const { componentKey } = await import('@amadeus-shared/componentRef')
+    const a = componentKey('forsion-luoshu', 'post', { kind: 'post', id: 'a' })!
+    const b = componentKey('forsion-luoshu', 'post', { kind: 'post', id: 'b' })!
+    const l = placeOnHome(placeOnHome({ ...DEFAULT_HOME_LAYOUT, row: [] }, a)!, b)!
+    const kept = sanitizeHomeLayout(JSON.parse(JSON.stringify(l)))
+    expect(kept.row.map((c) => c.id)).toEqual([a, b])
+    expect(removeFromHome(kept, a).row.map((c) => c.id)).toEqual([b])
+    expect(sanitizeHomeLayout({ ...kept, right: ['pw:bad/key~@@'] }).right).toEqual([])
+  })
+})

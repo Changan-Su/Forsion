@@ -118,7 +118,7 @@ const check = async (name, fn) => {
     assert.equal(p.calls.request.length, 1)
   })
 
-  await check('A6 web 路径(plugin = null)不装中继:中继面 URL 交回原 fetch;身份三件回「仅安卓 App」', async () => {
+  await check('A6 web 路径(plugin = null)不装中继:中继面 URL 交回原 fetch;身份三件回「仅手机 App」', async () => {
     const b = createUnitBridge(`http://localhost:5303/api`, null, 'http://localhost:5303')
     assert.equal(b.relay(`http://localhost:5303/api/units/${U}/proxy/engine/agent/sessions`), null)
     assert.equal(b.relay(`http://localhost:5303/api/units/${U}/proxy/unit/remote-access`), null)

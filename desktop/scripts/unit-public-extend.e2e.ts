@@ -245,6 +245,13 @@ async function main(): Promise<void> {
     check('① 网页主入口标志在,cloudFetch / cloudInvoke 没挂到 window.tangu', bridge.entry === true && bridge.unitPage === true && bridge.fetch === 'undefined' && bridge.invoke === 'undefined' && bridge.market === 'function', JSON.stringify(bridge))
 
     // ② 商店
+    // 12-18 起桌面壳有头像时设置是头像菜单最底下那一行(Ribbon 齿轮撤了);没头像的页照旧点齿轮
+    const openSettings = async (p: typeof page): Promise<void> => {
+      const gear = p.locator('.rb [data-id="rb-settings"]').first()
+      if (await gear.isVisible().catch(() => false)) { await gear.click(); return }
+      await p.locator('.ribbon-account, .account-card').first().click()
+      await p.locator('.account-pop .ap-foot .ap-item').filter({ hasText: /^(设置|Settings)/ }).first().click()
+    }
     const clickRibbon = async (id: string): Promise<void> => {
       const el = page.locator(`.rb [data-id="${id}"]`).first()
       if (await el.isVisible().catch(() => false)) { await el.click(); return }
@@ -283,7 +290,7 @@ async function main(): Promise<void> {
     await page.locator('.mk-page .settings-back').first().click()
 
     // ④ 设置 → Forsion 云端
-    await clickRibbon('rb-settings')
+    await openSettings(page)
     await page.locator('.settings-nav').first().waitFor()
     const cloudTab = page.locator('.settings-nav button, .settings-nav [role="button"]').filter({ hasText: 'Forsion 云端' }).first()
     await cloudTab.click()
@@ -313,7 +320,7 @@ async function main(): Promise<void> {
     await accountMenu.getByTestId('account-points').getByText('1,240 积分').waitFor()
     check('⑨ 访客积分与邀请菜单通过账号桥读取，未开放cloudFetch', await accountMenu.getByRole('button', { name: '邀请奖励' }).isVisible() && await page.evaluate(() => !window.tangu?.cloudFetch))
     await quotaSummary.click()
-    check('⑨ 额度详情显示可用的额度重置卡', await accountMenu.getByRole('button', { name: '使用额度重置卡（1 张）' }).isVisible())
+    check('⑨ 额度详情显示可用的额度重置卡', await accountMenu.getByRole('button', { name: '使用重置卡（1 张）' }).isVisible())
     await page.waitForTimeout(500) // Capture the fully expanded popover after its entrance animation.
     await shot(page, 'account-quota')
     await accountMenu.getByRole('button', { name: '升级会员' }).click()
@@ -328,7 +335,7 @@ async function main(): Promise<void> {
     check('⑨ 邀请关闭后菜单隐藏入口，积分仍可见', await accountMenu.getByTestId('account-points').innerText() === '1,240 积分')
     invitationsEnabled = true
     await quotaSummary.click()
-    await accountMenu.getByRole('button', { name: '使用额度重置卡（1 张）' }).click()
+    await accountMenu.getByRole('button', { name: '使用重置卡（1 张）' }).click()
     const resetRequests = () => seen.filter((r) => r.method === 'POST' && r.url === '/api/token-quota/reset-card/use')
     check('⑨ 首次点重置卡只请求确认', resetRequests().length === 0)
     await accountMenu.getByRole('button', { name: '再点一次确认使用' }).click()
@@ -433,7 +440,7 @@ async function main(): Promise<void> {
       await page.locator('.cmd-item').filter({ hasText: '反馈' }).first().click()
       await page.locator('.feedback-modal').waitFor()
       check('⑧ 命令面板的「反馈」打开反馈页', true)
-      await page.locator('.feedback-head .icon-btn').click()
+      await page.locator('.floating-panel-window:has(.feedback-modal) .floating-panel-chrome .icon-btn').click()
       await page.locator('.feedback-modal').waitFor({ state: 'detached' })
 
       // 输入框的 /feedback:这份夹具带不带聊天视图看产品配置,有输入框才测
@@ -445,7 +452,7 @@ async function main(): Promise<void> {
         await page.locator('.feedback-modal').waitFor()
         const prefilled = await page.locator('#feedback-description').inputValue()
         check('⑧ 输入框 /feedback 打开反馈页并带上描述', prefilled === '斜杠带来的描述', prefilled)
-        await page.locator('.feedback-head .icon-btn').click()
+        await page.locator('.floating-panel-window:has(.feedback-modal) .floating-panel-chrome .icon-btn').click()
         await page.locator('.feedback-modal').waitFor({ state: 'detached' })
       } else console.log('INFO  这份夹具没有聊天输入框(产品配置没开 Tangu):/feedback 由另一条台架测')
     }
@@ -469,7 +476,7 @@ async function main(): Promise<void> {
     check('⑦ 没装 Extend:没有反馈入口', !bareIds.includes('rb-feedback') && bareFeedback === 'undefined', `submitFeedback=${bareFeedback}`)
     check('⑦ 普通 Unit 公开页不暴露官方网页的额度与重置卡接口',
       await page2.evaluate(() => !window.tangu?.accountQuota && !window.tangu?.accountUseResetCard))
-    await page2.locator('.rb [data-id="rb-settings"]').first().click()
+    await openSettings(page2)
     await page2.locator('.settings-nav').first().waitFor()
     const bareNav = await page2.locator('.settings-nav').first().innerText()
     check('⑦ 没装 Extend:设置里没有空的「Forsion 云端」', !bareNav.includes('Forsion 云端'), bareNav.replace(/\n+/g, ' / ').slice(0, 200))

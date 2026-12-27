@@ -608,6 +608,28 @@ export const colorsSeeded = (vault: string, byVault: Cfg): boolean => !!byVault[
 export const isHidden = (vault: string, byVault: Cfg, dbPath: string): boolean =>
   byVault[vault]?.hidden.includes(dbPath) ?? false
 export const defaultDbPath = (vault: string, byVault: Cfg): string | null => byVault[vault]?.defaultDbPath ?? null
+/** A chat may be opened before any calendar view has activated the account mirror. Read the local star without
+ * starting settings sync, seeding defaults or changing the active vault. undefined means the star is unknown. */
+export async function readCalendarStar(vault: string): Promise<string | null | undefined> {
+  const account = accountStorageId()
+  if (awaitingRelay || (!account && runningInHost() && identity !== null)) return undefined
+  const owner = account ? settingsAccountKeyOf(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(account)))) : null
+  if (account !== accountStorageId() || awaitingRelay) return undefined
+  const slot = owner ? calendarMirrorKey(owner, vault) : storageKey(vault)
+  if (loadFailed.has(slot)) return undefined
+  const disk = readAll(slot)
+  if (!disk.ok) return undefined
+  const saved = disk.all[vault]
+  const active = useCalendarConfig.getState().byVault[vault]
+  for (const value of [saved, active]) {
+    if (value !== undefined && (!isObj(value) || (value.owner ?? null) !== owner ||
+        (value.defaultDbPath !== null && (typeof value.defaultDbPath !== 'string' || !value.defaultDbPath.trim())))) return undefined
+  }
+  // An account scope can publish an empty placeholder before its first settings read.
+  if (owner && !saved && !calendarSettingsSync.isShared(vault) && (!active || scopes.has(vault))) return undefined
+  if (active && saved && active.defaultDbPath !== saved.defaultDbPath) return undefined
+  return (active ?? saved)?.defaultDbPath ?? null
+}
 export const memberOf = (vault: string, byVault: Cfg, dbPath: string): CalMember | undefined =>
   byVault[vault]?.members?.[dbPath]
 export const isMigrated = (vault: string, byVault: Cfg): boolean => byVault[vault]?.migrated ?? false

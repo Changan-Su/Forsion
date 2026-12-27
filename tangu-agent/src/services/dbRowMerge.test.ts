@@ -7,6 +7,16 @@ const names = (text: string) => JSON.parse(text).rows.map((r: any) => `${r.id}:$
 
 describe('mergeDbFile', () => {
   const base = db([['a', 'A'], ['b', 'B'], ['c', 'C']]);
+  it('preserves combined view format across concurrent row body and layout upgrades', () => {
+    const original = db([['a', 'A']], { version: 1 });
+    const layout = db([['a', 'A']], { version: 3, views: [{ id: 'v', type: 'combined', combined: { left: 'chart', sources: ['self'], linked: false } }] });
+    const body = db([['a', 'A']], { rows: [{ id: 'a', cells: { n: 'A' }, body: 'Keep' }] });
+    for (const [a,b] of [[layout, body], [body, layout]]) {
+      const result = mergeDbFile(a, original, b)!;
+      expect(result.conflict).toBe(false);
+      expect(JSON.parse(result.content)).toMatchObject({ version: 3, rows: [{ body: 'Keep' }], views: [{ type: 'combined' }] });
+    }
+  });
   it('keeps rows added, edited and deleted on different sides', () => {
     const ours = db([['a', 'A1'], ['b', 'B'], ['c', 'C'], ['x', 'ours new']]); // 改 a、加 x
     const theirs = db([['a', 'A'], ['c', 'C'], ['y', 'theirs new']]); // 删 b、加 y

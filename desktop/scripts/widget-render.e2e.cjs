@@ -12,10 +12,12 @@
  *   W8 编辑主页:铅笔钮进、Esc 出;右键空白是三项菜单
  *
  * 用法:npm run build && node .claude/hooks/devlock.cjs run --vehicle=e2e --what=小组件渲染 --eta=6 -- node scripts/widget-render.e2e.cjs
+ *   --html 验证项目级网页卡的历史修改和三个摆放位置。
  *   (--shot 存截图到 /tmp/forsion-widget-*.png)
  */
 const path = require('path')
 const U = require('./lib/uiux-electron.cjs')
+const HOME_CARD = '.home-grid .dash3-card[data-kind="widget"]'
 const electron = require('./lib/launch-electron.cjs')
 
 const SHOT = process.argv.includes('--shot')
@@ -113,9 +115,12 @@ async function main() {
     check('W4 存到仪表盘 → Dashboards/今天.dashboard.md', !!today && /已在仪表盘/.test(await text('.wgt-meta')))
 
     // W5 主页
+    const homeText = () => [...ctx.stub.state.homes.human.values()].map((h) => h.text).join('\n')
+    await U.enterSpace(win, 'home') // 第一次进主页才建今日安排
+    await win.waitForSelector('.home-grid .dash3-card', { timeout: 15_000 })
+    await U.enterSpace(win, 'tangu')
     await win.locator('.wgt-meta button', { hasText: '放到主页' }).click()
-    const layout = await win.evaluate(() => JSON.parse(localStorage.getItem('forsion.homepage.widgets.desktop.v1') || 'null'))
-    check('W5 放到主页:下排被近况卡占满 → 进右栏', !!layout && layout.right[0] === WID && layout.row.length === 1, JSON.stringify(layout))
+    check('W5 放到主页:写进今日安排,只存引用', await until(async () => homeText().includes(`id: ${WID}`)))
     await shot('rail')
 
     // W6 删除占位 + 恢复
@@ -149,29 +154,10 @@ async function main() {
     check('⚠️W4c 仪表盘里小组件正文铺满卡宽(不被居中压窄)', !!dashW && dashW.stats >= dashW.card * 0.7, JSON.stringify(dashW))
     await shot('dashboard')
 
-    // W5b 主页右栏
+    // W5b 主页
     await U.enterSpace(win, 'home')
-    const homeOk = await until(async () => /东京账本/.test(await text('.hp-rail-right .hp-wcard')), 10_000)
-    const rails = await win.evaluate(() => document.querySelector('.hp-root')?.getAttribute('data-rails'))
-    check('W5b 主页(1512 窗口)右栏画出这张', homeOk && /open$/.test(rails || ''), `rails=${rails}`)
-    const gap = await win.evaluate(() => {
-      const c = document.querySelector('.hp-stack')?.getBoundingClientRect(), r = document.querySelector('.hp-rail-right')?.getBoundingClientRect()
-      return c && r ? Math.round(r.left - c.right) : null
-    })
-    check('⚠️W5c 中间 840 和右栏之间至少 32,不互相侵占', gap !== null && gap >= 31, `gap=${gap}`)
+    check('W5b 主页画出这张', await until(async () => /东京账本/.test(await text(HOME_CARD)), 10_000))
     await shot('home')
-
-    // W8 编辑态
-    await win.locator('.hp-edit-button').click()
-    const editing = await until(() => win.evaluate(() => !!document.querySelector('.hp-root.hp-editing .hp-edit-bar') && document.querySelectorAll('.hp-part-frame').length >= 3))
-    await shot('home-edit')
-    await win.keyboard.press('Escape')
-    const exited = await until(() => win.evaluate(() => !document.querySelector('.hp-root.hp-editing')))
-    check('W8 铅笔钮进编辑态(主页组件带框),Esc 退出', editing && exited)
-    await win.locator('.hp-root').click({ button: 'right', position: { x: 60, y: 600 } })
-    const menu = await until(() => text('.ctx-menu'))
-    check('W8b 右键空白 = 编辑主页 / 换壁纸 / 整理 Space', /编辑主页/.test(menu) && /整理 Space/.test(menu), menu)
-    await win.keyboard.press('Escape')
 
     // W7b 重启保值
     await app.close()
@@ -185,8 +171,8 @@ async function main() {
     check('⚠️W7b 重启后卡片区还在,且仍是「吃喝」(界面状态按小组件 id 存本机)', after, `${await text(`${railCard} .iui-stats`)} ${JSON.stringify(railKeys)}`)
     await shot('rail-after-restart')
     await U.enterSpace(win, 'home')
-    const homeAfter = await until(async () => /3,380/.test(await text('.hp-rail-right .hp-wcard .iui-stats')), 10_000)
-    check('W7c 重启后主页右栏还在,和卡片区同一份界面状态', homeAfter)
+    const homeAfter = await until(async () => /3,380/.test(await text(`${HOME_CARD} .iui-stats`)), 10_000)
+    check('W7c 重启后主页那张还在,和卡片区同一份界面状态', homeAfter)
     await shot('home-after-restart')
   } finally {
     await app.close().catch(() => {})
@@ -197,4 +183,77 @@ async function main() {
   process.exit(failed ? 1 : 0)
 }
 
-main().catch((e) => { console.error(e); process.exit(1) })
+async function htmlWidget() {
+  const title = '随机编码'
+  const html = '<button id="run">生成编码</button><script>const b=document.getElementById("run");b.textContent=forsionIntelligentUi.state || b.textContent;b.onclick=()=>forsionIntelligentUi.setState(b.textContent="A"+((Number(b.textContent.slice(1))||41)+1))</script>'
+  const history = HIST.map((m, i) => {
+    const edit = i >= 2
+    if (!m.tool_calls) return { ...m, content: edit ? '改一下按钮文字。' : '做一个生成编码的小组件。' }
+    const name = edit ? 'intelligent_ui_html' : 'sketch'
+    const args = edit ? { edits: [{ find: '点击', replace: '生成编码' }], widget: { id: WID, expectedRev: 1 } }
+      : { title, html: html.replace('生成编码', '点击'), widget: { name: 'codes' } }
+    const tool = call(m.tool_calls[0].id, args)
+    tool.function.name = name
+    const content = (edit ? 'Updated' : 'Saved') + ' widget "codes" (id ' + WID + ', rev ' + (edit ? 2 : 1) + ', saved to this project).'
+    return { ...m, tool_calls: [tool], tool_results: [{ tool_call_id: tool.id, name, content, isError: false }] }
+  })
+  const trip = { ...sessions[0], title, projectless: false, project_path: '/sample/project' }
+  const ctx = await U.launch({ tag: 'widget-html', args: electron.NESTED_SANDBOX_ARGS, fixtures: { agents, sessions: [trip] }, messages: [], stubOverride: ({ path: p, url }) => {
+    if (p === '/agent/sessions/trip/messages') return { messages: history }
+    if (p === '/agent/widgets/' + WID && url.searchParams.get('project') === trip.project_path)
+      return { widget: { id: WID, name: 'codes', title, entry: 'widget.html', rev: 2, scope: 'project', content: html, records: { status: 'none' } } }
+  } })
+  const { app, win } = ctx
+  const shot = async (n) => { if (SHOT) await win.screenshot({ path: '/tmp/forsion-widget-html-' + n + '.png' }) }
+  const card = (root) => win.frameLocator(root + ' .sketch-frame').first().frameLocator('iframe').locator('button')
+  const verify = async (root, label, expected = 'A44') => {
+    const button = card(root)
+    await button.waitFor({ timeout: 10000 })
+    check(label, await button.innerText() === expected)
+  }
+  try {
+    await U.boot(app, win, { space: 'tangu', width: 1512, height: 950 })
+    win.setDefaultTimeout(10000)
+    await U.enterSpace(win, 'home') // 第一次进主页才建今日安排
+    await win.waitForSelector('.home-grid .dash3-card')
+    await U.enterSpace(win, 'tangu')
+    await win.locator('.t2s-srow[data-sel-id="trip"]').first().click()
+    const chat = card('[data-widget-live]')
+    await chat.waitFor()
+    check('H1 历史局部修改使用项目里的新版，旧版折叠', (await chat.innerText()) === '生成编码' && await win.locator('.wgt-old').count() === 1)
+    await chat.click()
+    await win.waitForFunction(() => localStorage.getItem('forsion_sketch_state_v1')?.includes('A42'))
+    const place = async (label) => win.locator('.wgt-meta button', { hasText: label }).click()
+    await place('放进卡片区')
+    await verify('.wgt-rail-body', 'H2 卡片区恢复操作状态', 'A42')
+    await card('.wgt-rail-body').click()
+    await card('.wgt-rail-body').click()
+    await win.waitForFunction(() => localStorage.getItem('forsion_sketch_state_v1')?.includes('A44'))
+    await chat.click()
+    await win.locator('[data-widget-live] [data-sketch-reload]').click()
+    await verify('[data-widget-live]', 'H2b 同时打开的旧卡不能覆盖卡片区刚保存的状态')
+    await place('存到仪表盘')
+    await place('放到主页')
+    await win.waitForFunction(() => document.querySelectorAll('.wgt-meta .wgt-btn.on').length === 3)
+    await shot('chat')
+    const boards = await win.evaluate(() => Promise.all(['卡片区', '今天'].map(n => window.amadeus.readTextFile('Dashboards/' + n + '.dashboard.md'))))
+    check('H3 两份仪表盘只存引用', boards.every(t => t?.includes(WID) && !t.includes('<script>')))
+    await U.enterSpace(win, 'amadeus')
+    const today = win.locator('.t2s-srow', { hasText: '今天' }).first()
+    const folder = win.locator('.t2s-folder-row', { hasText: 'Dashboards' }).first()
+    await today.or(folder).first().waitFor()
+    if (!await today.isVisible()) await folder.click()
+    await today.click()
+    await verify('.dash-widget', 'H4 仪表盘恢复操作状态')
+    await shot('dashboard')
+    await U.enterSpace(win, 'home')
+    await verify(HOME_CARD, 'H5 主页恢复操作状态')
+    await shot('home')
+  } catch (e) {
+    await shot('failed')
+    throw e
+  } finally { await ctx.close() }
+  if (results.some(r => !r.ok)) process.exitCode = 1
+}
+
+;(process.argv.includes('--html') ? htmlWidget() : main()).catch((e) => { console.error(e); process.exit(1) })

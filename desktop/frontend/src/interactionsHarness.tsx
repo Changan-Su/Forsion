@@ -11,7 +11,7 @@ import { SidebarPane } from './views/chat2/SidebarPane'
 import type { SessionRecord } from '../../../tangu-agent/src/contracts/clientTypes'
 const q = new URLSearchParams(location.search)
 setLocaleGlobal(q.has('en') ? 'en' : 'zh')
-applyTheme('genesis-glass', q.get('skin') || 'cream', 'cream', q.has('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', q.get('skin') || 'cream', 'cream', q.has('dark') ? 'dark' : 'light')
 const make = (id: string, parent: string | null, title: string): SessionRecord => ({ id, parent_session_id: parent, title, project_path: '/fixture', created_at: '2026-11-12T10:00:00Z', updated_at: '2026-11-12T10:00:00Z' } as SessionRecord)
 const seed = [make('root', null, '研究计划'), make('child', 'root', '数据检查'), make('grand', 'child', '验证采样误差'), make('deep', 'grand', '独立复核'), make('deep2', 'deep', '公式检查'), make('other', null, '其他研究')]
 function Harness() {

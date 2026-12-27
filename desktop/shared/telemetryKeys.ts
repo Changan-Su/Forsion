@@ -83,7 +83,7 @@ export function runErrorClass(error: unknown, aborted = false): RunErrorClass {
   return 'other'
 }
 
-/** 卸载 / 停用时可选的理由(plugin_lifecycle.reason)。 */
+/** 卸载时让用户可选的理由(plugin_lifecycle.reason)。 */
 export const LIFECYCLE_REASONS = ['unused', 'broken', 'slow', 'mistake'] as const
 export type LifecycleReason = typeof LIFECYCLE_REASONS[number]
 
@@ -232,6 +232,6 @@ export function classifyUpdateError(raw: unknown): UpdateErrorClass {
   if (DISK.test(m)) return 'disk'
   if (/\bHTTP \d{3}\b|HttpError|status code \d{3}/.test(m)) return 'http'
   if (/^package is .+, not |not newer|versions? differ/i.test(m)) return 'version'
-  if (NETWORK.test(m) || /timeout|stalled/i.test(m)) return 'network'
+  if (NETWORK.test(m) || /timeout|stalled|^github-only$/i.test(m)) return 'network'
   return 'other'
 }

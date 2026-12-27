@@ -239,7 +239,7 @@ async function main() {
      *  要看输入框顶上的提示条 → 点主页上的 Tangu 进对话视图。已经在对话视图里就不动。 */
     const openTanguChat = async () => {
       if (await page.$('.t2-target-health')) return
-      const tile = page.locator('.hp-tile', { hasText: 'Tangu' }).first()
+      const tile = page.locator('.bmc-dock [data-space="tangu"]').first()
       if (await tile.count()) await tile.click().catch(() => {})
       await page.waitForSelector('.t2-target-health', { timeout: 10_000 }).catch(() => {})
     }
@@ -293,12 +293,12 @@ async function main() {
     const card = await page.evaluate(() => {
       const c = document.querySelector('.approval-card')
       if (!c) return null
-      return { edit: !!c.querySelector('textarea.approval-edit'), buttons: [...c.querySelectorAll('.approval-actions button')].map((x) => (x.textContent || '').trim()), readonly: !!c.querySelector('[data-remote-readonly]') }
+      return { edit: !!c.querySelector('textarea.approval-edit, .approval-cmd-edit') /* 12-19 起命令块上的「改」= 可编辑 */, buttons: [...c.querySelectorAll('.approval-choices .cr-label')].map((x) => (x.textContent || '').trim()), readonly: !!c.querySelector('[data-remote-readonly]') }
     })
     check('审批卡远端只读:没有改命令框、没有「总允许」', !!card && !card.edit && card.buttons.length === 2 && card.readonly, JSON.stringify(card))
     await page.screenshot({ path: path.join(SHOT_DIR, 'enginetarget-approval.png') })
     await sleep(600) // 托盘换卡冷却(ApprovalTray ARM_MS = 350ms):冷却里的点击按设计不送
-    const approveBtn = page.locator('.approval-card .approval-actions .btn.primary').first()
+    const approveBtn = page.locator('.approval-card .approval-choices [data-choice="approve"]').first()
     if (await approveBtn.count()) await approveBtn.click()
     for (let i = 0; i < 30 && !world.mac.seen.approvals.length; i++) await sleep(100)
     const appr = world.mac.seen.approvals[0]
@@ -497,11 +497,11 @@ async function main() {
     // 打开 A 上的会话,批审批 → 打到 A;B 一条都收不到;审批卡按会话判远端只读(不看焦点)
     await page.evaluate((sid) => window.__forsionStore.getState().setActiveId(sid), sidA)
     await page.waitForSelector('.approval-card', { timeout: 10_000 }).catch(() => {})
-    const cardA = await page.evaluate(() => { const c = document.querySelector('.approval-card'); return c ? { edit: !!c.querySelector('textarea.approval-edit'), readonly: !!c.querySelector('[data-remote-readonly]') } : null })
+    const cardA = await page.evaluate(() => { const c = document.querySelector('.approval-card'); return c ? { edit: !!c.querySelector('textarea.approval-edit, .approval-cmd-edit') /* 12-19 起命令块上的「改」= 可编辑 */, readonly: !!c.querySelector('[data-remote-readonly]') } : null })
     check('G:A 上会话的审批卡远端只读(按会话的绑定判,焦点在 B 也一样)', !!cardA && !cardA.edit && cardA.readonly, JSON.stringify(cardA))
     await page.screenshot({ path: path.join(SHOT_DIR, 'enginetarget-two-targets.png') })
     await sleep(600)
-    const approveA = page.locator('.approval-card .approval-actions .btn.primary').first()
+    const approveA = page.locator('.approval-card .approval-choices [data-choice="approve"]').first()
     if (await approveA.count()) await approveA.click()
     else await page.evaluate((sid) => { const s = window.__forsionStore.getState(); const m = (s.messagesBySession[sid] || []).find((x) => x.approvals?.some((a) => a.approvalId === 'apA')); if (m) void s.decideApproval(m.id, 'apA', 'approve', undefined, sid) }, sidA)
     for (let i = 0; i < 40 && !world.mac.seen.approvals.some((a) => a.approvalId === 'apA'); i++) await sleep(100)

@@ -32,6 +32,33 @@ it('a standalone full-path read cannot be redirected by a same-named nested path
   expect(await vault.resolveAttachment('A/note.md', './data.db')).toBe(vault.absPath('A/data.db'))
 })
 
+it('a vault-root file read by its own path is not replaced by a same-named file in a subfolder', async () => {
+  const { vault } = await setup()
+  await vault.writeTextFile('A/data.db', 'decoy')
+  await vault.writeTextFile('data.db', 'correct')
+  expect(await vault.resolveAttachment('data.db', 'data.db')).toBe(vault.absPath('data.db'))
+  // A bare reference inside a note still searches the whole vault.
+  await vault.writeTextFile('A/only.db', 'nested')
+  expect(await vault.resolveAttachment('note.md', 'only.db')).toBe(vault.absPath('A/only.db'))
+})
+
+it('a missing file read by its own path stays missing instead of becoming another file', async () => {
+  const { vault } = await setup()
+  await vault.writeTextFile('A/A/data.db', 'decoy')
+  await vault.writeTextFile('A/A/board.excalidraw.md', 'decoy')
+  for (const p of ['data.db', 'A/data.db', 'board.excalidraw.md']) {
+    expect(await vault.resolveAttachment(p, p)).toBe(vault.absPath(p))
+  }
+  expect(await vault.resolveAttachment('../data.db', '../data.db')).toBeNull()
+})
+
+it('a file read by its own path keeps a literal %25 in its name', async () => {
+  const { vault } = await setup()
+  await vault.writeTextFile('A/50%25.db', 'literal')
+  await vault.writeTextFile('A/50%.db', 'decoy')
+  expect(await vault.resolveAttachment('A/50%25.db', 'A/50%25.db')).toBe(vault.absPath('A/50%25.db'))
+})
+
 it('failed attachment writes remove only their own incomplete file', async () => {
   const { root, vault } = await setup()
   await vault.writeAttachment('N.md', 'name.txt', Buffer.from('existing'), { mode: 'same', folder: '' })
@@ -195,4 +222,36 @@ it('trash operations from independent managers share the transaction and preserv
   release()
   await Promise.all([empty, importing])
   expect((await vault.listTrash()).map(e => e.original)).toEqual([initial[0].original])
+})
+
+it('waits for the before-move hook, and releases it after success and failure', async () => {
+  const { root, vault } = await setup()
+  await vault.writeTextFile('note.md', 'keep')
+  const events: string[] = []
+  vault.setMutationHooks(() => {}, () => { events.push('moved') }, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    events.push(`before:${(await fs.readdir(root)).join()}`)
+    return () => { events.push('released') }
+  })
+  await vault.moveEntry('note.md', 'renamed.md', 'collision')
+  expect(events).toEqual(['before:note.md', 'moved', 'released'])
+  events.length = 0
+  vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('EBUSY'))
+  await expect(vault.moveEntry('renamed.md', 'again.md', 'collision')).rejects.toThrow('EBUSY')
+  expect(events).toEqual(['before:renamed.md', 'released'])
+  expect(await fs.readdir(root)).toEqual(['renamed.md'])
+})
+
+it.each(['collision', undefined])('does not overwrite a file that takes the target name while the before-move hook runs (message: %s)', async (message) => {
+  const { root, vault } = await setup()
+  await vault.writeTextFile('note.md', 'mine')
+  let released = 0
+  vault.setMutationHooks(() => {}, () => {}, async () => {
+    await fs.writeFile(path.join(root, 'taken.md'), 'theirs')
+    return () => { released++ }
+  })
+  await expect(vault.moveEntry('note.md', 'taken.md', message)).rejects.toThrow(message ?? 'Name conflict')
+  expect(await fs.readFile(path.join(root, 'taken.md'), 'utf8')).toBe('theirs')
+  expect(await fs.readFile(path.join(root, 'note.md'), 'utf8')).toBe('mine')
+  expect(released).toBe(1)
 })

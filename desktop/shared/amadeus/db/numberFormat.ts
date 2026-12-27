@@ -7,7 +7,7 @@
  *     这条不是优化而是正确性 —— 全表默认加千分位会让既有仪器(erp.check E3 断言 `'112000'`)
  *     与用户既有观感一起变,且「没配过格式的列突然多出逗号」本身就是 bug。
  *
- *  渲染层与公开分享页共用;不在 tangu-agent/scripts/sync-db-shared.mjs 的 FILES 表里(引擎不渲染)。 */
+ *  渲染层与公开分享页共用。 */
 import type { CellValue } from './schema'
 
 /** 列上与数字格式相关的三个字段(DbColumn 的子集;调用方直接传整列即可)。 */
@@ -18,6 +18,8 @@ export interface NumberFormatSpec {
   unitPrefix?: string
   /** 单位后缀,如 `元` / `%` / `台`。 */
   unitSuffix?: string
+  /** 引用列的汇总方式:百分比类(pct*)没配格式时按 `33.3%` 显示,配了就照配的来。 */
+  lookupAgg?: string
 }
 
 /** 本列配过格式吗(空串前后缀视为没配:清空输入框 = 关掉该缀)。 */
@@ -58,7 +60,7 @@ const bodyOf = (n: number, precision: number | undefined): string => {
 export function formatNumber(v: CellValue | undefined, spec?: NumberFormatSpec | null): string {
   if (v === null || v === undefined || v === '') return ''
   if (typeof v !== 'number' || !Number.isFinite(v)) return Array.isArray(v) ? v.join(', ') : String(v)
-  if (!hasNumberFormat(spec)) return String(v)
+  if (!hasNumberFormat(spec)) return spec?.lookupAgg?.startsWith('pct') ? `${Number(v.toFixed(1))}%` : String(v)
   const body = bodyOf(v, spec?.precision)
   // 四舍五入到 0 之后就不是负数了(-0.001 @p=2 → 0.00,不是 -0.00)
   const neg = v < 0 && /[1-9]/.test(body)

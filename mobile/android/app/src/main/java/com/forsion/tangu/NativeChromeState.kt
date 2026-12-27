@@ -75,6 +75,16 @@ internal data class ChromeState(
     val titleSub: String = "",
     val titleTap: Boolean = false,
     /**
+     * Shell mode, a direct chat (2026-12-18, mock-up A): the contact's avatar before the title and [titleSub] stacked
+     * under it (the contact's status) instead of behind a hairline. Cosmetic: an older page never sends them.
+     */
+    val titleAvatar: ChromeAccount? = null,
+    val titleStack: Boolean = false,
+    /** Shell mode: a short text button at the head of the right capsule ("Topics 3"); blank = none. Reports `chip`. */
+    val chip: String = "",
+    /** With [chip]: something behind it waits for the user (a small dot after the text, warning colour). */
+    val chipDot: Boolean = false,
+    /**
      * Shell mode: something behind "more" wants a look (an achievement to claim…): the button carries a dot. The text is
      * what a screen reader says (may be blank); null = no dot — and what an older page, which never sends it, gets.
      */
@@ -124,7 +134,7 @@ internal data class ChromeState(
     fun allBadge(behind: List<ChromeSpace>): ChromeBadge? = pressing(behind) ?: allDot?.let { ChromeBadge(ChromeBadge.Kind.NOTICE, it) }
     val moreBadge: ChromeBadge? by lazy { allBadge(more) }
     /** Shell mode: whether the right capsule has anything in it ([rail] = the avatar stands in the rail, not here). */
-    fun rightCapsule(rail: Boolean): Boolean = search.isNotBlank() || right || tabCount > 1 || moreButton || (!rail && account != null)
+    fun rightCapsule(rail: Boolean): Boolean = chip.isNotBlank() || search.isNotBlank() || right || tabCount > 1 || moreButton || (!rail && account != null)
 
     /**
      * The rail's cells (wide windows) for [fit] places: every Space while they fit; past that the pinned ones (Home is
@@ -139,7 +149,7 @@ internal data class ChromeState(
     }
 
     companion object {
-        val ACTIONS = setOf("left", "right", "tabs", "more", "back", "close", "account", "search", "title", "spacesAll")
+        val ACTIONS = setOf("left", "right", "tabs", "more", "back", "close", "account", "search", "title", "spacesAll", "chip")
         /** How many cells the dock has room for; with more Spaces than that the last one is "all". */
         const val DOCK_CELLS = 5
 
@@ -164,8 +174,8 @@ internal data class ChromeState(
             return if (int(16) in 1..MAX_AVATAR_PX && int(20) in 1..MAX_AVATAR_PX) raw else ""
         }
 
-        private fun account(json: JSONObject): ChromeAccount? {
-            val o = json.optJSONObject("account") ?: return null
+        private fun account(json: JSONObject, key: String = "account"): ChromeAccount? {
+            val o = json.optJSONObject(key) ?: return null
             return ChromeAccount(
                 NativeJson.str(o, "label", 128), o.optJSONObject("icon")?.let(NativeJson::icon),
                 usablePng(o.opt("png") as? String ?: ""),
@@ -236,6 +246,10 @@ internal data class ChromeState(
                         frosted = NativeJson.optBool(json, "floating") && NativeJson.optBool(json, "frosted"),
                         allLabel = NativeJson.optStr(json, "allLabel", 128), search = NativeJson.optStr(json, "search", 128),
                         titleSub = NativeJson.optStr(json, "titleSub", 128), titleTap = NativeJson.optBool(json, "titleTap"),
+                        // cosmetic like the account avatar: a malformed one draws no avatar instead of refusing the bar
+                        titleAvatar = runCatching { account(json, "titleAvatar") }.getOrNull(), titleStack = NativeJson.optBool(json, "titleStack"),
+                        chip = json.optJSONObject("chip")?.let { NativeJson.optStr(it, "label", 128) } ?: "",
+                        chipDot = json.optJSONObject("chip")?.let { NativeJson.optBool(it, "dot") } ?: false,
                         moreDot = dot(json, "moreDot"),
                         // Only an explicit `false` takes the button away: anything else (absent, not a boolean) keeps it.
                         moreButton = json.opt("more") != false, allDot = dot(json, "allDot"),

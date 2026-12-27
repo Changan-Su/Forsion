@@ -1,0 +1,11 @@
+/* One print per design. Composite against the current paper in dark mode. */
+:root.dark img[data-builtin-cover='ink'] {
+  filter: invert(1) hue-rotate(180deg) saturate(.64);
+  mix-blend-mode: screen;
+  opacity: .62;
+}
+:root.dark img[data-builtin-cover='paper'] {
+  filter: invert(1) hue-rotate(180deg) saturate(.88) brightness(1.45);
+  mix-blend-mode: screen;
+  opacity: .8;
+}

@@ -31,6 +31,8 @@ const atCenter = (win) => win.evaluate(() => {
   const errors = []; win.on('pageerror', (e) => errors.push(e.message))
   await win.waitForSelector('#root'); await win.waitForTimeout(2500)
   for (const t of ['跳过引导', 'Skip']) { const b = win.getByText(t, { exact: true }).first(); if (await b.count()) { await b.click(); break } }
+  await win.evaluate(() => localStorage.setItem('forsion_tangu_achievements_visible', '1')) // 本用例覆盖成就入口已打开的状态(storage 事件不在本窗触发,故 reload)
+  await win.reload(); await win.waitForSelector('#root'); await win.waitForTimeout(2500)
   await win.waitForTimeout(800)
   const fire = async () => {
     await win.keyboard.press('Escape').catch(() => {}); await win.waitForTimeout(120)
@@ -68,7 +70,8 @@ const atCenter = (win) => win.evaluate(() => {
   await win.waitForTimeout(700)
 
   // 不悬停时照旧自行消失。theme.change 那条已被上面消耗(goal=1 只跨线一次),换 chat.send 触发另一条。
-  await win.click('.hp-composer textarea')
+  await win.click('.rb [data-space-id="tangu"]')
+  await win.locator('.t2c-ta:visible').first().click()
   await win.keyboard.type('hi')
   await win.keyboard.press('Enter')
   await win.waitForSelector('.ach-toast', { timeout: 8000 })

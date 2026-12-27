@@ -17,7 +17,11 @@ export const AUTH_PROBE_PATH = '/agent/special/config'
 /** 委托管理员的带鉴权探针:后台 Agent 配置在它的白名单外,换成同样轻量、无副作用、白名单内的 Agent 名册元数据。 */
 export const DELEGATED_AUTH_PROBE_PATH = '/agent/agents-meta'
 /** 这一页该打哪条探针(只有委托管理员换路径,别的形态照旧)。 */
-export const authProbePath = (): string => (isDelegatedAdmin() ? DELEGATED_AUTH_PROBE_PATH : AUTH_PROBE_PATH)
+export const authProbePath = (): string => {
+  if (isDelegatedAdmin()) return DELEGATED_AUTH_PROBE_PATH
+  const page = typeof window === 'undefined' ? undefined : (window as unknown as { __FORSION_UNIT_PAGE__?: { member?: { engineAvailable?: boolean } } }).__FORSION_UNIT_PAGE__
+  return page?.member?.engineAvailable ? '/agent/models?app_id=tangu' : AUTH_PROBE_PATH
+}
 
 export type Verdict =
   | 'ok'

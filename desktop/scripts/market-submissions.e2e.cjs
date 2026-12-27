@@ -3,7 +3,7 @@
  * (`npm run build`, reads out/), a built Extend that has the split submission page (0.9.4+), and the local Extend signing key.
  * Extend defaults to ../../Forsion-Extend; set EXTEND_DIR to use another checkout. `--en` runs the English UI. */
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http'), assert = require('assert/strict')
-const { createPrivateKey } = require('crypto'), { pathToFileURL } = require('url')
+const { createPrivateKey } = require('crypto'), { pathToFileURL } = require('url'), { crc32 } = require('zlib')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs'), { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const ROOT = path.resolve(__dirname, '..'), EXTEND = path.resolve(process.env.EXTEND_DIR || path.join(ROOT, '../../Forsion-Extend')), OUT = path.join(ROOT, 'outputs/market-submissions')
@@ -13,6 +13,20 @@ const L = lang === 'zh'
   : { fresh: 'New submission', submit: 'Submit for review', name: 'Name', summary: 'Summary', npm: 'Public npm package', repo: 'Public GitHub repository', submitted: 'Submitted.', updated: 'Update submitted for review', info: 'Changes submitted for review', edit: 'Edit', submitInfo: 'Submit changes', checkNew: 'Check for a new version', ver: (v) => `Submit v${v} for review`, pendingAll: /^Pending review \d+$/, refresh: 'Refresh', retry: 'Retry', cancel: 'Cancel', back: 'Back to list', pendingVer: (v) => `v${v} update pending review` }
 const b64 = (x) => Buffer.from(JSON.stringify(x)).toString('base64url')
 const token = `${b64({ alg: 'HS256' })}.${b64({ userId: 'fixture-user', username: 'fixture' })}.fixture`
+/** 自动化条目的包:根目录一份 automation.json(store 不压缩)。 */
+const autoTpl = {
+  formatVersion: 1, name: { zh: '每日摘要', en: 'Daily digest' },
+  params: [{ key: 'table', type: 'db', name: { zh: '收件表', en: 'Inbox table' }, default: 'Inbox.db' }],
+  rule: { cond_type: 'daily_at', time: '08:00', actions: [{ type: 'agent_run', agentSlug: 'tangu', prompt: 'Summarize new rows in {{param.table}}' }] },
+}
+function autoZip(tpl) {
+  const name = Buffer.from('automation.json'), body = Buffer.from(JSON.stringify(tpl)), crc = crc32(body)
+  const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(body.length, 18); lh.writeUInt32LE(body.length, 22); lh.writeUInt16LE(name.length, 26)
+  const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(body.length, 20); ch.writeUInt32LE(body.length, 24); ch.writeUInt16LE(name.length, 28)
+  const cd = Buffer.concat([ch, name]), end = Buffer.alloc(22), at = 30 + name.length + body.length
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(at, 16)
+  return Buffer.concat([lh, name, body, cd, end])
+}
 async function until(fn, name) { const end = Date.now() + 30000; while (!await fn()) { assert.ok(Date.now() < end, `Timed out: ${name}`); await new Promise((r) => setTimeout(r, 100)) } }
 async function signedBundle(home) {
   const dir = path.join(home, 'plugins/forsion-extend'); fs.mkdirSync(path.join(dir, 'dist'), { recursive: true })
@@ -37,7 +51,7 @@ async function main() {
     { id: 'waiting', name: 'Waiting plugin', type: 'plugin', source: 'zip', status: 'approved', version: '1.0.0', pendingUpdate: { kind: 'zip', version: '2.0.0' } },
   ]
   const byId = (id) => items.find((it) => it.id === id)
-  let state = 'ready', rejectNext = false, base, app, win, market, settings
+  let state = 'ready', rejectNext = false, autoReject = false, base, app, win, market, settings
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://fixture'), p = u.pathname, dry = u.searchParams.get('dryRun') === '1'
     const send = (code, data) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
@@ -52,6 +66,11 @@ async function main() {
       uploads.push({ p, dry, fields, body, zip: raw.includes('name="zip"'), type: String(req.headers['content-type']), auth: req.headers.authorization })
       if (rejectNext) { rejectNext = false; return send(400, { error: 'market_npm_invalid', detail: '中文服务端原因' }) }
       const report = { icon: false, readme: true, metadata: {}, warnings: [] }
+      // 自动化条目:服务端不合格回 400 + values.reason;检查回读到的模板
+      if (!update && fields.type === 'automation') {
+        if (autoReject) { autoReject = false; return send(400, { error: 'market_automation_invalid', detail: 'automation.json 不合格:Fixture server reason', detailEn: 'automation.json is invalid: Fixture server reason', values: { reason: 'Fixture server reason' } }) }
+        if (dry) return send(200, { dryRun: true, kind: 'zip', version: '1.0.0', current: null, icon: false, readme: false, metadata: {}, capabilities: [], manifest: null, warnings: [], automation: { template: autoTpl, does: ['agent_run'], needsReview: true, params: autoTpl.params, requiresPlugins: [], trigger: 'daily_at' } })
+      }
       if (update) {
         const it = byId(update[1])
         if (fields.mode === 'info') { if (dry) return send(200, { dryRun: true, kind: 'info' }); it.pendingUpdate = { kind: 'info', version: it.version }; return send(200, { id: it.id, pendingUpdate: true }) }
@@ -133,6 +152,27 @@ async function main() {
     await market.screenshot({ path: path.join(OUT, `${lang}-new-zip-light.png`) })
     await page.getByRole('button', { name: L.submit, exact: true }).click(); await status(L.submitted)
     last = uploads.at(-1); assert.equal(last.dry, false); assert.ok(last.body.includes(zipBytes)); assert.match(last.type, /^multipart\/form-data/); assert.equal(last.fields.version, undefined)
+
+    // 自动化条目:类型选「自动化」只收 ZIP;本地先读 automation.json,不合格照原因显示、不发请求;
+    // 合格摆出名称 / 当 / 就 / 参数表,检查带 type=automation;服务端的不合格原因照实显示,再投
+    await page.getByRole('button', { name: L.fresh, exact: true }).click(); await page.locator('.fx-sub-form select[id$="-type"]').selectOption('automation')
+    assert.equal(await page.getByRole('radio', { name: 'npm', exact: true }).count(), 0)
+    const sent = uploads.length
+    await drop.setInputFiles({ name: 'bad.automation.zip', mimeType: 'application/zip', buffer: autoZip({ ...autoTpl, formatVersion: 2 }) })
+    await page.locator('.fx-msg.is-error').filter({ hasText: zh ? 'formatVersion 必须是 1' : 'formatVersion must be 1' }).waitFor(); assert.equal(uploads.length, sent)
+    const autoBytes = autoZip(autoTpl)
+    await drop.setInputFiles({ name: 'digest.automation.zip', mimeType: 'application/zip', buffer: autoBytes })
+    const auto = page.locator('[data-automation-check]'); await auto.waitFor()
+    assert.equal(await page.getByLabel(L.name, { exact: true }).inputValue(), zh ? '每日摘要' : 'Daily digest')
+    assert.ok((await auto.locator('[data-automation-when]').innerText()).includes('daily_at · 08:00'))
+    assert.ok((await auto.locator('[data-automation-then]').innerText()).includes('Summarize new rows in {{param.table}}'))
+    assert.ok((await auto.locator('[data-automation-params] tbody tr').innerText()).includes(zh ? '收件表' : 'Inbox table'))
+    last = uploads.at(-1); assert.equal(last.dry, true); assert.deepEqual(last.fields, { source: 'zip', type: 'automation' }); assert.ok(last.body.includes(autoBytes))
+    await market.screenshot({ path: path.join(OUT, `${lang}-new-automation-light.png`) })
+    autoReject = true; await page.getByRole('button', { name: L.submit, exact: true }).click()
+    await page.locator('.fx-msg.is-error').filter({ hasText: 'Fixture server reason' }).waitFor()
+    await page.getByRole('button', { name: L.submit, exact: true }).click(); await status(L.submitted)
+    last = uploads.at(-1); assert.equal(last.dry, false); assert.equal(last.fields.type, 'automation'); assert.equal(last.fields.source, 'zip'); assert.equal(last.fields.expectedVersion, '1.0.0'); assert.ok(last.body.includes(autoBytes))
     assert.ok(uploads.every((u) => u.auth === `Bearer ${token}`)); assert.ok(reads.every((a) => a === `Bearer ${token}`))
 
     // 设置里的同一页看到同一份数据
@@ -158,7 +198,7 @@ async function main() {
     state = 'error'; await page.getByRole('button', { name: L.refresh, exact: true }).click(); await market.getByRole('button', { name: L.retry, exact: true }).waitFor(); assert.ok((await market.locator('.fx-error-state').innerText()).includes('Fixture offline'))
     state = 'ready'; await market.getByRole('button', { name: L.retry, exact: true }).click(); await page.locator('[data-submission-id="zip"]').waitFor()
     state = 'signedout'; await page.getByRole('button', { name: L.refresh, exact: true }).click(); await market.locator('.fx-signin-body').waitFor(); assert.equal(await market.locator('.fx-sub-split').count(), 0)
-    console.log(`PASS ${lang}: signed Extend split page; ZIP update + new ZIP checked first (?dryRun=1, same bytes) then submitted; GitHub upstream check + submit without a package; details-only edit sends changed fields; npm/GitHub create with localized errors; settings mirrors; filter, dark, narrow list↔detail without overflow; error retry; signed-out; ${OUT}`)
+    console.log(`PASS ${lang}: signed Extend split page; ZIP update + new ZIP checked first (?dryRun=1, same bytes) then submitted; GitHub upstream check + submit without a package; details-only edit sends changed fields; npm/GitHub create with localized errors; automation ZIP read locally (name / when / then / params), bad package and server reason shown; settings mirrors; filter, dark, narrow list↔detail without overflow; error retry; signed-out; ${OUT}`)
   } catch (e) { if (market && !market.isClosed()) await market.screenshot({ path: path.join(OUT, `${lang}-failed.png`) }).catch(() => {}); console.error(appLogs.slice(-20).join('')); throw e }
   finally { if (app) await app.close().catch(() => {}); server.closeAllConnections(); await new Promise((r) => server.close(r)); await stub.close(); fs.rmSync(home, { recursive: true, force: true }) }
 }

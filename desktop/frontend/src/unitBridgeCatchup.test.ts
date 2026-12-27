@@ -59,6 +59,10 @@ const boot = async () => {
 
 it('断线重连补课:开着的 v4 笔记(只经 readTextFile 打开)也回灌,不只 lastLoadedPage', async () => {
   const { bridge, first, fired } = await boot()
+  const structure = vi.fn()
+  offs.push(bridge.onStructureChange(structure))
+  first.send({ ch: IPC.structureChange })
+  expect(structure).toHaveBeenCalledWith()
   await bridge.loadPage('Start.md') // 启动页恢复走 v3 loadPage → lastLoadedPage = Start.md
   expect(await bridge.readTextFile('notes/Note.md')).toBe('# note\n') // v4 路由只读正文
   offs.push(registerUnifiedPipe({ path: 'notes/Note.md', flush: async () => {}, retire: () => {} }))
@@ -69,6 +73,7 @@ it('断线重连补课:开着的 v4 笔记(只经 readTextFile 打开)也回灌,
   const second = FakeES.all[1]
   expect(second, '重连').toBeTruthy()
   second.onopen?.()
+  expect(structure).toHaveBeenLastCalledWith('replay-gap')
   expect([...fired].sort()).toEqual(['Start.md', 'notes/Note.md'])
 })
 

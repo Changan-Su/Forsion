@@ -39,7 +39,7 @@ export type DeviceStatus =
   | 'callerBlocked'
 
 /** 探针结果:ok,或失败时的 HTTP 状态(0 = 网络错 / 被中止)与响应 JSON 里的 code / state / reason。 */
-export type ProbeResult = { ok: true } | { ok: false; status: number; code?: string; state?: string; reason?: string }
+export type ProbeResult = { ok: true; observedCapsAt?: string | null } | { ok: false; status: number; code?: string; state?: string; reason?: string }
 
 /** 粘滞拒绝:最近一次建会话被拒时记下的码(at = Date.now() 毫秒);REMOTE_CALLER_UNCONFIRMED 带 state / reason。 */
 export interface StickyRefusal {
@@ -59,7 +59,7 @@ export const STICKY_TTL_MS = 5 * 60_000
 export const SELECTABLE: ReadonlySet<DeviceStatus> = new Set<DeviceStatus>(['ready', 'awaitingConfirm'])
 
 /** 只用到名册的这三个字段;caps / capsLive 缺席(老 server)= 未知。 */
-export type RosterUnit = Pick<UnitInfo, 'online'> & Partial<Pick<UnitInfo, 'caps' | 'capsLive'>>
+export type RosterUnit = Pick<UnitInfo, 'online'> & Partial<Pick<UnitInfo, 'caps' | 'capsLive' | 'capsAt'>>
 
 const REFUSAL_STATES: ReadonlySet<DeviceStatus> = new Set<DeviceStatus>(['remoteOff', 'awaitingConfirm', 'denied', 'callerBlocked'])
 
@@ -121,7 +121,8 @@ export function describeDevice(u: RosterUnit, probe: ProbeResult | null, sticky?
     const engine = u.caps.engine
     if (engine === 'external') return { status: 'noEngine' }
     if (engine === 'stopped') return { status: 'engineStopped' }
-    if (engine === 'starting') return { status: 'starting' }
+    // A later successful engine request supersedes this particular starting report. A new report remains authoritative.
+    if (engine === 'starting' && !(probe?.ok && probe.observedCapsAt && probe.observedCapsAt === u.capsAt)) return { status: 'starting' }
   }
   if (probe && !probe.ok) {
     const status = statusFromError(probe) ?? 'unreachable'

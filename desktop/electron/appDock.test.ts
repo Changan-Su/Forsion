@@ -35,6 +35,15 @@ describe('贴边几何', () => {
     expect(targetRectFor(prevL, { ...prevL, x: prevL.x - 20 }, t, 'left').rect).toEqual({ x: 80, y: 50, width: 800, height: 600 })
   })
 
+  it('keeps a Windows move from becoming a resize when DIP rounding changes the size', () => {
+    const target = { x: 141, y: 125, width: 571, height: 415 }
+    const panel = panelRectFor(target, 'right', 400)
+    const moved = { ...panel, x: panel.x + 45, y: panel.y + 25, width: 402, height: 416 }
+    expect(targetRectFor(panel, moved, target, 'right', 2)).toEqual({
+      rect: { ...target, x: 186, y: 150 }, resized: false,
+    })
+  })
+
   it('拉面板贴着目标的那条缝 → 目标跟着变宽;拉外沿只改面板;拉上下沿两边同步', () => {
     const t = { x: 100, y: 50, width: 800, height: 600 }
     const prev = panelRectFor(t, 'right', 400) // x=900

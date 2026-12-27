@@ -13,7 +13,7 @@
  *   3 一台设备按通路拆行(直连/P2P/中转):直连行仅探针通了才出现,P2P 行 = 在线且本端有桥,
  *     中转行恒在(离线灰显);P2P 打洞失败**出声回落中转**;点行 = **整个主区切过去**
  *     (远程面 .unitrs 携 webview 指向该通路地址,胶囊改显设备名,点中的那行带勾;选「本地」切回,
- *     远程面 visibility 隐藏保活)。右键菜单两项 —— 改图标/「在系统浏览器打开」(→ openExternal
+ *     远程面 visibility 隐藏保活)。右键菜单 —— 切换、改图标、「在系统浏览器打开」(→ openExternal
  *     /open 引导页,唯一走外链的路)
  *   4 菜单脚部:开「允许其他设备连接本机」→ 显示本机直连地址 + 已配对设备可回收
  *   5 折叠态只显图标;菜单整体在视口内
@@ -213,19 +213,17 @@ async function main() {
     await clickRow('MacBook Air中转')
     await page.waitForFunction(() => getComputedStyle(document.querySelector('.unitrs')).visibility === 'visible', null, { timeout: 5000 })
 
-    // 右键菜单两项:改图标 / 在系统浏览器打开
+    // 设备行已使用统一菜单，保留浏览器入口、图标和切换命令的检查。
     await openPage()
     await page.evaluate((sel) => {
       const row = Array.from(document.querySelectorAll(sel)).find((r) => r.textContent.includes('MacBook Air'))
       row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 400, clientY: 200 }))
     }, LIST)
-    await page.waitForSelector('.unitsw-ctx', { timeout: 5000 })
-    const ctxTitles = await page.evaluate(() => Array.from(document.querySelectorAll('.unitsw-ctx .unitsw-title')).map((n) => n.textContent))
-    check('右键菜单两项(图标/浏览器)', ctxTitles.length === 2 && ctxTitles.some((t) => t.includes('图标')) && ctxTitles.some((t) => t.includes('浏览器')), JSON.stringify(ctxTitles))
-    await page.evaluate(() => {
-      const item = Array.from(document.querySelectorAll('.unitsw-ctx .unitsw-row')).find((r) => r.textContent.includes('浏览器'))
-      item.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
+    const ctx = page.locator('.ctx-menu[aria-label="MacBook Air"]')
+    await ctx.waitFor({ timeout: 5000 })
+    const ctxTitles = await ctx.locator('button[data-act]').allTextContents()
+    check('右键菜单三项(切换/浏览器/图标)', ctxTitles.length === 3 && ['切换', '浏览器', '图标'].every((label) => ctxTitles.some((t) => t.includes(label))), JSON.stringify(ctxTitles))
+    await ctx.locator('[data-act="browser"]').click()
     await page.waitForFunction(() => window.__unitOpened.length === 1, null, { timeout: 5000 })
     const viaBrowser = await page.evaluate(() => window.__unitOpened[0])
     check('「在系统浏览器打开」→ /open 引导页', viaBrowser === 'https://cloud.test/api/units/u-mba/open', viaBrowser)
@@ -252,11 +250,16 @@ async function main() {
     check('选「本地」切回:远程面隐藏但保活,胶囊回「本地」', backLocal.hidden && backLocal.alive && backLocal.pill === '本地', JSON.stringify(backLocal))
 
     await page.evaluate(() => { window.__rb.setState({ expanded: false }) })
-    await page.waitForTimeout(120)
-    const collapsed = await page.evaluate(() => ({
-      name: !!document.querySelector('.unitsw-pill .unitsw-name'),
-      icon: !!document.querySelector('.unitsw-pill .unitsw-ic svg'),
-    }))
+    const collapsed = await page.evaluate(async () => {
+      const name = document.querySelector('.unitsw-pill .unitsw-name')
+      const icon = document.querySelector('.unitsw-pill .unitsw-ic')
+      await Promise.allSettled(name?.getAnimations().map((animation) => animation.finished) ?? [])
+      const visible = { opacityProperty: true, visibilityProperty: true }
+      return {
+        name: name?.checkVisibility(visible) ?? false,
+        icon: !!icon?.querySelector('svg') && icon.checkVisibility(visible),
+      }
+    })
     check('折叠态只显图标', !collapsed.name && collapsed.icon, JSON.stringify(collapsed))
     await page.screenshot({ path: path.join(SHOT_DIR, 'unit-switcher-collapsed.png') })
 
@@ -354,6 +357,23 @@ async function main() {
     check('中转 → 局域网 → 回中转:第二张中转 webview 仍先挂空白页、按新的 webContentsId 重新绑定,绑上后才换地址',
       second.early === 'about:blank' && second.late === tunnel.url && binds.length === 2 && binds[1].srcAtCall === 'about:blank' && binds[1].webContentsId !== binds[0].webContentsId,
       JSON.stringify({ second, binds }))
+    // Chromium 台架没有 Electron，按主框架提交错误页后仍发加载完成的顺序派发事件。
+    const navigate = (status, main = true) => pb.evaluate(({ status, main }) => {
+      const el = document.querySelector('.unitrs-web')
+      el.dispatchEvent(new Event('did-start-loading'))
+      el.dispatchEvent(Object.assign(new Event('did-frame-navigate'), { isMainFrame: main, httpResponseCode: status, url: el.getAttribute('src') }))
+      el.dispatchEvent(new Event('did-finish-load'))
+    }, { status, main })
+    await openT(lan)
+    await navigate(503, false)
+    check('子框架 503 保持直连', await srcNow() === lan.url)
+    await navigate(502)
+    await pb.waitForFunction((url) => document.querySelector('.unitrs-web')?.getAttribute('src') === url, tunnel.url, { timeout: 5000 })
+    const rebound = await pb.evaluate(() => window.__unitBinds.at(-1))
+    check('直连主框架 502 只回落到同设备的新绑定', rebound.unitId === lan.unitId && rebound.srcAtCall === 'about:blank' && rebound.webContentsId !== binds[1].webContentsId)
+    await navigate(503)
+    await pb.waitForSelector('[data-unitfr-state="unreachable"] button.primary', { timeout: 5000 })
+    check('中转主框架 503 保留中转并显示重试', await srcNow() === tunnel.url)
     await pb.close()
   } finally {
     await browser.close()

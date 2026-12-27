@@ -382,7 +382,7 @@ async function main() {
     const shot = (name) => page.screenshot({ path: path.join(SHOTS, `${NEGATIVE ? 'neg-' : ''}${name}.png`) })
     const boot = async () => {
       await page.waitForSelector('.mb-topbar [aria-label="more"]', { timeout: 30_000 })
-      await page.waitForTimeout(2500)
+      await page.locator('#tangu-splash').waitFor({ state: 'hidden' })
     }
     const openMore = async (ribbonId) => {
       // 从左抽屉底部进的设置,关掉后回到的还是开着的抽屉,它盖住顶栏的「⋯」—— 先收起(被推到右边的那颗左栏钮还点得到)。
@@ -438,18 +438,26 @@ async function main() {
     const marketOpen = await page.locator('[data-mobile-market]').waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false)
     check(marketOpen, '「⋯」→ 市场 全屏打开')
     await page.locator(`[data-market-install="${PLUGIN_ID}"]`).first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
-    check(marketQueries.length > 0 && marketQueries.every((q) => q === 'amadeus-plugin'), '市场只请求可装类型(amadeus-plugin)', marketQueries.join(','))
+    // 自动化条目手机上也列出来看(添加要电脑,#1486),所以 automation 也会被请求;其余只许可装类型。
+    check(marketQueries.includes('amadeus-plugin') && marketQueries.every((q) => q === 'amadeus-plugin' || q === 'automation'), '市场只请求可装类型(amadeus-plugin)与只看的自动化(automation)', marketQueries.join(','))
     check(await page.locator('[data-market-scope-hint]').count() > 0, '市场显示「只列本机可装」说明')
     await shot('market-discover')
 
     // 2. 安装 → 不刷新即启用 → 命令 / 视图 / saveData
     await tap(page.locator(`[data-market-install="${PLUGIN_ID}"]`), '安装 E2E Hello')
+    // a Store plugin with code: Install on the list card first opens its detail with the install confirmation
+    const codeConfirm = page.locator(`[data-market-code-confirm="${PLUGIN_ID}"]:not([data-store-source-confirm-install]) [data-store-source-install]`)
+    await codeConfirm.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
+    await tap(codeConfirm, '确认安装 E2E Hello')
     await page.locator(`[data-market-notice]`).waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {})
     const notice1 = await page.locator('[data-market-notice]').getAttribute('data-market-notice').catch(() => null)
     check(notice1 === 'ok', '安装成功提示', `${notice1}: ${(await page.locator('[data-market-notice]').innerText().catch(() => '')).trim()}`)
     await shot('market-installed')
     const s1 = await hostState()
     check(s1.listed === 1 && s1.installed.includes(PLUGIN_ID), '插件已落盘并被宿主列出', JSON.stringify(s1))
+    // the confirmation left the detail open: back to the list before closing the market
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true })))
+    await page.waitForTimeout(300)
     await tap(page.locator('[data-mobile-market] .settings-back').first(), '关闭市场')
     await page.waitForTimeout(600)
     const ran1 = await runCommand()
@@ -523,27 +531,35 @@ async function main() {
     await openMore('rb-market')
     await page.locator(`[data-market-install="${DESK_ID}"]`).first().waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
     await tap(page.locator(`[data-market-install="${DESK_ID}"]`), '安装 E2E Desk')
+    // 同第 2 步:带代码的商店插件,列表卡上的安装先开详情里的安装确认,确认后才去装(装到一半才知道仅桌面)
+    const deskConfirm = page.locator(`[data-market-code-confirm="${DESK_ID}"]:not([data-store-source-confirm-install]) [data-store-source-install]`)
+    await deskConfirm.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
+    await tap(deskConfirm, '确认安装 E2E Desk')
     await page.locator('[data-market-notice="error"]').waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {})
     const deskText = (await page.locator('[data-market-notice="error"]').innerText().catch(() => '')).trim()
     check(deskText.includes(DESK_REASON_ZH), '仅桌面插件被拒,提示本地化原因', deskText.replace(/\s+/g, ' '))
     const deskState = await page.evaluate(async (id) => (await window.tangu.marketInstalled())['amadeus-plugin'].map((x) => x.slug).includes(id), DESK_ID)
     check(!deskState, '仅桌面插件没有落盘')
     await shot('market-desktop-only')
+    // 确认把详情留开了:回到列表再看 4b 的卡片
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true })))
+    await page.waitForTimeout(300)
     // 4b. 商店自己就标了「仅桌面」的:卡片带标记,安装键置灰并写明原因,点了也不去要下载地址
     const flagged = page.locator(`[data-market-install="${FLAGGED_ID}"]`).first()
     await flagged.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
     const flaggedState = await flagged.evaluate((b) => ({ disabled: b.disabled, state: b.dataset.installState, text: b.textContent.trim() })).catch(() => null)
     check(flaggedState && flaggedState.disabled && flaggedState.state === 'desktop-only' && flaggedState.text === '仅桌面可用', '商店标了仅桌面的插件:安装键置灰并写明', JSON.stringify(flaggedState))
     check(await page.locator(`[data-market-desktop-only="${FLAGGED_ID}"]`).first().isVisible().catch(() => false), '商店标了仅桌面的插件:卡片带「仅桌面」标记')
-    // 首页会把同一项在不止一个分区里各画一张卡片:数的是「标记都在谁身上」,不是标记有几枚
     const badged = await page.locator('[data-market-desktop-only]').evaluateAll((els) => els.map((e) => e.dataset.marketDesktopOnly))
     check(badged.length > 0 && badged.every((id) => id === FLAGGED_ID), '没标的插件不带这枚标记', badged.join(','))
-    const chips = await page.locator('.mk-card', { has: flagged }).first().locator('.mk-tags span').allInnerTexts().catch(() => null)
-    check(Array.isArray(chips) && chips.includes('e2e-tag') && !chips.includes('desktop-only'), '保留标签不当普通标签再显示一遍,别的标签照常', JSON.stringify(chips))
     await flagged.click({ force: true, timeout: 3000 }).catch(() => {})
     await page.waitForTimeout(600)
     check(!installAsked.includes(FLAGGED_ID), '置灰的安装键点了不发请求', installAsked.join(','))
     await shot('market-desktop-only-flagged')
+    await tap(page.locator('.mk-card', { has: flagged }).first().locator('.mk-card-title'), '查看桌面插件详情')
+    await page.locator('.mk-detail .mk-tags').waitFor()
+    const chips = await page.locator('.mk-detail .mk-tags span').allInnerTexts()
+    check(chips.includes('e2e-tag') && !chips.includes('desktop-only'), '保留标签不当普通标签再显示一遍,别的标签照常', JSON.stringify(chips))
     await tap(page.locator('[data-mobile-market] .settings-back').first(), '关闭市场')
 
     // 5. 设置 → 插件:关掉 → 贡献撤下;卸载 → 文件没了

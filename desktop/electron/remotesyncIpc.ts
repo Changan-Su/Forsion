@@ -35,6 +35,7 @@ import { remoteReportProblems, SYNC_RECORD_MAX_FAILED, type SyncTarget } from '.
 import { appendSyncRecord } from './syncRecordsIpc'
 import { createLegacyGate, type LegacyGate, type LegacyGateState } from './remotesync/legacySeal'
 import { createSyncTargetsStore } from './syncTargetsStore'
+import { publishSyncRootConfig } from './syncRootAdmission'
 
 export interface RemoteSyncConfig {
   /** penzor = Forsion 云端:实现住在 Forsion Extend(remotesync/backends.ts 注册点),这里只保留配置形状。 */
@@ -66,6 +67,8 @@ let cache: RemoteSyncConfig | null = null
 let loadBroken = false
 let running = false
 let lastReport: SyncReport | null = null
+// Identify the completed round without exporting the account, local root or backend configuration.
+let lastReportScope: string | null = null
 let progress: { done: number; total: number; key: string } | null = null
 let timer: NodeJS.Timeout | null = null
 
@@ -114,15 +117,16 @@ function saveConfig(patch: Partial<RemoteSyncConfig> | ((cur: RemoteSyncConfig) 
     const cur = await loadConfig()
     const next = { ...cur, ...(typeof patch === 'function' ? patch(cur) : patch) }
     await fs.mkdir(app.getPath('userData'), { recursive: true }).catch(() => {})
-    if (loadBroken) {
-      // 读不了的那份原样挪开留着(里面可能有凭据),再写新的。挪不开(文件已经不在除外)就不写:覆盖写会把它截掉
-      try { await fs.rename(configFile(), `${configFile()}.unreadable-${Date.now()}`) } catch (e) {
-        if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error('remotesync-config-move-aside-failed')
+    await publishSyncRootConfig(async () => {
+      if (loadBroken) {
+        // 读不了的那份原样挪开留着(里面可能有凭据),再写新的。挪不开(文件已经不在除外)就不写:覆盖写会把它截掉
+        try { await fs.rename(configFile(), `${configFile()}.unreadable-${Date.now()}`) } catch (e) {
+          if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error('remotesync-config-move-aside-failed')
+        }
+        loadBroken = false
       }
-      loadBroken = false
-    }
-    // ponytail: 凭据明文落 userData(与 amadeus-config 同一惯例);要更强上 safeStorage
-    await fs.writeFile(configFile(), JSON.stringify(next, null, 2), 'utf8')
+      await fs.writeFile(configFile(), JSON.stringify(next, null, 2), 'utf8')
+    })
     cache = next // 写成了才进缓存:写失败时界面别显示一份没存下的配置
     return next
   })
@@ -249,7 +253,7 @@ function sendAll(channel: string, payload: unknown): void {
 }
 
 function broadcast(): void {
-  sendAll('remotesync:status', { running, lastReport, progress })
+  sendAll('remotesync:status', { running, lastReport, lastReportScope, progress })
 }
 
 /** 用户单文件上限,再夹到后端硬上限之下(外置后端自报,如 penzor 的服务端 50MB:不钳住的话超限文件每轮 413 永远打不完)。 */
@@ -330,6 +334,7 @@ async function runNow(opts?: { dryRun?: boolean; allowMassDelete?: boolean }): P
     })
     if (!opts?.dryRun) {
       lastReport = report
+      lastReportScope = hash8(JSON.stringify([recordAccount, scope]))
       confirmScope = report.pendingDeletions > 0 ? scope : null
       recordRemoteRound(report, cfg.backend, rooted.root, recordAccount)
     }
@@ -651,6 +656,7 @@ const syncTargetsFile = (): string =>
   path.join(app.getPath('userData'), isDevMode() ? 'sync-targets.dev.json' : 'sync-targets.json')
 /** 宿主的「同步到哪」存档(凭据只在主进程里)。syncTargets.ts 与这里共用一份。 */
 export const syncTargetsStore = createSyncTargetsStore(syncTargetsFile)
+export const syncConfigPaths = () => ({ legacy: configFile(), targets: syncTargetsFile() })
 
 let gate: LegacyGate | null = null
 function legacyGate(): LegacyGate {
@@ -723,7 +729,7 @@ async function writeAutoSyncBack(strict: Awaited<ReturnType<typeof readLegacyCon
   const mode = (await fs.stat(file)).mode & 0o777
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
   await fs.writeFile(tmp, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode })
-  await fs.rename(tmp, file)
+  await publishSyncRootConfig(() => fs.rename(tmp, file))
   cache = { ...DEFAULT_CONFIG, ...(obj as unknown as RemoteSyncConfig) }
   loadBroken = false
   resetTimer(cache)
@@ -942,7 +948,7 @@ export const legacyRemoteSync = {
           const mode = (await fs.stat(file)).mode & 0o777
           const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
           await fs.writeFile(tmp, JSON.stringify(obj, null, 2), { encoding: 'utf8', mode })
-          await fs.rename(tmp, file)
+          await publishSyncRootConfig(() => fs.rename(tmp, file))
           cache = { ...DEFAULT_CONFIG, ...(obj as unknown as RemoteSyncConfig) }
           loadBroken = false
           resetTimer(cache)
@@ -973,9 +979,10 @@ export const remoteSyncNet = {
   dropboxAppKey: (d?: { appKey?: string }): string => dbxAppKey(d),
 }
 
-export function registerRemoteSync(): void {
+export function registerRemoteSync(isTrustedSender: (e: Electron.IpcMainInvokeEvent) => boolean): void {
   legacyGate() // 尽早读持有状态:启动那一轮之前就要知道拦不拦
-  ipcMain.handle('remotesync:get', async () => {
+  ipcMain.handle('remotesync:get', async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
     const cfg = await loadConfig()
     const rooted = await resolveLocalSyncRoot()
     return {
@@ -994,14 +1001,25 @@ export function registerRemoteSync(): void {
     }
   })
   ipcMain.handle('remotesync:set', async (_e, patch: Partial<RemoteSyncConfig>) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     const next = await saveConfig(patch ?? {})
     resetTimer(next)
     return next
   })
-  ipcMain.handle('remotesync:run', async (_e, opts?: { dryRun?: boolean; allowMassDelete?: boolean }) => runNow(opts))
-  ipcMain.handle('remotesync:rootStats', async () => rootStats())
-  ipcMain.handle('remotesync:adoptRemote', async (_e, label: string) => adoptRemote(typeof label === 'string' ? label : ''))
-  ipcMain.handle('remotesync:check', async () => {
+  ipcMain.handle('remotesync:run', async (_e, opts?: { dryRun?: boolean; allowMassDelete?: boolean }) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
+    return runNow(opts)
+  })
+  ipcMain.handle('remotesync:rootStats', async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    return rootStats()
+  })
+  ipcMain.handle('remotesync:adoptRemote', async (_e, label: string) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
+    return adoptRemote(typeof label === 'string' ? label : '')
+  })
+  ipcMain.handle('remotesync:check', async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
     const cfg = await loadConfig()
     const built = await buildRemote(cfg)
     if ('error' in built) return { ok: false, error: built.error }
@@ -1015,6 +1033,7 @@ export function registerRemoteSync(): void {
   // Dropbox OAuth PKCE:start 开浏览器授权页(verifier 主进程暂存)。回环回调服务器起得来
   // 就自动回填授权码(mode:auto,结果经 remotesync:dropboxAuth 广播);起不来退回手贴(mode:manual)。
   ipcMain.handle('remotesync:dropboxAuthStart', async (_e, appKey: string) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     supersedeTargetAuth('dropbox') // 没开过新授权 = 什么都不做
     const custom = (appKey ?? '').trim()
     const key = custom || FORSION_DROPBOX_APP_KEY
@@ -1026,9 +1045,10 @@ export function registerRemoteSync(): void {
     await shell.openExternal(dropboxAuthUrl(key, challenge, auto ? { redirectUri: DBX_REDIRECT_URI, state } : {}))
     return { ok: true, mode: auto ? 'auto' : 'manual', redirectUri: DBX_REDIRECT_URI }
   })
-  ipcMain.handle('remotesync:dropboxAuthFinish', async (_e, _appKey: string, code: string) =>
-    finishDropboxAuth(code ?? ''),
-  )
+  ipcMain.handle('remotesync:dropboxAuthFinish', async (_e, _appKey: string, code: string) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
+    return finishDropboxAuth(code ?? '')
+  })
 
   void loadConfig().then((cfg) => {
     resetTimer(cfg)

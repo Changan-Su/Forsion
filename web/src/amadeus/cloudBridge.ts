@@ -41,6 +41,7 @@ import { parseFmObject, setFmExtraOnSource } from '@amadeus-shared/db/pageFrontm
 import type {
   AmadeusApi,
   BacklinkRef,
+  CloudReadOptions,
   DbReadResult,
   DrawingReadResult,
   EmbedResolved,
@@ -60,8 +61,9 @@ import { hasTagFilter, parseSearchQuery, tagSearchRemote } from '@amadeus-shared
 import { sliceEmbedSubpath, splitNoteEmbed } from '@amadeus-shared/noteEmbed'
 import { findEmbedBlock } from './shareBridge'
 import { movedUnder, propagateNoteRenames, queueStructureOps, rewriteExistingFiles, type RenamePropagationIO } from '@amadeus-shared/propagateNoteRenames'
+import { attachmentRenamePath } from '@amadeus-shared/attachmentRenamePath'
 import { toastRenameRewriteFailed } from '@/amadeus/lib/renameLinksToast'
-import { createCloudHttp, is404, isConflict409, isVaultDeleted, isVaultMoved, HttpError, type CloudHttp } from './cloudHttp'
+import { createCloudHttp, is404, isConflict409, isVaultDeleted, isVaultMoved, HttpError, trackCloudDownload, type CloudHttp } from './cloudHttp'
 import { startCloudEvents } from './cloudEvents'
 import {
   CLOUD_CONTENT_CAPS,
@@ -380,7 +382,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           rememberRootMove(oldRoot, cloudLibraryRoot(hit.vaultId, hit.id))
           if (isActive()) followCloudLibraryMove(oldLibrary.libraryId, hit.id, libraryKeys)
           if (openedRoot === oldRoot) {
-            lateRestoreMove = { kind: 'moved', from: oldLibrary, to: { vaultId: hit.vaultId, libraryId: hit.id }, prefix, reopen: true }
+            const name = typeof hit.name === 'string' ? hit.name.trim() : ''
+            lateRestoreMove = { kind: 'moved', from: oldLibrary, to: { vaultId: hit.vaultId, libraryId: hit.id, name }, prefix, reopen: true }
           }
         }
         return selected
@@ -562,7 +565,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   const emitState = (st: CloudLibraryState): void => {
     if (!isActive()) return
     if (cfg.transport) cfg.onLibraryState?.(st)
-    else emitCloudLibraryState(st)
+    else emitCloudLibraryState(st, libraryKeys)
   }
   if (cfg.signal && !cfg.transport) setRoster([])
 
@@ -708,7 +711,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   // 缓存的是**视图**里的树(前缀外 / 排除的都去掉了,路径是视图路径)。树的 moved[] 顺手认分库。
   const TREE_TTL_MS = 60_000
   const treeIdentities = new WeakMap<TreeDto, CloudLibraryScope>()
-  let treeState: { at: number; promise: Promise<TreeDto>; settled: boolean } | null = null
+  let treeState: { at: number; promise: Promise<TreeDto>; settled: boolean; tree?: TreeDto } | null = null
   const invalidateTree = (): void => { treeState = null }
   const viewTree = (t: TreeDto): TreeDto => ({
     ...t,
@@ -750,14 +753,14 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     const now = Date.now()
     if (!force && treeState && (!treeState.settled || now - treeState.at < TREE_TTL_MS)) return treeState.promise
     await ensureScope()
-    const entry: { at: number; promise: Promise<TreeDto>; settled: boolean } = {
+    const entry: NonNullable<typeof treeState> = {
       at: Date.now(),
       promise: loadTree(),
       settled: false,
     }
     treeState = entry
     entry.promise.then(
-      () => { entry.settled = true },
+      (tree) => { entry.settled = true; entry.tree = tree },
       () => { if (treeState === entry) treeState = null }, // 失败不缓存
     )
     return entry.promise
@@ -834,11 +837,11 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
 
   // ---- 事件回调三组 + 派发 ----------------------------------------------------
   const extCbs = new Set<(p: string) => void>()
-  const structCbs = new Set<() => void>()
+  const structCbs = new Set<(reason?: 'replay-gap') => void>()
   const dbCbs = new Set<(p: string) => void>()
   const fileCbs = new Set<(p: string) => void>()
   const fireExternal = (p: string): void => { for (const cb of [...extCbs]) { try { cb(p) } catch { /* 单回调失败不断链 */ } } }
-  const fireStructure = (): void => { for (const cb of [...structCbs]) { try { cb() } catch { /* 同上 */ } } }
+  const fireStructure = (reason?: 'replay-gap'): void => { for (const cb of [...structCbs]) { try { cb(reason) } catch { /* 同上 */ } } }
   const fireDb = (p: string): void => { for (const cb of [...dbCbs]) { try { cb(p) } catch { /* 同上 */ } } }
   /** 别处改名 / 挪走(评审 G2-03):交给 pageStore 的 onPathGone —— 退休旧路径的 v4 实例(未落盘的字存成新路径的草稿)、
    *  标签改指新路径。不转的话开着旧路径的编辑器成僵尸:保存经 movedTo 改投新路径,回灌却只认旧路径、永远落空。 */
@@ -900,6 +903,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   }
 
   function activate(): void {
+    // 换桥后到首次打开之间，界面不能补发上一个智库的状态。
+    if (!cfg.transport && !isActive()) emitCloudLibraryState(null)
     activeBridge = binding
     installCloudAssetUrls({
     apiBase: cfg.apiBase,
@@ -982,7 +987,12 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       },
       onFolderDeleted: (dir) => vanishPrefix(dir),
       // 结构事件不带明细 → 页面缓存整体作废(300ms 防抖 + 回声抑制,频率低,代价=切回多一发 GET)
-      onStructureChange: () => { invalidateTree(); pageCache.clear(); fireStructure() },
+      onStructureChange: (reason) => {
+        if (v !== vid() || !isActive()) return
+        invalidateTree()
+        pageCache.clear()
+        fireStructure(reason)
+      },
       onPresence: cfg.transport ? undefined : pushPresence,
       onPresenceRoster: cfg.transport ? undefined : setRoster,
       onVaultMoved: (e) => { if (v === vid()) noteMoved(e.prefix, e.vaultId, 'event') },
@@ -1007,8 +1017,11 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   // 路径一律是视图路径;toWire 换成服务端的库 + 路径,409 VAULT_MOVED 换路由重发一次(routed)。
 
   /** probe:读不到时先认一次分库再下结论(本会话见过的路径自动算;旁挂文件「读不到 = 没有」的判断也要)。 */
-  const getFile = async (path: string): Promise<FileDto> => {
-    const f = await routed([path], ([w]) => http.get<FileDto>(`${vbase(w.v)}/file`, { path: w.p }), true)
+  const getFile = async (path: string, options?: CloudReadOptions): Promise<FileDto> => {
+    const f = await routed([path], ([w]) => {
+      options?.onProgress?.(0, null) // A vault move may restart the transfer at a new URL.
+      return http.get<FileDto>(`${vbase(w.v)}/file`, { path: w.p }, options)
+    }, true)
     noteSeq(path, f.seq)
     seqFp.set(path, { seq: f.seq, fp: textFingerprint(f.content) })
     return { ...f, path }
@@ -1128,13 +1141,19 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   // ---- ref 解析(镜像 vaultManager.resolveAttachment,树缓存替代磁盘走查) --------
   /** 候选路径,按优先级排:调用方逐个 GET,404 再试下一个。 */
   async function resolveRef(pagePath: string, ref: string): Promise<string[]> {
+    // 独立视图和 CAS 重读把已解析的路径传两遍:这是文件身份,不是引用。只认这一个文件(按原文,不解码),读不到就是 missing;
+    // 再去试页相对或全库同名,会把另一份文件的路径当成写回地址。
+    const page = pagePath.replace(/\\/g, '/')
+    if (page && page === ref.replace(/\\/g, '/')) {
+      const exact = normalizePosix(page)
+      return exact ? [exact] : []
+    }
     const r = stripRefWrappers(ref)
     if (!r) return []
     if (r.includes('/')) {
       // 页面目录拼接 + '..' 归一化;越出 vault → 无候选(桌面同款钳制)。
-      // 页相对落空 → 再按 vault 根解析(桌面 resolveAttachment 同款):独立白板 / db 视图传的是完整 vault 相对路径,
-      // pagePath = ref 时页相对会双拼目录。存在与否交给真 GET 判,别用树缓存 —— 缓存陈旧时会把页相对的新文件
-      // 判成不在、改读写库根那份(Codex 评审)。
+      // 页相对落空 → 再按 vault 根解析(桌面 resolveAttachment 同款):笔记里也会写完整 vault 相对路径。
+      // 存在与否交给真 GET 判,别用树缓存 —— 缓存陈旧时会把页相对的新文件判成不在、改读写库根那份(Codex 评审)。
       const rel = normalizePosix(joinRel(dirnamePosix(pagePath), safeDecode(r)))
       const rootRel = normalizePosix(safeDecode(r))
       return [...new Set([rel, rootRel])].filter((p): p is string => !!p)
@@ -1167,17 +1186,23 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   // 一律 400(写 BINARY_PATH / 读 BINARY)。所以文本读写落到字节通道 + UTF-8,两端看到的是同一行。
   /** 按 vault 相对路径**精确**取这个文件的字节;没有这个文件 → null,读失败照抛(插件拿「读不到」当「没有」,下一步
    *  就是把现有文件整份盖掉)。服务端这个端点只认 `ref`(带 `path` 是 400 ref required)。 */
-  const fetchAssetExact = async (norm: string): Promise<Response | null> => {
+  const fetchAssetExact = async (norm: string, options?: CloudReadOptions): Promise<Uint8Array | null> => {
     await ensureVault()
     for (let attempt = 0; ; attempt++) {
+      options?.signal?.throwIfAborted()
+      cfg.signal?.throwIfAborted()
+      options?.onProgress?.(0, null)
       const w = toWire(norm)
       if (deleted && w.v === vid()) throw new HttpError(410, { code: 'VAULT_DELETED', purgeAt: deleted.purgeAt }, 'Vault deleted')
       // ref 末尾带 '/':对不含 '/' 的 ref,服务端在精确路径找不到时会按文件名全库兜底(给 `![[pic.png]]` 用的),会把别的
       // 目录里的同名文件读成库根这一个。带上 '/' 就只做精确匹配(server routes.ts 的 /asset:normalizePath 剥掉尾斜杠,
       // 兜底只在原始 ref 不含 '/' 时才走)。
-      // 超时闸(同 cloudHttp,到响应头为止):无超时的 fetch 在弱网下挂死,插件的 readFile 就永不返回。
+      // 限制无数据的等待时间，慢速下载只要仍有数据就继续。
       const ctrl = new AbortController()
-      const timer = setTimeout(() => ctrl.abort(), 30_000)
+      const abort = () => ctrl.abort()
+      let timer = setTimeout(abort, 30_000)
+      options?.signal?.addEventListener('abort', abort, { once: true })
+      cfg.signal?.addEventListener('abort', abort, { once: true })
       let r: Response
       try {
         if (cfg.transport) {
@@ -1188,26 +1213,37 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           // assetAuth 收 Bearer 主 token,无需等 asset-token;能力头同 cloudHttp(这条不经它)
           { headers: { Authorization: `Bearer ${cfg.getToken?.() ?? ''}`, 'X-Content-Caps': CLOUD_CONTENT_CAPS }, signal: ctrl.signal },
         )
+        if (r.ok) {
+          const body = trackCloudDownload(r, ctrl.signal, (received, total) => {
+            clearTimeout(timer)
+            timer = setTimeout(abort, 30_000)
+            options?.onProgress?.(received, total)
+          }, options?.onProgress && treeState?.tree?.files.find((f) => f.path === norm)?.size)
+          return new Uint8Array(await body.arrayBuffer())
+        }
+        if (r.status === 410 && w.v === vid()) {
+          let body: ConflictBody | null = null
+          try { body = (await r.json()) as ConflictBody } catch { /* 非 JSON */ }
+          if (body?.code === 'VAULT_DELETED') noteDeleted(typeof body.purgeAt === 'string' ? body.purgeAt : null)
+        } else void r.body?.cancel().catch(() => {})
       } catch (e) {
+        options?.signal?.throwIfAborted()
+        cfg.signal?.throwIfAborted()
         if (e instanceof HttpError) throw e
         throw new HttpError(0, null, ctrl.signal.aborted
           ? translate('amxbridge.timeout', { s: 30 })
           : translate('amxbridge.network', { msg: e instanceof Error ? e.message : String(e) }))
       } finally {
         clearTimeout(timer)
-      }
-      if (r.ok) return r
-      if (r.status === 410 && w.v === vid()) {
-        let body: ConflictBody | null = null
-        try { body = (await r.json()) as ConflictBody } catch { /* 非 JSON */ }
-        if (body?.code === 'VAULT_DELETED') noteDeleted(typeof body.purgeAt === 'string' ? body.purgeAt : null)
+        options?.signal?.removeEventListener('abort', abort)
+        cfg.signal?.removeEventListener('abort', abort)
       }
       if (r.status !== 404) throw new HttpError(r.status, null, translate('amxbridge.readFailed', { status: r.status }))
       // 404 有两种:没有这一行;行在、对象取不到(别处正好在覆盖:查到的是旧对象,旧对象随即被删)。后一种不能当「没有」。
       // 用文本端点按精确路径分辨:404 = 真没有;400 BINARY / 200 = 行在 → 重取一次,还取不到就抛。
       // 分库刚提交时也是 404(新客户端不读影子):这一问会先认一次分库(probe),路由变了就到新库再取。
       try {
-        await routed([norm], ([pw]) => http.get<FileDto>(`${vbase(pw.v)}/file`, { path: pw.p }), true)
+        await routed([norm], ([pw]) => http.get<FileDto>(`${vbase(pw.v)}/file`, { path: pw.p }, { signal: options?.signal }), true)
       } catch (e) {
         if (is404(e)) return null
         if (!(e instanceof HttpError && (e.body as { code?: unknown } | null)?.code === 'BINARY')) throw e
@@ -1217,9 +1253,9 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     }
   }
   /** UTF-8 解码并**保留 BOM**(`Response.text()` 会吞掉它):与文本端点、桌面读盘同口径,读了再写回不改字节,base 指纹也对得上。 */
-  const readBinaryText = async (norm: string): Promise<string | null> => {
-    const r = await fetchAssetExact(norm)
-    return r ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(await r.arrayBuffer()) : null
+  const readBinaryText = async (norm: string, options?: CloudReadOptions): Promise<string | null> => {
+    const bytes = await fetchAssetExact(norm, options)
+    return bytes ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) : null
   }
   /** 无 base = 原地覆盖、后写胜(桌面本地写盘的语义,也是下面文本分支「409 后按最新 seq 强写」的语义);别处删了就照写
    *  重建 —— movedTo / recovered 那一套是给开着的笔记编辑器用的,旁挂文件不走。
@@ -1397,7 +1433,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         const tree = await fetchTree(true)
         if (!scope || !sameLibrary(identity, scope) || selected !== scope || treeIdentities.get(tree) !== selected || deleted) return
         if (!mountedOnline) await migrateRootState(selected)
-        if (scope !== selected || !mounted || !sameLibrary(mounted, selected)) return
+        // 迁移期间可能已换桥，或并行的资源授权请求已经确认智库被删除。
+        if (deleted || cfg.signal?.aborted || !isActive() || !scopeIsVerified(selected) || !mounted || !sameLibrary(mounted, selected)) return
         mountedOnline = true
         if (!cfg.transport && !activeAssetToken()) void refreshAssetToken()
         startEvents(selected.vaultId)
@@ -1568,7 +1605,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     let paths: Promise<Set<string>> | null = null
     const known = folder ? undefined : await refCandidates(pairs)
     let only = known && new Set(known.keys())
-    if (only && Object.keys(pairs).some(p => pagesBefore.includes(p))) {
+    if (only) {
       try {
         // The wiki index omits Markdown links. Both inline destinations and reference definitions
         // can encode the complete filename, so search for their literal delimiters.
@@ -2171,11 +2208,11 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       if (!norm) throw new Error(translate('amxbridge.pathOutsideVault'))
       await postBinary(norm, basenamePosix(norm), bytes, false) // 无 ifAbsent = 原地覆盖
     },
-    readVaultBytes: async (vaultRel) => {
+    readVaultBytes: async (vaultRel, options) => {
       const norm = normalizePosix(vaultRel.replace(/\\/g, '/'))
-      const r = norm ? await fetchAssetExact(norm) : null
-      if (!r) throw new Error(translate('amxbridge.readFailed', { status: 404 }))
-      return new Uint8Array(await r.arrayBuffer())
+      const bytes = norm ? await fetchAssetExact(norm, options) : null
+      if (!bytes) throw new Error(translate('amxbridge.readFailed', { status: 404 }))
+      return bytes
     },
 
     // ---- 书签卡 / 封面图搜索 -----------------------------------------------------
@@ -2299,14 +2336,14 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
 
     // ---- 插件自定义文件类型的纯文本读写(desktop ipc.ts readTextFile/writeTextFile 同款) ----
     // 不存在返回 null(桌面语义);写走同一条 enqueue 串行队列,避免与笔记保存互相踩 seq。
-    readTextFile: async (p): Promise<string | null> => {
+    readTextFile: async (p, options): Promise<string | null> => {
       await ensureVault()
       if (!isCloudTextPath(p)) {
         const norm = normalizePosix(p.replace(/\\/g, '/'))
-        return norm ? readBinaryText(norm) : null
+        return norm ? readBinaryText(norm, options) : null
       }
       try {
-        return (await getFile(p)).content
+        return (await getFile(p, options)).content
       } catch (e) {
         if (is404(e)) return null
         throw e
@@ -2501,6 +2538,31 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       })
     },
 
+    renameAttachmentFile: async (oldPath, name) => {
+      const newPath = attachmentRenamePath(oldPath, name)
+      if (!newPath) throw new Error(translate('entryRename.invalidAttachmentName'))
+      if (newPath === oldPath) return { newPath }
+      const treeBefore = await enqueue([oldPath, newPath], async () => {
+        await ensureVault()
+        const tree = await fetchTree(true)
+        if (!tree.files.some(f => f.path === oldPath)) throw new Error(translate('amxbridge.fileMissing'))
+        try {
+          const moved = await moveFile(oldPath, newPath)
+          migrateSeq(oldPath, newPath, moved.seq)
+        } catch (e) {
+          if (isConflict409(e, 'EXISTS')) throw new Error(translate('amxbridge.fileExists'))
+          throw e
+        }
+        invalidateTree()
+        return tree
+      })
+      try {
+        await propagateRenames({ [oldPath]: newPath }, treeBefore.pages.filter(visiblePage), undefined, treeBefore)
+      } catch (err) {
+        return { newPath, rewriteError: err instanceof Error ? err.message : String(err) }
+      }
+      return { newPath }
+    },
     renameDbFile: async (oldPath, newBaseName) => {
       const oldRel = oldPath.replace(/\\/g, '/')
       const base = newBaseName.trim().replace(/[\\/]/g, '').replace(/\.db$/i, '')

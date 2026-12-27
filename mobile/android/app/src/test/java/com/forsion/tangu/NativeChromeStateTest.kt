@@ -67,6 +67,17 @@ class NativeChromeStateTest {
         assertThrows(IllegalArgumentException::class.java) { ChromeState.parse(shell(null).put("allLabel", "x".repeat(129))) }
     }
 
+    @Test fun directChatContactAndChipAreCosmetic() {
+        val plain = ChromeState.parse(shell(null))
+        assertNull(plain.titleAvatar); assertFalse(plain.titleStack); assertEquals("", plain.chip); assertFalse(plain.chipDot)
+        val s = ChromeState.parse(shell(null).put("titleStack", true).put("titleAvatar", JSONObject("""{"label":"Profile","icon":{"kind":"text","text":"X"}}"""))
+            .put("chip", JSONObject("""{"label":"Topics 3","dot":true}""")))
+        assertEquals("Profile", s.titleAvatar!!.label); assertTrue(s.titleStack); assertEquals("Topics 3", s.chip); assertTrue(s.chipDot)
+        assertTrue("chip" in ChromeState.ACTIONS)
+        // a malformed avatar draws none instead of refusing the bar
+        assertNull(ChromeState.parse(shell(null).put("titleAvatar", JSONObject("""{"label":"${"x".repeat(200)}"}"""))).titleAvatar)
+    }
+
     @Test fun noBarWithoutAChoiceOrOutsideTheShell() {
         assertFalse(ChromeState.parse(shell(null)).spaceBar)
         assertFalse(ChromeState.parse(shell("""[{"id":"only","label":"Only","active":true}]""")).spaceBar)

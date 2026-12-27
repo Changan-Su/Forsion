@@ -139,7 +139,7 @@ async function main() {
       return {
         from: ['p1', 'p2', 'p3'].map(from), none: ['a1'].map(from).join(''),
         inStream: !!deck?.closest('.t2-stream-inner'), kinds: deck?.getAttribute('data-tray-msgs') || '', n: deck?.getAttribute('data-approval-tray') || '',
-        top: deck?.querySelector('.t2c-apv-body')?.getAttribute('data-tray-kind') || '', more: deck?.querySelector('.t2c-apv-more')?.textContent || '',
+        top: deck?.querySelector('.t2c-apv-body')?.getAttribute('data-tray-kind') || '', pager: deck?.querySelector('.t2c-apv-n')?.textContent || '', // 12-19 起顶行不再列「还有 N 张任务卡」,件数看「1 / 2」
         p2card: !!document.querySelector('#tocmsg-p2 .t2-taskcard'), p2trace: document.querySelector('#tocmsg-p2 [data-task-trace]')?.textContent || '',
         oldTray: !!document.querySelector('[data-muse-tray]'),
         fenceLeak: /forsion-approval|"id":"a1"/.test(document.querySelector('#tocmsg-p3')?.textContent || ''),
@@ -150,20 +150,20 @@ async function main() {
     }, DECK)
     r.check('R3 三条主动消息头上有「主动发来 · 时间」,普通回答没有', chat.from.every((x) => /主动发来 · \d|Reached out · \d/.test(x)) && !chat.none, JSON.stringify(chat.from))
     r.check('R4 待办与后台审批都在对话末尾的卡片堆(审批在上、待办垫底);流里待办只剩一行;没有 Muse 自己的托盘',
-      chat.inStream && chat.n === '2' && chat.top === 'muse-approval' && /任务卡 1|1 张任务卡|task cards: 1|1 more task card/.test(chat.more) && !chat.p2card && /在对话最下面|at the end of the chat/.test(chat.p2trace) && !chat.oldTray, JSON.stringify(chat))
+      chat.inStream && chat.n === '2' && chat.top === 'muse-approval' && chat.pager === '1 / 2' && !chat.p2card && /在对话最下面|at the end of the chat/.test(chat.p2trace) && !chat.oldTray, JSON.stringify(chat))
     r.check('R5 审批围栏不进正文,流里一行指向对话最下面,卡片堆里有那张卡', !chat.fenceLeak && chat.pointer === 'pending' && /对话最下面|end of the chat/.test(chat.pointerText) && chat.tray, `${chat.pointer} · ${chat.pointerText}`)
     await win.waitForTimeout(500)
     r.check('R6 打开即读过(POST read)', seen.read.includes(MUSE), JSON.stringify(seen.read))
     await win.screenshot({ path: path.join(dir, 'dm.png') })
 
     // ── 卡片堆里批准 ──
-    await win.locator(`${DECK} .t2c-apv-body[data-tray-kind="muse-approval"] .ibx-approval button.primary`).click()
+    await win.locator(`${DECK} .t2c-apv-body[data-tray-kind="muse-approval"] .ibx-approval [data-choice="approve"]`).click() // 12-19 起是编号行(审批与选择卡观感 A)
     await win.waitForSelector('#tocmsg-p3 [data-muse-approval="approved"]', { timeout: 10_000 }).catch(() => {})
-    await win.waitForSelector(`${DECK} .t2c-apv-body[data-tray-kind="task"] .t2-taskcard-actions button.primary`, { timeout: 10_000 }).catch(() => {})
+    await win.waitForSelector(`${DECK} .t2c-apv-body[data-tray-kind="task"] .t2-taskcard-choices .cr-row`, { timeout: 10_000 }).catch(() => {})
     await win.waitForTimeout(800)
     const after = await win.evaluate((DECK) => ({
       top: document.querySelector(`${DECK} .t2c-apv-body`)?.getAttribute('data-tray-kind') || '',
-      buttons: [...document.querySelectorAll(`${DECK} .t2c-apv-body[data-tray-kind="task"] .t2-taskcard-actions button`)].map((b) => `${b.classList.contains('primary') ? '*' : ''}${b.textContent.trim()}`),
+      buttons: [...document.querySelectorAll(`${DECK} .t2c-apv-body[data-tray-kind="task"] .t2-taskcard-choices .cr-row`)].map((b, i) => `${i === 0 ? '*' : ''}${b.querySelector('.cr-label')?.textContent.trim() ?? ''}`), // 主次 = 排第一行
       line: document.querySelector('#tocmsg-p3 [data-muse-approval]')?.textContent || '',
       st: document.querySelector('#tocmsg-p3 [data-muse-approval]')?.getAttribute('data-muse-approval') || '',
     }), DECK)
@@ -204,7 +204,7 @@ async function main() {
     }
 
     // ── 交给 Muse 执行 ──
-    await win.locator(`${DECK} .t2c-apv-body[data-tray-kind="task"] .t2-taskcard-actions button.primary`).click()
+    await win.locator(`${DECK} .t2c-apv-body[data-tray-kind="task"] .t2-taskcard-choices .cr-row`).first().click()
     await win.waitForFunction(() => !document.querySelector('[data-pending-deck] .t2c-apv'), null, { timeout: 10_000 }).catch(() => {})
     await win.waitForSelector('#tocmsg-p2 [data-task-trace="muse"]', { timeout: 10_000 }).catch(() => {})
     const done = await win.evaluate(() => ({ deck: !!document.querySelector('[data-pending-deck] .t2c-apv'), trace: document.querySelector('#tocmsg-p2 [data-task-trace]')?.textContent || '' }))

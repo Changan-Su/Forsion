@@ -45,6 +45,15 @@ export function parseLayout(value: string | undefined): StackNode {
   }
 }
 
+/** Strict twin of parseLayout: false when the value would be silently read as an empty layout. */
+export function layoutParses(value: string): boolean {
+  try {
+    return stackNodeSchema.safeParse(JSON.parse(value)).success
+  } catch {
+    return false
+  }
+}
+
 export function createEmptyManifest(opts: { id: string; title: string; now: string }): PageManifest {
   return {
     schema: PAGE_SCHEMA,

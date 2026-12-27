@@ -67,6 +67,9 @@ export async function mutateDbCas(
     }
     if (next === null) return { ok: true }
     if (!isLive()) return revoked() // fn 自己可能耗时;写出去之前再确认一次,别让已撤销的插件落盘
+    // tableId is host-owned (a card's to-do target is bound to it): keep what is on disk, whatever fn returned.
+    const { tableId: _pluginTableId, ...rest } = next
+    next = r.data.tableId !== undefined ? { ...rest, tableId: r.data.tableId } : rest
     const w = await api.writeDatabaseCas(r.path, next, r.version)
     if (w.ok) return { ok: true }
     lastVersion = w.version

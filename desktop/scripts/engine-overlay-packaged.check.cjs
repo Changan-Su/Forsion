@@ -20,7 +20,16 @@ function findResources(dir, depth = 0) {
     e.isDirectory() && !['node_modules', 'app.asar.unpacked', 'tangu-server', 'bundled-plugins'].includes(e.name)
       ? findResources(path.join(dir, e.name), depth + 1) : [])
 }
-/** 安装包的主程序 = 那个目录里最大的普通文件(Electron 本体一百多 MB,旁边的 helper / 动态库都小一个量级)。 */
+/** macOS:主程序以 Contents/Info.plist 的 CFBundleExecutable 为准。2.15.3 起 Contents/MacOS 里还放着桌面小组件的
+ *  forsion-widget-helper,它比 Electron 的启动器大,按「最大文件」会挑错(候选构建实翻)。 */
+function bundleExecutable(dir) {
+  const plist = path.join(dir, '..', 'Info.plist')
+  if (path.basename(dir) !== 'MacOS' || !fs.existsSync(plist)) return null
+  const name = fs.readFileSync(plist, 'utf8').match(/<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/)?.[1]
+  const file = name && path.join(dir, name)
+  return file && fs.existsSync(file) ? file : null
+}
+/** Windows / Linux(及读不到 Info.plist 的 macOS):主程序 = 那个目录里最大的普通文件(Electron 本体一百多 MB,旁边的 helper / 动态库都小一个量级)。 */
 function largestFile(dir) {
   return fs.readdirSync(dir, { withFileTypes: true })
     .filter((e) => e.isFile())
@@ -40,7 +49,7 @@ if (!fs.existsSync(engine)) {
 }
 // macOS:<App>.app/Contents/Resources ↔ Contents/MacOS/<主程序>;Windows / Linux:resources 的上一层就是主程序所在目录。
 const exeDir = path.basename(resources) === 'Resources' ? path.join(resources, '..', 'MacOS') : path.dirname(resources)
-const exe = largestFile(exeDir)
+const exe = bundleExecutable(exeDir) || largestFile(exeDir)
 if (!exe) {
   console.error(`::error::No executable found in ${exeDir}`)
   process.exit(1)

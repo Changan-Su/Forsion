@@ -25,6 +25,8 @@ function executable() {
   const legacyName = locale.startsWith('zh') ? '旧账号保留的很长的云盘文件名称，需要在手机中正常显示和下载.txt' : 'Existing account document with a long legacy filename for mobile layout.txt'
   fs.mkdirSync(shots, { recursive: true })
   const preview = await startPreview(root)
+  const usageDate = '2026-12-12'
+  const usageSlice = { count: 4, successful: 3, tokensInput: 100, tokensOutput: 30, tokensCached: 0, quotaCost: 50, pointsFundedCost: 25, unknownFundingCost: 0, missingCostCount: 0 }
   let browser
   let engineUp = false // the feedback phase turns on a minimal engine so the composer is usable
   const errors = [], uploads = [], requests = [], tickets = [], files = [{ id: 'legacy-file', name: legacyName, fileType: 'file', fileSize: 19, updatedAt: '2026-10-01T00:00:00Z' }]
@@ -71,6 +73,19 @@ function executable() {
       if (p === '/api/market/items') return json({ items: [] })
       if (p === '/api/market/types') return json({ types: ['amadeus-plugin'] })
       if (p === '/api/token-quota/my') return json({ dailyLimit: 100, dailyRemaining: 100, weeklyLimit: 1000, weeklyRemaining: 900 })
+      if (p === '/api/usage/stats') return json({ byModel: [], byProject: [], successRate: 1 })
+      if (p === '/api/usage/analytics') {
+        const start = Number(url.searchParams.get('days')) === 90 ? '2026-09-14' : '2026-11-13'
+        return json({ start, end: usageDate, timeZone: 'UTC', byDay: [{ ...usageSlice, date: usageDate }],
+          byModel: [{ ...usageSlice, id: 'test', name: 'Mobile fixture' }], byApp: [{ ...usageSlice, id: 'tangu' }],
+          efficiency: null, previousEfficiency: null, busiestHour: 18 })
+      }
+      if (p === '/api/usage/analytics/day') return json({
+        date: usageDate, sources: [{ ...usageSlice, source: 'tangu' }],
+        groups: [{ ...usageSlice, source: 'tangu', sessionKey: 'a'.repeat(64), startedAt: usageDate + 'T18:00:00Z', endedAt: usageDate + 'T18:15:00Z' }],
+        nextOffset: null,
+      })
+      if (p === '/api/token-quota/my/logs') return json({ logs: [], total: 0 })
       if (p === '/api/membership/my') return json({ membership: { tier: 'pro', status: 'active', plan: { name: locale.startsWith('zh') ? '旧账号已有的很长的专属会员方案名称' : 'Existing membership with a very long legacy plan name' } } })
       if (p === '/api/credits/balance') return json({ balance: 75 })
       if (p === '/api/features') return json({ shop: true })
@@ -118,6 +133,22 @@ function executable() {
           }
           return result
         }, shop)
+        if (name === 'drive-layout') {
+          const bar = page.locator('.pz-top').filter({ has: page.locator('.pz-find') })
+          const sort = bar.locator('.pz-chip').last()
+          assert(await sort.evaluate(el => el.getBoundingClientRect().right <= innerWidth + 1 && el.scrollHeight <= el.clientHeight + 1), 'sort label fits')
+          const reachable = await bar.locator('.pz-crumb').evaluate(el => {
+            const extra = document.createElement('span')
+            extra.textContent = 'Long folder / '.repeat(12)
+            const start = el.scrollLeft
+            try {
+              el.prepend(extra)
+              el.scrollLeft = el.scrollWidth
+              return ['auto', 'scroll'].includes(getComputedStyle(el).overflowX) && el.scrollLeft > 0
+            } finally { extra.remove(); el.scrollLeft = start }
+          })
+          assert(reachable, 'a long folder path can be scrolled to the end')
+        }
         assert(m.width <= width + 1 && !m.overflow && !m.overlaps, `${name} ${locale}/${width}: ${JSON.stringify(m)}`)
         await page.screenshot({ path: path.join(shots, `${name}-${width}.png`) })
       }
@@ -126,7 +157,8 @@ function executable() {
 
     await page.goto(preview.url, { waitUntil: 'domcontentloaded' })
     await page.locator('.mb-topbar [aria-label="more"]').waitFor({ timeout: 30000 })
-    await page.waitForTimeout(1800)
+    // The top bar mounts behind the startup animation. Wait for touch events to reach it.
+    await page.locator('#tangu-splash').waitFor({ state: 'hidden' })
     const bundle = await page.evaluate(async () => (await window.amadeus.listPlugins()).find((p) => p.id === 'forsion-extend'))
     assert(bundle && bundle.locked && bundle.preinstalled && bundle.code.length > 100000, 'actual Extend is loaded from app bundle')
     assert.equal(await page.evaluate(() => typeof window.tangu.cloudInvoke), 'undefined', 'private cloudInvoke is not exposed on host')
@@ -139,6 +171,30 @@ function executable() {
     await page.waitForTimeout(350)
     await geometry('[data-fx-page="account-details"]', 'account-layout')
     await page.screenshot({ path: path.join(shots, 'account.png') })
+    if (!bundle.code.includes('/usage/analytics/day')) {
+      // Signed 0.10.23 still serves the range report. Exercise it on every release build.
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'forsion/fx:forsion-extend:usage' })))
+      const usage = page.locator('[data-fx-page="usage"]')
+      await tap(usage.getByText(zh ? '90 天' : '90 days', { exact: true }))
+      await geometry('[data-fx-page="usage"]', 'usage-range')
+      assert.ok(requests.filter(r => r.p === '/api/usage/stats').length >= 2)
+    } else {
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'forsion/fx:forsion-extend:usage' })))
+      const usage = page.locator('[data-fx-page="usage"]')
+      await tap(usage.getByRole('radio', { name: zh ? '90 天' : '90 days', exact: true }))
+      await geometry('[data-fx-page="usage"]', 'usage-overview')
+      await page.screenshot({ path: path.join(shots, 'usage-overview.png') })
+      await tap(usage.locator(`button[data-usage-day="${usageDate}"]`))
+      const unclassified = usage.getByRole('button', { name: new RegExp(zh ? '未归类' : 'Unclassified') })
+      await tap(unclassified)
+      await tap(usage.getByRole('button', { name: /Tangu/ }))
+      await usage.getByText(zh ? /^输入 tokens/ : /^Input tokens/).waitFor()
+      assert.equal(await usage.getByRole('button', { name: zh ? '打开本机会话' : 'Open local chat', exact: true }).count(), 0)
+      await tap(usage.getByRole('radio', { name: zh ? '使用习惯' : 'Activity', exact: true }))
+      await usage.getByText(zh ? '活跃日历' : 'Activity calendar', { exact: true }).waitFor()
+      await geometry('[data-fx-page="usage"]', 'usage-activity')
+      await page.screenshot({ path: path.join(shots, 'usage-activity.png') })
+    }
     await tap(page.locator('.settings-mobile-detail-head button').last())
     await closeLeft()
     // Feedback (2026-11-09): Extend hands its submit channel to the host, which then lists Feedback under "more",
@@ -153,12 +209,26 @@ function executable() {
       await page.locator('[data-mobile-feedback] .feedback-modal').waitFor()
       await page.locator('#feedback-description').fill(zh ? '手机上提的反馈' : 'Feedback sent from the phone')
       await page.locator('[data-mobile-feedback] .feedback-footer .btn.primary:not([disabled])').waitFor()
+      const uploadFiles = bundle.code.includes('fileSubmission')
+      const shot = await page.screenshot()
+      if (uploadFiles) {
+        await page.locator('[data-mobile-feedback] input[type=file]').setInputFiles([
+          { name: 'screen.png', mimeType: 'image/png', buffer: shot },
+          { name: 'notes.log', mimeType: 'text/plain', buffer: Buffer.from('steps') },
+        ])
+        await page.locator('.feedback-chip').nth(1).waitFor()
+      }
       await geometry('[data-mobile-feedback]', 'feedback-layout')
       await tap(page.locator('[data-mobile-feedback] .feedback-footer .btn.primary'))
       await page.locator('[data-mobile-feedback] .feedback-success').waitFor()
       assert.equal(tickets.length, 1, 'one ticket reached the cloud')
       assert(String(tickets[0].description).includes(zh ? '手机上提的反馈' : 'Feedback sent from the phone'), JSON.stringify(tickets[0].description))
-      assert(tickets[0].attachments.length === 1 && tickets[0].attachments[0].size > 0, 'diagnostics attached')
+      assert(tickets[0].attachments.length === (uploadFiles ? 3 : 1) && tickets[0].attachments[0].size > 0, 'diagnostics attached')
+      if (uploadFiles) {
+        assert(Buffer.from(tickets[0].attachments[1].data_base64, 'base64').equals(shot))
+        assert.equal(Buffer.from(tickets[0].attachments[2].data_base64, 'base64').toString(), 'steps')
+        console.log('PASS feedback files and diagnostics in one request')
+      }
       assert((await page.locator('[data-mobile-feedback] .feedback-success').innerText()).includes('T-1'))
       await page.screenshot({ path: path.join(shots, 'feedback-success.png') })
       await tap(page.locator('[data-mobile-feedback] .feedback-footer .btn.primary'))
@@ -201,12 +271,17 @@ function executable() {
     await page.waitForTimeout(700)
     assert(uploads.some((s) => s.includes('Uploaded from mobile host') && s.includes('Mobile upload.txt')), 'actual multipart upload contains selected file bytes')
     const row = page.locator('.pz tr', { hasText: legacyName })
-    const download = page.waitForEvent('download')
-    await row.dblclick()
-    const file = await download; const target = path.join(shots, 'download.txt'); await file.saveAs(target)
+    // Double-click opens folders only. On phones, select the file and use its details drawer.
+    await tap(row)
+    await tap(page.locator('.mb-topbar [aria-label="right panel"]'))
+    const action = page.locator('.mb-drawer--right .pz-acts').getByRole('button', { name: /^(下载|Download)$/ })
+    await action.waitFor({ state: 'visible' })
+    const [file] = await Promise.all([page.waitForEvent('download'), tap(action)])
+    const target = path.join(shots, 'download.txt'); await file.saveAs(target)
     assert.equal(fs.readFileSync(target, 'utf8'), 'Legacy account bytes', 'download preserves old-account file bytes')
     assert.equal(await page.evaluate(() => localStorage.getItem('forsion.mobile.legacy-note')), 'Preserve local notes and selected vault')
     assert.equal(await page.evaluate(() => localStorage.getItem('forsion_token')), 'legacy-account-token')
+    await tap(page.locator('.mb-drawer--right.open [aria-label="close"]'))
     await geometry('.pz:not(.pz-txfloat)', 'drive-layout') // 0.10 起传输浮条也带 .pz
     await page.screenshot({ path: path.join(shots, 'drive.png') })
     // Feedback, second half: /feedback in the composer and the back key. Both need a fresh load — the composer only takes
@@ -224,10 +299,15 @@ function executable() {
           await cdp2.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
           await p2.waitForTimeout(400)
         }
+        // The default Today dashboard has no composer. Start this scenario in Tangu.
+        if (!slash) await p2.addInitScript(() => {
+          localStorage.setItem('forsion_home_slot_space', 'tangu')
+          localStorage.setItem('forsion_tangu_active_space', 'tangu')
+        })
         await p2.goto(preview.url, { waitUntil: 'domcontentloaded' })
         await p2.locator('.mb-topbar [aria-label="more"]').waitFor({ timeout: 30000 })
         await p2.waitForFunction(() => typeof window.tangu?.submitFeedback === 'function', null, { timeout: 15000 })
-        await p2.waitForTimeout(1800) // same settle as the first load: the shell is still arranging itself
+        await p2.locator('#tangu-splash').waitFor({ state: 'hidden' })
         if (!slash) {
           const composer = p2.locator('textarea.t2c-ta:not([disabled])').first()
           await composer.waitFor({ timeout: 15000 })

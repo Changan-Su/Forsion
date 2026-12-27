@@ -25,3 +25,7 @@
 .plugin-tool-card-raw { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px; }
 .plugin-tool-card-raw-note { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); margin-bottom: 8px; }
 .plugin-tool-card-raw pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--ui-font-meta, 12px); color: var(--text); }
+
+/* 「还有 N 张」:和占位卡同一行样式,整张可点 */
+.plugin-tool-card.plugin-tool-fold { appearance: none; width: 100%; font: inherit; text-align: start; color: inherit; cursor: pointer; }
+.plugin-tool-card.plugin-tool-fold:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); }

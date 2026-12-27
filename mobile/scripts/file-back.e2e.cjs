@@ -3,7 +3,7 @@
  *
  * 2026-09-16:`bootstrapEngine` 那条 mainTabs 订阅(文件类 / 功能视图的 per-tab 历史 + 「最近使用」)
  * 原先只认 `activeMainPanel(api)`,而单列壳 `api` 恒 null → 手机上一条都不记:笔记 → 就地开 PDF →
- * 返回,栈里只有笔记那一条(idx 0)→ `useAndroidBack` 走到 closeLeaf,**标签被关成空态,笔记丢了**。
+ * 返回,栈里只有笔记那一条(idx 0)→ `useNativeBack` 走到 closeLeaf,**标签被关成空态,笔记丢了**。
  * 仪表盘当时靠 amadeusViews 笔记订阅顺手记的 `amadeus:X.dashboard.md` 碰巧能退;修好 mainTabs 那条后
  * 笔记订阅必须**两壳都**跳过仪表盘,否则同页两条 → 返回空按一下(仍停在仪表盘)、最近使用重复。
  *
@@ -11,7 +11,7 @@
  * 也会落进编辑器,只是装的是仪表盘文件)。负对照(09-16 实跑):纯 HEAD → PDF 那条红(关成 home);
  * 只修 mainTabs、笔记订阅仍按 api 放行 → 仪表盘那条红(空按)+ 最近使用重复。
  *
- * 第 4 段(同日晚):切 Space 往返后的历史 —— 换布局清栈、但还原出来的前台文件视图要有栈底,见段内注释。
+ * 第 4 段(同日晚):切 Space 往返后的历史 —— 同一空间恢复之前的文件和笔记,见段内注释。
  *
  * 骨架照抄 home-back.e2e.cjs(返回键)+ note-open.e2e.cjs(种库 / 抽屉点行)。
  */
@@ -186,26 +186,19 @@ async function main() {
     ok('3b 最近使用里仪表盘恰好一条 file:dashboard:*(没有 note:*.dashboard.md 重复)',
       dashKeys.length === 1 && dashKeys[0] === `file:dashboard:${DASH}.dashboard.md`, JSON.stringify(dashKeys))
 
-    // ── 4. 切 Space 往返:换布局时清历史,但还原出来的前台文件视图要有栈底 ──
-    // 09-16 起单列 store 在 applyNamed(applySCBlob)/ resetLayout 里自己清;setActiveSpace 结尾那次 reset 删了 ——
-    // 它跑在重建之后,会把还原出来的前台视图刚记的栈底一起清掉(桌面 active-tab.e2e 的 S3/D1 就是它)。
-    // 手机上 4c 在修前也是绿的(实测),这一段真正钉的是 4d:删了结尾 reset 却没在单列 store 里补清 →
-    // 切换前的笔记条目串进来,第二下返回退回笔记(负对照实跑 4d 红)。
+    // 4. 同一 Space 恢复自己的历史，返回不应进入 Tangu。
     const switchSpace = async (id) => {
       if (!(await page.$('.mb-drawer--left.open'))) { await tap(page.locator('.mb-topbar .mb-icon-btn').first()); await page.waitForTimeout(600) }
       const all = await page.$$eval('.mb-drawer-foot .mb-tab', (els) => els.map((e) => e.dataset.space || ''))
       if (!all.includes(id)) throw new Error(`左抽屉底部没有 ${id} space tab(现有: ${all.join(',')})`)
       await tap(page.locator(`.mb-drawer-foot .mb-tab >> nth=${all.indexOf(id)}`))
       await page.waitForTimeout(1200)
-      // 没切成就别往下走:Space 没换 = 历史没经过清栈那条路,4a 照样绿(PDF 本来就在前台)、4d 红成「串栈」。
+      // 没切成就别往下走:Space 没换，4a 和 4d 都不能说明历史是否恢复。
       // 09-21(c8f3adcd,图像工作室进 Space 条,第 7 颗)到 10-09(f6f2e3e9 改默认序,碰巧又点得中)这条就这样
       // 假红着:Note 居中时 Tangu 那颗滚出条外,点在空处。红的是台架不是产品。
       const on = await page.$eval('.mb-drawer-foot .mb-tab.on', (e) => e.dataset.space || '').catch(() => '')
       if (on !== id) throw new Error(`点了 ${id} 的 Space tab 但没切过去(当前 ${on || '?'}),第 4 段测的就不是「切 Space 往返」`)
     }
-    // 先空跑一趟往返,让 Tangu 也有存下来的布局:头一次进没去过的 Space 走 resetLayout(它自己清历史),
-    // 两头都走 applyNamed(applySCBlob)时 applySCBlob 里那次清栈才是唯一的一道 —— 不垫这一趟,把它删了 4d 照样绿
-    // (2026-10-09 负对照实跑)。
     await switchSpace('tangu')
     await switchSpace('amadeus')
     await openRow(PDF) // 栈:[笔记, PDF]
@@ -220,7 +213,7 @@ async function main() {
       s4c.view === 'amadeus-pdf', JSON.stringify(s4c))
     ok('4d0 这一下返回真的打进了 MobileRoot', await back())
     const s4d = await state()
-    ok('4d ⚠️ 再返回 → 到栈底关掉标签,不许退回切 Space 之前的笔记(没清历史 = 串栈)', s4d.view !== 'amadeus-editor', JSON.stringify(s4d))
+    ok('4d 再返回 → 恢复 Note 自己的笔记', s4d.view === 'amadeus-editor' && s4d.title === NOTE, JSON.stringify(s4d))
     await ctx.close()
   } catch (e) {
     fails.push(String((e && e.message) || e))

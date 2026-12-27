@@ -5,7 +5,9 @@ Moved out of SKILL.md (2026-11-15) to keep the skill body inside the model-visib
 ### 日历 / 待办类插件的其余入口(2026-10-17 盘点)
 
 - **跳到笔记里的某个标题**:`ctx.app.openNote?.(task.path, { heading: task.heading })` —— 与 `[[笔记#标题]]`、聊天引用条同一套跳转;
-  找不到那个标题就只开笔记;跳标题会聚焦那篇笔记,所以带 `activate: false` 时只开不跳;旧宿主忽略 `heading`。**打开多维表视图**:`ctx.app.openFile(db.path)`(`.db` 路由到表格视图),不用另找方法。
+  找不到那个标题就只开笔记;跳标题会聚焦那篇笔记,所以带 `activate: false` 时只开不跳;旧宿主忽略 `heading`。
+  **就地看(2026-12-19+)**:加 `preview: true` 先进链接预览卡(同正文点 `[[笔记#标题]]`,卡头有展开 / 新标签 / 分屏,手机上只有展开),在卡里跳到标题;跟随用户的「链接预览」开关,关着、Mini 小窗里、或同时带 `reuseKey` / `newTab` / `activate: false` 时照旧整页开;⌘ / Ctrl 点改传 `newTab: true`;旧宿主忽略 `preview`、照旧整页开。**打开多维表视图**:`ctx.app.openFile(db.path)`(`.db` 路由到表格视图),不用另找方法。
+- **Muse 来源先弹卡(2026-12-19+,需 `calendar` 能力)**:`ctx.calendar.registerSourceOpener?.((req) => …)`。Muse 起手卡 / Muse 建议 / 主页建议卡里的日历、待办来源被点时宿主先调它,`req = { kind: 'calendar' | 'todo', label, date?, id?, mode: 'peek' | 'page', anchor? }`;`peek` 在 `anchor` 旁弹那一条的卡,`page`(⌘ / Ctrl 点、主页建议卡这类没有锚点的入口)切到日历定位到那天 / 那条。只在认准唯一一条时弹卡(卡上能改、能标完成);认不准就自己整页定位那一天并回 true。回 false / 抛错 / 5 秒没回 = 不接,宿主问下一个登记的插件,都不接就照旧只切日历 Space;后登记的先问。返回撤销,停用时宿主也撤;旧宿主没有:`ctx.calendar?.registerSourceOpener?.(…)`。
 - **迷你窗**:Space 配方的 `mini`(见上「Mini Panel 适配」)或 `ctx.openMiniPanel`,宿主日历的迷你待办也是这条路。
 - **Intelligent UI**:给待办之类的列表源写 `intelligent`(见「Intelligent UI list cards」),宿主用原生列表画卡片,不画插件 DOM。
 - **用户仪表盘里的卡片**:插件视图**不能**嵌进用户的 `.dashboard.md`(嵌卡是宿主白名单,插件自声明不算数)。要在自己视图里放仪表盘用 `ctx.dashboard.mount`。
@@ -32,7 +34,7 @@ Moved out of SKILL.md (2026-11-15) to keep the skill body inside the model-visib
   其余属性)画进你的容器,返回 `{ update(patch), dispose() }`;改动直接写那张表(同 `ctx.databases.setCell`,和打开着的表格同一份),
   行被删 / 换库就什么都不画;`path` 不是库里的表或没有 `rowId` 当场抛 `TypeError`。外框、关闭、「打开 / 删除」按钮、定位归插件。
   `dateCol` 那一列当时间行、不在属性里重复(必须是日期类列,别的列类型忽略、照常列在属性里);叠加源(只读表)或 `readOnly: true` 只显示值。**声明 `"databases"` 才有。**
-  2026-10-24+:`body: true` 在字段下面挂这条记录的 Markdown 正文编辑器(与表格「打开记录」同一份正文、同一条写口;只对可写经典表,笔记视图 / 叠加源 / `readOnly` 不画);
+  2026-10-24+:`body: true` 在字段下面挂这条记录的 Markdown 正文编辑器(与表格「打开记录」同一份正文、同一条写口;只对可写经典表,笔记视图 / 叠加源 / `readOnly` 不画;2026-12+ 正文里的页面链接能补全、点开后笔记开在旁边半屏,更早的宿主只画成文字);
   `hideColumns: [colId…]` 不列出这些属性列(例如你已经画了勾选框的完成列)。`ctx.databases` 快照的行多了 `hasBody?: true`(正文非空),画「有备注」标记用。旧宿主忽略这三项,照常只有字段。
 - **界面**:插件拿不到宿主的 React 实例,也拿不到宿主组件。要宿主零件就走 `ctx.ui.mount*` / `ctx.ui.mount(name, el, props)`(行编辑字段就是上面的 `mountRecord`;菜单、弹出层、对话框、下拉、分段、空态、图标见「Host parts」),只传数据;**不要把宿主的菜单 / 浮层 / 对话框 / 图标 / i18n 抄一份进包** —— 抄的是某一天的快照,宿主后来的退场动效、材质、夹边修复它都没有。自己的大块画面(日历网格这类)可以用自带的 React 画,边界是挂载点 DOM。
 

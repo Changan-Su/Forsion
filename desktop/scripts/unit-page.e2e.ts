@@ -183,16 +183,20 @@ async function main(): Promise<void> {
     check('index 注入 unit 标记', home.includes('__FORSION_UNIT_PAGE__') && home.includes('e2e-inst'))
 
     // 2 配对流:卡片 + 6 位码上屏(非安全上下文 —— T1 的真实语境)
+    let pairRequests = 0
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/unit/pair/request') pairRequests++
+    })
     await page.goto(pageBase, { waitUntil: 'domcontentloaded' })
     const secureCtx = await page.evaluate(() => window.isSecureContext)
     check('页面运行于非安全上下文(T1 真实语境)', secureCtx === false)
-    await page.waitForFunction(() => document.body.textContent?.includes('确认'), null, { timeout: 20000 })
-    const codeShown = await page.evaluate(() => /\d{6}/.exec(document.body.textContent || '')?.[0] ?? '')
+    const codeShown = await page.locator('#up-code:visible').innerText({ timeout: 20000 })
     check('配对卡展示 6 位码', /^\d{6}$/.test(codeShown))
 
     // 3 自动允许后真渲染层挂载(Ribbon 出现)
     await page.waitForSelector('.rb', { timeout: 45000 })
-    check('配对码两侧一致(B 侧弹窗收到同码)', pairCode === codeShown, `A=${codeShown} B=${pairCode}`)
+    check('首次访问发起一次配对请求', pairRequests === 1)
+    check('配对码两侧一致(B 侧弹窗收到同码)', pairCode === codeShown)
     check('配对通过后真渲染层挂载(.rb)', true)
     check('B 侧留下配对记录(hash 存储)', paired.length === 1 && !!paired[0].tokenHash)
 
@@ -263,10 +267,10 @@ async function main(): Promise<void> {
     await page.screenshot({ path: path.join(SHOT_DIR, 'unit-page-booted.png') })
 
     // 8 刷新免配对直进(令牌按 instanceId 落 localStorage)
+    const pairRequestsBeforeReload = pairRequests
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.waitForSelector('.rb', { timeout: 45000 })
-    const askedAgain = await page.evaluate(() => document.body.textContent?.includes('配对码') ?? false)
-    check('刷新后免配对直进', !askedAgain)
+    check('刷新后免配对直进', pairRequests === pairRequestsBeforeReload)
 
     // 9 手机形态装 Mobile 壳(2026-08-25 用户拍板移动端对齐):index 内联脚本按
     //   `(pointer: coarse) and (max-width: 820px)` 自动写 lcl.uiMode → unit 分支装
@@ -353,9 +357,9 @@ async function main(): Promise<void> {
       const card = await apage.evaluate(() => {
         const c = document.querySelector('.approval-card')!
         return {
-          editable: !!c.querySelector('textarea.approval-edit'),
+          editable: !!c.querySelector('textarea.approval-edit, .approval-cmd-edit'), // 12-19 起命令块上的「改」= 可编辑
           preview: (c.querySelector('.approval-preview')?.textContent || '').trim(),
-          buttons: [...c.querySelectorAll('.approval-actions button')].map((b) => (b.textContent || '').trim()),
+          buttons: [...c.querySelectorAll('.approval-choices .cr-label')].map((b) => (b.textContent || '').trim()),
           hint: (c.querySelector('[data-remote-readonly]')?.textContent || '').trim(),
           source: (c.querySelector('[data-approval-remote]')?.textContent || '').trim(),
         }
@@ -365,7 +369,7 @@ async function main(): Promise<void> {
       check('设备页审批卡:写明只能原样批 / 拒', card.hint.includes('只能原样批准或拒绝'), card.hint)
       check('审批卡来源行(P1-K1):来自远程会话 · 调用方设备名', card.source === '来自远程会话 · E2E 手机', card.source)
       // 引擎拒了(假引擎扮 400 REMOTE_ARGS_OVERRIDE_FORBIDDEN)→ 本地化原因上屏,卡片仍待批
-      await apage.locator('.approval-card .approval-actions .btn.primary').click()
+      await apage.locator('.approval-card .approval-choices [data-choice="approve"]').click()
       let toast = ''
       for (let i = 0; i < 20 && !toast.includes('远程连接下不能修改审批的参数'); i++) {
         await apage.waitForTimeout(250)
@@ -377,7 +381,7 @@ async function main(): Promise<void> {
       // P1-K4:点之前在执行设备上关掉「允许远程会话」—— 答审批属基础档,照常送达
       await remoteSessions.setEnabled(false)
       refuse = false
-      await apage.locator('.approval-card .approval-actions .btn.primary').click()
+      await apage.locator('.approval-card .approval-choices [data-choice="approve"]').click()
       for (let i = 0; i < 20 && !stub.seen.approvals.length; i++) await apage.waitForTimeout(250)
       const sent = stub.seen.approvals[0] || {}
       check('批准原样发出:action=approve、不带 argsOverride', sent.action === 'approve' && sent.argsOverride === undefined, JSON.stringify(sent))
@@ -403,7 +407,7 @@ async function main(): Promise<void> {
       const lo = await apage.evaluate(() => {
         const c = document.querySelector('.approval-card')
         return c && {
-          buttons: [...c.querySelectorAll('.approval-actions button')].map((b) => (b.textContent || '').trim()),
+          buttons: [...c.querySelectorAll('.approval-choices .cr-label')].map((b) => (b.textContent || '').trim()),
           localOnly: (c.querySelector('[data-local-only]')?.textContent || '').trim(),
           source: (c.querySelector('[data-approval-remote]')?.textContent || '').trim(),
         }
@@ -431,7 +435,7 @@ async function main(): Promise<void> {
       await apage.screenshot({ path: path.join(SHOT_DIR, 'unit-page-approval-localonly-dark.png') })
       await apage.evaluate(() => { const r = document.documentElement; r.classList.remove('dark'); r.setAttribute('data-mode', 'light') })
       const before = stub.seen.approvals.length
-      await apage.locator('.approval-card .approval-actions .btn.danger').click()
+      await apage.locator('.approval-card .approval-choices [data-choice="reject"]').click()
       for (let i = 0; i < 20 && stub.seen.approvals.length === before; i++) await apage.waitForTimeout(250)
       const rej = stub.seen.approvals[stub.seen.approvals.length - 1] || {}
       check('P1-K3 受保护审批:设备页的「拒绝」照常送达', rej.approvalId === 'ra-lo' && rej.action === 'reject', JSON.stringify(rej))

@@ -245,3 +245,22 @@ describe('同篇读改写通道与 CAS 共用路径锁(Codex g3#2)', () => {
     })
   }
 })
+
+it('waits for the engine column commit before checking an editor base', async () => {
+  const { createHash } = await import('node:crypto')
+  const { withDbLock } = await import('./dbLock')
+  const h = await setup()
+  const key = path.join(os.tmpdir(), 'forsion-md-' + createHash('sha256').update('waitingforengine.md').digest('hex'))
+  const note = 'WaitingForEngine.md'
+  const file = path.join(h.root, note)
+  await fs.writeFile(file, 'base')
+  let pending: unknown
+  await withDbLock(key, async () => {
+    pending = h.write(null, note, 'stale', { base: textFingerprint('base') })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    expect(await h.disk(note)).toBe('base')
+    await fs.writeFile(file, 'layout')
+  })
+  expect(await pending).toEqual({ ok: false, current: 'layout' })
+  expect(await h.disk(note)).toBe('layout')
+})

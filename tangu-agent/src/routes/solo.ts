@@ -8,7 +8,7 @@
  * execMode:'host', cwd:<Library>, preset:null };轨道身份键由 routes/sessions.ts 的锁与 agentLoop 的条件绑定钉死。
  * 单点建会话:多窗口/多设备同时点头像也只会得到同一条活动会话(先查后建,与 open 同一条查询)。
  */
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { mkdirSync } from 'node:fs';
 import { authMiddleware, AuthRequest } from '../core/http.js';
@@ -20,6 +20,7 @@ import { engineLibDir } from '../core/tanguHome.js';
 import { SESSION_COLS, rowToSession } from './sessions.js';
 import { forceHistorianForSession } from '../services/localHistorian.js';
 import { startMemoryDream } from '../services/memoryDream.js';
+import { assertAccountWrite, StorageLimitError } from '../services/accountStorage.js';
 import { withKeyLock } from '../core/keyLock.js';
 
 const router = Router();
@@ -77,14 +78,22 @@ async function hasActiveRun(sessionId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-async function createSolo(userId: string, appId: string, r: NonNullable<Awaited<ReturnType<typeof resolveSolo>>>): Promise<any> {
+async function createSolo(userId: string, appId: string, r: NonNullable<Awaited<ReturnType<typeof resolveSolo>>>,previous?:string): Promise<any> {
   try { mkdirSync(r.cwd, { recursive: true }); } catch { /* 目录建不了也让会话建起来:cwd 缺失时 fs 工具会按越界/不存在报错,可见可修 */ }
   const id = uuidv4();
-  await query(
-    `INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, emoji, project_path, project_name, projectless, agent_config)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, userId, appId, r.title.slice(0, 200), r.modelId || deps().profile.defaultModelId || null, null, null, null, true, JSON.stringify(r.agentConfig)],
-  );
+  const sql=`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, emoji, project_path, project_name, projectless, agent_config)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  const args=[id, userId, appId, r.title.slice(0, 200), r.modelId || deps().profile.defaultModelId || null, null, null, null, true, JSON.stringify(r.agentConfig)];
+  if(previous){
+    const host=deps().host;
+    const {continueTopics}=await import('../services/childSessions.js');
+    if(!host.transactionSync)throw Error('Local transaction unavailable');
+    host.transactionSync(run=>{
+      run('UPDATE chat_sessions SET archived = ? WHERE id = ? AND user_id=?',[true,previous,userId]);
+      run(sql,args);
+      if(r.kind==='agent')continueTopics(previous,id,userId,run);
+    });
+  }else await query(sql,args);
   const rows = await query<any[]>(`SELECT ${SESSION_COLS} FROM chat_sessions WHERE id = ?`, [id]);
   return rowToSession(rows[0]);
 }
@@ -107,24 +116,34 @@ export async function withAgentSoloSession<T>(
   });
 }
 
-router.post('/agent/solo/:kind/:id/open', authMiddleware, async (req: AuthRequest, res) => {
-  if (!ensureLocal(res)) return;
-  try {
-    const userId = req.user!.userId;
-    const appId = deps().profile.appId;
-    const r = await resolveSolo(req.params.kind, req.params.id);
-    if (!r) return res.status(404).json({ detail: 'unknown agent or engine' });
-    // 先查后建按 (user, kind, id) 串行:两个窗口同时点头像只得一条(creview 09-16 P1)。
-    const out = await withKeyLock(`solo:${userId}:${r.kind}:${req.params.id}`, async () => {
-      const cur = await activeSolo(userId, appId, r.kind, req.params.id);
-      if (cur) return { session: cur, created: false };
-      return { session: await createSolo(userId, appId, r), created: true };
-    });
-    res.json(out);
-  } catch (e: any) {
-    res.status(500).json({ detail: e?.message || 'solo open failed' });
-  }
-});
+// Separate route patterns let the multi-account router select Agent chats
+// without mounting the external engine endpoint or duplicating session logic.
+function openSolo(kind: SoloKind) {
+  return async (req: AuthRequest, res: Response) => {
+    if (!ensureLocal(res)) return;
+    try {
+      const userId = req.user!.userId;
+      const appId = deps().profile.appId;
+      const r = await resolveSolo(kind, req.params.id);
+      if (!r) return res.status(404).json({ detail: 'unknown agent or engine' });
+      // 先查后建按 (user, kind, id) 串行:两个窗口同时点头像只得一条(creview 09-16 P1)。
+      const out = await withKeyLock(`solo:${userId}:${r.kind}:${req.params.id}`, async () => {
+        const cur = await activeSolo(userId, appId, r.kind, req.params.id);
+        if (cur) return { session: cur, created: false };
+        // Reopening an existing conversation stays available at the storage limit.
+        await assertAccountWrite(userId, Number(req.headers['content-length']) || 0);
+        return { session: await createSolo(userId, appId, r), created: true };
+      });
+      res.json(out);
+    } catch (e: any) {
+      if (e instanceof StorageLimitError) return res.status(507).json({ code: e.code, detail: e.message });
+      res.status(500).json({ detail: e?.message || 'solo open failed' });
+    }
+  };
+}
+
+router.post('/agent/solo/agent/:id/open', authMiddleware, openSolo('agent'));
+router.post('/agent/solo/engine/:id/open', authMiddleware, openSolo('engine'));
 
 router.post('/agent/solo/:kind/:id/rotate', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
@@ -144,8 +163,8 @@ router.post('/agent/solo/:kind/:id/rotate', authMiddleware, async (req: AuthRequ
       memory = started ? 'queued' : 'skipped';
       if (started) void started.then((ran) => { if (ran) startMemoryDream(userId, r.memSlug!, { trigger: 'archive' }); }).catch(() => {});
     }
-    if (cur) await query(`UPDATE chat_sessions SET archived = ? WHERE id = ?`, [true, cur.id]);
-    res.json({ session: await createSolo(userId, appId, r), memory });
+    const session=await createSolo(userId,appId,r,cur?.id);
+    res.json({ session, memory });
     });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'solo rotate failed' });

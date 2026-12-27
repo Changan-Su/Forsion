@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  PS_NATIVE, PS_SHELL, buildWinIndex, canonWinId, createWinAppRefs, encodeWinId, parseWinFocus, parseWinInstalled, parseWinSnapshot,
+  PS_NATIVE, PS_SHELL, buildWinIndex, canonWinId, createWinAppRefs, encodeWinId, focusWinWindowFromHotkey, parseWinFocus, parseWinInstalled, parseWinSnapshot,
   resolveWinView, unframe, winAppIdOf, winIdOfAumid, winIdOfExe, type WinAppRefDeps, type WinInstalledRaw,
 } from './appRefsWin'
 import { createAppRefs } from './appRefs'
@@ -34,14 +34,14 @@ const APPS = [
   /* 9 */ { exe: 'C:\\Users\\me\\AppData\\Local\\Discord\\app-1.0.9163\\Discord.exe', aumid: '', desc: '' }, // 只在托盘里,没有窗口
 ]
 
-type RawWin = { h: number; pid: number; a: number; ha: number; t: string; c: string; x: number; o: number; k: number; m: number; wa: string }
+type RawWin = { h: number; pid: number; a: number; ha: number; hp?: number; t: string; c: string; x: number; o: number; k: number; m: number; wa: string }
 const win = (h: number, pid: number, a: number, t: string, over: Partial<RawWin> = {}): RawWin =>
   ({ h, pid, a, ha: -1, t, c: 'Chrome_WidgetWin_1', x: 0x100, o: 0, k: 0, m: 0, wa: '', ...over })
 
 // 前到后
 const WINS = [
   win(0x10a, 11, 0, 'Linear – Pricing - Google Chrome'),
-  win(0x20b, 21, 1, '计算器', { c: 'ApplicationFrameWindow', wa: CALC, ha: 2 }), // UWP:外框挂在 ApplicationFrameHost 名下
+  win(0x20b, 21, 1, '计算器', { c: 'ApplicationFrameWindow', wa: CALC, ha: 2, hp: 81 }), // UWP:外框挂在 ApplicationFrameHost 名下
   win(0x10c, 11, 0, '文档 - Google Chrome'),
   win(0x30d, 31, 6, 'notes.txt - Notepad', { c: 'Notepad' }), // 打包的 Win32(Win11 记事本):自己持有窗口
   win(0x40e, 41, 7, 'Untitled Project', { c: 'Premiere Pro' }), // 便携版:不在开始菜单里,exe 名带空格
@@ -108,16 +108,62 @@ function fake(over: Partial<WinAppRefDeps> = {}) {
       if (typeof raw === 'string') return raw
       if (req.op === 'snapshot') return frame(state.snapshot)
       if (req.op === 'installed') return frame(state.installed)
-      if (req.op === 'focus') return frame(state.focus(req))
+      if (req.op === 'focus' || req.op === 'hotkey-focus') return frame(state.focus(req))
       return frame(state.launch)
     },
     ...over,
   }
   const ops = (op: string): Req[] => calls.filter((c) => c.req.op === op).map((c) => c.req)
-  return { refs: createWinAppRefs(deps), calls, ops, state, tick: (ms: number) => { clock += ms } }
+  return { refs: createWinAppRefs(deps), deps, calls, ops, state, tick: (ms: number) => { clock += ms } }
 }
 
 const chromeWin = { kind: 'window' as const, id: 'chrome.exe', name: 'Linear – Pricing - Google Chrome' }
+
+describe('Windows hotkey foreground handoff', () => {
+  const source = { windowId: 200, pid: 61 }
+  it('resolves the exact observed window instead of the new foreground, including an ApplicationFrameHost child PID', async () => {
+    const { refs, state } = fake()
+    state.snapshot = { ...SNAPSHOT, fg: 0x30d }
+    expect(await refs.observedWindow({ windowId: 0x10a, pid: 11 })).toEqual(chromeWin)
+    expect(await refs.observedWindow({ windowId: 0x20b, pid: 81 })).toEqual({ kind: 'window', id: CALC_ID, name: '计算器' })
+    expect(await refs.observedWindow({ windowId: 0x10a, pid: 31 })).toBeNull()
+    expect(await refs.observedWindow(null)).toBeNull()
+  })
+  it('binds the native request to the observed foreign HWND, process, expiry and this app window', async () => {
+    const { deps, calls, state } = fake()
+    expect(await focusWinWindowFromHotkey(deps, 100, source, 999_900)).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      req: { op: 'hotkey-focus', hwnd: 100, wpid: 1, origin: 200, originPid: 61, deadline: 1_001_400 },
+      timeoutMs: 1400,
+    })
+    state.focus = () => ({ focused: false })
+    expect(await focusWinWindowFromHotkey(deps, 100, source, 999_900)).toBe(false)
+    expect(calls).toHaveLength(2) // The denied request is not retried with unguarded focus.
+  })
+  it('skips invalid, stale, future and self-origin events before starting a native process', async () => {
+    const { deps, calls } = fake()
+    for (const [from, at] of [
+      [source, null], [source, 998_500], [source, 1_000_017], [source, NaN], [null, 1_000_000],
+      [{ ...source, windowId: 0 }, 1_000_000], [{ ...source, pid: 1 }, 1_000_000],
+      [{ ...source, windowId: 100 }, 1_000_000], [{ ...source, pid: '61' }, 1_000_000],
+    ] as const) {
+      expect(await focusWinWindowFromHotkey(deps, 100, from, at)).toBe(false)
+    }
+    expect(calls).toHaveLength(0)
+  })
+
+  it.each([3, 10, 16])('accepts an event %j ms ahead without extending its activation deadline', async (offset) => {
+    const { deps, calls } = fake()
+    expect(await focusWinWindowFromHotkey(deps, 100, source, 1_000_000 + offset)).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      req: { op: 'hotkey-focus', origin: 200, originPid: 61, deadline: 1_001_500 },
+      timeoutMs: 1500,
+    })
+  })
+
+})
 
 describe('标识', () => {
   it('三类例子:传统应用 / 名字带空格和加号的 / 打包应用,都是合法标识且能在 token 里往返', () => {

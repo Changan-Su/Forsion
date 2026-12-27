@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { isDevLoaded, readDevLoads, setDevLoad } from './devLoadStore'
+import { assertDevLoadsReadable, isDevLoaded, readDevLoads, revokeDevLoadsOf, setDevLoad } from './devLoadStore'
 
 let home: string
 beforeEach(() => { home = mkdtempSync(path.join(os.tmpdir(), 'devload-')) })
@@ -53,5 +53,41 @@ describe('devLoadStore', () => {
     expect(() => setDevLoad(home, { id: 'evil', root: A.root }, true)).toThrow(/invalid product/)
     expect(() => setDevLoad(home, { id: 'p_aaaaaaaaaaaa', root: 'relative' }, true)).toThrow(/invalid product/)
     expect(() => readFileSync(path.join(home, 'dev-plugins.json'))).toThrow()
+  })
+
+  describe('装进插件文件夹之后撤下开发副本(revokeDevLoadsOf,插件拓展第 5 期第 5 步)', () => {
+    it('按授权记的插件 id 撤、按源目录撤;别的授权原样留着', () => {
+      setDevLoad(home, { ...A, pluginId: 'kit' }, true)
+      const b = path.join(home, 'projects', 'b'); mkdirSync(b)
+      setDevLoad(home, { id: 'p_bbbbbbbbbbbb', root: b, pluginId: 'other' }, true)
+      const c = path.join(home, 'projects', 'c'); mkdirSync(c)
+      setDevLoad(home, { id: 'p_cccccccccccc', root: c }, true) // 授权时没记住 id:按目录撤
+      expect(revokeDevLoadsOf(home, { pluginId: 'kit', sourceDir: c })).toEqual({ productIds: ['p_aaaaaaaaaaaa', 'p_cccccccccccc'], pluginIds: ['kit'] })
+      expect(Object.keys(readDevLoads(home))).toEqual(['p_bbbbbbbbbbbb'])
+      expect(revokeDevLoadsOf(home, { pluginId: 'kit' })).toEqual({ productIds: [], pluginIds: [] })
+    })
+    it('名单文件不在 = 没有授权;读不出 / 写坏了 → 抛错,一条不撤、文件原样(读失败 ≠ 空)', () => {
+      expect(revokeDevLoadsOf(home, { pluginId: 'kit' })).toEqual({ productIds: [], pluginIds: [] })
+      expect(() => assertDevLoadsReadable(home)).not.toThrow()
+      const file = path.join(home, 'dev-plugins.json')
+      for (const raw of ['{ broken', '[]', '{"products":[]}']) {
+        writeFileSync(file, raw)
+        expect(() => revokeDevLoadsOf(home, { pluginId: 'kit', sourceDir: A.root })).toThrow(/development-copy list/)
+        expect(() => assertDevLoadsReadable(home)).toThrow(/development-copy list/) // 装之前先核:读不出就不装
+        expect(readFileSync(file, 'utf8')).toBe(raw)
+      }
+      rmSync(file)
+      mkdirSync(file) // 读出来是个目录:EISDIR
+      expect(() => revokeDevLoadsOf(home, { pluginId: 'kit' })).toThrow(/could not be read/)
+    })
+    it('不认得的条目原样留着(只删撤掉的那几条)', () => {
+      setDevLoad(home, { ...A, pluginId: 'kit' }, true)
+      const file = path.join(home, 'dev-plugins.json')
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
+      parsed.products.p_zzzzzzzzzzzz = { future: true }
+      writeFileSync(file, JSON.stringify(parsed))
+      revokeDevLoadsOf(home, { pluginId: 'kit' })
+      expect(JSON.parse(readFileSync(file, 'utf8')).products).toEqual({ p_zzzzzzzzzzzz: { future: true } })
+    })
   })
 })

@@ -88,7 +88,9 @@ describe('document agent block lifecycle', () => {
     await render(value)
     expect(value.onStart).not.toHaveBeenCalled()
     expect(value.onChange).not.toHaveBeenCalled()
-    expect(host.querySelector('button')).toBeNull()
+    expect(host.querySelector('.am-doc-agent-action')).toBeNull()
+    // 只读页仍可复制正文(12-11,类似代码块);复制不算执行动作
+    expect(host.querySelector('.am-doc-agent-copy')).not.toBeNull()
     expect(host.querySelector('textarea')).toBeNull()
     expect(host.textContent).toContain('Summarize this page')
   })

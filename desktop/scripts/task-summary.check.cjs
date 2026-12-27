@@ -1,6 +1,8 @@
 /**
  * 任务概览面板(.t2-tsum)的布局契约检查(真 Chromium 断言)。
  *
+ * 2026-12-18 起卡片栈住在原生右栏「概览」(SummaryView),①② 两条(容器查询、让位)随之撤掉,改钉:
+ * 卡宽 = 右栏内容区宽 − 左右各 12、顶上留 8、车道撑满右栏、没卡时露空态、对话不再让位。下面是当初的来由:
  * 为什么存在:「够宽才出现」整个特性挂在两条**纯 CSS 前提**上,靠肉眼推演都容易想当然:
  *  ① `@container (min-width:860px)` —— 容器是 `.t2-chat-view`(container-type:inline-size)。
  *     容器查询只能给**后代**改样式,给容器自身写规则是无效的;`.t2-tsum` 与 `.composer-anchor`
@@ -47,63 +49,69 @@ const ROOT = path.resolve(__dirname, '..')
 const BASE_CSS = fs.readFileSync(path.join(ROOT, 'frontend/src/styles/base.css'), 'utf8')
 const CHAT_CSS = fs.readFileSync(path.join(ROOT, 'frontend/src/views/chat2/chat2.css'), 'utf8')
 
-/** 复刻 ChatView 的真实结构与内联样式(见 views/ChatView.tsx 的根 div 与 .t2-rail 车道)。 */
+/** 复刻右栏「概览」(SummaryView:.t2-summary-pane > 宿主 > portal 进来的 .t2-rail > .t2-tsum)与旁边的对话视图。
+ *  2026-12-18 起卡片栈住在原生右栏,对话正文 / 输入框不再给它让位。 */
 const HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
   html,body { margin:0; height:100%; }
   ${BASE_CSS}
   ${CHAT_CSS}
-</style></head><body>
-  <div class="t2-chat-view" id="view" style="flex:1;min-height:0;display:flex;flex-direction:column;min-width:0;height:100vh;width:1400px">
+</style></head><body style="display:flex">
+  <div class="t2-chat-view" id="view" style="flex:1;min-height:0;display:flex;flex-direction:column;min-width:0;height:100vh">
     <div class="t2-chat-body">
       <div class="t2-stream" id="stream"><div class="t2-stream-inner" id="inner">正文</div></div>
-      <div class="t2-rail" id="rail">
-        <aside class="t2-tsum show" id="tsum">
-          <details class="t2-card t2-tsum-in" id="prog" open>
-            <summary class="t2-card-head"><span class="t2-card-title"><span>已完成</span><svg class="t2-tsum-chev" width="12" height="12" viewBox="0 0 24 24"></svg></span><span class="t2-card-end"><span class="t2-card-slot"><span class="t2-card-grip"></span></span></span></summary>
-            <div class="t2-card-body"><button class="t2-tsum-attn" id="attn">需要批准</button></div>
-          </details>
-          <details class="t2-card" id="sec" open>
-            <summary class="t2-card-head" id="sectitle"><span class="t2-card-title"><span id="sectx">来源</span><svg class="t2-tsum-chev" width="12" height="12" viewBox="0 0 24 24"></svg></span><span class="t2-card-end"><span class="t2-card-slot"><span class="t2-tsum-count" id="count">2</span><span class="t2-card-grip" id="grip"></span></span></span></summary>
-            <div class="t2-card-body" id="secbody"><button class="t2-tsum-row act" id="row">a.md</button></div>
-          </details>
-        </aside>
-      </div>
       <button class="jump-bottom t2-jump" id="jump">↓</button>
     </div>
     <div class="composer-anchor" id="anchor"><div class="t2-composer-wrap">输入框</div></div>
+  </div>
+  <div id="pane" style="width:300px;height:100vh;flex:none">
+    <div class="t2-summary-pane">
+      <div class="t2-summary-host">
+        <div class="t2-rail" id="rail">
+          <aside class="t2-tsum show" id="tsum">
+            <details class="t2-card t2-tsum-in" id="prog" open>
+              <summary class="t2-card-head"><span class="t2-card-title"><span>已完成</span><svg class="t2-tsum-chev" width="12" height="12" viewBox="0 0 24 24"></svg></span><span class="t2-card-end"><span class="t2-card-slot"><span class="t2-card-grip"></span></span></span></summary>
+              <div class="t2-card-body"><button class="t2-tsum-attn" id="attn">需要批准</button></div>
+            </details>
+            <details class="t2-card" id="sec" open>
+              <summary class="t2-card-head" id="sectitle"><span class="t2-card-title"><span id="sectx">来源</span><svg class="t2-tsum-chev" width="12" height="12" viewBox="0 0 24 24"></svg></span><span class="t2-card-end"><span class="t2-card-slot"><span class="t2-tsum-count" id="count">2</span><span class="t2-card-grip" id="grip"></span></span></span></summary>
+              <div class="t2-card-body" id="secbody"><button class="t2-tsum-row act" id="row">a.md</button></div>
+            </details>
+          </aside>
+        </div>
+      </div>
+      <div class="t2-summary-empty" id="empty">这次对话的进度、产物和 Desk 会出现在这里</div>
+    </div>
   </div>
 </body></html>`
 
 const measure = () => {
   const tsum = document.getElementById('tsum')
-  const rail = document.getElementById('rail')
-  const stream = document.getElementById('stream')
+  const pane = document.getElementById('pane').getBoundingClientRect()
   const cs = getComputedStyle(tsum)
-  // 面板宽的唯一真源在 CSS(--tsum-w),这里读出来比,免得断言把数字写死后与样式各走各的
-  const wantW = parseFloat(getComputedStyle(document.getElementById('view')).getPropertyValue('--tsum-w'))
   const shown = cs.display !== 'none'
+  const card = document.getElementById('prog').getBoundingClientRect()
   return {
-    wantW,
-    railW: rail.getBoundingClientRect().width,
+    paneW: pane.width,
+    railW: document.getElementById('rail').getBoundingClientRect().width,
+    railH: document.getElementById('rail').getBoundingClientRect().height,
+    paneH: pane.height,
     shown,
-    tsumW: tsum.getBoundingClientRect().width,
     tsumOpacity: Number(cs.opacity),
+    cardLeft: card.left - pane.left,
+    cardRight: pane.right - card.right,
+    cardTop: card.top - pane.top,
+    emptyShown: getComputedStyle(document.getElementById('empty')).display !== 'none',
     anchorPadRight: parseFloat(getComputedStyle(document.getElementById('anchor')).paddingRight),
-    streamPadRight: parseFloat(getComputedStyle(stream).paddingRight),
-    streamW: stream.getBoundingClientRect().width,
-    viewW: document.getElementById('view').getBoundingClientRect().width,
+    streamPadRight: parseFloat(getComputedStyle(document.getElementById('stream')).paddingRight),
     transProps: cs.transitionProperty,
     transDur: cs.transitionDuration,
-    // 「回到底部」按钮右缘要落在卡片左侧,不能压在卡片上
-    jumpRight: document.getElementById('jump').getBoundingClientRect().right,
-    tsumLeft: shown ? tsum.getBoundingClientRect().left : Infinity,
   }
 }
 
-/** 改宽度 → 等过渡跑完(最长 0.25s)再量。 */
+/** 改右栏宽 → 等过渡跑完(最长 0.3s)再量。 */
 async function at(p, width, cls) {
   await p.evaluate(({ width, cls }) => {
-    document.getElementById('view').style.width = width + 'px'
+    document.getElementById('pane').style.width = width + 'px'
     document.getElementById('tsum').className = cls
   }, { width, cls })
   await p.waitForTimeout(420)
@@ -115,40 +123,28 @@ async function at(p, width, cls) {
   const p = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1600, height: 800 } })
   await p.setContent(HTML)
 
-  // ① 够宽 + 有事实 → 车道占 --tsum-w,正文让出同宽,输入框同步让位
-  const wide = await at(p, 1400, 't2-tsum show')
-  check('够宽时车道占满 --tsum-w', Math.abs(wide.railW - wide.wantW) <= 1, `railW=${wide.railW.toFixed(1)} 期望=${wide.wantW}`)
-  check('够宽时卡片显示', wide.shown && wide.tsumOpacity > 0.99, `display=${wide.shown} opacity=${wide.tsumOpacity}`)
-  check('⚠️输入框同步让位(:has() 在容器查询里生效)', Math.abs(wide.anchorPadRight - wide.wantW) <= 1,
-    `padding-right=${wide.anchorPadRight} 期望=${wide.wantW}`)
-  check('⚠️正文让出车道宽而不是被叠住', Math.abs(wide.streamPadRight - wide.wantW) <= 1,
-    `stream padding-right=${wide.streamPadRight} 期望=${wide.wantW}`)
-  check('⚠️「回到底部」让位,不压在卡片上', wide.jumpRight <= wide.tsumLeft,
-    `jumpRight=${wide.jumpRight.toFixed(1)} tsumLeft=${wide.tsumLeft.toFixed(1)}`)
+  // ① 右栏里有事实 → 卡片显示;卡宽 = 内容区宽 − 左右各 12,顶上留 8;车道撑满右栏高度(fitCards 量它)
+  const wide = await at(p, 300, 't2-tsum show')
+  check('有事实时卡片显示', wide.shown && wide.tsumOpacity > 0.99, `display=${wide.shown} opacity=${wide.tsumOpacity}`)
+  check('⚠️卡宽 = 右栏内容区宽 − 左右各 12', Math.abs(wide.cardLeft - 12) <= 1 && Math.abs(wide.cardRight - 12) <= 1, `左=${wide.cardLeft.toFixed(1)} 右=${wide.cardRight.toFixed(1)}`)
+  check('⚠️卡片顶上留 8', Math.abs(wide.cardTop - 8) <= 1, `top=${wide.cardTop.toFixed(1)}`)
+  check('车道撑满右栏(宽、高)', Math.abs(wide.railW - wide.paneW) <= 1 && Math.abs(wide.railH - wide.paneH) <= 1, `rail=${wide.railW}×${wide.railH} pane=${wide.paneW}×${wide.paneH}`)
+  check('有卡时空态那行藏掉', !wide.emptyShown)
 
-  // ②「两侧栏全开」这个最挤的常用布局必须还有(1512 屏 − 44 ribbon − 280 左 − 300 右 ≈ 888)
-  const tight = await at(p, 888, 't2-tsum show')
-  check('⚠️两侧栏全开(主区 888)时仍出现', tight.shown && Math.abs(tight.railW - tight.wantW) <= 1, `railW=${tight.railW.toFixed(1)}`)
-  check('两侧栏全开时正文列仍 ≥560px', tight.streamW - tight.streamPadRight >= 560,
-    `正文可用宽=${(tight.streamW - tight.streamPadRight).toFixed(1)}`)
+  // ② 窄右栏(254)照样显示,卡宽跟着缩
+  const tight = await at(p, 254, 't2-tsum show')
+  check('⚠️窄右栏(254)仍显示、左右各 12', tight.shown && Math.abs(tight.cardLeft - 12) <= 1 && Math.abs(tight.cardRight - 12) <= 1, `左=${tight.cardLeft.toFixed(1)} 右=${tight.cardRight.toFixed(1)}`)
 
-  // ③ 真窄了 → 整块不显示,正文/输入框归位(不留空隙)
-  const narrow = await at(p, 700, 't2-tsum show')
-  check('⚠️窄了整块收掉(不留空隙)', !narrow.shown, `display=${narrow.shown ? 'flex' : 'none'}`)
-  // 卡片退场后让位不是立刻归零,而是以斜率 1 连续收敛(700px→136,560px→0)——
-  // 那是「跨阈值不出现一帧 296px 布局瞬跳」的代价,契约本身在 scripts/rail-jank.check.cjs
-  check('窄了正文让位大幅收敛', narrow.streamPadRight < narrow.wantW / 2,
-    `stream padding-right=${narrow.streamPadRight}(宽屏 ${narrow.wantW})`)
-  check('窄了输入框与正文让位一致', Math.abs(narrow.anchorPadRight - narrow.streamPadRight) <= 1,
-    `输入框=${narrow.anchorPadRight} 正文=${narrow.streamPadRight}`)
+  // ③ 没事实(无 .show)→ 不出卡,空态那行露出来;按钮 Tab 不到
+  const noFacts = await at(p, 300, 't2-tsum')
+  check('没事实时不出卡', !noFacts.shown, `display=${noFacts.shown ? 'flex' : 'none'}`)
+  check('⚠️没卡时空态那行露出来', noFacts.emptyShown)
+  check('⚠️对话正文与输入框不再给卡片栈让位(有卡没卡一样)', wide.streamPadRight === noFacts.streamPadRight && wide.anchorPadRight === noFacts.anchorPadRight,
+    `stream ${wide.streamPadRight}/${noFacts.streamPadRight} anchor ${wide.anchorPadRight}/${noFacts.anchorPadRight}`)
   check('收起后按钮真的 Tab 不到',
     await p.evaluate(() => { document.getElementById('attn').focus(); return document.activeElement.id !== 'attn' }))
 
-  // ④ 够宽但没事实(无 .show)→ 同样不占位
-  const noFacts = await at(p, 1400, 't2-tsum')
-  check('没事实时不出卡(够宽也不显示)', !noFacts.shown, `display=${noFacts.shown ? 'flex' : 'none'}`)
-
-  // ⑤ 进出是过渡不是硬闪。display 必须也在过渡列表里(transition-behavior: allow-discrete),
+  // ④ 进出是过渡不是硬闪。display 必须也在过渡列表里(transition-behavior: allow-discrete),
   //    否则**离场**没动画 —— display:none 是离散属性,不挂 allow-discrete 就是硬切。
   check('opacity/scale/translate/display 上都有过渡(丝滑进出的前提)',
     ['opacity', 'scale', 'translate', 'display'].every((k) => wide.transProps.includes(k)) && !/^0s/.test(wide.transDur),
@@ -156,7 +152,7 @@ async function at(p, width, cls) {
 
   // ⑥ 卡片折叠:.t2-card 是原生 <details>,确认关得上、内容真的失活、默认 ▸ 没漏出来、箭头紧挨标题、
   //    计数贴右缘、且收起是**过渡**不是硬切。量的是**卡片自身**高度(见头注 ③)。
-  await at(p, 1400, 't2-tsum show')
+  await at(p, 300, 't2-tsum show')
   const secH = () => p.evaluate(() => document.getElementById('sec').getBoundingClientRect().height)
   const openH = await secH()
   await p.evaluate(() => { document.getElementById('sec').open = false })

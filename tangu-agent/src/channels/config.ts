@@ -4,9 +4,11 @@
  * channels.wechat 里显式设置的键优先。
  */
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { getRawSection, updateSection } from '../core/config.js';
-import { tanguHome } from '../core/tanguHome.js';
+import { configFile, tanguHome } from '../core/tanguHome.js';
+import { noticeSettings, type NoticeSettings } from './ownerNotice.js';
 import type { ApprovalMode, BuiltinChannelKind, ChannelKind, ChannelSettings } from './types.js';
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
@@ -30,12 +32,76 @@ export function normApproval(v: unknown, fallback: ApprovalMode): ApprovalMode {
   return 'readonly';
 }
 
-function legacyWechat(): { enabled: boolean; approvalMode: ApprovalMode } {
-  const w = (getRawSection('wechat') as any) || {};
+function legacyWechat(w = getRawSection('wechat') || {}): { enabled: boolean; approvalMode: ApprovalMode } {
   const enabled = process.env.TANGU_WECHAT_ENABLED !== undefined
     ? process.env.TANGU_WECHAT_ENABLED !== '0'
     : w.enabled !== false; // 微信历史默认开
   return { enabled, approvalMode: normApproval(process.env.TANGU_WECHAT_REMOTE_APPROVAL_MODE || w.remoteApprovalMode, 'auto-edit') };
+}
+
+/** Read both switches from one snapshot. A failed read must never enable outbound messages. */
+export function readNoticeConfig() {
+  const raw = JSON.parse(readFileSync(configFile(), 'utf8'));
+  const record = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const settings = noticeSettings(raw?.ownerNotice);
+  if (!record(raw) || !settings || (raw.channels !== undefined && !record(raw.channels))) throw new Error('Invalid notice config');
+  return {
+    settings,
+    enabled(kind: string): boolean {
+      const c = raw.channels?.[kind];
+      if (c !== undefined && !record(c)) return false;
+      if (c?.enabled !== undefined) return c.enabled === true;
+      if (kind !== 'wechat') return false;
+      const w = raw.wechat === undefined ? {} : raw.wechat;
+      return record(w) && (w.enabled === undefined || typeof w.enabled === 'boolean') && legacyWechat(w).enabled;
+    },
+  };
+}
+
+const noticeListeners = new Set<() => void>();
+export function onNoticeSettingsChange(fn: () => void): () => void {
+  noticeListeners.add(fn);
+  return () => { noticeListeners.delete(fn); };
+}
+
+export function saveNoticeSettings(patch: Partial<NoticeSettings>): void {
+  readNoticeConfig();
+  updateSection('ownerNotice', current => {
+    if (!noticeSettings(current)) throw new Error('Invalid notice config');
+    return { ...current, ...patch };
+  });
+  for (const fn of noticeListeners) fn();
+}
+
+export interface AgentMessagesSettings { enabled: boolean; channels: Record<string, boolean> }
+
+function agentMessagesSettings(value: unknown = {}): AgentMessagesSettings | null {
+  const record = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (!record(value)) return null;
+  const { enabled = false, channels = {} } = value as Partial<AgentMessagesSettings>;
+  if (typeof enabled !== 'boolean' || !record(channels) || Object.values(channels).some(v => typeof v !== 'boolean')) return null;
+  return { enabled, channels };
+}
+
+/** Off unless the user turned it on. Throws when the file cannot be read, and callers treat that as off. */
+export function readAgentMessagesConfig(): AgentMessagesSettings {
+  const settings = agentMessagesSettings(JSON.parse(readFileSync(configFile(), 'utf8'))?.agentMessages);
+  if (!settings) throw new Error('Invalid agent messages config');
+  return settings;
+}
+
+/** QQ allows only a few messages a month that are not replies, so it has to be picked. */
+export function agentMessagesChannelEnabled(settings: AgentMessagesSettings, kind: string): boolean {
+  return settings.channels[kind] ?? kind !== 'qq';
+}
+
+export function saveAgentMessagesSettings(patch: Partial<AgentMessagesSettings>): void {
+  readAgentMessagesConfig();
+  updateSection('agentMessages', current => {
+    const settings = agentMessagesSettings(current);
+    if (!settings) throw new Error('Invalid agent messages config');
+    return { ...current, enabled: patch.enabled ?? settings.enabled, channels: { ...settings.channels, ...patch.channels } };
+  });
 }
 
 /** 微信 iLink 运行时状态目录(accounts.json / *.state.json / runtime.log)。 */
@@ -97,5 +163,6 @@ export function channelHasCredentials(kind: ChannelKind, st: Pick<ChannelSetting
 /** 合并写回某通道设置(只动传入的键;secrets 传空串表示清除)。 */
 export function saveChannelSettings(kind: ChannelKind, patch: Partial<ChannelSettings>): ChannelSettings {
   updateSection('channels', (all: any) => ({ ...(all || {}), [kind]: { ...(all?.[kind] || {}), ...patch } })); // 锁内读改写:别的进程同时改别的通道不会被盖掉
+  if (patch.enabled !== undefined) for (const fn of noticeListeners) fn();
   return channelSettings(kind);
 }

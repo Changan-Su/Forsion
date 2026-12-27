@@ -59,7 +59,7 @@ beforeEach(async () => {
   ;({ IPC } = await import('@amadeus-shared/ipc'))
   const { registerAssetProtocol } = await import('./assetProtocol')
   registerAssetProtocol(() => vault)
-  stop = registerIpc(() => null).stopSync
+  stop = registerIpc(() => true, () => null).stopSync
   await invoke(IPC.restoreVault)
 })
 afterEach(async () => { await stop?.(); await fs.rm(env.root, { recursive: true, force: true }) })
@@ -136,6 +136,21 @@ it('别的笔记没挪、它引用的图也没挪:一个字节不变', async () 
 it('原地改名:目录没变,引用一个字节不变', async () => {
   expect(await invoke(IPC.renamePageFile, 'notes/a.md', 'a2')).toBe('notes/a2.md')
   expect(await read('notes/a2.md')).toBe(A)
+})
+
+it('renames an attachment in place without overwriting an existing file', async () => {
+  const source = '[[notes/attachments/d.pdf#page=2]] [doc](attachments/d.pdf) [bare](d.pdf) [definition]\n\n[definition]: d.pdf'
+  await seed({ 'notes/refs.md': source, 'notes/attachments/existing.pdf': 'existing' })
+  await expect(invoke(IPC.renameAttachmentFile, 'notes/attachments/d.pdf', 'existing')).rejects.toThrow('already exists')
+  await expect(invoke(IPC.renameAttachmentFile, 'notes/attachments/d.pdf', '.hidden')).rejects.toThrow('Invalid attachment name')
+  expect(await read('notes/attachments/existing.pdf')).toBe('existing')
+  expect(await read('notes/attachments/d.pdf')).toBe('D')
+  expect(await read('notes/refs.md')).toBe(source)
+  expect(await invoke(IPC.renameAttachmentFile, 'notes/attachments/d.pdf', 'renamed')).toEqual({ newPath: 'notes/attachments/renamed.pdf' })
+  expect(await read('notes/attachments/renamed.pdf')).toBe('D')
+  expect(await read('notes/refs.md')).toBe(
+    '[[notes/attachments/renamed.pdf#page=2]] [doc](attachments/renamed.pdf) [bare](./attachments/renamed.pdf) [definition]\n\n[definition]: ./attachments/renamed.pdf',
+  )
 })
 
 it('挪文件夹:夹内的引用逐字不变,指向夹外的、夹外指进来的跟着改', async () => {

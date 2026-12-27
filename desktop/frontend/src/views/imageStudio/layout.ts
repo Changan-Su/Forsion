@@ -14,6 +14,13 @@ const has = (tabs: ReadonlyArray<{ type: string }>, type: string): boolean => ta
  *  也不用 showSideView:目标已经在前台时它会反过来把这一侧收起(双击看属性,第二次就把右栏关了)。 */
 export function revealStudioPanel(type: string): void {
   const ws = useWorkspace.getState()
+  if(type===STUDIO_LAYERS && useSpaceStore.getState().activeSpaceId==='tangu'){
+    if (!ws.leftVisible) ws.toggleSidebar('left')
+    const left = ws.api?.panels.find(panel => panel.params?.__loc === 'left' && panel.params?.__type === 'workspace')
+    if (left) ws.activateLeaf(left.id)
+    else useWorkspace.getState().openView('workspace', { mode: 'orbits' }, 'left')
+    return
+  }
   if (has(ws.mainTabs, type)) { ws.openView(type, {}, 'main'); return } // 用户把它拖进了主区:就点亮那一个
   const side = has(ws.leftTabs, type) ? 'left' : has(ws.rightTabs, type) ? 'right' : type === STUDIO_LAYERS ? 'left' : 'right'
   if (!(side === 'left' ? ws.leftVisible : ws.rightVisible)) ws.toggleSidebar(side)

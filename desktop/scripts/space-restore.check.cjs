@@ -67,8 +67,12 @@ const check = (name, ok, detail) => {
     await page.click('.mb-tabsbtn')
     await page.waitForSelector('.mb-tabrow', { timeout: 5000 })
     const rows = await page.$$eval('.mb-tabrow', (els) => els.map((e) => ({ title: e.textContent.trim(), active: e.classList.contains('on') })))
-    await page.keyboard.press('Escape').catch(() => {})
-    await page.click('.mb-sheet-scrim', { position: { x: 10, y: 10 } }).catch(() => {})
+    await page.keyboard.press('Tab')
+    check('标签半屏可用键盘选择首个标签', await page.evaluate(() => document.activeElement?.matches('.mb-tabrow-open')))
+    await page.keyboard.press('Shift+Tab')
+    check('反向 Tab 留在半屏', await page.evaluate(() => !!document.activeElement?.closest('.mb-sheet')))
+    await page.keyboard.press('Escape')
+    await page.locator('.mb-sheet-scrim').waitFor({ state: 'detached', timeout: 3000 })
     await page.waitForTimeout(300)
     return rows
   }

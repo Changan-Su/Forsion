@@ -7,15 +7,15 @@
  * 只有桌面端渲染(按钮要宿主 IPC);卡片里的 path 是模型写的,先经 resolveInside 限定在会话工作目录内。 */
 import { useEffect, useState } from 'react'
 import { AppWindow, ArrowDown, Check, Code2, FolderInput, Loader2, Sparkles, X } from 'lucide-react'
-import { setActiveSpace } from '@lcl/engine'
 import { registerMessages, translate, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { lockSessionMove, unlockSessionMove } from '../../tangu/store/tanguSlice'
-import { useCodeStudio } from '../../stores/codeStudioStore'
+import { openCodeProject } from '../tanguPageNav'
 import { normPath } from '../coding/studioModel'
 import { resolveInside } from './creationPath'
 import type { CreationCard } from './suggest'
 import { creationDoneKey, markTaskHandled, refreshCardMarks, syncCardMarks, taskHandled, useTaskHandledVersion, TASK_CARD_TTL_MS } from './pendingTasks'
+import { openCreationsPage } from '../tanguPageNav'
 
 registerMessages({
   'creation.card.createTitle': { zh: '做成作品：{name}', en: 'Make it a creation: {name}' },
@@ -118,7 +118,7 @@ function CreationTraces({ cards, sessionId, onJump }: { cards: CreationCard[]; s
             <div key={key} className="t2-dim t2-tasktrace" data-creation-trace={made ? 'made' : 'dismissed'}>
               {made ? <Check size={13} /> : <X size={13} />}
               <span>{t(!rec ? 'creation.card.traceIn' : made ? 'creation.card.traceMade' : 'creation.card.traceDismissed', { name: card.name })}</span>
-              {made && <button type="button" className="t2-taskcard-toggle" onClick={() => setActiveSpace('artificial')}>{t('creation.card.openCreations')}</button>}
+              {made && <button type="button" className="t2-taskcard-toggle" onClick={() => openCreationsPage()}>{t('creation.card.openCreations')}</button>}
             </div>
           )
         }
@@ -197,8 +197,7 @@ export function CreationCardView({ card, sessionId }: { card: CreationCard; sess
   }
   const openStudio = (): void => {
     if (!done) return
-    setActiveSpace('coding')
-    requestAnimationFrame(() => { useCodeStudio.getState().openProject(done.dir, done.name) })
+    openCodeProject(done.dir, done.name)
   }
 
   return (
@@ -210,7 +209,7 @@ export function CreationCardView({ card, sessionId }: { card: CreationCard; sess
           {t(done.moved ? 'creation.card.done' : 'creation.card.doneNewChat', { name: done.name })}
           <div className="t2-taskcard-actions">
             <button onClick={openStudio}><Code2 size={12} /> {t('creation.card.openStudio')}</button>
-            <button onClick={() => setActiveSpace('artificial')}><AppWindow size={12} /> {t('creation.card.openCreations')}</button>
+            <button onClick={() => openCreationsPage()}><AppWindow size={12} /> {t('creation.card.openCreations')}</button>
           </div>
         </div>
       ) : dismissed ? (
@@ -218,7 +217,7 @@ export function CreationCardView({ card, sessionId }: { card: CreationCard; sess
       ) : recordedMade ? (
         <div className="t2-taskcard-done" data-creation-done>
           {t('creation.card.made')}
-          <div className="t2-taskcard-actions"><button onClick={() => setActiveSpace('artificial')}><AppWindow size={12} /> {t('creation.card.openCreations')}</button></div>
+          <div className="t2-taskcard-actions"><button onClick={() => openCreationsPage()}><AppWindow size={12} /> {t('creation.card.openCreations')}</button></div>
         </div>
       ) : (
         <>

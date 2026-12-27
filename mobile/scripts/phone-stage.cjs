@@ -49,7 +49,7 @@ const LAYOUT = {
 
 function findChromium() {
   if (process.env.CHROMIUM_EXE) return process.env.CHROMIUM_EXE
-  for (const root of [path.join(os.homedir(), 'Library/Caches/ms-playwright'), path.join(os.homedir(), '.cache/ms-playwright')]) {
+  for (const root of [path.join(os.homedir(), 'Library/Caches/ms-playwright'), path.join(os.homedir(), '.cache/ms-playwright'), path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData/Local'), 'ms-playwright')]) {
     if (!fs.existsSync(root)) continue
     for (const d of fs.readdirSync(root).filter((x) => x.startsWith('chromium-')).sort().reverse())
       for (const rel of [
@@ -57,6 +57,8 @@ function findChromium() {
         'chrome-mac/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
         'chrome-linux/chrome',
         'chrome-linux64/chrome',
+        'chrome-win64/chrome.exe',
+        'chrome-win/chrome.exe',
       ]) { const e = path.join(root, d, rel); if (fs.existsSync(e)) return e }
   }
   for (const exe of ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium-browser']) {
@@ -93,7 +95,10 @@ const SESSIONS = [
   session('st-11', '学 Rust 的第 12 天', 23 * DAY, { emoji: '🦀', summary: '生命周期标注还是没懂，明天从借用检查器的报错读起。', ...inProject('rust-notes') }),
   session('st-12', '搬家清单', 40 * DAY, { summary: '还差：网线、窗帘杆、两只收纳箱。' }),
   // a private chat with an agent and a team's session: they give those first-level rows a "last active" time
-  session('st-solo', '研究员', 2 * HOUR, { agent_config: { execMode: 'host', approvalMode: 'auto-edit', soloAgentSlug: 'researcher' } }),
+  session('st-solo', '研究员', 2 * HOUR, { agent_config: { execMode: 'host', approvalMode: 'auto-edit', soloAgentSlug: 'researcher', agentSlug: 'researcher' },
+    last_line: { role: 'assistant', text: '导好了，放在组会文件夹。', at: T0 - 2 * HOUR } }),
+  // the private chat's one topic (a task it handed off): the native top bar's "Topics 1" (dm scene)
+  session('00000000-0000-4000-8000-0000000000d1', '整理上周报销', 2 * HOUR + 10 * MIN, { parent_session_id: 'st-solo', agent_config: { execMode: 'host', agentSlug: 'researcher' } }),
   session('st-team', '周报小组', 2 * DAY, { agent_config: { execMode: 'host', approvalMode: 'auto-edit', teamSlug: 'weekly', groupChat: true } }),
 ]
 const MESSAGES = [
@@ -131,6 +136,19 @@ const QUIET_MESSAGES = [
   { ...MESSAGES[0], id: 'st-q7', content: '可以，谢谢。', timestamp: T0 - QUIET_AT - 19 * MIN },
   { ...MESSAGES[1], id: 'st-q8', content: '不客气。写完发我，我帮你压到一页。', timestamp: T0 - QUIET_AT - 18 * MIN },
 ]
+// A private chat with an agent (st-solo, dm scene): bubbles on the left, the process folded into "Show work", a topic as a task card.
+const DM_AT = 2 * HOUR
+const DM_MESSAGES = [
+  { ...MESSAGES[0], id: 'st-d1', content: '帮我把上周的报销整理成表，周五前要交', timestamp: T0 - DM_AT - 20 * MIN },
+  { ...MESSAGES[1], id: 'st-d2', agent_slug: 'researcher', content: '好，我去翻上周的票据。大概几分钟，弄完叫你。', timestamp: T0 - DM_AT - 20 * MIN + 20_000,
+    tool_calls: [{ id: 'st-tc1', function: { name: 'start_session', arguments: '{}' } }],
+    tool_results: [{ tool_call_id: 'st-tc1', content: 'Started session (id 00000000-0000-4000-8000-0000000000d1)', startedAt: T0 - DM_AT - 20 * MIN, elapsedMs: 4 * MIN }] },
+  { ...MESSAGES[0], id: 'st-d3', content: '对了明天组会要带什么', timestamp: T0 - DM_AT - 8 * MIN },
+  { ...MESSAGES[1], id: 'st-d4', agent_slug: 'researcher', content: '误差分析那两页图，还有上周没讲完的第 3 节。', timestamp: T0 - DM_AT - 8 * MIN + 20_000 },
+  { ...MESSAGES[1], id: 'st-d5', agent_slug: 'researcher', content: '要不要我把图先导出来？', timestamp: T0 - DM_AT - 8 * MIN + 25_000 },
+  { ...MESSAGES[0], id: 'st-d6', content: '要', timestamp: T0 - DM_AT - 7 * MIN },
+  { ...MESSAGES[1], id: 'st-d7', agent_slug: 'researcher', content: '导好了，放在组会文件夹。', timestamp: T0 - DM_AT },
+]
 // The team's session (st-team): history stores each speaker as a first line, as the engine writes it.
 const TEAM_AT = 2 * DAY
 const TEAM_MESSAGES = [
@@ -145,8 +163,8 @@ const AGENTS = [
 const TEAMS = [{ slug: 'weekly', name: '周报小组', description: '', lead: '', avatar: '', members: [{ slug: 'researcher', role: '' }, { slug: 'editor', role: '' }], createdAt: iso(30 * DAY), doc: '', libraryDir: '' }]
 const PROJECTS = [{ name: 'Forsion-Genesis' }, { name: 'server' }, { name: 'Forsion-Website' }, { name: 'rust-notes' }]
 const MODELS = [
-  { id: 'stage-model-a', name: 'Stage Model A', provider: 'Stage', source: 'forsion', modelType: 'llm' },
-  { id: 'stage-model-b', name: 'Stage Model B', provider: 'Stage', source: 'forsion', modelType: 'llm' },
+  { id: 'pr-' + 'a'.repeat(64), multiplier: 0.3, name: 'Stage Model A', provider: 'Stage', source: 'forsion', modelType: 'llm' },
+  { id: 'stage-model-b', name: 'Stage Model B with a very long display name 1214', multiplier: 2, tags: [{ text: 'new', color: 'blue' }], provider: 'Stage', source: 'forsion', modelType: 'llm' },
 ]
 
 // The phone's inbox is the account's cloud inbox (2026-11-12, ca809c648): the bundled Extend provides the channel
@@ -224,6 +242,12 @@ async function stubApi(page, unknown) {
     if (m === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' } })
     if (p.endsWith('/auth/me')) return json({ username: 'stage', id: 'stage' })
     if (p.endsWith('/health')) return json({ ok: true, sandbox: 'stage' })
+    // The cloud engine rejects host-only APIs. Only the explicit phone fixture answers them.
+    if (p.endsWith('/agent/special/muse/triggers') || p.endsWith('/agent/special/automation/executions')) {
+      if (!p.includes('/units/00000000-0000-4000-8000-000000000001/proxy/engine/') || m !== 'GET') return route.fulfill({ status: 404, body: '{}' })
+      return p.endsWith('/triggers') ? json({ triggers: [{ id: 'stage', desc: '周报', enabled: true, cond: { type: 'manual' } }] })
+        : json({ executions: [{ id: 'run', trigger_id: 'stage', status: 'done', steps: [{ type: 'notify', ok: true, summary: '已发送' }] }] })
+    }
     if (p.endsWith('/agent/special/config')) return json({})
     if (p.endsWith('/agent/agents') && m === 'GET') return json({ agents: AGENTS })
     if (p.endsWith('/agent/projects') && m === 'GET') return json({ projects: PROJECTS })
@@ -253,7 +277,10 @@ async function stubApi(page, unknown) {
     const team = p.match(/\/agent\/teams\/([^/]+)\/session\/open$/)
     if (team && m === 'POST') return json({ session: SESSIONS.find((x) => x.agent_config.teamSlug === decodeURIComponent(team[1])) || null, created: false })
     if (p.endsWith('/agent/link-preview')) return json({ preview: url.searchParams.get('url') === LINK_PR ? LINK_PREVIEW : null })
-    if (/\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: p.includes('/st-1/') ? MESSAGES : p.includes('/st-3/') ? CHAT_MESSAGES : p.includes('/st-7/') ? QUIET_MESSAGES : p.includes('/st-team/') ? TEAM_MESSAGES : [] })
+    if (/\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: p.includes('/st-1/') ? MESSAGES : p.includes('/st-3/') ? CHAT_MESSAGES : p.includes('/st-7/') ? QUIET_MESSAGES : p.includes('/st-team/') ? TEAM_MESSAGES : p.includes('/st-solo/') ? DM_MESSAGES : [] })
+    // a tap on an agent's row opens its private chat (the one it has)
+    const solo = p.match(/\/agent\/solo\/agent\/([^/]+)\/open$/)
+    if (solo && m === 'POST') return json({ session: SESSIONS.find((x) => x.agent_config.soloAgentSlug === decodeURIComponent(solo[1])) || null, created: false })
     const one = p.match(/\/agent\/sessions\/([^/]+)$/)
     if (one && m === 'PATCH') {
       const row = SESSIONS.find((x) => x.id === decodeURIComponent(one[1]))
@@ -373,6 +400,15 @@ const openChat = async (page, title) => {
   await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 })
   await page.waitForTimeout(600)
 }
+const openRoster = async (page) => {
+  if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+  if (!(await page.locator(`${LIST} .agents-roster`).isVisible())) {
+    await stage.space(page, 'tangu')
+    await page.locator(`${LIST} .t2o-agents-entry`).tap()
+    await page.waitForSelector(`${LIST} .agents-roster`, { timeout: 6000 })
+    await page.waitForTimeout(400)
+  }
+}
 const chip = async (page, id) => { await page.locator(`${LIST} .pl-chips [data-filter="${id}"]`).tap(); await page.waitForTimeout(400) }
 /** What each message of the open chat shows: a name, a time, how many keys of its action row. A folded row is still in
  *  the page (a 1 px clipped box a screen reader reaches), so an element counts as shown only when neither it nor
@@ -443,24 +479,169 @@ async function seedTags(page) {
   await page.waitForTimeout(300)
 }
 
+async function installComposerSheet(page) {
+  await page.evaluate(async (url) => {
+    const st = window.__stage; st.menus = []; st.answer = null
+    st.offSheet = (await import(/* @vite-ignore */ url)).installNativeSheetPresenter(async (payload) => {
+      st.menus.push(payload)
+      const a = st.answer; st.answer = null
+      if (a === 'refuse') throw new Error('stage: the host cannot present')
+      return a
+    })
+  }, moduleUrl('../lcl/engine/nativeSheet.ts'))
+}
+
 const SCENES = {
+  'chat-send': async (page) => {
+    await openChat(page, '发版说明草稿')
+    const chat = page.locator(CHAT).filter({ visible: true })
+    const input = chat.locator('.t2c-ta')
+    const submit = chat.locator('.t2c-send').filter({ visible: true })
+    const message = 'Send once while the connection is slow.'
+    const calls = []
+    let release
+    let gate = new Promise((resolve) => { release = resolve })
+    const runs = /\/agent\/runs(?:\/send-probe\/events)?(?:\?|$)/
+    const routeRun = async (route) => {
+      const req = route.request()
+      if (req.method() === 'POST') {
+        const payload = req.postDataJSON()
+        calls.push({ text: payload.message, at: Date.now() })
+        const reject = calls.length === 1
+        await gate
+        return route.fulfill({
+          status: reject ? 503 : 200,
+          json: reject ? { detail: 'Fixture temporarily unavailable' } : { runId: 'send-probe', userMessageId: 'probe-user', assistantMessageId: 'probe-assistant' },
+        })
+      }
+      if (new URL(req.url()).pathname.endsWith('/events')) {
+        return route.fulfill({
+          contentType: 'text/event-stream',
+          body: 'data: {"seq":1,"type":"done","payload":{"content":"Send probe response."}}\n\n',
+        })
+      }
+      return route.fallback()
+    }
+    const rows = []
+    await page.route(runs, routeRun)
+    try {
+      await input.fill(message)
+      const clickedAt = Date.now()
+      await submit.tap()
+      await page.waitForFunction(() => document.querySelector('button[aria-busy="true"]'), null, { timeout: 500 }).catch(() => {})
+      const immediate = await chat.locator('button[aria-busy="true"]').count()
+      rows.push(['submit is visibly pending before acknowledgment', immediate === 1, `click to POST: ${calls[0]?.at - clickedAt} ms`])
+      await input.press('Enter')
+      await page.waitForTimeout(350)
+      rows.push(['repeated Enter while awaiting acknowledgment does not repeat the POST', calls.length === 1, String(calls.length)])
+      release()
+      const failure = chat.getByTitle('Fixture temporarily unavailable')
+      await failure.waitFor({ timeout: 4500 })
+      const userMessage = chat.locator('.t2-userwrap').filter({ hasText: message })
+      rows.push(['failed dispatch stays visible and the send control is released', await userMessage.count() === 1 && await chat.locator('button[aria-busy="true"]').count() === 0, ''])
+      gate = new Promise((resolve) => { release = resolve })
+      await input.fill('Follow-up after failure.')
+      await Promise.all([
+        page.waitForRequest((req) => req.method() === 'POST' && runs.test(req.url()), { timeout: 3000 }),
+        submit.tap(),
+      ])
+      await input.fill('Next draft while sending.')
+      const posted = calls.at(-1)
+      release()
+      await chat.getByText('Send probe response.', { exact: true }).waitFor({ timeout: 6000 })
+      rows.push(['the next POST reaches the first event and preserves typing during the wait',
+        posted?.text === 'Follow-up after failure.' && await input.inputValue() === 'Next draft while sending.',
+        `POST to first response: ${Date.now() - (posted?.at ?? 0)} ms`])
+      return rows
+    } finally {
+      release()
+      await page.unroute(runs, routeRun)
+    }
+  },
+  'chat-first-send': async (page) => {
+    const sessionId = 'new-send-probe'
+    let posted = 0
+    let finish
+    const acknowledgment = new Promise((resolve) => { finish = resolve })
+    const createPath = /\/agent\/sessions(?:\?|$)/
+    const runPath = /\/agent\/runs(?:\?|$)/
+    const createSession = (route) => route.request().method() !== 'POST' ? route.fallback() : route.fulfill({
+      json: { session: session(sessionId, 'New Chat', 0, { agent_config: route.request().postDataJSON().agent_config }) },
+    })
+    const dispatch = async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      if (route.request().postDataJSON().session_id !== sessionId) return route.fallback()
+      posted++
+      await acknowledgment
+      return route.fulfill({ status: 503, json: { detail: 'First message temporarily unavailable' } })
+    }
+    await page.route(createPath, createSession)
+    await page.route(runPath, dispatch)
+    try {
+      if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+      await stage.space(page, 'tangu')
+      await page.locator(`${LIST} [data-act="list-fab"], ${LIST} [data-act="new-chat"]`).first().tap()
+      const chat = page.locator(CHAT).filter({ visible: true })
+      const contents = 'First message of this conversation.'
+      await chat.locator('.t2c-ta').fill(contents)
+      await chat.locator('.t2c-send').filter({ visible: true }).tap()
+      const input = chat.locator('.t2c-ta')
+      await chat.locator('button[aria-busy="true"]').waitFor({ timeout: 5000 })
+      await page.waitForTimeout(300)
+      const moved = await input.inputValue()
+      await input.press('Enter')
+      await input.fill('A draft for the next turn.')
+      await page.waitForTimeout(300)
+      finish()
+      await chat.getByTitle('First message temporarily unavailable').waitFor({ timeout: 4500 })
+      return [
+        ['the new session carries the pending state and the message being sent', moved === contents && posted === 1, `requests: ${posted}`],
+        ['failure is actionable and the draft typed in the new session is preserved',
+          await input.inputValue() === 'A draft for the next turn.' && await chat.locator('button[aria-busy="true"]').count() === 0, ''],
+      ]
+    } finally {
+      finish()
+      await page.unroute(createPath, createSession)
+      await page.unroute(runPath, dispatch)
+    }
+  },
+  ...(ONLY.includes('paint') ? { paint: async page => {
+    await page.locator('#tangu-splash').waitFor({ state: 'hidden', timeout: 4000 })
+    await page.evaluate(() => {
+      const first = window.__firstPaint = []
+      const seen = new WeakSet()
+      window.__paintObserver = new MutationObserver(() => {
+        for (const view of document.querySelectorAll('.mb-main > .mb-view, .mb-drawer--left .mb-view')) {
+          if (seen.has(view)) continue
+          seen.add(view)
+          first.push([view.dataset.view || "list", Number(getComputedStyle(view).opacity)])
+        }
+      })
+      window.__paintObserver.observe(document.querySelector('.mb-shell'), { subtree: true, childList: true })
+    })
+    for (const space of ['tangu', 'calendar', 'home']) await stage.space(page, space)
+    const [covered, first] = await page.evaluate(() => {
+      window.__paintObserver.disconnect()
+      return [window.__covered, window.__firstPaint]
+    })
+    return [
+      ['empty shell stays covered during slow startup', covered === true, String(covered)],
+      ['new main and list views start opaque', ['chat', 'calendar', 'homepage', 'list'].every(id => first.some(([name]) => name === id)) && first.every(([, alpha]) => alpha === 1), JSON.stringify(first)],
+    ]
+  } } : {}),
   home: async (page) => {
     await stage.space(page, 'home')
     await seedNotes(page)
     await page.waitForTimeout(400)
-    const HOME = '.mb-view[data-view="homepage"]'
-    const pill = await rect(page, `${HOME} .hp-pill`)
-    const rows = await page.evaluate((q) => [...document.querySelectorAll(q)].map((el) => ({ key: el.getAttribute('data-continue'), name: el.querySelector('.hp-continue-name').textContent, when: el.querySelector('.hp-continue-when')?.textContent ?? '' })), `${HOME} .hp-continue-row`)
-    const card = await rect(page, `${HOME} .hp-continue`)
-    const greet = await rect(page, `${HOME} .hp-greet`)
-    const composerShown = () => page.evaluate((q) => { const el = document.querySelector(q); return !!el && el.getBoundingClientRect().height > 0 }, `${HOME} .hp-composer`)
-    const before = await composerShown()
+    const HOME = '.home-portable'
+    const picker = await page.evaluate((q) => { const p = document.querySelector(q); return p && { value: p.value, options: [...p.options].map((o) => o.value) } }, `${HOME} .home-portable-picker`)
+    const box = await rect(page, `${HOME} .home-portable-picker`)
+    const recent = await page.locator(`${HOME} [data-card="recent"] .hc-file`).evaluateAll((els) => els.map((el) => el.title))
     const st = await stage.state(page)
     return [
-      ['the greeting leads, below the capsules', !!greet && greet.y >= LAYOUT.top, JSON.stringify(greet && { y: greet.y })],
-      // 方向 E:卡片换成「继续」—— 最近三项,对话和笔记混排、新的在前(会话 4 / 38 分钟前,笔记 25 分钟前);没有卡片了
-      ['Continue: the three most recent, chats and notes mixed, newest first; no cards any more', rows.map((r) => r.name).join() === '发版说明草稿,发版清单 2.13,周末去哪儿' && rows.every((r) => r.when) && !(await page.locator(`${HOME} .hp-card`).count()), JSON.stringify(rows)],
-      ['the input is one pill above the dock, below Continue; the full composer hidden', !!pill && near(pill.h, 54) && pill.bottom <= DOCK_TOP - 6 && !!card && pill.y > card.bottom && !before, JSON.stringify({ pill, card: card && card.bottom, before })],
+      ['Daily planner is the default; the classic home is not offered', picker?.value === 'today' && !picker.options.includes('classic'), JSON.stringify(picker)],
+      ['the page starts below the capsules', !!box && box.y >= LAYOUT.top, JSON.stringify(box && { y: box.y })],
+      ['the last note is listed', recent.includes('项目/发版清单 2.13.md'), JSON.stringify(recent)],
       ['top right holds only search (chats, notes, files); no "more", no avatar (Me is a dock cell)', st.search === '搜索对话、笔记、文件' && st.more === false && !st.right, JSON.stringify({ search: st.search, more: st.more, right: st.right })],
     ]
   },
@@ -480,6 +661,206 @@ const SCENES = {
       ['the Chats cell is Tangu: its list level is called 对话 and the cell is selected there', atChats.title === '对话' && cells(atChats).includes('tangu:对话*'), `${atChats.title} | ${cells(atChats)}`],
       ['a Space reached through Apps (calendar) lights the Apps cell', calSpace === 'calendar' && cells(atCal).includes('@apps:应用*'), `${calSpace} | ${cells(atCal)}`],
     ]
+  },
+  'quick-links': async (page) => {
+    const rows = []
+    await stage.space(page, 'amadeus')
+    await seedInbox(page)
+    const quick = async key => {
+      await stage.space(page, '@apps')
+      await page.locator('[data-quick=' + key + ']').tap({ timeout: 5000 })
+      await page.locator('dialog[open] .pp-section').first().waitFor({ timeout: 5000 })
+    }
+    await quick('projects')
+    await page.locator('dialog input').fill('发版')
+    const refresh = async () => {
+      await page.locator('.pp-quick header button').last().tap()
+      await page.waitForTimeout(450)
+    }
+    await refresh()
+    rows.push(['project refresh keeps query', await page.locator('dialog input').inputValue() === '发版', 'search'])
+    await page.locator('dialog [data-row=st-1]').tap({ timeout: 5000 })
+    await page.waitForTimeout(950)
+    const activeSession = () => page.evaluate(async url => (await import(/* @vite-ignore */ url)).useApp.getState().activeId, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    const session = await activeSession()
+    rows.push(['project → correct chat', session === 'st-1' && await stage.nav(page) === 'detail', session])
+    await quick('activity')
+    const unread = page.locator('dialog input[type=checkbox]').first()
+    await unread.check()
+    const index = SESSIONS.findIndex(s => s.id === 'st-2')
+    const chat = SESSIONS[index]
+    const question = '周六几点出发？'
+    try {
+      SESSIONS[index] = { ...chat, awaiting_user: true, last_question: { id: 'st-question', text: question, at: Date.now() } }
+      await refresh()
+      rows.push(['activity refresh keeps unread filter', await unread.isChecked(), 'unread'])
+      const section = page.locator('dialog[open] .pp-section').filter({ has: page.locator('[data-row=task]') })
+      const task = section.locator('[data-row=task]', { hasText: chat.title })
+      await task.waitFor({ timeout: 5000 })
+      rows.push(['activity has a Tasks section', await section.locator('.pp-section-title').innerText() === '任务', chat.title])
+      rows.push(['task shows the question', await task.locator('small').innerText() === question, await task.innerText()])
+      await task.tap()
+      await page.waitForTimeout(950)
+      const opened = await activeSession()
+      rows.push(['task → correct chat', opened === chat.id && await stage.nav(page) === 'detail', opened])
+    } finally { SESSIONS[index] = chat }
+    await quick('activity')
+    await unread.uncheck()
+    await page.locator('dialog [data-row=letter]').first().tap({ timeout: 5000 })
+    await page.waitForTimeout(950)
+    const id = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).useInbox.getState().selectedId, moduleUrl('../desktop/frontend/src/stores/inboxStore.ts'))
+    rows.push(['mail → detail', !!id && await shellSpace(page) === 'inbox' && await stage.nav(page) === 'detail', id])
+    await quick('creations')
+    await page.locator('dialog [data-row=luoshu-draft]').tap({ timeout: 5000 })
+    await page.waitForTimeout(1700)
+    const found = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).usePageStore.getState().pages.filter(p => p.startsWith('Luoshu-')), moduleUrl('../desktop/frontend/src/amadeus/store/pageStore.ts'))
+    rows.push(['only one new Luoshu note, in editor', found.length === 1 && await stage.nav(page) === 'detail', JSON.stringify(found)])
+    await quick('creations')
+    rows.push(['Luoshu draft returns to list', await page.locator('dialog [data-row=draft]').count() === 1, 'draft list'])
+    await page.locator('.pp-quick header button').first().tap()
+    await stage.space(page, 'home')
+    return rows
+  },
+  'quick-wide': async (page) => {
+    const rows = []
+    try {
+      for (const viewport of [{ width: 914, height: 411 }, { width: 1280, height: 800 }, { width: 320, height: 680 }]) {
+        await page.setViewportSize(viewport)
+        await page.waitForTimeout(350)
+        const start = Date.now()
+        await page.evaluate(async url => { (await import(/* @vite-ignore */ url)).useCommandStore.getState().run('mobile-quick-projects') }, moduleUrl('../lcl/engine/commandRegistry.ts'))
+        const panel = page.locator('dialog[data-quick-page=projects]')
+        await panel.locator('input').waitFor({ timeout: 5000 })
+        const elapsed = Date.now() - start
+        await panel.evaluate(d => Promise.allSettled(d.getAnimations().map(a => a.finished)))
+        const fit = await panel.evaluate(d => d.scrollWidth <= d.clientWidth + 1 && d.getBoundingClientRect().right <= innerWidth + 1)
+        await page.screenshot({ path: path.join(OUT, 'quick-' + viewport.width + '.png') })
+        await panel.locator('header button').first().tap()
+        rows.push(['command opens Projects at ' + viewport.width, fit, elapsed + ' ms to input'])
+      }
+    } finally { await page.setViewportSize(SCREEN) }
+    return rows
+  },
+  // Same card component as the desktop: one plain line under the cards of a message, wrapped inside the phone's width.
+  'file-note': async (page) => {
+    await openChat(page, '发版说明草稿')
+    const note = '没有在手机上打开看过，也没有核对导出的表格；后面的行数和金额没有和原始记录比对'
+    await page.evaluate(async ([url, note]) => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      const c = document.createElement('canvas')
+      const ctx = c.getContext('2d'); ctx.fillStyle = '#568275'; ctx.fillRect(0, 0, 300, 150)
+      const add = (id, content, displayFiles) => ({ id, role: 'assistant', content, status: 'done', displayFiles })
+      useApp.setState(s => ({ messagesBySession: { ...s.messagesBySession, 'st-1': [...s.messagesBySession['st-1'],
+        add('note-files', '清单和汇总表好了。', [{ name: '清单.md', mime: 'text/markdown', path: '/w/清单.md', note }, { name: '汇总.csv', mime: 'text/csv', path: '/w/汇总.csv', note }]),
+        add('note-image', '封面图在这。', [{ name: 'cover.png', mime: 'image/png', dataUrl: c.toDataURL(), note: '没有确认打印出来的颜色' }]),
+      ] } }))
+    }, [moduleUrl('../desktop/frontend/src/stores/appStore.ts'), note])
+    await page.locator('#tocmsg-note-image [data-file-note]').scrollIntoViewIfNeeded({ timeout: 5000 })
+    await page.waitForTimeout(500)
+    const seen = await page.evaluate(() => [...document.querySelectorAll('[data-file-note]')].map((e) => ({ text: e.textContent, right: e.getBoundingClientRect().right, h: e.getBoundingClientRect().height, cut: e.scrollWidth > e.clientWidth + 1 })))
+    return [['one unchecked line per message, wrapped, inside the screen', seen.length === 2 && seen[0].text.endsWith(note) && seen[0].h > seen[1].h * 1.5 && seen.every((x) => !x.cut && x.right <= SCREEN.width), JSON.stringify(seen)]]
+  },
+  'quick-canvas': async (page) => {
+    await page.evaluate(async ([targetsUrl, phoneUrl]) => {
+      const { isPhoneRef } = await import(/* @vite-ignore */ targetsUrl)
+      const { PHONE_ENGINE_ID } = await import(/* @vite-ignore */ phoneUrl)
+      if (!isPhoneRef({ kind: 'unit', unitId: PHONE_ENGINE_ID }) ||
+          isPhoneRef({ kind: 'unit', unitId: '00000000-0000-4000-8000-000000000002' })) throw Error('phone canvas target classification')
+    }, [moduleUrl('../desktop/frontend/src/services/engine/targets.ts'), moduleUrl('../desktop/frontend/src/services/engine/phoneEngine.ts')])
+    await openChat(page, '发版说明草稿')
+    await page.evaluate(async url => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      const c = document.createElement('canvas')
+      const ctx = c.getContext('2d')
+      ctx.fillStyle = '#568275'
+      ctx.fillRect(0, 0, 300, 150)
+      const file = { name: 'stage.png', mime: 'image/png', dataUrl: c.toDataURL() }
+      useApp.setState(s => ({ messagesBySession: { ...s.messagesBySession, 'st-1': [...s.messagesBySession['st-1'], {
+        id: 'canvas-stage', role: 'assistant', content: '图片', status: 'done', displayFiles: [file],
+      }] } }))
+    }, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    await page.locator('.inline-set-link').last().tap({ timeout: 5000 })
+    const board = page.locator('[data-creation=full] .creation-board')
+    await board.locator('.ims-layer').waitFor({ timeout: 6000 })
+    const rect = await board.locator('.ims-stage').boundingBox()
+    const tools = await board.locator('.ims-toolbar').first().boundingBox()
+    if (tools.y < 80) throw Error('canvas tools hidden under native chrome: ' + JSON.stringify(tools))
+    await board.locator('.ims-toolbar').last().locator('button').first().tap()
+    await page.screenshot({ path: path.join(OUT, 'quick-edit.png') })
+    await board.locator('.ims-primary').tap()
+    await page.waitForFunction(() => document.querySelector('.mb-shell')?.dataset.space === 'image-studio', null, { timeout: 5000 })
+    await stage.space(page, '@apps')
+    await page.locator('[data-quick=creations]').tap()
+    await page.locator('[data-row=board]').filter({ hasText: 'stage' }).first().waitFor({ timeout: 4000 })
+    const stored = await page.evaluate(async ([storeUrl, storageUrl, targetUrl]) => {
+      const { useImageStudio, switchMobileStudio } = await import(/* @vite-ignore */ storeUrl)
+      const { boardStorage } = await import(/* @vite-ignore */ storageUrl)
+      const { accountStorageId } = await import(/* @vite-ignore */ targetUrl)
+      const account = accountStorageId()
+      await useImageStudio.getState().flush()
+      const id = useImageStudio.getState().activeId
+      switchMobileStudio('stage-other')
+      await useImageStudio.getState().hydrate()
+      const hidden = !Object.keys(useImageStudio.getState().boards).length
+      switchMobileStudio(account)
+      await useImageStudio.getState().hydrate()
+      return !!account && hidden && useImageStudio.getState().boards[id]?.images[0]?.rotation === 90 &&
+        !(await boardStorage(undefined).loadBoards()).some(b => b.id === id)
+    }, [moduleUrl('../desktop/frontend/src/stores/imageStudioStore.ts'), moduleUrl('../desktop/frontend/src/views/imageStudio/storage.ts'), moduleUrl('../desktop/frontend/src/services/engine/targets.ts')])
+    if (!stored) throw Error('rotation not saved or board crossed an account boundary')
+    await page.locator('.pp-quick header button').first().tap()
+    await stage.space(page, 'home')
+    return [['canvas: rotate a local image, collect, find it again', rect.height > 100 && rect.width <= SCREEN.width + 1, JSON.stringify(rect)]]
+  },
+  'quick-access': async (page) => {
+    await stage.space(page, 'home')
+    await stage.space(page, '@apps')
+    const rows = []
+    await seedInbox(page)
+    for (const key of ['projects', 'activity', 'creations', 'automation']) {
+      await page.locator('[data-quick="' + key + '"]').tap({ timeout: 5000 })
+      const dialog = page.locator('dialog[data-quick-page="' + key + '"]')
+      await dialog.locator('.pp-section, select').first().waitFor({ timeout: 5000 })
+      if (key === 'automation') {
+        await dialog.getByText(/云端不提供自动化/).waitFor({ timeout: 3000 })
+        const phoneId = await page.evaluate(async url => {
+          const phone = await import(/* @vite-ignore */ url)
+          window.__stage.prevHost = window.tangu.localEngine
+          window.__stage.prevEngine = phone.usePhoneEngine.getState().state
+          window.tangu.localEngine = {}
+          phone.setPhoneEngineState({ available: true, configured: true, installed: true, engine: 'running' })
+          return phone.PHONE_ENGINE_ID
+        }, moduleUrl('../desktop/frontend/src/services/engine/phoneEngine.ts'))
+        await dialog.locator('select').selectOption(phoneId, { timeout: 3000 })
+        await dialog.getByText(/周报.*已完成/).tap({ timeout: 5000 })
+        await dialog.getByText('已发送').waitFor({ timeout: 3000 })
+      }
+      if (key === 'activity') await dialog.locator('input[type=checkbox]').tap()
+      if (key === 'projects') {
+        await dialog.locator('input').fill('发版')
+        await dialog.getByText('发版说明草稿').waitFor({ timeout: 3000 })
+      }
+      if (key === 'activity') await dialog.locator('[data-row=letter]').first().waitFor({ timeout: 3000 })
+      await dialog.evaluate(d => Promise.allSettled(d.getAnimations().map(a => a.finished)))
+      const fits = await dialog.evaluate(d => d.scrollWidth <= d.clientWidth + 1)
+      await page.screenshot({ path: path.join(OUT, 'quick-' + key + '.png') })
+      if (key === 'automation') {
+        await dialog.locator('select').selectOption('')
+        if (await dialog.getByText('已发送').count()) throw Error('previous device visible')
+        await page.evaluate(async url => {
+          const phone = await import(/* @vite-ignore */ url)
+          window.tangu.localEngine = window.__stage.prevHost
+          phone.setPhoneEngineState(window.__stage.prevEngine)
+        }, moduleUrl('../desktop/frontend/src/services/engine/phoneEngine.ts'))
+      }
+      const taken = await page.evaluate(() => !window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true, detail: { probe: true } })))
+      const stayed = await dialog.isVisible()
+      await page.evaluate(() => window.dispatchEvent(new Event('forsion:mobile-back', { cancelable: true })))
+      await dialog.waitFor({ state: 'hidden', timeout: 3000 })
+      rows.push([key + ': fits, probe leaves it open and Back returns to Apps', fits && taken && stayed && await page.locator('[data-page=apps]').isVisible(), String(fits)])
+    }
+    await stage.space(page, 'home')
+    return rows
   },
   'apps-page': async (page) => {
     await stage.space(page, 'home')
@@ -549,31 +930,14 @@ const SCENES = {
       ['scrolled to its end, the last row (sign out) ends above the dock', !!lastMe && lastMe.id === 'logout' && lastMe.bottom <= DOCK_TOP, JSON.stringify({ lastMe, dockTop: DOCK_TOP })],
     ]
   },
-  // 主页「继续」点一行 → 直接到那条对话;返回(顶栏左钮 / 系统返回)回主页,不经 Tangu 的列表;
-  // 先在列表里看过另一条(甲)再回主页点乙,返回也不翻出甲(listTrips 只在列表层起算的那条坑)
-  'continue-trip': async (page) => {
-    await openChat(page, '周末去哪儿')
-    await stage.action(page, 'left')
+  // 主页点一篇最近的笔记 → 直接到那篇;返回(顶栏左钮 / 系统返回)回主页,不经笔记列表。从列表点进去的照旧回列表
+  'home-trip': async (page) => {
     await stage.space(page, 'home')
-    const row = '.mb-view[data-view="homepage"] .hp-continue-row[data-continue="chat:st-1"]'
-    await page.locator(row).tap()
-    await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 }).catch(() => {})
-    await page.waitForTimeout(600)
-    const inChat = { space: await shellSpace(page), nav: await stage.nav(page), title: (await stage.state(page)).title }
-    await stage.action(page, 'left')
-    const byButton = await shellSpace(page)
-    await page.locator(row).tap()
-    await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 }).catch(() => {})
-    await page.waitForTimeout(600)
-    const via = await systemBack(page)
-    const bySystem = await shellSpace(page)
-    if (via !== 'key') await stage.action(page, 'left')
-    // 笔记那一行:走的是另一条路(openNote 是异步的、去的是笔记 Space),返回同样回主页
     await seedNotes(page)
-    const noteRow = '.mb-view[data-view="homepage"] .hp-continue-row[data-continue^="note:"]'
-    const noteTrip = []
+    const note = page.locator('.home-portable [data-card="recent"] .hc-file').first()
+    const trip = []
     for (const how of ['capsule', 'system']) {
-      await page.locator(noteRow).first().tap()
+      await note.tap()
       await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 }).catch(() => {})
       await page.waitForTimeout(900)
       const at = { space: await shellSpace(page), nav: await stage.nav(page) }
@@ -581,37 +945,16 @@ const SCENES = {
       if (how === 'capsule') await stage.action(page, 'left')
       else { via = await systemBack(page); if (via !== 'key') await stage.action(page, 'left') }
       await page.waitForTimeout(500)
-      noteTrip.push({ how: via, at, back: await shellSpace(page) })
+      trip.push({ how: via, at, back: await shellSpace(page) })
     }
-    // 从列表点进去的照旧回列表
     await openChat(page, '周末去哪儿')
     await stage.action(page, 'left')
     const fromList = { space: await shellSpace(page), nav: await stage.nav(page) }
     await stage.space(page, 'home')
     return [
-      ['a Continue row opens that chat directly (Tangu, second level)', inChat.space === 'tangu' && inChat.nav === 'detail' && inChat.title === '发版说明草稿', JSON.stringify(inChat)],
-      ['back from there (capsule) goes Home, not to the list — and not to the chat seen before', byButton === 'home', byButton],
-      [`system Back goes Home too (${via === 'key' ? 'key' : 'no back key on this load — checked on the emulator'})`, via !== 'key' || bySystem === 'home', bySystem],
-      ['a note row opens the note itself (Notes, second level); back from it is Home too', noteTrip.every((t) => t.at.space === 'amadeus' && t.at.nav === 'detail' && t.back === 'home'), JSON.stringify(noteTrip)],
+      ['a recent note on Home opens the note itself (Notes, second level); back from it is Home', trip.every((t) => t.at.space === 'amadeus' && t.at.nav === 'detail' && t.back === 'home'), JSON.stringify(trip)],
       ['a chat opened from the list still goes back to the list', fromList.space === 'tangu' && fromList.nav === 'list', JSON.stringify(fromList)],
     ]
-  },
-  'home-open': async (page) => {
-    const HOME = '.mb-view[data-view="homepage"]'
-    await page.locator(`${HOME} .hp-pill`).tap()
-    await page.waitForTimeout(500)
-    const focused = await page.evaluate(() => document.activeElement?.matches('.hp-composer .t2c-ta') ?? false)
-    const shown = await page.evaluate((q) => { const el = document.querySelector(q); return !!el && el.getBoundingClientRect().height > 0 }, `${HOME} .hp-composer`)
-    return [['a tap on the pill opens the full composer with the caret in it; Continue makes room', shown && focused && !(await rect(page, `${HOME} .hp-continue`))?.h, `focused=${focused}`]]
-  },
-  'home-closed': async (page) => {
-    // something typed, then a touch outside the composer: it folds back into the pill, which now reads what was typed
-    await page.keyboard.type('周报草稿')
-    await page.touchscreen.tap(200, 200)
-    await page.waitForTimeout(400)
-    const pill = await rect(page, '.mb-view[data-view="homepage"] .hp-pill')
-    const text = (await texts(page, '.mb-view[data-view="homepage"] .hp-pill-text'))[0]
-    return [['a touch elsewhere folds the composer back into the pill, which shows the draft', !!pill?.h && text === '周报草稿', `${JSON.stringify(pill)} "${text}"`]]
   },
   'tangu-list': async (page) => {
     await stage.space(page, 'tangu')
@@ -626,8 +969,8 @@ const SCENES = {
     return [
       ['list level, with a search button on the capsule', (await stage.nav(page)) === 'list' && !!st.search, `nav=${await stage.nav(page)} search=${st.search}`],
       ['rows are 68 dp, on a 44 dp icon block', !!row && near(row.h, 68) && !!lead && near(lead.w, 44) && near(lead.h, 44), JSON.stringify({ row: row?.h, lead: lead && [lead.w, lead.h] })],
-      ['one list by time: sections in order, newest first', secs.join('|') === '今天|昨天|这一周|更早' && titles[0] === '发版说明草稿', `${secs.join('|')} / ${titles.slice(0, 3).join('、')}`],
-      ['agents and teams sit in the same list, by their last session', titles.indexOf('研究员') === 2 && titles.includes('周报小组'), String(titles.indexOf('研究员'))],
+      ['one list by time: sections in order, newest first', secs.join('|') === '今天|昨天|这一周|更早' && titles[0] === 'Agents' && titles[1] === '发版说明草稿', `${secs.join('|')} / ${titles.slice(0, 3).join('、')}`],
+      ['agents and teams sit in the same list, by their last session', titles.indexOf('研究员') === 3 && titles.includes('周报小组'), String(titles.indexOf('研究员'))],
       ['main button: 58 dp, right 16, clear of the dock', !!fab && near(fab.w, 58) && near(fab.h, 58) && near(SCREEN.width - fab.right, 16) && fab.bottom <= DOCK_TOP - 6, JSON.stringify(fab)],
       ['the last row scrolls clear of the dock and of the main button', scroller.lastBottom <= (fab?.y ?? 0), `last row bottom ${Math.round(scroller.lastBottom)} / button top ${Math.round(fab?.y ?? 0)}`],
     ]
@@ -656,7 +999,7 @@ const SCENES = {
     await page.locator(`${sw} >> nth=1`).locator('[data-act="pin"]').tap()
     await page.waitForTimeout(500)
     const secs = await texts(page, `${LIST} .pl-sec`)
-    const first = (await texts(page, `${LIST} [data-timeline] .t2s-srow-title`))[0]
+    const first = (await texts(page, `${LIST} [data-timeline] .t2s-srow:not(.t2o-agents-entry) .t2s-srow-title`))[0]
     const closed = await page.evaluate((q) => [...document.querySelectorAll(q)].every((el) => !el.hasAttribute('data-open') && ['none', 'matrix(1, 0, 0, 1, 0, 0)'].includes(getComputedStyle(el.firstElementChild).transform)), sw)
     return [
       ['a row slides left onto pin / rename / archive, all on screen', acts.map((a) => a.id).join(',') === 'pin,rename,archive' && acts.every((a) => a.x >= 0 && a.right <= SCREEN.width), JSON.stringify(acts)],
@@ -704,12 +1047,15 @@ const SCENES = {
   'tangu-agent': async (page) => {
     await chip(page, 'agent')
     const titles = await texts(page, `${LIST} [data-timeline] .t2s-srow-title`)
-    return [['Agent chip: only the agents', titles.join('、') === '研究员、编辑', titles.join('、')]]
+    const label = await texts(page, `${LIST} .pl-chips .on`)
+    const names = await texts(page, `${LIST} .t2o-agents-entry .t2s-srow-sub`)
+    return [['Direct chip: roster link followed by direct chats', label[0] === '私聊' && names[0] === '研究员、编辑' && titles.join('、') === 'Agents、研究员、编辑', JSON.stringify({ label, names, titles })]]
   },
   'tangu-project': async (page) => {
     await chip(page, 'project')
     const groups = await texts(page, `${LIST} .t2s-group-label`)
-    const flat = await page.evaluate((q) => !!document.querySelector(q), `${LIST} [data-timeline]`)
+    const flat = await page.evaluate((q) => !!document.querySelector(q), `${LIST} .t2s-side[data-timeline]`)
+    if (!(await rect(page, `${LIST} .t2o-agents-entry`))) throw new Error('Projects chip: missing Agents entry')
     return [['Projects chip: grouped by project as before', !flat && groups.includes('Forsion-Genesis'), groups.join('、')]]
   },
   // The chat page (detail level). Two things a phone does to it that a desktop column never meets. The column is so
@@ -757,22 +1103,116 @@ const SCENES = {
       ['keyboard up: a short conversation still ends at the input, as at rest', near(up.gap, rest.gap, 2), detail],
     ]
   },
+  // A new conversation adds an agent selector. A known context window adds the usage ring.
+  'chat-model-fit': async (page) => {
+    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+    await installComposerSheet(page)
+    await stage.space(page, 'tangu'); await chip(page, 'all')
+    await page.locator(`${LIST} [data-act="list-fab"], ${LIST} [data-act="new-chat"]`).first().tap()
+    const key = page.locator(CHAT + ' .model-pill-btn')
+    await key.waitFor()
+    const name = 'DS 4.1 Flash 1214'
+    await page.evaluate(async ({ url, name }) => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      const modelsResp = useApp.getState().modelsResp
+      window.__stage.restoreModels = () => useApp.setState({ modelsResp })
+      useApp.setState({ modelsResp: { ...modelsResp, models: modelsResp.models.map(m =>
+        m.id === modelsResp.defaultModelId ? { ...m, name, contextWindow: 128000 } : m) } })
+    }, { url: moduleUrl('../desktop/frontend/src/stores/appStore.ts'), name })
+    const checks = []
+    try {
+      await page.locator(CHAT + ' .t2c-ta').tap()
+      for (const width of [411, 360, 320, 280]) {
+        await page.setViewportSize({ width, height: 480 })
+        await page.waitForTimeout(450)
+        await page.screenshot({ path: path.join(OUT, `model-${width}${DARK ? '-dark' : ''}.png`) })
+        const m = await page.evaluate(q => {
+          const root = document.querySelector(q)
+          const rect = sel => root.querySelector(sel).getBoundingClientRect()
+          const fits = sel => { const el = root.querySelector(sel); return el.scrollWidth <= el.clientWidth + 1 }
+          const buttons = ['.add-pill-btn', '.compact-chat-picker', '.t2c-ctxring', '.model-pill-btn', '.t2c-mic-control'].map(rect)
+          const clear = buttons.every((r, i) => r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+            buttons.slice(i + 1).every(b => r.right <= b.left || r.bottom <= b.top))
+          const label = rect('.pill-marquee'), effort = rect('.pill-model-effort')
+          const top = parseFloat(getComputedStyle(document.body).getPropertyValue('--nc-top'))
+          const title = root.querySelector('.t2-empty-title')
+          const mark = rect('.t2-empty-mark')
+          const welcome = getComputedStyle(title).visibility === 'visible' && title.getBoundingClientRect().top >= top &&
+            (mark.height ? mark.top >= top : innerWidth < 411)
+          return { clear, agent: fits('.compact-chat-picker'), name: label.width,
+            effort: fits('.pill-model-effort') && label.right <= effort.left + 1 && effort.right <= rect('.model-pill-btn > svg:last-child').left,
+            welcome }
+        }, CHAT)
+        checks.push([`agent, context, model and microphone fit at ${width}`, m.clear && m.agent && m.name >= 40 && m.effort && m.welcome, JSON.stringify(m)])
+      }
+      await key.tap()
+      await page.waitForFunction(() => window.__stage.menus.length > 0)
+      const detail = await page.evaluate(() => window.__stage.menus.at(-1).sections.flatMap(s => s.items).find(i => i.id === 'field:model')?.detail)
+      checks.push(['the model key still opens the full name', detail === name, detail])
+    } finally {
+      await page.setViewportSize(SCREEN)
+      await page.evaluate(() => { const st = window.__stage; st.restoreModels(); st.offSheet(); delete st.restoreModels; delete st.offSheet })
+    }
+    return checks
+  },
   // The input card on a phone: the send key sits beside the text; the row below holds + / model / microphone. The mode
   // key is gone — the model key opens ONE native menu where model, thinking effort and mode each have a page of their
   // own. The menu is native; a stand-in presenter takes its place here, for this scene only (with one installed every
   // other menu of the app goes native too). The composer reads "is there a presenter" when it draws, so the chat is
   // opened after the stand-in is in.
+  // A private chat with an agent (私聊聊天化方案 A, 12-18): the native top bar is the contact (avatar, name, status under
+  // it, "Topics 1" on the right), the web page draws no contact bar of its own; the input card is ONE row — + / text /
+  // model / one key at the right end (microphone while empty, send once there is text); bubbles on the left.
+  dm: async (page) => {
+    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
+    await installComposerSheet(page)
+    // 舞台的名册里 Agent 没有资料目录 = 当云端 Agent,点了是开新对话;这一场把研究员当本机的(只改页面里的名册,别的场不受影响)
+    await page.evaluate(async (url) => {
+      const { useApp } = await import(/* @vite-ignore */ url)
+      useApp.setState((st) => ({ agentDefs: st.agentDefs.map((a) => (a.slug === 'researcher' ? { ...a, libraryDir: '/stage/researcher' } : a)) }))
+    }, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    await stage.space(page, 'tangu'); await chip(page, 'all')
+    // 「Agents」那一行的小字也写着「研究员、编辑」:要的是研究员自己那一行
+    await page.locator(`${LIST} .t2s-srow`, { hasText: '研究员' }).filter({ hasNotText: '编辑' }).first().tap()
+    await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 })
+    await page.waitForSelector(`${CHAT} #tocmsg-st-d7`, { timeout: 10_000 })
+    await page.waitForTimeout(800)
+    const bar = await stage.state(page)
+    const look = await page.evaluate((q) => {
+      const root = document.querySelector(q)
+      const r = (sel) => { const b = root.querySelector(sel)?.getBoundingClientRect(); return b && b.width ? { y: b.top + b.height / 2, h: b.height, x: b.left, right: b.right } : null }
+      return {
+        webBar: !!root.querySelector('.t2-dm-bar'), bubbles: root.querySelectorAll('.t2-asst[data-dm]').length,
+        cont: !!root.querySelector('#tocmsg-st-d5[data-dm-cont]'), work: root.querySelector('#tocmsg-st-d2 .t2-dm-work')?.textContent || '',
+        task: !!root.querySelector('#tocmsg-st-d2 .t2-childs'),
+        modeKey: !!root.querySelector('.mode-pill-btn'), add: r('.add-pill-btn'), ta: r('.t2c-ta'), model: r('.model-pill-btn'), mic: r('.t2c-dm-mic'),
+        rowMic: !!root.querySelector('.t2c-row .t2c-mic-control:not(.t2c-dm-mic)'), ctx: r('.t2c-ctxring-btn'),
+      }
+    }, CHAT)
+    const line = [look.add, look.ta, look.model, look.mic]
+    const oneRow = line.every(Boolean) && line.every((b) => Math.abs(b.y - line[0].y) < 8) && look.add.right <= look.ta.x + 2 && look.ta.right <= look.model.x + 2 && look.model.right <= look.mic.x + 2
+    await page.locator(`${CHAT} .t2c-ta`).fill('好')
+    await page.waitForTimeout(300)
+    const typed = await page.evaluate((q) => { const root = document.querySelector(q); return { mic: !!root.querySelector('.t2c-dm-mic'), send: !!root.querySelector('.t2c-field > .t2c-send:not(.t2c-dm-mic)') } }, CHAT)
+    await page.locator(`${CHAT} .t2c-ta`).fill('')
+    const before = await page.evaluate(() => window.__stage.menus.length)
+    await page.evaluate(() => { window.__stage.answer = null })
+    await stage.action(page, 'chip')
+    await page.waitForFunction((n) => window.__stage.menus.length > n, before, { timeout: 5000 }).catch(() => {})
+    const sheet = await page.evaluate(() => window.__stage.menus.at(-1))
+    const d = (x) => JSON.stringify(x)
+    return [
+      ['native bar: contact avatar + name, status stacked under it, tap = profile; "Topics 1" chip', bar?.title === '研究员' && !!bar?.titleAvatar && bar?.titleStack === true && !!bar?.titleSub && bar?.titleTap === true && /1/.test(bar?.chip?.label || ''), d({ title: bar?.title, avatar: bar?.titleAvatar, stack: bar?.titleStack, sub: bar?.titleSub, tap: bar?.titleTap, chip: bar?.chip })],
+      ['no web contact bar under the native one', !look.webBar, d({ webBar: look.webBar })],
+      ['bubbles on the left; the second of two in a row draws no avatar; the process folded into one line; the topic is a task card', look.bubbles === 4 && look.cont && /用了 4 分钟/.test(look.work) && look.task, d({ bubbles: look.bubbles, cont: look.cont, work: look.work, task: look.task })],
+      ['input card is one row: + / text / model / one key (microphone while empty); no mode key, no second microphone, no context ring', oneRow && !look.modeKey && !look.rowMic && !look.ctx, d({ add: look.add, ta: look.ta, model: look.model, mic: look.mic, modeKey: look.modeKey, rowMic: look.rowMic, ctx: look.ctx })],
+      ['typing turns the microphone into send', !typed.mic && typed.send, d(typed)],
+      ['"Topics" opens the native bottom sheet: one row per topic with its state', sheet?.title === '话题' && sheet?.sections?.[0]?.items?.[0]?.label === '整理上周报销' && !!sheet.sections[0].items[0].detail, d(sheet)],
+    ]
+  },
   'chat-card': async (page) => {
     if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
-    await page.evaluate(async (url) => {
-      const st = window.__stage; st.menus = []; st.answer = null
-      st.offSheet = (await import(/* @vite-ignore */ url)).installNativeSheetPresenter(async (payload) => {
-        st.menus.push(payload)
-        const a = st.answer; st.answer = null
-        if (a === 'refuse') throw new Error('stage: the host cannot present')
-        return a
-      })
-    }, moduleUrl('../lcl/engine/nativeSheet.ts'))
+    await installComposerSheet(page)
     await openChat(page, '发版说明草稿')
     await page.waitForSelector(`${CHAT} .t2c-field`, { timeout: 10_000 })
     const look = () => page.evaluate((q) => {
@@ -818,6 +1258,25 @@ const SCENES = {
     await pick({ id: 'plan-mode' }); const plan = await look()
     await pick({ id: 'plan-mode' })
     await pick({ id: 'model:0:1' }); const other = await look()
+    // A narrow keyboard-sized viewport with a name wider than its button.
+    await page.setViewportSize({ width: 360, height: 504 })
+    await page.waitForTimeout(400)
+    const narrow = await page.evaluate((q) => {
+      const chip = document.querySelector(q + ' .model-pill-btn')
+      const name = chip.querySelector('.pill-marquee')
+      const effort = chip.querySelector('.pill-model-effort')
+      return {
+        add: document.querySelector(q + ' .add-pill-btn').getBoundingClientRect().right,
+        left: chip.getBoundingClientRect().left, start: name.getBoundingClientRect().left,
+        right: chip.getBoundingClientRect().right, mic: document.querySelector(q + ' .t2c-mic-control').getBoundingClientRect().left,
+        effortFits: effort.scrollWidth <= effort.clientWidth + 1,
+        cut: name.scrollWidth > name.clientWidth, effort: effort.getBoundingClientRect().right,
+        arrow: chip.querySelector('svg:last-child').getBoundingClientRect().left,
+      }
+    }, CHAT)
+    await shoot('chat-card-long-model')
+    await page.setViewportSize(SCREEN)
+    await page.waitForTimeout(400)
     await pick({ id: 'model:0:0' }); const back = await look()
     // a host that cannot present: the mode key comes back (the mode is never out of reach) and the same touch goes on
     // to the model menu the app had before
@@ -832,8 +1291,11 @@ const SCENES = {
       ['a draft of two lines: the send key stays at the text\'s last line', typed.ta.h > rest.ta.h + 10 && near(typed.send.bottom, typed.ta.bottom, 4), d({ ta: typed.ta, send: typed.send })],
       ['the row below is + · model · microphone: keys 44 dp, the model key 40 dp to the eye in a 48 dp box', rest.add.x < rest.chip.x && rest.chip.right <= rest.mic.x && rest.add.w >= 43.5 && rest.add.h >= 43.5 && rest.mic.w >= 43.5 && rest.mic.h >= 43.5 && rest.chip.h >= 47.5, d({ add: rest.add, chip: rest.chip, mic: rest.mic })],
       ['each key of the row takes a touch 23 dp above and below its middle', rest.touch.add && rest.touch.chip && rest.touch.mic, d(rest.touch)],
-      ['the model key opens one menu: model, thinking effort, mode — each a row with its current value', menu?.kind === 'menu' && ids(root).slice(0, 3).join() === 'field:model,field:thinking,mode' && root[0].detail === 'Stage Model A' && !!root[1].detail && modeRow?.detail === '替我批准', d({ title: menu?.title, rows: root.map((i) => [i.id, i.label, i.detail]) })],
-      ['the model page lists the catalog with a search field; the mode page holds plan mode and the approval tiers', page2('field:model').map((i) => i.label).join() === 'Stage Model A,Stage Model B' && !!root[0].search && ['plan-mode', 'approval:readonly', 'approval:auto-edit', 'approval:full-auto'].every((id) => ids(page2('mode')).includes(id)), d({ model: page2('field:model').map((i) => [i.id, i.label, !!i.checked]), mode: ids(page2('mode')) })],
+      ['the model key opens one menu: model, thinking effort, mode, approval — each a row with its current value', menu?.kind === 'menu' && ids(root).slice(0, 3).join() === 'field:model,field:thinking,mode' && ids(root).includes('approval') && root[0].detail === 'Stage Model A' && !!root[1].detail && modeRow?.detail === '任务' && root.find((i) => i.id === 'approval')?.detail === '替我批准', d({ title: menu?.title, rows: root.map((i) => [i.id, i.label, i.detail]) })],
+      ['the model page lists the catalog with a search field; the mode page holds plan mode, the approval page the tiers', page2('field:model').map((i) => i.label).join() === MODELS.map((m) => m.name).join() && !!root[0].search && ids(page2('mode')).includes('plan-mode') && ['approval:readonly', 'approval:auto-edit', 'approval:full-auto'].every((id) => ids(page2('approval')).includes(id)), d({ model: page2('field:model').map((i) => [i.id, i.label, !!i.checked]), mode: ids(page2('mode')) })],
+      ['hosted rows lead with the multiplier and omit routing IDs, including default models', ['field:model', 'field:backgroundModelId'].every(id => MODELS.every((m, i) =>
+        page2(id).find(item => item.label === m.name)?.detail === ['0.30x', '2.00x · new'][i])), d(page2('field:model').map(i => i.detail))],
+      ['a long name ellipsizes inside the key and effort stays clear of the arrow', narrow.cut && narrow.add <= narrow.left && narrow.start >= narrow.left && narrow.effortFits && narrow.effort <= narrow.arrow && narrow.right <= narrow.mic, d(narrow)],
       ['full access picked there turns the model key red; plan mode tints it; both go back', full.danger && !full.plan && plan.plan && !plan.danger && !back.danger && !back.plan, d({ full: [full.danger, full.plan], plan: [plan.danger, plan.plan], back: [back.danger, back.plan] })],
       ['a model picked there is the one in use', other.name.includes('Stage Model B') && back.name.includes('Stage Model A'), d({ other: other.name, back: back.name })],
       ['a host that cannot present the menu: the mode key is back, and that touch opened the model menu instead', refused.modeKey && refused.modelMenu, d({ modeKey: refused.modeKey, modelMenu: refused.modelMenu })],
@@ -877,6 +1339,40 @@ const SCENES = {
   },
   // Two small keys a finger has to find: the "thinking" row (22 dp tall) and a code block's copy key (28 dp). They look
   // the same; a touch a little outside them still lands.
+  ...(ONLY.includes('interrupt') ? { interrupt: async page => {
+    await openChat(page, '发版说明草稿')
+    const rows = []
+    for (const [dx, reason] of [[82, 'cancel'], [260, 'cancel'], [260, 'second'], [260, 'end'], [82, 'fling']]) {
+      if (reason === 'fling') await openChat(page, '发版说明草稿')
+      const moved = await page.evaluate(async ({ dx, reason }) => {
+        const el = document.querySelector('.mb-body > .mb-main')
+        const fire = (type, xs, ended = false) => {
+          const points = xs.map((clientX, identifier) => new Touch({ identifier, target: el, clientX, clientY: 420 }))
+          const target = xs.length > 1 ? document.body : el
+          const event = new TouchEvent(type, { touches: ended ? [] : points, changedTouches: points, bubbles: true, cancelable: true })
+          if (reason === 'fling') Object.defineProperty(event, 'timeStamp', { value: { touchstart: 100, touchmove: 140, touchend: 150 }[type] })
+          target.dispatchEvent(event)
+        }
+        fire('touchstart', [50])
+        fire('touchmove', [50 + dx])
+        const moved = el.style.transform
+        if (reason === 'second') fire('touchstart', [50 + dx, 60 + dx])
+        await new Promise(resolve => setTimeout(resolve, 140))
+        fire(reason === 'cancel' ? 'touchcancel' : 'touchend', [50 + dx], true)
+        return moved
+      }, { dx, reason })
+      await page.waitForTimeout(800)
+      const state = await page.evaluate(() => {
+        const body = document.querySelector('.mb-body')
+        const el = body.querySelector(':scope > .mb-main')
+        return { drag: body.dataset.drag, inline: el.style.transform, x: Math.round(el.getBoundingClientRect().left) }
+      })
+      const done = reason === 'end' || reason === 'fling'
+      const ok = !!moved && !state.drag && !state.inline && (done || !state.x) && await stage.nav(page) === (done ? 'list' : 'detail')
+      rows.push([reason + ' after ' + dx + 'px', ok, JSON.stringify({ moved, state })])
+    }
+    return rows
+  } } : {}),
   'chat-touch': async (page) => {
     await openChat(page, '登录页验证码不显示')
     await page.waitForSelector(`${CHAT} .t2-asst .t2-content pre`, { timeout: 10_000 })
@@ -886,11 +1382,14 @@ const SCENES = {
       // the thinking is the head of the answer's process row since 10-17 (b16e945ed): one row for thinking and tools
       const heads = root.querySelectorAll('.t2-asst .tool-group-head'); const think = heads.length === 1 ? heads[0] : null
       const copy = root.querySelector('.t2-asst .t2-content pre ~ .icon-btn')
-      return { heads: heads.length, think: think && [takes(think, 0, -22), takes(think, 0, 22)], copy: copy && [takes(copy, 0, 23), takes(copy, -23, 0)] }
+      const reply = root.querySelector('#tocmsg-st-c4 .t2-actions .t2-iconbtn')
+      const hit = reply && [takes(reply, -21, 0), takes(reply, 21, 0), takes(reply, 0, 21)]
+      return { hit, heads: heads.length, think: think && [takes(think, 0, -22), takes(think, 0, 22)], copy: copy && [takes(copy, 0, 23), takes(copy, -23, 0)] }
     }, CHAT)
     const d = JSON.stringify(m)
     return [
       ['the thinking row (the process row\'s head) takes a touch 22 dp above and below its middle', !!m.think && m.think.every((x) => x.ok), d],
+      ['reply action owns the sides and lower edge of its touch target', !!m.hit && m.hit.every(x => x.ok), d],
       ['the copy key of a code block takes a touch 23 dp below and beside its middle', !!m.copy && m.copy.every((x) => x.ok), d],
     ]
   },
@@ -1031,13 +1530,18 @@ const SCENES = {
       if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
       await turn(true); await turn(false)
       back3 = await where()
-      // sideways on Home, a Continue row: it switches to its Space and opens there in one go (Codex review: a re-count
+      // sideways on Home, a recent note: it switches to its Space and opens there in one go (Codex review: a re-count
       // after the Space switch swallowed that open, and turning back landed on the list)
       await stage.space(page, 'home')
+      await seedNotes(page)
       await turn(true)
-      const cont = page.locator('.mb-view[data-view="homepage"] .hp-continue-row[data-continue^="chat:"]').first()
-      contKey = await cont.getAttribute('data-continue', { timeout: 4000 }).catch(() => null)
-      if (contKey) { await cont.tap(); await page.waitForTimeout(900) }
+      const cont = page.locator('.home-portable [data-card="recent"] .hc-file').first()
+      contKey = await cont.getAttribute('title', { timeout: 4000 }).catch(() => null)
+      if (contKey) {
+        await page.screenshot({ path: path.join(OUT, 'rotate-home.png') })
+        await cont.tap({ timeout: 5000 })
+        await page.waitForTimeout(900)
+      }
       await turn(false)
       back4 = { ...(await where()), space: await page.evaluate(() => document.querySelector('.mb-shell')?.dataset.space) }
     } finally {
@@ -1051,7 +1555,7 @@ const SCENES = {
       ['…with its history as it was: the page walked to in this trip is still there to go back from', !!walked && walked.n >= 2 && JSON.stringify(kept) === JSON.stringify(walked), JSON.stringify({ walked, kept })],
       ['turned back after opening another one from the docked list: that one', back2.nav === 'detail' && back2.title === sideways.title && /登录页/.test(back2.title || ''), JSON.stringify({ sideways, back2 })],
       ['turned back from the list with nothing opened: the list', back3.nav === 'list', JSON.stringify(back3)],
-      ['turned back after a Continue row was tapped on Home sideways: that conversation, in Chats', !!contKey && back4.nav === 'detail' && back4.space === 'tangu', JSON.stringify({ contKey, back4 })],
+      ['turned back after a recent note was tapped on Home sideways: that note, in Notes', !!contKey && back4.nav === 'detail' && back4.space === 'amadeus', JSON.stringify({ contKey, back4 })],
     ]
   },
   // On a phone "more" holds only what belongs to the page on screen. First-level pages (Home, a Space's list) have no
@@ -1123,7 +1627,7 @@ const SCENES = {
     const pinned = sections(await ask('more'))[0]?.[0]
     const stored = await page.evaluate(() => localStorage.getItem('forsion_orbits_pinned_entries_v1'))
     await stage.action(page, 'left')
-    const first = (await texts(page, `${LIST} [data-timeline] .t2s-srow-title`))[0]
+    const first = (await texts(page, `${LIST} [data-timeline] .t2s-srow:not(.t2o-agents-entry) .t2s-srow-title`))[0]
     const secs = await texts(page, `${LIST} [data-timeline] .pl-sec`)
     rows.push(['pinning from the page: the row reads "unpin" next time and the list shows it pinned without a reload', pinned === 'page:unpin' && first === TITLE && secs[0] === '置顶', JSON.stringify({ pinned, stored, first, secs: secs.slice(0, 2) })])
     await openChat(page, TITLE)
@@ -1204,6 +1708,7 @@ const SCENES = {
     return rows
   },
   'notes-list': async (page) => {
+    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
     await stage.space(page, 'tangu'); await chip(page, 'all')
     await stage.space(page, 'amadeus')
     await seedNotes(page)
@@ -1395,18 +1900,19 @@ const SCENES = {
   },
   // The other first-level lists keep their own rows; what they share with the two above is the one main button.
   'agents-list': async (page) => {
-    await stage.space(page, 'agents')
+    await openRoster(page)
     const fab = await rect(page, `${LIST} .pl-fab`)
     // the roster's rows top to bottom: "me" first (the human/ profile, named after the account — 905d5100b), then the agents
     const names = await texts(page, `${LIST} .agents-roster-item strong`)
     const me = await texts(page, `${LIST} [data-roster-me] .agents-roster-item strong`)
     const link = await rect(page, `${LIST} .agents-roster-create`)
-    return [['Agents: "me" on top, then the roster, and "create" is the main button (no link at the foot)', (await stage.nav(page)) === 'list' && names.join('|') === 'stage|研究员|编辑' && me.join('|') === 'stage' && !link && !!fab && near(fab.w, 58) && near(SCREEN.width - fab.right, 16) && fab.bottom <= DOCK_TOP - 6, JSON.stringify({ names, me, link, fab })]]
+    const chrome = await stage.state(page)
+    return [['Agents: a native back button and no dock', chrome.leftBack && chrome.title === 'Agents' && !chrome.spaces, JSON.stringify(chrome)],
+      ['Agents: "me" on top, then the roster, and "create" is the main button (no link at the foot)', (await stage.nav(page)) === 'list' && names.join('|') === 'stage|研究员|编辑' && me.join('|') === 'stage' && !link && !!fab && near(fab.w, 58) && near(SCREEN.width - fab.right, 16) && fab.bottom <= SCREEN.height - NAV - 6, JSON.stringify({ names, me, link, fab })]]
   },
   // An agent's run settings on a touch screen (10-25 round 4 · 4.3): no native selects; the approval names are the composer's.
   'agent-config': async (page) => {
-    if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
-    await stage.space(page, 'agents')
+    await openRoster(page)
     await page.locator(`${LIST} .agents-roster-item`, { hasText: '研究员' }).first().tap()
     await page.waitForFunction(() => document.querySelector('.mb-shell')?.getAttribute('data-nav') === 'detail', null, { timeout: 6000 }).catch(() => {})
     await page.waitForTimeout(500)
@@ -1420,7 +1926,11 @@ const SCENES = {
     await page.screenshot({ path: path.join(OUT, `agent-config-open${DARK ? '-dark' : ''}.png`) })
     await page.locator(`${RUN} [data-profile-field="approval"] .profile-model-trigger`).first().tap()
     await stage.action(page, 'left')
-    return [['run settings (the profile page, one level down): no native selects, approval names are the composer\'s', nav === 'detail' && selects === 0 && opts.join('|') === '跟随默认（替我批准）|询问我批准|替我批准|完全放行|自定义（config.json）', JSON.stringify({ nav, selects, opts })]]
+    const roster = await page.locator(`${LIST} .agents-roster`).isVisible()
+    await stage.action(page, 'left')
+    const sessions = await page.locator(`${LIST} .t2o-agents-entry`).isVisible()
+    return [['back from profile via roster to sessions', roster && sessions, JSON.stringify({ roster, sessions })],
+      ['run settings (the profile page, one level down): no native selects, approval names are the composer\'s', nav === 'detail' && selects === 0 && opts.join('|') === '跟随默认（替我批准）|询问我批准|替我批准|完全放行|自定义（config.json）', JSON.stringify({ nav, selects, opts })]]
   },
   'images-list': async (page) => {
     await stage.space(page, 'image-studio')
@@ -1695,7 +2205,7 @@ const SCENES = {
     const tapped = await page.locator(`${LIST} .pl-chips [data-filter="agent"]`).tap({ timeout: 3000 }).then(() => '', (e) => String(e.message).split('\n').find((l) => l.includes('intercepts')) || String(e.message).split('\n')[0])
     await page.waitForTimeout(300)
     const on = (await texts(page, `${LIST} .pl-chips .on`)).join()
-    rows.push(['the session list: a category chip takes a tap during the call', !tapped && on === 'Agent', tapped.trim() || `on=${on}`])
+    rows.push(['the session list: a category chip takes a tap during the call', !tapped && on === '私聊', tapped.trim() || `on=${on}`])
     if (!tapped) await chip(page, 'all')
     await stage.space(page, 'home')
     await look('home', 'Home')
@@ -1703,8 +2213,9 @@ const SCENES = {
     await look('notes-list', 'the notes list')
     await stage.space(page, 'calendar')
     await look('calendar', 'the calendar')
-    await stage.space(page, 'agents')
+    await openRoster(page)
     await look('agents-list', 'the agents roster')
+    await stage.action(page, 'left')
     // one level down, the chat: its first message starts below the bar, as it did when only the chat made room
     await stage.space(page, 'tangu')
     await page.locator(`${LIST} [data-timeline] .t2s-srow`, { hasText: '发版说明草稿' }).first().tap() // the session with messages; not always the first row (an earlier scene pins another)
@@ -1884,12 +2395,8 @@ const SCENES = {
     // count set straight into the store would be overwritten by the next poll, which gets real answers from the stub
     await seedInbox(page)
     await page.waitForTimeout(600)
-    // Since 2026-11-19 a phone Home has no Space cards: what their status lines said lives elsewhere. The last session and
-    // the last note are Continue rows; unread mail is the unread dot on the Apps cell (the inbox is reached through Apps);
-    // the next appointment is not on Home any more (it is in Calendar).
-    const HOME = '.mb-view[data-view="homepage"]'
-    const cards = await page.evaluate((q) => document.querySelectorAll(q).length, `${HOME} .hp-card`)
-    const rows = await page.evaluate((q) => [...document.querySelectorAll(q)].map((el) => el.getAttribute('data-continue')), `${HOME} .hp-continue-row`)
+    // The last note is listed on Home; unread mail is the unread dot on the Apps cell (the inbox is reached through Apps).
+    const rows = await page.locator('.home-portable [data-card="recent"] .hc-file').evaluateAll((els) => els.map((el) => el.title))
     // the dots are added by the host on their way to the native bar (the stage records the engine's state, before that):
     // ask the host's own rule, with the cells the engine sent
     const apps = await page.evaluate(async ({ hostUrl, spacesUrl }) => {
@@ -1899,8 +2406,7 @@ const SCENES = {
       return { id: '@apps', badge: dots['@apps'] ?? null }
     }, { hostUrl: moduleUrl('src/nativeChrome.ts'), spacesUrl: moduleUrl('../lcl/engine/spaceRegistry.ts') })
     return [
-      ['no Space cards (and no card status lines) on a phone Home', cards === 0, String(cards)],
-      ['the last session and the last note are Continue rows', rows.some((k) => /^chat:/.test(k)) && rows.includes('note:项目/发版清单 2.13.md'), JSON.stringify(rows)],
+      ['the last note is listed on Home', rows.includes('项目/发版清单 2.13.md'), JSON.stringify(rows)],
       ['unread mail is the unread dot on the Apps cell (the inbox is not in the dock)', apps?.badge?.kind === 'unread', JSON.stringify(apps)],
     ]
   },
@@ -1937,8 +2443,7 @@ const SCENES = {
   // A new note named from its title, then system Back (walk 2026-11-19, b): Back goes to the list — never to the note
   // under the name it was born with («当前库里没有这篇笔记「untitled.md」»). The history keeps the note under its new path.
   // Home names it, and stops naming it once it is deleted (h: the old note card read the first "recent" path as is — the
-  // dead `untitled.md` that the wrong Back had opened, or a deleted note). Since 2026-11-19 a phone Home has no cards: the
-  // note is a Continue row.
+  // dead `untitled.md` that the wrong Back had opened, or a deleted note).
   'notes-rename-back': async (page) => {
     if ((await stage.nav(page)) === 'detail') await stage.action(page, 'left')
     await stage.space(page, 'amadeus')
@@ -1947,7 +2452,7 @@ const SCENES = {
     const via = await detailBack(page)
     const after = { nav: await stage.nav(page), missing: await page.evaluate(() => /当前库里没有这篇笔记/.test(document.querySelector('.mb-shell')?.innerText || '')), history: await noteHistory(page) }
     await stage.space(page, 'home')
-    const card = () => page.evaluate(() => [...document.querySelectorAll('.mb-view[data-view="homepage"] .hp-continue-row')].map((el) => el.getAttribute('data-continue')))
+    const card = () => page.evaluate(() => [...document.querySelectorAll('.home-portable [data-card="recent"] .hc-file')].map((el) => el.title))
     const named = await card()
     await page.evaluate(async (u) => { await (await import(/* @vite-ignore */ u)).usePageStore.getState().deletePage('购物清单.md') }, moduleUrl('../desktop/frontend/src/amadeus/store/pageStore.ts'))
     await page.waitForTimeout(600)
@@ -1957,7 +2462,7 @@ const SCENES = {
       ['the title renames the new note (the file follows it)', notes.includes('购物清单.md') && !notes.some((p) => /^(untitled|未命名)/i.test(p)), JSON.stringify(notes)],
       ['the history holds the note once, under its new path — not under the name it was born with', before.includes('amadeus:购物清单.md') && !before.some((k) => /untitled|未命名/i.test(k)), JSON.stringify(before)],
       ['system Back from the renamed note goes to the list, not to a note that is not there', after.nav === 'list' && !after.missing && !after.history.some((k) => /untitled|未命名/i.test(k)), JSON.stringify({ via, ...after })],
-      ['Home\'s Continue lists the renamed note (never under the name it was born with), and drops it once it is deleted', named.includes('note:购物清单.md') && !named.some((k) => /untitled|未命名/i.test(k)) && !deleted.includes('note:购物清单.md'), JSON.stringify({ named, deleted })],
+      ['Home lists the renamed note (never under the name it was born with), and drops it once it is deleted', named.includes('购物清单.md') && !named.some((k) => /untitled|未命名/i.test(k)) && !deleted.includes('购物清单.md'), JSON.stringify({ named, deleted })],
     ]
   },
   // What is written in a note reaches the tag list and the full-text search without reopening the vault (walk
@@ -2144,22 +2649,31 @@ const underCallBar = (page) => page.evaluate(() => {
 async function main() {
   fs.mkdirSync(OUT, { recursive: true })
   const up = await ping()
-  const vite = up ? null : spawn('npx', ['vite'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), BACKEND_URL: 'http://127.0.0.1:9' }, stdio: ['ignore', 'ignore', 'pipe'], detached: true })
+  // Run the installed Vite CLI with this node (Windows cannot spawn the npx shim without a shell; same as lib/preview.cjs)
+  let vite = null
+  if (!up) {
+    const viteManifest = require.resolve('vite/package.json', { paths: [ROOT] })
+    const viteBin = path.resolve(path.dirname(viteManifest), JSON.parse(fs.readFileSync(viteManifest, 'utf8')).bin.vite)
+    vite = spawn(process.execPath, [viteBin], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), BACKEND_URL: 'http://127.0.0.1:9' }, stdio: ['ignore', 'ignore', 'pipe'], detached: true, windowsHide: true })
+  }
   let viteErr = ''
   vite?.stderr.on('data', (d) => { viteErr += String(d) })
-  const stop = () => { if (vite && !process.env.KEEP) { try { process.kill(-vite.pid, 'SIGTERM') } catch { /* gone */ } } }
+  const stop = () => { if (vite && !process.env.KEEP) { try { process.kill(-vite.pid, 'SIGTERM') } catch { try { vite.kill() } catch { /* gone */ } } } }
   let browser = null
   const fails = []
   const unknown = new Set()
   try {
-    for (let i = 0; i < 120 && !(await ping()); i++) await new Promise((r) => setTimeout(r, 500))
-    if (!(await ping())) throw new Error(`vite dev did not come up\n${viteErr.slice(-600)}`)
+    // keep the answer that ended the wait: a cold start (dependency optimizer running) can hold the very next request
+    // past ping's 1.5 s, and asking again here then reads as "did not come up"
+    let viteUp = up
+    for (let i = 0; !viteUp && i < 120 && !(viteUp = await ping()); i++) await new Promise((r) => setTimeout(r, 500))
+    if (!viteUp) throw new Error(`vite dev did not come up\n${viteErr.slice(-600)}`)
     browser = await chromium.launch({ executablePath: findChromium(), headless: true, args: ['--no-sandbox'] })
     const ctx = await browser.newContext({ viewport: SCREEN, deviceScaleFactor: 2, hasTouch: true, isMobile: true, locale: 'zh-CN', colorScheme: DARK ? 'dark' : 'light' })
     await ctx.addInitScript((dark) => {
       try {
         localStorage.setItem('forsion_tangu_onboarding_done', '1')
-        localStorage.setItem('forsion_token', 'stage')
+        localStorage.setItem('forsion_token', 'stage.' + btoa(JSON.stringify({ sub: 'stage' })) + '.fixture')
         localStorage.setItem('amadeus_vault_mode', 'local')
         if (dark) localStorage.setItem('forsion_theme', 'dark')
       } catch { /* private mode */ }
@@ -2186,6 +2700,31 @@ async function main() {
     await stubApi(page, unknown)
     page.on('pageerror', (e) => fails.push(`uncaught: ${e.message}`))
     page.on('request', (r) => { const u = new URL(r.url()); if (/\.(tsx?|jsx?)$/.test(u.pathname)) loaded.set(u.pathname, u.pathname + u.search) })
+    if (ONLY.includes('paint')) {
+      // Hold the entry until the default crane scene would have finished fading over an empty host.
+      await page.route('**/src/windowEntry.ts*', async route => {
+        await page.waitForSelector('#root', { state: 'attached' })
+        await page.evaluate(() => {
+          document.querySelector('#root').innerHTML = '<div class="shell-host"><div class="mb-shell"></div></div>'
+        })
+        await page.waitForTimeout(3400)
+        await page.evaluate(() => {
+          document.querySelector('.mb-shell').innerHTML = '<main class="mb-main"><div class="mb-view"><div class="sk" style="opacity:0">Loading</div></div></main>'
+          window.__covered = true
+          function sample() {
+            const surface = document.querySelector('.mb-shell[data-nav="list"] .mb-drawer--left .mb-view, .mb-shell:not([data-nav="list"]) .mb-main > .mb-view')
+            if (surface && [...surface.children].some(el => el.getBoundingClientRect().height && Number(getComputedStyle(el).opacity))) return
+            const splash = document.querySelector('#tangu-splash')
+            if (!splash || getComputedStyle(splash).opacity !== '1' || splash.classList.contains('out')) window.__covered = false
+            else requestAnimationFrame(sample)
+          }
+          sample()
+        })
+        await page.waitForTimeout(400)
+        await page.evaluate(() => document.querySelector('#root').replaceChildren())
+        await route.continue()
+      }, { times: 1 })
+    }
     await page.goto(URL_, { waitUntil: 'domcontentloaded', timeout: 60_000 })
     // the first load after a dependency change re-bundles and reloads the page once or twice
     await page.waitForSelector('.mb-shell', { timeout: 180_000 })
@@ -2221,5 +2760,5 @@ async function main() {
   if (fails.length) console.error(`FAIL\n${fails.join('\n')}`); else console.log('ok')
   process.exit(fails.length ? 1 : 0) // a dev server left up (KEEP) would otherwise hold the process open
 }
-module.exports = { stubApi, installChrome, stage, moduleUrl, loaded, SCREEN, LAYOUT }
+module.exports = { stubApi, installChrome, stage, moduleUrl, loaded, findChromium, SCREEN, LAYOUT }
 if (require.main === module) main()

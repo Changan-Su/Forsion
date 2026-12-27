@@ -194,6 +194,16 @@ async function main() {
     await tap(aboutRow, '关于')
     const compliance = page.locator('[data-testid="mobile-compliance"]')
     await compliance.waitFor({ state: 'visible', timeout: 8000 })
+    // 更新来源:手机垫片给了 getUpdateSource / setUpdateSource 才有这一行;点了要存进本机偏好,不动别的键
+    const sourceRow = page.locator('[data-testid="about-update-source"]')
+    await tap(sourceRow.locator('.seg button', { hasText: 'GitHub' }), '更新来源 → GitHub')
+    await page.waitForTimeout(500)
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('forsion_mobile_config') || '{}'))
+    const on = await sourceRow.locator('.seg button.active').innerText()
+    if (on === 'GitHub' && saved.updater?.source === 'github' && Object.keys(saved).length > 1) pass('更新来源存进本机偏好', JSON.stringify(saved.updater))
+    else fail('更新来源存进本机偏好', JSON.stringify({ on, saved }))
+    await page.screenshot({ path: path.join(os.tmpdir(), 'forsion-settings-update-source.png') })
+
     const complianceText = (await compliance.innerText()).replace(/\s+/g, ' ')
     if (complianceText.includes(FILING_NUMBER)) pass('About 展示 App 备案号', FILING_NUMBER)
     else fail('About 展示 App 备案号', complianceText)

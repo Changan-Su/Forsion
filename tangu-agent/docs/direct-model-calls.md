@@ -79,6 +79,7 @@ GPT 6 Luna 中档实测：判官一次调用的输出（含推理）最多 344 t
 | 云端 Historian（web / 安卓的 tangu 会话，网关上跑） | `services/historian.ts` `judgeAndWrite` | low | 800 + Claude 余量 | 直接追加进长期记忆（云端没有 Dream），每趟最多 3 条 |
 | 云端 Historian（AI Studio 空闲复盘） | `historian.ts` `summarizeSession` | 关（没传） | 300 + Claude 余量 | 一行日志 |
 | 会话压缩的摘要 | `services/compaction.ts` `summarizeWith` | 设置项 `compaction.thinking`，缺省 `off`；`inherit` = 跟本 run | 6144，另受窗口约束 | 摘要漏了东西，之后每个 run 都从这份摘要接着跑。档位是用户可调的，见 `docs/compaction.md` |
+| Muse 缓存延续 | `services/museCacheKeepalive.ts` | 同上轮 | 8（订阅端点不发上限） | 避免换档改变系统提示和路由，只尝试续用稳定前缀，丢弃响应，不执行工具。失败不重试，等下次间隔 |
 | Muse 代批判官 | `services/pendingApprovals.ts` `judgeApproval` | low | 300 + Claude 余量 | 误批 = 后台 agent 的一个动作在用户不在时被执行；没给出裁决一律按否决（转排队等用户） |
 | `/btw` 旁问 | `services/aside.ts` | 关（没传） | min(4096, 窗口 / 4) + Claude 余量（开了档是 + 余量），连回答不超过窗口一半 | 用户当场看到回答 |
 | 正文里的生成式 AI | `services/inlineAi.ts` | 关（没传） | 同上 | 用户当场看到，自己决定用不用 |
@@ -113,6 +114,7 @@ GPT 6 Luna 中档实测：判官一次调用的输出（含推理）最多 344 t
 
 ## 仪器
 
+- `test/directModelCalls.guard.test.ts`（PR 必跑）：每处 `buildProviderPayload({...})` 都要写出 `thinkingLevel`；还靠「不传 = 关」的四处（正文生成、提交说明、图像识别、云端空闲复盘）登记在测试的 `OMITS_THINKING_LEVEL` 里，只许减不许加。
 - `TANGU_LLM_DEBUG=1`（`adapters/standalone/multiBrain.ts`）：每次直连调用在引擎日志里记一行 `[llm-debug]`：要的档位、夹紧后的档位、实际写进请求的思考字段、输出上限、系统提示的开头（认是哪一处调用）、耗时、输入 / 输出 / 推理 token、结束原因。后台调用质量不稳时先看这一行，再去改提示词。
 - 真模型场景 `--only dreamseed [--dream-rounds N] [--dream-entries 20|40]`：有体量的记忆上的整理，同一份种子连跑多轮。原来的 `dream` 场景只有两条事实，各档位都对，量不出差别。
 - 接在主循环上下文后面的调用读没读到缓存：`--only forkcache`（分身判官 4 次 + 脑暴两回 6 席，逐次列输入 / 缓存；每条腿最多容一次没读到一半，脑暴每回要正好量到 3 席）。分身判官每次调用另在引擎日志里记一行 `[historian] fork 判官用量 prompt=… cached=… completion=…`；脑暴各席的用量在带 `phase: 'brainstorm'` 的 `usage` 事件里。`TANGU_LLM_DEBUG=1` 那一行不带缓存量，看不出这件事。

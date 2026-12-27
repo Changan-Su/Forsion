@@ -1,5 +1,6 @@
 /** Browser implementation of the mobile chrome seam. The shell still owns navigation, titles and actions;
  * this host draws the same surfaces in the DOM when there is no native platform. */
+import { useBrowserDock } from './browserDock'
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowLeft, ChevronDown, LayoutGrid, MoreHorizontal, PanelLeft, PanelRight, Search, UserRound, X } from 'lucide-react'
 import {
@@ -12,6 +13,7 @@ import { useAttention } from '@/stores/attentionStore'
 import { useInbox } from '@/stores/inboxStore'
 import { dockBadges, spaceBadges, type DockBadgeKind } from './nativeChrome'
 import { installBrowserSheet, BrowserSheet } from './browserSheet'
+import { iosKeyboardShown, subscribeIosKeyboard } from './iosKeyboard'
 import './browserChrome.css'
 
 let state: NativeChromeState = { mode: 'hidden' }
@@ -93,8 +95,13 @@ export function BrowserChrome() {
   // dock, the avatar at its foot, and the whole shell starts after it (browserChrome.css). Portrait stays the phone layout.
   const wide = useWideLayout()
   const showRail = wide && spaceBar
-  const showDock = !wide && spaceBar
+  // Never on top of the keyboard, as on Android (NativeChromePlugin.spacesVisible). A browser does not say it is up.
+  const keyboard = useSyncExternalStore(subscribeIosKeyboard, iosKeyboardShown)
+  const showDock = !wide && spaceBar && !keyboard
   const showAll = destinations.some((sp) => !sp.pinned)
+  const selected = dock.findIndex((sp) => sp.active)
+  const dockKey = showDock && chrome.mode === 'shell' ? JSON.stringify([dock.map((s) => s.id), showAll]) : ''
+  useBrowserDock(dockRef, dockKey, selected)
   const atDetail = chrome.mode === 'shell' && chrome.leftBack
   // A phone's fixed dock has a Me cell: the account is that page, so no avatar in the right capsule.
   const meCell = destinations.some((sp) => sp.id === PHONE_ME)
@@ -186,6 +193,7 @@ export function BrowserChrome() {
         </div>
       </header>
       {showDock && chrome.mode === 'shell' && <nav ref={dockRef} className="bmc-dock" aria-label={chrome.allLabel}>
+        {selected >= 0 && <span aria-hidden className="bmc-track" style={{ '--bmc-count': dock.length + Number(showAll), '--bmc-at': selected } as React.CSSProperties} />}
         {dock.map((sp) => <Destination key={sp.id} sp={sp} badge={dots[sp.id]} />)}
         {/* `allDot`: an entry of the all-Spaces sheet wants a look (something to claim, a reply) — the dot is on this cell. */}
         {showAll && <button className="bmc-destination" data-chrome-action="spacesAll" onClick={() => dispatchNativeChromeAction('spacesAll')}>

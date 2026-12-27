@@ -26,11 +26,10 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { OverlayPortal } from '../../lib/overlayPortal'
-import { useEscape } from '../../components/Dialogs'
 import { getAutomationBridge, type AutomationRuleInfo } from './automationBridge'
 import { registerMessages, useI18n } from '../../../i18n'
 import type { ButtonSpec } from './format'
-import { DialogOverlay } from '../../components/DialogOverlay'
+import { DialogFrame } from '../../components/DialogFrame'
 
 registerMessages({
   'btnblock.running': { zh: '⏳ 执行中…', en: '⏳ Running…' },
@@ -193,7 +192,6 @@ const ButtonConfig: React.FC<{
   onClose(): void
 }> = ({ spec, ruleDesc, onChange, onEditActions, onClose }) => {
   const { t } = useI18n()
-  useEscape(onClose)
   const [label, setLabel] = useState(spec.label)
   const [icon, setIcon] = useState(spec.icon || '')
   const [confirm, setConfirm] = useState(spec.confirm || '')
@@ -205,24 +203,22 @@ const ButtonConfig: React.FC<{
 
   return (
     <OverlayPortal>
-      <DialogOverlay onMouseDown={onClose}>
-        <div className="dialog" onMouseDown={(e) => e.stopPropagation()}>
-          <div className="dialog-title">{t('btnblock.dialogTitle')}</div>
-          <div className="dialog-msg">
-            {t('btnblock.action', { desc: ruleDesc || t('btnblock.noRule') })}
-            <button className="btn ghost sm" style={{ marginLeft: 8 }} onClick={onEditActions}>{t('btnblock.editActions')}</button>
-          </div>
-          <div className="amx-btnblock-fields">
-            <label>{t('btnblock.fieldName')}<input className="dialog-input" value={label} maxLength={60} placeholder={t('btnblock.namePlaceholder')} onChange={(e) => setLabel(e.target.value)} /></label>
-            <label>{t('btnblock.fieldIcon')}<input className="dialog-input icon" value={icon} maxLength={4} placeholder="✨" onChange={(e) => setIcon(e.target.value)} /></label>
-            <label>{t('btnblock.fieldConfirm')}<input className="dialog-input" value={confirm} maxLength={200} placeholder={t('btnblock.confirmPlaceholder')} onChange={(e) => setConfirm(e.target.value)} /></label>
-          </div>
-          <div className="dialog-actions">
-            <button className="dialog-btn" onClick={onClose}>{t('btnblock.cancel')}</button>
-            <button className="dialog-btn" data-primary onClick={commit}>{t('btnblock.save')}</button>
-          </div>
+      <DialogFrame title={t('btnblock.dialogTitle')} onClose={onClose} footer={
+        <div className="dialog-actions">
+          <button className="dialog-btn" onClick={onClose}>{t('btnblock.cancel')}</button>
+          <button className="dialog-btn" data-primary onClick={commit}>{t('btnblock.save')}</button>
         </div>
-      </DialogOverlay>
+      }>
+        <div className="dialog-msg">
+          {t('btnblock.action', { desc: ruleDesc || t('btnblock.noRule') })}
+          <button className="btn ghost sm" style={{ marginLeft: 8 }} onClick={onEditActions}>{t('btnblock.editActions')}</button>
+        </div>
+        <div className="amx-btnblock-fields">
+          <label>{t('btnblock.fieldName')}<input className="dialog-input" value={label} maxLength={60} placeholder={t('btnblock.namePlaceholder')} onChange={(e) => setLabel(e.target.value)} /></label>
+          <label>{t('btnblock.fieldIcon')}<input className="dialog-input icon" value={icon} maxLength={4} placeholder="✨" onChange={(e) => setIcon(e.target.value)} /></label>
+          <label>{t('btnblock.fieldConfirm')}<input className="dialog-input" value={confirm} maxLength={200} placeholder={t('btnblock.confirmPlaceholder')} onChange={(e) => setConfirm(e.target.value)} /></label>
+        </div>
+      </DialogFrame>
     </OverlayPortal>
   )
 }

@@ -1,5 +1,6 @@
 /** Real loop + in-memory SQLite. Summary provider deliberately ignores abort to exercise the
  * commit fence, original-context continuation, one main request, checkpoint and SSE replay. */
+import { settleActivityWrites } from './userActivity.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,7 +36,8 @@ beforeEach(async () => {
         streamProviderCompletion: async (o: any) => {
           if (o.onToken) {
             payloads.push(o.payload.messages);
-            if (useProgram && payloads.length === 1) return { content: '', toolCalls: [{ id: 'program-call', type: 'function', function: { name: 'read_only_code', arguments: JSON.stringify({ code: 'const a = tool("read_file", {path:"input.txt"}); print(a.split("\\n").filter(x => x.includes("FINDING")));' }) } }], usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls' };
+            if (useProgram && payloads.length === 1) return { content: '', toolCalls: [{ id: 'load', type: 'function', function: { name: 'load_tools', arguments: JSON.stringify({ names: ['read_only_code'] }) } }], usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls' };
+            if (useProgram && payloads.length === 2) return { content: '', toolCalls: [{ id: 'program-call', type: 'function', function: { name: 'read_only_code', arguments: JSON.stringify({ code: 'const a = tool("read_file", {path:"input.txt"}); print(a.split("\\n").filter(x => x.includes("FINDING")));' }) } }], usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls' };
             o.onToken('Done.');
           }
           return { content: 'Done.', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'stop' };
@@ -50,7 +52,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   abortRun(runId); await waitForRunSettlement(runId, 2000);
-  delete process.env.TANGU_HOME; rmSync(home, { recursive: true, force: true });
+  delete process.env.TANGU_HOME; await settleActivityWrites(); rmSync(home, { recursive: true, force: true });
 });
 async function turn(n: number, ephemeralHint = '') {
   runId = `replay-${n}`;
@@ -90,10 +92,10 @@ it('runs nested reads through the actual loop but only replays the selected prog
   useProgram = true;
   writeFileSync(join(home, 'input.txt'), 'DO_NOT_REPLAY_RAW\n'.repeat(1000) + 'FINDING exact-evidence\n');
   await turn(1);
-  expect(payloads).toHaveLength(2);
-  const result = payloads[1].find(m => m.role === 'tool' && m.tool_call_id === 'program-call');
+  expect(payloads).toHaveLength(3);
+  const result = payloads[2].find(m => m.role === 'tool' && m.tool_call_id === 'program-call');
   expect(result.content).toContain('FINDING exact-evidence');
-  expect(JSON.stringify(payloads[1])).not.toContain('DO_NOT_REPLAY_RAW');
+  expect(JSON.stringify(payloads[2])).not.toContain('DO_NOT_REPLAY_RAW');
   const events = await listEventsFrom(runId, 0);
   expect(events.some(e => e.type === 'tool_call' && e.payload.parentCallId === 'program-call')).toBe(true);
   expect(JSON.stringify(events)).not.toContain('DO_NOT_REPLAY_RAW');

@@ -7,7 +7,7 @@ import { WorkspaceDetailView } from '../components/WorkspaceDetailView'
 import { useApp } from '../stores/appStore'
 import { type SpecialKind } from '../tangu/store/tanguSlice'
 import { useWorkspace, recordNav } from '@lcl/engine'
-import { openSession } from '../sessionNav'
+import { openSessionHome } from '../sessionNav'
 import { sessionWorkspaceKey } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { useShallow } from 'zustand/react/shallow'
 
@@ -23,11 +23,11 @@ export function openSpecial(kind: SpecialKind, wsKey?: string): void {
   if (kind === 'workspace' && wsKey != null) a.setDetailWsKey(wsKey)
   a.setActiveSpecial(kind)
   const leaf = useWorkspace.getState().openView(VIEW_TYPE[kind], {}, 'main')
-  // 喂 per-tab 导航历史。restore 作用于本 leaf 自身(navigateLeaf,不再全局 openSpecial —— 那会跳去别的 tab)。
-  if (leaf) {
+  // agents-detail 由主区标签订阅记历史。工作区的 wsKey 不在标签参数里，需单独记录并在原标签恢复。
+  if (leaf && kind === 'workspace') {
     recordNav(leaf.id, `special:${kind}${wsKey ? `:${wsKey}` : ''}`, () => {
       const a2 = useApp.getState()
-      if (kind === 'workspace' && wsKey != null) a2.setDetailWsKey(wsKey)
+      if (wsKey != null) a2.setDetailWsKey(wsKey)
       a2.setActiveSpecial(kind)
       useWorkspace.getState().navigateLeaf(leaf.id, VIEW_TYPE[kind], {})
     })
@@ -38,7 +38,7 @@ export function openSpecial(kind: SpecialKind, wsKey?: string): void {
  *  别在这儿自写 openView({reuseKey:'primary'}):那条恒复用主聊天,等于从这个标签里点会话、
  *  内容却跑到别的标签去(2026-08-16 那轮修掉的老毛病,这一处当时漏了)。 */
 function focusSession(id: string): void {
-  openSession(id)
+  openSessionHome(id)
 }
 
 export function AgentsDetailSpecialView() {

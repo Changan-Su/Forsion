@@ -43,6 +43,24 @@ function fixture() {
   return { pip, made, onGone }
 }
 
+it('never reuses a pending or visible floating preview across runs', async () => {
+  const { pip, made } = fixture()
+  const first = pip.open('a')
+  const second = pip.open('b')
+  expect(await first).toBe(false)
+  expect(made[0].destroyed).toBe(true)
+  pip.ready(100, true)
+  expect(pip.isOpen()).toBe(false)
+  pip.ready(101, true)
+  expect(await second).toBe(true)
+  const plugin = pip.open()
+  expect(made[1].destroyed).toBe(true)
+  pip.ready(102, true)
+  expect(await plugin).toBe(true)
+  pip.dispose()
+  vi.useRealTimers()
+})
+
 describe('Computer Use PiP geometry', () => {
   it('parks 264 wide in the primary work area top-right corner, 24 from the edges', () => {
     const b = pipInitialBounds(AREA)

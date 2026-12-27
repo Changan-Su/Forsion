@@ -3,6 +3,8 @@ import { createTanguProfile, createAiStudioProfile } from '../profiles/index.js'
 import { getToolDefinitions, getToolCapabilities, executeTool } from './registry.js';
 import type { ToolContext } from './toolTypes.js';
 import { SKETCH_LESS_NOTE, SKETCH_SECTION, htmlCardToWire, sketchEnabledFor, sketchTurnSignalFor, visualsPrefOf, withHtmlCardName } from './builtin/sketch.js';
+import { RENDER_RECEIPTS_CAP, closeRenderReceipts, hasPendingRenderReceipts, resolveRenderReceipt } from '../services/renderReceipts.js';
+import { normalizeClientCapabilities } from '../routes/runs.js';
 
 const toolNames = (ctx: ToolContext): string[] => getToolDefinitions(ctx).map((t) => t.function.name);
 
@@ -110,6 +112,11 @@ describe('sketch prompt section (trigger)', () => {
     expect(def?.function.description).toContain('forsionIntelligentUi.ask(');
     expect(def?.function.description).toContain('.copy(');
     expect(def?.function.description).toContain('fs-compare');
+    expect(def?.function.description).toContain('fs-layers');
+    expect(def?.function.description).toContain('--fs-signal');
+    expect(SKETCH_SECTION).toContain('layered stacks -> `fs-layers`; trees, decision branches, loops or arbitrary links -> inline SVG');
+    expect(SKETCH_SECTION).toContain('JSON `<script>` stays inside its own tag');
+    expect(SKETCH_SECTION).toContain('`fs-layers` (layered');
     expect(SKETCH_SECTION).toContain('fs-choice');
     expect(SKETCH_SECTION).toContain('fs-checklist');
     expect(SKETCH_SECTION).toContain('never add inline `style` attributes');
@@ -138,6 +145,63 @@ describe('sketch proactive turn signal', () => {
     expect(s?.section).toContain('Call `intelligent_ui_html` before finishing');
   });
 
+  // 「画一张…图」说的可能是图片也可能是图解:没点出图解种类的,提醒里写明图片画出来就算交付,收尾也据 pictureFits 让位。
+  it.each([
+    '给我画一张夜里城市天际线的图，当桌面壁纸用。',
+    '给我画一张雨后城市街头的图。',
+    '生成一张小猫的图片',
+    '画一张插图，配这篇童话',
+    '帮我做一张活动海报的图，上面写时间和地点',
+    '给我画一张比较可爱的猫的图',
+    '画一张中秋月饼图',
+    '给我画一张看板娘的图',
+    '画一张说明书封面的图',
+    '给我画一张海报，图上写说明文字',
+    'Make me a pencil sketch of my cat.',
+  ])('leaves room for a picture when no kind of diagram is named: %s', (message) => {
+    for (const nativeUi of [false, true]) {
+      const s = sketchTurnSignalFor(message, 'auto', nativeUi);
+      expect(s).toMatchObject({ kind: 'explicit', pictureFits: true });
+      expect(s?.section).toContain('do not add a card beside it');
+      expect(s?.section).toContain('`intelligent_ui_html` before finishing'); // 要的其实是图解时照旧让它出卡
+    }
+  });
+
+  it.each([
+    '画一张流程图',
+    '画一张用户从注册到付款的流程图。',
+    '画张图解释一下',
+    '画张图解释一下 TCP 三次握手。',
+    '画一张图说明手机怎么换壁纸',
+    '画一张图来解释一下',
+    '画一张说明 TCP 三次握手的图',
+    '画一张图演示一下冒泡排序',
+    '解释日食，画一张图',
+    '画一张示意图',
+    '画一张 Notion、Obsidian 和 Logseq 的定位对比图',
+    '画张图比较东京、大阪、京都的人口',
+    '画一张饼图',
+    '画一张壁纸的图，再画一张流程图说明配色',
+    'Draw a diagram of a tree.',
+    'Show a pie chart of the shares.',
+  ])('keeps a named diagram mandatory: %s', (message) => {
+    const s = sketchTurnSignalFor(message);
+    expect(s?.kind).toBe('explicit');
+    expect(s?.pictureFits).toBeUndefined();
+    expect(s?.section).toContain('Call `intelligent_ui_html` before finishing');
+  });
+
+  it.each(['画一张壁纸', '画一张夏日海边的壁纸。', '画一幅插画', '做一张海报'])('never demands a card for a picture named without the word 图: %s', (message) => {
+    expect(sketchTurnSignalFor(message)).toBeUndefined();
+    expect(sketchTurnSignalFor(message, 'auto', true, true, true, true)?.kind).not.toBe('explicit');
+  });
+
+  it('keeps the wording for clients without HTML cards', () => {
+    const s = sketchTurnSignalFor('给我画一张夜里城市天际线的图，当桌面壁纸用。', 'auto', true, true, false);
+    expect(s?.pictureFits).toBeUndefined();
+    expect(s?.section).toContain('This client renders only native');
+  });
+
   it.each([
     '比较 Notion、Obsidian 和 Logseq 的定位、优缺点和价格',
     '从注册到付款有五个步骤，请解释整个用户旅程',
@@ -148,6 +212,7 @@ describe('sketch proactive turn signal', () => {
   });
 
   it.each([
+    '直接拍，也不用先画图：一只橘猫在窗台上伸懒腰，8 秒。',
     '只用文字比较 Notion 和 Obsidian，不要画图',
     '修复 compare.ts 里的 compare function 并补单测',
     '答案是 42',
@@ -276,7 +341,32 @@ describe('sketch execution', () => {
   it('returns a short confirmation for valid html', async () => {
     const r = await executeTool(call({ html: '<b>hi</b>' }) as any, ctx);
     expect(r.isError).toBe(false);
-    expect(r.result).toContain('HTML card rendered');
+    // #1089:画卡发生在客户端,工具只能说「收到了」,不能说「画好了」
+    expect(r.result).toBe('HTML card accepted and sent to the conversation.');
+    expect(r.result).not.toMatch(/rendered/i);
+  });
+
+  it('registers a render receipt only when the client declared the receipts capability', async () => {
+    const withCap = { ...ctx, runId: 'run-rr', clientCapabilities: [RENDER_RECEIPTS_CAP] };
+    // agentLoop 给每次调用的 ctx 带上 toolCallId(= 事件里的工具调用 id);这里照样带
+    const r = await executeTool(call({ html: '<b>hi</b>', title: 'Hi' }) as any, { ...withCap, toolCallId: 'rr-c1' });
+    expect(r.result).toBe('HTML card accepted. It is loading in the conversation; the client reports if it fails to load.');
+    expect(hasPendingRenderReceipts('run-rr')).toBe(true);
+    expect(resolveRenderReceipt('run-rr', 'rr-c1', { phase: 'ready' }), 'keyed by the tool call id').toBe(true);
+    // 没报能力 / 没有 runId:不登记(也就不会让收尾边界去等)
+    await executeTool(call({ html: '<b>x</b>' }) as any, { ...ctx, runId: 'run-rr2', toolCallId: 'rr-c2' });
+    expect(hasPendingRenderReceipts('run-rr2')).toBe(false);
+    const noRun = await executeTool(call({ html: '<b>x</b>' }) as any, { ...ctx, clientCapabilities: [RENDER_RECEIPTS_CAP], toolCallId: 'rr-c3' });
+    expect(noRun.result).toBe('HTML card accepted and sent to the conversation.');
+    // 报错的调用不画卡,也不登记
+    const bad = await executeTool(call({ html: ' ' }) as any, { ...withCap, runId: 'run-rr3', toolCallId: 'rr-c4' });
+    expect(bad.isError).toBe(true);
+    expect(hasPendingRenderReceipts('run-rr3')).toBe(false);
+    closeRenderReceipts('run-rr');
+  });
+
+  it('keeps the receipts capability name inside the run ingress whitelist', () => {
+    expect(normalizeClientCapabilities([RENDER_RECEIPTS_CAP])).toEqual([RENDER_RECEIPTS_CAP]);
   });
 
   it('rejects empty html', async () => {

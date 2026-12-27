@@ -66,4 +66,12 @@ describe('channelsStore polling lifecycle', () => {
 
     expect(listChannels).not.toHaveBeenCalled()
   })
+
+  it('distinguishes an off switch from an engine without owner reminders', async () => {
+    listChannels.mockResolvedValueOnce({ available: true, channels: [], ownerNoticeEnabled: false })
+    await useChannels.getState().refresh()
+    expect(useChannels.getState().ownerNoticeEnabled).toBe(false)
+    await useChannels.getState().refresh()
+    expect(useChannels.getState().ownerNoticeEnabled).toBeUndefined()
+  })
 })

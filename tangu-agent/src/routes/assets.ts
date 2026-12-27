@@ -10,7 +10,8 @@
  *       mcp 仅 standalone/TUI(deps().mcp 装配了才有内容,云端恒 [])。
  */
 import { Router } from 'express';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { L } from '../tui/i18n.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
 import { resolveTools, isMcpDeferred, mcpCatalogHint } from '../tools/toolRegistry.js';
@@ -240,7 +241,7 @@ router.get('/agent/tools', authMiddleware, async (req: AuthRequest, res) => {
             server: s.name,
             transport: s.transport,
             status: s.status,
-            error: s.error || null,
+            error: [s.error, s.serverOutput].filter(Boolean).join('\n') || null,
             ...(s.signedIn ? { signedIn: true } : {}),
             ...(s.auth ? { auth: s.auth } : {}),
             ...(s.connector ? { connector: s.connector } : {}),
@@ -294,7 +295,11 @@ router.post('/agent/mcp/probe', authMiddleware, async (req: AuthRequest, res) =>
   if (!mcp) return res.status(404).json({ detail: 'MCP is not available in this engine' });
   const cfg = req.body?.config;
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg) || (!cfg.command && !cfg.url)) return res.status(400).json({ detail: 'config needs a command or url' });
-  res.json(await mcp.probe(cfg));
+  try {
+    res.json(await mcp.probe(cfg));
+  } catch (e) {
+    sendInternalError(res, e, L('MCP 连接测试失败', 'MCP probe failed'), { fixedDetail: true });
+  }
 });
 
 export default router;

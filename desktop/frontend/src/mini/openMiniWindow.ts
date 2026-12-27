@@ -2,6 +2,7 @@
  *  主进程按实体复用、满 MINI_WINDOW_LIMIT 扇不开并把原因交回来;这里把「不开」变成一句看得见的提示,不静默失败。
  *  Mini 窗里没有通知宿主(NotificationHost 只挂在主窗),由 MiniRoot 经 setMiniNoticeSink 把提示接进卡片。
  *  ⚠️ Tangu 界面(views/chat2)不许引宿主模块(check:tanguboundary):通话键仍直调 window.tangu.openMini,通话那扇本来就不占名额。 */
+import { useSpaceStore } from '@lcl/engine'
 import { registerMessages, translate } from '../i18n'
 import { notifyApp } from '../stores/notificationStore'
 import type { MiniOpenOptions, MiniOpenResult } from '../../../shared/miniPanel'
@@ -20,7 +21,8 @@ export function setMiniNoticeSink(fn: (text: string) => void): () => void {
 export function openMiniWindow(opts?: MiniOpenOptions): Promise<MiniOpenResult | undefined> {
   const open = window.tangu?.openMini
   if (!open) return Promise.resolve(undefined)
-  return Promise.resolve(open(opts)).then((result) => {
+  const height = opts?.spaceId && !opts.height ? useSpaceStore.getState().spaces.find((s) => s.id === opts.spaceId)?.mini?.height : undefined
+  return Promise.resolve(open(height ? { ...opts, height } : opts)).then((result) => {
     if (result && !result.ok && result.reason === 'limit') {
       const text = translate('mini.limit', { n: result.limit })
       if (sink) sink(text)

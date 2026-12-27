@@ -108,8 +108,11 @@ describe('POST /agent/solo/:kind/:id/rotate', () => {
 
   it('Agent:归档旧会话、建新会话(同形状、不同 id),memory 为 queued 或 skipped;之后 open 拿到的是新会话', async () => {
     const cur = (await post('/agent/solo/agent/ario/open')).body.session;
+    await query(`INSERT INTO chat_sessions (id,user_id,app_id,kind,title,parent_session_id) VALUES ('live-topic',?,'tangu','user','Follow up',?)`,[USER,cur.id]);
     const r = await post('/agent/solo/agent/ario/rotate');
     expect(r.status).toBe(200);
+    const [topic]=await query<any[]>('SELECT parent_session_id FROM chat_sessions WHERE id=?',['live-topic']);
+    expect(topic.parent_session_id).toBe(r.body.session.id);
     expect(['queued', 'skipped']).toContain(r.body.memory);
     expect(r.body.session.id).not.toBe(cur.id);
     expect(r.body.session.agent_config.soloAgentSlug).toBe('ario');

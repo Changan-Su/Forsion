@@ -29,8 +29,9 @@ ctx.addStyle(`
 .r8-body { flex: 1; overflow: auto; padding: 16px 20px; }
 .r8-icon-btn { width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); cursor: pointer; }
 .r8-icon-btn:hover { background: var(--overlay-light); color: var(--text); }
-.r8-card { padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--card-shadow); margin-bottom: 8px; }
-.r8-card small { color: var(--text-muted); }
+.r8-card { margin-bottom: 8px; }
+.r8-card.r8-legacy { padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--card-shadow); }
+.r8-card small, .r8-row small { color: var(--text-muted); }
 `)
 
 let items = [], seq = 0
@@ -101,10 +102,13 @@ ctx.registerView({
     } })
     head.actions.append(segSlot, selSlot, filt.b, exp.b, more.b, add)
     root.append(body)
+    const surfaces = []
+    const clearCards = () => surfaces.splice(0).forEach(h => h.dispose())
     let empty = null
     const draw = () => {
       addLabel.textContent = t('add')
       empty?.dispose(); empty = null
+      clearCards()
       body.textContent = ''
       const list = items.filter((i) => filter === 'all' || (filter === 'done' ? i.done : !i.done)).sort((a, b) => sort === 'name' ? titleOf(a).localeCompare(titleOf(b)) : b.at - a.at)
       if (!list.length) {
@@ -112,19 +116,37 @@ ctx.registerView({
         empty = ctx.ui.mountEmptyState(box, { icon: 'list-checks', title: T('empty.title'), line: T('empty.line'), action: { label: T('list.new'), icon: 'plus', run: addItem } })
         return
       }
+      // Long lists share one surface. The host adds separators to the direct rows.
+      const group = list.length > 8 && ctx.ui.mountSurface ? document.createElement('div') : null
       for (const i of list) {
         const c = document.createElement('div'); c.className = 'r8-card'; c.dataset.r8 = 'card'
         const name = document.createElement('div'); name.textContent = titleOf(i)
         const st = document.createElement('small'); st.textContent = i.done ? t('f.done') : t('f.open')
-        c.append(name, st)
+        if (group) {
+          c.className = 'r8-row'
+          c.append(name, st)
+        } else if (ctx.ui.mountSurface) {
+          const content = document.createElement('div')
+          content.append(name, st)
+          surfaces.push(ctx.ui.mountSurface(c, { type: 'card', content }))
+        } else {
+          c.classList.add('r8-legacy')
+          c.append(name, st)
+        }
         c.addEventListener('contextmenu', (e) => { e.preventDefault(); ctx.ui.contextMenu(e.clientX, e.clientY, [{ label: T('m.rename'), icon: 'pencil', run: () => {} }, { separator: true }, { label: T('m.del'), icon: 'trash-2', danger: true, run: () => {} }]) })
-        body.append(c)
+        if (group) group.append(c)
+        else body.append(c)
+      }
+      if (group) {
+        const slot = document.createElement('div')
+        body.append(slot)
+        surfaces.push(ctx.ui.mountSurface(slot, { type: 'group', content: group }))
       }
     }
     draw()
     redraws.add(draw)
     const unsub = ctx.subscribeLocale?.(draw) // only my own DOM; host-drawn parts follow by themselves
-    return () => { redraws.delete(draw); unsub?.(); empty?.dispose(); seg.dispose(); sel.dispose(); [filt, exp, more].forEach((x) => x.tip?.dispose()); head.dispose(); vm.dispose(); root.remove() }
+    return () => { redraws.delete(draw); clearCards(); unsub?.(); empty?.dispose(); seg.dispose(); sel.dispose(); [filt, exp, more].forEach((x) => x.tip?.dispose()); head.dispose(); vm.dispose(); root.remove() }
   },
 })
 

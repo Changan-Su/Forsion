@@ -13,7 +13,7 @@ import { mergeDbFile, unionLines, type DbMergeDetails, type DbMergeOptions } fro
 import { mergeText3With, splitLogBlocks, mergeBlocks, mergeLogHeaders } from './contentMerge.js';
 import { LEGACY_PERSONAS, LEGACY_PERSONA_PROMPTS_ZH } from './legacyPersonas.js';
 import { USER_MD_TEMPLATE, LEGACY_USER_MD_TEMPLATES } from './userMdTemplate.js';
-import { normalizeMemoryFact } from './entryMark.js';
+import { memoryIdentityKey, normalizeMemoryFact } from './entryMark.js';
 import { hasPortraitTopics, isMemoryDetailPath, mergeLayeredPortrait, mergePortrait, mergeTopicFile, settlePortrait } from './memoryLayers.js';
 
 // ── 路径:哪些上云 ─────────────────────────────────────────────────────────────
@@ -25,6 +25,8 @@ export const HUMAN_SYNC_FILES = ['HUMAN.md', 'AGENT.md', 'SOUL.md', 'MEMORY.md',
 /** 忘掉的事实(墓碑):点开头里唯一上云的一份。 */
 export const MEMORY_TOMBSTONES = '.memory-tombstones.json';
 export const MUSE_SLUG = 'muse';
+/** 退役的内置 Agent(引擎 listAgents 不列它们,也就不会凭它们的许可同步任何东西)。宿主判「B 的同意」要同一张名单(卡三 §6.1 D5,12-09)。 */
+export const RETIRED_BUILTIN_AGENT_SLUGS: readonly string[] = Object.freeze(['general-assistant', 'code-reviewer', 'writing-polish']);
 
 export const isWidgetDataPath = (p: string): boolean => /^WidgetData\/[a-z0-9][a-z0-9_-]{0,63}\/data\.db$/.test(p);
 /** 随账号走的设置文件(2026-11-10):human/Settings/<name>.db,可选族 `settings`(服务端声明了才同步,和 widget-data 同一套做法)。
@@ -228,11 +230,11 @@ export { normalizeMemoryFact };
 export function isMemoryTombstoneActive(tombstone: { forgottenAt: number; restoredAt?: number }): boolean {
   return tombstone.forgottenAt >= (tombstone.restoredAt ?? 0);
 }
-/** 按墓碑滤掉忘掉的事实行(只按指纹;按证据那半在记忆仓库里)。sha256 由调用方给:契约不引 node 内置模块。 */
+/** 按墓碑滤掉忘掉的事实行(只按指纹,指纹 = sha256(memoryIdentityKey):正文 + 插件来源;按证据那半在记忆仓库里)。sha256 由调用方给:契约不引 node 内置模块。 */
 export function dropForgottenFacts(content: string, tombstones: readonly WireTombstone[], sha256: (text: string) => string): string {
   const hashes = new Set(tombstones.filter(isMemoryTombstoneActive).map((t) => t.fingerprint));
   if (!hashes.size) return content;
-  return content.split('\n').filter((line) => !hashes.has(sha256(normalizeMemoryFact(line)))).join('\n');
+  return content.split('\n').filter((line) => !hashes.has(sha256(memoryIdentityKey(line)))).join('\n');
 }
 
 /** config.toml 里顶层的 `key = 值` 一行一个;多行字符串、表头这类看不懂的返回 null(就不按出厂认)。 */

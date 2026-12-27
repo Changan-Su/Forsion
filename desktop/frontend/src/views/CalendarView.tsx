@@ -10,6 +10,7 @@
  *  · 2026-10-20 第二轮方案:桌面右键动作 + 非模态浮卡;手机贴底抽屉、错位起止圆点,轻点空白先建草稿。 */
 import {
   forwardRef,
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -42,7 +43,8 @@ import {
 import { useCalendarMembers } from '../amadeus/store/calendarMembers'
 import { useCalendarConfig, colorForDb, isHidden, defaultDbPath } from '../amadeus/store/calendarConfigStore'
 import { useStableCalendarColors } from '../amadeus/store/calendarColors'
-import { HOUR_PX_DEFAULT, useCalendarNav, type CalDraft } from '../amadeus/store/calendarNavStore'
+import { WidgetSession, useCardNavigation } from './widgetSession'
+import { HOUR_PX_DEFAULT, type CalDraft } from '../amadeus/store/calendarNavStore'
 import { useAgentSchedulePolling, useAgentCalDbs } from '../stores/agentScheduleStore'
 import { useOtherVaultCalDbs } from '../stores/otherVaultCalStore'
 import { useIcsCalDbs } from '../stores/icsCalendarStore'
@@ -68,7 +70,6 @@ import {
   dowLabel,
   addDays,
   addMinutes,
-  coversDay,
   daysRange,
   diffDays,
   eventBox,
@@ -227,7 +228,7 @@ const daySpanClass = (start: Date, end: Date | null, day: Date): string => {
 }
 
 /** 草稿收尾:写了标题 = 保存,没写 = 丢弃(点到别处 / 点网格空白时用;Enter 另走 commit,空标题用占位名)。 */
-function finishDraft(): void {
+function finishDraft(useCalendarNav: ReturnType<typeof useCardNavigation>): void {
   const n = useCalendarNav.getState()
   if (!n.draft) return
   if (n.draft.title.trim()) n.draftApi?.commit()
@@ -238,6 +239,7 @@ const draftGeomKey = (s: { draft: CalDraft | null }): string =>
   s.draft ? `${s.draft.day}|${s.draft.endDay}|${s.draft.startMin}|${s.draft.endMin}` : ''
 
 export function CalendarView({ leafId }: { leafId?: string } = {}) {
+  const useCalendarNav = useCardNavigation()
   const { t } = useI18n()
   // 周首日一变(语言 / 日历设置),月视图整块重挂:它的周行、居中滚动位都按周首日算过一遍。
   const firstDow = useWeekStart()
@@ -256,6 +258,7 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   useViewModes(leafId, { modes: MODE_ITEMS.map((m) => ({ value: m.id, label: m.label, hotkey: m.key.toUpperCase() })), value: mode, onChange: (v) => setMode(v as typeof mode) })
   const hourPx = useCalendarNav((s) => s.hourPx)
   const setHourPx = useCalendarNav((s) => s.setHourPx)
+  const session = useContext(WidgetSession)
   const jumpNonce = useCalendarNav((s) => s.jumpNonce)
   const selection = useCalendarNav((s) => s.selection)
   const hasDraft = useCalendarNav((s) => !!s.draft)
@@ -280,10 +283,13 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
 
   // mini 日历点某日 → 主区丝滑跳转(当前挂载的 month/time 子视图各自在自身坐标系里滚动)。
   useEffect(() => {
-    if (!jumpNonce) return
+    if (!jumpNonce) {
+      if (session?.day) api.current?.goto(session.day)
+      return
+    }
     const d = useCalendarNav.getState().jumpDate
     if (d) api.current?.goto(toLocalDate(d))
-  }, [jumpNonce])
+  }, [jumpNonce, session, useCalendarNav])
 
   useAgentSchedulePolling()
 
@@ -312,7 +318,7 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   /** 点开事件:在事件旁浮卡编辑(10-16 用户:「和之前一样在旁边的悬浮卡片,不要在 right panel」)。 */
   const pick = (key: string, at: Anchor): void => {
     ++interactionEpoch.current
-    if (DESK) finishDraft()
+    if (DESK) finishDraft(useCalendarNav)
     else {
       if (useCalendarNav.getState().draft?.title.trim() && !window.confirm(t('calside.discard'))) return
       useCalendarNav.getState().setDraft(null)
@@ -378,7 +384,7 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
     ++interactionEpoch.current
     const nav = useCalendarNav.getState()
     const had = !!nav.draft || !!nav.selection || !!card
-    if (DESK) finishDraft()
+    if (DESK) finishDraft(useCalendarNav)
     else if (nav.draft) {
       if (nav.draft.title.trim() && !window.confirm(t('calside.discard'))) return true
       nav.setDraft(null)
@@ -420,7 +426,11 @@ export function CalendarView({ leafId }: { leafId?: string } = {}) {
   useEffect(() => {
     const nav = useCalendarNav.getState()
     nav.setDraftApi({ commit: () => void commitRef.current(), cancel: () => useCalendarNav.getState().setDraft(null) })
-    return () => { const n = useCalendarNav.getState(); n.setDraftApi(null); n.setDraft(null); n.setSelection(null) }
+    return () => {
+      const n = useCalendarNav.getState()
+      n.setDraftApi(null)
+      if (!session) { n.setDraft(null); n.setSelection(null) }
+    }
   }, [])
 
   // 手机:双击空白当场建一条 30 分钟的事件并开浮卡(这一轮不动)。
@@ -740,6 +750,7 @@ interface GridProps {
 
 /** 草稿的标题框:格子里直接打。Enter 保存(空标题 = 不建),Esc 丢弃;焦点去别处(草稿卡除外)= 写了就存、没写就丢。 */
 function DraftInput({ first = true }: { first?: boolean }) {
+  const useCalendarNav = useCardNavigation()
   const { t } = useI18n()
   const title = useCalendarNav((s) => s.draft?.title ?? '')
   if (!first || !DESK) return <span className="amx-cal-event-title">{title || t('calview.newEventTitle')}</span>
@@ -764,7 +775,7 @@ function DraftInput({ first = true }: { first?: boolean }) {
       onBlur={(e) => {
         if (e.relatedTarget instanceof Element && e.relatedTarget.closest('.amx-cal-draftcard')) return // Tab 进草稿卡不算点走
         if (!document.hasFocus()) return // 切到别的 App 不算「点到别处」:回来时草稿还在
-        finishDraft()
+        finishDraft(useCalendarNav)
       }}
     />
   )
@@ -775,6 +786,7 @@ const draftShell = {
   onMouseDown: (e: ReactMouseEvent) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault() },
 }
 function DraftChip({ day, colorOf }: { day: Date; colorOf: GridProps['colorOf'] }) {
+  const useCalendarNav = useCardNavigation()
   const draft = useCalendarNav((s) => s.draft)
   if (!draft) return null
   return (
@@ -797,6 +809,7 @@ function secondClick(key: string, x: number, y: number): boolean {
   return hit
 }
 function DraftBlock({ hourPx, colorOf }: { hourPx: number; colorOf: GridProps['colorOf'] }) {
+  const useCalendarNav = useCardNavigation()
   const draft = useCalendarNav((s) => s.draft)
   if (!draft || draft.startMin === null) return null
   const h = ((draft.endMin - draft.startMin) / 60) * hourPx
@@ -813,6 +826,11 @@ function DraftBlock({ hourPx, colorOf }: { hourPx: number; colorOf: GridProps['c
 }
 
 // ── 时间网格(横向连续日列条)────────────────────────────────────────────────
+function timeGridZoneKey(): string | symbol {
+  // 当前偏移相同的时区，夏令时规则也可能不同。取不到时区时不复用分组。
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || Symbol() } catch { return Symbol() }
+}
+
 interface TimeProps extends GridProps {
   n: number
   /** 「周」模式整周可见时 = 周首日(0/1):首列、「今天」与跳转都对齐到这一天(W-74);其余模式 null,按天滚动。 */
@@ -820,7 +838,8 @@ interface TimeProps extends GridProps {
   /** 手机:双击当场建。 */
   onCreate: (day: Date, min: number | null, at: Anchor) => void
 }
-const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekStartDow, events, selectedKey, cutKey, onPick, canCreate, onDismiss, onDraft, colorOf, onTodoDrop, onCreate, titleRef, onGesture }, ref) {
+export const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekStartDow, events, selectedKey, cutKey, onPick, canCreate, onDismiss, onDraft, colorOf, onTodoDrop, onCreate, titleRef, onGesture }, ref) {
+  const useCalendarNav = useCardNavigation()
   const { t } = useI18n()
   const wrap = useRef<HTMLDivElement>(null)
   const gutterHours = useRef<HTMLDivElement>(null) // 表头/全天常驻；仅小时轴随正文纵向滚动。
@@ -834,7 +853,8 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
   const syncGutter = (): void => {
     if (gutterHours.current && wrap.current) gutterHours.current.style.transform = `translateY(${-wrap.current.scrollTop}px)`
   }
-  const today = useMemo(() => startOfDay(new Date()), [])
+  const timeZone = timeGridZoneKey()
+  const today = useMemo(() => startOfDay(new Date()), [timeZone])
   const days = useMemo(() => {
     const b = addDays(today, -DAY_HALF)
     return Array.from({ length: DAY_HALF * 2 + 1 }, (_, i) => addDays(b, i))
@@ -920,7 +940,11 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
     return () => ro.disconnect()
   }, [n]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useLayoutEffect(measureAllday, [events, colw, n, draftGeom]) // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    // 换时区后同一列下标可能对应另一天，跨天条的首列标记也要重新挂到新节点。
+    lastRangeI.current = -1
+    updateTitle()
+  }, [days]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useLayoutEffect(() => {
     const el = wrap.current
@@ -1346,9 +1370,19 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
     try { onTodoDrop(JSON.parse(e.dataTransfer.getData(TODO_DRAG_MIME)), slot.value) } catch { /* 载荷坏了就不动 */ }
   }
 
-  // 全天行:跨天事件占同一行(贪心分道;先开始的、长的在上),只有日期的待办不进来。
-  const allDay = useMemo(() => {
-    const list = events.filter((e) => e.allDay && !dateOnlyTodo(e)).sort((a, b) =>
+  const { columns, lane } = useMemo(() => {
+    const dates = days.map((d) => +startOfDay(d))
+    const byDay = new Map<number, { timed: CalEvent[]; allDay: CalEvent[] }>()
+    for (const date of dates) byDay.set(date, { timed: [], allDay: [] })
+    const list: CalEvent[] = []
+    for (const e of events) {
+      if (!e.allDay) byDay.get(+startOfDay(e.start))?.timed.push(e)
+      else if (!dateOnlyTodo(e)) list.push(e)
+    }
+    for (const { timed } of byDay.values()) timed.sort(byStart)
+
+    // 窗口外的事件也会影响跨入首列的条占哪一行。分道看完整列表，铺条只走窗口内的本地日期。
+    list.sort((a, b) =>
       +startOfDay(a.start) - +startOfDay(b.start) || +startOfDay(b.end ?? b.start) - +startOfDay(a.end ?? a.start))
     const ends: number[] = []
     const lane = new Map<string, number>()
@@ -1358,9 +1392,14 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
       if (i < 0) i = ends.length
       ends[i] = +startOfDay(e.end ?? e.start)
       lane.set(e.key, i)
+      const end = Math.min(ends[i], dates[dates.length - 1])
+      for (let day = new Date(Math.max(s, dates[0])); +day <= end; day = addDays(day, 1)) {
+        byDay.get(+day)?.allDay.push(e)
+      }
     }
-    return { list, lane }
-  }, [events])
+    return { columns: dates.map((date) => byDay.get(date)!), lane }
+  }, [events, days])
+  useLayoutEffect(measureAllday, [columns, colw, n, draftGeom]) // eslint-disable-line react-hooks/exhaustive-deps
   const draftCovers = (d: Date): boolean => !!draftAt && draftAt[2] === 'null' && iso(d) >= draftAt[0] && iso(d) <= draftAt[1]
 
   return (
@@ -1403,10 +1442,9 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
             <span className="amx-cal-tdate">{d.getMonth() + 1}/{d.getDate()}</span>
           </div>
         ))}
-        {days.map((d) => {
-          const here = allDay.list.filter((e) => coversDay(e.start, e.end, d))
+        {days.map((d, index) => {
           const rows: Array<CalEvent | null> = []
-          for (const e of here) rows[allDay.lane.get(e.key) ?? 0] = e
+          for (const e of columns[index].allDay) rows[lane.get(e.key) ?? 0] = e
           return (
             <div key={+d} className="amx-cal-allday2" data-date={iso(d)} onClick={DESK ? undefined : (ce) => {
               if ((ce.target as HTMLElement).closest('.amx-cal-chip-ev') || onDismiss()) return
@@ -1432,7 +1470,7 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
             </div>
           )
         })}
-        {days.map((d) => (
+        {days.map((d, index) => (
           <div
             key={+d}
             className="amx-cal-daycol2"
@@ -1447,7 +1485,7 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
             }}
           >
             {(() => {
-              const dayEvents = events.filter((e) => !e.allDay && sameDay(e.start, d)).sort(byStart) // 后开始的画在上面
+              const dayEvents = columns[index].timed
               const layouts = layoutTimedEvents(dayEvents)
               return dayEvents.map((e) => {
                 const box = eventBox(e.start, e.end, hourPx)
@@ -1522,6 +1560,7 @@ interface MonthProps extends GridProps {
   onCreate: (day: Date, at: Anchor) => void
 }
 export const MonthScroll = forwardRef<CalApi, MonthProps>(function MonthScroll({ anchorRef, events, selectedKey, cutKey, onPick, canCreate, onDismiss, onDraft, colorOf, onCreate, titleRef }, ref) {
+  const useCalendarNav = useCardNavigation()
   const { t } = useI18n()
   const wrap = useRef<HTMLDivElement>(null)
   const [rowH, setRowH] = useState(0)

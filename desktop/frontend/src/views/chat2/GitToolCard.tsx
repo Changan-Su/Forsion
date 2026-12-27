@@ -10,7 +10,9 @@
  * 多仓 Git(11-07,方案 C):工具点名了仓(参数 repo / 结果 repoInfo)→ 连续几步只在同一个仓里并卡,换了仓另起一张;
  * 标题写仓名、小字写在哪;现状用 git/repo 现读,卡上的动作带上这个仓。git_publish(发布到 Forsion Git)也进卡。
  */
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { ReviewContext } from './PullReview'
+import { parsePullLink } from './pullReviewModel'
+import { useContext, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { ArrowDownToLine, Check, ExternalLink, GitBranch, GitCommitHorizontal, Loader2, Sparkles, Upload, UserRound, X } from 'lucide-react'
 import type { GitRemoteInfo, GitSummary, ToolEvent } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { registerMessages, useI18n } from '../../i18n'
@@ -311,6 +313,7 @@ export function GitToolCard({ events, sessionId }: { events: ToolEvent[]; sessio
   const { t } = useI18n()
   const errText = useErrText()
   // 这张卡是哪个仓的(一张卡只有一个仓,见 splitGitRuns);'.' = 项目自己(标题照旧写项目名)
+  const review = useContext(ReviewContext)
   const repoKey = gitRepoKey(events[events.length - 1])
   const repoInfo = [...events].reverse().map(gitRepoInfo).find(Boolean) ?? null
   const { live, reach, reload } = useLiveGit(sessionId, events.map((e) => e.id).join(','), repoKey)
@@ -328,6 +331,7 @@ export function GitToolCard({ events, sessionId }: { events: ToolEvent[]; sessio
   const retryRemote = pushFailed ? (argsOf(lastPush!.arguments).remote as string | undefined) || undefined : undefined
   // 读不到现状时,状态卡退回最后一次 git_status 的结果(手机 / 网页看得到卡,只是不能动手)
   const fromTool = !reach ? parseGitResult([...events].reverse().find((e) => e.name === 'git_status') || { result: '' })?.data : undefined
+  const sites = [...new Set(((git?.remoteList ?? (Array.isArray(fromTool?.remotes) ? fromTool.remotes : [])) as GitRemoteInfo[]).flatMap(r => r?.host !== 'other' && typeof r?.web === 'string' && /^https:\/\/[^/]+\/[\w.-]+\/[\w.-]+$/.test(r.web) ? [r.web] : []))]
   const shown: GitSummary | null | undefined = git ?? (fromTool?.repo ? {
     available: true, repo: true, branch: fromTool.branch, upstream: fromTool.upstream, ahead: fromTool.ahead, behind: fromTool.behind,
     staged: fromTool.changes?.staged, unstaged: fromTool.changes?.unstaged, untracked: fromTool.changes?.untracked,
@@ -373,7 +377,12 @@ export function GitToolCard({ events, sessionId }: { events: ToolEvent[]; sessio
         {!writes.length && (shown?.repo ? <StateBlock git={shown} files /> : <p className="git-card-err">{errText(parseGitResult(events[events.length - 1])?.data.error, parseGitResult(events[events.length - 1])?.data.note || parseGitResult(events[events.length - 1])?.data.message)}</p>)}
         {!writes.length && git?.repo && (remote ? <RemoteRow r={remote} login={live?.login} tag={(git.remoteList?.length ?? 0) > 1} /> : !git.remoteList?.length && <div className="git-card-faint">{t('gitCard.noRemote')}</div>)}
         {!writes.length && (git?.remoteList?.length ?? 0) > 1 && <div className="git-card-faint">{t('gitCard.moreRemotes', { count: git!.remoteList!.length })}</div>}
-        {!writes.length && <Reviews reviews={live ? live.reviews : fromTool?.reviewRequests} site={originOf((git ?? { remoteList: fromTool?.remotes })?.remoteList?.find((r: { host?: string }) => r.host === 'forsion')?.web)} open={openPage} />}
+        {!writes.length && <Reviews reviews={live ? live.reviews : fromTool?.reviewRequests} site={originOf((git ?? { remoteList: fromTool?.remotes })?.remoteList?.find((r: { host?: string }) => r.host === 'forsion')?.web)} open={(url) => {
+          const match = parsePullLink(url, sites)
+          if (match && sessionId && review) review({ sessionId, repo: repoKey, ...match })
+          else openPage(url)
+        }} />}
+        {sessionId && review && sites.length > 0 && <div className="git-card-acts">{sites.map(web => <button key={web} className="btn sm" data-pr-entry onClick={() => review({sessionId, repo: repoKey, web})}>{t('pr.entry')}{sites.length > 1 ? ' · ' + web.slice(8) : ''}</button>)}</div>}
         {actErr && <p className="git-card-err">{actErr}</p>}
         {form && canAct && sessionId ? <CommitForm gref={gref} onCancel={() => setForm(false)} onDone={() => { setForm(false); reload() }} /> : (reach || writes.length > 0) && <div className="git-card-acts">
           {canAct && !!total && <button type="button" className="btn sm primary" data-git-card-act="commit" onClick={() => setForm(true)}><GitCommitHorizontal size={13} />{t('projectProfile.git.commit')}</button>}

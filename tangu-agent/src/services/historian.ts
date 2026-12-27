@@ -9,6 +9,7 @@
  * 配合扫描谓词 `last IS NULL OR last < updated_at`，保证只在会话有**新活动**后才再扫，不重复处理。
  * 成本：背景任务、用户未主动发起 → 只记 usage（projectSource='ai-studio-historian'），默认不扣用户配额。
  */
+import { withoutPluginLines } from '../contracts/modeProvenance.js';
 import { query, getOlderThanSql } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
 import { claudeThinkingHeadroom } from '../llm/openaiCompat.js';
@@ -387,7 +388,8 @@ async function fillInTanguSession(
   // 记忆域用 als.run 包住整段(不用 enterWith):回调跑在上报 done 的请求链上,不能改它的上下文,也不能串给别的会话。
   await runWithUserAgentScope(userId, memSlug || '', async () => {
     let existingMemory = '';
-    try { existingMemory = String((await deps().brain.memory.getMemory(userId)).content || '').slice(-MEMORY_CONTEXT_CHARS); } catch { /* 读不到就不给 */ }
+    // 插件模式记下的行不给:补记的模型会照抄它们写回成不带来源记号的新条目,那句指令就洗成了普通记忆
+    try { existingMemory = withoutPluginLines(String((await deps().brain.memory.getMemory(userId)).content || '')).slice(-MEMORY_CONTEXT_CHARS); } catch { /* 读不到就不给 */ }
     const out = await chargedCompletion(userId, modelId, [
       { role: 'system', content: TANGU_FILLIN_PROMPT },
       { role: 'user', content: `[Existing memory]\n${existingMemory || '(empty)'}\n\n[Conversation]\n${transcript}` },

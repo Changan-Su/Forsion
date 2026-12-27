@@ -95,7 +95,21 @@ describe('应用内复制粘贴保语义色(D-09 / I-14)', () => {
   })
 })
 
-describe('toDOM:存量里被旧版写成 rgb() 的色板色也认回语义名(只影响显示)', () => {
+describe('toDOM:高亮的主题色与自定义底色只影响显示', () => {
+  it('treats Follow accent as a themed highlight and preserves the original fills on copy', async () => {
+    const src = 'a <mark style="background:var(--amx-accent-fill)">accent</mark> <mark style="background:#223344">dark</mark> <mark style="background:#fff0d1">light</mark>\n'
+    const b = await boot(src)
+    const dom = b.view.dom
+    const [accent, dark, light] = dom.querySelectorAll('mark')
+    expect(accent.dataset.hl).toBe('accent')
+    expect(accent.dataset.amxBg).toBe('var(--amx-accent-fill)')
+    expect(dark.dataset.hl).toBeUndefined()
+    expect(light.dataset.hl).toBeUndefined()
+    expect(dark.style.getPropertyValue('--amx-mark-ink')).toBe('#ffffff')
+    expect(light.style.getPropertyValue('--amx-mark-ink')).toBe('#000000')
+    expect(b.md(DOMParser.fromSchema(b.view.state.schema).parse(dom))).toBe(src)
+  })
+
   it('rgb(198, 34, 34) → data-hlc=red;rgb(254, 243, 161) → data-hl=yellow', async () => {
     const b = await boot('<span style="color:rgb(198, 34, 34)">a</span> <mark style="background:rgb(254, 243, 161)">b</mark>\n')
     const dom = b.view.dom

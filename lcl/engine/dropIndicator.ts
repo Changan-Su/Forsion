@@ -193,7 +193,7 @@ export function createDropIndicator(opts: { host?: HTMLElement; className?: stri
 
 /** 与 base.css 的 --land-duration 同值(兜底计时用)。 */
 export const LAND_MS = 160
-const LAND_TRANSITION = 'transform var(--lcl-land, 160ms) var(--lcl-drop-ease, cubic-bezier(.2,.8,.2,1)), box-shadow var(--lcl-land, 160ms) var(--lcl-drop-ease, cubic-bezier(.2,.8,.2,1))'
+const LAND_TRANSITION = 'scale var(--lcl-land, 160ms) var(--lcl-drop-ease, cubic-bezier(.2,.8,.2,1)), transform var(--lcl-land, 160ms) var(--lcl-drop-ease, cubic-bezier(.2,.8,.2,1)), box-shadow var(--lcl-land, 160ms) var(--lcl-drop-ease, cubic-bezier(.2,.8,.2,1))'
 
 /** 视口坐标的左上角(DOMRect 直接能传)。 */
 export interface LandPoint { x: number; y: number }
@@ -254,7 +254,7 @@ function flight(el: HTMLElement, dx: number, dy: number, lead: boolean): Flight 
   s.transition = 'none'
   s.transform = `translate(${dx}px, ${dy}px)${base}`
   if (lead) {
-    s.boxShadow = 'var(--card-shadow)'
+    s.boxShadow = 'var(--card-shadow-lift, var(--card-shadow))'
     // 定位元素彼此按文档序叠:让飞着的那个压在邻居上面。不定位的元素有 transform 就画在普通流之上,不用管。
     if (getComputedStyle(el).position !== 'static') s.zIndex = '1'
   }

@@ -1,18 +1,23 @@
 /** Amadeus 全局浮层(Root 级挂载):左栏折叠会卸载面板,浮层不能住在面板/侧栏里。
  *  复用 engine 命令面板的 cmd-* 外观;cmd-row/cmd-path 两个补充类在 amadeus-host.css。
  *  组件随 overlay 状态整体卸载 → 每次打开都是干净的输入态,无需重置。 */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { followLink } from './linkNavigation'
+import type { LinkRequest } from '@amadeus/lib/linkRequest'
 import { chatToastDock } from './lib/chatToastDock'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useUiStore } from '@amadeus/store/uiStore'
-import { ConfirmDialog } from '@amadeus/components/Dialogs'
+import { watchCloudLibraryNotices } from '@amadeus/lib/cloudLibraryNotice'
+import { ConfirmDialog, ViewportLayer } from '@amadeus/components/Dialogs'
 import { WikiHoverPreview } from '@amadeus/components/WikiHoverPreview'
 import { AskStringHost } from '@amadeus/components/askString'
 import { GitCloneHost } from './components/GitCloneDialog'
 import { GitAddRemoteHost } from './components/GitAddRemoteDialog'
 import { DeleteAssetsHost } from '@amadeus/components/askDeleteAssets'
 import { NewDrawingHost } from '@amadeus/components/askNewDrawing'
+import { NewNotebookHost } from '@amadeus/components/askNewNotebook'
+import { ExportPdfHost } from '@amadeus/notebook/exportPdf'
 import { CloudSyncDialogHost } from './components/CloudSyncDialog'
 import { SyncRecordsDialogHost } from './sync/SyncRecordList'
 import { AutomationBuilderHost } from './amadeusAutomation'
@@ -31,6 +36,7 @@ import { insertTemplate, listTemplates } from './amadeusTemplates'
 import { templateFolders } from '@amadeus/plugins/templateHooks'
 import { openTagView } from './amadeusPanels'
 import { registerMessages, useI18n } from './i18n'
+import { useIcsSaveToast } from './stores/icsCalendarStore'
 import { useNotifications } from './stores/notificationStore'
 import { windowKind } from './windowKind'
 import type { AmadeusToastDetail } from '@amadeus/unified/writeSafety'
@@ -61,9 +67,18 @@ registerMessages({
 const baseName = (p: string): string => (p.split(/[\\/]/).pop() ?? p).replace(/\.md$/i, '')
 
 export function AmadeusOverlays() {
+  const vaultSurface = usePageStore((s) => s.vaultSurface)
+  // 手机换云桥时，转发壳和 vaultSurface 都可能保持不变。
+  const [bridgeVersion, refreshBridge] = useReducer((version: number) => version + 1, 0)
+  const [vaultToast, setVaultToast] = useState<string | null>(null)
+  useEffect(() => {
+    if (vaultSurface !== 'local') return watchCloudLibraryNotices(refreshBridge, setVaultToast)
+  }, [vaultSurface, bridgeVersion])
   const overlay = useUiOverlay((s) => s.overlay)
   const templateCtx = useUiOverlay((s) => s.templateCtx)
-  const toast = useUiStore((s) => s.toast) // 插件 notify / 字数统计等的全局吐司(自动 2.6s 消失)
+  // 停写原因和编辑器的未保存提示可能同时到达，各自到期或撤回。
+  const message = useUiStore((s) => s.toast)
+  const toast = vaultToast && message ? `${vaultToast} ${message}` : vaultToast ?? message
   // 聊天列可见时挂到输入卡上方(走查续六 6.5,见 lib/chatToastDock);每条新吐司查一次落点
   const toastDock = useMemo(() => (toast ? chatToastDock() : null), [toast])
   // 斜杠菜单「模板」经 CustomEvent 解耦触发(vendored MarkdownBlock 不 import 桌面 store)。
@@ -105,6 +120,13 @@ export function AmadeusOverlays() {
     window.addEventListener('amadeus:open-tag', onOpenTag)
     return () => window.removeEventListener('amadeus:open-tag', onOpenTag)
   }, [])
+  useEffect(() => {
+    const onLink = (e: Event): void => {
+      if (!e.defaultPrevented && followLink((e as CustomEvent<LinkRequest>).detail)) e.preventDefault()
+    }
+    window.addEventListener('amadeus:follow-link', onLink)
+    return () => window.removeEventListener('amadeus:follow-link', onLink)
+  }, [])
   // [[xxx.db]] 点击应用内开 db tab(pageStore 发事件解耦,同模板选择器模式)。
   useEffect(() => {
     const onOpenDb = (e: Event): void => {
@@ -129,6 +151,7 @@ export function AmadeusOverlays() {
       const st = usePageStore.getState()
       const src = d?.sourcePath ?? st.activePage ?? undefined
       const newTab = !!d?.newTab
+      if (followLink({ inner: inner.split('|')[0], src, newTab })) return
       const page = resolvePageName(raw, st.pages, src)
       if (page) { void openNote(page, { newTab }); return }
       const file = resolveFileName(raw, st.files, src)
@@ -200,6 +223,8 @@ export function AmadeusOverlays() {
       <GitAddRemoteHost />
       <DeleteAssetsHost />
       <NewDrawingHost />
+      <NewNotebookHost />
+      <ExportPdfHost />
       <CloudSyncDialogHost />
       <SyncRecordsDialogHost />
       <AutomationBuilderHost />
@@ -268,7 +293,7 @@ function TemplatePicker({ ctx }: { ctx: TemplateCtx }) {
   }
 
   return (
-    <div className="cmd-overlay" onMouseDown={close}>
+    <ViewportLayer className="cmd-overlay" onMouseDown={close}>
       <div className="cmd-panel" onMouseDown={(e) => e.stopPropagation()}>
         <input
           className="cmd-input"
@@ -303,8 +328,14 @@ function TemplatePicker({ ctx }: { ctx: TemplateCtx }) {
           <span className="cmd-foot-count">{t('amoverlay.templateCount', { n: templates.length })}</span>
         </div>
       </div>
-    </div>
+    </ViewportLayer>
   )
+}
+
+/** 插件能在没有全局浮层的窗口导入日历。只接收本窗口未能通过通知栈显示的保存错误。 */
+export function IcsSaveToast() {
+  const text = useIcsSaveToast()
+  return text ? <BottomToast key={text} text={text} /> : null
 }
 
 /** 底部居中的轻吐司:进退场是 base.css 的 data-motion="toast"(走查续八 8.5 A),卸载时留替身放完退场。 */

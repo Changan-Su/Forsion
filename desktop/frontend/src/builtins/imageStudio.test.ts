@@ -8,14 +8,14 @@ const engine = vi.hoisted(() => ({
 vi.mock('@lcl/engine', () => ({ ...engine, Skeleton: () => null, useWorkspace: { getState: () => engine.workspace }, useSpaceStore: { getState: () => engine.space } }))
 vi.mock('../features/runtime', () => ({ hasNativeFeature: () => engine.tangu }))
 vi.mock('../components/SpaceButton', () => ({ SpaceButton: () => null }))
-vi.mock('../product', () => ({ PRODUCT: { defaultSpace: 'home' } }))
+vi.mock('../product', () => ({ PRODUCT: { defaultSpace: 'home', spaces: ['tangu'] } }))
 import { imageStudioAvailable, imageStudioSpace, installImageStudioSpace, installImageStudioViews, removeImageStudioSpace } from './imageStudio'
 import { BUILTINS } from './index'
 beforeEach(() => { vi.clearAllMocks(); engine.space.spaces = []; engine.tangu = true })
 describe('Image Studio builtin contribution', () => {
   it('registers native Views and builds the Space with native panels', () => {
     installImageStudioViews(); imageStudioSpace.build()
-    expect(engine.registerView.mock.calls.map(call => call[0].type)).toEqual(['image-studio', 'image-studio-nav', 'image-studio-chat', 'image-studio-assets', 'image-studio-inspector'])
+    expect(engine.registerView.mock.calls.map(call => call[0].type)).toEqual(['image-studio', 'image-studio-nav', 'image-studio-chat', 'image-studio-assets', 'image-studio-inspector', 'chat-works'])
     expect(engine.workspace.openView.mock.calls).toEqual([['image-studio', {}, 'main'], ['image-studio-nav', {}, 'left']])
     expect(engine.workspace.initializeSidebar).toHaveBeenCalledWith('right', false)
   })

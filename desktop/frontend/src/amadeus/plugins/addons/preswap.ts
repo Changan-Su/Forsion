@@ -6,6 +6,7 @@
  * 不扫它的源码(主进程 `market:stagedPlugin` 只读交来那一个包的清单(装好的插件同一套 sanitize)和 CHANGELOG.md 开头一段):
  *
  *   肯定对不上(会停):
+ *     · 两份完整声明中，稳定位置被撤掉、换种类或数据版本不兼容。
  *     · 拓展点名听的活动(挂接表里 `activity:<名字>` 那一路)在此刻装着那一版的清单 `events` 里有、在暂存的新版清单里没了。
  *       必需的那条 → 这个拓展换上后会停;标了可有可无的 → 会少一处(不算「会停」,信里另说一句)。
  *     · 新版过不了这台应用的门禁(`apiVersion` / `minAppVersion` / 商店的平台要求):原插件换上后自己都起不来,上面的拓展全停。
@@ -16,7 +17,7 @@
  *   拓展这次没在跑(挂接表里拿不到它点名的事件)。门禁 / 版本那两条照判。
  *
  * 结论落盘(`forsion.pluginAddons.preswap.v1.<原插件运行身份>`,只主窗写;读不出来 = 不知道:不当成「没有」,要写前先另存原文):
- * 设置页「拓展」一节顶上那行提示读它(设置浮窗是另一个窗口);同一个暂存版本的信只发一次(`notified`)。换上了 / 暂存的版本变了 → 删。
+ * 设置页「拓展」一节顶上那行提示读它(设置浮窗是另一个窗口);同一轮暂存的同一结论只发一次(`notified`)。换上了 / 暂存的版本变了 → 删。
  *
  * 告诉用户:只有存在「会停」时才发一封收件箱信、设置页那行提示才出现(没有就不打扰)。
  *
@@ -32,13 +33,15 @@
  * ⚠️ 开关(插件拓展)关着:control.ts 不起,这里一个 key 不写、一个监听不挂、不请主进程挡任何版本。
  * 测试:preswap.test.ts。
  */
-import { cmpVersion } from '@amadeus-shared/ipc'
+import { nanoid } from 'nanoid'
+import { cmpVersion, isExtensionPointName, type PluginExtensionPoint } from '@amadeus-shared/ipc'
 import { marketItemAddonHeld, type MarketAddonHold, type MarketAddonHoldReason, type MarketPluginUpdate, type MarketPluginUpdates, type StagedPluginInfo } from '../../../../../shared/marketPluginUpdates'
 import { currentLocale, translate } from '../../../i18n'
 import { pluginDisplayName } from '../display'
 import type { AmadeusPlugin } from '../types'
-import { getRaw, removeRaw, setRaw } from './surface'
+import { getRaw, pointChange, removeRaw, setRaw, type PointChange } from './surface'
 import type { AddonHookKind } from './types'
+import { addonPointsEnabled } from './flag'
 import './messages'
 
 /** 换版前核对结论的 key 前缀(后接原插件的运行身份)。 */
@@ -55,11 +58,12 @@ export const ADDON_PRESWAP_RETRIES = 3
 
 /** 一个拓展换上后会停 / 少一处的原因。 */
 export type AddonPreswapReason =
+  | { kind: PointChange; point: string }
   | { kind: 'event-gone'; event: string }
   | { kind: 'base-gate'; gate: 'api' | 'minApp' | 'requirements' }
   | { kind: 'too-old'; minVersion: string }
 
-export interface AddonPreswapHook { kind: AddonHookKind; target: { name: string }; optional?: boolean }
+export interface AddonPreswapHook { kind: AddonHookKind; target: { name: string; pointKind?: PluginExtensionPoint['kind'] }; optional?: boolean }
 
 export interface AddonPreswapAddonInput {
   id: string
@@ -79,7 +83,8 @@ export interface AddonPreswapInput {
   version: string
   rollback: boolean
   /** 暂存包的清单(门禁结论 + 声明的活动名);null = 读不到。 */
-  staged: { gate: StagedPluginInfo['gate']; events: readonly string[] } | null
+  staged: { gate: StagedPluginInfo['gate']; events: readonly string[]; points?: readonly PluginExtensionPoint[] } | null
+  oldPoints?: readonly PluginExtensionPoint[]
   /** 此刻装着那一版清单里声明的活动名;null = 拿不到。 */
   oldEvents: readonly string[] | null
   /** 用户开着、没被挡下的拓展(关着的、挡下的换不换版都不跑,不算)。 */
@@ -127,6 +132,14 @@ export function judgeAddonPreswap(i: AddonPreswapInput): AddonPreswapResult {
     const optional: AddonPreswapReason[] = []
     let later = 0
     for (const h of a.hooks) {
+      if (h.kind === 'point') {
+        const point = h.target.name
+        const before = i.oldPoints?.find(p => p.name === point)
+        if (!before || !i.staged.points || (h.target.pointKind && h.target.pointKind !== before.kind)) { later++; continue }
+        const kind = pointChange(before, i.staged.points.find(p => p.name === point))
+        if (kind) pushReason(h.optional || a.otherSideRunning ? optional : stop, { kind, point })
+        continue
+      }
       const r = activityGone(h, i)
       if (!r) { later++; continue }
       if (r.gone) pushReason(h.optional || a.otherSideRunning ? optional : stop, { kind: 'event-gone', event: r.event })
@@ -164,6 +177,8 @@ export function changelogSection(text: string | undefined, version: string, max 
 
 // ── 落盘的结论 ──────────────────────────────────────────────────────────────────
 
+interface PreswapLetter { scope: string; idempotencyKey: string; notified?: boolean }
+
 export interface AddonPreswapRecord {
   v: 1
   /** 商店条目 id(state.json 那一项)。 */
@@ -174,14 +189,26 @@ export interface AddonPreswapRecord {
   stop: AddonPreswapAddon[]
   partial: AddonPreswapAddon[]
   later: number
-  /** 这个暂存版本的信发过了。 */
+  /** 当前结论的回执和键。 */
   notified?: boolean
+  idempotencyKey?: string
+  /** 同一轮暂存的结论可能来回变化，临时关闭拓展也保留原信。 */
+  letters?: PreswapLetter[]
+}
+
+// 只认核对结论和实际挡放状态，挂接顺序、显示语言和核对时间不参与。
+function preswapScope(rec: AddonPreswapRecord, held: boolean): string {
+  const group = (addons: AddonPreswapAddon[]) => addons.map((a) =>
+    JSON.stringify([a.id, a.reasons.map((r) => JSON.stringify(r)).sort()])).sort()
+  return JSON.stringify([rec.rollback, held, group(rec.stop), group(rec.partial), rec.later])
 }
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
 const isStr = (x: unknown): x is string => typeof x === 'string'
+const isPreswapKey = (x: unknown): x is string => isStr(x) && /^addon\.preswap\.[A-Za-z0-9_-]{21}$/.test(x)
 function parseReason(x: unknown): AddonPreswapReason | null {
   if (!isObj(x)) return null
+  if ((x.kind === 'point-gone' || x.kind === 'point-kind' || x.kind === 'point-version') && isExtensionPointName(x.point)) return { kind: x.kind, point: x.point }
   if (x.kind === 'event-gone' && isStr(x.event)) return { kind: 'event-gone', event: x.event }
   if (x.kind === 'base-gate' && (x.gate === 'api' || x.gate === 'minApp' || x.gate === 'requirements')) return { kind: 'base-gate', gate: x.gate }
   if (x.kind === 'too-old' && isStr(x.minVersion)) return { kind: 'too-old', minVersion: x.minVersion }
@@ -204,7 +231,18 @@ export function parseAddonPreswapRecord(v: unknown): AddonPreswapRecord | null {
     || typeof v.later !== 'number' || !Number.isFinite(v.later) || (v.notified !== undefined && typeof v.notified !== 'boolean')) return null
   const stop = parseAddons(v.stop), partial = parseAddons(v.partial)
   if (!stop || !partial) return null
-  return { v: 1, item: v.item, version: v.version, rollback: v.rollback, at: v.at, stop, partial, later: v.later, ...(v.notified ? { notified: true } : {}) }
+  const key = v.idempotencyKey
+  if (key !== undefined && !isPreswapKey(key)) return null
+  const letters: PreswapLetter[] = []
+  if (v.letters !== undefined) {
+    if (!Array.isArray(v.letters)) return null
+    for (const l of v.letters) {
+      if (!isObj(l) || !isStr(l.scope) || !isPreswapKey(l.idempotencyKey) || (l.notified !== undefined && typeof l.notified !== 'boolean')) return null
+      letters.push({ scope: l.scope, idempotencyKey: l.idempotencyKey, ...(l.notified ? { notified: true } : {}) })
+    }
+  }
+  return { v: 1, item: v.item, version: v.version, rollback: v.rollback, at: v.at, stop, partial, later: v.later,
+    ...(v.notified ? { notified: true } : {}), ...(key ? { idempotencyKey: key } : {}), ...(letters.length ? { letters } : {}) }
 }
 
 export type AddonPreswapRead = { kind: 'ok'; value: AddonPreswapRecord } | { kind: 'none' } | { kind: 'unknown'; raw?: string }
@@ -235,6 +273,9 @@ function dropAddonPreswap(baseId: string, prev: AddonPreswapRead): void {
 
 function reasonText(r: AddonPreswapReason, baseName: string): string {
   switch (r.kind) {
+    case 'point-gone': return translate('pluginhost.addonPreswap.reason.pointGone', { point: r.point })
+    case 'point-kind': return translate('pluginhost.addonPreswap.reason.pointKind', { point: r.point })
+    case 'point-version': return translate('pluginhost.addonPreswap.reason.pointVersion', { point: r.point })
     case 'event-gone': return translate('pluginhost.addonPreswap.reason.eventGone', { event: r.event })
     case 'base-gate': return translate('pluginhost.addonPreswap.reason.baseGate', { base: baseName })
     case 'too-old': return translate('pluginhost.addonPreswap.reason.tooOld', { base: baseName, minVersion: r.minVersion })
@@ -274,13 +315,25 @@ const itemSig = (x: MarketPluginUpdate): string => JSON.stringify([x.pendingVers
 function takeMarket(next: MarketPluginUpdates | null): void {
   const before = new Map((market?.items ?? []).map((x) => [x.id, itemSig(x)]))
   for (const x of next?.items ?? []) if (before.get(x.id) !== itemSig(x)) holdAsked.delete(x.id)
+  // A discarded package may be staged again with different contents at the same version.
+  for (const old of market?.items ?? []) {
+    if (!old.pendingVersion) continue
+    const current = next?.items.find(x => x.id === old.id)
+    if (current?.pendingVersion === old.pendingVersion && current.pendingRollback === old.pendingRollback
+      && !(old.phase === 'downloading' && current.phase === 'staged')) continue
+    const key = `${old.id}@${old.pendingVersion}`
+    staged.delete(key)
+    reading.delete(key)
+    retried.delete(key)
+    holdAsked.delete(old.id)
+  }
   market = next
 }
 let offMarket: (() => void) | null = null
 let onChange: (() => void) | null = null
 /** 暂存包读回来的(`商店条目@版本` → 结果;null = 读不到)。 */
 const staged = new Map<string, StagedPluginInfo | null>()
-const reading = new Set<string>()
+const reading = new Map<string, object>()
 /** 读不到暂存包的再读几次(`商店条目@版本` → 已再读的次数)、等着再读的计时器。 */
 const retried = new Map<string, number>()
 const retryTimers = new Set<ReturnType<typeof setTimeout>>()
@@ -288,8 +341,16 @@ const retryTimers = new Set<ReturnType<typeof setTimeout>>()
  *  那一项变了(用户拨了开关、点了「仍然更新」、暂存了新版本 …,每变一次主进程都广播一份)→ 忘掉,照样再请。 */
 const holdAsked = new Map<string, string>()
 const holdBusy = new Set<string>()
-/** 这次运行试过发信的(`原插件@版本`):发不出去这次运行不再试,下次启动再试。 */
+/** 这次运行试过的预告信幂等键:在路上的、发成了的不再发;发不出去的进 failedLetters,宿主到点补发时删掉记号再发。 */
 const tried = new Set<string>()
+/** 发不出去、等补发的预告信幂等键(G-ui 12,同第 1 期那封 / 汇总信,#1242):宿主按退避到点(或引擎连上)调 retryAddonPreswapLetters。 */
+const failedLetters = new Set<string>()
+
+/** 宿主补发(control.ts retryInbox):发不出去的那几封删掉「试过」的记号,下一次体检照那一刻的结论再发。 */
+export function retryAddonPreswapLetters(): void {
+  for (const k of failedLetters) tried.delete(k)
+  failedLetters.clear()
+}
 /** 主窗最近一次写下的(原插件 → 签名):一样就不读不写。 */
 const wroteSig = new Map<string, string>()
 
@@ -343,19 +404,23 @@ export interface AddonPreswapEnv {
   otherSideRunning?(addonId: string, baseId: string): boolean
   /** 拓展的 extends 里对到 `baseId` 的那一项的最低版本(适配拓展两项各有各的)。 */
   minVersionOn?(addon: AmadeusPlugin, baseId: string): string | undefined
-  inbox(senderPluginId: string | null, title: string, body: string): Promise<boolean>
+  /** 发一封收件箱信。宿主带期限(control.ts sendInbox):回包挂住过了期限只记一笔、不补发(引擎可能已经写进去了)。 */
+  inbox(senderPluginId: string | null, title: string, body: string, idempotencyKey: string): Promise<boolean>
+  /** 这封信最后发不出去:宿主排一次补发(按退避;到点调 retryAddonPreswapLetters)。没有 = 这次运行不再试,下次启动再试。 */
+  failed?(): void
 }
 
-const holdSig = (h: Pick<MarketAddonHold, 'version' | 'addons'> | null | undefined): string => h ? `${h.version}|${h.addons.map((a) => `${a.id}:${a.reason}`).join(',')}` : ''
+const holdSig = (h: Pick<MarketAddonHold, 'version' | 'addons'> | null | undefined): string => h ? `${h.version}|${JSON.stringify(h.addons.map(a => [a.id, a.reason, a.detail]))}` : ''
 const GATES = ['api', 'minApp', 'requirements'] as const
 /** 结论里的一个拓展 → 记进 state.json 的那一条(只带第一条原因;detail = 活动名 / 最低版本 / 门禁种类)。 */
 function toHoldEntry(a: AddonPreswapAddon): MarketAddonHold['addons'][number] {
   const r = a.reasons[0]
-  const detail = r.kind === 'event-gone' ? r.event : r.kind === 'too-old' ? r.minVersion : r.gate
+  const detail = 'point' in r ? r.point : r.kind === 'event-gone' ? r.event : r.kind === 'too-old' ? r.minVersion : r.gate
   return { id: a.id.slice(0, 128), name: a.name.slice(0, 120) || a.id.slice(0, 120), reason: r.kind as MarketAddonHoldReason, ...(detail ? { detail: detail.slice(0, 120) } : {}) }
 }
 function fromHoldEntry(x: MarketAddonHold['addons'][number]): AddonPreswapAddon {
   const reason: AddonPreswapReason = x.reason === 'event-gone' ? { kind: 'event-gone', event: x.detail ?? '' }
+    : x.reason === 'point-gone' || x.reason === 'point-kind' || x.reason === 'point-version' ? { kind: x.reason, point: x.detail ?? '' }
     : x.reason === 'too-old' ? { kind: 'too-old', minVersion: x.detail ?? '' }
     : { kind: 'base-gate', gate: (GATES as readonly string[]).includes(x.detail ?? '') ? x.detail as typeof GATES[number] : 'api' }
   return { id: x.id, name: x.name, reasons: [reason] }
@@ -366,27 +431,35 @@ function readStaged(item: MarketPluginUpdate): void {
   if (staged.has(key) || reading.has(key)) return
   const get = typeof window !== 'undefined' ? window.tangu?.marketStagedPlugin : undefined
   if (!get) { staged.set(key, null); return }
-  reading.add(key)
-  void get(item.id).then((info) => { staged.set(key, info && info.version === item.pendingVersion ? info : null) }, () => { staged.set(key, null) })
-    .finally(() => {
-      reading.delete(key)
-      // 读不到:「不知道」先记着(不放行),过一会儿再读,这次运行最多再读几次
-      const n = retried.get(key) ?? 0
-      if (staged.get(key) === null && n < ADDON_PRESWAP_RETRIES) {
-        retried.set(key, n + 1)
-        const t = setTimeout(() => { retryTimers.delete(t); staged.delete(key); onChange?.() }, ADDON_PRESWAP_RETRY_MS)
-        retryTimers.add(t)
-      }
-      onChange?.()
-    })
+  const token = {}
+  reading.set(key, token)
+  void get(item.id).catch(() => null).then(info => {
+    if (reading.get(key) !== token) return
+    staged.set(key, info && info.version === item.pendingVersion ? info : null)
+    reading.delete(key)
+    // 读不到:「不知道」先记着(不放行),过一会儿再读,这次运行最多再读几次
+    const n = retried.get(key) ?? 0
+    if (staged.get(key) === null && n < ADDON_PRESWAP_RETRIES) {
+      retried.set(key, n + 1)
+      const t = setTimeout(() => {
+        retryTimers.delete(t)
+        if (staged.get(key) !== null) return
+        staged.delete(key)
+        onChange?.()
+      }, ADDON_PRESWAP_RETRY_MS)
+      retryTimers.add(t)
+    }
+    onChange?.()
+  })
 }
 
 /** 主窗每次体检之后跑一遍(control.ts runAddonCheckup)。只读快照、写自己那几把 key、经 IPC 请主进程挡 / 放。 */
 export function runAddonPreswap(env: AddonPreswapEnv): void {
   if (!market) return
+  const pointsOn = addonPointsEnabled()
   const locale = currentLocale()
   for (const base of env.plugins) {
-    if (base.extends?.length || base.dev) continue
+    if (base.extends?.length || base.dev || (pointsOn && (base.manifestUnreadable || base.extensionPointProblems?.length))) continue
     const item = marketItemOfBase(base)
     const addons = env.addonsOf(base.id)
     const prev = readAddonPreswap(base.id)
@@ -397,7 +470,8 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
       continue
     }
     const version = item.pendingVersion
-    if (prev.kind === 'ok' && (prev.value.item !== item.id || prev.value.version !== version)) { dropAddonPreswap(base.id, prev); wroteSig.delete(base.id) }
+    const obsolete = prev.kind === 'ok' && (prev.value.item !== item.id || prev.value.version !== version)
+    if (!pointsOn && obsolete) { dropAddonPreswap(base.id, prev); wroteSig.delete(base.id) }
     // 这一轮还没落定(原插件 / 在跑的拓展 setup 没回来,挂接表还会变):先不判
     if (env.activeIds.includes(base.id) && !env.settled(base.id)) continue
     const wanted = addons.filter((a) => env.wanted(a) && !a.blocked)
@@ -405,9 +479,13 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
     const key = `${item.id}@${version}`
     if (!staged.has(key)) { readStaged(item); continue }
     const info = staged.get(key) ?? null
+    if (pointsOn && (!info || info.manifest.extensionPointProblems?.length || addons.some(a => a.manifestUnreadable))) continue
+    if (pointsOn && obsolete) { dropAddonPreswap(base.id, prev); wroteSig.delete(base.id) }
     const result = judgeAddonPreswap({
       version, rollback: item.pendingRollback === true,
-      staged: info ? { gate: info.gate, events: (info.manifest.events ?? []).map((e) => e.name) } : null,
+      staged: info ? { gate: info.gate, events: (info.manifest.events ?? []).map((e) => e.name),
+        ...(pointsOn && { points: info.manifest.extensionPoints }) } : null,
+      oldPoints: pointsOn && base.version === item.installedVersion ? base.extensionPoints : undefined,
       // 此刻装着那一版声明的活动:装着的就是更新器认的那一版、清单读得出来才算
       oldEvents: !base.manifestUnreadable && base.version === item.installedVersion ? (base.events ?? []).map((e) => e.name) : null,
       addons: wanted.map((a) => ({
@@ -423,14 +501,37 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
       ...(item.addonHold?.version === version ? item.addonHold.addons.map(fromHoldEntry) : []),
     ].filter((x, i, all) => result.unknown.includes(x.id) && all.findIndex((y) => y.id === x.id) === i)
     const stop = [...result.stop, ...carried]
+    const previous = was.kind === 'ok' && was.value.version === version && was.value.item === item.id ? was.value : null
     const rec: AddonPreswapRecord = {
       v: 1, item: item.id, version, rollback: result.rollback, at: Date.now(), stop, partial: result.partial, later: result.later,
-      ...(was.kind === 'ok' && was.value.version === version && was.value.item === item.id && was.value.notified ? { notified: true } : {}),
     }
+    const held = addonPreswapHeld(item, version)
+    const letters = previous?.letters ?? []
+    // 旧版会覆盖结论却沿用旧键和回执，无法还原发信时的结论。空 scope 留存旧键，不匹配任何新结论。
+    if (!letters.length && previous?.idempotencyKey) {
+      letters.push({ scope: '', idempotencyKey: previous.idempotencyKey, notified: previous.notified })
+    }
+    if (stop.length) {
+      const scope = preswapScope(rec, held)
+      // A hold preference changes the live notice, not the compatibility verdict.
+      // Keep both forms readable for receipts written before this distinction.
+      const alternate = preswapScope(rec, !held)
+      const matches = letters.filter((l) => l.scope === scope || l.scope === alternate)
+      let letter = matches.find((l) => l.notified) ?? matches[0]
+      // 沿用上次的「会停」或暂存包读不到时，partial / later 可能暂时缺失。即使能独立判定退回版本太低，也不为残缺结论另发一封。
+      if (!letter && (!previous || (info && result.stop.length))) {
+        letter = { scope, idempotencyKey: `addon.preswap.${nanoid()}` }
+        letters.push(letter)
+      }
+      if (letter) rec.idempotencyKey = letter.idempotencyKey
+      if (letter?.notified) rec.notified = true
+    }
+    if (letters.length) rec.letters = letters
     const sig = JSON.stringify({ ...rec, at: 0 })
+    let saved = !rec.idempotencyKey || previous?.idempotencyKey === rec.idempotencyKey
     if (wroteSig.get(base.id) !== sig || was.kind !== 'ok') {
-      if (!stop.length && !rec.notified) { if (was.kind === 'ok') dropAddonPreswap(base.id, was); wroteSig.set(base.id, sig) }
-      else if (writeAddonPreswap(base.id, rec, was)) wroteSig.set(base.id, sig)
+      if (!stop.length && !letters.length) { if (was.kind === 'ok') dropAddonPreswap(base.id, was); wroteSig.set(base.id, sig) }
+      else if (writeAddonPreswap(base.id, rec, was)) { wroteSig.set(base.id, sig); saved = true }
     }
     // 「有拓展对不上时先别更新」:开着、不是退回、没点过「仍然更新」、有会停的 → 挡;否则放
     const want = item.holdOnAddonMismatch === true && !item.pendingRollback && item.addonHoldWaived !== version && stop.length > 0
@@ -438,7 +539,8 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
     // 和此刻记着的不一样就请主进程改;请了在路上 → 信等结果出来再写(挡住了写「先没换上」)。同一份请过被拒(比如刚换了暂存版本)→ 照没挡写信
     if (holdSig(hold) !== holdSig(item.addonHold?.version === version ? item.addonHold : null) && askHold(item, hold)) continue
     if (holdBusy.has(item.id)) continue
-    notify(base, item, rec, env)
+    if (saved) notify(base, item, rec, env)
+    else env.failed?.()
   }
 }
 
@@ -457,8 +559,8 @@ function askHold(item: MarketPluginUpdate, hold: MarketAddonHold | null): boolea
 }
 
 function notify(base: AmadeusPlugin, item: MarketPluginUpdate, rec: AddonPreswapRecord, env: AddonPreswapEnv): void {
-  if (!rec.stop.length || rec.notified) return
-  const key = `${base.id}@${rec.version}`
+  if (!rec.stop.length || rec.notified || !rec.idempotencyKey) return
+  const key = rec.idempotencyKey
   if (tried.has(key)) return
   tried.add(key)
   const locale = currentLocale()
@@ -468,14 +570,18 @@ function notify(base: AmadeusPlugin, item: MarketPluginUpdate, rec: AddonPreswap
   const info = staged.get(`${item.id}@${rec.version}`)
   const log = changelogSection(info?.changelog, rec.version)
   const text = log ? `${body}\n\n${translate('pluginhost.addonPreswap.changelog', { text: log })}` : body
-  void env.inbox(base.id, title, text).then((ok) => {
-    if (!ok) return // 发不出去:这次运行不再试,下次启动再试
+  const failed = (): void => { failedLetters.add(key); env.failed?.() }
+  void env.inbox(base.id, title, text, key).then((ok) => {
+    if (!ok) { failed(); return } // 发不出去:宿主按退避补发(没有宿主补发 = 下次启动再试)
     const cur = readAddonPreswap(base.id)
-    if (cur.kind === 'ok' && cur.value.version === rec.version && cur.value.item === rec.item) {
-      writeAddonPreswap(base.id, { ...cur.value, notified: true }, cur)
-      wroteSig.delete(base.id)
-    }
-  }, () => {})
+    if (cur.kind !== 'ok' || cur.value.version !== rec.version || cur.value.item !== rec.item) return
+    const sent = cur.value.letters?.find((l) => l.idempotencyKey === key)
+    if (!sent) return
+    sent.notified = true
+    if (cur.value.idempotencyKey === key) cur.value.notified = true
+    writeAddonPreswap(base.id, cur.value, cur)
+    wroteSig.delete(base.id)
+  }, failed)
 }
 
 /** control.ts 起来时挂上(开关开着才会走到):订阅商店更新器的状态,变了就再体检一次。 */
@@ -500,6 +606,7 @@ export function resetAddonPreswapForTest(state: MarketPluginUpdates | null = nul
   holdAsked.clear()
   holdBusy.clear()
   tried.clear()
+  failedLetters.clear()
   wroteSig.clear()
 }
 /** 只给测试用:换掉商店更新器的状态(同主进程广播一份新快照)。 */

@@ -11,6 +11,7 @@ import type { MiniOpenOptions } from '../../shared/miniPanel'
 import { DockRoot } from './mini/DockRoot'
 import { track } from './achievements/store'
 import { installMiniDockMotion } from './mini/dockMotion'
+import { installMiniFreeResize } from './mini/freeResize'
 import { QuickFind, useQuickFind } from './quickFind'
 import { openMiniWindow, setMiniNoticeSink } from './mini/openMiniWindow'
 import { VOICE_CALL_VIEW } from '../../shared/miniPanel'
@@ -22,7 +23,7 @@ function currentSpaceEntity(): MiniOpenOptions | null {
   const leaf = useWorkspace.getState().getActiveLeaf()
   const params = leaf?.type === space.mini!.view.type ? leaf.params ?? {} : {}
   const sessionId = space.id === 'tangu' && typeof params.sessionId === 'string' && !params.followActive ? params.sessionId : undefined
-  return { spaceId: space.id, params: { ...params }, ...(sessionId ? { sessionId } : {}) }
+  return { spaceId: space.id, params: { ...params }, ...(sessionId ? { sessionId } : {}), ...(space.mini!.height ? { height: space.mini!.height } : {}) }
 }
 
 let directMini: MiniOpenOptions | null = null
@@ -70,6 +71,7 @@ export function MiniRoot() {
 function MiniPanelRoot() {
   const { t } = useI18n()
   useEffect(installMiniDockMotion, [])
+  useEffect(installMiniFreeResize, [])
   const [direct, setDirect] = useState<MiniOpenOptions | null>(null)
   const transient = new URLSearchParams(location.search).has('transient')
   // Mini 多开:同一实体被再开一次 → 轻跳;开满了 → 卡片里一行提示(这扇窗没有通知宿主)

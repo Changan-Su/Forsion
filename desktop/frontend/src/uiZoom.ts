@@ -8,6 +8,7 @@ import { addCommand, effectiveHotkey, eventToHotkey, useShortcuts, UI_ZOOM_EVENT
 import { useApp } from './stores/appStore'
 import { broadcastPrefs } from './uiPrefsBus'
 import { UI_ZOOM_KEY as KEY } from './types'
+import { refreshWindowsType, supportsWindowsType } from './windowsType'
 import { settingTelemetry } from './telemetrySend'
 
 // 2.10.0 默认缩放回归:升级/重装可能保留旧 WebStorage,按发布批次只清一次历史值。
@@ -172,6 +173,7 @@ export function migrateUiZoomDefault(): boolean {
 
 /** 入口调用:应用持久化值(无则端默认),并注册命令面板命令。 */
 export function initUiZoom(defaultZoom = 1): void {
+  if (supportsWindowsType()) window.addEventListener(UI_ZOOM_EVENT, refreshWindowsType)
   endpointDefault = defaultZoom
   migrateUiZoomDefault()
   apply(getUiZoom())

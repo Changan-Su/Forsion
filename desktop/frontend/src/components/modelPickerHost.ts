@@ -1,11 +1,13 @@
 /** Optional host presentation. Content, catalog and mutations remain owned by each caller. */
-export interface PickerOption { value: string; label: string; detail?: string; badge?: string }
+export interface PickerOption { value: string; label: string; detail?: string; badge?: string; thinkingIndex?: number }
 export interface PickerGroup { label: string; options: PickerOption[] }
-export interface PickerField { id: string; label: string; value: string; groups: PickerGroup[] }
+/** `valueLabel`:当前值的显示名(当前值可能不在选项里);原生端优先用它,不拿原值顶上。只供显示,不参与 `pickerChanges` 校验。 */
+export interface PickerField { id: string; label: string; value: string; valueLabel?: string; groups: PickerGroup[] }
 export interface ModelPickerRequest {
   title: string
-  labels: { done: string; search: string; empty: string; back: string; advanced: string }
+  labels: { done: string; search: string; empty: string; back: string; advanced: string; retired?: string }
   fields: PickerField[]
+  thinkingVariants?: PickerField[]
   footnote?: string
   theme: { dark: boolean; accent: string }
 }
@@ -29,7 +31,11 @@ export function pickerChanges(request: ModelPickerRequest, result: unknown): Mod
     const value = values[f.id]
     if (typeof value !== 'string') return null
     if (value === f.value) continue
-    if (!f.groups.some(g => g.options.some(o => o.value === value))) return null
+    const variant = f.id === 'thinking' && request.thinkingVariants
+      ? request.fields[0].groups.flatMap(g => g.options).find(o => o.value === values.model)?.thinkingIndex
+      : undefined
+    const target = variant === undefined ? f : request.thinkingVariants?.[variant]
+    if (!target?.groups.some(g => g.options.some(o => o.value === value))) return null
     changes[f.id] = value
   }
   return changes

@@ -13,13 +13,49 @@
 import { mathFromMarkdown, mathToMarkdown, type ToOptions } from 'mdast-util-math'
 import { math } from 'micromark-extension-llm-math'
 import { texMathFlow } from './texMathFlow'
+import type { Construct } from 'micromark-util-types'
 import type { Processor } from 'unified'
 import type { Paragraph, Parent, Root, RootContent } from 'mdast'
+
+// Reject at tokenizer level so the next dollar can still open a real formula.
+// Leave code, escapes and TeX delimiters to their own micromark constructs.
+function guardedDollar(base: Construct, block: boolean): Construct {
+  return {
+    ...base,
+    tokenize(effects, ok, nok) {
+      const start = this.events.length
+      return base.tokenize.call(this, effects, code => {
+        if (this.interrupt) return ok(code)
+        if (block) {
+          // The upstream flow tokenizer also succeeds at EOF with just one fence.
+          let fences = 0
+          for (let i = start; i < this.events.length; i++) {
+            const [kind, token] = this.events[i]
+            if (kind === 'exit' && token.type === 'mathFlowFence') fences++
+          }
+          return fences === 2 ? ok(code) : nok(code)
+        }
+        const raw = this.sliceSerialize(this.events[start][1])
+        const price = /^\$(?:\d[\d,]*(?:\.\d+)?|\.\d+)(.*)\$$/s.exec(raw)
+        if (price) {
+          const tail = price[1]
+          const nextDigit = code !== null && code >= 48 && code <= 57
+          const separator = /^[\s\p{L}.,，、。;；:：~–—-]+$/u.test(tail)
+          const prose = /^[\s]+$|[.,，、。;；:：\p{Script=Han}]|\s[a-z]{2,}\s$/iu.test(tail)
+          if (separator && (nextDigit || prose)) return nok(code)
+        }
+        return ok(code)
+      }, nok)
+    },
+  }
+}
 
 export default function remarkLlmMath(this: Processor, options?: Readonly<ToOptions> | null): undefined {
   const settings = options || {}
   const data = this.data() as Record<string, unknown[] | undefined>
-  const ext = math(settings) as { flow?: Record<number, unknown> }
+  const ext = math(settings) as { flow: Record<number, Construct>; text: Record<number, Construct> }
+  ext.flow[36] = guardedDollar(ext.flow[36], true)
+  ext.text[36] = guardedDollar(ext.text[36], false)
   if (ext.flow) ext.flow[92] = texMathFlow // 见文件头:块级 \[ 换成自己的严格版(texMathFlow.ts)
   ;(data.micromarkExtensions ||= []).push(ext)
   ;(data.fromMarkdownExtensions ||= []).push(mathFromMarkdown())

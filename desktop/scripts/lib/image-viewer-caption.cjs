@@ -54,7 +54,7 @@ if ($shot) {
     ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).trim())
 }
 
-exports.checkWindowsCaption = async ({ app, win, check, closed, shots }) => {
+exports.checkWindowsCaption = async ({ app, win, check, closed, shots, openMenu, closeMenu }) => {
   const evidence = { platform: process.platform, release: require('node:os').release(), cases: [] }
   const cases = [
     { name: 'normal', zoom: 1 }, { name: 'normal-110', zoom: 1.1 },
@@ -101,17 +101,17 @@ exports.checkWindowsCaption = async ({ app, win, check, closed, shots }) => {
     const native = exports.probeCaption(meta.handle, g.width, g.points, shots ? path.join(shots, `windows-${c.name}.png`) : '')
     check(`${c.name}: viewer buttons receive native client input`, g.buttons.every(b => native.hits.some(h => h.name === b.name && h.hit === 1)), native)
     check(`${c.name}: native minimize/maximize/close stay reachable`, ['minimize', 'maximize', 'close'].every((name, i) => native.hits.some(h => h.name === name && h.hit === [8, 9, 20][i])), native)
+    let nativeMenu
     if (c.compact) {
-      await win.locator('.iv-more .iv-btn').click()
-      await win.locator('.iv-menu').waitFor()
-      // 对话里有 ≥2 张图:窄窗「更多」= 全部图片、复制、下载(#843)
-      check(`${c.name}: More menu opens`, await win.locator('.iv-menu button').count() === 3)
-      await win.keyboard.press('Escape')
+      const points = await openMenu(c.name)
+      nativeMenu = exports.probeCaption(meta.handle, g.width, points, shots ? path.join(shots, `windows-${c.name}-menu.png`) : '')
+      check(`${c.name}: menu items receive native client input`, points.every(item => nativeMenu.hits.some(hit => hit.name === item.name && hit.hit === 1)), nativeMenu)
+      await closeMenu(c.name)
     }
     await win.locator('.iv-tools > button:last-child').click()
     await closed()
     check(`${c.name}: viewer close keeps the chat window alive`, !win.isClosed() && await win.locator('#tocmsg-u1').count() === 1)
-    evidence.cases.push({ ...c, geometry: g, native, maximized: meta.maximized })
+    evidence.cases.push({ ...c, geometry: g, native, nativeMenu, maximized: meta.maximized })
   }
   if (shots) require('node:fs').writeFileSync(path.join(shots, 'windows-caption.json'), JSON.stringify(evidence, null, 2))
 }

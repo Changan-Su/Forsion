@@ -6,6 +6,7 @@
  *
  * 可见性:仅 Muse 周期(ctx.muse);delegate 出去的子代理会 spread 继承 muse:true,显式排除。普通 run 不可见 → tooldefs 快照零漂移。
  */
+import { canDeliverScheduledFile, deliverScheduledFile } from '../../services/museScheduleDelivery.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import { MUSE_DM_MAX_CHARS, MUSE_DM_PER_HOUR, postMuseDm } from '../../services/museDm.js';
 import { MUSE_FEATURES, inboxAskBlocked, inboxListBlocked, inboxListItems, postMuseCard, postSummaryCard, recommendBlocked } from '../../services/museCards.js';
@@ -116,6 +117,27 @@ export const museMessageProvider: ToolProvider = {
         const r = await postMuseDm(ctx.userId, text, 'proactive');
         return r.ok ? 'Sent to the user in your direct chat.' : r.error;
       },
+    },
+    {
+      name: 'deliver_scheduled_file',
+      mode: 'host',
+      isEnabledFor: (profile, ctx) => !!profile.capabilities.hostExec && canDeliverScheduledFile(ctx),
+      definition: {
+        type: 'function',
+        function: {
+          name: 'deliver_scheduled_file',
+          description: 'For a scheduled file requested by the user, send the copyable local path of one verified Library file to their inbox. Respect quiet preferences. Retry only a failed send with the same occurrence_id and no path. Never repeat the work, inbox message or DM.',
+          parameters: {
+            type: 'object',
+            properties: {
+              occurrence_id: { type: 'string', description: 'Exact occurrence_id in this cycle brief.' },
+              path: { type: 'string', description: 'First attempt only. Relative path in your Library, regular nonempty file up to 16 MiB.' },
+            },
+            required: ['occurrence_id'],
+          },
+        },
+      },
+      execute: deliverScheduledFile,
     },
   ],
 };

@@ -1,25 +1,11 @@
-/* 主页视图(内置插件「主页」)。外层只排版,材质与高程全部消费 Genesis LCL token。
- * Spaces 只有一个群组面;每个 tile 不画「小卡片墙」,拖拽/落点/聚焦才显示强调带。 */
-
-/* 标志性标题的离线字体。文件为 Google Fonts latin 子集,SIL OFL 1.1。 */
-@font-face {
-  font-family: 'Dancing Script';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('../assets/fonts/DancingScript-Bold-latin.woff2') format('woff2');
-}
+/* Space 收纳面板、Space 格子、插件挂的主页卡,以及首启引导 / 手机登录页那张星轨背景的样式。
+ * 材质与高程全部消费 Genesis LCL token;外面那层 .hp-root 给它们玻璃 token。 */
 
 .hp-root {
   position: relative;
   box-sizing: border-box;
   height: 100%;
-  /* ⚠️ 视角固定:主页是一张铺满的舞台,永远不滚。曾是 `auto` —— 壁纸层恒 `scale(1.001)`(开二级层时
-   * 还会推到 1.045/1.065 做景深)必然溢出,于是 mac 经典滚动条下左右上下各来一条
-   * (2026-08-30 用户实报;滑块几乎占满全长 = 只溢出 1px 的指纹)。
-   * 溢出是设计的一部分、消不掉,能改的只有「别把它当滚动容器」:与 .shell 同一处方 —— `clip` 压根
-   * 不建滚动容器;`hidden` 同样看不见溢出,但仍会被 scrollIntoView 顶歪且滚不回来
-   * (病理见 scripts/shell-noscroll.check.cjs 抬头)。闸在 check:homepage 第 16 条。 */
+  /* 不建滚动容器:壁纸层的 scale 会溢出 1px,`auto` 会冒滚动条,`hidden` 仍会被 scrollIntoView 顶歪。 */
   overflow: clip;
   display: flex;
   /* 移动端由 base.css 注入胶囊安全间距:只让内容,壁纸仍从视图顶端开始、铺到视图底端。
@@ -38,35 +24,10 @@
 
 /* 壁纸是主页自己的真实底层,玻璃叶子才能在它上面取样。没有图片时也保留一张
  * 由背景轴 + 强调轴生成的安静舞台:深浅模式与主题色变化会自然传进来。 */
-.hp-wallpaper,
-.hp-wallpaper-art,
-.hp-wallpaper-edge,
-.hp-wallpaper-tone,
-.hp-glow {
+.hp-wallpaper-art {
   position: absolute;
   inset: 0;
   pointer-events: none;
-}
-.hp-wallpaper {
-  z-index: -5;
-  background-position: center;
-  background-size: cover;
-  transform: scale(1.001);
-  transition: transform 520ms var(--ease-surface), filter 420ms var(--ease-surface);
-}
-.hp-root:not([data-wallpaper='true']) .hp-wallpaper,
-.hp-theme-preview {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 96%, var(--text) 4%), var(--bg) 46%, var(--bg));
-}
-.hp-root:not([data-wallpaper='true'])[data-theme-preset='path'] .hp-wallpaper,
-.hp-theme-preview[data-preset='path'] {
-  background:
-    radial-gradient(ellipse 60% 34% at 50% 100%, color-mix(in srgb, var(--bg-card) 70%, transparent), transparent 72%),
-    linear-gradient(180deg, color-mix(in srgb, var(--bg) 97%, var(--text) 3%), var(--bg) 56%);
-}
-.hp-root:not([data-wallpaper='true'])[data-theme-preset='paper'] .hp-wallpaper,
-.hp-theme-preview[data-preset='paper'] {
-  background: radial-gradient(ellipse 85% 85% at 50% 46%, var(--bg) 55%, color-mix(in srgb, var(--bg) 94%, var(--text) 6%) 100%);
 }
 .hp-wallpaper-art {
   z-index: -4;
@@ -136,202 +97,15 @@ html.dark .hp-root { --hpw-grain-blend: screen; --hpw-halo: 16%; --hpw-halo-mid:
 }
 .hp-wallpaper-art .hpw-rings { opacity: 0.78; mask-image: linear-gradient(115deg, transparent 8%, #000 48%, transparent 94%); }
 
-/* 真实图片在四边先被局部模糊,再与页面背景色渐变融合。mask 只保留边缘,
- * 所以中央壁纸仍清晰,不是整张套一个生硬的 blur。 */
-.hp-wallpaper-edge {
-  z-index: -3;
-  opacity: 0.46;
-  background:
-    linear-gradient(to right, color-mix(in srgb, var(--bg) 92%, transparent), transparent 18%, transparent 82%, color-mix(in srgb, var(--bg) 92%, transparent)),
-    linear-gradient(to bottom, color-mix(in srgb, var(--bg) 82%, transparent), transparent 20%, transparent 72%, color-mix(in srgb, var(--bg) 94%, transparent));
-  mask-image: radial-gradient(ellipse 74% 76% at center, transparent 39%, rgba(0, 0, 0, 0.58) 74%, #000 100%);
-  -webkit-mask-image: radial-gradient(ellipse 74% 76% at center, transparent 39%, rgba(0, 0, 0, 0.58) 74%, #000 100%);
-  backdrop-filter: blur(14px) saturate(118%);
-  -webkit-backdrop-filter: blur(14px) saturate(118%);
-  transition: opacity var(--duration-slow) var(--ease-surface);
-}
-.hp-root[data-wallpaper='true'] .hp-wallpaper-edge {
-  opacity: 1;
-  backdrop-filter: blur(24px) saturate(128%);
-  -webkit-backdrop-filter: blur(24px) saturate(128%);
-}
-.hp-root[data-wallpaper='true'][data-vignette='false'] .hp-wallpaper-edge { opacity: 0.64; }
-
-/* 首层 --hp-center-scrim = 中心柔光(U-08):只在「压暗背景」开着时定义,关掉就是一层透明。
- * 刻意叠在已有的 tone 层上、不另起 DOM,也不用 .hp-stack::before(聚焦态带 transform,会另起堆叠上下文)。 */
-.hp-wallpaper-tone {
-  z-index: -2;
-  opacity: 0;
-  background:
-    var(--hp-center-scrim, linear-gradient(transparent, transparent)),
-    linear-gradient(to bottom, color-mix(in srgb, var(--bg) 24%, transparent), transparent 34%),
-    linear-gradient(to right, color-mix(in srgb, var(--bg) 24%, transparent), transparent 15%, transparent 85%, color-mix(in srgb, var(--bg) 24%, transparent)),
-    radial-gradient(ellipse at center, transparent 36%, color-mix(in srgb, var(--bg) 64%, transparent) 100%);
-  transition: opacity var(--duration-slow) var(--ease-surface);
-}
-.hp-root[data-wallpaper='true'] .hp-wallpaper-tone { opacity: 1; }
-.hp-root[data-wallpaper='true'][data-vignette='false'] .hp-wallpaper-tone { opacity: 0.36; }
-.hp-root[data-vignette='true'] { --hp-center-scrim: radial-gradient(ellipse 46% 40% at 50% 56%, color-mix(in srgb, var(--bg) 40%, transparent), transparent 78%); }
-/* 背景轴给了 --glow 才画;未声明就保持透明,不在组件里自造色。 */
-.hp-glow {
-  z-index: -1;
-  background: var(--glow, none);
-}
-
-.hp-root[data-focus-blur='true'].hp-composer-focused .hp-wallpaper,
-.hp-root[data-focus-blur='true'].hp-composer-focused .hp-wallpaper-art,
-.hp-root[data-focus-blur='true'].hp-layer-focused .hp-wallpaper,
-.hp-root[data-focus-blur='true'].hp-layer-focused .hp-wallpaper-art,
-.hp-root[data-focus-blur='true'].hp-secondary-open .hp-wallpaper {
-  filter: blur(8px) brightness(0.86);
-  transform: scale(1.045);
-}
-.hp-root[data-focus-blur='true'].hp-secondary-open .hp-wallpaper {
-  filter: blur(15px) brightness(0.8) saturate(0.9);
-  transform: scale(1.065);
-}
-.hp-root[data-focus-blur='true'].hp-secondary-open .hp-wallpaper-art {
-  filter: blur(8px) brightness(0.82) saturate(0.9);
-  transform: scale(1.045);
-}
-
-.hp-wallpaper-button {
-  position: absolute;
-  z-index: 5;
-  top: calc(var(--hp-chrome-top, 0px) + 16px);
-  right: 16px;
-  width: 34px;
-  height: 34px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: var(--border-width) solid var(--border);
-  border-radius: 50%;
-  background: var(--bg-card);
-  color: var(--text-muted);
-  box-shadow: var(--icon-shadow);
-  cursor: pointer;
-  transition: color var(--duration-fast) var(--ease-surface), background var(--duration-fast) var(--ease-surface), transform var(--duration-fast) var(--ease-surface);
-}
-.hp-wallpaper-button:hover,
-.hp-wallpaper-button.on { color: var(--text); background: var(--bg-hover); transform: scale(1.05); }
-.hp-root .hp-wallpaper-button {
-  background: color-mix(in srgb, var(--bg-card) 64%, transparent);
-  backdrop-filter: blur(22px) saturate(145%);
-  -webkit-backdrop-filter: blur(22px) saturate(145%);
-}
-.hp-wallpaper-file { display: none; }
-.hp-wallpaper-credit {
-  position: absolute;
-  z-index: 2;
-  right: 18px;
-  bottom: 12px;
-  max-width: min(420px, 54%);
-  overflow: hidden;
-  color: var(--text-light);
-  font-size: var(--ui-font-caption, 11px);
-  line-height: 1.3;
-  opacity: 0.58;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hp-stack {
-  position: relative;
-  width: min(var(--hp-center-w, 840px), 100%); /* 桌面由 HomepageView 按 homeRails.ts 写(500–720);手机不写 = 840 */
-  margin: auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 22px;
-  transition: opacity var(--duration-fast) var(--ease-surface), transform var(--duration-fast) var(--ease-surface);
-}
-
-.hp-title,
-.hp-composer,
-.hp-status-cards,
-.hp-spaces { transition: opacity 320ms var(--ease-surface), transform 360ms var(--ease-surface); }
-.hp-composer-focused .hp-title { opacity: 0.58; transform: translateY(-5px) scale(0.985); }
-.hp-composer-focused .hp-composer { transform: translateY(-2px) scale(1.012); }
-.hp-composer-focused .hp-status-cards,
-.hp-composer-focused .hp-spaces { opacity: 0.74; transform: translateY(5px) scale(0.988); }
-.hp-layer-focused .hp-stack { opacity: 0.18; transform: scale(0.965); }
-.hp-secondary-open .hp-stack { opacity: 0; transform: scale(0.955); pointer-events: none; }
-
-/* 退场时长须与 HomepageView.LEAVE_MS 一致。 */
-.hp-stack.leaving { opacity: 0; transform: scale(0.985); }
+.hp-composer { transition: opacity 320ms var(--ease-surface), transform 360ms var(--ease-surface); }
 
 @keyframes hp-rise {
   from { transform: translateY(10px); }
   to { transform: none; }
 }
 
-.hp-title,
-.hp-composer,
-.hp-status-cards,
-.hp-spaces { animation: hp-rise var(--duration-slow) var(--ease-surface) backwards; }
+.hp-composer { animation: hp-rise var(--duration-slow) var(--ease-surface) backwards; }
 .hp-composer { animation-delay: 60ms; }
-.hp-status-cards { animation-delay: 90ms; }
-.hp-spaces { animation-delay: 120ms; }
-
-/* 标题只负责时间与个性,不和主操作抢体量。 */
-.hp-title { text-align: center; user-select: none; }
-.hp-brand {
-  margin-bottom: 6px;
-  color: var(--text-faint);
-  font-family: 'Dancing Script', 'Snell Roundhand', 'Segoe Script', cursive;
-  font-size: 30px;
-  font-weight: 700;
-  line-height: 1.2;
-}
-.hp-clock {
-  color: var(--text);
-  font-size: 64px;
-  font-weight: 250;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.045em;
-  line-height: 1;
-}
-.hp-meta { margin-top: 12px; color: var(--text-muted); font-size: var(--ui-font-body, 13px); }
-.hp-date { margin-top: 9px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
-.hp-greet { margin-top: 3px; color: var(--text-light); font-size: var(--ui-font-body, 13px); }
-.hp-root[data-wallpaper='true'] .hp-brand { color: var(--text); opacity: 0.62; }
-.hp-root[data-wallpaper='true'] .hp-meta,
-.hp-root[data-wallpaper='true'] .hp-date,
-.hp-root[data-wallpaper='true'] .hp-greet { color: var(--text); opacity: 0.7; }
-
-/* 近况卡(摆法 C):输入区下一排,每张带一行近况;和输入卡同一种玻璃。手机有自己的一套(.hp-phone .hp-card)。 */
-.hp-status-cards { width: 100%; display: grid; grid-template-columns: repeat(var(--hp-card-cols, 4), minmax(0, 1fr)); gap: 10px; }
-.hp-status-card {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  column-gap: 9px;
-  row-gap: 5px;
-  padding: 12px 14px 13px;
-  border: var(--border-width) solid color-mix(in srgb, var(--border) 85%, transparent);
-  border-radius: var(--radius-lg);
-  background: var(--hp-glass-sheen), var(--hp-glass-tint);
-  backdrop-filter: var(--hp-glass-filter);
-  -webkit-backdrop-filter: var(--hp-glass-filter);
-  box-shadow: var(--card-shadow);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: transform var(--duration-fast) var(--ease-surface), background var(--duration-fast) var(--ease-surface);
-}
-.hp-status-card:hover { transform: translateY(-2px); background: var(--hp-glass-sheen), color-mix(in srgb, var(--bg-card) 78%, transparent); }
-.hp-status-card:active { transform: scale(0.98); }
-.hp-status-card-icon { display: inline-flex; color: var(--text-muted); transition: color var(--duration-fast) var(--ease-surface); }
-.hp-status-card:hover .hp-status-card-icon { color: var(--text); }
-.hp-status-card-icon > svg { width: 17px; height: 17px; }
-.hp-status-card-name,
-.hp-status-card-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hp-status-card-name { font-size: var(--ui-font-body, 13px); font-weight: 600; }
-.hp-status-card-status { grid-column: 1 / -1; min-height: 1.35em; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
-@media (max-width: 760px) { .hp-status-cards { grid-template-columns: repeat(var(--hp-card-cols-narrow, 2), minmax(0, 1fr)); } }
 
 /* ChatView 的 ProjectSelector + Composer2 原样复用。Project pill 明示首页这条新会话的落点，
  * 避免 Chat/Work 与别处残留草稿让用户发送后去各项目里盲找。 */
@@ -339,17 +113,6 @@ html.dark .hp-root { --hpw-grain-blend: screen; --hpw-halo: 16%; --hpw-halo-mid:
 .hp-projectbar { display: flex; align-items: center; flex-wrap: wrap-reverse; gap: 6px; padding: 0 4px 6px; }
 .hp-composer .t2c-inner { width: 100%; max-width: none; padding: 0; }
 .hp-composer .t2c-card { box-shadow: var(--card-shadow); }
-
-/* Spaces 是一个 pane,内部 tile 靠间距和 hover 组织,不再每项画边框+阴影。 */
-/* 10-02 用户拍板 v8:坞不再垫卡片底,图标直接浮在舞台上;只有图片壁纸才垫回玻璃(照片上的小字要托底才读得清)。 */
-.hp-spaces {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 0;
-  border: var(--border-width) solid transparent;
-  border-radius: var(--radius-lg);
-  background: transparent;
-}
 
 /* 图片壁纸和主题生成舞台都支持玻璃。输入卡材质画在无子节点的伪元素上，避免输入卡自身成为
  * backdrop root 后切断模型 / 模式 / 添加菜单及其二级浮面的页面采样。 */
@@ -370,26 +133,12 @@ html.dark .hp-root { --hpw-grain-blend: screen; --hpw-halo: 16%; --hpw-halo-mid:
   backdrop-filter: var(--hp-glass-filter);
   -webkit-backdrop-filter: var(--hp-glass-filter);
 }
-.hp-root[data-wallpaper='true'] .hp-spaces {
-  padding: 4px 8px;
-  border-color: transparent;
-  background: var(--hp-glass-sheen), var(--hp-glass-tint);
-  backdrop-filter: var(--hp-glass-filter);
-  -webkit-backdrop-filter: var(--hp-glass-filter);
-}
 .hp-root .hp-composer .t2c-card.dragover { border-color: var(--accent-ink); }
 html[data-glass='off'] .hp-root .hp-composer .t2c-card::before,
-html[data-glass='off'] .hp-root[data-wallpaper='true'] .hp-spaces,
-html[data-glass='off'] .hp-root .hp-status-card,
 html[data-glass='off'] .hp-root .hp-organizer-panel::before,
-html[data-glass='off'] .hp-root .hp-folder-panel::before,
 html[data-glass='off'] .hp-root .hp-organizer-grid .hp-tile-icon,
 html[data-glass='off'] .hp-root .hp-organizer-new > span,
-html[data-glass='off'] .hp-root .hp-wallpaper-button,
-html[data-glass='off'] .hp-root .hp-wallpaper-edge,
-html[data-glass='off'] .hp-root .hp-folder-head,
-html[data-glass='off'] .hp-root .hp-organizer-head,
-html[data-glass='off'] .hp-root .hp-wallpaper-sheet {
+html[data-glass='off'] .hp-root .hp-organizer-head {
   background: var(--bg-card);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -415,68 +164,6 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
   -webkit-backdrop-filter: none;
 }
 /* uiux-d: end */
-
-/* 前置区是一份主页专属副本列表;竖线右侧才是与 Ribbon 同步的排序区。
- * 两侧都只占一排,溢出各自在本段横向滚动,不把 pane 撑成第二行。 */
-.hp-space-row {
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  justify-content: center;
-  align-items: stretch;
-  gap: 5px;
-}
-.hp-pinned-zone {
-  box-sizing: border-box;
-  flex: 0 1 auto;
-  width: max-content;
-  min-width: 0;
-  max-width: min(42%, 350px);
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  border-radius: var(--radius-md);
-  transition: background var(--duration-fast) var(--ease-surface), border-color var(--duration-fast) var(--ease-surface), box-shadow var(--duration-fast) var(--ease-surface);
-}
-.hp-pinned-zone[data-over='true'] {
-  background: color-mix(in srgb, var(--accent-light) 68%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-ink) 12%, transparent);
-}
-.hp-space-divider {
-  flex: 0 0 1px;
-  align-self: stretch;
-  margin: 12px 6px 20px;
-  border-radius: var(--radius-pill, 999px);
-  background: color-mix(in srgb, var(--border-strong) 68%, transparent);
-}
-.hp-space-main {
-  flex: 0 1 auto;
-  min-width: 0;
-  display: flex;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-}
-.hp-pinned-zone .hp-tile,
-.hp-space-main .hp-tile { width: 64px; min-height: 60px; flex: 0 0 64px; gap: 5px; padding: 6px 3px; }
-/* 5.17 A:坞上的名字最多两行、只在词间折;一个词放不下(Achievements)这一格按词宽放开(min-content),不从词中间断。中文五字以内一行。 */
-.hp-pinned-zone .hp-tile,
-.hp-space-main .hp-tile { width: min-content; min-width: 64px; flex: 0 0 auto; }
-.hp-space-row .hp-tile-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; line-height: 1.25; overflow-wrap: normal; word-break: normal; }
-.hp-space-row .hp-tile-icon { width: 30px; height: 30px; background: transparent; }
-.hp-space-row .hp-tile:hover .hp-tile-icon { background: transparent; }
-.hp-space-row .hp-tile-icon > svg { width: 18px; height: 18px; }
-.hp-pinned-action { cursor: pointer; touch-action: auto; }
-.hp-pinned-action:active { cursor: pointer; }
-
-.hp-dock {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: 4px;
-}
 
 .hp-tile {
   position: relative;
@@ -561,7 +248,6 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
   font-size: var(--ui-font-caption, 11px);
   font-variant-numeric: tabular-nums;
 }
-.hp-more { cursor: pointer; }
 
 /* DragOverlay 跟指针走,原位 tile 降到 16% 透明;其他 tile 由 dnd-kit 用 transform 产生排斥/让位。 */
 .hp-drag-overlay {
@@ -569,22 +255,12 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
   cursor: grabbing;
   background: var(--bg-card);
   border-color: var(--accent);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-lift, var(--card-shadow));
   opacity: 0.96;
   transform: rotate(1deg) scale(1.04);
 }
-
-.hp-spaces-empty { padding: 20px 12px 22px; color: var(--text-faint); font-size: var(--ui-font-meta, 12px); text-align: center; }
-
-/* ── 二级应用收纳层 ─────────────────────────────────────────────────────── */
 @keyframes hp-stage-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes hp-folder-open {
-  from { transform: translate(var(--hp-folder-dx), var(--hp-folder-dy)) scale(0.24); }
-  to { transform: none; }
-}
-.hp-folder-stage,
-.hp-organizer-stage,
-.hp-wallpaper-stage {
+.hp-organizer-stage {
   position: absolute;
   z-index: 20;
   inset: 0;
@@ -594,9 +270,7 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
 }
 /* opacity/filter 在祖先上会截断玻璃的 backdrop。入场只动定位容器的 transform,
  * 遮罩淡入放在独立叶子,绝不给抽屉/输入卡的祖先加透明度动画。 */
-.hp-folder-stage::before,
-.hp-organizer-stage::before,
-.hp-wallpaper-stage::before {
+.hp-organizer-stage::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -605,19 +279,16 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
   background: color-mix(in srgb, var(--overlay-scrim) 72%, transparent);
   animation: hp-stage-in var(--duration-fast) var(--ease-surface) both;
 }
-.hp-folder-stage::before,
 .hp-organizer-stage::before { background: color-mix(in srgb, var(--overlay-scrim) 36%, transparent); }
 .hp-organizer-stage { z-index: 20; overflow: auto; }
-.hp-folder-panel,
 .hp-organizer-panel {
   position: relative;
   isolation: isolate;
   border-radius: var(--radius-chat-surface);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-front, var(--card-shadow));
 }
 /* 整面磨砂画在无子节点的伪元素上。定位容器不加 backdrop-filter,
  * 避免给 DnD 的 fixed overlay 引入新的包含块;正文/图标也不会被 filter 模糊。 */
-.hp-root .hp-folder-panel::before,
 .hp-root .hp-organizer-panel::before {
   content: '';
   position: absolute;
@@ -629,118 +300,6 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
   backdrop-filter: var(--hp-glass-filter);
   -webkit-backdrop-filter: var(--hp-glass-filter);
 }
-.hp-folder-panel {
-  box-sizing: border-box;
-  width: min(680px, 100%);
-  /* ⚠️ min 必须让位给可用高度:根是 clip,越出 stage 的部分会被裁掉且面板自己的 overflow 够不着。 */
-  min-height: min(330px, calc(100% - 16px));
-  max-height: min(620px, calc(100% - 16px));
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  padding: 18px;
-  border: 0;
-  background: transparent;
-  transform-origin: center;
-  animation: hp-folder-open 360ms var(--ease-surface) backwards;
-}
-.hp-root .hp-wallpaper-sheet {
-  border-color: color-mix(in srgb, var(--border) 76%, transparent);
-  background: color-mix(in srgb, var(--bg-card) 70%, transparent);
-  backdrop-filter: blur(34px) saturate(155%);
-  -webkit-backdrop-filter: blur(34px) saturate(155%);
-}
-.hp-folder-head {
-  flex: none;
-  width: min(480px, calc(100% - 24px));
-  margin-inline: auto;
-  padding: 6px 7px 6px 9px;
-  border: var(--border-width) solid color-mix(in srgb, var(--border) 76%, transparent);
-  border-radius: var(--radius-pill, 999px);
-  background: color-mix(in srgb, var(--bg-card) 58%, transparent);
-  backdrop-filter: blur(28px) saturate(150%);
-  -webkit-backdrop-filter: blur(28px) saturate(150%);
-}
-.hp-folder-head,
-.hp-wallpaper-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-}
-.hp-folder-head > button,
-.hp-wallpaper-head > button {
-  width: 30px;
-  height: 30px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.hp-folder-head > button:hover,
-.hp-wallpaper-head > button:hover { color: var(--text); background: var(--bg-hover); }
-.hp-folder-identity { min-width: 0; display: flex; align-items: center; gap: 12px; }
-.hp-folder-identity > span:last-child { min-width: 0; display: flex; flex-direction: column; }
-.hp-folder-identity strong { overflow: hidden; color: var(--text); font-size: var(--ui-font-heading, 14px); text-overflow: ellipsis; white-space: nowrap; }
-.hp-folder-identity small { color: var(--text-faint); font-size: var(--ui-font-caption, 11px); }
-.hp-folder-hero { width: 44px; height: 44px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
-.hp-folder-hero > .hp-tile-icon { width: 44px; height: 44px; }
-.hp-folder-hero > .hp-tile-name,
-.hp-folder-hero > .hp-folder-count { display: none; }
-.hp-folder-grid {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  display: flex;
-  flex-wrap: wrap;
-  /* 只滚成员,磨砂底层与标题留在原位;内容过多时从顶部排,首行不会被负向居中裁掉。 */
-  align-content: safe center;
-  align-items: center;
-  justify-content: center;
-  gap: 18px;
-  padding: 26px 4px 20px;
-}
-.hp-folder-app {
-  width: 96px;
-  min-width: 0;
-  min-height: 104px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  padding: 10px 7px;
-  border: var(--border-width) solid transparent;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-light);
-  font: inherit;
-  font-size: var(--ui-font-caption, 11px);
-  cursor: grab;
-  touch-action: none;
-  transition: color var(--duration-fast) var(--ease-surface), background var(--duration-fast) var(--ease-surface), transform var(--duration-fast) var(--ease-surface), opacity var(--duration-fast) var(--ease-surface);
-}
-.hp-folder-app:hover { color: var(--text); background: var(--bg-hover); transform: translateY(-3px); }
-.hp-folder-app:active { cursor: grabbing; }
-.hp-folder-app.dragging { opacity: 0.18; }
-.hp-folder-app > span:last-child { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hp-folder-app-icon {
-  width: 48px;
-  height: 48px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-md);
-  background: var(--overlay-light);
-}
-.hp-folder-empty { margin: auto; max-width: 270px; color: var(--text-faint); font-size: var(--ui-font-meta, 12px); line-height: 1.6; text-align: center; }
-.hp-folder-panel footer { flex: none; padding-top: 12px; color: var(--text-ghost); font-size: var(--ui-font-caption, 11px); text-align: center; }
 
 /* 全部 Spaces:维持紧凑矩阵,整面磨砂承载标题和图标,不再只给标题加半透。 */
 .hp-organizer-panel {
@@ -853,453 +412,43 @@ html[data-glass='off'] .hp-root .hp-composer .project-pill::before {
 .hp-organizer-new small { font-size: var(--ui-font-caption, 11px); }
 .hp-organizer-panel > footer { flex: none; padding-top: 7px; color: var(--text-ghost); font-size: var(--ui-font-caption, 11px); text-align: center; }
 
-/* ── 壁纸面板 ──────────────────────────────────────────────────────────── */
-.hp-wallpaper-stage { z-index: 30; justify-items: end; }
-.hp-wallpaper-sheet {
-  box-sizing: border-box;
-  width: min(420px, 100%);
-  max-height: 100%;
-  overflow: auto;
-  padding: 18px;
-  border: var(--border-width) solid var(--border);
-  border-radius: calc(var(--radius-lg) + 4px);
-  background: var(--bg-card);
-  box-shadow: var(--card-shadow);
-  animation: hp-rise var(--duration-slow) var(--ease-surface) both;
-}
-.hp-wallpaper-head > div { min-width: 0; display: flex; flex-direction: column; }
-.hp-wallpaper-head strong { color: var(--text); font-size: var(--ui-font-heading, 14px); }
-.hp-wallpaper-head span { color: var(--text-faint); font-size: var(--ui-font-caption, 11px); line-height: 1.4; }
-.hp-wallpaper-sources {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 3px;
-  margin-top: 17px;
-  padding: 3px;
-  border: var(--border-width) solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--overlay-subtle);
-}
-.hp-wallpaper-sources button {
-  min-width: 0;
-  height: 30px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  border: 0;
-  border-radius: calc(var(--radius-md) - 3px);
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: var(--ui-font-caption, 11px);
-  cursor: pointer;
-}
-.hp-wallpaper-sources button:hover { color: var(--text); }
-.hp-wallpaper-sources button.on { background: var(--bg-card); color: var(--text); box-shadow: var(--btn-shadow); }
-.hp-wallpaper-loading,
-.hp-wallpaper-error {
-  min-height: 126px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  padding: 20px;
-  color: var(--text-faint);
-  font-size: var(--ui-font-caption, 11px);
-  line-height: 1.5;
-  text-align: center;
-}
-.hp-wallpaper-error { min-height: 48px; color: var(--danger); }
-.hp-theme-presets { padding-top: 13px; }
-.hp-theme-presets > p { margin: 0 1px 9px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); line-height: 1.45; }
-.hp-theme-presets > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
-.hp-theme-presets > p.hp-theme-note { margin: 8px 1px 0; }
-.hp-theme-presets button {
-  position: relative;
-  min-width: 0;
-  display: grid;
-  grid-template-rows: auto 22px;
-  overflow: hidden;
-  padding: 0;
-  border: var(--border-width) solid transparent;
-  border-radius: var(--radius-sm);
-  background: var(--overlay-subtle);
-  color: var(--text-muted);
-  font: inherit;
-  font-size: var(--ui-font-caption, 11px);
-  cursor: pointer;
-  transition: transform var(--duration-fast) var(--ease-surface), border-color var(--duration-fast) var(--ease-surface), color var(--duration-fast) var(--ease-surface);
-}
-.hp-theme-presets button:hover { color: var(--text); transform: translateY(-2px); }
-.hp-theme-presets button.on { border-color: color-mix(in srgb, var(--accent-ink) 72%, var(--border)); color: var(--text); }
-.hp-theme-presets button > span:nth-child(2) { align-self: center; padding-inline: 7px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-.hp-theme-presets button > i {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 18px;
-  height: 18px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--action-fill);
-  color: var(--on-action);
-  font-style: normal;
-}
-.hp-theme-preview {
-  position: relative;
-  aspect-ratio: 16 / 10;
-  overflow: hidden;
-  container-type: size;
-}
-.hp-theme-preview svg * { vector-effect: non-scaling-stroke; }
-.hp-theme-preview :is(.hpw-orbit, .hpw-planet, .hpw-halo) { animation: none; }
-.hp-theme-mini-clock,
-.hp-theme-mini-box { position: absolute; left: 50%; translate: -50% 0; }
-.hp-theme-mini-clock { top: 36%; width: 26%; height: 9%; border-radius: 2px; background: color-mix(in srgb, var(--text) 70%, transparent); }
-.hp-theme-mini-box { top: 54%; width: 58%; height: 13%; border-radius: 3px; background: var(--bg-card); box-shadow: 0 0 0 0.5px var(--border); }
-/* 「图片」来源:自己上传的那张(格子宽度和两列时一样,不铺满整行);只管第一格那排 —— 写成 `> div` 会连下面的
-   .hp-wallpaper-custom 一起吃掉,提示和两个按钮被拆成等宽列折行 */
-.hp-wallpaper-images { padding-top: 13px; }
-.hp-wallpaper-images > div:first-child { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
-.hp-image-preview {
-  display: grid;
-  place-items: center;
-  aspect-ratio: 16 / 10;
-  background-color: var(--overlay-light);
-  background-position: center;
-  background-size: cover;
-  color: var(--text-faint);
-}
-.hp-wallpaper-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 1px 9px; }
-.hp-wallpaper-switch,
-.hp-wallpaper-refresh {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: var(--ui-font-caption, 11px);
-  cursor: pointer;
-}
-.hp-wallpaper-switch > span {
-  position: relative;
-  width: 27px;
-  height: 16px;
-  border-radius: var(--radius-pill, 999px);
-  background: var(--overlay-strong);
-}
-.hp-wallpaper-switch > span::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--bg-card);
-  transition: transform var(--duration-fast) var(--ease-surface);
-}
-.hp-wallpaper-switch.on > span { background: var(--signal-mark); }
-.hp-wallpaper-switch.on > span::after { transform: translateX(11px); }
-.hp-wallpaper-refresh:hover { color: var(--text); }
-.hp-wallpaper-refresh:disabled { opacity: 0.45; cursor: wait; }
-.hp-wallpaper-refresh:disabled svg { animation: hp-spin 850ms linear infinite; }
-@keyframes hp-spin { to { transform: rotate(1turn); } }
-.hp-wallpaper-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
-.hp-wallpaper-grid button {
-  position: relative;
-  aspect-ratio: 5 / 3;
-  overflow: hidden;
-  padding: 0;
-  border: var(--border-width) solid transparent;
-  border-radius: var(--radius-sm);
-  background: var(--overlay-light);
-  cursor: pointer;
-  transition: transform var(--duration-fast) var(--ease-surface), border-color var(--duration-fast) var(--ease-surface);
-}
-.hp-wallpaper-grid button:hover { transform: translateY(-2px); }
-.hp-wallpaper-grid button.on { border-color: var(--accent-ink); }
-.hp-wallpaper-grid img { width: 100%; height: 100%; display: block; object-fit: cover; }
-.hp-wallpaper-grid button > span {
-  position: absolute;
-  right: 5px;
-  bottom: 5px;
-  width: 19px;
-  height: 19px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--action-fill);
-  color: var(--on-action);
-}
-/* 写成 `.hp-wallpaper-images >` 两级:`.hp-theme-presets > div`(三列等宽)也命中这一行,特异性还更高 */
-.hp-wallpaper-images > .hp-wallpaper-custom { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 8px; padding: 12px 1px 2px; }
-.hp-wallpaper-custom > div { min-width: 0; display: flex; flex-direction: column; }
-.hp-wallpaper-custom strong { color: var(--text); font-size: var(--ui-font-caption, 11px); }
-.hp-wallpaper-custom span { color: var(--text-faint); font-size: var(--ui-font-caption, 11px); }
-.hp-wallpaper-custom button {
-  min-height: 29px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 0 8px;
-  border: var(--border-width) solid var(--border);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: var(--ui-font-caption, 11px);
-  cursor: pointer;
-}
-.hp-wallpaper-custom button:hover { color: var(--text); background: var(--bg-hover); }
-.hp-wallpaper-options { margin-top: 14px; padding-top: 8px; border-top: var(--border-width) solid var(--border); }
-.hp-wallpaper-options > button {
-  width: 100%;
-  min-height: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  padding: 7px 3px;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.hp-wallpaper-options > button > span { min-width: 0; display: flex; flex-direction: column; }
-.hp-wallpaper-options strong { font-size: var(--ui-font-caption, 11px); }
-.hp-wallpaper-options small { color: var(--text-faint); font-size: var(--ui-font-caption, 11px); font-weight: 400; }
-.hp-wallpaper-options i {
-  position: relative;
-  width: 27px;
-  height: 16px;
-  flex: none;
-  border-radius: var(--radius-pill, 999px);
-  background: var(--overlay-strong);
-}
-.hp-wallpaper-options i::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--bg-card);
-  transition: transform var(--duration-fast) var(--ease-surface);
-}
-.hp-wallpaper-options button.on i { background: var(--action-fill); }
-.hp-wallpaper-options > button:disabled { opacity: 0.5; cursor: default; }
-/* 近况卡的勾选菜单列的是全部 Space,多了要能滚 */
-.hp-cards-menu { max-height: min(70vh, 520px); overflow-y: auto; }
-.hp-wallpaper-options button.on i::after { transform: translateX(11px); }
-
 @media (max-width: 620px) {
   .hp-root { padding-inline: 12px; --hp-padding-block: 24px; }
-  .hp-wallpaper-button { top: calc(var(--hp-chrome-top, 0px) + 10px); right: 10px; }
-  .hp-stack { gap: 18px; }
-  .hp-clock { font-size: 46px; }
-  .hp-brand { font-size: 30px; }
-  .hp-dock { gap: 2px; }
   .hp-tile { width: 70px; min-height: 74px; }
-  .hp-pinned-zone { max-width: 48%; gap: 2px; }
-  .hp-space-divider { margin-inline: 3px; }
   .hp-composer .t2c-card { padding-inline: 11px; }
-  .hp-folder-stage,
-  .hp-organizer-stage,
-  .hp-wallpaper-stage { padding: calc(var(--hp-chrome-top, 0px) + 10px) 10px calc(var(--hp-chrome-bottom, 0px) + 10px); }
+  .hp-organizer-stage { padding: calc(var(--hp-chrome-top, 0px) + 10px) 10px calc(var(--hp-chrome-bottom, 0px) + 10px); }
   .hp-organizer-panel { width: min(390px, 100%); padding-inline: 2px; }
   .hp-organizer-grid { grid-template-columns: repeat(4, 72px); grid-auto-rows: 76px; gap: 4px 6px; }
   .hp-organizer-grid .hp-tile,
   .hp-organizer-new { width: 72px; min-height: 76px; }
-  .hp-folder-panel { min-height: 300px; padding: 14px; }
-  .hp-folder-grid { gap: 5px; }
-  .hp-folder-app { width: 82px; min-height: 92px; }
-  .hp-wallpaper-sheet { width: 100%; padding: 15px; }
-  .hp-wallpaper-credit { display: none; }
 }
 
 @media (max-width: 390px) {
   .hp-organizer-panel { width: min(300px, 100%); }
   .hp-organizer-grid { grid-template-columns: repeat(3, 72px); }
-  .hp-theme-presets > div { grid-template-columns: 1fr; }
-}
-
-/* ⚠️ 矮窗口的尺寸**唯一真源就是这两档**。`.hp-root` 现在是 `overflow: clip`(见文件头),放不下就是
- * 裁掉、没有滚动条兜底,所以档位必须真的够矮。
- * 别回到基础规则里给 padding/gap/字号加 vh clamp —— 它们的断点(≈650px)整段落在下面这条 700px
- * 媒体查询之内,会被逐字覆盖掉、一个像素都不生效(2026-08-30 codex 评审实翻,DESIGN.md §7 同款)。
- * 要改自适应,改这里的档位值或再加一档。 */
-@media (max-height: 700px) {
-  .hp-root { --hp-padding-block: 20px; }
-  .hp-stack { gap: 16px; }
-  .hp-brand { font-size: 28px; }
-  .hp-clock { font-size: 44px; }
-  .hp-meta,
-  .hp-date { margin-top: 6px; }
-}
-
-/* 横屏手机 / 被拖得很扁的窗口:标题整块让位,保住输入区与 Spaces 坞。 */
-@media (max-height: 520px) {
-  .hp-root { --hp-padding-block: 12px; }
-  .hp-stack { gap: 10px; }
-  /* Project pill 是新会话归属的关键信息；极矮视口收起纯装饰品牌字样给它让位。 */
-  .hp-brand { display: none; }
-  .hp-clock { font-size: 32px; }
-  .hp-meta,
-  .hp-date { margin-top: 3px; font-size: var(--ui-font-caption, 11px); }
-  .hp-greet { display: none; }
-  .hp-status-card { padding-block: 8px; }
 }
 
 /* 系统偏好和 JS 一次性判定共用同一套降级。拖拽位移本身仍需 transform,只去掉补间动画。 */
 @media (prefers-reduced-motion: reduce) {
-  .hp-title,
   .hp-composer,
-  .hp-spaces,
-  .hp-folder-panel,
-  .hp-folder-stage,
-  .hp-folder-stage::before,
   .hp-organizer-panel,
   .hp-organizer-stage,
   .hp-organizer-stage::before,
-  .hp-wallpaper-sheet,
-  .hp-wallpaper-stage,
-  .hp-wallpaper-stage::before,
-  .hp-status-cards,
   .hpw-orbit,
   .hpw-planet,
   .hpw-halo { animation: none; }
   @layer forsion-guard { /* 在护栏层里(styles/layers.css):否则 base.css 的「减少动态效果」(层内 !important)会压过这条「一下到位」 */
-    .hp-stack,
-    .hp-wallpaper,
     .hp-wallpaper-art,
     .hp-tile,
-    .hp-tile-icon,
-    .hp-folder-app { transition-duration: 0.01ms !important; }
+    .hp-tile-icon { transition-duration: 0.01ms !important; }
   }
-  .hp-root[data-focus-blur='true'].hp-composer-focused .hp-wallpaper,
-  .hp-root[data-focus-blur='true'].hp-composer-focused .hp-wallpaper-art,
-  .hp-root[data-focus-blur='true'].hp-layer-focused .hp-wallpaper,
-  .hp-root[data-focus-blur='true'].hp-layer-focused .hp-wallpaper-art,
-  .hp-root[data-focus-blur='true'].hp-secondary-open .hp-wallpaper { filter: none; transform: none; }
   .hp-tile:hover,
   .hp-tile:active,
-  .hp-status-card:hover,
-  .hp-status-card:active,
-  .hp-folder-app:hover,
   .hp-drag-overlay { transform: none; }
 }
 
-.hp-still .hp-title,
-.hp-still .hp-composer,
-.hp-still .hp-spaces,
-.hp-still .hp-folder-panel,
-.hp-still .hp-folder-stage,
-.hp-still .hp-folder-stage::before,
-.hp-still .hp-organizer-panel,
-.hp-still .hp-organizer-stage,
-.hp-still .hp-organizer-stage::before,
-.hp-still .hp-wallpaper-sheet,
-.hp-still .hp-wallpaper-stage,
-.hp-still .hp-wallpaper-stage::before,
-.hp-still .hp-status-cards,
-.hp-still :is(.hpw-orbit, .hpw-planet, .hpw-halo) { animation: none; }
-.hp-still[data-focus-blur='true'].hp-composer-focused .hp-wallpaper,
-.hp-still[data-focus-blur='true'].hp-composer-focused .hp-wallpaper-art,
-.hp-still[data-focus-blur='true'].hp-layer-focused .hp-wallpaper,
-.hp-still[data-focus-blur='true'].hp-layer-focused .hp-wallpaper-art,
-.hp-still[data-focus-blur='true'].hp-secondary-open .hp-wallpaper { filter: none; transform: none; }
-@layer forsion-guard { /* 在护栏层里(styles/layers.css):否则 base.css 的「减少动态效果」(层内 !important)会压过这条「一下到位」 */
-  .hp-still .hp-tile,
-  .hp-still .hp-tile-icon,
-  .hp-still .hp-folder-app { transition-duration: 0.01ms !important; }
-}
-
-/* ── 手机(Android 原生外壳画 Dock;HomepageView 在根上挂 .hp-phone)。布局「二」,2026-10-09 用户选定:
- *    问候在上(小字标语 + 一行大字问候 + 日期 · 时刻),「继续」(2026-11-19 起替掉四张近况卡片)与收起的输入条沉到下半屏 ——
- *    拇指够得到的地方。点输入条展开成完整的输入区(模型、模式、附件都在里面),「继续」让位。
- *    尺寸按屏幕 dp 写:--hp-dp = 1dp 折合的 CSS px(壳里的 px 被 body zoom 放大过)。字号只用六档界面角色。
- *    每条都带 .hp-phone,比它覆盖的基础规则和上面几档媒体查询都多一段;放文件末尾(DESIGN §7.2)。 ── */
-.hp-root.hp-phone { --hp-dp: calc(1px / var(--uiz, 1)); --hp-padding-block: calc(18 * var(--hp-dp)); padding-inline: calc(18 * var(--hp-dp)); }
-.hp-phone .hp-stack { align-items: stretch; height: 100%; margin: 0 auto; gap: calc(14 * var(--hp-dp)); } /* 横向仍居中:Pad 上宽过 840 的列不贴左 */
-.hp-phone .hp-title { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: calc(6 * var(--hp-dp)); text-align: left; margin-bottom: auto; }
-.hp-phone .hp-brand { flex: 0 0 100%; order: 1; margin: 0 0 calc(4 * var(--hp-dp)); color: var(--text); opacity: 0.38; font-size: var(--ui-font-title, 16px); }
-.hp-phone .hp-greet { flex: 0 0 100%; order: 2; margin: 0; color: var(--text); font-size: var(--ui-font-display, 20px); font-weight: 600; line-height: 1.25; }
-.hp-phone .hp-date { order: 3; margin-top: calc(6 * var(--hp-dp)); font-size: var(--ui-font-body, 13px); }
-.hp-phone .hp-clock { order: 4; font-size: var(--ui-font-body, 13px); font-weight: 400; letter-spacing: 0; line-height: inherit; color: var(--text-muted); }
-.hp-phone .hp-clock::before { content: '·'; margin-right: calc(6 * var(--hp-dp)); }
-.hp-root.hp-phone[data-wallpaper='true'] .hp-greet { opacity: 1; }
-.hp-root.hp-phone[data-wallpaper='true'] .hp-clock { color: var(--text); opacity: 0.7; }
-
-/* 「继续」(方向 E 第 1 步,2026-11-19;homeContinue.tsx):最近三项一张卡,沉在输入条上面;一行 = 图标 · 名字和出处 · 多久以前。 */
-.hp-phone .hp-continue {
-  order: 2; display: flex; flex-direction: column;
-  padding: calc(8 * var(--hp-dp)) calc(10 * var(--hp-dp));
-  border-radius: var(--radius-lg, 16px);
-  background: var(--hp-glass-sheen), var(--hp-glass-tint);
-  backdrop-filter: var(--hp-glass-filter); -webkit-backdrop-filter: var(--hp-glass-filter);
-  box-shadow: var(--card-shadow);
-  font-family: var(--font-ui);
-}
-.hp-phone .hp-continue-title { padding: calc(2 * var(--hp-dp)) calc(6 * var(--hp-dp)) calc(4 * var(--hp-dp)); color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
-.hp-phone .hp-continue-row {
-  display: flex; align-items: center; gap: calc(10 * var(--hp-dp)); min-width: 0;
-  min-height: calc(52 * var(--hp-dp)); padding: calc(8 * var(--hp-dp)) calc(6 * var(--hp-dp));
-  border: 0; border-radius: var(--radius-md, 12px); background: transparent;
-  color: var(--text); font: inherit; text-align: left;
-}
-.hp-phone .hp-continue-row:active { background: var(--bg-hover); }
-.hp-phone .hp-continue-lead {
-  flex: none; display: grid; place-items: center; width: calc(32 * var(--hp-dp)); height: calc(32 * var(--hp-dp));
-  border-radius: var(--radius-md, 12px); background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text-muted);
-}
-.hp-phone .hp-continue-lead > svg { width: calc(18 * var(--hp-dp)); height: calc(18 * var(--hp-dp)); }
-.hp-phone .hp-continue-emoji { font-size: var(--ui-font-heading, 14px); line-height: 1; }
-.hp-phone .hp-continue-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: calc(2 * var(--hp-dp)); }
-.hp-phone .hp-continue-name,
-.hp-phone .hp-continue-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hp-phone .hp-continue-name { font-size: var(--ui-font-body, 13px); font-weight: 600; }
-.hp-phone .hp-continue-sub { font-size: var(--ui-font-caption, 11px); color: var(--text-muted); }
-.hp-phone .hp-continue-when { flex: none; font-size: var(--ui-font-caption, 11px); color: var(--text-muted); }
-
-.hp-phone .hp-pill {
-  order: 3; display: flex; align-items: center; gap: calc(12 * var(--hp-dp));
-  height: calc(54 * var(--hp-dp)); padding: 0 calc(8 * var(--hp-dp)) 0 calc(20 * var(--hp-dp));
-  border: 0; border-radius: var(--radius-pill, 999px);
-  background: var(--hp-glass-sheen), var(--hp-glass-tint);
-  backdrop-filter: var(--hp-glass-filter); -webkit-backdrop-filter: var(--hp-glass-filter);
-  box-shadow: var(--card-shadow);
-  color: var(--text-muted); font-family: var(--font-ui); font-size: var(--ui-font-body, 13px); text-align: left;
-}
-.hp-phone .hp-pill-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hp-phone .hp-pill-text[data-draft] { color: var(--text); }
-.hp-phone .hp-pill-mic { align-self: stretch; display: grid; place-items: center; width: calc(44 * var(--hp-dp)); margin-inline: calc(-8 * var(--hp-dp)); }
-.hp-phone .hp-pill-mic > svg { width: calc(20 * var(--hp-dp)); height: calc(20 * var(--hp-dp)); }
-.hp-phone .hp-pill-send {
-  display: grid; place-items: center; width: calc(38 * var(--hp-dp)); height: calc(38 * var(--hp-dp));
-  border-radius: 50%; background: var(--action-fill); color: var(--on-action, #fff);
-}
-.hp-phone .hp-pill-send > svg { width: calc(18 * var(--hp-dp)); height: calc(18 * var(--hp-dp)); }
-/* 收起 ↔ 展开:完整的输入区一直在页面里(草稿不丢),平时不显示;展开时它顶替输入条,卡片让位。 */
-.hp-phone .hp-composer { order: 3; }
-.hp-root.hp-phone:not(.hp-composer-focused) .hp-composer { display: none; }
-.hp-root.hp-phone.hp-composer-focused .hp-pill,
-.hp-root.hp-phone.hp-composer-focused .hp-continue { display: none; }
-.hp-root.hp-phone.hp-composer-focused .hp-composer { transform: none; }
-.hp-root.hp-phone.hp-composer-focused .hp-title { opacity: 1; transform: none; }
-
 /* 字阵下关掉两样(须在文件末尾:与上面的聚焦虚化同特异性):四边的边缘模糊会把边上的字糊掉,且字一变就整屏重新取样;
  * 聚焦虚化后的字阵是一片灰。只管主题背景,换成照片 / 必应时(data-wallpaper)照旧。 */
-.hp-root[data-theme-preset='glyph']:not([data-wallpaper='true']) .hp-wallpaper-edge { display: none; }
 .hp-root[data-theme-preset='glyph']:not([data-wallpaper='true']) .hp-wallpaper-art { filter: none; transform: none; }
 
 /* ── Space 收纳:搜索、键盘选中、当前所在(views/SpaceOrganizer.tsx) ── */
@@ -1349,261 +498,27 @@ button.hp-organizer-mark:hover { color: var(--text); background: var(--bg-hover)
   text-align: center;
 }
 
-/* 主页以外按 ⌘⇧O 弹出时外面那层 .hp-root(拿主页的玻璃 token 与格子样式):从「铺满的主页舞台」改回透明浮层。
+/* ⌘⇧O 弹出时外面那层 .hp-root(拿主页的玻璃 token 与格子样式):不铺底,只当透明浮层。
  * z-index 120:压住工作区,让在对话框(.dialog-overlay 130,新建收纳夹的输入框)之下;拖窗区无视 z-index,no-drag 压住。
  * 须在文件末尾:与开头的 .hp-root 同特异性。 */
 .hp-root.hp-organizer-host { position: fixed; inset: 0; z-index: 120; display: block; padding: 0; background: transparent; -webkit-app-region: no-drag; }
-
-/* ───────── 主页第四轮:左右栏小组件 + 下排 + 编辑态(桌面;手机不渲染这些节点) ─────────
- * 三条轨道各占各的:外边 16 · 侧栏 216–256(--hp-rail-w)· 中间 720、放不下可缩到 500(--hp-center-w),之间至少 32;
- * 两边对称,只有一边有卡时空的那边也留同样的白(门槛与让位在 homeRails.ts 算)。
- * 卡面和近况卡同一种玻璃;空位是淡底,不画虚线。放在文件末尾:同特异性的覆盖块要压住前面的基础规则(DESIGN §7)。 */
-.hp-stack { left: 0; }
-.hp-rail {
-  position: absolute;
-  z-index: 3;
-  top: calc(var(--hp-chrome-top, 0px) + 96px);
-  bottom: calc(var(--hp-chrome-bottom, 0px) + 24px);
-  width: var(--hp-rail-w, 256px);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-height: 0;
-  pointer-events: none;
-  transition: opacity var(--duration-fast) var(--ease-surface);
-}
-.hp-rail > * { pointer-events: auto; }
-.hp-rail-left { left: 16px; }
-.hp-rail-right { right: 16px; }
-.hp-strip { width: 36px; gap: 6px; }
-.hp-secondary-open .hp-rail,
-.hp-secondary-open .hp-edit-bar { opacity: 0; pointer-events: none; }
-.hp-secondary-open .hp-rail > * { pointer-events: none; }
-.hp-layer-focused .hp-rail { opacity: 0.18; }
-.hp-rail-overlay { z-index: 6; }
-
-.hp-wcard {
-  box-sizing: border-box;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 10px 12px 12px;
-  border: var(--border-width) solid color-mix(in srgb, var(--border) 85%, transparent);
-  border-radius: var(--radius-lg);
-  background: var(--hp-glass-sheen), var(--hp-glass-tint);
-  backdrop-filter: var(--hp-glass-filter);
-  -webkit-backdrop-filter: var(--hp-glass-filter);
-  box-shadow: var(--card-shadow);
-  color: var(--text);
-  text-align: left;
-}
-.hp-rail .hp-slot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.hp-rail .hp-wcard { flex: 0 1 auto; }
-.hp-wcard-h { flex: none; display: flex; align-items: center; gap: 6px; min-width: 0; margin-bottom: 6px; font-size: var(--ui-font-body, 13px); font-weight: 600; }
-.hp-wcard-h > svg { flex: none; color: var(--text-muted); }
 .hp-wcard-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hp-wcard-owner { flex: none; margin-left: auto; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); font-weight: 400; }
-.hp-wcard-body { min-height: 0; max-height: 300px; overflow: auto; }
-.hp-row-cell .hp-wcard { height: 138px; }
-.hp-row-cell .hp-wcard-body { max-height: none; flex: 1 1 auto; }
-
-.hp-row { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-.hp-row-cell { min-width: 0; }
-.hp-row-status { position: relative; }
-
-.hp-strip-btn {
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  border: var(--border-width) solid color-mix(in srgb, var(--border) 85%, transparent);
-  border-radius: var(--radius-md, 12px);
-  background: var(--hp-glass-sheen), var(--hp-glass-tint);
-  backdrop-filter: var(--hp-glass-filter);
-  -webkit-backdrop-filter: var(--hp-glass-filter);
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.hp-strip-btn:hover, .hp-strip-btn.on { color: var(--text); }
-.hp-wpop { position: absolute; top: 0; width: 256px; z-index: 7; }
-.hp-rail-left .hp-wpop { left: 44px; }
-.hp-rail-right .hp-wpop { right: 44px; }
-.hp-wpop .hp-wcard { box-shadow: var(--card-shadow), 0 12px 32px rgba(0, 0, 0, 0.1); }
-
-/* 编辑态 */
-.hp-edit-button { right: 58px; }
-.hp-edit-bar {
-  position: absolute;
-  z-index: 6;
-  top: calc(var(--hp-chrome-top, 0px) + 16px);
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 4px 4px 14px;
-  border: var(--border-width) solid color-mix(in srgb, var(--border) 76%, transparent);
-  border-radius: var(--radius-pill, 999px);
-  background: color-mix(in srgb, var(--bg-card) 64%, transparent);
-  backdrop-filter: blur(22px) saturate(145%);
-  -webkit-backdrop-filter: blur(22px) saturate(145%);
-  box-shadow: var(--icon-shadow);
-  color: var(--text-muted);
-  font-size: var(--ui-font-meta, 12px);
-  white-space: nowrap;
-}
-.hp-edit-bar > button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--radius-pill, 999px);
-  background: var(--overlay-light);
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-}
-.hp-edit-bar > button:hover { background: var(--bg-hover); }
-.hp-edit-bar > .hp-edit-done { background: var(--accent-ink); color: var(--bg); }
-.hp-edit-ctrls { flex: none; display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; }
-.hp-wcard-owner + .hp-edit-ctrls { margin-left: 4px; }
-.hp-wcard-title + .hp-edit-ctrls { margin-left: auto; }
-.hp-edit-btn {
-  height: 22px;
-  min-width: 22px;
-  display: inline-grid;
-  place-items: center;
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--radius-pill, 999px);
-  background: var(--overlay-light);
-  color: var(--text-muted);
-  font: inherit;
-  font-size: var(--ui-font-caption, 11px);
-  font-weight: 400;
-  cursor: pointer;
-}
-.hp-edit-btn:hover { background: var(--bg-hover); color: var(--text); }
-.hp-edit-grip { display: inline-grid; place-items: center; width: 18px; height: 22px; color: var(--text-faint, var(--text-muted)); cursor: grab; }
-.hp-editing .hp-wcard-h { cursor: grab; }
-.hp-part-frame {
-  position: relative;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 22px;
-  border-radius: var(--radius-lg);
-  outline: var(--border-width) solid color-mix(in srgb, var(--border) 90%, transparent);
-  outline-offset: 6px;
-}
-.hp-part-tab {
-  position: absolute;
-  z-index: 2;
-  top: -18px;
-  right: -10px;
-  padding: 2px;
-  border-radius: var(--radius-pill, 999px);
-  background: color-mix(in srgb, var(--bg-card) 78%, transparent);
-  box-shadow: var(--icon-shadow);
-  cursor: grab;
-}
-.hp-part-tab .hp-edit-ctrls { margin: 0; }
-.hp-part-inert { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 22px; pointer-events: none; }
-.hp-row-status-tab { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); cursor: grab; }
-.hp-slot-empty {
-  min-height: 96px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--bg-card) 34%, transparent);
-  color: var(--text-faint, var(--text-muted));
-  font-size: var(--ui-font-meta, 12px);
-}
-.hp-row .hp-slot-empty { min-height: 138px; }
 .hp-lifted { position: relative; z-index: 20; cursor: grabbing; }
-.hp-lifted .hp-wcard, .hp-lifted.hp-part-frame { box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06), 0 18px 40px rgba(0, 0, 0, 0.14); }
-
-/* 收纳:标签 + 小组件 / 主页组件两页 */
-.hp-organizer-tabs { flex: none; display: flex; gap: 2px; padding: 2px; border-radius: var(--radius-pill, 999px); background: var(--overlay-light); }
-.hp-organizer-tabs > button {
-  height: 26px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--radius-pill, 999px);
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: var(--ui-font-meta, 12px);
-  cursor: pointer;
-}
-.hp-organizer-tabs > button.on { background: var(--bg-card); color: var(--text); box-shadow: var(--icon-shadow); }
-.hp-organizer-pane { flex: 1 1 auto; min-height: 0; overflow: auto; }
-.hp-lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; padding: 4px 6px 8px; }
-.hp-lib-tile {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 10px 12px;
-  border: var(--border-width) solid color-mix(in srgb, var(--border) 80%, transparent);
-  border-radius: var(--radius-md, 12px);
-  background: color-mix(in srgb, var(--bg-card) 60%, transparent);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.hp-lib-tile:hover:not(:disabled) { background: var(--bg-hover); }
-.hp-lib-tile:disabled { cursor: default; opacity: 0.62; }
-.hp-lib-icon { color: var(--text-muted); }
-.hp-lib-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-font-body, 13px); font-weight: 500; }
-.hp-lib-sub { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; overflow: hidden; color: var(--text-muted); font-size: var(--ui-font-caption, 11px); white-space: nowrap; }
-.hp-lib-note { padding: 8px 10px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
 
 /* ── 主页卡的种类(11-07 方案 A):内置四张与插件卡同一套行样式;Agent 做的小组件照旧是原生文档 ── */
 .hp-wcard-pic { flex: none; border-radius: 3px; object-fit: cover; }
 .hp-wcard-go { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .hp-wcard-go:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, var(--text) 30%, transparent); }
-.hp-wcard-body.hp-wbody { display: flex; flex-direction: column; font-size: var(--ui-font-body, 13px); line-height: 1.45; }
-/* 列表:一行 = 左标(点 / 勾选框 / 小图标)· 时间 · 标题 · 右边小字;分组名变了画小标题 */
-.hp-wl { display: flex; flex-direction: column; gap: 1px; margin: 0 -6px; }
-.hp-wl-group { margin: 4px 6px 0; color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
-.hp-wl-row { display: flex; align-items: center; gap: 7px; min-width: 0; width: 100%; padding: 3px 6px; border: 0; border-radius: var(--radius-sm, 8px); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.hp-wl-row:hover:not(:disabled) { background: var(--bg-hover); }
-.hp-wl-row:disabled { cursor: default; }
-.hp-wl-lead { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 14px; color: var(--text-muted); }
-.hp-wl-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--overlay-medium); }
-.hp-wl-dot.on { background: var(--accent-ink); }
-.hp-wl-row.now .hp-wl-title { font-weight: 600; }
-.hp-wl-box { display: grid; place-items: center; width: 14px; height: 14px; border-radius: var(--radius-xs); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--text-muted) 55%, transparent); color: var(--bg-card, #fff); }
-.hp-wl-box.on { background: var(--accent-ink); box-shadow: none; }
-.hp-wl-row.done .hp-wl-title { color: var(--text-muted); text-decoration: line-through; }
-.hp-wl-time { flex: none; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.hp-wl-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hp-wl-meta { flex: none; padding-left: 6px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); white-space: nowrap; }
-.hp-wl-meta[data-tone="accent"] { color: var(--accent-ink); }
-.hp-wl-meta[data-tone="warn"] { color: var(--danger); }
-.hp-wl-ini { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--overlay-medium); color: var(--text); font-size: var(--ui-font-caption, 11px); font-weight: 600; }
-.hp-wl-foot { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 0 6px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
-.hp-wl-empty { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
-.hp-wl-loading { min-height: 54px; border-radius: var(--radius-sm, 8px); background: var(--overlay-light); }
-/* 小按钮 */
 .hp-wbtn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 10px; border: 0; border-radius: var(--radius-pill, 999px); background: var(--overlay-medium); color: var(--text); font: inherit; font-size: var(--ui-font-meta, 12px); font-weight: 500; white-space: nowrap; cursor: pointer; }
 .hp-wbtn:hover { background: var(--bg-hover); }
 .hp-wbtn.ghost { padding: 0 6px; background: transparent; color: var(--text-muted); }
 .hp-wbtn.ghost:hover { color: var(--text); }
 /* 卜算子·建议的「一签」 */
-.hp-wcard[data-widget-id="builtin:muse"] .hp-wcard-h > svg { color: var(--accent-ink); }
 .hp-wsign { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
 .hp-wsign-src { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--accent-ink); font-size: var(--ui-font-meta, 12px); font-weight: 500; }
 .hp-wsign-src > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hp-wsign-t { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; padding: 0; border: 0; background: none; color: var(--text); font: inherit; line-height: 1.55; text-align: left; cursor: pointer; }
-.hp-row-cell .hp-wsign-t { -webkit-line-clamp: 2; }
 .hp-wsign-link { color: var(--accent-ink); font-weight: 500; cursor: pointer; }
 .hp-wsign-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .hp-wsign .hp-wl-foot { margin-top: 2px; padding: 0; }
@@ -1616,99 +531,3 @@ button.hp-organizer-mark:hover { color: var(--text); background: var(--bg-hover)
 .hp-wbig > b { font-size: calc(var(--ui-font-display, 20px) * 1.5); font-weight: 300; letter-spacing: -0.03em; line-height: 1; font-variant-numeric: tabular-nums; }
 .hp-wbig > span { color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
 .hp-wsub { overflow: hidden; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); text-overflow: ellipsis; white-space: nowrap; }
-/* 收纳面板的三组 */
-.hp-lib-h { display: flex; align-items: baseline; gap: 8px; padding: 8px 8px 2px; }
-.hp-lib-h > b { font-size: var(--ui-font-meta, 12px); font-weight: 600; }
-.hp-lib-h > span { color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
-
-/* ── 从收纳把瓷砖拖进主页(11-08 方案 B「原地淡出」,homeLibraryDrag.ts;方案页 docs/ToBeImproved/主页小组件拖放方案_2026-11-08/) ── */
-/* 栏里的空位就是落点:`.hp-rail .hp-slot { min-height: 0 }`(0,2,0)把 .hp-slot-empty 的 96 压成了 19px(DESIGN §7 第 3 条),在这里抬回来 */
-.hp-rail .hp-slot.hp-slot-empty { min-height: 96px; justify-content: center; align-items: center; }
-.hp-lib-tile.hp-lib-drag { cursor: grab; }
-.hp-lib-tile.is-source { opacity: 0.35; }
-/* 面板让位:拿起时面板 + 遮罩原地淡出,只动 opacity(不带 scale / 位移;缩回源格只给点关闭 / 遮罩 / Esc);取消时淡回 */
-@keyframes hp-yield-out { from { opacity: 1; } to { opacity: 0; } }
-.hp-organizer-stage[data-yield='out'],
-.hp-organizer-stage[data-yield='out'] > .hp-organizer-panel { pointer-events: none; }
-.hp-organizer-stage[data-yield='out']::before,
-.hp-organizer-stage[data-yield='out'] > .hp-organizer-panel { opacity: 0; animation: hp-yield-out var(--duration-fast) var(--ease-exit) both; }
-.hp-organizer-stage[data-yield='back']::before,
-.hp-organizer-stage[data-yield='back'] > .hp-organizer-panel { animation: hp-stage-in var(--duration-fast) var(--ease-surface) both; }
-.hp-still .hp-organizer-stage[data-yield]::before,
-.hp-still .hp-organizer-stage[data-yield] > .hp-organizer-panel { animation: none; }
-/* 跟手的影子 = 那块瓷砖本身:放大 1.04、实底、拖动阴影(同 .hp-lifted);放不下时半透明 */
-.hp-lib-ghost {
-  position: fixed;
-  left: 0;
-  top: 0;
-  z-index: var(--z-hint);
-  margin: 0;
-  box-sizing: border-box;
-  pointer-events: none;
-  background: var(--bg-card);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06), 0 18px 40px rgba(0, 0, 0, 0.14);
-  scale: 1.04;
-  transition: opacity var(--duration-instant) ease-out;
-}
-.hp-lib-ghost.is-no { opacity: 0.5; }
-body.hp-lib-dragging,
-body.hp-lib-dragging * { cursor: grabbing !important; }
-body.hp-lib-nodrop,
-body.hp-lib-nodrop * { cursor: not-allowed !important; }
-/* 影子下面的小签:放不下的原因 / 要知道的事(左栏点完成后会收成图标条)。
-   浮层表面 token 照 DESIGN「浮层表面 token」:回落是实色(Genesis 下不半透)、读 --surface-blur(Glass 下有磨砂);
-   它和影子同为 body 的子元素,不在影子里,影子 .is-no 的 opacity 不会截它的 backdrop。 */
-.hp-lib-note-pill {
-  position: fixed;
-  left: 0;
-  top: 0;
-  z-index: var(--z-hint);
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px 5px 9px;
-  border: var(--border-width) solid var(--surface-edge, color-mix(in srgb, var(--border) 80%, transparent));
-  border-radius: var(--radius-pill, 999px);
-  background: var(--surface-float, var(--bg-card)); backdrop-filter: var(--surface-blur, none);
-  box-shadow: var(--icon-shadow);
-  color: var(--text);
-  font-size: var(--ui-font-meta, 12px);
-  line-height: 1.3;
-  white-space: nowrap;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity var(--lcl-drop-in) var(--ease-surface);
-}
-.hp-lib-note-pill.on { opacity: 1; }
-.hp-lib-note-pill > svg { flex: none; color: var(--text-muted); }
-/* 落点框的圆角跟格子走(LCL 框缺省 --radius-sm) */
-.lcl-drop-ind.hp-drop-ind.lcl-drop-ind--zone { border-radius: var(--radius-lg); }
-
-/* ── 手机主页:走完手机引导后的四条起步建议(HomepageView 的 HomeSuggest;方案在仓根 docs/ToBeImproved/手机首次引导方案_2026-11-13)。
- *    放在「继续」上面(DOM 在前;新用户没有「继续」);卡色实底、不描边、低阴影,字用正文角色,最多两行(英文长句不截成半句)。
- *    尺寸照上面 .hp-phone 那段按 dp 写;输入区展开时和「继续」一起让位。
- *    一屏放不下时逐级让(HomepageView 量过后写在根的 data-suggest-fit 上,档位见 homeSuggest.ts 的 SUGGEST_FITS):
- *    「继续」只画前两行 → 建议只留前两条 → 这一块不出;不把输入条往 Dock 底下挤(phone-guide 台架钉着「输入条底边在 Dock 之上、在最后一行画出来的「继续」之下」)。
- *    主页一列 = 问候约 80 + 「继续」(三行约 190)+ 输入条 54 + 间距 14×2,外加胶囊、Dock 与上下留白约 270;
- *    这一块约 113–161(中文一行 / 英文两行)+ 间距 14。不按屏高写媒体查询:「继续」行数、问候折行、导航条高度都算不准,一律实量。 ── */
-.hp-phone .hp-suggest { order: 2; display: flex; flex-direction: column; gap: calc(8 * var(--hp-dp)); }
-.hp-phone .hp-suggest-title { display: flex; align-items: center; gap: calc(6 * var(--hp-dp)); color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-meta, 12px); line-height: 1.4; }
-.hp-phone .hp-suggest-title > svg { flex: none; width: calc(14 * var(--hp-dp)); height: calc(14 * var(--hp-dp)); }
-.hp-phone .hp-suggest-grid { display: grid; grid-template-columns: 1fr 1fr; gap: calc(8 * var(--hp-dp)); }
-.hp-phone .hp-suggest-chip {
-  display: flex; align-items: center; min-width: 0;
-  padding: calc(11 * var(--hp-dp)) calc(12 * var(--hp-dp));
-  border: 0; border-radius: var(--radius-lg, 16px);
-  background: var(--bg-card); box-shadow: var(--card-shadow-low);
-  color: var(--text); font-family: var(--font-ui); font-size: var(--ui-font-body, 13px); line-height: 1.35; text-align: left;
-}
-.hp-phone .hp-suggest-chip:active { transform: scale(0.98); }
-/* 折成两行时两行差不多长(不留一个字的尾巴);四条文案都按 360 宽两行以内写,截断只是兜底 */
-.hp-phone .hp-suggest-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; text-wrap: balance; }
-.hp-root.hp-phone.hp-composer-focused .hp-suggest { display: none; }
-/* 「继续」替掉卡片之后(2026-11-19):挤的那两档让「继续」只留前两行(第一个子节点是标题) */
-.hp-root.hp-phone[data-suggest-fit='rows'] .hp-continue > .hp-continue-row:nth-child(n + 4),
-.hp-root.hp-phone[data-suggest-fit='two'] .hp-continue > .hp-continue-row:nth-child(n + 4) { display: none; }
-.hp-root.hp-phone[data-suggest-fit='two'] .hp-suggest-chip:nth-child(n + 3) { display: none; }
-.hp-root.hp-phone[data-suggest-fit='none'] .hp-suggest { display: none; }

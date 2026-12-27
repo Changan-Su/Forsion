@@ -13,6 +13,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { DeskPresentSpec } from '../toolTypes.js';
+import { deliveryHook, imageDigest } from '../../services/deliveryArtifacts.js';
 import { requestDeskShot, type DeskShotResult } from '../../services/deskCapture.js';
 import { fitImageUrlForModel } from '../../services/imageShrink.js';
 import { amadeusVaultPath } from './amadeus.js';
@@ -149,7 +150,11 @@ export const deskPresentProvider: ToolProvider = {
             'The panel may be turned off, hidden, or the window too narrow — carry on without the screenshot.';
         }
         // 桌面端截的时候已把长边压到 1024(main.ts ui:captureRect),这里只会把偏大的 PNG 换成 JPEG,尺寸不变。
-        ctx.collectImage({ url: fitImageUrlForModel(shot.dataUrl), name: 'agent-desk.png' });
+        const url = fitImageUrlForModel(shot.dataUrl);
+        const queued = ctx.collectImage({ url, name: 'agent-desk.png' });
+        const capture = deliveryHook(ctx)?.capture;
+        const sha = capture && queued !== false && imageDigest(url);
+        if (capture && sha) capture({ source: 'desk_preview', digest: sha, target: shot.companion || shot.mode || 'desk' });
         return deskShotReply(shot);
       },
     },

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { ArrowUpRight, Bot, Check, LoaderCircle, ScrollText, Sparkles } from 'lucide-react'
+import { ArrowUpRight, Bot, Check, Copy, LoaderCircle, ScrollText } from 'lucide-react'
 import { registerMessages, useI18n } from '../../../i18n'
 import { readTangu, type TanguAgentPhase } from '../../plugins/tanguSeam'
 import { parseDocAgentSpec, serializeDocAgentSpec, type DocAgentSpec, type DocumentAgentKind } from './format'
@@ -12,6 +12,9 @@ registerMessages({
   'docagent.instructionsPlaceholder': { zh: '写下维护本页时应遵循的要求…', en: 'Describe how this page should be maintained…' },
   'docagent.task': { zh: '交办 Agent', en: 'Agent task' },
   'docagent.prompt': { zh: '提示模板', en: 'Prompt template' },
+  'docagent.copy': { zh: '复制', en: 'Copy' },
+  'docagent.copied': { zh: '已复制', en: 'Copied' },
+  'docagent.copyTitle': { zh: '复制正文', en: 'Copy text' },
   'docagent.promptPlaceholder': { zh: '描述要让 Agent 完成的工作…', en: 'Describe the work for the agent…' },
   'docagent.promptLabel': { zh: '任务内容', en: 'Task prompt' },
   'docagent.agent': { zh: '选择 Agent', en: 'Select agent' },
@@ -55,15 +58,36 @@ export function DocumentAgentBlock(props: DocumentAgentBlockProps): ReactElement
     : <ActionBlock key={`${props.kind}:${props.pagePath}:${parseDocAgentSpec(props.src)?.id ?? 'source'}`} {...props} />
 }
 
+/** 块右上角的「复制」(12-11 用户要「类似代码块」):悬停 / 键盘焦点才露,复制正文,点后 1.5 秒显示「已复制」。 */
+function CopyButton({ text }: { text: string }): ReactElement | null {
+  const { t } = useI18n()
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
+  if (!text.trim()) return null
+  return <button type="button" className="am-doc-agent-copy" title={t('docagent.copyTitle')} data-copied={copied || undefined}
+    onMouseDown={(event) => event.preventDefault()}
+    onClick={() => {
+      void navigator.clipboard?.writeText(text).then(() => {
+        setCopied(true)
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = setTimeout(() => setCopied(false), 1500)
+      }).catch(() => {})
+    }}>
+    {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}<span aria-live="polite">{t(copied ? 'docagent.copied' : 'docagent.copy')}</span>
+  </button>
+}
+
 function InstructionsBlock({ src, readOnly = false, activeInstructions = true, onChange }: DocumentAgentBlockProps): ReactElement {
   const { t } = useI18n()
   const [draft, setDraft] = useState(src)
   useEffect(() => { setDraft(src) }, [src])
   return <section className="am-doc-agent am-doc-agent-instructions" data-document-agent="instructions" data-active={activeInstructions}>
     <div className="am-doc-agent-header">
-      <ScrollText size={16} aria-hidden="true" />
+      <ScrollText size={14} aria-hidden="true" />
       <span className="am-doc-agent-title">{t('docagent.instructions')}</span>
       <span className="am-doc-agent-hint">{t(activeInstructions ? 'docagent.instructionsScope' : 'docagent.instructionsNested')}</span>
+      <CopyButton text={draft} />
     </div>
     {readOnly
       ? <div className="am-doc-agent-content">{src || t('docagent.empty')}</div>
@@ -133,17 +157,17 @@ function ActionBlock({ kind, src, pagePath, readOnly = false, onChange, onStart,
     : phase === 'done' ? 'docagent.done' : phase === 'error' ? 'docagent.failed'
       : phase === 'idle' ? 'docagent.linked' : 'docagent.running'
   const running = busy || (!!sessionId && ['thinking', 'speaking', 'tool'].includes(phase))
-  const Icon = kind === 'prompt' ? Sparkles : Bot
   const selectedMissing = draft.agent && !agents.some((agent) => agent.slug === draft.agent)
 
   return <section className="am-doc-agent" data-document-agent={kind} data-document-agent-id={draft.id} data-page-path={pagePath} aria-busy={busy}>
     <div className="am-doc-agent-header">
-      <Icon size={16} aria-hidden="true" />
+      <Bot size={14} aria-hidden="true" />
       <span className="am-doc-agent-title">{t(kind === 'prompt' ? 'docagent.prompt' : 'docagent.task')}</span>
       {kind === 'task' && <span className="am-doc-agent-status" role="status" aria-live="polite" data-phase={phase}>
         {running ? <LoaderCircle size={12} className="am-doc-agent-spin" aria-hidden="true" /> : phase === 'done' ? <Check size={12} aria-hidden="true" /> : null}
         {t(busy ? 'docagent.starting' : statusKey)}
       </span>}
+      <CopyButton text={draft.prompt} />
     </div>
     {readOnly || sessionId
       ? <div className="am-doc-agent-content">{draft.prompt || t('docagent.empty')}</div>
@@ -170,12 +194,13 @@ function ActionBlock({ kind, src, pagePath, readOnly = false, onChange, onStart,
           {agents.map((agent) => <option key={agent.slug} value={agent.slug}>{agent.name}</option>)}
         </select>}
       {sessionId
-        ? onOpen && <button type="button" className="am-doc-agent-action" onClick={() => onOpen(sessionId)}><ArrowUpRight size={14} aria-hidden="true" />{t('docagent.open')}</button>
+        ? onOpen && <button type="button" className="am-doc-agent-action" onClick={() => onOpen(sessionId)}>{t('docagent.open')}<ArrowUpRight size={14} aria-hidden="true" /></button>
         : !readOnly && <button type="button" className="am-doc-agent-action" disabled={busy || !canStart || !draft.prompt.trim()}
           title={!canStart ? t('docagent.unavailable') : undefined}
           onMouseDown={(event) => event.preventDefault()} onClick={() => { void start() }}>
-          {busy ? <LoaderCircle size={14} className="am-doc-agent-spin" aria-hidden="true" /> : <ArrowUpRight size={14} aria-hidden="true" />}
+          {busy && <LoaderCircle size={14} className="am-doc-agent-spin" aria-hidden="true" />}
           {t(busy ? 'docagent.starting' : kind === 'prompt' ? 'docagent.usePrompt' : 'docagent.assign')}
+          {!busy && <ArrowUpRight size={14} aria-hidden="true" />}
         </button>}
     </div>
     {!readOnly && !sessionId && !canStart && <div className="am-doc-agent-hint">{t('docagent.unavailable')}</div>}

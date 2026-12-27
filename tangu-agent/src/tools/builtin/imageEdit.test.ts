@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { editInputs, makeImageEditTool, sha256 } from './imageEdit.js';
+import { editInputs, makeImageEditTool, previousOutputs, sha256 } from './imageEdit.js';
 import { configureTangu } from '../../seams/runtime.js';
 import { createTanguProfile } from '../../profiles/index.js';
 
@@ -55,6 +55,13 @@ describe('edit_image attachment boundary', () => {
     expect(result).toContain("mentions you used the images from the user's earlier message");
     expect(await tool.execute({ prompt: 'Merge' }, ctx())).toContain('using 1 attached image(s)');
   });
+  it('edits recovered files reloaded from persisted display records', async () => {
+    const files = [{ name: 'image-a.png', mime: 'image/png', dataUrl: input.url, source: 'recover_image' }];
+    const result = await tool.execute({ prompt: 'Edit', previous_outputs: ['image-a.png'] },
+      { ...ctx(), listDisplayFiles: async () => JSON.parse(JSON.stringify(files)) });
+    expect(result).toContain('using image-a.png');
+    expect(edit.mock.calls[0][0].images).toEqual([{ mime: 'image/png', b64: png }]);
+  });
   it('edits its own earlier outputs by file name, without pulling in the visible attachments', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edit-image-outputs-'));
     fs.writeFileSync(path.join(dir, 'gen.png'), Buffer.from(png, 'base64'));
@@ -77,6 +84,23 @@ describe('edit_image attachment boundary', () => {
     expect(await tool.execute({ prompt: 'Edit', previous_outputs: ['private.png'] }, { ...ctx(), listDisplayFiles: async () => shown })).toMatch(/not an image generated in this conversation/);
     expect(await tool.execute({ prompt: 'Edit', previous_outputs: ['edit-x.png'] }, { ...ctx(), listDisplayFiles: undefined })).toMatch(/not an image generated in this conversation/);
     expect(edit).not.toHaveBeenCalled();
+  });
+  it('a name that ends like another image still finds the one it starts with, and only when one fits', async () => {
+    const one = 'image-5d1d84a1-572d-44ad-aa26-ab2174545212-1.jpg', two = 'image-b288fd8b-5571-42ee-9dca-3f6da29fdf5a-1.jpg';
+    const file = (name: string, source: string | undefined = 'generate_image') => ({ name, mime: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${name}`, source });
+    const find = async (ref: string, files: unknown[]) => (await previousOutputs([ref], { listDisplayFiles: async () => files } as any))[0].name;
+    const mixed = 'image-5d1d84a1-572d-44ee-9dca-3f6da29fdf5a-1.jpg';
+    expect(await find(mixed, [file(one), file(two)])).toBe(one);
+    expect(await find(two, [file(one), file(two)])).toBe(two);
+    for (const files of [
+      [file(two)],
+      [file(one.replace('-1.jpg', '-2.jpg'))], // the other picture of the same call
+      [file(one), file('image-5d1d84a1-0000-4000-8000-000000000000-1.jpg')],
+      [file(one, 'image_search')],
+      [file(one.replace('.jpg', '.png'))],
+    ]) await expect(find(mixed, files)).rejects.toThrow('not an image generated in this conversation');
+    await expect(find('image-5d1d84a1-x-1.jpg', [file(one)])).rejects.toThrow('not an image');
+    await expect(previousOutputs([one, mixed], { listDisplayFiles: async () => [file(one)] } as any)).rejects.toThrow('distinct');
   });
   it('prefers the session model and propagates cancellation without displaying a late result', async () => {
     const ac = new AbortController();

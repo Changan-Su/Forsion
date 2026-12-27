@@ -120,10 +120,13 @@ async function run(page) {
   check('A2 左面板展开着,悬停别的 Space 照弹(弹的是那个 Space 的左栏)', p?.space === 'b' && p.tags.join() === 'b', JSON.stringify(p))
   const openGeo = await page.evaluate(() => {
     const g = window.__peek.useWorkspace.getState().api.panels.find((x) => (x.params || {}).__loc === 'left').group.element.getBoundingClientRect()
-    return { l: g.left, t: g.top, r: g.right, b: g.bottom }
+    const button = document.querySelector('.dv-edge-left')
+    const r = button.getBoundingClientRect()
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+    return { l: g.left, t: r.bottom + 4, r: g.right, b: g.bottom, toggleHit: button.contains(hit) }
   })
-  check('A3 这时卡片正好盖在眼前这块左栏上(四边对齐,不露底下那块,也不多盖)',
-    !!p && openGeo.b - openGeo.t > 100 && ['l', 't', 'r', 'b'].every((k) => Math.abs(p.rect[k] - openGeo[k]) <= 1),
+  check('A3 卡片盖住左栏内容，并留出固定折叠钮的点击区',
+    !!p && openGeo.toggleHit && openGeo.b - openGeo.t > 100 && ['l', 't', 'r', 'b'].every((k) => Math.abs(p.rect[k] - openGeo[k]) <= 1),
     `card ${JSON.stringify(p?.rect)} / left panel ${JSON.stringify(openGeo)}`)
   if (SHOT_DIR) { fs.mkdirSync(SHOT_DIR, { recursive: true }); await page.screenshot({ path: path.join(SHOT_DIR, 'peek-left-open.png') }) }
   await hover(page, icon('a'))
@@ -159,7 +162,7 @@ async function run(page) {
   const geo = await page.evaluate(() => {
     const rb = document.querySelector('.rb').getBoundingClientRect()
     const work = document.querySelector('.shell-work').getBoundingClientRect()
-    const toggle = document.querySelector('.dv-edge-toggle')
+    const toggle = document.querySelector('.dv-edge-left')
     const t = toggle.getBoundingClientRect()
     const hit = document.elementFromPoint(t.left + t.width / 2, t.top + t.height / 2)
     const fixed = document.querySelector('.rb-peek .pk-fixed').getBoundingClientRect()
@@ -340,7 +343,7 @@ async function run(page) {
   p = await openOn(page, 'a')
   const z = await page.evaluate(() => {
     const rb = document.querySelector('.rb').getBoundingClientRect()
-    const t = document.querySelector('.dv-edge-toggle').getBoundingClientRect()
+    const t = document.querySelector('.dv-edge-left').getBoundingClientRect()
     const work = document.querySelector('.shell-work').getBoundingClientRect()
     return { rbRight: rb.right, toggleBottom: t.bottom, workBottom: work.bottom }
   })
@@ -352,9 +355,10 @@ async function run(page) {
   p = await openOn(page, 'b')
   const zg = await page.evaluate(() => {
     const g = window.__peek.useWorkspace.getState().api.panels.find((x) => (x.params || {}).__loc === 'left').group.element.getBoundingClientRect()
-    return { l: g.left, t: g.top, r: g.right, b: g.bottom }
+    const t = document.querySelector('.dv-edge-left').getBoundingClientRect().bottom + 4
+    return { l: g.left, t, r: g.right, b: g.bottom }
   })
-  check('⚠️G3 110% 缩放 + 左面板展开着:别的 Space 的卡片仍正好盖在眼前这块左栏上',
+  check('⚠️G3 110% 缩放 + 左面板展开着:卡片仍盖住左栏内容并让开折叠钮',
     p?.space === 'b' && zg.b - zg.t > 100 && ['l', 't', 'r', 'b'].every((k) => Math.abs(p.rect[k] - zg[k]) <= 1.5),
     `card ${JSON.stringify(p?.rect)} / left panel ${JSON.stringify(zg)}`)
   await setLeft(page, false)

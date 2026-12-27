@@ -10,12 +10,17 @@
  *
  * 环境变量 TANGU_ENGINE_OVERLAY:off = 只跑安装包自带的;verbose = 终端里的 tangu 也把挑选过程打出来。
  * 多账号模式(真实环境 TANGU_MULTI_ACCOUNT=1)一律跑安装包自带的(overlay.ts 的 overlaySkipReason)。
+ *
+ * standalone: the chosen engine runs from its single-file bundle when it has one (overlay.ts ENGINE_BUNDLE), with V8's
+ * compile cache on. Loading about 700 separate files is the slowest step of an engine start.
+ * TANGU_ENGINE_BUNDLE=off runs the separate files instead, to tell a bundling fault from an engine fault.
  */
+import { existsSync, readFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { forsionSharedDir } from '../core/tanguHome.js';
-import { ENGINE_ENTRIES, engineOverlayRoot, markBad, overlaySkipReason, selectOverlay, type SelectedOverlay } from './overlay.js';
+import { COMPILE_CACHE_DIR, ENGINE_BUNDLE, ENGINE_ENTRIES, engineOverlayRoot, markBad, overlaySkipReason, selectOverlay, type SelectedOverlay } from './overlay.js';
 
 type ResolveResult = { url: string; shortCircuit?: boolean; format?: string | null };
 type ResolveContext = { parentURL?: string; conditions?: string[] };
@@ -68,6 +73,10 @@ if (skip === 'multi-account') {
   }
 }
 
+/** The module cannot be loaded at all (missing file, syntax error), as opposed to an error the engine throws while running. */
+const isLoadFailure = (e: unknown): boolean => e instanceof SyntaxError
+  || /^(ERR_)?MODULE_NOT_FOUND$|^ERR_(PACKAGE_|UNSUPPORTED_DIR_IMPORT|INVALID_MODULE_SPECIFIER|UNKNOWN_FILE_EXTENSION)/.test((e as NodeJS.ErrnoException)?.code ?? '');
+
 let entryUrl = pathToFileURL(path.join(bundledRoot, ENGINE_ENTRIES[which])).href;
 let usingOverlay = false;
 if (overlay) {
@@ -88,16 +97,46 @@ if (overlay) {
   }
 }
 
+let separateUrl = ''; // set while the bundle runs: the same engine as separate files
+if (which === 'standalone' && process.env.TANGU_ENGINE_BUNDLE !== 'off') {
+  const bundleUrl = entryUrl.slice(0, -ENGINE_ENTRIES[which].length) + ENGINE_BUNDLE;
+  if (existsSync(fileURLToPath(bundleUrl))) {
+    separateUrl = entryUrl;
+    entryUrl = bundleUrl;
+    log(`running the single-file build; compile cache ${enableCompileCache()}`);
+  }
+}
+
+/** Bytecode of this engine version, reused by its next start (standalone/main.ts writes it out once the engine is up).
+ *  Any failure only costs speed. Multi-account mode has no shared directory to keep it in. */
+function enableCompileCache(): string {
+  if (skip === 'multi-account') return 'off (multi-account mode)';
+  const enable = (nodeModule as { enableCompileCache?: (dir: string) => { status: number; message?: string } }).enableCompileCache;
+  if (typeof enable !== 'function') return `off (Node ${process.versions.node})`;
+  try {
+    const version = usingOverlay ? overlay!.version : String(JSON.parse(readFileSync(path.join(bundledRoot, 'package.json'), 'utf8')).version);
+    const { status, message } = enable(path.join(engineRoot, COMPILE_CACHE_DIR, version));
+    const { ENABLED, ALREADY_ENABLED } = nodeModule.constants.compileCacheStatus;
+    return status === ENABLED || status === ALREADY_ENABLED ? 'on' : `off (${message || `status ${status}`})`;
+  } catch (e) {
+    return `off (${(e as Error)?.message || e})`;
+  }
+}
+
 process.argv.splice(1, 2, fileURLToPath(entryUrl)); // 入口按 argv[2] 起解析参数,argv[1] 该是它自己
 try {
   await import(entryUrl);
 } catch (e) {
   // 只把「装不起来」记成坏版本(缺文件、语法错);入口自己运行时抛的错与新版无关,原样往上抛。
-  const code = (e as NodeJS.ErrnoException)?.code ?? '';
-  if (overlay && usingOverlay && (e instanceof SyntaxError || /^(ERR_)?MODULE_NOT_FOUND$|^ERR_(PACKAGE_|UNSUPPORTED_DIR_IMPORT|INVALID_MODULE_SPECIFIER|UNKNOWN_FILE_EXTENSION)/.test(code))) {
+  if (overlay && usingOverlay && isLoadFailure(e)) {
     markBad(engineRoot, overlay.version, `failed to load: ${(e as Error)?.message || e}`);
     log(`${overlay.version} failed to load and will not be used again: ${(e as Error)?.message || e}`, true);
     process.exit(70);
   }
-  throw e;
+  // The installed engine has nothing older to fall back to, except its own separate files.
+  if (separateUrl && isLoadFailure(e)) {
+    log(`the single-file build failed to load, running the separate files: ${(e as Error)?.message || e}`, true);
+    process.argv[1] = fileURLToPath(separateUrl);
+    await import(separateUrl);
+  } else throw e;
 }

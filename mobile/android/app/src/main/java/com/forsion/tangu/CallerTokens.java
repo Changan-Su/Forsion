@@ -44,18 +44,23 @@ final class CallerTokens {
 
     /** 取一张可用的票;force = 丢掉缓存重换(中继收到 403 UNIT_CALLER_INVALID / EXPIRED 时,R-04)。 */
     synchronized String get(boolean force) throws UnitError {
+        return get(force, false);
+    }
+
+    synchronized String get(boolean force, boolean existingOnly) throws UnitError {
         UnitRegistrar.Account a;
-        UnitRegistrar.Ensured e;
+        UnitIdentity identity;
         try {
             a = registrar.account();
-            e = registrar.ensureLazy();
+            identity = existingOnly ? registrar.existing(a) : registrar.ensureLazy().identity;
         } catch (UnitError err) {
             throw err.forRelay();
         }
-        String key = a.entryKey + "|" + e.identity.unitId + "|" + CACHE_KEY;
+        if (identity == null) throw new UnitError(UnitError.CALLER_UNAVAILABLE, "no registered caller");
+        String key = a.entryKey + "|" + identity.unitId + "|" + CACHE_KEY;
         if (!force && token != null && key.equals(cachedFor) && clock.elapsedMs() < refreshAt) return token;
         invalidate();
-        return mint(a, e.identity, false);
+        return mint(a, identity, !existingOnly);
     }
 
     synchronized void invalidate() {
@@ -64,7 +69,7 @@ final class CallerTokens {
         refreshAt = 0;
     }
 
-    private String mint(UnitRegistrar.Account a, UnitIdentity id, boolean healed) throws UnitError {
+    private String mint(UnitRegistrar.Account a, UnitIdentity id, boolean allowRepair) throws UnitError {
         Map<String, String> h = UnitRegistrar.auth(a);
         h.put("X-Unit-Caller-Secret", id.callerSecret);
         UnitHttp.Resp r;
@@ -90,11 +95,11 @@ final class CallerTokens {
             return t;
         }
         log.w("[unit] caller-token → " + r.status + (code != null ? " " + code : ""));
-        if (!healed && r.status == 403 && "UNIT_CALLER_SECRET_MISMATCH".equals(code)) {
-            return mint(a, heal(() -> registrar.rotateCallerSecret(a, id)), true);
+        if (allowRepair && r.status == 403 && "UNIT_CALLER_SECRET_MISMATCH".equals(code)) {
+            return mint(a, heal(() -> registrar.rotateCallerSecret(a, id)), false);
         }
-        if (!healed && r.status == 404 && "UNIT_NOT_FOUND".equals(code)) {
-            return mint(a, heal(() -> registrar.reRegister(a, id, false)), true);
+        if (allowRepair && r.status == 404 && "UNIT_NOT_FOUND".equals(code)) {
+            return mint(a, heal(() -> registrar.reRegister(a, id, false)), false);
         }
         if (r.status == 404 && code == null) throw new UnitError(UnitError.CALLER_UNSUPPORTED, "caller-token route missing");
         // 401 → auth_expired;5xx / 429 → network;其余(自愈后仍 403 / 404、400 UNIT_KIND_INVALID…)→ caller_unavailable。

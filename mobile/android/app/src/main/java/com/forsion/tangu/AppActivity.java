@@ -3,6 +3,7 @@ package com.forsion.tangu;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
@@ -13,12 +14,13 @@ import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.PluginHandle;
 import com.getcapacitor.WebViewListener;
 
 import java.util.Collections;
 
 /**
- * 唯一的 Activity。⚠️ 清单里的 `.MainActivity` 不是它,而是指向它的默认桌面入口(activity-alias,见 LauncherIconPlugin):
+ * 主窗口，也是 Space 窗口共用的 Capacitor 宿主。⚠️ 清单里的 `.MainActivity` 不是它,而是指向它的默认桌面入口(activity-alias,见 LauncherIconPlugin):
  * 代码里要显式打开本页一律用 AppActivity.class —— 入口会随应用图标被关掉,这个类不会。
  */
 public class AppActivity extends BridgeActivity {
@@ -30,9 +32,10 @@ public class AppActivity extends BridgeActivity {
         // ⚠️ 必须排在 super.onCreate **之前**:BridgeActivity 在 super 里就把桥连同插件表一起装好了,
         //    晚一步注册 JS 侧就 registerPlugin 不到,表现为「调用永远 reject: plugin not implemented」。
         registerPlugin(SpaceShortcutsPlugin.class);
-        registerPlugin(LiveIslandPlugin.class);
+        boolean mainWindow = !(this instanceof SpaceActivity);
+        if (mainWindow) registerPlugin(LiveIslandPlugin.class);
         // 语音通话切后台接着打:通话期间的麦克风前台服务(CallKeepService)。
-        registerPlugin(CallKeepPlugin.class);
+        if (mainWindow) registerPlugin(CallKeepPlugin.class);
         // P1-K8:手机作为 Unit 的身份 + 远端引擎请求的原生中继(调用方票只在原生,见 UnitPlugin)。
         registerPlugin(UnitPlugin.class);
         registerPlugin(com.forsion.tangu.localengine.LocalEnginePlugin.class);
@@ -44,19 +47,26 @@ public class AppActivity extends BridgeActivity {
         registerPlugin(NativeChromePlugin.class);
         // 系统返回手势的过程(Android 14 起才有)与「再返回一次退出」的提示;一下返回做什么仍在页面里定(MobileRoot)。
         registerPlugin(NativeBackPlugin.class);
+        // 会话列表 ↔ 对话的整屏切换由系统推动;它不接的时候页面走自己的过渡动画。
+        registerPlugin(NativeSlidePlugin.class);
         // 系统文件选择器:原生半屏里点「添加文件」时 WebView 没有用户激活,<input type=file>.click() 会被 Chromium 静默丢掉。
         registerPlugin(NativeFilePickerPlugin.class);
         // 分享到 Forsion:系统分享面板送来的文字 / 文件(清单里 AppActivity 的 SEND / SEND_MULTIPLE 过滤器)。
         registerPlugin(ShareInboxPlugin.class);
         // 市场安装包的封顶下载:流式落盘、超过上限当场中止(Filesystem.downloadFile 是整个下完才看大小,能把存储写满)。
         registerPlugin(MarketDownloadPlugin.class);
-        registerPlugin(PhoneControlPlugin.class);
+        if (mainWindow) registerPlugin(PhoneControlPlugin.class);
         // 手机首次引导第 3 屏与 设置 › 设备权限:通知 / 麦克风的读、问、去系统设置。
         registerPlugin(PhonePermissionsPlugin.class);
         // 桌面图标跟随「设置 → 外观 → 应用图标」里的内置图标(清单里的入口别名)。
         registerPlugin(LauncherIconPlugin.class);
         // 重建(配置变更 / 进程被杀后从最近任务回来)会重放当初的启动 intent:点岛跳会话只在全新启动时认一次。
-        LiveIslandPlugin.freshLaunch = savedInstanceState == null;
+        if (mainWindow) LiveIslandPlugin.freshLaunch = savedInstanceState == null;
+        // Capacitor replays getIntent() inside super.onCreate. A restored main task must not
+        // reopen a legacy shortcut that the user already visited.
+        if (mainWindow && savedInstanceState != null && SpaceActivity.spaceId(getIntent()) != null) {
+            setIntent(new Intent(this, AppActivity.class).setAction(Intent.ACTION_MAIN));
+        }
         super.onCreate(savedInstanceState);
         // 渲染进程被系统回收(后台内存紧,它比主进程还大)时,不接这一下 Chromium 会连整个 App 一起杀掉
         // ("wasn't handled by all associated webviews, killing application"):回来就是冷启动。接住它,只重建页面。
@@ -107,13 +117,32 @@ public class AppActivity extends BridgeActivity {
      *  直接按「新开」带着它重新起一次:插件按冷启动处理启动 intent,一条不丢。 */
     @Override
     protected void onNewIntent(Intent intent) {
+        // Pinned shortcuts created before document windows may still point at this Activity/its alias.
+        String legacySpace = SpaceActivity.spaceId(intent);
+        if (!(this instanceof SpaceActivity) && legacySpace != null) {
+            SpaceShortcutActivity.open(this, legacySpace, legacySpace);
+            return;
+        }
         if (rendererGone) {
+            // Reopening this document just resumes it. onResume recreates the evicted WebView with its saved state.
+            if (this instanceof SpaceActivity) return;
             rendererGone = false;
             finish();
             startActivity(intent);
             return;
         }
         super.onNewIntent(intent);
+    }
+
+    /** 落在原生顶栏上的手指页面收不到,由 NativeBackPlugin 告诉它(见 dispatching)。
+     *  整屏切换正在走时手指落下,先让它落定,再把这一下交下去(NativeSlidePlugin.touched)。 */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        PluginHandle slide = getBridge() == null ? null : getBridge().getPlugin("NativeSlide");
+        if (slide != null && slide.getInstance() instanceof NativeSlidePlugin) ((NativeSlidePlugin) slide.getInstance()).touched(event);
+        PluginHandle back = getBridge() == null ? null : getBridge().getPlugin("NativeBack");
+        if (back == null || !(back.getInstance() instanceof NativeBackPlugin)) return super.dispatchTouchEvent(event);
+        return ((NativeBackPlugin) back.getInstance()).dispatching(event, () -> super.dispatchTouchEvent(event));
     }
 
     @Override

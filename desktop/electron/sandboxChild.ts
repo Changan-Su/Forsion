@@ -9,16 +9,17 @@
  *  · 监视插件文件夹,保存即重载(Coding Studio 的「保存即重载」靠项目开着,沙箱里没有 Coding Studio);
  *  · 渲染层沙箱条上的按钮(报告问题 / 安装 / 重置)经 IPC 到这里,再作为事件转给父进程。
  */
-import { app, BrowserWindow, dialog, ipcMain, session, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, session, type WebContents } from 'electron'
 import { connect, type Socket } from 'node:net'
 import { watch, lstatSync, realpathSync, type FSWatcher } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { parseStageInfo, type StageChildInfo } from '../shared/pluginStage'
 import { mtFor } from './mainI18n'
-import './pluginSandbox' // 窗口标题的文案片段(PLUGIN_SANDBOX_MESSAGES)在那边注册
+import type { DeepTrialRequest, DeepTrialRunner } from '../shared/addonDeepSource'
 
 export interface SandboxSelf {
+  deepTrial?: true
   pluginId: string
   name: string
   version: string
@@ -56,6 +57,7 @@ export function sandboxSelf(env: NodeJS.ProcessEnv = process.env): SandboxSelf |
       pluginId: info.pluginId, name: String(info.name || info.pluginId), version: String(info.version || ''), dir: env.FORSION_SANDBOX_PLUGIN,
       vault: typeof info.vault === 'string' ? info.vault : '', root: typeof info.root === 'string' ? info.root : '', ui: info.ui,
       ...(info.stage ? (() => { const st = parseStageInfo(info.stage); return st ? { stage: st } : {} })() : {}),
+      ...(info.deepTrial === true && info.samples && !info.stage && { deepTrial: true as const }),
       ...(info.samples && typeof info.samples === 'object' ? { samples: samplesOf(info.samples) } : {}),
     }
   } catch {
@@ -169,7 +171,25 @@ async function waitFor<T>(probe: () => T | null | Promise<T | null>, ms: number)
   }
 }
 
+/** One private reply port per trial. The public window hook never accepts source or exposes the probe. */
+export function rendererDeepTrial(wc: WebContents): DeepTrialRunner {
+  return request => new Promise(resolve => {
+    const { port1, port2 } = new MessageChannelMain()
+    const timeout = setTimeout(() => finish(null), 12_000)
+    function finish(result: Awaited<ReturnType<DeepTrialRunner>>) {
+      clearTimeout(timeout)
+      port1.close()
+      resolve(result)
+    }
+    port1.once('message', event => finish(event.data))
+    port1.start()
+    try { wc.postMessage('pluginSandbox:deepTrial', request, [port2]) }
+    catch { port2.close(); finish(null) }
+  })
+}
+
 export function startSandboxChild(self: SandboxSelf, opts: {
+  isTrustedSender(e: Electron.IpcMainInvokeEvent): boolean
   getWindow(): BrowserWindow | null
   /** 设置窗口(独立的浮动面板,11-15 起 agent 能经 settings 动作打开它、按 window 选它动手);老接线不给 = 没有。 */
   getSettingsWindow?(): BrowserWindow | null
@@ -480,6 +500,7 @@ export function startSandboxChild(self: SandboxSelf, opts: {
       try { callback({} as Electron.Streams) } catch { /* 拒绝必抛(见 main.ts 屏幕共享那段),吞掉 */ }
     })
     ipcMain.handle('pluginSandbox:saveRecording', async (e, bytes: unknown, ext: unknown) => {
+      if (!opts.isTrustedSender(e)) return null
       const w = win()
       // 只收正在收尾的那一段、只收一次(Codex 11-20:舞台里的插件也能调这条,不拦就能一直往盘里写)
       // 只在 recordStop 收尾时收(Codex 11-20:录着的时候先交一份就占掉了名额)、有大小上限
@@ -608,8 +629,10 @@ export function startSandboxChild(self: SandboxSelf, opts: {
     } finally { restore?.() }
   }
 
+  let trialConsumed = false
   async function handle(msg: Record<string, unknown>): Promise<Record<string, unknown>> {
     const args = (msg.args && typeof msg.args === 'object' ? msg.args : {}) as Record<string, unknown>
+    if (self.deepTrial && msg.op !== 'addonDeepTrial' && msg.op !== 'quit') return { error: 'unknown op' }
     switch (msg.op) {
       case 'confirmInstall': return stage ? { error: 'unknown op' } : confirmInstall(args)
       case 'yieldPinned': {
@@ -627,6 +650,21 @@ export function startSandboxChild(self: SandboxSelf, opts: {
         return {}
       }
       case 'status': return { status: await status() }
+      case 'addonDeepTrial': {
+        if (!self.deepTrial || !samplesMode || stage || trialConsumed) return { error: 'unknown op' }
+        trialConsumed = true
+        const w = win()
+        const task = args.task as DeepTrialRequest
+        if (!w || task?.runtimeId !== self.pluginId || task.target?.version !== self.version) return { trial: null }
+        return { trial: await rendererDeepTrial(w.webContents)(task) }
+      }
+      // 「让 Tangu 适配」的宿主核对(第 2 期第 6 步):只给样例实例用(主进程 addonRebase.ts);别的实例回 unknown op
+      case 'addonCheck': {
+        if (!samplesMode) return { error: 'unknown op' }
+        const views = Array.isArray(args.views) ? (args.views as unknown[]).filter((v): v is string => typeof v === 'string').slice(0, 8) : []
+        const v = await hook(`addonCheck(${JSON.stringify(views)})`, 30_000 + views.length * 5_000) // 等 setup 落定最多 10 秒 + 体检 + 等登记
+        return { check: v ?? null }
+      }
       case 'screenshot': {
         const p = pick(args)
         if ('error' in p) return { image: null, error: p.error }
@@ -685,7 +723,18 @@ export function startSandboxChild(self: SandboxSelf, opts: {
 
   sock = connect(process.env.FORSION_SANDBOX_SOCK!)
   sock.setEncoding('utf8')
-  sock.on('connect', () => {
+  // Hold the authenticated hello until the private preload listener is ready. The parent bounds startup.
+  const ready = self.deepTrial ? new Promise<void>(resolve => {
+    const listener = (event: Electron.IpcMainEvent) => {
+      if (event.sender !== win()?.webContents || event.senderFrame !== event.sender.mainFrame) return
+      ipcMain.removeListener('pluginSandbox:deepReady', listener)
+      resolve()
+    }
+    ipcMain.on('pluginSandbox:deepReady', listener)
+  }) : null
+  sock.on('connect', async () => {
+    if (ready) await ready
+    if (!sock || sock.destroyed) return
     sock!.write(JSON.stringify({ hello: process.env.FORSION_SANDBOX_TOKEN }) + '\n')
     authed = true
     for (const m of queued.splice(0)) send(m)
@@ -707,6 +756,8 @@ export function startSandboxChild(self: SandboxSelf, opts: {
   sock.on('close', () => { opts.log('[sandbox] control channel closed, quitting'); opts.quit(); setTimeout(() => app.exit(0), 3_000).unref() })
   sock.on('error', (e) => opts.log(`[sandbox] control channel error: ${e.message}`))
 
+  if (self.deepTrial) return
+
   // 保存即重载
   let watcher: FSWatcher | null = null
   let debounce: ReturnType<typeof setTimeout> | null = null
@@ -724,6 +775,7 @@ export function startSandboxChild(self: SandboxSelf, opts: {
 
   // 沙箱条上的按钮:报告问题 / 安装到我的 Forsion / 重置 —— 只转给父进程,决定在那边做
   ipcMain.handle('pluginSandbox:childAction', (_e, action: unknown, note: unknown) => {
+    if (!opts.isTrustedSender(_e)) return false
     if (action === 'report') send({ event: 'report', note: typeof note === 'string' ? note.slice(0, 2000) : '' })
     // 回执卡上的「重新安装」= install + force(装的就是这一份时父进程不再悄悄覆盖)
     else if (action === 'install') send({ event: 'install', ...(note === 'force' ? { force: true } : {}) })

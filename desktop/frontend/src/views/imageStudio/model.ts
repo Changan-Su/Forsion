@@ -1,4 +1,5 @@
 import type { DisplayFile, UiMessage } from '../../types'
+import type { VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
 import type { Box } from '../../amadeus/unified/canvasKit/geometry'
 
 export const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
@@ -9,6 +10,9 @@ export interface StudioLayer extends Box {
   locked?: boolean
   hidden?: boolean
 }
+/** A clip shot from a video ticket. The project keeps only this reference; `blob` is the cover, so an app that does not
+ *  know the field still shows a picture. The clip itself is read from the ticket when it is played. */
+export interface StudioVideo { ticket: string; index: number; /** No cover could be read: `blob` is a plain stand-in. */ blank?: true }
 export interface StudioImage extends StudioLayer {
   blob: Blob
   width: number
@@ -25,6 +29,7 @@ export interface StudioImage extends StudioLayer {
   rotation?: number
   flipX?: boolean
   flipY?: boolean
+  video?: StudioVideo
 }
 export interface StudioElement extends StudioLayer {
   kind: 'text' | 'rectangle' | 'ellipse' | 'frame'
@@ -75,6 +80,53 @@ export function collectImageOutputs(messages: readonly UiMessage[]): Array<{ key
     }
   }
   return [...found.values()]
+}
+/** The images that count as a chat's works: made there, not found on the web. */
+export const chatWorks = (messages: readonly UiMessage[]): ReturnType<typeof collectImageOutputs> => collectImageOutputs(messages).filter(output => output.file.source !== 'image_search')
+/** A finished clip of one of the chat's video tickets. */
+export interface ClipOutput { key: string; ticket: string; index: number; name: string; prompt: string; ratio: string; firstFrame: boolean }
+export const chatClips = (tickets: readonly VideoTicket[]): ClipOutput[] => tickets.flatMap(ticket => ticket.clips
+  .filter(clip => clip.state === 'ready' && readVideo({ ticket: ticket.id, index: clip.index }))
+  .map(clip => ({ key: videoKey(ticket.id, clip.index), ticket: ticket.id, index: clip.index, name: clip.file?.name || ticket.id, prompt: ticket.prompt, ratio: ticket.params.ratio, firstFrame: !!ticket.frames.first })))
+/** The project a chat's works belong to. The host creates it under this fixed id, so two windows that get there at the
+ *  same moment name the same project and the versioned save lets only one of them create it. */
+export const chatBoardId = (sessionId: string): string => 'chat:' + sessionId
+export const isChatBoard = (board: Pick<ImageBoard, 'id'>): boolean => board.id.startsWith('chat:')
+/** A chat may also be linked to a project started in Image Studio; one rule picks the same one everywhere. */
+export function boardForSession(boards: readonly ImageBoard[], sessionId: string): ImageBoard | undefined {
+  const own = boards.filter(board => board.sessionId === sessionId)
+  return own.find(board => board.id === chatBoardId(sessionId)) || own.sort((a, b) => a.id < b.id ? -1 : 1)[0]
+}
+/** Vertical room under each image for its name, on a chat's canvas. */
+export const COLUMN_GAP = 56
+/** Where the next image goes: a chat's canvas is one column (it lives on the narrow Desk), other projects one row. */
+export function nextBox(board: Pick<ImageBoard, 'id'>, width: number, height: number, images: readonly StudioImage[], pending: readonly Box[] = []): Box {
+  const box = imageBox(width, height, images), column = [...images, ...pending]
+  return isChatBoard(board) ? { ...box, x: 0, y: column.length ? Math.max(...column.map(i => i.y + i.h)) + COLUMN_GAP : 0 } : box
+}
+export interface CollectedImage { key: string; image: StudioImage; box?: Box }
+/** Add images made in the chat. An output that was ever collected stays out, also when the user has removed it since.
+ *  `pending` = places on the canvas held by images still being made. */
+export function addCollected(board: ImageBoard, additions: readonly CollectedImage[], pending: readonly Box[] = []): ImageBoard {
+  const had = new Set(board.collected), images = [...board.images], keys: string[] = []
+  for (const { key, image, box } of additions) {
+    if (had.has(key)) continue
+    had.add(key); keys.push(key)
+    images.push({ ...image, ...(box || nextBox(board, image.width, image.height, images, pending)), sourceKey: key })
+  }
+  return keys.length ? { ...board, images, collected: [...board.collected, ...keys] } : board
+}
+/** What another window collected on top of the copy we last read, or null when it changed anything else. */
+export function onlyCollected(base: ImageBoard, theirs: ImageBoard): CollectedImage[] | null {
+  const plain = (value: unknown) => JSON.stringify(value, (key, v) => key === 'blob' ? undefined : v)
+  if (base.name !== theirs.name || base.sessionId !== theirs.sessionId) return null
+  if (plain(base.elements || []) !== plain(theirs.elements || []) || plain(base.order || []) !== plain(theirs.order || [])) return null
+  const kept = new Set(base.images.map(image => image.id)), known = new Set(base.collected)
+  if (plain(base.images) !== plain(theirs.images.filter(image => kept.has(image.id)))) return null
+  if (!base.collected.every(key => theirs.collected.includes(key))) return null
+  const added = theirs.images.filter(image => !kept.has(image.id)), keys = theirs.collected.filter(key => !known.has(key))
+  if (added.length !== keys.length || !added.every(image => image.sourceKey && keys.includes(image.sourceKey))) return null
+  return added.map(image => ({ key: image.sourceKey!, image, box: { x: image.x, y: image.y, w: image.w, h: image.h } }))
 }
 export function arrangeImages(images: readonly StudioImage[]): StudioImage[] {
   const columns = Math.max(1, Math.ceil(Math.sqrt(images.length)))
@@ -128,6 +180,24 @@ export function imageSize(image: StudioImage): { w: number; h: number } {
   const c = image.crop || { w: image.width, h: image.height }, a = (image.rotation || 0) * Math.PI / 180
   return { w: Math.round((Math.abs(c.w * Math.cos(a)) + Math.abs(c.h * Math.sin(a))) * 1e8) / 1e8, h: Math.round((Math.abs(c.w * Math.sin(a)) + Math.abs(c.h * Math.cos(a))) * 1e8) / 1e8 }
 }
+export const isVideo = (item: StudioItem): item is StudioImage & { video: StudioVideo } => isImage(item) && !!item.video
+/** The name one clip is collected under. */
+export const videoKey = (ticket: string, index: number): string => `video:${ticket}/${index}`
+export function readVideo(value: unknown): StudioVideo | undefined {
+  const v = value as StudioVideo | null | undefined
+  if (!v || typeof v !== 'object' || typeof v.ticket !== 'string' || !/^vt_[0-9a-f]{20}$/.test(v.ticket) || !Number.isInteger(v.index) || v.index < 0 || v.index > 999) return undefined
+  return { ticket: v.ticket, index: v.index, ...(v.blank === true ? { blank: true as const } : {}) }
+}
+/** A reference that makes no sense is dropped and the item stays, as the picture its cover is. Runs on what was read, and
+ *  never as part of isImageBoard: one failed board there makes every project unreadable. */
+export function cleanVideos(board: ImageBoard): ImageBoard {
+  if (!board.images.some(image => 'video' in image)) return board
+  return { ...board, images: board.images.map(image => {
+    if (!('video' in image)) return image
+    const { video, ...still } = image, good = readVideo(video)
+    return good ? { ...still, video: good } : still
+  }) }
+}
 export function transformImage(image: StudioImage, patch: Partial<StudioImage>): StudioImage {
   const next = { ...image, ...patch }, size = imageSize(next), old = imageSize(image)
   const scale = image.w / old.w, w = size.w * scale, h = size.h * scale
@@ -176,4 +246,15 @@ export function reorderItems(board: ImageBoard, ids: string[], direction: 'front
     if (selected.has(items[i].id) && items[i + sign] && !selected.has(items[i + sign].id)) [items[i], items[i + sign]] = [items[i + sign], items[i]]
   }
   return replaceItems(board, items)
+}
+/** How many columns show these pictures largest in a w × h space. */
+export function cardColumns(items: readonly { w: number; h: number }[], w: number, h: number, gap: number): number {
+  let best = 1, area = -1
+  for (let columns = 1; columns <= items.length; columns++) {
+    const rows = Math.ceil(items.length / columns)
+    const cw = Math.max(0, (w - gap * (columns - 1)) / columns), ch = Math.max(0, (h - gap * (rows - 1)) / rows)
+    const sum = items.reduce((total, item) => { const z = Math.min(cw / item.w, ch / item.h); return total + item.w * item.h * z * z }, 0)
+    if (sum > area) { best = columns; area = sum }
+  }
+  return best
 }

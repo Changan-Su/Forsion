@@ -1,5 +1,6 @@
 import type { SpaceAppearance } from '../../../shared/spaceAppearance'
 import { forcedSchemeForLanguage, hasLanguage, hasSkin, systemMode } from './registry'
+import { retiredLanguageTarget } from './retiredLanguage'
 
 export interface ResolvedAppearance {
   lang: string; skin: string; bg: string; seed: string; bgSeed: string
@@ -7,7 +8,9 @@ export interface ResolvedAppearance {
 }
 
 export function resolveSpaceAppearance(global: ResolvedAppearance, local: SpaceAppearance = {}): ResolvedAppearance {
-  const lang = local.lang && hasLanguage(local.lang) ? local.lang : global.lang
+  // 退役语言(genesis-glass)只在注册表里没有它时才认作接手的语言;启动迁移已改写存储,这里兜住还没重读的内存值。
+  const retired = local.lang && !hasLanguage(local.lang) ? retiredLanguageTarget(local.lang) : undefined
+  const lang = local.lang && hasLanguage(local.lang) ? local.lang : retired && hasLanguage(retired) ? retired : global.lang
   const skin = local.skin && hasSkin(local.skin) ? local.skin : global.skin
   const bg = local.bg && hasSkin(local.bg) ? local.bg : global.bg
   const modePref = local.modePref ?? global.modePref

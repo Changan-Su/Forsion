@@ -34,6 +34,14 @@
   background: color-mix(in srgb, var(--primary) 2.5%, var(--bg-card, var(--bg)));
 }
 
+/* 卡片网格下面、同一滚动区的附加节(主页「Space」一节);和网格同宽、同一侧留白。 */
+.dash3-footer {
+  width: min(100%, 1180px);
+  margin-inline: auto;
+  box-sizing: border-box;
+  padding-inline: var(--dash3-gap, 12px);
+}
+
 /* 单一 grid 容器 + 每卡显式 grid-row/column(由编排算出)。卡片永不换父 —— 跨行移动因此是
  * 同一实例的位移,framer layout FLIP 才成立(多行容器 = reparent = 淡出淡入 + 退场残影)。 */
 .dash3-grid {
@@ -166,6 +174,22 @@
 
 /* 尺寸感知的 built-in 卡片面：保留同一数据源与关键动作，去掉整页工具栏和嵌套滚动。 */
 .dash-viewcard--compact { overflow: hidden; }
+.dash-viewcard--compact:has(> .dash3-open-full) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+}
+.dash3-open-full {
+  justify-self: end;
+  min-height: 36px;
+  padding-inline: 14px;
+  border: 0;
+  background: transparent;
+  font-size: var(--ui-font-body, 13px);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.dash3-open-full:hover { color: var(--text); }
 .dash-viewcard--interactive { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
 .dash-viewcard--interactive > .am-app { width: 100%; height: 100%; min-height: 0; }
 /* ── 排版台(解锁)。与画布同一套拖拽语汇:整卡罩层起拖,双击进入卡片(dash2-shield 同款)。 ── */

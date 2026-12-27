@@ -1,0 +1,32 @@
+.mk-discover:has(> .mk-for-you) { display: flex; flex-direction: column; gap: 22px; }
+.mk-for-you-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 10px; margin-bottom: 4px; }
+.mk-for-you-head h2 { margin: 0; font-size: var(--ui-font-heading); line-height: 1.25; font-weight: 680; color: var(--text); }
+.mk-for-you-head button { padding: 4px 0; font-size: var(--ui-font-meta); color: var(--text-muted); }
+.mk-for-you-head button:hover { color: var(--text); }
+.mk-list-row .mk-why { font-size: var(--ui-font-caption); font-weight: 400; color: var(--text-muted); }
+.mk-not-interested { order: 1; margin-inline-start: 6px; font-size: var(--ui-font-caption); font-weight: 500; color: var(--text); }
+@media (hover: none) { .mk-not-interested { padding-block: 6px; } }
+/* With a pointer the button appears on hover and takes room from the reason, so the row keeps its height. */
+@media (hover: hover) {
+  .mk-for-you .mk-list-row .mk-card-eyeline { flex-wrap: nowrap; }
+  .mk-for-you .mk-list-row .mk-card-eyeline > * { flex: none; }
+  .mk-for-you .mk-list-row .mk-card-eyeline > .mk-why { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mk-list-row:not(:hover, :focus-within) .mk-not-interested { display: none; }
+}
+.mk-for-you .mk-list-row { animation: mk-for-you-in var(--duration-base) var(--ease-surface) backwards; }
+@keyframes mk-for-you-in { from { opacity: 0; translate: 0 4px; } }
+@media (prefers-reduced-motion: reduce) { .mk-for-you .mk-list-row { animation: none; } }
+
+/* The rows below lose their side padding at this width (MarketBrowse.css). */
+@container market (max-width: 460px) { .mk-for-you-head { padding-inline: 0; } }
+
+.mk-for-you-dialog .settings-control-row { padding-inline: 0; }
+.mk-for-you-dialog .settings-row-control { flex: none; }
+.mk-for-you-dialog { width: min(480px, calc(100vw - 32px)); }
+.mk-for-you-sent, .mk-for-you-off { margin-top: 18px; font-size: var(--ui-font-body); line-height: 1.6; color: var(--text-muted); }
+.mk-for-you-sent strong, .mk-for-you-off strong { display: block; font-weight: 600; color: var(--text); }
+.mk-for-you-sent p, .mk-for-you-off p { margin: 4px 0 0; }
+.mk-for-you-sent ul { margin: 4px 0 0; padding-inline-start: 18px; list-style: disc; }
+.mk-for-you-off ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.mk-for-you-off li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; color: var(--text); }
+.mk-for-you-off li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

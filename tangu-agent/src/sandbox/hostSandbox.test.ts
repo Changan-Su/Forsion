@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { spawnHostCommand, hostSandboxBackend, normalizeHostSandbox, prepareHostCommand } from './hostSandbox.js';
 import { HOST_TOOLS } from '../tools/hostExec.js';
 import { startBackgroundProcess, disposeAllProcesses, writeStdin } from '../tools/processRegistry.js';
@@ -156,6 +156,37 @@ describe.skipIf(!native)('real OS host sandbox (temporary paths only)', () => {
     expect(result.code, result.output).toBe(0);
     expect(result.output.trim()).toBe('{}');
   });
+  it.skipIf(process.platform !== 'darwin').each(['workspace-write', 'read-only'] as const)('%s sees its own processes, not the ones outside; tools still run', async (mode) => {
+    const { ctx, cwd, dir } = await fixture(mode);
+    const script = path.join(dir, 'look.py');
+    await fs.writeFile(script, [
+      'import ctypes,sys',
+      'l=ctypes.CDLL(None)',
+      'm=(ctypes.c_int*3)(1,49,int(sys.argv[1]))',
+      'n=ctypes.c_size_t(1<<20)',
+      'b=ctypes.create_string_buffer(1<<20)',
+      'r=l.sysctl(m,3,b,ctypes.byref(n),None,0)',
+      'print("seen" if r==0 and b"SANDBOX_TEST_MARK=1" in b.raw[:n.value] else "hidden")',
+    ].join('\n'));
+    const idle = 'console.log("up");setTimeout(()=>{},30000)';
+    const env = { PATH: process.env.PATH, SANDBOX_TEST_MARK: '1' };
+    const outside = spawn(process.execPath, ['-e', idle], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    const peer = spawnHostCommand(ctx, [process.execPath, '-e', idle], { stdio: ['ignore', 'pipe', 'ignore'] }, { SANDBOX_TEST_MARK: '1' });
+    try {
+      await Promise.all([outside, peer].map((p) => new Promise((resolve) => p.stdout!.once('data', resolve))));
+      // Without a sandbox the marker is there to be seen, so "hidden" below is the work of the policy.
+      expect(execFileSync('python3', [script, String(outside.pid)], { encoding: 'utf8' }).trim()).toBe('seen');
+      expect((await command(ctx, ['python3', script, String(outside.pid)])).output.trim()).toBe('hidden');
+      expect((await command(ctx, ['python3', script, String(peer.pid)])).output.trim()).toBe('hidden');
+      const own = await command(ctx, ['/bin/sh', '-c', 'SANDBOX_TEST_MARK=1 "$1" -e "setTimeout(()=>{},3000)" & sleep 0.5; python3 "$2" $!; kill $!', 'sh', process.execPath, script]);
+      expect(own.output.trim()).toBe('seen');
+    } finally { outside.kill('SIGKILL'); peer.kill('SIGKILL'); }
+    execFileSync('git', ['init', '-q', cwd]);
+    await fs.writeFile(path.join(cwd, 'new.txt'), 'x');
+    const tools = await command(ctx, ['/bin/sh', '-ec', 'node -e "require(\'child_process\').execFileSync(\'git\',[\'--version\']);console.log(\'node ok\')"; npm --version >/dev/null; echo npm ok; python3 -c "import subprocess;subprocess.check_output([\'git\',\'--version\']);print(\'python ok\')"; git status --short']);
+    expect(tools).toMatchObject({ code: 0 });
+    for (const said of ['node ok', 'npm ok', 'python ok', '?? new.txt']) expect(tools.output).toContain(said);
+  }, 30_000);
   it('cannot inject input into an old unrestricted background process after policy changes', async () => {
     const { ctx, cwd } = await fixture();
     const unrestricted = { ...ctx, hostSandbox: { mode: 'off', network: 'deny' } } as ToolContext;

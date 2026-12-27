@@ -7,7 +7,7 @@
  * 引擎今天也只有按 run 的事件流 —— 待批的全局视图是引擎侧的 pendingPromptIndex,出口 GET /agent/approvals/stream(本机专用)。
  *
  * 边界:
- *   - 只管远程 run(item.remote 非空);本机 run 由渲染层托盘负责(它订阅着)。
+ *   - 通知和收件箱只管远程 run(item.remote 非空);本机 run 的增减经 onLocal 转给主窗,由它弹卡、发系统通知(stores/waitingNotify.ts)。
  *   - 通知**不含命令 / 参数 / preview**(锁屏可见;截断的命令会骗人批准),也**不放任何按钮**(K3 U1:点一下就到完整审批卡)。
  *   - 投收件箱只带会话 id 与计数(方案 §6.7:远程会话内容只存执行设备本机),服务端限频之外本端再按会话冷却 10 分钟。
  *   - 外部模式 / 引擎未就绪:停在 idle(远程会话本就只在托管模式可用)。
@@ -19,6 +19,7 @@
  * 文案一律 mt('main.approvalDelivery.*')(K5,调用时求值,跟随界面语言)。
  */
 import { defineMainMessages } from './mainI18n'
+import type { WaitingPrompt, WaitingPromptChange } from '../shared/waitingPrompt'
 
 export const APPROVAL_DELIVERY_MESSAGES = defineMainMessages({
   'main.approvalDelivery.approvalTitle': { zh: '{device} 上的远程会话等你批准', en: 'Remote session from {device} needs your approval' },
@@ -43,6 +44,7 @@ export interface PendingPromptWire {
   tool: string | null
   localOnly: boolean
   remote: { via?: string; callerUnit?: string; callerKind?: string; callerName?: string } | null
+  channel?: string
   createdAt: string
 }
 
@@ -61,11 +63,19 @@ export interface ApprovalDeliveryDeps {
   notify(o: { title: string; body: string }): NotificationHandle | null
   /** showMainWindow + send('approval:open', { sessionId })。 */
   openSession(sessionId: string): void
+  /** 本机 run 的待批增减。start() 之后第一份快照里的标 known:它们早就在等,不提醒。 */
+  onLocal?(c: WaitingPromptChange): void
+  /** Every prompt after each change. [] = none are waiting. null = the stream broke, so keep what is known until the next snapshot. */
+  onPending?(items: PendingPromptWire[] | null): void
+  onNoticeSettings?(): void
+  onEngineStopped?(): void
   log(msg: string): void
   fetch?: typeof fetch
   now?: () => number
   setTimeout?: (fn: () => void, ms: number) => unknown
   clearTimeout?: (h: unknown) => void
+  /** Has the user left this computer? The engine asks before it sends an agent's message to a chat channel. */
+  isAway?: () => boolean
 }
 
 export interface ApprovalDelivery {
@@ -73,6 +83,8 @@ export interface ApprovalDelivery {
   stop(): void
   /** 当前流里的全部条目(含本机 run 的;测试钩子 / 调试用)。 */
   pending(): PendingPromptWire[]
+  /** 此刻在等的本机条目(主窗装好或重载后拉一次当底数)。 */
+  localPending(): WaitingPrompt[]
 }
 
 /** main.ts 的引擎接线(抽出来单测):只有托管引擎 ready 才给地址 —— 外部模式 / 启动中 / 崩了一律 null = idle
@@ -111,6 +123,8 @@ interface SessionState {
   escalateTimer: unknown
 }
 
+const isLocal = (it: PendingPromptWire): boolean => !it.remote && !!it.sessionId
+const localOf = (it: PendingPromptWire): WaitingPrompt => ({ id: it.id, kind: it.kind, sessionId: it.sessionId, sessionTitle: it.sessionTitle })
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 
 export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDelivery {
@@ -127,6 +141,8 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
   let attempt = 0
   /** 引擎不认这条路由(404):本次引擎寿命内不再试。 */
   let unsupported = false
+  /** 还没收到过 start() 之后的第一份快照。 */
+  let firstSnapshot = true
   const all = new Map<string, PendingPromptWire>()
   const sessions = new Map<string, SessionState>()
   /** 会话 → 上次投收件箱的时刻;会话条目清空也留着(冷却要跨过「答完又来一条」)。 */
@@ -204,10 +220,12 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
 
   // ── 条目增删 ──
   const sessionKey = (it: PendingPromptWire): string => it.sessionId || `run:${it.runId}`
-  const onAdded = (it: PendingPromptWire): void => {
+  const onAdded = (it: PendingPromptWire, known = false): void => {
+    const seen = all.has(it.id)
     all.set(it.id, it)
     if (!arrivedAt.has(it.id)) arrivedAt.set(it.id, now())
-    if (!it.remote) return // 本机 run 由渲染层托盘负责
+    if (isLocal(it) && !seen) d.onLocal?.({ type: 'added', item: localOf(it), ...(known ? { known: true } : {}) })
+    if (!it.remote) return // 本机 run 的提醒归主窗
     const key = sessionKey(it)
     let s = sessions.get(key)
     if (!s) {
@@ -227,8 +245,14 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
     s.escalateTimer = null
     sessions.delete(key)
   }
-  const onRemoved = (id: string): void => {
+  /** 从 all 里去掉一条;本机的告诉主窗把提醒收走。 */
+  const forget = (id: string): void => {
+    const it = all.get(id)
     all.delete(id)
+    if (it && isLocal(it)) d.onLocal?.({ type: 'removed', id })
+  }
+  const onRemoved = (id: string): void => {
+    forget(id)
     arrivedAt.delete(id)
     for (const [key, s] of sessions) {
       if (!s.items.delete(id)) continue
@@ -240,12 +264,13 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
   const onSnapshot = (items: PendingPromptWire[]): void => {
     const next = new Set(items.map((i) => i.id))
     for (const id of [...all.keys()]) if (!next.has(id)) onRemoved(id)
-    for (const it of items) if (!all.has(it.id)) onAdded(it)
+    for (const it of items) if (!all.has(it.id)) onAdded(it, firstSnapshot)
+    firstSnapshot = false
     attempt = 0
   }
   const clearAll = (): void => {
     for (const [key, s] of [...sessions]) dropSession(key, s)
-    all.clear()
+    for (const id of [...all.keys()]) forget(id)
     arrivedAt.clear()
   }
 
@@ -274,9 +299,21 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
   const handleFrame = (data: string): void => {
     let f: any
     try { f = JSON.parse(data) } catch { return }
+    if (f?.type === 'ownerNoticeChanged') { d.onNoticeSettings?.(); return }
+    if (f?.type === 'presenceQuery' && typeof f.id === 'string') {
+      const { url, token } = d.getEngine()
+      if (url && d.isAway) void doFetch(`${url}/agent/channels/presence`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: f.id, away: d.isAway() }),
+        signal: AbortSignal.timeout(3000),
+      }).catch(() => {}) // no answer counts as "at the computer"
+      return
+    }
     if (f?.type === 'snapshot' && Array.isArray(f.items)) onSnapshot(f.items)
     else if (f?.type === 'added' && f.item?.id) onAdded(f.item)
     else if (f?.type === 'removed' && typeof f.id === 'string') onRemoved(f.id)
+    else return
+    d.onPending?.([...all.values()])
   }
   const connect = async (): Promise<void> => {
     if (!started || conn || unsupported) return
@@ -310,6 +347,7 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
     } finally {
       if (conn === c) {
         conn = null
+        d.onPending?.(null)
         if (idleTimer) clearT(idleTimer)
         idleTimer = null
         if (!unsupported) scheduleRetry()
@@ -321,6 +359,7 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
     start(): void {
       if (started) return
       started = true
+      firstSnapshot = true
       offStatus = d.onEngineStatus((ready) => {
         if (ready) {
           unsupported = false // 引擎换了(重启 / 升级):再试一次
@@ -328,6 +367,7 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
         } else {
           disconnect()
           clearAll() // 引擎一停,待批全失效;新引擎的快照会补回仍在等的(不会有)
+          d.onEngineStopped?.()
         }
       })
       void connect()
@@ -339,7 +379,9 @@ export function createApprovalDelivery(d: ApprovalDeliveryDeps): ApprovalDeliver
       offStatus = null
       disconnect()
       clearAll()
+      d.onEngineStopped?.()
     },
     pending: () => [...all.values()],
+    localPending: () => [...all.values()].filter(isLocal).map(localOf),
   }
 }

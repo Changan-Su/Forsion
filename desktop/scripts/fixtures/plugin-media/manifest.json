@@ -1,0 +1,11 @@
+{
+  "id": "forsion-mediatest",
+  "name": "短片测试",
+  "nameEn": "Clip test",
+  "description": "台架用：在自己的模式里建视频卡。",
+  "descriptionEn": "Test fixture: writes video cards in its own mode.",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "author": "Forsion",
+  "main": "main.js"
+}

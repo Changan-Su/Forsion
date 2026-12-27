@@ -5,10 +5,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { blankDrawing, BLANK_SCENE_JSON, parseDrawing } from '@amadeus-shared/excalidraw/format'
 
-const vault = vi.hoisted(() => ({ root: '/account-a', listeners: [] as Array<(s: { vaultRoot: string | null }, p: { vaultRoot: string | null }) => void> }))
+type RootState = { vaultRoot: string | null; onlineVault?: { account: string } }
+const vault = vi.hoisted(() => ({ root: '/account-a', listeners: [] as Array<(s: RootState, p: RootState) => void> }))
 vi.mock('./pageStore', () => ({ onNotePathGone: () => () => {}, usePageStore: {
   getState: () => ({ vaultRoot: vault.root }),
-  subscribe: (listener: (s: { vaultRoot: string | null }, p: { vaultRoot: string | null }) => void) => { vault.listeners.push(listener); return () => {} },
+  subscribe: (listener: (s: RootState, p: RootState) => void) => { vault.listeners.push(listener); return () => {} },
 } }))
 function switchRoot(root: string): void {
   const previous = vault.root
@@ -248,6 +249,17 @@ describe('drawingStore account transition barrier', () => {
 
 
 describe('drawingStore account-owned caches', () => {
+  it('does not reuse a drawing when the online account changes under the same root', async () => {
+    const store = await freshStore()
+    readDrawing.mockResolvedValue({ status: 'ok', path: REF, source: blankDrawing(sceneOf([elL])) })
+    await store.getState().load(REF, REF)
+    for (const listener of vault.listeners) listener(
+      { vaultRoot: vault.root, onlineVault: { account: 'B' } },
+      { vaultRoot: vault.root, onlineVault: { account: 'A' } },
+    )
+    expect(store.getState().seedFor(REF)).toBeNull()
+  })
+
   it('same-named drawings in A and B load their own scenes and never merge A into B', async () => {
     const store = await freshStore()
     readDrawing.mockResolvedValue({ status: 'ok', path: REF, source: blankDrawing(sceneOf([elL])) })
@@ -280,5 +292,89 @@ describe('drawingStore account-owned caches', () => {
     release({ status: 'ok', path: REF, source: blankDrawing(sceneOf([elL])) })
     await oldRead
     expect((store.getState().seedFor(REF) as any).elements.map((e: any) => e.id)).toEqual(['R'])
+  })
+})
+
+describe('release:把翻远了的页从内存里放掉', () => {
+  it('写完了才放;放掉后再载入会重新读盘', async () => {
+    const store = await freshStore()
+    await store.getState().load(REF, REF)
+    store.getState().save(REF, SCENE2)
+    store.getState().release(REF)
+    expect(store.getState().entries[REF]?.status).toBe('ok') // 还没落盘
+    await store.getState().flush(REF)
+    store.getState().release(REF)
+    expect(store.getState().entries).toEqual({})
+    readDrawing.mockClear()
+    await store.getState().load(REF, REF)
+    expect(readDrawing).toHaveBeenCalledTimes(1)
+  })
+
+  it('还开着、或有笔记嵌着它时不放', async () => {
+    const store = await freshStore()
+    await store.getState().load(REF, REF)
+    const [one, two] = [mod.holdDrawing(REF), mod.holdDrawing(REF)] // 两块画布都挂着,引擎还没装好
+    one()
+    store.getState().release(REF)
+    expect(store.getState().entries[REF]).toBeTruthy()
+    two()
+    const off = mod.registerDrawingApplier(REF, () => {})
+    store.getState().release(REF)
+    expect(store.getState().entries[REF]).toBeTruthy()
+    off()
+    await store.getState().load('笔记/a.md', '未命名白板.excalidraw')
+    store.getState().release(REF)
+    expect(store.getState().entries['未命名白板.excalidraw']?.status).toBe('ok')
+    expect(store.getState().entries[REF]?.status).toBe('ok')
+  })
+})
+
+describe('写在没有画布的页上的笔', () => {
+  beforeEach(() => { readDrawing.mockReset().mockImplementation(async () => ({ status: 'ok', path: REF, source: blankDrawing(BLANK_SCENE_JSON) })) })
+  const stroke = (id: string, index = 'a0') => ({ id, type: 'freedraw', version: 3, index })
+  const written = (): { id: string; index?: unknown }[] => JSON.parse(parseDrawing((writeDrawing.mock.calls.at(-1) as unknown as [string, string])[1])!.sceneJson).elements
+
+  it('当场接在已有内容后面并写下去;给第二遍不变', async () => {
+    const store = await freshStore()
+    await store.getState().load(REF, REF)
+    store.getState().save(REF, SCENE2)
+    expect(mod.appendInk(REF, [stroke('i1'), stroke('i2')])).toBe(true)
+    expect(mod.drawingUnsaved(REF)).toBe(true)
+    await vi.runAllTimersAsync()
+    expect(written().map((e) => e.id)).toEqual(['e1', 'i1', 'i2'])
+    expect(written()[1].index).toBeNull()
+    const times = writeDrawing.mock.calls.length
+    expect(mod.appendInk(REF, [stroke('i2')])).toBe(true)
+    await vi.runAllTimersAsync()
+    expect(writeDrawing.mock.calls.length).toBe(times)
+  })
+
+  it('睡着的画布同一刻收到:它下次整份存场景不会把这几笔冲掉', async () => {
+    const store = await freshStore()
+    await store.getState().load(REF, REF)
+    const got = vi.fn()
+    mod.registerDrawingApplier(REF, got)
+    mod.appendInk(REF, [stroke('i1')])
+    expect(got).toHaveBeenCalledTimes(1)
+    expect(got.mock.calls[0][0].elements.map((e: { id: string }) => e.id)).toEqual(['i1'])
+  })
+
+  it('写着的时候盘上又多了别人的:两边都在', async () => {
+    const store = await freshStore()
+    await store.getState().load(REF, REF)
+    readDrawing.mockResolvedValueOnce({ status: 'ok', path: REF, source: blankDrawing(SCENE2) })
+    mod.appendInk(REF, [stroke('i1')])
+    await vi.runAllTimersAsync()
+    expect(written().map((e) => e.id).sort()).toEqual(['e1', 'i1'])
+  })
+
+  it('没读进来、坏档:不收,一个字节也不写', async () => {
+    const store = await freshStore()
+    expect(mod.appendInk(REF, [stroke('i1')])).toBe(false)
+    readDrawing.mockResolvedValueOnce({ status: 'ok', path: REF, source: '# not a drawing' })
+    await store.getState().load(REF, REF)
+    expect(mod.appendInk(REF, [stroke('i1')])).toBe(false)
+    await vi.runAllTimersAsync()
+    expect(writeDrawing).not.toHaveBeenCalled()
   })
 })

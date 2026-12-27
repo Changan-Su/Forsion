@@ -16,6 +16,7 @@ Computer Use 占用外部应用前台时，宿主可临时打开 Tangu Mini 观�
 }
 ```
 
+- `height`(可选,2026-12-24 起):第一次打开时的窗口高度,160–900 的数字,写错整个配方不加载;用户改过大小就按用户的。旧宿主忽略它,开成 420。
 - `view` 与 `mainView` 都是 `{type, params?}`；必须使用**不同的已注册视图类型**。缺少适配或视图未注册时不显示在 Mini 中，完整 Space 仍可用。不要把可选 Mini 类型放进 `requires.views`，否则旧宿主会拒绝整个配方。
 - 在 `mount(el, view)` 中用 `view.surface === 'mini'` 识别容器；老宿主这些字段可缺省。Mini 不提供 `extendView`。
 - `view.surface === 'pip'`(2026-11-13 起):宿主自己的置顶悬浮小画面,只在桌面、只在用户主动点了以后由宿主打开,目前只给 Computer Use 的实时画面。在那里画紧凑卡,没有 `extendView` / `showInMainPanel`,`view.close?.()` 关掉那扇窗。`surface` 的取值会继续增加:不认识的值按 `'floating'` 处理。

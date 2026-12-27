@@ -55,7 +55,11 @@ describe('shareBridge 读', () => {
     const b = mk()
     const ok = await b.readDatabase('Docs/Note.md', 'tasks.db')
     expect(ok.status).toBe('ok')
-    expect(calls.at(-1)?.url).toContain('/asset?ref=tasks.db&page=Docs%2FNote.md')
+    expect(calls.at(-1)?.url).toContain('/asset?ref=tasks.db&page=Docs%2FNote.md&view=')
+    // 同一张表嵌两个视图:请求带上是哪个,两份的路径也分开
+    const v = await b.readDatabase('Docs/Note.md', 'tasks.db|看板')
+    expect(calls.at(-1)?.url).toContain(`/asset?ref=tasks.db&page=Docs%2FNote.md&view=${encodeURIComponent('看板')}`)
+    expect(v.status === 'ok' && ok.status === 'ok' && v.path !== ok.path).toBe(true)
     expect((await b.readDatabase('Docs/Note.md', 'nope.db')).status).toBe('missing')
     expect((await b.readDatabase('Docs/Note.md', 'broken.db')).status).toBe('corrupt')
     const d = await b.readDrawing('Docs/Note.md', 'Board.excalidraw')

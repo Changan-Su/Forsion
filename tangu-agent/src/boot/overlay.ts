@@ -24,6 +24,12 @@ export const ENGINE_PACKAGE = '@forsion/tangu-agent';
 export const SIGNATURE_FILE = 'SIGNATURE';
 /** 启动器认的两个入口(相对包根)。 */
 export const ENGINE_ENTRIES = { standalone: 'dist/standalone/main.js', tui: 'dist/tui/main.js' } as const;
+/** The standalone entry bundled into one file (scripts/bundle-engine.mjs). Optional: an engine built before it existed, or
+ *  not packaged at all, runs ENGINE_ENTRIES.standalone. Launchers that predate it also run that entry. */
+export const ENGINE_BUNDLE = 'dist/bundle/standalone.js';
+/** Under the engine update directory: V8 bytecode of the bundle, one subdirectory per engine version. It is code the
+ *  engine executes, so it lives where sandboxed commands cannot write (protectedHostPaths covers `engine/`). */
+export const COMPILE_CACHE_DIR = 'compile-cache';
 /** 定义本机数据库长什么样的文件;新版与自带的不一样就不收。 */
 export const SCHEMA_FILES = ['dist/db/migrate.js', 'dist/db/schemaStandalone.js', 'dist/core/dialectDDL.js'] as const;
 /** 界面半身(Tangu 界面热更新 4c):桌面主进程从选中的那份目录里读它们(desktop/electron/coreTangu.ts)。

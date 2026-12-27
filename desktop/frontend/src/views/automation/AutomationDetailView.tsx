@@ -16,14 +16,17 @@ import { useApp } from '../../stores/appStore'
 import { useHomeAgentDefs } from '../../stores/homeCatalog'
 import { useAutomation, sessionForTrigger, suggestionDraft } from '../../stores/automationStore'
 import { fireAutomationTrigger, getHistorianActivity, saveAgentScheduleEntry } from '../../services/backendService'
-import { useI18n } from '../../i18n'
+import { translate, useI18n } from '../../i18n'
 import { formatRepeat } from '../../format/repeat'
 import { Markdown } from '../../components/Markdown'
 import { useDbStore } from '../../amadeus/store/dbStore'
-import { actionsText, canObserve, condText, fmtTime, isFinishedTrigger, noticeText, onlyText, ruleState, watchedColumnIds, whereText } from './lib'
+import { actionsText, canObserve, condText, fmtTime, isFinishedTrigger, noticeText, onlyText, ruleState, upsertToDraft, watchedColumnIds, whereText } from './lib'
 import { AutomationBuilder } from './AutomationBuilder'
 import { AutomationHome } from './AutomationHome'
 import { AutomationRunsView } from './AutomationRunsView'
+import { RuleOriginFacts } from './RuleOriginFacts'
+import { PublishAutomationDialog } from './PublishAutomationDialog'
+import { templatesAvailable } from './pluginTemplates'
 import './messages'
 import type { AgentScheduleEntry, HistorianActivityItem, MuseTriggerInfo } from '../../types'
 import './automation.css'
@@ -52,7 +55,8 @@ const FireButton: React.FC<{ tr: MuseTriggerInfo; onResult: () => void }> = ({ t
     setResult('')
     try {
       const r = await fireAutomationTrigger(homeTarget(), tr.id)
-      setResult(r.ok ? t('automation.fire.ok', { status: r.status }) : t('automation.fire.fail', { status: r.status }))
+      setResult(!r.ok ? t('automation.fire.fail', { status: r.status })
+        : r.status === 'queued' ? t('automation.fire.queued') : t('automation.fire.ok', { status: r.status }))
       st.bump()
     } catch (e: any) {
       setResult(t('automation.fire.fail', { status: String(e?.message || e).slice(0, 80) }))
@@ -160,7 +164,7 @@ const ScheduleEditor: React.FC<{ slug: string; en: AgentScheduleEntry; onDone: (
         <input type="text" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
       </div>
       <div className="field">
-        <label>{t('automation.sched.date')}</label>
+        <label>{t('automation.sched.date')} {en.timeZone}</label>
         <input type="text" value={date} placeholder="2026-08-01T09:00" onChange={(e) => setDate(e.target.value)} />
         <div className="auto-hint">{t('automation.sched.dateHint')}</div>
       </div>
@@ -173,7 +177,7 @@ const ScheduleEditor: React.FC<{ slug: string; en: AgentScheduleEntry; onDone: (
         <label>{t('automation.builder.prompt')}</label>
         <textarea value={prompt} maxLength={500} onChange={(e) => setPrompt(e.target.value)} />
       </div>
-      {error && <div style={{ color: 'var(--warn, #b8860b)', fontSize: 'var(--ui-font-meta, 12px)' }}>{error}</div>}
+      {error && <div style={{ color: 'var(--danger)', fontSize: 'var(--ui-font-meta, 12px)' }}>{error}</div>}
       <div className="auto-builder-actions" style={{ marginTop: 4 }}>
         <button className="btn ghost sm" onClick={onDone}>{t('common.cancel')}</button>
         <button className="btn sm" disabled={busy || !name.trim() || !date.trim() || !prompt.trim()} onClick={() => void save()}>{busy ? '…' : t('common.save')}</button>
@@ -207,7 +211,7 @@ const ScheduleDetail: React.FC<{ slug: string; rowId: string; onRuns: () => void
             <CapabilityMenu label={t('automation.ux.actions')} items={menu.map((a) => ({ id: a.id, label: a.label, danger: a.danger, onSelect: a.run }))} />
           </div>
           <div className="auto-facts">
-            <span className="auto-fact"><b>{t('automation.fact.trigger')}</b>{en.date.replace('/', ' → ').replace(/T/g, ' ')}{en.repeat ? ` · ${formatRepeat(t, en.repeat)}` : ` · ${t('automation.schedule.once')}`}</span>
+            <span className="auto-fact"><b>{t('automation.fact.trigger')}</b>{en.date.replace('/', ' → ').replace(/T/g, ' ')} {en.timeZone}{en.repeat ? ` · ${formatRepeat(t, en.repeat)}` : ` · ${t('automation.schedule.once')}`}</span>
             <span className="auto-fact"><b>{t('automation.fact.runner')}</b>{sched.name}</span>
             {en.prompt && <span className="auto-fact"><b>{t('automation.fact.prompt')}</b>{en.prompt.slice(0, 80)}</span>}
             {en.description && <span className="auto-fact"><b>{t('automation.fact.desc')}</b>{en.description.slice(0, 80)}</span>}
@@ -239,18 +243,28 @@ export const AutomationDetailView: React.FC<Partial<ViewProps>> = ({ extendView 
   </>
 }
 
+/** 「更多操作」里在危险项之前插「发布到商店」(只在有本机引擎的电脑上:导出接口只认本机)。 */
+function withPublish<T extends { id: string; label: string; danger?: boolean; onSelect: () => void }>(items: T[], open: () => void): Array<T | { id: string; label: string; onSelect: () => void }> {
+  if (!templatesAvailable()) return items
+  const at = items.findIndex((a) => a.danger)
+  const publish = { id: 'publish', label: translate('automation.market.publish'), onSelect: open }
+  return at < 0 ? [...items, publish] : [...items.slice(0, at), publish, ...items.slice(at)]
+}
+
 const AutomationDetailContent: React.FC<Pick<ViewProps, 'extendView'> & { onRuns: () => void }> = ({ extendView, onRuns }) => {
   const { t } = useI18n()
   const agentDefs = useHomeAgentDefs() // 自动化是本端的(P1-K6)
   const st = useAutomation()
+  const [publishing, setPublishing] = useState<string | null>(null) // 「发布到商店」弹窗开着的规则 id
 
   if (st.builder) {
     const editing = st.builder.editingId ? st.triggers.find((x) => x.id === st.builder!.editingId) : undefined
     const suggestion = st.builder.suggestion
+    const template = st.builder.template
     return (
       <div className="auto-detail auto-editor-detail">
-        <AutomationBuilder key={st.builder.editingId || (suggestion && `sugg:${suggestion.id}`) || st.builder.starter || 'new'} editing={editing}
-          draft={suggestion ? suggestionDraft(suggestion) : undefined} suggestion={suggestion} starter={st.builder.starter} extendView={extendView} />
+        <AutomationBuilder key={st.builder.editingId || (suggestion && `sugg:${suggestion.id}`) || (template && `tpl:${template.nonce}`) || st.builder.starter || 'new'} editing={editing}
+          draft={suggestion ? suggestionDraft(suggestion) : template ? upsertToDraft(template.draft) : undefined} suggestion={suggestion} template={template} starter={st.builder.starter} extendView={extendView} />
       </div>
     )
   }
@@ -303,21 +317,25 @@ const AutomationDetailContent: React.FC<Pick<ViewProps, 'extendView'> & { onRuns
         <div className="auto-card-head">
           <Zap size={17} />
           <div className="auto-card-title">{tr.desc}</div>
-          {canObserve(tr.cond.type)
+          {!window.tangu?.automationActions && canObserve(tr.cond.type)
             ? <div className="seg seg-sm" role="radiogroup" aria-label={t('automation.ux.stateGroup')}>
                 {([['off', 'automation.ux.pause'], ['observe', 'automation.ux.observe'], ['on', 'automation.ux.enable']] as const).map(([state, label]) => (
                   <button key={state} role="radio" aria-checked={ruleState(tr) === state} className={ruleState(tr) === state ? 'active' : ''} onClick={() => void saveRuleState(tr, state)}>{t(label)}</button>
                 ))}
               </div>
             : <span className={`auto-status-label ${tr.enabled ? 'on' : ''}`}>{t(tr.enabled ? 'automation.ux.on' : 'automation.ux.off')}</span>}
+          {window.tangu?.automationActions?.length !== 0 && <>
           <FireButton key={tr.id} tr={tr} onResult={onRuns} />
           <button className="btn ghost sm" onClick={() => st.openBuilder(tr.id)}>{t('common.edit')}</button>
+          </>}
           <button className="btn ghost sm" onClick={onRuns}><History size={13} />{t('automation.ux.runResults')}</button>
-          <CapabilityMenu label={t('automation.ux.actions')} items={(automationListSource.itemMenu?.({ key: JSON.stringify({ kind: 'trigger', triggerId: tr.id }), title: tr.desc }) || [])
-            .filter((a) => a.id !== 'edit').map((a) => ({ id: a.id, label: a.label, danger: a.danger, onSelect: a.run }))} />
+          <CapabilityMenu label={t('automation.ux.actions')} items={withPublish((automationListSource.itemMenu?.({ key: JSON.stringify({ kind: 'trigger', triggerId: tr.id }), title: tr.desc }) || [])
+            .filter((a) => a.id !== 'edit').map((a) => ({ id: a.id, label: a.label, danger: a.danger, onSelect: a.run })), () => setPublishing(tr.id))} />
         </div>
         {tr.enabled && tr.notice && <p className="auto-hint auto-fact-warn" data-rule-notice>{noticeText(t, tr.notice)}</p>}
+        {publishing === tr.id && <PublishAutomationDialog tr={tr} onClose={() => setPublishing(null)} />}
         <details className="auto-properties"><summary><ChevronRight size={13} aria-hidden />{t('automation.ux.properties')}</summary><div className="auto-facts">
+          <RuleOriginFacts tr={tr} />
           {isFinishedTrigger(tr) && <span className="auto-fact"><b>{t('automation.fact.status')}</b>{t('automation.finishedHint')}</span>}
           {/* 引擎自动停用(排空封顶断环 / tool_call 不可用)会写 disabledReason;用户手动启用即清。不显示的话用户只能从日志感知「规则怎么停了」 */}
           {!tr.enabled && tr.disabledReason && <span className="auto-fact auto-fact-warn"><b>{t('automation.fact.status')}</b>{t('automation.fact.disabledReason', { reason: tr.disabledReason })}</span>}

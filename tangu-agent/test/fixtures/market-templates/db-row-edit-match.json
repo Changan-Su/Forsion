@@ -1,0 +1,39 @@
+{
+  "formatVersion": 1,
+  "name": {
+    "zh": "测试模板",
+    "en": "Test template"
+  },
+  "description": {
+    "zh": "夹具",
+    "en": "Fixture"
+  },
+  "rule": {
+    "cond_type": "db_changed",
+    "path": "Tasks.db",
+    "event": "cell_changed",
+    "column_ids": [
+      "status"
+    ],
+    "where": [
+      {
+        "column": "status",
+        "op": "eq",
+        "value": "done"
+      }
+    ],
+    "actions": [
+      {
+        "type": "db_row_edit",
+        "path": "Projects.db",
+        "match": {
+          "column": "id",
+          "value": "{{row.project}}"
+        },
+        "cells": {
+          "Updated": "yes"
+        }
+      }
+    ]
+  }
+}

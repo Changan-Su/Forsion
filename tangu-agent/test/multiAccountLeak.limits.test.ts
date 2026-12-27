@@ -352,6 +352,13 @@ describe('multi-account limits: storage', () => {
     expect((await c.call('dave', 'GET', '/agent/sessions')).status).toBe(200);
     expect((await c.call('bob', 'GET', '/agent/sessions')).status).toBe(200);
     __resetAccountStorageForTests();
+    for (const slug of ['first', 'second']) {
+      expect((await c.call('dave', 'POST', '/agent/agents', { body: { slug, name: slug, systemPrompt: 'Hi' } })).status).toBe(200);
+    }
+    const solo = (slug: string) => c.call('dave', 'POST', `/agent/solo/agent/${slug}/open`, { body: {} });
+    const opened = await solo('first');
+    expect(opened.status).toBe(200);
+    __resetAccountStorageForTests();
     const base = await accountUsageBytes('dave');
     const bobBase = await accountUsageBytes('bob');
     // the limit leaves dave about 200 KB (and bob at least that much too, under the same per-account limit)
@@ -379,6 +386,8 @@ describe('multi-account limits: storage', () => {
     // fill dave's folder past the limit from outside (as if earlier uploads); writing routes answer 507, reads and deletes work
     writeFileSync(join(accDir('dave'), 'workspace', 'filler.bin'), Buffer.alloc(1024 * 1024));
     __resetAccountStorageForTests();
+    expect((await solo('first')).json).toMatchObject({ created: false, session: { id: opened.json?.session.id } });
+    expect((await solo('second')).status).toBe(507);
     const blocked = await c.call('dave', 'POST', '/agent/runs', { body: { session_id: randomUUID(), model_id: 'fake/model-1', message: 'hi' } });
     expect(blocked.status).toBe(507);
     expect(blocked.json?.code).toBe('STORAGE_LIMIT');

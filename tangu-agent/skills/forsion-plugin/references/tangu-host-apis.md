@@ -127,6 +127,8 @@ else if (!r.ok) ctx.notify(r.error)    // 'unknown agent: x' / 'send failed' / '
   `writeBytes` 进去再开对话。工作区内的写入不会触发「工作区外写入」的升级审批(仍按用户自己的审批档)。
 - Agent 名册里没有这个 slug 时,宿主会先刷一次名册再等最多 3s(插件刚装、捆绑 Agent 刚播种进引擎的情况),仍没有才回
   `unknown agent`。提示词上限 20000 字符,超了直接拒(不截断)。
+- **带图片:`images`(2026-12-24 起,先看 `ctx.tangu.chatImages`)**:`[{ bytes: Uint8Array, name?, mime? }]`,PNG / JPEG / WebP / GIF,最多 8 张、每张 20 MB,有一张不合格整次拒绝。
+  图片落在输入框里等用户发,`prompt` 可以是空串;带了图就一律是草稿,`send` 不生效。同一版起,在 Mini 小窗里调 `startChat` 会把草稿开在主窗。
 - **别在 `setup` 里调**,只在用户点了按钮之后调 —— 它会切走用户当前的主区聊天。
 
 ### 把对话挂进自己的视图:mountChat(2026-10-04 起)
@@ -155,8 +157,8 @@ ctx.openView('chat', { location: 'right' }); chat?.prefill('Write an original sc
 ```
 
 - 挂进去的是**同一个**对话:输入框、模型 / 思考档、消息流、工具展示、审批都是原生的,只是固定在一条会话上(不跟随主区)。
-- **会话**:一个(插件, `folder`)一条,宿主记在本机。下次挂载先问引擎它还在不在 —— 在就接回(历史照常在);用户把它删了 / 归档了
-  就新开一条;换了 `folder` 就是另一条。它是一条普通会话,主区的会话列表里也看得到(用户想重新开始:在那里删掉它)。
+- **会话**:一个(插件, `folder`, `mode`)一条,宿主记在本机。下次挂载先问引擎它还在不在 —— 在就接回(历史照常在);用户把它删了 / 归档了
+  就新开一条;换了 `folder` 或 `mode` 就是另一条。它是一条普通会话,主区的会话列表里也看得到(用户想重新开始:在那里删掉它)。
 - **`folder`**:库相对,宿主解析并钳在库内(与 `ctx.app.hostPath` 同一个函数)。给了它,会话在本机执行、相对路径都落在这个
   文件夹里 —— `generate_image` 写进 `<folder>/generated/`,Agent 改的就是你的项目文件。宿主**等后端就绪后才解析**,所以应用
   刚启动、桌面配置和笔记库还没回来时就挂载也没问题(别自己拿 `hostPath` 抢先判断,那一刻它可能还是 null)。
@@ -169,8 +171,10 @@ ctx.openView('chat', { location: 'right' }); chat?.prefill('Write an original sc
   所以 `agent` 不要求是你捆绑的(与 `startChat` 的预填档同一口径)。
 - `ready` → `{ ok:true, sessionId }`;后端没连上 / `unknown agent` / 建会话失败 → `{ ok:false, error }`,不抛,界面上自带「重试」。
   拿到的 `sessionId` 可以喂给 `agentStatus(sessionId)` / `subscribeAgentStatus(cb, sessionId)`,跟着这条对话的状态做反应。
-- **已知限制**:同一个(插件, `folder`)同一时刻只挂一处 —— 挂两处是同一条会话的两个输入框,`prefill` 落到先接走的那个;
+- **已知限制**:同一个(插件, `folder`, `mode`)同一时刻只挂一处 —— 挂两处是同一条会话的两个输入框,`prefill` 落到先接走的那个;
   `quote` 走的是全应用共用的一个引用位,连着引用两次只留后一次。
+- **定死在自己的一个模式上**(2026-12-27 起,先判 `ctx.tangu.chatModeLock === true`):`mountChat(el, { mode: '短名', onSession })`,
+  句柄多一个 `renew()`(原地另开一条)。旧宿主不认 `mode`、会挂上带全部工具的普通对话,所以没有这个标记时用 `startChatMode`。见 chat-modes.md。
 - 视图卸载时自己 `dispose()`;插件被禁用 / 重载时宿主统一卸掉,旧句柄的 `quote` / `prefill` 不再生效。
   `dispose()` 之后 `el` 立刻还给你(宿主只动自己挂进去的那一层,见「dispose 契约」):换一个 `folder` 时先 `dispose()`,再在同一个 `el` 上挂新的即可。
   **只在有对话能力的宿主上存在**:`ctx.tangu?.mountChat`,缺席时退回 `startChat`。
@@ -191,7 +195,7 @@ if (!ok) { /* 这个窗口没有侧栏对话:退回 file.extendView + mountChat,
 ### 新对话输入区:mountComposer(2026-10-18 起)
 
 要一个「在这里打字、按发送就去 Tangu 开新对话」的输入区(主页就是这么用的),别自己拼 `mountChatBox` + `startChat`:
-那样没有附件、模式、项目栏、运行位置、额外文件夹、Agent 条、语音、通话和技能。`mountComposer` 挂的就是内置主页那一整块。
+那样没有附件、模式、项目栏、运行位置、额外文件夹、Agent 条、语音、通话和技能。`mountComposer` 挂的就是这一整块。
 
 ```js
 const box = ctx.tangu?.mountComposer?.(el, {
@@ -210,7 +214,9 @@ const box = ctx.tangu?.mountComposer?.(el, {
 
 ### 代填通道凭据:connectChannel(2026-10-31 起)
 
-`ctx.tangu.connectChannel?.(kind, fields, { modelId })` 给**本包捆绑的引擎插件**注册的通道存凭据并连接,回 `{ ok: true, accountId, label, sessionId }` 或 `{ ok: false, error }`。`fields` 只收通道 `fields` 声明过的键。只在有本机引擎的桌面上有,先判存在;别的插件的通道一律拒绝,判定在宿主。重复调用幂等。
+`ctx.tangu.connectChannel?.(kind, fields, { modelId })` 给**本包捆绑的引擎插件**注册的通道存凭据并连接,回 `{ ok: true, accountId, label, sessionId, pairing?: { code: string, expiresAt: number } }` 或 `{ ok: false, error }`，不抛。`fields` 只收通道 `fields` 声明过的键。只在有本机引擎的桌面上有,先判存在;别的插件的通道一律拒绝,判定在宿主。
+
+单联系人通道每次连接都会新建会话并换码。收到 `pairing` 时，只在本机显示 6 位数字字符串 `code`，保留开头的零。提示用户 10 分钟内把数字单独私聊发给机器人，别发到群里。`expiresAt` 是到期时的 Unix 毫秒时间戳。驱动将消息原样交给引擎，不存储、记录或转发配对码。引擎负责核对和回复，配对消息不进入会话。旧宿主、旧引擎和 `multiPeer` 通道不返回 `pairing`。`multiPeer` 重复连接保留已有联系人和会话。
 
 ## 正文 AI:ctx.tangu.complete 与 registerSelectionAction(2026-09-28 起)
 
@@ -315,6 +321,24 @@ async function suggest(before, after, signal) {
 - 和 `complete` / `translate` 合计每个用户同时最多 3 个请求(超出 429):每次按键先 `abort` 上一次的 `signal`,停顿一会儿(200–400ms)再发。
 - 额度与用量按所用模型照常扣、记;插件被停用时在飞的请求被中止并 reject。旧宿主 / 非 Tangu 宿主没有:`ctx.tangu?.fim`,不要为它抬 `minAppVersion`。
 
+### 按文字搜图:ctx.tangu.searchImages(2026-12-25 起)
+
+```js
+if (ctx.tangu?.searchImages) {
+  try {
+    const images = await ctx.tangu.searchImages({ query: 'red panda in a tree', count: 4, signal })
+    for (const p of images) { /* p.dataUrl 直接当 <img src>;旁边标 p.site || p.pageUrl */ }
+  } catch (e) {
+    if (e?.message !== 'image_search_unavailable') throw e   // 没有能搜图的源:换别的办法,别反复试
+  }
+}
+```
+
+- 返回 0–8 张(`count` 缺省 4),按相关度排:`{ name, mime, dataUrl, title, pageUrl, site?, alt? }`。图已由宿主取回并核过格式,单张不超过 1.5 MB、一次合计不超过 6 MB;要留着用就自己存字节。
+- `title` / `alt` 是网页写的,当纯文本显示,不拼进 HTML。展示时标出来源网页;图片归原作者,别对用户说可以随便用。
+- 每次搜索都计费(用户自己的 DeepSeek 搜索 Key,或 Forsion 云端的),别在渲染循环或每次按键时调。每个用户同时最多 2 个请求(超出 429)。
+- 插件被停用时在飞的请求被中止并 reject。旧宿主 / 非 Tangu 宿主没有这个方法,不要为它抬 `minAppVersion`。
+
 ## Agent Desk 伴随面:ctx.desk(2026-09-19 起)
 
 往 Tangu 聊天右侧的 **Agent Desk**(右栏那张卡片 + 展开后的侧板)里挂一块自绘区域,典型用法是会跟着 agent 状态做反应的 3D 形象:
@@ -359,7 +383,7 @@ const h = ctx.desk?.registerCompanion({
 
 ## 摘要栏插件卡:ctx.summary(2026-10-25 起)
 
-Tangu 聊天右侧的**摘要栏**是一叠卡片:进度、后台(后台进程)、产物、来源、工作范围、Agent Desk。插件可以加一张卡,和内置卡同一个栈 ——
+Tangu 的**摘要栏**是一叠卡片(2.15.1 之后住在右侧栏的「概览」标签里,之前叠在聊天右侧):进度、后台(后台进程)、产物、来源、工作范围、Agent Desk。插件可以加一张卡,和内置卡同一个栈 ——
 用户能拖动排序(鼠标停在卡头上,计数那一格换成拖动把手,按住卡头拖;右键卡头有「移到最上 / 最下 / 恢复默认」),顺序由宿主按卡片记住。
 插件卡按注册顺序排在 Agent Desk 前面。**开合跟着内容走(2026-10-29 起)**:`count` 变大 = 来了新东西,卡自己展开;用户手动开 / 收只管到这一轮对话结束,
 不落盘;车道放不下时宿主先收掉最久没来新东西的卡,只剩一张还放不下就缩它的正文封顶。
@@ -381,11 +405,11 @@ const h = ctx.summary?.registerCard({
 ```
 
 - **只在桌面 Tangu 上存在**(同 `ctx.desk`):web / 移动端 / 纯 Amadeus 壳整个没有 `ctx.summary`,一律可选链。
-- **挂载次数**:每个会话的摘要栏一份;同屏两个聊天面板(主区 + 右侧 chat-panel)就是两份;换会话卸载重挂。新对话草稿(还没有会话)不挂插件卡。
+- **挂载次数**:概览只跟主区前台那一格对话,同一时刻一份;侧栏里的对话(chat-panel)、Mini 窗、子会话面板不挂;换会话、换主区前台那格都卸载重挂。新对话草稿(还没有会话)不挂插件卡。
 - **想让卡在有新内容时自己展开,就让 `count` 跟着条数走**:宿主只看「比上一次多」,数字变小不会收起卡。没有计数的卡只按 `defaultCollapsed`。
 - **正文高度上限 240px**(车道放不下时宿主会再缩短,最低约 90px),超出宿主内滚,底部自动渐隐;宽约 252px(卡宽 280 减内边距)。别在正文里再套一层滚动。
 - **没内容就藏起来**:`host.update({ hidden: true })` 不画这张卡(栈里不留空位),有内容了再 `hidden: false`。不要靠渲染空 div 让卡片「消失」。
-- 摘要栏只在聊天列够宽(≥ 760px)时出现;窄了整栈收起,但你的 `mount` 仍挂着 —— 别在不可见时跑重活(`IntersectionObserver` 判)。
+- 概览不在右侧栏前台、或右侧栏收起时,卡可能卸载、也可能只是藏着(仍挂着)—— 别在不可见时跑重活(`IntersectionObserver` 判)。
 - 正文是普通 DOM:用宿主的 CSS 变量(`--text` / `--text-muted` / `--ui-font-meta` …),行样式可以借 `.t2-tsum-row`(图标 + 文字的一行)。
 
 ## 自动化规则播种:ctx.automation(2026-09-02 起)
@@ -424,6 +448,55 @@ void ctx.automation?.ensure([
 - 聊天里的 agent 经 `manage_automation` **不能改/删** `plugin:` 前缀的规则;用户能在自动化 Space 里看、编辑(构建器认得 where / rowFrom / match / skipIfEmpty)。
 - 动作字段速查:`db_row_add.skipIfEmpty`(cells 的一个键,展开为空则跳过本步);`db_row_edit` 目标行 `rowId` > `rowFrom`(触发行的关联列,多值逐行)> `match {column, value}`(目标表全部命中行)> 触发行;
   单元格值支持 `{{row.X}}` / `{{target.X}}` / `{{= 算术 }}`。形状正典 = `desktop/frontend/src/types.ts` 的 `MuseTriggerUpsert` / `AutomationActionSpec`。
+
+## 随包自动化模板:`automations/<key>.json`(2026-12-18 起,引擎侧)
+
+`ensure` 是插件代码替用户种、恒开着的规则;模板是**给用户挑的**:插件包里放几份写好的规则,用户开启才生效,缺省全关
+(开关放在插件设置里,桌面端入口随后续版本上线;引擎这一侧已经认得)。UI 插件和引擎插件都认,放在插件目录
+(UI 插件 = 包根)下的 `automations/`,一个文件一条,文件名就是 key。拓展包(manifest 写了 `extends` 的)里的模板不认,
+放进主插件包。下面是 `automations/new-order.json`(文件里只能是纯 JSON,不能带注释):
+
+```json
+{
+  "formatVersion": 1,
+  "name": { "zh": "新订单提醒", "en": "Remind me of new orders" },
+  "description": { "zh": "订单表新增一行时提醒", "en": "Notify when a row is added to the order table" },
+  "params": [
+    { "key": "table", "type": "db", "name": { "zh": "订单表", "en": "Order table" } },
+    { "key": "perDay", "type": "number", "name": { "zh": "每天至多", "en": "At most per day" }, "default": 20 }
+  ],
+  "rule": {
+    "cond_type": "db_changed",
+    "path": "{{param.table}}",
+    "event": "row_added",
+    "max_per_day": "{{param.perDay}}",
+    "actions": [{ "type": "notify", "title": "新订单", "body": "{{row.客户}}:{{row.数量}} 件" }]
+  }
+}
+```
+
+- **格式**:`key` 匹配 `^[a-z0-9][a-z0-9-]{0,62}$`;每个插件至多 16 份,单个文件 ≤32 KB;`name` 中英都要有、一行 ≤60 字,
+  `description` 可省、≤200 字;`rule` 就是 `POST /agent/special/muse/triggers` 的规则字段(不写 `desc` / `enabled` / `observe`,
+  宿主拿当前语言的 `name` 当描述;用户不开启就没有这条规则,开启时建出来就是开着的)。`params` 写了就必须是数组。
+  坏文件**照样列出来并写明原因**,不影响别的模板和已经开出来的规则;16 份的名额只数有效模板。
+- **参数位**:`params` 至多 8 个,`key` 匹配 `^[a-zA-Z][a-zA-Z0-9_]{0,31}$`,`type` 取 `db` / `file` / `folder` / `number` /
+  `text` / `agent`,`default` 可省。`{{param.<key>}}` 只在字符串值里替换,整串就是一个 `number` 参数时替换成数字;
+  别的 `{{…}}`(`{{row.X}}`、`{{= … }}`)原样留给引擎。用了没声明的参数 = 模板无效;`cond_type`、`agent_slug`、
+  `actions[].type` 不能用参数(定规则形状和权限的字段要写死)。代入后哪个字段超长就开不了,不会悄悄截断。
+  `db` 参数要填库里的 `.db` 表,建出来的规则记住开启时的库,换库不改绑。
+- **动作边界**:`tool_call` 只能调**本插件自己**声明了 `automationSafe` 的工具(UI 插件 = 同一包里的引擎插件的工具;
+  同 id 的另一个独立引擎插件不算),运行时解析到的工具不归这个插件就不调、并把规则关掉。
+  含 `agent_run` / `send_message` 或指定 `agent_slug` 的模板,开启时只交回规则草稿,用户看过后存成一条普通规则(`w-` 开头的 id),
+  模板来源只作记录,不给任何额外权限;`plugin:` 开头的 id 一律不许带这三样。
+- **开出来的规则**:不用人看的模板建出 `plugin:<插件 id>:<key>`(和 `ensure` 共用命名空间,key 别撞:被代码规则占着的 key 开不了模板)。
+  一份模板只有一条实例。插件升级改了模板,用户没动过的实例在引擎启动和打开设置时自动换成新版(按开启时的库重建,
+  没开库就先不换);**用户改过(edited)的一项不盖**,只提示「有新版」,由用户自己点「恢复模板」。新版加了参数、参数换了类型、
+  参数对不上、要人看过、变无效、监听列预检不过或模板删了,已开的实例都不删不改不关,只提示有新版并写明原因。
+- **模板实例归用户**:插件代码的 `ensure`、`ctx.automation.save`、`ctx.automation.remove` 碰到从模板开出来的规则一律报错,不改不删。
+  用户在自动化面板改过内容的 `ensure` 规则会记 edited,之后 `ensure` 重放只管开关簿记,不再把内容写回去;`ctx.automation.save` 的保存不算用户改。
+- **插件停用 / 启用**:引擎插件停用时宿主关掉它的模板实例(不记成用户关的),再启用时只把没被用户关掉的重新打开。
+- 列表、开启、恢复、停用、启用五个接口(`GET /agent/special/automation/plugin-templates?plugin=<id>`、`POST …/enable`、
+  `POST …/reset`、`POST …/pause`、`POST …/resume`)只给这台电脑上的桌面界面用:远程、手机本地引擎都拿不到,插件不必自己调。
 
 ## 插件自己的触发事件:ctx.automation.registerTrigger / emit(2026-10-30 起)
 

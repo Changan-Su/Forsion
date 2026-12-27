@@ -11,7 +11,7 @@ import { isMultiAccount } from '../core/accountScope.js';
 
 export const MULTI_ACCOUNT_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
   // 对话本身
-  'get_datetime', 'ask_user', 'exit_plan_mode', 'todo_write', 'todo_read', 'load_tools',
+  'get_datetime', 'ask_user', 'exit_plan_mode', 'delegate', 'todo_write', 'todo_read', 'load_tools',
   // 记忆 / 日志(写在这个账号的 agents/<slug>/ 里)
   'remember', 'log_event', 'read_log',
   // Agent 管理 / 技能(这个账号的 agents/、skills/)
@@ -27,7 +27,7 @@ export const MULTI_ACCOUNT_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
 
 /** 会往账号文件夹 / 账号库里写东西的工具:执行前先看这个账号的磁盘上限(tools/registry.ts 的 executeTool)。 */
 export const MULTI_ACCOUNT_STORAGE_TOOLS: ReadonlySet<string> = new Set([
-  'write_file', 'edit_file', 'multi_edit', 'remember', 'log_event', 'manage_agent', 'manage_skill', 'todo_write', 'run_plugin_script',
+  'write_file', 'edit_file', 'multi_edit', 'delegate', 'remember', 'log_event', 'manage_agent', 'manage_skill', 'todo_write', 'run_plugin_script',
 ]);
 
 /** 多账号模式下这件工具能不能出现 / 执行。单人模式恒 true。 */

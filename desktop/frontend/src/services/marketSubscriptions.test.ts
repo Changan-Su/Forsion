@@ -6,7 +6,9 @@ import { useApp } from '../stores/appStore'
 import {
   baseState, deviceRecord, forgetHere, listSubscriptions, markInstalledHere, MAX_FAILS, myItemIds, resetSubscriptionsForTest, restoreSubscriptions, runRestore,
   sayAfterOnboarding, startSubscriptionRestore, subscribeAddon, SubscriptionError, unsubscribeAddon, type RestoreEnv, type Subscription, type SubscriptionList,
+  dataAccessForServer, dataAccessFromServer,
 } from './marketSubscriptions'
+import { loadAddonDataChoices, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 
 const plugin = (id: string, version: string, extra: Partial<AmadeusPlugin> = {}) => ({ id, name: id, version, setup: () => {}, ...extra }) as AmadeusPlugin
 const sub = (itemId: string, extra: Partial<Subscription> = {}): Subscription => ({
@@ -57,6 +59,7 @@ describe('server calls', () => {
         if (req.path === '/market/subscriptions') return { status: 200, json: { limit: 500, items: [
           { itemId: 'a1', available: true, reason: null, item: { id: 'a1', name: 'A1' }, install: { id: 'a1', installSlug: 'market-a1', type: 'amadeus-plugin', version: '1.0.0', minAppVersion: '2.0.0', platforms: ['desktop', 3] }, absorbedBy: [{ parentId: 'p', version: '2.1.0', match: 'same' }, 'junk'] },
           { itemId: 'gone', available: false, reason: 'deleted', item: null, install: null },
+          { itemId: 'k1', available: true, reason: null, item: { id: 'k1', name: 'K1' }, touches: { code: true, engine: { tools: true, skills: false } }, install: null },
           'junk', { itemId: '' },
         ] } }
         if (req.method === 'PUT') return { status: 400, json: { detail: '这个不能订阅', detailEn: 'Cannot subscribe', error: 'market_subscription_parent_closed' } }
@@ -64,7 +67,9 @@ describe('server calls', () => {
       },
     }
     const list = await listSubscriptions()
-    expect(list.items.map((x) => x.itemId)).toEqual(['a1', 'gone'])
+    expect(list.items.map((x) => x.itemId)).toEqual(['a1', 'gone', 'k1'])
+    expect((list.items[2].item as { touches?: unknown }).touches).toEqual({ code: true, engine: { tools: true, skills: false } }) // the package facts ride on the card
+    expect('touches' in list.items[0].item!).toBe(false)
     expect(list.items[0].install).toMatchObject({ installSlug: 'market-a1', minAppVersion: '2.0.0', platforms: ['desktop'] })
     expect(list.items[0].absorbed).toEqual([{ parentId: 'p', version: '2.1.0' }])
     expect(list.items[1]).toMatchObject({ available: false, reason: 'deleted', item: null, install: null })
@@ -133,6 +138,15 @@ describe('restore on this device', () => {
     expect(deviceRecord('acc-1').failed).toEqual({})
   })
 
+  it('an add-on that brings Tangu tools or skills is never installed in the background (Install here shows its card first); not a failure', async () => {
+    const withEngine = (id: string, engine: unknown) => ({ ...sub(id).item!, touches: { code: true, engine } }) as Subscription['item']
+    const e = env({ items: [sub('tools', { item: withEngine('tools', { tools: true, skills: false }) }), sub('skills', { item: withEngine('skills', { tools: false, skills: true }) }), sub('plain', { item: withEngine('plain', { tools: false, skills: false }) })] })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual(['plain'])
+    expect(out!.skipped).toEqual({ tools: 'engine', skills: 'engine' })
+    expect(deviceRecord('acc-1').failed).toEqual({})
+  })
+
   it('leaves for later: original plugin missing / too old / a placeholder; an add-on that does not fit this app', async () => {
     const parent = (extra: object) => ({ addon: { kind: 'feature', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: '1.0.0', ...extra }] } })
     const item = (id: string, extra: object) => ({ ...sub(id).item!, ...parent(extra) }) as Subscription['item']
@@ -197,7 +211,7 @@ describe('restore on this device', () => {
   it('the account changes while the list is read: that list is not used', async () => {
     const e = env({ items: [sub('a1')] })
     const list = e.list
-    e.list = async () => { const l = await list(); e.bump(); return l }
+    e.list = async account => { const l = await list(account); e.bump(); return l }
     expect(await restoreSubscriptions(e)).toBeNull()
     expect(e.installs).toEqual([])
   })
@@ -314,5 +328,42 @@ describe('starting', () => {
     startSubscriptionRestore()
     startSubscriptionRestore()
     expect(onAuthChanged).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('C3 读取原插件数据的选择', () => {
+  const ADAPTER_PARENTS = [{ id: 'p-cards', name: 'Cards', packageId: 'flashcards', minVersion: null }, { id: 'p-log', name: 'Log', packageId: 'reading-log', minVersion: null }]
+  beforeEach(() => { setAddonsEnabledForTest(true) })
+  afterEach(() => { resetAddonDataChoicesForTest() })
+  it('订阅带 dataAccess 时 PUT 有 body(两边都带);不带时照旧没有 body;「我订阅的」读回每项的 dataAccess(只收布尔)', async () => {
+    const calls: Array<{ path: string; method?: string; body?: unknown }> = []
+    ;(window as any).tangu = { cloudFetch: async (req: { path: string; method?: string; body?: unknown }) => {
+      calls.push(req)
+      if (req.path === '/market/subscriptions') return { status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, item: { id: 'a1' }, install: null, dataAccess: { 'p-cards': true, 'p-log': 'x' } }, { itemId: 'a2', available: true, item: { id: 'a2' }, install: null }] } }
+      return { status: 200, json: {} }
+    } }
+    await subscribeAddon('a1', { 'p-cards': true, 'p-log': false })
+    await subscribeAddon('a1')
+    expect(calls).toStrictEqual([
+      { path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-cards': true, 'p-log': false } } },
+      { path: '/market/items/a1/subscription', method: 'PUT' },
+    ])
+    const list = await listSubscriptions()
+    expect(list.items.map((x) => x.dataAccess)).toEqual([{ 'p-cards': true }, {}])
+  })
+  it('本机的选择 → 服务端那一格:只带本机有表态的那几个原插件(按商店 id);本机读不出 = null(什么都不发)', async () => {
+    const ADDON = 'market-a1'
+    ;(window as any).tangu = { addonDataAccess: { get: async () => ({ ok: true, choices: { [ADDON]: { flashcards: true, 'reading-log': false } } }), set: vi.fn(), onChanged: () => () => {} } }
+    await loadAddonDataChoices()
+    expect(dataAccessForServer(ADDON, ADAPTER_PARENTS)).toEqual({ 'p-cards': true, 'p-log': false })
+    expect(dataAccessForServer('market-other', ADAPTER_PARENTS)).toEqual({})
+    resetAddonDataChoicesForTest()
+    ;(window as any).tangu = { addonDataAccess: { get: async () => ({ ok: false }), set: vi.fn(), onChanged: () => () => {} } }
+    await loadAddonDataChoices()
+    expect(dataAccessForServer(ADDON, ADAPTER_PARENTS)).toBeNull()
+  })
+  it('maps only declared parents and never widens sealed grants', () => {
+    expect(dataAccessFromServer([...ADAPTER_PARENTS, { id: 'p-admin', packageId: 'server-admin' }], { 'p-admin': true, 'p-cards': true, gone: false }))
+      .toEqual({ 'server-admin': false, flashcards: true })
   })
 })

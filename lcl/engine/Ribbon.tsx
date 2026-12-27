@@ -10,7 +10,8 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronsRight, CircleMinus, Folder as FolderIcon, FolderMinus, FolderOutput, FolderPlus, LayoutGrid, Pencil, Plus, Shapes, Zap } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { useRibbonStore, useDotted, rankIds, reorderBase, unionOrder, moveTo, slotIndexAt, ribbonActions, isRibbonAutoHome, recentRoom, type RibbonZone, type RibbonFolder } from './ribbonRegistry'
+import { useRibbonStore, useDotted, rankIds, reorderBase, unionOrder, moveTo, slotIndexAt, ribbonActions, isRibbonAutoHome, recentRoom, pinFirst, pinnedAfterDrop, orderAfterUnpin, type RibbonZone, type RibbonFolder } from './ribbonRegistry'
+import { ribbonCaps, ribbonSlots, cutZone, type ZoneCut } from './ribbonLayout'
 import { RIBBON_ICON_NAMES, iconByName } from './ribbonIcons'
 import { useCommandStore, openCommandPicker, addCommand, removeCommand, noteCommandUse } from './commandRegistry'
 import { useSpaceStore } from './spaceRegistry'
@@ -59,13 +60,9 @@ const toItems = (entries: RibbonMenuEntry[]): SheetMenuItem[] => entries.map((en
   ...(en.danger ? { danger: true } : {}),
   run: en.onClick,
 }))
-/** 一个区切出来的样子:露出的一窗 + 其余(进「…」);start = 窗口在整区里的起点,max = 滚轮最多挪几格。 */
-interface Part { shown: Entry[]; tail: Entry[]; start: number; max: number }
+type Part = ZoneCut<Entry>
 
 const GAP = 4
-/** 常驻上限:上区(Spaces)与命令区各露几项,超出的进「…」(见下面 capT / capB)。 */
-const TOP_VISIBLE = 5
-const BOTTOM_VISIBLE = 5
 /** 上区第 n 个槽(0 基)的快捷键显示文本;已解绑/超出前 9 个 → 空串(什么都不画)。 */
 function slotHint(i: number): string {
   if (i >= 9) return ''
@@ -134,7 +131,9 @@ export function Ribbon() {
   const items = useRibbonStore((s) => s.items)
   const dotted = useDotted(items)
   const expanded = useRibbonStore((s) => s.expanded)
+  const defaults = useRibbonStore(s => s.defaultTopOrder)
   const order = useRibbonStore((s) => s.order)
+  const pinnedTop = useRibbonStore((s) => s.pinnedTop)
   const bottomOrder = useRibbonStore((s) => s.bottomOrder)
   const folders = useRibbonStore((s) => s.folders)
   const commandItems = useRibbonStore((s) => s.commandItems)
@@ -168,7 +167,7 @@ export function Ribbon() {
   }
   // 图标选择器:current=当前图标名(高亮),apply(name)=选中回调(空串=清除回默认)。
   const [iconPick, setIconPick] = useState<{ x: number; y: number; current?: string; apply: (name: string) => void } | null>(null)
-  const [slots, setSlots] = useState(99) // 两区合计可容纳的槽位数
+  const [availPx, setAvailPx] = useState(99 * 36) // 两区(含分隔线)可用的高度;槽数在渲染期按置顶状态再算(ribbonSlots)
   const rootRef = useRef<HTMLDivElement>(null)
   const headRef = useRef<HTMLDivElement>(null)
   const homeRef = useRef<HTMLDivElement>(null)
@@ -376,27 +375,25 @@ export function Ribbon() {
     pourPeek(el, peek.spaceId, peekDropFor.current !== null && !peekClosing.current)
   }, [peek?.spaceId, peekSpace]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { peekDrop.current?.cancel() }, [])
-  /** 卡片几何(视口 px → 按 zoom 折算,同 .rb-fly):贴 Ribbon 右沿,从标签条下沿到工作区底。
-   *  让开标签条 —— 左栏的展开钮就在它最左边,盖住了就没法从预览直接「固定」成常驻左栏。
-   *  左面板展开着时(弹的是别的 Space):卡片照着眼前这块左栏的位置盖上去 —— 原地换成另一个 Space 的侧边栏,四边不露底下那块;
-   *  展开钮在左栏右边,盖不到。宽度仍取记住的那个值,不量左栏的实宽(展开补间途中它是半截的)。
-   *  ponytail: 宽度一律按当前 Space 记住的左栏宽(没拖过 = 黄金分割默认),不去读别的 Space 各自记的。 */
+  /** 预览从左栏折叠钮下方开始。左栏已展开时沿用它的位置和下沿，宽度仍取当前 Space 记住的值。 */
   const peekStyle = (): React.CSSProperties => {
     const root = rootRef.current
     const z = zoomOf(root)
     const rb = root?.getBoundingClientRect()
     const workEl = root?.parentElement?.querySelector('.shell-work')
     const work = workEl?.getBoundingClientRect()
-    const bar = workEl?.querySelector('.dv-prefix--edge')?.closest('.dv-tabs-and-actions-container')?.getBoundingClientRect()
-    const top = (bar?.bottom ?? work?.top ?? 0) + 4
+    const toggle = workEl?.querySelector('.dv-edge-left')?.getBoundingClientRect()
+    const top = (toggle?.bottom ?? work?.top ?? 0) + 4
     const bottom = (work?.bottom ?? window.innerHeight) - 8
     const ws = useWorkspace.getState()
     const width = computeSideWidth((work?.width ?? 1200) / z, 'left', { free: ws.sideFree.left, saved: ws.sideWidths.left, scale: ws.sideScale.left })
     const over = ws.leftVisible ? ws.api?.panels.find((x) => (x.params as { __loc?: string } | undefined)?.__loc === 'left')?.group.element.getBoundingClientRect() : undefined
-    return over?.height // 组刚建出来、还没进 DOM 时量到的是全 0:不认,按收起时的摆法
-      // 盖在左栏上 = 顶到了窗口最上:mac 的交通灯越过 Ribbon 压在这一角,头部让出来(engine.css,同左栏标签条的避让)。
-      ? { left: over.left / z, top: over.top / z, height: over.height / z, width, '--rb-peek-lights': '26px' } as React.CSSProperties
-      : { left: ((rb?.right ?? 44) + 4) / z, top: top / z, height: Math.max(160, bottom - top) / z, width }
+    return {
+      left: (over?.height ? over.left : (rb?.right ?? 44) + 4) / z,
+      top: top / z,
+      height: Math.max(160, (over?.height ? over.bottom : bottom) - top) / z,
+      width,
+    }
   }
 
   const blockTip = !!drag || !!menu || !!iconPick || !!fly || !!moreFly || !!peek
@@ -422,9 +419,15 @@ export function Ribbon() {
   // ---- 数据整形:两区各自的顶层条目(收纳夹成员从条上隐藏,byId 供浮层反查) ----
   const inFolder = new Set(folders.flatMap((f) => f.items))
   const byId = new Map<string, Entry>()
+  const liveSpaces = useSpaceStore(s => s.spaces)
   const zoneList = (zone: RibbonZone): Entry[] => {
     const list: Entry[] = []
-    for (const i of items) if ((i.side ?? 'top') === zone && !i.pinned) list.push({ kind: 'item', id: i.id, item: i })
+    for (const i of items) {
+      if ((i.side ?? 'top') !== zone || i.pinned) continue
+      if (zone === 'top' && i.defaultParentSpace && !order.includes(i.id) && !inFolder.has(i.id) &&
+          liveSpaces.some(sp => sp.id === i.defaultParentSpace)) continue
+      list.push({ kind: 'item', id: i.id, item: i })
+    }
     if (zone === 'bottom') {
       for (const cid of commandItems) {
         const cmd = commands.find((c) => c.id === cid)
@@ -433,11 +436,15 @@ export function Ribbon() {
     }
     for (const f of folders) if (f.zone === zone) list.push({ kind: 'folder', id: f.id, folder: f })
     for (const e of list) byId.set(e.id, e)
-    const ranked = rankIds(list.map((e) => e.id), zone === 'top' ? order : bottomOrder)
-    return ranked.map((id) => byId.get(id)!).filter((e) => !inFolder.has(e.id))
+    const ranked = rankIds(list.map((e) => e.id), zone === 'top' ? [...new Set([...order, ...defaults])] : bottomOrder).filter((id) => !inFolder.has(id))
+    // 上区:置顶的按 pinnedTop 的顺序排最前(只在这里排一次 —— ⌘1…⌘9、快捷键提示、「+N」浮层、换 Space 的过渡方向都读 topE)
+    return (zone === 'top' ? pinFirst(ranked, pinnedTop).ids : ranked).map((id) => byId.get(id)!)
   }
   const topE = zoneList('top')
   const botE = zoneList('bottom')
+  /** 此刻在上区里的置顶个数(topE 最前面这几个);没装的、主位槽里的、收纳夹里的都不算。 */
+  const pinN = pinFirst(topE.map((e) => e.id), pinnedTop).pins
+  const pinIds = topE.slice(0, pinN).map((e) => e.id)
   /** 收纳夹成员表是持久化的,里面会留下**已解析不出来**的 id —— 图标退役(如 2026-08-31 撤下的
    *  rb-search/rb-locale;rb-feedback 09-17 已放回)、插件卸载、命令消失都会造成。计数与空态一律按能解析出来的
    *  成员算,否则用户看到「标着 (1) 的收纳夹打开却一片空白」,连「拖图标进来」的空态提示都不给。
@@ -470,7 +477,7 @@ export function Ribbon() {
       // 主位槽(若有)也占一格实高,不扣掉的话两区会算多一格、把「…」往后推一格才出现。
       const avail = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - fixed
         - (homeRef.current?.offsetHeight ?? 0) - 2 * slotH - 48
-      setSlots(Math.max(2, Math.floor(avail / slotH)))
+      setAvailPx(avail)
     }
     recalc()
     const ro = new ResizeObserver(recalc)
@@ -479,47 +486,22 @@ export function Ribbon() {
     if (pinnedRef.current) ro.observe(pinnedRef.current)
     return () => ro.disconnect()
   }, [expanded, slotH, items.length, folders.length, commandItems.length])
-  // 两区各常驻 5 项，头像与其他 pinned 件不在 botE 里，不占名额。
-  // 写成 `len ≤ N ? len : N + 1`,cut() 留一格给「…」后正好露 N 个。命令区从头吃起。
+  // 两区按窗口高度扩展(算法见 ribbonLayout.ts):起点 5 / 5,多出的格先给上区(≤9 含置顶)再给命令区(≤7),
+  // 中间留「最近使用(按设置的个数)+ 2」格。头像与其他 pinned 件不在 botE 里,不占名额。
   // ponytail: 用户钉进命令区的命令与收纳夹也占名额,钉多了会把明暗挤进「…」;要按项豁免再给 RibbonItem 加标记。
-  const cap = (len: number, max: number): number => (len <= max ? len : max + 1)
-  const wantT = cap(topE.length, TOP_VISIBLE)
-  const wantB = cap(botE.length, BOTTOM_VISIBLE)
-  let capT = wantT
-  let capB = wantB
-  if (capT + capB > slots) {
-    // 窗口矮到连上限都放不下:按高度两区分配(只会比上限更少)。
-    // 空区给 0(否则 max(1,…) 白占一格,挤掉另一区,见 codex#5);两区都非空时各保至少一半。
-    if (topE.length === 0) { capT = 0; capB = slots }
-    else if (botE.length === 0) { capT = slots; capB = 0 }
-    else {
-      const half = Math.floor(slots / 2)
-      capT = Math.max(1, Math.min(wantT, Math.max(half, slots - wantB)))
-      capB = Math.max(1, Math.min(wantB, slots - capT))
-    }
-  }
-  /** 溢出从「…」那一端吃起 —— 上区「…」在下,吃列表尾;命令区「…」在上,吃列表头。
-   *  两区都是「离锚点最远的先被收走」:上区锚在顶(head),命令区锚在底(账号卡)。
-   *  off = 滚轮挪过的格数(从锚点那一端往里数):露出的是连续一窗,窗外两侧的都进「…」。
-   *  start / max 给快捷键提示与滚轮夹边用。 */
-  const cut = (list: Entry[], cap: number, fromFront: boolean, off: number, limit: number): Part => {
-    // cap 包含「…」的槽，刚好 N+1 项时也必须收纳，不能把该槽当第 N+1 个图标。
-    if (list.length <= cap && list.length <= limit) return { shown: list, tail: [], start: 0, max: 0 }
-    const n = Math.max(0, cap - 1) // 留一格给「…」
-    const max = list.length - n
-    const o = Math.min(Math.max(0, off), max)
-    const start = fromFront ? list.length - n - o : o
-    return { shown: list.slice(start, start + n), tail: [...list.slice(0, start), ...list.slice(start + n)], start, max }
-  }
-  const top = cut(topE, capT, false, scrollOff.top, TOP_VISIBLE)
-  const bot = cut(botE, capB, true, scrollOff.bottom, BOTTOM_VISIBLE)
+  const slots = ribbonSlots(availPx, slotH)
+  const recentAll = recentIds.filter((id) => items.some((i) => i.id === `space:${id}`))
+  const { capT, capB, limT, limB } = ribbonCaps({ slots, lenT: topE.length, lenB: botE.length, pins: pinN, recent: Math.min(recentCount, recentAll.length) })
+  /** 溢出从「…」那一端吃起(cutZone):上区「…」在下吃列表尾,命令区「…」在上吃列表头;两区都让整列随滚轮平移。 */
+  const cut = (list: Entry[], cap: number, fromFront: boolean, off: number, limit: number, pins = 0): Part => cutZone(list, cap, fromFront, off, limit, pins)
+  const top = cut(topE, capT, false, scrollOff.top, limT, pinN)
+  const bot = cut(botE, capB, true, scrollOff.bottom, limB)
   // ---- 中间那段空当:最近使用的 Space(10-05 用户要求),最近的在上。个数 = 设置的上限(缺省 3,最多 5)与中间还放得下的
   //      格数取小,窗口矮了就一个个减到没有。只是快捷入口:不进拖拽 / 溢出 / 快捷键编号,
   //      也不是 .rb-slot(拖拽量槽、台架数格子都按它)。
   //      照字面列(10-05 用户定):最近用过的都列,当前的、已经露在条上的也照列 —— 同一个 Space 的图标会在条上出现两处。
-  const recentItems = recentIds
-    .map((id) => items.find((i) => i.id === `space:${id}`))
-    .filter((i): i is RibbonItem => !!i)
+  const recentItems = recentAll
+    .map((id) => items.find((i) => i.id === `space:${id}`)!)
     .slice(0, recentRoom(recentCount, slots, capT, capB, false))
   /** 滚轮在区上 = 平移露出的那一窗(DOM 不滚,拖拽落点、「…」、快捷键都照旧按条目算)。
    *  10-02 第二版「丝滑 + 吸附」:手势中按像素连续跟手(CSS 过渡把每发 delta 抹平),停手 120ms 后吸附到最近的整格,
@@ -828,15 +810,20 @@ export function Ribbon() {
   /** 量一个区的槽间距。条上拖动一律用 dragstart 拍的快照:让位动画给槽加了 transform,
    *  边拖边量会自反馈成抖动;从浮层/收纳夹拖进来时条上没 transform,当场量(抓取点按光标居中算)。 */
   const measure = (group: HTMLElement, grabDy?: number): { top: number; pitch: number; grabDy: number } => {
-    const els = group.querySelectorAll<HTMLElement>('.rb-slot') // 窗外占位是 .rb-cell,不算槽
-    const top = els[0]?.getBoundingClientRect().top ?? 0
-    const pitch = els.length > 1 ? els[1].getBoundingClientRect().top - top : 0
+    const els = [...group.querySelectorAll<HTMLElement>('.rb-slot')] // 窗外占位是 .rb-cell,不算槽
+    const ys = els.map((el) => el.getBoundingClientRect().top)
+    const top = ys[0] ?? 0
+    const pitch = ys.length > 1 ? ys[1] - top : 0
     return { top, pitch, grabDy: grabDy ?? pitch / 2 }
   }
-  const indexAt = (group: HTMLElement, clientY: number, count: number): number =>
-    slotIndexAt(clientY, count, geom.current ?? measure(group))
+  const indexAt = (group: HTMLElement, clientY: number, count: number): number => {
+    const ix = slotIndexAt(clientY, count, geom.current ?? measure(group))
+    // 收纳夹不能置顶:拖收纳夹时落点不进置顶组(夹到线下第一格)
+    return drag?.id.startsWith('folder:') && group.classList.contains('rb-top') ? Math.max(ix, top.visiblePins) : ix
+  }
   const snapGeom = (slot: HTMLElement, clientY: number): void => {
-    const group = slot.parentElement
+    // 量整区(.rb-group)的可见槽位。
+    const group = slot.closest<HTMLElement>('.rb-group') ?? slot.parentElement
     if (group) geom.current = measure(group, clientY - slot.getBoundingClientRect().top)
   }
   /** 顶层重排:把 drag 项挪到 targetId 当下占的槽位(顶掉它,其余让位;target 缺省 = 区末尾);
@@ -846,28 +833,34 @@ export function Ribbon() {
     const d = current
     endDrag()
     if (!d || d.zone !== zone || d.id === targetId) return
-    if (d.from) st().moveOutOfFolder(d.id)
     const persisted = zone === 'top' ? st().order : st().bottomOrder
     const full = unionOrder(persisted, (zone === 'top' ? topE : botE).map((x) => x.id))
+    if (zone === 'top') {
+      // 拖过分隔线 = 置顶 / 取消置顶(落点即位置):目标是置顶格 → 进置顶组;否则在组外
+      const pins = pinnedAfterDrop(st().pinnedTop, pinIds, d.id, targetId)
+      if (!pins) return // 收纳夹不能置顶
+      if (pins !== st().pinnedTop && st().pinReadFailed) return // 置顶键读失败:跨线(改置顶)的拖放整个不做,也不动顺序
+      if (pins !== st().pinnedTop) {
+        st().setPinnedTop(pins, pinIds.includes(d.id) && !pins.includes(d.id) ? orderAfterUnpin(full, d.id, targetId) : undefined)
+        return
+      }
+    }
     const ti = targetId ? full.indexOf(targetId) : -1
-    st().setZoneOrder(zone, moveTo(full, d.id, ti >= 0 ? ti : full.length))
+    const order = moveTo(full, d.id, ti >= 0 ? ti : full.length)
+    if (d.from) st().moveOutOfFolder(d.id, order)
+    else st().setZoneOrder(zone, order, d.id)
   }
   const dropIntoFolder = (f: RibbonFolder, at?: number, current = drag): void => {
     const d = current
     endDrag()
-    if (!d || d.zone !== f.zone || d.id.startsWith('folder:')) return
+    if (!d || d.zone !== f.zone || d.id.startsWith('folder:') || pinIds.includes(d.id)) return // 置顶的不能进收纳夹
     if (d.from === f.id) { // 夹内重排
-      st().setFolderItems(f.id, moveTo(f.items, d.id, at ?? f.items.length))
+      st().reorderFolderItem(f.id, d.id, at)
     } else {
-      st().moveIntoFolder(f.id, d.id) // 跨夹去重 + 追加末尾
-      if (!d.from) st().setZoneOrder(f.zone, reorderBase(f.zone === 'top' ? st().order : st().bottomOrder, (f.zone === 'top' ? topE : botE).map((x) => x.id), d.id)) // 从条上移入:退出区顺序(同样保未加载项)
-      if (at !== undefined) { // 指定落点:按 at 在 live items(已含 d.id 于末尾)里重排
-        const live = st().folders.find((x) => x.id === f.id)
-        if (live) st().setFolderItems(f.id, moveTo(live.items, d.id, at))
-      }
+      const order = d.from ? undefined : reorderBase(f.zone === 'top' ? st().order : st().bottomOrder, (f.zone === 'top' ? topE : botE).map((x) => x.id), d.id)
+      st().moveIntoFolder(f.id, d.id, order, at)
     }
   }
-
   /** 「+N」浮层里指针对着的顶层行:按 y 取最近的一行,行间缝、标题、底下的提示都有确定落点(同条上 slotIndexAt 的思路)。
    *  收纳夹标题 / 成员行有自己的落点,不归这里;浮层里一行顶层条目都没有时 = null(收进「+N」)。 */
   const moreRowAt = (clientY: number): string | null => {
@@ -880,7 +873,7 @@ export function Ribbon() {
     return best
   }
   /** 落在「+N」浮层里(11-19:原来浮层的顶层行没有落点,拖进 / 拖动全是空操作)。
-   *  - 本来就藏在浮层里:同条上「顶位」—— 挪到目标那一格(下移落在目标之下,线也画在下沿),直接走 dropOnBar。
+   *  - 本来就藏在浮层里,或落到滚出窗口的置顶项:同条上「顶位」,直接走 dropOnBar。
    *  - 从条上 / 收纳夹进来:落在目标那一行之前(同收纳夹浮层从外面拖进来)。
    *  - targetId = null(浮层里没有顶层行):收进「+N」,同拖到「+N」钮上。 */
   /** 从条上 / 收纳夹拖进浮层,落在目标之前还是之后。缺省之前;但条上的格数是定的 —— 上区插到浮层**第一行**之前,
@@ -895,7 +888,8 @@ export function Ribbon() {
       const ti = list.findIndex((e) => e.id === targetId)
       if (ti < 0) return false
       list.splice(ti + (after ? 1 : 0), 0, moved)
-      const sim = zone === 'top' ? cut(list, capT, false, scrollOff.top, TOP_VISIBLE) : cut(list, capB, true, scrollOff.bottom, BOTTOM_VISIBLE)
+      // 这里仅模拟落在普通目标旁的情况;置顶项的目标由 dropOnBar 统一处理。
+      const sim = zone === 'top' ? cut(list, capT, false, scrollOff.top, limT) : cut(list, capB, true, scrollOff.bottom, limB)
       return sim.tail.some((e) => e.id === d.id)
     }
     return !lands(false) && lands(true)
@@ -911,20 +905,25 @@ export function Ribbon() {
       else dropOnBar(zone, zone === 'bottom' ? (botE[0]?.id ?? null) : null, d)
       return
     }
-    if (inTail) { dropOnBar(zone, targetId, d); return }
+    if (inTail || (zone === 'top' && pinIds.includes(targetId))) { dropOnBar(zone, targetId, d); return }
     const after = intoMoreAfter(zone, d, targetId) // 按松手前这一帧的切分算,同落点线
     endDrag()
-    if (d.from) st().moveOutOfFolder(d.id)
+    if (zone === 'top' && pinIds.includes(d.id) && st().pinReadFailed) return // 置顶键读失败:取消不了置顶,不进「+N」
     const base = reorderBase(zone === 'top' ? st().order : st().bottomOrder, (zone === 'top' ? topE : botE).map((x) => x.id), d.id)
     const ti = base.indexOf(targetId)
     base.splice(ti >= 0 ? ti + (after ? 1 : 0) : base.length, 0, d.id)
-    st().setZoneOrder(zone, base)
+    if (d.from) st().moveOutOfFolder(d.id, base)
+    else if (zone === 'top' && pinIds.includes(d.id)) st().setPinnedTop(st().pinnedTop.filter((x) => x !== d.id), base)
+    else st().setZoneOrder(zone, base, d.id)
   }
   /** 悬停在「+N」浮层上:标出落点行(或「+N」钮)。返回值同 dropInMore 的 targetId;不收(本来就在浮层里、又没对着行)= undefined。 */
   const markMore = (zone: RibbonZone, d: DragState, clientY: number): string | null | undefined => {
     const row = moreRowAt(clientY)
     setOver(null)
-    if (row) { setOverFolder(null); setOverId(row); return row }
+    if (row) {
+      if (zone === 'top' && pinIds.includes(row) && d.id.startsWith('folder:')) { setOverFolder(null); setOverId(null); return undefined }
+      setOverFolder(null); setOverId(row); return row
+    }
     setOverId(null)
     if (!d.from && (zone === 'top' ? top : bot).tail.some((e) => e.id === d.id)) { setOverFolder(null); return undefined }
     setOverFolder(`more:${zone}`)
@@ -944,7 +943,7 @@ export function Ribbon() {
       if (own) {
         const folderId = hit.closest<HTMLElement>('[data-rb-folder]')?.dataset.rbFolder
         const folder = folders.find((f) => f.id === folderId)
-        if (folder && folder.zone === d.zone) {
+        if (folder && folder.zone === d.zone && !pinIds.includes(d.id)) { // 置顶的不能进收纳夹(落到条上按位置算)
           const row = hit.closest<HTMLElement>('[data-rb-folder-index]')
           setOver(null); setOverFolder(folder.id); setOverId(row?.dataset.id ?? null)
           if (!row && !moreRef.current?.contains(hit)) openFly(folder.id, folder.zone, hit.closest<HTMLElement>('[data-rb-folder]')!, folder.id)
@@ -1065,6 +1064,22 @@ export function Ribbon() {
     const own = [...(item.menu?.() ?? []), ...extra]
     const placeSections: SheetMenuSection[] = own.length ? [{ items: toItems(own) }] : []
     const sid = spaceIdOf(item.id)
+    const destinations = folders.filter(f => f.zone === 'top' && f.id !== folderId)
+    if (sid && !readOnly() && !pinIds.includes(item.id) && destinations.length && !st().pinReadFailed) {
+      placeSections.push({ items: [{
+        id: 'ribbon.moveTo', label: t('lcl.ribbon.moveTo'), icon: <FolderIcon size={13} />,
+        children: [{ items: destinations.map(f => ({
+          id: 'ribbon.to.' + f.id, label: f.name, icon: <FolderIcon size={13} />, run: () => {
+            const live = st()
+            if (readOnly() || live.pinReadFailed || live.pinnedTop.includes(item.id)) return
+            if (!useSpaceStore.getState().spaces.some(space => space.id === sid)) return
+            if (live.folders.find(group => group.items.includes(item.id))?.id !== folderId) return
+            const dest = live.folders.find(group => group.id === f.id && group.zone === 'top')
+            if (dest) dropIntoFolder(dest, undefined, { id: item.id, zone: 'top', from: folderId ?? null })
+          },
+        })) }],
+      }] })
+    }
     const tok: MenuOpen = { opener }
     const onClose = untrack(tok)
     let opened = false
@@ -1108,11 +1123,11 @@ export function Ribbon() {
         onMouseEnter={(e) => openFly(f.id, f.zone, e.currentTarget, f.id)}
         onMouseLeave={scheduleClose}
         onContextMenu={folderCtx(f)}
-        onDragOver={(e) => acceptOver(e, !!drag && drag.zone === f.zone && !drag.id.startsWith('folder:'), () => { setOver(null); setOverFolder(f.id) })}
+        onDragOver={(e) => acceptOver(e, !!drag && drag.zone === f.zone && !drag.id.startsWith('folder:') && !pinIds.includes(drag.id), () => { setOver(null); setOverFolder(f.id) })}
         onDragLeave={() => { if (overFolder === f.id) setOverFolder(null) }}
         /* 拖的是收纳夹本身 → 不认领,放它冒泡到组级走顶层重排。少了这个 return:dragover 已被拒
          * (走组级画了让位预览),drop 却被这里吃掉再被 dropIntoFolder 拒收 = 预览骗人、松手不动。 */
-        onDrop={(e) => { if (!drag || drag.id.startsWith('folder:')) return; e.preventDefault(); e.stopPropagation(); dropIntoFolder(f) }}
+        onDrop={(e) => { if (!drag || drag.id.startsWith('folder:') || pinIds.includes(drag.id)) return; e.preventDefault(); e.stopPropagation(); dropIntoFolder(f) }}
       >
         <Icon size={18} />
         {f.items.some((id) => dotted.has(id)) && <span className="rb-badge rb-dot" aria-hidden="true" />}
@@ -1159,13 +1174,18 @@ export function Ribbon() {
    *  line = 被拖项不在本条上(从收纳夹/「…」浮层拖回来)时改画插入线:让位会把末槽压到「…」钮上。 */
   const renderSlot = (e: Entry, zone: RibbonZone, i: number, preview: string[] | null, line: boolean, at: number): React.ReactNode => {
     const to = preview ? preview.indexOf(e.id) : i
+    const dy = (to - i) * slotH
+    // 滚出窗口的置顶项向下拖时,提交会顶掉目标格并把它挪到目标之后。
+    const below = line && zone === 'top' && drag && pinIds.includes(drag.id) &&
+      (!pinIds.includes(e.id) || pinIds.indexOf(drag.id) < pinIds.indexOf(e.id))
     return (
       <div
         key={e.id}
         data-id={e.id} /* 落点 e2e 用(scripts/ribbon-dnd.e2e.cjs) */
-        className={`rb-slot${drag?.id === e.id ? ' dragging' : ''}${line ? ' drag-over' : ''}`}
+        data-rb-pin={zone === 'top' && pinIds.includes(e.id) ? '' : undefined}
+        className={`rb-slot${drag?.id === e.id ? ' dragging' : ''}${line ? ` drag-over${below ? ' below' : ''}` : ''}`}
         data-menu-open={menuOpenFor(e)}
-        style={to !== i ? { transform: `translateY(${(to - i) * slotH}px)` } : undefined}
+        style={dy ? { transform: `translateY(${dy}px)` } : undefined}
         draggable={nativeDraggable(e.id)}
         onPointerDown={(ev) => pointerDown(ev, e.id, zone, null)}
         onDragStart={(ev) => { snapGeom(ev.currentTarget, ev.clientY); startDrag(ev, e.id, zone, null) }}
@@ -1202,9 +1222,18 @@ export function Ribbon() {
   const renderZone = (zone: RibbonZone, part: Part): React.ReactNode => {
     const ids = part.shown.map((e) => e.id)
     const preview = drag && over?.zone === zone && ids.includes(drag.id) ? moveTo(ids, drag.id, over.index) : null
+    // 分隔线在统一滑动列里,随置顶与普通项一起移动。跨线拖拽时按预览移动分隔线。
+    const src = zone === 'top' ? topE : botE
+    const visiblePins = part.visiblePins
+    const sepOn = visiblePins > 0 && visiblePins < ids.length
+    const previewPins = preview && drag && over && sepOn
+      ? pinN + (pinIds.includes(drag.id) ? (over.index < visiblePins ? 0 : -1) : (over.index < visiblePins ? 1 : 0)) : pinN
+    const previewSepOn = previewPins > part.start && previewPins < part.start + ids.length
+    const showSep = zone === 'top' && pinN > 0 && pinN < src.length && (sepOn || live.top)
     return (
       <div
         className={`rb-group rb-${zone}`}
+        data-guide-anchor={zone === 'top' ? 'ribbon-spaces' : undefined}
         onContextMenu={onZoneCtx(zone)}
         onWheel={onZoneWheel(zone, part)}
         /* 下标没变就还回原对象:dragover 每秒几十发,不这么挡会整条 ribbon 每帧重渲一次。 */
@@ -1221,9 +1250,10 @@ export function Ribbon() {
         {/* 滑动框(滚轮翻看的平滑动画):整区条目排成一列,框只露 n 格高,列按窗口起点 translateY,过渡 0.2s。
             窗外的是等高空占位 .rb-cell(不是 .rb-slot:拖拽量槽、台架按 .rb-slot 认「露出的格子」都不受影响),
             只在滑动中(手势 + 吸附)临时画出图标(inert:滑动中也别让 Tab 落进去,Codex 评审)。 */}
-        <div className="rb-strip" data-guide-anchor={zone === 'top' ? 'ribbon-spaces' : undefined} style={{ height: Math.max(0, part.shown.length * slotH - GAP) }}>
+        <div className="rb-strip" style={{ height: Math.max(0, part.shown.length * slotH - GAP) }}>
           <div ref={(el) => { stripRefs.current[zone] = el }} className="rb-strip-in" style={part.start ? { transform: `translateY(${-part.start * slotH}px)` } : undefined}>
-            {(zone === 'top' ? topE : botE).map((en, k) => {
+            {showSep && <div className="rb-sep" aria-hidden style={{ top: pinN * slotH - (GAP + 1) / 2, ...(previewPins !== pinN ? { transform: `translateY(${(previewPins - pinN) * slotH}px)` } : {}), ...(preview && !previewSepOn ? { opacity: 0 } : {}) }} />}
+            {src.map((en, k) => {
               const i = k - part.start
               if (i >= 0 && i < part.shown.length) return renderSlot(en, zone, i, preview, !preview && over?.zone === zone && over.index === i, k)
               return <div key={en.id} className="rb-cell" aria-hidden inert style={{ height: slotH - GAP }}>{live[zone] && renderEntry(en)}</div>
@@ -1237,7 +1267,7 @@ export function Ribbon() {
 
   // ---- 浮层内容:收纳夹成员 ----
   //  list = 本行所在的 id 序;下移时落点在该行「之下」,插入线跟着画到下沿(否则线在骗人)。
-  const claims = (id: string, folder: RibbonFolder): boolean => !!drag && drag.zone === folder.zone && drag.id !== id && !drag.id.startsWith('folder:')
+  const claims = (id: string, folder: RibbonFolder): boolean => !!drag && drag.zone === folder.zone && drag.id !== id && !drag.id.startsWith('folder:') && !pinIds.includes(drag.id)
   const flyRow = (e: Entry, folder: RibbonFolder, at: number, list: string[]): React.ReactNode => (
     <div
       key={e.id}
@@ -1257,7 +1287,7 @@ export function Ribbon() {
       onContextMenu={e.kind === 'cmd' ? cmdCtx(e.cmd.id, folder.id) : (ev) => {
         ev.preventDefault()
         ev.stopPropagation()
-        const moveOut: RibbonMenuEntry = { label: t('lcl.ribbon.moveOut'), icon: FolderOutput, onClick: () => { st().moveOutOfFolder(e.id); const persisted = folder.zone === 'top' ? st().order : st().bottomOrder; st().setZoneOrder(folder.zone, [...reorderBase(persisted, (folder.zone === 'top' ? topE : botE).map((x) => x.id), e.id), e.id]) } }
+        const moveOut: RibbonMenuEntry = { label: t('lcl.ribbon.moveOut'), icon: FolderOutput, onClick: () => { const persisted = folder.zone === 'top' ? st().order : st().bottomOrder; st().moveOutOfFolder(e.id, [...reorderBase(persisted, (folder.zone === 'top' ? topE : botE).map((x) => x.id), e.id), e.id]) } }
         if (e.kind === 'item') openItemMenu(e.item, ev.clientX, ev.clientY, folder.id, [moveOut], folder.id)
         else setMenu({ x: ev.clientX, y: ev.clientY, opener: folder.id, entries: [moveOut] })
       }}
@@ -1280,9 +1310,9 @@ export function Ribbon() {
           onDragStart={(ev) => { ev.stopPropagation(); startDrag(ev, e.id, zone, null) }}
           onDragEnd={finishDrag}
           onContextMenu={folderCtx(e.folder)}
-          onDragOver={(ev) => acceptOver(ev, !!drag && drag.zone === zone && !drag.id.startsWith('folder:'), () => { setOver(null); setOverId(null); setOverFolder(e.folder.id) })}
+          onDragOver={(ev) => acceptOver(ev, !!drag && drag.zone === zone && !drag.id.startsWith('folder:') && !pinIds.includes(drag.id), () => { setOver(null); setOverId(null); setOverFolder(e.folder.id) })}
           onDragLeave={() => { if (overFolder === e.folder.id) setOverFolder(null) }}
-          onDrop={(ev) => { if (!drag || drag.id.startsWith('folder:')) return; ev.preventDefault(); ev.stopPropagation(); dropIntoFolder(e.folder) }}
+          onDrop={(ev) => { if (!drag || drag.id.startsWith('folder:') || pinIds.includes(drag.id)) return; ev.preventDefault(); ev.stopPropagation(); dropIntoFolder(e.folder) }}
         >{e.folder.name}</div>
         {e.folder.items.map((id, i) => { const m = byId.get(id); return m ? flyRow(m, e.folder, i, e.folder.items) : null })}
       </div>
@@ -1293,7 +1323,10 @@ export function Ribbon() {
     const list = moreTail.map((x) => x.id)
     const lineHere = !!drag && overId === e.id && drag.id !== e.id
     const inTailDrag = lineHere && !drag.from && list.indexOf(drag.id) >= 0
-    const below = lineHere && (inTailDrag ? list.indexOf(drag.id) < list.indexOf(e.id) : intoMoreAfter(zone, drag, e.id))
+    const targetPinned = zone === 'top' && pinIds.includes(e.id)
+    const below = lineHere && (targetPinned
+      ? pinIds.includes(drag.id) && pinIds.indexOf(drag.id) < pinIds.indexOf(e.id)
+      : inTailDrag ? list.indexOf(drag.id) < list.indexOf(e.id) : intoMoreAfter(zone, drag, e.id))
     return (
       <div
         key={e.id}

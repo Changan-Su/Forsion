@@ -74,7 +74,7 @@ export function createAppRefHotkey(deps: {
   target: () => Promise<HotkeyTarget | null> | HotkeyTarget | null
   ownPid: number
   /** front = 助手报的最前面的窗口;null = 它判断不出来(调用方自己再去问一次)。 */
-  onFire: (front: Record<string, unknown> | null) => void
+  onFire: (front: Record<string, unknown> | null, firedAt: number | null) => void
   /** 在跑的助手是旧版、不认这条命令或这个手势。一段「旧版」期间只叫一次(连上过新版、或换了手势之后再碰到会再叫)。 */
   onOutdated?: (gesture: string) => void
   retryMs?: number
@@ -118,7 +118,7 @@ export function createAppRefHotkey(deps: {
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl)
         buf = buf.slice(nl + 1)
-        let msg: { ok?: unknown; error?: { code?: unknown }; ev?: { kind?: unknown; gesture?: unknown; front?: unknown } }
+        let msg: { ok?: unknown; error?: { code?: unknown }; ev?: { kind?: unknown; gesture?: unknown; front?: unknown; t?: unknown } }
         try { msg = JSON.parse(line) } catch { continue }
         if (!acked) {
           if (msg?.ok === true) { acked = true; launches = 0; outdated = false; continue }
@@ -130,7 +130,10 @@ export function createAppRefHotkey(deps: {
         }
         const ev = msg?.ev
         if (ev?.kind !== 'hotkey' || ev.gesture !== want) continue
-        deps.onFire(ev.front && typeof ev.front === 'object' ? ev.front as Record<string, unknown> : null)
+        deps.onFire(
+          ev.front && typeof ev.front === 'object' ? ev.front as Record<string, unknown> : null,
+          typeof ev.t === 'number' && Number.isSafeInteger(ev.t) ? ev.t : null,
+        )
       }
       if (buf.length > MAX_LINE) s.destroy()
     })

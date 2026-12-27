@@ -22,6 +22,7 @@ interface PendingLogin {
 
 export class WechatChannel implements ChannelDriver {
   readonly kind = 'wechat' as const;
+  readonly proactiveWindowHours = 24;
   private runtime: IlinkRuntime | null = null;
   private started = false;
   private readonly pending = new Map<string, PendingLogin>();

@@ -94,4 +94,13 @@ describe('branchSession', () => {
     expect(await branchSession({ sourceSessionId: 'S', userId: 'other', appId: 'tangu', messageId: 'm1' })).toBeNull();
     expect(await branchSession({ sourceSessionId: 'S', userId: USER, appId: 'ai-studio', messageId: 'm1' })).toBeNull();
   });
+
+  it('插件模式的会话不能分支(HTTP 和 TUI 都走这里)', async () => {
+    await query(
+      `INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, agent_config) VALUES ('P', ?, 'tangu', 't', 'm1', ?)`,
+      [USER, JSON.stringify({ mode: 'plugin:some-plugin/study', modeFingerprint: 'x' })],
+    );
+    await seedMsg('P', 'm1', 'user', 'q1', 100);
+    expect(await branchSession({ sourceSessionId: 'P', userId: USER, appId: 'tangu', messageId: 'm1' })).toBeNull();
+  });
 });

@@ -44,10 +44,13 @@
 .am-app .amx-coverpick-go:disabled { opacity: .45; cursor: default; }
 .amx-coverpick-section { margin-bottom: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
 .amx-coverpick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.amx-coverpick-prints { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.am-app .amx-coverpick-prints > button,
 .am-app .amx-coverpick-item { min-width: 0; display: flex; flex-direction: column; gap: 4px; border: 0; padding: 0; border-radius: var(--radius-sm); background: none; color: var(--text); text-align: left; cursor: pointer; }
 .amx-coverpick-thumb { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 3 / 2; border-radius: var(--radius-sm); overflow: hidden; background: var(--overlay-light); color: var(--text-faint); }
 .amx-coverpick-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .amx-coverpick-thumb img[hidden] { display: none; }
+.amx-coverpick-prints > button[aria-pressed='true'] .amx-coverpick-thumb,
 .amx-coverpick-item[aria-pressed='true'] .amx-coverpick-thumb { outline: var(--focus-ring) solid var(--sel-line); outline-offset: calc(-1 * var(--focus-ring)); }
 .amx-coverpick-selected { position: absolute; right: 6px; bottom: 6px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: var(--radius-sm); color: var(--on-action); background: var(--action-fill); }
 .amx-coverpick-cap { max-width: 100%; font-size: var(--ui-font-caption); line-height: var(--ui-line-caption); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

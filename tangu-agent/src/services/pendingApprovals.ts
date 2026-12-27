@@ -15,8 +15,10 @@
  * ⚠️ 对 tools/registry.js 与 muse.js 一律动态 import:approvals.ts → 本模块 → registry → builtin 工具 →
  *    (某些工具)→ approvals.ts,静态引用会成环。
  */
+import { withoutPluginLines } from '../contracts/modeProvenance.js';
 import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import path from 'node:path';
+import { withoutCommandNote } from './repeatedToolFailure.js';
 import { previewText, deferredPreview, deferredSummary } from './approvals.js';
 import { createHash } from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
@@ -34,6 +36,7 @@ import { runWithAgentSlug } from '../seams/runContext.js';
 import { DEFAULT_AGENT_SLUG, readHumanFile, readUserMdForPrompt } from '../core/tanguHome.js';
 import { ABOUT_HUMAN_LIMITS, clipWholeLines } from '../contracts/promptClip.js';
 import { getAgent, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
+import { effectiveMuseConfig } from './effectiveMuse.js';
 import { loadSpecialAgentsConfig, memoryUse, resolveBackgroundModelId } from './specialAgentsConfig.js';
 import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { forwardInboxToChannels } from '../channels/forward.js';
@@ -146,9 +149,14 @@ async function retireLegacyPending(userId: string): Promise<string[]> {
   return ids;
 }
 
-/** 去重键 = 工具名 + 规范化 cwd + 完整参数的 SHA-256:同一相对路径在不同 cwd 下是两件事;定长便于建唯一索引。 */
+/** 去重键 = 工具名 + 规范化 cwd + 完整参数的 SHA-256:同一相对路径在不同 cwd 下是两件事;定长便于建唯一索引。
+ *  命令的说明不算:同一条命令换个说法再请求,不能排出第二张卡(两张都批会跑两遍)。没带说明的参数按原文算,已排队的行照旧认得。 */
 export function dedupeKeyOf(tool: string, cwd: string | undefined, args: string): string {
   const c = cwd ? path.resolve(cwd) : '';
+  if (tool === 'run_bash') try {
+    const v = JSON.parse(args);
+    if (v && typeof v === 'object' && 'user_note' in v) args = JSON.stringify(withoutCommandNote(tool, v));
+  } catch { /* 参数不是 JSON:按原文算 */ }
   return createHash('sha256').update(`${tool}\n${c}\n${args}`).digest('hex');
 }
 
@@ -420,14 +428,14 @@ export async function judgeApproval(input: {
 }): Promise<{ approve: boolean; reason: string }> {
   try {
     const def = await getAgent(DEFAULT_AGENT_SLUG).catch(() => null);
-    const modelId = def?.model || (await resolveBackgroundModelId(loadSpecialAgentsConfig().muse.modelId));
+    const modelId = def?.model || (await resolveBackgroundModelId(effectiveMuseConfig().modelId));
     if (!modelId) return { approve: false, reason: 'no model available for the approving agent' };
     let memory = '';
     // 「设置 › 记忆」关了「让 Agent 记住你」:代批也不看用户的长期记忆、本子和画像(同 runLoop 的 renderAboutHuman({ private: false }))
     const memoryOff = !memoryUse().remember;
     if (!memoryOff) try {
       const m = await runWithAgentSlug(DEFAULT_AGENT_SLUG, () => deps().brain.memory.getMemory(input.userId));
-      memory = textForThisDevice(String(m?.content || '').trim(), runTagContext(!!deps().profile.capabilities.hostExec), 'entry').slice(0, 3000); // 别台的条目折成一行(11-06)
+      memory = textForThisDevice(withoutPluginLines(String(m?.content || '')).trim(), runTagContext(!!deps().profile.capabilities.hostExec), 'entry').slice(0, 3000); // 别台的条目折成一行(11-06)
     } catch { /* 无记忆也能判 */ }
     const userMd = memoryOff ? '' : clipWholeLines(readUserMdForPrompt(), ABOUT_HUMAN_LIMITS['MEMORY.md']).kept;
     // 画像(human/SOUL.md,Agent 们对这个人的认识;同 renderAboutHuman 按整条截前 2000 字):只当背景,不是批准的依据
@@ -449,7 +457,7 @@ export async function judgeApproval(input: {
       `Background agent "${input.agentSlug}" requests an action.\n` +
       `Tool: ${input.call.function.name}\nPreview: ${fullPreview}\n` +
       `Why approval is needed: ${input.reason ? `${input.reason.kind}${input.reason.rule ? ` (${input.reason.rule})` : ''}` : 'policy'}\n` +
-      `Arguments: ${JSON.stringify(args).slice(0, 4000)}`;
+      `Arguments: ${JSON.stringify(withoutCommandNote(input.call.function.name, args)).slice(0, 4000)}`; // 说明是请求方自己写的,不给判官当依据
     const llm = deps().brain.llm;
     const { model, apiKey, baseUrl, apiModelId } = await llm.resolveModelAndKey(modelId);
     const payload = await llm.buildProviderPayload({

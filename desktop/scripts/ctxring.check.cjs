@@ -1,11 +1,11 @@
 /**
  * 输入框「上下文进度圈」详情浮层的开合契约(真 Chromium 断言)。
  *
- * 2026-08-24 起由 hover 改为**点击**开合(`.t2c-ctxring.is-open .t2c-ctxring-pop`):
+ * 2026-08-24 起由 hover 改为**点击**开合(`.t2c-card > .t2c-ctxring-above`):
  * 悬停式浮层与圆圈之间那 8px 空隙谁都不占,鼠标往上走 hover 就断,里面唯一的
  * 「压缩上下文」按钮点不到,当年靠一条 ::after 透明桥补的——点击式不需要那条桥。
  * 这个仪器现在钉的是:①平时不显示 ②光悬停不弹(防退回 hover 式)③点击弹出
- * ④与圆环左对齐 ⑤压缩按钮点得到 ⑥点浮层外收起。
+ * ④与输入卡右对齐 ⑤压缩按钮点得到 ⑥点浮层外收起。
  *
  * 页面直接注入仓里真实的 composer2.css(不复制样式),故不会与源码漂移;
  * 开合的那点 JS 是 Composer2 的 `openMenu === 'ctx'` + `[data-cmenu]` 外点关的复刻。
@@ -45,10 +45,10 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
           --overlay-medium:#ddd; --text:#111; --text-muted:#666; --accent-ink:#4a6; --font-ui:system-ui; }
   body { margin:0; }
   /* 圈子在输入框底排,离视口顶足够远,浮层才有地方往上弹 */
-  .row { position:absolute; left:200px; top:300px; display:flex; align-items:center; }
+  .row.t2c-card { width: 400px; position:absolute; left:200px; top:300px; display:flex; align-items:center; }
   ${CSS}
 </style></head><body>
-  <div class="row">
+  <div class="row t2c-card">
     <span class="t2c-ctxring" data-cmenu>
       <button type="button" class="t2c-ctxring-btn" aria-label="上下文 14%">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
@@ -56,16 +56,18 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
           <circle class="t2c-ctxring-fill" cx="12" cy="12" r="9" style="stroke-dasharray:56.5;stroke-dashoffset:48.6"></circle>
         </svg>
       </button>
-      <span class="t2c-ctxring-pop">
+    </span>
+      <span class="t2c-ctxring-pop" data-cmenu>
         <button type="button" class="t2c-cu-head" aria-expanded="false"><span class="t2c-cu-title">上下文窗口</span><span class="t2c-cu-num">17.6k / 128k tokens (14%)</span></button>
         <span class="t2c-cu-bar"><span style="width:14%;background:#48c"></span></span>
         <span class="t2c-cu-foot"><span>还剩 84.4k 触发自动压缩（102k，80%）</span><button class="t2c-ctxring-compact" id="compact">立即压缩</button></span>
       </span>
-    </span>
   </div>
   <script>
     // Composer2 的 openMenu==='ctx' 复刻:点圆环切换,点 [data-cmenu] 外收起
     const ring = document.querySelector('.t2c-ctxring')
+    const panel = document.querySelector('.t2c-ctxring-pop')
+    new MutationObserver(() => panel.classList.toggle('t2c-ctxring-above', ring.classList.contains('is-open'))).observe(ring, { attributes: true })
     ring.querySelector('.t2c-ctxring-btn').addEventListener('click', () => ring.classList.toggle('is-open'))
     document.addEventListener('mousedown', (e) => { if (!e.target.closest('[data-cmenu]')) ring.classList.remove('is-open') })
     window.__compacted = false
@@ -94,10 +96,12 @@ const popShown = () => getComputedStyle(document.querySelector('.t2c-ctxring-pop
   await p.mouse.up()
   check('点击进度圈弹出详情浮层', await p.evaluate(popShown))
 
-  // 浮层与圆环左对齐(用户要求;此前是 right:0 右对齐,浮层往左甩出去一大截)
-  const pop = await p.evaluate(() => document.querySelector('.t2c-ctxring-pop').getBoundingClientRect().left)
-  const ringL = await p.evaluate(() => document.querySelector('.t2c-ctxring').getBoundingClientRect().left)
-  check('详情浮层与圆环左对齐', Math.abs(pop - ringL) < 1, `pop.left=${pop.toFixed(1)} ring.left=${ringL.toFixed(1)}`)
+  const position = await p.evaluate(() => {
+    const pop = document.querySelector('.t2c-ctxring-pop').getBoundingClientRect()
+    const card = document.querySelector('.t2c-card').getBoundingClientRect()
+    return { right: pop.right - card.right, gap: card.top - pop.bottom }
+  })
+  check('详情浮层在输入卡上方、右对齐', Math.abs(position.right) < 1 && Math.abs(position.gap - 9) < 1, JSON.stringify(position))
 
   const btn = await p.evaluate(box, '.t2c-ctxring-compact')
   await p.mouse.move(btn.x, btn.y, { steps: 12 })

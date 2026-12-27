@@ -34,6 +34,7 @@ function sseLines(events) {
 async function startStubEngine(data = {}) {
   const seen = {
     runs: [], configs: [], inquiries: [], approvals: [], approvalRules: [], search: [], checkpoints: 0, restore: [], messagesDeleted: [], sessionCreates: [],
+    receipts: [], // HTML 卡渲染回执(#1089,POST /inquiries/rr_<callId>):{ runId, callId, body }
   };
   const queue = [];
   const state = {
@@ -49,6 +50,10 @@ async function startStubEngine(data = {}) {
     runDelayMs: 0,
     /** true = POST /agent/runs 回 500(测「发送没被接受」的收尾)。 */
     failRuns: false,
+    /** true = POST /agent/runs 对带来的 ui_state 回执 uiStateSeen(全收,同真引擎没超长时);缺省不回执 = 老引擎。 */
+    uiStateReceipts: false,
+    /** 消息接口一并带回的 ui_state_seen(#1097);缺省不带 = 老引擎。 */
+    uiStateSeen: data.uiStateSeen,
     /** 置 true 后检索端点回 500(测「失败 ≠ 无结果」)。 */
     failSearch: false,
     /** 置 true = 扮没有 PATCH /agent/sessions/:id/config 的老引擎(回 404),测客户端回落整对象 PUT。 */
@@ -58,6 +63,9 @@ async function startStubEngine(data = {}) {
     pendingRev: 'stub:0',
     // P1-K3:GET /agent/approvals/stream 的条目(与引擎 routes/approvals.ts wireOf 同形:不含 preview / 参数);pushPrompt / removePrompt 改。
     prompts: data.prompts || [],
+    // 主页仪表盘 owner → 名字 → { text, version };noHomes = 没有这组接口的旧引擎(404)
+    homes: { human: new Map(), muse: new Map() },
+    noHomes: false,
   };
   const promptStreams = new Set(); // 挂着的 /agent/approvals/stream 响应
   let promptSeq = 0;
@@ -74,7 +82,7 @@ async function startStubEngine(data = {}) {
     };
     const scripted = (result) => {
       if (result && result.__buffer) {
-        res.writeHead(result.__code || 200, { 'Content-Type': result.contentType || 'application/octet-stream' });
+        res.writeHead(result.__code || 200, { 'Content-Type': result.contentType || 'application/octet-stream', ...result.headers });
         res.end(result.__buffer);
         return;
       }
@@ -88,8 +96,27 @@ async function startStubEngine(data = {}) {
 
     // Per-scenario overrides for persisted child sessions and configuration round trips.
     if (typeof data.override === 'function') {
-      const result = await data.override({ path: p, method: req.method, url: u, body });
+      const result = await data.override({ path: p, method: req.method, url: u, body, headers: req.headers });
       if (result !== undefined) return scripted(result);
+    }
+
+    // 主页仪表盘(引擎 routes/human.ts):存在内存里,版本每写一次加一。不留底稿,所以不带 known / previous。
+    const homeOwner = /^\/agent\/human\/home-dashboards\/(human|muse)$/.exec(p)?.[1];
+    if (homeOwner && !state.noHomes) {
+      const homes = state.homes[homeOwner];
+      const file = (name) => (homes.has(name) ? { text: homes.get(name).text, version: String(homes.get(name).version) } : null);
+      if (req.method === 'PUT') {
+        const b = await body();
+        const now = file(b.name)?.version ?? null;
+        if (b.expected !== null && typeof b.expected === 'object') return json({ detail: 'stub: no bases' }, 400);
+        if (b.expected !== now) return json({ detail: 'stub: home changed' }, 409);
+        homes.set(b.name, { text: b.text, version: Number(now ?? 0) + 1 });
+        return json({ version: file(b.name).version });
+      }
+      const name = u.searchParams.get('name');
+      if (name === null) return json({ names: [...homes.keys()] });
+      if (u.searchParams.has('base')) return json({});
+      return json({ file: u.searchParams.has('previous') ? null : file(name) });
     }
 
     // ── run 生命周期 ──
@@ -105,6 +132,7 @@ async function startStubEngine(data = {}) {
         ...(Array.isArray(b.client_capabilities) ? { clientCapabilities: b.client_capabilities } : {}),
         // 插件经 secret_env 交给 run_bash 的秘密(青鸟的 B 站登录):台架反向断言它只在这里、不在 message 里
         ...(b.secret_env ? { secretEnv: b.secret_env } : {}),
+        ...(Array.isArray(b.ui_state) ? { uiState: b.ui_state } : {}),
         // 附件记摘要(data 头 64 字符够解出 PNG 宽高);2 MB 以下的连 data 一起留(台架要验截图内容),更大的不留,免得把台架进程撑大
         attachments: Array.isArray(b.attachments) ? b.attachments.map((a) => ({ name: a && a.name, mimeType: a && a.mimeType, size: a && a.size, dataLen: String((a && a.data) || '').length, head: String((a && a.data) || '').slice(0, 64), ...(String((a && a.data) || '').length < 2_000_000 ? { data: a.data } : {}) })) : [],
       });
@@ -112,7 +140,8 @@ async function startStubEngine(data = {}) {
       // 起 run 慢一拍(测「发送往返途中又来一句」这类在途竞态)
       if (state.runDelayMs) await new Promise((r) => setTimeout(r, state.runDelayMs));
       if (state.failRuns) return json({ detail: 'stub: run rejected' }, 500);
-      return json({ runId: id, assistantMessageId: `a-${id}`, userMessageId: `u-${id}` });
+      const seenCards = state.uiStateReceipts && Array.isArray(b.ui_state) ? b.ui_state.map((c) => ({ callId: c.callId, documentId: c.documentId })) : [];
+      return json({ runId: id, assistantMessageId: `a-${id}`, userMessageId: `u-${id}`, ...(seenCards.length ? { uiStateSeen: seenCards } : {}) });
     }
     if (/^\/agent\/runs\/[^/]+\/events$/.test(p)) {
       const id = p.split('/')[3];
@@ -147,7 +176,9 @@ async function startStubEngine(data = {}) {
     if (/^\/agent\/runs\/[^/]+\/inquiries\/[^/]+$/.test(p)) {
       const b = await body();
       const runId = p.split('/')[3];
-      const inquiryId = p.split('/').pop();
+      const inquiryId = decodeURIComponent(p.split('/').pop());
+      // 渲染回执借的是这条路,不是在答询问:只记下来,不续播、不收尾挂住的 run(与真引擎 routes/approvals.ts 的 rr_ 分支同口径)
+      if (inquiryId.startsWith('rr_')) { seen.receipts.push({ runId, callId: inquiryId.slice(3), body: b }); return json({ ok: true }); }
       seen.inquiries.push({ inquiryId, answer: b.answer });
       // 与真引擎同序:兑现 → 广播 inquiry_result → run 收尾
       const o = open.get(runId);
@@ -222,7 +253,7 @@ async function startStubEngine(data = {}) {
       state.sessions = [s, ...state.sessions];
       return json({ session: s });
     }
-    if (/^\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: state.messages });
+    if (/^\/agent\/sessions\/[^/]+\/messages$/.test(p)) return json({ messages: state.messages, ...(state.uiStateSeen ? { ui_state_seen: state.uiStateSeen } : {}) });
     if (/^\/agent\/sessions\/[^/]+\/config$/.test(p)) {
       // data.sessionConfigs[sid] 可给个别会话换存值(如云端 sandbox 会话);缺省 = 本机 host 会话。
       const fixed = (data.sessionConfigs || {})[p.split('/')[3]] || { execMode: 'host', approvalMode: 'auto-edit' };

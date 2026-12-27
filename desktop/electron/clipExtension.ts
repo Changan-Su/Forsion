@@ -7,7 +7,7 @@
  *   microsoft-edge: 协议一律落到 newtab)→ 只能替用户开个新窗口、把地址放进剪贴板,由界面请用户粘贴。
  * - Edge 与 Chrome 装的是同一份已解压扩展:扩展 ID 由 manifest.key 定、Origin 同为 chrome-extension://(Edge 155 实测),
  *   引擎白名单与配对门铃不用改。Edge 扩展页的拖入同样只在「开发人员模式」开着时挂上(isDeveloperMode ? attach : detach)。
- * 拖拽把手复用 fs:startDrag(原生拖出,文件夹也行)。拖进扩展页只在开发者模式下生效(扩展页 drag-enabled = inDevMode)。
+ * 拖拽把手复用 startHostDrag(原生拖出,文件夹也行)。拖进扩展页只在开发者模式下生效(扩展页 drag-enabled = inDevMode)。
  */
 import { app, clipboard, ipcMain } from 'electron'
 import { execFile, spawn } from 'child_process'
@@ -56,7 +56,12 @@ export function clipCopyDir(): string {
 }
 
 const versionOf = (dir: string): string | null => {
-  try { return String(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).version || '') || null } catch { return null }
+  try {
+    const v = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).version
+    if (typeof v !== 'string' || !/^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){0,3}$/.test(v)) return null
+    const parts = v.split('.').map(Number)
+    return parts.some(Boolean) && parts.every(n => n <= 65535) ? v : null
+  } catch { return null }
 }
 
 export type ClipCopy = { dir: string; version: string; bundled: string }
@@ -74,7 +79,8 @@ export function ensureClipCopy(src: string, dst: string, update = false): ClipCo
   try {
     if (!existsSync(dst) && existsSync(bak)) renameSync(bak, dst)
     const current = versionOf(dst)
-    if (current && (current === bundled || !update)) return { dir: dst, version: current, bundled }
+    if (!current && existsSync(dst)) return { error: 'Existing extension version is unreadable' }
+    if (current && (!older(current, bundled) || !update)) return { dir: dst, version: current, bundled }
     rmSync(tmp, { recursive: true, force: true })
     mkdirSync(dirname(dst), { recursive: true })
     cpSync(src, tmp, { recursive: true, dereference: true })
@@ -175,8 +181,13 @@ export function startClipVersionSync(engine: EngineRef): void {
   setInterval(tick, 5 * 60_000).unref?.()
 }
 
-export function registerClipExtensionIpc(): void {
-  ipcMain.handle('clipExt:prepare', (_e, update?: boolean) => ensureClipCopy(clipSourceDir(), clipCopyDir(), update === true))
+export function registerClipExtensionIpc(isTrustedSender: (e: Electron.IpcMainInvokeEvent) => boolean): void {
+  ipcMain.handle('clipExt:prepare', (_e, update?: boolean) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
+    const src = clipSourceDir()
+    const result = ensureClipCopy(src, clipCopyDir(), update === true)
+    return 'error' in result && versionOf(src) ? { ...result, fallbackDir: src } : result
+  })
   ipcMain.handle('clipExt:browsers', () => detectBrowsers())
   ipcMain.handle('clipExt:openExtensions', (_e, browser?: unknown) => openExtensionsPage(browser === 'edge' ? 'edge' : 'chrome'))
 }

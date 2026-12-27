@@ -1,3 +1,4 @@
+import { imageMimeFromBytes } from './imageFormat.js';
 /**
  * 图进模型上下文之前先缩小:最长边 ≤ MAX_EDGE、总像素 ≤ MAX_PIXELS,重新编码成 JPEG。
  *
@@ -219,8 +220,13 @@ export function fittedImageUrl(fit: FittedImage): ModelImage {
 export function fitImageUrlWithGeometry(url: string): ModelImage {
   const m = /^data:[^,]*;base64,/i.exec(url);
   if (!m) return { url };
-  const fit = fitImageForModel(Buffer.from(url.slice(m[0].length), 'base64'));
-  return fit ? fittedImageUrl(fit) : { url };
+  const data = url.slice(m[0].length);
+  const buf = Buffer.from(data, 'base64');
+  const fit = fitImageForModel(buf);
+  if (fit) return fittedImageUrl(fit);
+  const mime = imageMimeFromBytes(buf);
+  return mime && !m[0].toLowerCase().startsWith('data:' + mime + ';')
+    ? { url: `data:${mime};base64,${data}` } : { url };
 }
 
 export function fitImageUrlForModel(url: string): string {

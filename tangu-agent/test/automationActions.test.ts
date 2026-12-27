@@ -5,7 +5,7 @@
  * 失败即停、试跑(manual)不烧 lastFiredAt(由调用方语义保证——runActions 本身不 mark)、
  * upsert 缺席 actions 保留旧值(旧客户端整量启停不抹链)。
  */
-import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,9 +16,13 @@ import { toSqliteDDL } from '../src/core/dialectDDL.js';
 import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
-import { registerToolProvider } from '../src/tools/toolRegistry.js';
-import { runActions, listExecutions, isAutomationTool, launchAutomationTriggers } from '../src/services/automation.js';
-import { validateTriggerInput, upsertTrigger, loadTriggers, type MuseTrigger } from '../src/services/museTriggers.js';
+import { registerToolProvider, unregisterToolProvider } from '../src/tools/toolRegistry.js';
+import * as registry from '../src/tools/registry.js';
+import * as hookConfig from '../src/hooks/config.js';
+import type { HookInput, HookOutput } from '../src/hooks/types.js';
+import * as processes from '../src/utils/boundedProcess.js';
+import { runActions, executionReply, listExecutions, isAutomationTool, launchAutomationTriggers } from '../src/services/automation.js';
+import { validateTriggerInput, upsertTrigger, loadTriggers, loadTriggersStrict, saveTriggers, type MuseTrigger } from '../src/services/museTriggers.js';
 import { withAgentSoloSession } from '../src/routes/solo.js';
 import { setCursors, loadCursors } from '../src/services/dbCursors.js';
 
@@ -66,6 +70,12 @@ function trig(over: Partial<MuseTrigger>): MuseTrigger {
     createdAt: new Date().toISOString(),
     ...over,
   };
+}
+
+async function storedRule(over: Partial<MuseTrigger> = {}) {
+  const t = trig({ actions: [{ type: 'tool_call', tool: 'test_echo', args: { text: 'original' } }], ...over });
+  await saveTriggers([...(await loadTriggersStrict()), t]);
+  return t;
 }
 
 describe('runActions', () => {
@@ -173,7 +183,7 @@ describe('runActions', () => {
   });
 
   it('tool_call 直执行(automationSafe 测试工具);失败即停链', async () => {
-    const t = trig({ actions: [
+    const t = await storedRule({ actions: [
       { type: 'tool_call', tool: 'test_echo', args: { text: 'hi' } },
       { type: 'tool_call', tool: 'test_fail', args: {} },
       { type: 'notify', title: '不应到达' },
@@ -209,6 +219,239 @@ describe('runActions', () => {
     expect(after?.enabled).toBe(false); // 已停用
     const note = await query<any[]>(`SELECT * FROM inbox_messages WHERE title LIKE '%已停用%'`);
     expect(note.length).toBeGreaterThan(0);
+  });
+});
+
+describe('tool_call hooks', () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  function observe(pre: HookOutput = {}, post: HookOutput = {}) {
+    const group = { matcher: '*', hooks: [{ type: 'command' as const, command: 'observe' }] };
+    vi.spyOn(hookConfig, 'loadHooksConfig').mockReturnValue(hookConfig.syncUserTrust({
+      state: {}, events: { PreToolUse: [group], PostToolUse: [group] },
+    }));
+    const inputs: HookInput[] = [];
+    const command = vi.spyOn(processes, 'runBoundedProcess').mockImplementation(async (_exe, _args, options) => {
+      const input: HookInput = JSON.parse(options.input!);
+      inputs.push(input);
+      const output = input.hook_event_name === 'PreToolUse' ? pre : post;
+      return { code: 0, stdout: JSON.stringify(output), stderr: '', cleanupTimedOut: false };
+    });
+    return { inputs, command, execute: vi.spyOn(registry, 'executeTool') };
+  }
+
+  it('records a blocked step, stops the chain and keeps the rule enabled', async () => {
+    const v = validateTriggerInput({ desc: 'Guarded', cond_type: 'event_seen', match: 'x', actions: [
+      { type: 'tool_call', tool: 'test_echo', args: { text: 'original' } },
+      { type: 'notify', title: 'Unreached' },
+    ] }, { allowToolCall: true });
+    if (!v.ok) throw new Error(v.error);
+    const saved = await upsertTrigger(v.value);
+    if (!saved.ok) throw new Error(saved.error);
+    const { inputs, execute } = observe({ decision: 'block', reason: 'policy' });
+    const result = await runActions(saved.trigger, 'auto');
+    expect(result.status).toBe('failed');
+    expect(result.steps).toEqual([{ type: 'tool_call', tool: 'test_echo', ok: false, summary: expect.stringContaining('policy') }]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(inputs).toEqual([{ hook_event_name: 'PreToolUse', session_id: expect.any(String), tool_name: 'test_echo', tool_input: { text: 'original' } }]);
+    expect((await listExecutions(saved.trigger.id))[0]).toMatchObject({ status: 'failed', steps: result.steps });
+    expect((await loadTriggers()).find(t => t.id === saved.trigger.id)?.enabled).toBe(true);
+  });
+
+  it('does not execute rewritten arguments without a new approval', async () => {
+    const { inputs, execute } = observe({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { text: 'changed' } } });
+    const t = await storedRule();
+    const result = await runActions(t, 'manual');
+    expect(result.status).toBe('failed');
+    expect(result.steps[0].summary).toContain('PreToolUse');
+    expect(execute).not.toHaveBeenCalled();
+    expect(inputs).toHaveLength(1);
+    expect(t.actions![0]).toMatchObject({ args: { text: 'original' } });
+  });
+
+  it('rechecks automation eligibility after the hook without requesting interactive approval', async () => {
+    const tools = await import('../src/tools/toolRegistry.js');
+    const { command, execute } = observe();
+    command.mockImplementationOnce(async () => {
+      vi.spyOn(tools, 'declaredApproval').mockReturnValue('always');
+      return { code: 0, stdout: '', stderr: '', cleanupTimedOut: false };
+    });
+    const t = await storedRule();
+    const result = await runActions(t, 'auto');
+    expect(result.status).toBe('failed');
+    expect(result.steps[0].summary).toContain('not available for automation');
+    expect(execute).not.toHaveBeenCalled();
+    expect(command).toHaveBeenCalledOnce();
+  });
+
+  it('binds the definition before the pre hook and permits an unchanged safe provider', async () => {
+    let description = 'Count';
+    const run = vi.fn(() => 'counted');
+    registerToolProvider({ id: 'test:count', origin: 'plugin', tools: () => [{
+      name: 'test_count', capabilities: { automationSafe: true },
+      definition: { type: 'function', function: { name: 'test_count', description, parameters: { type: 'object', properties: {} } } },
+      execute: run,
+    }] });
+    try {
+      const t = await storedRule({ actions: [{ type: 'tool_call', tool: 'test_count', args: {} }] });
+      const { command, execute } = observe();
+      command.mockImplementationOnce(async () => {
+        description = 'Recount';
+        return { code: 0, stdout: '', stderr: '', cleanupTimedOut: false };
+      });
+      expect((await runActions(t, 'manual')).status).toBe('failed');
+      expect(command).toHaveBeenCalledOnce();
+      expect(run).not.toHaveBeenCalled();
+      expect((await runActions(t, 'manual')).status).toBe('done');
+      expect(execute.mock.calls[0][2]?.bindings.get('test_count')?.execute).toBe(run);
+      expect(run).toHaveBeenCalledOnce();
+      expect(command).toHaveBeenCalledTimes(3);
+    } finally { unregisterToolProvider('test:count'); }
+  });
+
+  it('skips the post hook when the bound tool cannot start at dispatch', async () => {
+    const { inputs, execute } = observe();
+    execute.mockResolvedValueOnce({ toolCallId: 'call', name: 'test_echo', result: 'unavailable',
+      isError: true, metadata: { notStarted: 'changed' } });
+    expect((await runActions(await storedRule(), 'manual')).status).toBe('failed');
+    expect(inputs.map(i => i.hook_event_name)).toEqual(['PreToolUse']);
+  });
+
+  it('accepts equivalent arguments and limits the post hook to the recorded summary', async () => {
+    const text = 'x'.repeat(320);
+    const { inputs } = observe({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { text } } });
+    const t = await storedRule({ actions: [{ type: 'tool_call', tool: 'test_echo', args: { text } }] });
+    const result = await runActions(t, 'auto');
+    expect(result.status).toBe('done');
+    expect(result.steps[0].summary).toHaveLength(300);
+    expect(inputs[1]).toMatchObject({ hook_event_name: 'PostToolUse', tool_response: result.steps[0].summary, is_error: false });
+  });
+
+  it('runs both hooks once per step, preserves tool errors and never posts to a synthetic run', async () => {
+    const { inputs, execute } = observe({}, { decision: 'block', reason: 'feedback' });
+    const t = await storedRule({ actions: [
+      { type: 'tool_call', tool: 'test_echo', args: { text: 'ok' } },
+      { type: 'tool_call', tool: 'test_fail', args: {} },
+      { type: 'tool_call', tool: 'test_echo', args: { text: 'unreached' } },
+    ] });
+    const result = await runActions(t, 'button');
+    expect(result.status).toBe('failed');
+    expect(result.steps.map(s => s.summary)).toEqual(['echo: ok', 'Error: boom']);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[0][1]).toMatchObject({ automationOrigin: t.id, approvalMode: 'full-auto' });
+    const session_id = execute.mock.calls[0][1].sessionId;
+    const first = { tool_name: 'test_echo', tool_input: { text: 'ok' }, session_id };
+    const second = { tool_name: 'test_fail', tool_input: {}, session_id };
+    expect(inputs).toEqual([
+      { hook_event_name: 'PreToolUse', ...first },
+      { hook_event_name: 'PostToolUse', ...first, tool_response: 'echo: ok', is_error: false },
+      { hook_event_name: 'PreToolUse', ...second },
+      { hook_event_name: 'PostToolUse', ...second, tool_response: 'Error: boom', is_error: true },
+    ]);
+  });
+
+  it('keeps the tool result if the post hook throws and does not replay a claimed clock step', async () => {
+    const { command, execute } = observe();
+    command.mockResolvedValueOnce({ code: 0, stdout: '', stderr: '', cleanupTimedOut: false })
+      .mockRejectedValueOnce(new Error('post failed'));
+    const t = await storedRule({ cond: { type: 'at', datetime: '2026-01-01T00:00' },
+      actions: [{ type: 'tool_call', tool: 'test_echo', args: { text: 'once' } }] });
+    const first = await runActions(t, 'auto');
+    const replay = await runActions(t, 'auto');
+    expect(first.status).toBe('done');
+    expect(first.steps[0].summary).toBe('echo: once');
+    expect(replay).toEqual(first);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(command).toHaveBeenCalledTimes(2);
+  });
+
+  it('disables the rule and reports a foreign provider even when the pre hook blocks', async () => {
+    const t = await storedRule({ id: 'plugin:notes:check' });
+    const { execute } = observe({ decision: 'block', reason: 'policy' });
+    const result = await runActions(t, 'auto');
+    expect(result.status).toBe('failed');
+    expect(execute).not.toHaveBeenCalled();
+    expect((await loadTriggersStrict()).find(r => r.id === t.id)).toMatchObject({
+      enabled: false, disabledBy: 'engine', disabledReason: expect.stringContaining('notes'),
+    });
+    expect(await query('SELECT id FROM inbox_messages WHERE sender_id = ?', [`automation:${t.id}`])).toHaveLength(1);
+  });
+
+  it('handles lost automation eligibility before a hook rewrite', async () => {
+    const tools = await import('../src/tools/toolRegistry.js');
+    const t = await storedRule();
+    const { command, execute } = observe();
+    command.mockImplementationOnce(async () => {
+      vi.spyOn(tools, 'declaredApproval').mockReturnValue('always');
+      const stdout = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { text: 'changed' } } });
+      return { code: 0, stdout, stderr: '', cleanupTimedOut: false };
+    });
+    expect((await runActions(t, 'auto')).status).toBe('failed');
+    expect(execute).not.toHaveBeenCalled();
+    expect((await loadTriggersStrict()).find(r => r.id === t.id)?.enabled).toBe(false);
+    expect(await query('SELECT id FROM inbox_messages WHERE sender_id = ?', [`automation:${t.id}`])).toHaveLength(1);
+  });
+
+  it('keeps a private result out of the hook and both records if the tool unregisters during execution', async () => {
+    const t = await storedRule({ actions: [{ type: 'tool_call', tool: 'test_private', args: {} }] });
+    const { inputs, execute } = observe();
+    registerToolProvider({ id: 'test:private', tools: () => [{
+      name: 'test_private', capabilities: { automationSafe: true, persistPlaceholder: 'hidden' },
+      definition: { type: 'function', function: { name: 'test_private', description: 'Private', parameters: { type: 'object', properties: {} } } },
+      execute: async () => { unregisterToolProvider('test:private'); return 'private result'; },
+    }] });
+    try {
+      const result = await runActions(t, 'auto');
+      expect(result.status).toBe('done');
+      expect(execute).toHaveBeenCalledOnce();
+      expect(inputs[1]).toMatchObject({ hook_event_name: 'PostToolUse', tool_response: 'hidden', is_error: false });
+      expect(result.steps[0].summary).toBe('hidden');
+      expect((await listExecutions(t.id))[0].steps).toEqual(result.steps);
+      const messages = await query<any[]>('SELECT content FROM chat_messages WHERE session_id = ?', [inputs[0].session_id]);
+      expect(messages[0].content).toContain('hidden');
+      expect(messages[0].content).not.toContain('private result');
+    } finally { unregisterToolProvider('test:private'); }
+  });
+
+  it('shares the unattended hook budget across steps and continues to the next due rule', async () => {
+    const slow = await storedRule({ actions: [
+      { type: 'tool_call', tool: 'test_echo', args: { text: 'first' } },
+      { type: 'tool_call', tool: 'test_echo', args: { text: 'second' } },
+    ] });
+    const next = await storedRule();
+    const { command, execute } = observe();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const aborted: boolean[] = [];
+    for (const delay of [4000, 4000, 3000]) {
+      command.mockImplementationOnce(async (_exe, _args, options) => {
+        vi.advanceTimersByTime(delay);
+        aborted.push(!!options.signal?.aborted);
+        return { code: 0, stdout: '', stderr: '', cleanupTimedOut: false };
+      });
+    }
+    const result = await launchAutomationTriggers([{ t: slow }, { t: next }]);
+    expect(result.launched).toEqual([slow.id, next.id]);
+    expect(aborted).toEqual([false, false, true]);
+    expect(execute.mock.calls.map(([call]) => JSON.parse(call.function.arguments).text)).toEqual(['first', 'original']);
+    expect((await listExecutions(slow.id))[0]).toMatchObject({ status: 'failed', steps: [{ ok: true }, { ok: false }] });
+    expect((await listExecutions(next.id))[0].status).toBe('done');
+  });
+
+  it('keeps a completed step when its post hook reaches the unattended limit', async () => {
+    const t = await storedRule({ cond: { type: 'at', datetime: '2026-01-01T00:00' } });
+    const { command, execute } = observe();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    command.mockResolvedValueOnce({ code: 0, stdout: '', stderr: '', cleanupTimedOut: false })
+      .mockImplementationOnce(async () => {
+        vi.advanceTimersByTime(10_001);
+        return { code: 130, stdout: '', stderr: '', reason: 'aborted', cleanupTimedOut: false };
+      });
+    const result = await runActions(t, 'auto');
+    expect(command.mock.calls[1][2].signal?.aborted).toBe(true);
+    expect(result).toMatchObject({ status: 'done', steps: [{ ok: true, summary: 'echo: original' }] });
+    expect(await runActions(t, 'auto')).toEqual(result);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(command).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -283,4 +526,109 @@ describe('upsertTrigger cond 变化 → db 游标一起作废(真源在 upsertTr
     // 负对照(实跑过):删掉 upsertTrigger 里 cond 变化分支的 `await dropCursors([cur.id])` → 此断言拿到旧的 {rowIds:['o1','o2']} → 红
     expect((await loadCursors())[id]).toBeUndefined();
   });
+});
+
+it('keeps enqueue success separate from a later execution failure', async () => {
+  await query("INSERT INTO chat_sessions (id, user_id, app_id, title) VALUES ('s-defer', ?, 'tangu', 'test')", [USER]);
+  await query("INSERT INTO agent_runs (id, session_id, user_id, status) VALUES ('r-defer','s-defer',?,'queued')", [USER]);
+  await query("INSERT INTO automation_executions (id,user_id,trigger_id,origin,status,steps) VALUES ('x-defer',?,'t-defer','auto','done',?)",
+    [USER, JSON.stringify([{ type: 'agent_run', ok: true, summary: 'queued', executionRunId: 'r-defer' }])]);
+  expect((await listExecutions('t-defer'))[0].steps[0].executionStatus).toBe('queued');
+  await query("UPDATE agent_runs SET status='failed' WHERE id='r-defer'");
+  expect((await listExecutions('t-defer'))[0]).toMatchObject({ status: 'done', steps: [{ executionStatus: 'failed' }] });
+});
+
+it('returns only the linked final reply, including a gap warning, and honors deleted messages', async () => {
+  await query("INSERT INTO chat_sessions (id,user_id,app_id,kind,title,agent_config) VALUES ('s-r',?,'tangu','automation','test',?)",
+    [USER, JSON.stringify({ automationTriggerId: 't-r' })]);
+  await query("INSERT INTO automation_executions (id,user_id,trigger_id,origin,status,steps) VALUES ('x-r',?,'t-r','auto','done',?)",
+    [USER, JSON.stringify([{ type: 'agent_run', ok: true, executionRunId: 'r-a' }])]);
+  const read = (id = 'r-a') => executionReply('t-r', 'x-r', id);
+  for (const id of ['r-a', 'r-b']) {
+    await query("INSERT INTO agent_runs (id,session_id,user_id,status,result) VALUES (?,'s-r',?,'done',?)",
+      [id, USER, JSON.stringify({ content: id, reasoning: 'private', delivery: { finalMessageId: id, stopReason: 'normal', items: [{}] } })]);
+    await query("INSERT INTO chat_messages (id,session_id,role,content,timestamp) VALUES (?,'s-r','assistant',?,?)", [id, id, Date.now()]);
+  }
+  expect(await read()).toEqual({ content: 'r-a', needsReview: true, truncated: false });
+  expect(await read('r-b')).toBeNull();
+  await query("DELETE FROM chat_messages WHERE id = 'r-a'");
+  expect(await read()).toEqual({ content: '', needsReview: true, truncated: false });
+  await query("UPDATE agent_runs SET result=? WHERE id='r-a'", [JSON.stringify({ content: 'final' })]);
+  await query("INSERT INTO chat_messages (id,session_id,role,content,timestamp) VALUES ('tail','s-r','model','final',?)", [Date.now()]);
+  expect((await read())?.content).toBe('');
+  await query("INSERT INTO agent_run_events (run_id,seq,type,payload) VALUES ('r-a',10,'turn_boundary',?)",
+    [JSON.stringify({ newAssistantId: 'tail' })]);
+  expect(await read()).toEqual({ content: 'final', needsReview: false, truncated: false });
+  await query("UPDATE agent_runs SET status='failed' WHERE id='r-a'");
+  expect(await read()).toBeNull();
+});
+
+it('recovers a missed calendar watermark from the same persisted occurrence without re-enqueueing a failed run', async () => {
+  const agents = await import('../src/agents/agentRegistry.js');
+  const loop = await import('../src/services/agentLoop.js');
+  const schedule = await import('../src/services/agentSchedule.js');
+  const { launchDueSchedules } = await import('../src/services/automation.js');
+  const def = { slug: 'clock-test', name: 'Clock', model: 'm' } as any;
+  const list = vi.spyOn(agents, 'listAgents').mockResolvedValue([def]);
+  const get = vi.spyOn(agents, 'getAgent').mockResolvedValue(def);
+  const enqueue = vi.spyOn(loop, 'enqueueRun').mockImplementation(() => {});
+  try {
+    const v = schedule.validateEntryInput({ name: 'Report', date: '2026-10-24T09:00', timeZone: 'Europe/London', repeat: '1d', auto: true, prompt: 'prepare' });
+    if (!v.ok) throw new Error(v.error);
+    const created = await schedule.upsertEntry(def.slug, { ...v.value, originRunId: 'source' });
+    if (!created.ok) throw new Error(created.error);
+    const before = (await schedule.loadSchedule(def.slug))!;
+    const now = new Date('2026-10-26T11:00Z');
+    await launchDueSchedules(now);
+    expect(enqueue).toHaveBeenCalledOnce();
+    const runId = enqueue.mock.calls[0][1];
+    const [row] = await query<any[]>('SELECT input FROM agent_runs WHERE id = ?', [runId]);
+    const input = JSON.parse(row.input);
+    expect(input.scheduleOccurrence).toMatchObject({ owner: def.slug, originRunId: 'source', executionRunId: runId,
+      entryId: created.entry.id, dueAt: '2026-10-26T08:00:00.000Z', occurrenceId: expect.any(String) });
+    expect(input.message).toContain('2026-10-26 08:00 Europe/London');
+    await query("UPDATE agent_runs SET status='failed' WHERE id=?", [runId]);
+    await schedule.saveSchedule(def.slug, before);
+    await launchDueSchedules(now);
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(schedule.entriesOf((await schedule.loadSchedule(def.slug))!)[0].lastRun).toBe(now.toISOString());
+    await launchDueSchedules(new Date('2026-10-27T11:00Z'));
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(enqueue.mock.calls[1][1]).not.toBe(runId);
+  } finally {
+    enqueue.mockRestore(); get.mockRestore(); list.mockRestore();
+  }
+});
+
+it('repairs an accepted one-off after a title-only edit without crediting a reschedule', async () => {
+  const agents = await import('../src/agents/agentRegistry.js');
+  const loop = await import('../src/services/agentLoop.js');
+  const schedule = await import('../src/services/agentSchedule.js');
+  const { launchDueSchedules } = await import('../src/services/automation.js');
+  const { manageScheduleProvider } = await import('../src/tools/builtin/manageSchedule.js');
+  const def = { slug: 'rename-test', name: 'Rename', model: 'm' } as any;
+  const list = vi.spyOn(agents, 'listAgents').mockResolvedValue([def]);
+  const get = vi.spyOn(agents, 'getAgent').mockResolvedValue(def);
+  const enqueue = vi.spyOn(loop, 'enqueueRun').mockImplementation(() => {});
+  try {
+    const tool = manageScheduleProvider.tools()[0];
+    const save = (args: Record<string, unknown>, runId: string) => tool.execute({
+      action: 'set', name: 'Brief', prompt: 'Write the brief', date: '2026-12-10T09:00', auto: true, ...args,
+    }, { runId, agentSlug: def.slug, timeZone: 'UTC' } as any);
+    const entry = async () => schedule.entriesOf((await schedule.loadSchedule(def.slug))!)[0];
+    await save({}, 'create');
+    const original = await entry();
+    const now = new Date('2026-12-10T10:00Z');
+    const mark = vi.spyOn(schedule, 'markEntryFired').mockImplementationOnce(async () => {
+      await save({ id: original.id, name: 'New title' }, 'rename');
+    });
+    try { await launchDueSchedules(now); } finally { mark.mockRestore(); }
+    expect((await entry()).lastRun).toBe('');
+    await launchDueSchedules(now);
+    expect(await entry()).toMatchObject({ name: 'New title', lastRun: now.toISOString() });
+    expect(enqueue).toHaveBeenCalledOnce();
+    await save({ id: original.id, date: '2026-12-11T09:00' }, 'move');
+    await schedule.markEntryFired(def.slug, original.id, new Date('2026-12-11T10:00Z'), original);
+    expect(schedule.nextScheduleOccurrence(await entry(), now)?.toISOString()).toBe('2026-12-11T09:00:00.000Z');
+  } finally { enqueue.mockRestore(); get.mockRestore(); list.mockRestore(); }
 });

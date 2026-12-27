@@ -119,18 +119,14 @@ async function main() {
     process.exit(1)
   }
 
-  /** 文件面板:档位锁在条目上之后(2026-10-03)笔记 Space 里没有它了,它在 Tangu Space 的右栏。到那儿从 ＋ 的
-   *  「最近使用」把笔记A 开成聊天旁边的标签 —— 主区活动视图是编辑器时,库本身就是文件面板里的一个工作区
-   *  (WorkspaceView.FilesBody 的 vaultCtx 合并)。右栏默认收起:先展开,再点它的标签。 */
+  // Keep chat active. Opening a note replaces the right-hand Files tab
+  // with note companions. The local vault is already in the workspace list.
   const showFilesPanel = async (win) => {
     await win.locator('.rb-space[aria-label="Tangu"]').first().click({ timeout: 15_000 })
     await win.waitForTimeout(2500)
-    await win.locator('.dv-new-tab').first().click({ timeout: 10_000 })
-    await win.locator('.newtab-card', { hasText: '笔记A' }).first().click({ timeout: 10_000 })
-    await win.waitForTimeout(1500)
     const right = win.locator('.dv-edge-right')
     if ((await right.getAttribute('aria-pressed')) !== 'true') await right.click({ timeout: 10_000 })
-    await win.locator('.wb-tab--icon:not(.wb-tab--left)[title="工作区"]').first().click({ timeout: 10_000 })
+    await win.locator('.wb-tab--icon:not(.wb-tab--left)[data-view-type="workspace"]').first().click({ timeout: 10_000 })
   }
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-sbdrop-'))
   const userData = path.join(home, 'userdata')

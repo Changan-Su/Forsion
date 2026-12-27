@@ -3,6 +3,13 @@ import { quotaExhaustedText, RATE_LIMIT_RE, tryAgainMsFromText } from '../contra
 import { isOfflineLlmError, isLocalTransportError, probeTargetOf, probeNetwork, waitForNetwork, sleepOrAbort, NETWORK_WAIT_MAX_MS } from './netWait.js';
 import { lastWakeAt, sleepIntervals, sleptMsBetween } from './sleepDetector.js';
 
+// The run error event carries the message only. Keep known actionable codes
+// across that boundary without forwarding arbitrary provider metadata.
+export function providerErrorMessage(code: unknown, message: string): string {
+  return typeof code === 'string' && /^(?:model_not_found|model_not_available|invalid_model|unsupported_model|policy_violation|content_policy_violation|content_filter|safety_violation)$/i.test(code)
+    && !String(message).includes(code) ? `[${code}] ${message}` : String(message);
+}
+
 /** 有界重试判别:LLM 流式调用抛的错是否值得重试。
  *  - 用户主动 abort(name==='AbortError')→ 否(标 aborted,不是失败)
  *  - LlmError:4xx 客户端错(除 408/425/429)不重试;5xx / 408 / 425 / 429 / status 0(含 idle 504)→ 是
@@ -13,6 +20,10 @@ export function isRetryableLlmError(err: unknown): boolean {
   if (err instanceof LlmError) {
     // 额度 / 配额耗尽常以 429 返回,但要几小时才重置:必须先于状态码判,否则白重试 3 次(PI-DSH 评审 R5,借 pi retry.ts)。
     if (quotaExhaustedErr(err)) return false;
+    // HTTP 200 streams may report a terminal provider failure in a synthetic 502.
+    const code = String((err as LlmError & { code?: string }).code || '').toLowerCase();
+    if (/^(?:model_not_found|model_not_available|invalid_model|invalid_request_error|unsupported_model|permission_denied|permission_error|authentication_error|invalid_api_key|policy_violation|content_policy_violation|content_filter|safety_violation|account_deactivated|context_length_exceeded)$/.test(code)) return false;
+    if (err.status >= 500 && /\bmodel(?: [^\n]{1,100})? (?:does not exist|not found|is not available to you)\b|\bcontent policy violation\b/i.test(err.message)) return false;
     const s = err.status;
     return s === 0 || s === 408 || s === 425 || s === 429 || s >= 500;
   }

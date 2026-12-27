@@ -1,0 +1,25 @@
+{
+  "formatVersion": 1,
+  "name": {
+    "zh": "测试模板",
+    "en": "Test template"
+  },
+  "description": {
+    "zh": "夹具",
+    "en": "Fixture"
+  },
+  "rule": {
+    "cond_type": "daily_at",
+    "time": "18:30",
+    "time_zone": "Asia/Shanghai",
+    "actions": [
+      {
+        "type": "send_message",
+        "agentSlug": "helper",
+        "delivery": "solo",
+        "source": "agent",
+        "prompt": "Summarize what I did today in three lines."
+      }
+    ]
+  }
+}

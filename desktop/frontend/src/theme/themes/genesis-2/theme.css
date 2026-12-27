@@ -1,0 +1,70 @@
+/* Genesis 2.0 shares the Genesis frame from base.css and the LCL engine.
+ * theme.json selects the palette. Only glass materials belong here. */
+
+/* ═══ 浮层磨砂(毛玻璃开着时;DESIGN §3「浮层表面 token」)═══
+ * 只给四个表面 token,不逐个列类名。浓度刻意比 Glass 厚(菜单 86% / 弹窗 90%):Claude 的浮层近乎实色,
+ * 磨砂只用来让身后的界面隐约有影子,不让字发飘。 */
+:root[data-theme='genesis-2']:not([data-glass='off']) {
+  /* 浓度接设置滑块(theme.json settings → 宿主写成 :root 内联变量);兜底值与 theme.json default 逐字一致。 */
+  --surface-menu: color-mix(in srgb, var(--bg-card) var(--g2-float-pct, 86%), transparent);
+  --surface-float: color-mix(in srgb, var(--bg-card) min(calc(var(--g2-float-pct, 86%) + 4%), 100%), transparent);
+  --surface-blur: blur(24px) saturate(150%);
+}
+
+/* ═══ 侧栏原生玻璃(毛玻璃开 + 设置里「侧栏透出桌面」开 + 主进程确认原生材质已生效)═══
+ * 原生材质:mac = NSVisualEffectView sidebar,Windows 11 22H2+ = DWM Acrylic(electron/windowMaterial.ts)。
+ * 是否生效看 <html data-native-glass>,由 theme/loader.ts 按主进程的应答写:'on' 才透。mac 在应答回来之前
+ * (属性还没有)先按开着画,免得首帧先实色再变玻璃;Windows 必须等应答,旧版系统调不出材质时一直是实色。
+ * 0 stage:一路透到窗口。html 的实色底是 index.html 的 FOUC 脚本用内联样式打的,只有 !important 压得过(同 Glass)。 */
+:root[data-theme='genesis-2']:is([data-native-glass='on'], [data-platform='mac']:not([data-native-glass]):not([data-glass-window='off'])):not([data-glass-window='off']):not([data-glass='off']) {
+  /* 侧栏浓度 = 设置里的「侧栏浓度」滑块(缺省 30%);系统与应用明暗不一致时至少 84%(见下方媒体查询那段)。 */
+  --g2-pane: color-mix(in srgb, var(--sidebar-bg) max(var(--g2-pane-pct, 30%), 84%), transparent);
+  background: transparent !important;
+}
+:root[data-theme='genesis-2']:is([data-native-glass='on'], [data-platform='mac']:not([data-native-glass]):not([data-glass-window='off'])):not([data-glass-window='off']):not([data-glass='off']) :is(body, .shell, .shell-top, .shell-work, .wb-dockview) {
+  background: transparent;
+}
+:root[data-theme='genesis-2']:is([data-native-glass='on'], [data-platform='mac']:not([data-native-glass]):not([data-glass-window='off'])):not([data-glass-window='off']):not([data-glass='off']) .dockview-theme-lcl {
+  --dv-background-color: transparent;
+  --dv-group-view-background-color: transparent;
+  --dv-tabs-and-actions-container-background-color: transparent;
+}
+/* 原生材质跟系统明暗走(Electron 里 prefers-color-scheme 反映的就是系统 / nativeTheme;mac 的 vibrancy 与 Windows 的 Acrylic 都如此)。系统与应用明暗一致时,
+ * 材质本身就是对的深 / 浅,直接用滑块值让玻璃透出来(Claude 这时几乎不染);不一致时上面那条取 max(滑块, 84%),
+ * 防暗色侧栏被浅色材质冲白。12-11 用户实看:深色系统 + 84%「跟原来没什么区别」,40% 仍「不够透」→ 缺省 30% 并接滑块。
+ * 宿主总会把滑块值(没调过 = default)写成内联变量,所以「一致 / 不一致」只能在 --g2-pane 这一层分,不能靠覆写 --g2-pane-pct。 */
+@media (prefers-color-scheme: dark) {
+  :root.dark[data-theme='genesis-2']:is([data-native-glass='on'], [data-platform='mac']:not([data-native-glass]):not([data-glass-window='off'])):not([data-glass-window='off']):not([data-glass='off']) {
+    --g2-pane: color-mix(in srgb, var(--sidebar-bg) var(--g2-pane-pct, 30%), transparent);
+  }
+}
+@media (prefers-color-scheme: light) {
+  :root:not(.dark)[data-theme='genesis-2']:is([data-native-glass='on'], [data-platform='mac']:not([data-native-glass]):not([data-glass-window='off'])):not([data-glass-window='off']):not([data-glass='off']) {
+    --g2-pane: color-mix(in srgb, var(--sidebar-bg) var(--g2-pane-pct, 30%), transparent);
+  }
+}
+
+/* 1 chrome + 2 pane:ribbon、侧栏和纸卡外框同一层染色;只染色,不 blur。
+ * 「外壳随内容取色」开着时照样刷：取色层(spaceAmbient.css 的 .shell::before)垫在这层下面，按 (100% − 浓度) 透上来。
+ * 12-11 曾在取色开时整条跳过(当时浓度缺省 84%,会把取色整片盖成侧栏灰),结果用户报「开了取色，浓度就调不了」;
+ * 浓度缺省降到 30% 后不必再跳过：滑块 0% = 纯玻璃 + 取色，越往上越接近侧栏色。 */
+:root[data-theme='genesis-2']:is([data-native-glass='on'], [data-platform='mac']:not([data-native-glass]):not([data-glass-window='off'])):not([data-glass-window='off']):not([data-glass='off']) :is(.rb, .dockview-theme-lcl .dv-groupview) {
+  background: var(--g2-pane);
+}
+/* 侧栏里自己铺了侧栏色的视图置透明,否则在半透的组上叠出一块实色补丁(同 Glass)。 */
+:root[data-theme='genesis-2']:is([data-native-glass='on'], [data-platform='mac']:not([data-native-glass]):not([data-glass-window='off'])):not([data-glass-window='off']):not([data-glass='off']) .t2s-side {
+  background: transparent;
+}
+/* 只让纸卡外的留白透出组底色。纸卡本身由 LCL 画实色并裁圆角。 */
+:root[data-theme='genesis-2']:is([data-native-glass='on'], [data-platform='mac']:not([data-native-glass]):not([data-glass-window='off'])):not([data-glass-window='off']):not([data-glass='off']) .dockview-theme-lcl .dv-groupview:not(:has(.wb-tab--icon)) .dv-content-container {
+  background: transparent;
+}
+
+/* 取色开着时，去掉 spaceAmbient.css 的 .shell::after 盖板(仅原生玻璃生效时)。
+ * 那层是 46–58% 的 --sidebar-bg + backdrop-filter,把原生玻璃整片盖成同一种紫灰：换 hud / window 材质读数都不变。
+ * 去掉以后，取色的 ::before 渐变直接叠在原生玻璃上，既带内容色又透得出壁纸。
+ * 12-11 用户看了真窗口对比，选了方案 1(docs/ToBeImproved/Genesis2侧栏玻璃材质对比_2026-12-11)。
+ * 这样外壳层也不再挂 backdrop-filter(DESIGN §4 第 1 条)。没有原生玻璃时盖板照旧。 */
+:root[data-theme='genesis-2']:is([data-native-glass='on'], [data-platform='mac']:not([data-native-glass]):not([data-glass-window='off'])):not([data-glass-window='off'])[data-ambient='on']:not([data-glass='off']) .shell::after {
+  display: none;
+}

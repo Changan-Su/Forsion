@@ -13,7 +13,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import {
   SYNC_RECORD_MAX_FAILED, SYNC_RECORD_MAX_ROWS, SYNC_RECORD_RETENTION_MS, sameVaultRoot,
-  type SyncFailure, type SyncRoundRecord,
+  type FollowedMove, type SyncFailure, type SyncRoundRecord,
 } from '../shared/vaultSync'
 
 const ENGINES = new Set(['legacy', 'content', 'remote', 'web'])
@@ -37,12 +37,31 @@ function cleanFailure(raw: unknown): SyncFailure | null {
   }
 }
 
+const MOVE_KINDS = new Set(['file', 'page', 'folder'])
+function cleanFollowed(raw: unknown): FollowedMove | null {
+  const m = raw as Partial<FollowedMove> | null
+  const id = str(m?.id, 300), from = str(m?.from, 2048), to = str(m?.to, 2048)
+  if (!m || !id || !from || !to || !MOVE_KINDS.has(String(m.kind)) || (m.by !== 'app' && m.by !== 'user')) return null
+  // 个数不知道就整条不要:补成 0 会写出「0 个文件」
+  if (![m.at, m.files, m.reuploaded, m.failed].every((n) => typeof n === 'number' && Number.isFinite(n))) return null
+  return { id, at: m.at!, by: m.by, kind: m.kind as FollowedMove['kind'], from, to, files: num(m.files), reuploaded: num(m.reuploaded), failed: num(m.failed) }
+}
+/** total 不是数 = 不知道,不留(别写成 0)。 */
+function cleanPending(raw: unknown): SyncRoundRecord['pending'] | null {
+  const p = raw as { total?: unknown; aside?: unknown } | null | undefined
+  if (typeof p?.total !== 'number' || !Number.isFinite(p.total) || p.total < 0) return null
+  const total = num(p.total)
+  return { total, aside: Math.min(total, num(p.aside)) }
+}
+
 /** 收进来的记录先过一遍:形状不对 = 不收(来自 Extend,是数据)。 */
 export function cleanRecord(raw: unknown): SyncRoundRecord | null {
   const r = raw as Partial<SyncRoundRecord> | null
   const id = str(r?.id, 300), feed = str(r?.feed, 2048)
   if (!r || id === null || feed === null || !ENGINES.has(String(r.engine)) || !TARGETS.has(String(r.target))) return null
   if (typeof r.startedAt !== 'number' || typeof r.finishedAt !== 'number' || !Number.isFinite(r.startedAt) || !Number.isFinite(r.finishedAt)) return null
+  const pending = cleanPending(r.pending)
+  const followed = (Array.isArray(r.followed) ? r.followed : []).map(cleanFollowed).filter((m): m is FollowedMove => !!m).slice(0, SYNC_RECORD_MAX_FAILED)
   const failed = (Array.isArray(r.failed) ? r.failed : []).map(cleanFailure).filter((f): f is SyncFailure => !!f).slice(0, SYNC_RECORD_MAX_FAILED)
   return {
     id, feed,
@@ -61,6 +80,8 @@ export function cleanRecord(raw: unknown): SyncRoundRecord | null {
     ...(Array.isArray(r.recoveryEvents) ? { recoveryEvents: r.recoveryEvents.map((x) => str(x, 300)).filter((x): x is string => x !== null).slice(0, SYNC_RECORD_MAX_FAILED) } : {}),
     ...(Array.isArray(r.skipped) ? { skipped: r.skipped.map((x) => ({ path: str((x as { path?: unknown })?.path, 2048), reason: str((x as { reason?: unknown })?.reason, 200) }))
       .filter((x): x is { path: string; reason: string } => x.path !== null && x.reason !== null).slice(0, SYNC_RECORD_MAX_FAILED) } : {}),
+    ...(pending ? { pending } : {}),
+    ...(followed.length ? { followed, followedTotal: Math.max(followed.length, num(r.followedTotal)) } : {}),
   }
 }
 
@@ -78,6 +99,8 @@ export interface SyncRecordStore {
   list(account: string | null, opts?: { since?: number; feeds?: string[]; vault?: string | null; limit?: number }): Promise<SyncRoundRecord[]>
   /** 等还没落盘的写完(退出前 / 测试) */
   flush(): Promise<void>
+  /** null when no append or disk write is pending. */
+  flushPending(): Promise<void> | null
 }
 
 /** dir = userData/sync-records。onChanged:有新记录(合并后约 300ms 一次)。 */
@@ -88,6 +111,7 @@ export function createSyncRecordStore(dir: string, opts: { onChanged?: () => voi
   const dirty = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | null = null
   let writing: Promise<void> = Promise.resolve()
+  let queuedWrites = 0
   /** 交上来、还在等第一次读盘的记录(flush 要等它们排进写队列) */
   const pending = new Set<Promise<void>>()
 
@@ -121,8 +145,8 @@ export function createSyncRecordStore(dir: string, opts: { onChanged?: () => voi
   }
 
   const writeOut = async (): Promise<void> => {
-    timer = null
     const keys = [...dirty]
+    if (!keys.length) return
     dirty.clear()
     for (const key of keys) {
       const records = await load(key).catch(() => null)
@@ -137,9 +161,27 @@ export function createSyncRecordStore(dir: string, opts: { onChanged?: () => voi
     }
     opts.onChanged?.()
   }
+  const enqueueWrite = (): void => {
+    queuedWrites++
+    writing = writing.then(writeOut, writeOut).finally(() => { queuedWrites-- })
+  }
+
   const schedule = (key: string): void => {
     dirty.add(key)
-    if (!timer) timer = setTimeout(() => { writing = writing.then(writeOut, writeOut) }, delay)
+    if (!timer) timer = setTimeout(() => {
+      timer = null
+      enqueueWrite()
+    }, delay)
+  }
+
+  const flush = async (): Promise<void> => {
+    await Promise.allSettled([...pending])
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+      enqueueWrite()
+    }
+    await writing
   }
 
   return {
@@ -169,10 +211,9 @@ export function createSyncRecordStore(dir: string, opts: { onChanged?: () => voi
       out = out.slice().sort((a, b) => b.finishedAt - a.finishedAt)
       return o.limit ? out.slice(0, o.limit) : out
     },
-    async flush() {
-      await Promise.allSettled([...pending])
-      if (timer) { clearTimeout(timer); timer = null; writing = writing.then(writeOut, writeOut) }
-      await writing
+    flush,
+    flushPending() {
+      return pending.size || dirty.size || queuedWrites ? flush() : null
     },
   }
 }

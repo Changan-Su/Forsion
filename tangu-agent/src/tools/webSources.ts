@@ -47,7 +47,7 @@ export function toWebSource(raw: any): WebSource | null {
   if (!url || url.length > URL_MAX || !/^https?:\/\//i.test(url)) return null;
   let host: string;
   try { host = new URL(url).hostname; } catch { return null; }
-  const out: WebSource = { url, site: host.replace(/^www\./i, '').toLowerCase() };
+  const out: WebSource = { url, retrievedAt: Date.now(), site: host.replace(/^www\./i, '').toLowerCase() };
   const title = clip(raw.title, TITLE_MAX);
   if (title) out.title = title;
   const date = normalizeSourceDate(raw.date ?? raw.datePublished ?? raw.published_date ?? raw.publishedDate ?? raw.publish_date);

@@ -42,3 +42,13 @@ describe('home Continue rows', () => {
     expect(continueRows({ ...base, sessions: [], recents: [], prefsRecents: [] })).toEqual([])
   })
 })
+
+describe('beyond the first three', () => {
+  it('expands past the first three, keeping the same filtering, order and identities', () => {
+    const src = { ...base, sessions: [session('a', 1), session('b', 30), session('c', 50), session('old', 12, { archived: true })],
+      recents: [], prefsRecents: ['plan.md', 'plan.md', 'gone.md', 'old.md'] }
+    const all = continueRows(src, Infinity)
+    expect(all.slice(0, 3)).toEqual(continueRows(src))
+    expect(all.map(r => r.key)).toEqual(['chat:a', 'chat:b', 'chat:c', 'note:plan.md', 'note:old.md'])
+  })
+})

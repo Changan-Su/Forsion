@@ -5,8 +5,8 @@
  *
  * 优先级(`ADDON_STATE_RULES`,从上往下第一条成立的就是它;state.test.ts 用表驱动的单测逐对钉住):
  *
- *   读不到 > 门禁挡下 > 用户关了 > 只跑原版 > 出错被停 > 加载失败 > 原插件版本太低 > 原插件没装 > 等〈另一个〉装上 > 原插件没在跑
- *   > 已暂停 · 样例没过 > 正在核对样例
+ *   读不到 > 门禁挡下 > 用户关了 > 作者关闭拓展 > 只跑原版 > 已并入原版 > 出错被停 > 加载失败 > 原插件版本太低 > 原插件没装 > 等〈另一个〉装上 > 原插件没在跑
+ *   > 已暂停 · 等你确认深改 > 已暂停 · 样例没过 > 正在核对样例
  *   > 已暂停 · 没对上 > 数据格式变了 · 等你确认 > 少一处 > 等它登记 > 还没出现 > 没法自动检查 > 照常
  *
  * 为什么这样排:
@@ -33,7 +33,10 @@
  *    另一边还有在跑的挂接时整体不算「已暂停 · 没对上」,落到「少一处」(那几条必需的也挑进 hooks / mismatched.required,设置页写明哪一边);
  *    一条都不剩才是「没对上」。单原插件的拓展挂接不带 side,和以前完全一样。
  *
- * 留位不计算(类型里有,这一步没有规则):不稳定改法等确认(第 4 期)、已并入原版(第 3 期)。
+ *  · 已并入原版(第 3 期 C5,absorbs.ts):原插件这一版声明已含它、本机这份没改过 → 宿主停着它。排在「只跑原版」之后(用户在原插件上的
+ *    选择先说)、熔断之前(并入了就不再为这一版说出错:那一版的代码已经不用了);也必须排在「原插件没在跑」之前 —— 那一条的 when 吞掉一切
+ *    没在跑、没有样例原因的拓展,放在它后面就永远轮不到。原插件没装 / 太旧时不会有并入的记录(记录按此刻装着的原插件版本认)。
+ *
  * 单条挂接被硬闸标 'faulted'(界面锚点选择器写错 / 跟原插件打起来,view.ts):那一条这次装载里不再挂,不改整体状态
  * (第 1 期的设置页就不给它标签),只算进 `counts`。
  */
@@ -57,8 +60,11 @@ export interface AddonStateInput<H extends AddonStateHook = AddonStateHook> {
   blocked?: boolean
   /** 用户的开关开着。 */
   enabled: boolean
+  authorClosed?: boolean
   /** 原插件开着「只跑原版」。 */
   originalOnly?: boolean
+  /** 已并入原版(第 3 期 C5):原插件这一版声明已含它、本机这份没改过、用户没点「仍然启用」,宿主停着它。 */
+  merged?: boolean
   /** 被熔断停住(这一版;开发副本不熔断)。 */
   faulted?: boolean
   /** 这次装载 setup 出错。 */
@@ -69,6 +75,7 @@ export interface AddonStateInput<H extends AddonStateHook = AddonStateHook> {
   deps?: 'too-old' | 'missing' | 'waiting' | 'off'
   /** 读原插件 JSON 的那几条因「数据格式变了」停着、等用户确认(dataCheck.ts addonDataPaused;第 2 期第 2 步)。 */
   dataChanged?: boolean
+  confirm?: boolean
   /** 宿主为样例扣着它(第 2 期第 4 步,samples.ts):'checking' 正在核对 / 'failed' 没过、用户没点「仍然启用」。 */
   samples?: 'checking' | 'failed'
   /** 它登记的挂接(没在跑时挂接表里没有它的条目)。 */
@@ -111,13 +118,16 @@ export const ADDON_STATE_RULES: readonly AddonStateRule[] = [
   { state: 'unreadable', when: (i) => !!i.unreadable },
   { state: 'blocked', when: (i) => !!i.blocked },
   { state: 'off', when: (i) => !i.enabled },
+  { state: 'author-closed', when: (i) => !!i.authorClosed },
   { state: 'original-only', when: (i) => !!i.originalOnly },
+  { state: 'merged', when: (i) => !!i.merged },
   { state: 'faulted', when: (i) => !!i.faulted },
   { state: 'failed', when: (i) => !!i.setupFailed },
   { state: 'base-too-old', when: (i) => !i.active && i.deps === 'too-old' },
   { state: 'base-missing', when: (i) => !i.active && i.deps === 'missing' },
   { state: 'base-waiting', when: (i) => !i.active && i.deps === 'waiting' },
-  { state: 'base-off', when: (i) => !i.active && (i.deps === 'off' || !i.samples) },
+  { state: 'base-off', when: (i) => !i.active && (i.deps === 'off' || (!i.samples && !i.confirm)) },
+  { state: 'confirm', when: (i) => !!i.confirm },
   { state: 'sample-failed', when: (i) => !i.active && i.samples === 'failed' },
   { state: 'sample-checking', when: (i) => !i.active && i.samples === 'checking' },
   { state: 'mismatch', when: (i) => any(requiredMismatch)(i) && !runningElsewhere(i.hooks), pick: requiredMismatch },
@@ -130,11 +140,7 @@ export const ADDON_STATE_RULES: readonly AddonStateRule[] = [
   { state: 'running', when: () => true },
 ]
 
-/** 全部状态(含留位的两种):读记录时认得出来的取值。 */
-export const ADDON_STATES: readonly AddonState[] = [...new Set<AddonState>([
-  ...ADDON_STATE_RULES.map((r) => r.state),
-  'data-changed', 'confirm', 'merged',
-])]
+export const ADDON_STATES: readonly AddonState[] = ADDON_STATE_RULES.map(r => r.state)
 
 /** 这几种状态里拓展在跑(挂接在挂着;数据格式变了只停读 JSON 那几条,别的照跑)。 */
 export const ADDON_RUNNING_STATES: ReadonlySet<AddonState> = new Set<AddonState>(['data-changed', 'partial', 'waiting', 'not-shown', 'unchecked', 'running'])

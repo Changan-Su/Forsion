@@ -6,6 +6,7 @@ import { deps } from '../../seams/runtime.js';
 import type { ImageGenRequest } from '../../seams/cloudBrain.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
+import { fillPictureArgs, pictureCountNote } from '../../contracts/composerMake.js';
 
 /** 档位白名单:模型偶尔会编('ultra'/'best'),照发就是上游 400。不在表里 → 当没传。 */
 export const IMAGE_QUALITY_TIERS = ['low', 'medium', 'high', 'xhigh', 'max', 'auto'] as const;
@@ -50,9 +51,9 @@ export function assertImageOutputFormat(format: ImageGenRequest['outputFormat'],
 /** 改图只收两种图:模型此刻看得见的图(本轮附件,没有就是上下文里最新那条带图消息的原图,压缩盖掉后就没了)
  *  和本会话生图工具自己产出的图(按文件名查展示记录)。Never resolve model-supplied URLs or paths. */
 const NO_IMAGES = 'No source images are available: nothing is attached to the current message, and no earlier image is visible in this conversation. File paths written in the message text are not attachments. Ask the user to attach the source images (paste or drag them into the chat) in their next message, then call edit_image again. Do not retry before that.';
-const IMAGE_TOOL_SOURCES = new Set(['generate_image', 'edit_image']);
+export const IMAGE_TOOL_SOURCES: ReadonlySet<string> = new Set(['generate_image', 'edit_image', 'recover_image']);
 
-function decodeImage(url: string) {
+export function decodeImage(url: string) {
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
   if (!match || url.length > 8_000_000) throw new Error('Use PNG, JPEG or WebP images smaller than 6 MB. Remote URLs are not fetched.');
   const data = Buffer.from(match[2], 'base64');
@@ -95,23 +96,34 @@ export function editInputs(inputs: ReadonlyArray<{ url: string; name?: string }>
   ];
 }
 
+/** The image a mistyped name starts like: same first part of the id, same number, same type, and only when one image fits.
+ *  Copied names go wrong towards the end, where the id of another image in view slips in. */
+function startsLike<T extends { name: string }>(files: readonly T[], ref: string): T | undefined {
+  const key = (name: string) => /^((?:image|edit)-[0-9a-f]{8})-[0-9a-f-]{20,32}(-\d+\.\w+)$/.exec(name)?.slice(1).join('');
+  const want = key(ref), fits = want ? files.filter(f => key(f.name) === want) : [];
+  return new Set(fits.map(f => f.name)).size === 1 ? fits[0] : undefined;
+}
+
 /** previous_outputs → 本会话生图工具产出的图。只当名字去查展示记录,不当路径读;没打 source 标记的(display_file 展示的本机文件)不算。 */
 export async function previousOutputs(refs: unknown, ctx: Pick<ToolContext, 'listDisplayFiles' | 'cwd'>): Promise<Array<{ url: string; name: string }>> {
   if (refs === undefined) return [];
   if (!Array.isArray(refs) || refs.length > 8 || new Set(refs).size !== refs.length) throw new Error('previous_outputs must list up to 8 distinct file names.');
   if (!refs.length) return [];
   const files = (await ctx.listDisplayFiles?.()) ?? [];
-  return Promise.all(refs.map(async (ref) => {
+  const outputs = await Promise.all(refs.map(async (ref) => {
     if (typeof ref !== 'string' || !/^[\w.-]{1,128}$/.test(ref)) throw new Error(`previous_outputs takes file names of images generated in this conversation (e.g. edit-3f2a.png), not paths or URLs: ${String(ref)}`);
-    const item = files.find(f => f?.name === ref && IMAGE_TOOL_SOURCES.has(f.source as string));
+    const made = files.filter(f => f && IMAGE_TOOL_SOURCES.has(f.source as string));
+    const item = made.find(f => f.name === ref) ?? startsLike(made, ref);
     if (!item) throw new Error(`${ref} is not an image generated in this conversation. Ask the user to attach it instead.`);
-    if (item.dataUrl) return { url: item.dataUrl, name: ref };
+    if (item.dataUrl) return { url: item.dataUrl, name: item.name };
     if (!item.path) throw new Error(`${ref} has no stored bytes. Ask the user to attach it instead.`);
     let buf: Buffer;
     try { buf = await fs.readFile(path.resolve(ctx.cwd || '', item.path)); } catch { throw new Error(`${ref} no longer exists on disk. Ask the user to attach it instead.`); }
     if (!item.sha256 || sha256(buf) !== item.sha256) throw new Error(`${ref} has changed on disk since it was generated. Ask the user to attach it instead.`);
-    return { url: `data:${item.mime || 'image/png'};base64,${buf.toString('base64')}`, name: ref };
+    return { url: `data:${item.mime || 'image/png'};base64,${buf.toString('base64')}`, name: item.name };
   }));
+  if (new Set(outputs.map(o => o.name)).size !== outputs.length) throw new Error('previous_outputs must list up to 8 distinct file names.');
+  return outputs;
 }
 
 export const sha256 = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
@@ -163,6 +175,8 @@ export function makeImageEditTool(pickModel: PickModel): ReturnType<ToolProvider
           ...(fromAttachments ? [sentAt ? `${fromAttachments} image(s) from the user's message ${minutesAgo(sentAt)}` : `${fromAttachments} attached image(s)`] : []),
           ...outputs.map(o => o.name),
         ].join(' and ');
+        const before = ctx.currentImageOutputs?.().length ?? 0;
+        args = fillPictureArgs(args, ctx.make, before);
         const model = String(args.model || ctx.imageModelId || '').trim() || (await pickModel(ctx.appId)).id;
         if (!model) throw new Error('No image model is available. Check your account connection and image model settings.');
         const size = String(args.size || (options.outputFormat === 'gif' ? 'auto' : '1:1'));
@@ -178,7 +192,7 @@ export function makeImageEditTool(pickModel: PickModel): ReturnType<ToolProvider
         const saved = ctx.execMode === 'host' && ctx.cwd ? 'saved to the generated/ folder as' : 'saved as';
         const reuse = result.images.every(image => image.mime === 'image/gif') ? '' : '; to edit one again, pass its file name in previous_outputs';
         return `Edited ${result.images.length} image(s) using ${sources}. Results are displayed and ${saved} ${names.join(', ')}${reuse}. ` +
-          `Give a brief caption${sentAt ? " that mentions you used the images from the user's earlier message" : ''}; do not call display_file.`;
+          `Give a brief caption${sentAt ? " that mentions you used the images from the user's earlier message" : ''}; do not call display_file.${pictureCountNote(ctx.make, before, n, names.length)}`;
       } catch (error) {
         if (ctx.signal?.aborted) throw error;
         const message = error instanceof Error ? error.message : String(error);

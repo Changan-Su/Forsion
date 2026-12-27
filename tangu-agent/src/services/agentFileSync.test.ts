@@ -78,6 +78,23 @@ describe('runAgentFilesSync on an archived account (old accounts B, 11-06)', () 
     expect(readFileSync(path.join(dir, 'Library', 'reference.md'), 'utf8')).toContain('已同步');
   });
 
+  it('holds both generations even with the sync seal lifted, including pending remote deletions', async () => {
+    const {dir} = await pulled();
+    const cloud = emptied(false);
+    const root = path.dirname(dir);
+    const scope = agentSyncScope(cloud,'user-1')!;
+    const removal = path.join(root,'.cloudsync-deleted','aria');
+    mkdirSync(removal,{recursive:true});
+    writeFileSync(path.join(removal,scope),'123');
+    writeFileSync(path.join(root,'.persona-cloud-example-aria.json'),JSON.stringify({version:1,status:'pending',slug:'aria',id:slug}));
+    cloud.getManifest = async () => [{slug:'aria',files:modern}];
+    const result = await runAgentFilesSync(cloud,'user-1');
+    expect(result.ok).toBe(true);
+    expect(cloud.calls).toEqual([]);
+    expect(existsSync(path.join(removal,scope))).toBe(true);
+    expect(readFileSync(path.join(dir,'SOUL.md'),'utf8')).toBe('云端人格');
+  });
+
   it('negative control: the same empty manifest without the archive mark deletes the unmodified local copy', async () => {
     const { dir } = await pulled();
     expect(existsSync(path.join(dir, 'SOUL.md'))).toBe(true);

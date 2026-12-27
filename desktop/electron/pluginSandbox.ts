@@ -19,21 +19,34 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, type Server, type Socket } from 'node:net'
-import { cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { effectivePluginId } from '../shared/products'
-import { sanitizeRequiresPlugins } from '../shared/amadeus/ipc'
+import { declaresExtends, sanitizeRequiresPlugins } from '../shared/amadeus/ipc'
+import type { AddonFeatures } from './pluginAddonsFlag'
+import { SANDBOX_ADDON_INSTALL_OFF } from './sandboxAddonInstall'
 import { sanitizeNetworkPatterns } from '../shared/pluginNetwork'
 import { parseSandboxCommandValue, parseSandboxStatus, type SandboxAddon, type SandboxInstalled, type SandboxStatus } from '../../tangu-agent/src/contracts/pluginSandbox'
 import { ADDON_SAMPLE_LIMITS, parseAddonSamples, runAddonSampleCases, sanitizeAddonSamplesPath, type AddonSampleStepAnswer } from '../shared/addonSamples'
 import { defineMainMessages } from './mainI18n'
 import { DEFAULT_APPEARANCE } from '../shared/startupAppearance'
+import { DeepReason, deepFailure } from '../shared/addonDeep'
+import type { DeepTrialRunner } from '../shared/addonDeepSource'
+import type { DeepTrialReport } from './addonDeepTrial'
 
 /** 「安装到我的 Forsion」确认框(main.ts 弹)。 */
 export const PLUGIN_SANDBOX_MESSAGES = defineMainMessages({
+  'main.pluginSandbox.zipWarning': {
+    zh: '请只安装来源可信的 ZIP。这个插件未经商店审核，能访问你的智库。捆绑的引擎代码可以读写本机文件并联网。',
+    en: 'Only install a ZIP you trust. This plugin has not been reviewed by the Store and can access your vault. Bundled engine code can read and write local files and access the network.',
+  },
+  'main.pluginSandbox.zipFile': { zh: '本地文件：{file}', en: 'Local file: {file}' },
+  'main.pluginSandbox.zipEngines': { zh: '引擎插件：{ids}', en: 'Engine plugins: {ids}' },
+  'main.pluginSandbox.zipReload': { zh: '已安装相同的「{id}」{version}。重新加载它？', en: 'The same copy of “{id}” {version} is installed. Reload it?' },
+  'main.pluginSandbox.reload': { zh: '重新加载', en: 'Reload' },
   'main.pluginSandbox.installTitle': { zh: '安装插件', en: 'Install plugin' },
   'main.pluginSandbox.installMessage': { zh: '把「{name}」{version} 安装到你的 Forsion？', en: 'Install "{name}" {version} in your Forsion?' },
   'main.pluginSandbox.installDetail': {
@@ -41,6 +54,11 @@ export const PLUGIN_SANDBOX_MESSAGES = defineMainMessages({
     en: 'A copy of {dir} goes into your plugins folder. Once installed it gets the permissions declared in its manifest.json and can access your vault.',
   },
   'main.pluginSandbox.installNetwork': { zh: '会访问：{domains}', en: 'Accesses: {domains}' },
+  'main.pluginSandbox.installAddon': {
+    // 最后一句(装上的代价)的正本在 tangu-agent/src/contracts/addonInstallCopy.ts;主进程字典要能静态取值,这里只能照抄(pluginSandbox.test.ts 核对)
+    zh: '这是一个拓展，带着给 Tangu 的工具或技能：装好后它们进 Tangu，引擎里的代码能读写本机文件、联网。这个拓展在 Forsion 中加载着的开发副本会撤下，由装好的这份接替。装好的拓展不算本机做的：它的界面那一半读不到原插件另存的数据，要读得由它带的工具去读。',
+    en: 'This is an add-on that brings tools or skills for Tangu. Once installed they go into Tangu, and the engine code can read and write local files and access the network. Its development copy loaded in Forsion is taken down and the installed copy takes over. An installed add-on does not count as made on this device: its UI half cannot read the saved data of the plugin it extends; reading that data is left to the tool it brings.',
+  },
   'main.pluginSandbox.install': { zh: '安装', en: 'Install' },
   'main.pluginSandbox.updateMessage': { zh: '用沙箱里这份更新你 Forsion 里的「{name}」？', en: 'Update "{name}" in your Forsion with the sandbox copy?' },
   'main.pluginSandbox.update': { zh: '更新', en: 'Update' },
@@ -470,7 +488,13 @@ export async function sandboxInstalledState(forsionHome: string, dir: string, pl
 }
 
 /** 安装的结果。code:no_sandbox 没在跑 / changed 确认期间沙箱换了插件 / store 同一个插件以别的目录名装着 / same 装的就是这一份(要 force 才重装)/ error 其余。 */
-export interface SandboxInstallResult { ok: boolean; pluginId?: string; code?: 'no_sandbox' | 'changed' | 'store' | 'same' | 'error'; error?: string; installed?: SandboxInstalled | null; cancelled?: boolean }
+export interface SandboxInstallResult {
+  ok: boolean; pluginId?: string; code?: 'no_sandbox' | 'changed' | 'store' | 'same' | 'addon' | 'error'; error?: string; installed?: SandboxInstalled | null; cancelled?: boolean
+  /** 装进去的是拓展(12-18 起,带工具 / 技能、开关开着才装得进去):宿主装完要撤下它的开发副本、让引擎重扫。 */
+  addon?: boolean
+  /** 拓展装上了,但它的开发副本没撤下来(授权名单读不出):开发副本照旧遮住安装版,引擎那一半不会点名。 */
+  devCopyKept?: boolean
+}
 
 export interface SandboxDeps {
   focusWindow?(hwnd: number, pid: number): Promise<boolean>
@@ -489,12 +513,33 @@ export interface SandboxDeps {
   idleMs?: number
   /** 闲置检查的间隔(缺省 1 分钟,单测调小)。自停前提前一个间隔在沙箱窗口里提示。 */
   idleTickMs?: number
+  /** Parent deadline for one disposable deep sample, independent of renderer timers. */
+  deepTrialTimeoutMs?: number
   /** 槽位的父目录(缺省 sandbox = 开发沙箱;演示舞台另起一个实例,用 stages)。 */
   base?: SandboxBase
   /** 用户这份 Forsion 的「插件拓展」开关(启动快照,pluginAddonsFlag.ts):被测的是拓展时报给 agent。没给 = 不知道。 */
   addonsEnabled?(): boolean
   /** 拓展的原插件拷进沙箱用的(缺省 pluginStage.copyPluginPackage;单测注入)。 */
   copyPackage?(src: { dir: string; folder: string }, pluginsDir: string): Promise<void>
+  /** 用户这份 Forsion 的「拓展的工具和技能」开关(启动快照,pluginAddonEngineEnabled):开着时带工具 / 技能的拓展可以在沙箱里跑、
+   *  可以「安装到我的 Forsion」(状态 addonInstall)。没给 = 关,和以前一样。 */
+  addonEngineEnabled?(): boolean
+  addonFeatures?(): Partial<AddonFeatures>
+  /** 安装时对拓展的那道闸(sandboxAddonInstall.ts;main.ts 接上开关和 app 版本)。没给 = 拓展一律不装。 */
+  addonInstallGate?: {
+    /** selfId = 要装进去的那个身份(判拷到旁边的临时目录时,目录名不是它)。 */
+    source(dir: string, selfId?: string): Promise<{ ok: true; addon: boolean } | { ok: false; error: string }>
+    target(dest: string): Promise<{ ok: true; addon: boolean } | { ok: false; error: string }>
+  }
+}
+
+export function sandboxAddonConfig(addon: boolean, deps: Pick<SandboxDeps, 'addonFeatures' | 'addonEngineEnabled'>) {
+  if (!addon) return {}
+  let engine = false
+  try { engine = deps.addonEngineEnabled?.() === true } catch { /* Unavailable on this host. */ }
+  let features: Partial<AddonFeatures> = {}
+  try { features = deps.addonFeatures?.() ?? {} } catch { /* Keep the defaults. */ }
+  return { pluginAddonsEnabled: true, ...features, ...(engine && { pluginAddonEngineEnabled: true }) }
 }
 
 /** 演示舞台(pluginStage.ts)起子进程时额外带的:写进 FORSION_SANDBOX_INFO 的 stage 段、起进程前的准备(拷演示库 / 插件包)、
@@ -545,6 +590,11 @@ export type SandboxChildEvent =
   | { event: 'close'; pluginId: string; gen?: number }
   | { event: 'forward'; kind: 'url' | 'file'; value: string }
 
+interface TrialProcess {
+  home: string
+  child?: Child
+}
+
 interface Child {
   proc: ChildProcess
   server: Server
@@ -579,6 +629,8 @@ interface Child {
   addon?: SandboxAddon | null
   /** 被测拓展的全部原插件(状态里的 addons,12-09 起):单原插件 = [addon],适配拓展两项,普通插件 = []。 */
   addons?: SandboxAddon[]
+  /** 状态里的 addonInstall(拓展带工具 / 技能、用户那份开着「拓展的工具和技能」;refreshInstalled 跟着算)。 */
+  addonInstall?: boolean
 }
 let sandboxGen = 0
 
@@ -633,7 +685,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
   async function readStatus(c: Child): Promise<SandboxStatus | null> {
     const r = await request(c, 'status')
     const st = parseSandboxStatus(r.status)
-    if (st) { st.installed = c.installed ?? null; st.addon = c.addon ?? null; st.addons = c.addons ?? []; c.status = st; changed() }
+    if (st) { st.installed = c.installed ?? null; st.addon = c.addon ?? null; st.addons = c.addons ?? []; st.addonInstall = c.addonInstall === true; c.status = st; changed() }
     return st
   }
 
@@ -650,6 +702,18 @@ export function createPluginSandbox(deps: SandboxDeps) {
 
   /** 重算「用户那份装没装这一份」:起好 / 重载完 / 装完各一次。变了就广播(卡片)并告诉沙箱窗口(顶条的按钮)。舞台不装,不算。 */
   // 正在算时又要算:记一笔 again,等的人拿到的是那一轮(含补算)算完的结果,不是开头那份旧的
+  /** 本次启动「拓展的工具和技能」开着吗(没给 / 抛错 = 关)。 */
+  function addonEngineOn(): boolean {
+    try { return deps.addonEngineEnabled?.() === true } catch { return false }
+  }
+
+  /** 能不能装:和安装那一步同一道闸(开关、带 tangu-plugins/ 或 skills/、门禁;读不出 = 不能)。目标那边(装着普通插件)装时再说。 */
+  async function addonInstallable(dir: string, pluginId: string): Promise<boolean> {
+    if (!addonEngineOn() || !deps.addonInstallGate) return false
+    const v = await deps.addonInstallGate.source(dir, pluginId).catch(() => null)
+    return !!v && v.ok && v.addon
+  }
+
   function refreshInstalled(c: Child): Promise<void> {
     if (folder !== 'sandbox') return Promise.resolve()
     if (c.refreshing) { c.again = true; return c.refreshing }
@@ -657,10 +721,13 @@ export function createPluginSandbox(deps: SandboxDeps) {
       do {
         c.again = false
         const next = await sandboxInstalledState(deps.forsionHome(), c.dir, c.manifest.pluginId).catch(() => null)
+        // 拓展带没带工具 / 技能跟着文件变(保存即重载也走这里);开关关着 / 不是拓展 = false,和以前一样
+        const installable = !!c.addon && await addonInstallable(c.dir, c.manifest.pluginId)
         if (child !== c || c.exited) return
-        const same = JSON.stringify(next) === JSON.stringify(c.installed ?? null)
+        const same = JSON.stringify(next) === JSON.stringify(c.installed ?? null) && installable === (c.addonInstall === true)
         c.installed = next
-        if (c.status) c.status = { ...c.status, installed: next, addon: c.addon ?? null, addons: c.addons ?? [] }
+        c.addonInstall = installable
+        if (c.status) c.status = { ...c.status, installed: next, addon: c.addon ?? null, addons: c.addons ?? [], addonInstall: installable }
         if (!same) { changed(); push(c, 'installed', { installed: next }) }
       } while (c.again)
     })().finally(() => { c.refreshing = null })
@@ -692,10 +759,12 @@ export function createPluginSandbox(deps: SandboxDeps) {
   const ok = (st: SandboxStatus | null, image?: string, error?: string): SandboxResult =>
     st ? { ok: true, text: JSON.stringify(st), ...(image ? { image } : {}), ...(error ? { error } : {}) } : { ok: false, code: 'error', error: 'the sandbox did not report its status' }
 
-  function onLine(c: Child, line: string): void {
+  function onLine(c: Child, line: string, repliesOnly: boolean): void {
     let msg: Record<string, unknown>
     try { msg = JSON.parse(line) } catch { return }
+    if (!msg || typeof msg !== 'object') return
     if (typeof msg.id === 'number') { c.pending.get(msg.id)?.(msg); c.pending.delete(msg.id); return }
+    if (repliesOnly) return // Disposable instances cannot install, reset or forward events.
     const ev = msg.event
     if (ev === 'state') {
       const st = parseSandboxStatus(msg.status)
@@ -707,6 +776,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
         st.installed = c.installed ?? null
         st.addon = c.addon ?? null
         st.addons = c.addons ?? []
+        st.addonInstall = c.addonInstall === true
         c.status = st
         if (st.windowVisible || was) touch(c)
         changed()
@@ -726,8 +796,8 @@ export function createPluginSandbox(deps: SandboxDeps) {
     if (ev === 'forward' && (msg.kind === 'url' || msg.kind === 'file') && typeof msg.value === 'string') deps.onChildEvent({ event: 'forward', kind: msg.kind, value: msg.value.slice(0, 4096) })
   }
 
-  async function spawnChild(dir: string, manifest: SandboxManifest, sessionId?: string, stage?: StageSpawn, samples?: SandboxSamplesGrant): Promise<Child> {
-    const home = deps.forsionHome()
+  async function spawnChild(dir: string, manifest: SandboxManifest, sessionId?: string, stage?: StageSpawn, samples?: SandboxSamplesGrant, trial?: TrialProcess): Promise<Child> {
+    const home = trial?.home ?? deps.forsionHome()
     const paths = sandboxPaths(home, manifest.pluginId, folder)
     const dirs = [paths.userData, `${paths.userData}-dev`, paths.home, paths.workspace, paths.vault]
     for (const d of dirs) await mkdir(d, { recursive: true })
@@ -737,7 +807,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     let addon: SandboxAddon | null = null
     let addons: SandboxAddon[] = []
     let needs: string | undefined
-    if (!stage) {
+    if (!stage && !trial) {
       await mkdir(join(paths.home, 'plugins'), { recursive: true })
       if (!(await insideSandbox(home, paths, [join(paths.home, 'plugins')], folder))) throw new SandboxError('error', `refusing to use ${paths.root}: its plugins folder links outside the sandbox folder`)
       const copy = deps.copyPackage ?? (async (src: { dir: string; folder: string }, to: string) => {
@@ -757,8 +827,9 @@ export function createPluginSandbox(deps: SandboxDeps) {
     const put = async (f: string, data: unknown): Promise<void> => { await rm(f, { force: true }); await writeFile(f, JSON.stringify(data)) }
     // 两份 userData 都写:dev 态的 Electron 会给 --user-data-dir 再挂一个 -dev(main.ts)
     // 「插件拓展」开关(启动快照):只在被测的是拓展时写开;普通插件的配置和以前逐项相同(不写这个键 = 缺省关)
+    const addonConfig = sandboxAddonConfig(!!addon, deps)
     for (const d of [paths.userData, `${paths.userData}-dev`]) {
-      await put(join(d, 'tangu-desktop-config.json'), { mode: 'external', backendUrl: stage?.backendUrl ?? 'http://127.0.0.1:1', token: stage?.backendToken ?? 'sandbox', ...(addon ? { pluginAddonsEnabled: true } : {}) })
+      await put(join(d, 'tangu-desktop-config.json'), { mode: 'external', backendUrl: stage?.backendUrl ?? 'http://127.0.0.1:1', token: stage?.backendToken ?? 'sandbox', ...addonConfig })
       for (const f of ['amadeus-config.json', 'amadeus-config.dev.json']) await put(join(d, f), { localVault: paths.vault, lastVault: paths.vault })
       // 不放开屏:沙箱窗口压在普通窗口之下,开屏等不到「窗口已显示」会一直盖到 10 秒上限,第一张截图拍到的全是它
       await put(join(d, 'startup-appearance.json'), { ...DEFAULT_APPEARANCE, showSplash: false })
@@ -772,7 +843,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     // 样例实例(samples/)恒带 samples 段:子进程据此对话框一律取消、读原插件数据照 baseData(缺省 = 不给),不按开发副本算(12-09)
     // 适配拓展再带 baseDataBy(按原插件包名逐个);单原插件没有这个键,段和以前逐字节相同
     const samplesInfo = folder === 'samples' ? { samples: { baseData: samples?.baseData === true, ...(samples?.baseDataBy ? { baseDataBy: samples.baseDataBy } : {}) } } : {}
-    const info = JSON.stringify({ pluginId: manifest.pluginId, name: manifest.name, version: manifest.version, dir, vault: paths.vault, root: paths.root, ui, ...(stage ? { stage: stage.info } : {}), ...samplesInfo })
+    const info = JSON.stringify({ pluginId: manifest.pluginId, name: manifest.name, version: manifest.version, dir, vault: paths.vault, root: paths.root, ui, ...(stage ? { stage: stage.info } : {}), ...samplesInfo, ...(trial && { deepTrial: true }) })
     const args = [...deps.appArgs, `--user-data-dir=${paths.userData}`, `--lang=${ui.locale === 'en' ? 'en' : 'zh-CN'}`, ...(stage?.args ?? []), ...(deps.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])]
     const dropServer = (): void => { server.close(); if (deps.platform !== 'win32') void rm(sockPath, { force: true }) }
     let proc: ChildProcess
@@ -784,6 +855,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     }
     let markDone!: () => void
     const c: Child = { proc, server, sockPath, sock: null, manifest, dir, paths, sessionId, pending: new Map(), seq: 0, exited: false, done: new Promise((r) => { markDone = r }), lastUsed: Date.now(), status: null, gen: ++sandboxGen, addon, addons, needs }
+    if (trial) trial.child = c
     let helloFail: (e: Error) => void = () => {}
     // 正常退出 / 被杀 / 根本没起来(spawn 失败只发 error + close,不发 exit)都走这一条,只收拾一次
     const finish = (why: string): void => {
@@ -799,7 +871,10 @@ export function createPluginSandbox(deps: SandboxDeps) {
     }
     proc.once('exit', (code) => finish(`exited (${code})`))
     proc.once('close', (code) => finish(`closed (${code})`))
-    proc.on('error', (e) => finish(`spawn failed: ${e.message}`))
+    proc.on('error', (e) => {
+      // A failed kill does not certify that a disposable writer has stopped.
+      if (!trial || !proc.pid) finish(`spawn failed: ${e.message}`)
+    })
     const hello = new Promise<void>((resolve, reject) => {
       helloFail = reject
       const timer = setTimeout(() => reject(new SandboxError('error', 'the sandbox window did not start in time')), HELLO_MS)
@@ -825,7 +900,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
               resolve()
               continue
             }
-            onLine(c, line)
+            onLine(c, line, !!trial)
           }
         })
         sock.on('close', () => { if (c.sock === sock) c.sock = null })
@@ -833,16 +908,50 @@ export function createPluginSandbox(deps: SandboxDeps) {
       })
       void c.done.then(() => clearTimeout(timer))
     })
-    child = c
-    changed()
+    if (!trial) {
+      child = c
+      changed()
+    }
     try {
       await hello
     } catch (e) {
-      await stop()
+      if (!trial) await stop()
       throw e
     }
     deps.log(`[plugin-sandbox] ${manifest.pluginId} started (pid ${proc.pid})`)
     return c
+  }
+
+  // Each side gets a new Electron profile, data home, workspace and empty vault. No package is installed.
+  const runTrialSide: DeepTrialRunner = async task => {
+    const trial: TrialProcess = { home: await mkdtemp(join(tmpdir(), 'forsion-deep-')) }
+    const paths = sandboxPaths(trial.home, task.runtimeId, 'samples')
+    let answered = false
+    try {
+      const c = await spawnChild(paths.workspace, {
+        pluginId: task.runtimeId, name: task.target.id, version: task.target.version,
+      }, undefined, undefined, undefined, trial)
+      const reply = await request(c, 'addonDeepTrial', { task }, deps.deepTrialTimeoutMs ?? REQ_MS)
+      answered = !!reply.trial
+      return (reply.trial ?? null) as Awaited<ReturnType<DeepTrialRunner>>
+    } finally {
+      const c = trial.child
+      const clean = () => rm(trial.home, { recursive: true, force: true, maxRetries: 3 })
+      if (c && !c.exited) {
+        if (answered) {
+          push(c, 'quit', {})
+          await waitForExit(c, 1_000)
+        }
+        if (!c.exited) {
+          try { c.proc.kill('SIGKILL') } catch { /* wait for confirmed exit */ }
+          if (!await waitForExit(c, 5_000)) {
+            void c.done.then(clean).catch(() => deps.log('[plugin-sandbox] trial cleanup failed'))
+            throw new Error('Trial did not exit')
+          }
+        }
+      }
+      await clean()
+    }
   }
 
   /** 样例的一步:跑一条已登记的命令、等它跑完(不走 pending)。拿到命令的回答 = answer(含它抛的错);
@@ -878,6 +987,13 @@ export function createPluginSandbox(deps: SandboxDeps) {
 
   /** 停掉的子进程里还没真退出的(SIGKILL 之后又等了 5 秒还在):清槽位(wipe)看到有就不删(Codex 12-09)。 */
   const lingering = new Set<Child>()
+  function waitForExit(c: Child, ms: number): Promise<boolean> {
+    return new Promise(resolve => {
+      const t = setTimeout(() => resolve(false), ms)
+      void c.done.then(() => { clearTimeout(t); resolve(true) })
+    })
+  }
+
   /** 停掉当前这个:先请它自己退,5 秒不退就 SIGKILL,再等它真退出(最多 5 秒)。回 true = 已经没有在跑的子进程。 */
   async function stop(reason: SandboxLast['reason'] = 'stopped'): Promise<boolean> {
     const c = child
@@ -887,13 +1003,9 @@ export function createPluginSandbox(deps: SandboxDeps) {
     changed()
     if (c.exited) return true
     try { c.sock?.write(JSON.stringify({ id: 0, op: 'quit' }) + '\n') } catch { /* 通道已断 */ }
-    const gone = (ms: number): Promise<boolean> => new Promise<boolean>((resolve) => {
-      const t = setTimeout(() => resolve(false), ms)
-      void c.done.then(() => { clearTimeout(t); resolve(true) })
-    })
-    if (await gone(5_000)) return true
+    if (await waitForExit(c, 5_000)) return true
     try { c.proc.kill('SIGKILL') } catch { /* 已退 */ }
-    if (await gone(5_000)) return true
+    if (await waitForExit(c, 5_000)) return true
     lingering.add(c)
     void c.done.then(() => lingering.delete(c))
     return false
@@ -1080,7 +1192,29 @@ export function createPluginSandbox(deps: SandboxDeps) {
    * 「安装到我的 Forsion」:拷进 <forsionHome>/plugins/<插件 id>(先拷到旁边再换,失败不留半截)。确认框由 main.ts 先弹,
    * expect = 确认框里给用户看的那个插件:等用户点的工夫沙箱换了插件 / manifest 换了 id,就不拿这次同意去装别的。
    */
-  async function install(expect: { pluginId?: string; dir?: string; gen?: number }, opts: { force?: boolean } = {}): Promise<SandboxInstallResult> {
+  /** install 里判拷出来的那一份时顺带记下是不是拓展(串行体内,一次只有一个安装)。 */
+  let installingAddon = false
+  /** 拷出来的那一份能不能换上去:true = 行;'changed' = 清单的 id 变了;{ error } = 拓展那道闸拒了(或读不出)。 */
+  // confirmed = 确认框按哪一种问的用户(true = 拓展、带上引擎那一半的提示;false = 普通插件;没给 = 不核):拷出来的那一份对不上就不装
+  async function installVerdict(tmp: string, srcName: string, pluginId: string, dest: string, confirmed?: boolean): Promise<true | 'changed' | { error: string }> {
+    installingAddon = false
+    let m: Record<string, unknown>
+    try { m = JSON.parse(await readFile(join(tmp, 'manifest.json'), 'utf8')) as Record<string, unknown> } catch { return 'changed' }
+    if (!m || typeof m !== 'object' || effectivePluginId(srcName, m.id) !== pluginId) return 'changed'
+    if (!declaresExtends(m)) return confirmed === true ? 'changed' : true
+    if (confirmed === false) return 'changed'
+    const gate = deps.addonInstallGate
+    if (!gate) return { error: SANDBOX_ADDON_INSTALL_OFF }
+    const source = await gate.source(tmp, pluginId).catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }))
+    if (!source.ok) return { error: source.error }
+    if (!source.addon) return 'changed'
+    const target = await gate.target(dest).catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }))
+    if (!target.ok) return { error: target.error }
+    installingAddon = true
+    return true
+  }
+
+  async function install(expect: { pluginId?: string; dir?: string; gen?: number; addon?: boolean }, opts: { force?: boolean } = {}): Promise<SandboxInstallResult> {
     const c = child && !child.exited ? child : null
     if (!c) return { ok: false, code: 'no_sandbox', error: 'no sandbox is running' }
     const changedMeanwhile: SandboxInstallResult = { ok: false, code: 'changed', error: 'the sandbox changed while you were confirming; try installing again' }
@@ -1104,6 +1238,14 @@ export function createPluginSandbox(deps: SandboxDeps) {
       // 插件目录常是软链(开发者把项目链过来):按真实目录拷,里面的软链也拷成实体,装好的是一份真目录
       const src = await realpath(c.dir)
       await cp(src, tmp, { recursive: true, dereference: true, filter: (p) => !INSTALL_SKIP.test(p.slice(src.length)) })
+      // 判的是拷出来的这一份(就是要换上去的字节):拷的工夫清单换了 id → 不拿这次同意去装;是拓展 → 过拓展那道闸(源 + 目标)
+      const verdict = await installVerdict(tmp, c.dir.split(sep).filter(Boolean).pop() || '', manifest.pluginId, dest, expect.addon)
+      if (verdict !== true) {
+        await rm(tmp, { recursive: true, force: true }).catch(() => {})
+        tmp = ''
+        return verdict === 'changed' ? changedMeanwhile : { ok: false, code: 'addon', error: verdict.error }
+      }
+      const addon = installingAddon
       const had = await lstat(dest).then(() => true, () => false)
       if (had) await rename(dest, old)
       try {
@@ -1115,7 +1257,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
       // 旧的那份删不掉不算装失败(新的已经在位),记一笔
       if (had) await rm(old, { recursive: true, force: true }).catch((r) => deps.log(`[plugin-sandbox] could not remove the previous copy ${old}: ${r instanceof Error ? r.message : String(r)}`))
       await refreshInstalled(c)
-      return { ok: true, pluginId: manifest.pluginId, installed: c.installed ?? null }
+      return { ok: true, pluginId: manifest.pluginId, installed: c.installed ?? null, ...(addon ? { addon: true } : {}) }
     } catch (e) {
       if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => {})
       return { ok: false, code: 'error', error: e instanceof Error ? e.message : String(e) }
@@ -1155,7 +1297,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     // 直接调的重置都是用户点的(卡片 / Coding Studio / 沙箱窗口自己的按钮);agent 的走 exec
     reset: (gen?: number) => revealed(serial(() => (gen === undefined || (child && !child.exited && child.gen === gen)
       ? reset().catch(fail) : Promise.resolve<SandboxResult>({ ok: false, code: 'no_sandbox', error: 'the sandbox changed; nothing was reset' }))), true),
-    install: (expect: { pluginId?: string; dir?: string; gen?: number }, opts?: { force?: boolean }) => serial(() => install(expect, opts)),
+    install: (expect: { pluginId?: string; dir?: string; gen?: number; addon?: boolean }, opts?: { force?: boolean }) => serial(() => install(expect, opts)),
     /** 现在这个沙箱是第几个(没在跑 = null):main.ts 在用户点按钮那一刻记下,确认 / 安装 / 回执都对它。 */
     gen: (): number | null => (child && !child.exited ? child.gen : null),
     /** 重算一次装没装再回(要弹框前用:缓存的那份可能是用户在设置里卸载之前的)。 */
@@ -1205,6 +1347,33 @@ export function createPluginSandbox(deps: SandboxDeps) {
     /** 样例的一步(见 stepIn)。和起停排同一队。 */
     step: (command: string, args?: Record<string, unknown>): Promise<AddonSampleStepAnswer> =>
       serial(async () => { const c = child && !child.exited ? child : null; return c ? stepIn(c, command, args) : { kind: 'infra' as const, error: 'the sandbox is not running' } }),
+    checkInstalledDeep: (addon: Parameters<typeof import('./addonDeepTrial').checkInstalledDeep>[0], baseDir: string) =>
+      serial(async () => {
+        const config = sandboxAddonConfig(true, deps)
+        if (folder !== 'samples' || disposed || !('pluginAddonDeepEnabled' in config) || !config.pluginAddonDeepEnabled) {
+          return deepFailure(DeepReason.Disabled)
+        }
+        return (await import('./addonDeepTrial')).checkInstalledDeep(addon, baseDir, runTrialSide)
+      }),
+    /** Explicit diagnostics only. The feature switch never turns a passing trial into permission to load code. */
+    deepTrial: (dir?: string) => serial(async (): Promise<DeepTrialReport & { active: false; blocked?: DeepReason.Disabled }> => {
+      const config = sandboxAddonConfig(true, deps)
+      const blocked = 'pluginAddonDeepEnabled' in config && config.pluginAddonDeepEnabled === true ? {} : { blocked: DeepReason.Disabled as const }
+      const inactive = { active: false as const, ...blocked }
+      const addonDir = dir ?? child?.dir
+      if (folder !== 'samples' || !addonDir || disposed) return { ...deepFailure(DeepReason.Unrunnable), ...inactive }
+      try {
+        // Passing a directory does not require starting any resident plug-in, even for the original setup.
+        const addon = await readSandboxManifest(addonDir)
+        if (addon.extendsIds?.length !== 1) return { ...deepFailure(DeepReason.SingleBase), ...inactive }
+        const base = await findSandboxBase(deps.forsionHome(), addon.extendsIds[0])
+        if (!base || (!dir && (child?.manifest.pluginId !== addon.pluginId || child.addon?.folder !== base.folder))) {
+          return { ...deepFailure(DeepReason.Unreadable), ...inactive }
+        }
+        const { runDeepTrial } = await import('./addonDeepTrial')
+        return { ...await runDeepTrial(addonDir, addon.pluginId, base.dir, runTrialSide), ...inactive }
+      } catch { return { ...deepFailure(DeepReason.Unreadable), ...inactive } }
+    }),
     /** 停掉并清掉这个插件的槽位目录(<forsionHome>/<槽位>/<插件 id>);只删核过真实路径的。起之前也调一次(上次跑挂了留下的不算数)。 */
     wipe: (pluginId: string): Promise<boolean> => serial(async () => {
       // 子进程真退出了才删(还在跑的会接着往槽位里写;下一轮也不能和它叠着)

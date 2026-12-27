@@ -12,32 +12,35 @@
  *   - **摘要**(同在收尾):按总轮数自己的节奏(isRoundDue),不受补记从头数影响;「随对话更新标题」开着时顺带改标题。
  *   补记与摘要同一轮到点合成一次调用。两者的模型调用都打 `muse/<版本>`(backgroundClientTag)进后台额度,用卜算子那一格模型,
  *   不算进卜算子的 5 小时 token 预算(那只数 kind='muse' 会话的 run);卜算子总开关关着照跑(12-04 用户定),由 memory 段自己的开关管。
+ *   后台模型的额度用完时,这三件都改用对话的模型再试一次,计入那个模型的额度(memoryQuotaFallback.ts);整理不换,等额度恢复。
  *
  * 撤掉的(老配置里的值留着不用):判官写当天日志(主模型 log_event 自己写)、辅助模式、分身判官模式、自定义判断提示词。
  * 照旧不补记:远程设备发起的那一轮(及被远端驱动过的会话)、调过电脑历史的会话(隔离)、分身(Stand-in)。
  * 活动写 special_agent_log(agent 仍记 'historian',活动流按它读);隐藏的整理会话见 historianSession.ts。
  * 本地特性:仅 host-exec profile 形态启用;云端按轮那一半在 historian.ts。
  */
+import { sessionMaybePluginMode } from './pluginModes.js';
 import { isStandInSlug } from '../agents/standIn.js';
 import { v4 as uuidv4 } from 'uuid';
 import { completeHistorianTask } from './historianSession.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { messageTimeOrder, query } from '../core/db.js';
+import { DM_TOPICS_FIELD, applyDmTopics, dmTopicInput, isAgentDmConfig } from './dmTopics.js';
 import { deps } from '../seams/runtime.js';
 import { claudeThinkingHeadroom } from '../llm/openaiCompat.js';
 import type { ChatMessage, ThinkingLevel } from '../core/types.js';
 import { loadSpecialAgentsConfig, memoryUpkeepModelId, memoryUse, type MemoryUpkeepConfig } from './specialAgentsConfig.js';
-import { enterRunContext, currentAgentSlug, runWithClientTag } from '../seams/runContext.js';
+import { enterRunContext, currentAgentSlug, currentRunClientTag, runWithClientTag } from '../seams/runContext.js';
 import { getAgent, resolveMemorySlug, isValidSlug, agentNotesOff } from '../agents/agentRegistry.js';
 import { DEFAULT_AGENT_SLUG } from '../core/tanguHome.js';
 import { redactSecrets } from '../core/redact.js';
 import { backgroundClientTag } from '../core/version.js';
-import { byRunOrder, fillInCursor, fillInDue, fillInDetail, FILLIN_ACTION, RUN_FIRST_EVENT_SQL } from './memoryFillIn.js';
+import { byRunOrder, conversationRoute, fillInCursor, fillInDue, fillInDetail, FILLIN_ACTION, RUN_FIRST_EVENT_SQL } from './memoryFillIn.js';
 import { offScript } from '../core/scriptCheck.js';
 import { appendHarnessCandidates, adoptHarnessNomination, autoAdoptable, noteAutoAdoptable, candidateNeedsUser } from '../agents/harnessStore.js';
 import { scheduleAgentFilesSync } from './agentFileSync.js';
 import { appendCandidates as appendRawCandidates, readCandidates as readRaw } from './memoryCandidates.js';
-import { startMemoryDream } from './memoryDream.js';
+import { getMemoryDream, startMemoryDream } from './memoryDream.js';
 import { normalizeMemoryFact } from './memoryRepository.js';
 import { sessionCalledTool } from './sessionSearchSql.js';
 import { addProjectFact, peekProjectMemory, pendingProjectFacts, projectDetailEntries, projectKnownForJudge, projectLayers, queueProjectFact, resolveProjectMemory } from './projectMemory.js';
@@ -47,6 +50,7 @@ import { HISTORIAN_EMOJI_FIELD } from '../core/sessionEmoji.js';
 import { applyHistorianEmoji } from './sessionEmoji.js';
 import { sessionRemoteTainted } from './remoteTaint.js';
 import { judgeTriggerBlock } from './judgeSignals.js';
+import { resetMemoryQuotaFallback, withQuotaFallback } from './memoryQuotaFallback.js';
 import { deviceTagContext, hasLocalPath } from './deviceTagContext.js';
 import { tagOf, withTag } from '../contracts/deviceTags.js';
 import { agentRoleOf, ledger } from './telemetryLedger.js';
@@ -82,6 +86,7 @@ export const signalCooldownCount = (): number => lastSignalReview.size;
 export function resetHistorianConsolidationState(): void {
   historianBusySessions.clear();
   lastSignalReview.clear();
+  resetMemoryQuotaFallback();
 }
 
 /** 标题的语言与长度口径(起标题与「随对话更新标题」共用)。 */
@@ -167,8 +172,11 @@ function judgeFieldSpecs(wantTitle: boolean, wantMemory: boolean, wantSummary: b
 }
 
 /** 补记 / 摘要的结构化判断 system prompt:一次调用、输出 JSON,只含到点的字段。 */
-function buildJudgeSystem(wantTitle: boolean, wantMemory: boolean, wantSummary: boolean, wantHarness: boolean, wantProject = false, trigger = ''): string {
-  const { fields, example } = judgeFieldSpecs(wantTitle, wantMemory, wantSummary, wantHarness, wantProject);
+function buildJudgeSystem(wantTitle: boolean, wantMemory: boolean, wantSummary: boolean, wantHarness: boolean, wantProject = false, trigger = '', wantTopics = false): string {
+  const spec = judgeFieldSpecs(wantTitle, wantMemory, wantSummary, wantHarness, wantProject);
+  // 私聊自动话题(services/dmTopics.ts):只在私聊、且有未分的消息时加这个字段;例子里补一项,别的字段不变。
+  const fields = wantTopics ? [...spec.fields, DM_TOPICS_FIELD] : spec.fields;
+  const example = wantTopics ? spec.example.replace(/\}$/, `${spec.example === '{}' ? '' : ','}"topics":[{"n":1,"topic":"Expense report"}]}`) : spec.example;
   return [
     UPKEEP_PROMPT,
     '\nRead the conversation below and judge; output **a single JSON object** only, with the following fields:',
@@ -184,10 +192,12 @@ export { redactSecrets }; // 实现已挪 core/redact.ts(harnessStore 共用,免
 /** Candidate collection stays cheap; Dream (default-on, per-Agent opt-out) is scheduled outside the run.
  *  自动整理要两道开关都开:「设置 › 记忆」的「每天整理一次」(dailyTidy,同时「让 Agent 记住你」开着)+ 各 Agent 自己的 Dream 开关。
  *  手动「立即整理」不走这里,照样能用。 */
-async function maybeConsolidate(userId: string, slug: string | undefined, modelId: string, _sessionRef: string, mem: Pick<MemoryUpkeepConfig, 'remember' | 'dailyTidy'>): Promise<void> {
+async function maybeConsolidate(userId: string, slug: string | undefined, modelId: string, _sessionRef: string, mem: Pick<MemoryUpkeepConfig, 'remember' | 'dailyTidy'>, quotaOut = false): Promise<void> {
   historianSignal.getStore()?.throwIfAborted();
   if (!mem.remember || !mem.dailyTidy) return;
   const key = slug || currentAgentSlug() || DEFAULT_AGENT_SLUG;
+  // 后台模型的额度用完了:整理不改用对话的模型,候选留着等恢复。这个 Agent 给整理单独选了模型的不受影响。
+  if (quotaOut && !getMemoryDream(key).config.modelId) return;
   const raw = readRaw(key);
   if (!raw.length) return;
   const oldest = Math.min(...raw.map((r) => Date.parse(`${r.date}T00:00:00Z`)).filter(Number.isFinite));
@@ -420,8 +430,9 @@ export async function userTurns(sessionId: string): Promise<Array<{ text: string
  * run 起点钩子:用户消息一确定(模型尚未开口)就看要不要起标题。fire-and-forget,绝不抛。
  * 不占 historianBusySessions:占了锁收尾的补记 / 摘要会整轮自跳。onTitle = 标题落库后通知客户端刷新。
  * 计费:这一路继承对话 run 的客户端标签(AI 额度)—— 每个会话一次,后台额度用完也照样有标题。
+ * 卜算子的模型是用户自己接的订阅、额度又用完时,改用这个对话的模型起。
  */
-export function onUserRunStart(sessionId: string, userId: string, message: string, _userMessageId: string | undefined, onTitle: (title: string) => void): void {
+export function onUserRunStart(sessionId: string, userId: string, message: string, _userMessageId: string | undefined, onTitle: (title: string) => void, runId?: string): void {
   if (!isLocal()) return;
   void (async () => {
     const mem = loadSpecialAgentsConfig().memory;
@@ -449,18 +460,27 @@ export function onUserRunStart(sessionId: string, userId: string, message: strin
     const wantIcon = mem.autoEmoji && !s.emoji_manual && !String(s.emoji || '').trim();
     const said = used.map((t) => `User: ${t.text}${t.files.length ? `${t.text ? '\n' : ''}[Attachments: ${t.files.join(', ')}]` : ''}`).join('\n').slice(0, 1500);
     const signal = AbortSignal.timeout(30_000);
-    const { model, apiKey, baseUrl, apiModelId } = await deps().brain.llm.resolveModelAndKey(modelId);
-    const payload = await deps().brain.llm.buildProviderPayload({
-      model, apiModelId,
-      messages: [
-        { role: 'system', content: wantIcon ? TITLE_SYSTEM_WITH_ICON : TITLE_SYSTEM },
-        { role: 'user', content: `[User's messages]\n${said}` },
-      ] as ChatMessage[],
-      projectSource: '', usageSource: 'tangu', temperature: 0.3, maxTokens: 600 + claudeThinkingHeadroom({ model, apiModelId }), stream: true, signal,
-      thinkingLevel: 'low', // 抢首帧的小活:不给 = 关思考,给 low 也只是稍微想一下
-    } as any);
-    const res = await deps().brain.llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as any)?.provider, signal });
-    await recordJudgeUsage(userId, modelId, model, res);
+    const client = currentRunClientTag();
+    const answered = await withQuotaFallback({ userId, modelId, client, log, chat: async () => {
+      const chat = await conversationRoute(sessionId, runId);
+      return chat && { modelId: chat.modelId, client }; // 标签就是这一轮自己的,只换模型
+    } }, async (route) => {
+      const { model, apiKey, baseUrl, apiModelId } = await deps().brain.llm.resolveModelAndKey(route.modelId);
+      const payload = await deps().brain.llm.buildProviderPayload({
+        model, apiModelId,
+        messages: [
+          { role: 'system', content: wantIcon ? TITLE_SYSTEM_WITH_ICON : TITLE_SYSTEM },
+          { role: 'user', content: `[User's messages]\n${said}` },
+        ] as ChatMessage[],
+        projectSource: '', usageSource: 'tangu', temperature: 0.3, maxTokens: 600 + claudeThinkingHeadroom({ model, apiModelId }), stream: true, signal,
+        thinkingLevel: 'low', // 抢首帧的小活:不给 = 关思考,给 low 也只是稍微想一下
+      } as any);
+      const res = await deps().brain.llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as any)?.provider, signal });
+      await recordJudgeUsage(userId, route.modelId, model, res);
+      return res;
+    });
+    if (!answered) return; // 没有能用的模型:标题留着占位,下一轮再试
+    const res = answered.value;
     const parsed = wantIcon ? parseJudgement(String(res?.content || '')) : null;
     // 有空格的文字按词数卡(提示词给 5 词,英文 5 词常过 40 字),没空格的(中日)照旧按 40 字;超了 = 模型在说话,这次不写,下一轮重试。
     // 像 JSON 的(给了 {} / 没给 title 字段)也算没起成:不然「{}」会当两个字的标题落库,还挡住之后的重试
@@ -468,7 +488,7 @@ export function onUserRunStart(sessionId: string, userId: string, message: strin
     let title = cleanTitle(parsed ? (typeof parsed.title === 'string' ? parsed.title : '') : res?.content);
     if (unusable(title)) { log(`第 ${round} 轮起标题:模型没给出能用的标题,下一轮再试`); return; }
     const userText = used.map((t) => t.text).join('\n');
-    if (title !== current) title = cleanTitle(await inConversationLanguage(userId, modelId, title, userText || said));
+    if (title !== current) title = cleanTitle(await inConversationLanguage(userId, answered.route.modelId, title, userText || said));
     if (unusable(title)) return; // 改写没成 / 改写出来的不像标题 → 下一轮再试
     // CAS:用户这期间手改过标题就不覆盖,也不报「已更新」(query 无 affectedRows,靠 RETURNING 判命中)。
     // 起点是 New Chat 时,前端发出第一句后会写占位标题 = 原话前 30 字(tanguSlice renameSession,PATCH 再 trim),
@@ -509,6 +529,7 @@ export async function onUserRunDone(sessionId: string, userId: string, memScopeS
   // 会话级互斥:上一轮的补记 / 摘要还在飞 → 整轮跳过(补记不落标记,下一轮自然补)。加锁在首个 await 之前,并发 done 只有一个能进。
   if (historianBusySessions.has(sessionId)) { log(`会话 ${sessionId.slice(0, 8)} 上一轮维护尚在进行,跳过本轮`); return; }
   if (historianBusySessions.size >= 2) return; // bounded background work; never queue user turns
+  if (await sessionMaybePluginMode(sessionId, (id) => deps().state.getAgentConfig(id))) return; // 插件模式的会话不出记忆候选:插件模式写记忆只走 remember,带来源、有上限
   await runHistorianSlot(sessionId, () => runMemoryUpkeep(sessionId, userId, memScopeSlug, { runRemote, signals }));
 }
 
@@ -630,7 +651,6 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
 
     const modelId = await memoryUpkeepModelId();
     if (!modelId) return;
-    const client = museTag();
     ledger.inc('daily_judge', 'rounds');
     ledger.inc('daily_judge', 'roundsIndependent');
     if (chIsolated) ledger.inc('daily_judge', 'isolationSkips');
@@ -661,10 +681,30 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
     const prevSummary = String(sk.summary || '').trim().replace(/\s+/g, ' ').slice(0, 600);
     // 给模型一段用户原话当语言参照:抽象的「对话的语言」压不住它的先验(写错了还有 inConversationLanguage 兜)
     const langRef = transcriptSnapshot.userText && (summaryDue || titleDue) ? `\n\nLanguage reference — the user's own words: «${transcriptSnapshot.userText.slice(-200)}». Write the ${titleDue ? 'title and ' : ''}summary in exactly that language.` : '';
-    const sys = buildJudgeSystem(titleDue, fillDue, summaryDue, judgeHarness, !!projectRef, trigger);
+    // 私聊:顺手给还没分话题的消息归话题(不另起一轮模型)。读失败 = 这次不分,不影响补记 / 摘要。
+    const dmTopics = isAgentDmConfig(sk.agent_config)
+      ? await (async () => {
+          const { directTopics } = await import('./childSessions.js');
+          // 大活的标题读不到 = 不知道:这次不分,免得判官另起一个和大活重名的话题
+          const kids = await directTopics(sessionId, userId);
+          return dmTopicInput(sessionId, kids.map((k) => k.title));
+        })().catch((e: any) => { log(`私聊话题输入读取失败,这次不分: ${e?.message || e}`); return null; })
+      : null;
+    const sys = buildJudgeSystem(titleDue, fillDue, summaryDue, judgeHarness, !!projectRef, trigger, !!dmTopics);
     if (fillDue) ledger.inc('daily_judge', signalFill ? 'fillInsSignal' : 'fillIns');
-    const result = await completeHistorianTask({ sessionId, userId, modelId, task: 'judge', instructions: `${sys}${prevSummary ? `\n\n[Previous summary]\n${prevSummary}` : ''}${projectKnown ? `\n\n[Project memory]\n${projectKnown}` : ''}${langRef}`, transcript, maxTokens: 1600, thinkingLevel: JUDGE_THINKING, signal: historianSignal.getStore(), client });
-    await recordJudgeUsage(userId, modelId, result.model, result, client);
+    // 换模型前把会中途变的几道闸再问一遍(手机接管、调了电脑历史、关掉「让 Agent 记住你」):收紧了就不换。查不出按收紧算。
+    const stillFillable = async (): Promise<boolean> => {
+      try { return memoryUse().remember && !(await sessionRemoteTainted(sessionId)) && !(await sessionCalledTool(sessionId, COMPUTER_HISTORY_TOOL)); } catch { return false; }
+    };
+    const answered = await withQuotaFallback(
+      { userId, modelId, client: museTag(), log, chat: async () => (!fillDue || await stillFillable() ? conversationRoute(sessionId, cursor.lastDoneRunId) : null) },
+      (route) => completeHistorianTask({ sessionId, userId, modelId: route.modelId, task: 'judge', instructions: `${sys}${prevSummary ? `\n\n[Previous summary]\n${prevSummary}` : ''}${projectKnown ? `\n\n[Project memory]\n${projectKnown}` : ''}${dmTopics ? `\n\n${dmTopics.block}` : ''}${langRef}`, transcript, maxTokens: dmTopics ? 2000 : 1600, thinkingLevel: JUDGE_THINKING, signal: historianSignal.getStore(), client: route.client }),
+    );
+    if (!answered) return; // 后台模型和对话的模型都没有额度:这次不补,不落标记
+    // 判断和改写用的是这一条;整理(项目记忆 / Dream)仍用后台模型 modelId
+    const { value: result, route } = answered;
+    const asRoute = <T,>(fn: () => Promise<T>): Promise<T> => (route.switched ? runWithClientTag(route.client, fn) : fn());
+    await asRoute(() => recordJudgeUsage(userId, route.modelId, result.model, result, route.client));
     const raw = result.content;
     historianSignal.getStore()?.throwIfAborted();
     const j = parseJudgement(raw);
@@ -697,7 +737,7 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
     log(`判断: ${titleDue ? `title="${title}" ` : ''}${summaryDue ? `summary=${String((j as any).summary || '').trim() ? '有' : '无'} ` : ''}${fillDue ? `候选=${candidates.length} 条` : ''}`);
 
     if (titleDue && okShort(title) && title !== String(sk.title || '')) {
-      const fixedTitle = cleanTitle(await inConversationLanguage(userId, modelId, title, transcriptSnapshot.userText, client));
+      const fixedTitle = cleanTitle(await asRoute(() => inConversationLanguage(userId, route.modelId, title, transcriptSnapshot.userText, route.client)));
       if (okShort(fixedTitle)) {
         historianSignal.getStore()?.throwIfAborted();
         // 跑的这几十秒里用户可能亲手改了标题:带上标记,没写成就不报「已更新」。
@@ -711,7 +751,7 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
     }
     // 会话摘要(人读,chat_sessions.summary):空串=模型裁定旧摘要仍适用,不动。活动日志只在 UPDATE 真成功后写。
     let summaryText = String((j as any).summary || '').trim().replace(/\s+/g, ' ').slice(0, 500);
-    if (summaryDue && summaryText.length >= 8) summaryText = (await inConversationLanguage(userId, modelId, summaryText, transcriptSnapshot.userText, client)).replace(/\s+/g, ' ').slice(0, 500);
+    if (summaryDue && summaryText.length >= 8) summaryText = (await asRoute(() => inConversationLanguage(userId, route.modelId, summaryText, transcriptSnapshot.userText, route.client))).replace(/\s+/g, ' ').slice(0, 500);
     if (summaryDue && summaryText.length >= 8 && summaryText.toUpperCase() !== 'NOTHING') {
       historianSignal.getStore()?.throwIfAborted();
       const ok = await query(`UPDATE chat_sessions SET summary = ? WHERE id = ?`, [summaryText, sessionId])
@@ -732,8 +772,14 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
       await logActivity(userId, FILLIN_ACTION, fillInDetail(cursor.lastDoneRunId, `${signalFill ? 'signal ' : ''}candidates=${candidates.length}`), sessionId);
     }
 
+    // 私聊话题放在补记 / 摘要 / 标记都落完之后:它出什么错都不能挡前面那些(applyDmTopics 自己不抛,这里再兜一层)。
+    if (dmTopics) {
+      const n = await applyDmTopics(sessionId, dmTopics.ids, (j as any).topics, Date.now(), dmTopics.known).catch(() => 0);
+      log(n ? `私聊话题:归了 ${n} 条消息` : '私聊话题:这次没有写(没有可用的回答,或都已分过)');
+    }
+
     // 整固到期检查(每个做过事的轮跑一次;raw 空/未攒够即刻返回,开销一次文件读)。
-    if (!remoteRound) await maybeConsolidate(userId, effectiveSlug, modelId, sessionId, mem);
+    if (!remoteRound) await maybeConsolidate(userId, effectiveSlug, modelId, sessionId, mem, route.switched);
   } catch (e: any) {
     log(`onUserRunDone 异常: ${e?.message || e}`);
   }

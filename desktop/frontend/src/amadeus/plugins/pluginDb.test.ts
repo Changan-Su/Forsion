@@ -44,6 +44,17 @@ describe('mutateDbCas', () => {
     expect(f.disk.rows).toEqual([{ id: 'r1', cells: { c1: '甲' } }])
   })
 
+  it('tableId is host-owned: what is on disk is written back whatever fn returns', async () => {
+    const f = fakeApi({ ...db([]), tableId: 'T1' })
+    expect(await mutateDbCas(f.api, 'T.db', ({ tableId: _t, ...rest }) => addCol(rest as DbFile))).toEqual({ ok: true })
+    expect(f.disk.tableId).toBe('T1')
+    expect(await mutateDbCas(f.api, 'T.db', (d) => ({ ...d, tableId: 'T2' }))).toEqual({ ok: true })
+    expect(f.disk.tableId).toBe('T1')
+    const g = fakeApi(db([]))
+    expect(await mutateDbCas(g.api, 'T.db', (d) => ({ ...d, tableId: 'forged' }))).toEqual({ ok: true })
+    expect(g.disk).not.toHaveProperty('tableId')
+  })
+
   it('读与写之间别人加了一行 → 第一次 CAS 撞版本 → 重读后重放 fn,那一行**不丢**', async () => {
     const f = fakeApi(db([{ id: 'r1', cells: { c1: '甲' } }]), {
       interfere: (attempt, disk) => (attempt === 0 ? { ...disk, rows: [...disk.rows, { id: 'r9', cells: { c1: '自动化加的' } }] } : null),

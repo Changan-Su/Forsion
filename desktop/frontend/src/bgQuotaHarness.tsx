@@ -4,7 +4,10 @@
  * ?page=memory(记忆页;缺省卜算子页)/ ?dark / ?skin=teal / ?lang=en / ?w=<宽>(缺省 760)/ ?other(卜算子显式选了不计入后台额度的模型)/
  * ?cloud(云端引擎:卜算子页只一句说明;记忆页只画云端做得到的几行)/ ?legacy(配 ?cloud:还没升级的云端网关,memory 段是静态缺省)/
  * ?remote(设备页:引擎对远程来源只回开关摘要 + remote:true,P1-K10b)/ ?museoff(卜算子关着)/ ?project(有当前项目的会话)/
+ * ?super(还开着三个 Super Agent:行香子用别的云端模型、日记助手用自己接的、Recita 用后台模型)/
+ * ?group=activity|permissions|records(卜算子设置的另外三组;缺省 heart)/
  * ?localbg=<id>(本机「设置 → 模型 → 后台任务」那格选了它:m-direct 自己接的 Key / m-pro 别的 Forsion 模型)。
+ * ?managed(后台管理的项:all / hours 只管运行时段 / unreadable 读不到)
  * 跑法:node scripts/e2e-editor.cjs --check=bgquota-settings --shot
  */
 import { createRoot } from 'react-dom/client'
@@ -12,7 +15,8 @@ import { LocaleProvider, setLocaleGlobal } from './i18n'
 import './i18n.generated'
 import './styles/base.css'
 import { applyTheme } from './theme/loader'
-import { SpecialAgentsTab } from './components/SpecialAgentsTab'
+import { ActivityLogView } from './views/ActivityLogView'
+import { MusePreferences } from './components/SpecialAgentsTab'
 import { MemorySettings } from './components/MemorySettings'
 import './components/settingsModal.css'
 import type { AccountQuotaView } from './services/accountQuota'
@@ -22,7 +26,7 @@ import './tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 st
 
 const params = new URLSearchParams(location.search)
 setLocaleGlobal(params.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', params.get('skin') || 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', params.get('skin') || 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
 
 const BACKEND = 'http://stub.local'
 // 引擎请求经 homeTarget() 取地址(宿主接缝):装一个指向桩的宿主,盖掉 appStore 求值时装的那个(同 channelsHarness)
@@ -38,7 +42,7 @@ const config = {
     ? { fillIn: false, everyRounds: 3, summary: false, autoTitle: false, titleFollows: false, autoEmoji: true, harnessCandidates: true } as Record<string, unknown>
     : params.has('cloud')
       ? { remember: true, pastSessions: true, dailyTidy: false, fillIn: true, everyRounds: 3, summary: false, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: false } as Record<string, unknown>
-      : { remember: true, pastSessions: true, dailyTidy: true, fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true } as Record<string, unknown>,
+      : { remember: true, pastSessions: true, dailyTidy: true, chatModelFallback: !params.has('nofallback'), fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true } as Record<string, unknown>,
 }
 const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
 const realFetch = window.fetch.bind(window)
@@ -46,24 +50,46 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   if (!url.startsWith(BACKEND)) return realFetch(input, init)
   const path = new URL(url).pathname
+  if (path === '/agent/special/muse/runtime') {
+    if (params.has('legacy')) return new Response(null, { status: 404 })
+    const empty = { input: 0, output: 0, calls: 0, cached: 0, reportedInput: 0 }
+    const now = Date.now()
+    return json({ rounds: params.has('empty') ? [] : [
+      { startedAt: now - 3900000, endedAt: now - 3840000, status: 'done', model: 'Luna Lite', trigger: 'heartbeat',
+        settings: { mode: 'ask', heartbeatMinutes: 120, cacheKeepalive: true, cacheKeepaliveMinutes: 20 },
+        run: { input: 24000, output: 350, calls: 2, cached: 18000, reportedInput: 20000 },
+        keepalive: { input: 42000, output: 10, calls: 2, cached: 40960, reportedInput: 42000 }, lastRefreshAt: now - 1500000 },
+      { startedAt: now - 10800000, endedAt: now - 10795000, status: 'done', model: 'Luna Lite', trigger: 'manual', settings: null,
+        run: { input: 10000, output: 20, calls: 1, cached: 0, reportedInput: 10000 }, keepalive: empty, lastRefreshAt: null },
+      { startedAt: now - 19200000, endedAt: now - 19196000, status: 'failed', model: 'Luna Lite', trigger: 'schedule', settings: null,
+        run: { input: 12000, output: 120, calls: 1, cached: 0, reportedInput: 0 }, keepalive: empty, lastRefreshAt: null },
+    ] })
+  }
+  const managed = params.get('managed')
+  if (path === '/agent/special/muse/status' && managed === 'all') return json({ status: { enabled: true, mode: 'ask', heartbeatAdvice: { active: true, minutes: 60, cacheMinutes: 20, reason: 'steady', checkedAt: Date.now() } } })
   if (path === '/agent/special/config') {
     if (init?.method === 'POST') {
       const body = JSON.parse(String(init.body || '{}'))
       ;(window as unknown as { __bgHarness: { posts: unknown[] } }).__bgHarness.posts.push(body)
       Object.assign(config.historian, body.historian || {})
       if (!(params.has('cloud') && params.has('legacy'))) Object.assign(config.memory, body.memory || {}) // 旧网关不认 memory 段
-      Object.assign(config.muse, body.muse || {})
+      Object.assign(config.muse, params.has('legacy') ? {} : body.muse || {})
     }
     if (params.has('remote')) {
       return json({ config: { historian: { enabled: config.historian.enabled, everyRounds: config.historian.everyRounds }, muse: { enabled: false, supervisorPollMinutes: config.muse.supervisorPollMinutes } }, remote: true })
     }
-    return json({ config, defaults: { historianPrompt: '' }, ...(params.has('cloud') ? { cloud: true } : {}) })
+    return json({ config, defaults: { historianPrompt: '' }, ...(params.has('cloud') ? { cloud: true } : {}), ...(params.has('modelout') ? { memoryModelOut: true } : {}),
+      ...(managed ? { museControl: managed === 'unreadable' ? { unreadable: true, fields: ['heartbeat', 'cache', 'activeHours', 'model'], settings: {} }
+        : managed === 'hours' ? { unreadable: false, fields: ['activeHours'], settings: { activeHours: { start: 22, end: 6 } } }
+          : { unreadable: false, fields: ['heartbeat', 'cache', 'activeHours', 'model'], settings: { heartbeat: { mode: 'cloud' }, cache: { mode: 'cloud' }, activeHours: 'all', model: 'cloud-background' } } } : {}) })
   }
   if (path === '/agent/models') {
     return json({ models: [{ id: 'm-cheap', name: 'Luna Lite', provider: 'forsion', source: 'forsion' }, { id: 'm-pro', name: 'Opus 5.5', provider: 'forsion', source: 'forsion' },
       { id: 'm-direct', name: 'My Key', provider: 'openai', source: 'direct' }], backgroundModelId: 'm-cheap', defaultModelId: 'm-pro' })
   }
-  if (path === '/agent/agents') return json({ agents: [] })
+  if (path === '/agent/agents') return json({ agents: params.has('super') ? [{ slug: 'aria', name: 'Aria', nameZh: '行香子', nameEn: 'Aria' }, { slug: 'my-diary', name: '日记助手' }] : [] })
+  if (path === '/agent/special/super' && params.has('super')) return json({ agents: [
+    { slug: 'aria', source: 'main', model: 'm-pro' }, { slug: 'my-diary', source: 'direct', model: 'm-direct' }, { slug: 'recita', source: 'background', model: 'm-cheap' }] })
   return json({})
 }
 
@@ -95,7 +121,7 @@ const memoryNav = params.has('cloud')
 document.body.style.background = 'var(--bg)'
 createRoot(document.getElementById('root')!).render(
   <LocaleProvider>
-    {params.get('page') === 'memory'
+    {params.get('page') === 'activity' ? <ActivityLogView /> : params.get('page') === 'memory'
       ? <section className="settings-main" style={{ maxWidth: Number(params.get('w')) || 760, margin: '0 auto' }}>
         <div className="settings-body" style={{ padding: '24px 16px' }}>
           <div className="settings-sub settings-sub--memory">
@@ -104,7 +130,7 @@ createRoot(document.getElementById('root')!).render(
         </div>
       </section>
       : <main className="settings-body" style={{ maxWidth: Number(params.get('w')) || 760, margin: '0 auto', padding: '24px 16px' }}>
-        <SpecialAgentsTab cfg={harnessCfg} onOpenMemory={opened('memory')} />
+        <MusePreferences group={(params.get('group') || 'heart') as 'heart'} modelId={config.muse.modelId} cfg={harnessCfg} onOpenMemory={opened('memory')} />
       </main>}
   </LocaleProvider>,
 )

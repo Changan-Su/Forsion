@@ -1,6 +1,6 @@
 /**
- * Capacitor(Android)原生登录:无 nginx 的同源 /auth 代理,改用系统内浏览器打开 Forsion 登录页,
- * 经自定义 scheme 深链 `tangu://auth-callback?token=…` 回跳 app;token 存 @capacitor/preferences(安全存储)。
+ * Capacitor 原生登录的存取与浏览器那条路(应用内登录的半屏在 signInSheet.ts,令牌也经这里落盘):用系统内浏览器打开 Forsion 登录页,
+ * 经自定义 scheme 深链 `tangu://auth-callback?token=…` 回跳 app;token 存 @capacitor/preferences。
  *
  * 依赖 AndroidManifest.xml 里 tangu scheme 的 intent-filter(见 android/app/src/main/AndroidManifest.xml)。
  * 若 Forsion `/auth` 只放行 http(s) 作 redirect 目标,改用 https bounce 中转页 302 到 tangu://,或走 App Links。
@@ -11,6 +11,13 @@ import { Browser } from '@capacitor/browser'
 import { Preferences } from '@capacitor/preferences'
 import { nativeApiOrigin } from './nativeApiBase'
 
+// A credential-free event for sibling WebViews. Token refreshes belong to the same session.
+export const NATIVE_AUTH_CHANGE = 'forsion_native_auth_change'
+function notifyOtherWindows(): void {
+  // 令牌已经写好 / 删掉了:存储满了只是别的窗口晚一点知道,不能报成没登录上
+  try { localStorage.setItem(NATIVE_AUTH_CHANGE, `${Date.now()}-${Math.random()}`) } catch (err) { console.warn('[tangu-mobile] sibling windows not notified:', err) }
+}
+
 const TOKEN_KEY = 'forsion_token'
 
 export const isNative = (): boolean => Capacitor.isNativePlatform()
@@ -18,11 +25,31 @@ export const isNative = (): boolean => Capacitor.isNativePlatform()
 export async function getStoredToken(): Promise<string> {
   try { return (await Preferences.get({ key: TOKEN_KEY })).value || '' } catch { return '' }
 }
-export async function storeToken(t: string): Promise<void> {
-  try { await Preferences.set({ key: TOKEN_KEY, value: t }) } catch { /* ignore */ }
+async function withTokenLock<T>(work: () => Promise<T>): Promise<T> {
+  return navigator.locks ? await navigator.locks.request('forsion-mobile-auth', work) : work()
 }
-export async function clearStoredToken(): Promise<void> {
-  try { await Preferences.remove({ key: TOKEN_KEY }) } catch { /* ignore */ }
+
+async function saveLogin(t: string, wanted: () => boolean = () => true): Promise<void> {
+  await withTokenLock(async () => {
+    if (!wanted()) throw new Error('Sign-in cancelled.')
+    await Preferences.set({ key: TOKEN_KEY, value: t })
+    notifyOtherWindows()
+  })
+}
+
+/** 应用内登录拿到令牌:存好再重载。没存上就抛,原来的登录态不动。等锁的这会儿用户收起了半屏(wanted 为假)就不存。 */
+export async function completeLogin(token: string, wanted?: () => boolean): Promise<void> {
+  await saveLogin(token, wanted)
+  location.reload()
+}
+
+export function clearStoredToken(expected?: string): Promise<boolean> {
+  return withTokenLock(async () => {
+    if (expected !== undefined && await getStoredToken() !== expected) return false
+    await Preferences.remove({ key: TOKEN_KEY })
+    notifyOtherWindows()
+    return true
+  })
 }
 
 /**
@@ -76,7 +103,9 @@ export async function refreshStoredToken(): Promise<void> {
     const j = await r.json().catch(() => null)
     const fresh = typeof j?.token === 'string' ? j.token : ''
     // 竞态防线:换新在途期间深链可能已存进另一枚(换号登录)——绝不拿旧链条换来的盖掉新的。
-    if (fresh && fresh !== token && (await getStoredToken()) === token) await storeToken(fresh)
+    if (fresh && fresh !== token) await withTokenLock(async () => {
+      if (await getStoredToken() === token) await Preferences.set({ key: TOKEN_KEY, value: fresh })
+    })
   } catch { /* 离线:下次启动再说 */ }
 }
 
@@ -87,11 +116,11 @@ export function bindDeepLinkAuth(onToken: (t: string) => void): void {
   bound = true
   void App.addListener('appUrlOpen', async ({ url }) => {
     try {
-      if (!url || url.indexOf('auth-callback') < 0) return
       const u = new URL(url)
+      if (u.protocol !== 'tangu:' || u.host !== 'auth-callback') return
       const tok = u.searchParams.get('token')
       if (tok) {
-        await storeToken(tok)
+        await saveLogin(tok)
         try { await Browser.close() } catch { /* ignore */ }
         onToken(tok)
       }

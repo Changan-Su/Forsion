@@ -12,6 +12,7 @@
  * 能力闸门),云端形态下 pending 恒空 → 本路由只会回 410,无新攻击面。
  */
 import { Router } from 'express';
+import { onNoticeSettingsChange } from '../channels/config.js';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { getRunForUser } from '../services/runStore.js';
 import { resolveApproval, approvalLocalOnly, customRules, APPROVAL_LOCAL_ONLY_BODY, type ApprovalAction, type CustomApprovalRules } from '../services/approvals.js';
@@ -24,6 +25,9 @@ import { normalizeClientResult, normalizeUiValues, sanitizeText } from './runs.j
 import { parseRemoteOrigin, remoteArgsOverrideRejected, remoteArgsOverrideBody, taintRunRemote, type RemoteInfo } from '../services/remoteOrigin.js';
 import { listPrompts, onPromptChange, promptsRev, sessionAttention, sweepTerminal, type AnswerBy, type PendingPrompt } from '../services/pendingPromptIndex.js';
 import { resolveClientAction } from '../services/clientAck.js';
+import { resolveRenderReceipt } from '../services/renderReceipts.js';
+import { remoteModeDenied } from '../services/remotePromptPolicy.js';
+import { registerPresenceSink } from '../services/presenceQuery.js';
 
 const router = Router();
 
@@ -127,13 +131,13 @@ router.get('/agent/approvals/pending', authMiddleware, async (req, res) => {
 function wireOf(p: PendingPrompt): Record<string, unknown> {
   return {
     id: p.id, kind: p.kind, runId: p.runId, sessionId: p.sessionId, sessionTitle: p.sessionTitle, tool: p.tool,
-    localOnly: p.localOnly, remote: p.remote, createdAt: new Date(p.createdAt).toISOString(),
+    localOnly: p.localOnly, remote: p.remote, ...(p.channel ? { channel: p.channel } : {}), createdAt: new Date(p.createdAt).toISOString(),
   };
 }
 
 //   GET /agent/approvals/stream → text/event-stream
 // 本机专用(桌面主进程订阅远程 run 的待批弹系统通知):unitWeb 允许清单之外的第二道 —— 带 x-forsion-remote 一律 403。
-// 帧:snapshot {rev, items} → added {rev, item} / removed {rev, id, sessionId, outcome, by?};15s 一次 `: hb`。
+// 帧:snapshot {rev, items} → added {rev, item} / removed {rev, id, sessionId, outcome, by?} / ownerNoticeChanged(提醒设置变了,不带 rev);15s 一次 `: hb`。
 router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
   if (!localOnly()) return res.status(404).json({ detail: 'not available in this deployment' });
   if (parseRemoteOrigin(req.headers)) return res.status(403).json({ code: 'LOCAL_ONLY', detail: 'This feed is only available on the computer running the engine.' });
@@ -148,14 +152,18 @@ router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
     if (ended || res.writableEnded) return;
     try { res.write(s); (res as any).flush?.(); } catch { /* socket closed */ }
   };
+  const offPresence = registerPresenceSink((frame) => safeWrite(`data: ${JSON.stringify(frame)}\n\n`));
   const unsub = onPromptChange((c) => {
     safeWrite(`data: ${JSON.stringify(c.type === 'added' ? { type: 'added', rev: c.rev, item: wireOf(c.item) } : c)}\n\n`);
   });
+  const offNotice = onNoticeSettingsChange(() => safeWrite('data: {"type":"ownerNoticeChanged"}\n\n'));
   const heartbeat = setInterval(() => safeWrite(': hb\n\n'), 15_000);
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
   req.on('close', () => {
     ended = true;
     unsub();
+    offNotice();
+    offPresence();
     clearInterval(heartbeat);
   });
   safeWrite(': open\n\n');
@@ -176,6 +184,11 @@ router.post('/agent/runs/:runId/approvals/:approvalId', authMiddleware, async (r
     if (remoteArgsOverrideRejected(req.headers, req.body)) return res.status(400).json(remoteArgsOverrideBody);
     const remote = parseRemoteOrigin(req.headers);
     const remoteAnswer = !!remote;
+    // 插件模式的会话只认本机:远端不能替本机用户批准(也不收远端的拒绝,条目照旧在等本机)
+    if (remote) {
+      const denied = await remoteModeDenied(run);
+      if (denied) return res.status(409).json({ detail: 'Not available in this mode', code: denied });
+    }
     // 「允许这个网站」同理(12-07):远端答的只算这一次,不写本机的网站放行名单。
     const effective: ApprovalAction = remoteAnswer && (action === 'approve_always' || action === 'approve_site') ? 'approve' : action;
     // P1 · K3(方案 §6.3):受保护路径(凭据 / ~/.forsion 配置)的审批只在执行设备本机批准 —— 远端的批准(含降级后的总允许)
@@ -219,6 +232,20 @@ router.post('/agent/runs/:runId/inquiries/:inquiryId', authMiddleware, async (re
       if (!out) return res.status(410).json({ detail: 'client action is no longer pending' });
       return res.json({ ok: true, ...out });
     }
+    // HTML 卡的渲染回执(#1089):rr_<callId>,电文 { phase, stage?, message?, count?, rev?, beforeAccept?, blank? }。同样没有 answer,
+    // 同样排在 answer 必填判定之前。404 = run 不属于调用者;不在等待 / 已终态 / 次数用完 / 迟到(run 已收尾)一律 410。
+    if (req.params.inquiryId.startsWith('rr_')) {
+      const run0 = await getRunForUser(req.params.runId, userId);
+      if (!run0) return res.status(404).json({ detail: 'Run not found' });
+      const callId = req.params.inquiryId.slice(3);
+      if (!callId || callId.length > 256 || !resolveRenderReceipt(req.params.runId, callId, req.body)) {
+        return res.status(410).json({ detail: 'render receipt is no longer pending' });
+      }
+      // 失败回执里的诊断文本会进这条 run 后续的模型上下文 → 与 ui_ 分支同理染色。
+      const remoteRr = parseRemoteOrigin(req.headers);
+      if (remoteRr) taintRunRemote(req.params.runId, remoteRr);
+      return res.json({ ok: true });
+    }
     // 界面动作回执(set_ui_setting / run_ui_command)搭这条路进来 —— **只借路由,不借电文**。
     // 为什么不自开一条:云端网关(server/microserver/agent-core/fleetDispatch.ts)只代理
     // runs / abort / approvals / inquiries 四条,新路由在 web 与移动端根本到不了 worker。
@@ -252,6 +279,11 @@ router.post('/agent/runs/:runId/inquiries/:inquiryId', authMiddleware, async (re
     const run = await getRunForUser(req.params.runId, userId);
     if (!run) return res.status(404).json({ detail: 'Run not found' });
     const remote = parseRemoteOrigin(req.headers);
+    // 插件模式的会话只收本机输入:远端的 ask_user 回答是一段自由文本,等于远端发言
+    if (remote) {
+      const denied = await remoteModeDenied(run);
+      if (denied) return res.status(409).json({ detail: 'Not available in this mode', code: denied });
+    }
     const ok = resolveInquiry(req.params.inquiryId, answer.slice(0, 4000), req.params.runId, answerByOf(remote));
     if (!ok) return res.status(410).json({ detail: 'inquiry is no longer pending' });
     // 远端的答案(最长 4000 字自由文本)从这一刻起就在驱动这条 run —— 与远端 steer 同理染色(P0 第三轮 E8,评审 F#1):

@@ -82,10 +82,10 @@ async function waitState(pred, timeoutMs, label) {
   throw new Error(`timeout waiting for ${label}: ${JSON.stringify(s)}`)
 }
 
-/** Device-pixel centre of a page element (CSS zoom × dpr + the WebView's place on screen), once it stops moving. */
+/** Device-pixel centre of a page element (its place in the page × dpr + the WebView's place on screen), once it stops moving. */
 async function elPoint(expr) {
   const measure = () => cdp.eval(`(() => { const el = ${expr}; if (!el) return null; el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect()
-    let z = 1; for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
+    let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let e = el; e; e = e.parentElement) z *= parseFloat(getComputedStyle(e).zoom) || 1
     return { x: (r.left + r.width / 2) * z, y: (r.top + r.height / 2) * z, dpr: devicePixelRatio } })()`)
   let r = await measure()
   for (let i = 0; i < 20 && r; i++) {
@@ -104,7 +104,7 @@ const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`
  *  the chat view, whose composer is laid out underneath). Checks the point both as-is and through the CSS zoom. */
 const visible = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].find((e) => {
   const r = e.getBoundingClientRect(); if (!(r.width > 0 && r.height > 0) || e.disabled) return false
-  let z = 1; for (let x = e; x; x = x.parentElement) z *= parseFloat(getComputedStyle(x).zoom) || 1
+  let z = 1; if (!('currentCSSZoom' in Element.prototype)) for (let x = e; x; x = x.parentElement) z *= parseFloat(getComputedStyle(x).zoom) || 1
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2
   return [[cx, cy], [cx * z, cy * z]].some(([x, y]) => { const t = document.elementFromPoint(x, y); return !!t && (t === e || e.contains(t)) })
 })`

@@ -3,7 +3,7 @@ import { ArrowLeft, ChevronDown, LayoutGrid, MoreHorizontal, PanelLeft, PanelRig
 import {
   dispatchNativeChromeAction, dispatchNativeChromeSpace, installNativeChromeHost, listFirstNow, readNativeTheme, renderNativeIcons, useSpaceStore, useWorkspace,
   PHONE_APPS, PHONE_GLYPHS, PHONE_ME,
-  type NativeChromeAction, type NativeChromeSpace, type NativeChromeState, type NativeHaptic, type NativeIcon, type NativeSheetTheme,
+  type NativeChromeAction, type NativeChromeShellState, type NativeChromeSpace, type NativeChromeState, type NativeHaptic, type NativeIcon, type NativeSheetTheme,
 } from '@lcl/engine'
 import { registerMessages, translate } from '@/i18n'
 import { accountChip, subscribeAccountChip } from '@/services/accountChip'
@@ -13,6 +13,7 @@ import { useInbox } from '@/stores/inboxStore'
 import { connectNativeBanner, type NativeBannerPayload } from '@/stores/notificationBanner'
 import { installKeyboardRise, keyboardRise, type ImeRise } from './keyboardRise'
 import { reducedMotion } from '@lcl/engine/spring'
+import { installNativeSlide, slideCapturing } from './nativeSlide'
 
 /** Android-only host for the native top bar seam (lcl/engine/nativeChrome.ts). Kotlin: NativeChromePlugin.
  *  Pushes the effective state + live theme + serialized icons; relays bar actions back to the seam.
@@ -73,7 +74,7 @@ interface NativeChromePlugin {
   addListener(event: 'ime', cb: (e: ImeRise) => void): Promise<PluginListenerHandle>
   addListener(event: 'banner', cb: (e: { id?: string; kind?: string }) => void): Promise<PluginListenerHandle>
 }
-const ACTIONS: readonly NativeChromeAction[] = ['left', 'right', 'tabs', 'more', 'back', 'close', 'search', 'title', 'spacesAll']
+const ACTIONS: readonly NativeChromeAction[] = ['left', 'right', 'tabs', 'more', 'back', 'close', 'search', 'title', 'spacesAll', 'chip']
 const MAX_SPACES = 64 // = ChromeState.MAX_SPACES (Kotlin)
 const AVATAR_PX = 96 // the bar draws it at 30dp: enough for a 3x screen, a few KB on the bridge
 const MAX_AVATAR_CHARS = 131_072 // = ChromeState.MAX_AVATAR_CHARS (Kotlin); an oversized picture would reject the whole state
@@ -302,6 +303,20 @@ export function installNativeChrome(): void {
     const icon = chip.loggedIn ? { kind: 'text' as const, text: chip.initial } : await guest
     return { label: chip.label.slice(0, 120), ...(icon ? { icon } : {}), ...(png ? { png } : {}) } // Kotlin refuses a label over 128
   }
+  // A direct chat's contact avatar (titleAvatar): same shape as the account avatar — the initial first, the picture once
+  // it is converted (never holding up a bar update).
+  const contactPngs = new Map<string, string | null>()
+  const contact = (c: NonNullable<NativeChromeShellState['titleAvatar']>): ChromeAccount => {
+    let png: string | null = null
+    if (c.src) {
+      if (!contactPngs.has(c.src)) {
+        contactPngs.set(c.src, null)
+        void squarePng(c.src, AVATAR_PX, MAX_AVATAR_CHARS).then((out) => { if (out && contactPngs.has(c.src!)) { contactPngs.set(c.src!, out); send() } })
+      }
+      png = contactPngs.get(c.src) ?? null
+    }
+    return { label: c.label.slice(0, 120), icon: { kind: 'text' as const, text: c.initial.slice(0, 4) }, ...(png ? { png } : {}) }
+  }
   const withBadges = <T extends NativeChromeSpace>(cells: readonly NativeChromeSpace[], list: T[]): Array<T & { badge?: ChromeBadge }> => {
     const dots = dockBadges(cells, spaceBadges(), useSpaceStore.getState().spaces.map((x) => x.id))
     return list.map((sp) => {
@@ -319,17 +334,28 @@ export function installNativeChrome(): void {
   // lives in notificationBanner.ts with its tests).
   const banner = connectNativeBanner(plugin, { theme: readNativeTheme, live: () => !!uninstall })
 
+  // Settles when the latest state has been handed to the bridge, before the bar has answered. Calls arrive in the order they
+  // were made, so whoever calls next (the slide's `run`) comes after it; waiting for the answer costs the slide a round trip.
+  let handed: Promise<void> = Promise.resolve()
   const send = (): void => {
+    let done = (): void => {}
+    handed = new Promise((r) => { done = r })
     chain = chain.then(async () => {
+      // the system-driven slide is still photographing the old page: the new bar must not get into that picture
+      for (let shot = slideCapturing(); shot; shot = slideCapturing()) await shot
       if (!state || !uninstall) return
       const current = state
       const base = await icons
       // The shell sends `spaces` exactly on first-level pages (a Space's list, a root page): the avatar lives there too —
       // unless the dock has a Me cell (a phone's fixed dock): the account is that cell's page then.
       const avatar = current.mode === 'shell' && current.spaces && !current.spaces.some((sp) => sp.id === PHONE_ME) ? await account() : null
+      // a direct chat's contact avatar goes out in the account avatar's shape (initial + converted picture)
+      const titleAvatar = current.mode === 'shell' ? current.titleAvatar : undefined
       const payload = {
+        ...current,
+        ...(titleAvatar ? { titleAvatar: contact(titleAvatar) } : {}),
         // two-level navigation, detail level: the left button goes back to the Space's list → back arrow, not the panel icon
-        ...current, theme: readNativeTheme(), icons: current.mode === 'shell' && current.leftBack ? { ...base, left: base.back } : base,
+        theme: readNativeTheme(), icons: current.mode === 'shell' && current.leftBack ? { ...base, left: base.back } : base,
         ...(current.mode === 'shell' && current.spaces ? { spaces: withBadges(current.spaces, await withIcons(current.spaces)) } : {}),
         ...(avatar ? { account: avatar } : {}),
         // The shell's own pages run under the chrome. A page / overlay that took the bar does not: it never learned to
@@ -339,7 +365,9 @@ export function installNativeChrome(): void {
       const key = JSON.stringify(payload)
       if (key === lastSent) return
       try {
-        await plugin.setState(payload)
+        const answer = plugin.setState(payload)
+        done()
+        await answer
         lastSent = key
       } catch (e) {
         // Broken native side: never leave the user without a top bar.
@@ -349,10 +377,12 @@ export function installNativeChrome(): void {
         applyChromeLayout(null) // the web bar's shell must not keep room for capsules that are not there
         void plugin.clear().catch(() => {})
       }
-    })
+    }).finally(done)
   }
 
   void plugin.addListener('action', (e) => {
+    // Native Dock and capsule taps bypass the DOM pointer listeners.
+    window.dispatchEvent(new Event('forsion:chrome-interaction'))
     if ((e.action === 'space' || e.action === 'spaceLong') && typeof e.id === 'string') dispatchNativeChromeSpace(e.id, e.action === 'spaceLong')
     // The avatar exists only on a first-level shell page: a tap that arrives after a page / overlay took the bar
     // (settings, a sheet) or after the shell went one level down must not open the account menu over it.
@@ -380,4 +410,5 @@ export function installNativeChrome(): void {
     render: (next) => { state = next; send() },
     haptic: (kind) => { void plugin.haptic({ kind }).catch(() => {}) },
   })
+  installNativeSlide(() => handed)
 }

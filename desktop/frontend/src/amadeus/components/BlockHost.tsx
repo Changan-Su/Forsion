@@ -1,3 +1,4 @@
+import { requestLink } from '@amadeus/lib/linkRequest'
 import { Suspense, createContext, memo, useContext, useEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { lazyRetry } from '../../lazyRetry'
 import { Columns2, Copy, Link2, Maximize2, Trash2 } from 'lucide-react'
@@ -14,7 +15,7 @@ import { MediaPlayer } from './MediaPlayer'
 import { WebEmbed } from './WebEmbed'
 import type { EmbedResolved } from '@amadeus-shared/ipc'
 import { getBlockType } from '../blocks/registry'
-import { DatabaseEmbed } from '../blocks/database/DatabaseEmbed'
+import { EmbeddedDatabase, ShareTables } from '../blocks/database/EmbeddedDatabase'
 import { ExcalidrawEmbed } from '../blocks/excalidraw/ExcalidrawEmbed'
 import { BookmarkCard } from './BookmarkCard'
 import { ButtonBlock } from '../blocks/button/ButtonBlock'
@@ -63,6 +64,23 @@ registerMessages({
 const PdfEmbedViewer = lazyRetry(() => import('../pdf/PdfAnnotator').then((m) => ({ default: m.PdfAnnotator })))
 
 const noop = (): void => {}
+
+export type EmbedDisplayState = EmbedResolved | null | 'loading'
+export type EmbedIdentity = { target: string; pagePath: string }
+
+export function embedIdentityChanged(previous: EmbedIdentity | null, next: EmbedIdentity): boolean {
+  return previous?.target !== next.target || previous?.pagePath !== next.pagePath
+}
+
+/** Keep the displayed embed instance when a background refresh returns the same payload. */
+export function updateEmbedDisplayState(previous: EmbedDisplayState, next: EmbedResolved | null): EmbedDisplayState {
+  if (previous === 'loading') return next
+  if (previous === null && next === null) return previous
+  if (previous && next && previous.owner === next.owner && previous.type === next.type && previous.content === next.content) {
+    return previous
+  }
+  return next
+}
 
 /** A host surface (e.g. the mindmap plugin's canvas) that OWNS block structure. When present, a block's
  *  NOTE-structural editor commands are neutralized — backspace-merge / delete-empty at the edges,
@@ -156,12 +174,15 @@ export const BlockHost = memo(function BlockHost({
   blockId,
   autoFocus,
   readOnly,
+  webEmbedMenuLocked,
   gutterLead,
 }: {
   blockId: string
   autoFocus?: boolean
   /** 只读呈现(Dashboard 的「编辑锁定」浏览态):文字不可改、无斜杠菜单,但双链可点、嵌入照常活。 */
   readOnly?: boolean
+  /** 网格锁定布局时仍允许操作正文，网页嵌入菜单的两项操作都会增删卡片。 */
+  webEmbedMenuLocked?: boolean
   /** 塞进左侧手柄槽的额外按钮(现只有标题折叠箭头)。⚠️必须进 .block-gutter 这条 flex ——
    *  行壳(.amx-hfold-wrap)与块的左缘差着一个 .edge-zone(14px,且「大杂烩行」还不渲染),
    *  在行壳里绝对定位怎么算都会压到 ⠿ 上(2026-08-08 实测)。 */
@@ -189,6 +210,7 @@ export const BlockHost = memo(function BlockHost({
     (s) => s.dndOverId === blockId && s.dndActiveId !== null && s.dndActiveId !== blockId,
   )
   const pagePath = usePageStore((s) => s.activePage ?? '')
+  const shareTables = useContext(ShareTables)
   const surface = useContext(BlockSurfaceContext) // mindmap 等宿主:接管结构语义(见 context 注释)
   const embedRenderers = usePluginStore((s) => s.embedRenderers)
   const selected = useBlockSelection((s) => s.ids.has(blockId))
@@ -307,23 +329,33 @@ export const BlockHost = memo(function BlockHost({
   )
 
   // Resolve a cross-note embed; re-resolve when the link graph changes (source edited externally).
-  const [embed, setEmbed] = useState<EmbedResolved | null | 'loading'>('loading')
+  const [embed, setEmbed] = useState<EmbedDisplayState>('loading')
+  const identityRef = useRef<EmbedIdentity | null>(null)
+  const requestRef = useRef(0)
   useEffect(() => {
-    if (!embedTarget || embedImage || webUrl || embedDb || embedDraw || embedPlugin || embedFile) return
+    if (!embedTarget || embedImage || webUrl || embedDb || embedDraw || embedPlugin || embedFile) {
+      identityRef.current = null
+      requestRef.current += 1
+      return
+    }
+    const identity = { target: embedTarget, pagePath }
+    const identityChanged = embedIdentityChanged(identityRef.current, identity)
+    identityRef.current = identity
+    const requestId = ++requestRef.current
     let alive = true
-    setEmbed('loading')
+    if (identityChanged) setEmbed('loading')
     amadeus
-      .resolveEmbed(embedTarget)
+      .resolveEmbed(embedTarget, pagePath)
       .then((r) => {
-        if (alive) setEmbed(r)
+        if (alive && requestRef.current === requestId) setEmbed((previous) => updateEmbedDisplayState(previous, r))
       })
       .catch(() => {
-        if (alive) setEmbed(null)
+        if (alive && requestRef.current === requestId) setEmbed((previous) => updateEmbedDisplayState(previous, null))
       })
     return () => {
       alive = false
     }
-  }, [embedTarget, embedImage, webUrl, embedDb, embedDraw, embedPlugin, embedFile, linkVersion])
+  }, [embedTarget, embedImage, webUrl, embedDb, embedDraw, embedPlugin, embedFile, pagePath, linkVersion])
 
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id: blockId })
@@ -341,9 +373,15 @@ export const BlockHost = memo(function BlockHost({
   ) : null
 
   // Notion 式块菜单:点 ⠿(不动即点击,动 5px 起才是拖拽)或块上右键呼出;替代原右侧悬浮小图标列。
-  const [blockMenu, setBlockMenu] = useState<{ x: number; y: number } | null>(null)
+  const [menuAnchor, setBlockMenu] = useState<{ x: number; y: number; webNonce?: object } | null>(null)
+  const webNonce = usePageStore((s) => webUrl ? s.loadNonce : undefined)
+  const webMenuDisabled = !!webUrl && (readOnly || webEmbedMenuLocked || !!surface)
+  const blockMenu = !webMenuDisabled && menuAnchor?.webNonce === webNonce ? menuAnchor : null
   useEffect(() => {
-    if (!blockMenu) return
+    if (!blockMenu) {
+      if (menuAnchor) setBlockMenu(null)
+      return
+    }
     // 捕获相 pointerdown/contextmenu:打开路径的 stopPropagation(止于 React 根)与 dnd-kit
     // 拖后吞 click(document 捕获)都拦不住它 → 别的块开菜单/起拖时旧菜单必被关(防同屏残留+拖拽期错位)。
     const close = (e: Event): void => {
@@ -356,7 +394,7 @@ export const BlockHost = memo(function BlockHost({
       window.removeEventListener('pointerdown', close, { capture: true })
       window.removeEventListener('contextmenu', close, { capture: true })
     }
-  }, [blockMenu])
+  }, [blockMenu, menuAnchor])
   // 定位统一走 OverlayAt(菜单节点自己量测夹取):不能在这里 useClampedMenu —— OverlayPortal 的宿主
   // 在被动 effect 里才解析,外层 hook 的 layout effect 跑在菜单 DOM 存在之前,量测早退、哨兵坐标
   // 直接上屏 = 菜单永远钉在视口左上角(2026-08-06 实案)。
@@ -378,10 +416,10 @@ export const BlockHost = memo(function BlockHost({
     // ⚠️ readOnly 不只是「文字打不进去」:块菜单里有 删除 / 复制块 / 移到新列 —— 全是结构写操作。
     // Dashboard 的「编辑锁定」此前只把 .block-gutter 用 CSS 藏了,右键照样能删卡片(Codex 评审实证,
     // 而 check:dashboard 只断言了 contenteditable=false,是假绿)。真只读必须连菜单一起关。
-    if (readOnly) return
+    if (readOnly || webMenuDisabled) return
     e.preventDefault()
     e.stopPropagation()
-    setBlockMenu({ x: e.clientX, y: e.clientY })
+    setBlockMenu({ x: e.clientX, y: e.clientY, webNonce })
   }
 
   // 焦点进入块 → 清块选中 / 退出嵌入源码编辑;但源码编辑器自身获焦除外(否则一聚焦就退出)。
@@ -461,8 +499,9 @@ export const BlockHost = memo(function BlockHost({
           // 点未选块 = 单选；已在多选组内则保持整组。拖拽松手可能生成尾随 click，
           // 无条件 select(blockId) 会让布局虽整组搬完，高亮却只剩主动块。
           if (!selection.ids.has(blockId)) selection.select(blockId)
+          if (webMenuDisabled) return
           const r = e.currentTarget.getBoundingClientRect()
-          setBlockMenu({ x: r.left, y: r.bottom + 4 })
+          setBlockMenu({ x: r.left, y: r.bottom + 4, webNonce })
         }}
         title={t('blockhost.dragHandle')}
         aria-label="block menu / drag"
@@ -484,6 +523,9 @@ export const BlockHost = memo(function BlockHost({
     </div>
   )
 
+  // 整页重载可能复用块 ID，旧菜单卸载前收到的点击也要核对打开时的文档。
+  const menuTargetCurrent = () => !webUrl || blockMenu?.webNonce === ps.getState().loadNonce
+
   /** 块菜单(fixed .ctx-menu):普通块四个动作;嵌入块只有 移到新列/移除。
    *  传送到最近的 .am-app:祖先有 transform(思维导图画布)时 fixed 会以它为包含块 → 菜单跑偏。 */
   const blockMenuNode = blockMenu && !readOnly && (
@@ -500,9 +542,19 @@ export const BlockHost = memo(function BlockHost({
       {!embedTarget && !surface && (
         <button onClick={() => { duplicateBlock(blockId); setBlockMenu(null) }}><Copy size={13} /> {t('blockhost.duplicate')}</button>
       )}
-      {!surface && <button onClick={() => { splitToColumn(blockId, 'right'); setBlockMenu(null) }}><Columns2 size={13} /> {t('blockhost.moveToColumn')}</button>}
       {!surface && (
-        <button className="danger" onClick={() => { setBlockMenu(null); deleteBlock(blockId) }}>
+        <button onClick={() => {
+          if (menuTargetCurrent()) splitToColumn(blockId, 'right')
+          setBlockMenu(null)
+        }}>
+          <Columns2 size={13} /> {t('blockhost.moveToColumn')}
+        </button>
+      )}
+      {!surface && (
+        <button className="danger" onClick={() => {
+          setBlockMenu(null)
+          if (menuTargetCurrent()) deleteBlock(blockId)
+        }}>
           <Trash2 size={13} /> {embedTarget ? t('blockhost.removeEmbed') : t('blockhost.delete')}
         </button>
       )}
@@ -557,6 +609,7 @@ export const BlockHost = memo(function BlockHost({
 
   // --- 裸 URL 块 → 书签卡(✎ 就地改地址;删除走块菜单) ---
   if (webUrl) {
+    // 画布在宿主上监听原生冒泡事件。可操作的网页块先接管右键，只读时留给卡片。
     return (
       <div
         ref={setNodeRef}
@@ -567,7 +620,7 @@ export const BlockHost = memo(function BlockHost({
         data-menu={blockMenu ? '' : undefined}
         data-dragging={isDragging || undefined}
         style={{ transform: CSS.Translate.toString(transform), transition }}
-        onContextMenu={onCtxMenu}
+        onContextMenuCapture={onCtxMenu}
         onFocusCapture={onBlockFocus}
       >
         {isDropTarget && <div className="drop-line" />}
@@ -577,6 +630,7 @@ export const BlockHost = memo(function BlockHost({
         <div className="block-body">
           <WebEmbed url={webUrl} toCard={() => setBlockContent(blockId, webUrl)} />
         </div>
+        {blockMenuNode}
       </div>
     )
   }
@@ -652,10 +706,12 @@ export const BlockHost = memo(function BlockHost({
         {gutter}
         {embedSrcLine}
         <div className="block-body">
-          <DatabaseEmbed
+          <EmbeddedDatabase
+            placement={blockId}
             target={embedDb.name}
             pagePath={pagePath}
             initialView={embedDb.view}
+            share={shareTables && !readOnly && !surface}
             onViewChange={(v) => setBlockContent(blockId, v ? `![[${embedDb.name}|${v}]]` : `![[${embedDb.name}]]`)}
           />
         </div>
@@ -745,7 +801,7 @@ export const BlockHost = memo(function BlockHost({
                 // 先试 wiki 解析:插件声明的文件类型(如 .mindmap.md)会在应用内开它自己的视图 ——
                 // 直接丢给系统默认程序等于用 TextEdit 打开一张思维导图。
                 if (/\.[a-z0-9]+\.md$/i.test(embedFile.name)) openWikiLink(embedFile.name, pagePath)
-                else if (pagePath) void amadeus.openAttachment(pagePath, embedFile.name)
+                else if (pagePath && !requestLink({ inner: embedFile.name, src: pagePath })) void amadeus.openAttachment(pagePath, embedFile.name)
               }}
               title={/\.[a-z0-9]+\.md$/i.test(embedFile.name) ? t('blockhost.openInTab') : t('blockhost.openWithSystem')}
             >
@@ -771,7 +827,7 @@ export const BlockHost = memo(function BlockHost({
                   onClick={() => {
                     // PDF 在应用内新 tab 打开阅读器(openWikiLink 的 .pdf 分支);音视频仍交给系统播放器。
                     if (embedFile.kind === 'pdf') openWikiLink(embedFile.name, pagePath)
-                    else if (pagePath) void amadeus.openAttachment(pagePath, embedFile.name)
+                    else if (pagePath && !requestLink({ inner: embedFile.name, src: pagePath })) void amadeus.openAttachment(pagePath, embedFile.name)
                   }}
                 >
                   {t('blockhost.open')}
@@ -909,7 +965,7 @@ export const BlockHost = memo(function BlockHost({
             focusAnchor={focusAnchor}
             onFocused={() => consumeFocus(blockId)}
             requestSelfFocus={(place) => requestFocus(blockId, place)}
-            onOpenWiki={(name, o) => openWikiLink(name, pagePath, o ?? { split: true })} // 文件类目标开在旁边那半屏,同 v4
+            onOpenWiki={(name, o) => openWikiLink(name, pagePath, o ?? { legacySplit: true })} // 文件类目标开在旁边那半屏,同 v4
             // 宿主接管时,`/嵌入块引用` 也必须交给宿主:store.insertEmbed 会把嵌入块追加到页尾,
             // 在导图里那是一个游离的新中心,而不是当前节点下的一条(Codex)。
             onInsertEmbed={(t) => (surface ? surface.insertAfter(blockId, `![[${t}]]`) : ps.getState().insertEmbed(t))}

@@ -22,13 +22,14 @@ const PATTERN = /\binnerHeight\b|\bshowPopover\(/g
 const SKIP = new Set(['lcl/engine/menuAnchor.tsx'])
 
 const ALLOW: Record<string, [number, string]> = {
+  'desktop/frontend/src/amadeus/components/askNewNotebook.tsx': [1, '「跟屏幕」的纸按窗口宽高算一页多大,不是浮层'],
   'desktop/frontend/src/amadeus/unified/centerLine.ts': [1, '输入行居中使用可视区高度计算正文卷动距离，缺少 visualViewport 的宿主取窗口高度'],
   'lcl/engine/Ribbon.tsx': [6, 'Ribbon 「+N」液滴浮层的落位(363/599/664)与拖出窗口判定(760/775/869)'],
   'lcl/engine/hoverSurface.ts': [2, '悬停浮层:placeHover 自带夹取;另一处是锚点滚出视口就收起'],
   'lcl/engine/FloatingToc.tsx': [2, '悬浮目录的轨道高度按窗口比例,不是锚定浮层'],
   'desktop/frontend/src/amadeus/plugins/chatBoxSurface.tsx': [1, '只用来选 prefer 方向,落位仍走 useClampedMenu'],
   'desktop/frontend/src/amadeus/blocks/markdown/wikiAutocomplete.ts': [1, '补全菜单的下边界取面板或窗口,落位走 clampMenu'],
-  'desktop/frontend/src/views/chat2/NormalModeItem.tsx': [1, '二级面板纵向落位走 nestedPanelTop,这里只给边界'],
+  'desktop/frontend/src/views/chat2/useModeSubPanel.ts': [1, '二级面板纵向落位走 nestedPanelTop,这里只给边界'],
   'desktop/frontend/src/components/ModelPill.tsx': [1, '二级面板边界,落位走 nestedPanelTop'],
   'desktop/frontend/src/views/chat2/EditorialMessage.tsx': [1, '没有输入框时以窗口底为界,不是浮层'],
   'desktop/frontend/src/amadeus/unified/linkCard.tsx': [1, '链接编辑卡居中在窗口 30% 处,落位走 OverlayAt'],
@@ -42,7 +43,9 @@ const ALLOW: Record<string, [number, string]> = {
   'desktop/frontend/src/amadeus/unified/UnifiedPage.tsx': [1, '判断块是否在视口里再决定滚动'],
   'desktop/frontend/src/amadeus/unified/canvasStage.tsx': [1, '画布可见区与视口求交'],
   'desktop/frontend/src/components/ImageViewer.tsx': [1, '判断原图是否在视口里(缩放动画起点)'],
+  'desktop/frontend/src/components/intelligentUiVersions.tsx': [2, '卡片新版本到达时判断改动的块此刻在不在视口与对话流可见区里(在才闪一下),不是浮层落位'],
   'desktop/frontend/src/lib/nearViewport.ts': [1, 'IntersectionObserver 的一屏余量'],
+  'desktop/frontend/src/mini/freeResize.ts': [1, '确认 Chromium 视口已达到原生 Mini 窗口的目标尺寸，再等待绘制完成'],
   'desktop/frontend/src/sandbox/sandboxWindow.ts': [4, '插件沙箱 inspect:判断 / 滚动元素进视口;演示舞台:元素截图与视口求交、录像按视口算帧尺寸'],
   'desktop/frontend/src/services/sessionLog.ts': [1, '日志里记视口尺寸'],
   'desktop/frontend/src/smoothCaret.ts': [2, '自绘光标的裁剪框与软键盘判定'],

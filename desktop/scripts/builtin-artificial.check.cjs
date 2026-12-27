@@ -5,15 +5,15 @@
  * 设置 → Forsion 插件 里可关。关掉必须**整条不见**(ribbon 图标、Space、视图),开回来必须原样回来。
  *
  * 判据:
- *   1 默认开:ribbon 有造物图标,点进去主区是造物栅格
+ *   1 默认开:Tangu 左栏头有「造物」行(ribbon 上没有造物 Space,12-12 并进 Tangu),点它主区开造物栅格、那一行选中
  *   2 托管根里的项目会成为一件作品:卡片在场、id 是 `p_<12hex>`、名字 = 文件夹名、落在「网页应用」组
  *   2b 原地加入托管根外的文件夹(真 IPC products:register):身份写进它自己的 sidecar、出现在栅格;
  *      只带 sidecar 没在本机登记的文件夹**不出现**(sidecar 只说明它是谁,授权住宿主家目录)
  *   2c 外部造物的菜单是「从造物移除」;移除 = 只取消登记,文件夹与 sidecar 原样留着
  *   3 点「打开」开出 product 视图,guest 的源是令牌根 `http://<32hex>.localhost:<port>/`
  *     —— 作品跑在**不可猜的真 http 源**上,不是 file://(fetch 在不透明源里一律被拦)
- *   4 关掉:ribbon 图标没了、栅格不再可见、活动 Space 已切走
- *   5 开回来:图标回来,还能再进去
+ *   4 关掉:「造物」行没了、栅格不再可见、仍停在 Tangu
+ *   5 开回来:「造物」行回来,点进去还是栅格、那一行选中
  *   6 全程无渲染层异常
  *   7 **重启后同源**:整个 App 关掉再开,同一件作品的 guest 地址(token + 端口)一字不差,且它写进 localStorage 的值还在
  *      —— 稳定源这件事的全部意义(以前每次启动换源 = 作品的本地数据每次重启清零)。单测只证了模块,这条证整条链。
@@ -33,6 +33,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { openCreations } = require('./lib/uiux-electron.cjs')
 
 const ROOT = path.join(__dirname, '..')
 // macOS:一个 Electron 实例被强杀后,系统会在下一次启动时先弹「是否恢复窗口」的模态框(崩溃历史,所有未打包的 Electron 共用 com.github.Electron),
@@ -100,27 +101,18 @@ async function ribbonSpaces(win) {
   return [...all, ...slot]
 }
 
-/** 点 ribbon 上某个 Space(条上 / 主位槽 / 「…」三处都找)。 */
-async function enterSpace(win, names) {
-  const click = (root) => `(() => {
-    const b = [...document.querySelectorAll('${root} .rb-space')].find((x) =>
-      ${JSON.stringify(names)}.includes(x.getAttribute('aria-label') || x.getAttribute('title') || x.querySelector('.rb-label')?.textContent || ''))
-    if (b) { b.click(); return true }
-    return false
-  })()`
-  let hit = await win.evaluate(click('.rb-top')) || await win.evaluate(click('.rb-home'))
-  if (!hit) {
-    const more = win.locator('.rb-top .rb-more').first()
-    if (await more.count().catch(() => 0)) {
-      await more.click() // 「…」= 展开
-      await win.waitForTimeout(300)
-      hit = await win.evaluate(click('.rb-top'))
-      await win.evaluate(() => document.querySelector('.rb-open-top .rb-more')?.click())
-    }
-  }
-  await win.waitForTimeout(1800) // lazy 分块 + productsList 一个来回
+/** 进造物 = Tangu 左栏头的「造物」行(12-12 起不再是 Space;lib 的 openCreations 等到行选中 + 栅格可见)。行不在 = false。 */
+async function enterCreations(win) {
+  const hit = await openCreations(win).catch(() => false)
+  await win.waitForTimeout(1800) // productsList 一个来回
   return hit
 }
+
+/** Tangu 左栏头「造物」行:在不在、选没选中。 */
+const creationsRow = (win) => win.evaluate(() => {
+  const rows = [...document.querySelectorAll('.t2sw .t2o-head [data-act="artificial"]')].filter((e) => e.getBoundingClientRect().width > 0)
+  return { count: rows.length, active: rows.some((e) => e.classList.contains('active')) }
+})
 
 /** 开/关内置插件:与设置页勾选框、跨窗同步同一条路径(builtins/index 的 storage 监听 → applyBuiltin)。 */
 const toggle = (on) => `(() => {
@@ -180,15 +172,16 @@ async function main() {
   const errs = []
   win.on('pageerror', (e) => errs.push(String(e && e.message ? e.message : e)))
   try {
-    const entered = await enterSpace(win, SPACE_NAMES)
+    const entered = await enterCreations(win)
+    const row1 = await creationsRow(win)
     const spaces = await ribbonSpaces(win)
     // 栅格是懒载的,再给 productsList 一点时间(首次扫盘会写 sidecar)。
     await win.waitForSelector('[data-artificial-card]', { timeout: 15_000 }).catch(() => {})
     const s1 = await win.evaluate(SNAP)
     check(
-      '1 默认开:ribbon 有造物图标 + 点进去是造物栅格',
-      entered && spaces.filter((n) => SPACE_NAMES.includes(n)).length === 1 && s1.grid === 1,
-      JSON.stringify({ spaces, grid: s1.grid, state: s1.state }),
+      '1 默认开:Tangu 左栏有「造物」行(ribbon 上没有造物 Space)+ 点进去是造物栅格、行选中、仍在 Tangu',
+      entered && row1.count === 1 && row1.active && spaces.filter((n) => SPACE_NAMES.includes(n)).length === 0 && s1.grid === 1 && s1.active === 'tangu',
+      JSON.stringify({ row: row1, spaces, grid: s1.grid, state: s1.state, active: s1.active }),
     )
 
     await shoot(app, win, 'grid-zh-light')
@@ -254,26 +247,26 @@ async function main() {
     await win.evaluate(toggle(false))
     await win.waitForTimeout(1500)
     const s3 = await win.evaluate(SNAP)
-    const spacesOff = await ribbonSpaces(win)
+    const rowOff = await creationsRow(win)
     check(
-      '4 关掉:ribbon 图标没了、栅格不见、活动 Space 已切走',
-      spacesOff.filter((n) => SPACE_NAMES.includes(n)).length === 0 && s3.grid === 0 && s3.active !== 'artificial',
-      JSON.stringify({ spaces: spacesOff, grid: s3.grid, active: s3.active }),
+      '4 关掉:「造物」行没了、栅格不见、仍停在 Tangu',
+      rowOff.count === 0 && s3.grid === 0 && s3.active === 'tangu',
+      JSON.stringify({ row: rowOff, grid: s3.grid, active: s3.active }),
     )
 
     await win.evaluate(toggle(true))
     await win.waitForTimeout(1200)
-    const backIn = await enterSpace(win, SPACE_NAMES)
-    const spacesBack = await ribbonSpaces(win)
+    const backIn = await enterCreations(win)
+    const rowBack = await creationsRow(win)
     const s4 = await win.evaluate(SNAP)
     // ⚠️判「Space 回来了」不能钉死在栅格上:第 3 条把 product 标签点成了活动标签,撤 Space 时
     //   那份现场被存进 space:artificial 命名布局 → 开回来 applyNamed 恢复的是**作品标签在前**,
     //   Dockview 会把非活动的栅格面板藏起来。这里要的是「回到了这个 Space 且主区有它自己的内容」。
     check(
-      '5 开回来:图标回来,还能再进去(恢复的是它自己的布局)',
-      backIn && spacesBack.filter((n) => SPACE_NAMES.includes(n)).length === 1
-        && s4.active === 'artificial' && (s4.grid === 1 || s4.productView === 1),
-      JSON.stringify({ spaces: spacesBack, grid: s4.grid, productView: s4.productView, active: s4.active }),
+      '5 开回来:「造物」行回来,点进去主区是它自己的内容、行选中、仍在 Tangu',
+      backIn && rowBack.count === 1 && rowBack.active
+        && s4.active === 'tangu' && (s4.grid === 1 || s4.productView === 1),
+      JSON.stringify({ row: rowBack, grid: s4.grid, productView: s4.productView, active: s4.active }),
     )
 
     check('6 全程无渲染层异常', errs.length === 0, errs.join('; ').slice(0, 800))
@@ -282,7 +275,7 @@ async function main() {
     await app.close().catch(() => {})
     ;({ app, win } = await boot())
     win.on('pageerror', (e) => errs.push(String(e && e.message ? e.message : e)))
-    await enterSpace(win, SPACE_NAMES)
+    await enterCreations(win)
     // 第 5 条留下的布局可能是作品标签在前;没有就从栅格再点开一次。
     if (!(await win.locator('webview[data-product-id]').count())) {
       await win.waitForSelector('[data-artificial-card]', { timeout: 15_000 }).catch(() => {})
@@ -304,7 +297,7 @@ async function main() {
       await win.reload()
       await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
       await win.waitForTimeout(1500)
-      await enterSpace(win, SPACE_NAMES)
+      await enterCreations(win)
       // 恢复出来的布局是「作品标签在前」,栅格面板不在场 → 走启动器(＋)把栅格视图开出来再拍。
       const gridTab = win.locator('.dv-tab', { hasText: /Creations|造物/ }).first() // 作品开在新标签页里,栅格那一页还在,点回去即可
       if (await gridTab.count().catch(() => 0)) await gridTab.click().catch(() => {})

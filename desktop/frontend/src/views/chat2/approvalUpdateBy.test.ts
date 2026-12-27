@@ -107,7 +107,7 @@ describe('<approval_update> 结局行 ×「在哪批的」(M1B)', () => {
     onUnit('K9 Studio Mac')
     const pending = apv('me1', 'c-5', { status: 'pending' })
     await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(ApprovalCard, { req: pending, onDecide: () => {} }) })))
-    await act(async () => (host.querySelector('.approval-actions .btn.primary') as HTMLButtonElement).click())
+    await act(async () => (host.querySelector('.approval-choices [data-choice="approve"]') as HTMLButtonElement).click())
     await renderMsg(seed([{ ...pending, status: 'approved', answeredBy: { via: 'tunnel', callerUnit: UNIT, callerName: 'K9 Pixel' } }], update([['approved', 'c-5']])))
     expect(captions()).toEqual([{ after: 'approved', by: '' }])
   })

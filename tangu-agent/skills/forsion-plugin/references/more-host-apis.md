@@ -1,5 +1,22 @@
 # More host APIs: list sources, Tangu, calendar, Spaces, home, databases, Floating Panel, Coding Studio sandbox, account, assets, whiteboard, Chat Box, startup appearance, LCL layout
 
+## Access the host through `ctx.host`
+
+Use `ctx.host.commands` for command registration and processors, `ctx.host.signals` for subscriptions,
+`ctx.host.data` for your data and services, `ctx.host.ui` for views and mounts, and `ctx.host.menu` for menus.
+These shallowly frozen groups expose the final context members. For example,
+`ctx.host.commands.registerCommand === ctx.registerCommand` and `ctx.host.ui.surface === ctx.ui`.
+Register once. Check members before use, for example `const storage = ctx.host?.data.storage ?? ctx.storage`.
+Older hosts may omit the handle. Web and mobile share the groups with platform-specific capabilities.
+Desktop issues an identity at activation. Discard old references on reload. The reserved `hostApi` manifest field has no effect.
+If the host cannot issue an identity, `ctx.host` remains available and its methods work as usual.
+Requests for that activation use the legacy bridge and may appear in legacy access records.
+
+Each desktop instance keeps its own local records of legacy attempts.
+Direct cross-plugin storage and JSON access, direct peeks and grant writes may produce local legacy notices.
+Developer mode and dev copies show counts of attempts, including failures. Stack attribution is approximate.
+Unknown callers stay in the aggregate log. Existing restrictions still apply.
+
 Moved out of SKILL.md (2026-11-23) verbatim. Most sections here point on to a dedicated reference file; read that one for the contract.
 
 **Where "见下 / 见上 / below" pointers in this file land** (the sections moved apart on 2026-11-23): Selection bar, View modes, Tooltips, Drop indicators, Host parts, Settings parts, dashboard, `ctx.table.mount` → `host-ui-mounts.md`; 没有活动库, 外观开关, dispose 契约, 自绘浮层, pointer math → `view-runtime-rules.md`; 只读全库查询, onVaultEvent, 二进制资源, working folder, Templates and new notes → `vault-and-assets.md`; 前置条件 / onboarding.requires, requiresPlugins, 双语与图标, 上手提示 / guide, 主页小组件 / widgets → `manifest-declarations.md`; 统一左栏列表源, Floating Panel, Startup appearance, 共享账号, Whiteboard, Chat Box, LCL layout → `more-host-apis.md`; 当前模型, Agent 状态 / 名册, 开新对话, Agent Desk, 摘要栏, 自动化 → `tangu-host-apis.md`; 日历叠加源 → `calendar-overlays.md`; 日历 / 待办其余入口 → `calendar-todo-entries.md`; Space 与 Ribbon, 主页宿主件 → `spaces-and-home.md`; 全库多维表与笔记任务 → `databases-note-tasks.md`; 编辑器 / loadData / 块表面 → `note-editor-surfaces.md`; Tool result cards, Process-row sentences → `tool-cards.md`; where a surface's data comes from → `host-data-sources.md`. All in `references/`.
@@ -62,6 +79,7 @@ Your bundle's engine half registered a tool → its desktop half may draw that t
 - 正文 AI:ctx.tangu.complete 与 registerSelectionAction(2026-09-28 起)
 - 翻译:ctx.tangu.translate(2026-10-13 起)
 - 行内补全:ctx.tangu.fim(2026-10-26 起)
+- 按文字搜图:ctx.tangu.searchImages(2026-12-25 起)
 - Agent Desk 伴随面:ctx.desk(2026-09-19 起)
 - 摘要栏插件卡:ctx.summary(2026-10-25 起)
 - 自动化规则播种:ctx.automation(2026-09-02 起)
@@ -87,7 +105,7 @@ ctx.calendar?.ensureMember(`${ctx.app.workFolder()}/任务表.db`, 'c-date' /* �
 
 ### 日历 / 待办类插件的其余入口(2026-10-17 盘点)
 
-Jump to a heading (`ctx.app.openNote?.(path, { heading })`), open a table (`ctx.app.openFile(db.path)`), mini window, Intelligent UI, dashboards, reminders, notifications with an Undo button (`ctx.notify(msg, { action, key })`) and how they show on phones (a banner under the status bar; `undo` / `urgent`), the host record fields in your card (`ctx.ui?.mountRecord?.(el, { path, rowId, dateCol?, readOnly?, body?, hideColumns? })`, declared `"databases"` only), host parts instead of copied UI, `ctx.calendar?.events` (copy / paste / reschedule / undo) and filtered view params: read [references/calendar-todo-entries.md](references/calendar-todo-entries.md).
+Jump to a heading (`ctx.app.openNote?.(path, { heading })`, add `preview: true` to open it in the link preview card first), open a table (`ctx.app.openFile(db.path)`), mini window, Intelligent UI, dashboards, reminders, notifications with an Undo button (`ctx.notify(msg, { action, key })`) and how they show on phones (a banner under the status bar; `undo` / `urgent`), the host record fields in your card (`ctx.ui?.mountRecord?.(el, { path, rowId, dateCol?, readOnly?, body?, hideColumns? })`, declared `"databases"` only), host parts instead of copied UI, `ctx.calendar?.events` (copy / paste / reschedule / undo) and filtered view params: read [references/calendar-todo-entries.md](references/calendar-todo-entries.md).
 
 ## Space 与 Ribbon 收纳架:ctx.spaces(2026-10-18 起)
 
@@ -139,11 +157,11 @@ ctx.openFloatingPanel?.('inspector', {
 
 ### 共享账号 `ctx.account`（可选）
 
-发布到 Unit 网页且安装账号提供方时、或在移动端应用中，宿主可提供 `ctx.account`：`status()` 返回经过服务端验证的 `loggedIn/userId/username/role/tenantId/workspaceId`，`login()` 打开共享 Forsion 登录页，`logout()` 吊销当前会话后退出，`request(path, init)` 在账号 API 基址下发送请求（例如 `/admin/users`），`subscribe(listener)` 订阅账号变化并返回退订函数。宿主在插件禁用或重载时自动退订。账号变更会取消旧请求，并使尚未消费的响应体失败；调用方仍需释放自己的视图与任务。不要保存凭据或从其他页面的 localStorage 导入令牌。个人 workspace 由服务端身份提供方确定，不接受客户端指定；组织与成员关系不在当前契约内。旧宿主与远程独立管理模式应先判断能力存在性。
+发布到 Unit 网页且安装账号提供方时、或在移动端应用中，宿主可提供 `ctx.account`：`status()` 返回经过服务端验证的 `loggedIn/userId/username/role/tenantId/workspaceId`，`login()` 打开 Forsion 登录（返回不等于登录成功：用户可以关掉，手机上一打开就返回；账号变了由 `subscribe` 通知），`logout()` 吊销当前会话后退出，`request(path, init)` 在账号 API 基址下发送请求（例如 `/admin/users`），`subscribe(listener)` 订阅账号变化并返回退订函数。宿主在插件禁用或重载时自动退订。账号变更会取消旧请求，并使尚未消费的响应体失败；调用方仍需释放自己的视图与任务。不要保存凭据或从其他页面的 localStorage 导入令牌。个人 workspace 由服务端身份提供方确定，不接受客户端指定；组织与成员关系不在当前契约内。旧宿主与远程独立管理模式应先判断能力存在性。
 
-移动端请求允许 `/files` 这样的 API 相对路径或同源 `/api/...` 绝对地址，拒绝其他源与重定向；宿主覆盖鉴权头并保留 FormData/Blob 上传。可选 `ctx.account.saveDownload(blob, name)` 返回 `{ ok, error? }`，Android 使用系统下载提供方。插件禁用/重载后账号请求与下载入口失效，不要保留旧 context 发起副作用。`status().cloudUrl` 是不含凭据的账号 API 基址。
+移动端请求允许 `/files` 这样的 API 相对路径或同源 `/api/...` 绝对地址，拒绝其他源与重定向；宿主覆盖鉴权头并保留 FormData/Blob 上传。可选 `ctx.account.saveDownload(blob, name)` 返回 `{ ok, cancelled?, error? }`，Android 使用系统下载提供方，iOS 弹系统面板让用户选位置；`cancelled: true`（此时 `ok` 为 `false`）是用户没存就关了面板，不要当错误提示。插件禁用/重载后账号请求与下载入口失效，不要保留旧 context 发起副作用。`status().cloudUrl` 是不含凭据的账号 API 基址。
 
-Mobile account requests accept API-relative paths such as `/files` or same-origin absolute `/api/...` URLs, reject other origins and redirects, supply host-owned authentication headers, and preserve FormData/Blob uploads. Optional `ctx.account.saveDownload(blob, name)` returns `{ ok, error? }` and uses Android system Downloads. Account request and download methods are revoked when the plugin is disabled or reloaded. `status().cloudUrl` is the credential-free account API base.
+Mobile account requests accept API-relative paths such as `/files` or same-origin absolute `/api/...` URLs, reject other origins and redirects, supply host-owned authentication headers, and preserve FormData/Blob uploads. Optional `ctx.account.saveDownload(blob, name)` returns `{ ok, cancelled?, error? }`; Android uses the system Downloads, iOS asks the user where to save. `cancelled: true` (with `ok: false`) means the user closed that sheet without saving; do not report it as an error. Account request and download methods are revoked when the plugin is disabled or reloaded. `status().cloudUrl` is the credential-free account API base.
 
 ### Unit 与浏览器资源路径（2026-09-09）
 

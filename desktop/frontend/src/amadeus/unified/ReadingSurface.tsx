@@ -84,6 +84,6 @@ export function ReadingSurface({ snapshot, scroll, position, openLink, rootRef }
   useLayoutEffect(() => { refresh.current?.() }, [snapshot, rootRef])
   return <>
     {failed && <div className="mk-notice amx-reading-notice" role="status">{t('reading.updateFailed')}</div>}
-    <div ref={rootRef} className="page-view unified-body amx-reading-surface" data-reading-surface data-bare />
+    <div ref={rootRef} className="page-view unified-body amx-reading-surface" data-reading-surface data-amx-src={snapshot.path || undefined} data-bare />
   </>
 }

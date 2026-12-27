@@ -564,6 +564,26 @@ describe('appStore.reduceEvent', () => {
     expect(useApp.getState().runningBySession.s1).toBeUndefined()
   })
 
+  it('额度拦截发生在旧读取在途时，读完后再刷新一次预支状态', async () => {
+    const quota = (weeklyUsed: number) => ({ status: 200, json: { dailyLimit: -1, weeklyLimit: 2000, weeklyRemaining: 0, weeklyUsed } })
+    let finishFirst!: (value: ReturnType<typeof quota>) => void
+    const first = new Promise<ReturnType<typeof quota>>((resolve) => { finishFirst = resolve })
+    const accountQuota = vi.fn().mockReturnValueOnce(first).mockResolvedValueOnce(quota(2400))
+    const dispatchEvent = vi.fn()
+    vi.stubGlobal('window', { tangu: { accountQuota }, dispatchEvent })
+    try {
+      const ref = { current: 'a1' }
+      useApp.getState().reduceEvent('s1', 'r1', ref, { seq: 1, type: 'done', payload: { content: 'done' } })
+      useApp.setState({ messagesBySession: { s1: [assistant()] }, runningBySession: { s1: 'r2' } })
+      useApp.getState().reduceEvent('s1', 'r2', ref, { seq: 2, type: 'error', payload: { error: 'token_quota_exceeded' } })
+      expect(accountQuota).toHaveBeenCalledTimes(1)
+      finishFirst(quota(2399))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(accountQuota).toHaveBeenCalledTimes(2)
+      expect(dispatchEvent).toHaveBeenLastCalledWith(expect.objectContaining({ detail: quota(2400).json }))
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('done 带 toolOffsets:引擎丢掉的流式正文撤下、收尾提示补上;旧引擎不带锚点则直播段不动', () => {
     // 复现 09-15 截图:两轮工具后末轮不带 tools,DeepSeek 把 read_session 手写成 DSML 流上屏,引擎丢弃后只落停止说明。
     const dsml = '<｜｜DSML｜｜tool_calls> <｜｜DSML｜｜invoke name="read_session"> <｜｜DSML｜｜parameter name="session_id" string="true">x</｜｜DSML｜｜parameter> </｜｜DSML｜｜invoke> </｜｜DSML｜｜tool_calls>'
@@ -791,8 +811,9 @@ describe('兑现请求回 410 只动仍在等的项', () => {
     useApp.setState({ messagesBySession: { s1: [msg('approved', 'answered')] } })
     resolveApprovalMock.mockResolvedValue({ ok: false, gone: true })
     resolveInquiryMock.mockResolvedValue({ ok: false, gone: true })
-    expect(await useApp.getState().decideApproval('m1', 'a1', 'approve')).toBe(true)
-    expect(await useApp.getState().answerInquiry('m1', 'q1', 'yes')).toBe(true)
+    // 12-19 起 410 回 'gone':仍是真值(托盘不解锁重发),但不算本端被接受,托盘不写「已批准」回执
+    expect(await useApp.getState().decideApproval('m1', 'a1', 'approve')).toBe('gone')
+    expect(await useApp.getState().answerInquiry('m1', 'q1', 'yes')).toBe('gone')
     expect(state().approvals?.[0].status).toBe('approved')
     expect(state().inquiries?.[0].status).toBe('answered')
   })
@@ -1646,5 +1667,67 @@ describe('新对话默认模型:记住的模型已从目录消失(10-25 admin �
   it('直连供应商的模型目录不枚举全(ollama/自定义、modelIds 里的裸 id)→ 照用', () => {
     expect(newChatModelId(st('ollama/custom-model', ['auto']))).toBe('ollama/custom-model')
     expect(newChatModelId(st('bare-local', ['auto']))).toBe('bare-local')
+  })
+})
+
+describe('automatic title when the relay is over its per-minute limit', () => {
+  const limited = () => Object.assign(new Error('请求过于频繁，请稍后再试'), { status: 429 })
+  let toast: ReturnType<typeof vi.fn>
+  const before = useApp.getState()
+  beforeEach(() => {
+    vi.useFakeTimers()
+    toast = vi.fn()
+    updateSessionMock.mockReset().mockResolvedValue({})
+    useApp.setState({ toast: toast as any, archivedSessions: [], sessions: [{ id: 's1', title: '' } as SessionRecord] })
+  })
+  afterEach(() => { vi.useRealTimers(); useApp.setState({ toast: before.toast, sessions: before.sessions, archivedSessions: before.archivedSessions }) })
+
+  it('waits and saves the title without reporting a failed rename', async () => {
+    updateSessionMock.mockRejectedValueOnce(limited())
+    const done = useApp.getState().renameSession('s1', 'Hello', true)
+    await vi.advanceTimersByTimeAsync(30_000); await done
+    expect(updateSessionMock).toHaveBeenCalledTimes(2)
+    expect(toast).not.toHaveBeenCalled()
+  })
+
+  it('still saves the title when a list refresh put the empty one back while waiting', async () => {
+    updateSessionMock.mockRejectedValueOnce(limited())
+    const done = useApp.getState().renameSession('s1', 'Hello', true)
+    await vi.advanceTimersByTimeAsync(1000)
+    useApp.setState({ sessions: [{ id: 's1', title: '' } as SessionRecord] })
+    await vi.advanceTimersByTimeAsync(30_000); await done
+    expect(updateSessionMock).toHaveBeenCalledTimes(2)
+    expect(useApp.getState().sessions[0].title).toBe('Hello')
+  })
+
+  it('drops the automatic title when the user renamed meanwhile', async () => {
+    updateSessionMock.mockRejectedValueOnce(limited())
+    const done = useApp.getState().renameSession('s1', 'Hello', true)
+    await vi.advanceTimersByTimeAsync(1000)
+    await useApp.getState().renameSession('s1', 'Mine')
+    await vi.advanceTimersByTimeAsync(30_000); await done
+    expect(updateSessionMock.mock.calls.map((c) => (c[2] as { title: string }).title)).toEqual(['Hello', 'Mine'])
+  })
+
+  it('drops the automatic title when the chat turned out to live on this computer meanwhile', async () => {
+    const { bindSession, clearSessionBindings, yieldToHomeListing } = await import('../services/engine/targets')
+    try {
+      expect(bindSession('moved', { kind: 'unit', unitId: '11111111-1111-4111-8111-111111111111' })).toBe('bound')
+      useApp.setState({ sessions: [{ id: 'moved', title: '' } as SessionRecord] })
+      updateSessionMock.mockRejectedValueOnce(limited())
+      const done = useApp.getState().renameSession('moved', 'Hello', true)
+      await vi.advanceTimersByTimeAsync(1000)
+      yieldToHomeListing(['moved'])
+      await vi.advanceTimersByTimeAsync(30_000); await done
+      expect(updateSessionMock).toHaveBeenCalledTimes(1)
+      expect(toast).not.toHaveBeenCalled()
+    } finally { clearSessionBindings() }
+  })
+
+  it('still reports a rename the user made', async () => {
+    updateSessionMock.mockRejectedValueOnce(limited())
+    await useApp.getState().renameSession('s1', 'Mine')
+    expect(updateSessionMock).toHaveBeenCalledTimes(1)
+    expect(toast).toHaveBeenCalledOnce()
   })
 })

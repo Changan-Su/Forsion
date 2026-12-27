@@ -6,12 +6,12 @@
  * 其余全是常驻(人写的段落、Agent 那一节、导入那几节照旧)。注入只取常驻 + 每个主题一行索引。
  * Agent 记忆:常驻 = MEMORY.md(一行一条,格式不变);详情 = agents/<slug>/Library/memory/<键>.md;归档 = 同目录 archive.md。
  *
- * 每条在哪不存本机元数据,从同步得到的内容推(R1):同一条(身份 = normalizeMemoryFact)出现在好几处时,
+ * 每条在哪不存本机元数据,从同步得到的内容推(R1):同一条(身份 = memoryIdentityKey:正文 + 插件来源)出现在好几处时,
  *   钉住的常驻那条 > 详情主题(键按字典序最小的那个;两台同时挪进不同主题时就这么定)> 归档 > 常驻。
  * 所以没有基线的第一次同步按并集合,挪进详情的那条在常驻里的旧副本不算数(整理 / 合并时顺手清掉),不会被复活回常驻。
  * 不复用遗忘墓碑:墓碑会连证据一起滤掉,画像的墓碑还只在本机。
  */
-import { ARCHIVE_TOPIC, normalizeMemoryFact, splitMark, stripMark, stripMarks, TOPIC_KEY, withMark, type EntryAuthor, type EntryMeta } from './entryMark.js';
+import { ARCHIVE_TOPIC, memoryIdentityKey, PLUGIN_SOURCE, splitMark, stripMark, stripMarks, TOPIC_KEY, withMark, type EntryAuthor, type EntryMeta } from './entryMark.js';
 import { mergeText3With } from './contentMerge.js';
 import { unionLines } from './dbRowMerge.js';
 import { clipWholeLines } from './promptClip.js';
@@ -63,7 +63,7 @@ export const entryOfLine = (line: string): { prefix: string; content: string } |
   return m ? { prefix: m[1], content: m[2] } : null;
 };
 /** 一行条目的身份:列表符号(含「1.」这种编号)和行尾记号都去掉 —— 「- x」和「1. x」是同一条(Codex 评审 11-09)。 */
-export const lineIdentity = (line: string): string => { const e = entryOfLine(line); return normalizeMemoryFact(e ? e.content : line); };
+export const lineIdentity = (line: string): string => { const e = entryOfLine(line); return memoryIdentityKey(e ? e.content : line); }; // entryOfLine 的 content 留着行尾记号,来源跟着进身份
 /** 标题行:级别、去掉记号的标题、记号里的主题键。 */
 export function headingOf(line: string): { level: number; title: string; topic: string | null } | null {
   const h = line.match(HEADING);
@@ -176,7 +176,7 @@ export function portraitAuthorAt(lines: string[], index: number): EntryAuthor {
 export interface LayerEntry {
   /** 原样一行(含列表符号、记号;有续行时含续行)。 */
   raw: string;
-  /** 身份(normalizeMemoryFact)。 */
+  /** 身份(memoryIdentityKey:正文 + 插件来源)。 */
   id: string;
   /** 给人 / 模型看的正文:去掉列表符号和记号。 */
   text: string;
@@ -187,7 +187,9 @@ export const entryFromRaw = (raw: string): LayerEntry => {
   const first = raw.split('\n')[0];
   const { body, meta } = splitMark(first);
   const e = entryOfLine(body);
-  return { raw, id: normalizeMemoryFact(e ? e.content : body), text: (e ? e.content : body).trim(), meta };
+  // 身份带插件来源:正文已去掉记号,把来源接回去再求(普通条目逐字节不变)
+  const text = e ? e.content : body;
+  return { raw, id: memoryIdentityKey(meta.from && PLUGIN_SOURCE.test(meta.from) ? withMark(text, { from: meta.from }) : text), text: text.trim(), meta };
 };
 /** 一节(或一个文件)标题下面的正文:第一段不是条目的文字 = 索引说明;条目一行一条(缩进续行跟着上一条);其余文字原样留在 notes。 */
 function parseTopicBody(lines: string[]): { about: string; notes: string[]; entries: LayerEntry[] } {
@@ -300,7 +302,7 @@ export const topicIndexLine = (t: Pick<LayerTopic, 'title' | 'about' | 'entries'
 // ── 合并 ──
 
 type Diff3 = Parameters<typeof mergeText3With>[3];
-const keyOf = (c: string): string => normalizeMemoryFact(c);
+const keyOf = (c: string): string => memoryIdentityKey(c);
 
 /** 一组条目按身份三方合并:两边都留着的留,任一边删掉的删,任一边新加的加;同一条两边改了记号(钉住、作者),改了的那边赢,都改了取云端。
  *  base = null(第一次见面)→ 并集。顺序 = 本机的,云端新加的接在后面。 */

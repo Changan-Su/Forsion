@@ -107,16 +107,16 @@ describe('全局双 ⌘ 的订阅', () => {
   it('订阅时带上自己的 pid(Forsion 在前台时助手不推);收到一行按键事件就交出那扇窗口', async () => {
     const h = await helper((msg, s) => s.write(`${JSON.stringify({ id: msg.id, ok: true, result: { subscribed: true } })}\n`))
     const fired: unknown[] = []
-    const hk = createAppRefHotkey({ target: () => ({ path: h.sock }), ownPid: 4242, onFire: (f) => fired.push(f) })
+    const hk = createAppRefHotkey({ target: () => ({ path: h.sock }), ownPid: 4242, onFire: (f, at) => fired.push([f, at]) })
     hk.setGesture('modPair')
     await until(() => h.requests.length === 1)
     expect(h.requests[0]).toMatchObject({ cmd: 'hotkeySubscribe', gesture: 'modPair', excludePids: [4242] })
     // 一个包里两行、再加半行:按行拆,别的事件 / 别的手势不认
     // 一个包里好几行、再加半行:按行拆;写队列溢出的 system 行、别的手势、旧设想的信封都不认
     const ev = (o: Record<string, unknown>): string => `${JSON.stringify({ ev: { t: 1, kind: 'hotkey', gesture: 'modPair', ...o } })}\n`
-    h.sockets[0].write(`${ev({ front: FRONT })}${JSON.stringify({ ev: { kind: 'system', state: 'dropped', count: 2 } })}\n${ev({ gesture: 'other', front: FRONT })}${JSON.stringify({ event: 'hotkey', gesture: 'modPair', front: FRONT })}\n${ev({ front: null })}{"ev":`)
+    h.sockets[0].write(`${ev({ front: FRONT })}${JSON.stringify({ ev: { kind: 'system', state: 'dropped', count: 2 } })}\n${ev({ gesture: 'other', front: FRONT })}${JSON.stringify({ event: 'hotkey', gesture: 'modPair', front: FRONT })}\n${ev({ front: null, t: 'invalid' })}{"ev":`)
     await until(() => fired.length === 2)
-    expect(fired).toEqual([FRONT, null]) // 助手判断不出最前面是谁时给 null,由调用方自己再问
+    expect(fired).toEqual([[FRONT, 1], [null, null]]) // 不合法的时间不能作为 Windows 提窗许可
     hk.setGesture(null)
     await until(() => !hk.state().connected && h.sockets[0].destroyed)
   })

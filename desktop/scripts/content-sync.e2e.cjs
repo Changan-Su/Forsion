@@ -1,4 +1,5 @@
 /** Extend 同步管理方案：独立构建 × 隔离 home × 本机假云端 × 桩引擎。
+ * SCN=human [HUMAN_ROW_EXPECT=absent]：设置 › 同步「我的资料」行；默认 rules 自 11-28 起已过时（完整模式移除了 sync-home 行）。
  * 2026-11-05 Agent 逐个选：「Agents 与记忆」只是分组标题，只列真 Agent（slug 合法且有 config.toml），新建的默认不同步，卜算子锁住。
  * SCN=firstrun AGENTS_FIXTURE=<一份 agents/ 拷贝> [AGENT_PICKS=a,b]：走首登卡片，逐个勾两个 Agent → 开始同步 → 再新建一个 →
  * 核对云端只出现勾的那两个；夹具里的 .cloudsync-* 授权 / 影子拷进来前剥掉。
@@ -142,6 +143,7 @@ async function main(){
  const checks=[];const check=(name,v)=>{assert.ok(v,name);checks.push(name);console.log('PASS',name)}
  try{
   const win=await app.firstWindow({timeout:120000});win.on('pageerror',e=>console.log('pageerror',String(e)));await win.waitForSelector('#root');await skipOnboarding(win);await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setContentSize(1512,950))
+  if(SCN==='human'){await humanRow(app,win,{check,checks});return}
   if(SCN==='firstrun'){await firstRun(win,{cloud,agentsDir,check,put,checks});return}
   await win.waitForTimeout(3000);const later=win.getByRole('button',{name:'稍后',exact:true});if(await later.count())await later.first().click()
   const btn=win.locator('.rb [aria-label="蓬洲云"]').first();if(!await btn.count())await win.locator('.rb-more[data-rb-more="top"]').click();await btn.click();await win.waitForSelector('.pz-total')
@@ -182,6 +184,78 @@ async function main(){
  }catch(e){const win=app.windows()[0];await win?.screenshot({path:path.join(RAW,'failure.png')});console.error(await win?.evaluate(()=>document.body.innerText.slice(-5000)));throw e}
  finally{await app.windows()[0]?.evaluate(()=>window.tangu?.cloudInvoke?.('penzor:sync:pause',true)).catch(()=>{});await new Promise(r=>setTimeout(r,500));const closing=app.close().catch(()=>{});const timer=setTimeout(()=>{app.process()?.kill('SIGTERM')},5000);await closing;clearTimeout(timer);await stub.close();cloud.close();fs.rmSync(home,{recursive:true,force:true});fs.rmSync(fixture.root,{recursive:true,force:true})}
 }
+
+async function humanRow(app,win,{check,checks}){
+ const expect=process.env.HUMAN_ROW_EXPECT||'present'
+ let settings,popup,kinds=null,state=null
+ try{
+  if(!['present','absent'].includes(expect))throw Error('HUMAN_ROW_EXPECT must be present or absent')
+  // 首登卡延迟 2.5s 才弹；只点「稍后」，不启动同步。
+  const later=win.getByRole('button',{name:'稍后',exact:true}).first()
+  await later.waitFor({timeout:4000}).catch(()=>{})
+  if(await later.isVisible())await later.click()
+  await win.addLocatorHandler(later,()=>later.click(),{noWaitAfter:true})
+
+  // 先监听再按快捷键；独立浮窗和窗内设置都以导航出现为准。
+  const timeout=20000,navReady=page=>page.locator('.settings-nav').waitFor({timeout})
+  const opened=app.waitForEvent('window',{timeout,predicate:page=>{
+   popup=page
+   return navReady(page).then(()=>true,()=>false)
+  }})
+  const [page]=await Promise.all([
+   Promise.any([opened,navReady(win).then(()=>win)]),
+   win.keyboard.press(process.platform==='darwin'?'Meta+Comma':'Control+Comma')
+  ])
+  settings=page
+  settings.setDefaultTimeout(timeout)
+
+  // SyncSettings 挂载时读一次，先等 Extend 的私有通道就绪。
+  const get=async()=>{
+   let reply
+   for(let i=0;i<100;i++){
+    reply=await settings.evaluate(()=>window.tangu.cloudInvoke('vaultsync:get','zh')).catch(e=>({error:e.message}))
+    if(reply?.ok&&reply.value?.mode==='full'){
+     kinds=reply.value.kinds?Object.keys(reply.value.kinds):null
+     return reply.value
+    }
+    await settings.waitForTimeout(200)
+   }
+   throw Error('vaultsync:get did not reach full mode: '+(reply?.error||reply?.value?.compatReason||reply?.value?.mode||'empty'))
+  }
+  await get()
+  const nav=settings.locator('.settings-nav'),remote=nav.locator('[data-settings-nav-child="s-remote"]')
+  if(await remote.isVisible())await remote.click()
+  else await nav.locator('button[aria-controls="settings-nav-subitems-sync"]').click()
+  const group=settings.locator('[data-ssync-mode="full"] [data-setting-anchor="ssync-vaults"]')
+  await group.waitFor()
+  await settings.evaluate(()=>{document.documentElement.dataset.mode='light';document.documentElement.classList.remove('dark')})
+  await settings.waitForTimeout(expect==='absent'?3000:300)
+  const value=await get()
+  await group.evaluate(el=>el.scrollIntoView({block:'start',behavior:'instant'}))
+  const row=settings.locator('.ssync-human'),count=await row.count()
+  if(count)state=await row.first().getAttribute('data-ssync-human')
+  if(expect==='absent'){
+   check('My profile row is absent in Settings › Sync',count===0)
+   check('vaultsync:get omits kinds.human',!kinds?.includes('human'))
+   await settings.screenshot({path:path.join(RAW,'human-row-absent.png')})
+  }else{
+   const profile=group.locator('[data-setting-anchor="ssync-human"] .ssync-human')
+   check('My profile row renders in Settings › Sync',await profile.isVisible()&&(await profile.innerText()).includes('我的资料'))
+   check('vaultsync:get includes kinds.human',!!value.kinds?.human)
+   await profile.scrollIntoViewIfNeeded()
+   await settings.screenshot({path:path.join(RAW,'human-row-light.png')})
+   await settings.evaluate(()=>{document.documentElement.dataset.mode='dark';document.documentElement.classList.add('dark')})
+   await settings.waitForTimeout(300)
+   await settings.screenshot({path:path.join(RAW,'human-row-dark.png')})
+  }
+ }catch(e){
+  await (settings||popup||win).screenshot({path:path.join(RAW,'human-failure.png')}).catch(()=>{})
+  throw e
+ }finally{
+  fs.writeFileSync(path.join(RAW,'human-result.json'),JSON.stringify({checks,expect,kinds,state},null,2))
+ }
+}
+
 /** 手动跑一轮,等它真跑完(revision>0、没在跑、没有排队的任务)。 */
 async function syncOnce(win){
  await win.evaluate(()=>window.tangu.cloudInvoke('penzor:sync:run'))

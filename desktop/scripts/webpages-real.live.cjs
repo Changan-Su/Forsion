@@ -101,7 +101,7 @@ async function main() {
     const run = observeRun((await res.json()).runId).finally(() => { finished = true })
     // 审批是挂起的:模型可能先叫 publish_web_page、写完文件再发布一次 —— 每张发布卡都批,直到 run 收尾(收尾闸门等所有挂起的卡)。
     // 别的工具的卡不批:run 挂到 observeRun 超时,如实判红
-    const card = win.locator('.approval-card', { hasText: 'publish_web_page', has: win.locator('.approval-actions .btn', { hasText: '批准' }) }).first()
+    const card = win.locator('.approval-card', { hasText: 'publish_web_page', has: win.locator('.approval-choices .cr-row', { hasText: '批准' }) }).first()
     let early = null, cards = 0
     while (!finished) {
       if (!await card.waitFor({ timeout: 3000 }).then(() => true, () => false)) continue
@@ -112,7 +112,7 @@ async function main() {
         await shot(win, '01-approval-card')
         early = (await uploads()) - sentBefore // 点第一张「批准」前的最后一刻
       }
-      await card.locator('.approval-actions .btn', { hasText: '批准' }).first().click()
+      await card.locator('.approval-choices .cr-row', { hasText: '批准' }).first().click()
       cards++
       // ApprovalCard 按项 key 重挂:这张离开托盘才找下一张,同一张不点两次
       await h.waitForElementState('hidden', { timeout: 20_000 }).catch(() => { throw new Error(`第 ${cards} 张审批卡批了 20 秒还在托盘里`) })

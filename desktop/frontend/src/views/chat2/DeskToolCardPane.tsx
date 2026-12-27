@@ -4,7 +4,7 @@ import { useContext, useEffect } from 'react'
 import { MessageSquare, Puzzle } from 'lucide-react'
 import { useApp } from '../../stores/appStore'
 import { useI18n } from '../../i18n'
-import { CardMount, returnToolCardToChat, useToolCardOf } from '../../components/PluginToolCard'
+import { CardMount, ToolCardDeskVisible, returnToolCardToChat, useToolCardOf } from '../../components/PluginToolCard'
 import { DeskChromeContext } from './deskChrome'
 
 export function DeskToolCardPane({ sessionId, callId, onQuote }: { sessionId: string; callId: string; onQuote?: (text: string) => void }) {
@@ -19,11 +19,13 @@ export function DeskToolCardPane({ sessionId, callId, onQuote }: { sessionId: st
   const cardOf = useToolCardOf()
   const claim = event ? cardOf(event) : undefined
   const desk = useContext(DeskChromeContext)
+  const visible = useContext(ToolCardDeskVisible)
   useEffect(() => {
     if (!desk) return
     desk.more.current = [{ label: t('toolCard.putBack'), icon: <MessageSquare size={14} />, run: () => returnToolCardToChat(sessionId, callId) }]
     return () => { desk.more.current = [] }
   }, [desk, sessionId, callId, t])
+  if (!visible) return null
   if (!event) return <div className="agent-desk-card-empty"><Puzzle size={18} /><span>{t('toolCard.notLoaded')}</span></div>
   const raw = (
     <div className="plugin-tool-card-raw">

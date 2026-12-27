@@ -13,12 +13,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Code2, ExternalLink, Loader2, RotateCw } from 'lucide-react'
 import type { ViewProps } from '@lcl/engine'
-import { getView, setActiveSpace, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { getView, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { StudioGuestSurface } from '../coding/StudioGuestSurface'
 import { Webview } from '../../builtins/browserView'
 import { BROWSER_PARTITION } from '../../../../shared/browser'
 import type { ProductSummary } from '../../../../shared/products'
-import { useCodeStudio } from '../../stores/codeStudioStore'
+import { openCodeProject } from '../tanguPageNav'
 import { useI18n } from '../../i18n'
 import { productIdFromParams, serveOutcome, type ServeOutcome } from './productKinds'
 import './artificialMessages'
@@ -38,7 +38,7 @@ export function ProductView({ leaf, params }: ViewProps) {
    *  而**先落地的不一定是后发的** —— 没有它,早发的那次会覆盖晚发的 url / product。
    *  卸载与换 id 时由 effect 的清理把它推进一格:之后回来的应答认不出自己,一律不再落 state。 */
   const request = useRef(0)
-  const canEdit = useSpaceStore((s) => s.spaces.some((sp) => sp.id === 'coding')) && !!getView('code-studio')
+  const canEdit = useSpaceStore((s) => s.spaces.some((sp) => (sp.id === 'coding' || (sp.id === 'tangu' && !!window.tangu?.codePreviewServe)))) && !!getView('code-studio')
 
   /** 取产物档案:作品起不来(没有网页入口)时也要拿到名字与项目根,「继续编辑」才有去处。 */
   const loadProfile = useCallback(async (seq: number) => {
@@ -82,8 +82,7 @@ export function ProductView({ leaf, params }: ViewProps) {
 
   /** 回编码工作室继续改。setActiveSpace 同步换整份布局,同 tick 开项目会与布局应用赛跑(同 deepLinkInstall)。 */
   const editInStudio = useCallback((p: ProductSummary) => {
-    setActiveSpace('coding')
-    requestAnimationFrame(() => { useCodeStudio.getState().openProject(p.root, p.name) })
+    openCodeProject(p.root, p.name)
   }, [])
 
   return (

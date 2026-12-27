@@ -5,6 +5,7 @@
 //   G4 insertMarkdown 落进一个实例 → 另一个接着打字,两边内容都在盘上
 //   G5 insertMarkdown 后**立刻**在另一个实例打字(真并发):要么都在盘上,要么被盖的那版进了冲突副本 + error 提示
 //   G6 B 打一个字就关(卸载冲洗)→ 字落盘、A 回灌看得见、先前谁的字都没丢
+//   G9 分栏笔记:A 跨列挪块 → B 回灌后结构与盘上一致,B 失焦不写回旧布局(块不跳回、零冲突副本)
 //   G7 停手后 3s 写盘次数不再增长(两个实例互相规范化 = 乒乓写)
 //  C 组(CAS,writeTextFile 带基线指纹):
 //   C1 盘上被别的窗口悄悄改了(回灌通知还在路上)、改的正是本地在打的那一行 → 本地有改动的写被拒 → 盘上那版进冲突副本 + 本地版落盘
@@ -215,6 +216,51 @@ async function groupG(browser) {
   const w1 = await writeCount(p)
   record('G7 停手 3s 写盘次数不再增长(无实例间乒乓写)', w1 === w0, JSON.stringify({ w0, w1 }))
   record('G8 全程无运行时异常', p.errs.length === 0, p.errs.slice(0, 2).join(' | '))
+  await p.close()
+}
+
+/** G9:分栏笔记双开,A 把块从右列挪到左列 → B 回灌后的结构与盘上一致,B 失焦零写。
+ *  回灌的替换区间若跨过列边界,PM 会补结构多塞一列;B 失焦冲洗会把错的布局写回,A 的块随之跳回并出冲突副本。 */
+async function groupG9(browser) {
+  const seed = ['---', 'amadeus_schema: amadeus.page/4',
+    'amadeus_layout: {"v":4,"rows":[{"columns":[{"refs":["g0"],"width":1},{"refs":["g1"],"width":1}],"tail":"g2"}]}',
+    '---', '开头段。', '', '<!-- a g0 -->', '', '左一。', '', '左二。', '', '<!-- a g1 -->', '', '右一。', '', '挪动段。', '', '', '', '右二。', '',
+    '<!-- a g2 -->', '', '行后段。', ''].join('\n')
+  const p = await open(browser, seed, '&udual')
+  const cols = (idx) => p.evaluate((idx) => {
+    const out = []
+    ;(idx ? window.__upage.probe2 : window.__upage.probe).view().state.doc.descendants((n) => {
+      if (n.type.name !== 'amadeusColumnCell') return true
+      const kids = []
+      n.forEach((k) => kids.push(k.textContent))
+      out.push(kids)
+      return false
+    })
+    return out
+  }, idx)
+  await p.evaluate(() => {
+    const view = window.__upage.probe.view()
+    const cells = []
+    let moved = null
+    view.state.doc.descendants((n, pos) => {
+      if (n.type.name === 'amadeusColumnCell') cells.push([n, pos])
+      if (n.type.name === 'paragraph' && n.textContent === '挪动段。') moved = [n, pos]
+      return true
+    })
+    const at = cells[0][1] + cells[0][0].nodeSize - 1
+    const from = moved[1] + moved[0].nodeSize
+    view.dispatch(view.state.tr.insert(at, moved[0]).delete(from, from + moved[0].nodeSize))
+  })
+  const want = JSON.stringify([['左一。', '左二。', '挪动段。'], ['右一。', '', '右二。']])
+  await wait(1800)
+  const b = await cols(1)
+  record('G9 跨列挪块:另一实例回灌后仍是两列、块在新位置', JSON.stringify(b) === want, JSON.stringify(b))
+  const n = await writeCount(p)
+  await p.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await wait(1800)
+  const a = await cols(0)
+  const n2 = await writeCount(p), c = await copies(p), t = await toasts(p)
+  record('G9 失焦后:块不跳回,零写零冲突副本零提示', JSON.stringify(a) === want && n2 === n && c.length === 0 && t.length === 0, JSON.stringify({ a, writes: n2 - n, copies: c.length, toasts: t.length }))
   await p.close()
 }
 
@@ -1208,7 +1254,7 @@ async function groupT(browser) {
 async function main() {
   const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
   try {
-    const groups = { G: groupG, H: async (b) => { await groupH(b); await groupH7(b) }, C: groupC, D: groupD, F: groupF, L: groupL, V: groupV, W: groupW, T: groupT }
+    const groups = { G: async (b) => { await groupG(b); await groupG9(b) }, H: async (b) => { await groupH(b); await groupH7(b) }, C: groupC, D: groupD, F: groupF, L: groupL, V: groupV, W: groupW, T: groupT }
     for (const [k, fn] of Object.entries(groups)) if (!only.length || only.includes(k)) await fn(browser)
   } finally {
     await browser.close()

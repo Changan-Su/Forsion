@@ -1,13 +1,13 @@
 /**
  * 拖入式主题读盘。纯 fs(不 import electron),故主进程与 vitest 都能用。
  * 主进程把 themesDir(<home>/themes)传进来;渲染端拿到 {id,manifest,css} 后用 <style> 注入。
- * 第一方语言(Genesis / Glass / Soft)都随包内置,不再往磁盘种主题;旧版种进去的 Soft 怎么处理见 themeMigrations.ts。
+ * 第一方语言(Genesis / Genesis 2.0 / Soft)都随包内置,不再往磁盘种主题;旧版种进去的 Soft 怎么处理见 themeMigrations.ts。
  */
 import { readFile, readdir } from 'fs/promises'
 import { join } from 'path'
 import { fingerprint, readSoftMigrationMarker } from './themeMigrations'
 
-/** 合法主题 id:kebab,且不得是保留字 lovable(bundle 基底,磁盘不可覆盖)。防 data-theme/元素 id 注入。 */
+/** 合法主题 id:kebab,且不得是保留字 lovable(已退役的 Genesis 1.0。启动迁移见到这个 id 就换成 Genesis 2.0,磁盘主题占用它的话每次启动都会被换走)。防 data-theme/元素 id 注入。 */
 const THEME_ID_RE = /^[a-z0-9-]+$/
 export function isValidThemeId(id: string): boolean {
   return id !== 'lovable' && THEME_ID_RE.test(id)

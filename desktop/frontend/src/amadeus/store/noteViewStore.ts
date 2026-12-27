@@ -45,6 +45,7 @@ const pending = new Map<string, PendingProp>()
 const inFlight = new Map<string, Promise<void>>()
 const WRITE_DELAY = 500
 const loaded = new Set<string>()
+const reads = new Map<string, Promise<void>>()
 let generation = 0
 let watching = false
 
@@ -56,6 +57,7 @@ function watchVaultScope(): void {
     generation++
     for (const edit of pending.values()) clearTimeout(edit.timer)
     loaded.clear()
+    reads.clear()
     useNoteViewStore.setState({ folders: {} })
   })
   // watcher 回灌:内容改 → 刷新含该笔记的已载 folder;结构改(无 path)→ 刷新全部已载 folder。
@@ -109,34 +111,45 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
 
   async load(folder) {
     if (get().folders[folder]?.status === 'ok') return
-    await get().refresh(folder)
+    return reads.get(folder) ?? get().refresh(folder)
   },
 
-  async refresh(folder) {
+  refresh(folder) {
     watchVaultScope()
     const started = generation
+    // Register before notifying synchronous subscribers. An explicit refresh always
+    // starts a new scan. Older callers follow the newest result in the same vault.
+    const request: Promise<void> = Promise.resolve().then(async () => {
+      if (started !== generation) return
+      try {
+        const incoming = await amadeus.listPageProps(folder)
+        if (started !== generation) return
+        if (reads.get(folder) !== request) return reads.get(folder)
+        const props = incoming.map((p) => {
+          const fm = { ...p.fm }
+          for (const edit of pending.values()) if (edit.generation === generation && edit.path === p.path) {
+            for (const [key, value] of Object.entries(edit.patch)) {
+              if (value === undefined) delete fm[key]
+              else fm[key] = value
+            }
+          }
+          return { ...p, fm }
+        })
+        loaded.add(folder)
+        set((s) => ({ folders: { ...s.folders, [folder]: { status: 'ok', props } } }))
+      } catch {
+        if (started !== generation) return
+        if (reads.get(folder) !== request) return reads.get(folder)
+        set((s) => ({ folders: { ...s.folders, [folder]: { status: 'error', props: s.folders[folder]?.props ?? [] } } }))
+      } finally {
+        if (reads.get(folder) === request) reads.delete(folder)
+      }
+    })
+    reads.set(folder, request)
     set((s) => ({
       folders: { ...s.folders, [folder]: { status: s.folders[folder]?.status ?? 'loading', props: s.folders[folder]?.props ?? [] } },
     }))
-    try {
-      const incoming = await amadeus.listPageProps(folder)
-      if (started !== generation) return
-      const props = incoming.map((p) => {
-        const fm = { ...p.fm }
-        for (const edit of pending.values()) if (edit.generation === generation && edit.path === p.path) {
-          for (const [key, value] of Object.entries(edit.patch)) {
-            if (value === undefined) delete fm[key]
-            else fm[key] = value
-          }
-        }
-        return { ...p, fm }
-      })
-      loaded.add(folder)
-      set((s) => ({ folders: { ...s.folders, [folder]: { status: 'ok', props } } }))
-    } catch {
-      if (started !== generation) return
-      set((s) => ({ folders: { ...s.folders, [folder]: { status: 'error', props: s.folders[folder]?.props ?? [] } } }))
-    }
+    return request
   },
 
   setProp(folder, notePath, key, value, type) {

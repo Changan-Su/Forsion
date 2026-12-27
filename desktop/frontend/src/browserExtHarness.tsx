@@ -27,7 +27,7 @@ import './tangu/store/standalone' // 不走 installEngine:自己装 Tangu 的 st
 
 const params = new URLSearchParams(location.search)
 setLocaleGlobal(params.get('lang') === 'en' ? 'en' : 'zh')
-applyTheme('lovable', 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
+applyTheme('genesis-2', 'cream', 'cream', params.has('dark') ? 'dark' : 'light')
 
 const BACKEND = 'http://stub.local'
 useApp.setState({ desktopConfig: { unitHostEnabled: params.has('hoston') } as never }) // ?hoston = 「允许其他设备连接本机」开着(一次配对能用)
@@ -54,6 +54,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
   const path = new URL(url).pathname
   if (path === '/agent/browser-extension/sites') {
     if (params.has('sitesbroken')) return new Response(JSON.stringify({ detail: 'browser-sites.json is not valid JSON', unreadable: true }), { status: 500, headers: { 'Content-Type': 'application/json' } })
+    if (params.has('sitesodd')) return json({ ok: true })
     if ((init?.method || 'GET') === 'DELETE') {
       const origin = new URL(url).searchParams.get('origin') || ''
       harness.revoked.push(origin)
@@ -68,6 +69,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     harness.resets++; harness.code = `tangu:47655:${'ab'.repeat(24)}`; return json(status())
   }
   if (path === '/agent/browser-extension') {
+    if (params.has('offline')) return new Response(null, { status: 503 })
     const snap = status() // 请求发出那一刻的状态(含当时的码)
     if (harness.holdPolls) await new Promise<void>((r) => harness.held.push(r))
     return json(snap)
@@ -78,12 +80,12 @@ const CLIP_DIR = '/Users/me/Library/Application Support/Forsion/Forsion Clip'
 window.tangu = {
   ...(params.get('platform') ? { platform: params.get('platform') } : {}),
   openHostPath: async (p: string) => { harness.opened.push(p); return { ok: true } },
-  startHostDrag: (p: string) => { harness.dragged.push(p) },
+  startHostDrag: async (p: string | Promise<string | null>) => { const dir = await p; if (dir) harness.dragged.push(dir) },
   ...(params.has('noclip') ? {} : {
     clipExtension: {
       prepare: async (update?: boolean) => {
         harness.prepares.push(!!update)
-        if (params.has('copyfail')) return { error: 'EACCES' }
+        if (params.has('copyfail')) return { error: 'EACCES', fallbackDir: status().extensionDir }
         return { dir: CLIP_DIR, version: params.has('stale') && !update ? '2.0.9' : '2.1.0', bundled: '2.1.0' }
       },
       browsers: async () => (params.has('nobrowser') ? [] : params.has('edgeonly') ? ['edge'] : params.has('both') ? ['chrome', 'edge'] : ['chrome']),

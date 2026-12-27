@@ -87,6 +87,9 @@ describe('ctx.desk(Agent Desk 伴随面)', () => {
   })
 
   it('旧一代 handle 在重新启用后变哑;吊销后的 ctx 不能再注册', () => {
+    // This case explicitly re-enables the plugin, which needs writable preferences.
+    const prefs = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: (k: string) => prefs.get(k) ?? null, setItem: (k: string, v: string) => prefs.set(k, v) })
     let gen = 0
     const handles: Array<import('./deskCompanion').DeskCompanionHandle> = []
     const ctxs: Ctx[] = []

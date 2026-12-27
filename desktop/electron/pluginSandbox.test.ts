@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest'
+import { ADDON_INSTALL_DATA_COST } from '../../tangu-agent/src/contracts/addonInstallCopy'
 import { EventEmitter } from 'node:events'
+import { createHash } from 'node:crypto'
 import { connect } from 'node:net'
 import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
+import type { DeepTrialRunner } from '../shared/addonDeepSource'
 import { createAddonSampleRunner } from './addonSamples'
-import { createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxCopiedBase, sandboxCopiedBases, sandboxEnv, sandboxExtendsId, sandboxExtendsIds, sandboxInstalledState, sandboxNeedsKey, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
+import { checkSandboxAddonSource, checkSandboxAddonTarget, SANDBOX_ADDON_INSTALL_OFF, SANDBOX_ADDON_INSTALL_OVER_PLUGIN } from './sandboxAddonInstall'
+import { ADDON_ENGINE_MIN_APP_VERSION } from '../shared/amadeus/ipc'
+import { PLUGIN_SANDBOX_MESSAGES, type SandboxDeps, createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxAddonConfig, sandboxCopiedBase, sandboxCopiedBases, sandboxEnv, sandboxExtendsId, sandboxExtendsIds, sandboxInstalledState, sandboxNeedsKey, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
 import { _resetBuiltinIdsForTest, seedOneBundle, type BuiltinSource } from './builtinPlugins'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'sbx-'))
@@ -25,16 +30,25 @@ const status = (over: Record<string, unknown> = {}) => ({
 })
 
 /** 假子进程:像 sandboxChild 那样用环境里的地址和令牌连回来,按行答请求。 */
-function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; command?: (args: Record<string, unknown>) => Record<string, unknown> } = {}) {
+function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; command?: (args: Record<string, unknown>) => Record<string, unknown>; trialRunner?: DeepTrialRunner } = {}) {
   const seen: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = []
   const ops: string[] = []
+  const killed: { index: number; signal: string }[] = []
+  const operations: string[][] = []
   const reqs: Array<{ op: string; args: Record<string, unknown> }> = []
   const spawn = (args: string[], env: NodeJS.ProcessEnv): ChildProcess => {
+    const index = seen.length
+    operations.push([])
     seen.push({ args, env })
     const proc = new EventEmitter() as ChildProcess & EventEmitter
     const states = [...(opts.states ?? ['starting', 'running'])]
     const exit = () => setImmediate(() => proc.emit('exit', 0))
-    ;(proc as { kill: unknown }).kill = () => { exit(); return true }
+    ;(proc as { kill: unknown }).kill = (signal: string) => {
+      killed.push({ index, signal })
+      sock.destroy()
+      exit()
+      return true
+    }
     ;(proc as { pid: number }).pid = 4242
     const sock = connect(env.FORSION_SANDBOX_SOCK!)
     sock.setEncoding('utf8')
@@ -46,8 +60,14 @@ function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; 
       while ((i = buf.indexOf('\n')) >= 0) {
         const msg = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1)
         ops.push(msg.op)
+        operations[index].push(msg.op)
         reqs.push({ op: msg.op, args: msg.args ?? {} })
         if (msg.op === 'quit') { sock.end(); exit(); continue }
+        if (msg.op === 'addonDeepTrial') {
+          void (opts.trialRunner ?? (async () => null))(msg.args.task)
+            .then(trial => sock.write(JSON.stringify({ id: msg.id, trial }) + '\n'))
+          continue
+        }
         const reply = msg.op === 'status' ? { status: status({ state: states.length > 1 ? states.shift() : states[0] }) }
           : msg.op === 'screenshot' ? (msg.args?.window === 'settings' ? { image: null, error: 'the settings window is not open; open it with action "settings" first' } : { image: 'data:image/jpeg;base64,AAAA' })
             : msg.op === 'command' ? (opts.command ? opts.command(msg.args ?? {}) : msg.args?.command === 'pick' ? { ok: true, pending: true } : { ok: true })
@@ -62,10 +82,10 @@ function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; 
     sock.on('error', () => {})
     return proc
   }
-  return { spawn, seen, ops, reqs }
+  return { spawn, seen, ops, reqs, killed, operations }
 }
 
-function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: { addonsEnabled?: () => boolean; copyPackage?: (src: { dir: string; folder: string }, pluginsDir: string) => Promise<void>; base?: 'sandbox' | 'stages' | 'samples' } = {}) {
+function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: Partial<Pick<SandboxDeps, 'addonsEnabled' | 'copyPackage' | 'base' | 'addonEngineEnabled' | 'addonInstallGate' | 'addonFeatures' | 'deepTrialTimeoutMs'>> = {}) {
   return createPluginSandbox({
     forsionHome: () => home, spawn: f.spawn, appArgs: ['/app'], platform: process.platform, pid: process.pid,
     ui: () => ({ locale: 'en', storage: { forsion_theme_skin: 'blue' } }), onChange: () => {}, onChildEvent: () => {}, log: () => {}, ...extra,
@@ -93,6 +113,133 @@ function addonDir(ext: unknown = { id: 'flashcards', minVersion: '1.3.0' }, id =
   return d
 }
 const cfgOf = (home: string, id: string, ud = 'userdata') => JSON.parse(readFileSync(join(home, 'sandbox', id, ud, 'tangu-desktop-config.json'), 'utf8'))
+
+describe('deep trial IPC', () => {
+  function fixture() {
+    const home = tmp()
+    const dir = addonDir({ id: 'reading' }, 'adjust-reminders')
+    const trial = { ok: true, rows: [{ input: 14, before: 14, after: 11 }] }
+    const pkg = installBase(home, 'reading', 'reading', '1.0.0', { name: 'Reading' })
+    const source = 'const interval = (amount) => Math.round(amount)'
+    const hash = (s: string) => createHash('sha256').update(s).digest('hex')
+    const requires = ['internals', 'internals-raw']
+    writeFileSync(join(pkg, 'main.js'), source)
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+      id: 'adjust-reminders', version: '1.0.0', apiVersion: 2, extends: { id: 'reading' }, capabilities: requires,
+      deep: { requires, target: {
+        id: 'reading', version: '1.0.0', main: 'main.js', sha256: hash(source),
+        selector: { kind: 'topLevelConstArrow', name: 'interval', parameter: 'amount', bodySha256: hash('Math.round(amount)') },
+      }, replace: ['round', ['mul', 'originalDays', 0.8]], samples: trial.rows },
+    }))
+    const answer: DeepTrialRunner = async ({ runtimeId, declarationHash, side, code }) =>
+      runtimeId === 'reading' && (side === 'before' ? code === source : code.includes('* 0.8'))
+        ? { declarationHash, side, values: [side === 'before' ? 14 : 11] } : null
+    return { home, dir, pkg, trial, answer, source }
+  }
+
+  it.each([true, false])('keeps explicit trials inactive with the switch set to %s and wipes the sample slot', async enabled => {
+    const { home, dir, pkg, trial, answer, source } = fixture()
+    const before = await Promise.all([pluginDigest(pkg), pluginDigest(dir)])
+    const f = fakeSpawn({ states: ['running'], trialRunner: answer })
+    const sbx = sandbox(home, f, { base: 'samples', addonFeatures: () => ({ pluginAddonDeepEnabled: enabled }) })
+    try {
+      const started = await sbx.startQuiet(dir)
+      expect(started.ok, started.error).toBe(true)
+      const resident = sbx.gen()
+      expect(f.ops).not.toContain('addonDeepTrial')
+      expect(await sbx.deepTrial()).toEqual({ ...trial, active: false, ...(!enabled && { blocked: 'disabled' }) })
+      expect(sbx.gen()).toBe(resident)
+      expect(f.operations[0]).not.toContain('addonDeepTrial')
+      expect(f.operations.slice(1)).toEqual([['addonDeepTrial', 'quit'], ['addonDeepTrial', 'quit']])
+      const trials = f.seen.slice(1).map(x => JSON.parse(x.env.FORSION_SANDBOX_INFO!))
+      expect(new Set(trials.map(t => t.root)).size).toBe(2)
+      for (const [i, t] of trials.entries()) {
+        const trial = f.seen[i + 1]
+        expect(trial.env.TANGU_HOME).toBe(join(t.root, 'home'))
+        expect(trial.env.FORSION_WORKSPACE_DIR).toBe(join(t.root, 'workspace'))
+        expect(trial.args).toContain('--user-data-dir=' + join(t.root, 'userdata'))
+        expect(t.deepTrial).toBe(true)
+        expect(t.dir).toBe(join(t.root, 'workspace'))
+        expect(existsSync(t.root)).toBe(false)
+      }
+      expect(await Promise.all([pluginDigest(pkg), pluginDigest(dir)])).toEqual(before)
+      writeFileSync(join(pkg, 'main.js'), source + '\n')
+      expect(await sbx.deepTrial()).toMatchObject({ ok: false, active: false, reason: 'entry-hash-mismatch' })
+      expect(f.ops.filter(op => op === 'addonDeepTrial')).toHaveLength(2)
+      expect(await sbx.wipe('adjust-reminders')).toBe(true)
+      expect(existsSync(sandboxPaths(home, 'adjust-reminders', 'samples').root)).toBe(false)
+      expect(await sbx.deepTrial()).toMatchObject({ ok: false, active: false })
+    } finally {
+      await sbx.dispose()
+      rmSync(home, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['before', 'after'])('kills only the stalled %s process at the parent deadline', async side => {
+    const { home, dir, answer } = fixture()
+    // A blocked renderer cannot run a timer, quit handler or finally. Model a completely silent peer.
+    const f = fakeSpawn({ states: ['running'], trialRunner: task =>
+      task.side === side ? new Promise(() => {}) : answer(task) })
+    const sbx = sandbox(home, f, { base: 'samples', deepTrialTimeoutMs: 60 })
+    try {
+      expect((await sbx.startQuiet(dir)).ok).toBe(true)
+      const gen = sbx.gen()
+      const residentOps = [...f.operations[0]]
+      expect(await sbx.deepTrial()).toMatchObject({ ok: false, reason: 'samples-not-callable', active: false })
+      expect(f.killed).toEqual([{ index: side === 'before' ? 1 : 2, signal: 'SIGKILL' }])
+      expect(f.operations[0]).toEqual(residentOps)
+      expect(sbx.gen()).toBe(gen)
+      expect((await sbx.exec('status', {})).ok).toBe(true)
+      for (const x of f.seen.slice(1)) expect(existsSync(x.env.TANGU_HOME!)).toBe(false)
+    } finally {
+      await sbx.dispose()
+      rmSync(home, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('runs without starting a resident and drops a replace-only race across the IPC round trip', async () => {
+    const { home, dir, answer } = fixture()
+    const file = join(dir, 'manifest.json')
+    const f = fakeSpawn({ trialRunner: async task => {
+      if (task.side === 'before') {
+        const changed = JSON.parse(readFileSync(file, 'utf8'))
+        changed.deep.replace = ['round', ['mul', 'originalDays', 0.81]]
+        writeFileSync(file, JSON.stringify(changed))
+      }
+      return answer(task)
+    } })
+    const sbx = sandbox(home, f, { base: 'samples' })
+    try {
+      expect(await sbx.deepTrial(dir)).toMatchObject({ ok: false, reason: 'declaration-changed', active: false })
+      expect(sbx.gen()).toBeNull()
+      expect(f.seen.length).toBe(2)
+      expect(f.reqs.filter(r => r.op === 'addonDeepTrial')).toHaveLength(2)
+    } finally {
+      await sbx.dispose()
+      rmSync(home, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('never sends the trial operation to a development window', async () => {
+    const home = tmp()
+    const dir = addonDir({ id: 'reading' }, 'adjust-reminders')
+    const f = fakeSpawn({ states: ['running'] })
+    const sbx = sandbox(home, f)
+    try {
+      const started = await sbx.exec('start', { dir })
+      expect(started.ok, started.error).toBe(true)
+      expect(await sbx.deepTrial()).toMatchObject({ ok: false, active: false })
+      expect(f.ops).not.toContain('addonDeepTrial')
+    } finally {
+      await sbx.dispose()
+      rmSync(home, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('子进程环境与目录', () => {
   it('父进程自己的 TANGU_HOME / 工作区 / 电脑操作 socket 一律换成沙箱的', () => {
@@ -257,6 +404,15 @@ describe('控制通道', () => {
     writeFileSync(join(d, 'manifest.json'), '{ broken')
     expect(await sandboxRequiredPlugins(d)).toEqual(new Set())
     expect(await sandboxRequiredPlugins(join(d, 'missing'))).toEqual(new Set())
+  })
+
+  it('builds a sandbox config from the add-on snapshot without changing ordinary launches', () => {
+    const features = { pluginAddonPointsEnabled: true, pluginAddonReplaceEnabled: true }
+    const deps = { addonFeatures: () => features, addonEngineEnabled: () => true }
+    expect(sandboxAddonConfig(false, deps)).toEqual({})
+    expect(sandboxAddonConfig(true, {})).toEqual({ pluginAddonsEnabled: true })
+    expect(sandboxAddonConfig(true, deps)).toEqual({ pluginAddonsEnabled: true, pluginAddonEngineEnabled: true, ...features })
+    expect(sandboxAddonConfig(true, { addonFeatures: () => { throw Error('unavailable') } })).toEqual({ pluginAddonsEnabled: true })
   })
 
   it('拓展(12-05):原插件从用户那份拷进沙箱(商店目录名原样、只拷包不带数据),沙箱的「插件拓展」开关写开,状态带 addon 与用户那份的开关', async () => {
@@ -573,6 +729,66 @@ describe('控制通道', () => {
     expect(existsSync(join(home, 'plugins/reading-log/main.js'))).toBe(true)
     expect(existsSync(join(home, 'plugins/reading-log/node_modules'))).toBe(false)
     await sbx.dispose()
+  })
+
+  it('拓展装上的代价那句(读数据口径):确认框照抄的和正本 addonInstallCopy.ts 逐字一致(改口径只改正本,这里跟着红)', () => {
+    const m = PLUGIN_SANDBOX_MESSAGES['main.pluginSandbox.installAddon']
+    expect(m.zh.endsWith(ADDON_INSTALL_DATA_COST.zh)).toBe(true)
+    expect(m.en.endsWith(ADDON_INSTALL_DATA_COST.en)).toBe(true)
+  })
+
+  it('拓展(插件拓展第 5 期第 5 步):开关关着 / 没接闸 → 不装(code addon,插件文件夹一个字节不动);开着且带 → 装、状态 addonInstall;装着普通插件 → 不原地改', async () => {
+    const home = tmp(); installBase(home)
+    const dir = addonDir()
+    const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'))
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, minAppVersion: ADDON_ENGINE_MIN_APP_VERSION }))
+    mkdirSync(join(dir, 'tangu-plugins', 'kit-tools'), { recursive: true })
+    writeFileSync(join(dir, 'tangu-plugins', 'kit-tools', 'tangu-plugin.json'), '{"id":"kit-tools","entry":"index.js"}')
+    let engineOn = false
+    const gate = {
+      source: (d: string) => checkSandboxAddonSource(d, { engineOn, appVersion: '9.9.9' }),
+      target: (d: string) => checkSandboxAddonTarget(d),
+    }
+    const pluginsNow = () => readdirSync(join(home, 'plugins')).sort()
+    const before = pluginsNow()
+    // 没接闸(演示舞台 / 样例那几个实例)= 拓展一律不装
+    const f0 = fakeSpawn({ states: ['running'] })
+    const bare = sandbox(home, f0, { addonsEnabled: () => true })
+    await bare.exec('start', { dir })
+    expect(await bare.install({ pluginId: 'flashcards-read-aloud', dir })).toMatchObject({ ok: false, code: 'addon', error: SANDBOX_ADDON_INSTALL_OFF })
+    expect(bare.state().status?.addonInstall).toBe(false)
+    await bare.dispose()
+    // 开关关着:不装,状态不放开,沙箱配置里不带这个开关(和以前一样)
+    const sbx = sandbox(home, fakeSpawn({ states: ['running'] }), { addonsEnabled: () => true, addonEngineEnabled: () => engineOn, addonInstallGate: gate })
+    await sbx.exec('start', { dir })
+    expect(sbx.state().status?.addonInstall).toBe(false)
+    expect(cfgOf(home, 'flashcards-read-aloud').pluginAddonEngineEnabled).toBeUndefined()
+    expect(await sbx.install({ pluginId: 'flashcards-read-aloud', dir })).toMatchObject({ ok: false, code: 'addon', error: SANDBOX_ADDON_INSTALL_OFF })
+    expect(pluginsNow()).toEqual(before)
+    await sbx.dispose()
+    // 开着:状态放开、沙箱配置带上开关(拓展在沙箱里跑得起来)、装进 plugins/<id>,结果带 addon
+    engineOn = true
+    const on = sandbox(home, fakeSpawn({ states: ['running'] }), { addonsEnabled: () => true, addonEngineEnabled: () => engineOn, addonInstallGate: gate })
+    await on.exec('start', { dir })
+    expect(on.state().status?.addonInstall).toBe(true)
+    expect(cfgOf(home, 'flashcards-read-aloud')).toMatchObject({ pluginAddonsEnabled: true, pluginAddonEngineEnabled: true })
+    expect(await on.install({ pluginId: 'flashcards-read-aloud', dir })).toMatchObject({ ok: true, addon: true, installed: { state: 'same' } })
+    expect(existsSync(join(home, 'plugins', 'flashcards-read-aloud', 'tangu-plugins', 'kit-tools', 'tangu-plugin.json'))).toBe(true)
+    // 重装是整目录替换:上一版有、这一版删了的文件不留
+    writeFileSync(join(home, 'plugins', 'flashcards-read-aloud', 'stale.js'), 'old')
+    expect(await on.install({ pluginId: 'flashcards-read-aloud', dir }, { force: true })).toMatchObject({ ok: true, addon: true })
+    expect(existsSync(join(home, 'plugins', 'flashcards-read-aloud', 'stale.js'))).toBe(false)
+    // 确认框按普通插件问的,拷出来的却是拓展(等用户点的工夫改成了拓展):不拿这次同意去装
+    writeFileSync(join(home, 'plugins', 'flashcards-read-aloud', 'stale.js'), 'old')
+    expect(await on.install({ pluginId: 'flashcards-read-aloud', dir, addon: false }, { force: true })).toMatchObject({ ok: false, code: 'changed' })
+    expect(existsSync(join(home, 'plugins', 'flashcards-read-aloud', 'stale.js'))).toBe(true)
+    expect(await on.install({ pluginId: 'flashcards-read-aloud', dir, addon: true }, { force: true })).toMatchObject({ ok: true, addon: true })
+    // 装着的是同 id 的普通插件:不原地改成拓展
+    writeFileSync(join(home, 'plugins', 'flashcards-read-aloud', 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', version: '0.0.1' }))
+    expect(await on.install({ pluginId: 'flashcards-read-aloud', dir }, { force: true })).toMatchObject({ ok: false, code: 'addon', error: SANDBOX_ADDON_INSTALL_OVER_PLUGIN })
+    expect(JSON.parse(readFileSync(join(home, 'plugins', 'flashcards-read-aloud', 'manifest.json'), 'utf8')).version).toBe('0.0.1')
+    expect(readdirSync(join(home, 'plugins')).filter((n) => n.startsWith('.'))).toEqual([]) // 临时目录不留
+    await on.dispose()
   })
 
   it('装没装(11-28):none → 装完 same(状态 / 广播 / 推给子进程都带上)→ 再装不覆盖(code same),force 才装;改了文件 → older', async () => {

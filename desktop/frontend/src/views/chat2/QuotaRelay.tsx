@@ -12,6 +12,7 @@ import type { UiMessage } from '../../types'
 import { getModelQuota } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 import { SUB_PROVIDER_LABELS } from '../../components/OnboardingWizard'
+import { catalogStatusOf, isOpaqueModelId, modelNameById } from '../../components/ModelPill'
 import { reminderResetAt, useQuotaReminders } from '../../tangu/store/quotaReminders'
 import { turnHasOutput } from './continueTurn'
 import { QUOTA_EXHAUSTED_RE, quotaExhaustedText } from '../../../../../tangu-agent/src/contracts/runErrorKind'
@@ -56,21 +57,32 @@ export function quotaResetFromError(raw: string): string {
 }
 
 function useModelName(): (id?: string) => string {
+  const { t } = useI18n()
   const models = useApp((s) => s.modelsResp?.models)
-  return (id) => (id ? models?.find((m) => m.id === id)?.name || id.split('/').pop() || id : '')
+  const status = useApp((s) => catalogStatusOf(s.modelsResp, s.modelsFailed))
+  // 名字规则走 modelNameById:没名字的云端模型 / 已下架的 `pr-` 哈希都不露 ID;目录外的普通 ID 照旧只留最后一段
+  return (id) => {
+    if (!id) return ''
+    const name = modelNameById(id, models, t, undefined, status)
+    return name === id ? id.split('/').pop() || id : name
+  }
 }
+
+/** 改用的那个模型叫什么:引擎带来的 toName 是目录里的 name,没名字的云端模型那里填的就是 `pr-` 哈希 → 不用它,按 ID 走名字规则。 */
+const toNameOf = (fb: NonNullable<UiMessage['fallback']>, name: (id?: string) => string): string =>
+  fb.toName && !isOpaqueModelId(fb.toName) && !/pr-[a-f0-9]{32,}/i.test(fb.toName) ? fb.toName : name(fb.to)
 
 /** 回答者名字后面的实际模型:「Tangu · GPT-6 Luna」。 */
 export function FallbackModelName({ fb }: { fb: NonNullable<UiMessage['fallback']> }) {
   const name = useModelName()
-  return <span className="t2-name-model"> · {fb.toName || name(fb.to)}</span>
+  return <span className="t2-name-model"> · {toNameOf(fb, name)}</span>
 }
 
 /** 回答前面那一行:「X 的额度用完了（19:40 重置），这一轮改用 Y · 设置」。 */
 export function FallbackLine({ fb }: { fb: NonNullable<UiMessage['fallback']> }) {
   const { t } = useI18n()
   const name = useModelName()
-  const from = name(fb.from), to = fb.toName || name(fb.to)
+  const from = name(fb.from), to = toNameOf(fb, name)
   const quota = fb.reason === 'quota'
   const key = quota ? (!from ? 'relay.line.quotaBare' : fb.resetsAt ? 'relay.line.quota' : 'relay.line.quotaNoTime') : from ? 'relay.line.disabled' : 'relay.line.disabledBare'
   return (
@@ -91,13 +103,14 @@ export function QuotaChips({ error, messageId, sessionId, modelId }: { error?: s
   const [fallbackSet, setFallbackSet] = useState<boolean | null>(null)
   const quota = !!error && isQuotaText(error)
   const ask = error ? ASK_RE.exec(error)?.[1] : undefined
+  const canSaveFallback = quota && !!window.tangu?.setConfig && !window.tangu.modelConfigOnly
   useEffect(() => {
-    if (!quota || ask || !window.tangu?.getConfig) return
+    if (!canSaveFallback || ask || !window.tangu?.getConfig) return
     let alive = true
     void window.tangu.getConfig().then((c) => { if (alive) setFallbackSet(!!c.quotaFallbackModelId) }).catch(() => {})
     return () => { alive = false }
-  }, [quota, ask])
-  if (!quota || hidden || !sessionId || !window.tangu?.setConfig) return null
+  }, [canSaveFallback, ask])
+  if (!canSaveFallback || hidden || !sessionId) return null
   const sid = sessionId
   // 这一轮已有产出(正文 / 工具调用)→ 换模型接着写,不删已生成的;什么都没出来才整轮重发(两者此时等价)
   const retry = (quotaFallback?: boolean) => {

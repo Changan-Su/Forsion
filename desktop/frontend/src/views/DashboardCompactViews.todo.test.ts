@@ -29,6 +29,16 @@ let root: Root | null = null
 afterEach(() => { act(() => root?.unmount()); root = null; document.body.innerHTML = '' })
 
 describe('TodoDashboardCard', () => {
+  it('respects the same list and source selection as the full view', async () => {
+    const el = document.createElement('div')
+    root = createRoot(el)
+    for (const [params, count] of [
+      [{ db: 'other.db' }, 0], [{ src: 'md' }, 0], [{ db: db.path, src: 'db' }, 3], [{ view: 'plan' }, 2],
+    ] as const) {
+      await act(async () => root!.render(createElement(TodoDashboardCard, { size: 'full', params })))
+      expect(el.querySelectorAll('.dash-compact-row')).toHaveLength(count)
+    }
+  })
   it('带旧记号的行照样是待办(有没有日期都算);勾过的不列', async () => {
     const el = document.createElement('div'); document.body.append(el)
     root = createRoot(el)

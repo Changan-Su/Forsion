@@ -12,6 +12,9 @@
 export type CapMode = 'readonly' | 'auto-edit' | 'full-auto'
 export const CAP_MODES: readonly CapMode[] = ['readonly', 'auto-edit', 'full-auto']
 
+/** Local fetch option for Android relay requests that may use, but cannot repair, the current caller. */
+export const EXISTING_RELAY_CALLER = Symbol('existing relay caller')
+
 /** 与引擎 remoteApprovalCap() 同口径:缺省 / 非法 → auto-edit(主进程与渲染层各自读,不跨包 import 引擎)。 */
 export function normalizeCap(v: unknown): CapMode {
   return v === 'readonly' || v === 'full-auto' || v === 'auto-edit' ? v : 'auto-edit'

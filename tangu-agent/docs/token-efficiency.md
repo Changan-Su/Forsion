@@ -28,8 +28,8 @@ are not inserted into chat history. Limits: 32 reads, 2 million input characters
 24,000 output characters, 32 MiB VM memory, 1 second compute between reads, and a
 60 second overall deadline. Failures are returned as errors, not partial success.
 
-New tool results use a CJK-aware estimate and a budget of 1% of the context window,
-clamped to 512–2,000 tokens. Oversized results retain head/tail evidence and a
+New tool results use a CJK-aware estimate and a budget of 5% of the context window,
+clamped to 512–8,500 tokens. Oversized results retain head/tail evidence and a
 content-addressed `out-<sha256>` handle. Full text (maximum 16 MiB per artifact) is
 stored under the user/app/session scope. `read_tool_output` supports bounded
 character pages and literal matching lines; each read verifies integrity.

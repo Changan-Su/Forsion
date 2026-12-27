@@ -2,7 +2,7 @@
 .lcl-viewnav > button { display: inline-flex; align-items: center; justify-content: center; width: 27px; height: 26px; padding: 4px; border: 0; border-radius: var(--radius-sm, 8px); background: none; box-shadow: none; color: var(--text-muted); cursor: pointer; }
 .lcl-viewnav > button:hover:not(:disabled) { background: var(--overlay-light); color: var(--text); }
 .lcl-viewnav > button:disabled { opacity: .3; cursor: default; }
-.lcl-viewnav > button:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
+.lcl-viewnav > button:focus-visible { outline: var(--focus-ring, 1px) solid var(--accent-ink); outline-offset: 1px; }
 .lcl-viewnav-error { font-size: var(--ui-font-caption, 11px); color: var(--text-muted); max-width: 140px; }
 .lcl-viewnav-fallback { display: flex; align-items: center; flex: 0 0 32px; padding: 0 10px; }
 .mb-view > .lcl-viewnav-fallback { flex-basis: 40px; }

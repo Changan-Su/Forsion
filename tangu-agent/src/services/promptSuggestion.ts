@@ -21,6 +21,7 @@ import { effectiveContextWindowInfo, estimateMessageTokens } from './contextBudg
 import { thinkingHeadroom } from '../llm/openaiCompat.js';
 import { looksLikeToolCallText } from '../llm/textToolCalls.js';
 import { cacheWriteArg, cacheWriteOf, cacheWriteLogTail } from '../seams/billing.js';
+import { UNREADABLE, storedConfigForAdmission, storedIsPluginMode } from './pluginModes.js';
 
 /** 快照留多久。客户端是收到 done 立刻来拉的;留长了只是多攥一会儿 workingMessages(可能带截图)。 */
 const SEED_TTL_MS = 90_000;
@@ -53,6 +54,8 @@ export const SUGGEST_INSTRUCTION = [
 
 interface Stashed { runId: string; seed: HistorianForkSeed; at: number; timer: ReturnType<typeof setTimeout> }
 const seeds = new Map<string, Stashed>();
+/** 仅测试用。 */
+export const __hasSuggestionSeedForTest = (sessionId: string): boolean => seeds.has(sessionId);
 
 function drop(sessionId: string): void {
   const s = seeds.get(sessionId);
@@ -110,6 +113,8 @@ export async function suggestNextPrompt(opts: {
 }): Promise<SuggestionResult> {
   const seed = takeSeed(opts.sessionId, opts.runId);
   if (!seed) return { suggestion: '' };
+  // 插件模式的会话不出建议(这是模式工具面和契约之外的一次读历史 + 请求模型);存值读不出也不出
+  if (storedIsPluginMode(await deps().state.getAgentConfig(opts.sessionId).then(storedConfigForAdmission, () => UNREADABLE))) return { suggestion: '' };
   const timeout = AbortSignal.timeout(SUGGEST_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   try {

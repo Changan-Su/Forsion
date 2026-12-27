@@ -3,9 +3,10 @@
  * 全套只有这几种:已同步 · 2 分钟前 / 正在核对 / 正在同步 132 / 475 / 10 篇等你定 / 同步出错 / 离线 · 3 个改动没同步 / 已暂停 / 只在这台,
  * 外加「没登录，没在同步」。放不下整句时用 short(淡勾 / 进度圈 + 百分比 / 圆点 + 篇数 / 红点),整句进悬停提示和面板。
  */
-import type { SyncFailure, SyncOp, SyncRoundRecord, SyncScope, SyncTarget, VaultSyncView } from '../../../shared/vaultSync'
+import type { FollowedMove, SyncFailure, SyncOp, SyncRoundRecord, SyncScope, SyncTarget, VaultSyncView } from '../../../shared/vaultSync'
 import { vaultReviewCount } from '../../../shared/vaultSync'
 import { registerMessages, translate } from '../i18n'
+import '../components/syncSettingsMessages'
 
 registerMessages({
   'vsync.synced': { zh: '已同步 · {ago}', en: 'Synced · {ago}' },
@@ -19,6 +20,10 @@ registerMessages({
   'vsync.syncing': { zh: '正在同步', en: 'Syncing' },
   'vsync.review': { zh: '{n} 篇等你定', en: '{n} to review' },
   'vsync.reviewItems': { zh: '{n} 项等你定', en: '{n} to review' },
+  'vsync.reviewFiles': { zh: '{n} 个文件等你定', en: '{n} files to review' },
+  'vsync.reviewFiles.one': { zh: '{n} 个文件等你定', en: '{n} file to review' },
+  'vsync.withAside': { zh: '{text} · 放着 {n} 个', en: '{text} · {n} set aside' },
+  'vsync.asideDeletes': { zh: '放着的时候，以后在这台删的文件也会先来问你', en: 'While they’re set aside, files you delete here will also wait for your answer' },
   'vsync.error': { zh: '同步出错', en: 'Sync error' },
   'vsync.offline': { zh: '离线 · {n} 个改动没同步', en: 'Offline · {n} changes not synced' },
   'vsync.offlinePlain': { zh: '离线', en: 'Offline' },
@@ -47,7 +52,38 @@ registerMessages({
   'vsync.reason.rejected': { zh: '{target}没收下', en: '{target} refused it' },
   'vsync.reason.failedPlain': { zh: '出了点问题，会自己再试', en: 'Something went wrong; will retry' },
   // 认得出来的失败码(会自己再试的那类),各一句人话
+  'vsync.code.hostUnsupported': { zh: '当前版本无法同步我的资料，请更新桌面端后重试。', en: 'Update the desktop app to sync your profile.' },
+  'vsync.code.ledgerLost': { zh: '同步记录丢失或无法读取，请选择如何继续。', en: 'Sync records are missing or unreadable. Choose how to continue.' },
+  'vsync.code.rootChanged': { zh: '我的资料文件夹被换掉了。', en: 'Your profile folder was replaced.' },
+  'vsync.code.ownerMismatch': { zh: '这些资料属于另一个账号。', en: 'This data belongs to another account.' },
+  'vsync.code.legacyPaused': { zh: '旧同步里暂停着。', en: 'Sync was paused in the previous version.' },
+  'vsync.code.rootOverlap': { zh: '我的资料文件夹与智库同步目录重叠。', en: 'Your profile folder overlaps a vault sync folder.' },
+  'vsync.code.baseMissing': { zh: '上次的共同版本读不出，这份暂时没同步。', en: 'The last shared version can’t be read. Sync is on hold for this file.' },
+  'vsync.code.baseDropped': { zh: '上次的共同版本已经无法用于合并。', en: 'The last shared version can no longer be used for merging.' },
+  'vsync.code.unmergeable': { zh: '这两份无法合并。', en: 'These copies can’t be merged.' },
+  'vsync.code.ticketPending': { zh: '上次上传是否成功还无法确认。', en: 'The previous upload couldn’t be confirmed.' },
+  'vsync.code.settingsAmbiguous': { zh: '无法确认这份设置来自上次同步的分区。', en: 'We can’t verify that these settings came from the previous sync folder.' },
+  'vsync.code.settingsChanged': { zh: '设置文件夹被换掉了，请逐份确认。', en: 'The settings folder was replaced. Review each file.' },
+  'vsync.code.settingsUnavailable': { zh: '这次无法检查设置，已暂时跳过。', en: 'Settings couldn’t be checked and were skipped this time.' },
+  'vsync.code.widgetIntents': { zh: '小组件删除记录读不出，这次没有删除。', en: 'Widget deletion records couldn’t be read. Nothing was deleted.' },
+  'vsync.code.settingsRecovery': { zh: '当前版本无法核验设置分区，请更新桌面端后再放回。', en: 'Update the desktop app to verify the settings partition before restoring.' },
+  'vsync.code.rootsUnsupported': { zh: '当前版本无法核对所有同步目录，请更新桌面端后再另存。', en: 'Update the desktop app to check all sync folders before saving a copy.' },
+  'vsync.code.rootsChanged': { zh: '同步目录或保存位置已变化，请重新选择位置。', en: 'A sync folder or the destination changed. Choose a location again.' },
+  'vsync.code.legacyReserved': { zh: '镜像原稿目录仅供本机找回，不能绑定到同步。', en: 'This folder contains local recovery originals and can’t be synced.' },
+  'vsync.code.readOnly': { zh: '这份原稿只能查看或另存。', en: 'You can only view or save a copy of this original.' },
+  'vsync.code.inSyncRoot': { zh: '请选择与同步文件夹互不包含的目录。', en: 'Choose a folder outside all synced folders that doesn’t contain one.' },
+  'vsync.code.invalidDestination': { zh: '无法保存到这个位置，请选择其他文件夹或文件名。', en: 'Couldn’t save here. Choose another folder or file name.' },
+  'vsync.code.destinationExists': { zh: '同名文件已存在，请换个文件名。', en: 'A file with this name already exists. Choose another name.' },
+  'vsync.code.accountChanged': { zh: '账号已切换，请重新打开同步设置。', en: 'The account changed. Reopen sync settings.' },
+  'vsync.code.stateUnreadable': { zh: '无法读取同步状态，请重试。', en: 'Couldn’t read the sync state. Try again.' },
+  'vsync.code.recoveryCorrupt': { zh: '找回记录已损坏，无法读取。', en: 'The recovery records are damaged and can’t be read.' },
+  'vsync.code.recoveryUnreadable': { zh: '无法读取找回记录或文件，请重试。', en: 'Couldn’t read the recovery records or file. Try again.' },
+  'vsync.code.originalChanged': { zh: '原稿已变化或不存在，请重新查看找回记录。', en: 'The original changed or is missing. Check the recovery list again.' },
+  'vsync.code.generationChanged': { zh: '同步状态已变化，请刷新后重试。', en: 'The sync state changed. Refresh and try again.' },
   'vsync.code.cloudChanged': { zh: '云端那份刚被改过，会自己再试', en: 'The cloud copy was just changed; will retry' },
+  'vsync.code.moved': { zh: '云端那份刚换了位置，下一轮再同步', en: 'The cloud copy just moved; it syncs in the next round' },
+  'vsync.code.backingMismatch': { zh: '云端这个位置由别的存储占着，这一份先不同步', en: 'This cloud location is held by other storage, so this file is skipped for now' },
+  'vsync.code.backingUnsupported': { zh: '服务器还不支持同步「我的资料」，服务器更新后会自动开始', en: 'The server can’t sync your profile files yet; syncing starts after the server is updated' },
   'vsync.code.localChanged': { zh: '这台的文件刚被改过，会自己再试', en: 'The file here was just changed; will retry' },
   'vsync.code.quota': { zh: '云端存储满了，清理或升级后会接着同步', en: 'Cloud storage is full; syncing resumes once there’s room' },
   'vsync.code.cloudBusy': { zh: '云端暂时忙不过来，会自己再试', en: 'The cloud is busy right now; will retry' },
@@ -72,6 +108,12 @@ registerMessages({
   'vsync.panel.collapse': { zh: '收起', en: 'Collapse' },
   'vsync.panel.deletes': { zh: '拦下了 {n} 个删除', en: '{n} deletions held back' },
   'vsync.panel.deletesAccount': { zh: '账号里一共拦下了 {n} 个删除', en: '{n} deletions held back across the account' },
+  'vsync.panel.moved': { zh: '移走了 {n} 个文件', en: '{n} files moved' },
+  'vsync.panel.missing': { zh: '本机找不到了 {n} 个文件', en: '{n} files not found on this computer' },
+  'vsync.panel.gone': { zh: '云端没有了 {n} 个文件', en: '{n} files gone from the cloud' },
+  'vsync.panel.goneThere': { zh: '那边没有了 {n} 个文件', en: '{n} files gone from the other side' },
+  'vsync.panel.newcomers': { zh: '{n} 个旧名字换了内容，要不要同步', en: '{n} old names now hold something else' },
+  'vsync.panel.decideGo': { zh: '去处理…', en: 'Review…' },
   'vsync.panel.deletesGo': { zh: '去确认…', en: 'Review…' },
   'vsync.panel.round': { zh: '这一轮', en: 'This round' },
   'vsync.panel.checkingDots': { zh: '正在核对…', en: 'Checking…' },
@@ -99,6 +141,11 @@ registerMessages({
   'vsync.rec.deletedLocal': { zh: '删这台 {n}', en: '{n} deleted here' },
   'vsync.rec.held': { zh: '放着 {n}', en: '{n} set aside' },
   'vsync.rec.failed': { zh: '{n} 个没同步上', en: '{n} not synced' },
+  'vsync.rec.aside': { zh: '放着 {n} 个', en: '{n} set aside' },
+  'vsync.rec.noTransfer': { zh: '没有传输', en: 'Nothing transferred' },
+  'vsync.rec.followedHead': { zh: '改了名或换了位置', en: 'Renamed or moved' },
+  'vsync.rec.followed': { zh: '{from} → {to} · {n} 个文件', en: '{from} → {to} · {n} files' },
+  'vsync.rec.followedMore': { zh: '还有 {n} 处', en: '{n} more' },
   'vsync.rec.idle': { zh: '没有变化', en: 'No changes' },
   'vsync.rec.first': { zh: '第一次同步', en: 'First sync' },
   'vsync.rec.took': { zh: '用时 {d}', en: 'took {d}' },
@@ -112,6 +159,12 @@ registerMessages({
   'vsync.ntf.error': { zh: '{name}同步出错：{e}', en: 'Sync error for {name}: {e}' },
   'vsync.ntf.failed': { zh: '{path} 没同步上：{reason}', en: '{path} didn’t sync: {reason}' },
   'vsync.ntf.failedMore': { zh: '{path} 等 {more} 个文件没同步上：{reason}', en: '{path} and {more} more didn’t sync: {reason}' },
+  'vsync.ntf.followed': { zh: '云端也改好位置了', en: 'Moved in the cloud too' },
+  'vsync.ntf.followedText': { zh: '「{from}」→「{to}」，一共 {n} 个文件。{how}继续同步。', en: '“{from}” → “{to}”, {n} files in total. {how}Syncing continues.' },
+  'vsync.ntf.followedNone': { zh: '都没有重新上传，', en: 'Nothing was uploaded again. ' },
+  'vsync.ntf.followedSome': { zh: '改过的 {n} 个传了新内容，其余没有重新上传，', en: '{n} edited files were uploaded, the rest weren’t. ' },
+  'vsync.ntf.followedFailed': { zh: '有 {n} 个没成，去设置里看看。', en: '{n} didn’t go through; check Settings. ' },
+  'vsync.ntf.records': { zh: '看同步记录', en: 'Sync history' },
   'vsync.ntf.review': { zh: '{name}有 {n} 项等你定', en: '{n} to review in {name}' },
   // 全部记录
   'vsync.all.title': { zh: '同步记录', en: 'Sync history' },
@@ -153,13 +206,37 @@ export function opText(op: SyncOp, path: string, t: T = tr): string {
 /** 失败码 → 那句人话的词条。CLOUD_CHANGED / LOCAL_CHANGED 是 Extend 12-09 起的稳定码;那两句英文是老 Extend 没带码时的报错原文
  *  (同一件事,只认这两句);CONFLICT / EXISTS / VERSION_CHANGED 是上传时版本前提对不上(老 Extend 原样带过来的服务端 / 网盘码)。 */
 const FAILURE_CODE_TEXT: Record<string, string> = {
+  host_unsupported: 'vsync.code.hostUnsupported', server_unsupported: 'vsync.code.backingUnsupported',
+  ledger_lost: 'vsync.code.ledgerLost', 'ledger-lost': 'vsync.code.ledgerLost',
+  root_changed: 'vsync.code.rootChanged', 'root-changed': 'vsync.code.rootChanged', root_overlap: 'vsync.code.rootOverlap',
+  owner_mismatch: 'vsync.code.ownerMismatch', 'owner-mismatch': 'vsync.code.ownerMismatch', 'legacy-paused': 'vsync.code.legacyPaused',
+  'base-missing': 'vsync.code.baseMissing', 'base-dropped': 'vsync.code.baseDropped', unmergeable: 'vsync.code.unmergeable',
+  'ticket-pending': 'vsync.code.ticketPending', 'settings-ambiguous': 'vsync.code.settingsAmbiguous',
+  'settings-changed': 'vsync.code.settingsChanged', settings_changed: 'vsync.code.settingsChanged',
+  history_changed: 'ssync.human.reason.history_changed', 'history-diverged': 'ssync.human.reason.history-diverged',
+  'legacy-review': 'ssync.human.paused.legacy-review',
+  notes_device_rule: 'ssync.reason.notes_device_rule', notes_cross_partition: 'ssync.reason.notes_cross_partition',
+  notes_unexpressible: 'ssync.reason.notes_unexpressible', notes_vault_name: 'ssync.reason.notes_vault_name',
+  notes_overlap: 'ssync.reason.notes_overlap', notes_default_taken: 'ssync.reason.notes_default_taken',
+  notes_cloud_default_unknown: 'ssync.reason.notes_cloud_default_unknown',
+  settings_unavailable: 'vsync.code.settingsUnavailable', widget_intents_unreadable: 'vsync.code.widgetIntents',
+  settings_recovery_unsupported: 'vsync.code.settingsRecovery', recovery_roots_unsupported: 'vsync.code.rootsUnsupported',
+  recovery_roots_changed: 'vsync.code.rootsChanged', legacy_held_reserved: 'vsync.code.legacyReserved',
+  recovery_read_only: 'vsync.code.readOnly', recovery_in_sync_root: 'vsync.code.inSyncRoot',
+  invalid_destination: 'vsync.code.invalidDestination', destination_exists: 'vsync.code.destinationExists',
+  account_changed: 'vsync.code.accountChanged', state_unreadable: 'vsync.code.stateUnreadable',
+  recovery_ledger_corrupt: 'vsync.code.recoveryCorrupt', recover_unreadable: 'vsync.code.recoveryUnreadable',
+  recovery_bytes_changed: 'vsync.code.originalChanged', generation_changed: 'vsync.code.generationChanged',
   CLOUD_CHANGED: 'vsync.code.cloudChanged', 'Cloud file changed during download': 'vsync.code.cloudChanged',
   CONFLICT: 'vsync.code.cloudChanged', EXISTS: 'vsync.code.cloudChanged', VERSION_CHANGED: 'vsync.code.cloudChanged',
+  ADDRESS_MOVED: 'vsync.code.moved', PATH_MOVED: 'vsync.code.moved',
+  BACKING_MISMATCH: 'vsync.code.backingMismatch',
+  BACKING_UNSUPPORTED: 'vsync.code.backingUnsupported',
   LOCAL_CHANGED: 'vsync.code.localChanged', 'Local file changed during download': 'vsync.code.localChanged',
   STORAGE_QUOTA_EXCEEDED: 'vsync.code.quota', QUOTA: 'vsync.code.quota',
   STORAGE_BUSY: 'vsync.code.cloudBusy', STORAGE_RECONCILIATION_REQUIRED: 'vsync.code.cloudBusy',
   ETIMEDOUT: 'vsync.code.timeout', timeout: 'vsync.code.timeout',
-  ENOSPC: 'vsync.code.diskFull', EBUSY: 'vsync.code.fileBusy', EACCES: 'vsync.code.noAccess', EPERM: 'vsync.code.noAccess',
+  ENOSPC: 'vsync.code.diskFull', EBUSY: 'vsync.code.fileBusy', ETXTBSY: 'vsync.code.fileBusy', EACCES: 'vsync.code.noAccess', EPERM: 'vsync.code.noAccess',
   CLIENT_UPGRADE_REQUIRED: 'vsync.code.upgrade',
 }
 /** 认得出来的失败码对应的词条;认不出 = null(界面用不带原码的那句)。服务器 5xx(新同步 content_http_5xx / 旧同步 http 5xx)按类认。 */
@@ -218,7 +295,8 @@ export function vaultSyncWords(view: VaultSyncView, now = Date.now(), t: T = tr)
     case 'review': {
       const n = vaultReviewCount(view)
       const onlyNotes = view.review.every((r) => r.kind === 'differs')
-      return { text: t(onlyNotes ? 'vsync.review' : 'vsync.reviewItems', { n }), short: { kind: 'dot', n }, tone: 'warning' }
+      const onlyFiles = view.review.every((r) => r.kind === 'decide' && r.files)
+      return { text: t(onlyNotes ? 'vsync.review' : onlyFiles ? (n === 1 ? 'vsync.reviewFiles.one' : 'vsync.reviewFiles') : 'vsync.reviewItems', { n }), short: { kind: 'dot', n }, tone: 'warning' }
     }
     case 'error': return { text: t('vsync.error'), short: { kind: 'error' }, tone: 'danger' }
     case 'offline': {
@@ -229,7 +307,7 @@ export function vaultSyncWords(view: VaultSyncView, now = Date.now(), t: T = tr)
     case 'on': return { text: t('vsync.on'), short: { kind: 'text', text: t('vsync.on') }, tone: 'muted' }
     default: {
       const text = view.lastSyncAt ? t('vsync.synced', { ago: agoText(view.lastSyncAt, now, t) }) : t('vsync.syncedPlain')
-      return { text, short: { kind: 'check' }, tone: 'muted' }
+      return { text: view.setAside ? t('vsync.withAside', { text, n: view.setAside.count }) : text, short: { kind: 'check' }, tone: 'muted' }
     }
   }
 }
@@ -237,7 +315,8 @@ export function vaultSyncWords(view: VaultSyncView, now = Date.now(), t: T = tr)
 /** 悬停提示:整句 · 范围 → 去处(没有范围 / 去处时只给整句)。 */
 export function vaultSyncTip(view: VaultSyncView, words: VaultSyncWords, t: T = tr): string {
   if (view.state === 'off' || view.state === 'signed-out' || !view.scope) return words.text
-  return t('vsync.tip', { text: words.text, scope: scopeText(view.scope, t), target: targetName(view.target, t) })
+  const tip = t('vsync.tip', { text: words.text, scope: scopeText(view.scope, t), target: targetName(view.target, t) })
+  return view.setAside?.blocksDeletes ? `${tip} · ${t('vsync.asideDeletes')}` : tip
 }
 
 /** 一轮用了多久(记录里「第一次同步 · 上传 471 · 用时 1 分 06 秒」那一段;不到 1 秒不写)。 */
@@ -257,7 +336,10 @@ export function recordSummary(r: SyncRoundRecord, t: T = tr): string {
   ]
   for (const [k, key] of counts) { const n = r[k] as number; if (n > 0) parts.push(t(key, { n })) }
   if (r.failedCount > 0) parts.push(t('vsync.rec.failed', { n: r.failedCount }))
-  if (!parts.length || (parts.length === 1 && r.first)) parts.push(t('vsync.rec.idle'))
+  const idle = !parts.length || (parts.length === 1 && !!r.first)
+  const waiting = r.pending?.total ?? 0
+  if (idle) parts.push(t(waiting > 0 ? 'vsync.rec.noTransfer' : 'vsync.rec.idle'))
+  if (waiting > 0) parts.push(waiting > r.pending!.aside ? t(waiting === 1 ? 'vsync.reviewFiles.one' : 'vsync.reviewFiles', { n: waiting }) : t('vsync.rec.aside', { n: waiting }))
   if (r.first && r.finishedAt - r.startedAt >= 1000) parts.push(t('vsync.rec.took', { d: durationText(r.finishedAt - r.startedAt, t) }))
   if (!r.completed) parts.push(t('vsync.rec.stopped'))
   return parts.join(' · ')
@@ -269,4 +351,19 @@ export function recordFeedLabel(r: SyncRoundRecord, t: T = tr): string {
     : r.feed.startsWith('legacy:share:') ? t('vsync.rec.share')
       : (r.vault?.split(/[\\/]/).filter(Boolean).pop() ?? t('vsync.rec.mirror'))
   return t('vsync.rec.feed', { name, target: targetName(r.target, t) })
+}
+
+/** 一处移动给人看的两头:页面不带 .md;只改了名的只写名字,换了文件夹的写整条路径。 */
+export function movePlaces(m: Pick<FollowedMove, 'from' | 'to' | 'kind'>): { from: string; to: string } {
+  const plain = (p: string): string => (m.kind === 'page' ? p.replace(/\.md$/i, '') : p.replace(/\/+$/, ''))
+  const from = plain(m.from), to = plain(m.to)
+  const dir = (p: string): string => p.slice(0, p.lastIndexOf('/') + 1)
+  return dir(from) === dir(to) ? { from: from.slice(dir(from).length), to: to.slice(dir(to).length) } : { from, to }
+}
+
+/** 应用内改名、云端自动跟过去以后那条通知的正文。 */
+export function followedText(m: FollowedMove, t: T = tr): string {
+  const how = m.failed > 0 ? t('vsync.ntf.followedFailed', { n: m.failed })
+    : m.reuploaded > 0 ? t('vsync.ntf.followedSome', { n: m.reuploaded }) : t('vsync.ntf.followedNone')
+  return t('vsync.ntf.followedText', { ...movePlaces(m), n: m.files, how })
 }

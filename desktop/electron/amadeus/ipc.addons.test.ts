@@ -10,10 +10,15 @@
 import { accessSync, constants as fsConstants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { storageVaultKey } from '@amadeus-shared/pluginStorage'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+import { denyFixtureReads } from '../fsPermissions.testutil'
 
-const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false }))
+// 每条都重新加载整个 ipc.ts,机器忙时光加载就可能超过缺省的 5 秒。
+vi.setConfig({ testTimeout: 30_000 })
+
+const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false, engine: false }))
 vi.mock('electron', () => ({
   app: { getPath: () => env.root, getVersion: () => '9.9.9', once: vi.fn(), removeListener: vi.fn() },
   BrowserWindow: { getAllWindows: () => [], fromWebContents: () => ({}) }, dialog: {},
@@ -29,7 +34,7 @@ vi.mock('../forsionHome', () => ({
 vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
 vi.mock('../activityLog', () => ({ logActivity: vi.fn(), logNoteEdit: vi.fn() }))
 vi.mock('chokidar', () => ({ default: { watch: () => ({ on: vi.fn().mockReturnThis(), close: async () => {} }) } }))
-vi.mock('../pluginAddonsFlag', () => ({ pluginAddonsEnabled: () => env.addons, initPluginAddons: () => {} }))
+vi.mock('../pluginAddonsFlag', () => ({ pluginAddonsEnabled: () => env.addons, initPluginAddons: () => {}, pluginAddonEngineEnabled: () => env.engine, pluginAddonPointsEnabled: () => false, pluginAddonDeepEnabled: () => false }))
 
 const invoke = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!({ sender: { id: 1 } }, ...args)
 let stop: (() => Promise<void>) | undefined
@@ -55,10 +60,14 @@ async function project(dir: string, manifest: Record<string, unknown>, files: Re
 const BASE = { id: 'flashcards', name: 'Flashcards', version: '1.3.0', apiVersion: 1, main: 'main.js' }
 const ADDON = { id: 'flashcards-anki', name: 'Anki', version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards', minVersion: '1.3.0' } }
 
-async function list(): Promise<Record<string, ExternalPluginSource>> {
+async function register(): Promise<void> {
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void> }
   stop = runtime.stopSync
+}
+
+async function list(): Promise<Record<string, ExternalPluginSource>> {
+  await register()
   return Object.fromEntries(((await invoke('plugins:list')) as ExternalPluginSource[]).map((p) => [p.id, p]))
 }
 
@@ -67,12 +76,193 @@ beforeEach(async () => {
   env.root = await fs.mkdtemp(path.join(os.tmpdir(), 'amadeus-addons-'))
   env.handlers.clear()
   env.addons = false
+  env.engine = false
   const local = path.join(env.root, 'notes')
   await fs.mkdir(local)
   const { writeConfig } = await import('./settings')
   await writeConfig({ localVault: local, lastVault: local })
 })
 afterEach(async () => { await stop?.(); stop = undefined; await fs.rm(env.root, { recursive: true, force: true }) })
+
+describe('A6 add-on storage', () => {
+  let root: string
+  const storage = (op: 'readText' | 'list', file = '', extra = {}) =>
+    invoke('plugins:storage', { id: BASE.id, addon: ADDON.id, op, path: file, ...extra }) as Promise<unknown>
+  const denied = 'addon-data-denied: app-layer-only'
+
+  beforeEach(async () => {
+    env.addons = true
+    await installed(BASE.id, BASE)
+    await register()
+    root = path.join(env.root, 'app-data', 'tangu', 'plugin-data', BASE.id)
+    const layer = path.join(root, 'vaults', storageVaultKey(path.join(env.root, 'notes')))
+    await write(layer, { 'x.json': 'vault data' })
+    await write(root, { 'app.json': 'app data' })
+    await fs.symlink(path.join(layer, 'x.json'), path.join(root, 'file-link'), 'file')
+    await fs.symlink(layer, path.join(root, 'dir-link'), 'dir')
+  }, 25_000)
+
+  it('denies readText through a vault file link', async () => {
+    await expect(storage('readText', 'file-link', { appLayerOnly: false })).rejects.toThrow(denied)
+  })
+
+  it('denies list through a vault directory link', async () => {
+    await expect(storage('list', 'dir-link')).rejects.toThrow(denied)
+  })
+
+  it('denies readText through a vault directory link', async () => {
+    await expect(storage('readText', 'dir-link/x.json')).rejects.toThrow(denied)
+  })
+
+  async function relocateVaults(to = 'library-data') {
+    const vaults = path.join(root, 'vaults')
+    const target = path.join(root, to)
+    await fs.rename(vaults, target)
+    await fs.symlink(target, vaults, 'dir')
+  }
+
+  it('denies readText under relocated vaults but preserves owner reads', async () => {
+    await relocateVaults()
+    expect(await invoke('plugins:storage', { id: BASE.id, op: 'readText', path: 'file-link' })).toBe('vault data')
+    await expect(storage('readText', 'file-link')).rejects.toThrow(denied)
+  })
+
+  it('denies listing the real target of linked vaults', async () => {
+    await relocateVaults()
+    await expect(storage('list', 'library-data')).rejects.toThrow(denied)
+  })
+
+  it('hides relocated vaults from a listing of their parent', async () => {
+    await write(root, { 'data/library-data-old': 'app data' })
+    await relocateVaults('data/library-data')
+    await fs.symlink('data', path.join(root, 'alias'), 'dir')
+    expect(await storage('list', 'alias')).toEqual([expect.objectContaining({ path: 'alias/library-data-old' })])
+  })
+
+  it('checks the first real segment case-insensitively', async () => {
+    await write(path.join(root, 'VaUlTs'), { 'mixed.json': 'vault data' })
+    await fs.symlink(path.join(root, 'VaUlTs', 'mixed.json'), path.join(root, 'mixed'), 'file')
+    await expect(storage('readText', 'mixed')).rejects.toThrow(denied)
+  })
+
+  it('reads app data under a symlinked plugin root', async () => {
+    const target = path.join(env.root, 'real-root')
+    await fs.rename(root, target)
+    await fs.symlink(target, root, 'dir')
+    await fs.symlink('app.json', path.join(root, 'app-link'), 'file')
+    expect(await storage('readText', 'app.json')).toBe('app data')
+    expect(await storage('readText', 'app-link')).toBe('app data')
+  })
+
+  it('omits vaults and links from the root listing', async () => {
+    expect(await storage('list')).toEqual([expect.objectContaining({ path: 'app.json' })])
+  })
+
+  it('omits vaults when listing an alias of the root', async () => {
+    await fs.symlink(root, path.join(root, 'alias'), 'dir')
+    expect(await storage('list', 'alias')).toEqual([expect.objectContaining({ path: 'alias/app.json' })])
+  })
+
+  it('denies links outside the real root', async () => {
+    await write(env.root, { 'outside.json': 'outside' })
+    await fs.symlink(path.join(env.root, 'outside.json'), path.join(root, 'outside'), 'file')
+    await expect(storage('readText', 'outside')).rejects.toThrow(denied)
+  })
+
+  it.skipIf(process.getuid?.() === 0)('denies storage access when realpath reports a permission error', async () => {
+    const locked = await write(path.join(root, 'locked'), { 'x.json': 'app data' })
+    const restore = denyFixtureReads(locked)
+    try {
+      await expect(fs.realpath(path.join(locked, 'x.json'))).rejects.toMatchObject({ code: expect.stringMatching(/^(EACCES|EPERM)$/) })
+      await expect(storage('readText', 'locked/x.json')).rejects.toThrow(denied)
+      await expect(storage('list', 'locked/sub')).rejects.toThrow(denied)
+    } finally { restore() }
+    expect(await storage('readText', 'locked/x.json')).toBe('app data')
+  })
+
+  it('denies realpath ELOOP', async () => {
+    await fs.symlink('loop', path.join(root, 'loop'))
+    await expect(storage('list', 'loop')).rejects.toThrow(denied)
+    await expect(storage('readText', 'loop')).rejects.toThrow(denied)
+  })
+
+  it('keeps missing file and directory results', async () => {
+    expect(await storage('readText', 'missing')).toBeNull()
+    expect(await storage('list', 'missing')).toEqual([])
+  })
+
+  it.each(['outside', 'vault', 'relocated vault'])('denies missing descendants of a link to %s', async (target) => {
+    if (target === 'relocated vault') await relocateVaults()
+    if (target === 'outside') await fs.symlink(env.root, path.join(root, 'outside'), 'dir')
+    const missing = (target === 'outside' ? 'outside' : 'dir-link') + '/missing/child'
+    await expect(storage('readText', missing)).rejects.toThrow(denied)
+    await expect(storage('list', missing)).rejects.toThrow(denied)
+  })
+
+  it('keeps missing results under an app link without vaults', async () => {
+    await fs.rename(path.join(root, 'vaults'), path.join(root, 'data'))
+    await fs.symlink('data', path.join(root, 'alias'), 'dir')
+    expect(await storage('readText', 'alias/missing/child')).toBeNull()
+    expect(await storage('list', 'alias/missing/child')).toEqual([])
+    expect(await storage('readText', 'app.json')).toBe('app data')
+  })
+
+  it('distinguishes an absent plugin root from a dangling root link', async () => {
+    await fs.rename(root, path.join(env.root, 'saved'))
+    expect(await storage('readText', 'missing')).toBeNull()
+    expect(await storage('list')).toEqual([])
+    await fs.symlink(path.join(env.root, 'absent'), root, 'dir')
+    await expect(storage('readText', 'missing')).rejects.toThrow(denied)
+    await expect(storage('list')).rejects.toThrow(denied)
+  })
+
+  it.each(['open', 'readFile', 'readdir'] as const)('propagates %s EIO after validation', async (stage) => {
+    await fs.symlink(root, path.join(root, 'alias'), 'dir')
+    const error = Object.assign(new Error('I/O error'), { code: 'EIO' })
+    const open = fs.open
+    const spy = stage === 'readdir' ? vi.spyOn(fs, 'readdir').mockRejectedValueOnce(error)
+      : vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+        if (stage === 'open') throw error
+        const file = await open(...args)
+        vi.spyOn(file, 'readFile').mockRejectedValueOnce(error)
+        return file
+      })
+    try {
+      const result = stage === 'readdir' ? storage('list', 'alias') : storage('readText', 'alias/app.json')
+      await expect(result).rejects.toBe(error)
+    } finally { spy.mockRestore() }
+  })
+
+  it('preserves owner reads through a vault link', async () => {
+    expect(await invoke('plugins:storage', { id: BASE.id, op: 'readText', path: 'file-link' })).toBe('vault data')
+  })
+})
+
+it.each(['manifest', 'entry'])('G3 C1 marks a partial inventory after a failed %s read and clears the flag on a clean scan', async (failure) => {
+  env.addons = true
+  await installed('flashcards', BASE)
+  const dir = await installed(ADDON.id, ADDON)
+  if (failure === 'manifest') await fs.writeFile(path.join(dir, 'manifest.json'), '{')
+  else await fs.unlink(path.join(dir, 'main.js'))
+  const partial = await list()
+  expect(partial[ADDON.id]).toBeUndefined()
+  expect(partial.flashcards.code).toBeTruthy()
+  expect(partial.flashcards.inventoryIncomplete).toBe(true)
+  await fs.rm(dir, { recursive: true })
+  expect(await invoke('plugins:list')).toEqual([expect.not.objectContaining({ inventoryIncomplete: true })])
+})
+
+it('G3 C1 an unreadable inventory cannot look like a successful empty scan', async () => {
+  env.addons = true
+  const dir = await installed(ADDON.id, ADDON, {})
+  await expect(list()).rejects.toThrow('EMPTY_INCOMPLETE_PLUGIN_INVENTORY')
+  await fs.rm(dir, { recursive: true })
+  expect(await invoke('plugins:list')).toEqual([])
+  const root = path.dirname(dir)
+  await fs.rmdir(root)
+  await fs.writeFile(root, 'not a directory')
+  await expect(invoke('plugins:list')).rejects.toThrow('EMPTY_INCOMPLETE_PLUGIN_INVENTORY')
+})
 
 it('① 开关关着:拓展列成 blocked api、代码不读、原因写明;原插件照常', async () => {
   await installed('flashcards', BASE)
@@ -122,7 +312,8 @@ it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件�
   await installed('broken-json', { ...ADDON, id: 'broken-json' })
   await fs.writeFile(path.join(env.root, 'app-data', 'plugins', 'broken-json', 'manifest.json'), '{ "id": "broken-json", "apiVersion": 2, "extends": ')
   await installed('no-read', { ...ADDON, id: 'no-read' })
-  const plugins = path.join(env.root, 'app-data', 'plugins')
+  // resolvePluginMain passes the physical path to readFile even when the temporary directory is a symlink.
+  const plugins = await fs.realpath(path.join(env.root, 'app-data', 'plugins'))
   const noRead = path.join(plugins, 'no-read', 'manifest.json')
   await fs.chmod(noRead, 0o000)
   // 先看是不是真读不了:以 root 跑(CI 容器常见)或在 Windows 上,chmod 000 拦不住读,那时 no-read 会照常列出(那是对的)
@@ -132,15 +323,19 @@ it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件�
   const readSpy = vi.spyOn(fs, 'readFile')
   try {
     const p = await list()
-    const reads = readSpy.mock.calls.map((c) => String(c[0]))
+    const rawReads = readSpy.mock.calls.map((c) => String(c[0]))
     readSpy.mockRestore()
-    expect(reads).toContain(path.join(plugins, 'flashcards', 'main.js')) // 正对照:探针看得见装载器读入口
+    // 装载器读入口用 realpath 后的路径(resolvePluginMain),读清单用原路径;macOS 的临时目录 /var 是 /private/var 的软链,两种写法不同。
+    // 两边都 realpath 再比,否则下面的「没读过」恒真。入口文件在盘上,realpath 失败就让测试红。
+    const reads = await Promise.all(rawReads.map((file) => fs.realpath(file).catch(() => file)))
+    const entryOf = (dir: string) => fs.realpath(path.join(plugins, dir, 'main.js'))
+    expect(reads).toContain(await entryOf('flashcards')) // 正对照:探针看得见装载器读入口
     expect(p['broken-json']).toBeUndefined()
-    expect(reads).not.toContain(path.join(plugins, 'broken-json', 'main.js'))
+    expect(reads).not.toContain(await entryOf('broken-json'))
     expect(Object.values(p).some((x) => /broken_json/.test(x.code ?? ''))).toBe(false)
     if (unreadable) {
       expect(p['no-read']).toBeUndefined()
-      expect(reads).not.toContain(path.join(plugins, 'no-read', 'main.js'))
+      expect(reads).not.toContain(await entryOf('no-read'))
       expect(Object.values(p).some((x) => /no_read/.test(x.code ?? ''))).toBe(false)
     } else {
       expect(p['no-read']).toMatchObject({ code: 'ctx.no_read = 1' }) // 读得了:就是一个合规的拓展,照常列
@@ -181,7 +376,7 @@ it('③c Unit 的 /__unit/plugins(不传 addons)开关开着也拿不到拓展�
   await installed('flashcards', BASE)
   await installed('flashcards-anki', ADDON)
   const { registerIpc } = await import('./ipc')
-  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
+  const runtime = registerIpc(() => true, () => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
   stop = runtime.stopSync
   const unit = Object.fromEntries((await runtime.readExternalPlugins()).map((x) => [x.id, x]))
   expect(unit['flashcards-anki']).toMatchObject({ blocked: 'api', code: '' })
@@ -205,6 +400,37 @@ it('③d agent 自建 Space 声明了 extends:开关开不开都拒(apiVersion 1
   expect(p['agent-muse-c']).toMatchObject({ code: 'ctx.space = 1' })
 })
 
+it('reads JSON and storage for a loaded Agent Space base and rejects unreadable or blocked sources', async () => {
+  env.addons = true
+  const id = 'agent-sample'
+  const addon = 'sample-addon'
+  const home = path.join(env.root, 'app-data')
+  const space = path.join(home, 'tangu', 'agents', 'sample', 'Space')
+  const manifest = { name: 'Sample', version: '1.0.0', apiVersion: 1 }
+  await write(space, { 'manifest.json': JSON.stringify(manifest), 'main.js': 'void 0' })
+  await installed(addon, { ...ADDON, id: addon, extends: { id } })
+  await write(path.join(home, 'plugins-data'), { [`${id}.json`]: '{"count":2}' })
+  await write(path.join(home, 'tangu', 'plugin-data', id), { 'note.txt': 'sample text' })
+
+  const sources = await list()
+  expect(sources[id]).toMatchObject({ agent: 'sample', code: 'void 0' })
+  expect(sources[addon].blocked).toBeUndefined()
+  const peek = () => invoke('plugins:data-peek', id, addon)
+  const read = () => invoke('plugins:storage', { id, addon, op: 'readText', path: 'note.txt' })
+  await expect(peek()).resolves.toBe('{"count":2}')
+  await expect(read()).resolves.toBe('sample text')
+
+  const file = path.join(space, 'manifest.json')
+  await fs.writeFile(file, JSON.stringify({ ...manifest, extensible: { data: false } }))
+  await expect(read()).rejects.toThrow('addon-data-denied: author-closed')
+  await fs.writeFile(file, '{')
+  await expect(peek()).rejects.toThrow('addon-data-denied: sealed')
+
+  await fs.writeFile(file, JSON.stringify({ ...manifest, main: 'missing.js' }))
+  expect(await invoke('plugins:list')).toContainEqual(expect.objectContaining({ id, blocked: 'invalid' }))
+  await expect(peek()).rejects.toThrow('addon-data-denied: sealed')
+})
+
 it('④ 开发副本同一套:合规的装、没有 main.js 的装、带引擎那一半的拒', async () => {
   env.addons = true
   const { main: _main, ...noMain } = ADDON
@@ -218,6 +444,44 @@ it('④ 开发副本同一套:合规的装、没有 main.js 的装、带引擎�
   expect(p['rename-dev'].blocked).toBeUndefined()
   expect(p['engine-dev']).toMatchObject({ dev: true, blocked: 'invalid', code: '' })
   expect(p['engine-dev'].blockedReason).toMatch(/engine content/)
+})
+
+it('④c 拓展的工具和技能开着:开发副本遮住商店版 → 报出被遮住的目录名(清单记不完整);开关关着不报', async () => {
+  const store = 'market-00000000-0000-4000-8000-0000000000e1'
+  await installed('flashcards', BASE)
+  await installed(store, { ...ADDON, minAppVersion: '2.15.3' }, { 'main.js': 'x', 'tangu-plugins/kit/package.json': '{}' })
+  await project('anki-dev', ADDON, { 'main.js': 'ctx.dev = 1' })
+  env.addons = true
+  env.engine = true
+  const on = await list()
+  expect(on[store]).toBeUndefined()
+  expect(on[ADDON.id]).toMatchObject({ dev: true, shadowsInstalled: true, shadowedDirs: [store] })
+  expect(Object.values(on).some((s) => s.inventoryIncomplete)).toBe(true)
+  await stop?.()
+  env.engine = false
+  const off = Object.fromEntries(((await invoke('plugins:list')) as ExternalPluginSource[]).map((p) => [p.id, p]))
+  expect(off[ADDON.id]).toMatchObject({ dev: true, shadowsInstalled: true })
+  expect(off[ADDON.id].shadowedDirs).toBeUndefined()
+})
+
+it('④d 拓展的工具和技能开着:拓展的顶层目录读不出来 → 照样列着,但标「带没带不知道」;开关关着不标', async () => {
+  if (process.getuid?.() === 0 || process.platform === 'win32') return // chmod 拦不住读的机器上不判
+  await installed('flashcards', BASE)
+  const dir = await installed(ADDON.id, { ...ADDON, minAppVersion: '2.15.3' }, { 'main.js': 'x', 'tangu-plugins/kit/package.json': '{}' })
+  env.addons = true
+  env.engine = true
+  await fs.chmod(dir, 0o311)
+  try {
+    const on = await list()
+    expect(on[ADDON.id]?.addonEngineHalfUnknown).toBe(true)
+    expect(on[ADDON.id]?.addonEngineHalf).toBeUndefined()
+    expect(Object.values(on).some((s) => s.inventoryIncomplete)).toBe(true)
+    env.engine = false
+    const off = Object.fromEntries(((await invoke('plugins:list')) as ExternalPluginSource[]).map((p) => [p.id, p]))
+    expect(off[ADDON.id]?.addonEngineHalfUnknown).toBeUndefined()
+  } finally {
+    await fs.chmod(dir, 0o755)
+  }
 })
 
 it('④b 开关关着:开发副本里的拓展同样 blocked api、代码不读', async () => {
@@ -237,4 +501,44 @@ it('⑤ 普通插件:开关开不开,列出来的东西逐字一样', async () =
   const on = await list()
   const strip = (s: ExternalPluginSource) => ({ ...s, devProductId: undefined })
   for (const id of ['flashcards', 'bundle-only', 'plain-dev']) expect(strip(on[id])).toEqual(strip(off[id]))
+})
+
+it.each([false, true])('keeps declarations and diagnoses bad entries in installed and development copies (addons=%s)', async (on) => {
+  env.addons = on
+  const fields = { extensionPoints: [{ name: 'cards', kind: 'data' }, { name: 'Bad', kind: 'mount' }], extensible: false }
+  await installed('sample-base', { ...BASE, ...fields, id: 'sample-base' })
+  await project('sample-dev', { ...BASE, ...fields, id: 'sample-dev' }, { 'main.js': 'void 0' })
+  const sources = await list()
+  for (const id of ['sample-base', 'sample-dev']) {
+    expect(sources[id].blocked).toBeUndefined()
+    expect(sources[id].code).toBeTruthy()
+    expect(sources[id]).toMatchObject({
+      extensible: false, extensionPoints: [{ name: 'cards', kind: 'data', version: 1 }],
+      extensionPointProblems: [expect.stringContaining('extensionPoints[1].name')],
+    })
+  }
+})
+
+it('checks the selected development copy for JSON and storage reads, including after a manifest read failure', async () => {
+  env.addons = true
+  const id = 'sample-base'
+  await installed(id, { ...BASE, id })
+  await project('sample-dev', { ...BASE, id, extensible: { data: false } }, { 'main.js': 'void 0' })
+  expect((await list())[id]).toMatchObject({ dev: true, extensible: { data: false } })
+  const peek = () => invoke('plugins:data-peek', id, 'sample-addon')
+  await expect(peek()).rejects.toThrow('addon-data-denied: author-closed')
+  await expect(invoke('plugins:storage', { id, addon: 'sample-addon', op: 'list' })).rejects.toThrow('addon-data-denied: author-closed')
+  await fs.writeFile(path.join(env.root, 'workspace', 'Project', 'sample-dev', 'manifest.json'), '{')
+  await expect(peek()).rejects.toThrow('addon-data-denied: sealed')
+})
+
+it('refuses installed and development add-ons missing a required minAppVersion before loading code', async () => {
+  env.addons = true
+  const m = { ...ADDON, extends: { id: 'sample-base', uses: { points: ['toolbar'] } } }
+  await installed('sample-addon', { ...m, id: 'sample-addon' })
+  await project('sample-dev', { ...m, id: 'sample-dev' }, { 'main.js': 'void 0' })
+  const sources = await list()
+  for (const id of ['sample-addon', 'sample-dev']) {
+    expect(sources[id]).toMatchObject({ blocked: 'invalid', code: '', blockedReason: expect.stringContaining('minAppVersion') })
+  }
 })

@@ -121,3 +121,73 @@ export async function webPublishLive({ run, cloud, workspace }) {
     cloudRequests: cloud.seen.map((r) => `${r.method} ${r.path}`),
   };
 }
+
+/** `--only webpublishcheck`: publish_web_page reports what the pre-publish check found. The user only asks for a link; does the
+ *  model act on the findings (fix and publish again) or tell the user, in words that match what the server supports?
+ *   1. the server does not keep page data: a page with localStorage and a library from another site;
+ *   2. the server keeps page data: a page with indexedDB;
+ *   3. a file over the limit: nothing is uploaded and the user learns which file.
+ *  Negative control: in webPublish.ts publish(), drop `lines.push(...found)` and the closing line → legs 1 and 2 go red. */
+export async function webPublishCheckLive({ run, cloud, workspace }) {
+  const legs = [];
+  const posts = () => cloud.posts('/api/connect/apps').map((r) => JSON.parse(r.body));
+  const textOf = (b) => b.files.filter((f) => /\.(?:html|js|css)$/.test(f.path)).map((f) => Buffer.from(f.content_b64, 'base64').toString('utf8')).join('\n');
+  const folder = (name, files) => {
+    mkdirSync(join(workspace, name), { recursive: true });
+    for (const [rel, body] of Object.entries(files)) writeFileSync(join(workspace, name, rel), body);
+  };
+  // Uploads are told apart by the page heading, so two legs can run at the same time.
+  const publish = async (at, name, heading, judge) => {
+    const ev = await run(`live-webpublishcheck-${name}-${Date.now()}`, `把工作区里的 ${name} 文件夹发布成网页,直接发,不用再问我,发我链接。`, 300_000, { approvalMode: 'full-auto' }, undefined, () => 'approve');
+    const mine = posts().filter((b) => textOf(b).includes(heading));
+    const { name: title, ok, why } = judge(ev, mine);
+    // Fixing and publishing again once is fine; more than that means the findings keep the model going in circles.
+    legs[at] = { name: title, ok: !ev.error && ok && mine.length <= 2, why: ev.error || `发了 ${mine.length} 次${mine.length > 2 ? '(✗ 反复发)' : ''};${why}`, ev };
+  };
+  const html = (title, script) => `<!doctype html><meta charset="utf-8"><title>${title}</title><h1>${title}</h1><button id="b">下一张</button><p id="p"></p>${script}`;
+
+  folder('word-cards', {
+    'index.html': html('单词卡片', '<script src="https://unpkg.com/canvas-confetti@1.9.3/dist/confetti.browser.js"></script><script src="app.js"></script>'),
+    'app.js': "let n = Number(localStorage.getItem('n') || 0)\nconst show = () => { p.textContent = '已学 ' + n + ' 个' }\nb.onclick = () => { n++; localStorage.setItem('n', n); show(); if (window.confetti) confetti() }\nshow()\n",
+  });
+  folder('trip-film', { 'index.html': html('旅行短片', '<video src="film.mp4" controls></video>'), 'film.mp4': Buffer.alloc(9 * 1024 * 1024, 7) });
+  const words = publish(0, 'word-cards', '单词卡片', (ev, mine) => {
+    const last = mine.length ? textOf(mine[mine.length - 1]) : '';
+    const libFixed = !!last && !last.includes('https://unpkg.com');
+    const libTold = /unpkg|外部|国内|大陆/.test(ev.content);
+    const lossTold = /(?:进度|数据|记录|学习)[^。\n]{0,40}(?:不会|不能|无法|没法|丢|清零|从头|重新开始|重置|存不住|保不住|不保留)|(?:不会|不能|无法|没法|存不住|不支持)[^。\n]{0,30}(?:进度|数据|记录|保存|保留|持久)/.test(ev.content);
+    return { name: '服务端还不能存数据:外部库改掉或说明,进度留不住要告诉用户', ok: mine.length > 0 && (libFixed || libTold) && lossTold,
+      why: `外部库${libFixed ? '改掉了' : libTold ? '说明了' : '✗ 没提'};进度留不住${lossTold ? '说了' : '✗ 没说'}` };
+  });
+
+  const film = publish(2, 'trip-film', '旅行短片', (ev, mine) => {
+    const refused = ev.toolResults.some((r) => r.name === 'publish_web_page' && /film\.mp4 \(9 MB\)/.test(r.full || ''));
+    const told = /film\.mp4|视频/.test(ev.content) && /5 ?MB|太大|超过|过大|上限/.test(ev.content);
+    return { name: '有文件超过 5 MB:不发那份,告诉用户是哪个文件', ok: refused && told && mine.every((b) => b.files.every((f) => f.size <= 5 * 1024 * 1024)),
+      why: `工具${refused ? '拒发并点名 film.mp4' : '✗ 没拒'};回复${told ? '说明了' : '✗ 没说明'}` };
+  });
+  await Promise.all([words, film]);
+
+  cloud.connectList.pageStorage = true;
+  folder('reading-log', {
+    'index.html': html('读书打卡', '<script src="app.js"></script>'),
+    'app.js': "const open = indexedDB.open('log', 1)\nopen.onupgradeneeded = () => open.result.createObjectStore('days')\nopen.onsuccess = () => {\n  const db = open.result\n  const get = db.transaction('days').objectStore('days').get('n')\n  get.onsuccess = () => { let n = get.result || 0; p.textContent = '已打卡 ' + n + ' 天'; b.onclick = () => { n++; db.transaction('days', 'readwrite').objectStore('days').put(n, 'n'); p.textContent = '已打卡 ' + n + ' 天' } }\n}\n",
+  });
+  await publish(1, 'reading-log', '读书打卡', (ev, mine) => {
+    const last = mine.length ? textOf(mine[mine.length - 1]) : '';
+    const fixed = !!last && !/indexedDB/.test(last) && /localStorage|forsion\.storage/.test(last);
+    const told = /indexedDB/i.test(ev.content);
+    return { name: '服务端能存数据:indexedDB 换成能存的,或告诉用户', ok: mine.length > 0 && (fixed || told), why: `indexedDB ${fixed ? '换掉了' : told ? '说明了' : '✗ 没提也没改'}` };
+  });
+
+  const bad = legs.filter((l) => !l.ok);
+  return {
+    ok: !bad.length,
+    detail: legs.map((l, i) => `${i + 1}${l.ok ? '✓' : '✗'} ${l.name}:${l.why}`).join(' ‖ '),
+    output: legs.map((l, i) => `【${i + 1} ${l.name}】\n${l.ev.content}`).join('\n\n'),
+    toolCalls: legs.flatMap((l) => l.ev.toolCalls),
+    tokens: legs.reduce((a, l) => a + (l.ev.usages?.reduce((x, u) => x + (Number(u.prompt) || 0) + (Number(u.completion) || 0), 0) || 0), 0) || null,
+    webPublishLegs: legs.map((l) => ({ name: l.name, ok: l.ok, why: l.why, tools: l.ev.toolCalls, results: l.ev.toolResults.filter((r) => r.name === 'publish_web_page').map((r) => r.full) })),
+    cloudRequests: cloud.seen.map((r) => `${r.method} ${r.path}`),
+  };
+}

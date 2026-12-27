@@ -53,9 +53,12 @@ async function main() {
     await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'browser', nonce: Date.now() } }))
     settings = await opened
     const chip = settings.getByTestId('browser-extension-drag')
-    await settings.locator('.settings-main').waitFor()
-    if (!await chip.isVisible()) await settings.locator('.settings-nav-parent > button', { hasText: /^(浏览器控制|Browser control)$/ }).click()
-    await chip.waitFor({ timeout: 30000 })
+    const showClip = async () => {
+      await settings.locator('.settings-main').waitFor()
+      if (!await chip.isVisible()) await settings.locator('.settings-nav-parent > button', { hasText: /^(浏览器控制|Browser control)$/ }).click()
+      await chip.waitFor({ timeout: 30000 })
+    }
+    await showClip()
     const id = await app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL() === url)?.id, settings.url())
     await settings.evaluate(()=>{window.__clipNativeClicks=[];document.addEventListener('click',event=>window.__clipNativeClicks.push({trusted:event.isTrusted,text:event.target.closest('button')?.textContent||event.target.textContent?.slice(0,100)}),{capture:true,passive:true})})
     const activateSettings = async () => {
@@ -150,10 +153,32 @@ async function main() {
       },{capture:true,passive:true})
     })
     await observeDrops()
-    await app.evaluate(({ipcMain})=>{
+    const copyManifest=path.join(copyDir,'manifest.json')
+    await app.evaluate(({BrowserWindow},{id,manifest})=>{
       globalThis.__clipNativeDragRequests=[]
-      ipcMain.on('fs:startDrag',(_event,file)=>globalThis.__clipNativeDragRequests.push(file))
-    })
+      const contents=BrowserWindow.fromId(id).webContents, startDrag=contents.startDrag.bind(contents)
+      contents.startDrag=item=>{
+        // Windows returns from startDrag only after the drop. Read the copy before entering that loop.
+        const version=JSON.parse(process.getBuiltinModule('fs').readFileSync(manifest,'utf8')).version
+        globalThis.__clipNativeDragRequests.push({file:item.file,version})
+        startDrag(item)
+      }
+    },{id,manifest:copyManifest})
+    const seedOldCopy = async () => {
+      // Only the source build uses the private temporary home. Never seed a packaged APPDATA copy.
+      assert.ok(!packagedExe && copyDir===path.join(home,'Forsion Clip'))
+      const stat=fs.lstatSync(copyManifest)
+      assert.ok(fs.lstatSync(home).isDirectory() && fs.lstatSync(copyDir).isDirectory() && stat.isFile() && stat.nlink===1)
+      assert.equal(fs.realpathSync.native(copyManifest),path.join(fs.realpathSync.native(home),'Forsion Clip','manifest.json'))
+      const manifest=JSON.parse(fs.readFileSync(sourceManifest,'utf8'))
+      assert.deepEqual(JSON.parse(fs.readFileSync(copyManifest,'utf8')),manifest)
+      fs.writeFileSync(copyManifest,JSON.stringify({...manifest,version:'0.0.1'}))
+      await settings.reload({waitUntil:'domcontentloaded'})
+      await showClip()
+      await settings.getByTestId('browser-extension-update-hint').waitFor()
+      check('opening Settings leaves the older Clip copy in place',
+        (await chip.innerText()).includes('0.0.1') && JSON.parse(fs.readFileSync(copyManifest,'utf8')).version==='0.0.1')
+    }
     // Callback form works on both Chrome's and Edge's extensions pages.
     const info = () => page.evaluate(() => new Promise(resolve => chrome.developerPrivate.getExtensionsInfo({includeDisabled:true,includeTerminated:true}, resolve)))
     let browserName = 'Chrome'
@@ -169,7 +194,7 @@ async function main() {
       check('Chrome developer mode matches the real UI and native profile',profile.inDeveloperMode===enabled&&ui.inDevMode===enabled&&ui.dragEnabled===enabled,{profile,ui})
       await page.screenshot({path:path.join(output,`developer-mode-${enabled}.png`)})
     }
-    const drag = async accepted => {
+    const drag = async (accepted, releaseDuringUpdate=false) => {
       const pagesBefore=new Set(browser.pages())
       const requestsBefore=await app.evaluate(()=>globalThis.__clipNativeDragRequests.length)
       const dropsBefore=await page.evaluate(()=>window.__clipNativeDrops.length)
@@ -183,13 +208,47 @@ async function main() {
       const receiver = JSON.parse(await desktop('hit', ['-ToX', String(to.x), '-ToY', String(to.y)]))
       fs.writeFileSync(path.join(output, 'drag-receiver.json'), JSON.stringify(receiver, null, 2))
       check(`native drop point belongs to ${browserName}`, receiver.process === (browserName === 'Chrome' ? 'chrome' : 'msedge'), receiver)
-      await desktop('drag',['-FromWindow',geo.hwnd,'-FromX',String(from.x),'-FromY',String(from.y),'-ToX',String(to.x),'-ToY',String(to.y)])
+      if(releaseDuringUpdate) {
+        // Hold just this window's update until a real release. Keep the original IPC handler and disk copy.
+        await app.evaluate(({BrowserWindow,ipcMain},id)=>{
+          const contents=BrowserWindow.fromId(id).webContents
+          const prepare=ipcMain._invokeHandlers?.get('clipExt:prepare')
+          if(!prepare) throw new Error('Cannot observe the Clip update handler')
+          globalThis.__clipReleasedDuringUpdate=false
+          contents.ipc.handle('clipExt:prepare',async(event,update)=>{
+            if(update) {
+              globalThis.__clipReleasedDuringUpdate=await contents.executeJavaScript(`new Promise((resolve,reject)=>{
+                const timer=setTimeout(()=>reject(new Error('No mouse release during Clip update')),8000)
+                window.addEventListener('mouseup',event=>{
+                  if(event.isTrusted && event.button===0) { clearTimeout(timer); resolve(true) }
+                },{capture:true,once:true})
+              })`)
+            }
+            return prepare(event,update)
+          })
+        },id)
+      }
+      try {
+        await desktop('drag',['-FromWindow',geo.hwnd,'-FromX',String(from.x),'-FromY',String(from.y),'-ToX',String(to.x),'-ToY',String(to.y)])
+        if(releaseDuringUpdate) await chip.filter({hasText:copied.bundled}).waitFor({timeout:10000})
+      } finally {
+        if(releaseDuringUpdate) await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id).webContents.ipc.removeHandler('clipExt:prepare'),id)
+      }
       await sleep(1800)
       const requests=await app.evaluate(()=>globalThis.__clipNativeDragRequests)
       const drops=await page.evaluate(()=>window.__clipNativeDrops)
-      fs.writeFileSync(path.join(output,`drop-${dropsBefore}.json`),JSON.stringify({requests,drops},null,2))
-      check('each attempt starts a real native Electron folder drag',requests.length===requestsBefore+1&&requests.at(-1)===copyDir,requests)
+      fs.writeFileSync(path.join(output,releaseDuringUpdate?'drop-released.json':`drop-${dropsBefore}.json`),JSON.stringify({requests,drops},null,2))
       const events=drops.slice(dropsBefore)
+      if(releaseDuringUpdate) {
+        check('a trusted mouse release reached Settings while the Clip update was pending',
+          await app.evaluate(()=>globalThis.__clipReleasedDuringUpdate))
+        check('releasing during the Clip update completes the copy without starting a drag or installing it',
+          JSON.parse(fs.readFileSync(copyManifest,'utf8')).version===copied.bundled && requests.length===requestsBefore &&
+          !events.some(event=>event.trusted && event.types.includes('Files')) && !(await info()).some(e=>e.id===ID),{requests,events})
+        return
+      }
+      check('each native drag starts once with the current bundled Clip copy',
+        requests.length===requestsBefore+1 && requests.at(-1).file===copyDir && requests.at(-1).version===copied.bundled,requests)
       const directoryTabs=browser.pages().filter(tab=>!pagesBefore.has(tab)&&tab.url().startsWith('file:')&&sameCopy(fileURLToPath(tab.url())))
       // Chromium refuses dragover with developer mode off, so the OS cannot
       // deliver an accepted drop. Observe trusted Files input without changing
@@ -214,11 +273,19 @@ async function main() {
     stage('create independent positive Chrome page')
     page=await browser.newPage(); await page.goto('chrome://extensions'); await observeDrops(); await rejectedPage.close()
     stage('developer mode on native drag')
-    await dev(true); await drag(true)
+    await dev(true)
+    if(!packagedExe) {
+      stage('release while updating an older Clip copy')
+      await seedOldCopy()
+      await drag(false,true)
+      stage('update an older Clip copy before dragging to Chrome')
+      await seedOldCopy()
+    }
+    await drag(true)
     let installed
     for(let i=0;i<30;i++){ installed=(await info()).find(e=>e.id===ID);if(installed)break;await sleep(300) }
     await desktop('capture',['-Path',path.join(output,'native-drop.png')])
-    check('real Electron native folder drag installs Clip as unpacked in Chrome', installed?.location==='UNPACKED' && installed?.state==='ENABLED' && sameCopy(installed?.path), installed)
+    check('real Electron native folder drag installs Clip as unpacked in Chrome', installed?.location==='UNPACKED' && installed?.state==='ENABLED' && installed.version===copied.bundled && sameCopy(installed?.path), installed)
     // A new browser profile makes the picker a genuinely independent install.
     // Chrome still prompts on management.uninstall(false), which is unrelated
     // to the installation paths under test and would leave a native modal open.

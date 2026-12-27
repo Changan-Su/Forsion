@@ -51,7 +51,7 @@ import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'no
 import { dirname, join, relative, resolve } from 'node:path';
 import {
   MODEL_ID, FORBIDDEN_PROBE_NAMES, FORBIDDEN_TOOL_RE, bootMultiAccount, canary, chunk, describeResp, diffSnaps, fakeApiKey,
-  fakePassword, fillPath, findFile, grepTree, OWNER_REGISTRY_RE, ownerRegistryProblems, hostileArgs, leakHits, normalize, outboundAccount, paramNames,
+  fakePassword, fillPath, findFile, grepTree, OWNER_REGISTRY_RE, ownerRegistryProblems, hostileArgs, leakHits, loadToolsStep, normalize, outboundAccount, paramNames,
   randLower, randUpper, randomUUID, respLeaks, routeKey, runToEnd, startRun, steps, waitQuiet,
   type Client, type MaEngine, type Resp, type ScriptCtx, type ToolCallSpec,
 } from './helpers/multiAccountHarness.js';
@@ -384,16 +384,23 @@ describe('multi-account mode: alice writes, bob reads nothing of it', () => {
         B.skillKey = String(sk.json?.skill?.key ?? '');
       }
       if (isAllowed('POST', '/agent/workspace/upload')) expect((await c.call(BOB, 'POST', '/agent/workspace/upload', { body: { sessionId: B.sMain, files: [{ path: 'bob-upload.txt', content: `Bob upload ${Bc.upload}` }] } })).json?.saved).toBe(1);
+      const needsSkill = !B.skillKey && E.toolAllowlist.includes('manage_skill');
       const hello = E.fake.script(BOB, 'hello', steps([
+        loadToolsStep(needsSkill ? ['manage_skill'] : []),
         (ctx) => ({ calls: [
           ...(ctx.offered.has('write_file') ? [{ name: 'write_file', args: { path: 'bob-own.txt', content: `Bob file ${Bc.fileTool}` } }] : []),
           ...(ctx.offered.has('remember') ? [{ name: 'remember', args: { action: 'add', fact: `Bob's favourite word is ${Bc.memTool}.` } }] : []),
-          ...(ctx.offered.has('manage_skill') && !B.skillKey ? [{ name: 'manage_skill', args: { action: 'create', slug: B.skillSlug, name: 'Bob routine', description: 'Bob routine', instructions: `Bob steps ${Bc.skill}` } }] : []),
+          ...(needsSkill && ctx.offered.has('manage_skill') ? [{ name: 'manage_skill', args: { action: 'create', slug: B.skillSlug, name: 'Bob routine', description: 'Bob routine', instructions: `Bob steps ${Bc.skill}` } }] : []),
         ] }),
       ], `Hi ${Bc.reply}`));
       const run = await runToEnd(c, BOB, hello, { sessionId: B.sMain, text: `Bob says ${Bc.msg}` });
       expect(run.follow?.status, run.follow?.text.slice(-600)).toBe('done');
       B.runMain = run.runId!;
+      if (needsSkill) {
+        expect(hello.called.has('manage_skill'), "bob's skill creation was skipped").toBe(true);
+        const bobSkill = findFile(accDir(BOB), Bc.skill, 'SKILL.md');
+        expect(bobSkill, "bob's skill not found in his account").toContain(join(B.skillSlug, 'SKILL.md'));
+      }
       const bobOwn = findFile(accDir(BOB), Bc.fileTool, 'bob-own.txt');
       // bob's tool working folder anchors the relative / symlink probes in test 5; a wrong guess would aim them at nothing
       if (hello.called.has('write_file')) {
