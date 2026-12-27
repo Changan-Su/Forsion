@@ -3,6 +3,7 @@
  * (避免给每个函数都加 ctx 参数的大改)。单进程单例;每个部署进程装配一次。
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { __resetQuotaRelay } from '../llm/quotaRelay.js';
 import type { HostServices } from './hostServices.js';
 import type { CloudBrainServices } from './cloudBrain.js';
 import type { BillingServices } from './billing.js';
@@ -95,6 +96,7 @@ export function bindProviderReload(read: () => CloudBrainServices): () => boolea
     if (!_deps || providerScope !== scope) return false;
     const brain = withClientTag(read());
     _deps = { ..._deps, brain };
+    __resetQuotaRelay(); // 换过渠道配置,旧配置记下的额度耗尽不再作数
     return true;
   };
 }

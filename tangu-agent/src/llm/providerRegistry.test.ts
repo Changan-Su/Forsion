@@ -19,6 +19,7 @@ import type { StandaloneConfig } from '../standalone/config.js';
 import { __channelState, __resetChannels, channelKeyOf, pauseChannel } from './channelGate.js';
 import { createProviderRegistry } from './providerRegistry.js';
 import { OAUTH_PROVIDERS } from './providerOAuth.js';
+import { noteQuotaExhausted, quotaExhaustedUntil } from './quotaRelay.js';
 
 // Execute the standalone route registration in memory, without opening a port or starting background jobs.
 function providerHttp(readProviderBrain: () => ReturnType<typeof deps>['brain']) {
@@ -87,7 +88,7 @@ describe('desktop provider reload', () => {
   let home: string;
   const original = { providerId: 'local', baseUrl: 'https://one.invalid', apiKey: 'first', modelIds: ['alpha'] };
   const next = { ...original, baseUrl: 'https://two.invalid', apiKey: 'second', modelIds: ['beta'] };
-  const connection = { providerId: 'team/local', baseUrl: 'http://localhost:11434/v1' };
+  const connection = { providerId: 'team/local', baseUrl: 'localhost:11434/v1' };
   const cfg: StandaloneConfig = {
     cloudUrl: '', token: '', databaseUrl: '', dataDir: 'memory', defaultModelId: '', port: 0, host: '127.0.0.1',
     userId: 'local', sandbox: 'none', providers: [], showHelp: false, showVersion: false, printConfig: false,
@@ -164,7 +165,7 @@ describe('desktop provider reload', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each(['reload', 'fallback'])('keeps existing routes ready after saving a connection named team/local (%s)', async mode => {
+  it.each(['reload', 'fallback'])('keeps existing routes ready after saving a connection named team/local whose address has no scheme (%s)', async mode => {
     const running = managedHttp();
     const before = await route();
     expect(before.first).toBe(true);
@@ -294,7 +295,9 @@ describe('desktop provider reload', () => {
     const { memory, assets } = deps().brain;
     expect(catalog()).toEqual([]);
     save([original]);
+    noteQuotaExhausted('local/chat', new Error('quota'));
     expect(reload()).toBe(true);
+    expect(quotaExhaustedUntil('local/chat')).toBeNull();
     expect((await route()).first).toBe(true);
     save([]);
     expect(reload()).toBe(true);
@@ -368,20 +371,6 @@ describe('desktop provider reload', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [null], [{ ...original, baseUrl: '/' }], [{ ...original, baseUrl: 'file:///notes' }],
-    [{ ...original, providerId: 1 }], [{ ...original, providerId: ' ' }], [{ ...original, apiKey: {} }],
-    [{ ...original, protocol: 'unknown' }], [{ ...original, accountId: [] }],
-    [{ ...original, fastTiers: { chat: 1 } }], [{ ...original, modelIds: [''] }],
-  ])('rejects broken routes before publishing or reporting a managed restart ready (%#)', item => {
-    const reload = boot();
-    const current = deps().brain;
-    save([next, item]);
-    expect(reload).toThrow();
-    expect(deps().brain).toBe(current);
-    expect(() => buildBrain(cfg, { managedByDesktop: true, requireSavedProviders: true })).toThrow();
-  });
-
   it('distinguishes an explicit deletion from an unreadable list during restart', () => {
     const restart = () => buildBrain(cfg, { managedByDesktop: true, requireSavedProviders: true });
     for (const raw of ['{"providers":{}}', '{}', '{']) {
@@ -392,8 +381,7 @@ describe('desktop provider reload', () => {
     expect(restart().providers).toEqual([]);
   });
 
-  it.each(['', '{', '{}', '{"providers":null}', '{"providers":[null]}',
-    JSON.stringify({ providers: [next, { ...original, modelIds: 'broken' }] })])('rejects invalid input without publishing or writing it back (%#)', raw => {
+  it.each(['', '{', '{}', '{"providers":null}'])('rejects invalid input without publishing or writing it back (%#)', raw => {
     const reload = boot();
     const current = deps().brain;
     writeFileSync(providersFile(), JSON.stringify([next]));

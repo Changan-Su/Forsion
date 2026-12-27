@@ -114,6 +114,7 @@ describe('appStore.connect:代数只认最新', () => {
     expect(list).toHaveBeenCalledOnce()
     const full = ensureCatalog('home', { force: true })
     const partial = ensureCatalogModels('home', 0)
+    useApp.setState({ desktopMode: 'external' }) // 窗口以外部模式打开、之后切到托管时,这个字段仍是旧值
     h.reloadProviders()
     expect(list).toHaveBeenCalledTimes(4)
     pending[3](models('two/chat'))
@@ -128,7 +129,7 @@ describe('appStore.connect:代数只认最新', () => {
     expect(testConnection).toHaveBeenCalledOnce()
   })
 
-  it('updates the home cache off focus and ignores an earlier save, another account and external mode', async () => {
+  it('updates the home cache off focus and ignores an earlier save and another account', async () => {
     const h = arm()
     h.cfg.backendState.state = 'starting'
     const boot = useApp.getState().boot()
@@ -160,9 +161,6 @@ describe('appStore.connect:代数只认最新', () => {
     await tick()
     expect(catalogFor('home')?.models?.defaultModelId).not.toBe('other-account')
     expect(useApp.getState().modelsResp).toBeNull()
-    useApp.setState({ desktopMode: 'external' })
-    h.reloadProviders()
-    expect(list).toHaveBeenCalledTimes(5)
   })
 
   it('retains the last known catalog when refreshing the new models fails', async () => {

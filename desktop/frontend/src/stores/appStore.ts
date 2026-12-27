@@ -584,12 +584,12 @@ export const useApp = create<AppState>((set, get) => ({
     }
     window.tangu?.onConfigChanged?.(() => reloadDesktopConfig('desktop'))
     window.tangu?.onProvidersReloaded?.(() => {
-      if (get().desktopMode !== 'managed' || !get().cfg.token) return
+      if (!get().cfg.token) return
       const revision = invalidateHomeModels()
       const account = authGeneration
       const connection = connectionKey(get().cfg)
       const current = () => revision === homeModelsRevision && account === authGeneration &&
-        get().desktopMode === 'managed' && connection === connectionKey(get().cfg)
+        connection === connectionKey(get().cfg)
       void api.listModels(homeTarget()).then(models => {
         if (!current()) return
         rememberCatalog('home', { models })

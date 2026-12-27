@@ -67,22 +67,6 @@ function savedProviders(): DirectProvider[] {
   return list;
 }
 
-function validRoute(p: DirectProvider): boolean {
-  if (typeof p?.providerId !== 'string' || !p.providerId.trim() ||
-      typeof p.baseUrl !== 'string' || !/^https?:\/\//i.test(p.baseUrl) ||
-      (p.protocol !== undefined && !['openai', 'openai-responses', 'anthropic-messages', 'grok-build'].includes(p.protocol)) ||
-      (p.apiKey !== undefined && typeof p.apiKey !== 'string') ||
-      (p.accountId !== undefined && typeof p.accountId !== 'string')) return false;
-  try {
-    const url = new URL(p.baseUrl.replace(/\/+$/, ''));
-    if (!url.hostname || url.username || url.password) return false;
-  } catch { return false; }
-  return [p.modelIds, p.imageModelIds, p.videoModelIds, p.ttsModelIds, p.noVisionModelIds]
-    .every(ids => ids === undefined || (Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.trim()))) &&
-    [p.fastTiers, p.ultrafastTiers].every(tiers => tiers === undefined || (tiers && typeof tiers === 'object' &&
-      !Array.isArray(tiers) && Object.values(tiers).every(value => typeof value === 'string')));
-}
-
 /**
  * 合并直连 provider 各来源,优先级(同 providerId 先到先得):
  *   CLI/env inline > --providers-file > config.json providers 段(desktop Providers 页写入)> OAuth 登录派生。
@@ -99,7 +83,6 @@ export function loadProviders(cfg: StandaloneConfig, reload = false): DirectProv
     .concat(reload ? readSubscriptionProviders() : cfg.oauthProviders ?? []);
   const seen = new Set<string>();
   return merged.filter((p) => {
-    if (reload && !validRoute(p)) throw new Error('Invalid provider configuration');
     if (!p?.providerId || !p?.baseUrl) return false;
     if (seen.has(p.providerId)) return false;
     seen.add(p.providerId);
