@@ -5,7 +5,7 @@
  * skillLoadout / use_skill / routes/assets 全经 deps().brain.assets,零改动即生效。
  */
 import type { AssetsBrain } from '../../seams/cloudBrain.js';
-import { getLocalSkill, listLocalSkills, LOCAL_SKILL_PREFIX } from '../../skills/localSkills.js';
+import { createLoadoutSkillReader, getLocalSkill, listLocalSkills, LOCAL_SKILL_PREFIX } from '../../skills/localSkills.js';
 
 /**
  * 云端技能库(Forsion /api/brain/skills)暂时停用(2026-10-04 用户定:上古产物,当前没用)。
@@ -15,7 +15,10 @@ import { getLocalSkill, listLocalSkills, LOCAL_SKILL_PREFIX } from '../../skills
  */
 export const CLOUD_SKILLS_ENABLED: boolean = false;
 
-export function createLocalAssets(inner: AssetsBrain, cloudSkills: boolean = CLOUD_SKILLS_ENABLED): AssetsBrain {
+/** beginSkillLoadout:skillLoadout 在一次显式装载里用它按 id 取技能,文件系统技能的目录只列举一次。 */
+export type LocalAssetsBrain = AssetsBrain & { beginSkillLoadout(): Pick<AssetsBrain, 'getSkill'> };
+
+export function createLocalAssets(inner: AssetsBrain, cloudSkills: boolean = CLOUD_SKILLS_ENABLED): LocalAssetsBrain {
   return {
     ...inner,
     ...(cloudSkills ? {} : { upsertUserSkill: undefined }), // /agent/skills/upload 据此回 501
@@ -34,6 +37,15 @@ export function createLocalAssets(inner: AssetsBrain, cloudSkills: boolean = CLO
       for (const s of local) byId.set(s.id, { source: 'local', ...s });
       for (const s of cloud as any[]) if (!byId.has(s.id)) byId.set(s.id, s);
       return [...byId.values()];
+    },
+    beginSkillLoadout: () => {
+      const readLocal = createLoadoutSkillReader();
+      return {
+        getSkill: async (id: string) => {
+          if (id.startsWith(LOCAL_SKILL_PREFIX)) return readLocal(id);
+          return cloudSkills ? inner.getSkill(id) : null;
+        },
+      };
     },
   };
 }

@@ -14,6 +14,7 @@ import type { PromptTools } from '../tools/toolRegistry.js';
 import type { SkillRecord } from '../core/types.js';
 import { presetOf } from '../core/presetTable.js';
 import { deps } from '../seams/runtime.js';
+import type { AssetsBrain } from '../seams/cloudBrain.js';
 import { materializeSkill } from '../tools/fileWorkspace.js';
 import { listSharedAgentSkills } from '../skills/localSkills.js';
 import { userInvokedOnly } from '../skills/invocation.js';
@@ -102,9 +103,16 @@ export async function loadSkillLoadout(
     if (!requested && userInvokedOnly(s)) issue('user-only');
     return true;
   };
+  // 显式清单会逐个 id 取技能:本地 overlay 提供 beginSkillLoadout 时,这些 id 共用一次目录列举。
+  let explicitAssets: Pick<AssetsBrain, 'getSkill'> | undefined;
+  const openExplicitAssets = (): Pick<AssetsBrain, 'getSkill'> => {
+    const assets: AssetsBrain & { beginSkillLoadout?(): Pick<AssetsBrain, 'getSkill'> } = deps().brain.assets;
+    return assets.beginSkillLoadout?.() ?? assets;
+  };
   const getSkill = async (id: string, requested = false) => {
     try {
-      const skill = await deps().brain.assets.getSkill(id, userId);
+      const assets = explicit ? (explicitAssets ??= openExplicitAssets()) : deps().brain.assets;
+      const skill = await assets.getSkill(id, userId);
       if (!skill || skill.id !== id) { issue('missing', requested); return null; }
       return usable(skill, requested) ? skill : null;
     } catch { issue('unknown', requested); return null; }

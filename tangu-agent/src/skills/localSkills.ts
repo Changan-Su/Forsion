@@ -595,6 +595,30 @@ export async function getLocalSkill(id: string): Promise<SkillRecord | null> {
   return all.find((s) => s.id === id) || null;
 }
 
+/** 当前 run 适用的停用名单(listFilesystemSkills 过滤时读的同三份),拼成可比较的字符串。 */
+async function disabledState(): Promise<string> {
+  const slug = currentStandIn()?.bodySlug || currentDisplayAgentSlug();
+  const sets = await Promise.all([
+    disabledSkillNames('user'),
+    ...(slug && SAFE_SLUG.test(slug) ? [disabledSkillNames('agent', slug), disabledSkillNames('inherited', slug)] : []),
+  ]);
+  return JSON.stringify(sets.map((names) => [...names].sort()));
+}
+
+/** 一次技能装载用的按 id 读取:文件系统技能的目录只在第一次用到时列举一次,各 id 从那份结果里取。
+ *  插件技能和共享技能不在这份结果里,照 getLocalSkill 逐个读。
+ *  停用名单仍每次取时读:和列举时不一样了就照 getLocalSkill 重新列举,刚停用的技能不会从旧结果里取出来。 */
+export function createLoadoutSkillReader(): (id: string) => Promise<SkillRecord | null> {
+  let listing: Promise<{ disabled: string; skills: SkillRecord[] }> | undefined;
+  return async (id) => {
+    if (!id.startsWith(LOCAL_SKILL_PREFIX) || id.startsWith(PLUGIN_SKILL_PREFIX) || SHARED_SKILL_ID_RE.test(id)) return getLocalSkill(id);
+    listing ??= (async () => ({ disabled: await disabledState(), skills: await listFilesystemSkills() }))();
+    const { disabled, skills } = await listing;
+    if ((await disabledState()) !== disabled) return getLocalSkill(id);
+    return skills.find((s) => s.id === id) || null;
+  };
+}
+
 // ── 跨 Agent 共享技能(09-22):Agent 级技能在 SKILL.md 里写 `shared: true`,别的 agent 就能在目录里看到并 use_skill 借用。──
 // id 形状 `local:@<owner>/<name>`:主人写在 id 里,取正文时不依赖当前 ALS 作用域,也不会和借用方自己的同名技能撞车。
 export const SHARED_SKILL_ID_RE = /^local:@([a-z0-9][a-z0-9-]{0,63})\/([^/]+)$/;
