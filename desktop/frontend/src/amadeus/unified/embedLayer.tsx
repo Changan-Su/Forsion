@@ -335,7 +335,7 @@ function FileEmbed({ name, fileKind, pagePath, loc, badAnchor, insertAfter, onOp
   )
 }
 
-function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string; pagePath: string; readOnly: boolean }): ReactElement {
+export function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string; pagePath: string; readOnly: boolean }): ReactElement {
   const t = useT()
   const openWikiLink = usePageStore((s) => s.openWikiLink)
   const loadPage = usePageStore((s) => s.loadPage)
