@@ -15,6 +15,8 @@ import { parseDrawing, withSceneJson, isDrawingPath } from '@amadeus-shared/exca
 import { readBoard, writeBoard, withToolChanges, DEFAULT_BOARD, type BoardSettings } from '@amadeus-shared/excalidraw/board'
 import { mergeScenes, type SceneElement, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { amadeus } from '../api'
+import { isElectronHost } from '../unified/writeSafety'
+import { registerQuitSave } from '../../views/openMdEditors'
 import { onNotePathGone, usePageStore } from './pageStore'
 
 export interface DrawEntry {
@@ -166,6 +168,14 @@ async function applyExternal(rawPath: string): Promise<void> {
  *  按**解析出的 path** 排队而非 ref:同一份画板可能被独立视图(全路径)与笔记内嵌(`![[X]]` 原文)
  *  两个 ref 同时打开。ponytail: 进程内串行足够(写的是本机文件);跨进程/跨端的竞态仍靠 persist 的读-合并-写。 */
 const writeChain = new Map<string, Promise<unknown>>()
+const inkHolders = new Set<() => void>()
+const quitSaveChanged = registerQuitSave({
+  // 上下滚动的画布只需交一次笔。交完仍挂着的画布不触发重试。
+  unsaved: (retry) => inkDrafts.size > 0 || pendingScene.size > 0 || pendingSettings.size > 0 ||
+    saveTimers.size > 0 || writeChain.size > 0 || (!retry && inkHolders.size > 0),
+  save: () => useDrawStore.getState().flushAll(),
+})
+
 function serialize<T>(ref: string, fn: () => Promise<T>): Promise<T> {
   const key = useDrawStore.getState().entries[ref]?.path ?? ref
   const prev = writeChain.get(key) ?? Promise.resolve()
@@ -174,8 +184,11 @@ function serialize<T>(ref: string, fn: () => Promise<T>): Promise<T> {
   const run = prev.then(guarded, guarded) // Retired-root queued work cannot start against a new root.
   const tail = run.catch(() => {})
   writeChain.set(key, tail)
+  quitSaveChanged()
   void tail.then(() => {
-    if (writeChain.get(key) === tail) writeChain.delete(key)
+    if (writeChain.get(key) !== tail) return
+    writeChain.delete(key)
+    quitSaveChanged()
   })
   return run
 }
@@ -184,6 +197,7 @@ function rememberScene(ref: string, json: string): boolean {
   if (lastSceneJson.get(ref) === json || pendingScene.get(ref) === json) return false
   pendingScene.set(ref, json)
   sceneRevisions.set(ref, (sceneRevisions.get(ref) ?? 0) + 1)
+  quitSaveChanged()
   return true
 }
 
@@ -192,6 +206,7 @@ function captureInk(ref: string): void {
   if (!draft) return
   rememberScene(ref, draft.read())
   inkDrafts.delete(ref)
+  quitSaveChanged()
 }
 
 const persist = (ref: string): Promise<void> => { ref = identityOf(ref); return serialize(ref, () => persistNow(ref)) }
@@ -338,6 +353,12 @@ function uncommittedFields(queued: Record<string, unknown> = {}, written: Record
   return Object.fromEntries(Object.entries(queued).filter(([key, value]) => written[key] !== value))
 }
 
+function withSettings(source: string, patch: Partial<BoardSettings>): string {
+  const { tools, ...paper } = patch
+  const board = Object.keys(paper).length ? writeBoard(source, { ...readBoard(source), ...paper }) : source
+  return tools ? withToolChanges(board, tools) : board
+}
+
 async function persistSettings(ref: string): Promise<void> {
   const gen = generation
   const patch = pendingSettings.get(ref)
@@ -351,15 +372,14 @@ async function persistSettings(ref: string): Promise<void> {
       const parsed = parseDrawing(fresh.source)
       const scene = parsed ? tryParseScene(parsed.sceneJson) : null
       if (!parsed || !scene) return // An external edit may have replaced the drawing since it was opened.
-      const { tools, ...paper } = patch
-      const board = Object.keys(paper).length ? writeBoard(fresh.source, { ...readBoard(fresh.source), ...paper }) : fresh.source
-      const source = tools ? withToolChanges(board, tools) : board
+      const source = withSettings(fresh.source, patch)
       const result = source === fresh.source ? undefined : await amadeus.writeDrawing(e.path, source, textFingerprint(fresh.source))
       if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
       if (result?.ok === false) continue
       const queued = pendingSettings.get(ref)
       if (queued === patch) pendingSettings.delete(ref)
       else if (queued) {
+        const { tools, ...paper } = patch
         const { tools: queuedTools, ...queuedPaper } = queued
         const rest = uncommittedFields(queuedPaper, paper)
         const toolChanges = uncommittedFields(queuedTools, tools)
@@ -385,6 +405,7 @@ async function persistSettings(ref: string): Promise<void> {
 function scheduleFlush(ref: string): void {
   clearTimeout(saveTimers.get(ref))
   saveTimers.set(ref, setTimeout(() => { void useDrawStore.getState().flush(ref) }, SAVE_DELAY))
+  quitSaveChanged()
 }
 
 /** 写在这一页上、但那一刻它没有画布的笔(笔记本上下滚动):接在它已有的内容后面。
@@ -406,11 +427,11 @@ export function appendInk(ref: string, ink: readonly SceneElement[]): boolean {
   return true
 }
 
-const inkHolders = new Set<() => void>()
 /** 手里可能还攥着没交的笔的画布(笔记本上下滚动时写在图片页上的)。`handOver` 当场经 appendInk 全交出来。返回注销。 */
 export function registerInkHolder(handOver: () => void): () => void {
   inkHolders.add(handOver)
-  return () => { inkHolders.delete(handOver) }
+  quitSaveChanged()
+  return () => { if (inkHolders.delete(handOver)) quitSaveChanged() }
 }
 /** 要读、关、删页文件之前先叫一声:没交的笔这时才进「待写」。 */
 export function collectInk(): void {
@@ -489,7 +510,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
       inkDrafts.set(ref, { owner, read: scene })
     } else {
       inkDrafts.delete(ref)
-      if (!rememberScene(ref, scene)) return
+      if (!rememberScene(ref, scene)) { quitSaveChanged(); return }
     }
     scheduleFlush(ref)
   },
@@ -511,12 +532,15 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
   async flush(ref) {
     ref = identityOf(ref)
     const t = saveTimers.get(ref)
+    // 只看过的画布卸载时也会 flush。没有待写内容就不占写队列。
+    if (!t && !inkDrafts.has(ref) && !pendingScene.has(ref) && !pendingSettings.has(ref)
+      && !writeChain.has(get().entries[ref]?.path ?? ref)) return
     if (t) {
       clearTimeout(t)
       saveTimers.delete(ref)
     }
     await persist(ref)
-    await serialize(ref, () => persistSettings(ref))
+    if (pendingSettings.has(ref)) await serialize(ref, () => persistSettings(ref))
   },
 
   async flushAll(strict = false) {
@@ -525,6 +549,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     // as well, including scene/settings writes already in progress.
     for (const t of saveTimers.values()) clearTimeout(t)
     saveTimers.clear()
+    quitSaveChanged()
     await Promise.all([...writeChain.values()])
     const refs = new Set([...pendingScene.keys(), ...inkDrafts.keys()])
     await Promise.all([...refs].map((r) => persist(r)))
@@ -558,6 +583,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     ref = identityOf(ref)
     const pending = pendingSettings.get(ref)
     pendingSettings.set(ref, { ...pending, ...patch, ...(patch.tools ? { tools: { ...pending?.tools, ...patch.tools } } : {}) })
+    quitSaveChanged()
     if (patch.tools) scheduleFlush(ref)
     else await get().flush(ref)
   },
@@ -591,6 +617,7 @@ onNotePathGone((from, kind, to) => {
       pendingSettings.delete(ref)
       lastSceneJson.delete(ref)
     }
+    quitSaveChanged()
   }
   useDrawStore.setState((s) => {
     const entries = { ...s.entries }
@@ -606,9 +633,38 @@ onNotePathGone((from, kind, to) => {
   })
 })
 
-// 退出前 best-effort 冲刷(与 dbStore/pageStore 同级的既有丢尾窗口,尽力缩小)。
+// 关窗时等不到预读返回。桌面宿主会核对原文指纹,其他宿主可能直接覆盖文件。
+// 直接写不确认落盘。关窗若被取消,仍由 flushAll 等待写队列、合并和收尾。
+function writeOnUnload(): void {
+  if (!isElectronHost()) return
+  // 图片页的笔交给 appendInk 才进入 pendingScene。它排队的预读不影响本次写入用的原文指纹。
+  collectInk()
+  const { entries } = useDrawStore.getState()
+  const refs = new Set([...inkDrafts.keys(), ...pendingScene.keys(), ...pendingSettings.keys()])
+  for (const ref of refs) {
+    const entry = entries[ref]
+    if (entry?.status !== 'ok' || !entry.path || !entry.source) continue
+    try {
+      const draft = inkDrafts.get(ref)?.read()
+      const scene = draft !== undefined && draft !== lastSceneJson.get(ref) ? draft : pendingScene.get(ref)
+      const patch = pendingSettings.get(ref)
+      if (scene === undefined && !patch) continue
+      if (scene !== undefined && !tryParseScene(scene)) continue
+      const next = scene === undefined ? entry.source : withSceneJson(entry.source, scene)
+      if (!next) continue
+      const source = patch ? withSettings(next, patch) : next
+      if (source !== entry.source) {
+        void amadeus.writeDrawing(entry.path, source, textFingerprint(entry.source)).catch(() => {})
+      }
+    } catch { /* 一份画板取不到快照不挡其他画板 */ }
+  }
+}
+
 if (typeof window !== 'undefined') {
-  window.addEventListener('beforeunload', () => { void useDrawStore.getState().flushAll() })
+  window.addEventListener('beforeunload', () => {
+    writeOnUnload()
+    void useDrawStore.getState().flushAll().catch(() => {})
+  })
 }
 
 
@@ -626,5 +682,6 @@ usePageStore.subscribe((next, previous) => {
   pendingSettings.clear()
   lastSceneJson.clear()
   appliers.clear()
+  quitSaveChanged()
   useDrawStore.setState({ entries: {}, gen: generation })
 })

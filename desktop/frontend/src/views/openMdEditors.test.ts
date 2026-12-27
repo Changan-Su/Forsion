@@ -29,6 +29,85 @@ const editor = (order: string[], name: string, save = () => Promise.resolve()) =
   saveSync: vi.fn(() => { order.push(`${name}.saveSync`) }),
 })
 
+describe('quit-save participants', () => {
+  it('reports one combined count only on transitions, including the last tab closing', async () => {
+    const m = await load()
+    let a = false, b = false
+    const saveA = vi.fn(async () => {})
+    const saveB = vi.fn(async () => { b = false; changedB() })
+    const changedA = m.registerQuitSave({ unsaved: () => a, save: saveA })
+    const changedB = m.registerQuitSave({ unsaved: () => b, save: saveB })
+    changedA()
+    expect(bridge.reportOpenEditors).not.toHaveBeenCalled()
+    expect(m.saveOpenMdEditors()).toBeNull()
+    const close = m.registerOpenMdEditor(editor([], 'tab'))
+    a = true
+    for (let i = 0; i < 50; i++) changedA()
+    b = true
+    changedB()
+    a = false
+    changedA()
+    close()
+    await bridge.quitSave!()
+    expect(saveA).not.toHaveBeenCalled()
+    expect(saveB).toHaveBeenCalledOnce()
+    changedB()
+    expect(bridge.reportOpenEditors.mock.calls).toEqual([[1], [2], [3], [2], [1], [0]])
+    expect(m.saveOpenMdEditors()).toBeNull()
+  })
+
+  it('rechecks each store after saving and caps each one at three attempts', async () => {
+    const m = await load()
+    let remaining = 2
+    const save = vi.fn(async () => { remaining--; changed() })
+    const changed = m.registerQuitSave({ unsaved: () => remaining > 0, save })
+    const busy = vi.fn(async () => {})
+    m.registerQuitSave({ unsaved: () => true, save: busy })
+    await m.saveOpenMdEditors()
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(busy).toHaveBeenCalledTimes(3)
+    expect(bridge.reportOpenEditors.mock.calls).toEqual([[1], [2], [1]])
+  })
+
+  it('answers quit after other saves even if a participant throws or rejects', async () => {
+    const m = await load()
+    const tab = editor([], 'tab')
+    m.registerOpenMdEditor(tab)
+    m.registerQuitSave({ unsaved: () => true, save: () => { throw new Error('closed') } })
+    m.registerQuitSave({ unsaved: () => true, save: async () => { throw new Error('disk full') } })
+    let pending = true
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => { finish = resolve })
+    const order: string[] = []
+    const changed = m.registerQuitSave({
+      unsaved: () => pending,
+      save: async () => { await gate; order.push('saved'); pending = false; changed() },
+    })
+    const ack = bridge.quitSave!().then(() => order.push('ack'))
+    finish()
+    await ack
+    expect(tab.save).toHaveBeenCalledOnce()
+    expect(order).toEqual(['saved', 'ack'])
+  })
+
+  it('reloadWindow waits for a store even with no workspace tabs', async () => {
+    const m = await load()
+    const { reloadWindow } = await import('../reloadWindow')
+    let pending = true
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => { finish = resolve })
+    const changed = m.registerQuitSave({
+      unsaved: () => pending,
+      save: async () => { await gate; pending = false; changed() },
+    })
+    reloadWindow()
+    expect(bridge.reloadWindow).not.toHaveBeenCalled()
+    finish()
+    await vi.waitFor(() => expect(bridge.reloadWindow).toHaveBeenCalledOnce())
+    expect(m.saveOpenMdEditors()).toBeNull()
+  })
+})
+
 describe('open workspace .md editors', () => {
   it('reports the open count to the host as editors come and go', async () => {
     const m = await load()

@@ -10,6 +10,7 @@
  *   E8 纸张白板的「⋯」里「转成笔记本」:旁边多一本同名的(重名加数字),按页切开、转完打开,白板文件一个字节不变;无限画布没有这一行
  *      (桌面的这一行由 Xuan 画,0.2.6 还不认 menuRows:XUAN_TGZ=<npm pack 出来的包> 照自动更新的摆法装上它再跑。不给就用应用自带的,E8 在旧版上会红)
  *   E9 换成上下滚动:目录多一行;两页都在屏上时写在还是图的那一页,抬笔就点开别的笔记,那一笔在那一页的文件里(这个 Xuan 不会上下滚动就跳过)
+ *   E10 普通画布上写完立刻退出,模拟托管引擎跳过卸载事件,进程结束后核对最后一笔
  * 截图落 OUT_DIR(缺省系统临时目录)。
  *
  * 跑(先 `npm run build`):node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="笔记本" --eta=3 -- npm run check:notebook-app
@@ -38,6 +39,9 @@ async function main() {
   }
   const app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=zh-CN', DESK], cwd: DESK,
     env: { ...process.env, TANGU_HOME: temp, TANGU_BACKEND_URL: 'http://127.0.0.1:1', TANGU_HARNESS_QUIET: '1', PI_CU_SOCKET_PATH: path.join(temp, 'bridge.sock') } })
+  const child = app.process()
+  const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve(code ?? signal)))
+  const running = () => child.exitCode === null && child.signalCode === null
   const disk = (rel) => path.join(vault, rel)
   const read = (rel) => fs.readFileSync(disk(rel), 'utf8')
   const order = (name) => [...read(`${name}.notebook.md`).matchAll(/!\[\[([^\]]+)\]\]/g)].map((m) => m[1])
@@ -60,7 +64,7 @@ async function main() {
       const all = document.querySelectorAll('.amx-book-page')
       return all.length === 1 && !all[0].hasAttribute('data-hidden') && !!document.querySelector('.amx-pagepill')
     }, null, { timeout: 30000 }).then(() => win.waitForTimeout(400))
-    const draw = async (y) => {
+    const draw = async (y, settleAfter = true) => {
       const box = await win.locator('.amx-book-page:not([data-under]) .excalidraw canvas.interactive').first().boundingBox()
       await win.locator('.amx-book-page:not([data-under]) .excalidraw').first().focus()
       await win.keyboard.press('p')
@@ -70,7 +74,7 @@ async function main() {
       await win.mouse.down()
       for (let i = 1; i <= 10; i++) await win.mouse.move(x + i * 16, top + (i % 2) * 14)
       await win.mouse.up()
-      await win.waitForTimeout(150)
+      if (settleAfter) await win.waitForTimeout(150)
     }
 
     // ── E1 新建 ──
@@ -227,12 +231,45 @@ async function main() {
       await win.waitForTimeout(1500)
       check('E9 写在图片页上就点开别的笔记:那一笔在那一页的文件里', on === cut[0] && strokes('讲义 2', cut[0]) === 1 && strokes('讲义 2', cut[1]) === 2, `${on} ${cut.map((f) => strokes('讲义 2', f)).join(' / ')}`)
     }
+
+    // ── E10 写完立刻退出 ──
+    await win.evaluate(() => localStorage.setItem('amadeus.notebook.scroll', 'flip'))
+    await win.reload({ waitUntil: 'domcontentloaded' })
+    await ready()
+    await notes()
+    await row('讲义 2').click()
+    await win.waitForSelector('.amx-pagepill', { timeout: 60000 })
+    await settled()
+    await win.waitForTimeout(2000)
+    const file = await front()
+    if (!cut.includes(file) || await win.locator('.amx-strip-face').count()) throw new Error('E10 未打开普通画布')
+    const before = strokes('讲义 2', file)
+    if (before < 0) throw new Error('E10 无法读取画布')
+    // 应用自己拦下退出时由它等保存完成。否则模拟托管引擎,不让 beforeunload 替握手保存。
+    await app.evaluate(({ app: a }) => {
+      a.on('before-quit', (event) => {
+        if (event.defaultPrevented) return
+        event.preventDefault()
+        setTimeout(() => a.exit(0), 50)
+      })
+    })
+    await draw(320, false)
+    await app.evaluate(({ app: a }) => { setTimeout(() => a.quit(), 0) })
+    const code = await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve('timeout'), 30000).unref())])
+    if (code === 'timeout') {
+      if (running()) child.kill('SIGKILL')
+      await exited
+      throw new Error('E10 退出超时')
+    }
+    const after = strokes('讲义 2', file)
+    check('E10 写完立刻退出,最后一笔在文件里', code === 0 && after === before + 1, `exit=${code} ${file} ${before} → ${after}`)
   } catch (error) {
     check('没跑完', false, String(error.message).split('\n')[0])
-    await app.windows()[0]?.screenshot({ path: path.join(OUT, 'stopped.png') }).catch(() => {})
+    if (running()) await app.windows()[0]?.screenshot({ path: path.join(OUT, 'stopped.png') }).catch(() => {})
   } finally {
-    await app.close().catch(() => {})
+    if (running()) await app.close().catch(() => {})
     fs.rmSync(temp, { recursive: true, force: true })
+    fs.rmSync(`${temp}-workspace`, { recursive: true, force: true })
   }
   const bad = results.filter((r) => !r.ok)
   console.log(`\n${results.length - bad.length}/${results.length} 通过,截图在 ${OUT}`)

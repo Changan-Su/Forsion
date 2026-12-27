@@ -87,8 +87,8 @@ const openVoiceInput: OpenVoiceInput = (modelId, listener) => {
   }
 }
 
-// Before quitting, the host asks windows with open workspace .md tabs to save them (electron/editorQuitSave.ts). Always
-// answered, also when nothing registered here (a page that just reloaded): an unanswered ask holds the quit until the cap.
+// Quit asks windows with workspace .md tabs or pending store changes to save. Always answer, even
+// after a reload with no handlers registered, or the host waits until the timeout.
 const quitSaves = new Set<() => Promise<void>>()
 ipcRenderer.on('wsfile:quit-save', (_e, info: { requestId?: string } | undefined) => {
   void Promise.all([...quitSaves].map((cb) => Promise.resolve().then(cb).catch(() => {})))
@@ -635,7 +635,7 @@ const api = {
    *  ({ error }). Only there: it stalls the whole renderer for the write. */
   writeHostFileSync: (filePath: string, content: string, expectedMtimeMs?: number, createNew?: boolean): { ok?: boolean; conflict?: boolean; mtimeMs?: number; error?: string } =>
     ipcRenderer.sendSync('fs:writeFileSync', filePath, content, expectedMtimeMs, createNew),
-  /** How many workspace .md tabs this window has open (quit only waits for windows that have one). */
+  /** Combined count of open workspace .md tabs and stores with pending changes in this window. */
   reportOpenEditors: (count: number): void => ipcRenderer.send('wsfile:open-editors', count),
   /** Runs when the host is about to quit; the quit waits (capped) until it resolves. */
   onQuitSave: (cb: () => Promise<void>): (() => void) => {

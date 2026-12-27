@@ -12,6 +12,7 @@ import { kickAutomation } from './automationKick'
 import { HUMAN_CAL, readHumanCal, writeHumanCalCas, type HumanCalMissingReason } from './humanCalendarIo'
 import { onNotePathGone, usePageStore } from './pageStore'
 import { registerMessages, translate } from '../../i18n'
+import { registerQuitSave } from '../../views/openMdEditors'
 
 registerMessages({
   'dbstore.renamePending': { zh: '多维表正在重命名，请稍后再试。', en: 'The database is being renamed. Try again in a moment.' },
@@ -90,6 +91,10 @@ function parkOnlineOps(scope: string, entries: Record<string, DbEntry>): void {
 /** per-ref 单飞:persist 是异步的,没有它两次落盘会并发跑,第二次可能把第一次已提交的 op 再应用一遍
  *  (append 类 op 重复应用 = 凭空多一行)。 */
 const inFlight = new Map<string, Promise<void>>()
+const quitSaveChanged = registerQuitSave({
+  unsaved: () => saveTimers.size > 0 || pendingOps.size > 0 || inFlight.size > 0,
+  save: () => useDbStore.getState().flushAll(),
+})
 
 /** 正在跑的 persist(inFlight 里除去 writePinnedDb 的那部分:它写的是现读的内容,不带 pendingOps,自己还要在写完后重读)。
  *  和一次保存有重叠的读,读到的内容可能已含、也可能不含那批还没确认的 op,重放与否都可能错,只能等保存有了结果再读。 */
@@ -120,13 +125,17 @@ function persist(ref: string): Promise<void> {
   const existing = inFlight.get(ref)
   if (existing) return existing // Flush must wait for the real write, not merely observe it.
   const running = persistInner(ref, 0).finally(() => {
-    if (inFlight.get(ref) === running) inFlight.delete(ref)
+    if (inFlight.get(ref) === running) {
+      inFlight.delete(ref)
+      quitSaveChanged()
+    }
     if (saving.get(ref) !== running) return // 切库已清场:旧库的保存不碰新库的记录
     saving.delete(ref)
     savedAt.set(ref, ++saveSeq)
   })
   inFlight.set(ref, running)
   saving.set(ref, running)
+  quitSaveChanged()
   return running
 }
 
@@ -261,10 +270,12 @@ export async function writePinnedDb(path: string, plan: PinnedPlan, deadline: nu
   })()
   const barrier = work.then(() => undefined, () => undefined)
   inFlight.set(ref, barrier)
+  quitSaveChanged()
   void barrier.then(() => {
     if (inFlight.get(ref) === barrier) inFlight.delete(ref)
     // Edits made meanwhile waited for this write (persist returned the barrier): write them now, whatever this write's outcome.
     if (pendingOps.get(ref)?.length) arm(ref)
+    quitSaveChanged()
   })
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<'late'>((res) => { timer = setTimeout(() => { closed = true; res('late') }, Math.max(0, deadline - Date.now())) })
@@ -276,9 +287,12 @@ export async function writePinnedDb(path: string, plan: PinnedPlan, deadline: nu
 
 /** 武装/重排防抖落盘。 */
 function arm(ref: string): void {
+  // 写失败的回包可能晚于删除或清场,这时不再给旧条目排保存。
+  if (!pendingOps.has(ref)) return
   const t = saveTimers.get(ref)
   if (t) clearTimeout(t)
   saveTimers.set(ref, setTimeout(() => { saveTimers.delete(ref); void persist(ref) }, SAVE_DELAY))
+  quitSaveChanged()
 }
 
 /** 就地改一个 entry(不动其余)。 */
@@ -397,6 +411,7 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
     const op = (d: DbFile): DbFile => stampUpdatedRows(d, fn(d))
     const next = op(e.data)
     pendingOps.set(ref, [...(pendingOps.get(ref) ?? []), op]) // 冲突时按同样的顺序重放到最新磁盘数据上
+    quitSaveChanged()
     set0(ref, cur => ({ ...cur, data: next }))
     arm(ref)
   },
@@ -430,6 +445,7 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
       saveTimers.delete(ref)
       pendingOps.delete(ref) // 改名清场:这些改动的落点已经不存在了,重放只会写回旧路径
     }
+    quitSaveChanged()
     set((s) => {
       const entries = { ...s.entries }
       for (const ref of refs) {
@@ -458,6 +474,7 @@ useDbStore.subscribe((s, p) => {
     // Explicit cache replacement/drop retires queues belonging to removed identities.
     for (const ref of pendingOps.keys()) if (!s.entries[ref]) {
       clearTimeout(saveTimers.get(ref)); saveTimers.delete(ref); pendingOps.delete(ref)
+      quitSaveChanged()
     }
     return
   }
@@ -467,6 +484,7 @@ useDbStore.subscribe((s, p) => {
   inFlight.clear()
   saving.clear()
   savedAt.clear()
+  quitSaveChanged()
 })
 
 // 树上挪走 / 删除之后(本窗发起,或别的窗口经主进程转来):攥着旧路径的条目别再往那儿写 —— db:write-cas
@@ -482,6 +500,7 @@ onNotePathGone((from, kind, to) => {
       saveTimers.delete(ref)
       pendingOps.delete(ref)
     }
+    quitSaveChanged()
   }
   useDbStore.setState((s) => {
     const entries = { ...s.entries }
@@ -495,7 +514,7 @@ onNotePathGone((from, kind, to) => {
   })
 })
 
-// 退出前 best-effort 冲刷(与 pageStore 400ms 防抖同级的既有丢尾窗口,尽力缩小)。
+// 单独关窗或重载不会收到应用退出问询。
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => { void useDbStore.getState().flushAll() })
 }
