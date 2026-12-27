@@ -8,7 +8,9 @@
  */
 import { query, getOlderThanSql, getDbType, messageTimeOrder } from '../../core/db.js';
 import { deps } from '../../seams/runtime.js';
-import { SELF_OWNER } from '../runOwner.js';
+import { ownerAlive, SELF_OWNER } from '../runOwner.js';
+import { callProgressStore, type AssistantProgress, type CallProgressWrite } from '../runProgress.js';
+import { clearCallProgress, readCallProgress, writeCallProgress } from './callProgress.js';
 import { appendEventLocal, drainLocal, type AgentEvent } from '../eventBus.js';
 import { readSessionTranscriptInDb, searchSessionsInDb } from '../sessionSearchSql.js';
 import type { AgentRun } from '../runStore.js';
@@ -109,8 +111,31 @@ function patchResults(raw: unknown, entries: any[]): any[] | null {
   return list.map((r: any) => (r && byId.has(r.tool_call_id) ? byId.get(r.tool_call_id) : r));
 }
 
-export function createSqlStateStore(): StateStore {
+type Segment = FinalizeMessageInput & { progressRunId?: string };
+
+async function restoreAssistantProgress(): Promise<void> {
+  if (getDbType() !== 'sqlite') return;
+  // 开关只管写入。停在认领续跑之前的中断行也要补，不能只看 running。
+  const pending = await query<any[]>(`SELECT r.id, r.session_id, r.status, r.owner FROM agent_runs r
+    JOIN (SELECT DISTINCT run_id FROM agent_call_progress) p ON p.run_id = r.id
+    WHERE r.status = 'running' OR (r.status = 'interrupted' AND r.resumed_by IS NULL)`);
+  for (const row of pending) {
+    if (row.status === 'running' && await ownerAlive(row.owner)) continue;
+    const tx = syncTx();
+    if (!tx) throw new Error('Cannot restore call progress without a transaction');
+    tx(run => {
+      const message = readCallProgress(run, row.id, row.session_id);
+      if (!message) return;
+      const st = finalizeMessageStmt(message);
+      run(st.sql, st.params);
+      clearCallProgress(run, row.id, message.messageId);
+    });
+  }
+}
+
+export function createSqlStateStore(): StateStore & { [callProgressStore]: true } {
   return {
+    [callProgressStore]: true,
     // ── runs ──
     async createRun(run) {
       const st = createRunStmt(run);
@@ -135,13 +160,19 @@ export function createSqlStateStore(): StateStore {
       );
       return Array.isArray(rows) && rows.length > 0;
     },
-    async completeRun(m, done) {
+    async completeRun(m: Segment, done) {
       const fin = finalizeMessageStmt(m);
       const bump = bumpSessionStmt(m.sessionId);
       const st = runStatusStmt(done.runId, 'done', { result: done.result, tokensTotal: done.tokensTotal });
       const tx = syncTx();
+      if (m.progressRunId && !tx) throw new Error('Cannot finalize call progress without a transaction');
       if (tx) {
-        tx((run) => { run(fin.sql, fin.params); run(bump.sql, bump.params); run(st.sql, st.params); });
+        tx((run) => {
+          run(fin.sql, fin.params);
+          if (m.progressRunId) clearCallProgress(run, m.progressRunId, m.messageId);
+          run(bump.sql, bump.params);
+          run(st.sql, st.params);
+        });
       } else {
         await query(fin.sql, fin.params);
         await query(bump.sql, bump.params).catch(() => {});
@@ -159,6 +190,12 @@ export function createSqlStateStore(): StateStore {
       );
     },
     async listPendingRunsForRecovery() {
+      // 整张表不可读时连调用 id 都无法核对。保留原记录，不把缺少进度的历史交给自动续跑。
+      try { await restoreAssistantProgress(); }
+      catch (error) {
+        console.warn('[agent-core] Could not restore call progress. Interrupted runs were left unclaimed.');
+        throw error;
+      }
       const rows = await query<any[]>(
         `SELECT id, session_id, status, owner FROM agent_runs
          WHERE status IN ('queued','running')
@@ -298,9 +335,19 @@ export function createSqlStateStore(): StateStore {
       // 会话活动只随**新**消息推进:恢复/重试把同一 message id 再写一遍时不冒充新活动。
       if (inserted.length) { const b = bumpSessionStmt(m.sessionId); await query(b.sql, b.params).catch(() => {}); }
     },
-    async finalizeAssistantMessage(m: FinalizeMessageInput) {
+    async finalizeAssistantMessage(m: Segment) {
       const st = finalizeMessageStmt(m);
-      await query(st.sql, st.params);
+      const runId = m.progressRunId;
+      if (runId) {
+        const tx = syncTx();
+        if (!tx) throw new Error('Cannot finalize call progress without a transaction');
+        tx(run => {
+          run(st.sql, st.params);
+          clearCallProgress(run, runId, m.messageId);
+        });
+      } else {
+        await query(st.sql, st.params);
+      }
       const b = bumpSessionStmt(m.sessionId);
       await query(b.sql, b.params).catch(() => {});
     },
@@ -323,7 +370,18 @@ export function createSqlStateStore(): StateStore {
       await query(write, [JSON.stringify(next), messageId]);
       return true;
     },
-    async persistAssistantProgress(m) {
+    async persistAssistantProgress(m: AssistantProgress | CallProgressWrite) {
+      if ('changes' in m) {
+        const tx = syncTx();
+        if (!tx) throw new Error('Cannot persist call progress without a transaction');
+        tx(run => {
+          const active = run(`UPDATE agent_runs SET updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND session_id = ? AND status = 'running' RETURNING id`, [m.runId, m.sessionId]);
+          if (!active.length) throw new Error('Run is no longer active');
+          writeCallProgress(run, m);
+        });
+        return;
+      }
       const displayFiles = Array.isArray(m.displayFiles) && m.displayFiles.length ? JSON.stringify(m.displayFiles) : null;
       await query(
         `INSERT INTO chat_messages (id, session_id, role, content, timestamp, model_id, reasoning, is_error, tool_calls, tool_results, attachments, display_files, agent_slug, origin)

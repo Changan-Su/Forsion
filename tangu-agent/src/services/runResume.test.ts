@@ -9,12 +9,12 @@
  * 负对照(实跑过):runLoop catch 里 interruptReason 恒取 undefined → E1 第一例红;
  *   去掉执行前的 requestProgress / markCallStarted → E2 第一例红;finalizeSegment 不传 restamp → E2 收尾那例红。
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configureTangu } from '../seams/runtime.js';
+import { configureTangu, deps } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { toSqliteDDL } from '../core/dialectDDL.js';
@@ -23,11 +23,15 @@ import { runMigration } from '../db/migrate.js';
 import { query } from '../core/db.js';
 import { createRun, getRun } from './runStore.js';
 import { subscribe } from './eventBus.js';
-import { enqueueRun, abortRun, drainRunsForExit, recoverQueuedRuns, __resetExitForTests, TURN_INTERRUPTED_MARKER } from './agentLoop.js';
+import { enqueueRun, enqueueSteer, abortRun, drainRunsForExit, recoverQueuedRuns, __resetExitForTests, TURN_INTERRUPTED_MARKER } from './agentLoop.js';
 import { autoResumeMarker, interruptedNoticeMarker } from '../contracts/turnResume.js';
 import { SHUTDOWN_INTENT_FILE } from '../contracts/shutdownIntent.js';
-import { markRecoveryHost, markLiveRow, unmarkLiveRow, NOT_RUN_RESULT, INTERRUPTED_READ_RESULT, OUTCOME_UNKNOWN_RESULT, APPROVAL_EXPIRED_RESULT, QUESTION_EXPIRED_RESULT } from './runProgress.js';
+import { createRowWriter, createCallProgress, markRecoveryHost, markLiveRow, unmarkLiveRow, NOT_RUN_RESULT, INTERRUPTED_READ_RESULT, OUTCOME_UNKNOWN_RESULT, APPROVAL_EXPIRED_RESULT, QUESTION_EXPIRED_RESULT, CALL_NOT_STARTED_RESULT } from './runProgress.js';
 import { replayAssistantHistory } from './historyReplay.js';
+import { readCallProgress } from './stateStore/callProgress.js';
+import { registerToolProvider, unregisterToolProvider } from '../tools/toolRegistry.js';
+import { isHtmlCardTool, LEGACY_HTML_CARD_TOOL } from '../tools/builtin/sketch.js';
+import { SELF_OWNER } from './runOwner.js';
 
 const USER = 'u1';
 let home: string;
@@ -77,6 +81,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   markRecoveryHost(false);
   __resetExitForTests();
   delete process.env.TANGU_HOME;
@@ -184,11 +189,16 @@ const finalTurn = (text: string) => async (o: any): Promise<any> => {
 };
 const HOST = { execMode: 'host', approvalMode: 'full-auto' };
 const parsed = (v: any): any => (typeof v === 'string' ? JSON.parse(v) : v);
+async function progressRow(runId: string) {
+  const row = deps().host.transactionSync!(run => readCallProgress(run, runId, 'S'));
+  return row ? { content: row.content, tool_calls: row.toolCalls, tool_results: row.toolResults, timestamp: row.timestamp }
+    : (await query<any[]>('SELECT content, tool_calls, tool_results, timestamp FROM chat_messages WHERE id = ?', [`${runId}-a`]))[0];
+}
 /** 正在跑的那条 sleep 被记成 started、排在它后面的被记成 pending 的那一刻。 */
 async function waitMidTool(runId: string): Promise<any[]> {
   let results: any[] = [];
   await waitUntil(async () => {
-    const row = await modelRow(`${runId}-a`);
+    const row = await progressRow(runId);
     results = row?.tool_results ? parsed(row.tool_results) : [];
     return results.some((r) => r?.tool_call_id === 'c1' && r?.inflight?.state === 'started');
   }, '工具执行中的进度行');
@@ -196,11 +206,13 @@ async function waitMidTool(runId: string): Promise<any[]> {
 }
 
 describe('E2 write-ahead persistence of the current assistant segment', () => {
-  it('mid-tool the row already holds the calls, the running one as started and the next as pending; a user stop keeps that progress (review #11)', async () => {
+  it.each(['0', '1'])('a user stop keeps the started and pending calls (TANGU_CALL_PROGRESS=%s)', async flag => {
+    vi.stubEnv('TANGU_CALL_PROGRESS', flag);
     script = [toolTurn([bashCall('c1', 'sleep 30'), bashCall('c2', 'echo second')], 'Running two commands.')];
     const { runId, off } = await startRun(HOST);
     const mid = await waitMidTool(runId);
-    const row = await modelRow(`${runId}-a`);
+    const row = await progressRow(runId);
+    const stored = await modelRow(`${runId}-a`);
     expect(String(row.content)).toContain('Running two commands.');
     expect(parsed(row.tool_calls).map((c: any) => c.id)).toEqual(['c1', 'c2']);
     expect(mid.find((r) => r.tool_call_id === 'c1')).toMatchObject({ name: 'run_bash', inflight: { state: 'started' } });
@@ -210,6 +222,7 @@ describe('E2 write-ahead persistence of the current assistant segment', () => {
     const st = await settled(runId);
     off();
     expect(st.status).toBe('aborted');
+    expect(!!stored).toBe(flag === '0');
     const after = parsed((await modelRow(`${runId}-a`)).tool_results);
     // 评审 #11:用户按停也带着这一批的进度落最后一笔 —— 被停掉的那条命令的真结局照留,没轮到的记 pending,不再整行抹成「缺项」
     expect(String(after.find((r: any) => r.tool_call_id === 'c1')?.content)).toContain('aborted');
@@ -253,7 +266,7 @@ describe('E2 write-ahead persistence of the current assistant segment', () => {
     (st0 as any).appendEvent = (id: string, type: string, payload: any) => { if (type === 'done') order.push('event:done'); return origAppend(id, type, payload); };
     try {
       const { runId, off } = await startRun(HOST);
-      await waitUntil(async () => { const r = (await query<any[]>(`SELECT timestamp FROM chat_messages WHERE id = ?`, [`${runId}-a`]))[0]; if (r) progressTs = Number(r.timestamp); return !!r; }, '进度写插入的行');
+      await waitUntil(async () => { const r = await progressRow(runId); if (r) progressTs = Number(r.timestamp); return !!r; }, '进度写插入的行');
       const st = await settled(runId);
       off();
       expect(st.status).toBe('done');
@@ -318,6 +331,358 @@ describe('E3 replay of calls the engine never finished', () => {
   });
 });
 
+const progressTool = 'test_record_step';
+const progressCall = (id: string) => ({ id, type: 'function', function: { name: progressTool, arguments: JSON.stringify({ id }) } });
+function installProgressTool(execute: (id: string, runId: string) => Promise<string>) {
+  registerToolProvider({ id: progressTool, tools: () => [{
+    name: progressTool, mode: 'host', capabilities: { sideEffect: 'write' },
+    definition: { type: 'function', function: { name: progressTool, description: 'Record a step', parameters: { type: 'object' } } },
+    execute: (_args, ctx) => execute(ctx.toolCallId!, ctx.runId!),
+  }] });
+}
+const progressRows = (id: string) => query<any[]>('SELECT * FROM agent_call_progress WHERE run_id = ? ORDER BY call_index', [id]);
+
+function wholeMessageWriter(query: (sql: string, params: any[]) => Promise<void>) {
+  return {
+    async persistAssistantProgress(m) {
+      const displayFiles = Array.isArray(m.displayFiles) && m.displayFiles.length ? JSON.stringify(m.displayFiles) : null;
+      await query(
+        `INSERT INTO chat_messages (id, session_id, role, content, timestamp, model_id, reasoning, is_error, tool_calls, tool_results, attachments, display_files, agent_slug, origin)
+         VALUES (?, ?, 'model', ?, ?, ?, ?, FALSE, ?, ?, NULL, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET content=EXCLUDED.content, model_id=CASE WHEN EXCLUDED.origin IS NOT NULL THEN EXCLUDED.model_id ELSE chat_messages.model_id END, reasoning=EXCLUDED.reasoning, tool_calls=EXCLUDED.tool_calls, tool_results=EXCLUDED.tool_results, display_files=COALESCE(EXCLUDED.display_files, chat_messages.display_files), agent_slug=EXCLUDED.agent_slug, origin=COALESCE(EXCLUDED.origin, chat_messages.origin), updated_at=CURRENT_TIMESTAMP`,
+        [
+          m.messageId, m.sessionId, m.content, m.timestamp ?? Date.now(), m.modelId,
+          m.reasoning || null,
+          m.toolCalls.length ? JSON.stringify(m.toolCalls) : null,
+          m.toolResults.length ? JSON.stringify(m.toolResults) : null,
+          displayFiles,
+          m.agentSlug || null,
+          m.origin || null,
+        ],
+      );
+      await query(`UPDATE agent_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'running'`, [m.runId]).catch(() => {});
+    },
+  };
+}
+
+function wholeResults(allToolCalls: any[], allToolResults: any[], callProgress: Map<string, any>, batchDone: Map<string, any>) {
+  const progressResults = (): any[] => {
+    const byId = new Map<string, any>();
+    for (const r of allToolResults) if (r && typeof r.tool_call_id === 'string') byId.set(r.tool_call_id, r);
+    const out: any[] = [];
+    const seen = new Set<string>();
+    for (const call of allToolCalls) {
+      seen.add(call.id);
+      const done = batchDone.get(call.id);
+      const p = callProgress.get(call.id);
+      if (done) out.push(done);
+      else if (p) out.push({ tool_call_id: call.id, name: isHtmlCardTool(call.function.name) ? LEGACY_HTML_CARD_TOOL : call.function.name, inflight: { ...p } });
+      else if (byId.has(call.id)) out.push(byId.get(call.id));
+    }
+    for (const r of allToolResults) if (!seen.has(r?.tool_call_id)) out.push(r);
+    return out;
+  };
+  return progressResults();
+}
+
+describe('per-call progress', () => {
+  afterEach(() => unregisterToolProvider(progressTool));
+
+  const initial = {
+    runId: 'record', messageId: 'record-a', sessionId: 'S', content: 'Working', reasoning: 'Details',
+    modelId: 'm1', agentSlug: 'notes', origin: 'fallback:quota',
+    toolCalls: ['a', 'b', 'c'].map(progressCall),
+    toolResults: [
+      { tool_call_id: 'a', name: progressTool, content: 'Saved' },
+      { tool_call_id: 'b', name: progressTool, inflight: { state: 'started', sideEffect: 'write' } },
+      { tool_call_id: 'c', name: progressTool, inflight: { state: 'pending', sideEffect: 'read' } },
+    ],
+    changes: { firstNew: 0, positions: [0, 1, 2], contentOffset: 0 },
+  };
+  async function pending() {
+    await seedRun({ id: initial.runId, session: 'S', status: 'running' });
+    await deps().state.persistAssistantProgress!(initial);
+  }
+
+  it('blocks a side effect when SQLite cannot commit its started state', async () => {
+    await query(`CREATE TRIGGER reject_start BEFORE UPDATE OF state ON agent_call_progress
+      WHEN NEW.state = 'started' BEGIN SELECT RAISE(ABORT, 'cannot save'); END`);
+    const effect = vi.fn(async () => 'Sent');
+    installProgressTool(effect);
+    script = [toolTurn([progressCall('send')]), finalTurn('Checked.')];
+    const { runId, off } = await startRun(HOST);
+    expect((await settled(runId)).status).toBe('done');
+    off();
+    expect(effect).not.toHaveBeenCalled();
+    expect(parsed((await modelRow(`${runId}-a`)).tool_results)[0].content).toBe(CALL_NOT_STARTED_RESULT);
+    expect(await progressRows(runId)).toEqual([]);
+  });
+
+  it('persists coalesced changes in call order even when the results arrive in reverse order', async () => {
+    await seedRun({ id: initial.runId, session: 'S', status: 'running' });
+    const changes = createCallProgress();
+    const writer = createRowWriter();
+    const entries = [...initial.toolResults];
+    const write = () => changes.write(initial, initial.toolCalls, (_, i) => entries[i], deps().state.persistAssistantProgress!);
+    expect(await writer.progress(write)).toBe(true);
+    const finish = (i: number) => {
+      const id = initial.toolCalls[i].id;
+      entries[i] = { tool_call_id: id, name: progressTool, content: id };
+      changes.changed(id);
+      return writer.progress(write);
+    };
+    expect(await Promise.all([finish(2), finish(1)])).toEqual([true, true]);
+    expect((await progressRows('record')).map(r => parsed(r.result).content)).toEqual(['Saved', 'b', 'c']);
+  });
+
+  it('keeps valid receipts and treats unfinished calls as possibly effective when one result is unreadable', async () => {
+    await pending();
+    await query("UPDATE agent_call_progress SET state = 'done', result = '{' WHERE call_id = 'b'");
+    let tools: string[] = [];
+    script = [async o => {
+      tools = o.payload.messages.filter((m: any) => m.role === 'tool').map((m: any) => m.content);
+      return finalTurn('Checked.')(o);
+    }];
+    await recoverQueuedRuns();
+    expect((await settledResume('record')).status).toBe('done');
+    expect(tools).toEqual(['Saved', OUTCOME_UNKNOWN_RESULT, OUTCOME_UNKNOWN_RESULT]);
+    expect(await progressRows('record')).toEqual([]);
+  });
+
+  it('does not claim, restart or erase a run when its progress table cannot be read', async () => {
+    await pending();
+    const rows = await progressRows('record');
+    expect(rows).toHaveLength(3);
+    await query('ALTER TABLE agent_call_progress RENAME TO unavailable');
+    await expect(recoverQueuedRuns()).rejects.toThrow(/agent_call_progress/);
+    expect(streamCalls).toBe(0);
+    expect((await runRow('record')).resumed_by).toBeNull();
+    expect(await modelRow('record-a')).toBeUndefined();
+    await query('ALTER TABLE unavailable RENAME TO agent_call_progress');
+    expect(await progressRows('record')).toEqual(rows);
+    script = [finalTurn('Continued.')];
+    await recoverQueuedRuns();
+    expect((await settledResume('record')).status).toBe('done');
+    expect(parsed((await modelRow('record-a')).tool_results)).toEqual(initial.toolResults);
+  });
+
+  it('preserves image delivery and leaves a live owner alone even when another engine opens the same database', async () => {
+    await pending();
+    const displayFiles = [{ name: 'Notes', imageDelivery: { id: 'job', receipt: 'saved' } }];
+    await deps().state.finalizeAssistantMessage({ ...initial, displayFiles });
+    const before = await progressRows('record');
+    expect(before).toHaveLength(3);
+    await runMigration();
+    await query("UPDATE agent_runs SET owner = ? WHERE id = 'record'", [SELF_OWNER]);
+    await recoverQueuedRuns();
+    expect(await progressRows('record')).toEqual(before);
+    await query("UPDATE agent_runs SET status = 'interrupted', error = 'interrupted:app_quit' WHERE id = 'record'");
+    script = [finalTurn('Continued.')];
+    await Promise.all([recoverQueuedRuns(), recoverQueuedRuns()]);
+    expect((await settledResume('record')).status).toBe('done');
+    expect(await resumesOf('record')).toHaveLength(1);
+    const [row] = await query<any[]>("SELECT reasoning, model_id, agent_slug, origin, display_files FROM chat_messages WHERE id = 'record-a'");
+    expect(row).toEqual({ reasoning: 'Details', model_id: 'm1', agent_slug: 'notes', origin: 'fallback:quota', display_files: JSON.stringify(displayFiles) });
+    expect(await progressRows('record')).toEqual([]);
+  });
+
+  it('rejects a late insert after the final message and done are committed', async () => {
+    await pending();
+    const { state } = deps();
+    await state.completeRun!({ ...initial, progressRunId: 'record' }, { runId: 'record', result: { content: initial.content } });
+    await expect(state.persistAssistantProgress!(initial)).rejects.toThrow(/no longer active/);
+    expect(await recoverQueuedRuns()).toBe(0);
+    expect((await runRow('record')).status).toBe('done');
+    expect(await progressRows('record')).toEqual([]);
+  });
+
+  it('clears only the sealed segment and starts the next one at its own first call', async () => {
+    const counts: number[] = [];
+    installProgressTool(async (id, runId) => {
+      counts.push((await progressRows(runId)).length);
+      if (id === 'first') enqueueSteer(runId, { id: 'direction', content: 'Continue.' });
+      return 'Recorded ' + id;
+    });
+    script = [toolTurn([progressCall('first')], 'First'), toolTurn([progressCall('second')], 'Second'), finalTurn('Done.')];
+    const { runId, off } = await startRun(HOST);
+    expect((await settled(runId)).status).toBe('done');
+    off();
+    expect(counts).toEqual([1, 1]);
+    const rows = await query<any[]>("SELECT tool_calls FROM chat_messages WHERE role = 'model' ORDER BY rowid");
+    expect(rows.map(r => parsed(r.tool_calls).map((c: any) => c.id))).toEqual([['first'], ['second']]);
+    expect(await progressRows(runId)).toEqual([]);
+  });
+
+  it.each(['started', 'result', 'segment', 'finish'])('restores the exact durable message at %s without repeating effects', async point => {
+    const effects: string[] = [];
+    let snapshot: any[] = [];
+    installProgressTool(async (id, runId) => {
+      effects.push(id);
+      if (point === 'started' && id === 'b') snapshot = await progressRows(runId);
+      return 'Recorded ' + id;
+    });
+    const { state } = deps();
+    const persist = state.persistAssistantProgress!;
+    state.persistAssistantProgress = async m => {
+      await persist(m);
+      if (point !== 'started' && m.toolResults.some(r => r.tool_call_id === 'b' && r.content)) snapshot = await progressRows(m.runId);
+    };
+    const first = 'First 🔎', second = 'Second';
+    script = [toolTurn([progressCall('a')], first), toolTurn([progressCall('b')], second), finalTurn('Finished.')];
+    const live = await startRun(HOST);
+    try {
+      expect((await settled(live.runId)).status).toBe('done');
+    } finally {
+      live.off();
+      state.persistAssistantProgress = persist;
+    }
+    const final = await modelRow(`${live.runId}-a`);
+    const calls = parsed(final.tool_calls);
+    const done = parsed(final.tool_results);
+    expect(snapshot.map(r => r.state)).toEqual(['done', point === 'started' ? 'started' : 'done']);
+    const text = final.content.slice(0, calls[1].ui_content_offset);
+    const results = point === 'started'
+      ? wholeResults(calls, [done[0]], new Map([['b', { state: 'started', sideEffect: 'write' }]]), new Map())
+      : done;
+
+    // 还原中断点的库，消息 id 故意不同于 run 的初始 id，覆盖插话后新段的恢复。
+    await seedSession('History');
+    await seedRun({ id: 'old', session: 'History', status: 'running', ageMin: 1 });
+    for (const row of snapshot) {
+      const values = { ...row, run_id: 'old', message_id: 'part' };
+      await query(`INSERT INTO agent_call_progress (${Object.keys(values).join(',')}) VALUES (${Object.keys(values).map(() => '?').join(',')})`, Object.values(values));
+    }
+    if (point === 'segment' || point === 'finish') {
+      await query(`CREATE TRIGGER interrupt_commit AFTER DELETE ON agent_call_progress
+        WHEN OLD.run_id = 'old' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+      const m = { progressRunId: 'old', messageId: 'part', sessionId: 'History', modelId: 'm1',
+        content: text, reasoning: '', toolCalls: calls, toolResults: results };
+      const commit = point === 'segment' ? state.finalizeAssistantMessage(m) : state.completeRun!(m, { runId: 'old', result: { content: text } });
+      await expect(commit).rejects.toThrow('interrupted');
+      expect(await modelRow('part')).toBeUndefined();
+      expect((await runRow('old')).status).toBe('running');
+      expect(await progressRows('old')).toHaveLength(2);
+      await query('DROP TRIGGER interrupt_commit');
+    }
+
+    if (point === 'result') vi.stubEnv('TANGU_CALL_PROGRESS', '0');
+    let seen: any[] = [];
+    script = [async o => { seen = o.payload.messages; return finalTurn('Continued.')(o); }];
+    await recoverQueuedRuns();
+    const resume = await settledResume('old');
+    expect(resume.input).toMatchObject({ trigger: 'recovery', resumeOf: 'old', message: autoResumeMarker('crash') });
+    expect(await modelRow('part')).toEqual({ content: text, tool_calls: final.tool_calls, tool_results: JSON.stringify(results) });
+    expect(seen.filter(m => m.role === 'tool').map(m => m.content)).toEqual(['Recorded a', point === 'started' ? OUTCOME_UNKNOWN_RESULT : 'Recorded b']);
+    expect(await progressRows('old')).toEqual([]);
+    expect(await recoverQueuedRuns()).toBe(0);
+    expect(effects).toEqual(['a', 'b']);
+  }, 20_000);
+
+  it('writes 100 calls in linear space and commits one assistant row', async () => {
+    const executed: string[] = [];
+    installProgressTool(async id => { executed.push(id); return id + 'x'.repeat(2048); });
+    const calls = Array.from({ length: 100 }, (_, i) => progressCall('call-' + i));
+    script = [...Array.from({ length: 5 }, (_, i) => toolTurn(calls.slice(20 * i, 20 * i + 20), 'Step ' + i)), finalTurn('Done.')];
+    const { host } = deps();
+    const tx = host.transactionSync!;
+    const direct = host.query;
+    let bytes = 0;
+    let messages = 0;
+    let inserts = 0;
+    const measure = (sql: string, params: any[] = []) => {
+      if (/INSERT INTO chat_messages/i.test(sql) && sql.includes("'model'")) messages++;
+      else if (/INSERT INTO agent_call_progress/i.test(sql)) inserts++;
+      else if (!/UPDATE agent_call_progress/i.test(sql)) return;
+      for (const value of params) bytes += Buffer.byteLength(String(value ?? ''));
+    };
+    host.transactionSync = fn => tx(run => fn((sql, params) => { measure(sql, params); return run(sql, params); }));
+    host.query = (sql, params) => { measure(sql, params); return direct(sql, params); };
+    try {
+      const { runId, off } = await startRun(HOST);
+      const result = await settled(runId);
+      off();
+      expect(result.status).toBe('done');
+      expect(executed).toEqual(calls.map(c => c.id));
+      const row = await modelRow(`${runId}-a`);
+      const size = Buffer.byteLength(row.content + row.tool_calls + row.tool_results);
+      console.info('progress bytes', bytes, 'final bytes', size, 'ratio', bytes / size);
+      expect(bytes / size).toBeLessThan(4);
+      expect(inserts).toBe(100);
+      expect(messages).toBe(1);
+      expect(await progressRows(runId)).toEqual([]);
+    } finally {
+      host.transactionSync = tx;
+      host.query = direct;
+    }
+  }, 30_000);
+
+  it('writes the original SQL and parameter bytes with the switch off', async () => {
+    vi.stubEnv('TANGU_CALL_PROGRESS', '0');
+    installProgressTool(async id => '记录 ' + id);
+    const calls = [progressCall('a'), progressCall('b')];
+    script = [toolTurn(calls, 'One 🔎'), finalTurn('Done.')];
+    const { state, host } = deps();
+    const persist = state.persistAssistantProgress!;
+    const direct = host.query;
+    const actual: string[] = [], expected: string[] = [];
+    const writer = wholeMessageWriter(async (sql, params) => { expected.push(JSON.stringify([sql, params])); });
+    const snapshots: any[] = [];
+    state.persistAssistantProgress = async m => {
+      const row = { ...m, timestamp: 123 };
+      snapshots.push(row);
+      await persist(row);
+    };
+    host.query = (sql, params) => {
+      if (/INSERT INTO chat_messages/.test(sql) && sql.includes("'model'") && sql.includes('COALESCE(EXCLUDED.display_files')
+        || sql.startsWith('UPDATE agent_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status')) {
+        actual.push(JSON.stringify([sql, params]));
+      }
+      return direct(sql, params);
+    };
+    try {
+      const { runId, off } = await startRun(HOST);
+      expect((await settled(runId)).status).toBe('done');
+      off();
+      const final = await modelRow(`${runId}-a`);
+      const allCalls = parsed(final.tool_calls);
+      const done = parsed(final.tool_results);
+      expect(snapshots.length).toBeGreaterThanOrEqual(4);
+      for (const row of snapshots) {
+        const pending = new Map(row.toolResults.filter((r: any) => r.inflight).map((r: any) => [r.tool_call_id, r.inflight]));
+        const batch = new Map(done.filter((r: any) => !pending.has(r.tool_call_id)).map((r: any) => [r.tool_call_id, r]));
+        await writer.persistAssistantProgress({ ...row, toolCalls: allCalls, toolResults: wholeResults(allCalls, [], pending, batch) });
+      }
+      expect(actual).toEqual(expected);
+      expect(await progressRows(runId)).toEqual([]);
+    } finally {
+      host.query = direct;
+      state.persistAssistantProgress = persist;
+    }
+  });
+
+  it('takes the latest snapshot when the write starts and discards pending and late progress after closing', async () => {
+    const writer = createRowWriter();
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const seen: string[] = [];
+    const hold = writer.exclusive(async () => { await wait; seen.push('segment'); });
+    let value = 'pending';
+    const write = async () => { seen.push(value); };
+    const first = writer.progress(write);
+    value = 'started';
+    expect(writer.progress(write)).toBe(first);
+    release();
+    await hold;
+    expect(await first).toBe(true);
+    const pending = writer.progress(write);
+    const done = writer.exclusive(async () => { seen.push('done'); }, { close: true });
+    expect(await pending).toBe(false);
+    await done;
+    expect(await writer.progress(write)).toBe(false);
+    expect(seen).toEqual(['segment', 'started', 'done']);
+  });
+});
+
 // ── E4 启动恢复 + 自动续跑 ──
 const DEAD_PID = spawnSync(process.execPath, ['-e', '0']).pid as number;
 const DEAD = `${DEAD_PID}:1700000000`; // 已退出的进程当持有者
@@ -357,7 +722,7 @@ describe('E4 startup recovery and gated auto-resume', () => {
     script = [toolTurn([bashCall('c1', 'sleep 30'), bashCall('c2', 'echo second')], 'Running two commands.')];
     const live = await startRun(HOST);
     await waitMidTool(live.runId);
-    const progress = await modelRow(`${live.runId}-a`);
+    const progress = await progressRow(live.runId);
     const liveInput = parsed((await query<any[]>(`SELECT input FROM agent_runs WHERE id = ?`, [live.runId]))[0].input);
     abortRun(live.runId, { byUser: true });
     await settled(live.runId);

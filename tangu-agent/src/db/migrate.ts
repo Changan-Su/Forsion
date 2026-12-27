@@ -64,6 +64,31 @@ export async function runMigration(): Promise<void> {
   `));
   await query(`CREATE INDEX IF NOT EXISTS idx_agent_steps_run ON agent_steps(run_id)`);
 
+  if (getDbType() === 'sqlite') {
+    await query(`
+      CREATE TABLE IF NOT EXISTS agent_call_progress (
+        run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        call_index INTEGER NOT NULL,
+        call_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        state TEXT NOT NULL,
+        side_effect TEXT NOT NULL,
+        result TEXT,
+        tool_call TEXT NOT NULL,
+        content_offset INTEGER,
+        content TEXT,
+        reasoning TEXT,
+        display_files TEXT,
+        model_id TEXT NOT NULL,
+        agent_slug TEXT,
+        origin TEXT,
+        timestamp INTEGER NOT NULL,
+        PRIMARY KEY (run_id, message_id, call_index)
+      )
+    `);
+  }
+
   await query(ddl(`
     CREATE TABLE IF NOT EXISTS agent_run_events (
       id BIGSERIAL PRIMARY KEY,

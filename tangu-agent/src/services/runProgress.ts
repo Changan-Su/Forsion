@@ -7,6 +7,9 @@
  *   - 回放时给「没有结果」的工具调用补的三分法合成结果(E3)。historyReplay 读,agentLoop 写。
  */
 
+import type { ToolCall } from '../core/types.js';
+import type { FinalizeMessageInput } from '../seams/stateStore.js';
+
 // ── 本进程会不会做启动恢复 ──
 let recoveryHost = false;
 /** startBackgroundTasks 在 recoverRuns 开着、且是本机形态(hostExec)时调;之后建的 run 才带 hostRecovery 戳。 */
@@ -106,4 +109,68 @@ export function createRowWriter(onError?: (e: unknown) => void): RowWriter {
 /** sideEffect 为 none / read 的调用重跑无害:进度写失败也照常执行。其余(含 unknown)要先确认「已开始」落库了。 */
 export function harmlessSideEffect(sideEffect: string): boolean {
   return sideEffect === 'none' || sideEffect === 'read';
+}
+
+export const callProgressStore = Symbol('callProgressStore');
+export type AssistantProgress = FinalizeMessageInput & { runId: string };
+export type CallProgressWrite = AssistantProgress & {
+  changes: { positions: number[]; firstNew: number; contentOffset: number };
+};
+
+/** 位置按模型发出调用的顺序编号。完成顺序可能不同，切段后同一个 run 从零开始编号。 */
+export function createCallProgress() {
+  const positions = new Map<string, number>();
+  let dirty = new Set<string>();
+  let count = 0;
+  let content = '';
+  let fileCount = 0;
+
+  return {
+    changed(id: string) { dirty.add(id); },
+    reset() {
+      positions.clear();
+      dirty.clear();
+      count = fileCount = 0;
+      content = '';
+    },
+    async write(
+      row: Omit<AssistantProgress, 'toolCalls' | 'toolResults'>,
+      calls: ToolCall[],
+      resultAt: (call: ToolCall, index: number) => any,
+      persist: (update: CallProgressWrite) => Promise<void>,
+    ): Promise<void> {
+      const end = calls.length;
+      const indices: number[] = [];
+      for (let i = count; i < end; i++) {
+        positions.set(calls[i].id, i);
+        indices.push(i);
+      }
+      for (const id of dirty) {
+        const index = positions.get(id);
+        if (index === undefined) throw new Error('Missing progress call');
+        if (index < count) indices.push(index);
+      }
+      if (!indices.length) return;
+      const toolCalls = indices.map(i => calls[i]);
+      const toolResults = indices.map(i => resultAt(calls[i], i));
+      // 正文通常只追加。撤回一段文字时从头替换，不能把撤回的部分拼回历史。
+      const contentOffset = end === count || row.content.startsWith(content) ? content.length : 0;
+      const files = row.displayFiles ?? [];
+      const writing = dirty;
+      dirty = new Set();
+      try {
+        await persist({
+          ...row, toolCalls, toolResults, content: row.content.slice(contentOffset),
+          displayFiles: files.length > fileCount ? files : undefined,
+          changes: { positions: indices, firstNew: count, contentOffset },
+        });
+      } catch (error) {
+        for (const id of writing) dirty.add(id);
+        throw error;
+      }
+      if (end > count) content = row.content;
+      count = end;
+      fileCount = files.length;
+    },
+  };
 }

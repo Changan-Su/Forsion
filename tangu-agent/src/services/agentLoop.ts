@@ -79,7 +79,7 @@ import { channelSourceOf, resolveRunStandIn, standInSection } from './standInRun
 import { tightenChannelApprovalForAgent } from '../channels/runApproval.js';
 import { isStandInSlugShape } from '../contracts/agentSyncRules.js';
 import { LENGTH_RESUME_CHECK, autoResumeMarker, interruptedNoticeMarker, type InterruptReason } from '../contracts/turnResume.js';
-import { isRecoveryHost, markProcessExiting, createRowWriter, markLiveRow, unmarkLiveRow, harmlessSideEffect, CALL_NOT_STARTED_RESULT, type ToolInflight } from './runProgress.js';
+import { isRecoveryHost, markProcessExiting, createRowWriter, createCallProgress, callProgressStore, markLiveRow, unmarkLiveRow, harmlessSideEffect, CALL_NOT_STARTED_RESULT, type ToolInflight } from './runProgress.js';
 import { readShutdownIntent, clearShutdownIntent } from './shutdownIntentStore.js';
 import { claimInterruptedRun, commitNotice, commitResume, derivedId, ensureUserRow, intentReasonForOwner, pickResumeModel, reasonFromError, repairDanglingResumes, resumeBlocker, runAgeFlags, runInput, staticResumeBlocker } from './runResume.js';
 import { accountChanged } from './cloudAccount.js';
@@ -2680,12 +2680,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let currentAssistantId = run.assistant_message_id || uuidv4();
   // 压缩检查点的「段落库后补落」钩子:函数级声明,catch(中止落半截)路径也要调;真身在 workingMessages 就位后赋值。
   let settleCheckpointAfterFinalize: (messageId: string) => Promise<void> = async () => {};
-  // ── 边跑边落库(中断任务续跑方案 B · E2)──
-  // 工具边界上把当前助手段写进 chat_messages:模型回了这批调用(执行前)、每个调用开始执行、每个调用有了结果。
-  // 引擎崩了 / 被强杀,下次启动时这一行还在,回放能分清「没开始 / 开始了结局不明 / 做完了」(historyReplay 三分法)。
-  // 累加器(finalContent / allToolCalls / allToolResults)一个字不改:进度写拿的是它们的**拷贝**加上下面两张表;
-  // 正常收尾 / 用户按停 / 出错落库的那一行与没有进度写时逐字相同(时间戳也是,见 restamp)。只在本机恢复宿主上做。
+  // 只在本机恢复宿主上记进度。开关按轮固定，切段和收尾仍使用完整的累加器。
   const progressOn = isRecoveryHost() && typeof deps().state.persistAssistantProgress === 'function';
+  const callRows = progressOn && callProgressStore in deps().state && getDbType() === 'sqlite'
+    && deps().host.transactionSync && process.env.TANGU_CALL_PROGRESS !== '0' ? createCallProgress() : null;
   /** 终稿与 done 同一事务、在发 done 事件之前提交(评审 #5 / #7):只在本机恢复宿主上;云端 worker / TUI 照原来的顺序。 */
   const commitDoneEarly = progressOn && typeof deps().state.completeRun === 'function';
   const rowWriter = createRowWriter((e: any) => console.warn(`[agent-core] run=${runId} 进度落库失败:`, e?.message || e));
@@ -2730,16 +2728,25 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const id = currentAssistantId;
     if (sealedRows.has(id) || (!finalContent.trim() && !allToolCalls.length)) return;
     // 快照在第一个 await 之前取完:写链串行,后取的快照不会被先取的盖掉
-    const row = {
-      runId, messageId: id, sessionId, content: finalContent, reasoning: finalReasoning,
-      toolCalls: [...allToolCalls], toolResults: progressResults(), displayFiles: [...pendingDisplayFiles], ...assistantRowIdentity(modelId),
-    };
+    const row = { runId, messageId: id, sessionId, content: finalContent, reasoning: finalReasoning,
+      displayFiles: [...pendingDisplayFiles], ...assistantRowIdentity(modelId) };
     if (!finalizedOnce.has(id)) restampPending.add(id);
     markLiveRow(id); liveMarked.add(id);
-    await deps().state.persistAssistantProgress!(row);
+    if (callRows) {
+      return callRows.write(row, allToolCalls, (call, index) => {
+        const p = callProgress.get(call.id);
+        return batchDone.get(call.id) ?? (p
+          ? { tool_call_id: call.id, name: wireToolName(call.function.name), inflight: { ...p } }
+          : allToolResults[index]);
+      }, update => deps().state.persistAssistantProgress!(update));
+    }
+    await deps().state.persistAssistantProgress!({ ...row, toolCalls: [...allToolCalls], toolResults: progressResults() });
   };
   /** 回 true = 这次进度写落库了(没开进度写也算 true)。 */
-  const requestProgress = (): Promise<boolean> => (progressOn ? rowWriter.progress(writeProgress) : Promise.resolve(true));
+  const requestProgress = (callId?: string): Promise<boolean> => {
+    if (callId !== undefined) callRows?.changed(callId);
+    return progressOn ? rowWriter.progress(writeProgress) : Promise.resolve(true);
+  };
   /** 本 run 的段正式落库:与进度写排在同一条链上。seal = 这一段到此为止(转向切段 / run 收尾);close = run 的最后一笔,之后进度写全部作废。 */
   const finalizeSegment = (
     messageId: string, content: string, reasoning: string, toolCalls: ToolCall[], toolResults: any[], displayFiles: DisplayFileItem[] | undefined,
@@ -2750,8 +2757,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (opts?.seal) sealedRows.add(messageId);
       const restamp = restampPending.delete(messageId);
       finalizedOnce.add(messageId);
-      await finalizeAssistantMessage(messageId, sessionId, modelId, content, reasoning, toolCalls, toolResults, displayFiles, { restamp, origin: opts?.origin, done: opts?.done });
-      if (opts?.seal) { unmarkLiveRow(messageId); liveMarked.delete(messageId); }
+      await finalizeAssistantMessage(messageId, sessionId, modelId, content, reasoning, toolCalls, toolResults, displayFiles,
+        { restamp, origin: opts?.origin, done: opts?.done, progressRunId: opts?.seal && callRows && liveMarked.has(messageId) ? runId : undefined });
+      if (opts?.seal) { callRows?.reset(); unmarkLiveRow(messageId); liveMarked.delete(messageId); }
     }, { close: opts?.close });
   };
   /** 已落库(切段 / 挂起)那一段的工具结果按调用 id 原地改(评审 #13):只动 tool_results,不重算 origin / model_id(那一段可能是
@@ -2775,7 +2783,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (!progressOn) return true;
     if (allToolCalls.some((c) => c.id === callId)) {
       callProgress.set(callId, { state: 'started', sideEffect });
-      return (await requestProgress()) || harmlessSideEffect(sideEffect);
+      return (await requestProgress(callId)) || harmlessSideEffect(sideEffect);
     }
     for (const [segId, snap] of finalizedWithParked) {
       const k = snap.toolResults.findIndex((r) => r?.tool_call_id === callId);
@@ -2790,7 +2798,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (!progressOn || !toolResult || typeof toolResult.tool_call_id !== 'string') return Promise.resolve();
     callProgress.delete(toolResult.tool_call_id);
     batchDone.set(toolResult.tool_call_id, toolResult);
-    return requestProgress().then(() => {});
+    return requestProgress(toolResult.tool_call_id).then(() => {});
   };
 
   try {
@@ -4790,7 +4798,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const persistParkedResult = async (callId: string, toolResult: any): Promise<void> => {
       const j = allToolResults.findIndex((r) => r?.tool_call_id === callId);
       callProgress.delete(callId); // 批准后执行时记的 started 到此为止:真结果回来了
-      if (j >= 0) { allToolResults[j] = toolResult; void requestProgress(); }
+      if (j >= 0) { allToolResults[j] = toolResult; void requestProgress(callId); }
       else {
         for (const [segId, snap] of finalizedWithParked) {
           const k = snap.toolResults.findIndex((r) => r?.tool_call_id === callId);
@@ -6340,7 +6348,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         columns.expand(call, p => resolvePath(toolCtx, p), columnErrors)) : res.toolCalls;
       persistToolCallsAtCurrentOffset(executionCalls);
       usedTools = true; // 到达本行说明这一轮在调工具并继续循环;若后续顶到 lastIter 即为真·循环耗尽
-      // 意图先落盘(E2):这批调用执行之前先把这一段(含每个调用的 pending 记录)写进库。
+      // 整批调用的意图要在其中任何一个开始之前落库。
       if (progressOn) {
         for (const call of res.toolCalls) {
           callProgress.set(call.id, { state: 'pending', sideEffect: String(getToolCapabilities(call.function.name, toolCtx).sideEffect || 'unknown') });
@@ -6625,11 +6633,12 @@ async function finalizeAssistantMessage(
   /** restamp:边跑边落库后的第一次正式落库,时间戳改成这一刻(与没有进度写时逐字相同)。
    *  origin:覆盖 origin(安全审核拦下 = 'refused')。和额度后备同用一列:拦下优先,那一轮的「改用了」行重载后不再显示。
    *  done:这是终稿,和 run 记 done 同一事务提交(评审 #5,只有本机存储有 completeRun;调用方只在那时传)。 */
-  opts?: { restamp?: boolean; origin?: string; done?: RunDoneCommit },
+  opts?: { restamp?: boolean; origin?: string; done?: RunDoneCommit; progressRunId?: string },
 ): Promise<void> {
   const m = {
     messageId, sessionId, content, reasoning, toolCalls, toolResults, displayFiles, ...assistantRowIdentity(modelId, opts?.origin),
     ...(opts?.restamp ? { restamp: true } : {}),
+    ...(opts?.progressRunId ? { progressRunId: opts.progressRunId } : {}),
   };
   if (opts?.done) return completeRunWithMessage(m, opts.done);
   await deps().state.finalizeAssistantMessage(m);

@@ -268,7 +268,10 @@ describe('挂起审批(托盘 run)', () => {
       script = [sideWrite('queued', 'late.txt'), finalStep('done')];
       const r = await start(false);
       const since = Date.now();
-      while ((await persistedResult('queued'))?.inflight?.state !== 'started') {
+      const started = async () => process.env.TANGU_CALL_PROGRESS === '0'
+        ? (await persistedResult('queued'))?.inflight?.state === 'started'
+        : (await query<any[]>(`SELECT 1 FROM agent_call_progress WHERE run_id = ? AND call_id = 'queued' AND state = 'started'`, [r.runId])).length > 0;
+      while (!await started()) {
         if (Date.now() - since > 3000) throw new Error('no start intent');
         await new Promise(resolve => setTimeout(resolve, 10));
       }
