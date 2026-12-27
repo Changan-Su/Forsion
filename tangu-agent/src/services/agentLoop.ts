@@ -1699,7 +1699,7 @@ const DISPLAY_FILE_LOOKUP_ROWS = 100;
 const HYDRATE_EXTEND_MAX = 100; // 有检查点但没覆盖到窗口起点时,窗口最多再往前扩这么多行(宁可多回放,不静默丢)
 const FIRST_CHECKPOINT_WAIT_MS = 3_000;
 const LAZY_CHECKPOINT_WAIT_MS = 45_000; // 扩到上限仍无法补齐历史时保留的等待上限
-/** 同一会话的收尾摘要串行执行，后一个任务按落库后的覆盖范围判断还有哪些行需要摘要。 */
+/** 每会话最新一份在飞的收尾摘要。每轮收尾各起一份，互不等待；下一轮回放接不齐历史时等它落库。 */
 const lazyCheckpoints = new Map<string, Promise<void>>();
 /** 每会话在飞的私聊话题记忆整理(跟在惰性检查点后面);hydrate 只短等它。 */
 const lazyTopicMemory = new Map<string, Promise<void>>();
@@ -1744,12 +1744,8 @@ export function sessionHasActiveRun(sessionId: string): boolean {
 export async function checkpointRowsOutsideWindow(
   sessionId: string, modelId: string, appId: string, settings: CompactionSettings, runThinking: ThinkingLevel,
 ): Promise<void> {
-  const previous = lazyCheckpoints.get(sessionId);
-  if (!settings.enabled || !modelId) return previous;
-  // 按本轮收尾时的行数定窗口，避免把后续轮次的消息算进来。计数失败也要等前一个任务结束才能解除串行。
-  const revision = historyRevision(sessionId);
-  const n = await deps().state.countSessionMessages(sessionId).finally(() => previous);
-  if (previous && historyRevision(sessionId) !== revision) return;
+  if (!settings.enabled || !modelId) return;
+  const n = await deps().state.countSessionMessages(sessionId);
   const next = n + 1; // 下个 run hydrate 时已多落一行 user;窗口起点按它算
   if (next <= HYDRATE_MAX) return;
   const start = Math.ceil((next - HYDRATE_MAX) / HYDRATE_BLOCK) * HYDRATE_BLOCK;
@@ -1863,7 +1859,7 @@ export async function hydrateHistory(
   /** Agent 私聊且话题记忆开着(services/dmTopicMemory.ts):能用时「话题目录 + 当前话题的记忆」整段替换线性摘要。 */
   topicMemory = false,
 ): Promise<{
-  messages: ChatMessage[]; currentUserIndex: number; checkpointThrough: { ts: number; rowId?: string; partial: boolean; peerIds?: string[]; unverified?: boolean };
+  messages: ChatMessage[]; currentUserIndex: number; checkpointThrough: { ts: number; rowId?: string; partial: boolean; peerIds?: string[] };
   /** 只在 topicMemory 时有:这一轮走了哪条路(topic = 话题段;linear = 退回线性摘要,reason 写为什么)。 */
   topicReplay?: HydratedTopicReplay;
   /** 发给模型的那条带图消息的**原图**(缩图之前):本轮没附件时 edit_image 用它 —— 模型看得见什么就能改什么。 */
@@ -1908,7 +1904,7 @@ export async function hydrateHistory(
   const topicInflight = waitCheckpoint && topicMemory && !lazyCheckpoints.has(sessionId) ? lazyTopicMemory.get(sessionId) : undefined;
   if (topicInflight) await Promise.race([topicInflight, sleepMs(TOPIC_MEMORY_WAIT_MS)]);
   const latest = snapshot?.complete && !topicInflight ? snapshot : await readWindow(false);
-  // null 表示确实没有摘要。读失败时保留已验证的摘要和对应窗口，不凭缺失的历史推进检查点。
+  // null 表示确实没有摘要。读失败时沿用已读到的摘要和对应窗口。
   const { checkpoint, n, start: windowStart } = latest.checkpoint === undefined && snapshot?.checkpoint ? snapshot : latest;
   const through = checkpoint?.throughTimestamp || 0;
   // 仅在回放开始时还有摘要任务、等过仍没有首份摘要时，才尝试从首行补齐。
@@ -1985,7 +1981,6 @@ export async function hydrateHistory(
     messages: out, currentUserIndex, contextImages,
     checkpointThrough: {
       ts: through, rowId: checkpoint?.throughMessageId, partial: !!(checkpoint?.throughMessageId && checkpoint.throughToolCallId),
-      ...(latest.checkpoint === undefined ? { unverified: true } : {}),
       ...(checkpoint?.throughPeerIds?.length ? { peerIds: checkpoint.throughPeerIds } : {}),
     },
   };
@@ -3005,10 +3000,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 设置页的全局关闭是最终开关:会话 / Agent 层的 true 压不过它(Codex 12-19 #18)
     const topicMemoryGloballyOn = (): boolean => (globalCompactionLayer() as any)?.topicMemory !== false;
     const dmTopicMemoryOn = isAgentDmConfig(agentConfig) && compactionCfg.enabled && compactionCfg.topicMemory && topicMemoryGloballyOn();
-    // 任务落库后会移出队列。轮内压缩时仍须核对回放期间在途的这一份。
-    let replayTask = lazyCheckpoints.get(sessionId);
+    // 回放时有后台摘要在途，轮内压缩前要看它落库了没有。
+    let summaryInFlight = lazyCheckpoints.has(sessionId);
     const replayRevision = historyRevision(sessionId);
-    const replayDeadline = Date.now() + FIRST_CHECKPOINT_WAIT_MS;
     const { messages: history, currentUserIndex, checkpointThrough, contextImages, topicReplay } = await hydrateHistory(
       sessionId, run.assistant_message_id || '', describeUserImages,
       typeof input.userMessageId === 'string' ? input.userMessageId : undefined,
@@ -4972,23 +4966,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           // Persist/forward start before the provider call, so reconnect also sees it.
           if (payload.phase === 'compacting') await drain(runId);
         },
-        prepare: async (signal): Promise<CompactWorkingResult & { deferred?: boolean }> => {
+        prepare: async (signal): Promise<CompactWorkingResult> => {
           if (!compactionCfg.enabled) return { ok: false, reason: 'llm compaction disabled' };
-          if (checkpointThrough.unverified) return { ok: false, deferred: true, reason: 'cannot verify replay checkpoint' };
-          if (replayTask) {
-            // 只有真正触发压缩才合用在途的摘要。回放已等过的时间不能再等一次。
-            const remaining = replayDeadline - Date.now();
-            if (remaining > 0 && lazyCheckpoints.get(sessionId) === replayTask) {
-              await waitForCheckpoint(replayTask, remaining, signal);
-            }
-            if (lazyCheckpoints.get(sessionId) === replayTask) return { ok: false, deferred: true, reason: 'checkpoint still pending' };
+          if (summaryInFlight) {
+            // 回放之后落库的后台摘要直接复用。没落库或读不到就照常压缩，不等它。
             const latest = await readLatestSummary(sessionId, { preserveHistory: true }).catch(() => undefined);
             signal.throwIfAborted();
-            if (latest === undefined || historyRevision(sessionId) !== replayRevision || (latest?.throughTimestamp ?? 0) < checkpoint.throughTs
-              || (latest && (!(latest.throughTimestamp > 0) || typeof latest.summary !== 'string' || !latest.summary.trim()))) {
-              return { ok: false, deferred: true, reason: 'cannot verify replay checkpoint' };
-            }
-            if (latest && !latest.throughToolCallId) {
+            if (latest && !latest.throughToolCallId && historyRevision(sessionId) === replayRevision
+              && latest.throughTimestamp > 0 && latest.throughTimestamp >= checkpoint.throughTs
+              && typeof latest.summary === 'string' && latest.summary.trim()) {
               // 只替换回放时读到的整行，保留同毫秒的未覆盖行、本轮提问及运行中追加的消息。
               const replayed = new Set(history);
               const kept = candidate.filter(m => {
@@ -5023,11 +5009,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           ac.signal.throwIfAborted();
           let changed = false;
           let receipt: CompactionCommitResult = { phase: 'compaction_failed', changed: false, continuing: reason === 'idle' };
-          // 摘要仍在途或无法核实，且原文仍放得下时，避免仅因等候超时就裁掉刚补回的历史。
-          if (cr.deferred && reason === 'threshold' && beforeTokens < ctxWindowTokens) {
-            compactionGuard.record(beforeTokens, ctxWindowTokens, workingMessages, compactAt);
-            return { ...receipt, continuing: true };
-          }
           if (reason === 'idle' && !(cr.ok && cr.summary)) {
             // Idle optimization is optional. The normal input-budget gate still runs afterwards.
             console.warn(`[agent-core] run=${runId} idle compaction failed: ${cr.reason}`);
@@ -5055,7 +5036,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             workingMessages.splice(0, workingMessages.length, ...candidate);
             changed = true;
             contextUsage.invalidate();
-            replayTask = undefined;
+            summaryInFlight = false;
             if (reused) Object.assign(checkpoint, {
               throughTs: reused.throughTimestamp, throughRowId: reused.throughMessageId, partial: false, peerIds: reused.throughPeerIds ?? [],
             });

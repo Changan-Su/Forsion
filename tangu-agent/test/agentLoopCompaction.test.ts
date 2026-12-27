@@ -537,7 +537,6 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
   const rowsFrom = (from: number, end = 60) => Array.from({ length: end - from }, (_, i) => `HIST-${from + i} row`);
   const longQuestion = 'second question ' + 'x'.repeat(79_600);
   const lowBudget = { ...COMPACTION, reserveTokens: 20_000 };
-  const longPrefix = () => query(`UPDATE chat_messages SET content = content || ? WHERE timestamp BETWEEN 1006 AND 1019`, ['x'.repeat(6_000)]);
 
   function gate() {
     let release!: () => void;
@@ -564,7 +563,7 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
     }
   }
 
-  it.each([false, true])('旧摘要接上全部未覆盖行，新摘要只在后续请求生效，收尾只摘要一次 (私聊 %s)', async (dm) => {
+  it.each([false, true])('旧摘要接上全部未覆盖行，新摘要只在后续请求生效 (私聊 %s)', async (dm) => {
     if (dm) {
       await saveAgent({ slug: 'notes', name: 'Notes', systemPrompt: 'Be brief.' });
       await query(`UPDATE chat_sessions SET agent_config = ? WHERE id = 'S'`, [JSON.stringify({ soloAgentSlug: 'notes', agentSlug: 'notes' })]);
@@ -576,38 +575,41 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
       expect(await checkpoints()).toHaveLength(1);
       expect(JSON.stringify(mainCalls()[1].messages)).toContain('OLD-SUM');
       expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(6));
-      expect(payloads.filter(isSummaryCall)).toHaveLength(1);
+      // 前一份还没落库，这一轮收尾会把同一段再摘要一次。
+      await vi.waitFor(() => expect(payloads.filter(isSummaryCall)).toHaveLength(2));
     });
-    await vi.waitFor(async () => expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H19']));
+    for (const request of payloads.filter(isSummaryCall)) expect(historyRows(request.messages)).toEqual(rowsFrom(6, 20));
+    await vi.waitFor(async () => {
+      expect(summaries).toHaveLength(2);
+      expect((await checkpoints()).at(-1).through_message_id).toBe('H19');
+    });
     expect((await launch('R3', 'A3', 'U3', 'third question')).status).toBe('done');
     const next = mainCalls()[2].messages;
-    expect(JSON.stringify(next)).toContain('SUMMARY-1');
+    expect(JSON.stringify(next)).toMatch(/SUMMARY-[12]/);
     expect(JSON.stringify(next)).not.toContain('OLD-SUM');
     expect(historyRows(next)).toEqual(rowsFrom(20));
     expect(JSON.stringify(next)).toContain('second answer');
-    expect(payloads.filter(isSummaryCall)).toHaveLength(1);
+    expect(payloads.filter(isSummaryCall)).toHaveLength(2);
   });
 
-  it('收尾时又有一块移出窗口，等前一份落库后只摘要新增的行', async () => {
-    await whilePending(66, true, async () => {
-      await vi.waitFor(() => expect(mainCalls()).toHaveLength(2));
-      expect(await waitForRunSettlement('R2')).toBe(true);
-      expect(payloads.filter(isSummaryCall)).toHaveLength(1);
-      // 收尾后到达的十行不应再把这次摘要的截止行往后推一块。
-      for (let i = 0; i < 10; i++) await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp) VALUES (?, 'S', 'user', 'later', ?)`, [`later-${i}`, Date.now() + i]);
-    });
-    await vi.waitFor(async () => expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H19', 'H29']));
-    const requests = payloads.filter(isSummaryCall);
-    expect(requests).toHaveLength(2);
-    expect(requests[1].messages[1].content).toContain('SUMMARY-1');
-    expect(historyRows(requests[1].messages)).toEqual(rowsFrom(20, 30));
+  it('后一轮的收尾摘要先落库，前一份迟到时检查点不往回挪', async () => {
+    const release = await holdSummary(66, true);
+    summaryGate = null;
+    try {
+      expect((await launch('R2', 'A2', 'U2', 'second question')).status).toBe('done');
+      expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(6, 66));
+      await vi.waitFor(async () => expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H29']));
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(summaries).toHaveLength(2));
+    await tick();
+    expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H29']);
+    expect((await launch('R3', 'A3', 'U3', 'third question')).status).toBe('done');
+    expect(historyRows(mainCalls()[2].messages)).toEqual(rowsFrom(30, 66));
   });
 
-  it.each([
-    { edited: false, lookup: false },
-    { edited: true, lookup: false },
-    { edited: true, lookup: true },
-  ])('云端重查摘要保留回放时的历史指纹 (编辑 H30 $edited，查原话 $lookup)', async ({ edited, lookup }) => {
+  it.each([false, true])('云端重查摘要保留回放时的历史指纹 (编辑 H30 %s)', async (edited) => {
     const writes: Array<{ through: string; saved: boolean }> = [];
     let digest = 'a'.repeat(32);
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -636,9 +638,7 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
           await query(`UPDATE chat_messages SET content = 'changed row' WHERE id = 'H30'`);
           digest = 'b'.repeat(32);
         }
-        const tool = call('next');
-        if (lookup) tool.function = { name: 'read_session', arguments: JSON.stringify({ session_id: 'current', message_id: 'H5' }) };
-        return reply('tool step ' + 'x'.repeat(79_600), [tool], 500)();
+        return reply('tool step ' + 'x'.repeat(79_600), [call('next')], 500)();
       }, reply('done')];
       expect((await launch('R2', 'A2', 'U2', 'second question', lowBudget)).status).toBe('done');
       expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(6));
@@ -651,8 +651,7 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
         expect((await launch('R3', 'A3', 'U3', 'third question')).status).toBe('done');
         const next = mainCalls().at(-1).messages;
         expect(next.some((m: any) => String(m.content).includes('SUMMARY-1'))).toBe(true);
-        expect(historyRows(next.filter((m: any) => m.role !== 'tool'))).toEqual(rowsFrom(20).filter(row => row !== 'HIST-30 row'));
-        if (lookup) expect(historyRows(next.filter((m: any) => m.role === 'tool'))).toEqual(['HIST-5 row']);
+        expect(historyRows(next)).toEqual(rowsFrom(20).filter(row => row !== 'HIST-30 row'));
         expect(next.some((m: any) => m.content === 'changed row')).toBe(true);
         expect(payloads.filter(isSummaryCall)).toHaveLength(2);
       }
@@ -663,25 +662,18 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
     }
   });
 
-  it.each([false, true])('越线压缩沿用收尾摘要，只处理其余原文 (越线前已落库 %s)', async (saved) => {
+  // 主请求发出后后台摘要才落库，随后的工具轮把上下文推过触发线。
+  const landThen = (release: () => void, chars: number, tokens: number) => async () => {
+    release();
+    await vi.waitFor(async () => expect((await checkpoints()).at(-1).through_message_id).toBe('H19'));
+    return reply('tool step ' + 'x'.repeat(chars), [call('next')], tokens)();
+  };
+
+  it('越线压缩复用已落库的收尾摘要，只处理其余原文', async () => {
     const release = await holdSummary(60, true);
-    if (saved) {
-      script = [async () => {
-        release();
-        await vi.waitFor(async () => expect((await checkpoints()).at(-1).through_message_id).toBe('H19'));
-        return reply('tool step ' + 'x'.repeat(79_600), [call('next')], 500)();
-      }, reply('done')];
-    }
-    await start('R2', 'A2', 'U2', saved ? 'second question' : longQuestion, lowBudget);
-    try {
-      await vi.waitFor(async () => expect(await statusEvents('R2', 'compacting')).toMatchObject([{ reason: 'threshold' }]));
-      if (!saved) expect(payloads.filter(isSummaryCall)).toHaveLength(1);
-    } finally {
-      release();
-      await settle('R2');
-    }
-    expect((await getRun('R2'))?.status).toBe('done');
-    if (saved) expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(6));
+    script = [landThen(release, 79_600, 500), reply('done')];
+    expect((await launch('R2', 'A2', 'U2', 'second question', lowBudget)).status).toBe('done');
+    expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(6));
     const requests = payloads.filter(isSummaryCall);
     expect(requests).toHaveLength(2);
     expect(historyRows(requests[0].messages)).toEqual(rowsFrom(6, 20));
@@ -690,94 +682,59 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
     expect(requests[1].messages[1].content).not.toContain('OLD-SUM');
     const sent = JSON.stringify(mainCalls().at(-1).messages);
     expect(sent).toContain('SUMMARY-2');
-    expect(sent).toContain(saved ? 'tool step' : 'second question');
+    expect(sent).toContain('tool step');
   });
 
-  it('收尾摘要已足以降到触发线内，保留提问且不再请求摘要', async () => {
-    const release = await holdSummary(60, true, longPrefix);
-    await start('R2', 'A2', 'U2', 'second question', lowBudget);
-    try {
-      await vi.waitFor(async () => expect(await statusEvents('R2', 'compacting')).toMatchObject([{ reason: 'threshold' }]));
-    } finally {
-      release();
-      await settle('R2');
-    }
+  it('已落库的收尾摘要足以降到触发线内，保留提问且不再请求摘要', async () => {
+    const release = await holdSummary(60, true);
+    script = [landThen(release, 8_000, 19_000), reply('done')];
+    expect((await launch('R2', 'A2', 'U2', 'second question', lowBudget)).status).toBe('done');
+    expect(await statusEvents('R2', 'compacting')).toMatchObject([{ reason: 'threshold' }]);
     expect(payloads.filter(isSummaryCall)).toHaveLength(1);
-    await vi.waitFor(async () => expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H19']));
-    const sent = mainCalls()[1].messages;
+    expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H19']);
+    const sent = mainCalls()[2].messages;
     expect(JSON.stringify(sent)).toContain('SUMMARY-1');
     expect(JSON.stringify(sent)).toContain('second question');
     expect(historyRows(sent)).toEqual(rowsFrom(20));
   });
 
-  it('收尾摘要已推进至 H19，轮内摘要被拒时保留新摘要和完整提问，再次回放从 H20 接上', async () => {
+  it('收尾摘要已推进至 H19，轮内摘要被拒时保留新摘要和提问，再次回放从 H20 接上', async () => {
     const release = await holdSummary(60, true);
-    const started = waitForPhase('compacting');
-    await start('R2', 'A2', 'U2', longQuestion, lowBudget);
-    try {
-      await started;
-      summaryFailOnce = true;
-    } finally {
-      release();
-    }
-    expect((await settle('R2')).status).toBe('done');
+    const land = landThen(release, 79_600, 500);
+    script = [async () => { const res = await land(); summaryFailOnce = true; return res; }, reply('done')];
+    expect((await launch('R2', 'A2', 'U2', 'second question', lowBudget)).status).toBe('done');
     const requests = payloads.filter(isSummaryCall);
     expect(requests).toHaveLength(2);
-    expect(historyRows(requests[0].messages)).toEqual(rowsFrom(6, 20));
     expect(historyRows(requests[1].messages)).toEqual(rowsFrom(20));
     expect(requests[1].messages[1].content).toContain('SUMMARY-1');
-    expect(await statusEvents('R2', 'compacted')).toMatchObject([{ fallback: true, trimmed: expect.any(Number) }]);
-    const sent = mainCalls()[1].messages;
-    expect(sent.some((m: any) => String(m.content).includes('SUMMARY-1'))).toBe(true);
-    expect(sent.some((m: any) => String(m.content).includes('OLD-SUM'))).toBe(false);
-    expect(sent.some((m: any) => String(m.content).includes(longQuestion))).toBe(true);
+    const sent = JSON.stringify(mainCalls()[2].messages);
+    expect(sent).toContain('SUMMARY-1');
+    expect(sent).not.toContain('OLD-SUM');
+    expect(sent).toContain('second question');
     expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H19']);
+    script = [reply('third answer')];
     expect((await launch('R3', 'A3', 'U3', 'third question')).status).toBe('done');
-    expect(historyRows(mainCalls()[2].messages)).toEqual(rowsFrom(20));
-    expect(payloads.filter(isSummaryCall)).toHaveLength(2);
+    expect(historyRows(mainCalls()[3].messages)).toEqual(rowsFrom(20));
   });
 
-  it.each(['pending', 'unreadable', 'over limit'])('越线时无法取得新摘要，放得下就保留原文，放不下走原有兜底，不重复摘要 (%s)', async (state) => {
-    const release = await holdSummary(60, true, state === 'over limit' ? longPrefix : undefined);
-    const host = deps().host;
-    const runQuery = host.query.bind(host);
-    let failedReads = 0;
-    const read = vi.spyOn(host, 'query');
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  it('后台摘要没落库时越线，轮内照常压缩，迟到的摘要不把检查点往回挪', async () => {
+    const release = await holdSummary(60, true);
+    summaryGate = null;
     try {
-      const started = waitForPhase('compacting');
-      await start('R2', 'A2', 'U2', longQuestion, lowBudget);
-      await started;
-      if (state === 'unreadable') {
-        read.mockImplementation((sql, params) => {
-          if (!failedReads && currentRunId() === 'R2' && sql.includes('FROM session_summaries')) {
-            failedReads++;
-            return Promise.reject(new Error('unavailable'));
-          }
-          return runQuery(sql, params);
-        });
-        release();
-      }
-      await vi.advanceTimersByTimeAsync(3_000);
-      vi.useRealTimers();
-      await vi.waitFor(() => expect(mainCalls()).toHaveLength(2));
-      if (state === 'over limit') {
-        expect(await statusEvents('R2', 'compacted')).toMatchObject([{ fallback: true, trimmed: expect.any(Number) }]);
-      } else {
-        expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(6));
-        expect(await statusEvents('R2', 'compaction_failed')).toMatchObject([{ continuing: true }]);
-      }
-      expect(JSON.stringify(mainCalls()[1].messages)).toContain('OLD-SUM');
+      expect((await launch('R2', 'A2', 'U2', longQuestion, lowBudget)).status).toBe('done');
+      expect(await statusEvents('R2', 'compacted')).toMatchObject([{ persisted: true }]);
+      const requests = payloads.filter(isSummaryCall);
+      expect(historyRows(requests[0].messages)).toEqual(rowsFrom(6, 20));
+      expect(historyRows(requests[1].messages)).toEqual(rowsFrom(6));
       expect(JSON.stringify(mainCalls()[1].messages)).toContain(longQuestion);
-      expect(payloads.filter(isSummaryCall)).toHaveLength(1);
-      expect(failedReads).toBe(state === 'unreadable' ? 1 : 0);
     } finally {
-      read.mockRestore();
-      vi.useRealTimers();
       release();
-      await settle('R2');
     }
-    await vi.waitFor(async () => expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H19']));
+    const saved = (await checkpoints()).map(r => r.through_message_id);
+    expect(saved.at(-1)).not.toBe('H19');
+    await vi.waitFor(() => expect(summaries.length).toBe(payloads.filter(isSummaryCall).length));
+    await tick();
+    expect((await checkpoints()).map(r => r.through_message_id)).toEqual(saved);
   });
 
   it.each([
@@ -804,12 +761,11 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
       expect(historyRows(sent)).toEqual(rowsFrom(from, count));
       expect(JSON.stringify(sent).includes('OLD-SUM')).toBe(old);
       expect(JSON.stringify(sent)).toContain('second question');
-      expect(payloads.filter(isSummaryCall)).toHaveLength(1);
     } finally {
       vi.useRealTimers();
       release();
       await settle('R2');
-      await vi.waitFor(async () => expect(await checkpoints()).toHaveLength(old ? 2 : 1));
+      await vi.waitFor(async () => expect((await checkpoints()).at(-1)?.through_message_id).toBe(`H${count - 41}`));
     }
   });
 
@@ -839,47 +795,12 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
       const sent = mainCalls()[1].messages;
       expect(historyRows(sent)).toEqual(rowsFrom(20, count));
       expect(JSON.stringify(sent).includes('OLD-SUM')).toBe(known);
-      expect(payloads.filter(isSummaryCall)).toHaveLength(1);
       expect(await checkpoints()).toMatchObject([{ through_message_id: 'H5' }]);
     } finally {
       vi.useRealTimers();
       release();
       await settle('R2');
-      await vi.waitFor(async () => expect(await checkpoints()).toHaveLength(2));
-      read.mockRestore();
-    }
-  });
-
-  it('两次读取都失败后存储恢复，不用缺了 H6 至 H19 的回放推进检查点', async () => {
-    const release = await holdSummary(60, true);
-    const host = deps().host;
-    const runQuery = host.query.bind(host);
-    let failures = 0;
-    const read = vi.spyOn(host, 'query').mockImplementation((sql, params) => {
-      if (failures < 2 && currentRunId() === 'R2' && sql.includes('FROM session_summaries')) {
-        failures++;
-        return Promise.reject(new Error('unavailable'));
-      }
-      return runQuery(sql, params);
-    });
-    try {
-      const waiting = waitForPhase('checkpoint_wait');
-      await start('R2', 'A2', 'U2', longQuestion, lowBudget);
-      await waiting;
-      summaryGate = null;
-      release(new LlmError(400, 'summary unavailable'));
-      expect((await settle('R2')).status).toBe('done');
-      expect(failures).toBe(2);
-      expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(20));
-      expect(await statusEvents('R2', 'compaction_failed')).toMatchObject([{ continuing: true }]);
-      // 只有收尾任务重读了完整的窗口外原文，能补齐这段缺口。
-      await vi.waitFor(async () => expect((await checkpoints()).map(r => r.through_message_id)).toEqual(['H5', 'H19']));
-      const calls = payloads.filter(isSummaryCall);
-      expect(calls).toHaveLength(2);
-      expect(payloads.indexOf(calls[1])).toBeGreaterThan(payloads.indexOf(mainCalls()[1]));
-      expect(historyRows(calls[1].messages)).toEqual(rowsFrom(6, 20));
-    } finally {
-      release();
+      await vi.waitFor(async () => expect((await checkpoints()).at(-1).through_message_id).toBe(`H${count - 41}`));
       read.mockRestore();
     }
   });
@@ -967,7 +888,7 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
     const sent = mainCalls()[1].messages;
     expect(historyRows(sent)).toEqual(rowsFrom(complete ? 10 : 110, 148));
     expect(JSON.stringify(sent)).toContain(complete ? 'OLD-SUM' : 'SUMMARY-1');
-    expect(payloads.filter(isSummaryCall)).toHaveLength(1);
+    if (!complete) expect(payloads.filter(isSummaryCall)).toHaveLength(1);
   });
 
   it('首份摘要在回放期间失败时能从首行补齐，任务结束后再回放沿用普通窗口', async () => {
