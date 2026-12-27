@@ -4,13 +4,14 @@ import { Check, ChevronDown, ChevronRight, FolderPlus, Loader2, Sparkles, X } fr
 import { useApp } from '../stores/appStore'
 import { getMuseStatus, getSpecialConfig, saveSpecialConfig, listModels, listAgents, getSuperCenter, onSuperChange } from '../services/backendService'
 import { museSettingTelemetry, quotaPromptTelemetry } from '../telemetrySend'
-import type { MuseStatusInfo, ModelInfo, MuseConfig, NormalAgentDef, SpecialAgentsConfig, SpecialAgentsSummary, TanguDesktopConfig } from '../types'
+import type { MuseStatusInfo, ModelInfo, MuseConfig, MuseControlView, NormalAgentDef, SpecialAgentsConfig, SpecialAgentsSummary, TanguDesktopConfig } from '../types'
 import { registerMessages, useI18n } from '../i18n'
 import { track } from '../achievements/store'
 import { CapabilityMenu } from './CapabilityMenu'
 import type { AccountQuotaView } from '../services/accountQuota'
 import { useAccountQuota } from '../services/useAccountQuota'
 import { MuseRuntimeLog } from './MuseRuntimeLog'
+import { MuseManagedNote, MuseManagedRow } from './MuseManaged'
 import './specialAgents.css'
 import { homeTarget, connectionKey } from '../services/engine/targets'
 import { agentName } from '../agentName'
@@ -261,6 +262,8 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
   const draftKey = connectionKey(cfg)
   const [conf, setConf] = useState<SpecialAgentsConfig | null>(null)
   const [baseline, setBaseline] = useState<SpecialAgentsConfig | null>(null)
+  // 由后台管理的几项。conf / baseline 里一直是用户自己的值
+  const [control, setControl] = useState<MuseControlView>()
   const [logOpen, setLogOpen] = useState(false)
   const [folders, setFolders] = useState('')
   const [models, setModels] = useState<ModelInfo[]>([])
@@ -289,9 +292,10 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
     const check=()=>void getMuseStatus(homeTarget()).then(async s=>{
       if(!alive)return
       setStatus(s)
-      if(!s.heartbeatAdvice||baseline?.muse.heartbeatMode==='cloud')return
       const r=await getSpecialConfig(homeTarget())
-      if(!alive||r.remote||r.config.muse.heartbeatMode!=='cloud')return
+      if(!alive||r.remote)return
+      setControl(cur=>JSON.stringify(cur)===JSON.stringify(r.museControl)?cur:r.museControl)
+      if(baseline?.muse.heartbeatMode==='cloud'||r.config.muse.heartbeatMode!=='cloud')return
       const {heartbeatMode,heartbeatMinutes,heartbeatFirstRun,cacheMode,cacheKeepalive,cacheKeepaliveMinutes}=r.config.muse
       const refresh=(v:SpecialAgentsConfig|null)=>v&&({...v,muse:{...v.muse,heartbeatMode,heartbeatMinutes,heartbeatFirstRun,cacheMode,cacheKeepalive,cacheKeepaliveMinutes}})
       setBaseline(refresh)
@@ -304,7 +308,7 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
   useEffect(() => {
     let alive = true
     setLoading(true); setError('')
-    getSpecialConfig(homeTarget()).then((r) => { if (!alive) return; if (r.remote) { setRemoteView(r.config); return } setRemoteView(null); setCloud(!!r.cloud); const cached = specialDrafts.get(draftKey); setConf(cached?.conf || r.config); setBaseline(cached?.baseline || r.config); setFolders(cached?.folders ?? r.config.muse.allowedFolders.join('\n')) }).catch(() => { if (alive) setError(t('specialUi.loadFailed')) }).finally(() => { if (alive) setLoading(false) })
+    getSpecialConfig(homeTarget()).then((r) => { if (!alive) return; if (r.remote) { setRemoteView(r.config); return } setRemoteView(null); setCloud(!!r.cloud); setControl(r.museControl); const cached = specialDrafts.get(draftKey); setConf(cached?.conf || r.config); setBaseline(cached?.baseline || r.config); setFolders(cached?.folders ?? r.config.muse.allowedFolders.join('\n')) }).catch(() => { if (alive) setError(t('specialUi.loadFailed')) }).finally(() => { if (alive) setLoading(false) })
     listModels(homeTarget()).then((r) => { if (alive) { setModels(r.models) } }).catch(() => { if (alive) setModels([]) })
     listAgents(homeTarget()).then((r) => { if (alive) setAgents(r) }).catch(() => {})
     return () => { alive = false }
@@ -323,6 +327,7 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
     const diff = <T extends object>(a: T, b: T): Partial<T> => Object.fromEntries(Object.entries(a).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(b[key as keyof T]))) as Partial<T>
     try {
       const museDiff = diff(next, baseline.muse)
+      if (control?.fields.includes('activeHours')) delete museDiff.activeHours // locked after it was edited here
       const saved = await saveSpecialConfig(homeTarget(), { muse: museDiff })
       if ((museDiff.cacheKeepalive !== undefined && saved.muse.cacheKeepalive !== museDiff.cacheKeepalive) ||
           (museDiff.cacheKeepaliveMinutes !== undefined && saved.muse.cacheKeepaliveMinutes !== museDiff.cacheKeepaliveMinutes)) {
@@ -356,14 +361,19 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
   const localPick = localBg && models.some((item) => item.id === localBg) ? localBg : ''
   // 目录里找不到(没读到 / 已下架,引擎会换下一档)就不判:说不准会不会扣 AI 额度
   const musePicked = models.find((item) => item.id === (modelId || localPick))
-  const museQuotaModel = musePicked && musePicked.source !== 'direct' ? musePicked.id : ''
+  const locked = (field: MuseControlView['fields'][number]) => !!control?.fields.includes(field)
+  const museQuotaModel = !locked('model') && musePicked && musePicked.source !== 'direct' ? musePicked.id : ''
   const toggleRow = (label: string, value: boolean, onChange: (v: boolean) => void, hint?: string) => <div className="special-toggle-row"><div><strong>{label}</strong>{hint && <p>{hint}</p>}</div><Toggle label={label} value={value} onChange={onChange} /></div>
   const escalation = agents.filter((a) => a.slug !== 'muse').map((a) => ({ id: a.slug, label: agentName(a) }))
   if (m.escalateTo && !escalation.some((a) => a.id === m.escalateTo)) escalation.push({ id: m.escalateTo, label: m.escalateTo })
-  const mode=m.heartbeatMode??(heartbeat===0?'off':'fixed')
+  const managed=control?.settings
+  const mode=managed?.heartbeat?.mode??m.heartbeatMode??(heartbeat===0?'off':'fixed')
   const cache=m.cacheMode??(m.cacheKeepalive?'manual':'off')
   const a=status?.heartbeatAdvice
-  const actual=enabled===false?0:mode==='cloud'?(a?.active?a.minutes:0):heartbeat
+  const actual=enabled===false?0:mode==='cloud'?(a?.active?a.minutes:0):mode==='off'?0:managed?.heartbeat?.mode==='fixed'?managed.heartbeat.minutes:heartbeat
+  const paceText=(n:number)=>!n?t('musePref.paused'):n===60?t('musePref.hourly'):n%60===0?t('musePref.hours',{n:n/60}):t('musePref.every',{n})
+  const managedHours=managed?.activeHours
+  const unknown=t('museManaged.unknown')
   const saveNow=async(patch:Partial<MuseConfig>)=>{
     if(!conf||!baseline||busy)return
     setBusy(true);setError('');setNotice('')
@@ -392,9 +402,13 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
         }}>{t(`musePref.${key}`)}</button>)}</div>
   const cadence=<>
     {enabled===false&&<p className="agent-profile-muted">{t('musePref.disabledAgent')}</p>}
+    {control&&<MuseManagedNote control={control}/>}
     <section className="profile-config-group" data-muse-heartbeat>
       <h2>{t('musePref.scheduled')}</h2>
       <div className="agent-config-fields">
+        {locked('heartbeat')?<MuseManagedRow field="heartbeat" label={t('musePref.frequency')}>
+          {!managed?.heartbeat?unknown:managed.heartbeat.mode==='fixed'?paceText(managed.heartbeat.minutes):managed.heartbeat.mode==='off'?t('musePref.off'):a?t('museManaged.cloudEvery',{pace:paceText(actual)}):t('musePref.cloud')}
+        </MuseManagedRow>:<>
         <div className="muse-pref-row"><span>{t('musePref.frequency')}</span>
           {selected(t('musePref.frequency'),mode,['cloud','fixed','off'],key=>void saveNow({heartbeatMode:key as MuseConfig['heartbeatMode']}))}
         </div>
@@ -404,14 +418,21 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
         {mode==='cloud' && <HeartbeatAdvice advice={a} minutes={actual} busy={busy}
           onBind={() => void saveNow({heartbeatMode:'cloud'})} />}
         {mode==='off'&&<p className="agent-profile-muted">{t('musePref.scheduleKept')}</p>}
+        </>}
+        {locked('activeHours')?<MuseManagedRow field="activeHours" label={t('settings.special.m.activeHours')}>
+          {!managedHours?unknown:managedHours==='all'?t('settings.special.m.activeAllDay'):t('museManaged.hours',managedHours)}
+        </MuseManagedRow>:
                   <Field label={t('settings.special.m.activeHours')}>{choice(t('settings.special.m.activeHours'), m.activeHours ? 'custom' : 'all', [{ id: 'all', label: t('settings.special.m.activeAllDay') }, { id: 'custom', label: t('settings.special.custom') }], (id) => changeMuse({ activeHours: id === 'custom' ? { start: 9, end: 22 } : null }))}
             {m.activeHours && <div className="special-hours"><NumberField label={t('specialUi.startHour')} value={m.activeHours.start} min={0} max={23} onChange={(start) => changeMuse({ activeHours: { ...m.activeHours!, start } })} /><NumberField label={t('specialUi.endHour')} value={m.activeHours.end} min={0} max={23} onChange={(end) => changeMuse({ activeHours: { ...m.activeHours!, end } })} /></div>}
-          </Field>
+          </Field>}
       </div>
     </section>
     <section className="profile-config-group" data-setting-anchor="muse-cache-keepalive">
       <h2>{t('specialUi.cacheKeepalive')}</h2>
       <div className="agent-config-fields">
+        {locked('cache')?<MuseManagedRow field="cache" label={t('musePref.cache')}>
+          {!managed?.cache?unknown:managed.cache.mode==='manual'?t('museManaged.minutes',{n:managed.cache.minutes}):managed.cache.mode==='cloud'&&a&&!(a.active&&a.cacheMinutes)?t('museManaged.cloudEvery',{pace:t('musePref.paused')}):t(`musePref.${managed.cache.mode}`)}
+        </MuseManagedRow>:<>
         <div className="muse-pref-row"><span>{t('musePref.cache')}</span>
           {selected(t('musePref.cache'),cache,['cloud','manual','off'],key=>void saveNow({cacheMode:key as MuseConfig['cacheMode']}))}
         </div>
@@ -420,6 +441,7 @@ export function MusePreferences({ cfg, group, modelId, enabled, localHost = fals
             onChange={n=>{if(n!==cacheMinutes)void saveNow({cacheKeepaliveMinutes:n,cacheMode:'manual'})}}/></div>}
         <p className="agent-profile-muted">{cache==='cloud'?(mode!=='cloud'?t('musePref.needsCloud'):a?.cacheMinutes&&actual?
           t('musePref.trial',{n:a.cacheMinutes}):t('musePref.noTrial')):cache==='manual'&&cacheMinutes>=actual?t('specialUi.cachePaused'):t('specialUi.cacheHint')}</p>
+        </>}
       </div>
     </section>
             <BackgroundQuotaSection quota={quota} agents={agents} museModelId={museQuotaModel} modelLabel={(id) => models.find((item) => item.id === id)?.name || id} />

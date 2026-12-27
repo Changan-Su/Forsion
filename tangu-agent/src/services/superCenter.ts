@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { listAgents } from '../agents/agentRegistry.js';
 import { deps } from '../seams/runtime.js';
 import type { SuperCenter, SuperCenterEdit } from '../contracts/clientTypes.js';
+import { effectiveMuseConfig } from './effectiveMuse.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId, saveSpecialAgentsConfig } from './specialAgentsConfig.js';
 import {
   bindIdentity,
@@ -79,7 +80,7 @@ export async function editCenter(owner: string, edit: SuperCenterEdit) {
 
 export async function center(user: string): Promise<SuperCenter> {
   const owner = scope();
-  const cfg = loadSpecialAgentsConfig().muse;
+  const cfg = effectiveMuseConfig();
   const now = Date.now();
   const s = state();
   const eligible = new Set(await members());

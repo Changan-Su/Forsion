@@ -11,7 +11,8 @@ import { query } from '../core/db.js';
 import { MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { DM_PROACTIVE_PER_HOUR, appendProactiveMessage, asksUser, proactiveHourFull } from './proactiveMessage.js';
 export { asksUser } from './proactiveMessage.js';
-import { isWithinActiveHours, loadSpecialAgentsConfig } from './specialAgentsConfig.js';
+import { effectiveMuseConfig } from './effectiveMuse.js';
+import { isWithinActiveHours } from './specialAgentsConfig.js';
 import { MUSE_ONBOARDING_DAILY_CAP, onboardingActive, readMuseOnboarding } from './museState.js';
 import { ledger } from './telemetryLedger.js';
 import { noteMuseProduced } from './museTelemetry.js';
@@ -48,7 +49,7 @@ export async function postMuseDm(userId: string, content: string, origin: Proact
     }
     if (origin === 'proactive' || origin === 'proactive:card') {
       // 一天的上限来自配置(0 = 不限);磨合期再封一道,作息外也不发(周期被规则 / 日程叫醒时会走到这里)
-      const muse = loadSpecialAgentsConfig().muse;
+      const muse = effectiveMuseConfig();
       const onboarding = onboardingActive(await readMuseOnboarding().catch(() => null));
       if (onboarding && !isWithinActiveHours(muse, new Date().getHours())) return suppressed({ ok: false, error: 'Error: it is outside the user\'s active hours. Keep this for your next cycle.' });
       const cap = onboarding ? Math.min(muse.maxDmPerDay || MUSE_ONBOARDING_DAILY_CAP, MUSE_ONBOARDING_DAILY_CAP) : muse.maxDmPerDay;

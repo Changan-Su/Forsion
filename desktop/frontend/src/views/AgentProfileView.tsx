@@ -1,6 +1,6 @@
 import { canChoosePortrait, displayAccountOf, portraitKey, portraitPreference } from '../services/backendService'
 import { useAgentVisibility } from '../tangu/agentVisibility'
-import { MusePreferences, type MuseGroup } from '../tangu/musePreferences'
+import { MuseManagedModel, MusePreferences, type MuseGroup } from '../tangu/musePreferences'
 import { setDefaultAgent } from './chat2/agentMenu'
 import { SuperOverview, SuperSwitch, useSuperRoster, useSuperAccount } from '../tangu/SuperOverview'
 import { PersonaMigration } from '../tangu/PersonaMigration'
@@ -15,6 +15,7 @@ import { ListFab } from '../components/phoneList'
 import type { ViewProps } from '@lcl/engine/types'
 import { currentAuthGeneration, defaultModelOf, useApp } from '../stores/appStore'
 import { useI18n } from '../i18n'
+import type { MuseControlView } from '../types'
 import { deleteAgentAvatar, fetchAgentAvatar, fetchToolCatalog, getAgentHarness, getBuiltinUpdate, listAgents, readAgents, resolveBuiltinUpdate, listSkills, listTools, putAgentsMeta, renameAgentDef, saveAgentDef, setSkillCatalogEntryDisabled, uploadAgentAvatar } from '../services/backendService'
 import { MODE_KEY } from '../approvalReason'
 import { delegatedApprovalField, tanguDelegatedAdmin as isDelegatedAdmin, tanguDelegatedAdminName as delegatedAdminName } from '../tangu/delegatedRole'
@@ -1223,11 +1224,17 @@ function useMuseBackground(on: boolean) {
   return { data: on ? data : undefined, busy, error, saveModel, reload: load } // 切到别的 Agent 后不带出卜算子的状态
 }
 
+/** 后台管理着卜算子的模型时,换成宿主给的只读行;没有被管理就返回 null。 */
+const managedModelRow = (control: MuseControlView | undefined, label: string) =>
+  MuseManagedModel && control?.fields.includes('model') ? <MuseManagedModel control={control} label={label} /> : null
+
 /** 概览里的「后台模型」:改了立即生效,和 Super 页签那个是同一份。没读到就说没读到,不拿「跟随默认」顶。 */
 function MuseModelField({ bg, models, autoOpen, onOpen }: { bg: ReturnType<typeof useMuseBackground>; models: ModelInfo[]; autoOpen: boolean; onOpen: () => void }) {
   const { t } = useI18n()
   if (!bg.data) return <div className="profile-model-field agent-field" data-profile-field="museModel"><span>{t('super.model')}</span>
     <small className={bg.error ? 'sa-warn' : 'agent-profile-muted'}>{bg.error ? t('super.modelUnread') : t('common.loading')}</small></div>
+  const managed = managedModelRow(bg.data.museControl, t('super.model'))
+  if (managed) return managed
   return <><ProfileModelField field="museModel" label={t('super.model')} models={models} value={bg.data.model} followModelId={bg.data.followModel} disabled={bg.busy} onChange={bg.saveModel}
     tagFor={sameQuotaTag(bg.data.quotaPause, bg.data.followModel, t)} autoOpen={autoOpen} onOpen={onOpen} />
     {bg.error === 'save' && <small className="sa-warn" role="alert">{t('super.modelSaveFail')}</small>}</>
@@ -1289,7 +1296,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       void superSettings(target, slug).then(latest => {
         if (id !== generation.current) return
         retry(undefined)
-        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip, failure: latest.failure, quotaPause: latest.quotaPause, followModel: latest.followModel,
+        set(prev => prev && { ...prev, museControl: latest.museControl, overview: latest.overview, skip: latest.skip, failure: latest.failure, quotaPause: latest.quotaPause, followModel: latest.followModel,
           refreshAt: latest.refreshAt, ledger: latest.ledger, spent: latest.spent })
       }).catch(() => {
         if (id === generation.current) retry(Date.now() + (retryAt ? 30000 : 3000))
@@ -1304,7 +1311,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       const id = generation.current
       void superSettings(target, slug).then(latest => {
         if (id !== generation.current) return
-        set(prev => prev && { ...prev, overview: latest.overview, skip: latest.skip, failure: latest.failure, quotaPause: latest.quotaPause, followModel: latest.followModel,
+        set(prev => prev && { ...prev, museControl: latest.museControl, overview: latest.overview, skip: latest.skip, failure: latest.failure, quotaPause: latest.quotaPause, followModel: latest.followModel,
           refreshAt: latest.refreshAt, ledger: latest.ledger, spent: latest.spent })
       }).catch(() => { /* 留着上次读到的,下个时机再读 */ })
     })
@@ -1409,6 +1416,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           </>}
         </div>}
   </details>
+  const managedModel = managedModelRow(data.museControl, t('super.model'))
   return (
     <div className="super-panel" data-super-panel>
       <section className="super-head">
@@ -1435,8 +1443,8 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       </>}
       {muse && !data.enabled && group==='activity' &&
         <ProfileGroup title={t('super.group.use')}>
-          <ProfileModelField field="superModel" label={t('super.model')} disabled={busy} models={models} followModelId={data.followModel}
-            value={data.model} onChange={model=>void save(model?{model}:{model,localOnly:false})} />
+          {managedModel ?? <ProfileModelField field="superModel" label={t('super.model')} disabled={busy} models={models} followModelId={data.followModel}
+            value={data.model} onChange={model=>void save(model?{model}:{model,localOnly:false})} />}
         </ProfileGroup>}
       {data.enabled && (!muse||group==='activity') && <>
         <ProfileGroup title={t('super.group.what')}>
@@ -1457,7 +1465,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           {schedule}
         </ProfileGroup>
         <ProfileGroup title={t('super.group.use')}>
-          <ProfileModelField
+          {managedModel ?? <ProfileModelField
             field="superModel"
             label={t('super.model')}
             disabled={busy}
@@ -1466,7 +1474,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             tagFor={sameQuotaTag(data.quotaPause, data.followModel, t)}
             value={data.model}
             onChange={(model) => void save(model?{model}:{model,localOnly:false})}
-          />
+          />}
           {slug!=='muse' && data.model && toggle('localOnly')}
           {field('cap')}
           {nav.can() && <button type="button" className="agent-profile-link" data-act="super-center" onClick={() => nav.go(openSuperCenter)}>{t('super.sharedInCenter')}<ChevronRight size={13} /></button>}
