@@ -159,9 +159,20 @@ export interface SpecialAgentsSummary {
   muse: Pick<MuseConfig, 'enabled' | 'supervisorPollMinutes'>
 }
 /** GET /agent/special/config 的回包:本机整份(+ 默认提示词);云端整份形状 + cloud:true;远程来源只有摘要 + remote:true。 */
+/** Muse settings the Forsion admin manages for this account. `config` still holds the user's own values. */
+export interface MuseControlView {
+  unreadable: boolean
+  fields: Array<'heartbeat' | 'cache' | 'activeHours' | 'model'>
+  settings: {
+    heartbeat?: { mode: 'cloud' | 'off' } | { mode: 'fixed'; minutes: number }
+    cache?: { mode: 'cloud' | 'off' } | { mode: 'manual'; minutes: number }
+    activeHours?: 'all' | { start: number; end: number }
+    model?: 'cloud-background'
+  }
+}
 export type SpecialConfigResponse =
-  | { config: SpecialAgentsConfig; defaults?: { historianPrompt: string }; cloud?: boolean; remote?: undefined }
-  | { config: SpecialAgentsSummary; remote: true; defaults?: undefined; cloud?: undefined }
+  | { config: SpecialAgentsConfig; museControl?: MuseControlView; defaults?: { historianPrompt: string }; cloud?: boolean; remote?: undefined }
+  | { config: SpecialAgentsSummary; remote: true; museControl?: undefined; defaults?: undefined; cloud?: undefined }
 
 /** GET /agent/special/muse/starters 的一条:用户照原样就能发的一句话;source.label 原样出现在 text 里,桌面把它画成链接。 */
 export interface MuseStarter {

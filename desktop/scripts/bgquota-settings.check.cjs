@@ -78,6 +78,24 @@ async function main() {
   const saved = (await harness()).posts
   check('保存只发 muse 段里改过的键', JSON.stringify(saved) === '[{"muse":{"chatStarters":false}}]', saved)
 
+  // 后台管理的项:原位换成带锁的只读值,没管的照常能改
+  const rows = () => page.locator('[data-managed-field]').evaluateAll((all) => all.map((n) => n.textContent))
+  for (const [query, lang] of [['', 'zh'], ['&dark&lang=en&w=375', 'en']]) {
+    await open('?managed=all' + query)
+    const heart = page.locator('[data-managed-field="heartbeat"]').filter({ hasText: lang === 'zh' ? '跟随云端，每小时一次' : 'Hourly (cloud)' })
+    await heart.waitFor()
+    check(`后台管理的三项带锁只读（${lang}）`, JSON.stringify(await rows()) === JSON.stringify(lang === 'zh'
+      ? ['心跳频率跟随云端，每小时一次', '运行时段（本机时间）全天', '缓存续期跟随云端'] : await rows()) && (await rows()).length === 3 &&
+      await page.locator('[data-choice], .special-agent-content input').count() === 0 && await page.locator('[data-managed-field] svg').count() === 3, await rows())
+    check(`说明写清由谁管理、原设置还在（${lang}）`, (await page.locator('[data-muse-managed]').textContent()).includes(lang === 'zh' ? '你原来的设置还留着' : 'Your own settings are kept'))
+    check(`带锁的行不挤出（${lang}）`, await page.locator('.special-agents').evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+    if (shot) await page.screenshot({ path: path.join(out, `managed-${lang}.png`) })
+  }
+  await open('?managed=hours')
+  check('只管运行时段时,心跳和续缓存照常能改', JSON.stringify(await rows()) === '["运行时段（本机时间）22:00 至 6:00"]' && await page.locator('[data-choice="fixed"]').isEnabled(), await rows())
+  await open('?managed=unreadable')
+  check('读不到时四项都锁,说明定时运行已停', (await rows()).every((x) => x.endsWith('读不到')) && (await page.locator('[data-muse-managed]').textContent()).includes('定时运行已停'), await rows())
+
   // 续缓存:在「心跳」组,点了就存
   const cache = page.locator('[data-setting-anchor="muse-cache-keepalive"]')
   const pressed = () => cache.locator('[data-choice][aria-pressed="true"]').getAttribute('data-choice')

@@ -1,6 +1,7 @@
 import { canChoosePortrait, displayAccountOf, portraitKey, portraitPreference } from '../services/backendService'
 import { useAgentVisibility } from '../tangu/agentVisibility'
 import { MusePreferences, type MuseGroup } from '../tangu/musePreferences'
+import { managedModelRow } from '../components/MuseManaged'
 import { setDefaultAgent } from './chat2/agentMenu'
 import { SuperOverview, SuperSwitch, useSuperRoster, useSuperAccount } from '../tangu/SuperOverview'
 import { PersonaMigration } from '../tangu/PersonaMigration'
@@ -1228,6 +1229,8 @@ function MuseModelField({ bg, models, autoOpen, onOpen }: { bg: ReturnType<typeo
   const { t } = useI18n()
   if (!bg.data) return <div className="profile-model-field agent-field" data-profile-field="museModel"><span>{t('super.model')}</span>
     <small className={bg.error ? 'sa-warn' : 'agent-profile-muted'}>{bg.error ? t('super.modelUnread') : t('common.loading')}</small></div>
+  const managed = managedModelRow(bg.data.museControl, t('super.model'))
+  if (managed) return managed
   return <><ProfileModelField field="museModel" label={t('super.model')} models={models} value={bg.data.model} followModelId={bg.data.followModel} disabled={bg.busy} onChange={bg.saveModel}
     tagFor={sameQuotaTag(bg.data.quotaPause, bg.data.followModel, t)} autoOpen={autoOpen} onOpen={onOpen} />
     {bg.error === 'save' && <small className="sa-warn" role="alert">{t('super.modelSaveFail')}</small>}</>
@@ -1409,6 +1412,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           </>}
         </div>}
   </details>
+  const managedModel = managedModelRow(data.museControl, t('super.model'))
   return (
     <div className="super-panel" data-super-panel>
       <section className="super-head">
@@ -1435,8 +1439,8 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
       </>}
       {muse && !data.enabled && group==='activity' &&
         <ProfileGroup title={t('super.group.use')}>
-          <ProfileModelField field="superModel" label={t('super.model')} disabled={busy} models={models} followModelId={data.followModel}
-            value={data.model} onChange={model=>void save(model?{model}:{model,localOnly:false})} />
+          {managedModel ?? <ProfileModelField field="superModel" label={t('super.model')} disabled={busy} models={models} followModelId={data.followModel}
+            value={data.model} onChange={model=>void save(model?{model}:{model,localOnly:false})} />}
         </ProfileGroup>}
       {data.enabled && (!muse||group==='activity') && <>
         <ProfileGroup title={t('super.group.what')}>
@@ -1457,7 +1461,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
           {schedule}
         </ProfileGroup>
         <ProfileGroup title={t('super.group.use')}>
-          <ProfileModelField
+          {managedModel ?? <ProfileModelField
             field="superModel"
             label={t('super.model')}
             disabled={busy}
@@ -1466,7 +1470,7 @@ function SuperAgentPanel({ slug, models, target }: { slug: string; models: Model
             tagFor={sameQuotaTag(data.quotaPause, data.followModel, t)}
             value={data.model}
             onChange={(model) => void save(model?{model}:{model,localOnly:false})}
-          />
+          />}
           {slug!=='muse' && data.model && toggle('localOnly')}
           {field('cap')}
           {nav.can() && <button type="button" className="agent-profile-link" data-act="super-center" onClick={() => nav.go(openSuperCenter)}>{t('super.sharedInCenter')}<ChevronRight size={13} /></button>}
