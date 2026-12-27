@@ -11,6 +11,7 @@ import { vaultRel } from './vaultRel'
 export class VaultIndex extends LocalVaultIndex<VaultManager> {
   protected relative = vaultRel
   protected terms = searchTerms
+  private marksCache?: { timeZone: string; byEntry: WeakMap<object, MdMark[]> }
   protected readText(p: string): Promise<string> {
     return fs.readFile(this.vault.absPath(p), 'utf8')
   }
@@ -145,9 +146,20 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
    *  frontmatter 与注释,`- [ ]` 与 `#` 标题原样留着)且随 watcher 逐文件增量更新 ——
    *  这里只遍历内存字符串,不读盘、不碰 build()。解析口径单源在 @amadeus-shared/mdMarks。 */
   marks(): MdMark[] {
+    // isRealDate uses the local calendar, which can skip entire dates.
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (!this.marksCache || !timeZone || this.marksCache.timeZone !== timeZone) {
+      this.marksCache = { timeZone, byEntry: new WeakMap() }
+    }
+    const { byEntry } = this.marksCache
     const out: MdMark[] = []
     for (const e of [...this.entries.values()].sort((a, b) => a.path.localeCompare(b.path))) {
-      out.push(...parseMdMarks(e.text, e.path, e.title))
+      let marks = byEntry.get(e)
+      if (!marks) {
+        marks = parseMdMarks(e.text, e.path, e.title)
+        byEntry.set(e, marks)
+      }
+      for (const mark of marks) out.push(mark.tags ? { ...mark, tags: [...mark.tags] } : { ...mark })
     }
     return out
   }

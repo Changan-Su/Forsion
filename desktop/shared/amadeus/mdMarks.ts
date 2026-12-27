@@ -242,6 +242,7 @@ const plainText = (rest: string): string => {
  * `text` 应当是**已剥 frontmatter** 的正文(主进程侧由 `stripForIndex` 保证)。
  */
 export function parseMdMarks(text: string, path: string, title: string): MdMark[] {
+  if (!text.includes('@')) return []
   const out: MdMark[] = []
   let heading = ''
   let fence: string | null = null
