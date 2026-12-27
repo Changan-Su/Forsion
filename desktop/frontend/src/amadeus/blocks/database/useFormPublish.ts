@@ -1,4 +1,4 @@
-/** 一张表单视图现在的发布状态。编辑页的状态条用它;题目清单被老客户端丢掉时,也靠它带回来的 keep 补。
+/** 一张表单视图现在的发布状态。编辑页的状态条用它;题目清单、填空和条件被不认识它们的客户端丢掉时,也靠它带回来的 keep 补。
  *
  *  「不会发布过」(none)和「不知道」(unknown)要分开:清单丢了又不知道发布过没有,就不能让改,
  *  按表推出来的清单可能带着后来加的列,写回去就成了公开的题目。 */
@@ -7,6 +7,7 @@ import { usePageStore } from '@amadeus/store/pageStore'
 import { vaultKindOf } from '@amadeus/store/vaultKind'
 import { useShareTarget } from '../../../stores/shareTarget'
 import { useSyncMode } from '../../../sync/v2/mode'
+import type { FormKeep } from '@amadeus-shared/db/formView'
 import type { AmadeusViewPublish } from '../../../types'
 
 export type FormPublish =
@@ -17,10 +18,15 @@ export type FormPublish =
   /** here = 在这里就能开分享卡发布;否则要去网页版。 */
   | { kind: 'ok'; live: AmadeusViewPublish | null; here: boolean }
 
+/** 服务端替发布过的问卷留的那份设置。编辑和填写都拿它过一遍 withKeep,两边看到的才是同一份问卷。 */
+export const keptOf = (p: FormPublish): FormKeep | undefined => (p.kind === 'ok' ? p.live?.keep ?? undefined : undefined)
+/** 还没读到、这会儿也没读成:表里缺的设置可能是丢了,别当成没设过往下写。 */
+export const isUnread = (p: FormPublish): boolean => p.kind === 'loading' || p.kind === 'failed'
+
 const FOCUS_GAP_MS = 15_000
 const fileOf = (p: string): string => p.normalize('NFC').split('/').pop()!
 
-/** dbPath 传 null = 不查(只读、内存表、不是编辑页)。hasFields 从有变没有时重查一次。 */
+/** dbPath 传 null = 不查(只读、内存表、临时视图)。hasFields 从有变没有时重查一次。 */
 export function useFormPublish(dbPath: string | null, viewId: string, hasFields: boolean): FormPublish {
   const { target } = useShareTarget(dbPath ?? '')
   const shared = usePageStore((s) => vaultKindOf(s) === 'shared')

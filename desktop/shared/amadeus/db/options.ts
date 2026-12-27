@@ -1,7 +1,7 @@
 /** 单选 / 多选列的选项:改名、排序、合并、删除。表格的选项菜单和问卷编辑页共用。
  *  都是 `(表) => 表` 的纯函数,在存盘队列里重放也成立;没变化时原样返回同一个引用。 */
 import { groupValueKey } from './groupRows'
-import type { CellValue, DbColumn, DbFile, DbView } from './schema'
+import type { CellValue, DbColumn, DbFile, DbView, DbViewForm } from './schema'
 
 /** 每个选项有几行在用。没写进选项列表、但格子里有的值也算在内。 */
 export function optionUsage(d: DbFile, colId: string): Map<string, number> {
@@ -21,12 +21,38 @@ const rekey = (map: Record<string, string>, from: string, to: string, merge: boo
   const { [from]: value, ...rest } = map
   return merge ? rest : { ...rest, [to]: value }
 }
+/** 改过两次名的,旧名字直接指到最后那个。 */
+const renamedTo = (was: Record<string, string> | undefined, from: string, to: string): Record<string, string> =>
+  Object.fromEntries([...Object.entries(was ?? {}).map(([k, v]) => [k, v === from ? to : v]), [from, to]].filter(([k, v]) => k !== v))
 /** 这些类型的列没有选项。列换过类型以后 options 还留着(换回来要用),这时改选项名会改到格子里的普通文字。 */
 const NO_OPTIONS = new Set(['text', 'number', 'checkbox', 'date', 'url', 'page', 'todo', 'calendarDate', 'rowlink', 'lookup', 'formula', 'file', 'person', 'relation', 'autonumber', 'created', 'updated'])
 const strip = (c: DbColumn): DbColumn => {
   const next = { ...c }
   for (const k of ['optionColors', 'optionLabels'] as const) if (next[k] && !Object.keys(next[k]!).length) delete next[k]
   return next
+}
+
+/** 问卷里按选项名记着的两处:选中后填空、出现条件。to = null 是选项没了。 */
+function swapInForm(f: DbViewForm, colId: string, from: string, to: string | null): DbViewForm {
+  let next = f
+  const mine = f.fills?.[colId]
+  if (mine && Object.hasOwn(mine, from)) {
+    const { [from]: fill, ...rest } = mine, { [colId]: _mine, ...others } = f.fills!
+    const left = to === null || Object.hasOwn(rest, to) ? rest : { ...rest, [to]: fill }
+    next = { ...next, fills: Object.keys(left).length ? { ...f.fills, [colId]: left } : others }
+  }
+  if (Object.values(f.when ?? {}).some((w) => w.col === colId && w.in.includes(from))) {
+    next = { ...next, when: Object.fromEntries(Object.entries(f.when!).flatMap(([id, w]) => {
+      if (w.col !== colId || !w.in.includes(from)) return [[id, w]]
+      const picks = [...new Set(w.in.flatMap((o) => (o !== from ? [o] : to === null ? [] : [to])))]
+      return picks.length ? [[id, { ...w, in: picks }]] : [] // 一项都不剩:条件去掉,这题变成一直显示
+    })) }
+  }
+  return next
+}
+const inForms = (d: DbFile, colId: string, from: string, to: string | null): Pick<DbFile, 'views'> => {
+  const views = d.views?.map((v) => { const form = v.form && swapInForm(v.form, colId, from, to); return form === v.form ? v : { ...v, form } })
+  return views?.some((v, i) => v !== d.views![i]) ? { views } : {}
 }
 
 /** 视图里按选项名记着的那几处:筛选条件、分组的先后和隐藏、问卷的默认值。 */
@@ -62,6 +88,7 @@ export function renameOption(d: DbFile, colId: string, from: string, to: string)
     ...(c.optionColors ? { optionColors: rekey(c.optionColors, from, name, clash) } : {}),
     // 显示名是插件给旧值配的翻译,改过名就不该再盖住新名字
     ...(c.optionLabels ? { optionLabels: Object.fromEntries(Object.entries(c.optionLabels).filter(([k]) => k !== from)) } : {}),
+    ...(d.views?.some((v) => v.type === 'form') ? { optionWas: renamedTo(c.optionWas, from, name) } : {}),
   })))
   let touched = false
   const rows = d.rows.map((r) => {
@@ -71,7 +98,8 @@ export function renameOption(d: DbFile, colId: string, from: string, to: string)
     return { ...r, cells: { ...r.cells, [colId]: v! } }
   })
   const views = d.views?.map((v) => swapInView(v, colId, from, name, clash))
-  return { ...d, columns, rows: touched ? rows : d.rows, ...(views && views.some((v, i) => v !== d.views![i]) ? { views } : {}) }
+  const next = { ...d, columns, rows: touched ? rows : d.rows, ...(views && views.some((v, i) => v !== d.views![i]) ? { views } : {}) }
+  return { ...next, ...inForms(next, colId, from, name) }
 }
 
 /** 把 from 并进 into:用 from 的格子都改成 into,from 从列表里去掉。 */
@@ -88,7 +116,8 @@ export function removeOption(d: DbFile, colId: string, label: string): DbFile {
     const { [colId]: _gone, ...rest } = v.form!.defaults!, left = Array.isArray(def) ? def.filter((x) => x !== label) : []
     return { ...v, form: { ...v.form, defaults: left.length ? { ...rest, [colId]: left } : rest } }
   })
-  return { ...d, ...(views?.some((v, i) => v !== d.views![i]) ? { views } : {}), columns: d.columns.map((c) => (c.id !== colId ? c : strip({
+  const next = views?.some((v, i) => v !== d.views![i]) ? { ...d, views } : d
+  return { ...next, ...inForms(next, colId, label, null), columns: d.columns.map((c) => (c.id !== colId ? c : strip({
     ...c, options: c.options!.filter((o) => o !== label), ...(c.optionColors ? { optionColors: without(c.optionColors) } : {}), ...(c.optionLabels ? { optionLabels: without(c.optionLabels) } : {}),
   }))) }
 }
