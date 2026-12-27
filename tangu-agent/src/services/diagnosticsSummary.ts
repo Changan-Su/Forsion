@@ -143,6 +143,13 @@ export interface DiagnosticsSummary {
 
 export type DiagnosticsQuery = <T = any>(sql: string, params?: any[]) => Promise<T>;
 
+interface ParsedRunsRequest {
+  cursorAt: string;
+  cursorId: string;
+  before: string;
+  owner: string | null;
+}
+
 type AnyRecord = Record<string, unknown>;
 
 const rowsOf = <T extends AnyRecord>(value: unknown): T[] => {
@@ -715,14 +722,9 @@ async function readSessions(since: string, until: string, timestampSince: string
   return { sessions: [...sessions.values()] };
 }
 
-async function readRuns(request: DiagnosticsSummaryRequest, since: string, until: string, runQuery: DiagnosticsQuery): Promise<RunsSummary> {
-  const cursorAt = parseDateParam(request.runCursorAt, since);
-  const cursorId = request.runCursorId === undefined
-    ? (request.runCursorAt === undefined ? '' : '~')
-    : request.runCursorId === '~' ? '~' : safeId(request.runCursorId) ?? (() => { throw new Error('invalid cursor'); })();
-  const before = parseDateParam(request.runBefore, until);
+async function readRuns(request: ParsedRunsRequest, since: string, until: string, runQuery: DiagnosticsQuery): Promise<RunsSummary> {
+  const { cursorAt, cursorId, before, owner } = request;
   const earliest = compareTime(cursorAt, since) < 0 ? cursorAt : since;
-  const owner = ownerHash(request.accountId);
   const runRows = await runQuery<AnyRecord[]>(
     `SELECT r.id, r.session_id, r.app_id, r.status, r.current_step, r.model_id, substr(r.error, 1, 2000) AS error, r.tokens_total, r.created_at, r.updated_at,
             s.kind,
@@ -839,11 +841,8 @@ function allowedLedgerDim(event: string, dim: unknown): string | undefined {
   return undefined;
 }
 
-async function readLedger(request: DiagnosticsSummaryRequest, runQuery: DiagnosticsQuery): Promise<LedgerSummary> {
-  const now = request.now ?? new Date();
-  const after = parseDayParam(request.ledgerAfter, dayOf(now.getTime() - DAY_MS));
-  const before = parseDayParam(request.ledgerBefore, dayOf(now));
-  const museUsageAfter = request.museUsageAfter ? parseDayParam(request.museUsageAfter, request.museUsageAfter) : undefined;
+async function readLedger(request: { after: string; before: string; museUsageAfter?: string }, runQuery: DiagnosticsQuery): Promise<LedgerSummary> {
+  const { after, before, museUsageAfter } = request;
   const rows = await runQuery<AnyRecord[]>(
     `SELECT day, event, dim, field, n FROM telemetry_ledger
       WHERE day > ? AND day < ? AND day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
@@ -894,18 +893,30 @@ export async function readDiagnosticsSummary(
   const sessionsSince = parseDateParam(request.sessionsSince, defaultSince);
   const runsSince = parseDateParam(request.runsSince, defaultSince);
   const sections = selectedSections(request.sections);
+  const runCursorAt = parseDateParam(request.runCursorAt, runsSince);
+  const runCursorId = request.runCursorId === undefined
+    ? (request.runCursorAt === undefined ? '' : '~')
+    : request.runCursorId === '~' || request.runCursorId === ''
+      ? request.runCursorId
+      : safeId(request.runCursorId) ?? (() => { throw new Error('invalid cursor'); })();
+  const runBefore = parseDateParam(request.runBefore, until);
+  const ledgerAfter = parseDayParam(request.ledgerAfter, dayOf(now.getTime() - DAY_MS));
+  const ledgerBefore = parseDayParam(request.ledgerBefore, dayOf(now));
+  const museUsageAfter = request.museUsageAfter ? parseDayParam(request.museUsageAfter, request.museUsageAfter) : undefined;
+  const runsRequest: ParsedRunsRequest = { cursorAt: runCursorAt, cursorId: runCursorId, before: runBefore, owner: ownerHash(request.accountId) };
+  const ledgerRequest = { after: ledgerAfter, before: ledgerBefore, museUsageAfter };
   const out: DiagnosticsSummary = { version: DIAGNOSTICS_SUMMARY_VERSION };
   if (sections.includes('sessions')) {
     try { out.sessions = await readSessions(sessionsSince, until, defaultSince, runQuery); } catch { out.sessions = fixedError(); }
   }
   if (sections.includes('runs')) {
-    try { out.runs = await readRuns({ ...request, now }, runsSince, until, runQuery); } catch { out.runs = fixedError(); }
+    try { out.runs = await readRuns(runsRequest, runsSince, until, runQuery); } catch { out.runs = fixedError(); }
   }
   if (sections.includes('memory')) {
     try { out.memory = await readMemory(defaultSince, until, runQuery); } catch { out.memory = fixedError(); }
   }
   if (sections.includes('ledger')) {
-    try { out.ledger = await readLedger({ ...request, now }, runQuery); } catch { out.ledger = fixedError(); }
+    try { out.ledger = await readLedger(ledgerRequest, runQuery); } catch { out.ledger = fixedError(); }
   }
   return out;
 }

@@ -462,6 +462,68 @@ describe('diagnostics summary route boundary', () => {
     expect((await invoke({ headers: { ...auth, origin: 'https://embedded.example' } })).status).toBe(403);
   });
 
+  it('accepts the returned empty run cursor when no terminal run exists', async () => {
+    db.prepare(`UPDATE agent_runs SET status = 'running'`).run();
+    const auth = { authorization: 'Bearer engine-token' };
+    const first = await invoke({ headers: auth, query: { sections: 'runs', until: UNTIL, accountId: ACCOUNT } });
+    expect(first.status).toBe(200);
+    const firstRuns = first.body.runs;
+    expect(firstRuns.events).toEqual([]);
+    expect(firstRuns.cursor.id).toBe('');
+
+    const second = await invoke({
+      headers: auth,
+      query: {
+        sections: 'runs', until: UNTIL, accountId: ACCOUNT,
+        runCursorAt: firstRuns.cursor.at, runCursorId: firstRuns.cursor.id,
+      },
+    });
+    expect(second.status).toBe(200);
+    expect(second.body.runs).not.toEqual({ error: { code: 'READ_FAILED' } });
+    expect(second.body.runs.events).toEqual([]);
+    expect(second.body.runs.cursor).toEqual(firstRuns.cursor);
+  });
+
+  it('accepts a returned terminal cursor without repeating its events or runs', async () => {
+    const auth = { authorization: 'Bearer engine-token' };
+    const first = await invoke({ headers: auth, query: { sections: 'runs', until: UNTIL, accountId: ACCOUNT } });
+    expect(first.status).toBe(200);
+    const firstRuns = first.body.runs;
+    expect(firstRuns.events.length).toBeGreaterThan(0);
+    const firstRunIds = firstRuns.runs.map((run: Row) => run.id);
+
+    const second = await invoke({
+      headers: auth,
+      query: {
+        sections: 'runs', until: UNTIL, accountId: ACCOUNT,
+        runCursorAt: firstRuns.cursor.at, runCursorId: firstRuns.cursor.id,
+      },
+    });
+    expect(second.status).toBe(200);
+    expect(second.body.runs.events).toEqual([]);
+    expect(second.body.runs.cursor).toEqual(firstRuns.cursor);
+    expect(second.body.runs.runs.map((run: Row) => run.id)).toEqual(expect.arrayContaining(firstRunIds));
+  });
+
+  it('rejects every invalid cursor or day parameter before any table read', async () => {
+    const auth = { authorization: 'Bearer engine-token' };
+    const invalid = [
+      ['runCursorId', 'bad/id'],
+      ['runCursorAt', 'not-a-time'],
+      ['runBefore', 'not-a-time'],
+      ['ledgerAfter', 'not-a-day'],
+      ['ledgerBefore', 'not-a-day'],
+      ['museUsageAfter', 'not-a-day'],
+    ] as const;
+    for (const [name, value] of invalid) {
+      queryCounts = {};
+      const result = await invoke({ headers: auth, query: { sections: 'memory', [name]: value } });
+      expect(result.status, name).toBe(400);
+      expect(result.body, name).toEqual({ error: { code: 'INVALID_QUERY' } });
+      expect(queryCounts, name).toEqual({});
+    }
+  });
+
   it('allows only a loopback bearer request and can select sections', async () => {
     const result = await invoke({ headers: { authorization: 'Bearer engine-token' }, query: { sections: 'ledger' } });
     expect(result.status).toBe(200);
