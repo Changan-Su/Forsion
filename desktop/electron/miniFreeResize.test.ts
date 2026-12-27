@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { MiniFreeResizeLayout } from '../shared/miniFreeResize'
-import { createMiniFreeResize, miniFreeResizeEnvelope } from './miniFreeResize'
-import { resizeFromEdge, type Rect } from './windowGeometry'
+import { createMiniFreeResize, miniFreeResizeEnvelope, miniInitialResizeBacking } from './miniFreeResize'
+import { pointInRect, resizeFromEdge, type Rect } from './windowGeometry'
 
 const start = { x: 100, y: 190, width: 350, height: 290 }
 const area = { x: -200, y: 40, width: 950, height: 760 }
@@ -18,6 +18,41 @@ function resizeFixture() {
 }
 
 describe('Windows Mini free resize surface', () => {
+  it('prepares all eight grip envelopes before showing and retains the painted viewport on release', () => {
+    const { surface } = resizeFixture()
+    const backing = miniInitialResizeBacking(start, max, area)!
+    const cover = vi.fn()
+    const resize = createMiniFreeResize({ ...surface, cover, readBacking: () => backing })
+    expect(resize.reserveBeforeShow(start, backing, 0)).toBe(true)
+    const local = { ...start, x: start.x - backing.x, y: start.y - backing.y }
+    expect(surface.setShape).toHaveBeenCalledExactlyOnceWith([local])
+    const show = vi.fn()
+    resize.waitForInitialPaint(show)
+    const initial = surface.send.mock.lastCall![0]
+    expect(initial.rect).toEqual(local)
+    expect(show).not.toHaveBeenCalled()
+    resize.painted(initial.id)
+    expect(show).toHaveBeenCalledOnce()
+    for (const edge of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) {
+      const grip = miniFreeResizeEnvelope(start, edge, min, max, area)!
+      expect(grip.x).toBeGreaterThanOrEqual(backing.x)
+      expect(grip.y).toBeGreaterThanOrEqual(backing.y)
+      expect(grip.x + grip.width).toBeLessThanOrEqual(backing.x + backing.width)
+      expect(grip.y + grip.height).toBeLessThanOrEqual(backing.y + backing.height)
+    }
+    const envelope = miniFreeResizeEnvelope(start, 'nw', min, max, area)!
+    const last = resizeFromEdge(start, 'nw', -50, -60, min, max, area)
+    resize.start(start, envelope, 0, 'nw')
+    expect(resize.request(last)).toBe(true)
+    expect(resize.release()).toBe(true)
+    resize.painted(surface.send.mock.lastCall![0].id)
+    expect(surface.setBounds).toHaveBeenCalledExactlyOnceWith(backing)
+    expect(cover).not.toHaveBeenCalled()
+    expect(surface.finished).toHaveBeenCalledExactlyOnceWith(last, 0, true)
+    expect(resize.bounds()).toEqual(last)
+    expect(resize.active()).toBe(false)
+  })
+
   it('encloses each legal rect for the eight grips, including the work-area clamps', () => {
     for (const edge of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) {
       const surface = miniFreeResizeEnvelope(start, edge, min, max, area)!
@@ -154,7 +189,18 @@ describe('Windows Mini free resize surface', () => {
       expect(gesture.request(visible)).toBe(true)
       await vi.advanceTimersByTimeAsync(0)
       ack()
-      expect(surface.setBounds.mock.calls).toEqual([[envelope]])
+      const middle = { x: -45, y: 115, width: 495, height: 365 }
+      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope]])
+      const center = { x: start.x + start.width / 2, y: start.y + start.height / 2 }
+      for (const [index, owners] of [[start, middle], [middle, envelope]].entries()) {
+        const [mask] = surface.setShape.mock.calls[index + 1][0] as Rect[]
+        expect(surface.setShape.mock.invocationCallOrder[index + 1]).toBeLessThan(surface.setBounds.mock.invocationCallOrder[index])
+        for (const owner of owners) {
+          expect(pointInRect(center.x - owner.x, center.y - owner.y, mask)).toBe(true)
+          expect(pointInRect(owner.x + mask.x, owner.y + mask.y, start)).toBe(true)
+          expect(pointInRect(owner.x + mask.x + mask.width, owner.y + mask.y + mask.height, start)).toBe(true)
+        }
+      }
       ack()
       expect(removeOpening).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(48)
@@ -162,9 +208,18 @@ describe('Windows Mini free resize surface', () => {
       expect(surface.setShape.mock.invocationCallOrder.at(-1)!).toBeLessThan(removeOpening.mock.invocationCallOrder[0])
       ack()
       gesture.release()
-      expect(surface.setBounds).toHaveBeenCalledTimes(1)
+      expect(surface.setBounds).toHaveBeenCalledTimes(2)
       await vi.advanceTimersByTimeAsync(0)
-      expect(surface.setBounds.mock.calls).toEqual([[envelope], [visible]])
+      expect(surface.setBounds).toHaveBeenCalledTimes(2)
+      expect(surface.send.mock.lastCall![0]).toMatchObject({
+        rect: { ...visible, x: 0, y: 0 },
+        viewport: { width: envelope.width, height: envelope.height },
+      })
+      ack()
+      await vi.advanceTimersByTimeAsync(48)
+      const middleClosing = { x: -55, y: 100, width: 505, height: 380 }
+      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope], [middleClosing], [visible]])
+      expect(surface.setShape.mock.lastCall![0]).toEqual([{ ...visible, x: 0, y: 0 }])
       expect(surface.send.mock.lastCall![0].rect).toBeNull()
       ack()
       expect(removeClosing).not.toHaveBeenCalled()
@@ -184,6 +239,7 @@ describe('Windows Mini free resize surface', () => {
       const cover = vi.fn().mockResolvedValueOnce(opening).mockResolvedValueOnce(closing)
       const gesture = createMiniFreeResize({ ...surface, cover })
       const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+      const middle = { x: -45, y: 115, width: 495, height: 365 }
       const ack = () => gesture.painted(surface.send.mock.lastCall![0].id)
       gesture.start(start, envelope, 16, 'nw')
       gesture.request(requested)
@@ -199,10 +255,16 @@ describe('Windows Mini free resize surface', () => {
       ack()
       await vi.advanceTimersByTimeAsync(0)
       expect(cover.mock.lastCall?.[0]).toEqual(requested)
-      const compact = surface.send.mock.lastCall![0].id
+      expect(surface.send.mock.lastCall![0]).toMatchObject({ rect: { ...requested, x: 0, y: 0 } })
       gesture.release()
       gesture.painted(priming)
-      expect(surface.setBounds.mock.calls).toEqual([[envelope], [requested]])
+      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope]])
+      ack()
+      await vi.advanceTimersByTimeAsync(48)
+      const compact = surface.send.mock.lastCall![0].id
+      gesture.painted(priming)
+      const middleClosing = { x: -55, y: 100, width: 505, height: 380 }
+      expect(surface.setBounds.mock.calls).toEqual([[middle], [envelope], [middleClosing], [requested]])
       expect(surface.send.mock.lastCall![0]).toEqual({ id: compact, rect: null,
         viewport: { width: requested.width, height: requested.height } })
       expect(closing).not.toHaveBeenCalled()
