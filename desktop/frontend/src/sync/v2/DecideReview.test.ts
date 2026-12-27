@@ -59,6 +59,8 @@ describe('状态', () => {
     expect(words(b)).toMatchObject({ v: { state: 'checking' }, w: { text: '正在核对' } })
     b.review!.deletes = null
     expect(words(b).v.state).toBe('synced') // 没有留下来的:照旧
+    b.status.lastSyncAt = null
+    expect(words(b).v.state).toBe('checking') // 这次启动还没跑过一轮:上次留下的可能还没读出来
     b.status.phase = 'paused'; b.review!.deletes = { count: 3, token: 'x', items: [] }
     expect(words(b).v.state).toBe('paused')
   })

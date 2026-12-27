@@ -62,9 +62,10 @@ export function decideCounts(b: Pick<StatusBinding, 'status'> & StatusBindingExt
   return { total: sets.reduce((n, s) => n + s.count, 0), aside: sets.reduce((n, s) => n + s.aside, 0), newcomers: d.newcomersTotal }
 }
 
-/** 引擎还没核对完、手里已经带着上次留下的删除或移动:这时报不出 toDecide,不能当成「没有要定的」。启动后每个库都会补一轮,只手动的也补。 */
+/** 引擎还没核对完:这时报不出 toDecide,不能当成「没有要定的」。两种样子:这次启动一轮都没跑过(lastSyncAt 空,
+ *  上次留下的可能还没从盘上读出来);或手里已经带着上次留下的删除或移动。启动后每个库都会补一轮,只手动的也补。 */
 export function recheckingDecisions(b: StatusBinding & StatusBindingExtras): boolean {
-  return b.enabled !== false && !b.status.toDecide && b.review?.decide === null && !!(b.review.deletes?.count || b.review.moves?.count)
+  return b.enabled !== false && !b.status.toDecide && b.review?.decide === null && (b.status.lastSyncAt === null || !!(b.review.deletes?.count || b.review.moves?.count))
 }
 
 /** 有决定正在做(进度条在走)。 */
