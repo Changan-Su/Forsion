@@ -28,5 +28,8 @@ export function MuseManagedRow({ field, label, children }: { field: string; labe
 /** Stands in for the Muse model picker while the admin manages the model. The Tangu UI gets it through the host seam. */
 export function MuseManagedModel({ control, label }: { control: MuseControlView; label: string }) {
   const { t } = useI18n()
-  return <><MuseManagedRow field="model" label={label}>{t(control.settings.model ? 'museManaged.model' : 'museManaged.unknown')}</MuseManagedRow><MuseManagedNote control={control} /></>
+  // The picker's own classes, so the row lands on the same grid as the control it replaces.
+  return <div className="profile-model-field agent-field" data-managed-field="model"><span>{label}</span>
+    <span className="muse-managed-value"><Lock size={12} aria-hidden="true" />{t(control.settings.model ? 'museManaged.model' : 'museManaged.unknown')}</span>
+    <MuseManagedNote control={control} /></div>
 }

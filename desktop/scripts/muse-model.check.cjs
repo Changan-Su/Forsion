@@ -120,6 +120,21 @@ async function main() {
     await pauseCase('zh', '卜算子', { head: /^停着 · ChatGPT 额度用完 · \d+月\d+日 \d\d:\d\d 恢复$/, row: /^停着 · .+ 恢复后自己接着跑 · 欠着 1 件$/, note: 'GPT 6 Luna 走 ChatGPT 订阅，额度用完了。换一个不走它的，马上接着跑。', tried: /^试过了，额度还没回来，仍按 .+ 等$/, tag: '同一份额度，用完了', idle: '待命' })
     await pauseCase('en', 'Muse', { head: /^Paused · ChatGPT quota used up · resets \w+ \d+, \d\d:\d\d$/, row: /^Paused · resumes by itself .+ · 1 item waiting$/, note: 'GPT 6 Luna uses your ChatGPT plan, which is out of quota. To continue now, pick one that doesn’t.', tried: /^Tried again\. Still no quota, waiting until .+$/, tag: 'Same quota, used up', idle: 'Standby' })
 
+    // 后台管理着模型:概览和 Super 页签都换成带锁的只读行,没有选择器
+    view.model = 'codex/gpt-6-luna'; view.failure = view.quotaPause = undefined
+    view.museControl = { fields: ['model'], settings: { model: 'cloud-background' } }
+    await open('zh'); await pick('卜算子', 'muse')
+    const locked = (scope) => win.locator(`${scope} [data-managed-field=model]`)
+    check('概览:受管理的模型只读', /云端后台模型/.test(await text('[data-profile-overview] [data-managed-field=model]')) && await win.locator('[data-profile-field=museModel]').count() === 0)
+    await captureWindow(app, path.join(OUT, 'managed-zh.png'))
+    await win.locator('[data-agent-profile=muse] [role=tab][title^="Super Agent"]').click(); await win.locator('[data-super-panel]').waitFor()
+    await win.locator('[data-super-panel] [data-group=activity]').click(); await win.waitForTimeout(400)
+    check('Super 页签:受管理的模型只读', await locked('[data-super-panel]').count() === 1 && await win.locator('[data-profile-field=superModel]').count() === 0)
+    await captureWindow(app, path.join(OUT, 'managed-super-zh.png'))
+    view.museControl = undefined
+    await win.evaluate(() => window.dispatchEvent(new Event('focus'))); await win.waitForTimeout(400)
+    check('停止管理后选择器回来', await locked('[data-super-panel]').count() === 0 && await win.locator('[data-profile-field=superModel]').count() === 1)
+
     readable = false
     await open('zh'); await pick('卜算子', 'muse')
     const unread = await text('[data-profile-field=museModel]')
