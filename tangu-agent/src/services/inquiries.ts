@@ -59,7 +59,7 @@ export function requestInquiry(
   payload: InquiryRequestPayload,
   signal?: AbortSignal,
   /** parked:调用方不等这个答案、这一轮照常往下跑(托盘 run 挂起的 ask_user,agentLoop)—— 名额不在这里还。 */
-  opts?: { parked?: boolean },
+  opts?: { parked?: boolean; /** 计划审阅的全文。事件里不带,只留给聊天里看。 */ plan?: string },
 ): Promise<string> {
   if (signal?.aborted) return Promise.resolve('(用户中止了运行)');
   if (isUnattendedRun(runId)) return Promise.resolve(INQUIRY_UNATTENDED_ANSWER);
@@ -88,7 +88,12 @@ export function requestInquiry(
       },
     });
     void publish(runId, 'inquiry_request', { inquiryId, ...payload });
-    trackPrompt({ id: inquiryId, kind: payload.kind === 'plan' ? 'plan' : 'inquiry', runId });
+    trackPrompt({
+      id: inquiryId, kind: payload.kind === 'plan' ? 'plan' : 'inquiry', runId,
+      content: payload.kind === 'plan'
+        ? { kind: 'plan', plan: opts?.plan ?? '', options: [...payload.options] }
+        : { kind: 'inquiry', question: payload.question, options: [...payload.options] },
+    });
   }), signal);
 }
 
