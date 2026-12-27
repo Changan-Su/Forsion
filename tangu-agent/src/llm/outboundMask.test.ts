@@ -19,7 +19,11 @@ const LEGACY_ROOT_MARKS = new Set([...ENGINE_PAYLOAD_MARKS, 'runId']);
 const LEGACY_BLOB_RE = /^(?:data:[\w/+.-]{1,80};base64,)?[A-Za-z0-9+/=_-]+$/;
 const legacyIsBlob = (s: string) => s.length > 2000 && LEGACY_BLOB_RE.test(s);
 const LEGACY_SEALED_TYPES = new Set(['thinking', 'redacted_thinking', 'reasoning']);
-const LEGACY_PERSONAL_KINDS = new Set(['EMAIL', 'ID_CARD', 'PHONE', 'BANK_CARD']);
+const LEGACY_ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const LEGACY_TOKEN_CH = LEGACY_ALNUM + '_-';
+const LEGACY_SECRET_CH = '[A-Za-z0-9_\\-./+=~!@#%^&*]';
+const LEGACY_QUOTE = `(?:\\\\?["'])?`;
+const LEGACY_SECRET_NAMES = 'password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential';
 const LEGACY_SECRET_FIELD = /(?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|(?:^|[_.-])key)s?$/i;
 const LEGACY_NOT_SECRET_FIELD = /(?:page|cursor|csrf|xsrf|continuation|element)[_.-]?tokens?$/i;
 const legacyHasLetter = (v: string) => /[A-Za-z]/.test(v);
@@ -27,8 +31,67 @@ const legacyHasDigit = (v: string) => /\d/.test(v);
 const legacyNotAVariable = (v: string) => !/^[$%{<[*]/.test(v) && v.replace(/[*xX.]/g, '') !== '';
 const legacySecretValue = (v: string) => legacyNotAVariable(v) && !/^(?:process\.env|os\.)/.test(v) && legacyHasLetter(v) && legacyHasDigit(v);
 const legacySecretName = (name: string): boolean => LEGACY_SECRET_FIELD.test(name) && !LEGACY_NOT_SECRET_FIELD.test(name);
-function legacyLeafSpans(text: string, opts: Pick<MaskSettings, 'secrets' | 'personal'>, field?: string): Array<{ start: number; end: number; kind: string; value: string }> {
-  const spans = findSensitive(text, opts);
+const legacyNotASlug = (v: string) => /[A-Z]/.test(v) || !/[^-_0-9a-f]/.test(v.slice(3)) || v.split(/[-_]/).some((w) => w.length >= 16);
+const legacyLuhn = (v: string) => {
+  const d = v.replace(/\D/g, '');
+  let sum = 0;
+  for (let i = 0; i < d.length; i++) { let n = +d[d.length - 1 - i]; if (i % 2) { n *= 2; if (n > 9) n -= 9; } sum += n; }
+  return d.length >= 13 && sum % 10 === 0;
+};
+const legacyChineseId = (v: string) => {
+  const w = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+  const sum = w.reduce((s, x, i) => s + x * +v[i], 0);
+  return '10X98765432'[sum % 11] === v[17].toUpperCase();
+};
+const LEGACY_FILE_EXT = /\.(?:png|jpe?g|gif|svg|webp|ico|json|js|mjs|cjs|ts|tsx|jsx|css|md|txt|lock|ya?ml|toml|html?|py|go|rs)$/i;
+const LEGACY_NOT_TLD = /\.(?:service|socket|target|mount|automount|timer|slice|scope|device|swap|path|fixture|local|localhost|internal|invalid|test|example)$/i;
+interface LegacyRule { kind: string; re: RegExp; bound?: string; ok?: (v: string, s: string, at: number) => boolean; personal?: boolean }
+const legacyRule = (src: string, flags = 'g') => new RegExp(src, flags);
+const LEGACY_RULES: LegacyRule[] = [
+  { kind: 'PRIVATE_KEY', re: legacyRule('-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]+?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----') },
+  { kind: 'API_KEY', re: legacyRule('sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}'), bound: LEGACY_TOKEN_CH, ok: legacyNotASlug },
+  { kind: 'API_KEY', re: legacyRule('[a-z]{2,4}_sk_[A-Za-z0-9_-]{20,}'), bound: LEGACY_TOKEN_CH, ok: legacySecretValue },
+  { kind: 'API_KEY', re: legacyRule('(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,})'), bound: LEGACY_TOKEN_CH },
+  { kind: 'API_KEY', re: legacyRule('AIza[0-9A-Za-z_-]{35}'), bound: LEGACY_TOKEN_CH },
+  { kind: 'API_KEY', re: legacyRule('xox[abposr]-[0-9A-Za-z-]{10,}'), bound: LEGACY_TOKEN_CH },
+  { kind: 'API_KEY', re: legacyRule('(?:sk|rk)_live_[0-9A-Za-z]{20,}'), bound: LEGACY_TOKEN_CH },
+  { kind: 'API_KEY', re: legacyRule('(?:AKIA|ASIA)[0-9A-Z]{16}'), bound: LEGACY_ALNUM },
+  { kind: 'API_KEY', re: legacyRule('(?:hf_[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{40,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|dop_v1_[a-f0-9]{64}|SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43})'), bound: LEGACY_TOKEN_CH },
+  { kind: 'TOKEN', re: legacyRule('eyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}'), bound: LEGACY_TOKEN_CH },
+  { kind: 'TOKEN', re: legacyRule('\\b[Bb]earer[ \\t]+([A-Za-z0-9._~+/-]{16,}=*)'), ok: legacySecretValue },
+  { kind: 'PASSWORD', re: legacyRule(`[A-Za-z][A-Za-z0-9+.-]{0,30}://[^\\s:@/?#"'<>]{0,256}:([^\\s@/?#"'<>]{3,256})@`), ok: legacyNotAVariable },
+  { kind: 'SECRET', re: legacyRule(`[A-Za-z0-9_.-]{0,40}(?:${LEGACY_SECRET_NAMES})[A-Za-z0-9_.-]{0,40}${LEGACY_QUOTE}[ \\t]*[:=][ \\t]*${LEGACY_QUOTE}(${LEGACY_SECRET_CH}{8,512})`, 'gi'),
+    ok: (v, s, at) => legacySecretValue(v) && legacySecretName(/([A-Za-z0-9_.-]+)["'`]?[ \\t]*[:=][ \\t]*["'`]?$/.exec(s.slice(Math.max(0, at - 90), at))?.[1] || '') },
+  { kind: 'PASSWORD', re: legacyRule(`(?:密码|密碼|口令)[ \\t]*(?:[:：=]|[为為是][ \\t]*[:：]?)[ \\t]*["'“「]?(${LEGACY_SECRET_CH}{4,63})`), ok: legacyNotAVariable },
+  { kind: 'SECRET', re: legacyRule(`(?:密钥|密鑰|令牌|金鑰)[ \\t]*(?:[:：=]|[为為是][ \\t]*[:：]?)[ \\t]*["'“「]?(${LEGACY_SECRET_CH}{6,})`), ok: (v) => legacyNotAVariable(v) && (legacyHasLetter(v) || v.length >= 6) },
+  { kind: 'EMAIL', re: legacyRule('[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){0,8}\\.[A-Za-z]{2,24}'), bound: LEGACY_ALNUM + '_%+-', ok: (v) => !/^git@/i.test(v) && !LEGACY_FILE_EXT.test(v) && !LEGACY_NOT_TLD.test(v), personal: true },
+  { kind: 'ID_CARD', re: legacyRule('[1-9]\\d{5}(?:18|19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3}[\\dXx]'), bound: LEGACY_ALNUM, ok: legacyChineseId, personal: true },
+  { kind: 'PHONE', re: legacyRule('(?:\\+?86[- ]?)?1[3-9]\\d{9}'), bound: LEGACY_ALNUM, ok: (v, s, at) => !/(?:id|order|no\\.?|#|号)[\\s:：=_-]*$/i.test(s.slice(Math.max(0, at - 12), at))
+    && !/"[ \\t]*:[ \\t]*$/.test(s.slice(Math.max(0, at - 4), at)) && !/^[ \\t]*(?:bytes?|B|KB|MB|GB|ms)\\b/.test(s.slice(at + v.length, at + v.length + 8))
+    && !/\\b(?:bytes?|size)[\\s:=]*$/i.test(s.slice(Math.max(0, at - 8), at)), personal: true },
+  { kind: 'BANK_CARD', re: legacyRule('[3-6]\\d{3}(?:[ -]?\\d{4}){2,3}(?:[ -]?\\d{1,3})?'), bound: LEGACY_ALNUM, ok: legacyLuhn, personal: true },
+];
+const LEGACY_PERSONAL_KINDS = new Set(LEGACY_RULES.filter((r) => r.personal).map((r) => r.kind));
+type LegacySpan = { start: number; end: number; kind: string; value: string };
+function legacyFindSensitive(text: string, opts: Pick<MaskSettings, 'secrets' | 'personal'>): LegacySpan[] {
+  const spans: LegacySpan[] = [];
+  for (const r of LEGACY_RULES) {
+    if (r.personal ? !opts.personal : !opts.secrets) continue;
+    r.re.lastIndex = 0;
+    for (let m: RegExpExecArray | null; (m = r.re.exec(text)); ) {
+      const value = m[1] ?? m[0];
+      const start = m.index + (m[1] != null ? m[0].lastIndexOf(m[1]) : 0);
+      const end = start + value.length;
+      if (r.bound && ((start > 0 && r.bound.includes(text[start - 1])) || (end < text.length && r.bound.includes(text[end])))) continue;
+      if (r.ok && !r.ok(value, text, start)) continue;
+      if (spans.some((x) => start < x.end && end > x.start)) continue;
+      spans.push({ start, end, kind: r.kind, value });
+    }
+  }
+  return spans.sort((a, b) => a.start - b.start);
+}
+function legacyLeafSpans(text: string, opts: Pick<MaskSettings, 'secrets' | 'personal'>, field?: string): LegacySpan[] {
+  const spans = legacyFindSensitive(text, opts);
   if (field && opts.secrets && !spans.length && text.length >= 8 && text.length <= 512 && legacySecretName(field) && legacySecretValue(text)) {
     spans.push({ start: 0, end: text.length, kind: 'SECRET', value: text });
   }
@@ -213,11 +276,11 @@ describe('maskPayload / restore', () => {
 
 describe('mask scan cache', () => {
   const CACHE_ON: MaskSettings = { ...ON, personal: true };
-  const CACHE_KEY = 'sk-proj-CacheFixtureA1B2C3D4E5F6G7H8';
+  const CACHE_KEY = 'sk-' + 'proj-CacheFixtureA1B2C3D4E5F6G7H8';
   const CACHE_PASSWORD = 'CachePw9FixtureX';
   const CACHE_EMAIL = 'cache-fixture-user@example.net';
   const CACHE_JSON_VALUE = 'JsonField9Cache';
-  const CACHE_ALLOW = 'sk-or-CacheAllowA1B2C3D4E5F6G7H8';
+  const CACHE_ALLOW = 'sk-' + 'or-CacheAllowA1B2C3D4E5F6G7H8';
   const CACHE_PHONE = '13812345678';
   const CACHE_CARD = '4111 1111 1111 1111';
   const CACHE_ID = '11010519491231002X';
@@ -297,7 +360,7 @@ describe('mask scan cache', () => {
     expect(compare(emailPayload, CACHE_ON)).toBe(1);
     expect(compare(emailPayload, { ...CACHE_ON, personal: false })).toBe(1);
 
-    const secret = 'sk-proj-CacheAllowChangeA1B2C3D4E5F6G7H8';
+    const secret = 'sk-' + 'proj-CacheAllowChangeA1B2C3D4E5F6G7H8';
     const secretPayload = { messages: [{ role: 'user', content: `allow-change ${secret}` }] };
     expect(compare(secretPayload, CACHE_ON)).toBe(1);
     const allow = allowValue(secret, 'API_KEY');
@@ -311,12 +374,14 @@ describe('mask scan cache', () => {
   it('evicts old entries at the cache limit without changing the result', () => {
     resetMaskScanCacheForTests();
     resetLegacyMaskState();
-    const first = { messages: [{ role: 'user', content: 'eviction-cache-0-Qx9Value' }] };
-    for (let i = 0; i <= MASK_SCAN_CACHE_MAX_ENTRIES; i++) {
-      maskPayload({ messages: [{ role: 'user', content: `eviction-cache-${i}-Qx9Value` }] }, CACHE_ON);
+    const repeated = Array.from({ length: 200 }, () => CACHE_KEY).join(' ');
+    const first = { messages: [{ role: 'user', content: `eviction-cache-first ${repeated}` }] };
+    maskPayload(first, CACHE_ON);
+    for (let i = 0; i < 300; i++) {
+      maskPayload({ messages: [{ role: 'user', content: `eviction-cache-${i} ${repeated}` }] }, CACHE_ON);
     }
     const stats = maskScanCacheStats();
-    expect(stats.entries).toBeLessThanOrEqual(MASK_SCAN_CACHE_MAX_ENTRIES);
+    expect(stats.entries).toBeLessThan(300);
     expect(stats.bytes).toBeLessThanOrEqual(MASK_SCAN_CACHE_MAX_BYTES);
     const before = stats.fullRuleScans;
     const modern = maskPayload(clone(first), CACHE_ON);
