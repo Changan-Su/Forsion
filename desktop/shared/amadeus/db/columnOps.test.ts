@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { copyColumn, insertColumn, keepQuestionLabels } from './columnOps'
+import { copyColumn, insertColumn, keepQuestionLabels, renameColumnId } from './columnOps'
 import { formLabel, publicForm } from './formView'
 import { orderColumns } from './viewCols'
 import type { DbFile } from './schema'
@@ -58,5 +58,21 @@ describe('改列名保住题目', () => {
     expect(keepQuestionLabels(own, 'c')).toBe(own)
     expect(formLabel(renamed(own).views![0], own.columns[2])).toBe('几个？')
     for (const d of [form({ hidden: ['c'] }), form({ form: { fields: ['a'] } }), db()]) expect(keepQuestionLabels(d, 'c')).toBe(d)
+  })
+})
+
+describe('笔记视图改属性名', () => {
+  it('各视图按编号记着这一列的地方一起换,没有的键不冒出来', () => {
+    const views = (id: string): unknown => [{ id: 'v', name: 'V', type: 'table', groupBy: id, order: ['a', id, 'c'], hidden: [id], freezeCol: id, widths: { [id]: 90, c: 50 },
+      filters: [{ colId: id, op: 'is', value: 'b' }], sorts: [{ colId: id, dir: 'asc' }], sort: { colId: id, dir: 'asc' } },
+    { id: 'f', name: 'F', type: 'form', form: { fields: [id], required: [id], labels: { [id]: '几个?' } } }]
+    const next = renameColumnId(db({ views: views('b') } as never), 'b', '新名')
+    expect(next.columns.map((c) => c.id)).toEqual(['a', '新名', 'c'])
+    expect(next.views).toEqual(views('新名'))
+    expect(Object.keys(next.views![1].form!)).toEqual(['fields', 'required', 'labels'])
+  })
+  it('原来的没了、新名字已经有了:不动', () => {
+    const d = db()
+    expect([renameColumnId(d, '没了', 'x'), renameColumnId(d, 'b', 'c')].every((x) => x === d)).toBe(true)
   })
 })

@@ -6,7 +6,8 @@ import { lastUndo, redoDb, undoDb, undoEntry, undoGroup, type UndoCount } from '
 
 registerMessages({
   'dbundo.undo': { zh: '撤销', en: 'Undo' },
-  'dbundo.skipped': { zh: '有 {n} 处已经被改过，没有动', en: '{n} already changed elsewhere, left as is' },
+  'dbundo.skipped': { zh: '有 {n} 处已经被改过，没有动', en: 'Skipped {n}: changed elsewhere since' },
+  'dbundo.gone': { zh: '这一步已经撤销过了', en: 'Already undone' },
   'dbundo.rowDeleted': { zh: '删了 1 行', en: 'Deleted 1 row' },
   'dbundo.rowsDeleted': { zh: '删了 {n} 行', en: 'Deleted {n} rows' },
   'dbundo.colDeleted': { zh: '删了「{name}」这一列', en: 'Deleted the “{name}” column' },
@@ -72,7 +73,7 @@ export function withUndoToast(ref: string | undefined, text: string, act: () => 
   undoGroup(ref, text, act)
   const entry = lastUndo(ref)
   if (!entry || entry === before) return
-  notifyApp({ text, receipt: true, durationMs: 8000, action: { label: translate('dbundo.undo'), run: () => report(undoEntry(ref, entry)) } })
+  notifyApp({ text, receipt: true, durationMs: 8000, action: { label: translate('dbundo.undo'), run: () => { const r = undoEntry(ref, entry); if (r) report(r); else notifyApp({ text: translate('dbundo.gone'), receipt: true }) } } })
 }
 
 /** 连着删几次,屏幕上还是一条:「删了 n 行」,撤销把这一条里算进去的几次都退掉。它离开屏幕后重新数。 */

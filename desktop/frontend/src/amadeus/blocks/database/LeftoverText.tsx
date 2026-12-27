@@ -23,14 +23,16 @@ export function leftoverOf(raw: CellValue | undefined, col: DbColumn): string | 
   if (!isValueType(col.type)) return null
   const base = resolveBaseType(col.type)
   // 插件面板拿 0 / 1 填勾选列,那不是换类型留下的
-  if (base === 'checkbox' && typeof raw !== 'string') return null
+  if (base === 'checkbox' && (raw === 0 || raw === 1)) return null
   return leftover(raw, { type: col.type, base })
 }
 
-/** 笔记视图的一格:属性里的字按列类型折算不出来时,把原文交给格子,跟普通表一样能画成灰字。 */
+/** 笔记属性的原值,换类型前的预览按它算。格子装不下的(对象、日期对象)当作没有。 */
+export const noteRaw = (raw: unknown): CellValue => (typeof raw === 'string' || typeof raw === 'boolean' || (typeof raw === 'number' && Number.isFinite(raw)) ? raw : Array.isArray(raw) ? raw.map(String) : null)
+/** 笔记视图的一格:属性的原值按列类型折算不出来、或者只折算得了一部分时,把原值交给格子,跟普通表一样显示。 */
 export function noteCellValue(raw: unknown, col: DbColumn): CellValue {
-  const v = fmValueToCell(raw, resolveBaseType(col.type))
-  return typeof raw === 'string' && raw && leftoverOf(raw, col) !== null ? raw : v
+  const base = resolveBaseType(col.type), kept = noteRaw(raw)
+  return (Array.isArray(kept) && base === 'select') || leftoverOf(kept, col) !== null ? kept : fmValueToCell(raw, base)
 }
 
 /** 文本框一类的格子点开就能改能清;勾选、评分这些没有框的,给一个清除按钮。 */

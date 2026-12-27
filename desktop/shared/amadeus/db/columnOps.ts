@@ -1,7 +1,8 @@
 /** 列的插入、复制和改名。都是 `(表) => 表` 的纯函数,在存盘队列里重放也成立;新列的编号由调用方在外面取好。 */
 import { orderColumns } from './viewCols'
 import { formFields } from './formView'
-import type { DbColumn, DbFile } from './schema'
+import { renameColumnAndFormulas } from './formula'
+import type { DbColumn, DbFile, DbView, DbViewForm } from './schema'
 
 /** 插到 anchor 的左边或右边。首列是标题列,谁也不能插到它前面。
  *  正在看的视图自己排了列序的,新列也插进那份列序;不插的话它会跑到最后。 */
@@ -30,6 +31,28 @@ export function copyColumn(d: DbFile, viewId: string, colId: string, newId: stri
   for (let i = 2; names.has(name.trim().toLowerCase()); i++) name = `${baseName} ${i}`
   const next = insertColumn(d, viewId, { ...structuredClone(col), id: newId, name }, colId, 'right')
   return next === d ? d : { ...next, rows: next.rows.map((r) => (colId in r.cells ? { ...r, cells: { ...r.cells, [newId]: structuredClone(r.cells[colId]) } } : r)) }
+}
+
+/** 笔记视图改属性名:列的编号就是属性名,所以各视图里按编号记着这一列的地方一起换。 */
+export function renameColumnId(d: DbFile, from: string, to: string): DbFile {
+  if (from === to || !d.columns.some((c) => c.id === from) || d.columns.some((c) => c.id === to)) return d
+  const id = <T,>(v: T): T => (v === from ? to as T : v)
+  const ids = <T,>(list: T[] | undefined): T[] | undefined => list?.map(id)
+  const keys = <T,>(map: Record<string, T> | undefined): Record<string, T> | undefined => map && Object.fromEntries(Object.entries(map).map(([k, v]) => [id(k), v]))
+  /** 只换这一视图本来就有的键:凭空多出 undefined 的键会被写盘校验拒掉。 */
+  const swap = <T extends object>(o: T, how: { [K in keyof T]?: (v: T[K]) => T[K] }): T => {
+    const next = { ...o }
+    for (const k of Object.keys(how) as (keyof T)[]) if (next[k] !== undefined) next[k] = how[k]!(next[k])
+    return next
+  }
+  const sorted = <T extends { colId: string }>(s: T): T => ({ ...s, colId: id(s.colId) })
+  const views = d.views?.map((v) => swap<DbView>(v, {
+    groupBy: id, treeCol: id, valueCol: id, dateCol: id, freezeCol: id, hidden: ids, order: ids, widths: keys, stats: keys,
+    filters: (list) => list?.map(sorted), sorts: (list) => list?.map(sorted), sort: (s) => s && sorted(s),
+    fold: (f) => f && swap(f, { by: ids, timeCol: id }), gantt: (g) => g && swap(g, { startCol: id, endCol: id }),
+    form: (f) => f && swap<DbViewForm>(f, { fields: ids, required: ids, labels: keys, desc: keys, layout: keys, defaults: keys, submitterCol: id }),
+  }))
+  return { ...d, columns: renameColumnAndFormulas(d.columns, from, to, to), ...(views ? { views } : {}) }
 }
 
 /** 改列名之前,把还在用列名当题目的问卷各写一份原来的名字:在表里改列名,发出去的题目不跟着变。 */

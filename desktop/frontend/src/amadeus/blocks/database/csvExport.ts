@@ -11,6 +11,7 @@
  *  ⚠️ 落盘那一步是 **host 门控**:桌面走主进程保存对话框(IPC),web 退化成浏览器下载,移动端整个按钮
  *     不出现(WebView 里 `<a download>` 不可靠,留个点了没反应的按钮比没有更糟)。门控写在本文件里,
  *     已登记进 scripts/platform-parity.check.cjs 的 GATE_FILES + KNOWN_GATES。 */
+import { leftoverOf } from './LeftoverText'
 import { toCsv, withBom } from '@amadeus-shared/db/csv'
 import { fileRefs } from '@amadeus-shared/db/fileCell'
 import { formatNumber } from '@amadeus-shared/db/numberFormat'
@@ -51,6 +52,9 @@ export function csvCellText(row: DbRow, col: DbColumn, ctx: CsvCtx): string {
   if (col.type === 'autonumber' && typeof raw === 'number') return `${col.prefix ?? ''}${raw}`
   // created / updated 落盘是 `YYYY-MM-DDTHH:mm`,屏幕上把 T 换成空格,导出跟着走
   if ((col.type === 'created' || col.type === 'updated') && typeof raw === 'string') return raw.replace('T', ' ')
+  // 换过类型、这一格换不过去:表格里画的是原文,导出也给原文
+  const kept = leftoverOf(raw, col)
+  if (kept !== null) return kept
   const base = resolveBaseType(col.type)
   const v: CellValue = coerceForDisplay(raw, base)
   if (base === 'checkbox') return v === true ? 'TRUE' : 'FALSE'

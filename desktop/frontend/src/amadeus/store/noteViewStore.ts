@@ -183,16 +183,17 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
   },
 
   async renameProp(folder, oldKey, newKey) {
+    // 刚改的格子还在等着写:先写完,不然旧键会在改名之后又被写回来
+    await flushNoteViewProps()
     const fv = get().folders[folder]
     if (!fv) return
-    await Promise.all(
+    try { await Promise.all(
       fv.props.map((p) => {
         if (!(oldKey in p.fm)) return Promise.resolve()
         const patch = { [oldKey]: undefined, [newKey]: p.fm[oldKey] }
         return unifiedPatchFm(p.path, patch) ?? amadeus.setPageFrontmatter(p.path, patch) // 同 setProp(G1-05)
       }),
-    )
-    await get().refresh(folder)
+    ) } finally { await get().refresh(folder) }
   },
 
   async addNote(folder, preferredName) {
