@@ -14,6 +14,7 @@ import type { CellValue, ColumnType, DbFile } from '@amadeus-shared/db/schema'
 vi.mock('../../api', () => ({ amadeus: {} }))
 const { DatabaseEmbed } = await import('./DatabaseEmbed')
 const { useDbStore } = await import('../../store/dbStore')
+const { pressCell } = await import('./gridTestKit')
 const g = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean; React: typeof React }
 g.IS_REACT_ACT_ENVIRONMENT = true
 g.React = React
@@ -40,11 +41,14 @@ async function mount(cells: Record<string, CellValue>, types: ColumnType[]): Pro
 const retype = (type: ColumnType): Promise<void> => act(async () => {
   useDbStore.getState().mutate(REF, (d) => ({ ...d, columns: d.columns.map((c) => c.id === 'c1' ? { ...c, type } : c) }))
 })
-const open = (col = 'c1'): Promise<void> => act(async () => {
-  cell(col).querySelector<HTMLElement>('.amx-db-value-display')!.click()
-  await Promise.resolve()
-  host().querySelector<HTMLInputElement>('.amx-db-input')?.focus()
-})
+/** 点一下选中,再点一下编辑。 */
+const open = async (col = 'c1'): Promise<void> => {
+  const el = cell(col).querySelector<HTMLElement>('.amx-db-value-display')!
+  await pressCell(el)
+  expect(input()).toBeNull()
+  await pressCell(el)
+  await act(async () => { input()?.focus() })
+}
 const blur = (): Promise<void> => act(async () => { input().blur() })
 const press = (el: HTMLElement, key: string): Promise<void> => act(async () => {
   el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
@@ -105,6 +109,8 @@ describe('没改内容就离开:不写', () => {
     for (const col of ['c1', 'c2', 'c3', 'c4']) {
       expect(cell(col).contains(input())).toBe(true)
       await press(input(), 'Tab')
+      expect(input()).toBeNull() // 下一格只是选中,回车才进去
+      if (col !== 'c4') await press(document.activeElement as HTMLElement, 'Enter')
     }
     expect(data()).toBe(before)
     expect(raw('c2')).toEqual(['甲', '乙'])

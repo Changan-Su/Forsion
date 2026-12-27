@@ -92,7 +92,7 @@ async function untouchedCells() {
     await win.locator('.amx-db-type-trigger').waitFor({ state: 'detached' })
   }
   const leaveByClick = async (row) => {
-    await memo(row).locator('.amx-db-value-display').click()
+    await memo(row).locator('.amx-db-value-display').dblclick()
     await memo(row).locator('.amx-db-input').waitFor()
     await win.getByText('Before the database.').click()
     await memo(row).locator('.amx-db-input').waitFor({ state: 'detached' })
@@ -106,7 +106,7 @@ async function untouchedCells() {
   await retype('text', '文本')
   check('switching the type back shows the original text', (await memo('r1').innerText()).trim() === 'abc' && (await memo('r2').innerText()).trim() === '12abc', stored())
   await win.screenshot({ path: path.join(shots, 'retyped-back.png') })
-  await memo('r2').locator('.amx-db-value-display').click()
+  await memo('r2').locator('.amx-db-value-display').dblclick()
   await memo('r2').locator('.amx-db-input').fill('edited')
   await win.getByText('Before the database.').click()
   await until(() => stored()[1] === 'edited')
@@ -176,6 +176,17 @@ async function visualReview() {
       return { focused: el === active || el.contains(active), layers }
     })
     verify(`${name}: one cell focus surface`, report.focused && report.layers.length <= 1, report)
+  }
+  /** 选中的格:外框由盖在表上的那一层画,格子自己不再描边,键盘归表。 */
+  const selectedSurface = async (target, name) => {
+    const report = await target.evaluate((el) => {
+      const grid = el.closest('.amx-db-scroll'), frames = [...grid.querySelectorAll('.amx-db-selframe:not([hidden])')].map((n) => n.getBoundingClientRect())
+      const r = el.getBoundingClientRect(), cs = getComputedStyle(el), near = (a, b) => Math.abs(a - b) <= 1.5
+      return { frames: frames.length, fits: frames.length === 1 && near(frames[0].left, r.left) && near(frames[0].top, r.top) && near(frames[0].width, r.width) && near(frames[0].height, r.height),
+        handle: grid.querySelectorAll('.amx-db-fillhandle:not([hidden])').length, plain: cs.boxShadow === 'none' && cs.outlineStyle === 'none',
+        keys: document.activeElement === grid.querySelector('[data-grid-input]') }
+    })
+    verify(`${name}: one frame around the cell`, report.fits && report.handle === 1 && report.plain && report.keys, report)
   }
   const checkToolbar = async (label) => {
     const report = await table.locator('.amx-db-viewbar').evaluate((bar) => {
@@ -278,9 +289,9 @@ async function visualReview() {
     sourceCount.countRect?.visible && !sourceCount.overlap, sourceCount)
   await shoot('visual-light-header-hover', true)
   const title = cell('r1', 'name')
-  await title.focus()
+  await title.locator('.amx-db-value-display').click()
   await pause()
-  await focusSurface(title, 'Light selected cell')
+  await selectedSurface(title, 'Light selected cell')
   await shoot('visual-light-selected')
   const before = await cellGeometry(title)
   const typography = await table.evaluate((el) => {
@@ -296,8 +307,8 @@ async function visualReview() {
   verify('Compact Chinese / Latin text stays readable at automatic widths', typography.body.size === 13 &&
     typography.body.line >= typography.body.size * 1.4 && typography.chip.size >= 12 && before.rowHeight <= 34 &&
     typography.names.every((name) => !name.clipped), typography)
-  await title.locator('.amx-db-value-display').click()
-  await title.locator('input').waitFor()
+  await title.locator('.amx-db-value-display').dblclick()
+  await title.locator('.amx-db-input').waitFor()
   await pause()
   const editing = await cellGeometry(title)
   verify('Editing preserves text origin, font and row geometry', Math.abs(before.rowHeight - editing.rowHeight) <= 1 &&
@@ -308,7 +319,7 @@ async function visualReview() {
   await shoot('visual-light-editing')
   await win.keyboard.press('Escape')
 
-  await cell('r1', 'state').locator('.amx-db-cellbtn').click()
+  await cell('r1', 'state').locator('.amx-db-cellbtn').dblclick()
   await checkMenu('Select options')
   const menuType = await win.locator('.amx-db-pop').last().evaluate((el) => {
     const cs = getComputedStyle(el), input = el.querySelector('input'), field = getComputedStyle(input)
@@ -387,7 +398,7 @@ async function visualReview() {
   verify('Record page title is the title column itself, not repeated as a property', !peekTitle.h1 && peekTitle.title && peekTitle.first && !peekTitle.labels.some((l) => l.includes('任务名称')) && peekTitle.size >= 20, peekTitle)
   const prop = win.locator('.amx-db-peek [data-db-cell="name"]')
   await prop.locator('.amx-db-value-display').click()
-  await prop.locator('input').waitFor()
+  await prop.locator('.amx-db-input').waitFor()
   await focusSurface(prop, 'Peek property editor')
   await shoot('visual-light-peek-editing')
   await win.keyboard.press('Escape')
@@ -401,10 +412,10 @@ async function visualReview() {
   const dark = await colors()
   verify('Real theme command updates the palette as well as mode', dark.mode === 'dark' && dark.text !== light.text &&
     (dark.body !== light.body || dark.bg !== light.bg), { light, dark })
-  await title.focus()
-  await focusSurface(title, 'Dark selected cell')
+  await title.locator('.amx-db-value-display').click()
+  await selectedSurface(title, 'Dark selected cell')
   await shoot('visual-dark-selected')
-  await cell('r1', 'state').locator('.amx-db-cellbtn').click()
+  await cell('r1', 'state').locator('.amx-db-cellbtn').dblclick()
   await checkMenu('Dark select options')
   await checkMenuFocus(win.locator('.amx-db-option-search'), 'Dark option search')
   await shoot('visual-dark-select-menu')

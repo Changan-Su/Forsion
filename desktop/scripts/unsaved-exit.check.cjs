@@ -222,7 +222,7 @@ async function prepare(win, kind, untouched, drawing) {
     await cell.waitFor({ timeout: 12000 })
     if (untouched) return
     await sleep(1000)
-    await cell.click()
+    await cell.dblclick()
     await sleep(200)
     await win.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
     await win.keyboard.type('LASTEDIT')

@@ -11,6 +11,7 @@
 // K6 切视图保住 React 实例/搜索 / K7 数据库引用露源码时表格照样渲染(2026-10-13 起文件引用类嵌入同 Obsidian:
 //   光标进那一行 / 点 </> 都只是把源码露在嵌入上方,嵌入不收) / K8 v3 数据库不抢 Shift 选字。
 // K11 坏 JSON 的按钮块回落普通代码块、改好当场变回按钮(R-13)/ K12 按钮块悬停不冒代码块工具条(R-14)。
+// K13 选中格子时按键归表、点回正文就归正文,表自己刷新不把焦点抢回去。
 // 用法:node scripts/e2e-editor.cjs --check=embed-inputs
 const fs = require('fs'), os = require('os'), path = require('path')
 const { chromium } = require('playwright-core')
@@ -118,6 +119,41 @@ async function main() {
     await p.waitForTimeout(300)
     const tail = await p.evaluate((s) => document.querySelector(s).querySelector(':scope > p:last-of-type').textContent, PM)
     record('K2 嵌入外 Backspace 照常生效(正文真删了一个字)', tail === '后一段', `tail=${tail}`)
+    await p.close()
+  }
+
+  // ── K13:选中的格子收键盘,正文一个字不动;回到正文后表不许再抢焦点。
+  {
+    const p = await fresh(browser)
+    const tail = p.locator(`${PM} > p`).last()
+    const box = await tail.boundingBox()
+    await p.mouse.click(box.x + 2, box.y + box.height / 2) // 段首:漏一个 Backspace 就会合并段落
+    const at = (row, col) => p.locator(`[data-row="${row}"] [data-db-cell="${col}"]`)
+    const val = (row, col) => p.evaluate(([r, c]) => window.__dbStore.getState().entries['任务.db'].data.rows.find((x) => x.id === r)?.cells[c], [row, col])
+    const inGrid = () => p.evaluate(() => !!document.activeElement?.hasAttribute('data-grid-input'))
+    await at('t1', 'c1').click()
+    await p.waitForTimeout(150)
+    await p.keyboard.press('Backspace'); await p.waitForTimeout(150)
+    const cleared = await val('t1', 'c1')
+    await p.keyboard.press('ControlOrMeta+z'); await p.waitForTimeout(200)
+    record('K13 选中后 Backspace 只清格子,撤销也归表', !cleared && (await val('t1', 'c1')) === '首页视觉稿' && await inGrid(), JSON.stringify({ cleared, back: await val('t1', 'c1') }))
+    const a = await at('t1', 'c3').boundingBox(), b = await at('t2', 'c4').boundingBox()
+    await p.mouse.move(a.x + 8, a.y + 8); await p.mouse.down(); await p.mouse.move(b.x + 8, b.y + 8, { steps: 6 }); await p.mouse.up()
+    await p.keyboard.press('Delete'); await p.waitForTimeout(150)
+    const gone = [await val('t1', 'c3'), await val('t1', 'c4'), await val('t2', 'c3'), await val('t2', 'c4')]
+    await p.keyboard.press('ControlOrMeta+z'); await p.waitForTimeout(200)
+    const st = await docState(p)
+    record('K13 拖出一片再清空、撤销,笔记没选字没落盘', gone.every((v) => v == null || v === '') && (await val('t2', 'c4')) === 300 && st.paras === 3 && st.table && st.writes === 0 &&
+      !(await p.evaluate(() => String(getSelection()))), JSON.stringify({ gone, st }))
+    await at('t1', 'c1').click()
+    await p.keyboard.type('新标题'); await p.keyboard.press('Enter'); await p.waitForTimeout(150)
+    record('K13 选中后直接打字替换整格', (await val('t1', 'c1')) === '新标题', String(await val('t1', 'c1')))
+    const end = await tail.boundingBox()
+    await p.mouse.click(end.x + end.width - 2, end.y + end.height / 2)
+    await p.evaluate(() => window.__dbStore.getState().mutate('任务.db', (d) => ({ ...d, rows: d.rows.map((r) => (r.id === 't2' ? { ...r, cells: { ...r.cells, c1: '别处改的' } } : r)) })))
+    await p.waitForTimeout(200)
+    await p.keyboard.type('接着写'); await p.waitForTimeout(200)
+    record('K13 点回正文后表格刷新不抢焦点', (await tail.innerText()).includes('接着写') && !(await inGrid()) && (await val('t1', 'c1')) === '新标题', await tail.innerText())
     await p.close()
   }
 
