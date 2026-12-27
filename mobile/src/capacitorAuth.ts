@@ -1,6 +1,6 @@
 /**
  * Capacitor 原生登录的存取与浏览器那条路(应用内登录的半屏在 signInSheet.ts,令牌也经这里落盘):用系统内浏览器打开 Forsion 登录页,
- * 经自定义 scheme 深链 `tangu://auth-callback?token=…` 回跳 app;token 存 @capacitor/preferences(安全存储)。
+ * 经自定义 scheme 深链 `tangu://auth-callback?token=…` 回跳 app;token 存 @capacitor/preferences。
  *
  * 依赖 AndroidManifest.xml 里 tangu scheme 的 intent-filter(见 android/app/src/main/AndroidManifest.xml)。
  * 若 Forsion `/auth` 只放行 http(s) 作 redirect 目标,改用 https bounce 中转页 302 到 tangu://,或走 App Links。
@@ -14,7 +14,8 @@ import { nativeApiOrigin } from './nativeApiBase'
 // A credential-free event for sibling WebViews. Token refreshes belong to the same session.
 export const NATIVE_AUTH_CHANGE = 'forsion_native_auth_change'
 function notifyOtherWindows(): void {
-  localStorage.setItem(NATIVE_AUTH_CHANGE, `${Date.now()}-${Math.random()}`)
+  // 令牌已经写好 / 删掉了:存储满了只是别的窗口晚一点知道,不能报成没登录上
+  try { localStorage.setItem(NATIVE_AUTH_CHANGE, `${Date.now()}-${Math.random()}`) } catch (err) { console.warn('[tangu-mobile] sibling windows not notified:', err) }
 }
 
 const TOKEN_KEY = 'forsion_token'
@@ -28,16 +29,17 @@ async function withTokenLock<T>(work: () => Promise<T>): Promise<T> {
   return navigator.locks ? await navigator.locks.request('forsion-mobile-auth', work) : work()
 }
 
-async function saveLogin(t: string): Promise<void> {
+async function saveLogin(t: string, wanted: () => boolean = () => true): Promise<void> {
   await withTokenLock(async () => {
+    if (!wanted()) throw new Error('Sign-in cancelled.')
     await Preferences.set({ key: TOKEN_KEY, value: t })
     notifyOtherWindows()
   })
 }
 
-/** 应用内登录拿到令牌:存好再重载,和浏览器回跳之后走的是同一条路。没存上就抛,原来的登录态不动。 */
-export async function completeLogin(token: string): Promise<void> {
-  await saveLogin(token)
+/** 应用内登录拿到令牌:存好再重载。没存上就抛,原来的登录态不动。等锁的这会儿用户收起了半屏(wanted 为假)就不存。 */
+export async function completeLogin(token: string, wanted?: () => boolean): Promise<void> {
+  await saveLogin(token, wanted)
   location.reload()
 }
 

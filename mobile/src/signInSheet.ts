@@ -4,7 +4,7 @@
  *
  * 代码只有两个来源,都验过签:随包的那份(构建时核过签名),和上次更新换上的更新版(readActiveCoreUpdates 每次现验)。
  * ⚠️ 不能换成 prepareCoreUpdates:它给这次启动记一笔、等插件都起来了才销账;登录前没人销账,两次就把好版本判坏。
- * 令牌只经 completeLogin 落进安全存储(和浏览器回跳同一条路),登录成功之前旧账号的登录态不动。
+ * 令牌只经 completeLogin 落盘,登录成功之前旧账号的登录态不动。
  */
 import { App } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
@@ -18,13 +18,14 @@ import { bundledExtendCode, extendCoreBundle } from './plugins/bundledExtend'
 import { capacitorPluginFs } from './plugins/capacitorPluginFs'
 import { readActiveCoreUpdates } from './plugins/coreUpdates'
 import { extendFromVerifiedFiles } from './plugins/extendVerify'
+import { isSignInOpen, setSignInOpen } from './signInState'
 
 /** 给登录界面的宿主接口(Extend src/renderer/signIn/native.tsx 的 NativeSignInHost)。成员只增不改。 */
 export interface SignInHost {
   version: 1
   cloudUrl: string
   clientTag(): Promise<string | undefined>
-  save(token: string): Promise<void>
+  save(token: string, wanted?: () => boolean): Promise<void>
   browser(): Promise<void>
   openUrl(url: string): Promise<void>
   onBack(cb: () => void): () => void
@@ -36,18 +37,15 @@ interface SignInCode { manifest: { mobileSignIn?: unknown }; code: string }
 /** 读更新版最多等这么久:读不动存储时先用随包的那份,不让人对着没反应的按钮。 */
 const READ_UPDATE_MS = 1500
 
-let sources: Promise<SignInCode[]> | undefined
-/** 能用的登录界面,新的在前。 */
-function signInCode(): Promise<SignInCode[]> {
-  return sources ??= (async () => {
-    const updated = await Promise.race([
-      readActiveCoreUpdates(capacitorPluginFs(), [extendCoreBundle], APP_VERSION || null)
-        .then((m) => m.get(extendCoreBundle.manifest.id)?.files ?? null),
-      new Promise<null>((resolve) => { setTimeout(() => resolve(null), READ_UPDATE_MS) }),
-    ]).catch((err) => { console.warn('[tangu-mobile] updated Extend unreadable, using the bundled one:', err); return null })
-    const found: SignInCode[] = updated ? [extendFromVerifiedFiles(updated) as SignInCode, bundledExtendCode()] : [bundledExtendCode()]
-    return found.filter((s) => s.manifest.mobileSignIn === 1 && !!s.code)
-  })()
+/** 能用的登录界面,新的在前。每次打开都重读重验:更新版可能刚换上,也可能刚被判坏。 */
+async function signInCode(): Promise<SignInCode[]> {
+  const updated = await Promise.race([
+    readActiveCoreUpdates(capacitorPluginFs(), [extendCoreBundle], APP_VERSION || null)
+      .then((m) => m.get(extendCoreBundle.manifest.id)?.files ?? null),
+    new Promise<null>((resolve) => { setTimeout(() => resolve(null), READ_UPDATE_MS) }),
+  ]).catch((err) => { console.warn('[tangu-mobile] updated Extend unreadable, using the bundled one:', err); return null })
+  const found: SignInCode[] = updated ? [extendFromVerifiedFiles(updated) as SignInCode, bundledExtendCode()] : [bundledExtendCode()]
+  return found.filter((s) => s.manifest.mobileSignIn === 1 && !!s.code)
 }
 
 /** 系统返回。登录后由 MobileRoot 问各浮层(forsion:mobile-back,probe 只答「我接」);登录前没人接,自己听。 */
@@ -77,7 +75,6 @@ function followKeyboard(): void {
   }
 }
 
-let open = false
 export interface SignInSheetOptions {
   /** 登录前的欢迎屏上:App 主体还没挂。 */
   beforeApp?: boolean
@@ -85,11 +82,12 @@ export interface SignInSheetOptions {
   force?: boolean
 }
 
-/** 升起登录半屏。true = 已经在屏上;false = 没有登录界面可用。 */
+/** 升起登录半屏。true = 在屏上了(或另一次调用正在挂);false = 没有登录界面可用。 */
 export async function openSignInSheet({ beforeApp = false, force = false }: SignInSheetOptions = {}): Promise<boolean> {
-  if (open) return true
-  open = true
+  if (isSignInOpen()) return true
+  setSignInOpen(true)
   try {
+    if (beforeApp) followKeyboard()
     for (const { code } of await signInCode()) {
       try {
         const signInHost: SignInHost = {
@@ -100,15 +98,14 @@ export async function openSignInSheet({ beforeApp = false, force = false }: Sign
           browser: () => startNativeLogin(force),
           openUrl: async (url) => { await Browser.open({ url }) },
           onBack: (cb) => onBack(cb, beforeApp),
-          closed: () => { open = false },
+          closed: () => setSignInOpen(false),
         }
         const mount = new Function('ctx', `${code}\n//# sourceURL=forsion-extend-sign-in.js`) as (ctx: unknown) => unknown
         if (typeof mount({ getLocale: currentLocale, subscribeLocale, signInHost }) !== 'function') throw new Error('no sign-in screen')
-        if (beforeApp) followKeyboard()
         return true
       } catch (err) { console.error('[tangu-mobile] sign-in sheet failed:', err) }
     }
   } catch (err) { console.error('[tangu-mobile] sign-in sheet unavailable:', err) }
-  open = false
+  setSignInOpen(false)
   return false
 }
