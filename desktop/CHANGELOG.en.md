@@ -14,6 +14,7 @@
 - **Reminders on Windows** — Sometimes no system notification appeared for things like “waiting for your approval” while Forsion was open and you were using another app. It now appears.
 - **Share a database from inside a note** — Databases embedded in a note now have "Share or publish this database" in their toolbar, so you no longer open them on their own page first. An embedded form can be published from its Edit page too. Only the database is shared, not the note around it.
 - **Change a table view's layout** — You can switch an existing view to another layout instead of adding a new one. Click the current view's tab and pick a tile at the top of the menu: table, list, board, calendar, gallery, chart or Gantt. Forms are not included. Filters, sorting and hidden columns stay as they were.
+- **Quit right after writing** — Write on a whiteboard or in a notebook, or change a database cell, then quit Forsion right away: the last change is now saved. Before, it was lost if you quit within about a second. The same goes for closing a whiteboard that is open in its own window.
 
 ## 2.15.16 (2026-12-26)
 
