@@ -95,7 +95,7 @@ export type UiAction =
   | { type: 'TOOL_CALL'; id: string; name: string; args: string }
   | { type: 'TOOL_RESULT'; id: string; name: string; result: string; isError: boolean }
   | { type: 'USAGE'; tokens: number; cost: number; cached: number; iteration: number; prompt: number }
-  | { type: 'STATUS'; state?: RunStatus['state']; iteration?: number; phase?: string; stage?: string }
+  | { type: 'STATUS'; state?: RunStatus['state']; iteration?: number; phase?: string }
   | { type: 'APPROVAL'; approval: PendingApproval }
   | { type: 'APPROVAL_CLEAR' }
   | { type: 'INQUIRY'; inquiry: PendingInquiry }

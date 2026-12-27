@@ -113,9 +113,6 @@ export function reducer(state: UiState, action: UiAction): UiState {
       };
 
     case 'STATUS':
-      if (action.phase === 'checkpoint_wait' && action.stage === 'done') {
-        return state.status.phase === action.phase ? { ...state, status: { ...state.status, phase: undefined } } : state;
-      }
       return {
         ...state,
         status: {

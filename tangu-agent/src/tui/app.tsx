@@ -311,7 +311,7 @@ export function App({ boot, storage }: { boot: TuiConfig; storage: string }): Re
           break;
         }
         if (p.phase === 'steering_applied') break;
-        dispatch({ type: 'STATUS', state: p.state, iteration: p.iteration, phase: p.phase, stage: p.stage });
+        dispatch({ type: 'STATUS', state: p.state, iteration: p.iteration, phase: p.phase });
         break;
       case 'turn_boundary': {
         // 插话已被引擎注入(此前的助手内容已定稿落库):封存 live 气泡,把插话作为用户气泡接在后面。

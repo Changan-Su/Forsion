@@ -1891,14 +1891,7 @@ export async function hydrateHistory(
   const snapshot = inflight ? await readWindow(true) : undefined;
   if (inflight && snapshot && !snapshot.complete && lazyCheckpoints.get(sessionId) === inflight) {
     const canReplayAll = snapshot.checkpoint === null && snapshot.start <= HYDRATE_EXTEND_MAX;
-    const runId = currentRunId();
-    const since = Date.now();
-    if (runId) void publish(runId, 'status', { phase: 'checkpoint_wait', stage: 'start' });
-    try {
-      await waitForCheckpoint(inflight, canReplayAll ? FIRST_CHECKPOINT_WAIT_MS : LAZY_CHECKPOINT_WAIT_MS, signal);
-    } finally {
-      if (runId) void publish(runId, 'status', { phase: 'checkpoint_wait', stage: 'done', elapsedMs: Date.now() - since });
-    }
+    await waitForCheckpoint(inflight, canReplayAll ? FIRST_CHECKPOINT_WAIT_MS : LAZY_CHECKPOINT_WAIT_MS, signal);
   }
   // 话题整理排在线性摘要之后。只有线性任务已结束时才能单独等话题整理。
   const topicInflight = waitCheckpoint && topicMemory && !lazyCheckpoints.has(sessionId) ? lazyTopicMemory.get(sessionId) : undefined;

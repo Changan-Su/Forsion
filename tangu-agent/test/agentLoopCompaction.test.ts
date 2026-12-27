@@ -17,7 +17,6 @@ import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { createRun, getRun } from '../src/services/runStore.js';
-import { subscribe } from '../src/services/eventBus.js';
 import { enqueueRun, enqueueSteer, abortRun, hydrateHistory, waitForRunSettlement, TURN_INTERRUPTED_MARKER } from '../src/services/agentLoop.js';
 import { saveAgent } from '../src/agents/agentRegistry.js';
 import { LlmError } from '../src/core/types.js';
@@ -544,20 +543,25 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
     return { wait, release };
   }
 
-  function waitForPhase(phase: string) {
-    return new Promise<void>((resolve) => {
-      const off = subscribe('R2', ev => {
-        if (ev.type === 'status' && ev.payload.phase === phase) { off(); resolve(); }
-      });
-    });
+  /** 等到回放历史时开始按这个上限等后台摘要。 */
+  function watchReplayWait() {
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    const started = (limit: number) => timers.mock.calls.some(([, ms]) => ms === limit);
+    return {
+      started,
+      until: async (limit: number) => { while (!started(limit)) await new Promise(r => setImmediate(r)); },
+      stop: () => timers.mockRestore(),
+    };
   }
 
-  async function whilePending(count: number, old: boolean, check: () => Promise<void>) {
+  async function whilePending(count: number, old: boolean, check: (wait: ReturnType<typeof watchReplayWait>) => Promise<void>) {
     const release = await holdSummary(count, old);
+    const wait = watchReplayWait();
     await start('R2', 'A2', 'U2', 'second question');
     try {
-      await check();
+      await check(wait);
     } finally {
+      wait.stop();
       release();
       await settle('R2');
     }
@@ -571,7 +575,6 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
     await whilePending(60, true, async () => {
       await vi.waitFor(() => expect(mainCalls()).toHaveLength(2));
       expect(await waitForRunSettlement('R2')).toBe(true);
-      expect(await statusEvents('R2', 'checkpoint_wait')).toEqual([]);
       expect(await checkpoints()).toHaveLength(1);
       expect(JSON.stringify(mainCalls()[1].messages)).toContain('OLD-SUM');
       expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(6));
@@ -747,14 +750,14 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
     try {
       const aside = await hydrateHistory('S', '', undefined, undefined, undefined, false);
       expect(historyRows(aside.messages)).toEqual(rowsFrom(asideFrom, count));
-      const started = waitForPhase('checkpoint_wait');
+      const wait = watchReplayWait();
       await start('R2', 'A2', 'U2', 'second question');
-      await started;
+      await wait.until(limit);
+      wait.stop();
       await vi.advanceTimersByTimeAsync(limit - 1);
-      expect(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }]);
+      for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
       expect(mainCalls()).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(1);
-      expect(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }, { stage: 'done' }]);
       vi.useRealTimers();
       await vi.waitFor(() => expect(mainCalls()).toHaveLength(2));
       const sent = mainCalls()[1].messages;
@@ -783,12 +786,11 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
     });
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
-      const waiting = waitForPhase('checkpoint_wait');
+      const wait = watchReplayWait();
       await start('R2', 'A2', 'U2', 'second question');
-      await waiting;
-      await vi.advanceTimersByTimeAsync(3_000);
-      expect.soft(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }]);
-      await vi.advanceTimersByTimeAsync(42_000);
+      await wait.until(45_000);
+      wait.stop();
+      await vi.advanceTimersByTimeAsync(45_000);
       vi.useRealTimers();
       await vi.waitFor(() => expect(mainCalls()).toHaveLength(2));
       expect(reads).toBeGreaterThanOrEqual(2);
@@ -875,13 +877,15 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
       await query(`UPDATE session_summaries SET through_timestamp = 1009, through_message_id = ?, through_peer_ids = ?, through_tool_call_id = ? WHERE id = 'cp'`,
         [partial ? 'H7' : 'H9', JSON.stringify(partial ? ['H8', 'H9'] : boundary === 'peers' ? ['H7', 'H8'] : []), partial ? 'cut' : null]);
     });
+    const wait = watchReplayWait();
     await start('R2', 'A2', 'U2', 'second question');
     const complete = boundary === 'anchor' || boundary === 'peers';
     try {
-      await vi.waitFor(async () => expect(mainCalls().length === 2 || (await statusEvents('R2', 'checkpoint_wait')).length > 0).toBe(true));
+      await vi.waitFor(() => expect(mainCalls().length === 2 || wait.started(45_000)).toBe(true));
       expect(mainCalls()).toHaveLength(complete ? 2 : 1);
-      expect(await statusEvents('R2', 'checkpoint_wait')).toHaveLength(complete ? 0 : 1);
+      expect(wait.started(45_000)).toBe(!complete);
     } finally {
+      wait.stop();
       release();
       await settle('R2');
     }
@@ -904,23 +908,21 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
     expect(await checkpoints()).toEqual([]);
   });
 
-  it('等待首份摘要时停止本轮，清掉提示，上一轮后台摘要仍能落库', async () => {
-    await whilePending(60, false, async () => {
-      await vi.waitFor(async () => expect(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }]));
+  it('等待首份摘要时停止本轮，上一轮后台摘要仍能落库', async () => {
+    await whilePending(60, false, async (wait) => {
+      await wait.until(3_000);
       abortRun('R2');
       expect((await settle('R2')).status).toBe('aborted');
-      expect(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }, { stage: 'done', elapsedMs: expect.any(Number) }]);
       expect(mainCalls()).toHaveLength(1);
     });
     await vi.waitFor(async () => expect(await checkpoints()).toHaveLength(1));
   });
 
   it.each([false, true])('扩窗 100 行仍有缺口时保留等待，落库后按新检查点回放 (已有摘要 %s)', async (old) => {
-    await whilePending(160, old, async () => {
-      await vi.waitFor(async () => expect(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }]));
+    await whilePending(160, old, async (wait) => {
+      await wait.until(45_000);
       expect(mainCalls()).toHaveLength(1);
     });
-    expect(await statusEvents('R2', 'checkpoint_wait')).toMatchObject([{ stage: 'start' }, { stage: 'done', elapsedMs: expect.any(Number) }]);
     expect(payloads.filter(isSummaryCall)).toHaveLength(1);
     const text = JSON.stringify(mainCalls()[1].messages);
     expect(text).toContain('SUMMARY-1');

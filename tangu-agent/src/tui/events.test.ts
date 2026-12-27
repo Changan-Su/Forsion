@@ -1,39 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { PassThrough } from 'node:stream';
-import { createElement } from 'react';
-import { render } from 'ink';
-import { StatusBar } from './components/StatusBar.js';
 import { reducer, initialState } from './events.js';
-import { setUiLocale } from './i18n.js';
 import type { UiState } from './types.js';
-
-it.each(['zh', 'en'] as const)('shows the checkpoint wait in %s in the terminal', locale => {
-  const stdout = Object.assign(new PassThrough(), { columns: 160, rows: 20 });
-  let text = '';
-  stdout.on('data', chunk => { text += chunk; });
-  setUiLocale(locale);
-  const app = render(createElement(StatusBar, {
-    model: 'm', cwd: '', execMode: 'sandbox', approvalMode: 'custom', tokens: 0, busy: true, thinking: 'off',
-    status: { state: 'running', iteration: 0, phase: 'checkpoint_wait' },
-  }), { stdout, debug: true, exitOnCtrlC: false, patchConsole: false });
-  try {
-    expect(text).toContain(locale === 'zh' ? '正在整理前面的对话' : 'Summarizing earlier messages');
-    expect(text).not.toContain('checkpoint_wait');
-  } finally {
-    app.unmount();
-    setUiLocale(null);
-  }
-});
-
-it('clears only the matching checkpoint wait on completion', () => {
-  const running = reducer(initialState, { type: 'START_LIVE' });
-  const waiting = reducer(running, { type: 'STATUS', phase: 'checkpoint_wait', stage: 'start' });
-  expect(waiting.status.phase).toBe('checkpoint_wait');
-  const done = { type: 'STATUS', phase: 'checkpoint_wait', stage: 'done' } as const;
-  expect(reducer(waiting, done).status).toEqual(running.status);
-  const sending = reducer(waiting, { type: 'STATUS', phase: 'llm_call' });
-  expect(reducer(sending, done).status.phase).toBe('llm_call');
-});
 
 it.each(['DONE', 'ERROR'] as const)('renders the unstreamed terminal tail exactly once on %s', type => {
   let s = reducer(initialState, { type: 'START_LIVE' });
