@@ -33,6 +33,7 @@ import { resolvePageName } from '@amadeus-shared/links'
 import { splitNoteEmbed } from '@amadeus-shared/noteEmbed'
 import { parseMediaLinkInner, VIDEO_EXT_RE, mediaLabel, embedWidthOf, withEmbedWidth, embedUrlOf, wikiSafeUrl, embedHeightOf, withEmbedSize, type MediaLoc } from '@amadeus-shared/pdfLink'
 import type { EmbedResolved } from '@amadeus-shared/ipc'
+import type { DbFile } from '@amadeus-shared/db/schema'
 import { getBlockType } from '../blocks/registry'
 import { DatabaseEmbed } from '../blocks/database/DatabaseEmbed'
 import { DrawingCard } from '../blocks/excalidraw/DrawingCard'
@@ -51,6 +52,8 @@ import { isSketchLang } from '../blocks/sketch/format'
 import { SketchCards } from '../../components/SketchCard'
 import { parseButtonBlock, serializeButtonBlock, type ButtonSpec } from '../blocks/button/format'
 import { usePageStore } from '../store/pageStore'
+import { useDbStore } from '../store/dbStore'
+import { fileReferenceKey } from '../store/fileIdentity'
 import { usePluginStore, findEmbedRenderer } from '../plugins/pluginStore'
 import { PluginEmbed } from '../blocks/plugin/PluginEmbed'
 import { amadeus } from '../api'
@@ -611,23 +614,31 @@ export function createEmbedLayer(opts: {
   const plugin = $prose(() => {
     const key = embedSourceKey
     const roots = new Map<string, WidgetEntry>() // key → 活 widget(同 key 复用,PM 不重建 DOM)
-    let dbDrag: { widget: string; source: Element; scope: Element; id: string; cancel: () => void } | null = null
+    let dbDrag: {
+      widget: string; source: Element; scope: Element; id: string
+      ref: string; db: DbFile; cancel: () => void
+    } | null = null
 
-    const stopDbDrag = (event: Event, widget: string): boolean => {
+    const stopDbDrag = (event: Event, widget: string, kind: Extract<EmbedKind, { k: 'db' }>): boolean => {
       if ((event.type !== 'mousedown' && event.type !== 'dragstart') || !(event.target instanceof Element)) return false
       const source = event.target.closest('[draggable="true"]')
       if (!source?.matches('.amx-db-card, .amx-db-rowdrag, .amx-db-thbtn, .amx-db-group-option')) return false
       // PM 在 dragstart 解除按下时的鼠标监听，两件事要一起留给表内控件。
       if (event.type === 'mousedown') return (event as MouseEvent).button === 0
+      // 来源卸载后 dragend 可能到不了窗口，画布不能把这次起拖记为正文拖动。
+      event.stopPropagation()
       const data = (event as DragEvent).dataTransfer
       const id = data?.getData('text/plain')
+      // 笔记视图的行 ID 是文件路径。原生拖动只带标记，不能把路径交给窗口外的接收方。
+      data?.clearData()
       const scope = source.closest(DB_DRAG_SCOPE)
-      if (!data || !id || !scope) {
+      const target = kind.view && amadeus.hostCaps?.dbViewRefs ? `${kind.name}|${kind.view}` : kind.name
+      const ref = fileReferenceKey(opts.path, target)
+      const db = useDbStore.getState().entries[ref]?.data
+      if (!data || !id || !scope || !db) {
         event.preventDefault()
         return true
       }
-      // 笔记视图的行 ID 是文件路径。原生拖动只带标记，不能把路径交给窗口外的接收方。
-      data.clearData()
       data.setData(DB_DRAG, '1')
       dbDrag?.cancel()
       const controller = new AbortController()
@@ -636,7 +647,7 @@ export function createEmbedLayer(opts: {
         controller.abort()
         dbDrag = null
       }
-      dbDrag = { widget, source, scope, id, cancel }
+      dbDrag = { widget, source, scope, id, ref, db, cancel }
       source.addEventListener('dragend', cancel, { signal })
       window.addEventListener('blur', cancel, { signal })
       window.addEventListener('dragstart', cancel, { signal, capture: true })
@@ -649,8 +660,11 @@ export function createEmbedLayer(opts: {
       drop.preventDefault()
       drop.stopPropagation()
       if (!dbDrag) return
-      const { source, scope, id } = dbDrag
+      const { widget, source, scope, id, ref, db } = dbDrag
       dbDrag.cancel()
+      // 同路径重载可以复用卡片 DOM 和行 ID，但新表可能把这个 ID 当成笔记路径。
+      const embed = roots.get(widget)?.dom
+      if (!embed || useDbStore.getState().entries[ref]?.data !== db) return
       const view = viewRef
       const target = drop.target
       if (!view || !view.dom.contains(source) || !(target instanceof Element) || target.closest(DB_DRAG_SCOPE) !== scope) return
@@ -669,7 +683,10 @@ export function createEmbedLayer(opts: {
         bubbles: true, cancelable: true, dataTransfer, clientX: drop.clientX, clientY: drop.clientY,
       })
       local.preventDefault()
-      target.dispatchEvent(local)
+      // 表格的 React 根在嵌入外壳内。交给它之后，不能再让画布把标识当成外部文本。
+      const keepLocal = (e: DragEvent): void => { if (e === local) e.stopPropagation() }
+      embed.addEventListener('drop', keepLocal)
+      try { target.dispatchEvent(local) } finally { embed.removeEventListener('drop', keepLocal) }
     }
 
     // Async tasks follow the original node, never a later copy with the same persisted ID.
@@ -985,7 +1002,7 @@ export function createEmbedLayer(opts: {
               //  普通字母没事只因它压根没进 keymap —— 都不是防线。)
               stopEvent: (e: Event) => {
                 if (/^(key|composition|beforeinput|input|paste|cut|copy)/.test(e.type)) return true
-                return kind.k === 'db' && stopDbDrag(e, dkey)
+                return kind.k === 'db' && stopDbDrag(e, dkey, kind)
               },
               destroy: () => {
                 const entry = roots.get(dkey)

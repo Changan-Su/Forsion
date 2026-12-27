@@ -1,24 +1,35 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { clipboard } from '@milkdown/kit/plugin/clipboard'
 import { TextSelection } from '@milkdown/kit/prose/state'
 import { setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
 import type { DbFile } from '@amadeus-shared/db/schema'
+import { setChatRefDrag } from '../../components/chatDragRef'
 import { bootEditor, type Booted } from '../blocks/markdown/parseFidelity.testkit'
 import { registerBlockType } from '../blocks/registry'
 import { useDbStore } from '../store/dbStore'
 import { flushNoteViewProps, useNoteViewStore, type FolderView } from '../store/noteViewStore'
 import { usePageStore } from '../store/pageStore'
 import { createBlockLayer } from './blockLayer'
+import { CARD_W } from './canvas'
+import * as canvasPrefs from './canvasPrefs'
 import { createEmbedLayer } from './embedLayer'
+import { flushUnifiedPath } from './lifecycle'
+import { treeRefBlocks } from './treeRefDrop'
+import { UnifiedPage } from './UnifiedPage'
+import * as viewMemory from './viewMemory'
 
 const disk = vi.hoisted(() => ({
   readDatabase: vi.fn(), writeDatabase: vi.fn(), resolveEmbed: vi.fn(), setPageFrontmatter: vi.fn(),
+  readTextFile: vi.fn(), writeTextFile: vi.fn(), listPages: async () => [],
 }))
 vi.mock('../api', () => ({ amadeus: disk }))
+vi.mock('../../amadeusPlugins', () => ({ ensureAmadeusReady: () => {} }))
 
 let editor: Booted
+let unmountPage: (() => void) | undefined
 const vaultRoot = usePageStore.getState().vaultRoot
 function table(): DbFile {
   return {
@@ -46,7 +57,7 @@ function noteTable(folder: string): DbFile {
   return { ...db, source: { folder }, rows: [] }
 }
 
-async function open(ref: string | string[] = 'Work.db', tables: Record<string, DbFile> = { 'Work.db': table() }) {
+beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   // happy-dom 有 DataTransfer，缺少 DragEvent 构造器。
   vi.stubGlobal('DragEvent', class extends MouseEvent {
@@ -56,6 +67,9 @@ async function open(ref: string | string[] = 'Work.db', tables: Record<string, D
       this.dataTransfer = init.dataTransfer ?? null
     }
   })
+})
+
+async function open(ref: string | string[] = 'Work.db', tables: Record<string, DbFile> = { 'Work.db': table() }) {
   disk.readDatabase.mockImplementation(async (_page, path) => ({ status: 'ok', path, data: tables[path] }))
   const blocks = createBlockLayer({ onMenu: vi.fn() })
   const embeds = [ref].flat().map(name => `![[${name}]]`).join('\n\n')
@@ -67,8 +81,40 @@ async function open(ref: string | string[] = 'Work.db', tables: Record<string, D
   return editor.view
 }
 
+async function openPage(mode: 'doc' | 'canvas') {
+  vi.useFakeTimers()
+  const path = 'Notes.md'
+  const initial = 'Start\n\nBefore\n\nMiddle\n\n![[Work.db]]\n\nAfter\n'
+  let text = initial
+  disk.readTextFile.mockImplementation(async () => text)
+  disk.writeTextFile.mockImplementation(async (_path, next) => { text = next; return { ok: true } })
+  disk.readDatabase.mockResolvedValue({ status: 'ok', path: 'Work.db', data: table() })
+  usePageStore.setState({ vaultRoot: 'Work' })
+  vi.spyOn(viewMemory, 'readNoteSurfaceMode').mockReturnValue(mode)
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  unmountPage = () => { root.unmount(); host.remove() }
+  const probe: { view?: () => Booted['view'] | null } = {}
+  const mdRef: { current: ((md: string) => boolean) | null } = { current: null }
+  // 侧栏引用冒泡到笔记面板时，面板会调用该实例的正文插入口。
+  host.addEventListener('drop', e => {
+    const blocks = treeRefBlocks(e.dataTransfer)
+    if (blocks.length) mdRef.current!(blocks.join('\n\n'))
+  })
+  await act(async () => {
+    root.render(createElement(UnifiedPage, { path, initial, compact: true, probe, mdRef }))
+  })
+  const view = probe.view?.()
+  if (!view) throw new Error('Editor did not mount')
+  const stage = view.dom.closest<HTMLElement>('.amx-stage')!
+  return { view, stage, initial, text: () => text }
+}
+
 afterEach(async () => {
   await act(async () => {
+    unmountPage?.()
+    unmountPage = undefined
     if (editor && !editor.view.isDestroyed) await editor.destroy()
     await useDbStore.getState().flushAll(true)
     await flushNoteViewProps()
@@ -76,14 +122,15 @@ afterEach(async () => {
   usePageStore.setState({ vaultRoot })
   useNoteViewStore.setState({ folders: {} })
   useDbStore.setState({ entries: {} })
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.clearAllMocks()
 })
 
 const find = (selector: string) => editor.view.dom.querySelector<HTMLElement>(selector)!
-async function drag(target: Element, type: string, dataTransfer: DataTransfer, clientY = 0) {
-  const event = new DragEvent(type, { bubbles: true, cancelable: true, clientX: 75, clientY, dataTransfer })
+async function drag(target: Element, type: string, dataTransfer: DataTransfer, clientY = 0, clientX = 75) {
+  const event = new DragEvent(type, { bubbles: true, cancelable: true, clientX, clientY, dataTransfer })
   await act(async () => { target.dispatchEvent(event) })
   return event
 }
@@ -93,30 +140,120 @@ function box(el: Element) {
   vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(rect)
 }
 
-it('moves a card between embedded lanes, persists its status and leaves the note intact', async () => {
-  const view = await open()
+it.each(['caret', 'paragraphs'])('moves only the embedded card and does not write the note (%s)', async selection => {
+  const { view, stage, initial, text } = await openPage('doc')
   const before = view.state.doc
-  const card = find('.amx-db-card')
-  const lane = find('.amx-db-lane:nth-child(2)')
+  const card = view.dom.querySelector<HTMLElement>('.amx-db-card')!
+  const lane = view.dom.querySelector<HTMLElement>('.amx-db-lane:nth-child(2)')!
+  box(view.dom.querySelector('.unified-embed-host')!)
+  const end = selection === 'caret' ? 1 : before.child(0).nodeSize + 2
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(before, 1, end)))
+  const outerDrop = vi.fn()
+  stage.addEventListener('drop', e => outerDrop(e.dataTransfer?.getData('text/plain')))
   const data = new DataTransfer()
   const received = vi.fn()
   lane.addEventListener('drop', e => received(e.dataTransfer?.getData('text/plain')))
   await drag(card, 'dragstart', data)
   expect.soft(view.dragging).toBeNull()
   await drag(lane, 'dragover', data)
+  expect(view.state.selection.$from.sameParent(view.state.selection.$to)).toBe(selection === 'caret')
   await drag(lane, 'drop', data)
   await drag(card, 'dragend', data)
-  await useDbStore.getState().flushAll(true)
-  expect(received).toHaveBeenCalledWith('r1')
+  await act(async () => {
+    await useDbStore.getState().flushAll(true)
+    await flushUnifiedPath('Notes.md', true)
+  })
+  expect(received).toHaveBeenCalledExactlyOnceWith('r1')
   expect(lane.querySelector('.amx-db-card-title')?.textContent).toBe('First')
-  expect(find('.amx-db-lane').querySelector('.amx-db-card')).toBeNull()
-  expect(disk.writeDatabase).toHaveBeenCalledWith('Work.db', expect.objectContaining({
-    rows: [
-      { id: 'r1', cells: { title: 'First', status: 'Done' } },
-      { id: 'r2', cells: { title: 'Second', status: 'Done' } },
-    ],
-  }))
+  expect(view.dom.querySelector('.amx-db-lane:first-child .amx-db-card')).toBeNull()
+  const expected = table()
+  expected.rows[0].cells.status = 'Done'
+  expect(disk.writeDatabase).toHaveBeenCalledExactlyOnceWith('Work.db', expected)
+  expect(disk.setPageFrontmatter).not.toHaveBeenCalled()
   expect(view.state.doc.eq(before)).toBe(true)
+  expect(text()).toBe(initial)
+  expect(disk.writeTextFile).not.toHaveBeenCalled()
+  expect(outerDrop).not.toHaveBeenCalled()
+})
+
+it.each(['table', 'note view'])('rejects a reused card after a same-path reload into a %s', async replacement => {
+  const path = 'Tasks/Plan.md'
+  const source = table()
+  source.rows[0].id = path
+  usePageStore.setState({ vaultRoot: 'Work' })
+  useNoteViewStore.setState({ folders: {
+    Tasks: { status: 'ok', props: [{ path, title: 'Plan', fm: { status: 'Open' } }] },
+  } })
+  const view = await open('Work.db', { 'Work.db': source })
+  const before = view.state.doc
+  const entry = () => useDbStore.getState().entries['Work.db']
+  const original = entry()
+  const card = find('.amx-db-lane:first-child .amx-db-card')
+  expect(find('.amx-db-lane:first-child .amx-db-chip').textContent).toBe('Open')
+  const data = new DataTransfer()
+  await drag(card, 'dragstart', data)
+  const next = replacement === 'table' ? structuredClone(source) : noteTable('Tasks')
+  disk.readDatabase.mockResolvedValue({ status: 'ok', path: 'Work.db', data: next })
+  await act(async () => { await useDbStore.getState().reloadByPath('Work.db') })
+  expect(original.identity).toBeTruthy()
+  expect(entry().identity).toBe(original.identity)
+  expect(entry().data).toBe(next)
+  expect(find('.amx-db-lane:first-child .amx-db-card')).toBe(card)
+  expect(card.querySelector('.amx-db-card-title')?.textContent).toBe(replacement === 'table' ? 'First' : 'Plan')
+  const lane = find('.amx-db-lane:nth-child(2)')
+  expect(lane.querySelector('.amx-db-chip')?.textContent).toBe('Done')
+  const received = vi.fn()
+  lane.addEventListener('drop', e => received(e.dataTransfer?.getData('text/plain')))
+  await drag(lane, 'dragover', data)
+  await drag(lane, 'drop', data)
+  await useDbStore.getState().flushAll(true)
+  await flushNoteViewProps()
+  expect.soft(received).not.toHaveBeenCalled()
+  expect.soft(disk.writeDatabase).not.toHaveBeenCalled()
+  expect.soft(disk.setPageFrontmatter).not.toHaveBeenCalled()
+  expect.soft(useNoteViewStore.getState().folders.Tasks.props[0].fm.status).toBe('Open')
+  expect(find('.amx-db-lane:first-child .amx-db-card')).toBe(card)
+  expect(view.state.doc.eq(before)).toBe(true)
+})
+
+it('drops the next sidebar note at the canvas pointer when the dragged card disappears without dragend', async () => {
+  const { view, stage } = await openPage('canvas')
+  const before = view.state.doc
+  vi.spyOn(canvasPrefs, 'canvasDoubleClickFocusEnabled').mockReturnValue(false)
+  vi.spyOn(document, 'elementFromPoint').mockReturnValue(view.dom.querySelector('p'))
+  vi.spyOn(view, 'posAtCoords').mockReturnValue({ pos: 2, inside: 0 })
+  await act(async () => { stage.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })) })
+  expect(view.hasFocus()).toBe(true)
+  expect(view.state.selection.from).toBe(2)
+  const card = view.dom.querySelector('.amx-db-card')!
+  const data = new DataTransfer()
+  const start = vi.fn()
+  stage.addEventListener('dragstart', () => start())
+  await drag(card, 'dragstart', data)
+  const next = table()
+  next.rows.shift()
+  disk.readDatabase.mockResolvedValue({ status: 'ok', path: 'Work.db', data: next })
+  await act(async () => { await useDbStore.getState().reloadByPath('Work.db') })
+  expect(card.isConnected).toBe(false)
+  const lane = view.dom.querySelector('.amx-db-lane:nth-child(2)')!
+  await drag(lane, 'dragover', data)
+  await drag(lane, 'drop', data)
+  expect(view.state.doc.eq(before)).toBe(true)
+  expect.soft(start).not.toHaveBeenCalled()
+
+  const sidebar = new DataTransfer()
+  setChatRefDrag(sidebar, [{ kind: 'note', path: 'Work/Item.md' }])
+  await drag(document.body, 'dragstart', sidebar)
+  await drag(stage, 'dragover', sidebar, 600, 900)
+  await drag(stage, 'drop', sidebar, 600, 900)
+  const doc = view.state.doc
+  expect.soft(doc.child(1).textContent).toBe('Before')
+  expect.soft(doc.content.cut(0, before.content.size).eq(before.content)).toBe(true)
+  expect(doc.childCount).toBe(before.childCount + 1)
+  const added = doc.lastChild!
+  expect(added.type.name).toBe('amadeusCanvasCard')
+  expect(added.attrs).toMatchObject({ x: 900 - CARD_W / 2, y: 600 - 24 })
+  expect(added.textContent).toBe('![[Work/Item]]')
 })
 
 it.each(['active', 'blur', 'dragend'])('does not move selected paragraphs on a card drop (%s)', async (state) => {
@@ -192,7 +329,10 @@ it('keeps a note path local to its board and saves the new property there', asyn
   useNoteViewStore.setState({ folders: {
     Tasks: { status: 'ok', props: [{ path, title: 'Plan', fm: { status: 'Open' } }] },
   } })
-  await open('Work.db', { 'Work.db': noteTable('Tasks') })
+  const view = await open('Work.db', { 'Work.db': noteTable('Tasks') })
+  const before = view.state.doc
+  const outerDrop = vi.fn()
+  view.dom.addEventListener('drop', e => outerDrop(e.dataTransfer?.getData('text/plain')))
   const data = new DataTransfer()
   await drag(find('.amx-db-card'), 'dragstart', data)
   expect(data.types).not.toHaveLength(0)
@@ -200,8 +340,11 @@ it('keeps a note path local to its board and saves the new property there', asyn
   for (const type of data.types) expect.soft(data.getData(type)).not.toContain(path)
   await drag(find('.amx-db-lane:nth-child(2)'), 'drop', data)
   await flushNoteViewProps()
+  await useDbStore.getState().flushAll(true)
   expect(disk.setPageFrontmatter).toHaveBeenCalledExactlyOnceWith(path, { status: 'Done' }, true)
   expect(disk.writeDatabase).not.toHaveBeenCalled()
+  expect(view.state.doc.eq(before)).toBe(true)
+  expect(outerDrop).not.toHaveBeenCalled()
 })
 
 it.each([
