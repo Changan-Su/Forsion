@@ -30,7 +30,7 @@ import { isEngineModelNoApiKey, parseEngineModelNoApiKey } from '../../../../../
 import * as api from '../../services/backendService'
 import type { UiMessage, TanguDesktopConfig, AgentConfig, StoredDesktopConfig, ToolEvent, InquiryRequest, SketchItem, LiveWait } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { PreviewTarget } from '../../components/WorkspaceFilePreview'
-import { Markdown, RunContext } from '../../components/Markdown'
+import { Markdown, RunContext, fileReferenceEvents } from '../../components/Markdown'
 import { ChatWikiLink, WikiText } from '../../components/ChatWikiLink'
 import { leadingCommand } from './composerTokens'
 import { RefChipView, splitLeadingRefs } from './RefChipView'
@@ -55,7 +55,6 @@ import { SystemPromptBlock } from '../../components/SystemPromptBlock'
 import './chatAvatars' // 「聊天头像」开关落 <html data-chat-avatars>,见该文件
 import './messageTap' // 手机:点一下消息,它的时间和那排按钮出来(整个文档一组监听),见该文件
 import { quietTokens } from './messageQuiet'
-import { fileReferenceEvents } from '../../components/chatFileRefs'
 
 import { citeIndexOf } from '../../../../../tangu-agent/src/contracts/citeSources'
 import { CITE_HOVER } from './citeHover'

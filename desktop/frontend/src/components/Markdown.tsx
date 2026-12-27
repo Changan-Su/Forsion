@@ -408,3 +408,4 @@ function remarkSoftBreaks() {
 
 /** 代码块与 run 上下文也给 Intelligent UI 的 markdown 用(IntelligentUi.tsx RichText),免得那边再写一份。 */
 export { CodeBlock, RunContext }
+export { fileReferenceEvents } from './chatFileRefs'
