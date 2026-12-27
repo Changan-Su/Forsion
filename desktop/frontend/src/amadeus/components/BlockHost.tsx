@@ -65,6 +65,23 @@ const PdfEmbedViewer = lazyRetry(() => import('../pdf/PdfAnnotator').then((m) =>
 
 const noop = (): void => {}
 
+export type EmbedDisplayState = EmbedResolved | null | 'loading'
+export type EmbedIdentity = { target: string; pagePath: string }
+
+export function embedIdentityChanged(previous: EmbedIdentity | null, next: EmbedIdentity): boolean {
+  return previous?.target !== next.target || previous?.pagePath !== next.pagePath
+}
+
+/** Keep the displayed embed instance when a background refresh returns the same payload. */
+export function updateEmbedDisplayState(previous: EmbedDisplayState, next: EmbedResolved | null): EmbedDisplayState {
+  if (previous === 'loading') return next
+  if (previous === null && next === null) return previous
+  if (previous && next && previous.owner === next.owner && previous.type === next.type && previous.content === next.content) {
+    return previous
+  }
+  return next
+}
+
 /** A host surface (e.g. the mindmap plugin's canvas) that OWNS block structure. When present, a block's
  *  NOTE-structural editor commands are neutralized — backspace-merge / delete-empty at the edges,
  *  move up/down, arrow-out to a flat-adjacent block — because in a mindmap those keystrokes would
@@ -311,23 +328,33 @@ export const BlockHost = memo(function BlockHost({
   )
 
   // Resolve a cross-note embed; re-resolve when the link graph changes (source edited externally).
-  const [embed, setEmbed] = useState<EmbedResolved | null | 'loading'>('loading')
+  const [embed, setEmbed] = useState<EmbedDisplayState>('loading')
+  const identityRef = useRef<EmbedIdentity | null>(null)
+  const requestRef = useRef(0)
   useEffect(() => {
-    if (!embedTarget || embedImage || webUrl || embedDb || embedDraw || embedPlugin || embedFile) return
+    if (!embedTarget || embedImage || webUrl || embedDb || embedDraw || embedPlugin || embedFile) {
+      identityRef.current = null
+      requestRef.current += 1
+      return
+    }
+    const identity = { target: embedTarget, pagePath }
+    const identityChanged = embedIdentityChanged(identityRef.current, identity)
+    identityRef.current = identity
+    const requestId = ++requestRef.current
     let alive = true
-    setEmbed('loading')
+    if (identityChanged) setEmbed('loading')
     amadeus
-      .resolveEmbed(embedTarget)
+      .resolveEmbed(embedTarget, pagePath)
       .then((r) => {
-        if (alive) setEmbed(r)
+        if (alive && requestRef.current === requestId) setEmbed((previous) => updateEmbedDisplayState(previous, r))
       })
       .catch(() => {
-        if (alive) setEmbed(null)
+        if (alive && requestRef.current === requestId) setEmbed((previous) => updateEmbedDisplayState(previous, null))
       })
     return () => {
       alive = false
     }
-  }, [embedTarget, embedImage, webUrl, embedDb, embedDraw, embedPlugin, embedFile, linkVersion])
+  }, [embedTarget, embedImage, webUrl, embedDb, embedDraw, embedPlugin, embedFile, pagePath, linkVersion])
 
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id: blockId })
