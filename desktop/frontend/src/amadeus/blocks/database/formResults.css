@@ -29,7 +29,7 @@ button.amx-fr-item:not(:disabled):hover { background: var(--overlay-light); }
 .amx-fr-label { overflow-wrap: anywhere; line-height: 1.4; }
 .amx-fr-label em { margin-inline-start: 6px; font-style: normal; font-size: var(--ui-font-caption); color: var(--text-muted); }
 .amx-fr-track { height: 8px; border-radius: var(--radius-pill); background: var(--overlay-light); overflow: hidden; }
-.amx-fr-track > span { display: block; height: 100%; border-radius: inherit; background: var(--accent-ink); transition: width var(--duration-slow) var(--ease-surface); }
+.amx-fr-track > span { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--accent-ink); transition: transform var(--duration-slow) var(--ease-surface); }
 .amx-fr-n, .amx-fr-pct { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .amx-fr-pct { color: var(--text-muted); }
 .amx-fr-side { flex: none; width: 104px; text-align: end; }
@@ -64,7 +64,7 @@ button.amx-fr-item:not(:disabled):hover { background: var(--overlay-light); }
 }
 .amx-fr-cols > button:disabled { cursor: default; }
 .amx-fr-cols > button:not(:disabled):hover { background: var(--overlay-light); }
-.amx-fr-col { width: 100%; max-width: 27px; border-radius: var(--radius-xs, 4px); background: var(--accent-ink); transition: height var(--duration-slow) var(--ease-surface); }
+.amx-fr-col { width: 100%; max-width: 27px; border-radius: var(--radius-xs, 4px); background: var(--accent-ink); }
 .amx-fr-col[data-zero] { height: 1px; background: var(--border); }
 .amx-fr-col-n { color: var(--text); min-height: 1.4em; }
 .amx-fr-col-k { min-height: 1.4em; white-space: nowrap; }

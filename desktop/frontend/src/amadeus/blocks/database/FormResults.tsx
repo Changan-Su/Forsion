@@ -238,7 +238,7 @@ function Bar({ label, tag, rows, share, how, onOpen, side }: { label: string; ta
     <div className="amx-fr-row">
       <button type="button" className="amx-fr-item" title={t('dbres.openRows')} data-bar={label} disabled={!rows.length} onClick={(e) => onOpen(e.currentTarget, rows, label, how)}>
         <span className="amx-fr-label">{label}{tag && <em>{tag}</em>}</span>
-        <span className="amx-fr-track"><span style={{ width: `${share * 100}%` }} /></span>
+        <span className="amx-fr-track"><span style={{ transform: `translateX(${(share - 1) * 100}%)` }} /></span>
         <span className="amx-fr-n">{t('dbres.count', { n: rows.length })}</span>
         <span className="amx-fr-pct">{percent(share)}</span>
       </button>
