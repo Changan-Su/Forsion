@@ -8,8 +8,8 @@ import type { CellValue, DbColumn } from '@amadeus-shared/db/schema'
 import { besideRows } from './cellFocus'
 import { keepFocus } from './dbUndoKeys'
 import { encodeHtml, encodeTsv, planClear, planFill, planPaste, readClipboard, type CellWrite, type ClipGrid } from './gridClipboard'
-import { cellIn, frozenEdge, NOTHING, paint, rowEls } from './gridPaint'
-import { checkedSlots, extendTo, isSingle, rectOf, seenOf, selectAll, settle, single, stepSel, targetsOf, toggleRow, uniqueRows, type GridPoint, type GridSeen, type GridSel, type GridShape, type GridSlot, type GridStep } from './gridSelection'
+import { cellIn, forgetRows, frozenEdge, NOTHING, paint, rowEls } from './gridPaint'
+import { checkedSlots, extendTo, isSingle, rectOf, rowIndexOf, seenOf, selectAll, settle, single, stepSel, targetsOf, toggleRow, uniqueRows, type GridPoint, type GridSel, type GridShape, type GridSlot, type GridStep } from './gridSelection'
 import { createGridStore, type GridStore } from './gridStore'
 
 export interface GridHost {
@@ -41,6 +41,8 @@ export interface Grid {
   selectCol(id: string, extend: boolean): void
   toggle(key: string, range: boolean): void
   toggleAll(): void
+  /** 显示出来的每一处行。 */
+  slots(): readonly GridSlot[]
   /** 勾着的行(一行出现几处只算一次)。 */
   checkedRows(): GridSlot[]
   copy(): void
@@ -101,7 +103,8 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
   const cache = useRef<GridShape | null>(null); cache.current = null
   /** 正在拖填:填到第几行,和按下时各行的先后。中途先后变了,第几行就指到别的行去了。 */
   const fill = useRef<{ order: string; to?: number } | null>(null)
-  const seen = useRef<GridSeen | null>(null)
+  /** 选中那一刻的行和列;盖住了哪些等表变了才算,拖选时每一帧都在换选区。 */
+  const seen = useRef<{ sel: GridSel | null; g: GridShape } | null>(null)
   /** 用户自己换了几次选区;表变了之后自动退回一格的不算。 */
   const turn = useRef(0)
   const cancelDrag = useRef<(() => void) | null>(null)
@@ -110,12 +113,12 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
   const act = useMemo(() => {
     const shape = (): GridShape => (cache.current ??= live.current.shape())
     const orderOf = (g: GridShape): string => JSON.stringify([g.scope, g.cols, g.slots.map((s) => s.key)])
-    const select = (sel: GridSel | null): void => { turn.current++; seen.current = sel && seenOf(sel, shape()); store.select(sel) }
+    const select = (sel: GridSel | null): void => { turn.current++; seen.current = { sel, g: shape() }; store.select(sel) }
     /** 表重画之后:选过的格子还是那些才留着。 */
     const check = (): void => {
-      const { sel } = store.get(), next = settle(sel, seen.current, shape())
+      const { sel } = store.get(), was = seen.current, next = was?.g === shape() ? sel : settle(sel, was && seenOf(was.sel, was.g), shape())
       if (fill.current && fill.current.order !== orderOf(shape())) cancelDrag.current?.()
-      if (next !== sel) { seen.current = seenOf(next, shape()); store.select(next) }
+      if (next !== sel) { seen.current = { sel: next, g: shape() }; store.select(next) }
     }
     const sync = (el: HTMLElement | null): void => {
       const { sel } = store.get(), input = inputRef.current, at = sel?.kind === 'cells' ? sel.active ?? sel.anchor : null
@@ -148,7 +151,7 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
   const clear = useCallback((): void => { act.select(null); act.sync(null); keepFocus(root.current) }, [act, root])
   const remove = useCallback((slots: readonly GridSlot[]): void => { if (live.current.remove(slots)) clear() }, [clear])
   // 行序、列宽、内容变了,框都要重新量
-  useLayoutEffect(() => { if (enabled && host && store.get().sel) { act.check(); act.sync(host) } })
+  useLayoutEffect(() => { if (host) forgetRows(host); if (enabled && host && store.get().sel) { act.check(); act.sync(host) } })
   useLayoutEffect(() => () => { act.select(null) }, [act, api.table])
   useLayoutEffect(() => { if (!enabled) { act.select(null); store.paint(NOTHING) } }, [enabled, act, store])
 
@@ -163,7 +166,7 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
     const active = (): GridPoint | null => { const { sel } = store.get(); return sel?.kind === 'cells' ? sel.active ?? sel.anchor : null }
     const pointOf = (cell: Element | null): GridPoint | null => {
       const row = cell?.closest<HTMLElement>('.amx-db-row[data-slot]'), key = row?.dataset.slot
-      const slot = key === undefined ? undefined : shape().slots.find((s) => s.key === key), col = (cell as HTMLElement | null)?.dataset.gcol
+      const slot = key === undefined ? undefined : shape().slots[rowIndexOf(shape().slots, { key })], col = (cell as HTMLElement | null)?.dataset.gcol
       return slot && col !== undefined && host.contains(row!) ? { ...slot, col } : null
     }
     const cellFrom = (t: EventTarget | null): HTMLElement | null =>
@@ -193,25 +196,35 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
     let swallow = false
     let press: { cell: HTMLElement; second: boolean } | null = null
     /** before:按下时的选区,取消就回到它。 */
-    let drag: { kind: 'select' | 'fill'; pointer: number; before: GridSel | null; moved: boolean; x: number; y: number; frame: number } | null = null
+    let drag: { kind: 'select' | 'fill'; pointer: number; before: GridSel | null; moved: boolean; x: number; y: number; frame: number; stale: boolean } | null = null
     const scroller = (): HTMLElement | null => {
       for (let p = host.parentElement; p; p = p.parentElement) if (/(auto|scroll)/.test(getComputedStyle(p).overflowY) && p.scrollHeight > p.clientHeight) return p
       return null
     }
-    /** 指针拖出表外时,认离它最近的那一格。 */
+    /** 指针底下是哪一格;拖出表外、落在两组之间时认最近的。按行列的位置算:elementsFromPoint 在几千行的表里一次要二十多毫秒。 */
     const under = (x: number, y: number): GridPoint | null => {
-      const r = host.getBoundingClientRect(), rows = rowEls(host), slots = shape().slots.filter((s) => rows.has(s.key))
-      if (!slots.length) return null
-      const top = rows.get(slots[0].key)!.getBoundingClientRect(), bottom = rows.get(slots[slots.length - 1].key)!.getBoundingClientRect()
-      const cx = Math.min(Math.min(r.right, doc.documentElement.clientWidth) - 3, Math.max(r.left + 32, x)), cy = Math.min(bottom.bottom - 2, Math.max(top.top + 2, y))
-      return pointOf(doc.elementsFromPoint(cx, cy).map((el) => el.closest('[data-gcol]')).find((el) => el && host.contains(el)) ?? null)
+      const els = rowEls(host), rows = shape().slots.filter((s) => els.has(s.key))
+      if (!rows.length) return null
+      let a = 0, b = rows.length - 1
+      while (a < b) { const m = (a + b + 1) >> 1; if (els.get(rows[m].key)!.getBoundingClientRect().top <= y) a = m; else b = m - 1 }
+      const box = host.getBoundingClientRect(), row = els.get(rows[a].key)!
+      const cx = Math.min(Math.min(box.right, doc.documentElement.clientWidth) - 3, Math.max(box.left, x)), edge = frozenEdge(host, row)
+      let best: { col: string; far: number } | null = null
+      for (const cell of row.querySelectorAll<HTMLElement>(':scope > [data-gcol]')) {
+        const r = cell.getBoundingClientRect(), left = edge !== null && getComputedStyle(cell).position !== 'sticky' ? Math.max(edge, r.left) : r.left
+        if (r.right < left) continue // 整格滚进了冻住的列底下
+        const far = Math.max(left - cx, cx - r.right, 0)
+        if (!best || far < best.far) best = { col: cell.dataset.gcol!, far }
+      }
+      return best && { ...rows[a], col: best.col }
     }
     const track = (): void => {
       if (!drag) return
+      drag.stale = false
       const p = under(drag.x, drag.y)
       if (!p) return
       if (drag.kind === 'fill') {
-        const at = shape().slots.findIndex((s) => s.key === p.key), rect = rectOf(store.get().sel, shape())
+        const at = rowIndexOf(shape().slots, p), rect = rectOf(store.get().sel, shape())
         if (fill.current) fill.current.to = rect && at > rect.r1 ? at : undefined
         sync(host)
       } else {
@@ -221,8 +234,8 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
         select(extendTo(sel, p))
       }
     }
-    /** 拖到边上就滚,越靠外越快。 */
-    const edgeScroll = (): void => {
+    /** 拖着的时候每帧一次:指针动过就重新量一遍;拖到边上就滚,越靠外越快。 */
+    const onFrame = (): void => {
       if (!drag) return
       const speed = (at: number, lo: number, hi: number): number => (at < lo + EDGE ? Math.max(-18, (at - lo - EDGE) / 3) : at > hi - EDGE ? Math.min(18, (at - hi + EDGE) / 3) : 0)
       const r = host.getBoundingClientRect(), v = scroller(), vr = v?.getBoundingClientRect()
@@ -230,24 +243,23 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
       const x0 = host.scrollLeft, y0 = v?.scrollTop ?? 0
       host.scrollLeft += dx
       if (v) v.scrollTop += dy
-      if (host.scrollLeft !== x0 || (v && v.scrollTop !== y0)) track()
-      drag.frame = requestAnimationFrame(edgeScroll)
+      if (host.scrollLeft !== x0 || (v && v.scrollTop !== y0) || drag.stale) track()
+      if (drag) drag.frame = requestAnimationFrame(onFrame)
     }
     const onMove = (e: PointerEvent): void => {
       if (!drag || e.pointerId !== drag.pointer) return
       if (!(e.buttons & 1)) { endDrag(false); return } // 在窗口外面松的手,没等到 pointerup
       const near = Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4
       if (!drag.frame && near) return // 手抖几个像素不算拖
-      drag.x = e.clientX; drag.y = e.clientY
-      if (!drag.frame) drag.frame = requestAnimationFrame(edgeScroll)
-      track()
+      drag.x = e.clientX; drag.y = e.clientY; drag.stale = true
+      if (!drag.frame) drag.frame = requestAnimationFrame(onFrame)
     }
     const endDrag = (commit: boolean): void => {
+      if (commit && drag?.stale) track() // 松手前那一下还没轮到画
       const d = drag, to = fill.current?.to
       if (!d) return
       cancelAnimationFrame(d.frame)
       drag = null; fill.current = null
-      host.removeAttribute('data-grid-drag')
       doc.removeEventListener('pointermove', onMove, true); doc.removeEventListener('pointerup', onUp, true); doc.removeEventListener('pointercancel', onCancel, true)
       doc.removeEventListener('keydown', onEscape, true); doc.defaultView?.removeEventListener('blur', onBlur)
       if (d.moved) swallow = true
@@ -267,9 +279,8 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
     const onBlur = (): void => endDrag(false)
     const startDrag = (kind: 'select' | 'fill', e: PointerEvent): void => {
       endDrag(false)
-      drag = { kind, pointer: e.pointerId, before: store.get().sel, moved: false, x: e.clientX, y: e.clientY, frame: 0 }
+      drag = { kind, pointer: e.pointerId, before: store.get().sel, moved: false, x: e.clientX, y: e.clientY, frame: 0, stale: false }
       fill.current = kind === 'fill' ? { order: act.orderOf(shape()) } : null
-      host.setAttribute('data-grid-drag', kind)
       doc.addEventListener('pointermove', onMove, true); doc.addEventListener('pointerup', onUp, true); doc.addEventListener('pointercancel', onCancel, true)
       doc.addEventListener('keydown', onEscape, true); doc.defaultView?.addEventListener('blur', onBlur)
     }
@@ -278,7 +289,12 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
       swallow = false; press = null
       host.toggleAttribute('data-touch', e.pointerType === 'touch')
       if (e.button !== 0 || e.pointerType === 'touch') return
-      if ((e.target as Element).closest?.('.amx-db-fillhandle')) { startDrag('fill', e); return }
+      if ((e.target as Element).closest?.('.amx-db-fillhandle')) {
+        // 指针交给小方块:拖到哪里都是十字光标
+        try { (e.target as Element).setPointerCapture(e.pointerId) } catch { /* 指针已经松开了 */ }
+        startDrag('fill', e)
+        return
+      }
       const cell = cellFrom(e.target), p = pointOf(cell)
       if (!cell || !p || editingIn(cell)) return
       const direct = !e.shiftKey && !!(e.target as Element).closest(DIRECT), second = !e.shiftKey && isAnchor(p)
@@ -445,6 +461,7 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
       const { slots } = act.shape(), all = checkedSlots(store.get().sel, slots).length === slots.length
       set(all || !slots.length ? null : { kind: 'rows', keys: slots.map((s) => s.key), last: slots[slots.length - 1].key }); back()
     },
+    slots: () => act.shape().slots,
     checkedRows: () => uniqueRows(checkedSlots(store.get().sel, act.shape().slots)),
     copy: () => { const el = inputRef.current; if (el) { el.value = ' '; el.focus({ preventScroll: true }); el.select(); document.execCommand('copy'); el.value = '' } },
     remove, clear,

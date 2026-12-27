@@ -12,8 +12,14 @@ export interface Painted {
 }
 export const NOTHING: Painted = { frames: [], fills: [] }
 
-export const rowEls = (host: HTMLElement): Map<string, HTMLElement> =>
-  new Map([...host.querySelectorAll<HTMLElement>('.amx-db-row[data-slot]')].map((el) => [el.dataset.slot!, el]))
+const mounted = new WeakMap<HTMLElement, Map<string, HTMLElement>>()
+/** 画出来的每一处行。拖选时每一帧要查好几次,记到下一次重画(forgetRows)为止。 */
+export function rowEls(host: HTMLElement): Map<string, HTMLElement> {
+  let rows = mounted.get(host)
+  if (!rows) mounted.set(host, rows = new Map([...host.querySelectorAll<HTMLElement>('.amx-db-row[data-slot]')].map((el) => [el.dataset.slot!, el])))
+  return rows
+}
+export const forgetRows = (host: HTMLElement): void => { mounted.delete(host) }
 export const cellIn = (row: HTMLElement | undefined, col: string): HTMLElement | null =>
   (row ? ([...row.children] as HTMLElement[]).find((c) => c.dataset.gcol === col) : null) ?? null
 const isFrozen = (cell: HTMLElement): boolean => getComputedStyle(cell).position === 'sticky'

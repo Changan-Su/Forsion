@@ -65,7 +65,7 @@ beforeEach(() => {
   useNotifications.setState({ items: [], queue: [] })
   useNoteViewStore.setState({ folders: {} })
 })
-afterEach(async () => { await act(async () => { root?.unmount() }); root = null; vi.unstubAllGlobals() })
+afterEach(async () => { await act(async () => { root?.unmount() }); root = null; vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('select first, edit on the second press', () => {
   it('one press selects, the next one edits, and leaving unchanged writes nothing', async () => {
@@ -284,12 +284,20 @@ const checked = (): string[] => [...host().querySelectorAll<HTMLElement>('.amx-d
 const said = (): string => toasts().map((n) => n.text).join(' | ')
 const pointer = (type: string, target: EventTarget, init: PointerEventInit = {}): Promise<void> => act(async () => {
   target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'mouse', pointerId: 1, button: 0, buttons: 1, ...init }))
+  await new Promise((r) => requestAnimationFrame(() => r(undefined))) // 拖动按帧处理
 })
-/** 台架里没有布局:指针底下是哪一格由测试说了算;滚动位置没有上限,钉在 0,免得拖到边上一直滚。 */
-const over = (el: () => Element): void => {
-  document.elementsFromPoint = () => [el()]
+/** 台架里没有布局:每行 36 高、每格 100 宽,行列按先后排;滚动位置没有上限,钉在 0,免得拖到边上一直滚。 */
+const layOut = (): void => {
   Object.defineProperty(host().querySelector('.amx-db-scroll')!, 'scrollLeft', { get: () => 0, set: () => {} })
+  vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1000)
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const line = this.closest('.amx-db-row[data-slot]'), y = line ? [...host().querySelectorAll('.amx-db-row[data-slot]')].indexOf(line) * 36 : 0
+    const box = this.closest('[data-gcol]'), x = box ? [...box.parentElement!.children].indexOf(box) * 100 : 0
+    return new DOMRect(x, y, box ? 100 : 1000, line ? 36 : 400)
+  })
 }
+/** 第几行第几格的正中。 */
+const spot = (r: number, c: number): PointerEventInit => ({ clientX: c * 100 + 50, clientY: r * 36 + 18 })
 const view = (v: Record<string, unknown>): Partial<DbFile> => ({ views: [{ id: 'v', name: 'V', type: 'table', ...v }] }) as never
 
 describe('only the cells that were picked', () => {
@@ -314,16 +322,22 @@ describe('only the cells that were picked', () => {
   it('stops a fill when the rows change order on the way', async () => {
     await mount()
     await pressCell(inner('r1', 'n'))
-    const knob = host().querySelector('.amx-db-fillhandle') ?? host().querySelector('.amx-db-scroll')!.appendChild(Object.assign(document.createElement('i'), { className: 'amx-db-fillhandle' }))
-    over(() => cell('r3', 'n'))
-    await pointer('pointerdown', knob); await pointer('pointermove', document, { clientX: 40, clientY: 40 })
+    const knob = host().querySelector('.amx-db-fillhandle')!
+    layOut()
+    await pointer('pointerdown', knob, spot(0, 2)); await pointer('pointermove', document, spot(2, 2))
     await alter((d) => ({ ...d, rows: [...d.rows].reverse() }))
     await pointer('pointerup', document)
     expect(col('n')).toEqual([3, 2, 1])
-    await pointer('pointerdown', knob); await pointer('pointermove', document, { clientX: 40, clientY: 40 })
+    await pointer('pointerdown', knob, spot(0, 2)); await pointer('pointermove', document, spot(2, 2))
     await alter((d) => ({ ...d, rows: d.rows.filter((r) => r.id !== 'r3') }))
     await pointer('pointerup', document)
     expect(col('n')).toEqual([2, 1])
+  })
+  it('fills down to the row where the button is let go', async () => {
+    await mount(); await pressCell(inner('r1', 'n')); layOut()
+    await pointer('pointerdown', host().querySelector('.amx-db-fillhandle')!, spot(0, 2)); await pointer('pointermove', document, spot(1, 2)); await pointer('pointerup', document, spot(1, 2))
+    expect(col('n')).toEqual([1, 1, 3])
+    act(() => { undoDb(REF) }); expect(col('n')).toEqual([1, 2, 3])
   })
   it('selects only the first cell when the pasted rows are sorted apart', async () => {
     await mount(table(view({ sorts: [{ colId: 'n', dir: 'asc' }] })))
@@ -458,16 +472,16 @@ describe('letters and focus', () => {
   })
   it('gives up a drag on Escape, on a lost pointer and when the button was let go outside', async () => {
     await mount()
-    over(() => cell('r3', 'n'))
+    layOut()
     for (const stop of [() => key('Escape'), () => pointer('pointercancel', document), () => pointer('pointermove', document, { buttons: 0 }), () => act(async () => { window.dispatchEvent(new Event('blur')) })]) {
       await pressCell(inner('r1', 'a'))
-      await pointer('pointerdown', inner('r2', 'a')); await pointer('pointermove', document, { pointerId: 2, clientX: 40, clientY: 40 })
+      await pointer('pointerdown', inner('r2', 'a'), spot(1, 1)); await pointer('pointermove', document, { pointerId: 2, ...spot(2, 2) })
       expect(at()).toBe('r2 a')
-      await pointer('pointermove', document, { clientX: 40, clientY: 40 })
+      await pointer('pointermove', document, spot(2, 2))
       expect((await clip('copy'))['text/plain']).toBe('t2\t2\nt3\t3')
       await stop()
       expect((await clip('copy'))['text/plain']).toBe('t2')
-      expect(host().querySelector('[data-grid-drag]')).toBeNull()
+      await pointer('pointermove', document, spot(2, 2)); expect((await clip('copy'))['text/plain']).toBe('t2')
     }
   })
   it('Tab from outside selects the first cell and names it; without a selection letters go nowhere', async () => {

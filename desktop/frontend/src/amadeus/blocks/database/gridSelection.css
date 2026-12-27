@@ -11,11 +11,8 @@
 }
 /* 鼠标不好对准 9px,命中区放宽一圈 */
 .amx-db-fillhandle::after { content: ''; position: absolute; inset: -4px; }
-.amx-db-scroll[data-grid-drag] .amx-db-fillhandle { pointer-events: none; }
 /* 手指对不准这一小块,还会挡住滚动 */
 .amx-db-scroll[data-touch] .amx-db-fillhandle { display: none; }
-.amx-db-scroll[data-grid-drag], .amx-db-scroll[data-grid-drag] * { user-select: none; }
-.amx-db-scroll[data-grid-drag='fill'], .amx-db-scroll[data-grid-drag='fill'] * { cursor: crosshair; }
 
 .amx-db-gridinput {
   position: absolute; left: 0; top: 0; z-index: 2; box-sizing: border-box; width: 1px; height: 1px; margin: 0;

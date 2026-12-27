@@ -180,10 +180,10 @@ async function visualReview() {
   /** 选中的格:外框由盖在表上的那一层画,格子自己不再描边,键盘归表。 */
   const selectedSurface = async (target, name) => {
     const report = await target.evaluate((el) => {
-      const grid = el.closest('.amx-db-scroll'), frames = [...grid.querySelectorAll('.amx-db-selframe')].map((n) => n.getBoundingClientRect())
+      const grid = el.closest('.amx-db-scroll'), frames = [...grid.querySelectorAll('.amx-db-selframe:not([hidden])')].map((n) => n.getBoundingClientRect())
       const r = el.getBoundingClientRect(), cs = getComputedStyle(el), near = (a, b) => Math.abs(a - b) <= 1.5
       return { frames: frames.length, fits: frames.length === 1 && near(frames[0].left, r.left) && near(frames[0].top, r.top) && near(frames[0].width, r.width) && near(frames[0].height, r.height),
-        handle: grid.querySelectorAll('.amx-db-fillhandle').length, plain: cs.boxShadow === 'none' && cs.outlineStyle === 'none',
+        handle: grid.querySelectorAll('.amx-db-fillhandle:not([hidden])').length, plain: cs.boxShadow === 'none' && cs.outlineStyle === 'none',
         keys: document.activeElement === grid.querySelector('[data-grid-input]') }
     })
     verify(`${name}: one frame around the cell`, report.fits && report.handle === 1 && report.plain && report.keys, report)

@@ -2199,7 +2199,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         >
           {frozenCols > 0 && <FrozenColumns count={frozenCols} layout={gridCols} />}
           <div className="amx-db-row amx-db-hrow" style={{ gridTemplateColumns: gridCols }}>
-            {grid.enabled ? <div className="amx-db-rowgutter"><AllCheck grid={grid} slots={() => gridShape().slots} /></div> : <div />}
+            {grid.enabled ? <div className="amx-db-rowgutter"><AllCheck grid={grid} /></div> : <div />}
             {visCols.map((col) => {
               const cs = sortOf(col.id)
               const typeLabel = t(colMeta(col.type).labelKey)

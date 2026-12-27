@@ -24,7 +24,13 @@ export type GridStep = 'left' | 'right' | 'up' | 'down' | 'next' | 'previous' | 
 export const slotOf = (rowId: string, group?: string): GridSlot => (group === undefined ? { key: rowId, rowId } : { key: JSON.stringify([group, rowId]), rowId, group })
 export const single = (p: GridPoint): GridSel => ({ kind: 'cells', anchor: p, focus: p })
 
-export const rowIndexOf = (slots: readonly GridSlot[], at: GridSlot): number => slots.findIndex((s) => s.key === at.key)
+/** 每一处行排第几。拖选时每一帧都要查,几千行的表按数组找太慢;一份行序只建一次。 */
+const indexes = new WeakMap<readonly GridSlot[], Map<string, number>>()
+export function rowIndexOf(slots: readonly GridSlot[], at: { key: string }): number {
+  let index = indexes.get(slots)
+  if (!index) { index = new Map(); for (let i = slots.length - 1; i >= 0; i--) index.set(slots[i].key, i); indexes.set(slots, index) }
+  return index.get(at.key) ?? -1
+}
 const pointIndex = (g: GridShape, p: GridPoint): { r: number; c: number } | null => {
   const r = rowIndexOf(g.slots, p), c = g.cols.indexOf(p.col)
   return r < 0 || c < 0 ? null : { r, c }
