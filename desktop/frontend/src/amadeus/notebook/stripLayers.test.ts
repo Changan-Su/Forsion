@@ -39,6 +39,13 @@ describe('上下滚动时挂着哪几块画布', () => {
     expect(show(go(back, 'b'))).toBe('a:asleep b:front')
   })
 
+  it('叫醒的那块换上来以后和新挂的一样:写过的旧画布睡下,没写过的卸掉', () => {
+    const back = go(arrive(go(go([], 'a'), 'b')), 'a')
+    expect(show(arrive(back))).toBe('a:front b:asleep')
+    expect(show(arrive(back, false))).toBe('a:front')
+    expect(arrive(back).find((l) => l.file === 'a')!.woken).toBeUndefined()
+  })
+
   it('一页页写过去,任何时刻不超过三块,卸掉的是最久没用的', () => {
     let layers = go([], 'p0')
     for (let i = 1; i < 7; i++) {

@@ -1391,7 +1391,7 @@ export const SettingsModal: React.FC<{
     forsion: 'settings.page.forsionCloudDescription',
     general: 'settings.page.generalDescription',
     spaces: 'settings.page.spacesDescription',
-    notes: 'settings.page.notesDescription',
+    ...(isDesktop ? { notes: 'settings.page.notesDescription' } : {}), // 别处只有笔记本滚动方式一项,说的不是它
     sync: 'settings.page.syncDescription',
     theme: 'settings.page.themeDescription',
     shortcuts: 'settings.page.shortcutsDescription',

@@ -27,6 +27,7 @@
 //   V5 别处写进来的:图跟上;正换着画布时写进来的不会被冲掉
 //   V6 换翻法:停在同一页,目录只改那一行;这台设备固定了就不改本子
 //   V7 写完马上滚走:没有空帧,图上有刚写的
+//   V8 刚写在图片页上就退出:那一笔已经在它自己那页的文件里
 //
 // 用法:HARNESS_URL=http://localhost:<端口>/harness.html npm run check:notebook(要带翻页的 Xuan,npm 上早于它的版本 N1 起全红)
 //   SHOTS=<目录>:顺手拍图。
@@ -457,8 +458,13 @@ const scenarios = {
   async vertical(browser) {
     const page = await openVertical(browser, '&pages=5')
     if (!page) return
-    // 滚过的页会按引擎的格式重存一遍(台架里的文件是紧凑写法),所以那几页比内容;没到过的页比字节
-    const texts = () => page.evaluate(() => [...window.__notebook.files.entries()].filter(([p]) => p.endsWith('.excalidraw.md')).map(([p, text]) => (/page000[45]/.test(p) ? text : JSON.stringify(JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)[1]).elements.map((e) => [e.id, e.version, e.x, e.y])))))
+    // 滚过的页会按引擎的格式重存一遍(台架里的文件是紧凑写法),那几页比场景以外的全文、每个元素的版本、画布的底色和图片;没到过的页比字节
+    const texts = () => page.evaluate(() => [...window.__notebook.files.entries()].filter(([p]) => p.endsWith('.excalidraw.md')).map(([p, text]) => {
+      if (/page000[45]/.test(p)) return text
+      const [block, json] = /```json\n([\s\S]*?)\n```/.exec(text)
+      const scene = JSON.parse(json)
+      return JSON.stringify([text.replace(block, ''), scene.elements.map((e) => [e.id, e.version, e.versionNonce, e.index, e.x, e.y, e.points]), scene.appState?.viewBackgroundColor, Object.keys(scene.files ?? {})])
+    }))
     const counts = () => Promise.all([1, 2, 3, 4, 5].map((i) => count(page, pageName(i))))
     const blank = await texts()
     await roll(page, 3)
@@ -590,6 +596,23 @@ const scenarios = {
     const [now, front1] = [await sheet(page, 1), await front(page)]
     const { dark: ink } = await inked(page, { x: now.x + (spot.x - first.x) - 4, y: now.y + (spot.y - first.y) - 12, width: 130, height: 26 })
     check('V7 写完马上滚走:没有一帧是空的,那一页的图上有刚写的', seen.bad === 0 && front1 === pageName(2) && ink > 30, { ...seen, front: front1, ink })
+    await page.context().close()
+  },
+  /** 笔还在画布手里,没到那一页的文件里。 */
+  async verticalQuit(browser) {
+    const page = await openVertical(browser, '&pages=3')
+    if (!page) return
+    await seam(page)
+    const was = await count(page, pageName(2))
+    const at2 = await sheet(page, 2)
+    await pen(page, at2.x + 200, at2.y + 60)
+    const [then, own] = await page.evaluate(async (f) => {
+      const before = [window.__notebook.count(f), document.querySelector('.amx-book-page:not([data-under])').dataset.page]
+      await window.__notebook.flush()
+      return before
+    }, pageName(2))
+    const now = await count(page, pageName(2))
+    check('V8 刚写在图片页上就退出:那一笔已经在它自己那页的文件里', own === pageName(1) && then === was && now === was + 1, { own, was, then, now })
     await page.context().close()
   },
   async create(browser) {

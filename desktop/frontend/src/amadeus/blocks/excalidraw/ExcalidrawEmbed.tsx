@@ -26,6 +26,7 @@ export interface BookStrip {
   onRange(first: number, last: number): void
   onGo(i: number, view: BookView): boolean | void | Promise<boolean | void>
   onInk(i: number, elements: readonly unknown[]): Promise<boolean>
+  registerFlush?(flush: () => void): () => void
 }
 export type StripBookProps = Omit<BookProps, 'prev' | 'next' | 'onTurn'> & { strip: BookStrip; asleep: boolean; view: BookView | null }
 

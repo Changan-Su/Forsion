@@ -152,6 +152,8 @@ export function installNotebookHarness(): void {
       const blob = await (await loadXuanPages())!.image({ ...scene, elements: [...scene.elements, under] } as never, readBoard(text), { width, lines: true })
       return new Promise<string>((resolve) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.readAsDataURL(blob!) })
     },
+    /** 退出、换库之前走的那一道。 */
+    flush: () => useDrawStore.getState().flushAll(true),
     external: (path: string, text: string) => { files.set(path, text); for (const fn of listeners) fn(path) },
   }
 }

@@ -406,6 +406,19 @@ export function appendInk(ref: string, ink: readonly SceneElement[]): boolean {
   return true
 }
 
+const inkHolders = new Set<() => void>()
+/** 手里可能还攥着没交的笔的画布(笔记本上下滚动时写在图片页上的)。`handOver` 当场经 appendInk 全交出来。返回注销。 */
+export function registerInkHolder(handOver: () => void): () => void {
+  inkHolders.add(handOver)
+  return () => { inkHolders.delete(handOver) }
+}
+/** 要读、关、删页文件之前先叫一声:没交的笔这时才进「待写」。 */
+export function collectInk(): void {
+  for (const handOver of [...inkHolders]) {
+    try { handOver() } catch { /* 一块画布出错不挡别的画布 */ }
+  }
+}
+
 /** flush 之后还有没写进盘的改动(盘写不了、文件被占着)。 */
 export function drawingUnsaved(ref: string): boolean {
   ref = identityOf(ref)
@@ -507,6 +520,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
   },
 
   async flushAll(strict = false) {
+    collectInk()
     // Timers are removed before asynchronous IO starts. Wait for the path queues
     // as well, including scene/settings writes already in progress.
     for (const t of saveTimers.values()) clearTimeout(t)

@@ -12,7 +12,7 @@ import { notifyApp } from '../../stores/notificationStore'
 import { registerMessages, translate } from '../../i18n'
 import { ExcalidrawEmbed, type BookStrip } from '../blocks/excalidraw/ExcalidrawEmbed'
 import type { ShellProps } from '../blocks/excalidraw/boardShell'
-import { appendInk, useDrawStore } from '../store/drawingStore'
+import { appendInk, registerInkHolder, useDrawStore } from '../store/drawingStore'
 import { useNotebooks } from '../store/notebookStore'
 import { HostPill, faceWidth, tools, useAddPage, useNearPages, type NotebookPagesProps } from './bookParts'
 import { faceBehind, usePagePicture } from './pagePictures'
@@ -90,6 +90,7 @@ export function StripPages({ path, shell, onOverview }: NotebookPagesProps): Rea
   const onLook = useCallback((file: string, look: Look | null) => {
     setLooks((now) => {
       if (look) return { ...now, [file]: look }
+      if (!(file in now)) return now
       const { [file]: _gone, ...rest } = now
       return rest
     })
@@ -121,6 +122,7 @@ export function StripPages({ path, shell, onOverview }: NotebookPagesProps): Rea
       notifyApp({ text: translate('notebook.inkFailed'), level: 'error', receipt: true, sticky: false })
       return false
     },
+    registerFlush: registerInkHolder,
   }), [pages, looks, path, bring])
 
   if (!pages) return null
@@ -138,8 +140,12 @@ export function StripPages({ path, shell, onOverview }: NotebookPagesProps): Rea
 function PageLook({ path, file, onLook }: { path: string; file: string; onLook: (file: string, look: Look | null) => void }): null {
   const page = notebookPagePath(path, file)
   const settings = useDrawStore((s) => (s.entries[page]?.status === 'ok' ? s.entries[page].settings : undefined))
+  const broken = useDrawStore((s) => s.entries[page]?.status === 'missing' || s.entries[page]?.status === 'corrupt')
   const image = usePagePicture('face', page, faceWidth(), !!settings)?.url ?? undefined
-  useLayoutEffect(() => { if (settings) onLook(file, { settings, image }) }, [file, settings, image, onLook])
+  useLayoutEffect(() => {
+    if (settings) onLook(file, { settings, image })
+    else if (broken) onLook(file, null) // 文件没了、坏了:不能还摆着原来的样子
+  }, [file, settings, broken, image, onLook])
   useEffect(() => () => onLook(file, null), [file, onLook]) // 离开屏幕以后图会被收走,不能再给
   return null
 }
