@@ -91,7 +91,7 @@ export interface ToolModelRequest {
   thinking?: 'low';
   /** 缺省 1024,上限 4096。 */
   maxTokens?: number;
-  /** 正文每来一段回调一次。 */
+  /** 正文每来一段回调一次。模型把一次回复拆成几段时,段间补一个换行。 */
   onText?: (delta: string) => void;
   /** 中止只停这一次请求;工具调用被停止时宿主会自动中止。 */
   signal?: AbortSignal;

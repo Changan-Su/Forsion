@@ -198,7 +198,7 @@ export async function streamOpenAiResponses(opts: StreamOpts): Promise<StreamRes
 }
 
 async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard, sentKey: string | undefined): Promise<StreamResult> {
-  const { apiKey, baseUrl, payload, onToken, onReasoning, onToolCallDelta } = opts;
+  const { apiKey, baseUrl, payload, onToken, onTextPart, onReasoning, onToolCallDelta } = opts;
   const accountId = (payload as any)?.[ACCOUNT_MARK];
   const runIdMark = (payload as any)?.[RUN_MARK];
   const runId = typeof runIdMark === 'string' && runIdMark ? runIdMark : undefined;
@@ -349,6 +349,7 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
         }
       } else if (type === 'response.output_item.done' && ev.item && typeof ev.item === 'object') {
         if (hasRefusal(ev.item)) filtered = true;
+        if (ev.item.type === 'message') onTextPart?.();
         // Some Codex batches deliver complete arguments only in the final item. Treat it as
         // authoritative; otherwise real parallel calls execute as {} despite correct history.
         if (ev.item.type === 'function_call') {

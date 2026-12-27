@@ -472,6 +472,7 @@ export function withOutboundMasking(llm: LlmBrain, settings: () => MaskSettings 
         ...opts,
         payload: masked.payload,
         onToken: opts.onToken && ((d) => { const r = text.push(d); if (r) opts.onToken!(r); }),
+        onTextPart: opts.onTextPart && (() => { const r = text.flush(); if (r) opts.onToken?.(r); opts.onTextPart!(); }),
         onReasoning: opts.onReasoning && ((d) => { const r = think.push(d); if (r) opts.onReasoning!(r); }),
         onToolCallDelta: opts.onToolCallDelta && ((info) => {
           // 不信上游一定给累积串:没给就按 id 自己拼 argsDelta(托管帧、插件模型都可能只给片段)

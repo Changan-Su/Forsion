@@ -19,7 +19,7 @@ export interface ToolModelRequest {
   /** 'low' = 这次最多用低思考档;缺省沿用对话的档位。 */
   thinking?: 'low';
   maxTokens?: number;
-  /** 正文每来一段回调一次。抛错会中止这次请求。 */
+  /** 正文每来一段回调一次。模型把一次回复拆成几段时,段间补一个换行。抛错会中止这次请求。 */
   onText?: (delta: string) => void;
   signal?: AbortSignal;
 }
@@ -96,7 +96,7 @@ export function makeAskModel(run: ToolModelRun, callSignal?: AbortSignal): AskMo
     };
     let result: Awaited<ReturnType<typeof llm.streamProviderCompletion>>;
     try {
-      result = await llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as { provider?: string })?.provider, signal, onToken });
+      result = await llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as { provider?: string })?.provider, signal, onToken, onTextPart: () => { if (streamed && !streamed.endsWith('\n')) onToken('\n'); } });
       if (thrown) throw thrown;
     } catch (error) {
       const reason = signal.aborted ? 'aborted' : String((error as Error)?.message || error || 'error').slice(0, 200);
@@ -104,7 +104,7 @@ export function makeAskModel(run: ToolModelRun, callSignal?: AbortSignal): AskMo
       throw thrown ?? error;
     }
     const usage = result?.usage;
-    const answer = String(result?.content || streamed);
+    const answer = streamed || String(result?.content || '');
     await settle(Number(usage?.prompt_tokens) || promptEstimate, Number(usage?.completion_tokens) || estimateTokensRough(answer), Number(usage?.cached_tokens) || 0, undefined, cacheWriteOf(usage));
     signal.throwIfAborted();
     return { text: answer };

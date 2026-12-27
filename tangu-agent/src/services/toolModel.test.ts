@@ -40,6 +40,13 @@ describe('askModel', () => {
     expect(log.mock.calls[0].slice(0, 12)).toEqual(['me', 'p/m', 'M', 'p', 100, 5, true, undefined, 'app', 105, 7, 'desktop/1.0.0']);
   });
 
+  it('puts a line break between the parts of one reply', async () => {
+    const got: string[] = [];
+    stream.mockImplementation(async ({ onToken, onTextPart }: { onToken: (d: string) => void; onTextPart: () => void }) => { onToken('click 1 2'); onTextPart(); onToken('wait\n'); onTextPart(); return { content: 'click 1 2wait\n' }; });
+    await expect(makeAskModel(run())({ instructions: '', text: 'T', onText: (d) => got.push(d) })).resolves.toEqual({ text: 'click 1 2\nwait\n' });
+    expect(got.join('')).toBe('click 1 2\nwait\n');
+  });
+
   it('never raises the thinking level', async () => {
     for (const [level, want] of [['off', 'off'], ['minimal', 'minimal'], ['low', 'low'], ['max', 'low']] as const) {
       payload.mockClear(); await makeAskModel(run({ thinkingLevel: () => level }))({ instructions: '', text: 'T', thinking: 'low' });
