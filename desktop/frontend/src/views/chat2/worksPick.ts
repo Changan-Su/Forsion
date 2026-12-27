@@ -1,5 +1,5 @@
 /**
- * 「作品」画布和旁边输入框之间的几件事,只给声明了 composer.make 的模式:
+ * 「作品」画布和旁边输入框、分镜之间的几件事。前两样要模式声明 composer.make,「放进分镜」要 surround.desk.storyboard:
  *   - 点一张图 → 放进输入框(图片模式是「改这张」,视频模式是首帧);点别的图换掉它,点空白拿走它。
  *     只管自己放的那一张:用户加的图、已经发出去或被用户拿掉的,都不碰。
  *   - 「做成视频」:切到视频,图放首帧。「放进分镜」:加一个镜头,首帧是这张图。都只摆好,不开拍。
@@ -126,8 +126,8 @@ export function addToStoryboard(sid: string, plugins: readonly string[], image: 
 /** 「作品」画布拿到的几件事;模式没声明的那件没有。 */
 export interface WorksPick {
   /** 单击选中了一张图;null = 点了空白或不是图的东西。 */
-  pick(image: StudioImage | null): void
-  follow(images: readonly StudioImage[]): void
+  pick?(image: StudioImage | null): void
+  follow?(images: readonly StudioImage[]): void
   film?(image: StudioImage): void
   toStoryboard?(image: StudioImage): Promise<void>
 }
@@ -137,12 +137,14 @@ export function useWorksPick(sessionId: string): WorksPick | undefined {
   const { kinds, kind } = useMakeKind(sessionId, composer?.make)
   const film = !!kinds?.includes('video'), on = !!kinds?.length, storyboard = !!desk?.storyboard
   const plugin = /^plugin:([^/]+)\//.exec(modeId)?.[1]
-  return useMemo(() => (!on ? undefined : {
-    pick: (image) => { if (image) void placeImage(sessionId, image, kind === 'video').catch(failed); else takeBack(sessionId) },
-    follow: (images) => { void followImage(sessionId, images).catch(failed) },
-    ...(film ? { film: (image) => { void makeVideoOf(sessionId, image).catch(failed) } } : {}),
+  return useMemo(() => (!on && !storyboard ? undefined : {
+    ...(on ? {
+      pick: (image: StudioImage | null) => { if (image) void placeImage(sessionId, image, kind === 'video').catch(failed); else takeBack(sessionId) },
+      follow: (images: readonly StudioImage[]) => { void followImage(sessionId, images).catch(failed) },
+    } : {}),
+    ...(film ? { film: (image: StudioImage) => { void makeVideoOf(sessionId, image).catch(failed) } } : {}),
     ...(storyboard && plugin ? {
-      toStoryboard: async (image) => {
+      toStoryboard: async (image: StudioImage) => {
         try {
           const did = await addToStoryboard(sessionId, [plugin], image)
           notifyApp({ text: translate(`works.toStoryboard.${did === 'added' ? 'done' : 'already'}`), level: did === 'added' ? 'success' : 'info', dedupeKey: `works-storyboard:${sessionId}` })

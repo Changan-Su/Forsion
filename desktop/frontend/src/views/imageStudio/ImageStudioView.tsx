@@ -69,9 +69,9 @@ export function ImageStudioView(_props: ViewProps) {
  *  row of tools, and a row of actions beside a selected image. `picking`: the chat beside it takes the image that is clicked. */
 export interface CanvasPicking extends WorksImageUse {
   /** One image was selected with a plain click; null = the click was on an empty place or on something that is not an image. */
-  pick(image: StudioImage | null): void
+  pick?(image: StudioImage | null): void
   /** The images as they are now. */
-  follow(images: readonly StudioImage[]): void
+  follow?(images: readonly StudioImage[]): void
 }
 const CLICK_SLOP = 4
 export function ImageCanvas({ boardId, compact = false, picking }: { boardId: string; compact?: boolean; picking?: CanvasPicking }) {
@@ -142,7 +142,7 @@ export function ImageCanvas({ boardId, compact = false, picking }: { boardId: st
     const now = latest.current
     if (key && (now.sel.length !== 1 || now.sel[0] !== key)) return
     const image = now.images.find(i => i.id === key)
-    now.picking?.pick(image && !isVideo(image) ? image : null)
+    now.picking?.pick?.(image && !isVideo(image) ? image : null)
   }
   const follow = picking?.follow
   useEffect(() => { follow?.(images) }, [follow, images])
