@@ -30,7 +30,7 @@ function installExtend(home) {
   const dest = path.join(home, 'plugins', 'forsion-extend')
   for (const f of ['package.json', ...pkg.files]) {
     fs.mkdirSync(path.dirname(path.join(dest, f)), { recursive: true })
-    fs.copyFileSync(path.join(EXTEND, f), path.join(dest, f))
+    fs.cpSync(path.join(EXTEND, f), path.join(dest, f), { recursive: true })
   }
 }
 
