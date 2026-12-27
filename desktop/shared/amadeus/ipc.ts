@@ -1595,8 +1595,8 @@ export interface AmadeusApi {
   fetchLinkMeta?(url: string): Promise<LinkMeta | null>
   /** 封面图搜索(Openverse 免 key;可选:桌面主进程实现,缺位端只留 URL/上传两来源)。 */
   searchImages?(query: string): Promise<Array<{ thumb: string; full: string; author?: string }>>
-  /** Subscribe to vault structure changes (pages/folders added/removed). Returns unsubscribe. */
-  onStructureChange(cb: () => void): () => void
+  /** A replay gap means cached file contents may also have changed while disconnected. */
+  onStructureChange(cb: (reason?: 'replay-gap') => void): () => void
   /** 把本窗的路径广播转给其它窗口(可选:只有多窗口的桌面宿主有)。 */
   broadcastPathGone?(event: PathGoneEvent): void
   /** 订阅其它窗口转来的路径广播。 */

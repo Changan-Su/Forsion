@@ -3,7 +3,7 @@
  *  写穿:mutate 纯函数换 data + per-ref 500ms 防抖落盘(照 pageStore 模块级 saveTimer 先例);
  *  外部改动经 watcher 的 onDbExternalChange → reloadByPath 热重载;missing/corrupt 态另有「重试」手动 reload。 */
 import { create } from 'zustand'
-import { fileReferenceKey, newFileIdentity, publishFileEntry } from './fileIdentity'
+import { fileReferenceKey, newFileIdentity, publishFileEntry, refreshCachedFiles } from './fileIdentity'
 import type { DbFile } from '@amadeus-shared/db/schema'
 import type { DbWriteCasResult } from '@amadeus-shared/ipc'
 import { stampUpdatedRows } from '@amadeus-shared/db/stamp'
@@ -30,6 +30,8 @@ export interface DbEntry {
   reason?: HumanCalMissingReason
   /** 读到这份数据时的磁盘票据(宿主支持比对交换写才有;见 ipc.ts DbReadResult.version)。 */
   version?: string
+  /** Pending edits still belong to this table. Confirm the file before another write. */
+  needsRefresh?: boolean
 }
 
 interface DbStoreState {
@@ -130,7 +132,13 @@ function persist(ref: string): Promise<void> {
 
 async function persistInner(ref: string, attempt: number, gen = useDbStore.getState().gen): Promise<void> {
   if (gen !== useDbStore.getState().gen) return
-  const e = useDbStore.getState().entries[ref]
+  let e = useDbStore.getState().entries[ref]
+  if (e?.needsRefresh) {
+    const path = e.path
+    if (!path || !await readEntry(path, path, false, true) || gen !== useDbStore.getState().gen) return
+    e = useDbStore.getState().entries[ref]
+    if (e?.path !== path || e.needsRefresh) return
+  }
   if (!e || e.status !== 'ok' || !e.path || !e.data) return
   const ops = [...(pendingOps.get(ref) ?? [])] // 快照:CAS 等待期间用户可能又 mutate,那些不属于本批
   try {
@@ -297,6 +305,19 @@ async function readEntry(pagePath: string, ref: string, reuse = false, inSave = 
     // 没问到(引擎一时没应答)不等于文件没了:已经读到的那份和没落盘的改动都留着,和下面 catch 那条同一个规矩。
     // 看的是这次读完时的条目,不是开始时的:并发的另一次读可能已经读到了。
     const now = get().entries[key]
+    // An exact recovery read can finish after a move, deletion or replacement.
+    if (pagePath === ref && previous?.identity && previous.path === ref &&
+      (now?.identity !== previous.identity || now.path !== ref)) return false
+    // A missing file can be created by the Unit writer. Keep unsaved rows visible
+    // but withhold writes until an exact read confirms their destination again.
+    if (now?.status === 'ok' && now.identity && now.path !== HUMAN_CAL &&
+      (r.status !== 'ok' || (now.data?.tableId && now.data.tableId !== r.data.tableId))) {
+      if (pendingOps.has(now.identity)) {
+        if (!now.needsRefresh) set0(now.identity, cur => ({ ...cur, needsRefresh: true }))
+        return false
+      }
+      if (saving.has(now.identity) || (savedAt.get(now.identity) ?? 0) > startedAt) return false
+    }
     // 读的过程中本机写成功过一次:读到的可能是写之前的,盖上去界面就退回旧内容(那批改动已经确认,不会再重放)。重读一次。
     if (r.status === 'ok' && previous?.version && now?.version && now.version !== previous.version && r.version !== now.version) return readEntry(pagePath, ref, reuse, inSave)
     if (reason === 'unknown' && now && now.status !== 'missing' && now.status !== 'loading') return false
@@ -333,6 +354,7 @@ async function readEntry(pagePath: string, ref: string, reuse = false, inSave = 
       arm(entry.identity)
     }
     set((s) => ({ entries: publishFileEntry(s.entries, key, entry) }))
+    if (!inSave && existing?.needsRefresh && !entry.needsRefresh && entry.identity && unsaved?.length) arm(entry.identity)
     return r.status === 'ok'
   } catch {
     if (gen !== get().gen) return false
@@ -480,4 +502,10 @@ if (typeof window !== 'undefined') {
 // 外部改 .db(如 agent 直连磁盘改日历)→ 热重载对应条目,Calendar/表格实时刷新。
 if (typeof window !== 'undefined' && window.amadeus) {
   amadeus.onDbExternalChange?.((dbPath) => { void useDbStore.getState().reloadByPath(dbPath) })
+  amadeus.onStructureChange?.((reason) => {
+    if (reason !== 'replay-gap') return
+    void refreshCachedFiles(useDbStore.getState, async path => {
+      if (path !== HUMAN_CAL) await useDbStore.getState().reloadByPath(path)
+    })
+  })
 }
