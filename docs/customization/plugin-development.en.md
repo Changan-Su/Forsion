@@ -843,7 +843,7 @@ if (allowed.includes('www.example.com')) {
 
 - Forsion's main process draws the permission window, out of the plugin's reach. It lists each host with your `reason` (one line, up to 80 characters), and the user can allow only some of them. Ask for up to 20 at a time.
 - Hosts already answered are not asked about again, so call `request` before every use. Closing the window is not a refusal, but the same host is not asked about again during this run; after 3 windows in a row without a yes no more open until the plugin restarts.
-- Permission is for the exact host name, not its subdomains. Once allowed, `ctx.net.request` reaches it under the rules above: https only, no private addresses, every redirect checked. A redirect to a host that was not allowed fails with `net_domain_not_declared`, and `err.host` names it so you can ask the user.
+- Permission covers the exact hostname and excludes its subdomains. Omit the port when requesting permission. `ctx.net.request` still requires HTTPS on port 443, rejects private addresses and checks every redirect. A redirect to a host that was not allowed fails with `net_domain_not_declared`, and `err.host` names it so you can ask the user.
 - In Settings → Plugins → your plugin the user sees every website they answered about and can take each one back. That applies to the next request at once and cuts video that is playing. `ctx.sites.subscribe(cb)` tells you when answers change, `list()` reads them, and `forget(hosts)` gives up websites you no longer need (refusals stay).
 - Permission belongs to this plugin on this computer and is removed when the plugin is uninstalled.
 
@@ -856,7 +856,8 @@ const [video] = await ctx.sites.findVideo('https://www.example.com/play/1-1', { 
 // { id, url, referer, kind: 'hls' | 'file' }
 ```
 
-- You get addresses, never the page's content or cookies. The page starts signed out; only when the user completed an `openCheck` on that website does it use what the check left behind. It cannot open windows, download or ask for permissions, and is destroyed afterwards. As in a browser, it may load scripts and frames from other public hosts. It waits 25 seconds by default, 45 at most; 2 pages at a time per plugin.
+- Top-level pages in `findVideo` and `openCheck` require HTTPS on port 443. Pages may load scripts and embedded players from other public hosts. HTTPS and WSS requests within the page may use port 443 or ports 1024–65535, except the ports browsers block, such as 6000.
+- You get addresses, never the page's content or cookies. The page starts signed out unless the user completed an `openCheck` on that website, in which case it uses the state left by the check. It cannot open windows, download or ask for permissions, and is destroyed afterwards. It waits 25 seconds by default, 45 at most. Each plugin can open up to 2 pages at a time.
 - On failure read `err.code`: `sites_not_allowed` (`err.hosts` are the hosts the user still has to allow), `sites_no_video`, `sites_timeout`, `sites_busy`, `sites_check_needed` (the website answered 401, 403, 429 or 503), `sites_bad_request`, `sites_unreadable` (the saved permissions cannot be read, so nothing counts as allowed), `sites_failed`.
 - When a website wants to check that a person is there, `ctx.sites.openCheck(page)` shows the page in a window. The user completes the check and closes the window, then you try again. What the check left behind is used only for this plugin's later access to that website and goes away when the plugin stops. Forsion never completes a check for the user.
 
@@ -878,7 +879,8 @@ const player = ctx.ui.mountVideoPlayer(el, {
 ```
 
 - This is Forsion's own player and controls. It plays HLS (m3u8) and single files the browser supports (mp4, webm and so on). Give `el` a height.
-- The main process reads the video and sends the Referer the website's own player used. It checks permission for every address and every redirect, including the segments of a playlist.
+- Pass `source: { found: video.id }` to play a video found by `findVideo`. These videos can use HTTPS on port 443 or ports 1024–65535. If you supply `source: { url }` directly, the initial URL must use HTTPS on port 443.
+- For either source, child playlists, segments, keys and media redirects may use HTTPS on port 443 or ports 1024–65535. The main process sends the Referer the website's own player used. It checks permission by hostname for every URL and redirect and rejects IP literals and private addresses.
 - Video is often stored on another host, and that host changes. Ask with `videosFrom` and the window also offers to play this website's videos from other addresses later without asking. That covers only videos `findVideo` saw on that website's pages, and a host the user refused stays refused. With `videosFrom`, every host must be one that `findVideo` or the player's `not-allowed` reported; anything else rejects with `sites_bad_request`.
 - The `reason` passed to `onError` can be `not-allowed` (see `hosts`), `expired` (call `findVideo` again after a 401, 403, 404 or 410), `unsupported` (the format or its encryption) or `network` (an interrupted read). Opening a fifth player in one activation stops the oldest one with `network`. Pass the position where playback stopped (`position`) back as `startAt`. Without `onError` the player shows the reason itself.
 - `phase` is `opening`, `playing`, `paused`, `buffering` or `ended`, reported about once a second while playing. Storing the position is up to the plugin.
