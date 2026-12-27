@@ -9,7 +9,7 @@ import { fmtCalDateL } from '@amadeus/lib/calDateFmt'
 import { pageKey } from '@amadeus-shared/links'
 import { fuzzyScore } from '../../lib/fuzzy'
 import { usePageStore } from '../../store/pageStore'
-import { registerPropertyType, type PropCellProps } from './propertyTypes'
+import { getPropertyType, registerPropertyType, type PropCellProps } from './propertyTypes'
 import { OverlayAt } from '../../lib/clampMenu'
 import { dbIcon } from './databaseIcons'
 import { PersonCell, PERSON_TYPE } from './PersonCell'
@@ -355,6 +355,13 @@ export function registerBuiltinPropertyTypes(): void {
     Cell: PersonCell,
     sortValue: (v) => (typeof v === 'string' ? v : ''),
   })
+}
+
+// A plugin can replace a built-in type under the same ID.
+export function hasCustomPropertyCell(type: string): boolean {
+  const cell = getPropertyType(type)?.Cell
+  return !!cell && cell !== TodoCell && cell !== CalendarDateCell && cell !== RelationCell &&
+    cell !== AutoNumberCell && cell !== CreatedCell && cell !== PersonCell
 }
 
 registerBuiltinPropertyTypes()

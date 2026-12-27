@@ -60,13 +60,14 @@ import { foldRows, foldSummary, resolveFold, type FoldUnit } from '@amadeus-shar
 import { GroupMenu } from './GroupMenu'
 import { FoldMenu, FoldMixedCell, foldMixedParts } from './FoldMenu'
 import { TableSearch } from './TableSearch'
+import { useFind } from '../../../findInPage'
 import { joinRel, toAssetUrl } from '@amadeus-shared/assets'
 import { useShallow } from 'zustand/react/shallow'
 import { parseCalDate, splitSide } from '@amadeus-shared/db/calDate'
 import { fmtCalDateL } from '@amadeus/lib/calDateFmt'
 import { deriveColumns, fmValueToCell } from '@amadeus-shared/db/pageFrontmatter'
 import { allPropertyTypes, getPropertyType, isStamped, newRowCells, resolveBaseType, usePropertyTypesVersion } from './propertyTypes'
-import { RelationPicker } from './propertyTypes.builtins'
+import { hasCustomPropertyCell, RelationPicker } from './propertyTypes.builtins'
 import { linkTarget, resolvePageName } from '@amadeus-shared/links'
 import { useDbStore } from '../../store/dbStore'
 import { renameDb } from '../../lib/dbFileOps'
@@ -1557,8 +1558,10 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
 
   // Note export clones the editor DOM synchronously. Plugin observers are attached
   // by the parent on render and cannot see rows mounted later by the child.
+  // A custom editor may own an uncommitted draft in a portal outside the row.
   const canWindow = isTableLike && placement === undefined && !popHost && !compact && !projected &&
-    !isNoteView && !invalidBinding && !invalidField && tree.reason !== 'dup'
+    !isNoteView && !invalidBinding && !invalidField && tree.reason !== 'dup' &&
+    (readOnly || !visCols.some(col => hasCustomPropertyCell(col.type)))
   const gridScope = JSON.stringify([dbRef, view.id])
   const virtualBodyRef = useRef<HTMLDivElement>(null)
   const focusedRow = useRef<string | undefined>(undefined)
@@ -1569,6 +1572,9 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const virtualEnabled = !!canWindow && (protectedBody
     ? !!virtualBodyRef.current
     : rows.length > TABLE_VIRTUAL_THRESHOLD)
+  // FindBar scans text nodes in its first effect, including a prefilled query.
+  const inFindScope = useFind(s => virtualEnabled && s.open && !!s.root?.contains(tableRef.current))
+  const windowRows = !selecting && !inFindScope && rows.length > TABLE_VIRTUAL_THRESHOLD
   const windowGroups = tableGroupCol ? shownGroups : null
   const tableBodyItems = useMemo<TableBodyItem[]>(() => {
     const items: TableBodyItem[] = []
@@ -1635,7 +1641,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   }
   useLayoutEffect(() => {
     const body = virtualBodyRef.current
-    if (!body || !virtualHeights || selecting || rows.length <= TABLE_VIRTUAL_THRESHOLD) return
+    if (!body || !virtualHeights || !windowRows) return
     const measure = () => {
       let changed = false
       for (const el of body.querySelectorAll<HTMLElement>(':scope > [data-virtual-index]')) {
@@ -1666,19 +1672,24 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       setSelecting(!!body && !!selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(body))
     }
     document.addEventListener('selectionchange', updateSelection)
+    return () => {
+      document.removeEventListener('selectionchange', updateSelection)
+      setSelecting(false)
+    }
+  }, [virtualEnabled])
+  useEffect(() => {
+    if (!virtualEnabled || inFindScope) return
     window.addEventListener('scroll', refreshVirtualViewport, true)
     window.addEventListener('resize', refreshVirtualViewport)
     window.visualViewport?.addEventListener('resize', refreshVirtualViewport)
     window.visualViewport?.addEventListener('scroll', refreshVirtualViewport)
     return () => {
-      document.removeEventListener('selectionchange', updateSelection)
       window.removeEventListener('scroll', refreshVirtualViewport, true)
       window.removeEventListener('resize', refreshVirtualViewport)
       window.visualViewport?.removeEventListener('resize', refreshVirtualViewport)
       window.visualViewport?.removeEventListener('scroll', refreshVirtualViewport)
-      setSelecting(false)
     }
-  }, [virtualEnabled])
+  }, [virtualEnabled, inFindScope])
 
   useLayoutEffect(() => {
     const body = virtualBodyRef.current
@@ -2245,7 +2256,6 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                   if (drag.overId !== row.id || drag.after !== after) setDrag({ ...drag, overId: row.id, after })
                 } : undefined}
                 onDrop={canReorder ? (e) => {
-                  if (virtualEnabled && !drag) return
                   e.preventDefault()
                   if (drag) reorderRow(drag.id, row.id, virtualEnabled ? dropAfter(e.clientY, e.currentTarget.getBoundingClientRect()) : drag.after)
                   setDrag(null)
@@ -2499,7 +2509,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
               if (pop?.kind === 'stat') keep.push(tableBodyItems.length - 1)
               // Native text selection needs all intervening text nodes. Keep the same
               // keyed siblings if their natural heights cannot fit the reserved space.
-              const windowed = !selecting && rows.length > TABLE_VIRTUAL_THRESHOLD
+              const windowed = windowRows
                 ? tableVirtualSlices(virtualLayout, virtualRange, keep) : null
               const children: ReactNode[] = []
               const spacer = (key: string, height: number) => <div key={key} aria-hidden style={{ height }} />
