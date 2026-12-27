@@ -144,6 +144,7 @@ import { registerMessages, translate, useI18n } from '../../i18n'
 import { registerFindProvider, textareaFindProvider } from '../../findInPage'
 import { pmFindProvider } from './findReplace'
 import { claimMoveHandoff, hasMoveHandoff, registerMoveHandoff, type MoveHandoff, type MoveSnapshot } from './moveHandoff'
+import { markNoteSwitchTiming, type NoteSwitchTiming } from './noteSwitchTiming'
 
 registerMessages({
   'selbar.speakFailedNote': { zh: '朗读没有完成：{e}', en: 'Read aloud did not finish: {e}' },
@@ -443,7 +444,7 @@ interface HostApi {
   posAfterPrefix: (md: string) => number | null
 }
 
-function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, deferSlashRestore, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt }: {
+function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFinalFlush, hidden, deferSlashRestore, apiRef, probe, extraPlugins, focusPlace, onFocused, onCard, readOnly = false, onAskTangu, aiMenu, onAiPrompt, switchTiming }: {
   path: string
   pageDir: string
   body: string
@@ -475,6 +476,8 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     bar?: (from: number, to: number, close: () => void) => ToolbarBarModel }
   /** `/ai`(G3-07):消费掉 '/ai' 之后在光标处开 AI 面板。 */
   onAiPrompt?: (view: EditorView) => void
+  /** UnifiedPage 的本地切换计时，不参与编辑器行为。 */
+  switchTiming?: NoteSwitchTiming
 }): ReactElement {
   const [, getInstance] = useInstance()
   const store = useScopedPageStore()
@@ -1161,6 +1164,7 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
         attachmentPagePath={path}
         extraPlugins={extraPlugins}
         readOnly={readOnly}
+        switchTiming={switchTiming}
         onAskTangu={onAskTangu}
         aiMenu={aiMenu}
       />
@@ -1411,7 +1415,7 @@ export function UnifiedPage(props: Parameters<typeof UnifiedPageInner>[0]): Reac
   return <UnifiedPageInner {...props} {...prepared} />
 }
 
-function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMode, historyRef, filesRef, mdRef, onUnlock, onExitCenterLine, initialReading = false, onReadingMode, onReadingChange, compact = false, readOnly = false, hardBreaks = false, inheritedMove = false, moveCaret }: {
+function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMode, historyRef, filesRef, mdRef, onUnlock, onExitCenterLine, initialReading = false, onReadingMode, onReadingChange, compact = false, readOnly = false, hardBreaks = false, inheritedMove = false, moveCaret, switchTiming }: {
   /** Present only while this note has opted into centering the typing line. */
   onExitCenterLine?: () => void
   initialReading?: boolean
@@ -1419,6 +1423,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   onReadingChange?: (reading: boolean) => void
   inheritedMove?: boolean
   moveCaret?: MoveSnapshot['caret']
+  switchTiming?: NoteSwitchTiming
   /** Mini Panel keeps a small editable title and body, without page decoration or metadata. */
   compact?: boolean
   path: string
@@ -3308,7 +3313,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
 
   // 外部回灌:等静默 → 重读 → fm 换状态 + 正文同实例最小差异。回灌期间冻结保存。
   useEffect(() => {
-    const reconcile = async (): Promise<void> => {
+    switchTiming?.commit()
+    const reconcile = async (mountTiming?: NoteSwitchTiming): Promise<void> => {
       pipe.reconcileBusy++
       try {
         await awaitTypingQuiet()
@@ -3316,7 +3322,12 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         // **自己**刚写出去的那版,而 lastSaved 还停在上一版 → 下面会把它当外部改动保全成冲突副本。
         // chain 恒不 reject;写链从不等回灌(CAS 让位那条是 fire-and-forget),这里等不出死锁。
         await pipe.chain
-        const rawDisk = await amadeus.readTextFile(path)
+        let rawDisk: string | null
+        try {
+          rawDisk = await amadeus.readTextFile(path)
+        } finally {
+          if (mountTiming) markNoteSwitchTiming(mountTiming, 'secondRead')
+        }
         if (rawDisk == null || pipe.dead || pipe.retired) return // 读失败/已卸载:保持现状,绝不清空
         const read = fromDisk(rawDisk) // D-19:内存一律 LF,行尾跟盘上走
         pipe.eol = read.eol
@@ -3392,7 +3403,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     })
     // 路由读文件 → 本效应装订阅之间有一扇空窗(Codex P1):装完补读一次,
     // 空窗里若有外部写入,走同一条回灌路径;无变化则 raw===lastSaved 直接返回。
-    void reconcile()
+    void reconcile(switchTiming)
     return () => {
       reconcileRef.current = null
       off?.()
@@ -4450,6 +4461,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 deferSlashRestore={(restore) => deferredSlashRestores.current.push(restore)}
                 apiRef={hostRaw}
                 probe={probe}
+                switchTiming={switchTiming}
                 extraPlugins={editorPlugins}
                 focusPlace={bodyFocus != null && typeof bodyFocus === 'object' ? 'start' : bodyFocus}
                 onFocused={() => {
