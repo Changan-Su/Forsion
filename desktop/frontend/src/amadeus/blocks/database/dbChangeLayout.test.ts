@@ -48,7 +48,7 @@ const open = async (props: Record<string, unknown> = {}): Promise<void> => {
   await act(async () => { root.render(createElement(DatabaseEmbed, { target: '账单.db', pagePath: '账单.db', onViewChange, ...props })) })
   await act(async () => { await Promise.resolve() })
 }
-const openLayouts = async (): Promise<void> => { await click('.amx-db-viewtab[data-active]'); await click('.amx-db-layoutbtn') }
+const openLayouts = async (): Promise<void> => { await click('.amx-db-viewtab[data-active]') }
 
 beforeEach(() => {
   disk.version = 1; disk.writes = 0; disk.conflictOnce = null
@@ -86,6 +86,55 @@ describe('更改布局', () => {
     await click('[data-layout="gallery"]')
     await flush()
     expect(disk.file.views![0]).toMatchObject({ type: 'gallery', name: '画廊' })
+  })
+
+  it('换完布局再关菜单:名字输入框跟着更新,不会把旧名字提交回去', async () => {
+    disk.file = seed([{ id: 'v1', name: '表格', type: 'table' }])
+    await open()
+    await openLayouts()
+    await click('[data-layout="kanban"]')
+    const input = document.querySelector<HTMLInputElement>('.amx-db-pop-input')!
+    expect(input.value).toBe('看板')
+    await act(async () => { input.focus(); input.blur() })
+    await flush()
+    expect(disk.file.views![0].name).toBe('看板')
+  })
+
+  it('名字正在改、还没提交时,别处改名不冲掉正在输入的字', async () => {
+    disk.file = seed([{ id: 'v1', name: '表格', type: 'table' }])
+    await open()
+    await openLayouts()
+    const input = document.querySelector<HTMLInputElement>('.amx-db-pop-input')!
+    input.focus(); input.value = '本月账单'
+    await act(async () => { useDbStore.getState().mutate('账单.db', (d) => ({ ...d, views: [{ ...d.views![0], name: '别处的名字' }] })) })
+    expect(input.value).toBe('本月账单')
+    await act(async () => { input.blur() })
+    await flush()
+    expect(disk.file.views![0].name).toBe('本月账单')
+  })
+
+  it('名字带年份的是自己起的,换布局不改', async () => {
+    disk.file = seed([{ id: 'v1', name: '表格 2026', type: 'table' }])
+    await open()
+    await openLayouts()
+    await click('[data-layout="kanban"]')
+    await flush()
+    expect(disk.file.views![0]).toMatchObject({ type: 'kanban', name: '表格 2026' })
+  })
+
+  it('方向键在方格里走,到边停住', async () => {
+    disk.file = seed([{ id: 'v1', name: '全部', type: 'table' }])
+    await open()
+    await openLayouts()
+    const at = (): string | undefined => (document.activeElement as HTMLElement).dataset.layout
+    const key = async (k: string): Promise<void> => { await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })) }) }
+    document.querySelector<HTMLElement>('[data-layout="table"]')!.focus()
+    await key('ArrowRight'); expect(at()).toBe('list')
+    await key('ArrowDown'); expect(at()).toBe('chart')
+    await key('ArrowDown'); expect(at()).toBe('chart')
+    await key('ArrowUp'); expect(at()).toBe('list')
+    document.querySelector<HTMLElement>('[data-layout="calendar"]')!.focus()
+    await key('ArrowRight'); expect(at()).toBe('calendar')
   })
 
   it('别的视图的曾用名也算撞名', async () => {
@@ -132,7 +181,7 @@ describe('更改布局', () => {
     await open()
     await click('.amx-db-viewtab[data-active]')
     expect(document.querySelector('.amx-db-pop')).not.toBeNull()
-    expect(document.querySelector('.amx-db-layoutbtn')).toBeNull()
+    expect(document.querySelector('.amx-db-layouts')).toBeNull()
     await act(async () => root.unmount())
     root = createRoot(el)
     useDbStore.setState({ entries: {} })
@@ -140,6 +189,6 @@ describe('更改布局', () => {
     await open({ readOnly: true })
     await click('.amx-db-viewtab[data-active]')
     expect(document.querySelector('.amx-db-pop')).not.toBeNull()
-    expect(document.querySelector('.amx-db-layoutbtn')).toBeNull()
+    expect(document.querySelector('.amx-db-layouts')).toBeNull()
   })
 })
