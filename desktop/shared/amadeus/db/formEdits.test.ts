@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { applyAnswerEdits, editText, optionNow } from './formEdits'
-import { mergeResponses } from './formView'
+import { applyAnswerEdits, editAnswers, editText, writtenCells } from './formEdits'
+import { mergeResponses, nowNamed, publicForm } from './formView'
 import { removeOption, renameOption } from './options'
 import type { CellValue, DbFile } from './schema'
 
@@ -15,7 +15,7 @@ const table = (): DbFile => ({
   views: [{ id: 'f', name: '问卷', type: 'form', form: { fields: ['name', 'from', 'feat', 'age', 'ok'], fills: {}, when: {} } }],
 })
 const col = (d: DbFile, id: string) => d.columns.find((c) => c.id === id)!
-/** 把一份答案并进表,回那一行。 */
+/** 把一份答案并进表,回整张表。 */
 const merge = (d: DbFile, cells: Record<string, CellValue>): DbFile =>
   mergeResponses(d, [{ id: 'a', token: 't', viewId: 'f', seq: 1, cells, submittedAt: '2026-12-27T00:00:00Z' }], NAMES)
 const row = (d: DbFile) => d.rows.find((r) => r.id === 'fr_a')?.cells
@@ -30,9 +30,11 @@ describe('选项现在叫什么', () => {
     for (const d of cases) {
       const cells = { name: '朋友', from: '朋友', feat: ['笔记', '日历'] }
       const { name, from, feat } = row(merge(d, cells))!
-      expect({ name: optionNow(col(d, 'name'), cells.name), from: optionNow(col(d, 'from'), cells.from), feat: optionNow(col(d, 'feat'), cells.feat) }).toEqual({ name, from, feat })
+      expect({ name: nowNamed(col(d, 'name'), cells.name), from: nowNamed(col(d, 'from'), cells.from), feat: nowNamed(col(d, 'feat'), cells.feat) }).toEqual({ name, from, feat })
     }
-    expect(optionNow(col(cases[2], 'from'), '朋友')).toBe('亲友')
+    expect(nowNamed(col(cases[2], 'from'), '朋友')).toBe('亲友')
+    const odd = [['笔记']] as unknown as CellValue // 不是文字的原样留给校验去拒
+    expect(nowNamed(col(cases[3], 'feat'), odd)).toBe(odd)
   })
 })
 
@@ -76,6 +78,24 @@ describe('把改过的答案写回那一行', () => {
     expect(apply(d, { ...was, from: '熟人' }).db).toBe(d) // 旧名新名是同一个选项,没有改
     expect(apply(own(d, { from: '网上' }), { ...was, from: '其他' }).done[0].kept).toBe(1)
   })
+  it('只和按现在的名字换算过的旧值比:主人把格子写回旧名字算他改过', () => {
+    const d = own(renameOption(start(), 'from', '朋友', '熟人'), { from: '朋友' })
+    expect(apply(d, { ...was, from: '其他' }).done[0]).toEqual({ id: 'a', cells: was, kept: 1 })
+  })
+  it('同一个行编号出现两次:这一份不写,改别的行时那两行原样', () => {
+    const two = mergeResponses(start(), [{ id: 'b', token: 't', viewId: 'f', seq: 2, cells: { name: '丙' }, submittedAt: '2026-12-27T00:00:00Z' }], NAMES)
+    const d = { ...two, rows: [...two.rows, { id: 'fr_a', cells: { name: '另一行', age: 7 } }] }
+    const { db, done } = applyAnswerEdits(d, [{ id: 'a', was, now: { ...was, name: '乙' } }, { id: 'b', was: { name: '丙' }, now: { name: '丁' } }])
+    expect(done.map((x) => x.id)).toEqual(['b'])
+    const out = JSON.parse(editText(JSON.stringify(d), d, db))
+    expect(out.rows.map((r: { cells: { name: string } }) => r.cells.name)).toEqual(['主人的行', '甲', '丁', '另一行'])
+    expect([out.rows[1], out.rows[3]]).toEqual([d.rows[1], d.rows[3]])
+  })
+  it('刚建的行实际写进去的:选项是新名字,没有的列不在里面', () => {
+    const d = renameOption(table(), 'from', '朋友', '熟人')
+    expect(writtenCells(merge(d, { ...was, 没有这列: 1 }), 'a', { ...was, 没有这列: 1 })).toEqual({ ...was, from: '熟人' })
+    expect(writtenCells(d, 'a', was)).toBeNull()
+  })
   it('列删了、列换过类型放不下、选项删了、成了提交人列:不写', () => {
     const d = start(), now = { ...was, name: '乙', from: '其他' }
     expect(cells(apply({ ...d, columns: d.columns.filter((c) => c.id !== 'name') }, now).db)).toMatchObject({ name: '甲', from: '其他' })
@@ -99,5 +119,48 @@ describe('把改过的答案写回那一行', () => {
     expect(out).toEqual({ ...raw, rows: [raw.rows[0], { ...raw.rows[1], cells: row(db) }] })
     expect(row(db)).not.toHaveProperty('age')
     expect(editText('原文', before, before)).toBe('原文')
+  })
+})
+
+describe('只交改过的题,套到存着的那份上', () => {
+  const stored: Record<string, CellValue> = { name: '甲', from: '朋友', feat: ['笔记'], age: 3, note: '说明' }
+  /** name、from、feat、age 四道题;feat 选「画布」要填 note。 */
+  const base = (): DbFile => {
+    const t = table()
+    return { ...t, columns: [...t.columns, { id: 'note', name: '补充', type: 'text' }], views: [{ id: 'f', name: '问卷', type: 'form', form: { fields: ['name', 'from', 'feat', 'age'], fills: { feat: { 画布: { col: 'note' } } } } }] }
+  }
+  const form = (d: DbFile, patch: object): DbFile => ({ ...d, views: [{ ...d.views![0], form: { ...d.views![0].form, ...patch } }] })
+  const edit = (d: DbFile, changes: Record<string, unknown>, from = stored) => editAnswers(d.columns, publicForm(d, d.views![0]).questions, from, changes)
+  const kept = { ...stored, name: '乙' }
+
+  it('主人换题型、删选项、拿走题目以后,他只改别的题,原值都在', () => {
+    const typed = { ...base(), columns: base().columns.map((c) => (c.id === 'age' ? { ...c, type: 'date' } : c)) }
+    for (const d of [base(), typed, removeOption(base(), 'from', '朋友'), form(base(), { fields: ['name'] })]) expect(edit(d, { name: '乙' })).toEqual({ ok: true, cells: kept })
+  })
+  it('主人后来加的条件让题藏起来:原值照留;他自己换了选项,后面的题照清', () => {
+    const d = form(base(), { when: { feat: { col: 'from', in: ['网上'] }, age: { col: 'from', in: ['朋友'] } } })
+    expect(edit(d, { name: '乙' })).toEqual({ ok: true, cells: kept })
+    const { age: _a, ...rest } = stored
+    expect(edit(d, { from: '其他' })).toEqual({ ok: true, cells: { ...rest, from: '其他' } }) // feat 本来就看不见
+  })
+  it('补充跟着选项走:取消选中就清掉,新选中的必填才拦', () => {
+    const on = { ...stored, feat: ['画布'] }
+    expect(edit(base(), { feat: ['笔记'] }, on)).toEqual({ ok: true, cells: { name: '甲', from: '朋友', feat: ['笔记'], age: 3 } })
+    expect(edit(base(), { note: '改了' }, on)).toEqual({ ok: true, cells: { ...on, note: '改了' } })
+    expect(edit(base(), { feat: ['画布'] }, { name: '甲' })).toEqual({ ok: false, problems: { note: 'required' } })
+  })
+  it('校验只管改过的和新出现的题', () => {
+    const d = form(base(), { required: ['name', 'age'], when: { age: { col: 'from', in: ['网上'] } } })
+    expect(edit(d, { feat: ['日历'] }, { from: '朋友' })).toEqual({ ok: true, cells: { from: '朋友', feat: ['日历'] } }) // name 必填、空着,这次没碰
+    expect(edit(d, { from: '网上' }, { from: '朋友' })).toEqual({ ok: false, problems: { age: 'required' } })
+    expect(edit(d, { name: null })).toEqual({ ok: false, problems: { name: 'required' } })
+    expect(edit(d, { from: '没有的' })).toEqual({ ok: false, problems: { from: 'option' } })
+    expect(edit(d, { feat: null, 不认识: 1 }, { name: '甲', feat: ['笔记'] })).toEqual({ ok: true, cells: { name: '甲' } })
+  })
+  it('改成一样的不算改;选项改过名时旧名字新名字是同一个', () => {
+    const d = renameOption(base(), 'from', '朋友', '熟人')
+    expect(edit(d, { from: '熟人', name: ' 甲 ' })).toEqual({ ok: true, cells: stored })
+    expect(edit(d, { from: '朋友' })).toEqual({ ok: true, cells: stored })
+    expect(edit(d, { from: '其他' })).toEqual({ ok: true, cells: { ...stored, from: '其他' } })
   })
 })
