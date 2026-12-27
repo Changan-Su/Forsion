@@ -389,7 +389,7 @@ describe('升级时的一次性重置', () => {
     saveNamedLayout('space:tangu', blob)
     saveNamedLayout('space:image-studio', blob)
     saveLayout({ ...blob, space: 'image-studio' })
-    localStorage.setItem('lcl_sc_named_layouts_v1', JSON.stringify({ 'space:tangu': JSON.parse(scBlob('chatv')), 'space:image-studio': JSON.parse(scBlob('image-studio')) }))
+    localStorage.setItem('lcl_sc_named_layouts_v1', JSON.stringify({ 'space:tangu': {}, 'space:image-studio': {} }))
     localStorage.setItem('lcl_sc_layout_v1', scBlob('image-studio'))
     resetSpaceLayouts('image-studio')
     expect(Object.keys(listNamedLayouts())).toContain('space:tangu')

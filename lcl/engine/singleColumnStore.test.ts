@@ -4,7 +4,7 @@
  * Space 都是一张新页**,用户实报「移动端进去每次都是 new 的页面」。
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { useWorkspace, adoptSingleColumnLayoutCold, restoreSingleColumnLayout, setAfterLayoutHook, mainOpenCount } from './singleColumnStore'
+import { useWorkspace, adoptSingleColumnLayoutCold, clearSingleColumnLayouts, restoreSingleColumnLayout, setAfterLayoutHook, mainOpenCount } from './singleColumnStore'
 import { beginNavSpace, finishNavSpace } from './navStore'
 import { registerView } from './viewRegistry'
 
@@ -25,7 +25,6 @@ beforeEach(() => {
   })
   for (const t of ['chat', 'note', 'files']) registerView({ type: t, displayName: () => t, factory: () => null })
   useWorkspace.setState(EMPTY)
-  adoptSingleColumnLayoutCold('home', 'home', 'home')
 })
 
 /** 造一份「两个主标签,激活第二个」的现场。 */
@@ -72,8 +71,6 @@ describe('单列布局持久化', () => {
     useWorkspace.setState(EMPTY)
     expect(restoreSingleColumnLayout()).toBe(true)
     expect(useWorkspace.getState().mainLeaves.map((r) => r.type)).toEqual(['chat', 'note'])
-    useWorkspace.getState().saveCurrent()
-    expect(JSON.parse(localStorage.getItem('lcl_sc_layout_v1')!).main).toContainEqual(expect.objectContaining({ type: 'ghost' }))
   })
 
   it('激活项指向已剔除的 leaf 时回落到最后一个,不留悬空 id', () => {
@@ -233,5 +230,48 @@ describe('mainOpenCount:只数人点开的', () => {
     const n0 = mainOpenCount()
     expect(restoreSingleColumnLayout()).toBe(true)
     expect(mainOpenCount()).toBe(n0)
+  })
+})
+
+describe('单列命名表的写回', () => {
+  const NAMED = 'lcl_sc_named_layouts_v1'
+  const CURRENT = 'lcl_sc_layout_v1'
+  const BACKUP = `lcl_layout_backup:${NAMED}`
+
+  it('原文读不出来:存、冷启动归档、重置都不写原键,原文留底', () => {
+    const broken = '{"space:a":{"v":1'
+    localStorage.setItem(NAMED, broken)
+    seed()
+    useWorkspace.getState().saveNamed('space:b')
+    expect(localStorage.getItem(NAMED)).toBe(broken)
+    expect(localStorage.getItem(BACKUP)).toBe(broken)
+
+    useWorkspace.getState().saveCurrent()
+    const current = localStorage.getItem(CURRENT)
+    expect(current).toBeTruthy()
+    adoptSingleColumnLayoutCold('b', 'c', 'b')
+    expect(localStorage.getItem(NAMED)).toBe(broken)
+    expect(localStorage.getItem(CURRENT)).toBe(current) // 归档没落盘,仅存的这份不动
+
+    clearSingleColumnLayouts()
+    expect(localStorage.getItem(NAMED)).toBe(broken)
+    expect(localStorage.getItem(BACKUP)).toBe(broken)
+  })
+
+  it('键不存在:正常保存,不留底', () => {
+    seed()
+    useWorkspace.getState().saveNamed('space:b')
+    expect(JSON.parse(localStorage.getItem(NAMED)!)['space:b'].main).toHaveLength(2)
+    expect(localStorage.getItem(BACKUP)).toBeNull()
+  })
+
+  it('认不出的条目:存另一条之后它还原样在表里', () => {
+    const odd = { v: 9, extra: [1, 2] }
+    localStorage.setItem(NAMED, JSON.stringify({ 'space:odd': odd }))
+    seed()
+    useWorkspace.getState().saveNamed('space:b')
+    const table = JSON.parse(localStorage.getItem(NAMED)!)
+    expect(table['space:odd']).toEqual(odd)
+    expect(table['space:b'].main).toHaveLength(2)
   })
 })

@@ -1,6 +1,6 @@
 import fc from 'fast-check'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { useSpaceStore, getActiveSpace, spaceLayoutName, setActiveSpaceCold, adoptSpaceLayoutCold, bumpRecent, resetSpaceLayouts } from './spaceRegistry'
+import { useSpaceStore, getActiveSpace, spaceLayoutName, setActiveSpaceCold, adoptSpaceLayoutCold, bumpRecent } from './spaceRegistry'
 import { useWorkspace } from './workspaceStore'
 import { loadLayout, saveLayout, loadNamedLayout, saveNamedLayout, type LayoutBlob } from './layoutPersist'
 import type { SpaceDefinition } from './types'
@@ -48,7 +48,7 @@ describe('spaceRegistry', () => {
   it('switch with no saved layout: saveNamed(out) → setSidebarDefaults → resetLayout; persists active id', () => {
     const calls: string[] = []
     useWorkspace.setState({
-      saveNamed: (n: string) => { calls.push(`saveNamed:${n}`); return true },
+      saveNamed: (n: string) => { calls.push(`saveNamed:${n}`) },
       setSidebarDefaults: () => { calls.push('setSidebarDefaults') },
       applyNamed: (name) => { calls.push(`applyNamed:${name}`); return false },
       resetLayout: () => { calls.push('resetLayout') },
@@ -66,7 +66,7 @@ describe('spaceRegistry', () => {
   it('switch with saved layout: applyNamed(in) → saveCurrent, no resetLayout', () => {
     const calls: string[] = []
     useWorkspace.setState({
-      saveNamed: () => { calls.push('saveNamed'); return true },
+      saveNamed: () => { calls.push('saveNamed') },
       setSidebarDefaults: () => { calls.push('setSidebarDefaults') },
       namedLayouts: vi.fn(() => [spaceLayoutName('tangu')]),
       applyNamed: () => { calls.push('applyNamed'); return true },
@@ -85,7 +85,7 @@ describe('spaceRegistry', () => {
   it('corrupt saved layout (applyNamed→false) falls back to resetLayout, no saveCurrent', () => {
     const calls: string[] = []
     useWorkspace.setState({
-      saveNamed: () => true, setSidebarDefaults: () => {},
+      saveNamed: () => {}, setSidebarDefaults: () => {},
       namedLayouts: () => [spaceLayoutName('tangu')],
       applyNamed: () => { calls.push('applyNamed'); return false },
       resetLayout: () => { calls.push('resetLayout') },
@@ -103,7 +103,7 @@ describe('spaceRegistry', () => {
     const calls: string[] = []
     useWorkspace.setState({
       sideProfileKey: 'user-space', // liveLayoutOwner() 的来源(启动还原出来的归属同样经它返回,见 bottomPanel.test)
-      saveNamed: (n: string) => { calls.push(n); return true }, setSidebarDefaults: () => {},
+      saveNamed: (n: string) => { calls.push(n) }, setSidebarDefaults: () => {},
       applyNamed: () => false, resetLayout: () => {},
     })
     useSpaceStore.setState({ spaces: [mkSpace('tangu'), mkSpace('amadeus')], activeSpaceId: 'tangu' })
@@ -113,7 +113,7 @@ describe('spaceRegistry', () => {
 
   it('switch to same id is a no-op', () => {
     const calls: string[] = []
-    useWorkspace.setState({ saveNamed: () => { calls.push('x'); return true } })
+    useWorkspace.setState({ saveNamed: () => { calls.push('x') } })
     useSpaceStore.setState({ spaces: [mkSpace('tangu')], activeSpaceId: 'tangu' })
     useSpaceStore.getState().setActiveSpace('tangu')
     expect(calls).toEqual([])
@@ -124,7 +124,7 @@ describe('spaceRegistry', () => {
   it('setActiveSpaceCold pins active id + persists, without any layout op', () => {
     const calls: string[] = []
     useWorkspace.setState({
-      saveNamed: () => { calls.push('saveNamed'); return true },
+      saveNamed: () => { calls.push('saveNamed') },
       applyNamed: () => { calls.push('applyNamed'); return true },
       resetLayout: () => { calls.push('resetLayout') },
       saveCurrent: () => { calls.push('saveCurrent') },
@@ -166,61 +166,6 @@ describe('adoptSpaceLayoutCold', () => {
   const tagOf = (b: LayoutBlob | null): string | undefined => (b?.dockview as { tag?: string } | undefined)?.tag
   /** 新格式:信封自己记着是给哪个 Space 摆的。 */
   const stamped = (tag: string, space: string): LayoutBlob => ({ ...blob(tag), space })
-
-  it('命名布局表读不出时，冷启动保留当前布局，修复后再交接', () => {
-    const current = stamped('latest', 'work')
-    saveLayout(current)
-    localStorage.setItem('tangu2_named_layouts', '{')
-    adoptSpaceLayoutCold('work', 'notes')
-    expect(loadLayout()).toEqual(current)
-    expect(localStorage.getItem('tangu2_named_layouts')).toBe('{')
-    localStorage.setItem('tangu2_named_layouts', JSON.stringify({ 'space:notes': blob('saved') }))
-    adoptSpaceLayoutCold('work', 'notes')
-    expect(loadNamedLayout('space:work')).toEqual(current)
-    expect(loadLayout()).toEqual(stamped('saved', 'notes'))
-  })
-
-  it('自动重置遇到坏表时，两种壳都保留当前布局和原表', () => {
-    saveLayout(stamped('latest', 'work'))
-    const single = JSON.stringify({ v: 1, space: 'work', main: [], left: [], right: [] })
-    localStorage.setItem('lcl_sc_layout_v1', single)
-    localStorage.setItem('tangu2_named_layouts', '{')
-    localStorage.setItem('lcl_sc_named_layouts_v1', 'null')
-    resetSpaceLayouts('work')
-    resetSpaceLayouts()
-    expect(tagOf(loadLayout())).toBe('latest')
-    expect(localStorage.getItem('lcl_sc_layout_v1')).toBe(single)
-    expect(localStorage.getItem('tangu2_named_layouts')).toBe('{')
-    expect(localStorage.getItem('lcl_sc_named_layouts_v1')).toBe('null')
-  })
-
-  it.each([
-    { shell: 'desktop', only: 'work' }, { shell: 'desktop', only: undefined },
-    { shell: 'single', only: 'work' }, { shell: 'single', only: undefined },
-  ])('自动重置保留无法识别的命名槽和它的当前布局 ($shell, $only)', ({ shell, only }) => {
-    const current = stamped('latest', 'work')
-    saveLayout(current)
-    const single = JSON.stringify({ v: 1, space: 'work', main: [], left: [], right: [] })
-    localStorage.setItem('lcl_sc_layout_v1', single)
-    const desktopTable = JSON.stringify({ 'space:work': shell === 'desktop' ? { version: 7 } : current })
-    const singleTable = JSON.stringify({ 'space:work': shell === 'single' ? { v: 2 } : JSON.parse(single) })
-    localStorage.setItem('tangu2_named_layouts', desktopTable)
-    localStorage.setItem('lcl_sc_named_layouts_v1', singleTable)
-    resetSpaceLayouts(only)
-    expect(localStorage.getItem('lcl_sc_named_layouts_v1')).toBe(singleTable)
-    expect(localStorage.getItem('lcl_sc_layout_v1')).toBe(single)
-    expect(localStorage.getItem('tangu2_named_layouts')).toBe(desktopTable)
-    expect(loadLayout()).toEqual(current)
-  })
-
-  it('冷启动读回的是较早的存档时保留当前布局', () => {
-    saveNamedLayout('space:work', blob('earlier'))
-    saveLayout(stamped('latest', 'work'))
-    const set = localStorage.setItem
-    localStorage.setItem = (key, value) => { if (key !== 'tangu2_named_layouts') set(key, value) }
-    adoptSpaceLayoutCold('work', 'notes')
-    expect(tagOf(loadLayout())).toBe('latest')
-  })
 
   it('同一个 Space:归档进它自己的命名槽,布局键原样留着(重启后照旧还原)', () => {
     saveLayout(blob('now'))
@@ -352,7 +297,7 @@ describe('adoptSpaceLayoutCold', () => {
 
   it('setActiveSpace 记进 recent 并落盘;setActiveSpaceCold(启动落位)不算「用过」', () => {
     useWorkspace.setState({
-      api: null, saveNamed: () => true, setSidebarDefaults: () => {}, namedLayouts: () => [] as string[],
+      api: null, saveNamed: () => {}, setSidebarDefaults: () => {}, namedLayouts: () => [] as string[],
       applyNamed: () => true, resetLayout: () => {}, saveCurrent: () => {},
     })
     useSpaceStore.setState({ spaces: [mkSpace('tangu'), mkSpace('amadeus'), mkSpace('cal')], activeSpaceId: 'tangu' })
@@ -373,7 +318,7 @@ it('887199864 • switch sequences archive the live owner and restore or rebuild
     useSpaceStore.setState({ spaces: ids.map(mkSpace), activeSpaceId: active, recent: [] })
     useWorkspace.setState({
       api: null, sideProfileKey: owner, setSidebarDefaults: () => {},
-      saveNamed: name => { events.push(`archive ${name}`); return true },
+      saveNamed: name => { events.push(`archive ${name}`) },
       namedLayouts: () => { throw Error('layout list would parse all saved layouts twice') },
       resetLayout: () => { events.push('reset') },
       ensurePinned: () => { events.push('pins') },

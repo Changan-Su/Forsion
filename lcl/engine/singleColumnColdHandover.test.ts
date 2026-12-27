@@ -6,7 +6,7 @@
  * 跑的是手机构建里的接线:spaceRegistry 经 workspaceStore 拿到的是单列 store(mobile vite 的 engineSwap)。
  * 只经改动前就有的入口驱动(adoptSpaceLayoutCold / restoreSingleColumnLayout / setActiveSpace…),同一份测试在旧代码上是红的。
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type { SpaceDefinition } from './types'
 
 import { useSpaceStore, setActiveSpaceCold, adoptSpaceLayoutCold, setActiveSpace, getActiveSpace } from './spaceRegistry'
@@ -17,7 +17,6 @@ vi.mock('./workspaceStore', async () => await import('./singleColumnStore')) // 
 
 const LAYOUT = 'lcl_sc_layout_v1'
 const NAMED = 'lcl_sc_named_layouts_v1'
-const ACTIVE = 'forsion_tangu_active_space'
 let disk: Map<string, string>
 
 const mkSpace = (id: string, main: string, left: string[] = []): SpaceDefinition => ({
@@ -28,7 +27,6 @@ const mkSpace = (id: string, main: string, left: string[] = []): SpaceDefinition
 const SPACES = [mkSpace('home', 'homev'), mkSpace('tangu', 'chat', ['sessions']), mkSpace('agents', 'agentsv')]
 
 beforeEach(() => {
-  vi.useFakeTimers()
   disk = new Map()
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => disk.get(k) ?? null,
@@ -39,15 +37,13 @@ beforeEach(() => {
   for (const type of ['homev', 'chat', 'agentsv', 'sessions', 'note']) registerView({ type, displayName: type, factory: () => null })
   boot('home', 'home') // 首启:什么都没存
 })
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 /** 一次进程启动:内存清空,盘上的留着。顺序照 installEngine(定位 → 交接 → 画像)+ SingleColumnHost(还原,落空才建默认)。 */
 function boot(lastExit: string, target: string, spaces: SpaceDefinition[] = SPACES): void {
   useSpaceStore.setState({ spaces, activeSpaceId: spaces.some((s) => s.id === lastExit) ? lastExit : spaces[0].id, recent: [] })
   useWorkspace.setState({ mainLeaves: [], leftLeaves: [], rightLeaves: [], activeMainId: null, leftActiveId: null, rightActiveId: null, leftVisible: false, rightVisible: false })
-  setActiveSpaceCold(target, false)
-  adoptSpaceLayoutCold(lastExit, target)
   setActiveSpaceCold(target)
+  adoptSpaceLayoutCold(lastExit, target)
   const sp = getActiveSpace()!
   useWorkspace.getState().setSidebarDefaults(sp.sidebarDefaults)
   useWorkspace.getState().setSideProfile(sp.id, {}, {})
@@ -70,200 +66,6 @@ function leaveInTangu(): void {
 }
 
 describe('手机 App 冷启动:单列存档的交接', () => {
-  it.each(['{"space:work":', '', 'null', '[]', 'denied', 'quota'])('冷启动读不出命名表时只显示目标的默认布局，切换和退出都不写回 (%j)', failure => {
-    leaveInTangu()
-    const current = disk.get(LAYOUT)
-    const restored = JSON.stringify({ 'space:work': JSON.parse(current!) })
-    const raw = failure === 'denied' ? restored : failure === 'quota' ? '{' : failure
-    disk.set(NAMED, raw)
-    const get = localStorage.getItem, set = localStorage.setItem
-    localStorage.getItem = key => {
-      if (key === NAMED && failure === 'denied') throw Error('unavailable')
-      return get(key)
-    }
-    localStorage.setItem = (key, value) => {
-      if (key.startsWith('lcl_layout_backup:') && failure === 'quota') throw Error('quota')
-      set(key, value)
-    }
-    boot('tangu', 'home')
-    expect(main()).toEqual(['homev'])
-    vi.advanceTimersByTime(300)
-    quit()
-    setActiveSpace('agents')
-    expect(main()).toEqual(['agentsv'])
-    vi.advanceTimersByTime(300)
-    quit()
-    expect(disk.get(LAYOUT)).toBe(current)
-    expect(disk.get(NAMED)).toBe(raw)
-    expect(disk.get(`lcl_layout_backup:${NAMED}`)).toBe(['denied', 'quota'].includes(failure) ? undefined : raw)
-    localStorage.getItem = get
-    localStorage.setItem = set
-    disk.set(NAMED, restored)
-    boot(disk.get(ACTIVE)!, 'home')
-    expect(slot('tangu')?.main[1].params.sessionId).toBe('left-here')
-    quit()
-    expect(inUse()?.space).toBe('home')
-    setActiveSpace('tangu')
-    expect(main()).toEqual(['chat', 'chat:left-here'])
-    expect(slot('work')).toEqual(JSON.parse(current!))
-  })
-
-  it('归档写入被忽略，原槽未变时补存切走前刚开的标签', () => {
-    leaveInTangu()
-    const old = disk.get(LAYOUT)!
-    disk.set(NAMED, JSON.stringify({ 'space:tangu': JSON.parse(old) }))
-    useWorkspace.getState().openView('note', { id: 'new' }, 'main', { newTab: true })
-    const set = localStorage.setItem
-    localStorage.setItem = (key, value) => { if (key !== NAMED) set(key, value) }
-    setActiveSpace('home')
-    vi.advanceTimersByTime(300)
-    expect(disk.get(LAYOUT)).toBe(old)
-    expect(slot('tangu')).toEqual(JSON.parse(old))
-    localStorage.setItem = set
-    setActiveSpace('agents')
-    expect(slot('tangu')?.main[2]).toMatchObject({ type: 'note', params: { id: 'new' } })
-    setActiveSpace('tangu')
-    expect(main()).toEqual(['chat', 'chat:left-here', 'note'])
-  })
-
-  it('切换时存储拒读，恢复后切走不把临时布局写进刚恢复的槽', () => {
-    leaveInTangu()
-    const current = disk.get(LAYOUT)
-    const restored = JSON.stringify({ 'space:home': JSON.parse(current!) })
-    disk.set(NAMED, restored)
-    const get = localStorage.getItem
-    localStorage.getItem = (key) => {
-      if (key === NAMED) throw Error('unavailable')
-      return get(key)
-    }
-    setActiveSpace('home')
-    quit()
-    expect(main()).toEqual(['homev'])
-    expect(disk.get(LAYOUT)).toBe(current)
-    expect(disk.get(NAMED)).toBe(restored)
-    localStorage.getItem = get
-    setActiveSpace('agents')
-    expect(slot('home')).toEqual(JSON.parse(current!))
-    expect(slot('tangu')?.main[1].params.sessionId).toBe('left-here')
-    quit()
-    expect(inUse()?.space).toBe('agents')
-    setActiveSpace('tangu')
-    expect(main()).toEqual(['chat', 'chat:left-here'])
-  })
-
-  it.each(['read', 'quota', 'ignored'])('切走时归档失败，下一次切换先保住原标签 (%s)', (failure) => {
-    leaveInTangu()
-    const current = disk.get(LAYOUT)
-    const get = localStorage.getItem, set = localStorage.setItem
-    let once = true
-    localStorage.getItem = (key) => {
-      if (key === NAMED && once && failure === 'read') { once = false; throw Error('unavailable') }
-      return get(key)
-    }
-    localStorage.setItem = (key, value) => {
-      if (key === NAMED && failure === 'quota') throw Error('quota')
-      if (key !== NAMED || failure !== 'ignored') set(key, value)
-    }
-    setActiveSpace('home')
-    quit()
-    expect(main()).toEqual(['homev'])
-    expect(disk.get(LAYOUT)).toBe(current)
-    expect(disk.get(ACTIVE)).toBe('tangu')
-    localStorage.getItem = get
-    localStorage.setItem = set
-    setActiveSpace('agents')
-    quit()
-    expect(slot('tangu')?.main[1].params.sessionId).toBe('left-here')
-    setActiveSpace('tangu')
-    expect(main()).toEqual(['chat', 'chat:left-here'])
-  })
-
-  it('老布局没有归属时，表修好后按磁盘上的活动键重启', () => {
-    leaveInTangu()
-    const old = inUse()!
-    delete old.space
-    disk.set(LAYOUT, JSON.stringify(old))
-    const home = slot('home')
-    disk.set(NAMED, '{')
-    boot(disk.get(ACTIVE)!, 'home')
-    setActiveSpace('agents')
-    quit()
-    disk.set(NAMED, JSON.stringify({ 'space:home': home }))
-    boot(disk.get(ACTIVE)!, 'home')
-    expect(slot('home')).toEqual(home)
-    expect(main()).toEqual(['homev'])
-    setActiveSpace('tangu')
-    expect(main()).toEqual(['chat', 'chat:left-here'])
-  })
-
-  it.each(['current', 'parse', 'ignored'])('冷启动失败后宿主只构建目标默认布局，退出不覆盖原件 (%s)', (failure) => {
-    leaveInTangu()
-    if (failure === 'parse') disk.set(LAYOUT, '{')
-    const current = disk.get(LAYOUT)
-    const get = localStorage.getItem, set = localStorage.setItem
-    localStorage.getItem = (key) => {
-      if (key === LAYOUT && failure === 'current') throw Error('unavailable')
-      return get(key)
-    }
-    localStorage.setItem = (key, value) => { if (key !== NAMED || failure !== 'ignored') set(key, value) }
-    boot(disk.get(ACTIVE)!, 'agents')
-    expect(main()).toEqual(['agentsv'])
-    quit()
-    expect(disk.get(LAYOUT)).toBe(current)
-    expect(disk.get(ACTIVE)).toBe('tangu')
-    if (failure === 'parse') expect(disk.get(`lcl_layout_backup:${LAYOUT}`)).toBe(current)
-  })
-
-  it('只查询布局或手动应用失败不改变正在使用的布局能否保存', () => {
-    leaveInTangu()
-    const table = disk.get(NAMED)!
-    disk.set(NAMED, '{')
-    const ws = useWorkspace.getState()
-    expect(ws.applyNamed('Notes')).toBe(false)
-    ws.openView('note', {}, 'main', { newTab: true })
-    quit()
-    expect(inUse()?.main).toHaveLength(3)
-    setActiveSpace('agents')
-    disk.set(NAMED, table)
-    expect(namedLayoutRestorable('space:home')).toBe(true)
-    ws.saveNamed('Notes')
-    expect(disk.get(NAMED)).toBe(table)
-    ws.resetLayout({ undoable: true })
-    quit()
-    expect(inUse()?.space).toBe('agents')
-    expect(disk.get(ACTIVE)).toBe('agents')
-    expect(ws.saveNamed('Notes')).toBe(true)
-    expect(slot('tangu')?.main).toHaveLength(3)
-  })
-
-  it('目标有坏标签时保留原槽，列表仅提供能解码的条目', () => {
-    leaveInTangu()
-    const bad = { v: 1, main: [null], left: [], right: [] }
-    disk.set(NAMED, JSON.stringify({ 'space:home': bad, Work: bad, Notes: inUse() }))
-    setActiveSpace('home')
-    expect(main()).toEqual(['homev'])
-    expect(useWorkspace.getState().namedLayouts()).toEqual(['Notes', 'space:tangu'])
-    quit()
-    setActiveSpace('agents')
-    expect(slot('home')).toEqual(bad)
-  })
-
-  it('单列保存保留未知条目，遇到无法解析的原表时不写', () => {
-    const ws = useWorkspace.getState()
-    const other = { v: 2 }
-    disk.set(NAMED, JSON.stringify({ 'space:other': other }))
-    ws.saveNamed('space:notes')
-    const original = disk.get(NAMED)
-    ws.saveNamed('space:other')
-    expect(slot('other')).toEqual(other)
-    expect(slot('notes')?.main).toHaveLength(1)
-    disk.set(NAMED, '[]')
-    ws.saveNamed('space:notes')
-    expect(disk.get(NAMED)).toBe('[]')
-    expect(disk.get(`lcl_layout_backup:${NAMED}`)).toBe(original)
-    expect(disk.get(`lcl_layout_backup:${NAMED}:1`)).toBe('[]')
-  })
-
   it('① 停在 Tangu 退出、启动落在主页:主页是主页自己的;再进 Tangu,上次开着的那条会话还在', () => {
     leaveInTangu()
     boot('tangu', 'home')

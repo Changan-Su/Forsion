@@ -20,12 +20,12 @@ import { join } from 'node:path'
 import { checkOpenOptions, dockFallback, floatViewsSnapshot, noteFloatParams, planOpen, registerFloatViewRenderer, resetWorkspaceOpenForTest, setDesktopOpener, workspaceOpen, type OpenEnv } from '@lcl/engine/workspaceOpen'
 import { floatPersistence, setFloatLayoutHost } from '@lcl/engine/floatPersistSeam'
 import { liveLayoutOwner, scheduleWorkspaceSave } from '@lcl/engine/dockviewStore'
-import { loadNamedLayout, saveNamedLayout, NAMED_LAYOUTS_KEY, type PersistedFloat } from '@lcl/engine/layoutPersist'
+import { loadNamedLayout, saveNamedLayout, type PersistedFloat } from '@lcl/engine/layoutPersist'
 import { registerView, unregisterView } from '@lcl/engine/viewRegistry'
 import { resetFloatsForTest } from '@lcl/engine/floatLayer'
 import { closePreview, linkMode, movePreview, openLinkMode, previewSnapshot, remapPreview, setLinkPreviewEnabled } from '@lcl/engine/linkPreview'
 import { setDetachApi } from '@lcl/engine/detachSeam'
-import { adoptSpaceLayoutCold, setActiveSpace, useSpaceStore } from '@lcl/engine/spaceRegistry'
+import { useSpaceStore } from '@lcl/engine/spaceRegistry'
 import { useWorkspace } from '@lcl/engine/workspaceStore'
 import type { ViewForms } from '@lcl/engine/types'
 
@@ -567,29 +567,6 @@ describe('Space 作用域的卡 × Space 布局(§7 位置记忆)', () => {
     expect(fp().collect('cloud').map((f) => f.key)).toEqual(['b'])
   })
 
-  it('临时布局里的卡在切走后改参数或关闭，不覆盖修复后的存档', async () => {
-    vi.useFakeTimers()
-    try {
-      registerFloatViewRenderer()
-      localStorage.setItem('tangu2_named_layouts', '{')
-      const ws = useWorkspace.getState()
-      ws.applyNamed('space:cloud', 'switch')
-      await workspaceOpen({ type: 'v' }, { layer: { float: 'space' } })
-      const [rec] = floatViewsSnapshot()
-      const restored = { version: 4, space: 'cloud', floats: [card('v')], dockview: { panels: {} },
-        sidebars: { left: { visible: true, stash: [] }, right: { visible: true, stash: [] } } }
-      localStorage.setItem('tangu2_named_layouts', JSON.stringify({ 'space:cloud': restored }))
-      owner = 'notes'
-      ws.applyNamed('space:notes', 'switch')
-      noteFloatParams(rec, { n: 7 })
-      vi.advanceTimersByTime(200)
-      expect(loadNamedLayout('space:cloud')).toEqual(restored)
-      rec.close()
-      vi.advanceTimersByTime(200)
-      expect(loadNamedLayout('space:cloud')).toEqual(restored)
-    } finally { vi.useRealTimers() }
-  })
-
   it('藏着的 Space 的卡变了(插件 close() / 视图改参数):改那个 Space 存着的那份,不存屏上这份;那个 Space 没存过就不建', async () => {
     registerFloatViewRenderer()
     const env = { version: 4 as const, space: 'chat', dockview: { tag: 'chat-layout' }, sidebars: { left: { visible: true, stash: [] }, right: { visible: true, stash: [] } } }
@@ -608,107 +585,6 @@ describe('Space 作用域的卡 × Space 布局(§7 位置记忆)', () => {
     await workspaceOpen({ type: 'v' }, { layer: { float: 'space', space: 'never' } })
     await new Promise((r) => setTimeout(r, 150))
     expect(loadNamedLayout('space:never')).toBeNull()
-  })
-
-  describe('切换和重置时的浮层存档', () => {
-    const ws = useWorkspace.getState()
-    beforeEach(() => {
-      vi.useFakeTimers()
-      setFloatLayoutHost({ save: scheduleWorkspaceSave, owner: liveLayoutOwner })
-      registerFloatViewRenderer()
-      const spaces = ['cloud', 'notes', 'work'].map(id => ({ id, name: id, build() {}, sidebarDefaults: { left: [], right: [] } }))
-      useSpaceStore.setState({ spaces })
-      adoptSpaceLayoutCold('cloud', 'cloud')
-      ws.setSideProfile('cloud', {})
-      ws.setApi({
-        panels: [], groups: [], getPanel: () => undefined, clear() {}, fromJSON() {},
-        toJSON: () => ({ panels: { tab: { id: 'tab' } }, grid: { root: { type: 'branch', data: [] } } }),
-      } as unknown as NonNullable<typeof ws.api>)
-      ws.saveCurrent()
-    })
-    afterEach(() => {
-      ws.setApi(null)
-      vi.unstubAllGlobals()
-      vi.useRealTimers()
-    })
-
-    it.each(['close', 'edit', 'reset'])('归档写入后仅读回失败，保留后台卡片的后续修改 (%s)', async action => {
-      await workspaceOpen({ type: 'v', params: { n: 1 } }, { layer: { float: 'space' }, key: 'k' })
-      const [rec] = floatViewsSnapshot()
-      const store = localStorage
-      let failRead = false
-      vi.stubGlobal('localStorage', {
-        getItem(key: string) {
-          if (key === NAMED_LAYOUTS_KEY && failRead) { failRead = false; throw Error('unavailable') }
-          return store.getItem(key)
-        },
-        setItem(key: string, value: string) {
-          store.setItem(key, value)
-          if (key === NAMED_LAYOUTS_KEY) failRead = true
-        },
-        removeItem: store.removeItem.bind(store),
-      })
-      setActiveSpace('notes')
-      expect(failRead).toBe(false)
-      expect(ws.layoutTemporary()).toBe(true)
-      vi.unstubAllGlobals()
-      expect(loadNamedLayout('space:cloud')?.floats?.[0].key).toBe('k')
-      if (action === 'close') rec.close()
-      else noteFloatParams(rec, { n: 7 })
-      vi.advanceTimersByTime(100)
-      const updated = loadNamedLayout('space:cloud')
-      expect(updated?.floats?.[0].view.params).toEqual(action === 'close' ? undefined : { n: 7 })
-      if (action === 'reset') ws.resetLayout({ undoable: true })
-      setActiveSpace('work')
-      setActiveSpace('cloud')
-      expect(loadNamedLayout('space:cloud')).toEqual(updated)
-      expect(floatViewsSnapshot().map(r => r.view.params)).toEqual(action === 'close' ? [] : [{ n: 7 }])
-      expect(ws.layoutTemporary()).toBe(false)
-    })
-
-    it.each([false, true])('撤销重置恢复临时卡的身份、参数和锚点，切走后仍禁止它写存档（视图晚到 %s）', async late => {
-      const original = { version: 4 as const, space: 'notes', floats: [card('v')], dockview: { panels: { tab: {} } },
-        sidebars: { left: { visible: true, stash: [] }, right: { visible: true, stash: [] } } }
-      saveNamedLayout('space:notes', original)
-      const store = localStorage
-      vi.stubGlobal('localStorage', {
-        getItem: store.getItem.bind(store), removeItem: store.removeItem.bind(store),
-        setItem(key: string, value: string) { if (key !== NAMED_LAYOUTS_KEY) store.setItem(key, value) },
-      })
-      setActiveSpace('notes')
-      vi.unstubAllGlobals()
-      expect(ws.layoutTemporary()).toBe(true)
-      await workspaceOpen({ type: 'v', params: { n: 3 } }, { layer: { float: 'space', anchor: 'top-end' }, key: 'draft', title: 'Notes' })
-      const [before] = floatViewsSnapshot()
-      before.handle.move('bottom-start')
-      expect(fp().collect('notes')).toEqual([])
-      ws.resetLayout({ undoable: true })
-      expect(floatViewsSnapshot()).toEqual([])
-      expect(ws.layoutTemporary()).toBe(false)
-      if (late) unregisterView('v')
-      expect(ws.undoResetLayout()).toBe(true)
-      expect(ws.layoutTemporary()).toBe(true)
-      if (late) {
-        expect(fp().collect('notes')).toEqual([])
-        setActiveSpace('work')
-        registerView({ type: 'v', displayName: 'V', factory })
-      }
-      expect(floatViewsSnapshot()).toHaveLength(1)
-      const [restored] = floatViewsSnapshot()
-      expect(restored).toMatchObject({ ident: before.ident, key: 'draft', title: 'Notes', space: 'notes',
-        view: { type: 'v', params: { n: 3 } }, mainView: { type: 'v', params: { n: 3 } }, form: before.form })
-      expect(restored.handle.anchor).toBe('bottom-start')
-      expect(fp().collect('notes')).toEqual([])
-      noteFloatParams(restored, { n: 4 })
-      vi.advanceTimersByTime(200)
-      if (!late) setActiveSpace('work')
-      noteFloatParams(restored, { n: 5 })
-      vi.advanceTimersByTime(200)
-      expect(loadNamedLayout('space:notes')).toEqual(original)
-      restored.close()
-      vi.advanceTimersByTime(200)
-      expect(loadNamedLayout('space:notes')).toEqual(original)
-    })
   })
 
   it('Space 作用域的锚点记忆每个 Space 各记各的', async () => {

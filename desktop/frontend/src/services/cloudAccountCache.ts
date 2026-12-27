@@ -9,8 +9,7 @@ export const CLOUD_ROOT_MOVE_KEY = 'amadeus_cloud_moved_from'
 // Widths, UI mode, shortcuts, ribbon choices, and other geometry preferences use separate keys.
 const isContentLayoutKey = (key: string): boolean =>
   !key.includes(':account:') && (
-  key.startsWith('lcl_layout_backup:') ||
-  key === 'tangu2_named_layouts' || /^tangu2_layout_(?:v[34]|detached_.+)$/.test(key) ||
+  key === 'tangu2_named_layouts' || key.startsWith('lcl_layout_backup:') || /^tangu2_layout_(?:v[34]|detached_.+)$/.test(key) ||
   /^lcl_sc_(?:layout|named_layouts)_v1(?:_.+)?$/.test(key))
 
 /** Cloud snapshots have no reliable legacy owner; clear them before hydrating another account. */

@@ -1,5 +1,4 @@
-import { contentStorageKey, saveLayout, type LayoutBlob } from '@lcl/engine'
-import { desktopLayouts, readLayout } from '@lcl/engine/layoutPersist'
+import { contentStorageKey, loadLayout, saveLayout, loadNamedLayout, saveNamedLayout, type LayoutBlob } from '@lcl/engine'
 
 /** Replace only Tangu's old right-panel defaults; preserve main tabs, split sizes and other Spaces. */
 export function upgradeTanguDetailsLayout(blob: LayoutBlob): LayoutBlob {
@@ -51,13 +50,12 @@ export function upgradeTanguDetailsLayout(blob: LayoutBlob): LayoutBlob {
 export function migrateTanguDetailsLayouts(): void {
   try {
     if (localStorage.getItem(contentStorageKey('tangu_details_layout_v1')) === '1') return
-    const table = desktopLayouts.read()
-    const named = table?.get('space:tangu')
-    const current = readLayout()
-    if (!table || named === undefined || current === undefined) return
-    const owner = current?.space ?? (localStorage.getItem('forsion_tangu_active_space') || 'tangu')
-    if (named && !table.write({ ...table.entries, 'space:tangu': upgradeTanguDetailsLayout(named) })) return
-    if (current && owner === 'tangu' && !saveLayout(upgradeTanguDetailsLayout(current))) return
+    const named = loadNamedLayout('space:tangu')
+    if (named) saveNamedLayout('space:tangu', upgradeTanguDetailsLayout(named))
+    if ((localStorage.getItem('forsion_tangu_active_space') || 'tangu') === 'tangu') {
+      const current = loadLayout()
+      if (current) saveLayout(upgradeTanguDetailsLayout(current))
+    }
     localStorage.setItem(contentStorageKey('tangu_details_layout_v1'), '1')
   } catch { /* Unavailable storage: the new default layout still applies on a fresh open. */ }
 }

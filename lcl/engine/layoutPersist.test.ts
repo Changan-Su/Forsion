@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import {
   saveLayout,
   loadLayout,
@@ -110,122 +110,45 @@ describe('layoutPersist', () => {
     expect(Object.keys(listNamedLayouts(kv))).toEqual(['review'])
   })
 
-  it.each(['{"space:work":', '', 'null', '[]', '"text"', '0'])('命名布局表读不出时保留原文和一份副本 (%j)', (raw) => {
-    const kv = memKV()
-    const writes: string[] = []
-    const set = kv.setItem
-    set(NAMED_LAYOUTS_KEY, raw)
-    kv.setItem = (key, value) => { writes.push(key); set(key, value) }
-    expect(loadNamedLayout('space:work', kv)).toBeNull()
-    saveNamedLayout('space:notes', sampleBlob, kv)
-    deleteNamedLayout('space:work', kv)
-    saveNamedLayout('space:work', sampleBlob, kv)
-    expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe(raw)
-    expect(writes).toEqual([`lcl_layout_backup:${NAMED_LAYOUTS_KEY}`])
-    expect(kv.getItem(writes[0])).toBe(raw)
-  })
-
-  it('存储拒读时不写，恢复后合并最新读到的布局', () => {
-    const kv = memKV()
-    saveNamedLayout('space:work', sampleBlob, kv)
-    const get = kv.getItem
-    kv.getItem = () => { throw Error('unavailable') }
-    saveNamedLayout('space:notes', sampleBlob, kv)
-    kv.getItem = get
-    expect(loadNamedLayout('space:notes', kv)).toBeNull()
-    saveNamedLayout('space:notes', sampleBlob, kv)
-    expect(listNamedLayouts(kv)).toEqual({ 'space:work': sampleBlob, 'space:notes': sampleBlob })
-  })
-
-  it('备份写不进去也不覆盖原表', () => {
-    const kv = memKV()
-    const set = kv.setItem
-    set(NAMED_LAYOUTS_KEY, '{')
-    kv.setItem = (key, value) => {
-      if (key !== NAMED_LAYOUTS_KEY) throw Error('quota')
-      set(key, value)
-    }
-    saveNamedLayout('space:notes', sampleBlob, kv)
-    expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe('{')
-  })
-
-  it('多个窗口备份同一键时在锁内选择空位，保留不同原文', async () => {
-    const kv = memKV()
-    const backup = `lcl_layout_backup:${NAMED_LAYOUTS_KEY}`
-    let queue = Promise.resolve()
-    const request = vi.fn((_key: string, write: () => void) => { queue = queue.then(write); return queue })
-    vi.stubGlobal('navigator', { locks: { request } })
-    try {
-      kv.setItem(NAMED_LAYOUTS_KEY, '{')
-      listNamedLayouts(kv)
-      kv.setItem(NAMED_LAYOUTS_KEY, '[')
-      listNamedLayouts(kv)
-      expect(kv.getItem(backup)).toBeNull()
-      await queue
-      expect(request.mock.calls.map(([key]) => key)).toEqual([NAMED_LAYOUTS_KEY, NAMED_LAYOUTS_KEY])
-      expect(kv.getItem(backup)).toBe('{')
-      expect(kv.getItem(`${backup}:1`)).toBe('[')
-      expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe('[')
-    } finally { vi.unstubAllGlobals() }
-  })
-
-  it('等待备份时来源已清除，不再补写该账号的原文', async () => {
-    const kv = memKV()
-    let queue = Promise.resolve()
-    vi.stubGlobal('navigator', { locks: { request: (_key: string, write: () => void) => (queue = queue.then(write)) } })
-    try {
-      kv.setItem(NAMED_LAYOUTS_KEY, '{')
-      listNamedLayouts(kv)
-      kv.removeItem(NAMED_LAYOUTS_KEY)
-      await queue
-      expect(kv.getItem(`lcl_layout_backup:${NAMED_LAYOUTS_KEY}`)).toBeNull()
-    } finally { vi.unstubAllGlobals() }
-  })
-
-  it('保存和删除必须读回本次写入，不能凭旧槽报告成功', () => {
-    const kv = memKV()
-    saveNamedLayout('Work', sampleBlob, kv)
-    kv.setItem = () => {}
-    expect(saveNamedLayout('Work', { ...sampleBlob, space: 'notes' }, kv)).toBe(false)
-    expect(deleteNamedLayout('Work', kv)).toBe(false)
-    expect(loadNamedLayout('Work', kv)).toEqual(sampleBlob)
-    expect(deleteNamedLayout('Notes', kv)).toBe(true)
-  })
-
-  it('不同的损坏原文分开留存，清除原键后可以重新保存', () => {
-    const kv = memKV()
-    const backup = `lcl_layout_backup:${NAMED_LAYOUTS_KEY}`
-    for (const raw of ['{', '[', '{']) {
+  it('命名表读不出来:存和删都不写原键,原文留底一份且只留第一份', () => {
+    for (const raw of ['{"space:a":{"version":4', '[1]', 'null', '"text"']) {
+      const kv = memKV()
+      const backup = `lcl_layout_backup:${NAMED_LAYOUTS_KEY}`
       kv.setItem(NAMED_LAYOUTS_KEY, raw)
-      listNamedLayouts(kv)
+      expect(listNamedLayouts(kv)).toEqual({})
+      saveNamedLayout('space:b', sampleBlob, kv)
+      expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe(raw)
+      expect(kv.getItem(backup)).toBe(raw)
+      kv.setItem(NAMED_LAYOUTS_KEY, '{second')
+      deleteNamedLayout('space:a', kv)
+      expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe('{second')
+      expect(kv.getItem(backup)).toBe(raw)
     }
-    expect(kv.getItem(backup)).toBe('{')
-    expect(kv.getItem(`${backup}:1`)).toBe('[')
-    expect(kv.getItem(`${backup}:2`)).toBeNull()
-    kv.removeItem(NAMED_LAYOUTS_KEY)
-    saveNamedLayout('space:work', sampleBlob, kv)
-    expect(loadNamedLayout('space:work', kv)).toEqual(sampleBlob)
   })
 
-  it('只改可读的目标，保留未识别的条目和其他布局的原格式', () => {
+  it('命名表读取抛错:不写', () => {
     const kv = memKV()
-    const broken = { ...sampleBlob, sidebars: { ...sampleBlob.sidebars, bottom: null } }
-    const original = { 'space:other': { version: 7 }, 'space:legacy': dockviewBlob, 'space:work': sampleBlob, 'space:broken': broken }
-    kv.setItem(NAMED_LAYOUTS_KEY, JSON.stringify(original))
-    expect(listNamedLayouts(kv)['space:legacy']?.version).toBe(4)
-    expect(loadNamedLayout('space:other', kv)).toBeNull()
-    saveNamedLayout('space:notes', sampleBlob, kv)
-    expect(JSON.parse(kv.getItem(NAMED_LAYOUTS_KEY)!)).toEqual({ ...original, 'space:notes': sampleBlob })
-    saveNamedLayout('space:other', sampleBlob, kv)
-    deleteNamedLayout('space:other', kv)
-    deleteNamedLayout('space:notes', kv)
-    expect(JSON.parse(kv.getItem(NAMED_LAYOUTS_KEY)!)).toEqual(original)
+    let writes = 0
+    const broken: KV = { ...kv, getItem: () => { throw new Error('denied') }, setItem: () => { writes++ } }
+    saveNamedLayout('space:b', sampleBlob, broken)
+    deleteNamedLayout('space:b', broken)
+    expect(writes).toBe(0)
   })
 
-  it('序列化时原表变了就放弃这次写入', () => {
+  it('键不存在:正常保存,不留底', () => {
     const kv = memKV()
-    const dockview = { toJSON() { kv.setItem(NAMED_LAYOUTS_KEY, '{'); return dockviewBlob } }
-    saveNamedLayout('space:work', { ...sampleBlob, dockview }, kv)
-    expect(kv.getItem(NAMED_LAYOUTS_KEY)).toBe('{')
+    saveNamedLayout('space:b', sampleBlob, kv)
+    expect(loadNamedLayout('space:b', kv)).toEqual(sampleBlob)
+    expect(kv.getItem(`lcl_layout_backup:${NAMED_LAYOUTS_KEY}`)).toBeNull()
+  })
+
+  it('认不出的条目:存、删另一条之后它还原样在表里', () => {
+    const kv = memKV()
+    const odd = { version: 9, extra: [1, 2] }
+    kv.setItem(NAMED_LAYOUTS_KEY, JSON.stringify({ 'space:odd': odd }))
+    saveNamedLayout('space:b', sampleBlob, kv)
+    expect(JSON.parse(kv.getItem(NAMED_LAYOUTS_KEY)!)).toEqual({ 'space:odd': odd, 'space:b': sampleBlob })
+    deleteNamedLayout('space:b', kv)
+    expect(JSON.parse(kv.getItem(NAMED_LAYOUTS_KEY)!)).toEqual({ 'space:odd': odd })
   })
 })

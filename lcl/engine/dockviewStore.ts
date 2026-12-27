@@ -33,7 +33,7 @@ import { engineTr } from './i18nSeam'
 import { floatPersistence, setFloatLayoutHost } from './floatPersistSeam'
 import { reducedMotion } from './spring'
 import {
-  LAYOUT_KEY, loadLayout, clearLayout, saveNamedLayout, desktopLayouts, readLayout, layoutIsBlank,
+  LAYOUT_KEY, saveLayout, loadLayout, clearLayout, saveNamedLayout, loadNamedLayout, listNamedLayouts, layoutIsBlank,
   type LayoutEnvelopeV4, type PersistedPanel, type PersistedFloat,
 } from './layoutPersist'
 
@@ -657,12 +657,9 @@ let restoredOwner: string | null | undefined
 export const liveLayoutOwner = (): string | null => restoredOwner === undefined ? useWorkspace.getState().sideProfileKey : restoredOwner
 
 /** 这个 Space 开着的浮层卡(workspace.open 的 Space 作用域,经 floatPersistSeam 问)。归属不明不记;问挂了也不连累布局。 */
-function floatsOf(space: string | null, forUndo: boolean): LayoutEnvelopeV4['floats'] {
+function floatsOf(space: string | null): LayoutEnvelopeV4['floats'] {
   if (!space) return undefined
-  try {
-    const f = forUndo ? floatPersistence()?.collect(space, true) : floatPersistence()?.collect(space)
-    return f?.length ? f : undefined
-  } catch (e) { console.error('[lcl] collect floats failed', e); return undefined }
+  try { const f = floatPersistence()?.collect(space); return f?.length ? f : undefined } catch (e) { console.error('[lcl] collect floats failed', e); return undefined }
 }
 /** 布局换上来以后把它记着的卡开回来,开进 `into` 那个 Space(缺省 = 信封记的归属;没有归属的布局不动卡)。 */
 function restoreFloats(blob: Pick<LayoutEnvelopeV4, 'space' | 'floats'>, into: string | null | undefined = blob.space): void {
@@ -670,9 +667,9 @@ function restoreFloats(blob: Pick<LayoutEnvelopeV4, 'space' | 'floats'>, into: s
   try { floatPersistence()?.restore(into, blob.floats) } catch (e) { console.error('[lcl] restore floats failed', e) }
 }
 
-function envelope(api: DockviewApi, state: Pick<WorkspaceState, 'leftVisible' | 'rightVisible' | 'stash' | 'sideProfileKey'>, forUndo = false): LayoutEnvelopeV4 {
+function envelope(api: DockviewApi, state: Pick<WorkspaceState, 'leftVisible' | 'rightVisible' | 'stash' | 'sideProfileKey'>): LayoutEnvelopeV4 {
   const space = restoredOwner === undefined ? state.sideProfileKey : restoredOwner
-  const floats = floatsOf(space, forUndo)
+  const floats = floatsOf(space)
   return {
     version: 4,
     ...(space ? { space } : {}),
@@ -692,7 +689,7 @@ function envelope(api: DockviewApi, state: Pick<WorkspaceState, 'leftVisible' | 
  *  shape = 重置刚完成时的布局结构指纹(layoutShape),metrics = 尺寸 / 排列指纹(layoutMetrics,不含侧栏宽度),
  *  settleUntil = 重置自身的布局沉降窗口(这段里的回调只刷新 metrics 基线,不判作废),dismiss = 收回那条「撤销」提示。 */
 let layoutUndo: {
-  env: LayoutEnvelopeV4; api: DockviewApi; profile: string | null; owner: typeof restoredOwner; temporary: boolean; stashActive: WorkspaceState['stashActive']
+  env: LayoutEnvelopeV4; api: DockviewApi; profile: string | null; owner: typeof restoredOwner; stashActive: WorkspaceState['stashActive']
   sideWidths: WorkspaceState['sideWidths']
   shape: string; metrics: LayoutMetrics; settleUntil: number; dismiss?: () => void
 } | null = null
@@ -882,14 +879,10 @@ interface WorkspaceState {
   /** 折叠/展开一个区。左右量宽、bottom 量高;收起前暂存内容,展开时还原。 */
   toggleSidebar(side: DockSide): void
   saveCurrent(): void
-  /** 切走时归档失败会保留待存快照。手动另存失败只返回 false。 */
-  saveNamed(name: string, leaving?: boolean): boolean
-  layoutTemporary(): boolean
-  rememberActive(key: string, id: string): void
+  saveNamed(name: string): void
   /** 应用命名布局。成功 true;缺失/损坏返回 false(调用方可回退 resetLayout)。 */
-  applyNamed(name: string, mode?: 'switch' | 'startup'): boolean
-  /** null 表示无法读取命名布局表。 */
-  namedLayouts(): string[] | null
+  applyNamed(name: string): boolean
+  namedLayouts(): string[]
 }
 
 export const useWorkspace = create<WorkspaceState>((set, get) => ({
@@ -1410,15 +1403,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // 只有用户亲手重置才拍;拍不下来就不给撤销,重置照做。自动重置同时作废旧快照。
     let snap: Omit<NonNullable<typeof layoutUndo>, 'shape' | 'metrics' | 'settleUntil' | 'dismiss'> | null = null
     if (opts?.undoable) {
-      try { snap = { env: envelope(api, get(), true), api, profile: get().sideProfileKey, owner: restoredOwner, temporary: desktopLayouts.temporary, stashActive: { ...get().stashActive }, sideWidths: { ...get().sideWidths } } } catch { snap = null }
+      try { snap = { env: envelope(api, get()), api, profile: get().sideProfileKey, owner: restoredOwner, stashActive: { ...get().stashActive }, sideWidths: { ...get().sideWidths } } } catch { snap = null }
     }
     dropLayoutUndo() // 旧快照(连同它的提示)先作废:自动重置不给撤销,手动重置换一份新的
     // 用户亲手「恢复默认布局」:这个 Space 浮着的卡也是布局的一部分,一起收(快照里记着,撤销会开回来)。自动重置不碰卡
     const floatOwner = opts?.undoable ? liveLayoutOwner() : null
     dismissExtensions()
     try { api.clear() } catch { /* ignore */ }
-    if (opts?.undoable) desktopLayouts.reset(get().sideProfileKey)
-    if (!desktopLayouts.temporary && !clearLayout()) desktopLayouts.pause()
+    clearLayout()
     // A person's explicit reset includes the remembered sidebar widths / bottom height.
     // Automatic rebuilds preserve preferences; clearing before the builder also covers setSideProfile reloads.
     if (opts?.undoable) {
@@ -1463,8 +1455,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (!u || !api || u.profile !== get().sideProfileKey || !undoStillMatches(u, api)) return false
     const currentWidths = get().sideWidths
     set({ sideWidths: { ...u.sideWidths } }) // Restore targets before applyLayout asks the coordinator to size the groups.
-    // 卡在打开时记录能否写回，切走后仍会收到参数和关闭回调。
-    if (u.temporary) desktopLayouts.pause()
     const ok = get().applyLayout(u.env)
     if (ok) {
       if (u.profile) {
@@ -1764,32 +1754,22 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 
   saveCurrent() {
     const api = get().api
-    if (api && !desktopLayouts.temporary) desktopLayouts.saveCurrent(envelope(api, get()))
+    if (api) saveLayout(envelope(api, get()))
   },
 
-  layoutTemporary: () => desktopLayouts.temporary,
-  rememberActive: desktopLayouts.rememberActive,
-  saveNamed(name, leaving) {
+  saveNamed(name) {
     const api = get().api
-    const blob = api && !desktopLayouts.temporary ? envelope(api, get()) : null
-    return leaving ? desktopLayouts.leave(name, blob) : !!blob && saveNamedLayout(name, blob)
+    if (api) saveNamedLayout(name, envelope(api, get()))
   },
 
-  applyNamed(name, mode) {
-    if (!mode && desktopLayouts.temporary) return false
-    const blob = mode ? desktopLayouts.beginRestore(name) : desktopLayouts.read()?.get(name)
-    if (mode === 'startup' && blob) {
-      migrateLayoutBlob(blob)
-      if (!layoutViewsAllRegistered(blob.dockview)) { desktopLayouts.pause(); return false }
-    }
+  applyNamed(name) {
+    const blob = loadNamedLayout(name)
     // 空白存档当没存过(调用方落到「照默认重建」):已经被写坏的 `space:<id>` 槽靠这条自己好回来,见 layoutIsBlank。
     // 只剩浮层卡的(停靠的全关了)Dockview 图照样重建默认,卡照样开回来 —— 不然下一次存就把它们丢了
     if (get().api && blob && layoutIsBlank(blob)) restoreFloats(blob, liveLayoutOwner() ?? blob.space)
     if (!get().api || !blob || layoutIsBlank(blob)) return false
     dropLayoutUndo() // 换了一整份布局(切 Space 走这里):之前的「恢复默认」快照作废
-    const ok = get().applyLayout(blob)
-    if (mode && !ok) desktopLayouts.pause()
-    return ok
+    return get().applyLayout(blob)
   },
 
   applyLayout(blob) {
@@ -1831,7 +1811,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  namedLayouts: desktopLayouts.names,
+  namedLayouts: () => Object.keys(listNamedLayouts()),
 }))
 
 /** 启动时尝试恢复上次布局(给 WorkspaceHost.onReady 用)。成功返回 true。 */
@@ -1928,7 +1908,7 @@ let bootRestored: boolean | null = null
 export const bootLayoutFellThrough = (): boolean => bootRestored === false
 /** 单列 store 的冷启动交接(singleColumnStore 同名导出,手机 App 经 workspaceStore 换到那一份)。桌面的交接就是
  *  spaceRegistry.adoptSpaceLayoutCold 自己那段(layoutPersist),这里什么都不做。 */
-export function adoptSingleColumnLayoutCold(_fromId: string, _toId: string, _activeId: string): boolean { return true }
+export function adoptSingleColumnLayoutCold(_fromId: string, _toId: string, _activeId: string): void { /* 桌面:no-op */ }
 
 export function tryRestoreLayout(api: DockviewApi): boolean {
   bootRestored = restoreLayout(api)
@@ -1937,7 +1917,7 @@ export function tryRestoreLayout(api: DockviewApi): boolean {
 
 /** 命名布局此刻还原得了吗:存在,且引用的视图都已注册(口径同 tryRestoreLayout;applyNamed 自己不查)。 */
 export function namedLayoutRestorable(name: string): boolean {
-  const blob = desktopLayouts.read()?.get(name)
+  const blob = loadNamedLayout(name)
   if (!blob) return false
   migrateLayoutBlob(blob)
   return layoutViewsAllRegistered(blob.dockview)
@@ -1954,9 +1934,7 @@ export function savedLayoutRestorable(): boolean {
 
 function restoreLayout(api: DockviewApi): boolean {
   restoredOwner = undefined
-  if (desktopLayouts.temporary) return false
-  const layout = readLayout(undefined, true)
-  if (layout === undefined) desktopLayouts.pause()
+  const layout = loadLayout()
   if (!layout) return false
   migrateLayoutBlob(layout) // 必须先迁移再校验:退役视图(sessions 等)已无注册,迁移前校验会误丢整份布局
   // 布局归当前 Space(信封里记的归属 = 画像键,onReady 之前已按活动 Space 设好)时,里面个别视图没注册
@@ -2000,7 +1978,6 @@ function restoreLayout(api: DockviewApi): boolean {
     restoreFloats(layout)
     return true
   } catch {
-    desktopLayouts.pause()
     return false
   }
 }
