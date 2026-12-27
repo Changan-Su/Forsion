@@ -837,11 +837,11 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
 
   // ---- 事件回调三组 + 派发 ----------------------------------------------------
   const extCbs = new Set<(p: string) => void>()
-  const structCbs = new Set<() => void>()
+  const structCbs = new Set<(reason?: 'replay-gap') => void>()
   const dbCbs = new Set<(p: string) => void>()
   const fileCbs = new Set<(p: string) => void>()
   const fireExternal = (p: string): void => { for (const cb of [...extCbs]) { try { cb(p) } catch { /* 单回调失败不断链 */ } } }
-  const fireStructure = (): void => { for (const cb of [...structCbs]) { try { cb() } catch { /* 同上 */ } } }
+  const fireStructure = (reason?: 'replay-gap'): void => { for (const cb of [...structCbs]) { try { cb(reason) } catch { /* 同上 */ } } }
   const fireDb = (p: string): void => { for (const cb of [...dbCbs]) { try { cb(p) } catch { /* 同上 */ } } }
   /** 别处改名 / 挪走(评审 G2-03):交给 pageStore 的 onPathGone —— 退休旧路径的 v4 实例(未落盘的字存成新路径的草稿)、
    *  标签改指新路径。不转的话开着旧路径的编辑器成僵尸:保存经 movedTo 改投新路径,回灌却只认旧路径、永远落空。 */
@@ -987,7 +987,12 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       },
       onFolderDeleted: (dir) => vanishPrefix(dir),
       // 结构事件不带明细 → 页面缓存整体作废(300ms 防抖 + 回声抑制,频率低,代价=切回多一发 GET)
-      onStructureChange: () => { invalidateTree(); pageCache.clear(); fireStructure() },
+      onStructureChange: (reason) => {
+        if (v !== vid() || !isActive()) return
+        invalidateTree()
+        pageCache.clear()
+        fireStructure(reason)
+      },
       onPresence: cfg.transport ? undefined : pushPresence,
       onPresenceRoster: cfg.transport ? undefined : setRoster,
       onVaultMoved: (e) => { if (v === vid()) noteMoved(e.prefix, e.vaultId, 'event') },

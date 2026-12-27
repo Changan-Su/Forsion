@@ -9,7 +9,7 @@
  *  2. onExternalChange(桌面=watcher/引擎拉回,web=SSE)→ 元素级合并进打开中的画布(appliers);
  *  3. persist 写前预读:文件被别的端改过 → mergeScenes 后再写,不盲盖。 */
 import { create } from 'zustand'
-import { fileReferenceKey, newFileIdentity, publishFileEntry } from './fileIdentity'
+import { fileReferenceKey, newFileIdentity, publishFileEntry, refreshCachedFiles } from './fileIdentity'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { parseDrawing, withSceneJson, isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { readBoard, writeBoard, withToolChanges, DEFAULT_BOARD, type BoardSettings } from '@amadeus-shared/excalidraw/board'
@@ -535,6 +535,11 @@ amadeus?.onExternalChange?.((p) => {
   void applyExternal(p)
 })
 
+amadeus?.onStructureChange?.((reason) => {
+  if (reason !== 'replay-gap') return
+  void refreshCachedFiles(useDrawStore.getState, applyExternal)
+})
+
 // 树上挪走 / 删除之后:同 dbStore —— 白板写同样缺文件即新建。挪走 → 条目改指,还挂着旧引用的画布接着画
 // 落到新位置;删除 → 清掉待写与去重基线,标缺失(画布卸载时的 flush 也就无事可写)。
 onNotePathGone((from, kind, to) => {
@@ -576,7 +581,7 @@ if (typeof window !== 'undefined') {
 // refs, so retaining either scenes or deduplication baselines across roots would
 // show A’s same-named drawing in B and merge A’s elements into B on the next edit.
 usePageStore.subscribe((next, previous) => {
-  if (next.vaultRoot === previous.vaultRoot) return
+  if (next.vaultRoot === previous.vaultRoot && next.onlineVault?.account === previous.onlineVault?.account) return
   ++generation
   for (const timer of saveTimers.values()) clearTimeout(timer)
   saveTimers.clear()
