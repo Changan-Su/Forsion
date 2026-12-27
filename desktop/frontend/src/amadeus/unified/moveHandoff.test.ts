@@ -91,8 +91,10 @@ it('the real handover persistence callback retains an older draft if replacement
   const start = page.indexOf('    }, (latest, base) => {', page.indexOf('  const handOver ='))
   const end = page.indexOf('\n    })', start)
   const callback = page.slice(start + '    }, '.length, end) + '\n}'
-  const persist = runInNewContext(transform(`let draft = null; const persist = ${callback}; persist`, { transforms: ['typescript'] }).code, {
+  const stash = page.slice(page.indexOf('  const stashOwnedDraft = '), page.indexOf('  const noteWriteFailed = '))
+  const persist = runInNewContext(transform(`${stash}\nlet draft = null; const persist = ${callback}; persist`, { transforms: ['typescript'] }).code, {
     vaultRoot: 'vault', movedTo: 'to/Note.md', pipe: { slot: 'pane' },
+    peekDraftText: (_root: string, path: string) => stored.get(path) ?? null,
     stashDraft: (_root: string, path: string, text: string) => { if (!quota) stored.set(path, text) },
     clearDraft: (_root: string, path: string, text: string) => { if (stored.get(path) === text) stored.delete(path) },
   }) as (text: string, base: string) => void

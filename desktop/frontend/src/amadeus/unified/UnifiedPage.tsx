@@ -44,11 +44,11 @@ import { resolveRenderPage } from '../lib/renderPageLink'
 import { resolveFileLink } from '../lib/vaultFiles'
 import { wikiFilesEnabled } from '../lib/wikiFiles'
 import { InDashboardCard } from '../plugins/databaseCore'
-import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, cascadeFdAfterRename, claimTitleFocus, PageScopeCtx, useActivePageScope, hasPageScope, activePageScope, birthNavGuard, birthNoteFile } from '../store/pageStore'
+import { usePageStore, useScopedPageStore, flushAllScopes, holdNotePath, remapScopePaths, cascadeFdAfterRename, claimTitleFocus, PageScopeCtx, useActivePageScope, hasPageScope, activePageScope, birthNavGuard, birthNoteFile } from '../store/pageStore'
 // 模式胶囊复用 `.t2s-vaultseg`(见渲染处):样式真源是侧栏那张表。App 里 amadeusViews 已显式引过,
 // 这里再引是给**独立挂载**兜底(harness / 只挂 UnifiedPage 的场景,不引就是一排裸按钮)。
 import '../../styles/sidebar2.css'
-import { announceUnifiedWrite, flushUnifiedPath, hasDirtyUnifiedPath, registerUnifiedPipe, retireUnifiedPath, unifiedQuitSaveChanged, unifiedScopeLive } from './lifecycle'
+import { announceUnifiedWrite, flushUnifiedPath, hasDirtyUnifiedPath, registerUnifiedPipe, unifiedQuitSaveChanged, unifiedScopeLive } from './lifecycle'
 import { AlertCircle, History } from 'lucide-react'
 import { Lock as LockIcon } from 'lucide-react'
 import { useNotesSpellcheck } from '../blocks/markdown/spellcheck'
@@ -365,8 +365,8 @@ interface Pipe {
   /** 写盘串行链(Codex P0):并发 writeNow 一律排队,且**执行时**才 compose——
    *  旧内容的大写入绝不可能后完成盖掉新状态。 */
   chain: Promise<void>
-  /** 本次打开期间写成功过:离开时据此刷新一次 `@` 标记投影。 */
-  wrote?: boolean
+  /** 本实例成功写入的次数。回灌据此识别过期读取，离开时写过才刷新标记投影。 */
+  wrote?: number
   /** 只读实例(公开分享页):writeNow / 生命周期 flush 在此短路。挂在 pipe 上而不是闭包读 prop ——
    *  writeFailures.test 把 writeNow 与 flush 两段源码切出来单独求值,闭包里的自由标识符会让它炸。 */
   readOnly: boolean
@@ -2737,7 +2737,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     try {
       await rescueUnsaved(text)
     } catch {
-      stashDraft(vaultRoot, path, text, pipe.lastSaved, pipe.slot)
+      stashOwnedDraft(text)
       toastGoneUnsaved(path, text)
     }
   }
@@ -2816,9 +2816,10 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       }
       return { text: composeFm(pipe.fm, pipe.body), caret }
     }, (latest, base) => {
-      if (latest == null && draft != null) clearDraft(vaultRoot, movedTo, draft, pipe.slot)
-      draft = latest
-      if (latest != null) stashDraft(vaultRoot, movedTo, latest, base, pipe.slot)
+      if (latest == null) {
+        if (draft != null) clearDraft(vaultRoot, movedTo, draft, pipe.slot)
+        draft = null
+      } else draft = stashOwnedDraft(latest, movedTo, draft, base)
     })
     const settle = (): void => { // 按住期间卸载冲洗存在旧路径上的那份草稿:交接落定就是孤儿
       if (pipe.stashed != null) clearDraft(vaultRoot, path, pipe.stashed, pipe.slot)
@@ -2828,7 +2829,6 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       settle()
       return Promise.resolve()
     }
-    stashDraft(vaultRoot, movedTo, text, pipe.lastSaved, pipe.slot)
     // ponytail: 文件夹改名时合不拢的副本落在新路径旁,指向夹外再绕回原夹的写法(`../A/x.png`)在副本里会断(字不丢);要堵得给副本也跑一遍引用改写。
     const copyBeside = wholeFolder ? movedTo : path
     // 每次落笔前核库根(Codex 复核 P0):标签在交接途中关掉,实例就出了登记处,换库屏障等不到它 —— 库根换了就不写,
@@ -2851,7 +2851,6 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           const r = await amadeus.writeTextFile(movedTo, merged, { base: textFingerprint(theirs!) })
           if (!r || r.ok !== false) {
             pipe.moveHandoff?.acknowledge(text, fromDisk(merged).text)
-            clearDraft(vaultRoot, movedTo, text, pipe.slot)
             settle()
             return
           }
@@ -2859,11 +2858,11 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         }
         if (!sameVault()) return
         toastRenameCopy(movedTo, await writeConflictCopy(copyBeside, ours), true)
-        clearDraft(vaultRoot, movedTo, text, pipe.slot)
+        if (draft === text) clearDraft(vaultRoot, movedTo, text, pipe.slot)
         settle()
         void scoped.getState().refreshPages() // 副本是新文件:树 / 补全要看得见它
       } catch (e) {
-        toastSaveFailed(movedTo, e) // 新路径草稿已在(上面先存的):打开它时提示恢复
+        toastSaveFailed(movedTo, e)
       }
     }
     const task = pipe.chain.then(io, io)
@@ -2871,13 +2870,18 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     return task
   }
 
+  // 读不出或有未认领的草稿时保留原值。stashDraft 会吞掉配额错误，确认写成才认领，供成功落盘后清理。
+  const stashOwnedDraft = (text: string, target = path, owned = pipe.stashed, base = pipe.lastSaved): string | null => {
+    const held = peekDraftText(vaultRoot, target, pipe.slot)
+    if (held !== null && held !== owned) return owned
+    stashDraft(vaultRoot, target, text, base, pipe.slot)
+    return peekDraftText(vaultRoot, target, pipe.slot) === text ? text : owned
+  }
+
   /** 写失败(D-04):首次即提示 + 「未保存」条;按退避补写;草稿同步存进本机(渲染层随时可能被关)。 */
   const noteWriteFailed = (error: unknown): void => {
     // 已退休(在途那发写在删除 / 移动之后才失败):路径已不归本实例,存草稿 = 旧路径上的孤儿(收口 N-5,同卸载冲洗)。
-    if (!pipe.retired) {
-      pipe.stashed = composeFm(pipe.fm, pipe.body)
-      stashDraft(vaultRoot, path, pipe.stashed, pipe.lastSaved, pipe.slot)
-    }
+    if (!pipe.retired) pipe.stashed = stashOwnedDraft(composeFm(pipe.fm, pipe.body))
     if (!pipe.failed) {
       pipe.failed = true
       setSaveFailed(true)
@@ -2918,7 +2922,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   /** 写成功:收掉「未保存」;通知同窗同路径的其它实例回灌(G1-01,跨窗那半在主进程)。 */
   const noteWriteOk = (written: string): void => {
     pipe.peerPatch = null // 自己写成功:盘上 fm 已是本实例的,别人的补丁记录作废
-    pipe.wrote = true
+    pipe.wrote = (pipe.wrote ?? 0) + 1
     settleUnsaved(written)
     announceUnifiedWrite(path, pipe)
   }
@@ -3326,6 +3330,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         // **自己**刚写出去的那版,而 lastSaved 还停在上一版 → 下面会把它当外部改动保全成冲突副本。
         // chain 恒不 reject;写链从不等回灌(CAS 让位那条是 fire-and-forget),这里等不出死锁。
         await pipe.chain
+        const writesBeforeRead = pipe.wrote
         let rawDisk: string | null
         try {
           rawDisk = await amadeus.readTextFile(path)
@@ -3333,6 +3338,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           if (mountTiming) markNoteSwitchTiming(mountTiming, 'secondRead')
         }
         if (rawDisk == null || pipe.dead || pipe.retired) return // 读失败/已卸载:保持现状,绝不清空
+        // 读出旧版本后可能才收到写入回执。连行尾和下次写入的基线也不能退回去。
+        if (pipe.wrote !== writesBeforeRead) return
         const read = fromDisk(rawDisk) // D-19:内存一律 LF,行尾跟盘上走
         pipe.eol = read.eol
         const raw = read.text
@@ -3425,8 +3432,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       pipe.timer = null
       if (pipe.readOnly) return
       // 退休实例(改名 / 删除 / 移动之后,收口 N-5):这条路径已不归本实例 —— writeNow 对它一个字都不写,在这里存草稿
-      // 就是一份永不删除的孤儿,之后同名位置出现新笔记会误弹「恢复草稿」。改名 IPC 窗口里打的字由 doRename 按新路径
-      // 补写;本实例此前写失败存下的那份也一并清掉(只删自己存的,别的会话留的不碰)。
+      // 就是一份永不删除的孤儿,之后同名位置出现新笔记会误弹「恢复草稿」。改名期间的输入由 handOver 交给新路径。
       if (pipe.retired) {
         if (pipe.moveHandoff) pipe.moveHandoff.capture()
         if (pipe.gone != null) rescueMore() // 写时发现文件已没了(P0-2)之后又打的字:另存,不许随卸载丢掉
@@ -3454,8 +3460,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       }
       // D-04:写是异步的,切走 / 关窗后未必来得及完成,也可能失败 —— 先同步把草稿存进本机,写成功再删
       // (noteWriteOk);下次打开同一篇若草稿 ≠ 盘上内容,提示恢复,绝不自动覆盖。
-      pipe.stashed = text
-      stashDraft(vaultRoot, path, text, pipe.lastSaved, pipe.slot)
+      pipe.stashed = stashOwnedDraft(text)
       void writeNow()
     }
     const onUnload = (e: BeforeUnloadEvent): void => {
@@ -3536,8 +3541,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       const text = composeFm(pipe.fm, pipe.body)
       if (!pipe.writing && (text === pipe.lastSaved || isPristine())) return false
       pipe.pending = true
-      pipe.stashed = text
-      stashDraft(vaultRoot, path, text, pipe.lastSaved, pipe.slot)
+      pipe.stashed = stashOwnedDraft(text)
       return true
     }
     const flushNow = (props: boolean, holdWhileComposing = false): void => {
@@ -3571,12 +3575,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         pipe.stashed = null
         return
       }
-      // 这一格里是别人存的(另一个窗口槽位号相同、或同篇别处刚失焦存下的更新的字;读不出也算):不盖,跳过这一跳。
-      // 只有空格、或里面正是本实例上次存的那份,才轮得到节拍写。
-      const held = peekDraftText(vaultRoot, path, pipe.slot)
-      if (held !== null && held !== pipe.stashed) return
-      pipe.stashed = text
-      stashDraft(vaultRoot, path, text, pipe.lastSaved, pipe.slot)
+      pipe.stashed = stashOwnedDraft(text)
     }
     const pacer = createTypingDraftPacer({
       stash: typingStash,
@@ -3866,7 +3865,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         // 被挪走 / 改名(评审 G2-03:别处改名经 onPathGone → remapScopePaths 到这里;本端树上移动同理):退休之后
         // 本实例一个字都不再写,还没落盘的字先**同步**存成新路径的草稿 —— 标签随后改指新路径,新实例挂载即出
         // 「恢复草稿」条,恢复时 0a 的流程负责保全盘上那版(基线对不上先落冲突副本)。不做异步交接写:新实例挂载就
-        // 读盘,两边会赛跑。本实例自己发起的改名(doRename)先置 retired 并自己补写新路径,这里不重复。
+        // 读盘,两边会赛跑。本窗改名时 handOver 已经让旧实例退休。
         // 被删除 / 挪走而没有新路径可交接(评审 G1-08:别的窗口删了它、路由判 missing)→ 没落盘的字另存为冲突副本并提示
         // (返修 P0:原先只在提示的「复制内容」回调里,提示一消失就再没入口)。库根已换(切库 / 切侧)时不往新库写副本:
         // 草稿记在旧库的这条路径上,回到那个库打开它时出「恢复草稿」条。
@@ -4045,41 +4044,19 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       syncFromEditor() // 快打字后立刻回车改名:先拉平防抖窗里的最后几击(Codex A4)
       await writeNow() // 待写先落旧路径(chain 串行:在途写全部排完)
       await flushAllScopes() // 全库 [[链接]] 重写前,其它面板待存文本先落盘
-      if (detached) {
-        await pipe.chain
+      if (detached) await pipe.chain
+      // 物理改名后旧路径可能已被同内容的新文件占用，指纹无法分辨。等交接完成后才能改指标签。
+      const release = await holdNotePath(path)
+      let newPath = path
+      try {
         if (pipe.retired || usePageStore.getState().vaultRoot !== root) return false
+        newPath = await amadeus.renamePageFile(path, next)
+      } finally {
+        await release(newPath === path ? null : newPath)
       }
-      const newPath = await amadeus.renamePageFile(path, next)
       if (newPath !== path) {
         remapNoteViewMemory(vaultRoot, path, newPath)
         remapFoldMemory(vaultRoot, path, newPath)
-        pipe.retired = true // 本实例退休:再写旧路径 = 复活幽灵文件
-        unifiedQuitSaveChanged()
-        // 改名 IPC 窗口里刚打的字不该丢(Codex P0):按新路径补一发,随 key 重建被读回。
-        // IPC await 期间可能又打了字(200ms 监听窗)→ 补写前再拉平一次(Codex 终审 P0)。
-        syncFromEditor()
-        const text = composeFm(pipe.fm, pipe.body)
-        const writtenBody = pipe.body // 同步取:await 期间监听器还会改 pipe.body
-        if (text !== pipe.lastSaved) {
-          // 补写带 CAS(Codex 复核返修 P0-4):基线 = 搬过去的那份原文(= 本实例最后落盘的 lastSaved,按磁盘行尾)。对不上 =
-          // 改名 IPC 期间别的窗口 / 改名传播改过新路径,或它又没了 → 不覆盖,把本实例的全文另存为冲突副本并提示;
-          // 补写抛错不能吞(Codex 0b):存成新路径草稿 + 提示,新实例打开时会提示恢复。交接落定之后才改指标签、退休别的实例。
-          try {
-            const r = await amadeus.writeTextFile(newPath, toDisk(text, pipe.eol), { base: textFingerprint(toDisk(pipe.lastSaved, pipe.eol)) })
-            if (r && r.ok === false && r.current !== toDisk(text, pipe.eol)) {
-              try {
-                toastRenameCopy(newPath, await writeConflictCopy(newPath, toDisk(text, pipe.eol)))
-                void usePageStore.getState().refreshPages()
-              } catch (e) {
-                stashDraft(vaultRoot, newPath, text, pipe.lastSaved, pipe.slot)
-                toastSaveFailed(newPath, e)
-              }
-            }
-          } catch (e) {
-            stashDraft(vaultRoot, newPath, text, pipe.lastSaved, pipe.slot)
-            toastSaveFailed(newPath, e)
-          }
-        }
         // D-17:聚焦请求跨重建带给新实例 —— 必须在 remapScopePaths 之前落下(生产里它同步广播,标签当场改指、
         // 新实例可能在下面的 await 期间就挂上)。「进入正文」还没执行(源码模式等编辑器不在)→ 交给新实例执行这一次;
         // 已经执行过、光标在正文里 →「接着写」(旧 doc + 选区),绝不再执行一遍。
@@ -4091,11 +4068,10 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         if (!detached && focusKind && pending != null && typeof pending !== 'object') {
           pendingBodyFocus = { path: newPath, scope, req: pending, at: Date.now() }
         } else if (!detached && view?.hasFocus()) {
-          const carry: BodyCarry = { place: 'restore', body: writtenBody, doc: view.state.doc.toJSON(), anchor: view.state.selection.anchor, head: view.state.selection.head }
+          const carry: BodyCarry = { place: 'restore', body: pipe.body, doc: view.state.doc.toJSON(), anchor: view.state.selection.anchor, head: view.state.selection.head }
           outgoingCarry.current = carry
           pendingBodyFocus = { path: newPath, scope, req: carry, at: Date.now() }
         }
-        retireUnifiedPath(path, 'file', newPath) // 别的标签开着同一篇:一并停写旧路径(它们未落盘的字存成新路径的草稿,G2-03)
         remapScopePaths(path, newPath, 'file')
         await cascadeFdAfterRename(path, newPath)
         void usePageStore.getState().refreshPages()

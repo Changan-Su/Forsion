@@ -110,7 +110,8 @@ export const unifiedQuitSaveChanged = registerQuitSave({
   unsaved: retry => [...handles].some(h => needsQuitSave(h, !!retry)),
   save: async () => {
     await Promise.allSettled([...handles].map(async h => {
-      if (needsQuitSave(h, true)) await (h.waitForMove?.() ?? h.flush())
+      // 退出不能把仍在等组字结束的合并当作保存完成。严格冲洗会先保全冲突副本。
+      if (needsQuitSave(h, true)) await (h.waitForMove?.() ?? h.flush(true))
     }))
   },
 })

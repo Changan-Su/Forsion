@@ -6,8 +6,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 
-const { read, write } = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }))
-vi.mock('../api', () => ({ amadeus: { readTextFile: read, writeTextFile: write, listPages: async () => [] } }))
+const { read, write, rename } = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), rename: vi.fn() }))
+vi.mock('../api', () => ({ amadeus: { readTextFile: read, writeTextFile: write, renamePageFile: rename, listPages: async () => [] } }))
 vi.mock('../../amadeusPlugins', () => ({ ensureAmadeusReady: () => {} }))
 
 const report = vi.fn()
@@ -26,9 +26,11 @@ const { saveOpenMdEditors } = await import('../../views/openMdEditors')
 const { reloadWindow } = await import('../../reloadWindow')
 const { routeNote } = await import('./router')
 const { splitFm } = await import('./fm')
-const { readDraft } = await import('./writeSafety')
+const { readDraft, stashDraft } = await import('./writeSafety')
+const { __resetTypingGuard, isComposing } = await import('../store/typingGuard')
 
 const path = 'Work.md'
+const draftKey = 'amadeus.unsavedDraft:Notes:' + path
 // 撤销后序列化的段落带换行，原文也带换行才能让撤销结果逐字等于在途写入的旧基线。
 const disk = 'Draft\n'
 const off: Array<() => void> = []
@@ -43,6 +45,7 @@ beforeEach(() => {
   bridge.reloadWindow.mockClear()
   read.mockReset().mockResolvedValue(disk)
   write.mockReset().mockResolvedValue({ ok: true })
+  rename.mockReset()
   usePageStore.setState({ vaultRoot: 'Notes', onlineVault: null, activePage: null, activeNotePath: path })
   useMdMarkStore.setState({ load: vi.fn(async () => {}) })
   host = document.body.appendChild(document.createElement('div'))
@@ -66,7 +69,7 @@ async function open({ name = path, readOnly = false, initial = disk, diskRaw = i
     root.render(createElement(UnifiedPage, { path: name, initial, diskRaw, compact, readOnly, probe }))
   })
   const view = probe.view()
-  expect(view.state.doc.textContent).toBe(splitFm(initial).body.trimEnd())
+  expect(view.state.doc.textBetween(0, view.state.doc.content.size, '\n\n')).toBe(splitFm(initial).body.trimEnd())
   return {
     probe,
     close: async () => {
@@ -81,10 +84,32 @@ async function open({ name = path, readOnly = false, initial = disk, diskRaw = i
   }
 }
 
-function holdWrite() {
+function pause() {
   let finish!: () => void
-  write.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
-  return finish
+  const done = new Promise<void>(resolve => { finish = resolve })
+  return { done, finish }
+}
+
+function holdWrite() {
+  const gate = pause()
+  write.mockReturnValueOnce(gate.done)
+  return gate.finish
+}
+
+function blockDraftStorage(method: 'getItem' | 'setItem') {
+  const storage = localStorage
+  const fail = vi.fn(() => { throw new Error('Storage unavailable') })
+  // happy-dom 已经把方法绑定到实例，替换原型方法不会影响已有的存储对象。
+  vi.stubGlobal('localStorage', new Proxy(storage, {
+    get(target, property) {
+      if (property !== method) return Reflect.get(target, property)
+      return (key: string, value: string) => {
+        if (key === draftKey) return fail()
+        return method === 'getItem' ? target.getItem(key) : target.setItem(key, value)
+      }
+    },
+  }))
+  return { fail, restore: () => vi.stubGlobal('localStorage', storage) }
 }
 
 it('reports an open writable note but never writes an untouched in-memory conversion', async () => {
@@ -236,6 +261,97 @@ it.each(['type', 'undo'])('checks the live document again after a pending quit w
   expect(ack).toHaveBeenCalledOnce()
 })
 
+it.each(['type', 'undo'])('ignores a mount read older than the first quit write and a further %s', async action => {
+  const mount = pause()
+  const first = pause()
+  const other = pause()
+  let bytes = disk
+  read.mockReturnValueOnce(mount.done.then(() => disk))
+  write.mockImplementation(async (name: string, text: string) => {
+    if (name !== path) return other.done
+    if (text === 'Draft1\n') await first.done
+    bytes = text
+    return { ok: true }
+  })
+  const page = await open()
+  const peer = await open({ name: 'Other.md' })
+  expect(read.mock.calls).toEqual([[path], ['Other.md']])
+  const ack = vi.fn()
+  let saving!: Promise<void>
+  await act(async () => { page.type('1'); peer.type('3'); saving = quit().then(ack) })
+  expect(write).toHaveBeenCalledTimes(2)
+  await act(async () => {
+    if (action === 'undo') page.undo()
+    else page.type('2')
+    first.finish()
+  })
+  expect(bytes).toBe('Draft1\n')
+  await act(async () => { mount.finish() })
+  expect(ack).not.toHaveBeenCalled()
+  const expected = action === 'undo' ? disk : 'Draft12\n'
+  expect(page.probe.scheduleState().lastSaved).toBe('Draft1\n')
+  expect(page.probe.view().state.doc.textContent).toBe(expected.trimEnd())
+  await act(async () => { other.finish(); await saving })
+  expect(write.mock.calls).toEqual([
+    [path, 'Draft1\n', { base: textFingerprint(disk) }],
+    ['Other.md', 'Draft3\n', { base: textFingerprint(disk) }],
+    [path, expected, { base: textFingerprint('Draft1\n') }],
+  ])
+  expect(bytes).toBe(expected)
+  expect(page.probe.view().state.doc.textContent).toBe(expected.trimEnd())
+  expect(page.probe.scheduleState()).toEqual({ pending: false, lastSaved: expected })
+  expect(ack).toHaveBeenCalledOnce()
+})
+
+it('waits for the conflict copy and note write instead of deferring a merge while composing on quit', async () => {
+  const base = 'First\n\nMiddle\n\nLast\n'
+  const local = base.replace('First', 'First edit')
+  const external = base.replace('Last', 'Last edit')
+  const files = new Map([[path, base]])
+  const copy = pause()
+  const final = pause()
+  read.mockImplementation(async (name: string) => files.get(name) ?? null)
+  write.mockImplementation(async (name: string, text: string, opts: { base?: string; create?: boolean }) => {
+    const current = files.get(name)
+    if (current != null && textFingerprint(current) !== opts.base) return { ok: false, current }
+    await (opts.create ? copy : final).done
+    files.set(name, text)
+    return { ok: true }
+  })
+  const page = await open({ initial: base })
+  const view = page.probe.view()
+  await act(async () => {
+    view.dispatch(view.state.tr.insertText(' edit', view.state.doc.firstChild!.nodeSize - 1))
+    await vi.advanceTimersByTimeAsync(300)
+  })
+  expect(page.probe.scheduleState().pending).toBe(true)
+  files.set(path, external)
+  document.dispatchEvent(new Event('compositionstart'))
+  const ack = vi.fn()
+  let saving!: Promise<void>
+  try {
+    expect(isComposing()).toBe(true)
+    await act(async () => { saving = quit().then(ack) })
+    expect(ack).not.toHaveBeenCalled()
+    expect(write.mock.calls).toEqual([
+      [path, local, { base: textFingerprint(base) }],
+      [expect.not.stringMatching(/^Work\.md$/), external, { create: true }],
+    ])
+    await act(async () => { copy.finish() })
+    expect(files.get(write.mock.calls[1][0])).toBe(external)
+    expect(files.get(path)).toBe(external)
+    expect(write).toHaveBeenLastCalledWith(path, local, { base: textFingerprint(external) })
+    expect(ack).not.toHaveBeenCalled()
+    await act(async () => { final.finish(); await saving })
+    expect(write).toHaveBeenCalledTimes(3)
+    expect(files.get(path)).toBe(local)
+    expect(ack).toHaveBeenCalledOnce()
+  } finally {
+    document.dispatchEvent(new Event('compositionend'))
+    __resetTypingGuard()
+  }
+})
+
 it('waits for an autosave even when an undo already matches its old disk baseline', async () => {
   const page = await open()
   const finish = holdWrite()
@@ -278,6 +394,91 @@ it('keeps the draft and acknowledges quit when the host cannot read the file for
   expect(ack).toHaveBeenCalledOnce()
 })
 
+it.each(['always fails', 'succeeds on retry'])('keeps the unclaimed recovery draft when the quit write %s', async result => {
+  stashDraft('Notes', path, 'Earlier draft\n', disk)
+  const original = localStorage.getItem(draftKey)
+  const page = await open()
+  expect(host.querySelector('[data-save="draft"]')).toBeTruthy()
+  write.mockRejectedValueOnce(new Error('EACCES'))
+  const failed = result === 'always fails'
+  if (failed) write.mockRejectedValue(new Error('EACCES'))
+  const ack = vi.fn()
+  await act(async () => { page.type('1'); await quit().then(ack) })
+  expect(ack).toHaveBeenCalledOnce()
+  expect(write.mock.calls).toEqual(Array(failed ? 3 : 2).fill([path, 'Draft1\n', { base: textFingerprint(disk) }]))
+  expect(page.probe.scheduleState().pending).toBe(failed)
+  expect(localStorage.getItem(draftKey)).toBe(original)
+  await page.close()
+  expect(localStorage.getItem(draftKey)).toBe(original)
+})
+
+it.each(['read error', 'invalid JSON'])('does not overwrite or claim a draft it cannot read on quit (%s)', async issue => {
+  stashDraft('Notes', path, 'Draft1\n', disk)
+  if (issue === 'invalid JSON') localStorage.setItem(draftKey, '{')
+  const original = localStorage.getItem(draftKey)
+  const page = await open()
+  const blocked = issue === 'read error' ? blockDraftStorage('getItem') : null
+  write.mockRejectedValueOnce(new Error('Offline')).mockImplementationOnce(async () => {
+    blocked?.restore()
+    return { ok: true }
+  })
+  const ack = vi.fn()
+  await act(async () => { page.type('1'); await quit().then(ack) })
+  expect(ack).toHaveBeenCalledOnce()
+  expect(write).toHaveBeenCalledTimes(2)
+  expect(localStorage.getItem(draftKey)).toBe(original)
+  if (blocked) expect(blocked.fail).toHaveBeenCalled()
+})
+
+it('preserves the pending recovery choice across blur, failed quit and unload', async () => {
+  stashDraft('Notes', path, 'Earlier draft\n', disk)
+  const original = localStorage.getItem(draftKey)
+  const page = await open()
+  write.mockRejectedValue(new Error('Offline'))
+  await act(async () => {
+    page.type('1')
+    window.dispatchEvent(new Event('blur'))
+    await quit()
+    window.dispatchEvent(new Event('beforeunload'))
+  })
+  expect(write).toHaveBeenCalledWith(path, 'Draft1\n', { base: textFingerprint(disk) })
+  expect(localStorage.getItem(draftKey)).toBe(original)
+})
+
+it('does not claim matching text placed in the slot after a failed draft write', async () => {
+  const page = await open()
+  const blocked = blockDraftStorage('setItem')
+  write.mockRejectedValueOnce(new Error('Offline')).mockImplementationOnce(async () => {
+    blocked.restore()
+    stashDraft('Notes', path, 'Draft1\n', 'Other base\n')
+    return { ok: true }
+  })
+  await act(async () => { page.type('1'); await quit() })
+  expect(blocked.fail).toHaveBeenCalledOnce()
+  expect(write).toHaveBeenCalledTimes(2)
+  expect(readDraft('Notes', path)).toMatchObject({ text: 'Draft1\n', base: textFingerprint('Other base\n') })
+})
+
+it('leaves an unclaimed destination draft intact if the move write fails during quit', async () => {
+  const next = 'Next.md'
+  stashDraft('Notes', next, 'Earlier draft\n', disk)
+  const key = 'amadeus.unsavedDraft:Notes:' + next
+  const original = localStorage.getItem(key)
+  const page = await open()
+  const release = await holdUnifiedPath(path)
+  write.mockRejectedValue(new Error('Offline'))
+  const ack = vi.fn()
+  await act(async () => {
+    page.type('1')
+    const saving = quit().then(ack)
+    await release(next)
+    await saving
+  })
+  expect(write.mock.calls).toEqual([[next, 'Draft1\n', { base: textFingerprint(disk) }]])
+  expect(ack).toHaveBeenCalledOnce()
+  expect(localStorage.getItem(key)).toBe(original)
+})
+
 it('discards only the failed edit after undo without writing or prompting for it on reopen', async () => {
   write.mockRejectedValueOnce(new Error('Offline'))
   const page = await open()
@@ -290,6 +491,57 @@ it('discards only the failed edit after undo without writing or prompting for it
   await open()
   expect(host.querySelector('[data-save="draft"]')).toBeNull()
   expect(write.mock.calls).toEqual([[path, 'Draft1\n', { base: textFingerprint(disk) }]])
+})
+
+it.each(['moved', 'failed'])('waits for a title rename before writing on quit (%s)', async result => {
+  const next = 'Next.md'
+  const files = new Map([[path, disk]])
+  const renamed = pause()
+  const written = pause()
+  const moved = result === 'moved'
+  rename.mockImplementationOnce(async () => {
+    if (moved) {
+      files.set(next, files.get(path)!)
+      files.delete(path)
+      // 旧路径已属于另一篇笔记，内容指纹恰好相同。
+      files.set(path, disk)
+    }
+    await renamed.done
+    if (!moved) throw new Error('Name taken')
+    return next
+  })
+  read.mockImplementation(async (name: string) => files.get(name) ?? null)
+  write.mockImplementation(async (name: string, text: string) => {
+    await written.done
+    files.set(name, text)
+    return { ok: true }
+  })
+  const page = await open()
+  const title = host.querySelector<HTMLTextAreaElement>('textarea.amx-title-input')!
+  act(() => {
+    title.focus()
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(title, 'Next')
+    title.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    title.blur()
+    await vi.waitFor(() => expect(rename).toHaveBeenCalledOnce())
+  })
+  expect(rename).toHaveBeenCalledWith(path, 'Next')
+  const ack = vi.fn()
+  let saving!: Promise<void>
+  await act(async () => { page.type('1'); saving = quit().then(ack) })
+  const earlyWrites = write.mock.calls.length
+  expect(ack).not.toHaveBeenCalled()
+  await act(async () => { renamed.finish() })
+  expect(ack).not.toHaveBeenCalled()
+  await act(async () => { written.finish(); await saving })
+  expect(earlyWrites).toBe(0)
+  const target = moved ? next : path
+  expect(write.mock.calls).toEqual([[target, 'Draft1\n', { base: textFingerprint(disk) }]])
+  if (moved) expect(files.get(path)).toBe(disk)
+  expect(files.get(target)).toBe('Draft1\n')
+  expect(ack).toHaveBeenCalledOnce()
 })
 
 it.each(['Notes/Work.md', null])('waits for the move to release the edited note before replying (destination %s)', async destination => {
