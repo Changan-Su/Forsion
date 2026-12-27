@@ -6,12 +6,11 @@
  *  E 编辑态:铅笔 → 把手;隐藏 → 「已隐藏」里点回来;添加浮层(内置已放打勾、卜算子做的列出来);拖动换位 → move;恢复默认;
  *  R 右栏 = 管理面:没有「待办」「它给自己排的」;
  *  S 停用横条、读坏警示点、第一轮之前的空状态(叫醒 → POST /muse/wake);
- *  H 主页上的「待你看的」「在跟的」两张;
  *  亮 / 暗 / 英文 / 窄(900 宽)各拍一张主区(SHOT_DIR 指定出图目录)。
  *
  *   npx electron-vite build
  *   node <仓根>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="Muse 简报台架" --eta=4 -- node scripts/muse-brief.e2e.cjs
- * 负对照:对着 11-08 之前的构建跑 → 主区没有 [data-muse-brief],B/E/S/H 全红。
+ * 负对照:对着 11-08 之前的构建跑 → 主区没有 [data-muse-brief],B/E/S 全红。
  */
 const path = require('path')
 const { launch, boot, enterSpace, shotDir, makeReporter, sleep } = require('./lib/uiux-electron.cjs')
@@ -215,17 +214,6 @@ async function main() {
       && (await win.locator('[data-muse-brief] .msb-grid3, [data-muse-brief] [data-hero]').count()) === 0, 12000), (await text()).slice(0, 200))
     await shot('brief-never')
     W.enabled = true; W.hasDoc = true; W.lastCycleAt = now - 38 * MIN
-
-    // ── H 主页上的两张 ──
-    await win.evaluate(() => localStorage.setItem('forsion.homepage.widgets.desktop.v1', JSON.stringify({ left: [], center: ['clock', 'composer', 'row', 'dock'], row: [{ id: 'builtin:status', w: 4 }], right: ['builtin:museTodos', 'builtin:museTracking'] })))
-    await win.reload(); await win.waitForSelector('.dv-groupview', { timeout: 30000 })
-    await enterSpace(win, 'home')
-    const homeText = async () => win.locator('.hp-wcard, [data-home-id]').evaluateAll((els) => els.map((e) => e.textContent).join(' | ')).catch(() => '')
-    r.check('H1 主页右栏「待你看的」「在跟的」两张,带数据', await until(async () => { const s = await homeText(); return /待你看的/.test(s) && /在跟的/.test(s) && /周一产品周会还没有议程/.test(s) && /读书会提醒/.test(s) }, 12000), (await homeText()).slice(0, 300))
-    // 文字断言读得到被启动画面盖着的 DOM:截图前等卡片中心真的露在最上层
-    await until(() => win.evaluate(() => { const c = document.querySelector('.hp-wcard'); if (!c) return false; const b = c.getBoundingClientRect(); const el = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!el && c.contains(el) }), 20000)
-    await closeOverflow(); await sleep(400)
-    const hf = path.join(OUT, 'home-widgets.png'); await win.screenshot({ path: hf }); r.note('shot', hf)
   } catch (e) {
     r.check('台架跑完', false, String((e && e.stack) || e).slice(0, 700))
     const f = path.join(OUT, 'fail.png')

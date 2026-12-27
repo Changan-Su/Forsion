@@ -12,7 +12,7 @@
  *   - 所有命令作用于该 peer 当前连接的会话;改模型 / 思考档 / 轮数从**下一条消息**起生效
  *     (已在跑或排队的 run 在 createRun 时定格了 modelId 与 agentConfig)。思考档例外:正在跑的 run 经
  *     requestRunThinking 在下一次请求前取走覆盖值。
- *   - 审批档**绝不**能从通道改:通道消息没有发送者身份,群聊里谁都能发 /approval full-auto。
+ *   - 审批档**绝不**能从通道改:拿到用户聊天账号的人也能发 /approval full-auto。
  *   - 未知的 /x 一律回「未知命令」,绝不当普通消息转给模型(模型会据此编工具调用,hermes 同款理由)。
  */
 import { APPROVAL_MODE_META, canonicalCommandName, commandsFor, type CommandSpec } from '../core/commandCatalog.js';

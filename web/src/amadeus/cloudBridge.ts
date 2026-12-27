@@ -382,7 +382,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           rememberRootMove(oldRoot, cloudLibraryRoot(hit.vaultId, hit.id))
           if (isActive()) followCloudLibraryMove(oldLibrary.libraryId, hit.id, libraryKeys)
           if (openedRoot === oldRoot) {
-            lateRestoreMove = { kind: 'moved', from: oldLibrary, to: { vaultId: hit.vaultId, libraryId: hit.id }, prefix, reopen: true }
+            const name = typeof hit.name === 'string' ? hit.name.trim() : ''
+            lateRestoreMove = { kind: 'moved', from: oldLibrary, to: { vaultId: hit.vaultId, libraryId: hit.id, name }, prefix, reopen: true }
           }
         }
         return selected
@@ -564,7 +565,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   const emitState = (st: CloudLibraryState): void => {
     if (!isActive()) return
     if (cfg.transport) cfg.onLibraryState?.(st)
-    else emitCloudLibraryState(st)
+    else emitCloudLibraryState(st, libraryKeys)
   }
   if (cfg.signal && !cfg.transport) setRoster([])
 
@@ -902,6 +903,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   }
 
   function activate(): void {
+    // 换桥后到首次打开之间，界面不能补发上一个智库的状态。
+    if (!cfg.transport && !isActive()) emitCloudLibraryState(null)
     activeBridge = binding
     installCloudAssetUrls({
     apiBase: cfg.apiBase,
@@ -1425,7 +1428,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         const tree = await fetchTree(true)
         if (!scope || !sameLibrary(identity, scope) || selected !== scope || treeIdentities.get(tree) !== selected || deleted) return
         if (!mountedOnline) await migrateRootState(selected)
-        if (scope !== selected || !mounted || !sameLibrary(mounted, selected)) return
+        // 迁移期间可能已换桥，或并行的资源授权请求已经确认智库被删除。
+        if (deleted || cfg.signal?.aborted || !isActive() || !scopeIsVerified(selected) || !mounted || !sameLibrary(mounted, selected)) return
         mountedOnline = true
         if (!cfg.transport && !activeAssetToken()) void refreshAssetToken()
         startEvents(selected.vaultId)

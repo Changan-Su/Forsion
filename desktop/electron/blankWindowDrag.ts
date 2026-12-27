@@ -2,7 +2,6 @@
 // manual move on the background itself, never by climbing from its contents.
 const surfaces = [
   '.t2s-side .t2s-scroll', '.amx-welcome', '.amx-editor:has(> .amx-welcome)',
-  '.hp-root', '.hp-root > .hp-stack', '.hp-root > .hp-rail',
   '.t2-chat-body > .t2-stream', '.t2-chat-body > .t2-stream > .t2-stream-inner'
 ].join(',')
 
@@ -13,7 +12,7 @@ function busy(): boolean {
 function background(e: PointerEvent): HTMLElement | null {
   const t = e.target
   if (!(t instanceof HTMLElement) || !t.matches(surfaces) || t.isContentEditable ||
-      t.closest('[draggable=true], [role=button], .hp-editing, .hp-secondary-open, .hp-layer-focused, .hp-organizer-host') || busy()) return null
+      t.closest('[draggable=true], [role=button]') || busy()) return null
   // Overlay scrollbars do not reserve clientWidth.
   const scroller = t.closest('.t2-stream') ?? t
   const r = scroller.getBoundingClientRect()

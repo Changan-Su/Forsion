@@ -33,10 +33,13 @@
 .home-nav-item { display: flex; align-items: center; padding-inline-end: 3px; border-radius: var(--radius-sm); }
 .home-nav button:not(:disabled):hover, .home-nav summary:hover, .home-nav-item:hover { background: var(--overlay-light); }
 .home-nav .home-nav-item button:first-child { background: transparent; }
-.home-nav .home-nav-classic[aria-current], .home-nav-item:has([aria-current]) { background: var(--sel-fill); }
+.home-nav .home-nav-plugin[aria-current], .home-nav-item:has([aria-current]) { background: var(--sel-fill); }
 .home-nav [aria-current] { font-weight: 550; }
 .home-nav [aria-current] svg { color: var(--accent-ink); }
 .home-workspace [role=alert], .home-nav [role=alert] { padding: 8px; color: var(--warning); overflow-wrap: anywhere; }
+.home-workspace .home-notice { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; color: var(--text-muted); text-align: center; }
+.home-notice > p { margin: 0; max-width: 40ch; font: var(--ui-font-body)/var(--ui-line-body) var(--font-ui); }
+.home-workspace > .ch-ask { flex: none; width: auto; margin: 12px 16px 0; }
 .home-return { align-self: flex-start; margin: 6px 12px; }
 .home-detached > summary { cursor: pointer; padding: 6px 12px; font-size: var(--ui-font-body); }
 .home-detached .home-nav { height: 36vh; }

@@ -45,7 +45,7 @@ const view = (win) => win.evaluate(() => {
   const groups = [...document.querySelectorAll('.dv-groupview')].filter((g) => g.getBoundingClientRect().height > 0 && !g.querySelector('.wb-tab--icon'))
   const tabs = groups.flatMap((g) => [...g.querySelectorAll('.dv-tab')].map((t) => (t.textContent || '').trim()))
   const front = groups.flatMap((g) => [...g.querySelectorAll('.dv-tab.dv-active-tab')].map((t) => (t.textContent || '').trim()))
-  const hp = [...document.querySelectorAll('.hp-root')].some((el) => el.getBoundingClientRect().height > 0)
+  const hp = [...document.querySelectorAll('.home-workspace')].some((el) => el.getBoundingClientRect().height > 0)
   return { active: localStorage.getItem('forsion_tangu_active_space'), tabs, front, hp }
 })
 /** 点 Space 图标;没直接露在 Ribbon 上的(Space 多了收进「更多」)先打开「更多」再点。 */

@@ -1,3 +1,8 @@
+---
+title: 引擎插件的外部技能来源
+description: 引擎插件在 activate(ctx) 中注册实时、只读的技能来源。宿主直接列出和载入技能，不把它们复制到用户的技能目录。
+---
+
 # 引擎插件的外部技能来源
 
 [English](plugin-skill-providers.en.md) · [插件开发](plugin-development.md)

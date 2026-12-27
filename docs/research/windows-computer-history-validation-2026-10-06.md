@@ -1,3 +1,8 @@
+---
+title: Windows 电脑历史与 App Dock 验证
+description: 记录使用 Computer Use 预演版本在 Windows 上验证电脑历史和 App Dock 的过程与结果。
+---
+
 # Windows 电脑历史与 App Dock 验证（2026-10-06）
 
 对应 [#13](https://github.com/Changan-Su/Forsion/issues/13)。桌面基线为 main `e6ce02c3`，ComputerUse 为 main `771e6e82ad606a85715930516439a80fb1ed3b32` 的 release 演练产物。

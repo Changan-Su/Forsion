@@ -8,6 +8,8 @@ export const WAITING_PROMPT_LIST_CHANNEL = 'approvals:localList'
 export const NOTICE_CLICK_CHANNEL = 'ui:notifyClick'
 /** 这条会话正露在别的、用户正用着的窗口里(独立窗、Mini)。 */
 export const SESSION_IN_FOCUS_CHANNEL = 'ui:sessionInFocus'
+/** 同步问:前台应用是不是 Forsion(electron/foregroundWin.ts)。 */
+export const IN_FOREGROUND_CHANNEL = 'ui:inForeground'
 export const NOTICE_CLOSE_CHANNEL = 'ui:notifyClose'
 
 export interface WaitingPrompt { id: string; kind: 'approval' | 'inquiry' | 'plan'; sessionId: string; sessionTitle: string | null }

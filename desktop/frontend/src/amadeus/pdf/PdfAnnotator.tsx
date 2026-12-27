@@ -26,7 +26,7 @@ import { CloudFileOpenProgress, downloadPercent, type FileOpenProgress } from '.
 import { usePageStore } from '../store/pageStore'
 import { vaultKindOf } from '../store/vaultKind'
 import { currentPlatform } from '../../services/platform'
-import { registerMessages, useI18n } from '../../i18n'
+import { registerMessages, translate, useI18n } from '../../i18n'
 import { scrollFileOnShiftWheel } from '../../lib/fileWheel'
 import { paintHlBands } from './hlBand'
 /** 引语落地提醒动画的时长,必须与 pdfAnnotator.css 里 .pdfa-citehl-band.is-pulse 的一致。 */
@@ -50,6 +50,8 @@ registerMessages({
   'pdfa.nextPage': { zh: '下一页', en: 'Next page' },
   'pdfa.loading': { zh: '加载中…', en: 'Loading…' },
   'pdfa.loadError': { zh: '无法加载此 PDF', en: 'Could not load this PDF' },
+  'pdfa.hostUnsupported': { zh: '当前环境不支持打开库外文件', en: 'This environment cannot open files outside the vault' },
+  'pdfa.fileTooLarge': { zh: '文件过大，无法预览', en: 'This file is too large to preview' },
   'pdfa.retry': { zh: '重试', en: 'Retry' },
   'pdfa.outlineEmpty': { zh: '无目录/书签', en: 'No outline or bookmarks' },
   'pdfa.untitled': { zh: '（无标题）', en: '(untitled)' },
@@ -102,9 +104,9 @@ const normRel = (p: string): string => p.replace(/\\/g, '/').replace(/^\/+/, '')
 /** 库外 PDF 的字节:主进程 fs 直读(base64 回传,与 wsfile 预览同一条通道)。 */
 async function readHostPdfBytes(p: string): Promise<Uint8Array> {
   const read = window.tangu?.readHostFile
-  if (!read) throw new Error('当前环境不支持打开库外文件')
+  if (!read) throw new Error(translate('pdfa.hostUnsupported'))
   const r = await read(p)
-  if (!r || (r as { tooLarge?: boolean }).tooLarge) throw new Error('文件过大,无法预览')
+  if (!r || (r as { tooLarge?: boolean }).tooLarge) throw new Error(translate('pdfa.fileTooLarge'))
   const bin = atob(r.content)
   const out = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)

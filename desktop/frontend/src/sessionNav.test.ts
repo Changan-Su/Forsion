@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => {
-  const app = { sessions: [] as unknown[], configBySession: {}, activeId: null as string | null, setActiveId: (id: string) => { app.activeId = id } }
+  const app = { sessions: [] as unknown[], configBySession: {}, activeId: null as string | null, setActiveId: (id: string | null) => { app.activeId = id }, setSessionMode: vi.fn(), newChatWs: null as unknown, setNewChatWs: (ws: unknown) => { app.newChatWs = ws }, setNewChatCfg: vi.fn(), setNewChatModel: vi.fn() }
   const ws = { api: null as { panels: unknown[] } | null, focusedChatLeafId: null as string | null, pinned: {}, getActiveLeaf: () => undefined, openView: vi.fn(), activateLeaf: vi.fn(), leafById: () => undefined }
   const listeners = new Set<(st: unknown) => void>()
   return { app, ws, listeners }
@@ -14,7 +14,7 @@ vi.mock('@lcl/engine', () => ({
   setActiveSpace: () => {}, isPinned: () => false, mainOpensBeside: () => false,
 }))
 
-import { openSession, openSessionHome, showSession, taskJumpLeaf, useDmTaskJump } from './sessionNav'
+import { openSession, openSessionHome, openTaskChat, showSession, taskJumpLeaf, useDmTaskJump } from './sessionNav'
 
 const row = (id: string, over: Record<string, unknown> = {}) => ({ id, title: `title ${id}`, project_path: null, parent_session_id: null, fork_message_id: null, agent_config: null, ...over })
 
@@ -62,6 +62,21 @@ describe('openSessionHome', () => {
     arrive()
     expect(h.app.activeId).toBe('plain')
     expect(useDmTaskJump.getState().target).toBeNull()
+  })
+})
+
+describe('openTaskChat:从插件模式的会话回到任务', () => {
+  it('打开空白的任务对话,留在原来的项目', () => {
+    h.app.sessions = [row('film', { project_path: '/work/film', project_name: 'Film', mode: 'plugin:forsion-media/media' })]
+    h.app.activeId = 'film'
+    openTaskChat('film')
+    expect(h.app.activeId).toBeNull()
+    expect(h.app.setSessionMode).toHaveBeenLastCalledWith('work')
+    expect(h.app.newChatWs).toEqual({ key: '/work/film', name: 'Film', kind: 'local', path: '/work/film' })
+  })
+  it('原会话没有项目 → 走缺省项目', () => {
+    openTaskChat('plain')
+    expect(h.app.newChatWs).toBeNull()
   })
 })
 
