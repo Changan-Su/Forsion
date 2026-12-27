@@ -679,13 +679,30 @@ const SCENES = {
     rows.push(['project refresh keeps query', await page.locator('dialog input').inputValue() === '发版', 'search'])
     await page.locator('dialog [data-row=st-1]').tap({ timeout: 5000 })
     await page.waitForTimeout(950)
-    const session = await page.evaluate(async url => (await import(/* @vite-ignore */ url)).useApp.getState().activeId, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    const activeSession = () => page.evaluate(async url => (await import(/* @vite-ignore */ url)).useApp.getState().activeId, moduleUrl('../desktop/frontend/src/stores/appStore.ts'))
+    const session = await activeSession()
     rows.push(['project → correct chat', session === 'st-1' && await stage.nav(page) === 'detail', session])
     await quick('activity')
     const unread = page.locator('dialog input[type=checkbox]').first()
     await unread.check()
-    await refresh()
-    rows.push(['activity refresh keeps unread filter', await unread.isChecked(), 'unread'])
+    const index = SESSIONS.findIndex(s => s.id === 'st-2')
+    const chat = SESSIONS[index]
+    const question = '周六几点出发？'
+    try {
+      SESSIONS[index] = { ...chat, awaiting_user: true, last_question: { id: 'st-question', text: question, at: Date.now() } }
+      await refresh()
+      rows.push(['activity refresh keeps unread filter', await unread.isChecked(), 'unread'])
+      const section = page.locator('dialog[open] .pp-section').filter({ has: page.locator('[data-row=task]') })
+      const task = section.locator('[data-row=task]', { hasText: chat.title })
+      await task.waitFor({ timeout: 5000 })
+      rows.push(['activity has a Tasks section', await section.locator('.pp-section-title').innerText() === '任务', chat.title])
+      rows.push(['task shows the question', await task.locator('small').innerText() === question, await task.innerText()])
+      await task.tap()
+      await page.waitForTimeout(950)
+      const opened = await activeSession()
+      rows.push(['task → correct chat', opened === chat.id && await stage.nav(page) === 'detail', opened])
+    } finally { SESSIONS[index] = chat }
+    await quick('activity')
     await unread.uncheck()
     await page.locator('dialog [data-row=letter]').first().tap({ timeout: 5000 })
     await page.waitForTimeout(950)

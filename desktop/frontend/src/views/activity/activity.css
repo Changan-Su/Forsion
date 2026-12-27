@@ -36,6 +36,9 @@ html:root .act-pop:not([data-lcl-exit]) { animation: none; }
 /* 已读:第二行退成弱色;未读保持正文色(经典 / 墨色主题的强调色近黑,不能只靠染图标区分) */
 .act-text > span { color: var(--text-muted); }
 .act-item[data-unread] .act-text > span { color: var(--text); }
+.act-item[data-task="failed"][data-unread] .act-text > span,
+.act-item[data-task="failed"][data-unread] .act-kind:not([data-picked]) { color: var(--danger); }
+.act-text > .act-question { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 .act-list .act-answer { color: var(--accent-ink); }
 .act-ava { position: relative; flex: none; width: 30px; height: 30px; margin-top: 2px; }
 .act-ava > img, .act-ava > .ibx-ava-fallback { width: 30px; height: 30px; }

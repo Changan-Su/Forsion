@@ -90,6 +90,7 @@ const suites = {
     'electron/unitDurability.test.ts', 'electron/unitCloudHost.test.ts',
     'electron/unitMemberAccess.test.ts', 'electron/unitModelTickets.test.ts', 'electron/unitWeb.test.ts', 'electron/unitNotesLink.test.ts', 'electron/unitNotesLinkWeb.test.ts', 'electron/clipExtension.test.ts',
     'frontend/src/views/activity/badge.test.ts',
+    'frontend/src/views/activity/taskNotes.test.ts', 'frontend/src/views/activity/settle.test.ts',
     'frontend/src/views/activity/references.test.ts',
     'frontend/src/stores/activitySource.test.ts',
     'frontend/src/stores/icsCalendarStore.windows.test.ts', 'frontend/src/amadeus/plugins/pluginCalendar.test.ts',
