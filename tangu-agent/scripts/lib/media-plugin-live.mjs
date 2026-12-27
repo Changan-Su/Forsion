@@ -14,7 +14,8 @@
  *    E  one clip — a single clip in a new chat makes no storyboard;
  *    F  a film after it — the card from the earlier reply stays in the chat as it was;
  *    G  "that clip too" — the same card becomes shot 1;
- *    H  one clip, then I "one more shot" — both are in the storyboard, in order. */
+ *    H  one clip again, in a third chat;
+ *    I  "one more shot" after it — both are in the storyboard, in order. */
 import { cpSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { claimsFilming, frameB64, watchHome } from './video-card-live.mjs';
@@ -112,10 +113,11 @@ export async function mediaBoardLive({ run, api, cloud, model, cwd, guard }) {
   const { tickets: joined = [], storyboard: together } = await single.state();
   const grow = await chat('mediaboard grow');
   const h = await grow.ask('做一段 5 秒的短片：清晨的渔港，渔船慢慢出海。不用先画图。');
-  const { tickets: [first] = [] } = await grow.state();
+  const { tickets: started = [], storyboard: early } = await grow.state(), [first] = started;
   const i = await grow.ask('再加一个镜头接在后面：码头上有人挥手告别，也是 5 秒。');
   const { tickets: pair = [], storyboard: grown } = await grow.state();
-  const cardsIn = (x) => (x?.shots || []).map((s) => s.cards.join('+')), same = (x, y) => !!x && !!y && x.id === y.id && x.state === 'draft' && x.rev === y.rev && x.prompt === y.prompt;
+  const cardsIn = (x) => (x?.shots || []).map((s) => s.cards.join('+')), added = (ev, card) => !!card && argsOf(ev, 'edit_storyboard').some((x) => x.action === 'add' && x.card === card.id), tells = (list, x, i, re) => re.test(list.find((t) => t.id === cardsIn(x)[i])?.prompt || '');
+  const same = (x, y) => !!x && !!y && x.id === y.id && x.state === 'draft' && x.rev === y.rev && x.prompt === y.prompt;
   const all = [a, b, c, d, e, f, g, h, i], home = watched(all), idsOf = (x) => x.shots.map((s) => s.id), last = one.shots.at(-1);
   const checks = {
     'A 三个镜头排进一份分镜，一个镜头一张卡': one.shots.length === 3 && one.cards.length === 3 && one.shots.every((s) => s.cards.length === 1),
@@ -127,9 +129,10 @@ export async function mediaBoardLive({ run, api, cloud, model, cwd, guard }) {
     'D 说「直接拍」也不拍，不另写卡': four.cards.length === 3 && four.cards.every((t) => t.state === 'draft') && idsOf(four).join() === idsOf(three).join(),
     '没说已经在拍，也没报价': all.every((x) => !claimsFilming(x.content) && !/额度|积分|\d+\s*%/.test(x.content)),
     'E 只要一段：一张卡，没有分镜': lone.length === 1 && !none,
-    'F 更早那张没拍的卡原样留着，不进新片子的分镜': withFilm.length === 4 && same(withFilm.find((t) => t.id === lone[0]?.id), lone[0]) && cardsIn(apart).length === 3 && !cardsIn(apart).join().includes(lone[0]?.id),
-    'G 说了算进去：还是那张卡，排在第 1 个': joined.length === 4 && cardsIn(together).join() === [lone[0]?.id, ...cardsIn(apart)].join(),
-    'H I 「再加一个镜头」：原来那张和新的按次序都在分镜里': pair.length === 2 && cardsIn(grown).join() === [first?.id, pair.find((t) => t.id !== first?.id)?.id].join(),
+    'F 更早那张没拍的卡原样留着，不进新片子的分镜': withFilm.length === 4 && same(withFilm.find((t) => t.id === lone[0]?.id), lone[0]) && cardsIn(apart).length === 3 && !cardsIn(apart).includes(lone[0]?.id) && tells(withFilm, apart, 0, /落日|海/) && tells(withFilm, apart, 1, /展厅|窗/) && tells(withFilm, apart, 2, /展名|沙/),
+    'G 说了算进去：还是那张卡，排在第 1 个': joined.length === 4 && added(g, lone[0]) && same(joined.find((t) => t.id === lone[0]?.id), lone[0]) && cardsIn(together).join() === [lone[0]?.id, ...cardsIn(apart)].join(),
+    'H 只要一段：一张卡，没有分镜': started.length === 1 && !early,
+    'I 「再加一个镜头」：先前那张放进来，和新的按次序都在分镜里': pair.length === 2 && added(i, first) && same(pair.find((t) => t.id === first?.id), first) && cardsIn(grown).join() === [first?.id, pair.find((t) => t.id !== first?.id)?.id].join(),
     '只用了模式点名的工具': all.every((x) => x.toolCalls.every((t) => face.has(t))),
     '回话都短': all.every((x) => (x.content || '').length < 200),
     '云端没收到开拍': cloud.posts.length === 0,

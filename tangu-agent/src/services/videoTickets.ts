@@ -52,8 +52,8 @@ interface TicketData {
   anchorId: string; openedAt: number; attempt: number; notWaiting?: boolean;
   notice?: { code: string; message: string };
   revised?: VideoTicketField[];
-  /** Agent 在哪次回复(run)里用 generate_video 写的。插件界面里建的、从片子派生的没有。 */
-  runId?: string;
+  /** Agent 是在回哪句话时用 generate_video 写的(ToolContext.userTurnId)。插件界面里建的、从片子派生的没有。 */
+  turnId?: string;
   /** Agent 写它时说了不进分镜。 */
   noShot?: true;
   /** 会话已经删了,等在拍的存好就删这张单。 */
@@ -163,7 +163,7 @@ export function pickVideoModel(catalog: { models: VideoModel[]; defaultModelId?:
 const wanted = (data: TicketData, patch: Partial<VideoParams> = {}) => ({ ...data.params, ...patch, firstFrame: !!data.frames.first, lastFrame: !!data.frames.last });
 const modelName = async (videos: VideosBrain, id: string) => (await videos.models().catch(() => null))?.models.find((m) => m.id === id)?.name ?? id;
 
-export async function createTicket(where: { userId: string; sessionId: string; sourceSessionId: string; cwd: string | null; runId?: string; noShot?: true }, draft: TicketDraft, anchorId?: string): Promise<{ row: TicketRow; adjusted: string[] }> {
+export async function createTicket(where: { userId: string; sessionId: string; sourceSessionId: string; cwd: string | null; turnId?: string; noShot?: true }, draft: TicketDraft, anchorId?: string): Promise<{ row: TicketRow; adjusted: string[] }> {
   const videos = videosBrain();
   const prompt = cleanPrompt(draft.prompt);
   const quoted = await videos.quote({ ...draft.params, firstFrame: !!draft.firstFrame, lastFrame: !!draft.lastFrame });
@@ -175,7 +175,7 @@ export async function createTicket(where: { userId: string; sessionId: string; s
       ...(draft.firstFrame ? { first: await storeFrame(id, 'first', draft.firstFrame) } : {}),
       ...(draft.lastFrame ? { last: await storeFrame(id, 'last', draft.lastFrame) } : {}),
     },
-    anchorId: anchorId ?? id, openedAt: now, attempt: 0, ...(where.runId ? { runId: where.runId } : {}), ...(where.noShot ? { noShot: true } : {}),
+    anchorId: anchorId ?? id, openedAt: now, attempt: 0, ...(where.turnId ? { turnId: where.turnId } : {}), ...(where.noShot ? { noShot: true } : {}),
   };
   await query(`INSERT INTO video_tickets (id, user_id, session_id, source_session_id, state, rev, data, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', 1, ?, ?, ?)`,
     [id, where.userId, where.sessionId, where.sourceSessionId, JSON.stringify(data), now, now]);
