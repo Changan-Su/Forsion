@@ -13,7 +13,7 @@ import { unloadWrite } from './editorQuitSave'
 const requests = [
   'localUnits:businessPlace', 'config:get', 'config:set', 'units:p2pOpen', 'units:pairedList',
   'units:pairedRemove', 'dialog:pickDirectory', 'dialog:saveTextFile', 'fs:readFile',
-  'codeProjects:root', 'fs:writeFile', 'fs:rename', 'fs:mkdir', 'fs:trash', 'fs:copy', 'fs:copyBundle',
+  'codeProjects:root', 'fs:openChatDirectory', 'fs:writeFile', 'fs:rename', 'fs:mkdir', 'fs:trash', 'fs:copy', 'fs:copyBundle',
   'fs:move', 'backend:restart', 'env:check', 'env:run', 'env:test-mirror', 'mcp:read', 'mcp:write',
   'mcp:import', 'themes:openDir', 'agents:openDir', 'skills:openDir', 'plugins:openDir',
   'discovery:scan', 'discovery:importMcp', 'providers:list', 'providers:save', 'providers:scanLocal',

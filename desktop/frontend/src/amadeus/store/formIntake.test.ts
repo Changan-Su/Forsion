@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { CloudTable, CloudTableRef } from '../../types'
-import { intakeTable, pullForms } from './formIntake'
+import { formColumnNames, intakeTable, pullForms } from './formIntake'
+
+const app = vi.hoisted(() => ({ authInfo: null as { accountId?: string; cloudUrl?: string; username?: string } | null }))
+vi.mock('../../stores/appStore', () => ({ useApp: { getState: () => app } }))
 
 const T = { vaultId: 'v', path: '活动/报名.db' }
 const table = () => ({ version: 4, name: '报名', columns: [{ id: 'name', name: '姓名', type: 'text' }], rows: [{ id: 'old', cells: { name: '在' } }],
@@ -132,4 +135,66 @@ it('一张表没并成不影响下一张', async () => {
   claim.mockImplementation(async (t: CloudTableRef) => { if (t.path === '坏.db') throw new Error('x'); return claimed(1, 2) })
   await pullForms()
   expect(names()).toHaveLength(3)
+})
+
+const login = (accountId: string | null): void => { app.authInfo = accountId ? { accountId } : null }
+it('服务端没有时区和列名就送一次;旧服务端不送;这台设备的语言没变就不再送', async () => {
+  login('https://a::u1')
+  const send = vi.fn().mockResolvedValue(undefined), kept: Record<string, string> = {}
+  Object.assign(window.amadeusCollab!, { setFormWriter: send })
+  vi.stubGlobal('localStorage', { getItem: (k: string) => kept[k] ?? null, setItem: (k: string, v: string) => { kept[k] = v } })
+  const round = async (r: object): Promise<number> => { pending.mockResolvedValue({ live: true, pending: [], ...r }); await pullForms(); await Promise.resolve(); return send.mock.calls.length }
+  expect(await round({})).toBe(0)
+  expect(await round({ writer: false, live: false })).toBe(0) // 名下没有问卷
+  expect(await round({ writer: true })).toBe(0) // 别的设备送过
+  expect(await round({ writer: false })).toBe(1)
+  expect(send).toHaveBeenCalledWith({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...formColumnNames() })
+  expect(await round({ writer: true })).toBe(1)
+  kept['forsion.form.writer:https://a::u1'] = '{"zone":"Asia/Tokyo"}'
+  expect(await round({ writer: true })).toBe(2)
+  expect(await round({ writer: true })).toBe(2)
+  // 换了账号或服务端:别人送过什么不算数
+  kept['forsion.form.writer:https://a::u1'] = '{"zone":"Asia/Tokyo"}'
+  login('https://b::u1')
+  expect(await round({ writer: true })).toBe(2)
+  // 手机端没有账号编号:按地址加用户名记
+  app.authInfo = { cloudUrl: 'https://a', username: 'u2' }
+  expect(await round({ writer: true })).toBe(2)
+  expect(Object.keys(kept)).toContain('forsion.form.writer:https://a::u2')
+  // 不知道是哪个账号:服务端没有才送,本机不记
+  const before = Object.keys(kept).length
+  login(null)
+  expect(await round({ writer: true })).toBe(2)
+  expect(await round({ writer: false })).toBe(3)
+  expect(Object.keys(kept)).toHaveLength(before)
+})
+it('上一次还没送完不送第二次;送完发现值变了再送一次', async () => {
+  login('https://a::u1')
+  const done: Array<() => void> = [], send = vi.fn(() => new Promise<void>((ok) => { done.push(ok) }))
+  Object.assign(window.amadeusCollab!, { setFormWriter: send })
+  pending.mockResolvedValue({ live: true, writer: false, pending: [] })
+  const zone = (timeZone: string) => vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone } as Intl.ResolvedDateTimeFormatOptions)
+  try {
+    zone('Asia/Shanghai')
+    await pullForms(); await pullForms()
+    expect(send).toHaveBeenCalledTimes(1)
+    zone('Asia/Tokyo')
+    await pullForms()
+    expect(send).toHaveBeenCalledTimes(1)
+    done[0]()
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    expect(send).toHaveBeenLastCalledWith({ zone: 'Asia/Tokyo', ...formColumnNames() })
+    done[1]()
+    await new Promise((ok) => setTimeout(ok))
+    expect(send).toHaveBeenCalledTimes(2)
+  } finally { vi.restoreAllMocks() }
+})
+it('送不成:照样并表,下一轮再送', async () => {
+  const send = vi.fn().mockRejectedValue(new Error('404'))
+  Object.assign(window.amadeusCollab!, { setFormWriter: send })
+  pending.mockResolvedValue({ live: true, writer: false, pending: [{ ...T, count: 2 }] })
+  await pullForms()
+  expect(names()).toEqual(['在', '第1份', '第2份'])
+  await pullForms()
+  expect(send).toHaveBeenCalledTimes(2)
 })

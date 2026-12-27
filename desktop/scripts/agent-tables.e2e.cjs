@@ -197,7 +197,7 @@ async function main() {
     await send(`E2E-NOTE ${EN ? 'Note them as pick-me-ups.' : '这几笔备注写上提神。'}`)
     check('E2 the change card appears', await newCard(3))
     await until(async () => (await noteCell('d2').innerText()).includes('提神') || (await noteCell('d2').locator('input,textarea').inputValue().catch(() => '')).includes('提神'))
-    await noteCell('d2').click(); await win.waitForTimeout(200)
+    await noteCell('d2').dblclick(); await win.waitForTimeout(200)
     await win.keyboard.press('ControlOrMeta+a'); await win.keyboard.type('出差报销'); await win.keyboard.press('Enter')
     check('E2 the cell typed by hand is saved', await until(() => cells('d2').note === '出差报销'), cells('d2'))
     check('E2 undo', await undoLast(), await card().innerText())
@@ -258,7 +258,7 @@ async function main() {
       }
       stop.abort(); return null
     }, runs[runs.length - 1])
-    await noteCell('d9').click(); await win.waitForTimeout(200)
+    await noteCell('d9').dblclick(); await win.waitForTimeout(200)
     const typed = '边加行边打的这一句话一个字都不能少'
     let approve
     for (const [i, ch] of [...typed].entries()) {
@@ -295,7 +295,7 @@ async function main() {
     check('T the table opens on the unsaved conditions', await until(() => opened.locator('.amx-db-draftnote').isVisible(), 15_000))
     await opened.locator('.amx-db-viewtab').nth(1).click()
     const cell = opened.locator('[data-row="d1"] [data-db-cell="note"]').first()
-    await cell.click(); await win.waitForTimeout(200)
+    await cell.dblclick(); await win.waitForTimeout(200)
     await win.keyboard.press('ControlOrMeta+a'); await win.keyboard.type('在条件页里改的'); await win.keyboard.press('Enter')
     check('T a cell typed there is saved', await until(() => cells('d1').note === '在条件页里改的'), cells('d1'))
     check('T the views in the file stay as they were', JSON.stringify(db().views) === views0, db().views)

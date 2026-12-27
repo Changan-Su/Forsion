@@ -30,7 +30,7 @@ const input = (): HTMLInputElement => host().querySelector<HTMLInputElement>('.a
 /** 受控 input 的「真打字」:必须走原生 setter + input 事件,直接改 .value 触发不了 React onChange。
  *  caret 省略 = 光标在末尾(常规打字);给了就模拟「在已有文字中间插入」。 */
 async function type(el: HTMLInputElement, v: string, caret?: number): Promise<void> {
-  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!
   await act(async () => {
     setter.call(el, v)
     el.selectionStart = el.selectionEnd = caret ?? v.length

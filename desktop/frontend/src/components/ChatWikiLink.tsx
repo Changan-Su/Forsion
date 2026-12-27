@@ -2,6 +2,7 @@
 // class/data-wiki 与编辑器同款 → 全局挂载的 WikiHoverPreview 悬停浮卡直接吃到,零接线。
 import { createContext, isValidElement, useContext, useMemo, type ReactNode } from 'react'
 import { UI_MODE, getView } from '@lcl/engine'
+import { FolderOpen } from 'lucide-react'
 import { resolveRenderPage } from '../amadeus/lib/renderPageLink'
 import { linkTarget } from '@amadeus-shared/links'
 import { isHostPath, mediaLabel, parseBlockSubpath, parseLineSubpath, parseMediaLinkInner, parsePdfLinkInner, splitLinkInner, webCiteKey, withTextFragment, type LineLoc, type MediaLoc } from '@amadeus-shared/pdfLink'
@@ -9,8 +10,8 @@ import { resolveFileName, resolveVaultPath } from '@amadeus/lib/vaultFiles'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { registerMessages, useI18n } from '../i18n'
-import { splitWiki, wikiLabel } from './wikiChat'
-import { citationRoot } from './chatFileRefs'
+import { parseFileHref, splitWiki, wikiLabel } from './wikiChat'
+import { chatFileIndex, citationRoot, chatPathPieces, pathWithLabel, type ChatFileSource } from './chatFileRefs'
 import { ChatFileContext, ChatFileReference } from './ChatFileReference'
 import { sessionIdOfTarget } from './chatDragRef'
 import { parseAppRefInner } from '../../../shared/appRefs'
@@ -34,6 +35,20 @@ export const SessionPeekHost = createContext<string | null>(null)
 export const WikiOpensBeside = createContext(false)
 
 export function ChatWikiLink({ inner }: { inner: string }) {
+  const refs = useContext(ChatFileContext)
+  // A literal # in a file name cannot pass through the wiki fragment parser.
+  if (refs?.localChat && /^file:\/\/\//i.test(inner)) {
+    const file = parseFileHref(inner.split('|')[0], true)
+    if (file) {
+      const { path, page } = file
+      const line = file.line ? { from: file.line, to: file.end } : null
+      const name = path.split(/[\\/]/).pop() || path
+      return <ChatFileReference index={refs} path={path} inner={inner} line={line} page={page}
+        open={nt => /\.pdf$/i.test(path) ? openPdfCitation(path, page, undefined, nt) : openFileCitation(path, name, line, nt)}>
+        {inner.includes('|') ? wikiLabel(inner) : name}
+      </ChatFileReference>
+    }
+  }
   const app = parseAppRefInner(inner)
   return app ? <AppRefChip appRef={app} /> : <NoteWikiLink inner={inner} />
 }
@@ -56,6 +71,8 @@ function NoteWikiLink({ inner: raw }: { inner: string }) {
   const pages = usePageStore((s) => s.pages)
   const files = usePageStore((s) => s.files)
   const root = citationRoot(usePageStore((s) => s.vaultRoot), target, refs)
+  const folderPath = target.replace(/\\/g, '/').replace(/\/+$/, '')
+  const vaultFolder = usePageStore(s => !!refs?.localChat && !!root && folderPath.startsWith(root + '/') && s.folders.includes(folderPath.slice(root.length + 1)))
   const label = wikiLabel(inner)
   const beside = useContext(WikiOpensBeside)
   const peekHost = useContext(SessionPeekHost)
@@ -169,6 +186,12 @@ function NoteWikiLink({ inner: raw }: { inner: string }) {
         {label}
       </a>
     )
+  }
+  if (refs?.localChat && isHostPath(target) && (/[\\/]$/.test(target) || vaultFolder)) {
+    const name = inner.includes('|') ? label : folderPath.split('/').pop() || target
+    return <ChatFileReference index={refs} inner={inner} path={target}>
+      <FolderOpen className="wikilink-ic" aria-hidden="true" />{name}
+    </ChatFileReference>
   }
   if (pdf) {
     // 引用锚点现在是 vault 相对路径(见 read_document),原样显示会把 `资料/论文集/xxx.pdf` 怼进正文;
@@ -443,9 +466,15 @@ function hostLabel(url: string): string {
   try { return new URL(url).hostname.replace(/^www\./, '') } catch { return url }
 }
 
-/** 用户气泡纯文本:[[..]] → 双链,其余原样(pre-wrap 换行不受影响)。 */
-export function WikiText({ text }: { text: string }) {
+/** 用户气泡保留粘贴的路径原文，只有本机聊天将它变成可点击的引用。 */
+export function WikiText({ text, fileRefs }: { text: string; fileRefs?: ChatFileSource }) {
+  const refs = useMemo(() => fileRefs && chatFileIndex(fileRefs), [fileRefs])
   const pieces = splitWiki(text)
-  if (pieces.length === 1 && !pieces[0].wiki) return <>{text}</>
-  return <>{pieces.map((p, i) => (p.wiki ? <ChatWikiLink key={i} inner={p.wiki.inner} /> : p.text))}</>
+  return <ChatFileContext.Provider value={refs}>{pieces.map((p, i) => {
+    if (p.wiki) return <ChatWikiLink key={i} inner={p.wiki.inner} />
+    if (!refs?.localChat || p.text.includes('\x60\x60\x60')) return p.text
+    const paths = chatPathPieces(p.text)
+    return paths.length ? paths.map((part, j) => part.inner
+      ? <ChatWikiLink key={j} inner={pathWithLabel(part.inner, part.text)} /> : part.text) : p.text
+  })}</ChatFileContext.Provider>
 }

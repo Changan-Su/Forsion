@@ -134,3 +134,55 @@ it('连着改两项设置:一个个存,都留下;没存成的退回原来的', a
   await act(async () => sw('dbpub.form.notify').click())
   expect(fail).toHaveBeenCalled(); expect(sw('dbpub.form.notify').getAttribute('aria-checked')).toBe('false')
 })
+
+const own = (over: object = {}, features: string[] | undefined = ['fill', 'when', 'viewOwn', 'editOwn']) => formLive({ features, settings: { ...formLive().settings!, viewOwn: false, editOwn: false, ...over } })
+const off = (key: string) => sw(`dbpub.form.${key}`).disabled
+const isOn = (key: string) => sw(`dbpub.form.${key}`).getAttribute('aria-checked') === 'true'
+it('看、改自己的回答:前一个没开就按不动,原因只写一次;依次打开', async () => {
+  live = [own()]
+  updateViewPublish.mockReset().mockImplementation(async (_t: string, patch: object) => { live = [own({ ...live[0].settings, ...patch })]; return live[0] })
+  await render()
+  expect([off('viewOwn'), off('editOwn')]).toEqual([true, true])
+  expect(host.textContent!.split('dbpub.form.ownNeedsLogin').length).toBe(2)
+  await act(async () => sw('dbpub.form.login').click())
+  expect([off('viewOwn'), off('editOwn')]).toEqual([false, true])
+  expect(host.textContent).not.toContain('dbpub.form.ownNeedsLogin')
+  await act(async () => sw('dbpub.form.viewOwn').click())
+  await act(async () => sw('dbpub.form.editOwn').click())
+  expect(updateViewPublish.mock.calls.map((c) => c[1])).toEqual([{ login: true }, { viewOwn: true }, { editOwn: true }])
+  expect([isOn('viewOwn'), isOn('editOwn')]).toEqual([true, true])
+})
+it('关登录、关查看:靠它的开关在同一次请求里一起关', async () => {
+  live = [own({ login: true, viewOwn: true, editOwn: true })]
+  updateViewPublish.mockReset().mockImplementation(async (_t: string, patch: object) => own({ login: true, viewOwn: true, editOwn: true, ...patch }))
+  await render()
+  await act(async () => sw('dbpub.form.viewOwn').click())
+  expect(updateViewPublish).toHaveBeenLastCalledWith('t-f', { viewOwn: false, editOwn: false }, 'v')
+  await act(async () => sw('dbpub.form.login').click())
+  expect(updateViewPublish).toHaveBeenLastCalledWith('t-f', { login: false, viewOwn: false, editOwn: false }, 'v')
+  expect(updateViewPublish).toHaveBeenCalledTimes(2)
+  expect([isOn('viewOwn'), isOn('editOwn')]).toEqual([false, false])
+})
+it('服务端暂时不支持修改:已经开着的照样显示、能关,关了不能再开', async () => {
+  const some = ['fill', 'when', 'viewOwn']
+  live = [own({ login: true, viewOwn: true, editOwn: true }, some)]
+  updateViewPublish.mockReset().mockImplementation(async (_t: string, patch: object) => { live = [own({ ...live[0].settings, ...patch }, some)]; return live[0] })
+  await render()
+  expect(isOn('editOwn')).toBe(true)
+  expect(host.textContent).toContain('dbpub.formHintOwn'); expect(host.textContent!.replaceAll('dbpub.formHintOwn', '')).not.toContain('dbpub.formHint')
+  await act(async () => sw('dbpub.form.viewOwn').click())
+  expect(updateViewPublish).toHaveBeenLastCalledWith('t-f', { viewOwn: false, editOwn: false }, 'v')
+  expect(sw('dbpub.form.editOwn')).toBeNull()
+  expect(host.textContent).not.toContain('dbpub.formHintOwn')
+})
+it('服务端没有的功能不画开关,关登录也不带它的键', async () => {
+  live = [own({ login: true }, ['fill', 'when', 'viewOwn'])]
+  await render()
+  expect(sw('dbpub.form.viewOwn')).toBeTruthy(); expect(sw('dbpub.form.editOwn')).toBeNull()
+  live = [own({ login: true }, [])]
+  updateViewPublish.mockReset().mockImplementation(async (_t: string, patch: object) => own({ login: true, ...patch }, []))
+  await act(async () => root.unmount()); root = createRoot(host); await render()
+  expect(sw('dbpub.form.viewOwn')).toBeNull()
+  await act(async () => sw('dbpub.form.login').click())
+  expect(updateViewPublish).toHaveBeenLastCalledWith('t-f', { login: false }, 'v')
+})

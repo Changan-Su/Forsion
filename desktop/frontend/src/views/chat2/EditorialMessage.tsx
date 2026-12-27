@@ -182,9 +182,9 @@ function shortQuestion(q: string): string {
   return cps.length > 24 ? cps.slice(0, 24).join('') + '…' : first
 }
 
-function UserText({ text }: { text: string }) {
+function UserText({ text, fileRefs }: React.ComponentProps<typeof WikiText>) {
   const lead = leadingCommand(text)
-  return lead ? <><span className="t2-cmd">{lead.cmd}</span><WikiText text={lead.rest} /></> : <WikiText text={text} />
+  return <>{lead && <span className="t2-cmd">{lead.cmd}</span>}<WikiText text={lead ? lead.rest : text} fileRefs={fileRefs} /></>
 }
 
 function draftSketchOf(ev: ToolEvent): SketchItem | undefined {
@@ -1114,7 +1114,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                 ))}
               </div>
             )}
-            {lead || quoted ? (body && <UserText text={body} />) : <UserText text={msg.content} />}
+            {lead || quoted ? (body && <UserText text={body} fileRefs={fileRefs} />) : <UserText text={msg.content} fileRefs={fileRefs} />}
             </UserFold>
           </div>
           )}

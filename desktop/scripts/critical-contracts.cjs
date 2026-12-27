@@ -80,6 +80,7 @@ const suites = {
     // 桌面的共享和发布:请求写明库编号,查不准就不建链接
     'frontend/src/services/desktopShare.test.ts', 'frontend/src/stores/shareTarget.test.ts', 'frontend/src/components/ShareCard.stop.test.ts', 'frontend/src/amadeus/unified/embedTableShare.test.ts',
     'frontend/src/openFileInstall.test.ts', 'frontend/src/localFileOpen.test.ts',
+    'frontend/src/components/markdownFileLinks.test.ts', 'frontend/src/components/wikiChat.test.ts', 'electron/chatDirectory.test.ts',
     // 视频确认卡:预计没算好、刚变过、按回车都开不了拍;单子画在哪条消息
     'frontend/src/views/chat2/VideoCards.test.ts', 'frontend/src/views/chat2/ModeContinue.test.ts', 'frontend/src/views/chat2/modeSide.test.ts', 'frontend/src/amadeus/plugins/mediaApi.test.ts',
     // Menu snapshots, clipboard integrity and plugin dismissal order.
@@ -175,7 +176,7 @@ const suites = {
     'electron/amadeus/ipc.dbRenameRefs.test.ts', 'shared/amadeus/db/rewriteDbRefs.test.ts',
     'frontend/src/amadeus/unified/dbRefEmbedParity.test.ts',
     'shared/amadeus/db/lookup.test.ts', 'shared/amadeus/db/backlink.test.ts',
-    'shared/amadeus/db/undo.test.ts', 'shared/amadeus/db/options.test.ts', 'shared/amadeus/db/convert.test.ts', 'frontend/src/amadeus/store/dbUndo.test.ts',
+    'shared/amadeus/db/undo.test.ts', 'shared/amadeus/db/options.test.ts', 'shared/amadeus/db/convert.test.ts', 'frontend/src/amadeus/store/dbUndo.test.ts', 'shared/amadeus/db/formLogic.test.ts', 'shared/amadeus/db/formResults.test.ts', 'frontend/src/amadeus/blocks/database/formEditorLogic.test.ts', 'shared/amadeus/db/formEdits.test.ts', 'frontend/src/amadeus/blocks/database/formDrafts.test.ts', 'frontend/src/amadeus/blocks/database/ownResponse.test.ts',
     'frontend/src/services/cloudAssetsRoundtrip.test.ts', 'frontend/src/amadeus/unified/assetDelete.refs.test.ts',
     'electron/amadeus/fs/vaultIntegrity.test.ts', 'electron/amadeus/fs/trashLock.test.ts', 'electron/amadeus/fs/textWriteCas.test.ts',
     'electron/amadeus/fs/renameAtomic.test.ts', 'electron/amadeus/fs/watcher.ledger.test.ts',
@@ -185,6 +186,9 @@ const suites = {
     'frontend/src/amadeus/store/fileIdentity.test.ts', 'frontend/src/amadeus/store/drawingCas.test.ts',
     'frontend/src/amadeus/blocks/database/combinedRows.test.ts',
     'frontend/src/amadeus/blocks/database/dbRowLink.test.ts',
+    'frontend/src/amadeus/blocks/database/gridSelection.test.ts',
+    'frontend/src/amadeus/blocks/database/gridClipboard.test.ts',
+    'frontend/src/amadeus/blocks/database/dbGridSelection.test.ts',
     'frontend/src/amadeus/blocks/database/dbDraftView.test.ts', 'frontend/src/amadeus/pdf/PdfAnnotator.viewMemory.test.ts',
     'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts', 'frontend/src/amadeus/store/notebookStore.test.ts',
     'frontend/src/amadeus/notebook/stripLayers.test.ts',

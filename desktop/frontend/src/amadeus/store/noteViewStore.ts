@@ -9,6 +9,7 @@ import type { CellValue, ColumnType } from '@amadeus-shared/db/schema'
 import { amadeus } from '../api'
 import { translate } from '../../i18n'
 import { birthNoteFile, cascadeFdAfterRename, renameNoteWithEditors, remapScopePaths, usePageStore } from './pageStore'
+import { fdDirOf } from '../lib/fd'
 import { flushUnifiedPath, unifiedPatchFm } from '../unified/lifecycle'
 
 export interface FolderView {
@@ -23,12 +24,16 @@ interface NoteViewState {
   refresh(folder: string): Promise<void>
   /** 改一格属性:乐观更新本地 + 防抖写笔记 frontmatter。 */
   setProp(folder: string, notePath: string, key: string, value: CellValue | undefined, type: ColumnType): void
+  /** 同 setProp,值是 frontmatter 原值(undefined = 删键)。撤销走这里:经格子值折算一遍写不回「12 天」这样的原文。 */
+  writeProp(folder: string, notePath: string, key: string, fmVal: unknown): void
   /** 列改名 = 跨该文件夹所有笔记重写 frontmatter 键(旧键删、新键置)。 */
   renameProp(folder: string, oldKey: string, newKey: string): Promise<void>
   /** 新行 = 在文件夹里建一篇「未命名」笔记;返回其 vault 相对路径。 */
   addNote(folder: string, preferredName?: string): Promise<string>
   /** 删行 = 删对应笔记文件(调用方负责二次确认)。 */
   deleteNote(folder: string, notePath: string): Promise<void>
+  /** 一次删几篇:一篇一篇地删,全删完再刷新。 */
+  deleteNotes(folder: string, notePaths: readonly string[]): Promise<void>
   /** 改 Page Name = 重命名笔记文件。 */
   renameNote(folder: string, notePath: string, newTitle: string): Promise<string>
 }
@@ -153,10 +158,13 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
   },
 
   setProp(folder, notePath, key, value, type) {
+    get().writeProp(folder, notePath, key, cellToFmValue(value, type))
+  },
+
+  writeProp(folder, notePath, key, fmVal) {
     const root = usePageStore.getState().vaultRoot
     if (!root) return
     watchVaultScope()
-    const fmVal = cellToFmValue(value, type)
     const write = amadeus.setPageFrontmatter.bind(amadeus)
     set((s) => {
       const fv = s.folders[folder]
@@ -178,16 +186,17 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
   },
 
   async renameProp(folder, oldKey, newKey) {
+    // 刚改的格子还在等着写:先写完,不然旧键会在改名之后又被写回来
+    await flushNoteViewProps()
     const fv = get().folders[folder]
     if (!fv) return
-    await Promise.all(
+    try { await Promise.all(
       fv.props.map((p) => {
         if (!(oldKey in p.fm)) return Promise.resolve()
         const patch = { [oldKey]: undefined, [newKey]: p.fm[oldKey] }
         return unifiedPatchFm(p.path, patch) ?? amadeus.setPageFrontmatter(p.path, patch) // 同 setProp(G1-05)
       }),
-    )
-    await get().refresh(folder)
+    ) } finally { await get().refresh(folder) }
   },
 
   async addNote(folder, preferredName) {
@@ -219,7 +228,14 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
     //    (不退休的话,被删笔记若正开在编辑器里,它 800ms 的防抖写会把文件**复活**)、级联 .fd、
     //    清各 scope 的 activeNotePath、广播给攥着该路径的编辑器标签改指。这里删的是「笔记视图」
     //    的一行,而那一行完全可能正开在旁边的标签里(2026-08-20)。
-    await usePageStore.getState().deletePage(notePath)
+    await get().deleteNotes(folder, [notePath])
+  },
+
+  async deleteNotes(folder, notePaths) {
+    // 正开着的那篇(或它的子页面)放到最后:删掉它时会跳到剩下的第一篇,放在前面就会跳到马上要删的笔记上
+    const active = usePageStore.getState().activePage
+    const isOpen = (p: string): boolean => !!active && (active === p || active.startsWith(`${fdDirOf(p)}/`))
+    for (const path of [...notePaths].sort((a, b) => Number(isOpen(a)) - Number(isOpen(b)))) await usePageStore.getState().deletePage(path)
     await get().refresh(folder)
   },
 

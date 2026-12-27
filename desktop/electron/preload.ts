@@ -575,6 +575,7 @@ const api = {
     ipcRenderer.invoke('fs:readFile', filePath),
   /** 用系统默认应用打开(预览不支持的类型)。 */
   openHostPath: (p: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('fs:openPath', p),
+  openChatDirectory: (p: string): Promise<'opened' | 'file' | 'unavailable'> => ipcRenderer.invoke('fs:openChatDirectory', p),
   /** Coding Space:把工作区目录挂本地静态服务器,返回 origin(iframe 加载多文件 web app 预览)。 */
   codePreviewServe: (rootDir: string): Promise<{ origin: string }> => ipcRenderer.invoke('codePreview:serve', rootDir),
   codePreviewStop: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('codePreview:stop'),
