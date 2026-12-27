@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { constants, readFileSync, writeFileSync, type Stats } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -221,6 +222,105 @@ const deleteLocal = (copy: AmadeusWorkingCopy, rel: string) => copy.track(() => 
 const local = (copy: AmadeusWorkingCopy, rel: string) => fs.readFile(path.join(copy.root, rel), 'utf8');
 const noDelete = async (): Promise<DeleteDecision> => 'unanswered';
 
+function sameBaselineScanStat(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.nlink === b.nlink &&
+    a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
+// This all-file scan is the behavior baseline for cache comparisons.
+async function scanFully(root: string, signal?: AbortSignal, recheck = false) {
+  const files = new Map<string, string>();
+  const spellings = new Set<string>();
+  const inspected: Array<[string, Stats]> = [];
+  let total = 0;
+  async function walk(dir: string, prefix = '') {
+    const directory = await fs.lstat(dir);
+    if (!directory.isDirectory()) throw new Error('The Amadeus working copy is unavailable');
+    if (recheck) inspected.push([dir, directory]);
+    for (const name of await fs.readdir(dir)) {
+      signal?.throwIfAborted();
+      const rel = prefix + name;
+      const abs = path.join(dir, name);
+      const nfc = rel.normalize('NFC');
+      const folded = process.platform === 'linux' ? nfc : nfc.normalize('NFKC').toUpperCase();
+      if (!validLocalVaultPath(nfc) || spellings.has(folded)) throw new Error('Ambiguous Amadeus working copy path');
+      spellings.add(folded);
+      const stat = await fs.lstat(abs);
+      if (stat.isDirectory()) await walk(abs, `${rel}/`);
+      else {
+        if (!stat.isFile() || stat.nlink !== 1 || (total += stat.size) > VAULT_WORK_MAX_BYTES) {
+          throw new Error('The Amadeus working copy contains an unsupported file or exceeds its size limit');
+        }
+        const handle = await fs.open(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+        try {
+          const actual = await handle.stat();
+          if (!actual.isFile() || actual.nlink !== 1 || actual.ino !== stat.ino || actual.size !== stat.size) {
+            throw new Error('The Amadeus working copy changed while scanning');
+          }
+          signal?.throwIfAborted();
+          const hash = createHash('sha256');
+          for await (const chunk of handle.createReadStream({ autoClose: false, signal })) hash.update(chunk);
+          const final = await fs.lstat(abs);
+          if (!sameBaselineScanStat(final, actual)) {
+            throw new Error('The Amadeus working copy changed while scanning');
+          }
+          if (recheck) inspected.push([abs, final]);
+          files.set(nfc, hash.digest('hex'));
+        } finally { await handle.close(); }
+      }
+    }
+  }
+  await walk(root);
+  for (const [file, stat] of inspected) {
+    signal?.throwIfAborted();
+    if (!sameBaselineScanStat(stat, await fs.lstat(file))) throw new Error('The isolated Amadeus working copy changed while scanning');
+  }
+  return files;
+}
+
+async function applyBaselineTrack(root: string, expected: Map<string, string>, operation: () => Promise<void>) {
+  const before = await scanFully(root);
+  await operation();
+  const after = await scanFully(root);
+  for (const rel of new Set([...expected.keys(), ...before.keys(), ...after.keys()])) {
+    const expectedHash = expected.get(rel);
+    const hash = after.get(rel);
+    if (before.get(rel) !== expectedHash || hash === expectedHash) continue;
+    if (hash === undefined) expected.delete(rel);
+    else expected.set(rel, hash);
+  }
+}
+
+async function withPlatform<T>(value: NodeJS.Platform, run: () => Promise<T>): Promise<T> {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { ...platform, value });
+  try { return await run(); }
+  finally { Object.defineProperty(process, 'platform', platform); }
+}
+
+// Hashes are reused only on macOS. The stand-in covers just the tracked call, so locks and
+// renames elsewhere keep the behavior of the real system.
+const trackOnMac = <T>(copy: AmadeusWorkingCopy, operation: () => Promise<T>) =>
+  withPlatform('darwin', () => copy.track(operation));
+
+// Lets a coarse file clock advance, so the next write gets a new change time.
+const nextFileClockTick = () => new Promise(resolve => setTimeout(resolve, 50));
+
+function countScanBodyReads() {
+  let reads = 0;
+  const open = fs.open.bind(fs);
+  const spy = vi.spyOn(fs, 'open').mockImplementation(async (...args: any[]) => {
+    const handle = await open(...args);
+    const createReadStream = handle.createReadStream.bind(handle);
+    handle.createReadStream = ((...streamArgs: any[]) => {
+      reads++;
+      return createReadStream(...streamArgs);
+    }) as typeof handle.createReadStream;
+    return handle;
+  });
+  return { spy, count: () => reads, reset: () => { reads = 0; } };
+}
+
 it('P-19: keeps both multi-edit results and all failing tools in live evidence', () => {
   expect(onlineVaultToolEvidence([
     { name: 'multi_edit', isError: true, full: 'Error: Invalid edit' },
@@ -334,6 +434,357 @@ it.skipIf(process.platform === 'win32')('runs the onlinevault file and command w
 });
 
 describe('Amadeus working copy', () => {
+  it('reads bodies only for changed files around a tracked write', async () => {
+    const f = fixture();
+    const files = Array.from({ length: 300 }, (_, index) => `Notes/${String(index).padStart(4, '0')}.md`);
+    for (const rel of files) f.set(own, rel, 'before!');
+    const { copy } = await open();
+    const reads = countScanBodyReads();
+    try {
+      await copy.prepare();
+      reads.reset();
+      await trackOnMac(copy, () => fs.writeFile(path.join(copy.root, files[150]), 'after!!'));
+      expect(reads.count()).toBe(1);
+      await expect(copy.finish(noDelete)).resolves.toMatchObject({ pending: [] });
+      expect(reads.count()).toBe(301);
+    } finally { reads.spy.mockRestore(); }
+  }, 60_000);
+
+  it.each(['linux', 'win32'] as const)('reads every body on %s even when no file status changed', async platform => {
+    const f = fixture();
+    f.set(own, 'A.md', 'one');
+    f.set(own, 'B.md', 'two');
+    const { copy } = await open();
+    await copy.prepare();
+    const reads = countScanBodyReads();
+    try {
+      await trackOnMac(copy, () => Promise.resolve());
+      expect(reads.count()).toBe(0);
+      await withPlatform(platform, () => copy.track(() => Promise.resolve()));
+      expect(reads.count()).toBe(4);
+    } finally { reads.spy.mockRestore(); }
+  });
+
+  it.each(['linux', 'win32'] as const)('stops on %s when a file status read fails', async platform => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'before');
+    const { copy } = await open();
+    await copy.prepare();
+    const file = path.join(copy.root, 'Entry.md');
+    const lstat = fs.lstat.bind(fs);
+    const status = vi.spyOn(fs, 'lstat').mockImplementation(async (...args: any[]) => {
+      if (args[0] === file) throw Object.assign(new Error('status unavailable'), { code: 'EIO' });
+      return lstat(...args);
+    });
+    let ran = false;
+    try {
+      await expect(withPlatform(platform, () => copy.track(async () => { ran = true; }))).rejects.toThrow('status unavailable');
+      expect(ran).toBe(false);
+    } finally { status.mockRestore(); }
+  });
+
+  it('uses full body reads when timestamps have only second precision', async () => {
+    const f = fixture();
+    f.set(own, 'A.md', 'one');
+    f.set(own, 'B.md', 'two');
+    const { copy } = await open();
+    let reads = 0;
+    const lstat = fs.lstat.bind(fs);
+    const openFile = fs.open.bind(fs);
+    const status = vi.spyOn(fs, 'lstat').mockImplementation(async (...args: any[]) => {
+      const stat = await lstat(...args);
+      stat.mtimeMs = Math.floor(stat.mtimeMs);
+      stat.ctimeMs = Math.floor(stat.ctimeMs);
+      return stat;
+    });
+    const handles = vi.spyOn(fs, 'open').mockImplementation(async (...args: any[]) => {
+      const handle = await openFile(...args);
+      const stat = handle.stat.bind(handle);
+      handle.stat = (async (...statArgs: any[]) => {
+        const value = await stat(...statArgs);
+        value.mtimeMs = Math.floor(value.mtimeMs);
+        value.ctimeMs = Math.floor(value.ctimeMs);
+        return value;
+      }) as typeof handle.stat;
+      const createReadStream = handle.createReadStream.bind(handle);
+      handle.createReadStream = ((...streamArgs: any[]) => {
+        reads++;
+        return createReadStream(...streamArgs);
+      }) as typeof handle.createReadStream;
+      return handle;
+    });
+    try {
+      await copy.prepare();
+      reads = 0;
+      await trackOnMac(copy, () => Promise.resolve());
+      expect(reads).toBe(4);
+    } finally {
+      handles.mockRestore();
+      status.mockRestore();
+    }
+  });
+
+  it('keeps tracked results equal to the full-read baseline', async () => {
+    const f = fixture();
+    f.set(own, 'A.md', 'one');
+    f.set(own, 'B.md', 'two');
+    const { copy } = await open();
+    await copy.prepare();
+    const baselineRoot = path.join(tmp, 'full-read-baseline');
+    await fs.cp(copy.root, baselineRoot, { recursive: true });
+    const initial = await scanFully(baselineRoot);
+    const expected = new Map(initial);
+    const operations = [
+      (root: string) => fs.writeFile(path.join(root, 'A.md'), 'changed'),
+      (root: string) => fs.writeFile(path.join(root, 'Added.md'), 'new file'),
+      (root: string) => fs.rename(path.join(root, 'Added.md'), path.join(root, 'Renamed.md')),
+      (root: string) => fs.unlink(path.join(root, 'B.md')),
+    ];
+    for (const operation of operations) {
+      await trackOnMac(copy, () => operation(copy.root));
+      await applyBaselineTrack(baselineRoot, expected, () => operation(baselineRoot));
+      expect(await scanFully(copy.root)).toEqual(expected);
+    }
+    const result = await copy.finish(noDelete);
+    expect(result).toEqual({ conflicts: [], pending: [], retained: [] });
+    const changed = [...expected].filter(([rel, hash]) => hash !== initial.get(rel));
+    const removed = [...initial.keys()].filter(rel => !expected.has(rel));
+    expect(changed.map(([rel]) => rel)).toEqual(['A.md', 'Renamed.md']);
+    expect(removed).toEqual(['B.md']);
+    expect(f.mutations().map(({ method, relative }) => [method, relative])).toEqual([
+      ['PUT', 'A.md'], ['PUT', 'Renamed.md'], ['DELETE', 'B.md'],
+    ]);
+    expect([...f.records(own)].map(([rel, row]) => [rel, row.bytes.toString()]).sort()).toEqual([
+      ['A.md', 'changed'], ['Renamed.md', 'new file'],
+    ]);
+  });
+
+  it('detects same-size content after the modification time is restored', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'before');
+    const { copy } = await open();
+    await copy.prepare();
+    await nextFileClockTick();
+    const file = path.join(copy.root, 'Entry.md');
+    const original = await fs.stat(file);
+    expect(original.size).toBe(6);
+    const reads = countScanBodyReads();
+    let result;
+    try {
+      await trackOnMac(copy, async () => {
+        await fs.writeFile(file, 'change');
+        await fs.utimes(file, original.atime, original.mtime);
+      });
+      const trackReads = reads.count();
+      result = await copy.finish(noDelete);
+      expect(trackReads).toBeGreaterThan(0);
+    } finally { reads.spy.mockRestore(); }
+    expect(result).toMatchObject({ pending: [] });
+    expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('change');
+  });
+
+  it('re-reads when a cached file status read fails', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'before');
+    const { copy } = await open();
+    await copy.prepare();
+    const file = path.join(copy.root, 'Entry.md');
+    const lstat = fs.lstat.bind(fs);
+    let incomplete = true;
+    const status = vi.spyOn(fs, 'lstat').mockImplementation(async (...args: any[]) => {
+      if (incomplete && args[0] === file) {
+        incomplete = false;
+        throw Object.assign(new Error('status unavailable'), { code: 'EIO' });
+      }
+      return lstat(...args);
+    });
+    const reads = countScanBodyReads();
+    try {
+      await trackOnMac(copy, () => Promise.resolve());
+      expect(reads.count()).toBe(1);
+    } finally {
+      reads.spy.mockRestore();
+      status.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a cached path replaced by a symlink before the body check', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'before');
+    const { copy } = await open();
+    await copy.prepare();
+    const file = path.join(copy.root, 'Entry.md');
+    const outside = path.join(tmp, 'outside.md');
+    await fs.writeFile(outside, 'outside');
+    const lstat = fs.lstat.bind(fs);
+    let armed = true;
+    const status = vi.spyOn(fs, 'lstat').mockImplementation(async (...args: any[]) => {
+      const stat = await lstat(...args);
+      if (armed && args[0] === file) {
+        armed = false;
+        await fs.unlink(file);
+        await fs.symlink(outside, file);
+      }
+      return stat;
+    });
+    let ran = false;
+    try {
+      await expect(trackOnMac(copy, async () => {
+        ran = true;
+        await fs.writeFile(file, 'inside');
+      })).rejects.toThrow();
+      expect(ran).toBe(false);
+      expect(await fs.readFile(outside, 'utf8')).toBe('outside');
+    } finally { status.mockRestore(); }
+  });
+
+  it('re-reads when a cached status becomes stale before reuse', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'before');
+    const { copy } = await open();
+    await copy.prepare();
+    await nextFileClockTick();
+    const file = path.join(copy.root, 'Entry.md');
+    const lstat = fs.lstat.bind(fs);
+    let fileCalls = 0;
+    let stale: Stats | undefined;
+    const status = vi.spyOn(fs, 'lstat').mockImplementation(async (...args: any[]) => {
+      const stat = await lstat(...args);
+      if (args[0] !== file) return stat;
+      fileCalls++;
+      if (fileCalls === 1) {
+        stale = stat;
+        await fs.writeFile(file, 'change');
+        await fs.utimes(file, stat.atime, stat.mtime);
+        return stat;
+      }
+      if (fileCalls === 4 && stale) return stale;
+      return stat;
+    });
+    const reads = countScanBodyReads();
+    try {
+      await trackOnMac(copy, () => Promise.resolve());
+      expect(fileCalls).toBe(5);
+      expect(reads.count()).toBe(2);
+    } finally {
+      reads.spy.mockRestore();
+      status.mockRestore();
+    }
+  });
+
+  it('matches the full-read result when a cached file changes after handle validation', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'before');
+    const { copy } = await open();
+    await copy.prepare();
+    await nextFileClockTick();
+    const file = path.join(copy.root, 'Entry.md');
+    const openFile = fs.open.bind(fs);
+    let armed = true;
+    const handles = vi.spyOn(fs, 'open').mockImplementation(async (...args: any[]) => {
+      const handle = await openFile(...args);
+      if (args[0] === file && armed) {
+        const stat = handle.stat.bind(handle);
+        handle.stat = (async (...statArgs: any[]) => {
+          const value = await stat(...statArgs);
+          if (armed) {
+            armed = false;
+            await fs.writeFile(file, 'change');
+          }
+          return value;
+        }) as typeof handle.stat;
+      }
+      return handle;
+    });
+    try {
+      await trackOnMac(copy, () => Promise.resolve());
+      const fullRead = await scanFully(copy.root);
+      const result = await copy.finish(noDelete);
+      expect(result.localConflicts?.map(conflict => conflict.path)).toEqual(['Entry.md']);
+      expect(vaultHash(await fs.readFile(result.localConflicts![0].copy!))).toBe(fullRead.get('Entry.md'));
+      expect(f.mutations()).toEqual([]);
+    } finally { handles.mockRestore(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a cached path replaced by a symlink after handle validation', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'before');
+    const { copy } = await open();
+    await copy.prepare();
+    const file = path.join(copy.root, 'Entry.md');
+    const outside = path.join(tmp, 'outside-after-stat.md');
+    await fs.writeFile(outside, 'outside');
+    const openFile = fs.open.bind(fs);
+    let armed = true;
+    const handles = vi.spyOn(fs, 'open').mockImplementation(async (...args: any[]) => {
+      const handle = await openFile(...args);
+      if (args[0] === file && armed) {
+        const stat = handle.stat.bind(handle);
+        handle.stat = (async (...statArgs: any[]) => {
+          const value = await stat(...statArgs);
+          if (armed) {
+            armed = false;
+            await fs.unlink(file);
+            await fs.symlink(outside, file);
+          }
+          return value;
+        }) as typeof handle.stat;
+      }
+      return handle;
+    });
+    let ran = false;
+    try {
+      await expect(trackOnMac(copy, async () => {
+        ran = true;
+        await fs.writeFile(file, 'inside');
+      })).rejects.toThrow();
+      expect(ran).toBe(false);
+      expect(await fs.readFile(outside, 'utf8')).toBe('outside');
+    } finally { handles.mockRestore(); }
+  });
+
+  it('re-reads when the cached path status cannot be read', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'before');
+    const { copy } = await open();
+    await copy.prepare();
+    const file = path.join(copy.root, 'Entry.md');
+    const openFile = fs.open.bind(fs);
+    const lstat = fs.lstat.bind(fs);
+    let afterHandleStat = false;
+    let operationStarted = false;
+    let armed = true;
+    const handles = vi.spyOn(fs, 'open').mockImplementation(async (...args: any[]) => {
+      const handle = await openFile(...args);
+      if (args[0] === file && armed) {
+        const stat = handle.stat.bind(handle);
+        handle.stat = (async (...statArgs: any[]) => {
+          const value = await stat(...statArgs);
+          afterHandleStat = true;
+          return value;
+        }) as typeof handle.stat;
+      }
+      return handle;
+    });
+    const status = vi.spyOn(fs, 'lstat').mockImplementation(async (...args: any[]) => {
+      if (args[0] === file && afterHandleStat && !operationStarted && armed) {
+        armed = false;
+        throw Object.assign(new Error('status unavailable'), { code: 'EIO' });
+      }
+      return lstat(...args);
+    });
+    const reads = countScanBodyReads();
+    try {
+      await trackOnMac(copy, () => { operationStarted = true; return Promise.resolve(); });
+      expect(armed).toBe(false);
+      expect(reads.count()).toBe(1);
+    } finally {
+      reads.spy.mockRestore();
+      status.mockRestore();
+      handles.mockRestore();
+    }
+  });
+
   it('stops before opening a scan stream when cancellation arrives during file open', async () => {
     const f = fixture();
     f.set(own, 'Entry.md', 'online only');

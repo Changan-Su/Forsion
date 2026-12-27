@@ -196,15 +196,66 @@ async function readRegular(file: string) {
   } finally { await handle.close(); }
 }
 
+function readableScanStat(stat: Stats): boolean {
+  return [stat.dev, stat.ino, stat.size, stat.nlink, stat.mtimeMs, stat.ctimeMs]
+    .every(value => typeof value === 'number' && Number.isFinite(value));
+}
+
 function sameScanStat(a: Stats, b: Stats): boolean {
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.nlink === b.nlink &&
+  return readableScanStat(a) && readableScanStat(b) &&
+    a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.nlink === b.nlink &&
     a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 
-async function scan(root: string, signal?: AbortSignal, recheck = false) {
+function hasSubsecondScanTimestamp(stat: Stats): boolean {
+  return readableScanStat(stat) && !Number.isInteger(stat.mtimeMs) && !Number.isInteger(stat.ctimeMs);
+}
+
+interface ScanCacheEntry { stat: Stats; hash: string }
+interface ScanCache { files: Map<string, ScanCacheEntry>; preciseDevices: Set<number> }
+interface ScanOptions { cache?: ScanCache; reuseCache?: boolean }
+interface ScannedFile { stat: Stats; hash: string; size: number }
+
+function scanPathMatches(actual: Stats, observed: Stats, allowChanged = false): boolean {
+  if (!observed.isFile() || observed.nlink !== 1) throw new Error('The Amadeus working copy changed while scanning');
+  if (!sameScanStat(observed, actual)) {
+    if (allowChanged) return false;
+    throw new Error('The Amadeus working copy changed while scanning');
+  }
+  return true;
+}
+
+async function readScannedFile(file: string, signal?: AbortSignal, expected?: Stats): Promise<ScannedFile> {
+  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const actual = await handle.stat();
+    if (!actual.isFile() || actual.nlink !== 1 ||
+        (expected !== undefined && typeof expected.ino === 'number' && Number.isFinite(expected.ino) && actual.ino !== expected.ino) ||
+        (expected !== undefined && typeof expected.size === 'number' && Number.isFinite(expected.size) && actual.size !== expected.size)) {
+      throw new Error('The Amadeus working copy changed while scanning');
+    }
+    if (!Number.isFinite(actual.size) || actual.size > VAULT_WORK_MAX_BYTES) {
+      throw new Error('The Amadeus working copy contains an unsupported file or exceeds its size limit');
+    }
+    signal?.throwIfAborted();
+    const digest = createHash('sha256');
+    for await (const chunk of handle.createReadStream({ autoClose: false, signal })) digest.update(chunk);
+    const observed = await fs.lstat(file);
+    scanPathMatches(actual, observed);
+    return { stat: observed, hash: digest.digest('hex'), size: actual.size };
+  } finally { await handle.close(); }
+}
+
+async function scan(root: string, signal?: AbortSignal, recheck = false, options?: ScanOptions) {
   const files = new Map<string, string>();
   const spellings = new Set<string>();
   const inspected: Array<[string, Stats]> = [];
+  const cache = options?.cache;
+  const nextCache = cache ? new Map<string, ScanCacheEntry>() : undefined;
+  const preciseDevices = cache ? new Set(cache.preciseDevices) : undefined;
+  // Only macOS reuses hashes. Elsewhere files may be stamped from a coarse clock, so a same-size
+  // rewrite within one tick can leave every compared status field unchanged.
+  const reuseCache = process.platform === 'darwin' && options?.reuseCache === true;
   let total = 0;
   async function walk(dir: string, prefix = '') {
     const directory = await fs.lstat(dir);
@@ -218,28 +269,74 @@ async function scan(root: string, signal?: AbortSignal, recheck = false) {
       const folded = process.platform === 'linux' ? nfc : nfc.normalize('NFKC').toUpperCase();
       if (!validLocalVaultPath(nfc) || spellings.has(folded)) throw new Error('Ambiguous Amadeus working copy path');
       spellings.add(folded);
-      const stat = await fs.lstat(abs);
-      if (stat.isDirectory()) await walk(abs, `${rel}/`);
+      let stat: Stats | undefined;
+      try { stat = await fs.lstat(abs); }
+      catch (error) {
+        if (!reuseCache) throw error;
+      }
+      if (stat?.isDirectory()) await walk(abs, `${rel}/`);
       else {
-        if (!stat.isFile() || stat.nlink !== 1 || (total += stat.size) > VAULT_WORK_MAX_BYTES) {
+        const statSize = stat && typeof stat.size === 'number' && Number.isFinite(stat.size) ? stat.size : undefined;
+        if (stat && (!stat.isFile() || (stat.nlink !== undefined && stat.nlink !== 1))) {
           throw new Error('The Amadeus working copy contains an unsupported file or exceeds its size limit');
         }
-        const handle = await fs.open(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-        try {
-          const actual = await handle.stat();
-          if (!actual.isFile() || actual.nlink !== 1 || actual.ino !== stat.ino || actual.size !== stat.size) {
-            throw new Error('The Amadeus working copy changed while scanning');
+        if (statSize !== undefined) {
+          total += statSize;
+          if (total > VAULT_WORK_MAX_BYTES) {
+            throw new Error('The Amadeus working copy contains an unsupported file or exceeds its size limit');
           }
-          signal?.throwIfAborted();
-          const hash = createHash('sha256');
-          for await (const chunk of handle.createReadStream({ autoClose: false, signal })) hash.update(chunk);
-          const final = await fs.lstat(abs);
-          if (!sameScanStat(final, actual)) {
-            throw new Error('The Amadeus working copy changed while scanning');
+        }
+        signal?.throwIfAborted();
+        const cached = reuseCache ? cache?.files.get(nfc) : undefined;
+        let hash = cached && stat && preciseDevices?.has(stat.dev) && sameScanStat(cached.stat, stat)
+          ? cached.hash : undefined;
+        let observed = stat;
+        let rereadExpected = stat;
+        let sizeCounted = statSize !== undefined;
+        if (hash !== undefined && cached !== undefined) {
+          const handle = await fs.open(abs, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+          let reuse = false;
+          try {
+            const actual = await handle.stat();
+            if (!actual.isFile() || actual.nlink !== 1) {
+              throw new Error('The Amadeus working copy changed while scanning');
+            }
+            let pathStat: Stats | undefined;
+            try { pathStat = await fs.lstat(abs); }
+            catch { /* A status read failure falls through to a fresh body read. */ }
+            if (pathStat && scanPathMatches(actual, pathStat, true) && sameScanStat(pathStat, cached.stat)) {
+              observed = pathStat;
+              reuse = true;
+            }
+          } finally { await handle.close(); }
+          if (!reuse) {
+            hash = undefined;
+            rereadExpected = undefined;
+            if (sizeCounted) {
+              total -= statSize!;
+              sizeCounted = false;
+            }
           }
-          if (recheck) inspected.push([abs, final]);
-          files.set(nfc, hash.digest('hex'));
-        } finally { await handle.close(); }
+        }
+        if (hash === undefined) {
+          const scanned = await readScannedFile(abs, signal, rereadExpected);
+          if (!sizeCounted) {
+            total += scanned.size;
+            if (total > VAULT_WORK_MAX_BYTES) {
+              throw new Error('The Amadeus working copy contains an unsupported file or exceeds its size limit');
+            }
+          }
+          observed = scanned.stat;
+          hash = scanned.hash;
+        }
+        if (hash === undefined) {
+          throw new Error('The Amadeus working copy could not be hashed');
+        }
+        if (!observed) throw new Error('The Amadeus working copy could not be hashed');
+        if (preciseDevices && hasSubsecondScanTimestamp(observed)) preciseDevices.add(observed.dev);
+        if (recheck) inspected.push([abs, observed]);
+        files.set(nfc, hash);
+        nextCache?.set(nfc, { stat: observed, hash });
       }
     }
   }
@@ -247,6 +344,12 @@ async function scan(root: string, signal?: AbortSignal, recheck = false) {
   for (const [file, stat] of inspected) {
     signal?.throwIfAborted();
     if (!sameScanStat(stat, await fs.lstat(file))) throw new Error('The isolated Amadeus working copy changed while scanning');
+  }
+  if (cache && nextCache) {
+    cache.files.clear();
+    for (const [rel, entry] of nextCache) cache.files.set(rel, entry);
+    cache.preciseDevices.clear();
+    for (const dev of preciseDevices ?? []) cache.preciseDevices.add(dev);
   }
   return files;
 }
@@ -581,6 +684,8 @@ export class AmadeusWorkingCopy {
   #opening?: Promise<void>;
   #ready?: Promise<void>;
   #before?: Map<string, string>;
+  // This cache is process-local. The final publish scan deliberately omits it.
+  #scanCache: ScanCache = { files: new Map(), preciseDevices: new Set() };
   #carried = new Set<string>();
   readonly #registeredRoots: readonly string[];
   #unlock?: () => Promise<void>;
@@ -716,7 +821,7 @@ export class AmadeusWorkingCopy {
       if (await statIfPresent(this.#manifestFile) || await statIfPresent(this.root)) throw new Error('The Amadeus working copy already exists');
       await this.#pull();
     } else if (this.#noteSaved) await this.#refresh();
-    this.#before = await scan(this.root, this.#signal);
+    this.#before = await scan(this.root, this.#signal, false, { cache: this.#scanCache });
     this.#rememberCarried(this.#before);
     this.#expected = new Map(this.#before);
     // A crash or failed end-of-turn stamp cannot make unapproved bytes eligible for automatic publication.
@@ -733,7 +838,7 @@ export class AmadeusWorkingCopy {
   async track<T>(operation: () => Promise<T>, writeTargets?: string[], succeeded?: (result: T) => boolean): Promise<T> {
     if (!this.#before) throw new Error('The Amadeus working copy is unavailable');
     this.#tracking++;
-    const readCopy = () => scan(this.root, this.#signal).catch(error => {
+    const readCopy = () => scan(this.root, this.#signal, false, { cache: this.#scanCache, reuseCache: true }).catch(error => {
       this.#failed = true;
       throw error;
     });
