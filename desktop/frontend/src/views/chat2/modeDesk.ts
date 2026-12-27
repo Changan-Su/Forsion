@@ -1,6 +1,6 @@
 /**
  * 模式声明的「这条对话的作品放上 Agent Desk」(ChatModeRender.surround.desk):
- *  - canvas:对话里画好的图收进这条对话的画布,第一件出来时把「作品」放上 Desk 并钉住;当场做出来的那一次把 Desk 展开,每条对话只有一次。
+ *  - canvas:对话里画好的图、拍好的片子收进这条对话的画布,第一件出来时把「作品」放上 Desk 并钉住;当场做出来的那一次把 Desk 展开,每条对话只有一次。
  *  - storyboard:有了分镜、或 Agent 改了分镜,把画分镜的视图换到「作品」那一格,不展开。
  * 用户换过那一格之后宿主不再替他换(deskPlan 的 'mode' 动作认 by 记号)。放过没有、展开过没有按会话记在本机。
  */
@@ -73,7 +73,7 @@ export interface ModeDeskInput {
   messages: readonly UiMessage[]
   loading: boolean
   running: boolean
-  board: SessionVideos['board']
+  videos: Pick<SessionVideos, 'tickets' | 'board' | 'listed'>
 }
 export interface ModeDeskState {
   works: WorksEntry | null
@@ -89,7 +89,7 @@ type Works = ReturnType<typeof creationTools.chatWorks>
 const workOf = (outputs: Works, file: DisplayFile): Works[number] | undefined =>
   outputs.find((x) => x.file === file || (!!file.path && x.file.path === file.path && (x.file.sourceSessionId ?? '') === (file.sourceSessionId ?? '')))
 
-export function useModeDesk({ sessionId, desk, on, front, reachable, title, messages, loading, running, board }: ModeDeskInput): ModeDeskState {
+export function useModeDesk({ sessionId, desk, on, front, reachable, title, messages, loading, running, videos: { tickets, board, listed } }: ModeDeskInput): ModeDeskState {
   const known = useSyncExternalStore(subscribeViews, () => `${!!getView(WORKS_VIEW)}|${desk?.storyboard ? !!getView(desk.storyboard) : false}`)
   const sid = on && desk ? sessionId : null
   const canvas = !!sid && !!desk?.canvas && known.startsWith('true')
@@ -97,19 +97,23 @@ export function useModeDesk({ sessionId, desk, on, front, reachable, title, mess
   const takes = useApp((s) => !!s.desktopConfig?.agentDeskEnabled)
   const mode = useApp((s) => (sid ? s.deskBySession[sid]?.mode : undefined))
   const outputs = useMemo(() => (canvas ? creationTools.chatWorks(messages) : []), [canvas, messages])
-  const signature = outputs.map((x) => x.key).join('\n')
+  const clips = useMemo(() => (canvas ? creationTools.chatClips(tickets) : []), [canvas, tickets])
+  const signature = [...outputs, ...clips].map((x) => x.key).join('\n')
   const [retried, setRetried] = useState({ sid, n: 0 })
   const retry = retried.sid === sid ? retried.n : 0
 
   const base = useRef<{ sid: string; at: DeskBase } | null>(null)
   if (base.current && base.current.sid !== sid) base.current = null
   const owed = useRef<string | null>(null) // 哪条对话有一件当场做出来的作品还没进 Desk
+  // 打开对话后第一次读到单子列表时就拍好的片子。之后多出来的才算刚拍好:片子不跟着回合到,看不了在不在跑
+  const clipBase = useRef<{ sid: string; keys: ReadonlySet<string> } | null>(null)
+  if (clipBase.current && clipBase.current.sid !== sid) clipBase.current = null
   const ranAt = useRef(0)
   const ranIn = useRef(sid)
   if (ranIn.current !== sid) { ranIn.current = sid; ranAt.current = 0 }
   if (running) ranAt.current = Date.now()
-  const now = useRef({ front, reachable, title, outputs })
-  now.current = { front, reachable, title, outputs }
+  const now = useRef({ front, reachable, title, outputs, clips })
+  now.current = { front, reachable, title, outputs, clips }
 
   // 展开过就算用掉了那一次:之后收起,不再替他展开
   useEffect(() => { if (sid && mode === 'open') noteDesk(sid, { opened: true }) }, [sid, mode])
@@ -118,11 +122,21 @@ export function useModeDesk({ sessionId, desk, on, front, reachable, title, mess
   }, [sid, loading, messages])
 
   useEffect(() => {
-    if (!sid || !canvas || loading || !now.current.outputs.length) return
+    if (sid && canvas && listed && !clipBase.current) clipBase.current = { sid, keys: new Set(now.current.clips.map((x) => x.key)) }
+    const { outputs, clips } = now.current
+    if (!sid || !canvas || loading || (!outputs.length && !clips.length)) return
+    if (clipBase.current && clips.some((x) => !clipBase.current!.keys.has(x.key))) {
+      owed.current = sid
+      clipBase.current = { sid, keys: new Set(clips.map((x) => x.key)) }
+    }
     if (base.current && Date.now() - ranAt.current < JUST_RAN_MS && madeNow(base.current.at, messages)) owed.current = sid
     let alive = true, timer: number | undefined
-    void creationTools.collectWorks(sid, now.current.outputs, now.current.title, retry > 0).then(async ({ boardId, errors, waiting }) => {
-      const there = !!boardId && await creationTools.hasWorks(sid)
+    void Promise.all([
+      creationTools.collectWorks(sid, outputs, now.current.title, retry > 0),
+      clips.length ? creationTools.collectClips(sid, clips, now.current.title, retry > 0) : null,
+    ]).then(async (got) => {
+      const errors = got.flatMap((x) => x?.errors ?? []), waiting = got.some((x) => x?.waiting)
+      const there = got.some((x) => x?.boardId) && await creationTools.hasWorks(sid)
       if (!alive) return
       if ((errors.length || waiting) && retry < RETRIES) timer = window.setTimeout(() => setRetried({ sid, n: retry + 1 }), RETRY_MS)
       if (!there) return
@@ -139,7 +153,7 @@ export function useModeDesk({ sessionId, desk, on, front, reachable, title, mess
       store.deskShowMode(sid, { type: WORKS_VIEW }, { open: true })
     })
     return () => { alive = false; clearTimeout(timer) }
-  }, [sid, canvas, loading, signature, takes, retry]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sid, canvas, loading, signature, takes, retry, !!listed]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const shots = storyView && board && 'shots' in board ? board.shots : null
   const count = shots?.length ?? 0

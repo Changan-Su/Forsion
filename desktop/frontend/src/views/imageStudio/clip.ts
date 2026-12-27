@@ -1,0 +1,77 @@
+import { videoClipUrl } from '@amadeus-shared/assets'
+import { videoTicketFile } from '../../services/backendService'
+import { targetForSession } from '../../services/engine/targets'
+import { currentPlatform } from '../../services/platform'
+import type { ClipOutput, StudioVideo } from './model'
+
+/** Where a player reads a clip. `close` gives back what `open` took. Throws with the HTTP `status` when it cannot be had. */
+export interface OpenClip { src: string; close(): void }
+export async function openClip(sessionId: string | null | undefined, { ticket, index }: Pick<StudioVideo, 'ticket' | 'index'>): Promise<OpenClip> {
+  const target = targetForSession(sessionId || undefined)
+  if (currentPlatform() === 'desktop' && target.via === 'local') {
+    const src = videoClipUrl(ticket, index)
+    // A player only says that it failed. One byte tells a clip that is gone from an engine that does not answer.
+    const r = await fetch(src, { headers: { Range: 'bytes=0-0' } })
+    void r.body?.cancel().catch(() => {})
+    if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status })
+    return { src, close: () => {} }
+  }
+  // Another computer, or a browser: the login header cannot travel with a <video> address.
+  const src = URL.createObjectURL(await videoTicketFile(target, ticket, `clips/${index}`))
+  return { src, close: () => URL.revokeObjectURL(src) }
+}
+export const clipGone = (error: unknown): boolean => (error as { status?: number } | null)?.status === 404
+
+const COVER_SIDE = 1280
+/** An early picture of the clip, scaled down. */
+async function frameOf(src: string): Promise<Blob> {
+  const v = document.createElement('video')
+  const on = (type: string): Promise<void> => new Promise((ok, no) => {
+    const timer = setTimeout(() => no(new Error('timeout')), 10_000)
+    v.addEventListener(type, () => { clearTimeout(timer); ok() }, { once: true })
+    v.addEventListener('error', () => { clearTimeout(timer); no(new Error('decode')) }, { once: true })
+  })
+  v.crossOrigin = 'anonymous'
+  v.muted = true
+  v.preload = 'auto'
+  try {
+    const data = on('loadeddata')
+    v.src = src
+    await data
+    if (Number.isFinite(v.duration) && v.duration > 0) {
+      const seeked = on('seeked')
+      v.currentTime = Math.min(0.1, v.duration / 4)
+      await seeked
+    }
+    const scale = Math.min(1, COVER_SIDE / Math.max(v.videoWidth, v.videoHeight))
+    return await draw(Math.round(v.videoWidth * scale), Math.round(v.videoHeight * scale), 'image/jpeg', (c, w, h) => c.drawImage(v, 0, 0, w, h))
+  } finally { v.removeAttribute('src'); v.load() }
+}
+function draw(w: number, h: number, type: string, paint: (c: CanvasRenderingContext2D, w: number, h: number) => void): Promise<Blob> {
+  const canvas = document.createElement('canvas')
+  canvas.width = w; canvas.height = h
+  const ctx = canvas.getContext('2d')
+  if (!ctx || !w || !h) throw new Error('Canvas unavailable')
+  paint(ctx, w, h)
+  return new Promise((ok, no) => canvas.toBlob((blob) => (blob ? ok(blob) : no(new Error('Cover failed'))), type, 0.9))
+}
+/** No words in it: an app that does not know clips shows it as a plain picture. */
+function blankCover(ratio: string): Promise<Blob> {
+  const m = /^(\d+):(\d+)$/.exec(ratio), r = m && +m[1] && +m[2] ? Math.min(4, Math.max(0.25, +m[1] / +m[2])) : 16 / 9
+  return draw(Math.round(r >= 1 ? 640 : 640 * r), Math.round(r >= 1 ? 640 / r : 640), 'image/png', (c, w, h) => { c.fillStyle = '#6b6b6b'; c.fillRect(0, 0, w, h) })
+}
+
+/** The picture a clip is shown as on the canvas. Throws when the clip itself cannot be read now: nothing is collected then. */
+export async function coverOf(sessionId: string, clip: ClipOutput): Promise<{ blob: Blob; blank: boolean }> {
+  const target = targetForSession(sessionId)
+  const frame = async (): Promise<Blob> => {
+    if (!clip.firstFrame) throw new Error('No first frame')
+    const got = await videoTicketFile(target, clip.ticket, 'frames/first')
+    ;(await createImageBitmap(got)).close()
+    return got
+  }
+  // A clip that would have to be downloaded whole is not, when the picture it starts from is at hand.
+  if (target.via !== 'local' && clip.firstFrame) try { return { blob: await frame(), blank: false } } catch { /* then from the clip */ }
+  const open = await openClip(sessionId, clip)
+  try { return { blob: await frameOf(open.src).catch(frame), blank: false } } catch { return { blob: await blankCover(clip.ratio), blank: true } } finally { open.close() }
+}

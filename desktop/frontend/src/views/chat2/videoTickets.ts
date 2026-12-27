@@ -24,6 +24,8 @@ export interface SessionVideos {
   places: ReadonlyMap<string, string>
   /** 这条对话的分镜。没有 = null。 */
   board: StoryboardView | null
+  /** 列表读到过。没有 = 还不知道有没有单子,不等于没有。 */
+  listed?: true
 }
 const NONE: SessionVideos = { tickets: [], models: [], canShoot: false, places: new Map(), board: null }
 const bySession = new Map<string, SessionVideos>()
@@ -100,9 +102,9 @@ export function refreshVideoTickets(sessionId: string): Promise<void> {
       const s = videosOf(sessionId)
       // 问的工夫里刚建的:这份列表里可能还没有,不当成删掉了
       const late = s.tickets.filter((x) => !before.has(x.id) && !got.tickets.some((g) => g.id === x.id))
-      const next = { tickets: mergeTickets(s.tickets, [...got.tickets, ...late]), models: same(s.models, got.models) ? s.models : got.models, canShoot: got.canShoot === true, places: s.places,
+      const next = { tickets: mergeTickets(s.tickets, [...got.tickets, ...late]), models: same(s.models, got.models) ? s.models : got.models, canShoot: got.canShoot === true, places: s.places, listed: true as const,
         board: turn !== boardTurnOf(sessionId) || same(s.board, got.storyboard ?? null) || olderBoard(got.storyboard ?? null, s.board) ? s.board : got.storyboard ?? null }
-      if (next.tickets !== s.tickets || next.models !== s.models || next.canShoot !== s.canShoot || next.board !== s.board) { bySession.set(sessionId, next); emit() }
+      if (next.tickets !== s.tickets || next.models !== s.models || next.canShoot !== s.canShoot || next.board !== s.board || !s.listed) { bySession.set(sessionId, next); emit() }
     } catch (e) {
       const { status, code } = e as { status?: number; code?: string }
       if ((status === 404 && !code) || status === 405 || status === 501 || (status === 403 && (code === 'LOCAL_ONLY' || !code))) unsupported.set(t.key, Date.now())

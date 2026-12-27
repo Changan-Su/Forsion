@@ -3,7 +3,7 @@
 import { lazyRetry } from '../lazyRetry'
 import { codingInTangu } from '../spaceLanding'
 import { chatCanvasAvailable as imageInTangu } from '../useCanvasEntry'
-import { boardForSession, chatWorks } from '../views/imageStudio/model'
+import { boardForSession, chatClips, chatWorks } from '../views/imageStudio/model'
 import { MAX_ATTACHMENTS, TOTAL_B64_BUDGET } from './imageMarkupModel'
 
 const canvas = () => import('../views/creation/CreationImages')
@@ -14,8 +14,9 @@ export const creationTools = {
   Preview: lazyRetry(() => import('../views/creation/CreationPreview')),
   Source: lazyRetry(() => import('./CodeView')),
   // A chat's works (views/imageStudio/WorksView.tsx): which outputs count, putting them into the chat's project, selecting one.
-  chatWorks,
+  chatWorks, chatClips,
   collectWorks: async (...args: Parameters<typeof import('../views/imageStudio/collect').collectImages>) => (await import('../views/imageStudio/collect')).collectImages(...args),
+  collectClips: async (...args: Parameters<typeof import('../views/imageStudio/collect').collectClips>) => (await import('../views/imageStudio/collect')).collectClips(...args),
   selectWork: async (sessionId: string, key: string) => (await import('../views/imageStudio/collect')).selectCollected(sessionId, key),
   hasWorks: async (sessionId: string) => {
     const { boards } = (await import('../stores/imageStudioStore')).useImageStudio.getState()

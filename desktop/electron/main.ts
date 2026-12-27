@@ -7737,9 +7737,10 @@ app.whenReady().then(async () => {
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
+  const engineAccess = async (): Promise<{ url: string; token: string } | null> => { const c = await effectiveConfig(); return c.backendUrl ? { url: c.backendUrl.replace(/\/+$/, ''), token: c.token } : null }
   const { getVaultRoot, bareAttachments, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, pluginManifest, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(isTrustedAppSender, () => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
     (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost,
-    async () => { const c = await effectiveConfig(); return c.backendUrl ? { url: c.backendUrl.replace(/\/+$/, ''), token: c.token } : null })
+    engineAccess)
   drainLocalLandingWrites = drainLocalWrites
   closeAmadeusWatcher = closeWatcher
   amadeusReadPlugins = readExternalPlugins
@@ -7751,7 +7752,7 @@ app.whenReady().then(async () => {
   registerXuanProtocol(join(forsionHomeDir(), 'plugins'))
   registerPluginAssetProtocol() // 插件包内资产(只给官方签名的包;目录由 listPlugins 登记)
   registerPluginSites({ manifest: pluginManifest, quiet: QUIET_WINDOWS, dark: () => (uiAppearance ? uiAppearance.mode === 'dark' : nativeTheme.shouldUseDarkColors) }) // ctx.sites:用户逐个允许的网站,和从那里播放视频。调用方按启用印章认
-  registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'), bareAttachments)
+  registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'), bareAttachments, engineAccess)
   registerIuiLibProtocol()
   registerRemoteSync(isTrustedAppSender) // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)
   registerSyncTargetsIpc(isTrustedAppSender) // 「同步到哪」的网盘列表(设置 › 同步;凭据只进主进程,见 syncTargets.ts)
