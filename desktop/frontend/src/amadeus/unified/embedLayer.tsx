@@ -97,6 +97,23 @@ function useT(): (key: string, vars?: Record<string, unknown>) => string {
 const PdfEmbedViewer = lazyRetry(() => import('../pdf/PdfAnnotator').then((m) => ({ default: m.PdfAnnotator })))
 const noop = (): void => {}
 
+export type EmbedDisplayState = EmbedResolved | null | 'loading'
+export type EmbedIdentity = { wire: string; pagePath: string }
+
+export function embedIdentityChanged(previous: EmbedIdentity | null, next: EmbedIdentity): boolean {
+  return previous?.wire !== next.wire || previous?.pagePath !== next.pagePath
+}
+
+/** Keep the displayed embed instance when a background refresh returns the same payload. */
+export function updateEmbedDisplayState(previous: EmbedDisplayState, next: EmbedResolved | null): EmbedDisplayState {
+  if (previous === 'loading') return next
+  if (previous === null && next === null) return previous
+  if (previous && next && previous.owner === next.owner && previous.type === next.type && previous.content === next.content) {
+    return previous
+  }
+  return next
+}
+
 // 判定常量与 BlockHost 同源同序(优先级链:image→db→draw→plugin→file→跨笔记;image 归 wikilink 层)。
 const EMBED_RE = /^!\[\[([^\]\n]+)\]\]$/
 const IMG_EXT_RE = /\.(png|jpe?g|gif|webp|svg|avif|bmp)$/i
@@ -324,18 +341,28 @@ function CrossNoteEmbed({ target, pagePath, readOnly }: { target: string; pagePa
   const loadPage = usePageStore((s) => s.loadPage)
   const pages = usePageStore((s) => s.pages)
   const linkVersion = usePageStore((s) => s.linkGraphVersion)
-  const [embed, setEmbed] = useState<EmbedResolved | null | 'loading'>('loading')
+  const [embed, setEmbed] = useState<EmbedDisplayState>('loading')
+  const identityRef = useRef<EmbedIdentity | null>(null)
+  const requestRef = useRef(0)
   // 评审 L-15:`|别名 / |宽度` 在这里就剥掉(不止靠各宿主的解析器 —— 没跟上的后端也不再对 `![[笔记|300]]`
   // 报「嵌入丢失」);sourcePath = 本篇,被嵌笔记按它就近解析、`![[#标题]]` 的空笔记名也指它。
   const { note, subpath } = splitNoteEmbed(target)
   const wire = subpath ? `${note}#${subpath}` : note
   useEffect(() => {
+    const identity = { wire, pagePath }
+    const identityChanged = embedIdentityChanged(identityRef.current, identity)
+    identityRef.current = identity
+    const requestId = ++requestRef.current
     let alive = true
-    setEmbed('loading')
+    if (identityChanged) setEmbed('loading')
     // IPC 面可选调用:web/harness 环境没有 resolveEmbed 时按「未解析」降级,不炸组件。
     Promise.resolve(wire ? amadeus.resolveEmbed?.(wire, pagePath) ?? null : null)
-      .then((r) => { if (alive) setEmbed(r) })
-      .catch(() => { if (alive) setEmbed(null) })
+      .then((r) => {
+        if (alive && requestRef.current === requestId) setEmbed((previous) => updateEmbedDisplayState(previous, r))
+      })
+      .catch(() => {
+        if (alive && requestRef.current === requestId) setEmbed((previous) => updateEmbedDisplayState(previous, null))
+      })
     return () => { alive = false }
   }, [wire, pagePath, linkVersion])
   // 丢失壳的「创建」(Obsidian 同款):只在**笔记本身不存在**时给 —— 笔记在、只是标题 / 块锚找不到,新建笔记帮不上忙;
