@@ -40,7 +40,7 @@ export function FrozenColumns({ count, layout }: { /** 冻住几列(不含行首
   const css = at && `@media (min-width: 641px) {
 ${row} > :nth-child(-n + ${count + 1}) { position: sticky; z-index: 1; background: linear-gradient(var(--fz-row, transparent) 0 0) ${at.bg}; }
 ${row} > :nth-child(-n + ${count + 1}):has(.amx-db-popwrap) { z-index: 3; }
-${row} > :nth-child(${count + 1}) { box-shadow: 1px 0 0 var(--border); }
+${row} > :nth-child(${count + 1}) { box-shadow: 1px 0 0 var(--border); } /* shadow-contract: effect, a 1px line at the edge of the frozen block */
 ${at.lefts.map((x, i) => `${row} > :nth-child(${i + 1}) { left: ${x}px; }`).join('\n')}
 }`
   return <style ref={style}>{css}</style>

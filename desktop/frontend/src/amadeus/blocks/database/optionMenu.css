@@ -32,3 +32,4 @@
 .amx-db-pop .amx-db-opt-meta + .amx-db-opt-check { margin-inline-start: 4px; }
 .amx-db-pop .amx-db-opt-note { margin: 0; padding: var(--db-control-pad-block) var(--menu-item-pad-inline); color: var(--text-muted); font-size: var(--db-meta-size); line-height: var(--db-meta-line-height); }
 .amx-db-pop .amx-db-opt-sep { width: 100%; margin: var(--menu-shell-padding) 0; border: none; border-top: var(--border-width) solid var(--border); }
+.amx-db-pop .amx-db-type-menu > .amx-db-pop-input { box-sizing: border-box; width: calc(100% - var(--menu-shell-padding) * 2); }

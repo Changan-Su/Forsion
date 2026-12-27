@@ -54,7 +54,7 @@ export function TypeChange({ col, type, label, rows, split: allowSplit, chip, on
   const show = (v: CellValue, was = false): ReactNode =>
     Array.isArray(v) ? v.map((x) => <span key={x} className={`amx-db-chip ${chip(x, options)}`}>{x}</span>)
       : typeof v === 'boolean' ? (v ? '✓' : '')
-        : !was && resolveBaseType(type) === 'select' && v != null ? <span className={`amx-db-chip ${chip(String(v), options)}`}>{String(v)}</span> : String(v ?? '')
+        : !was && resolveBaseType(type) === 'select' && v != null ? <span className={`amx-db-chip ${chip(String(v), options)}`}>{String(v)}</span> : <span className="amx-db-conv-text" title={String(v ?? '')}>{String(v ?? '')}</span>
   const head = p.none ? t('dbconv.some', { n: p.filled, ok: p.filled - p.none, none: p.none })
     : p.part ? t('dbconv.partly', { n: p.filled, part: p.part }) : t('dbconv.all', { n: p.filled })
   const many = p.newOptions.length > MANY_OPTIONS
