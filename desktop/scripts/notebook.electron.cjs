@@ -9,6 +9,7 @@
  *   E7 删除:目录和页都不在了,没有留下空文件夹
  *   E8 纸张白板的「⋯」里「转成笔记本」:旁边多一本同名的(重名加数字),按页切开、转完打开,白板文件一个字节不变;无限画布没有这一行
  *      (桌面的这一行由 Xuan 画,0.2.6 还不认 menuRows:XUAN_TGZ=<npm pack 出来的包> 照自动更新的摆法装上它再跑。不给就用应用自带的,E8 在旧版上会红)
+ *   E9 换成上下滚动:目录多一行;两页都在屏上时写在还是图的那一页,抬笔就退出应用,那一笔在那一页的文件里(这个 Xuan 不会上下滚动就跳过)
  * 截图落 OUT_DIR(缺省系统临时目录)。
  *
  * 跑(先 `npm run build`):node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="笔记本" --eta=3 -- npm run check:notebook-app
@@ -194,6 +195,36 @@ async function main() {
     await win.waitForTimeout(2500)
     check('E7 目录和页都删掉了', !fs.existsSync(disk('植物.notebook.md')) && !fs.existsSync(disk('植物.notebook.fd')), fs.readdirSync(vault).join(' '))
     await shot('6-deleted')
+
+    // ── E9 上下滚动,写完就退出 ──
+    await row('讲义 2').click()
+    await win.waitForSelector('.amx-pagepill', { timeout: 30000 })
+    await settled()
+    const mode = win.getByRole('button', { name: '笔记本滚动方式' }).first()
+    if (!await mode.count()) console.log('SKIP E9  | 这个 Xuan 不支持上下滚动')
+    else {
+      await mode.click()
+      await win.locator('.ctx-menu button', { hasText: '上下滚动' }).first().click()
+      await win.waitForSelector('.amx-strip-face', { timeout: 20000, state: 'attached' })
+      await win.waitForTimeout(1200)
+      check('E9 目录里记下了', /^forsion-notebook-view: vertical$/m.test(read('讲义 2.notebook.md')))
+      const second = () => win.evaluate(() => { const r = document.querySelector('.amx-book-page:not([data-under]) .amx-strip-face[data-strip-page="1"]')?.getBoundingClientRect(); return r && r.width ? { x: r.x, y: r.y, width: r.width } : null })
+      const view = await win.locator('.amx-book-page:not([data-under]) .excalidraw').first().boundingBox()
+      await win.mouse.move(view.x + view.width / 2, view.y + view.height / 2)
+      for (let i = 0; i < 60 && !((await second())?.y < view.y + view.height * 0.7); i++) { await win.mouse.wheel(0, 40); await win.waitForTimeout(30) }
+      await win.waitForTimeout(700)
+      await win.locator('.amx-book-page:not([data-under]) .excalidraw').first().focus()
+      await win.keyboard.press('p')
+      await win.waitForTimeout(200)
+      await shot('9-two-pages')
+      const [on, spot] = [await front(), await second()]
+      await win.mouse.move(spot.x + spot.width / 2, spot.y + 60)
+      await win.mouse.down()
+      for (let i = 1; i <= 10; i++) await win.mouse.move(spot.x + spot.width / 2 + i * 10, spot.y + 60 + (i % 2) * 8)
+      await win.mouse.up()
+      await app.close()
+      check('E9 写在图片页上就退出:那一笔在那一页的文件里', on === cut[0] && strokes('讲义 2', cut[0]) === 1 && strokes('讲义 2', cut[1]) === 2, `${on} ${cut.map((f) => strokes('讲义 2', f)).join(' / ')}`)
+    }
   } catch (error) {
     check('没跑完', false, String(error.message).split('\n')[0])
     await app.windows()[0]?.screenshot({ path: path.join(OUT, 'stopped.png') }).catch(() => {})

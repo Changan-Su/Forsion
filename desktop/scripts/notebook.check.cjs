@@ -514,13 +514,15 @@ const scenarios = {
   },
   /** 换画布那几百毫秒里从别处写进来的。 */
   async verticalRemote(browser) {
-    const page = await openVertical(browser, '&pages=4&slow=500')
+    const page = await openVertical(browser, '&pages=4')
     if (!page) return
-    const add = (i, id, y) => page.evaluate(({ p, id, y }) => {
+    /** `when` = 等这一页的画布一挂上就写,不给 = 现在写。 */
+    const add = (i, id, y, when) => page.evaluate(async ({ p, id, y, when }) => {
+      while (when && !document.querySelector(`.amx-book-page[data-page="${when}"]`)) await new Promise(requestAnimationFrame)
       const text = window.__notebook.files.get(p)
       const stroke = JSON.stringify({ id, type: 'freedraw', x: 300, y, width: 60, height: 20, angle: 0, strokeColor: '#e03131', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 0, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 1, version: 5, versionNonce: 9, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false, index: null, points: [[0, 0], [30, 20], [60, 5]], pressures: [], simulatePressure: true, lastCommittedPoint: null })
       window.__notebook.external(p, text.replace(/"elements":\s*\[/, (m) => `${m}${stroke},`).replace(/,(\s*\])/, '$1'))
-    }, { p: PATH(pageName(i)), id, y })
+    }, { p: PATH(pageName(i)), id, y, when })
     const has = (i, id) => page.evaluate(({ p, id }) => window.__notebook.files.get(p).includes(`"${id}"`), { p: PATH(pageName(i)), id })
     const picture = (i) => page.evaluate((n) => document.querySelector(`.amx-book-page:not([data-under]) [data-strip-page="${n}"] img`)?.src ?? null, i - 1)
     await seam(page)
@@ -528,15 +530,11 @@ const scenarios = {
     await add(2, 'far-a', 200)
     await page.waitForFunction(({ n, was }) => { const now = document.querySelector(`.amx-book-page:not([data-under]) [data-strip-page="${n}"] img`)?.src; return now && now !== was }, { n: 1, was }, { timeout: 8000 }).catch(() => {})
     check('V5 另一台设备写了图片页:图换成新的,人不动', await picture(2) !== was && await front(page) === pageName(1), { front: await front(page) })
-    // 新画布取了种子、还没登记上的那一段
-    const race = page.evaluate((f) => new Promise((done) => {
-      const look = () => { if (document.querySelector(`.amx-book-page[data-page="${f}"]`)) done(); else requestAnimationFrame(look) }
-      look()
-    }), pageName(2))
+    // 新画布取了种子、还没登记上的那一段:读文件一慢就错过了,所以这一组不带 slow
+    const race = add(2, 'far-b', 400, pageName(2))
     const at2 = await sheet(page, 2)
     await pen(page, at2.x + 200, at2.y + 60)
     await race
-    await add(2, 'far-b', 400)
     await verticalSettled(page)
     await page.waitForTimeout(800)
     const own = await sheet(page, 2)
