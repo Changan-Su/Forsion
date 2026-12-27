@@ -251,6 +251,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/websearch', access: 'deny-remote', src: 'routes/providers.ts', why: 'web search config' },
   { method: 'PUT', path: '/agent/websearch', access: 'deny-remote', src: 'routes/providers.ts', why: 'web search config (design appendix C)' },
   { method: 'POST', path: '/agent/websearch/test', access: 'deny-remote', src: 'routes/providers.ts', why: 'web search config' },
+  { method: 'GET', path: '/agent/diagnostics/summary', access: 'deny-remote', src: 'routes/remote.ts', why: 'host-only diagnostics counts read from the local state store; the engine also rejects non-loopback callers' },
   { method: 'GET', path: '/agent/remote/activity', access: 'deny-remote', src: 'routes/remote.ts', why: 'in-flight run registry for the host main process (tray / keep-awake)' },
   { method: 'GET', path: '/agent/remote/activity/events', access: 'deny-remote', src: 'routes/remote.ts', why: 'in-flight run registry feed for the host main process' },
   { method: 'POST', path: '/agent/remote/estop', access: 'deny-remote', src: 'routes/remote.ts', why: 'emergency stop is a host-only action (design §6.5)' },
