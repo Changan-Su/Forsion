@@ -72,6 +72,7 @@ registerMessages({
   'shareform.back': { zh: '回到问卷', en: 'Back to the form' },
   'shareform.left': { zh: '没有存上的内容', en: 'Not saved' },
   'shareform.leftHint': { zh: '文字可以选中复制。', en: 'You can select and copy the text.' },
+  'shareform.leftSaved': { zh: '你交上去的内容', en: 'What you submitted' },
   'shareform.leftDrop': { zh: '不用留了', en: 'Discard' },
   'shareform.editOffline': { zh: '没有保存上。改的内容还在，请再点一次。', en: 'Your changes were not saved. They are still here, so save again.' },
   'shareform.editBusy': { zh: '保存太频繁，过几分钟再试。改的内容还在。', en: 'Too many attempts. Try again in a few minutes. Your changes are still here.' },
@@ -392,6 +393,7 @@ function Own({ token, view, own, notice, onPick, onEdit, onAgain }: {
         {own.editable && <button className="shf-btn" data-soft="" data-small="" onClick={onEdit}>{t(has ? 'shareform.editMore' : 'shareform.edit')}</button>}
       </section>
       {left.length > 0 && <Leftover items={left} onDrop={() => { writeDraft(editDraftKey(token, own.id), null); setPending({}); setDropped(true) }} />}
+      {left.length > 0 && <div className="shf-bar"><b>{t('shareform.leftSaved')}</b></div>}
       <div className="shf-qs shf-own">{ownQuestions(questions, own.cells).map(({ q, empty }) => <Question key={q.id} q={q} empty={empty} answers={own.cells} readOnly />)}</div>
       {onAgain && <div className="shf-foot"><button className="shf-btn" data-soft="" onClick={onAgain}>{t('shareform.again')}</button></div>}
     </div>
