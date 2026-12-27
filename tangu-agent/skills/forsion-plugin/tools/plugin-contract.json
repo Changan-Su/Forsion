@@ -107,11 +107,14 @@
     "motion": {
       "--duration-instant": "Instant feedback",
       "--duration-fast": "Hover, color and small state changes",
+      "--duration-base": "Layout-like moves between fast and slow",
       "--duration-slow": "Larger moves",
       "--ease-surface": "Things appearing (enter)",
       "--ease-exit": "Things leaving",
       "--ease-calm": "Color and opacity changes",
-      "--ease-drawer": "Layout moves (drawers, panels)"
+      "--ease-drawer": "Layout moves (drawers, panels)",
+      "--collapse-duration": "Opening and closing a block, in step with data-motion=\"collapse\"",
+      "--collapse-ease": "Easing that goes with --collapse-duration"
     },
     "line": {
       "--focus-ring": "Focus outline width: outline: var(--focus-ring) solid var(--accent-ink)"
@@ -167,6 +170,9 @@
     "--ease-exit": "2.13.8",
     "--ease-calm": "2.13.8",
     "--ease-drawer": "2.13.8",
+    "--duration-base": "2.13.8",
+    "--collapse-duration": "2.13.8",
+    "--collapse-ease": "2.13.8",
     "--focus-ring": "2.8.0"
   },
   "fallbackAllowed": [

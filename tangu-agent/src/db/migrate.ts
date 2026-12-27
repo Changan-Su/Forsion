@@ -548,6 +548,8 @@ export async function runMigration(): Promise<void> {
     // 多通道:账号/绑定表补 channel 列(存量行默认 wechat;telegram/qq 复用同两张表)。
     ['tangu_wechat_accounts', `channel VARCHAR(16) NOT NULL DEFAULT 'wechat'`],
     ['tangu_wechat_bindings', `channel VARCHAR(16) NOT NULL DEFAULT 'wechat'`],
+    ['tangu_wechat_bindings', 'paired_at BIGINT'],
+    ['tangu_wechat_bindings', 'owner_last_inbound_at BIGINT'], // epoch ms, NULL until the owner sends a message
     // 压缩检查点的行内切点(09-15 自动压缩持久化):through_timestamp 之前的行整体被摘要覆盖,
     // 而 through_message_id 指向的那一行只覆盖到 through_tool_call_id 这个调用(含),其后的工具轮
     // hydrate 时原样回放。两列皆空 = 老语义(整行边界)。

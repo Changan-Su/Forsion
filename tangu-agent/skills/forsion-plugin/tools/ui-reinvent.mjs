@@ -72,7 +72,7 @@ export function scanUi(files, maxAt = 20) {
   return [...groups.values()].sort((a, b) => b.count - a.count);
 }
 
-const MOTION = /@keyframes|(?<![\w-])(?:animation|transition)(?:-[a-z]+)?['"`]?\s*[:=](?!\s*['"`]?none)|data-motion(?!-)|dataset\.motion(?!\w)|\.animate\(|AnimatedCollapse|<(?:details|dialog)\b|(['"`])(?:details|dialog)\1/;
+const MOTION = /@keyframes|(?<![\w-])(?:animation|transition)(?:-[a-z]+)?['"`]?\s*[:=](?!\s*['"`]?none)|data-motion(?!-)|dataset\.motion(?!\w)|\.animate\(|\bslideFrom\b|AnimatedCollapse|<(?:details|dialog)\b|(['"`])(?:details|dialog)\1/;
 /** What is drawn elsewhere: a web page, a canvas. Its motion cannot be seen from here. */
 const DRAWN_ELSEWHERE = /<iframe|<canvas|(['"`])(?:iframe|canvas|webview)\1|getContext\(|mountWebSurface/;
 /** A plugin that registers a view and reacts to clicks, with no motion of any kind in its code (hover transitions and
@@ -84,7 +84,7 @@ export function scanMotion(files) {
   if (!/\bregisterView\(/.test(all) || !/onclick|(['"`])click\1/i.test(all) || MOTION.test(all) || DRAWN_ELSEWHERE.test(all)) return null;
   const [file, lines] = code.find(([, ls]) => ls.some((l) => l.includes('registerView(')));
   return { at: `${file}:${lines.findIndex((l) => l.includes('registerView(')) + 1}`, what: 'no motion anywhere in the views this plugin draws',
-    use: 'show what just changed (next page, result, progress, late content): data-motion="enter" / "collapse" first, own keyframes for the rest; when, how and code to copy: references/motion.md' };
+    use: 'show what just changed (next page, result, progress, late content): data-motion="enter" / "list" / "shake" / "collapse" and ctx.ui.slideFrom first, own keyframes for the rest; when, how and code to copy: references/motion.md' };
 }
 
 /** The files check-plugin --style reads: the manifest's main file plus every .css file (no dot folders, no node_modules).

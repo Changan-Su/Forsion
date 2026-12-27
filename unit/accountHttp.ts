@@ -1,13 +1,15 @@
 /** Account authority comes from a backend provider; the Unit owns visitor storage. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { BackendAccount } from './backendTypes'
 import { accessRefusal } from './remoteAccount'
+import { replaceWithSyncedFile, syncMemberEntry } from './memberDurability'
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 class AccountChanged extends Error {}
+class PluginInactive extends Error {}
 import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, UNIT_PREFERENCE_KEYS } from '../desktop/shared/unitPreferences'
 const preferences = new Set<string>(UNIT_PREFERENCE_KEYS)
 const STOPPED_DETAIL = 'Access to this Unit is stopped for this account'
@@ -31,8 +33,8 @@ export function createAccountHttp(options: {
     const job = (writes.get(path) || Promise.resolve()).catch(() => {}).then(async () => {
       await guard()
       const value = update(await read(path)), temporary = path + '.' + randomUUID()
-      try { await writeFile(temporary, JSON.stringify(value), { mode: 0o600 }); await guard(); await rename(temporary, path) }
-      finally { await rm(temporary, { force: true }) }
+      await replaceWithSyncedFile(temporary, path, JSON.stringify(value), guard)
+      await syncMemberEntry(path, options.dataDir).catch(() => console.warn('[unit] Visitor data replaced but directory sync failed'))
       return value
     })
     writes.set(path, job)
@@ -61,7 +63,7 @@ export function createAccountHttp(options: {
       }
       const plugin = path.startsWith('/unit/plugin-data/') ? path.slice('/unit/plugin-data/'.length) : null
       if (plugin !== null && (!/^[a-zA-Z0-9_-]+$/.test(plugin) || !options.pluginActive(plugin))) {
-        json(res, 404, { error: 'Plugin is not active' }); return true
+        throw new PluginInactive()
       }
       if (req.method !== 'GET' && req.method !== 'PUT') { json(res, 405, { error: 'Method not allowed' }); return true }
       // User-supplied headers, query parameters and bodies never choose the owner or path.
@@ -93,6 +95,7 @@ export function createAccountHttp(options: {
         if (!current || digest(current) !== digest(identity) || options.provider()?.account !== provider.account) {
           throw new AccountChanged('Account changed')
         }
+        if (plugin !== null && !options.pluginActive(plugin)) throw new PluginInactive()
       }
       await guard()
       await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -102,8 +105,11 @@ export function createAccountHttp(options: {
       json(res, 200, plugin === null ? { config: value } : { ok: true })
       return true
     } catch (error) {
-      if (!res.headersSent && !res.destroyed) json(res, error instanceof AccountChanged ? 401 : 503,
-        { error: error instanceof AccountChanged ? 'Account changed' : 'Account service unavailable' })
+      if (!res.headersSent && !res.destroyed) {
+        if (error instanceof PluginInactive) json(res, 404, { error: 'Plugin is not active' })
+        else if (error instanceof AccountChanged) json(res, 401, { error: 'Account changed' })
+        else json(res, 503, { error: 'Account service unavailable' })
+      }
       return true
     } finally { res.off('close', onClose) }
   }

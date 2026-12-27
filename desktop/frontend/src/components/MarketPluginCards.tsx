@@ -1,6 +1,6 @@
 import { compareMarketVersions } from '../../../shared/marketPluginUpdates'
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { Check, Download, Loader2, Puzzle } from 'lucide-react'
+import { Check, Download, Loader2 } from 'lucide-react'
 import type { MarketCard, MarketInstallProgress, ToolEvent } from '../types'
 import { marketplaceCompatibility, marketplaceItemsOf, MARKETPLACE_RECOMMENDATION_TOOL } from '../../../shared/marketplace'
 import { BUILTIN_SKILLS_SH, isSourceCardId, splitSourceCardId, type StoreSourceInfo } from '../../../shared/storeSources'
@@ -14,6 +14,7 @@ const OpenPluginButton = lazy(() => import('./MarketForYou').then((m) => ({ defa
 import { useApp } from '../stores/appStore'
 import { registerMessages, useI18n } from '../i18n'
 import { MarketRequirements, marketPlatform, useMarketVersion } from './MarketRequirements'
+import { ItemIcon, useMarketIcons } from './MarketItemIcon'
 import { SkillAgentPicker, applySkillAgentChoice, skillAgentsSupported, useSkillAgents, type SkillAgentChoice } from './MarketSkillAgents'
 import { CountChip, PluginPermissionNote, PublisherChip, ReviewChip, ScriptsConfirmText, SourceConfirm } from './MarketLabels'
 import { sourceErrorText } from './marketSourceErrors'
@@ -73,6 +74,7 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
   const items = event.done && !event.isError ? marketplaceItemsOf(event.result) : []
   const srcKey = items.filter((i) => isSourceCardId(i.id)).map((i) => i.id).join(',')
   const skillAgents = useSkillAgents(items.some((i) => i.type === 'skill'))
+  const icons = useMarketIcons(items.some((i) => !isSourceCardId(i.id)))
   const refresh = () => listInstalled().then(setInstalled).catch(() => {})
   const loadSources = () => window.tangu?.marketSourcesList?.(locale).then(setSources).catch(() => {})
   useEffect(() => { void refresh(); const listener = () => { void refresh() }; window.addEventListener('focus', listener); window.addEventListener('forsion:extensions-changed', listener); const off = onInstallProgress(p => setProgress(p)); return () => { off(); window.removeEventListener('focus', listener); window.removeEventListener('forsion:extensions-changed', listener) } }, [])
@@ -219,7 +221,7 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
       const busyText = prereqRun ? t('market.prereqInstalling', prereqRun)
         : p?.phase === 'download' && p.total ? `${Math.round((p.received || 0) / p.total * 100)}%` : t(p?.phase === 'install' ? 'market.installPhaseInstall' : 'market.installPhaseResolve')
       return <article key={item.id} className="mk-chat-card" data-marketplace-item={item.id}>
-        <div className="mk-chat-card-top"><div className="mk-chat-icon"><Puzzle size={22} /></div><div><strong>{item.name}</strong>
+        <div className="mk-chat-card-top"><div className="mk-chat-icon" aria-hidden="true"><ItemIcon url={isSrc ? full?.iconUrl : icons?.get(item.id)} type={item.type} size={22} /></div><div><strong>{item.name}</strong>
           <span className="mk-chat-meta"><span className="mk-card-author">{item.author}</span><PublisherChip label={label} id={item.id} />{!isSrc && <ReviewChip unreviewed={extras.reviewed === false} id={item.id} />}
             {typeof count === 'number' && count > 0 ? <><span aria-hidden="true">·</span><CountChip c={{ downloads: count }} collected={isBuiltinCard(item)} /></>
               : item.latestVersion ? <><span aria-hidden="true">·</span><span>v{item.latestVersion}</span></> : null}

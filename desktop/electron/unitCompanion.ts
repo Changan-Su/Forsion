@@ -112,7 +112,9 @@ export function createOwnerCompanion(d: Common & {
         bringForward(unitId)
         link.send(unitId, { t: 'clicked', id: m.id })
       } })
-      if (h && m.sticky) notices.set(key, h)
+      if (!h) return
+      notices.set(key, h) // 不是一直留着的也要能收走(任务已经批了)
+      if (notices.size > 200) notices.delete(notices.keys().next().value!)
     },
   })
   const background = createOrgBackground({

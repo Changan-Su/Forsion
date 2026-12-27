@@ -2,10 +2,11 @@
  *  - 智库同步(读状态源,syncNotices.ts):进出错 / 一轮多了没传上的文件 / 有了等你定才弹,说清哪个库、哪个文件;一轮跑完弹完成(事件默认关)
  *  - remotesync:一轮结束按报告弹完成/失败/冲突
  *  - agent 会话:runningBySession 键消失 = run 结束;当前正看的会话不打扰,后台会话才提醒
+ *  - 本机任务停下来等用户(只有桌面壳有这条流):waitingNotify.ts
  *  - 笔记正文 `@remind:2026-09-01T09:00`:到点弹一条,点「查看」跳回那篇笔记
  *  收件箱新消息在 inboxStore 轮询处就地接线(检测逻辑在那边)。文案走 appStore.tr(bootstrap 注入)。 */
 import { useApp } from './appStore'
-import { notifyApp, useNotifications } from './notificationStore'
+import { notifyApp, openOsNotice, useNotifications, windowInFront } from './notificationStore'
 import { ipcErrorText } from '../ipcError'
 import { useMdMarkStore } from '../amadeus/store/mdMarkStore'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -70,8 +71,6 @@ export function takeFreshNominations<T extends { id: string; action: string }>(a
 }
 
 const tr = (k: string, vars?: Record<string, string | number>): string => useApp.getState().tr(k, vars)
-/** 窗口在前台(有焦点且可见);和 notificationStore 判「在后台」的口径一致。没有 document(测试 / 非浏览器)当在前台。 */
-const windowInFront = (): boolean => typeof document === 'undefined' || (document.hasFocus() && document.visibilityState !== 'hidden')
 
 function syncRoundErrorText(error: string, errorCode?: string): string {
   const hint = errorCode === 'server' ? 'vsync.code.server' : errorCode === 'busy' ? 'vsync.code.fileBusy' : failureCodeKey(errorCode)
@@ -241,9 +240,16 @@ export function installNotificationWiring(): void {
       notifyApp({
         event: 'agent.done', level: failed ? 'error' : 'success',
         text: tr(failed ? 'ntf.agentFail' : 'ntf.agentDone', { name: sess?.title || 'Agent' }),
+        ...(failed ? {} : { durationMs: 5000 }), // 有按钮,多留一会儿够把鼠标移过去
+        action: { label: tr('ntf.view'), run: () => { void import('./attentionOpen').then((m) => m.viewSession(sid)) } },
+        os: { id: `done:${sid}`, open: () => { void import('./attentionOpen').then((m) => m.openSessionFromApproval(sid)) } },
       })
     }
   })
+
+  // D. 任务停下来等用户批准或回答;点系统通知打开对应的会话。两样都只有桌面壳有。
+  window.tangu?.onNoticeClick?.(openOsNotice)
+  if (window.tangu?.onWaitingPrompt) void import('./waitingNotify').then((m) => m.installWaitingNotify())
 
   // F. 额度提醒(stores/quotaAlerts.ts,缺省关):不另起轮询 —— 拿到 / 换了模型目录、窗口回到前台、一轮 run 结束(C 段)时
   //    各判一次;引擎按来源缓存 5 分钟,checkQuotaAlerts 自己再限 60s 一次。

@@ -9,7 +9,8 @@
  *   POST /agent/commands/:name/expand { args } → { text }
  */
 import { Router } from 'express';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { L } from '../tui/i18n.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { commandsFor } from '../core/commandCatalog.js';
 import { listCustomCommands, getCustomCommand, expandCustomCommand, commandsDir } from '../services/customCommands.js';
@@ -19,10 +20,14 @@ const router = Router();
 const localOnly = (): boolean => !!deps().profile.capabilities.hostExec;
 
 router.get('/agent/commands', authMiddleware, async (_req: AuthRequest, res) => {
-  const custom = localOnly()
-    ? listCustomCommands().map((c) => ({ name: c.name, description: c.description, argHint: c.argHint }))
-    : [];
-  res.json({ builtin: commandsFor('desktop'), custom, dir: localOnly() ? commandsDir() : null });
+  try {
+    const custom = localOnly()
+      ? listCustomCommands().map((c) => ({ name: c.name, description: c.description, argHint: c.argHint }))
+      : [];
+    res.json({ builtin: commandsFor('desktop'), custom, dir: localOnly() ? commandsDir() : null });
+  } catch (e) {
+    sendInternalError(res, e, L('无法读取命令列表', 'Failed to list commands'));
+  }
 });
 
 router.post('/agent/commands/:name/expand', authMiddleware, async (req: AuthRequest, res) => {
@@ -30,12 +35,16 @@ router.post('/agent/commands/:name/expand', authMiddleware, async (req: AuthRequ
     res.status(404).json({ detail: '自定义命令仅在本地（桌面/TUI）可用' });
     return;
   }
-  const cmd = getCustomCommand(String(req.params.name || ''));
-  if (!cmd) {
-    res.status(404).json({ detail: '未找到该自定义命令' });
-    return;
+  try {
+    const cmd = getCustomCommand(String(req.params.name || ''));
+    if (!cmd) {
+      res.status(404).json({ detail: '未找到该自定义命令' });
+      return;
+    }
+    res.json({ text: expandCustomCommand(cmd, String(req.body?.args ?? '')) });
+  } catch (e) {
+    sendInternalError(res, e, L('无法展开自定义命令', 'Failed to expand command'));
   }
-  res.json({ text: expandCustomCommand(cmd, String(req.body?.args ?? '')) });
 });
 
 export default router;

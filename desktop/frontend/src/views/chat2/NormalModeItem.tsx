@@ -20,6 +20,8 @@ interface NormalModeProps {
   inline?: boolean
   active: boolean
   disabled?: boolean
+  /** 行尾的小字:点了会另开一条对话时写「另开」 */
+  detail?: string
   agents: NormalAgentDef[]
   currentAgentSlug?: string
   onNormalWork: () => void
@@ -34,7 +36,7 @@ export function normalModeItems(p: NormalModeProps, t: ReturnType<typeof useI18n
   const list = p.agents.filter((a) => a.createdBy !== 'system')
   const current = p.agents.find((a) => a.slug === p.currentAgentSlug)
   const normal: SheetMenuItem = {
-    id: 'normal-work', label: t('input.normalWork'), icon: <Bot size={14} />, checked: p.active, disabled: p.disabled,
+    id: 'normal-work', label: t('input.normalWork'), icon: <Bot size={14} />, detail: p.detail, checked: p.active, disabled: p.disabled,
     run: () => { p.onNormalWork(); p.onClose() },
   }
   const agents: SheetMenuItem[] = p.onAgentSwitch ? list.map((a) => ({
@@ -62,7 +64,7 @@ export function NormalModeItem(props: NormalModeProps): React.ReactElement {
     <div ref={rowRef} className="mode-normal-row" data-inline={inline || undefined} onPointerEnter={inline ? undefined : openSub}>
       <button className={`menu-item${items.normal.checked ? ' active' : ''}`} data-normal-work disabled={items.normal.disabled} onClick={items.normal.run}>
         {items.normal.icon}<span className="grow">{items.normal.label}</span>
-        {items.normal.checked && <Check size={13} />}
+        {items.normal.checked ? <Check size={13} /> : items.normal.detail && <span className="menu-meta">{items.normal.detail}</span>}
       </button>
       {openSub && (
         <button className="menu-item mode-agent-trigger" data-agent-switch aria-haspopup="menu" aria-expanded={open}

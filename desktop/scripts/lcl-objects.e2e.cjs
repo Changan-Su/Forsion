@@ -7,7 +7,7 @@
  *   O  ⌘⇧O 的 Space 收纳面板里右键:菜单压在面板上面(点得中),Esc 只关菜单
  *   R  Ribbon 右键 Space 后按 Esc:菜单关、焦点不掉到 body
  *   N  新标签页 Space 格子右键:对象菜单 + 「X 的全部视图」那一节
- *   H  主页 Dock 格子右键:对象菜单
+ *   H  主页 Space 一节 格子右键:对象菜单
  *
  * 需先在本检出 `npx electron-vite build`(量的是 out/)。用法:node scripts/lcl-objects.e2e.cjs   旋钮:SHOT_DIR=<目录>
  */
@@ -136,15 +136,15 @@ async function main() {
     await win.keyboard.press('Escape')
     await menuGone(win)
 
-    // ── H 主页 Dock ──
+    // ── H 主页 Space 一节 ──
     r.check('H0 进主页', await enterSpace(win, 'home'))
-    await win.waitForSelector('.hp-dock .hp-tile', { state: 'visible', timeout: 8000 }).catch(() => {})
-    await win.locator('.hp-dock .hp-tile:not(.hp-folder)').first().click({ button: 'right' })
-    r.check('H1 主页 Dock 格子右键出对象菜单', await menuUp(win))
+    await win.waitForSelector('.home-spaces-grid .hp-tile', { state: 'visible', timeout: 8000 }).catch(() => {})
+    await win.locator('.home-spaces-grid .hp-tile:not(.hp-folder)').first().click({ button: 'right' })
+    r.check('H1 主页 Space 一节 格子右键出对象菜单', await menuUp(win))
     const hpItems = await menuTexts(win)
     r.check('H1a 有「在新窗口中打开」', hpItems.includes('在新窗口中打开'), hpItems.join(' / '))
     await sleep(450) // 等入场动效走完再拍(拍早了是半透明的)
-    await captureWindow(app, path.join(shots, 'home-dock-light.png'))
+    await captureWindow(app, path.join(shots, 'home-spaces-light.png'))
     await win.keyboard.press('Escape')
 
     // 暗色下笔记树菜单一张(观感自查)

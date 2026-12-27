@@ -9,7 +9,7 @@ import { registerMessages } from '../i18n'
 import { countTelemetry } from '../telemetrySend'
 import { isComponentKey } from '@amadeus-shared/componentRef'
 
-// 命令「编辑主页」的标题在启动时就要(bootstrapEngine 注册),所以登记在这里而不是 HomeWidgetParts.tsx
+// 命令「编辑主页」的标题在启动时就要(bootstrapEngine 注册),所以登记在这里
 registerMessages({ 'home.edit': { zh: '编辑主页', en: 'Edit Home' } })
 
 export const HOME_WIDGETS_KEY = 'forsion.homepage.widgets.desktop.v1'

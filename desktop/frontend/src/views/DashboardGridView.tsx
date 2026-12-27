@@ -1180,7 +1180,7 @@ function GridInner({ leaf, footer, toolbarStart }: ViewProps & { footer?: ReactN
     }
     if (widget) return <WidgetCard widget={widget} filters={dashFilters} />
     // 布局锁只控制排版控件；内容在两态里都可编辑。拖拽只从专用把手开始，不再覆盖正文。
-    return <BlockHost blockId={id} />
+    return <BlockHost blockId={id} webEmbedMenuLocked={locked} />
   }
 
   // 拖动中按预览序渲染;预览里缺的块(拖拽期间新插的)接末尾,保证一个都不丢。

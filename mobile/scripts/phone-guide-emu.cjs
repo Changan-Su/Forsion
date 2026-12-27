@@ -2,7 +2,7 @@
  *
  * What a browser bench cannot show: the signed-out cold start (welcome screen, sign-in tab), the system permission
  * dialogs and the app's own phone-control confirmation over the wizard (order, one at a time), system back, a killed
- * and relaunched process resuming on the same screen, the native dock under the home suggestions, and "the
+ * and relaunched process resuming on the same screen, the guide ending on Home, and "the
  * notification question is never asked twice" (guide asked → LiveIsland.show asks nothing).
  *
  * Mechanics as in native-shell-emu.cjs: debug APK (WebView debugging on), one CDP session per process, a fake token
@@ -356,45 +356,9 @@ const tapPrimary = () => tapEl("document.querySelector('.ob-shell.ob-flow [data-
       note(`C6 after dialogs: wizard ${closed ? 'closed' : JSON.stringify(await wizard())}; native ${JSON.stringify(await nativeStatus())}; keys ${JSON.stringify(await keys())}`)
       assert.ok(closed, 'the wizard did not finish by itself after everything was allowed')
     })
-    await check('C7 home: suggestions shown above Continue (4, or 2 where the screen is short), pill above the native dock', async () => {
-      // the page steps down when one screen cannot hold everything: all → rows (Continue: first two rows) → two (first two suggestions) → none
-      assert.ok(await h.waitPage(cdp, "['all','rows','two'].includes(document.querySelector('.hp-root')?.getAttribute('data-suggest-fit'))", 10000), `suggestion block not shown (fit=${await cdp.eval("document.querySelector('.hp-root')?.getAttribute('data-suggest-fit') ?? null")})`)
-      await h.pause(1200)
-      const order = await cdp.eval(`(() => { const s = document.querySelector('.hp-suggest').getBoundingClientRect(), c = document.querySelector('.hp-continue')?.getBoundingClientRect()
-        const drawn = (sel) => [...document.querySelectorAll(sel)].filter((b) => b.getBoundingClientRect().height > 0)
-        return { fit: document.querySelector('.hp-root').getAttribute('data-suggest-fit'), suggestBottom: s.bottom, continueTop: c ? c.top : null,
-          chips: drawn('.hp-suggest-chip').map((b) => b.textContent.trim()), rowsDrawn: drawn('.hp-continue-row').length, rowsInList: document.querySelectorAll('.hp-continue-row').length } })()`)
-      assert.ok(order.chips.length === (order.fit === 'two' ? 2 : 4), `fit ${order.fit} but ${order.chips.length} suggestions drawn`)
-      assert.ok(order.rowsDrawn === (order.fit === 'all' ? order.rowsInList : Math.min(order.rowsInList, 2)), `fit ${order.fit} but ${order.rowsDrawn}/${order.rowsInList} Continue rows drawn`)
-      const pill = await elRect("document.querySelector('.hp-pill')")
-      const wv = webViewNode(h.nodes(OUT))
-      const dock = h.byId(h.nodes(OUT), 'nativeChrome.dock')
-      note(`C7 ${JSON.stringify(order)} pill(device px, in WebView)=${JSON.stringify(pill)} webview=${JSON.stringify(wv && wv.rect)} dock=${JSON.stringify(dock && dock.rect)}`)
-      shot('C7-home-suggest')
-      assert.ok(order.continueTop === null || order.suggestBottom <= order.continueTop + 1, 'suggestions not above Continue')
-      const pillBottom = wv.rect.top + pill.bottom
-      if (dock) assert.ok(pillBottom <= dock.rect.top, `pill bottom ${Math.round(pillBottom)} below dock top ${dock.rect.top}`)
-      else {
-        // a tablet in landscape has the Spaces on a side rail, no bottom dock: the pill only has to stay inside the page
-        assert.ok(h.byId(h.nodes(OUT), 'nativeChrome.rail'), 'neither a native dock nor a side rail on screen')
-        assert.ok(pillBottom <= wv.rect.bottom, `pill bottom ${Math.round(pillBottom)} below the page bottom ${wv.rect.bottom}`)
-      }
-    })
-    await check('C8 tap a suggestion: composer opens with the text, keyboard up, nothing sent', async () => {
-      const text = await cdp.eval("document.querySelector('.hp-suggest-chip[data-suggest=today]').textContent.trim()")
-      const since = stubLog.length
-      await tapEl("document.querySelector('.hp-suggest-chip[data-suggest=today]')")
-      await h.pause(1500)
-      const field = "document.querySelector('.hp-root .hp-composer textarea, .hp-root .composer textarea, textarea')"
-      const st = await cdp.eval(`(() => { const f = ${field}; return { value: f ? f.value : null, focused: document.activeElement === f, composer: getComputedStyle(document.querySelector('.hp-root .hp-composer')).display } })()`)
-      const ime = /mInputShown=true/.test(h.adb('shell', 'dumpsys', 'input_method'))
-      const sent = stubLog.slice(since).filter((l) => /^POST .*\/(runs|messages|sessions)/.test(l))
-      note(`C8 chip="${text}" composer=${JSON.stringify(st)} ime=${ime} posts=${JSON.stringify(sent)}`)
-      shot('C8-suggest-tapped')
-      assert.equal(st.value, text, 'composer text is the suggestion')
-      assert.ok(ime, 'keyboard is not up')
-      assert.deepEqual(sent, [], 'something was sent')
-      h.key(4) // keyboard down
+    await check('C7 the guide ends on Home, showing Daily planner', async () => {
+      assert.ok(await h.waitPage(cdp, "document.querySelector('.home-portable-picker')?.value === 'today'", 10000), 'Home is not Daily planner')
+      shot('C7-home')
     })
   }
 
@@ -560,7 +524,6 @@ const tapPrimary = () => tapEl("document.querySelector('.ob-shell.ob-flow [data-
       note(`E1 keys after skip ${JSON.stringify(k)}`)
       assert.equal(k.forsion_phone_guide_rev, '1')
       assert.equal(k.forsion_phone_guide_suggest, null)
-      assert.equal(await cdp.eval("document.querySelectorAll('.hp-suggest-chip').length"), 0, 'suggestions shown after an update run')
       h.adb('shell', 'am', 'force-stop', PKG)
       start()
       await attach()
@@ -571,7 +534,7 @@ const tapPrimary = () => tapEl("document.querySelector('.ob-shell.ob-flow [data-
     await check('E2 only the done key (what other benches seed): no wizard at all', async () => {
       await freshSignedIn({ forsion_tangu_onboarding_done: '1' })
       // a cold start after pm clear can take well over 5 s on a loaded emulator
-      const shell = await h.waitPage(cdp, "!!document.querySelector('.hp-root, .mb-shell')", 20000)
+      const shell = await h.waitPage(cdp, "!!document.querySelector('.mb-shell')", 20000)
       assert.ok(shell, 'app shell not mounted')
       await h.pause(1500) // a wizard that would show comes up with the shell
       assert.equal(await cdp.eval("!!document.querySelector('.ob-shell.ob-flow')"), false, 'a wizard showed')

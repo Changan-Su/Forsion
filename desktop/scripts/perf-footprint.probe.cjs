@@ -72,7 +72,6 @@ const ACTIONS = {
   home: (a) => P.enterSpace(a, 'home'), tangu: (a) => P.enterSpace(a, 'tangu'), amadeus: (a) => P.enterSpace(a, 'amadeus'), calendar: (a) => P.enterSpace(a, 'calendar'),
   settings: async (a) => { await key(a, ',', 4); await sleep(1500); await key(a, 'Escape', 0) },
   palette: async (a) => { await key(a, 'k', 4); await sleep(1200); await key(a, 'Escape', 0) },
-  homeFocus: async (a) => { await P.enterSpace(a, 'home'); await sleep(800); await a.eval(`document.querySelector('.hp-root textarea, .hp-root [contenteditable]')?.focus()`); await sleep(1500); await a.eval('document.activeElement?.blur()') },
   account: async (a) => { const open = () => a.eval(`[...document.querySelectorAll('button,[role=button]')].find(b=>/账号与设置/.test((b.getAttribute('aria-label')||'')+b.title))?.click()`); await open(); await sleep(700) }, // 只开不关:浮层展开途中的整图在关掉几秒后就没了
   resize: async (a) => { for (const k of [0.7, 0.85, 1]) { await a.mainEval(`const w=E.BrowserWindow.getAllWindows().sort((a,b)=>a.id-b.id)[0];w.setSize(${Math.round(W * k)},${Math.round(H * k)});`); await sleep(500) } },
   note: async (a) => { await P.enterSpace(a, 'amadeus'); await sleep(800); await a.eval(`[...document.querySelectorAll('[class*=tree] *,[class*=side] *')].find(e=>e.children.length===0&&/测试页 3/.test(e.textContent))?.click()`); await sleep(1200) },
@@ -83,7 +82,7 @@ async function key(a, k, mod) { for (const type of ['rawKeyDown', 'keyUp']) awai
 async function hunt(app, cfg) {
   const gpuPid = P.procs(app).gpu
   let prev = await P.gpuImages(app, gpuPid)
-  const steps = arg('steps', 'home,homeFocus,tangu,settings,palette,amadeus,note,calendar,resize,home').split(',')
+  const steps = arg('steps', 'home,tangu,settings,palette,amadeus,note,calendar,resize,home').split(',')
   log({ scene, cfg, step: 'start', ...summary(prev) })
   for (const st of steps) {
     const t = Date.now()

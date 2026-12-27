@@ -1,3 +1,4 @@
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import { LocalPluginCheck } from './LocalPluginCheck'
 import { forsionPluginSource } from './PluginSettingsHost'
 import { dataFor, legacyNotice, useHostUsage } from '../amadeus/plugins/hostRuntime'
@@ -593,6 +594,7 @@ export const PluginSettingsView: React.FC<{ pluginId: string; def: SettingsViewC
     if (!el) return
     let dispose: (() => void) | void
     try {
+      motionSurface(el)
       dispose = def.mount(el, { anchor })
     } catch (e) {
       console.error(`[amadeus] 插件 ${pluginId} 的设置面板 mount 抛错`, e)

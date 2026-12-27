@@ -1,3 +1,8 @@
+---
+title: Intelligent UI 与 MCP Apps、A2UI 和 AG-UI 的互操作
+description: 评估在 Intelligent UI 中托管 MCP Apps 和映射 A2UI、AG-UI 的可行性，列出适合试点和暂缓的部分。
+---
+
 # Intelligent UI 互操作：MCP Apps 宿主与 A2UI / AG-UI 映射（ADR，2026-12-11）
 
 对应 #1092（IUI-09，总计划 #1083）。本轮是限时的可行性报告与采用 / 暂缓决定：没有改生产依赖，没有写示例代码，也没有运行任何新实现；可运行的垂直示例放在下一步。代码基线为 `f0a32a731`（2026-12-11 的 main，已包含 #1172 的原生卡门禁拆分）；下文行号均以此为准，issue 正文里的行号（基线 `8e05189`）已有偏移。

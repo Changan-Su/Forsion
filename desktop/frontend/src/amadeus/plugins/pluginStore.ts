@@ -13,6 +13,7 @@ import { pushMobileBack } from '../lib/mobileBack'
 import { desktopAccount } from './desktopAccount'
 import { readEntitlement } from './entitlement'
 import { setPluginViewHead, setPluginViewModes } from './pluginViewModes'
+import { slideFrom } from './pluginMotion'
 import { markPluginSurface } from './pluginSurfaces'
 import { captureBridge, captureError, capturePluginElement, checkCaptureArgs, recordPluginElement } from './pluginCapture'
 import { registerFont as registerHostFont } from '../../fontPresets'
@@ -3283,6 +3284,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         const dispose = scope.own('mount', () => { unmark(); h.close() }, 'float')
         return { el: h.el, get anchor() { return h.anchor }, get closed() { return h.closed }, move: (a) => h.move(a), close: dispose }
       },
+      slideFrom: (el, from) => { if (ctxAlive()) slideFrom(el, from) },
       // 提示框:LCL 那一份(hoverSurface.ts),同宿主按钮 / 侧栏行;插件停用 / 重载时统一收掉。同步可用,不走动态 import(很小)。
       attachTooltip: (el, content, opts = {}) => {
         if (!ctxAlive()) return { update() {}, dispose() {} }
@@ -3682,9 +3684,11 @@ export const usePluginStore = create<PluginState>((set, get) => {
                   const modelId = typeof options?.modelId === 'string' && !channel?.modelId ? options.modelId : ''
                   await engineJsonRequest(target, `/agent/channels/${kind}/config`, { method: 'PUT', body: JSON.stringify(modelId ? { ...patch, modelId } : patch) })
                   if (!ctxAlive()) throw new Error('plugin disabled')
-                  const r = await engineJsonRequest<{ accountId: string; label: string; sessionId: string }>(target, `/agent/channels/${kind}/connect`, { method: 'POST', body: '{}' })
-                  if (ctxAlive()) clearHostDenials(pluginId, 'ctx.tangu.connectChannel') // 旧一次激活在途的请求成功了,别撤新一次激活的记录
-                  return { ok: true as const, accountId: r.accountId, label: r.label, sessionId: r.sessionId }
+                  const r = await engineJsonRequest<{ accountId: string; label: string; sessionId: string; pairing?: { code: string; expiresAt: number } }>(
+                    target, `/agent/channels/${kind}/connect`, { method: 'POST', body: JSON.stringify({ showsPairingCode: true }) })
+                  if (!ctxAlive()) throw new Error('plugin disabled')
+                  clearHostDenials(pluginId, 'ctx.tangu.connectChannel')
+                  return { ok: true as const, accountId: r.accountId, label: r.label, sessionId: r.sessionId, ...(r.pairing && { pairing: r.pairing }) }
                 } catch (e) { return { ok: false as const, error: String((e as Error)?.message || e) } }
               },
             } : {}),

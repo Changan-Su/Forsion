@@ -5,6 +5,7 @@ import './spaceWindowLanding'
 import { createRoot } from 'react-dom/client'
 import { HostMotionConfig } from './theme/motionTheme'
 import { Root } from './Root'
+import { IcsSaveToast } from './amadeusOverlays'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { installLocalUnitTaskbarIcon } from './components/localUnits'
 import './styles/base.css'
@@ -136,6 +137,7 @@ function boot(activateTangu: Parameters<typeof installEngine>[0]): void {
         <ErrorBoundary>
           {!isPreview && kind === 'main' && <SyncFocusCapability />}
           {isPreview ? <PreviewChat /> : kind === 'mini' ? <MiniRoot /> : kind === 'floating' ? <FloatingRoot /> : kind === 'pip' ? <PipRoot /> : kind === 'detached' ? (unitWindowId() ? <UnitWindowRoot /> : <DetachedRoot />) : <Root />}
+          {!isPreview && <IcsSaveToast />}
         </ErrorBoundary>
       </HostMotionConfig>
     </LocaleProvider>,

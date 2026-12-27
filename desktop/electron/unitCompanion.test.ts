@@ -106,9 +106,9 @@ describe('notifications', () => {
     await vi.waitFor(() => expect(units[A].d.handOver).toHaveBeenCalledWith('default'))
     expect(me.d.showMain).not.toHaveBeenCalled()
   })
-  it('a sticky notice can be withdrawn', async () => {
+  it('a notice, sticky or not, can be withdrawn', async () => {
     const { me, units } = await pair({ owner: true, units: { [A]: false } })
-    const h = units[A].c.notify({ title: 't', body: '', sticky: true })
+    const h = units[A].c.notify({ title: 't', body: '' })
     await vi.waitFor(() => expect(me.posted).toHaveLength(1))
     h!.close()
     await vi.waitFor(() => expect(me.d.post.mock.results[0].value.close).toHaveBeenCalled())
