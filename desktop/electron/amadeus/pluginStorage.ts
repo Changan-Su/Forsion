@@ -277,19 +277,15 @@ export function createPluginStorageHost(deps: PluginStorageHostDeps) {
       if (destHash === null) {
         await fs.mkdir(path.dirname(dest), { recursive: true })
         const tmp = tempOf(dest)
-        // Windows 上只读副本可能无法再以写权限打开。用创建时的句柄刷盘，源文件始终只读。
-        const mode = process.platform === 'win32' ? 0o600 : (await fs.stat(f.src)).mode & 0o777
-        const handle = await fs.open(tmp, 'wx', mode)
+        let created = false
         let published = false
         try {
-          try {
-            await fs.writeFile(handle, createReadStream(f.src))
-            await handle.sync()
-          } finally { await handle.close() }
+          await fs.copyFile(f.src, tmp, fsConstants.COPYFILE_EXCL)
+          created = true
           if (await hashFile(tmp) !== srcHash) throw new Error(`Copy of ${f.rel || path.basename(f.src)} does not match its source`)
           published = await publishExclusive(tmp, dest)
         } finally {
-          await fs.rm(tmp, { force: true }).catch(() => {})
+          if (created) await fs.rm(tmp, { force: true }).catch(() => {})
         }
         if (published) { copied++; continue }
         destHash = await hashFile(dest) // 复制途中别人(引擎半身)先写进来了:按「已经有」比
