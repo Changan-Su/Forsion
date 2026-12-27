@@ -8,14 +8,15 @@ import { displayAvatar, displayAccountOf } from '../../services/backendService'
  * 不 import appStore 的值 —— 它是组装点,反过来引会成环。
  */
 import { requestChatRight } from '../chatRight'
-import { dmTaskParents } from '../../../../../tangu-agent/src/contracts/dmTasks'
+import { dmTaskParents, isDmTaskRow } from '../../../../../tangu-agent/src/contracts/dmTasks'
 import type { EnginePluginMode } from '../../views/chatModes'
 import { isAutoLiveView, BROWSER_TOOL, nextReplyOperation } from '../operation'
-import { useChildChat } from '../../stores/childChatStore'
+import { sessionOnScreen, useChildChat } from '../../stores/childChatStore'
 import { readGroupSpeech, splitDoneMark } from '../../../../../tangu-agent/src/contracts/groupSpeech'
 import { createRunEventBatch } from './runEventBatch'
 import { publishUIArrivals, uiArrivalKey } from './intelligentUiArrivals'
-import type { ProjectSettings, AgentConfig, AgentRunEvent, Attachment, CtxInfo, FailedRunRecord, UIStateSeenRecord, ModelsResponse, NormalAgentDef, MsgSeg, SessionRecord, SketchItem, SubChat, TanguDesktopConfig, TodoItem, ToolEvent, UiMessage, WorkspaceDescriptor, StoredDesktopConfig, TeamDef, ThinkingLevel } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import type { ComposerMake } from '../../../../../tangu-agent/src/contracts/composerMake'
+import type { ProjectSettings, AgentConfig, AgentRunEvent, Attachment, CtxInfo, FailedRunRecord, UIStateSeenRecord, MessageMakeRecord, ModelsResponse, NormalAgentDef, MsgSeg, SessionRecord, SketchItem, SubChat, TanguDesktopConfig, TodoItem, ToolEvent, UiMessage, WorkspaceDescriptor, StoredDesktopConfig, TeamDef, ThinkingLevel } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { clearDeviceSticky, noteDeviceRefusal } from '../../services/deviceMarks' // P1-K7a
 import { tanguDelegatedAdmin } from '../delegatedRole'
 import { DEFAULT_CLOUD_PROJECT, DEFAULT_LOCAL_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, cloudProjectKey, isHomeSession, isIndependentOrbitConfig, isTeamImageAvatar, sessionWorkspaceKey, SHOW_SYSTEM_PROMPT_KEY, THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -109,8 +110,9 @@ registerMessages({
 export type SpecialKind = 'agents' | 'workspace'
 /** send 的附加选项(放在位置参数之后,免得再往那串位置参数里加)。newTopic:运行中这条按「另起话题」插话(11-08)。 */
 type RetrySource = { failedRunId?: string; scope?: string; skillIds?: string[]; mentions?: FailedSend['mentions'] }
-type RetryTarget = RetrySource & { userId: string; text: string; attachments: Attachment[]; tailId: string; scope: string }
-export interface SendOpts { newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget }
+type RetryTarget = RetrySource & { make?: ComposerMake; userId: string; text: string; attachments: Attachment[]; tailId: string; scope: string }
+/** make:这条发出时输入框参数行的设置。插话、排队、重试、编辑重发都带原来那份,不取当下的。 */
+export interface SendOpts { make?: ComposerMake; newTopic?: boolean; requestId?: string; retryOf?: string; scope?: string; pin?: RetryTarget }
 
 function newRequestId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
@@ -290,6 +292,12 @@ export function withUICarry(ui: UiMessage[], receipts: UIStateSeenRecord[] | und
     if (!cards?.length || JSON.stringify(m.uiCarry?.cards) === JSON.stringify(cards)) return m
     return { ...m, uiCarry: { ...m.uiCarry, cards } }
   })
+}
+/** 重开对话时把每条消息发出时的参数行设置接回去(引擎 services/messageMakes.ts);没有记录的行不动。 */
+export function withMakes(ui: UiMessage[], makes: MessageMakeRecord[] | undefined): UiMessage[] {
+  if (!makes?.length) return ui
+  const byId = new Map(makes.map(r => [r.user_message_id, r.make]))
+  return ui.map(m => (m.role === 'user' && !m.make && byId.has(m.id) ? { ...m, make: byId.get(m.id) } : m))
 }
 const receiptsChange = (rows: UiMessage[], receipts: UIStateSeenRecord[] | undefined): boolean =>
   !!receipts?.some(r => { const m = rows.find(x => x.id === r.user_message_id); return !!m && JSON.stringify(m.uiCarry?.cards) !== JSON.stringify(r.cards) })
@@ -1248,7 +1256,7 @@ export function compareHistoryRows(a: UiMessage, b: UiMessage): number {
 
 function reconcileHistory(rows: UiMessage[], reply: HistoryReply, state: AppState, sid: string): UiMessage[] {
   const withFailures = withFailedRuns(rows, reply.failedRuns, agentStamp(state, state.configBySession[sid]))
-  return withInterruptedTurns(withUICarry(withFailures.sort(compareHistoryRows), reply.uiStateSeen))
+  return withInterruptedTurns(withMakes(withUICarry(withFailures.sort(compareHistoryRows), reply.uiStateSeen), reply.makes))
 }
 
 // A missed turn_boundary can leave several persisted messages after the streaming bubble.
@@ -1296,7 +1304,7 @@ function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage,
     const removed = new Set(reply.page?.removed)
     const resetPersisted = !!previous?.ids.length && previous.ids.every(id => removed.has(id))
     if (resetPersisted) expandedHistory.delete(sid)
-    if (!reply.messages.length && !reply.failedRuns.length && !removed.size && !receiptsChange(existing, reply.uiStateSeen)) return s
+    if (!reply.messages.length && !reply.failedRuns.length && !removed.size && !receiptsChange(existing, reply.uiStateSeen) && !reply.makes?.some(r => existing.some(m => m.id === r.user_message_id && !m.make))) return s
     const byId = new Map(historyRows(reply, s).map(m => [m.id, m]))
     for (const m of existing) {
       if ((removed.has(m.id) || (resetPersisted && m.historyOrder !== undefined)) && m.status !== 'streaming') continue
@@ -1501,6 +1509,7 @@ export interface TanguState {
   historyLoading: Record<string, boolean>
   /** A pending run lookup guards the history tail. Known unsuccessful replies are guarded by id. */
   uiRunCheckBySession: Record<string, 'pending' | readonly string[] | undefined>
+  clearUnread(ids: readonly string[]): void
   loadSessionHistory(sessionId: string, options?: { preserveUnread?: boolean }): Promise<void>
   historyTail(sessionId: string): api.ChatPage | undefined
   readTranscriptPage(sessionId: string, cursor: api.ChatPageCursor): Promise<TranscriptPage>
@@ -2307,11 +2316,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       }
       case 'turn_boundary': {
         const newId = pl.newAssistantId
-        const users: Array<{ id: string; content: string }> = Array.isArray(pl.userMessages) ? pl.userMessages : []
+        const users: Array<{ id: string; content: string; make?: ComposerMake }> = Array.isArray(pl.userMessages) ? pl.userMessages : []
         // 附件随注入迁移(Codex 评审 #2):turn_boundary 刻意只带 id/content(附件可达数 MB,不过 SSE),
         // 附件从等待区条目上就地合并进新用户消息;引擎落库时存了 attachments,刷新后两边一致。
         const pendAtt = new Map((get().steerPendingBySession[sessionId] || [])
           .filter((p) => p.attachments?.length).map((p) => [p.id, p.attachments!] as const))
+        const pendMake = new Map((get().steerPendingBySession[sessionId] || []).map((p) => [p.id, p.make] as const))
         // 注入达成:这些消息离开 steer 等待区(下方 additions 负责把它们插进对话)。
         if (users.length) {
           const injected = new Set(users.map((u) => u.id))
@@ -2341,7 +2351,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
             } : m))
             .filter((m) => !(finalizedId && m.id === finalizedId && !m.content.trim() && !(m.toolEvents?.length) && !keep(m)))
           const additions: UiMessage[] = []
-          for (const u of users) if (!have.has(u.id)) additions.push({ id: u.id, role: 'user', content: u.content, attachments: pendAtt.get(u.id), status: 'done', timestamp: Date.now() })
+          for (const u of users) if (!have.has(u.id)) additions.push({ id: u.id, role: 'user', content: u.content, attachments: pendAtt.get(u.id), ...((u.make ?? pendMake.get(u.id)) ? { make: u.make ?? pendMake.get(u.id) } : {}), status: 'done', timestamp: Date.now() })
           // 任务清单跟着当前段走:跑着转圈、停在这段报「已停止」;旧段不留快照(上面已拿走)
           if (newId && !have.has(newId)) additions.push({ id: newId, role: 'assistant', content: '', status: 'streaming', timestamp: Date.now() + 1, agentId: prevSeg?.agentId, agentName: prevSeg?.agentName, ...(operation && { operation }), ...(carryTodos ? { todos: prevSeg!.todos } : {}) })
           // 回放(重开 / pollSession 接上在跑的 run)时新段已经在历史里了:引擎边跑边落库,那一行带着做到一半的正文 / 占位结果,
@@ -2444,7 +2454,21 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         }))
         expireRunPrompts(set, sessionId, runId)
         noteRunEnd(get(), sessionId, runId, pl.aborted ? 'aborted' : 'error', pl.aborted ? undefined : String(pl.error || ''))
+        const session = get().sessions.find(x => x.id === sessionId)
+        const cfg = get().configBySession[sessionId] ?? session?.agent_config
+        const failedTask = !aborted && !cfg?.soloAgentSlug && !cfg?.soloEngineId && !(session && isDmTaskRow(session))
         endRun(set, get, sessionId, runId) // planAutoStart 的作废清理在 endRun 里统一做(含 stop/看门狗路径)
+        if (!aborted) {
+          // 引擎先发这条事件、后写失败状态,稍后再取原因;头一次没赶上(库忙、请求失败)还有一次
+          for (const ms of [1500, 6000]) setTimeout(() => { void get().refreshSessions(get().cfg).catch(() => {}) }, ms)
+          // endRun 按 activeId(最后打开的会话)判要不要记未读,切去别的 Space 或离开窗口它都不变:人不在眼前时补记
+          const watched = typeof document !== 'undefined' && !document.hidden && document.hasFocus() && sessionOnScreen(sessionId)
+          if (failedTask && !watched && !get().unread.has(sessionId)) {
+            const unread = new Set(get().unread).add(sessionId)
+            saveUnread(unread)
+            set({ unread })
+          }
+        }
         clearSuggestion(sessionId)
         if (!aborted && typeof pl.error === 'string' && /\btoken_quota_exceeded\b/i.test(pl.error)) {
           refreshRunQuota(true)
@@ -2795,7 +2819,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           const local = existing.get(m.id)
           if (m.role === 'user') {
             injected.add(m.id)
-            return { ...local, ...m, attachments: m.attachments ?? local?.attachments ?? pending.find(p => p.id === m.id)?.attachments }
+            return { ...local, ...m, make: m.make ?? local?.make ?? pending.find(p => p.id === m.id)?.make, attachments: m.attachments ?? local?.attachments ?? pending.find(p => p.id === m.id)?.attachments }
           }
           return restoreReply(m, local)
         })
@@ -2992,6 +3016,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       const failures = [...reply.failedRuns]
       // Card receipts of every page read (#1097); one page without them (older engine) leaves them all out.
       let receipts = reply.uiStateSeen ? [...reply.uiStateSeen] : undefined
+      let makes = reply.makes ?? []
       // Include a predecessor as well, so edits at a page boundary fork from
       // the actual preceding message and regenerate can find its question.
       const needsEarlier = () => {
@@ -3004,10 +3029,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         if (!reply.page || reply.page.missing || !reply.messages.length || reply.messages[0].id === beforeId) return false
         records = [...reply.messages, ...records]
         failures.push(...reply.failedRuns)
+        makes = [...(reply.makes ?? []), ...makes]
         receipts = receipts && reply.uiStateSeen ? [...reply.uiStateSeen, ...receipts] : undefined
       }
       if (generation !== host.authGen() || !sameRef(target.ref, refForSession(sid)) || (messageId && !records.some(m => m.id === messageId))) return false
-      mergeHistory(sid, { messages: records, failedRuns: failures, ...(receipts ? { uiStateSeen: receipts } : {}), page: undefined })
+      mergeHistory(sid, { messages: records, failedRuns: failures, ...(receipts ? { uiStateSeen: receipts } : {}), makes, page: undefined })
       expandedHistory.add(sid)
       return true
     } catch (e: any) {
@@ -3016,16 +3042,20 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     }
   },
 
+  clearUnread: (ids) => {
+    const unread = get().unread
+    if (!ids.some(id => unread.has(id))) return
+    const next = new Set(unread)
+    for (const id of ids) next.delete(id)
+    saveUnread(next)
+    set({ unread: next })
+  },
+
   loadSessionHistory: async (sessionId, options) => {
     const generation = host.authGen()
     const t = get().tr
     if (!sessionId || !sessionReachable(get(), sessionId)) return // S4:按会话所在的引擎判,不一律看焦点的连接态
-    if (!options?.preserveUnread && get().unread.has(sessionId)) {
-      const next = new Set(get().unread)
-      next.delete(sessionId)
-      saveUnread(next)
-      set({ unread: next })
-    }
+    if (!options?.preserveUnread) get().clearUnread([sessionId])
     if (loadedHistory.has(sessionId)) return historyInflight.get(sessionId)
     loadedHistory.add(sessionId)
     let landed!: () => void
@@ -4012,7 +4042,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       const at = Date.now()
       const uncertain = !e?.status || e.status >= 500 || e.status === 408
       const review = e?.status === 409
-      const item: FailedSend = { scope, requestId, retryOf: opts?.retryOf, uncertain, review, id: `failed-${at}-${Math.random().toString(36).slice(2, 6)}`, text, attachments, skillIds, mentions, reason: failReason(e), detail: String(e?.message || e), at, known }
+      const item: FailedSend = { scope, requestId, retryOf: opts?.retryOf, uncertain, review, id: `failed-${at}-${Math.random().toString(36).slice(2, 6)}`, text, attachments, make: opts?.make, skillIds, mentions, reason: failReason(e), detail: String(e?.message || e), at, known }
       set((st) => ({ failedBySession: { ...st.failedBySession, [sid]: [...(st.failedBySession[sid] || []), item] } }))
     }
     const activeRunId = get().runningBySession[sessionId]
@@ -4023,7 +4053,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // ponytail: 排队消息只带正文 + 附件(同 steer),@ 提及 / 技能钉选不随队。
     // 「另起话题」(opts.newTopic)进了队也不带:队里的只在 run 收尾后才发,那时已没有手头的活可挪(同 409 回退)。
     if (!fromQueue && (queueBusy(get(), sessionId) || (activeRunId && /^\/refine(\s|$)/.test(text)))) {
-      queueAfterRun(set, sessionId, { text, attachments })
+      queueAfterRun(set, sessionId, { text, attachments, make: opts?.make })
       set((s) => ({ steerSentBySession: { ...s.steerSentBySession, [sessionId]: [...(s.steerSentBySession[sessionId] || []), text] } }))
       drainQueued(get, set, sessionId)
       return true
@@ -4031,7 +4061,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     if (activeRunId) {
       try {
         const target = targetForSession(sessionId)
-        const sr = await steerRun(target, activeRunId, { message: text, attachments, ...(opts?.newTopic ? { newTopic: true } : {}) })
+        const sr = await steerRun(target, activeRunId, { message: text, attachments, ...(opts?.newTopic ? { newTopic: true } : {}), ...(opts?.make ? { make: opts.make } : {}) })
         if (sr.ok) {
           // G2 所有权转移:用户此刻在**这个**窗口/这台设备说话,界面动作就该落在这里。
           // 只在 startRun 处认领的话,「A 设备起 run、用户换到 B 设备追一句」会让 A 替 B 执行并
@@ -4041,7 +4071,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           uiActionOwnedRuns.set(activeRunId, target.via)
           // 不直接上屏:消息进「steer 等待区」,引擎在迭代边界注入并发 turn_boundary 后才进对话
           // (此前的立即上屏是谎报——引擎此刻还没读到它)。入队即记 ↑ 历史(类 pi):删/撤回后仍可找回。
-          set((s) => steerAcceptPatch(s, sessionId, activeRunId, { id: sr.userMessageId || `u-${Date.now()}`, text, attachments }))
+          set((s) => steerAcceptPatch(s, sessionId, activeRunId, { id: sr.userMessageId || `u-${Date.now()}`, text, attachments, ...(opts?.make ? { make: opts.make } : {}) }))
           return true
         }
       } catch (e: any) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
@@ -4063,7 +4093,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     try {
       const sentCards = cards.filter((c) => !c.carried), uiState = sentCards.map((c) => c.snapshot)
       const target = targetForSession(sessionId)
-      const r = await startRun(target, { sessionId, requestId, retryOf: opts?.retryOf, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}) })
+      const r = await startRun(target, { sessionId, requestId, retryOf: opts?.retryOf, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}), ...(opts?.make ? { make: opts.make } : {}) })
       if (scope !== sessionTargetScope(targetForSession(sessionId))) return false
       // 只记引擎回执写进上下文的卡(+ 本条正文自带状态的卡);老引擎不回执 → 留到下次再带,无害。
       markUICardsSent(seenUICards(cards, r.uiStateSeen))
@@ -4084,7 +4114,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         messagesBySession: { ...s.messagesBySession, [sessionId]: [
           ...(s.messagesBySession[sessionId] || []).filter(m => !opts?.retryOf || (m as UiMessage & RetrySource).failedRunId !== opts.retryOf),
           ...((s.messagesBySession[sessionId] || []).some(m => m.id === r.userMessageId) ? [] : [
-            { id: r.userMessageId, role: 'user' as const, content: text, attachments, status: 'done' as const, timestamp: sentAt, ...(uiCarry ? { uiCarry } : {}) },
+            { id: r.userMessageId, role: 'user' as const, content: text, attachments, status: 'done' as const, timestamp: sentAt, ...(uiCarry ? { uiCarry } : {}), ...(opts?.make ? { make: opts.make } : {}) },
           ]),
           { ...source, id: r.assistantMessageId, role: 'assistant', content: '', status: 'streaming', timestamp: sentAt + 1, ...stamp },
         ] },
@@ -4244,7 +4274,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 正在朗读的消息被删(重新生成/编辑重发)→ 停播,否则音频没了停止按钮还在响。
     const speaking = ttsState()
     if (speaking && removed.some((m) => m.id === speaking.key)) stopSpeaking()
-    const ok = await get().send(text, attachments, undefined, pin?.skillIds, pin?.mentions, sid, fromQueue, !!pin, pin ? { scope: pin.scope } : undefined)
+    const ok = await get().send(text, attachments, undefined, pin?.skillIds, pin?.mentions, sid, fromQueue, !!pin, pin ? { scope: pin.scope, make: cut.make } : cut.make ? { make: cut.make } : undefined)
     if (!ok) {
       set((s) => ({ messagesBySession: { ...s.messagesBySession, [sid]: [...(s.messagesBySession[sid] || []).filter(m => !removedIds.has(m.id)), ...removed].sort((a, b) => a.timestamp - b.timestamp) } }))
       get().toast(t('app.resendFailed'), true)
@@ -4271,7 +4301,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       tanguCount('chatRetry')
       queueAfterRun(set, sid, { text: '/retry', kind: 'retry', pin: {
         scope, userId: user.id, tailId: tail.id, text: user.content, attachments: structuredClone(user.attachments || []),
-        failedRunId: source.failedRunId, skillIds: source.skillIds, mentions: source.mentions,
+        failedRunId: source.failedRunId, skillIds: source.skillIds, mentions: source.mentions, make: user.make,
       } })
       drainQueued(get, set, sid)
       return true
@@ -4292,7 +4322,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       const records = await api.listMessages(targetForSession(sid), sid, 2).catch(() => null)
       if (records?.at(-1)?.id !== pin.userId || !retryMatches(rows(), pin) || get().runningBySession[sid] ||
           scope !== sessionTargetScope(targetForSession(sid))) return review()
-      const ok = await get().send(pin.text, pin.attachments, undefined, pin.skillIds, pin.mentions, sid, true, true, { retryOf: pin.failedRunId, scope, pin })
+      const ok = await get().send(pin.text, pin.attachments, undefined, pin.skillIds, pin.mentions, sid, true, true, { retryOf: pin.failedRunId, scope, pin, make: pin.make })
       return ok || review()
     }
     return await get().truncateAndResend(u, pin.text, pin.attachments, sid, true, pin) || review()
@@ -4303,8 +4333,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     // 起 run 往返途中 running 还没置上:失败行、右栏卡、额度按钮各点一下也只发一次(Codex 评审)
     if (!sid || get().runningBySession[sid] || continuing.has(sid)) return false
     continuing.add(sid)
+    // 接着做的还是上一句的活:用上一句发出时的参数行设置
+    const make = (get().messagesBySession[sid] || []).slice().reverse().find((m) => m.role === 'user' && !isContinuationRow(m.content))?.make
     if (opts?.quotaFallback) quotaFallbackNext.set(sid, Date.now())
-    try { return await get().send(turnResumeMarker(opts?.reason ?? 'error'), [], undefined, undefined, undefined, sid) } finally { continuing.delete(sid) }
+    try { return await get().send(turnResumeMarker(opts?.reason ?? 'error'), [], undefined, undefined, undefined, sid, undefined, undefined, make ? { make } : undefined) } finally { continuing.delete(sid) }
   },
 
   editUserMessage: (messageId, newText, targetSessionId) => {
@@ -4864,7 +4896,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         return
       }
       if (await get().send(item.text, item.attachments, item.workspaceFiles, item.skillIds, item.mentions, sessionId, false, true,
-        { requestId: item.uncertain ? item.requestId : undefined, retryOf: item.retryOf, scope: item.scope })) get().discardFailed(sessionId, id)
+        { requestId: item.uncertain ? item.requestId : undefined, retryOf: item.retryOf, scope: item.scope, make: item.make })) get().discardFailed(sessionId, id)
     } finally { retrying.delete(id) }
   },
 
@@ -4904,7 +4936,7 @@ export function steerAcceptPatch(
   s: Pick<AppState, 'messagesBySession' | 'runningBySession' | 'steerPendingBySession' | 'steerSentBySession'>,
   sessionId: string,
   runId: string,
-  item: { id: string; text: string; attachments?: Attachment[] },
+  item: { id: string; text: string; attachments?: Attachment[]; make?: ComposerMake },
 ): Partial<AppState> {
   const sent = { steerSentBySession: { ...s.steerSentBySession, [sessionId]: [...(s.steerSentBySession[sessionId] || []), item.text] } }
   const already = (s.messagesBySession[sessionId] || []).some((m) => m.id === item.id)
@@ -4980,8 +5012,12 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
             ? { ...m, content: s.tr(compactionEnd === 'aborted' ? 'ctx.compaction.aborted' : 'ctx.compaction.failed'),
               compaction: { ...m.compaction, status: compactionEnd, skippable: false } } : m) },
       } : {}),
-      // 列表行带的 busy 是上次刷新时的快照:本端订阅的这一轮收了尾就别再让行尾转圈等下一次刷新
-      ...(s.sessions.some((x) => x.id === sessionId && x.busy) ? { sessions: s.sessions.map((x) => (x.id === sessionId ? { ...x, busy: false } : x)) } : {}),
+      // 列表行是上次刷新时的快照:本端订阅的这一轮收了尾就别再让行尾转圈;上一轮留下的失败和问句也作废,不然要亮到下一次刷新
+      ...(s.sessions.some((x) => x.id === sessionId && (x.busy || x.last_failure || x.last_question)) ? { sessions: s.sessions.map((x) => (x.id === sessionId ? {
+        ...x, busy: false,
+        last_failure: x.last_failure?.run_id === runId ? x.last_failure : undefined,
+        ...(x.last_question ? { awaiting_user: false, last_question: undefined } : {}),
+      } : x)) } : {}),
       ...(rs?.runId === runId ? { runStatsBySession: { ...s.runStatsBySession, [sessionId]: finishRunStats(rs, Date.now()) } } : {}),
       stoppingBySession: { ...s.stoppingBySession, [sessionId]: undefined },
       // 靠轮询确认停止、没收到 SSE 终态时:重试 / 等网横幅也一并撤,别挂到下一轮
@@ -5008,7 +5044,7 @@ function endRun(set: (fn: (s: AppState) => Partial<AppState>) => void, get: () =
 }
 
 type SetFn = (fn: (s: AppState) => Partial<AppState>) => void
-export type QueueItem = { requestId?: string; scope?: string; pin?: RetryTarget; id: string; text: string; attachments?: Attachment[]; localOnly?: boolean; kind?: 'compact' | 'retry'; focus?: string }
+export type QueueItem = { make?: ComposerMake; requestId?: string; scope?: string; pin?: RetryTarget; id: string; text: string; attachments?: Attachment[]; localOnly?: boolean; kind?: 'compact' | 'retry'; focus?: string }
 
 /** drainQueued 发出的 send 还在途(startRun 未回,running 还没置上)的会话:这段时间新来的也得排队,不许抢跑。 */
 const queueDispatchingRetry = new Set<string>()
@@ -5065,7 +5101,7 @@ function drainQueued(get: () => AppState, set: SetFn, sessionId: string): void {
       if (accepted) { await get().pollSession(sessionId); return true }
       if (get().runningBySession[sessionId] || queueDispatching.get(sessionId) !== token) return false
     }
-    return get().send(item.text, item.attachments || [], undefined, undefined, undefined, sessionId, true, false, { requestId, scope })
+    return get().send(item.text, item.attachments || [], undefined, undefined, undefined, sessionId, true, false, { requestId, scope, make: item.make })
   }
   const dispatch = item.kind === 'retry' ? get().retry(sessionId, item.pin) : dispatchMessage()
   void dispatch
@@ -5075,7 +5111,7 @@ function drainQueued(get: () => AppState, set: SetFn, sessionId: string): void {
       clearTimeout(valve)
       release()
       // 没发出去(网络 / 额度;send 已 toast):放回队首,后面的不越过它。下一次发送 / 压缩会连它一起重试,也可 × 掉。
-      if (!ok) queueAfterRun(set, sessionId, { text: item.text, attachments: item.attachments, kind: item.kind, pin: item.pin, requestId, scope }, true)
+      if (!ok) queueAfterRun(set, sessionId, { text: item.text, attachments: item.attachments, make: item.make, kind: item.kind, pin: item.pin, requestId, scope }, true)
       // 发出去了:run 已起,endRun 再取下一条;这里再 drain 一次只为兜住「在途期间 run 已经结束」
       else drainQueued(get, set, sessionId)
     })

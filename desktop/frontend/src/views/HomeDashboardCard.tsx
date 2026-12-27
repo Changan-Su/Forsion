@@ -1,7 +1,7 @@
 import { AgentBrief } from './AgentBrief'
 import { WidgetSession } from './widgetSession'
 import { useContext, useEffect, useMemo, useState } from 'react'
-import { getView, useSpaceStore, useWorkspace, type ViewProps } from '@lcl/engine'
+import { beginReturnTrip, getView, useSpaceStore, useWorkspace, type ViewProps } from '@lcl/engine'
 import { ArrowRight, ArrowUpRight, Circle, FileText, SquarePen } from 'lucide-react'
 import { amadeus } from '@amadeus/api'
 import { usePageStore } from '@amadeus/store/pageStore'
@@ -162,9 +162,16 @@ function useWorkFiles() {
     [recents, prefsRecents, pages, files])
 }
 
+/** Opened from Home, Back on a phone returns to Home, not to the list of the Space it opened in. */
+function openWork(row: ContinueRow) {
+  const from = useSpaceStore.getState().activeSpaceId
+  if (from === 'home') beginReturnTrip(from)
+  openRecent(row)
+}
+
 function WorkLink({ row }: { row: ContinueRow }) {
   const Icon = getView(row.viewType || 'amadeus-editor')?.icon ?? FileText
-  return <button className="hc-file" onClick={() => openRecent(row)} title={row.id}>
+  return <button className="hc-file" onClick={() => openWork(row)} title={row.id}>
     <i><Icon size={19}/></i><span><b>{row.title}</b><small>{row.at ? formatDayTime(row.at) : row.sub}</small></span>
   </button>
 }
@@ -198,12 +205,12 @@ function Resume() {
   if (!row) return <><header>{t('homeCard.resume')}</header><p>{t('homeCard.noFiles')}</p>
     {vault && getView('amadeus-editor') && <button className="hc-go" onClick={writeNote}><SquarePen size={15}/>{t('homeCard.first')}</button>}</>
   return <>
-    <header><button onClick={() => openRecent(row)}>{t('homeCard.resume')}<ArrowUpRight size={16}/></button></header>
+    <header><button onClick={() => openWork(row)}>{t('homeCard.resume')}<ArrowUpRight size={16}/></button></header>
     <div className="hc-book">
       <section>
         <h3 title={row.title}>{row.title}</h3>
         <small>{[row.at && formatDayTime(row.at), row.sub].filter(Boolean).join(' · ')}</small>
-        <button className="hc-go" onClick={() => openRecent(row)}>{t(row.kind === 'note' ? 'homeCard.continue' : 'homeCard.open')}<ArrowRight size={15}/></button>
+        <button className="hc-go" onClick={() => openWork(row)}>{t(row.kind === 'note' ? 'homeCard.continue' : 'homeCard.open')}<ArrowRight size={15}/></button>
       </section>
       {excerpt && <blockquote><p>{excerpt}</p></blockquote>}
     </div>

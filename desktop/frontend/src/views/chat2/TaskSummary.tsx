@@ -31,7 +31,7 @@ import { ChatWebLink } from '../../components/ChatWikiLink'
 import { fullOrder, moveCard, orderCards, setCardOrder, useSummaryElevation, useSummaryPrefs, withHumanDeskSlot } from './summaryPrefs'
 import { deskPairTight, fitCards, setUserOpen, squeezedDeskCard, stepOpen, syncOpen, useDeskTouch, useSummaryOpen, type CardSig, type FitCard } from './summaryOpen'
 import { flipSiblings, watchStackMotion } from './summaryMotion'
-import { useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
+import { motionSurface, useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
 import { railPluginCards, useHeldModeCards, useKnownModeRenders, useSessionModeId } from './useModeRender'
 import { useProcessFeed, useSessionProcesses } from './processStore'
 import { WidgetHost, railShows, useSessionAgentSlug, useWidgetTitle } from '../../components/WidgetHost'
@@ -301,6 +301,7 @@ function PluginCard({ entry, sessionId, cwd, state, setState, open, onToggle, bo
     let alive = true
     let off: void | (() => void)
     try {
+      motionSurface(el)
       off = entry.mount(el, {
         sessionId,
         cwd,

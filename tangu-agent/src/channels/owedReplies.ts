@@ -21,6 +21,7 @@ import { accountChanged } from '../services/cloudAccount.js';
 import { SELF_OWNER } from '../services/runOwner.js';
 import { MAX_AUTO_RESUMES, runInput } from '../services/runResume.js';
 import type { ChannelKind } from './types.js';
+import { isGroupPeer } from './groupPeer.js';
 
 /** 一行欠账。run_id 是入站消息建的那个 run,不是续跑出来的。 */
 export interface OwedReply {
@@ -78,7 +79,8 @@ export async function releaseReply(o: OwedReply, tried: boolean): Promise<void> 
 }
 
 /** 不变量 2。查询出错时抛出,调用方当「不知道」处理:这次不发,行留着。 */
-export async function recipientStillBound(o: OwedReply): Promise<boolean> {
+export async function recipientStillBound(o: OwedReply, multiPeer: boolean): Promise<boolean> {
+  if (!multiPeer && isGroupPeer(o.channel, o.peer_id)) return false;
   const rows = await query<any[]>(
     `SELECT id FROM tangu_wechat_bindings
      WHERE id = ? AND user_id = ? AND channel = ? AND account_id = ? AND peer_id = ? AND is_active = TRUE`,

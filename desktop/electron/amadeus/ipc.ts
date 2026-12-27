@@ -21,6 +21,7 @@ import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
 import { VaultManager } from './fs/vaultManager'
 import { trashSeedCalendar } from './fs/seedCalendar'
+import { createTrashJanitor } from './trashJanitor'
 import { recoverNoteMove } from './fs/entryTransfer'
 import { casRejected, registerVaultHandlers, VAULT_WRITE_EVENTS, type VaultFace } from './fs/vaultHandlers'
 import { createPageHistory } from './fs/pageHistory'
@@ -373,6 +374,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // registerVaultHandlers 统一捕获并记录 lastPage 写失败;已提交的笔记操作仍然成功。
   const rememberPage = (pagePath: string): Promise<void> => writeConfig({ lastPage: vaultRel(pagePath) })
   const defaultVaultRoot = (): string => path.join(defaultWorkspaceDir(), 'Amadeus')
+  // 云镜像不清:那里的删除会同步出去,别的设备和成员也在用。
+  const trashJanitor = createTrashJanitor({
+    vault,
+    eligible: (root) => !isManagedCloudVault(root),
+    track: (work) => { pendingVaultWrites.add(work); const done = (): void => { pendingVaultWrites.delete(work) }; work.then(done, done) },
+    onRemoved: () => notifyAll(IPC.structureChange),
+  })
+  // 只给本机窗口,不进 /vault/rpc 派发表:远端改短天数等于能远程彻底删除。
+  handle(IPC.trashPolicy, () => trashJanitor.policy(), true)
+  handle(IPC.setTrashDays, (_e, days: number) => trashJanitor.setDays(days), true)
 
   /** 切到某个根:统一收口(setRoot + watcher + index + 返回渲染端所需载荷)。 */
   const activateRoot = async (root: string, keepLastPage: boolean): Promise<{ root: string; pages: string[]; folders: string[]; lastPage?: string; strictExistingWrites: true }> => {
@@ -391,6 +402,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     // Take a fresh listing for the index: the watcher can still be discovering
     // initial files and suppress an addition made during the tree traversal.
     await index.build()
+    trashJanitor.sweepSoon()
     const stored = (await readConfig()).lastPage
     const lastPage = stored && vaultRel(stored) // 老版本在 Windows 上记的是 `\` 写法
     return {

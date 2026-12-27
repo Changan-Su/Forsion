@@ -10,6 +10,7 @@ import type { StoryboardView } from '../../../../../tangu-agent/src/contracts/st
 import type { ToolEvent, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { actOnVideoTicket, deriveVideoTicket, listVideoTickets, quoteVideoTicket, shootVideoTicket, type VideoTicketPatch } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
+import type { TanguHost } from '../../amadeus/plugins/tanguSeam'
 import { kept } from './kept'
 
 export interface SessionVideos {
@@ -64,6 +65,8 @@ function absorb(sessionId: string, ticket: VideoTicket, quote?: VideoQuote): voi
     if (quote) { quotes.set(ticket.id, { rev: ticket.rev, at: Date.now(), quote }); unpriced.delete(ticket.id) }
   }
   emit()
+  // 引擎只在对话里有单子时才给模型列表:第一张单子进来时手上还是空的,画幅改不了、模型只有 id
+  if (!h && !s.models.length) void freshVideoTickets(sessionId)
 }
 
 /** 晚到的旧一版分镜(连着改两步、回包次序颠倒)不盖新的。 */
@@ -147,9 +150,20 @@ export async function quoteTicket(sessionId: string, id: string, patch: VideoTic
   absorb(plugins ? ticket.sessionId : sessionId, ticket, quote ?? undefined)
   return ticket
 }
+/** 用户按下的那一下。只在 useUserPress 的处理函数里同步领得到;这一下要拍的每一张,发请求前各签一张凭证。
+ *  过几分钟就失效,只当参数往下传,别存进状态或 props。 */
+export type Press = NonNullable<ReturnType<NonNullable<TanguHost['takeShootPress']>>>
+let host: TanguHost | undefined
+export function installShootPress(from: TanguHost): void { host = from }
+export const takePress = (): Press => host?.takeShootPress?.() ?? (async () => null)
 /** 开拍。只有两处调:卡上的按钮(VideoCards.tsx)和分镜页的主按钮(videoBoard.ts),都要真人按。引擎侧由 videoShootGate 那条测试盯着。 */
-export async function shootTicket(sessionId: string, id: string, rev: number, quoteId: string | null): Promise<VideoTicket> {
-  const { ticket, quote } = await shootVideoTicket(targetForSession(sessionId), id, rev, quoteId)
+export async function shootTicket(press: Press, sessionId: string, id: string, rev: number, quoteId: string | null): Promise<VideoTicket> {
+  const target = targetForSession(sessionId)
+  // 单子在账号下另一台电脑上(unit)时凭证由那台签,这边只登记按过,中转口凭它放行。
+  // 签不成就不带:引擎要凭证的会答 press_required,不要的(外接的引擎)照拍
+  const permit = target.via === 'local' || target.via === 'unit'
+    ? await press(id, rev, quoteId).catch((e) => { console.warn('[video] could not sign the press:', e); return null }) : null
+  const { ticket, quote } = await shootVideoTicket(target, id, rev, quoteId, target.via === 'local' ? permit : null)
   absorb(sessionId, ticket, quote)
   return ticket
 }

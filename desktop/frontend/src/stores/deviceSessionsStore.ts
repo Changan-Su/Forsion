@@ -100,6 +100,7 @@ function sanitizeRows(raw: unknown): SessionRecord[] {
     if (typeof x.id !== 'string' || !x.id || x.id.length > 200 || x.archived) continue
     const { location: _drop, ...rest } = x
     void _drop
+    if (typeof rest.last_question?.text !== 'string') delete rest.last_question // 要画进界面的字,形状不对当没有
     out.push({ ...rest, title: typeof rest.title === 'string' ? rest.title : '' } as SessionRecord)
   }
   return out
@@ -256,17 +257,20 @@ async function fetchPhone(gen: number, force: boolean): Promise<void> {
   const t = targetForRef(unitRef(PHONE_ENGINE_ID))
   if (!t) return
   patchEntry(PHONE_ENGINE_ID, { loading: true })
+  const pending = useDeviceSessions.getState().byUnit[PHONE_ENGINE_ID]
+  // 又发了一次(连点刷新):只认最后那次的结果,先发的晚回来不盖新的
+  const stale = (): boolean => gen !== useDeviceSessions.getState().gen || useDeviceSessions.getState().byUnit[PHONE_ENGINE_ID] !== pending
   try {
     const r = await engineFetch(t, `/agent/sessions?archived=false&limit=${DEVICE_LIST_LIMIT}&app_id=${encodeURIComponent(AGENT_APP_ID)}`, {}, { timeoutMs: DEVICE_LIST_TIMEOUT_MS })
     const body: unknown = await r.json().catch(() => null)
-    if (gen !== useDeviceSessions.getState().gen) return
+    if (stale()) return
     // 读失败 ≠ 没有会话:留着上一份(CLAUDE.md「读写用户数据」)
     if (!r.ok) { patchEntry(PHONE_ENGINE_ID, { loading: false }); return }
     const loc = unitRef(PHONE_ENGINE_ID)
     const rows = sanitizeRows(body).filter((row) => !bindingConflict(row.id, loc))
     patchEntry(PHONE_ENGINE_ID, { sessions: rows, fetchedAt: Date.now(), loading: false })
   } catch {
-    if (gen === useDeviceSessions.getState().gen) patchEntry(PHONE_ENGINE_ID, { loading: false })
+    if (!stale()) patchEntry(PHONE_ENGINE_ID, { loading: false })
   }
 }
 
@@ -283,7 +287,23 @@ function keepOnTransient(unitId: string, probe: ProbeResult): SessionRecord[] {
   return statusFromError(probe) === 'unreachable' ? (useDeviceSessions.getState().byUnit[unitId]?.sessions ?? []) : []
 }
 
-/** 已注入 appStore 的远端会话:用最新列表回填标题 / 更新时间 / 摘要(那台上改了名、跑了新一轮)。 */
+/** 列表行 → 已注入那条要跟着变的几样:标题 / 更新时间 / 摘要,失败、问句、在跑(那台上改了名、跑了新一轮)。没变就回 null。 */
+function freshFields(x: SessionRecord, f: SessionRecord): Partial<SessionRecord> | null {
+  // 这句问话在这一端已经看过、引擎也确认了:看之前发出的列表请求晚回来,不把它再点亮
+  const seen = !x.awaiting_user && !!x.last_question && x.last_question.id === f.last_question?.id
+  const next = {
+    title: f.title, updated_at: f.updated_at, summary: f.summary,
+    awaiting_user: !!f.awaiting_user && !seen,
+    last_question: f.last_question ?? (seen ? x.last_question : undefined),
+    last_failure: f.last_failure,
+    busy: !!x.busy && !!f.busy, // 只往下落:这份列表不常拉,点亮了没人及时熄
+  }
+  return next.title === x.title && next.updated_at === x.updated_at && next.summary === x.summary
+    && next.awaiting_user === !!x.awaiting_user && next.busy === !!x.busy
+    && next.last_question?.id === x.last_question?.id && next.last_failure?.run_id === x.last_failure?.run_id ? null : next
+}
+
+/** 已注入 appStore 的远端会话:用最新列表回填。 */
 function syncInjected(): void {
   const byUnit = useDeviceSessions.getState().byUnit
   const fresh = new Map<string, SessionRecord>()
@@ -295,9 +315,10 @@ function syncInjected(): void {
   let changed = false
   const sessions = st.sessions.map((x) => {
     const f = x.location?.kind === 'unit' ? fresh.get(x.id) : undefined
-    if (!f || (f.title === x.title && f.updated_at === x.updated_at && f.summary === x.summary)) return x
+    const next = f && freshFields(x, f)
+    if (!next) return x
     changed = true
-    return { ...x, title: f.title, updated_at: f.updated_at, summary: f.summary }
+    return { ...x, ...next }
   })
   if (changed) useApp.setState({ sessions })
 }

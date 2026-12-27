@@ -251,7 +251,9 @@ export function createPluginDownloads(deps: DownloadDeps) {
       await linkIntoPlace(temp, abs, io)
     } catch (e) {
       // 收回自己新建的目录;rmdir 只删得掉空的,里面有了别人的东西就停
-      if (first) for (let d = dir; d.length >= first.length; d = path.dirname(d)) if (!(await fs.rmdir(d).then(() => true, () => false))) break
+      // Windows 上 mkdir 返回的路径带 \\?\ 前缀,两边都转成那种写法再比长度
+      const long = (p: string): number => path.toNamespacedPath(p).length
+      if (first) for (let d = dir; long(d) >= long(first); d = path.dirname(d)) if (!(await fs.rmdir(d).then(() => true, () => false))) break
       throw e
     }
   }
