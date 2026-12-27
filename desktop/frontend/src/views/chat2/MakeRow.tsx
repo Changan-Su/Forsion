@@ -11,7 +11,6 @@ import type { ComposerMake, ComposerMakeKind, ComposerMakePicture, ComposerMakeV
 import type { VideoOption, VideoQuote } from '../../../../../tangu-agent/src/contracts/videoTickets'
 import { AttachmentTile, isLeaving, tileKey } from '../../components/AttachmentTile'
 import { useCapsuleSlide } from '../../components/capsuleTabs'
-import '../../components/specialAgents.css' // .special-toggle:设置页同一颗开关
 import { registerMessages, useI18n } from '../../i18n'
 import { createVideoTicket, listVideoModels, quoteVideoParams } from '../../services/backendService'
 import { targetForSession, targetKeyOf } from '../../services/engine/targets'
@@ -222,7 +221,7 @@ export function MakeRow({ sessionId, kinds, kind, picture, pictureModels, noPict
       {kind === 'video' && (
         <label className="mk-verbatim" title={t('make.verbatimHint')}>
           <span>{t('make.verbatim')}</span>
-          <button type="button" className="special-toggle" role="switch" aria-checked={verbatim} aria-label={t('make.verbatim')} aria-description={t('make.verbatimHint')} disabled={off} data-make-verbatim="" onClick={() => verbatimOf.set(sessionId, !verbatim)}><span /></button>
+          <button type="button" className="mk-switch" role="switch" aria-checked={verbatim} aria-label={t('make.verbatim')} aria-description={t('make.verbatimHint')} disabled={off} data-make-verbatim="" onClick={() => verbatimOf.set(sessionId, !verbatim)}><span /></button>
         </label>
       )}
       {note && <div className="mk-note" role="status" data-make-note="">{note}</div>}

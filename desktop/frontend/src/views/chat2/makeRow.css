@@ -26,3 +26,12 @@
 .mk-add:disabled { opacity: .5; cursor: default; }
 .mk-swap { align-self: center; display: grid; place-items: center; width: 24px; height: 24px; margin: 0 -4px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-muted); cursor: pointer; }
 .mk-swap:hover:not(:disabled) { background: var(--overlay-light); color: var(--text); }
+
+/* 跟设置里的开关同一个样子 */
+.mk-switch { flex: none; width: 32px; height: 19px; padding: 3px; border: 0; border-radius: var(--radius-pill); background: var(--overlay-strong); cursor: pointer; transition: background 150ms ease; }
+.mk-switch > span { display: block; width: 13px; height: 13px; border-radius: 50%; background: var(--text-muted); transition: translate 150ms ease, background 150ms ease; }
+.mk-switch[aria-checked='true'] { background: var(--signal-mark); }
+.mk-switch[aria-checked='true'] > span { translate: 13px 0; background: var(--bg-card); }
+.mk-switch:disabled { opacity: .5; cursor: default; }
+.mk-switch:focus-visible { outline: var(--focus-ring, 1px) solid var(--accent-line); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { .mk-switch, .mk-switch > span { transition: none; } }
