@@ -401,7 +401,9 @@ interface PluginState {
   /** force = 跳过「源码没变就不拆装」的快路(开发态显式重载用:setup 因瞬时原因抛过错时要能重试,只改了 manifest 的
    *  name / capabilities / events 时旧实例也得换掉)。strict = 来源列表读不出来时**不许装作成功**:当前若是开发副本就先拆掉
    *  (撤权优先于一切 —— 授权已经撤了而实例还握着笔记库权限,界面却报「已卸载」,这是最坏的组合),再把错误抛给调用方。 */
-  reloadOne(id: string, opts?: { force?: boolean; strict?: boolean; ifSetup?: AmadeusPlugin['setup'] }): Promise<void>
+  reloadOne(id: string, opts?: { force?: boolean; strict?: boolean; ifSetup?: AmadeusPlugin['setup']; inventory?: () => ReturnType<typeof readExternalInventory> }): Promise<void>
+  /** 重载点名的几个 id,整批只读一次清单;每个 id 的处理就是一次 reloadOne。返回值与 ids 一一对应,各自成败。 */
+  reloadMany(ids: string[]): Promise<void>[]
   /** 最近一次 setup 抛错的信息(按插件 id;成功激活即清)。Agent 自建 Space 的加载失败靠它回写给 agent。 */
   lastSetupError: Record<string, string>
   openPluginsFolder(): void
@@ -4878,7 +4880,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         if (superseded()) return
         let sources: ExternalPluginSource[] = []
         try {
-          const inventory = await readExternalInventory()
+          const inventory = await (opts?.inventory ?? readExternalInventory)()
           sources = inventory.sources
           if (!inventory.complete) inventoryComplete = false
         } catch (e) {
@@ -4906,6 +4908,15 @@ export const usePluginStore = create<PluginState>((set, get) => {
       const guard = next.catch(() => {}).then(() => { if (reloadChains.get(id) === guard) reloadChains.delete(id) })
       reloadChains.set(id, guard)
       return next
+    },
+
+    reloadMany(ids) {
+      // reloadOne 要等同 id 的前一次重载结束才读清单。共用的这一份也得等点名的 id 都排到了再读,否则会拿更早的清单盖掉前一次的结果。
+      // 链尾要在排队之前取:排进去之后再取,等的就是自己。
+      const queued = ids.map((id) => reloadChains.get(id))
+      let shared: ReturnType<typeof readExternalInventory> | undefined
+      const inventory = () => (shared ??= Promise.all(queued).then(readExternalInventory))
+      return ids.map((id) => get().reloadOne(id, { inventory }))
     },
 
     openPluginsFolder() {

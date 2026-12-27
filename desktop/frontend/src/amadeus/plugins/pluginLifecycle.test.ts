@@ -14,7 +14,7 @@ import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 
 const env = vi.hoisted(() => ({ sources: [] as ExternalPluginSource[] }))
 vi.mock('../api', () => ({
-  amadeus: { listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [] },
+  amadeus: { listPlugins: vi.fn(async () => env.sources), listPages: async () => [], listFiles: async () => [] },
 }))
 const { usePluginStore, pluginFootprint, unmetPluginDeps, windowPluginStatus, writePluginSetting, verifiedPluginSwitch, pluginSetupSettled, onPluginSetupSettled } = await import('./pluginStore')
 const { createEffectScope } = await import('./effectScope')
@@ -213,6 +213,122 @@ describe('差量重载', () => {
     expect(g.__log).toEqual(['down:app', 'down:lib']) // 依赖方先停
     expect(st().plugins.map((p) => p.id)).toEqual(['app'])
     expect(st().activeIds).toEqual([])
+  })
+})
+
+describe('一批重载共用一份清单', () => {
+  const listPlugins = async () => vi.mocked((await import('../api')).amadeus.listPlugins)
+  const holdPrepare = async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const prepare = vi.spyOn(await import('./addons/deepRuntime'), 'prepareDeepLoads').mockImplementationOnce(async () => { await gate; return undefined })
+    return { prepare, release }
+  }
+
+  it.each(['一批', '各自'])('%s重载:换代、启动失败、来源没了的结果相同,没点名的不动', async (mode) => {
+    const ids = ['first', 'broken', 'gone', 'last']
+    env.sources = ['last', 'broken', 'gone', 'first', 'other'].map((id) => src(id, LOGGED(id)))
+    await st().loadExternal()
+    const other = st().plugins.find((p) => p.id === 'other')
+    g.__log = []
+    env.sources = [
+      src('last', LOGGED('last-v2')),
+      src('broken', "throw new Error('nope')"),
+      src('first', LOGGED('first-v2')),
+      src('other', LOGGED('other-v2')),
+    ]
+    const list = await listPlugins()
+    list.mockClear()
+    await Promise.all(mode === '一批' ? st().reloadMany(ids) : ids.map((id) => st().reloadOne(id)))
+    expect(list).toHaveBeenCalledTimes(mode === '一批' ? 1 : ids.length)
+    expect(g.__log).toEqual(['down:first', 'up:first-v2', 'down:broken', 'down:gone', 'down:last', 'up:last-v2'])
+    expect(st().activeIds).toEqual(['other', 'first', 'last'])
+    expect(st().lastSetupError).toEqual({ broken: 'nope' })
+    expect(st().plugins.find((p) => p.id === 'other')).toBe(other)
+  })
+
+  it('清单读不到:点名的都保持原样;没有点名就不读', async () => {
+    env.sources = [src('a', LOGGED('a')), src('b', LOGGED('b'))]
+    await st().loadExternal()
+    const before = st().plugins
+    const list = await listPlugins()
+    list.mockClear()
+    list.mockRejectedValueOnce(new Error('unreadable'))
+    await Promise.all(st().reloadMany(['a', 'b']))
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(st().plugins).toBe(before)
+    expect(g.__log).toEqual(['up:a', 'up:b'])
+    expect(st().reloadMany([])).toEqual([])
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  it('点名的插件还有没结束的重载:等它结束再读,不用更早的清单拆掉或换回它', async () => {
+    const a = src('a', LOGGED('a'))
+    env.sources = [a, src('b', LOGGED('b'))]
+    await st().loadExternal()
+    g.__log = []
+    const list = await listPlugins()
+    list.mockClear()
+    env.sources = [a, src('b', LOGGED('b-v2'))]
+    const { prepare, release } = await holdPrepare()
+    try {
+      const earlier = st().reloadOne('b')
+      await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1))
+      env.sources = [a] // 这一刻读会漏掉 b
+      const batch = st().reloadMany(['a', 'b'])
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(list).toHaveBeenCalledTimes(1)
+      env.sources = [a, src('b', LOGGED('b-v3'))]
+      release()
+      await earlier
+      await Promise.all(batch)
+      expect(list).toHaveBeenCalledTimes(2)
+      expect(g.__log).toEqual(['down:b', 'up:b-v2', 'down:b-v2', 'up:b-v3'])
+    } finally {
+      release()
+      prepare.mockRestore()
+    }
+  })
+
+  it('一个插件在准备时别的照常换代;之后单独发起的重载排在这批后面', async () => {
+    const a = src('a', LOGGED('a'))
+    env.sources = [a, src('b', LOGGED('b'))]
+    await st().loadExternal()
+    g.__log = []
+    env.sources = [a, src('b', LOGGED('b-v2'))]
+    const { prepare, release } = await holdPrepare() // 卡住的是 a
+    try {
+      const batch = st().reloadMany(['a', 'b'])
+      await vi.waitFor(() => expect(st().isActive('b') && g.__log).toEqual(['down:b', 'up:b-v2']))
+      env.sources = [a, src('b', LOGGED('b-v3'))]
+      await st().reloadOne('b', { strict: true })
+      release()
+      await Promise.all(batch)
+      expect(g.__log).toEqual(['down:b', 'up:b-v2', 'down:b-v2', 'up:b-v3'])
+    } finally {
+      release()
+      prepare.mockRestore()
+    }
+  })
+
+  it('显式强制重载在准备时又来了严格重载:强制的那次照样拆装一遍才返回', async () => {
+    env.sources = [src('b', LOGGED('b'))]
+    await st().loadExternal()
+    g.__log = []
+    const { prepare, release } = await holdPrepare()
+    try {
+      const forced = st().reloadOne('b', { force: true, strict: true })
+      await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1))
+      const later = st().reloadOne('b', { strict: true })
+      release()
+      await forced
+      expect(g.__log).toEqual(['down:b', 'up:b'])
+      await later
+      expect(g.__log).toEqual(['down:b', 'up:b'])
+    } finally {
+      release()
+      prepare.mockRestore()
+    }
   })
 })
 

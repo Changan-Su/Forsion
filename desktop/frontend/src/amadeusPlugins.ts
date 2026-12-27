@@ -193,7 +193,7 @@ function applyExtensionsChanged(payload?: string): void {
       const current = usePluginStore.getState().plugins.find((p) => p.id === ids[0])
       if (current) receiveRestoreHolds(current, change.restoreHolds)
     }
-    await Promise.all(ids.map((id) => usePluginStore.getState().reloadOne(id).catch((e) => console.warn(`[amadeus] 插件 ${id} 跨窗重载失败`, e))))
+    await Promise.all(usePluginStore.getState().reloadMany(ids).map((done, i) => done.catch((e) => console.warn(`[amadeus] 插件 ${ids[i]} 跨窗重载失败`, e))))
     // 沙箱「安装到我的 Forsion」装的是带工具 / 技能的拓展(12-18 起),或「让 Tangu 适配」换上 / 换回了这种拓展(第 6 步):主窗口让引擎重扫后再点名(engineHalf.ts 自己只认主窗口、开关开着)
     if (change.addonEngine === true) void import('./amadeus/plugins/addons/engineHalf').then((m) => m.addonEngineReinstalled())
   })
