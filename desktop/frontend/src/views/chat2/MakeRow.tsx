@@ -23,6 +23,7 @@ import { previewOf, removeDraftFile, uploadIdOf } from './composerUploads'
 import { kept } from './kept'
 import { takeTicket, useSessionVideos } from './videoTickets'
 import './makeRow.css'
+import '../../tangu/messages'
 
 registerMessages({
   'make.kind': { zh: '做图片还是视频', en: 'Picture or video' },
