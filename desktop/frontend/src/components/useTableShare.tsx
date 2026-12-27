@@ -1,5 +1,5 @@
 /** 多维表的「共享 / 发布」入口:工具栏那颗按钮、问卷编辑页的「发布」,和它们打开的分享卡。单独打开的表和笔记里嵌的表共用。 */
-import { useContext, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type SyntheticEvent } from 'react'
+import { Suspense, useContext, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Share2 } from 'lucide-react'
 import type { DbView } from '@amadeus-shared/db/schema'
@@ -11,7 +11,10 @@ import { registerMessages, useI18n } from '../i18n'
 import { useCanShare } from '../stores/shareTarget'
 import { foreignVaultOwner, useSharedVault } from '../stores/sharedVaultStore'
 import { useVisualTheme } from '../stores/themeStore'
-import { ShareCard } from './ShareCard'
+import { lazyRetry } from '../lazyRetry'
+
+// 点开才加载:分享卡会引到同步设置,而同步设置又引回编辑器,静态引入会成环
+const ShareCard = lazyRetry(() => import('./ShareCard').then((m) => ({ default: m.ShareCard })))
 
 registerMessages({
   'tableshare.page': { zh: '共享 / 发布', en: 'Share / publish' },
@@ -72,7 +75,7 @@ export function useTableShare(path: string, { identity, embedded }: { identity?:
     card: open && open.identity === identity ? createPortal(
       <div className="am-app tangu-lovable" data-mode={mode} style={{ display: 'contents' }}
         onMouseDown={stop} onPointerDown={stop} onClick={stop} onDoubleClick={stop} onContextMenu={stop} onKeyDown={stop}>
-        <ShareCard path={path} anchor={open} viewId={open.viewId} initialTab={open.tab} onClose={close} />
+        <Suspense fallback={null}><ShareCard path={path} anchor={open} viewId={open.viewId} initialTab={open.tab} onClose={close} /></Suspense>
       </div>, document.body) : null,
   }
 }

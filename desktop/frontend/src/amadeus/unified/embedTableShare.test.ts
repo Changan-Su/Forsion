@@ -34,7 +34,8 @@ let editor: Awaited<ReturnType<typeof bootEditor>> | null = null
 const settle = (): Promise<void> => act(async () => { await new Promise((r) => setTimeout(r, 30)) })
 const button = (): HTMLButtonElement | null => document.querySelector('[data-db-share]')
 const card = (): string | null | undefined => document.querySelector('[data-card]')?.getAttribute('data-card')
-const click = (el: Element | null): Promise<void> => act(async () => { el!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+/** 分享卡点开才加载,点完等它出来。 */
+const click = async (el: Element | null): Promise<void> => { await act(async () => { el!.dispatchEvent(new MouseEvent('click', { bubbles: true })) }); await settle() }
 
 async function mount(props: { share?: boolean; readOnly?: boolean; initialView?: string } = { share: true }, wrap = (n: ReactNode): ReactNode => n): Promise<void> {
   root = createRoot(host)

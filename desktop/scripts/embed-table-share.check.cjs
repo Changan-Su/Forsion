@@ -16,7 +16,7 @@ const check = (name, ok, detail) => { results.push(!!ok); console.log(`${ok ? 'P
 
 const DB = { version: 1, name: 'Tasks', columns: [{ id: 'name', name: '名称', type: 'text' }, { id: 'note', name: '说明', type: 'text' }],
   rows: [{ id: 'r1', cells: { name: '第一条', note: '甲' } }, { id: 'r2', cells: { name: '第二条', note: '乙' } }],
-  views: [{ id: 'v1', name: '表格', type: 'table' }, { id: 'f1', name: '报名', type: 'form', form: { fields: [{ colId: 'name' }, { colId: 'note' }] } }] }
+  views: [{ id: 'v1', name: '表格', type: 'table' }, { id: 'f1', name: '报名', type: 'form', form: { fields: ['name', 'note'] } }] }
 const MD = '# 计划\n\n前面一段。\n\n![[Tasks.db]]\n\n中间一段。\n\n![[Tasks.db|报名]]\n\n' + '后面一段。\n\n'.repeat(12)
 
 async function open(browser, width, extra = '') {
@@ -29,8 +29,8 @@ async function open(browser, width, extra = '') {
     const { usePageStore } = await import('/src/amadeus/store/pageStore.ts')
     usePageStore.setState({ vaultRoot: 'cloud://harness' })
     window.__asked = []
-    const ask = (what) => async (p) => { window.__asked.push([what, p]); return what === 'publishes' ? { publishes: [] } : null }
-    window.amadeusCollab = { pageShare: ask('share'), viewPublishes: ask('publishes'), publishes: async () => [], quota: async () => null, publishView: ask('publish') }
+    const ask = (what) => async (p) => { window.__asked.push([what, p]); return what === 'publishes' ? { publishes: [], quota: { collab: 5, publish: 5 }, used: 0 } : null }
+    window.amadeusCollab = { pageShare: ask('share'), viewPublishes: ask('publishes'), publishes: async () => [], publishView: ask('publish') }
     // 引用只写文件名,文件在别的文件夹里
     window.amadeus.readDatabase = async (_page, ref) => ({ status: 'ok', path: ref.includes('/') ? ref : `Projects/${ref}`, data: structuredClone(db), version: '1' })
     window.__upage.switchFile('Notes/Plan.md', md)
