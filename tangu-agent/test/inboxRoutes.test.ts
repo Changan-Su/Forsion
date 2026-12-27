@@ -108,6 +108,54 @@ describe('/agent/inbox', () => {
     expect(r.latestId).toBe('m6');
   });
 
+  it('unread-count 可排除云端镜像,保留旧响应形状且不返回正文', async () => {
+    const ids = ['filter-local', 'filter-cloud', 'filter-read', 'filter-archived', 'filter-attachment', 'filter-other'];
+    await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id, read_at, archived_at, attachments, created_at)
+       VALUES (?, ?, ?, ?, 'server', 'fixture', ?, ?, ?, ?, ?)`,
+      ['filter-local', USER, 'local', '正文', null, null, null, null, utc(2_000)],
+    );
+    await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id, read_at, archived_at, attachments, created_at)
+       VALUES (?, ?, ?, ?, 'server', 'fixture', ?, ?, ?, ?, ?)`,
+      ['filter-cloud', USER, 'cloud', '镜像正文', 'broadcast-1', null, null, null, utc(2_001)],
+    );
+    await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id, read_at, archived_at, attachments, created_at)
+       VALUES (?, ?, ?, ?, 'server', 'fixture', ?, ?, ?, ?, ?)`,
+      ['filter-read', USER, 'read', '已读正文', null, utc(1_000), null, null, utc(2_002)],
+    );
+    await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id, read_at, archived_at, attachments, created_at)
+       VALUES (?, ?, ?, ?, 'server', 'fixture', ?, ?, ?, ?, ?)`,
+      ['filter-archived', USER, 'archived', '归档正文', null, null, utc(1_000), null, utc(2_003)],
+    );
+    await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id, read_at, archived_at, attachments, created_at)
+       VALUES (?, ?, ?, ?, 'server', 'fixture', ?, ?, ?, ?, ?)`,
+      ['filter-attachment', USER, 'attachment', '附件正文', null, null, null, JSON.stringify({ items: [{ kind: 'file' }], claimed: false }), utc(2_004)],
+    );
+    await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id, read_at, archived_at, attachments, created_at)
+       VALUES (?, ?, ?, ?, 'server', 'fixture', ?, ?, ?, ?, ?)`,
+      ['filter-other', 'other-user', 'other', '别的账号', null, null, null, null, utc(2_005)],
+    );
+    try {
+      const old = await api('/agent/inbox/unread-count');
+      const filtered = await api('/agent/inbox/unread-count?excludeCloudOrigin=1');
+      const currentFrontendView = await api('/agent/inbox?filter=all');
+      expect(old.supportsExcludeCloudOrigin).toBeUndefined();
+      expect(Object.keys(filtered).sort()).toEqual(expect.arrayContaining(['count', 'latestId', 'latestAt', 'supportsExcludeCloudOrigin']));
+      expect(filtered.supportsExcludeCloudOrigin).toBe(true);
+      expect(filtered.count).toBe(old.count - 1);
+      expect(filtered.count).toBe(currentFrontendView.messages.filter((m: any) => !m.origin_broadcast_id && !m.read_at && !m.archived_at).length);
+      expect(filtered).not.toHaveProperty('body');
+      expect(filtered).not.toHaveProperty('attachments');
+    } finally {
+      await query(`DELETE FROM inbox_messages WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+    }
+  });
+
   it('PATCH read 往返 + 归档不隐含已读', async () => {
     expect((await api('/agent/inbox/m1', { method: 'PATCH', body: JSON.stringify({ read: true }) })).ok).toBe(true);
     expect((await api('/agent/inbox/unread-count')).count).toBe(1);

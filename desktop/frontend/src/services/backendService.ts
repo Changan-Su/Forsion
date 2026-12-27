@@ -2050,6 +2050,7 @@ const importedInboxState = new WeakMap<object, Set<string>>()
 const cloudInboxSnapshots = new WeakMap<InboxChannel, Map<InboxFilter, InboxMessage[]>>()
 const cloudUnreadSnapshots = new WeakMap<InboxChannel, { count: number; latestId: string | null; revision?: string; latestCreatedAt?: string | null }>()
 const nativeInboxSnapshots = new WeakMap<InboxChannel, Map<InboxFilter, InboxMessage[]>>()
+type InboxUnreadCount = { count: number; latestId: string | null; latestAt?: string | null; revision?: string; supportsExcludeCloudOrigin?: boolean }
 const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter, include?: string): Promise<InboxMessage[]> => {
   if (usesClientInbox()) return legacyClientInbox() && !readInboxChannel() ? localInbox.list(filter) : []
   const channel = readInboxChannel()
@@ -2159,21 +2160,29 @@ export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all', in
     .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
 }
 /** latestAt = 最新一封的 created_at:同一封信被改写后重新排到最前时,只有它会变。 */
-export const getInboxUnreadCount = async (t: EngineTarget): Promise<{ count: number; latestId: string | null; latestAt?: string | null; revision?: string }> => {
+export const getInboxUnreadCount = async (t: EngineTarget): Promise<InboxUnreadCount> => {
   const channel = readInboxChannel()
   if (!channel) return usesClientInbox()
     ? legacyClientInbox() ? localInbox.unreadCount() : { count: 0, latestId: null }
     : request(t, '/agent/inbox/unread-count')
-  const native = await engineInboxList(t, 'all')
+  const counted = usesClientInbox() ? null : await request<InboxUnreadCount>(t, '/agent/inbox/unread-count?excludeCloudOrigin=1')
   let cloud
   try { cloud = await channel.unreadCount(); cloudUnreadSnapshots.set(channel, cloud) }
   catch (error) { if (usesClientInbox()) throw error; cloud = cloudUnreadSnapshots.get(channel) ?? { count: 0, latestId: null } }
-  const local = localMessages(native, true)
-  const localFirst = !!local[0] && (!cloud.latestId || (local[0].created_at ?? '') > (cloud.latestCreatedAt ?? ''))
-  return { count: cloud.count + local.filter((m) => !m.read_at && !m.archived_at).length,
-    latestId: localFirst ? local[0].id : cloud.latestId,
-    latestAt: localFirst ? local[0].created_at : cloud.latestCreatedAt,
-    revision: `${cloud.revision ?? ''}:${local.map((m) => `${m.id}:${m.read_at}:${m.archived_at}:${m.created_at}:${m.title}`).join('|')}` }
+  if (!counted?.supportsExcludeCloudOrigin) {
+    const native = await engineInboxList(t, 'all')
+    const local = localMessages(native, true)
+    const localFirst = !!local[0] && (!cloud.latestId || (local[0].created_at ?? '') > (cloud.latestCreatedAt ?? ''))
+    return { count: cloud.count + local.filter((m) => !m.read_at && !m.archived_at).length,
+      latestId: localFirst ? local[0].id : cloud.latestId,
+      latestAt: localFirst ? local[0].created_at : cloud.latestCreatedAt,
+      revision: `${cloud.revision ?? ''}:${local.map((m) => `${m.id}:${m.read_at}:${m.archived_at}:${m.created_at}:${m.title}`).join('|')}` }
+  }
+  const localFirst = !!counted.latestId && (!cloud.latestId || (counted.latestAt ?? '') > (cloud.latestCreatedAt ?? ''))
+  return { count: cloud.count + counted.count,
+    latestId: localFirst ? counted.latestId : cloud.latestId,
+    latestAt: localFirst ? counted.latestAt : cloud.latestCreatedAt,
+    revision: `${cloud.revision ?? ''}:${counted.revision ?? ''}` }
 }
 export const patchInboxMessage = async (t: EngineTarget, id: string, patch: { read?: boolean; archived?: boolean }) =>
   cloudId(id) ? requiredInboxChannel().patch(id, patch)

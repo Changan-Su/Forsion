@@ -37,6 +37,13 @@ describe('refreshUnread 单飞', () => {
     expect(useInbox.getState().unreadCount).toBe(2)
     expect(p2).toBe(p1)
   })
+
+  it('未读接口报错时保留上一次的数', async () => {
+    useInbox.setState({ unreadCount: 4 })
+    h.count.mockRejectedValueOnce(new Error('engine offline'))
+    await useInbox.getState().refreshUnread()
+    expect(useInbox.getState().unreadCount).toBe(4)
+  })
 })
 
 /** 用户反馈(10-08):在收件箱里批准一封确认信,回信到了只亮红点、列表不出现,切走再切回来才有。

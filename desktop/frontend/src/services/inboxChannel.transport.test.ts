@@ -14,6 +14,32 @@ const channel = (): InboxChannel => ({ list: vi.fn(async () => [message('cloud:o
 afterEach(() => { provideInboxChannel('test', null); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 describe('official/native inbox transport', () => {
+  it('uses the engine unread count with cloud mirrors excluded and makes one body-free request', async () => {
+    vi.stubGlobal('window', { tangu: { backendStatus: async () => ({}) } })
+    provideInboxChannel('test', channel())
+    h.fetch.mockImplementation(async (url: string) => {
+      if (!String(url).includes('/agent/inbox/unread-count')) throw new Error(`unexpected request: ${url}`)
+      return new Response(JSON.stringify({ count: 2, latestId: 'native', latestAt: '2026-11-12 10:00:00', revision: 'e1', supportsExcludeCloudOrigin: true }))
+    })
+    const unread = await getInboxUnreadCount(target)
+    expect(h.fetch).toHaveBeenCalledTimes(1)
+    expect(h.fetch.mock.calls[0][0]).toContain('/agent/inbox/unread-count?excludeCloudOrigin=1')
+    expect(unread).toMatchObject({ count: 3, latestId: 'native', revision: 'r1:e1' })
+    expect(unread).not.toHaveProperty('body')
+  })
+
+  it('falls back to the full-list path when the engine does not return the capability marker', async () => {
+    vi.stubGlobal('window', { tangu: { backendStatus: async () => ({}) } })
+    provideInboxChannel('test', channel())
+    const rows = [message('local-unread'), { ...message('cloud-copy', true) }, { ...message('local-read'), read_at: '2026-11-01 00:00:00' }]
+    h.fetch.mockImplementation(async (url: string) => String(url).includes('/agent/inbox/unread-count')
+      ? new Response(JSON.stringify({ count: 99, latestId: 'wrong' }))
+      : new Response(JSON.stringify({ messages: rows })))
+    const unread = await getInboxUnreadCount(target)
+    expect(unread).toMatchObject({ count: 2, latestId: 'local-unread' })
+    expect(h.fetch.mock.calls.some(([url]) => String(url).includes('/agent/inbox?filter=all'))).toBe(true)
+  })
+
   it('reads headers without importing or mirroring flags and rejects late or offline snapshots', async () => {
     vi.stubGlobal('window', { tangu:{backendStatus: async () => ({})} })
     const cloud = channel()
@@ -38,6 +64,7 @@ describe('official/native inbox transport', () => {
     expect((await listInbox(target)).map((m) => m.id)).toEqual(['cloud:official'])
     await patchInboxMessage(target, 'cloud:official', { read: true })
     await claimInboxAttachment(target, 'cloud:official', 'web/test')
+    expect(await getInboxUnreadCount(target)).toMatchObject({ count: 1, latestId: 'cloud:official' })
     expect(cloud.patch).toHaveBeenCalledWith('cloud:official', { read: true })
     expect(cloud.claim).toHaveBeenCalledWith('cloud:official', 'web/test')
     expect(h.fetch).not.toHaveBeenCalled()
@@ -61,7 +88,7 @@ describe('official/native inbox transport', () => {
     vi.mocked(cloud.list).mockRejectedValue(new Error('cloud offline'))
     vi.mocked(cloud.unreadCount).mockRejectedValue(new Error('cloud offline'))
     provideInboxChannel('test', cloud)
-    h.fetch.mockResolvedValue(new Response(JSON.stringify({ messages: [message('native')] })))
+    h.fetch.mockImplementation(async () => new Response(JSON.stringify({ messages: [message('native')] })))
     expect((await listInbox(target)).map((m) => m.id)).toEqual(['native'])
     expect(await getInboxUnreadCount(target)).toMatchObject({ count: 1, latestId: 'native' })
   })

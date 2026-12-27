@@ -320,7 +320,8 @@ router.get('/agent/inbox/unread-count', authMiddleware, async (req: AuthRequest,
     const userId = req.user!.userId;
     const now = nowUtc();
     await archiveExpired(userId, now); // 15s 轮询顺手扫:过期件不用等用户开列表就消失于未读
-    const visible = `user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?)${parseRemoteOrigin(req.headers) ? ` AND ${NOT_PAIRING_LETTER}` : ''}`;
+    const excludeCloudOrigin = req.query.excludeCloudOrigin === '1';
+    const visible = `user_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND (deliver_at IS NULL OR deliver_at <= ?)${excludeCloudOrigin ? ' AND origin_broadcast_id IS NULL' : ''}${parseRemoteOrigin(req.headers) ? ` AND ${NOT_PAIRING_LETTER}` : ''}`;
     const cntRows = await query<any[]>(
       `SELECT COUNT(*) AS n FROM inbox_messages WHERE ${visible} AND read_at IS NULL`,
       [userId, now],
@@ -332,7 +333,13 @@ router.get('/agent/inbox/unread-count', authMiddleware, async (req: AuthRequest,
     );
     // revision:有一封发出后改写过,列表要重拉。latestAt:同一封信改写后重新排到最前、变回未读,id 没变,靠它再提醒一次。
     const revised = await query<any[]>(`SELECT MAX(revised_at) AS at FROM inbox_messages WHERE user_id = ?`, [userId]);
-    res.json({ count: Number(cntRows?.[0]?.n) || 0, latestId: latestRows?.[0]?.id || null, latestAt: ts(latestRows?.[0]?.created_at), ...(revised?.[0]?.at ? { revision: ts(revised[0].at) } : {}) });
+    res.json({
+      count: Number(cntRows?.[0]?.n) || 0,
+      latestId: latestRows?.[0]?.id || null,
+      latestAt: ts(latestRows?.[0]?.created_at),
+      ...(revised?.[0]?.at ? { revision: ts(revised[0].at) } : {}),
+      ...(excludeCloudOrigin ? { supportsExcludeCloudOrigin: true } : {}),
+    });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'unread-count failed' });
   }
