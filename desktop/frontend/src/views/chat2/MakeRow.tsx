@@ -1,5 +1,5 @@
 /**
- * 输入框里的图片 / 视频参数行(composer.make 点名的模式才有),和文字上方的参考图 / 首尾帧。
+ * 输入卡上方的图片 / 视频参数行(composer.make 点名的模式才有),和卡里文字上方的参考图 / 首尾帧。
  * 选项、菜单和报价跟图片单、视频单是同一套;价钱只写在菜单每一档后面。这里不会开始拍任何东西:
  * 「描述照原文」只建一张没拍的视频单,开拍仍要用户在单子上按。
  */
@@ -71,7 +71,7 @@ export interface ComposerMakeState {
   verbatim: boolean
   /** 直接按这段字和这几张图出一张没拍的视频单。失败时抛出原因。 */
   createCard(prompt: string, frames: Attachment[]): Promise<void>
-  row: Omit<RowProps, 'off'>
+  row: Omit<RowProps, 'off' | 'perched'>
 }
 
 /** 这条对话的输入框有哪几类、此刻是哪一类。 */
@@ -178,10 +178,12 @@ interface RowProps {
   extra: number
   room: number
   off: boolean
+  /** 卡沿右端站着小人:这一行右边给它让位。 */
+  perched: boolean
   refreshPrices(): void
 }
 
-export function MakeRow({ sessionId, kinds, kind, picture, pictureModels, noPictureModel, settings, catalog, frames, quote, verbatim, extra, room, off, refreshPrices }: RowProps): ReactElement {
+export function MakeRow({ sessionId, kinds, kind, picture, pictureModels, noPictureModel, settings, catalog, frames, quote, verbatim, extra, room, off, perched, refreshPrices }: RowProps): ReactElement {
   const { t, locale } = useI18n()
   const slide = useCapsuleSlide<HTMLDivElement>(kind, `${kinds.join()} ${locale}`)
   const menu = <T extends string | number>(title: string, options: Array<Omit<VideoOption<T>, 'estimate'> & Partial<VideoOption<T>>>, label: (v: T) => string, now: T, pick: (v: T) => void) => (): SheetMenu => ({
@@ -207,7 +209,7 @@ export function MakeRow({ sessionId, kinds, kind, picture, pictureModels, noPict
     e.currentTarget.querySelector<HTMLElement>(`[data-make-kind="${next}"]`)?.focus()
   }
   return (
-    <div className="mk-row" data-composer-make={kind} onPointerEnter={refreshPrices} onFocus={refreshPrices}>
+    <div className="mk-row" data-composer-make={kind} data-perch={perched || undefined} onPointerEnter={refreshPrices} onFocus={refreshPrices}>
       {kinds.length > 1 && (
         <div className="mk-kinds cap-tabs" role="tablist" aria-label={t('make.kind')} ref={slide} onKeyDown={move}>
           {kinds.map((k) => (

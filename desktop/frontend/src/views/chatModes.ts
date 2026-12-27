@@ -55,7 +55,7 @@ export interface ChatModeRender {
   prose?: Array<'steps' | 'hint' | 'terms' | 'cite'>
   /** 这条对话还没拍的生成单放哪。'above' = 输入区上方,不进对话末尾的卡片堆;'view' = 你的视图正摆着单子
    *  (ctx.media.mountVideo)时对话里不重复出,视图没开着、没露出来时照常进卡片堆。 */
-  /** `make`(2.15.17+):宿主在输入框里画图片 / 视频参数行,第一个是缺省的那一类;设置随消息带给引擎,补进生图、拍视频的工具。 */
+  /** `make`(2.15.17+):宿主在输入框上方画图片 / 视频参数行,第一个是缺省的那一类;设置随消息带给引擎,补进生图、拍视频的工具。 */
   composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }>; ticket?: 'above' | 'view'; make?: Array<'picture' | 'video'> }
   surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] }; side?: { view: string }
     /** 这条对话的东西放上 Agent Desk。canvas = 这条对话的画布(「作品」);storyboard = 你画分镜的那个视图,
