@@ -2568,6 +2568,10 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
 .amx-book-page { position: absolute; inset: 0; z-index: 1; }
 .amx-book-page[data-hidden] { opacity: 0; }
 .amx-book-page[data-under] { z-index: 0; pointer-events: none; }
+/* A sleeping vertical page keeps its measured canvas box for a later wake-up,
+ * while Xuan receives no pointer or keyboard input from it. */
+.amx-book-page[data-asleep] { visibility: hidden; pointer-events: none; }
+.amx-book-page[data-asleep] * { pointer-events: none !important; }
 /* 画布自己不会翻页(Xuan 太旧)或这一页读不出时,由宿主画的页码 */
 .amx-book-pill {
   position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 2;
