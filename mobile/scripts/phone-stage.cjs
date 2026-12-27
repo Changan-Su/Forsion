@@ -474,7 +474,7 @@ async function seedTags(page) {
     await a.writeTextFile('标签样例/灵感.md', '路上想到的 #待整理\n')
     await a.reindex()
     const { usePageStore } = await import(/* @vite-ignore */ storeUrl)
-    usePageStore.setState((st) => ({ linkGraphVersion: (st.linkGraphVersion || 0) + 1 }))
+    usePageStore.setState((st) => ({ noteLinksVersion: (st.noteLinksVersion || 0) + 1 }))
   }, moduleUrl('../desktop/frontend/src/amadeus/store/pageStore.ts'))
   await page.waitForTimeout(300)
 }

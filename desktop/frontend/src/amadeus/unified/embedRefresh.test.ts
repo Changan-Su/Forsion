@@ -106,6 +106,18 @@ describe('unified embed refresh', () => {
     })
   }
 
+  it('refetches a mounted preview when the embedded note is saved with only plain text changed', async () => {
+    await render({ target: 'Source#One', pagePath: 'Notes/Host.md' })
+    await settlePending(resolved('old'))
+    await act(async () => {
+      usePageStore.getState().noteSaved('# One\nold', '# One\nnew')
+      await flush()
+    })
+    expect(harness.requests).toHaveLength(1)
+    await settlePending(resolved('new'))
+    expect(host.querySelector('.test-embed-editor')?.getAttribute('data-content')).toBe('new')
+  })
+
   it('keeps three mounted editors through five unchanged link versions without a placeholder', async () => {
     await render(
       { target: 'Source', pagePath: 'Notes/Host.md' },

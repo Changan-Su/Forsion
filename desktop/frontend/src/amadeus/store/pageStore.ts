@@ -29,6 +29,7 @@ import { computeFdChildren, fdDirOf, isNoteMd, nearestFd, noteOfFd } from '../li
 import { resolveFileLink, resolveFileName, resolveVaultPath } from '../lib/vaultFiles'
 import { makeUndoStack, type Snap } from '../lib/undoHistory'
 import { useUiStore } from './uiStore'
+import { splitFm } from '../unified/fm'
 import { flushNoteViewProps } from './noteViewStore'
 import { awaitTypingQuiet, installTypingGuard, noteLocalEdit } from './typingGuard'
 import { flushUnifiedPath, flushUnifiedScopes, holdUnifiedPath, pathHit, retireUnifiedPath, unifiedPatchFm } from '../unified/lifecycle'
@@ -299,8 +300,10 @@ interface PageState {
   /** Transient drag state for drop-target feedback (the block being dragged / hovered). */
   dndActiveId: string | null
   dndOverId: string | null
-  /** Bumped whenever on-disk links may have changed (save / external reconcile); backlink & tag panels watch it. */
+  /** 正文版本：每次保存成功或外部回灌都递增。字数、大纲、嵌入预览和未链接提及取决于普通正文，订阅它。 */
   linkGraphVersion: number
+  /** 链接版本：同上，但统一编辑器只改了普通正文的保存不递增。反链、标签、关系图、别名和未解析链接订阅它。 */
+  noteLinksVersion: number
   /** 本 scope 当前在看的笔记路径 —— **v3 与 v4 通用**。v4/unified 刻意不设 activePage
    *  (那是 v3 块编辑器的装载态,给了它 reconcile 会拿陈旧快照回写=延时毁档,见 releasePage),
    *  于是反链/图谱这些只读面板一律读空。它由编辑器 leaf 的 notePath 驱动,两条路由都写,
@@ -309,6 +312,9 @@ interface PageState {
   setActiveNotePath(path: string | null): void
   /** 盘上链接可能变了(v4 unified 自写账本不走 store 的 save,得自己吱一声)。 */
   bumpLinkGraph(): void
+  /** 统一编辑器保存成功：正文版本总是递增，链接版本只在链接关系变了时递增。
+   *  before = 这次写入前盘上的全文；写入途中遇到过别人的改动时传 null，按变了处理。 */
+  noteSaved(before: string | null, after: string): void
 
   mountVault(info: VaultInfo, side: 'local' | 'cloud', onlineVault?: OnlineVaultRef | null): Promise<void>
   openVault(): Promise<void>
@@ -463,6 +469,19 @@ export interface PageStoreOptions {
   /** A stale listing must never recreate a deleted home on mobile. */
   existingOnly?: boolean
   sink?: (path: string, manifest: PageManifest, contents: Record<string, string>) => Promise<void> | void
+}
+
+// 链接、嵌入、标签、标题、块锚点，以及会决定别的行算不算代码或注释的围栏、反引号和 HTML 注释。
+const LINK_LINE = /[[\]#^<`]|-->|~~~|:\/\/|www\./i
+const HEADING_UNDERLINE = /^[ \t>]*(?:=+|-+)[ \t]*\r?$/
+
+/** 一篇笔记里可能影响链接关系的原文：整个属性区，加正文中命中的整行（下划线标题连同上一行）。
+ *  按原顺序比较整行，所以含链接的行改了字也算变。多认几行只会多刷新一次。 */
+function linkSource(raw: string): string {
+  const { fmText, body } = splitFm(raw)
+  const lines = body.split('\n')
+  return fmText + '\n' + lines.filter((line, i) =>
+    LINK_LINE.test(line) || HEADING_UNDERLINE.test(line) || HEADING_UNDERLINE.test(lines[i + 1] ?? '')).join('\n')
 }
 
 function makePageStore(opts: PageStoreOptions = {}) {
@@ -685,6 +704,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
     dndActiveId: null,
     dndOverId: null,
     linkGraphVersion: 0,
+    noteLinksVersion: 0,
     activeNotePath: null,
     pendingWikiCreate: null,
 
@@ -692,7 +712,11 @@ function makePageStore(opts: PageStoreOptions = {}) {
       if (get().activeNotePath !== path) set({ activeNotePath: path })
     },
     bumpLinkGraph() {
-      set((s) => ({ linkGraphVersion: s.linkGraphVersion + 1 }))
+      set((s) => ({ linkGraphVersion: s.linkGraphVersion + 1, noteLinksVersion: s.noteLinksVersion + 1 }))
+    },
+    noteSaved(before, after) {
+      const changed = before == null || linkSource(before) !== linkSource(after)
+      set((s) => ({ linkGraphVersion: s.linkGraphVersion + 1, noteLinksVersion: s.noteLinksVersion + (changed ? 1 : 0) }))
     },
 
     setDnd(activeId, overId) {
@@ -1835,8 +1859,8 @@ function makePageStore(opts: PageStoreOptions = {}) {
           // in-memory manifest 整个换回启动快照 toSave,否则那次改动被回滚、下一次防抖又把回滚态存盘 =
           // 静默丢新块/关系(Codex)。只把这次写盘的 updatedAt 合并进【当前】manifest,保住期间的改动。
           set((s) => (s.activePage === savedPath
-            ? { manifest: s.manifest ? { ...s.manifest, updatedAt: toSave.updatedAt } : toSave, status: 'ready' as const, error: null, linkGraphVersion: s.linkGraphVersion + 1 }
-            : { linkGraphVersion: s.linkGraphVersion + 1 }))
+            ? { manifest: s.manifest ? { ...s.manifest, updatedAt: toSave.updatedAt } : toSave, status: 'ready' as const, error: null, linkGraphVersion: s.linkGraphVersion + 1, noteLinksVersion: s.noteLinksVersion + 1 }
+            : { linkGraphVersion: s.linkGraphVersion + 1, noteLinksVersion: s.noteLinksVersion + 1 }))
         } catch (e) {
           saveFailure = { path: savedPath, error: String(e) }
           set((s) => (s.activePage === savedPath ? { status: 'ready' as const, error: String(e) } : { error: String(e) }))
@@ -1887,7 +1911,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
           try {
             const page = await amadeus.reconcilePage(p, manifest, contents)
             if (get().activePage !== p) continue // 在途期间切走 → 别把这篇的内容灌进另一篇
-            set((s) => ({ ...hydrate(page), linkGraphVersion: s.linkGraphVersion + 1 }))
+            set((s) => ({ ...hydrate(page), linkGraphVersion: s.linkGraphVersion + 1, noteLinksVersion: s.noteLinksVersion + 1 }))
           } catch (e) {
             set({ error: String(e) }) // 这一条失败不影响待办里的其余条目
           }

@@ -310,7 +310,7 @@ const TAG_SORTS: Array<{ id: TagTreeSort; label: 'amxpanel.tagsSortCount' | 'amx
 export function AmadeusTagsView({ inList }: { inList?: boolean } = {}) {
   const { t } = useI18n()
   const vaultRoot = usePageStore((s) => s.vaultRoot)
-  const version = usePageStore((s) => s.linkGraphVersion)
+  const version = usePageStore((s) => s.noteLinksVersion)
   const expanded = useAmadeusPrefs((s) => s.tagExpanded)
   const sort = useAmadeusPrefs((s) => s.tagSort)
   const [tags, setTags] = useState<TagCount[]>([])
@@ -424,7 +424,7 @@ export function AmadeusLocalGraphView() {
   const { t } = useI18n()
   // v4/unified 笔记不设 activePage(见 pageStore.activeNotePath)→ 回落到它,否则本视图对 v4 全空。
   const activePage = usePageStore((s) => s.activePage ?? s.activeNotePath)
-  const version = usePageStore((s) => s.linkGraphVersion)
+  const version = usePageStore((s) => s.noteLinksVersion)
   const [graph, setGraph] = useState<{ nodes: GNode[]; edges: GEdge[] } | null>(null)
   const [, setFrame] = useState(0) // 仿真帧计数:节点位置就地突变,靠它触发重渲
   const [hover, setHover] = useState<number | null>(null)
@@ -523,7 +523,7 @@ export function AmadeusLocalGraphView() {
       if (!live) return
       const g = { nodes, edges }
       const previous = graphRef.current
-      // 自动保存 / 云同步会 bump linkGraphVersion。链接拓扑没变时绝不能重新铺圆环并给 alpha=1,
+      // 自动保存 / 云同步会 bump noteLinksVersion。链接拓扑没变时绝不能重新铺圆环并给 alpha=1,
       // 否则用户每停笔 800ms 关系图就“抽动”一轮。相同拓扑直接沿用当前稳定坐标。
       if (previous && graphTopology(previous.nodes, previous.edges) === graphTopology(g.nodes, g.edges)) return
       if (previous?.nodes[0]?.path === activePage) {

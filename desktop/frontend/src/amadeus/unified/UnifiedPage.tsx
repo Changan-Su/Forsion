@@ -3012,7 +3012,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         }
         pipe.lastSaved = text
         pipe.foreignBase = false
-        scoped.getState().bumpLinkGraph() // v4 自写账本不经 store 的 save → 反链/图谱/![[嵌入]] 只能靠这一声
+        scoped.getState().noteSaved(conflicts ? null : sentBase, text) // v4 自写账本不经 store 的 save → 反链/图谱/![[嵌入]] 只能靠这一声
         // 只有「写的就是此刻的状态」才算清账(Codex A9):await 期间落进来的新编辑不能被
         // 旧写入顺手抹掉 dirty 标志,否则回灌会把脏编辑器当干净实例覆盖。
         if (composeFm(pipe.fm, pipe.body) === text) pipe.pending = false

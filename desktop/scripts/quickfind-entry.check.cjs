@@ -100,7 +100,7 @@ const qfState = (page) => page.evaluate(() => ({
       await p2.evaluate(() => {
         window.amadeus.pageAliases = () => new Promise((resolve) => { window.__finishAliases = () => resolve({ '项目.md': ['hx'] }) })
         const store = window.__qf.usePageStore
-        store.setState({ pages: ['hax.md', 'hbxx.md', '项目.md'], linkGraphVersion: store.getState().linkGraphVersion + 1 })
+        store.setState({ pages: ['hax.md', 'hbxx.md', '项目.md'], noteLinksVersion: store.getState().noteLinksVersion + 1 })
       })
       await p2.waitForFunction(() => !!window.__finishAliases)
       await p2.locator('.amx-qf-input').fill('hx')
@@ -120,7 +120,7 @@ const qfState = (page) => page.evaluate(() => ({
         await page.evaluate(() => {
           window.amadeus.pageAliases = () => new Promise((done) => { window.__finishAliases = () => done({ '报告.md': ['abc'] }) })
           const store = window.__qf.usePageStore
-          store.setState({ pages: ['XABC.md', '报告.md'], linkGraphVersion: store.getState().linkGraphVersion + 1 })
+          store.setState({ pages: ['XABC.md', '报告.md'], noteLinksVersion: store.getState().noteLinksVersion + 1 })
         })
         await page.waitForFunction(() => !!window.__finishAliases)
         await page.locator('.amx-qf-input').fill('abc')

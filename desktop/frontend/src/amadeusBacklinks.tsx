@@ -51,18 +51,19 @@ export function AmadeusBacklinksView() {
   const { t } = useI18n()
   // v4 笔记不设 activePage → 回落到 activeNotePath,否则本视图对 v4 恒显示「未打开笔记」。
   const activePage = usePageStore((s) => s.activePage ?? s.activeNotePath)
-  const version = usePageStore((s) => s.linkGraphVersion)
+  const links = usePageStore((s) => s.noteLinksVersion)
+  const version = usePageStore((s) => s.linkGraphVersion) // 未链接提及取决于别的笔记的普通正文，每次保存都重取
   const pages = usePageStore((s) => s.pages)
   const [refs, setRefs] = useState<BacklinkRef[]>([])
   const [showUnlinked, setShowUnlinked] = useState(false)
   const [unlinked, setUnlinked] = useState<UnlinkedMention[] | null>(null)
-  const [tick, setTick] = useState(0) // 一键链接成功后本地重取(不赌 externalChange 一定带动 linkGraphVersion)
+  const [tick, setTick] = useState(0) // 一键链接成功后本地重取(不赌 externalChange 一定带动版本)
   useEffect(() => {
     let live = true
     if (!activePage) { setRefs([]); return }
     void amadeus.backlinks(activePage).then((r) => { if (live) setRefs(r) })
     return () => { live = false }
-  }, [activePage, version, tick])
+  }, [activePage, links, tick])
   useEffect(() => {
     let live = true
     if (!activePage || !showUnlinked || !amadeus.unlinkedMentions) { setUnlinked(null); return }

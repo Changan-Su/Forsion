@@ -71,7 +71,7 @@ function harness(opts: { body?: string; disk?: string } = {}) {
     hostApi, srcRef: { current: false }, hostRaw: { current: null }, reconcileRef: { current: reconcileNow },
     reconcileNow, awaitTypingQuiet: async () => {}, syncFromEditor() {}, deriveFmFromDoc() {},
     schedule() { if (composeFm(pipe.fm, pipe.body) !== pipe.lastSaved) pipe.pending = true },
-    scoped: { getState: () => ({ bumpLinkGraph: vi.fn() }) }, ...stubs,
+    scoped: { getState: () => ({ noteSaved: vi.fn() }) }, ...stubs,
   }) as { writeNow: (strict?: boolean) => Promise<void>; reconcile: () => Promise<void>; onEditorChange: (stored: string) => void }
   holder.reconcile = api.reconcile
   return { pipe, writeTextFile, readTextFile, applyBody, hostApi, reconcileNow, disk: () => disk, setDisk: (t: string) => { disk = t }, ...stubs, ...api }

@@ -1,5 +1,5 @@
 // "Linked mentions" for the active page: notes that point here via a [[wikilink]].
-// Refreshes when the active page changes or the link graph version bumps (save / external edit).
+// Refreshes when the active page changes or the note links version bumps (a save that touches links / external edit).
 
 import { useEffect, useState } from 'react'
 import { usePageStore } from '../store/pageStore'
@@ -8,7 +8,7 @@ import type { BacklinkRef } from '@amadeus-shared/ipc'
 
 export function BacklinksPanel() {
   const activePage = usePageStore((s) => s.activePage)
-  const version = usePageStore((s) => s.linkGraphVersion)
+  const version = usePageStore((s) => s.noteLinksVersion)
   const loadPage = usePageStore((s) => s.loadPage)
   const [refs, setRefs] = useState<BacklinkRef[]>([])
   const [collapsed, setCollapsed] = useState(false)

@@ -12,12 +12,16 @@ const api = vi.hoisted(() => ({
   backlinks: vi.fn(),
   unlinkedMentions: vi.fn(),
   linkMention: vi.fn(),
+  pageAliases: vi.fn(async () => ({})),
+  unresolvedLinks: vi.fn(async () => []),
 }))
 vi.mock('./amadeus/api', () => ({ amadeus: api }))
 vi.mock('./amadeusNav', () => ({ openNote: vi.fn(() => Promise.resolve()) }))
 
 import { AmadeusBacklinksView, mentionInner } from './amadeusBacklinks'
 import { usePageStore } from './amadeus/store/pageStore'
+import { useVaultAliases } from './amadeus/lib/vaultAliases'
+import { useVaultUnresolvedLinks } from './amadeus/lib/vaultUnresolvedLinks'
 
 const g = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean; React: typeof React }
 g.IS_REACT_ACT_ENVIRONMENT = true
@@ -50,6 +54,34 @@ afterEach(() => {
   act(() => root?.unmount())
   root = null
   host.remove()
+})
+
+describe('统一编辑器保存后的重取', () => {
+  function Subscribers() {
+    useVaultAliases()
+    useVaultUnresolvedLinks()
+    return createElement(AmadeusBacklinksView)
+  }
+  const linkRequests = [api.backlinks, api.pageAliases, api.unresolvedLinks]
+  const save = async (before: string, after: string): Promise<void> => {
+    for (const request of [...linkRequests, api.unlinkedMentions]) request.mockClear()
+    act(() => usePageStore.getState().noteSaved(before, after))
+    await flush()
+  }
+
+  it('只改普通正文：反链、别名、未解析链接不重取，未链接提及重取；含链接的行改字：全部重取', async () => {
+    act(() => { root!.render(createElement(Subscribers)) })
+    act(() => { (host.querySelector('.amx-backlink-toggle') as HTMLButtonElement).click() })
+    await flush()
+
+    await save('[[Target]]\nfirst', '[[Target]]\nsecond')
+    for (const request of linkRequests) expect(request).not.toHaveBeenCalled()
+    expect(api.unlinkedMentions).toHaveBeenCalledTimes(1)
+
+    await save('see [[Target]] today', 'see [[Target]] tomorrow')
+    for (const request of linkRequests) expect(request).toHaveBeenCalledTimes(1)
+    expect(api.unlinkedMentions).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('反链面板(L-16)', () => {

@@ -33,15 +33,36 @@ function harness() {
     mergeIntoEditor: vi.fn<(theirs: string, raw: string, canDefer: boolean) => 'merged' | 'later' | null>(() => null),
   }
   const flushPropDrafts = vi.fn<() => void>() // 属性面板草稿冲洗(C-02)
+  const noteSaved = vi.fn<(before: string | null, after: string) => void>()
   const script = writer + '\n({ writeNow, handle: { path, ' + flushProperty + ' retire() {} } })'
   const result = runInNewContext(transform(script, { transforms: ['typescript'] }).code, {
     path: 'Note.md', pipe, composeFm, textFingerprint, fromDisk, toDisk, amadeus: { writeTextFile }, ...safety,
-    scoped: { getState: () => ({ bumpLinkGraph: vi.fn() }) },
+    scoped: { getState: () => ({ noteSaved }) },
     syncFromEditor() {}, clearTimeout, flushPropDrafts,
   }) as { writeNow: (strict?: boolean) => Promise<void>; handle: Parameters<typeof registerUnifiedPipe>[0] }
   disposers.push(registerUnifiedPipe(result.handle))
-  return { pipe, writeTextFile, flushPropDrafts, ...safety, ...result }
+  return { pipe, writeTextFile, flushPropDrafts, noteSaved, ...safety, ...result }
 }
+
+describe('saved note notification', () => {
+  it('passes the text replaced by each successful write, and stays silent when the write fails', async () => {
+    const h = harness()
+    h.writeTextFile.mockRejectedValueOnce(new Error('Offline')).mockResolvedValue({ ok: true })
+    await h.writeNow()
+    expect(h.noteSaved).not.toHaveBeenCalled()
+    await h.writeNow()
+    h.pipe.body = 'Later [[Work]]'
+    await h.writeNow()
+    expect(h.noteSaved.mock.calls).toEqual([['Old note', 'Unsaved note'], ['Unsaved note', 'Later [[Work]]']])
+  })
+
+  it('passes null after another writer changed the base during the save', async () => {
+    const h = harness()
+    h.writeTextFile.mockResolvedValueOnce({ ok: false, current: 'Other edit' }).mockResolvedValueOnce({ ok: true })
+    await h.writeNow()
+    expect(h.noteSaved.mock.calls).toEqual([[null, 'Unsaved note']])
+  })
+})
 
 // D-19:CRLF 笔记在磁盘边界还原行尾 —— 正文与 CAS 基线都是盘上字节;CAS 拒写回的现文归一成 LF 进内存。
 describe('unified editor CRLF boundary (D-19)', () => {

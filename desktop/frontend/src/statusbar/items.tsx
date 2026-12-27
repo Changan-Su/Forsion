@@ -124,7 +124,7 @@ function BacklinksItem() {
   const { t } = useI18n()
   const type = useActiveMainType()
   const activePage = usePageStore((s) => s.activePage ?? s.activeNotePath) // v4 不设 activePage
-  const ver = usePageStore((s) => s.linkGraphVersion)
+  const ver = usePageStore((s) => s.noteLinksVersion)
   const [count, setCount] = useState<number | null>(null)
   useEffect(() => {
     if (!activePage) {
