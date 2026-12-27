@@ -26,12 +26,7 @@ import { parseRemoteOrigin, remoteArgsOverrideRejected, remoteArgsOverrideBody, 
 import { listPrompts, onPromptChange, promptsRev, sessionAttention, sweepTerminal, type AnswerBy, type PendingPrompt } from '../services/pendingPromptIndex.js';
 import { resolveClientAction } from '../services/clientAck.js';
 import { resolveRenderReceipt } from '../services/renderReceipts.js';
-import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from '../services/pluginModes.js';
-
-/** 远端回执落到插件模式会话的 run 上:统一准入按「远端」判(拒绝原因;内置模式放行 = null)。 */
-async function remoteModeDenied(run: { session_id?: unknown }): Promise<string | null> {
-  return modeEntryDenied(await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE), 'remote');
-}
+import { remoteModeDenied } from '../services/remotePromptPolicy.js';
 
 const router = Router();
 

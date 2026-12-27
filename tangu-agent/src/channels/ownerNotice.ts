@@ -1,4 +1,5 @@
 import { isGroupPeer } from './groupPeer.js';
+import { listPrompts, type PendingPrompt } from '../services/pendingPromptIndex.js';
 
 export interface NoticeSettings { enabled: boolean; channel: string }
 export interface NoticeRequest { count: number; deviceName: string; locale: 'zh' | 'en'; hasPhone: boolean }
@@ -10,6 +11,11 @@ export interface NoticeTarget {
   busy: boolean;
   lastInbound: number | null;
   hours?: number;
+}
+
+/** Prompts from sessions started on this computer, oldest first. The reminder counts these. A paired owner can view them from chat; computerPrompts.ts decides what the chat may answer. */
+export function waitingOnComputer(): PendingPrompt[] {
+  return listPrompts().filter(p => !p.remote && !p.channel && p.sessionId.trim());
 }
 
 export function noticeSettings(value: unknown = {}): NoticeSettings | null {
@@ -35,12 +41,12 @@ function device({ deviceName, locale }: NoticeRequest): string {
   return name || (locale === 'zh' ? '这台电脑' : 'this computer');
 }
 
-export function noticeText(input: NoticeRequest, first: boolean): string {
+export function noticeText(input: NoticeRequest, first: boolean, paired = false): string {
   const { count, locale } = input;
   const name = device(input);
-  if (locale === 'zh') return `「${name}」上有 ${count} 件事在等你处理。` + (first ? '\n不想收到，在 设置 → 通道 里关。' : '');
+  if (locale === 'zh') return `「${name}」上有 ${count} 件事在等你处理。` + (paired ? '回「看看」可以在这里处理。' : '') + (first ? '\n不想收到，在 设置 → 通道 里关。' : '');
   return `${count} ${count === 1 ? 'task' : 'tasks'} on “${name}” ${count === 1 ? 'needs' : 'need'} your attention.`
-    + (first ? '\nTo stop these, go to Settings → Channels.' : '');
+    + (paired ? ' Reply “show” to handle it here.' : '') + (first ? '\nTo stop these, go to Settings → Channels.' : '');
 }
 
 export function noticeReply(input: NoticeRequest): string {

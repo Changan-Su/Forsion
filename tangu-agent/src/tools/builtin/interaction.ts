@@ -182,6 +182,7 @@ export const interactionProvider: ToolProvider = {
             kind: 'plan', // 客户端据此渲染专属计划卡(批准 / 编辑后批准 / 打回)
           },
           ctx.signal,
+          { plan },
         );
         // 只换掉「run 中止」那句中文系统字面量;用户的答复逐字交给 parsePlanAnswer(批准判定口径不变)。
         const answer = normalizeInquiryAnswer(rawAnswer, ctx.signal);
