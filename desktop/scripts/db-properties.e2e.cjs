@@ -129,7 +129,7 @@ async function main() {
 
     // 1. Option colors
     check('options start with colors in option order', (await chipClasses())['In progress'] === 'amx-chip-c5', await chipClasses())
-    await cell('p1', 'state').locator('button').click()
+    await cell('p1', 'state').locator('button').dblclick()
     const row = pop().locator('.amx-db-opt-row').filter({ hasText: 'In progress' })
     await row.hover()
     await shoot('1-options')

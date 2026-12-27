@@ -101,3 +101,14 @@ it('registers the read before notifying synchronous subscribers', async () => {
   expect(read).toHaveBeenCalledTimes(1)
   expect(view('').status).toBe('ok')
 })
+
+it('deletes several notes one at a time, the open one last, and rescans once', async () => {
+  switchVault()
+  const log: string[] = []
+  read.mockImplementation(async folder => { log.push('scan'); return rows(folder) })
+  usePageStore.setState({ activePage: 'n/a.fd/sub.md', deletePage: async (path: string) => {
+    log.push(`start ${path}`); await Promise.resolve(); log.push(`end ${path}`)
+  } } as never)
+  await useNoteViewStore.getState().deleteNotes('n', ['n/a.md', 'n/b.md', 'n/c.md'])
+  expect(log).toEqual(['n/b.md', 'n/c.md', 'n/a.md'].flatMap(p => [`start ${p}`, `end ${p}`]).concat('scan'))
+})

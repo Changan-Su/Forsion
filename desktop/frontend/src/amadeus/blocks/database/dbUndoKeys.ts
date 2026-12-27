@@ -9,6 +9,7 @@ registerMessages({
   'dbundo.skipped': { zh: '有 {n} 处已经被改过，没有动', en: 'Skipped {n}: changed elsewhere since' },
   'dbundo.gone': { zh: '这一步已经撤销过了', en: 'Already undone' },
   'dbundo.rowDeleted': { zh: '删了 1 行', en: 'Deleted 1 row' },
+  'dbundo.rowsDeleted': { zh: '删了 {n} 行', en: 'Deleted {n} rows' },
   'dbundo.colDeleted': { zh: '删了「{name}」这一列', en: 'Deleted the “{name}” column' },
   'dbundo.typeChanged': { zh: '「{name}」换成了{type}', en: 'Changed “{name}” to {type}' },
   'dbundo.optMerged': { zh: '「{from}」并进了「{to}」', en: 'Merged “{from}” into “{to}”' },
@@ -19,6 +20,7 @@ const TOGGLES = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'rang
 /** 焦点在能打字的地方:撤销归输入框自己。勾选框也是 input,但它没有自己的撤销。 */
 export const isTyping = (target: EventTarget | null): boolean => {
   if (!(target instanceof HTMLElement)) return false
+  if (target.dataset.gridInput !== undefined) return false // 选中一格时拿着焦点的看不见的输入框,里面没有字可撤
   return target.isContentEditable || target.tagName === 'TEXTAREA' || (target instanceof HTMLInputElement && !TOGGLES.has(target.type))
 }
 type Key = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'isComposing'>
@@ -72,4 +74,28 @@ export function withUndoToast(ref: string | undefined, text: string, act: () => 
   const entry = lastUndo(ref)
   if (!entry || entry === before) return
   notifyApp({ text, receipt: true, durationMs: 8000, action: { label: translate('dbundo.undo'), run: () => { const r = undoEntry(ref, entry); if (r) report(r); else notifyApp({ text: translate('dbundo.gone'), receipt: true }) } } })
+}
+
+/** 连着删几次,屏幕上还是一条:「删了 n 行」,撤销把这一条里算进去的几次都退掉。它离开屏幕后重新数。 */
+const deleting = new Map<string, { rows: number; entries: NonNullable<ReturnType<typeof lastUndo>>[] }>()
+export function withRowsDeleted(ref: string | undefined, rows: number, act: () => void): void {
+  if (ref === undefined) { act(); return }
+  const before = lastUndo(ref)
+  undoGroup(ref, undefined, act)
+  const entry = lastUndo(ref)
+  if (!entry || entry === before) return
+  // 中间撤销过或又改了别的,就从这次重新数:一条提示只退它说的那几行
+  const cur = deleting.get(ref), going = cur && cur.entries[cur.entries.length - 1] === before ? cur : { rows: 0, entries: [] }
+  const run = { rows: going.rows + rows, entries: [...going.entries, entry] }
+  deleting.set(ref, run)
+  notifyApp({
+    text: run.rows === 1 ? translate('dbundo.rowDeleted') : translate('dbundo.rowsDeleted', { n: run.rows }),
+    receipt: true, durationMs: 8000, dedupeKey: `db-rows-deleted:${ref}`, replace: true,
+    onClose: () => { if (deleting.get(ref) === run) deleting.delete(ref) },
+    action: { label: translate('dbundo.undo'), run: () => {
+      const back = [...run.entries].reverse().flatMap((e) => undoEntry(ref, e) ?? [])
+      if (back.length) report({ done: back.reduce((n, r) => n + r.done, 0), skipped: back.reduce((n, r) => n + r.skipped, 0) })
+      else notifyApp({ text: translate('dbundo.gone'), receipt: true })
+    } },
+  })
 }

@@ -9,6 +9,7 @@ import type { CellValue, ColumnType } from '@amadeus-shared/db/schema'
 import { amadeus } from '../api'
 import { translate } from '../../i18n'
 import { birthNoteFile, cascadeFdAfterRename, renameNoteWithEditors, remapScopePaths, usePageStore } from './pageStore'
+import { fdDirOf } from '../lib/fd'
 import { flushUnifiedPath, unifiedPatchFm } from '../unified/lifecycle'
 
 export interface FolderView {
@@ -31,6 +32,8 @@ interface NoteViewState {
   addNote(folder: string, preferredName?: string): Promise<string>
   /** 删行 = 删对应笔记文件(调用方负责二次确认)。 */
   deleteNote(folder: string, notePath: string): Promise<void>
+  /** 一次删几篇:一篇一篇地删,全删完再刷新。 */
+  deleteNotes(folder: string, notePaths: readonly string[]): Promise<void>
   /** 改 Page Name = 重命名笔记文件。 */
   renameNote(folder: string, notePath: string, newTitle: string): Promise<string>
 }
@@ -225,7 +228,14 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
     //    (不退休的话,被删笔记若正开在编辑器里,它 800ms 的防抖写会把文件**复活**)、级联 .fd、
     //    清各 scope 的 activeNotePath、广播给攥着该路径的编辑器标签改指。这里删的是「笔记视图」
     //    的一行,而那一行完全可能正开在旁边的标签里(2026-08-20)。
-    await usePageStore.getState().deletePage(notePath)
+    await get().deleteNotes(folder, [notePath])
+  },
+
+  async deleteNotes(folder, notePaths) {
+    // 正开着的那篇(或它的子页面)放到最后:删掉它时会跳到剩下的第一篇,放在前面就会跳到马上要删的笔记上
+    const active = usePageStore.getState().activePage
+    const isOpen = (p: string): boolean => !!active && (active === p || active.startsWith(`${fdDirOf(p)}/`))
+    for (const path of [...notePaths].sort((a, b) => Number(isOpen(a)) - Number(isOpen(b)))) await usePageStore.getState().deletePage(path)
     await get().refresh(folder)
   },
 
