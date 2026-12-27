@@ -182,6 +182,8 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/models', access: 'allow', delegatedAdmin: true, src: 'routes/models.ts', why: 'model list' },
   { method: 'PUT', path: '/agent/models/overrides', access: 'deny-remote', src: 'routes/models.ts', why: 'model overrides config' },
   { method: 'GET', path: '/agent/models/quota', access: 'allow', src: 'routes/models.ts', why: 'provider quota (read-only)' },
+  { method: 'GET', path: '/agent/special/muse/control', access: 'deny-remote', src: 'routes/museControl.ts', why: 'Admin-managed Muse settings of this computer\'s account and the user\'s own values; only the desktop host reads it' },
+  { method: 'POST', path: '/agent/special/muse/control', access: 'deny-remote', src: 'routes/museControl.ts', why: 'Applies or releases admin-managed Muse settings; only the desktop host may, the route refuses remote origins too' },
   { method: 'GET', path: '/agent/plugin-addons', access: 'deny-remote', src: 'routes/plugins.ts', why: 'add-on engine half report; the handler also refuses remote callers' },
   { method: 'PUT', path: '/agent/plugin-addons', access: 'deny-remote', src: 'routes/plugins.ts', why: 'names running add-ons, which loads their engine code; the handler also refuses remote callers' },
   { method: 'GET', path: '/agent/plugin-modes', access: 'deny-remote', src: 'routes/plugins.ts', why: 'Chat modes added by engine plugins are local-only' },

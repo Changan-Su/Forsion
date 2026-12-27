@@ -20,6 +20,7 @@ import { postMuseDm } from './museDm.js';
 import { ObservationEnableRefused, loadTriggers, updateObservation, upsertTrigger, validateTriggerInput, type MuseTrigger, type TriggerInput } from './museTriggers.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { MUSE_DISMISS_REASONS, type MuseCardInfo, type MuseCardKind, type MuseDismissReason } from '../contracts/clientTypes.js';
+import { assertUnmanaged, MuseControlled, withoutManaged } from './museControl.js';
 import { loadSpecialAgentsConfig, memoryUse, updateMuseConfig, type MuseConfig } from './specialAgentsConfig.js';
 import { MUSE_ONBOARDING_MS, ensureMuseOnboarding, patchMuseOnboarding } from './museState.js';
 import { normalizeMemoryFact } from './memoryRepository.js';
@@ -258,7 +259,9 @@ async function applyIntro(userId: string, a: Required<IntroAnswers>): Promise<vo
   if (a.when === 'daytime') patch.activeHours = { start: 9, end: 21 };
   if (a.pace === 'daily') patch.maxDmPerDay = 1;
   if (a.pace === 'free') patch.maxDmPerDay = 0;
-  if (Object.keys(patch).length) updateMuseConfig(() => patch);
+  // 答案里还有别的内容,后台受控的那几项跳过,其余照写
+  const own = withoutManaged(patch);
+  if (Object.keys(own).length) updateMuseConfig(() => own);
   if (a.when === 'open') await rememberForMuse(userId, 'Only reach out to the user while they have Forsion open.');
   if (a.pace === 'as-needed') await rememberForMuse(userId, 'The user wants you to speak up only when something matters.');
   if (a.focus.length) await rememberForMuse(userId, `The user most wants you to keep an eye on: ${a.focus.join(', ')}.`);
@@ -281,7 +284,8 @@ export async function applyOnboardingIntro(userId: string, a: { when?: string; p
   await applyIntro(userId, answers);
   noteMuseIntroAnswered(answers, !!cleanFocusText(a.focusText));
   const minutes = (INTRO_PROACTIVITY as Record<string, number>)[String(a.proactivity || '')];
-  if (minutes) updateMuseConfig(() => ({ heartbeatMinutes: minutes }));
+  const pace = minutes ? withoutManaged({ heartbeatMinutes: minutes }) : {};
+  if (Object.keys(pace).length) updateMuseConfig(() => pace);
   const text = cleanFocusText(a.focusText);
   if (text) await rememberForMuse(userId, `The user also asked you to keep an eye on: ${text}`);
   await ensureMuseOnboarding(false, now);
@@ -585,6 +589,7 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
     }
     case 'settings': {
       const changed = { ok: false, status: 409, error: 'muse_proposal_changed', detail: 'Account or preferences changed. Request a new card.' } as const;
+      const managed = (e: MuseControlled) => ({ ok: false, status: 409, error: e.code, detail: e.message } as const);
       const routine = card.payload.routineProposal;
       const config = card.payload.configProposal;
       if (config && (opts.remote || !configVisible(card.payload)))
@@ -614,6 +619,7 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
           });
           if (!applied) return gone;
         } catch (e) {
+          if (e instanceof MuseControlled) return managed(e);
           if (!(e instanceof ProposalChanged)) throw e;
           return changed;
         }
@@ -624,6 +630,7 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
         const wanted = pickMuseSettings(loadSpecialAgentsConfig().muse, card.payload?.patch || {});
         try {
           if (!(await settleThen(userId, id, 'done', 'applied', () => {
+            assertUnmanaged(card.payload?.patch || {}); // 卡上的值恰好等于用户原值也不算改成了
             if (wanted.changes.length || card.payload?.patch?.heartbeatMinutes !== undefined) updateMuseConfig(cur => {
               // An older fixed-interval card cannot silently opt out of cloud management.
               if (card.payload?.patch?.heartbeatMinutes !== undefined && cur.heartbeatMode === 'cloud') throw new ProposalChanged();
@@ -631,6 +638,7 @@ async function decideCard(userId: string, id: string, action: string, opts: Deci
             });
           }))) return gone;
         } catch (e) {
+          if (e instanceof MuseControlled) return managed(e);
           if (e instanceof ProposalChanged) return changed;
           throw e;
         }

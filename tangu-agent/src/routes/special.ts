@@ -72,6 +72,9 @@ import { hasHistorianTask } from '../services/historianSession.js';
 import { createRun } from '../services/runStore.js';
 import { parseRemoteOrigin, sanitizeRemoteAgentConfig, remoteCwdViolation, remoteCwdErrorBody, remoteArgsOverrideRejected, remoteArgsOverrideBody } from '../services/remoteOrigin.js';
 import { enqueueRun } from '../services/agentLoop.js';
+import { assertPagePatch, assertUnmanaged, MuseControlled } from '../services/museControl.js';
+import { museControlView } from '../services/museControlState.js';
+import { effectiveMuseConfig } from '../services/effectiveMuse.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId, saveSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT, legacyMusePrompt, SPECIAL_AGENTS_DEFAULTS, type SpecialAgentsConfig } from '../services/specialAgentsConfig.js';
 import { loadUserHistorianConfig, saveUserHistorianConfig, type UserHistorianConfig } from '../services/historianConfig.js';
 import { museStatus, kickMuse, getAutomationNotices, requestMuseWake, museRecentRounds, museRuntimeLog } from '../services/muse.js';
@@ -189,6 +192,8 @@ router.get('/agent/special/config', authMiddleware, async (req: AuthRequest, res
       // 默认提示词随配置下发,供前端预填进「可修改框」(留空=用默认)。
       // Muse 的人格/指令已迁入 ~/.tangu/agents/muse/(在 Agent 名册编辑),不再有 musePrompt。
       defaults: { historianPrompt: DEFAULT_HISTORIAN_PROMPT },
+      // 后台受控的几项(没有 = 不带)。config 里仍是用户自己的值
+      ...museControlView(),
     });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'load config failed' });
@@ -205,6 +210,7 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
     const patch = req.body && typeof req.body === 'object' ? req.body : {};
     // 旧自定义 muse prompt 必须在保存前捕获:保存落盘的是 normalize 后的段(已不含 prompt 键)。
     const legacy = legacyMusePrompt();
+    if (patch.muse && typeof patch.muse === 'object') assertPagePatch(patch.muse);
     const config = saveSpecialAgentsConfig(patch);
     if(patch.muse) (await import('../services/museHeartbeat.js')).resetHeartbeat();
     if (patch.muse?.enabled!==undefined || patch.muse?.modelId!==undefined) {
@@ -213,7 +219,8 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
         if (s.profiles.muse) Object.assign(s.profiles.muse,{enabled:config.muse.enabled,model:config.muse.modelId});
       });
     }
-    if (!config.muse.enabled || !config.muse.cacheKeepalive || !config.muse.heartbeatMinutes ||
+    const running = effectiveMuseConfig();
+    if (!running.enabled || (!running.cacheKeepalive && running.cacheMode !== 'cloud') || !running.heartbeatMinutes ||
         patch.muse?.modelId !== undefined || patch.memory?.remember !== undefined) clearMuseCache();
     // 刚启用 Muse → 立即播种其系统 agent 文件夹(名册马上可见)并催一次巡检,免得等满一个周期。
     // modelId 空不再挡:未选模型=跟随 admin 后台默认槽,可用性由 tick 内 resolveBackgroundModelId 判定。
@@ -221,8 +228,9 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
       void ensureMuseAgent(legacy).catch(() => {});
       kickMuse();
     }
-    res.json({ config });
+    res.json({ config, ...museControlView() });
   } catch (e: any) {
+    if (e instanceof MuseControlled) return void res.status(409).json({ error: e.code, detail: e.message, fields: e.fields });
     res.status(400).json({ detail: e?.message || 'save config failed' });
   }
 });
@@ -521,7 +529,7 @@ router.get('/agent/special/muse/pause/:id', authMiddleware, async (req: AuthRequ
     const { pauseView, readPause } = await import('../services/museQuota.js');
     const pause = await readPause(req.user!.userId, String(req.params.id));
     if (!pause) return void res.status(404).json({ detail: 'pause not found' });
-    res.json({ pause: pauseView(pause, await resolveBackgroundModelId(loadSpecialAgentsConfig().muse.modelId)) });
+    res.json({ pause: pauseView(pause, await resolveBackgroundModelId(effectiveMuseConfig().modelId)) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'pause failed' });
   }
@@ -530,17 +538,18 @@ router.get('/agent/special/muse/pause/:id', authMiddleware, async (req: AuthRequ
 async function superView(req:AuthRequest,slug:string,before?:string) {
   const { snapshot,statePath,state,withChannelHolds,participatesInSuper,valid }=await import('../services/superAgent.js');
   const file=statePath();
-  const cfg=loadSpecialAgentsConfig().muse;
+  // cfg = 用户自己的值(资料页可改的那几格);effective = 实际按它跑的
+  const cfg=loadSpecialAgentsConfig().muse, effective=effectiveMuseConfig();
   const legacy=await (await import('../services/muse.js')).tokensInWindow(req.user!.userId,cfg.tokenBudgetWindowHours,true).catch(()=>null);
   if(file!==statePath())throw Error('Account changed');
   const { backgroundBucket } = await import('../services/superRuntime.js');
-  const view = await withChannelHolds(state(), cfg, Date.now(), backgroundBucket);
+  const view = await withChannelHolds(state(), effective, Date.now(), backgroundBucket);
   const needsLifePool = Object.values(view.minds).some(m => m.skip === 'budget' && m.denied?.lane === 'life');
   const active = needsLifePool ? (await listAgents()).filter(a =>
     valid(a.slug) && !a.disabled && !a.engine && !a.standInOf && participatesInSuper(view, a.slug, cfg.enabled)
   ).map(a => a.slug) : undefined;
   if (file !== statePath()) throw Error('Account changed');
-  return { ...snapshot(slug,cfg,before,legacy?.billable??null,view,legacy?.gross,active), ...await modelFacts(slug, cfg) };
+  return { ...snapshot(slug,slug==='muse'?{...cfg,activeHours:effective.activeHours}:cfg,before,legacy?.billable??null,view,legacy?.gross,active), ...await modelFacts(slug, effective), ...(slug==='muse'&&museControlView()) };
 }
 /** 资料页要写明的两件事:选「跟随默认」时实际会用哪个模型(本机后台任务槽 → 云端后台默认 → 对话默认),以及卜算子是不是正连着失败。
  *  读不出就不带这个字段,界面不猜;云端目录慢时不拖住整页。 */
@@ -612,6 +621,7 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
     }
     const cfg = loadSpecialAgentsConfig().muse;
     const { total, ...prefs } = patch;
+    if (slug === 'muse' && prefs.model !== undefined) assertUnmanaged({ modelId: prefs.model });
     if (total !== undefined && (!Number.isInteger(total) || total < 0 || total > 100000000))
       return void res.sendStatus(400);
     const scope=typeof prefs.project==='string' && prefs.project ?
@@ -636,7 +646,8 @@ router.post('/agent/special/super', authMiddleware, async (req: AuthRequest, res
     (await import('../services/superRuntime.js')).cancelSuper(total!==undefined || prefs.life!==undefined || prefs.socialShare!==undefined ? undefined:slug);
     kickMuse();
     res.json(await superView(req,slug));
-  } catch {
+  } catch (e) {
+    if (e instanceof MuseControlled) return void res.status(409).json({ error: e.code, detail: e.message, fields: e.fields });
     res.sendStatus(400);
   }
 });
