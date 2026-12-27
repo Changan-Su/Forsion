@@ -6,11 +6,12 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { DbFile, DbView } from '@amadeus-shared/db/schema'
 
-const disk = vi.hoisted(() => ({ file: null as unknown as DbFile, version: 1, writes: 0 }))
+const disk = vi.hoisted(() => ({ file: null as unknown as DbFile, version: 1, writes: 0, conflictOnce: null as null | ((d: DbFile) => DbFile) }))
 vi.mock('../../api', () => ({
   amadeus: {
     readDatabase: async (_page: string, path: string) => ({ status: 'ok', path, data: structuredClone(disk.file), version: `v${disk.version}` }),
     writeDatabaseCas: async (_p: string, data: DbFile, base: string) => {
+      if (disk.conflictOnce) { disk.file = disk.conflictOnce(structuredClone(disk.file)); disk.version++; disk.conflictOnce = null }
       if (base !== `v${disk.version}`) return { ok: false, version: `v${disk.version}` }
       disk.file = structuredClone(data); disk.version++; disk.writes++
       return { ok: true, version: `v${disk.version}` }
@@ -50,7 +51,7 @@ const open = async (props: Record<string, unknown> = {}): Promise<void> => {
 const openLayouts = async (): Promise<void> => { await click('.amx-db-viewtab[data-active]'); await click('.amx-db-layoutbtn') }
 
 beforeEach(() => {
-  disk.version = 1; disk.writes = 0
+  disk.version = 1; disk.writes = 0; disk.conflictOnce = null
   onViewChange.mockClear()
   useDbStore.setState({ entries: {} })
   el = document.createElement('div'); document.body.append(el)
@@ -85,6 +86,25 @@ describe('更改布局', () => {
     await click('[data-layout="gallery"]')
     await flush()
     expect(disk.file.views![0]).toMatchObject({ type: 'gallery', name: '画廊' })
+  })
+
+  it('别的视图的曾用名也算撞名', async () => {
+    disk.file = seed([{ id: 'v1', name: '表格', type: 'table' }, { id: 'v2', name: '进度', previousNames: ['看板'], type: 'kanban' }])
+    await open()
+    await openLayouts()
+    await click('[data-layout="kanban"]')
+    await flush()
+    expect(disk.file.views![0].name).toBe('看板 2')
+  })
+
+  it('落盘时撞上别处刚改的名字:留别人的名字,布局照换,新写进嵌入的名字仍找得到它', async () => {
+    disk.file = seed([{ id: 'v1', name: '表格', type: 'table' }])
+    await open()
+    await openLayouts()
+    disk.conflictOnce = (d) => ({ ...d, views: [{ ...d.views![0], name: '我的账', previousNames: ['表格'] }] })
+    await click('[data-layout="kanban"]')
+    await flush(); await flush()
+    expect(disk.file.views![0]).toEqual({ id: 'v1', type: 'kanban', name: '我的账', previousNames: ['表格', '看板'] })
   })
 
   it('文件里还没存过视图的老表也能换', async () => {

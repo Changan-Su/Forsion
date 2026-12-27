@@ -487,7 +487,7 @@ const layoutName = (views: DbView[], view: DbView, type: DbViewType): string => 
   if (!auto) return view.name
   const base = translate(VIEW_META[type].labelKey)
   let name = base
-  for (let i = 2; views.some((v) => v.id !== view.id && v.name === name); i++) name = `${base} ${i}`
+  for (let i = 2; (resolveViewSelector(views, name)?.id ?? view.id) !== view.id; i++) name = `${base} ${i}`
   return name
 }
 const CHART_KIND_KEY: Record<string, string> = { bar: 'dbembed.chartKind.bar', line: 'dbembed.chartKind.line', donut: 'dbembed.chartKind.donut' }
@@ -900,8 +900,9 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     pickView(copy)
     setPop(null)
   }
-  const patchView = (id: string, patch: Partial<DbView>): void => {
-    m((d) => ({ ...d, views: patchDbView(viewsOf(d), id, patch) }))
+  /** rebase:冲突重放时按最新的视图列表重算 patch;缺 = 原样套上。 */
+  const patchView = (id: string, patch: Partial<DbView>, rebase?: (latest: DbView[]) => Partial<DbView>): void => {
+    m((d) => ({ ...d, views: patchDbView(viewsOf(d), id, rebase ? rebase(viewsOf(d)) : patch) }))
     const previous = views.find(v => v.id === id)
     if (!patch.name || !previous || previous.name === patch.name) return
     const updated = patchDbView(views, id, patch)
@@ -914,7 +915,14 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   /** 只换布局(和跟着它走的缺省名);筛选、排序、隐藏列和各布局自己的配置都留着,换回来照旧。 */
   const changeLayout = (type: DbViewType): void => {
     if (readOnly || view.type === type || !canChangeLayout(view)) return
-    patchView(view.id, { type, name: layoutName(views, view, type) })
+    const was = view.name
+    const name = layoutName(views, view, type)
+    patchView(view.id, { type, name }, (latest) => {
+      const now = latest.find((v) => v.id === view.id)
+      if (!now || now.name === was) return { type, name }
+      // 别处刚改过名:留它的名字。嵌入可能已经写成 name,记进曾用名才找得到
+      return name === was || resolveViewSelector(latest, name) ? { type } : { type, previousNames: [...(now.previousNames ?? []), name] }
+    })
   }
   const delView = (id: string): void => {
     if (readOnly) return
