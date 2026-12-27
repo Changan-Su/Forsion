@@ -13,7 +13,7 @@ import { promptContent, type PendingPrompt, type PromptContent } from '../servic
 import { taintRunRemote } from '../services/remoteOrigin.js';
 import { remoteModeDenied } from '../services/remotePromptPolicy.js';
 import { getRun } from '../services/runStore.js';
-import { APPROVAL_CARD_MAX_PARTS, CHANNEL_APPROVAL_TIMEOUT_MS, inquiryAnswerFor, previewHead, splitPreview } from './cardText.js';
+import { APPROVAL_CARD_MAX_PARTS, CHANNEL_APPROVAL_TIMEOUT_MS, inquiryAnswerFor, oneLine, previewHead, splitPreview } from './cardText.js';
 import { channelMsg, type ChannelLocale } from './messages.js';
 import { waitingOnComputer } from './ownerNotice.js';
 
@@ -248,8 +248,6 @@ export class ComputerPrompts {
   }
 }
 
-/** A title with line breaks or invisible characters could pass for part of the card. */
-const oneLine = (s: string): string => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim();
 const clip = (s: string, max: number): string => { const c = [...s]; return c.length > max ? c.slice(0, max).join('') + '…' : s; };
 
 interface Card {
