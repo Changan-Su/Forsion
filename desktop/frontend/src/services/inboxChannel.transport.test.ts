@@ -16,16 +16,19 @@ afterEach(() => { provideInboxChannel('test', null); vi.unstubAllGlobals(); vi.c
 describe('official/native inbox transport', () => {
   it('uses the engine unread count with cloud mirrors excluded and makes one body-free request', async () => {
     vi.stubGlobal('window', { tangu: { backendStatus: async () => ({}) } })
-    provideInboxChannel('test', channel())
+    const cloud = channel()
+    provideInboxChannel('test', cloud)
     h.fetch.mockImplementation(async (url: string) => {
       if (!String(url).includes('/agent/inbox/unread-count')) throw new Error(`unexpected request: ${url}`)
-      return new Response(JSON.stringify({ count: 2, latestId: 'native', latestAt: '2026-11-12 10:00:00', revision: 'e1', supportsExcludeCloudOrigin: true }))
+      return new Response(JSON.stringify({ count: 2, latestId: 'native', latestAt: '2026-11-12 10:00:00', revision: 'e1', supportsExcludeCloudOrigin: true,
+        legacy: [{ id: 'legacy', title: 'Legacy', sender_kind: 'server', sender_id: 'fixture', origin_broadcast_id: 'broadcast-legacy', read_at: '2026-11-11 10:00:00', read_by: null, archived_at: null, created_at: '2026-11-10 10:00:00' }] }))
     })
     const unread = await getInboxUnreadCount(target)
     expect(h.fetch).toHaveBeenCalledTimes(1)
     expect(h.fetch.mock.calls[0][0]).toContain('/agent/inbox/unread-count?excludeCloudOrigin=1')
     expect(unread).toMatchObject({ count: 3, latestId: 'native', revision: 'r1:e1' })
     expect(unread).not.toHaveProperty('body')
+    expect(cloud.importLegacy).toHaveBeenCalledWith([expect.objectContaining({ id: 'legacy', body: '', origin_broadcast_id: 'broadcast-legacy' })])
   })
 
   it('falls back to the full-list path when the engine does not return the capability marker', async () => {
@@ -38,6 +41,14 @@ describe('official/native inbox transport', () => {
     const unread = await getInboxUnreadCount(target)
     expect(unread).toMatchObject({ count: 2, latestId: 'local-unread' })
     expect(h.fetch.mock.calls.some(([url]) => String(url).includes('/agent/inbox?filter=all'))).toBe(true)
+  })
+
+  it('propagates an unread endpoint failure instead of manufacturing a zero', async () => {
+    vi.stubGlobal('window', { tangu: { backendStatus: async () => ({}) } })
+    provideInboxChannel('test', channel())
+    h.fetch.mockRejectedValueOnce(new Error('engine offline'))
+    await expect(getInboxUnreadCount(target)).rejects.toThrow('engine offline')
+    expect(h.fetch).toHaveBeenCalledTimes(1)
   })
 
   it('reads headers without importing or mirroring flags and rejects late or offline snapshots', async () => {

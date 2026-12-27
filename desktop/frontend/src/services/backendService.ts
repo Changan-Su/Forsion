@@ -2050,7 +2050,25 @@ const importedInboxState = new WeakMap<object, Set<string>>()
 const cloudInboxSnapshots = new WeakMap<InboxChannel, Map<InboxFilter, InboxMessage[]>>()
 const cloudUnreadSnapshots = new WeakMap<InboxChannel, { count: number; latestId: string | null; revision?: string; latestCreatedAt?: string | null }>()
 const nativeInboxSnapshots = new WeakMap<InboxChannel, Map<InboxFilter, InboxMessage[]>>()
-type InboxUnreadCount = { count: number; latestId: string | null; latestAt?: string | null; revision?: string; supportsExcludeCloudOrigin?: boolean }
+type InboxLegacyState = {
+  id: string
+  title: string | null
+  sender_kind: InboxMessage['sender_kind']
+  sender_id: string | null
+  origin_broadcast_id: string
+  read_at: string | null
+  read_by?: string | null
+  archived_at: string | null
+  created_at: string | null
+}
+type InboxUnreadCount = {
+  count: number
+  latestId: string | null
+  latestAt?: string | null
+  revision?: string
+  supportsExcludeCloudOrigin?: boolean
+  legacy?: InboxLegacyState[]
+}
 const fetchEngineInboxList = async (t: EngineTarget, filter: InboxFilter, include?: string): Promise<InboxMessage[]> => {
   if (usesClientInbox()) return legacyClientInbox() && !readInboxChannel() ? localInbox.list(filter) : []
   const channel = readInboxChannel()
@@ -2080,11 +2098,11 @@ const engineInboxList = async (t: EngineTarget, filter: InboxFilter, include?: s
     // Read both legacy folders before any cloud row can receive a newer decision.
     // Otherwise an archived legacy letter could reappear unread until that folder opens.
     const archived = !done.has('__archived') && filter !== 'archived' ? await fetchEngineInboxList(t, 'archived') : []
-    // read_by='cloud' = 从云端抄回来的已读(/agent/inbox/mirror):本机收件箱各账号共用,别把别的账号读过的导进这个账号的云端
+    // read_by='cloud' means the shared engine copy already received a cloud decision and must not be imported into another account.
     const legacy = [...messages, ...archived].filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && m.read_by !== 'cloud' && !done.has(m.id))
     try { if (legacy.length) await channel.importLegacy(legacy) } catch { return messages }
     legacy.forEach((m) => done.add(m.id))
-    if (nativeInboxSnapshots.get(channel)?.has('archived')) done.add('__archived')
+    if (filter === 'archived' || nativeInboxSnapshots.get(channel)?.has('archived')) done.add('__archived')
     importedInboxState.set(channel, done)
   }
   return messages
@@ -2166,6 +2184,26 @@ export const getInboxUnreadCount = async (t: EngineTarget): Promise<InboxUnreadC
     ? legacyClientInbox() ? localInbox.unreadCount() : { count: 0, latestId: null }
     : request(t, '/agent/inbox/unread-count')
   const counted = usesClientInbox() ? null : await request<InboxUnreadCount>(t, '/agent/inbox/unread-count?excludeCloudOrigin=1')
+  if (counted?.supportsExcludeCloudOrigin && channel.importLegacy && counted.legacy) {
+    const legacy = counted.legacy.map((m) => ({
+      ...m,
+      body: '',
+      title_en: null,
+      body_en: null,
+      thread: null,
+      attachments: null,
+      expires_at: null,
+    })) as InboxMessage[]
+    const done = importedInboxState.get(channel) ?? new Set<string>()
+    const pending = legacy.filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && m.read_by !== 'cloud' && !done.has(m.id))
+    let imported = true
+    try { if (pending.length) await channel.importLegacy(pending) } catch { imported = false }
+    if (imported) {
+      pending.forEach((m) => done.add(m.id))
+      done.add('__archived')
+      importedInboxState.set(channel, done)
+    }
+  }
   let cloud
   try { cloud = await channel.unreadCount(); cloudUnreadSnapshots.set(channel, cloud) }
   catch (error) { if (usesClientInbox()) throw error; cloud = cloudUnreadSnapshots.get(channel) ?? { count: 0, latestId: null } }

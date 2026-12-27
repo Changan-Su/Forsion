@@ -145,12 +145,19 @@ describe('/agent/inbox', () => {
       const filtered = await api('/agent/inbox/unread-count?excludeCloudOrigin=1');
       const currentFrontendView = await api('/agent/inbox?filter=all');
       expect(old.supportsExcludeCloudOrigin).toBeUndefined();
-      expect(Object.keys(filtered).sort()).toEqual(expect.arrayContaining(['count', 'latestId', 'latestAt', 'supportsExcludeCloudOrigin']));
+      expect(Object.keys(old).sort()).toEqual(['count', 'latestAt', 'latestId']);
+      expect(old).toEqual({ count: 5, latestId: 'filter-attachment', latestAt: expect.any(String) });
+      expect(Object.keys(filtered).sort()).toEqual(['count', 'latestAt', 'latestId', 'legacy', 'revision', 'supportsExcludeCloudOrigin']);
       expect(filtered.supportsExcludeCloudOrigin).toBe(true);
       expect(filtered.count).toBe(old.count - 1);
       expect(filtered.count).toBe(currentFrontendView.messages.filter((m: any) => !m.origin_broadcast_id && !m.read_at && !m.archived_at).length);
       expect(filtered).not.toHaveProperty('body');
       expect(filtered).not.toHaveProperty('attachments');
+      expect(filtered.legacy.every((m: any) => !('body' in m) && !('attachments' in m))).toBe(true);
+      const beforeArchive = filtered.revision;
+      await query(`UPDATE inbox_messages SET archived_at = ? WHERE id = 'filter-read'`, [utc(3_000)]);
+      const afterArchive = await api('/agent/inbox/unread-count?excludeCloudOrigin=1');
+      expect(afterArchive.revision).not.toBe(beforeArchive);
     } finally {
       await query(`DELETE FROM inbox_messages WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
     }
