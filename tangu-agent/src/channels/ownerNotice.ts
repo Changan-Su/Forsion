@@ -13,7 +13,7 @@ export interface NoticeTarget {
   hours?: number;
 }
 
-/** Prompts from sessions started on this computer, oldest first. The reminder counts these, and the owner can handle them from chat. */
+/** Prompts from sessions started on this computer, oldest first. The reminder counts these. A paired owner can view them from chat; computerPrompts.ts decides what the chat may answer. */
 export function waitingOnComputer(): PendingPrompt[] {
   return listPrompts().filter(p => !p.remote && !p.channel && p.sessionId.trim());
 }

@@ -242,6 +242,18 @@ describe('approving computer tasks from chat', () => {
     expect(state.sent).toHaveLength(1);
   });
 
+  it('does not say whether anything is waiting while locked', async () => {
+    svc.rememberNotice('b', 'refusal', () => false);
+    state.locked = true;
+    expect(await say('看看')).toBe(REMOTE_LOCKED_CHANNEL_REPLY);
+  });
+
+  it('keeps the session title on one line', async () => {
+    await approval('Notes\n\u202eReply\u2028now');
+    await say('看看');
+    expect(state.sent[0].split('\n')[0]).toBe('第 1 件（共 1 件），Notes Reply now，想运行命令：');
+  });
+
   it('leaves out tasks that started in a chat or on another device', async () => {
     await approval('Chat', 'ls', { input: { source: { channel: 'telegram' } } });
     await approval('Phone', 'ls', { input: { remote: { via: 'tunnel', marked: true } } });
@@ -402,6 +414,8 @@ describe('answering questions and plans', () => {
     expect(state.sent).toHaveLength(1);
     expect(state.sent[0]).toContain(zh('deskAnswerOnComputer'));
     expect(await say('同意')).toBe(zh('deskOnlyOnComputer'));
+    expect(await say('取消')).toBe(zh('deskPostponed')); // not "stop", which would end the chat's own task
+    await say('看看');
     await reachesAgent('1');
     expect(answer).not.toHaveBeenCalled();
   });

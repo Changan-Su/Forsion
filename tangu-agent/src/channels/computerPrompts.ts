@@ -1,9 +1,11 @@
 /**
  * Handling tasks that wait on the computer from the paired owner's direct chat.
  *
- * "show" sends one waiting item in full. The next "approve", "reject" or answer goes to that item only: the view holds its id,
- * and the registry drops the id as soon as the item changes or someone else handles it. Views are kept apart from the channel's own
- * cards because they expire differently: letting a view go never rejects what still waits on the computer.
+ * "show" sends one waiting item. The next "approve", "reject" or answer goes to that item only: the view holds its id, and the
+ * registry drops the id as soon as the item changes or someone else handles it. The chat can approve or answer only what it received
+ * in full: an item too long to send shows its beginning, and one from a session run by a plugin shows no content at all.
+ * Views are kept apart from the channel's own cards because they expire differently: letting a view go never rejects what still
+ * waits on the computer.
  */
 import { approvalLocalOnly, deferredPreview, resolveApproval } from '../services/approvals.js';
 import { resolveInquiry } from '../services/inquiries.js';
@@ -16,7 +18,7 @@ import { channelMsg, type ChannelLocale } from './messages.js';
 import { waitingOnComputer } from './ownerNotice.js';
 
 const SHOW = /^(看看|查看|看|show|view)$/;
-// Narrower than the words the channel's own cards accept: "好的" or "ok" in passing must not run a command on the computer.
+// Narrower than the words the channel's own cards accept: a casual "ok" must not run a command on the computer.
 const APPROVE = /^(批准|同意|approve|yes)$/;
 const REJECT = /^(拒绝|不批|reject|no)$/;
 const ALL = /^((全部|都|全)(批准|同意|拒绝|不批)|(approve|reject) all)$/;
@@ -119,13 +121,15 @@ export class ComputerPrompts {
       if (isAnswer) {
         if (this.locked()) return this.lockedReply;
         if (expired) return channelMsg(m.locale, 'deskExpired');
+        // Also when only the computer can answer: otherwise this word would stop the chat's own task.
+        if (later) {
+          this.view = undefined;
+          return channelMsg(m.locale, 'deskPostponed');
+        }
         if (view.allow === 'none') {
           if (verdict) return channelMsg(m.locale, 'deskOnlyOnComputer');
         } else if (view.kind === 'approval') {
           return this.decide(m, view, APPROVE.test(word));
-        } else if (later) {
-          this.view = undefined;
-          return channelMsg(m.locale, 'deskPostponed');
         } else {
           return m.text.trim() ? this.answer(m, view) : channelMsg(m.locale, 'inquiryNeedsText');
         }
@@ -155,7 +159,8 @@ export class ComputerPrompts {
       const recent = this.noticedAt && Date.now() - this.noticedAt.at < NOTHING_LEFT_MS;
       this.notice = undefined;
       this.noticedAt = undefined;
-      return recent ? channelMsg(m.locale, 'deskNothing') : null;
+      if (!recent) return null;
+      return this.locked() ? this.lockedReply : channelMsg(m.locale, 'deskNothing');
     }
     if (this.locked()) return this.lockedReply;
     // Asking again moves on to the next item, so one that only the computer can handle does not block the rest.
@@ -172,7 +177,7 @@ export class ComputerPrompts {
     if (m.gone()) return '';
     if (this.locked()) return this.lockedReply;
     if (m.ownCard()) return channelMsg(L, 'deskOwnCardFirst');
-    const args = { i: i + 1, n: waiting.length, session: clip(p.sessionTitle?.trim() || channelMsg(L, 'untitled'), 60) };
+    const args = { i: i + 1, n: waiting.length, session: clip(oneLine(p.sessionTitle ?? '') || channelMsg(L, 'untitled'), 60) };
     const card = content ? render(L, content) : { title: 'deskOther' as const, action: '', body: '', footer: channelMsg(L, 'deskOnlyOnComputer'), allow: 'none' as const, refusal: '', answers: [] };
     // Sessions run by a plugin accept input from this computer only, and their content stays there too.
     const shown = denied ? { ...card, body: '', footer: channelMsg(L, 'deskOnlyOnComputer'), allow: 'none' as const } : card;
@@ -243,6 +248,8 @@ export class ComputerPrompts {
   }
 }
 
+/** A title with line breaks or invisible characters could pass for part of the card. */
+const oneLine = (s: string): string => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim();
 const clip = (s: string, max: number): string => { const c = [...s]; return c.length > max ? c.slice(0, max).join('') + '…' : s; };
 
 interface Card {
@@ -271,7 +278,7 @@ function render(L: ChannelLocale, c: PromptContent): Card {
     };
   }
   const plan = c.kind === 'plan';
-  // The third plan option asks for changes. In chat that is just typing them.
+  // The plan option that asks for changes is not listed: in chat, any other text is sent as the requested change.
   const answers = plan ? [c.options[0], c.options[1], c.options[3]] : c.options;
   const labels = plan ? [channelMsg(L, 'planApproveStart'), channelMsg(L, 'planApproveManual'), channelMsg(L, 'planReject')] : c.options;
   const text = plan ? c.plan.trim() : c.question.trim();
