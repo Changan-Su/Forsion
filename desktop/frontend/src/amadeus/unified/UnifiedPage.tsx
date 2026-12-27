@@ -48,7 +48,7 @@ import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, casc
 // 模式胶囊复用 `.t2s-vaultseg`(见渲染处):样式真源是侧栏那张表。App 里 amadeusViews 已显式引过,
 // 这里再引是给**独立挂载**兜底(harness / 只挂 UnifiedPage 的场景,不引就是一排裸按钮)。
 import '../../styles/sidebar2.css'
-import { announceUnifiedWrite, flushUnifiedPath, hasDirtyUnifiedPath, registerUnifiedPipe, retireUnifiedPath, unifiedScopeLive } from './lifecycle'
+import { announceUnifiedWrite, flushUnifiedPath, hasDirtyUnifiedPath, registerUnifiedPipe, retireUnifiedPath, unifiedQuitSaveChanged, unifiedScopeLive } from './lifecycle'
 import { AlertCircle, History } from 'lucide-react'
 import { Lock as LockIcon } from 'lucide-react'
 import { useNotesSpellcheck } from '../blocks/markdown/spellcheck'
@@ -1907,6 +1907,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // 分栏列节点 schema + per-page fold(闭包现读 pipe.fm,多页并发不串,Codex 终审 P1)+ 嵌入层。
   // ⚠️ 稳定引用:MilkdownInner 只建一次编辑器。
   const typingDraft = useRef<TypingDraftPacer | null>(null) // 连打期间的草稿节拍(见 typingDraft.ts),装在下面 G2-08 那条 effect 里
+  // 打开时的内存转换也可能与磁盘不同。正文事务早于监听器，退出时只对动过的正文核对差异。
+  const sawDocEdit = useRef(false)
   const recoveryOpen = useRef(false) // 「恢复草稿」条还在等用户决定:那份草稿和本实例同一格,连打节拍不许盖掉它
   // 版块工具条(sections.ts):插件 + 小 store,工具条组件只订阅它。每个实例一份,稳定引用。
   const sectionTb = useMemo(() => createSectionToolbar(), [])
@@ -1953,7 +1955,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       }),
       touchScrollMarginPlugin(), // 触屏:光标行不滚到悬浮胶囊底下(G2-11)
       turnPageUndoPlugin, // 转成页面后 ⌘Z / ⌘⇧Z:子页面跟着进回收站 / 建回来(turnIntoPage.ts)
-      typingDraftPlugin(() => typingDraft.current?.edit()), // 每个改文档的事务都给草稿节拍报一声
+      typingDraftPlugin(() => { sawDocEdit.current = true; typingDraft.current?.edit() }),
       ...createPendingInsert(), // 异步 slash 项的锚与「进行中」占位(G3-06)
       // 画布模式的两个编辑器侧插件(2026-08-18):跨卡选区夹断 + 统一撤销时间线的 PM 记账。
       // 都经闭包/共享对象现读状态,文档模式下零行为(夹断有 inCanvas 闸,记账在文档模式照记 ——
@@ -2799,6 +2801,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       return Promise.resolve()
     }
     pipe.retired = true // 旧路径已经没了:此后一个字都不写它;随后 remapScopePaths 的 retire(movedTo) 见已退休,不再存草稿
+    unifiedQuitSaveChanged()
     syncFromEditor()
     const text = composeFm(pipe.fm, pipe.body)
     let draft: string | null = null
@@ -2958,6 +2961,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           // 再不许写这个路径(会重建幽灵文件):退休,没落盘的全文另存为冲突副本并提示。删除通知随后到 retire 时见已退休就不重复。
           if (!pipe.retired) {
             pipe.retired = true
+            unifiedQuitSaveChanged()
             pipe.pending = false
             syncFromEditor()
             pipe.gone = composeFm(pipe.fm, pipe.body)
@@ -3647,6 +3651,11 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       // ── 同篇多开的路由依据(G1-02):按路径的操作落到最近用过的实例;fm 补丁交给手里有待写的那个写。 ──
       scope,
       lastActive: () => lastActive.current,
+      quitState: () => {
+        if (pipe.readOnly || pipe.retired || pipe.dead) return 'inactive'
+        if (pipe.writing) return 'writing'
+        return pipe.pending || sawDocEdit.current ? 'edited' : 'idle'
+      },
       dirty: () => {
         if (pipe.readOnly || pipe.retired || pipe.dead) return false
         syncFromEditor() // 防抖窗里的最后几击也算
@@ -3848,6 +3857,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           }
         } else if (pipe.retired && pipe.gone != null) rescueMore() // 写时已发现文件没了、之后又打了字
         pipe.retired = true
+        unifiedQuitSaveChanged()
         if (pipe.timer) {
           clearTimeout(pipe.timer)
           pipe.timer = null
@@ -4020,6 +4030,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         remapNoteViewMemory(vaultRoot, path, newPath)
         remapFoldMemory(vaultRoot, path, newPath)
         pipe.retired = true // 本实例退休:再写旧路径 = 复活幽灵文件
+        unifiedQuitSaveChanged()
         // 改名 IPC 窗口里刚打的字不该丢(Codex P0):按新路径补一发,随 key 重建被读回。
         // IPC await 期间可能又打了字(200ms 监听窗)→ 补写前再拉平一次(Codex 终审 P0)。
         syncFromEditor()

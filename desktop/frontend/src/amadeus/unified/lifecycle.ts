@@ -5,7 +5,8 @@
  *  - flushUnifiedScopes():换库/全局落盘前,所有 unified 实例待写先落地(pageStore.flushAllScopes 调)。
  *  - retireUnifiedPath(path):该路径(或其子树)的 unified 实例全部退休 —— 此后任何写盘一律跳过。
  *    删除/改名/移动的发起方在动文件**之前**调它。
- *  零依赖(被 pageStore 反向 import,不许在这里 import pageStore/UnifiedPage,否则模块环)。 */
+ *  退出登记只依赖无导入的 openMdEditors。pageStore 反向引用这里，不能引入 pageStore 或 UnifiedPage。 */
+import { registerQuitSave } from '../../views/openMdEditors'
 
 export interface UnifiedPipeHandle {
   path: string
@@ -65,6 +66,8 @@ export interface UnifiedPipeHandle {
   patchFm?: (patch: Record<string, unknown>, follow?: boolean) => Promise<void> | null
   /** 手里有没有还没落盘的用户改动。同篇多开打 fm 补丁时由它负责写盘:它的全文(新 fm + 自己的字)是超集。 */
   dirty?: () => boolean
+  /** 正在写时即使撤回到旧基线，也要等写完后按新基线再判。 */
+  quitState?: () => 'inactive' | 'idle' | 'edited' | 'writing'
   /** 登记者身份(实例私有的任意对象):announceUnifiedWrite 靠它把发起者自己排除在外。 */
   owner?: object
   /** 所属 leaf(PageScopeCtx 的值;不在任何面板里 = null)。openNote 据此把「已开着这篇」落到最近用过的那个标签。 */
@@ -92,6 +95,27 @@ export interface ReplyAnchor {
 
 const handles = new Set<UnifiedPipeHandle>()
 
+// 主进程只问已经上报的窗口。可写实例在挂载时就占位，不能等正文监听器收到第一击。
+function needsQuitSave(h: UnifiedPipeHandle, checkEdits: boolean): boolean {
+  if (!h.dirty) return false
+  try {
+    const state = h.quitState?.()
+    if (state === 'inactive') return false
+    return !checkEdits || state === 'writing' || (state !== 'idle' && h.dirty())
+  } catch {
+    return false // 取不到正文就跳过该实例，其他笔记照常保存。
+  }
+}
+
+export const unifiedQuitSaveChanged = registerQuitSave({
+  unsaved: retry => [...handles].some(h => needsQuitSave(h, !!retry)),
+  save: async () => {
+    await Promise.allSettled([...handles].map(async h => {
+      if (needsQuitSave(h, true)) await h.flush()
+    }))
+  },
+})
+
 // 实例集合的版本号:只读面板(大纲/字数)靠它知道「实例挂上来了/走了」。登记发生在 effect 里,
 // 比面板首渲染晚 —— 没有这一声,打开 v4 笔记时大纲会一直停在「没有标题」直到下一次保存。
 let gen = 0
@@ -110,9 +134,11 @@ export function subscribeUnified(f: () => void): () => void {
 
 export function registerUnifiedPipe(h: UnifiedPipeHandle): () => void {
   handles.add(h)
+  unifiedQuitSaveChanged()
   bumpGen()
   return () => {
     handles.delete(h)
+    unifiedQuitSaveChanged()
     bumpGen()
   }
 }
