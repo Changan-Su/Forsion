@@ -55,7 +55,7 @@ import { unfoldCalloutsForInsert } from '../blocks/markdown/callout'
 import type { TextWriteResult } from '@amadeus-shared/ipc'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { formatDateTime } from '../../format/time'
-import { SAVE_RETRY_MS, clearDraft, createCanonicalMemo, isElectronHost, mergeMovedText, mergeUnsavedEdits, peekDraftText, readDraft, stashDraft, toastConflictCopy, toastGoneUnsaved, toastMergedRemote, toastRenameCopy, toastRescued, toastSaveFailed, writeConflictCopy, emitAmadeusToast, type UnsavedDraft } from './writeSafety'
+import { SAVE_RETRY_MS, SaveFailureText, clearDraft, createCanonicalMemo, isElectronHost, mergeMovedText, mergeUnsavedEdits, peekDraftText, readDraft, stashDraft, toastConflictCopy, toastGoneUnsaved, toastMergedRemote, toastRenameCopy, toastRescued, toastSaveFailed, writeConflictCopy, emitAmadeusToast, type UnsavedDraft } from './writeSafety'
 import { docHeadings } from './outline'
 import { revealBlockAtTop } from './revealScroll'
 import { createStatsReader, createStatsTicker } from './noteStats'
@@ -4320,7 +4320,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         {!readOnly && saveFailed && (
           <div className="mk-notice is-error unified-savebar" data-save="failed" role="alert">
             <AlertCircle size={15} />
-            <div className="mk-notice-body"><span>{t('unisave.failed.bar')}</span></div>
+            <div className="mk-notice-body"><span><SaveFailureText /></span></div>
             <button type="button" className="btn sm" onClick={() => {
               if (pipe.retryTimer) {
                 clearTimeout(pipe.retryTimer)

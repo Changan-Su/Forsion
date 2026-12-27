@@ -1,7 +1,36 @@
+import { useSyncExternalStore } from 'react'
 import { activeCloudNoteLocation } from '../../../../../web/src/amadeus/cloudBridge'
 import { cloudLibraryKeys, cloudLibraryState, onCloudLibraryState, type CloudLibraryState } from '../../../../../web/src/amadeus/cloudScope'
 import { translate } from '../../i18n'
 import { PHONE, useNotifications } from '../../stores/notificationStore'
+
+function libraryNotice(state: CloudLibraryState | null, t = translate) {
+  if (!state || state.kind === 'open' || (state.kind === 'moved' && !state.reopen)) return null
+  // 在线搬库可以继续写到新位置。旧快照仍锁在原位置时，桥无法解析当前根的写入目标。
+  const redirected = state.kind === 'moved' && activeCloudNoteLocation('')?.vaultId === state.to.vaultId
+  const title = state.kind === 'deleted' ? t('amxbridge.vaultDeleted')
+    : state.to.name ? t('amxbridge.vaultMovedTo', { name: state.to.name }) : t('amxbridge.vaultMoved')
+  const text = state.kind === 'deleted' ? t('amxbridge.vaultUnsaved')
+    : redirected ? t('amxbridge.vaultRedirected') : t('amxbridge.vaultReopen')
+  return { title, text, redirected }
+}
+
+function currentCloudLibrary() {
+  // 手机切回本地时会撤掉云桥入口，但仍可能读到上一个云端智库的状态。
+  if (typeof window === 'undefined' || !window.tangu?.cloudWeb || !(window as { amadeusCloudVaults?: unknown }).amadeusCloudVaults) return null
+  return cloudLibraryState()
+}
+
+export function cloudWriteWarning(t = translate, state = currentCloudLibrary()) {
+  const notice = libraryNotice(state, t)
+  return notice?.redirected ? null : notice
+}
+
+const subscribeLibrary = (change: () => void) => onCloudLibraryState(change, change)
+
+export function useCloudWriteWarning(t: typeof translate) {
+  return cloudWriteWarning(t, useSyncExternalStore(subscribeLibrary, currentCloudLibrary))
+}
 
 export function watchCloudLibraryNotices(refreshBridge: () => void, setFallback: (text: string | null) => void): () => void {
   if (!window.tangu?.cloudWeb) return () => {}
@@ -22,13 +51,9 @@ export function watchCloudLibraryNotices(refreshBridge: () => void, setFallback:
   }
   const show = (state: CloudLibraryState) => {
     clear()
-    if (state.kind === 'open' || (state.kind === 'moved' && !state.reopen)) return
-    // 在线搬库可以继续写到新位置。旧快照仍锁在原位置时，桥无法解析当前根的写入目标。
-    const redirected = state.kind === 'moved' && activeCloudNoteLocation('')?.vaultId === state.to.vaultId
-    const title = state.kind === 'deleted' ? translate('amxbridge.vaultDeleted')
-      : state.to.name ? translate('amxbridge.vaultMovedTo', { name: state.to.name }) : translate('amxbridge.vaultMoved')
-    const text = state.kind === 'deleted' ? translate('amxbridge.vaultUnsaved')
-      : redirected ? translate('amxbridge.vaultRedirected') : translate('amxbridge.vaultReopen')
+    const notice = libraryNotice(state)
+    if (!notice) return
+    const { title, text, redirected } = notice
     id = useNotifications.getState().notify({ title, text, level: redirected ? 'info' : 'error', inAppOnly: true })
     const fallback = () => {
       setFallback(`${title} · ${text}`)

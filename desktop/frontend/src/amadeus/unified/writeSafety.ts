@@ -10,7 +10,8 @@
 import { diff3Merge } from 'node-diff3'
 import { amadeus } from '../api'
 import { conflictCopyPath, conflictCopyVariant, textFingerprint } from '@amadeus-shared/writeConflict'
-import { registerMessages, translate } from '../../i18n'
+import { registerMessages, translate, useI18n } from '../../i18n'
+import { cloudWriteWarning, useCloudWriteWarning } from '../lib/cloudLibraryNotice'
 import { canvasLineOf, composeFm, layoutLineOf, splitFm } from './fm'
 
 export { clearDraft, peekDraftText, readDraft, stashDraft, type UnsavedDraft } from './draftStorage'
@@ -39,6 +40,11 @@ registerMessages({
   },
   'unisave.failed.unknown': { zh: '未知原因', en: 'unknown reason' },
   'unisave.failed.bar': { zh: '未保存：写入失败，正在自动重试', en: 'Unsaved: the write failed and is being retried' },
+  'unisave.failed.vaultToast': {
+    zh: '「{name}」没能保存（{title}）。{text}',
+    en: 'Couldn’t save "{name}" ({title}). {text}',
+  },
+  'unisave.failed.vaultBar': { zh: '未保存：{title}。{text}', en: 'Unsaved: {title}. {text}' },
   'unisave.failed.retry': { zh: '立即重试', en: 'Retry now' },
   'unisave.draft.bar': { zh: '这篇笔记有一份上次没保存成功的草稿（{time}）。', en: 'This note has a draft that wasn’t saved last time ({time}).' },
   'unisave.draft.hint': { zh: '恢复后会覆盖盘上当前内容；盘上那一版若是别处改过的，会先另存为冲突副本。', en: 'Restoring replaces what’s on disk now. If that version was changed elsewhere, it is saved as a conflict copy first.' },
@@ -139,11 +145,20 @@ export function shortWriteError(error: unknown): string {
 
 /** D-04:首次写失败的提示(页面上另有常驻的「未保存」条,这条只负责「第一时间让人知道」)。 */
 export function toastSaveFailed(path: string, error: unknown): void {
+  const warning = cloudWriteWarning()
   emitAmadeusToast({
     level: 'warning',
     dedupeKey: `amx-savefail:${path}`,
-    text: translate('unisave.failed.toast', { name: noteName(path), reason: shortWriteError(error) }),
+    text: warning
+      ? translate('unisave.failed.vaultToast', { name: noteName(path), ...warning })
+      : translate('unisave.failed.toast', { name: noteName(path), reason: shortWriteError(error) }),
   })
+}
+
+export function SaveFailureText() {
+  const { t } = useI18n()
+  const warning = useCloudWriteWarning(t)
+  return warning ? t('unisave.failed.vaultBar', warning) : t('unisave.failed.bar')
 }
 
 /** 这篇在盘上没了、手里的字已另存为副本(评审 G1-08 返修):error 级常驻,带「打开副本」。
