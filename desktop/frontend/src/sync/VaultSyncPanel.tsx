@@ -103,6 +103,14 @@ function ReviewSection({ view, root }: { view: VaultSyncView; root: string | nul
           <button type="button" className="vsp-link" onClick={() => openSyncSettings(root)}>{t('vsync.panel.decideGo')}</button>
         </div>
       ))}
+      {/* 没在跑的库只报得出个数,分不出类 */}
+      {decide.length > 0 && !toDecide.length && (
+        <div className="vsp-item" data-vsp-decide="total">
+          <AlertCircle size={13} aria-hidden="true" className="tone-warning" />
+          <span className="vsp-item-name">{t('vsync.reviewFiles', { n: decide.reduce((a, d) => a + d.count, 0) })}</span>
+          <button type="button" className="vsp-link" onClick={() => openSyncSettings(root)}>{t('vsync.panel.decideGo')}</button>
+        </div>
+      )}
       {deletes.map((d, i) => (
         <div key={`del:${d.ref.feed}:${i}`} className="vsp-item">
           <AlertCircle size={13} aria-hidden="true" className="tone-warning" />

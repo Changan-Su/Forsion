@@ -193,7 +193,7 @@
 /* ── 移走 / 找不到 / 云端没有的文件(sync/v2/DecideReview.tsx)── */
 .ssync-dc-box {
   margin-top: 8px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--overlay-light);
-  font-size: var(--ui-font-meta); line-height: 1.5; color: var(--text-light); animation: fade-up var(--duration-base) var(--ease-out);
+  font-size: var(--ui-font-meta); line-height: 1.5; color: var(--text-light); animation: fade-up var(--duration-base) var(--ease-surface);
 }
 .ssync-dc-box b { color: var(--text); font-weight: 500; }
 .ssync-dc-head { display: flex; align-items: baseline; gap: 8px; }

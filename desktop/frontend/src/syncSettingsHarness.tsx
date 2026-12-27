@@ -8,7 +8,7 @@
  *   ?held=2 / ?state=paused&paused=ledger-lost / ?deletes=2 / ?recovery=result&restored=2&skipped=1 / ?recovery=error
  *   &conflicts=2 / &cancelSave / &recovery=list / &nokinds(老 Extend:get() 不带 kinds)/ &lang=en / &dark / &w=<卡宽>(缺省 760)/
  *   &mode=compat(get() 回 compat,整页画桩出来的旧界面 [data-harness-legacy])/ &legacyStop=1(penzor:sync:status 报旧同步已停,store.legacyStop = {n1, delivered})。
- *   ?decide=<all|one|many|occupied|gone|newcomer|parked|working|failed|blocked|latched>(移走 / 找不到的文件,sync/v2/decideFixture.ts)/ &target=folder(去处是本地文件夹)。
+ *   ?decide=<all|one|many|occupied|gone|newcomer|parked|working|failed|blocked|latched>(移走 / 找不到的文件,sync/v2/decideFixture.ts)/ &slow(决定收下了但一直没动静)/ &target=folder(去处是本地文件夹)。
  * window.__syncHarness:calls = 发出的写通道(setEnabled / setBindingCadence / run);engine = 打到引擎的路径。
  * 跑法:npm run check:synchumanrow(自起 vite);--shot=<目录> 出 5 种状态 × 中英 × 亮暗的图。
  */
@@ -55,7 +55,7 @@ const binding: BindingView = {
 } as BindingView
 
 const decide = DECIDE_SCENES[params.get('decide') ?? '']?.() ?? null
-const decideFake = decide && fakeDecide(decide)
+const decideFake = decide && fakeDecide(decide, params.has('slow'))
 if (params.get('target') === 'folder') binding.target = { kind: 'remote', targetId: 'f-1', backend: 'folder', label: 'Backup', dir: '/Backup/Notes', direction: 'both', conditionalWrites: true } as BindingView['target']
 // 每次现算:假引擎会改 decide。旧字段照给(新界面不许拿它再画一遍)
 const statusBinding = () => !decide ? binding : { ...binding, status: { ...binding.status, deletesPending: 3, toDecide: countsOf(decide) }, review: { decide: structuredClone(decide), deletes: { count: 3, latched: true, token: 'old-token', items: [{ path: 'Travel/map.png', side: 'cloud' }] } } }

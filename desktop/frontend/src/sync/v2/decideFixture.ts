@@ -61,8 +61,8 @@ function itemsOf(v: DecideView, t: DecideTarget): { token: string; items: Decide
   return { token: s.token, items: s.count > s.sample.length ? (t.set === 'sure' ? SURE_ITEMS : MAYBE_ITEMS) : s.sample }
 }
 
-/** 假的引擎:核 token 和 deletes,「先放着」当场生效,别的动作当场做完、进 results。 */
-export function fakeDecide(v: DecideView): { list: (a: { target: DecideTarget; token: string; offset?: number; limit?: number }) => unknown; apply: (a: { target: DecideTarget; action: DecideAction; token: string; deletes?: number }) => unknown } {
+/** 假的引擎(slow = 收下了但一直没动静):核 token 和 deletes,「先放着」当场生效,别的动作当场做完、进 results。 */
+export function fakeDecide(v: DecideView, slow = false): { list: (a: { target: DecideTarget; token: string; offset?: number; limit?: number }) => unknown; apply: (a: { target: DecideTarget; action: DecideAction; token: string; deletes?: number }) => unknown } {
   let n = 0
   return {
     list: (a) => {
@@ -82,6 +82,7 @@ export function fakeDecide(v: DecideView): { list: (a: { target: DecideTarget; t
       if (s.token !== a.token) return { ok: false, error: 'list_changed' }
       const deletes = a.action === 'keepLocal' || a.action === 'deleteCloud' || a.action === 'deleteLocal'
       if (deletes && a.deletes !== s.count) return { ok: false, error: 'count_mismatch' }
+      if (slow) return { ok: true, decisionId, accepted: s.count, skipped: 0, skippedItems: [] }
       if (a.action === 'later') { s.aside = s.count; return { ok: true, decisionId, accepted: s.count, skipped: 0, skippedItems: [] } }
       const skipped = a.action === 'bringBack' ? (s as MissingBlock).occupied : 0
       const done: DecideResult = { decisionId, target: t, action: a.action, done: s.count - skipped, reuploaded: 0, skipped, failed: 0, items: [], finishedAt: Date.now() }

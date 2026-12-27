@@ -42,8 +42,9 @@ function cleanFollowed(raw: unknown): FollowedMove | null {
   const m = raw as Partial<FollowedMove> | null
   const id = str(m?.id, 300), from = str(m?.from, 2048), to = str(m?.to, 2048)
   if (!m || !id || !from || !to || !MOVE_KINDS.has(String(m.kind)) || (m.by !== 'app' && m.by !== 'user')) return null
-  if (typeof m.at !== 'number' || !Number.isFinite(m.at)) return null
-  return { id, at: m.at, by: m.by, kind: m.kind as FollowedMove['kind'], from, to, files: num(m.files), reuploaded: num(m.reuploaded), failed: num(m.failed) }
+  // 个数不知道就整条不要:补成 0 会写出「0 个文件」
+  if (![m.at, m.files, m.reuploaded, m.failed].every((n) => typeof n === 'number' && Number.isFinite(n))) return null
+  return { id, at: m.at!, by: m.by, kind: m.kind as FollowedMove['kind'], from, to, files: num(m.files), reuploaded: num(m.reuploaded), failed: num(m.failed) }
 }
 /** total 不是数 = 不知道,不留(别写成 0)。 */
 function cleanPending(raw: unknown): SyncRoundRecord['pending'] | null {

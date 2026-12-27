@@ -1133,7 +1133,7 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
   expanded: boolean
   entries: { items: ScopeItem[] | null; failed?: boolean } | null
   v2: (StatusBindingExtras & { status?: BindingStatusView }) | undefined
-  /** 这个 Extend 会给 review.decide:画 DecideReview,不画「拦下了 N 个删除」 */
+  /** status 带 decideV1:画 DecideReview;没有就画「拦下了 N 个删除」 */
   decideV1: boolean
   onExpand: () => void
   onToggle: (on: boolean) => Promise<void>
@@ -1359,7 +1359,7 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
       )}
       {b && on && heldCount > 0 && <HeldReview bindingId={b.id} count={heldCount} items={held} token={v2?.review?.differsToken} direction={b.target.kind === 'remote' ? b.target.direction : undefined} onDone={() => { onRecovery(); void reload() }} />}
       {b && on && decideV1 && (
-        <DecideReview bindingId={b.id} name={row.name} decide={v2?.review?.decide ?? null} waiting={v2?.status?.toDecide?.total ?? 0} remote={b.target.kind === 'remote'} busy={busy}
+        <DecideReview bindingId={b.id} name={row.name} decide={v2?.review?.decide ?? null} waiting={v2?.status?.toDecide ? v2.status.toDecide.total + v2.status.toDecide.newcomers : 0} remote={b.target.kind === 'remote'} busy={busy}
           onUnlatch={deletes ? () => void act(() => vaultSync.deletesAbandon(b.id, deletes.token)) : null} onChanged={() => void reload()} />
       )}
       {b && on && !decideV1 && (b.status.deletesPending > 0 || deletes) && (

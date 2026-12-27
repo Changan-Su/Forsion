@@ -75,6 +75,8 @@ async function main() {
     await shoot(all, 'ask')
     await all.keyboard.press('Escape')
     check('Esc 收起确认', await all.locator('[data-ssync-dc-ask]').count() === 0)
+    await all.waitForFunction(() => document.activeElement?.getAttribute('data-ssync-dc-act') === 'keepLocal')
+    check('焦点回到刚才那个按钮', true)
     await act(all, 'keepLocal').click()
     await all.getByRole('button', { name: '删掉云端 106 个' }).click()
     await all.locator('[data-ssync-dc-note]').waitFor()
@@ -88,6 +90,11 @@ async function main() {
     await follow.locator('[data-ssync-dc-note]').waitFor()
     check('跟过去不确认、不带 deletes', !('deletes' in (await calls(follow))[0]))
     check('做完说一句', (await follow.locator('[data-ssync-dc-note]').innerText()).includes('跟过去了 106 个'))
+
+    const slow = await open('decide=all&slow')
+    await act(slow, 'deleteCloud').click()
+    await slow.waitForTimeout(600)
+    check('收下以后、还没动静:同一批不能再点,别的批照常', await act(slow, 'deleteCloud').isDisabled() && await act(slow, 'follow').isEnabled() && (await calls(slow)).length === 1)
 
     const later = await open('decide=parked')
     await later.locator('[data-ssync-dc-parked]').first().waitFor()

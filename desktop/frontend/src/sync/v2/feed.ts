@@ -61,7 +61,7 @@ export function decideCounts(b: Pick<StatusBinding, 'status'> & StatusBindingExt
   return { total: sets.reduce((n, s) => n + s.count, 0), aside: sets.reduce((n, s) => n + s.aside, 0), newcomers: d.newcomersTotal }
 }
 
-/** decideV1:这份状态来自会给 review.decide 的 Extend —— 只看它,不再读 review.deletes / deletesPending(同一批文件会出现两次)。 */
+/** decideV1:等用户定的只从 review.decide 算。review.deletes / deletesPending 是同一批文件,一起算会数两遍。 */
 export function v2Feed(b: StatusBinding & StatusBindingExtras, decideV1 = false): SyncFeedReport {
   const id = v2FeedId(b.id)
   const st = b.status
