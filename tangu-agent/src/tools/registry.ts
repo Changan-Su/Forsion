@@ -106,6 +106,7 @@ import { WRITE_TOOLS, writeTargetsOf } from './writeTargets.js';
 import { withWriteLock } from './writeLock.js';
 import path from 'node:path';
 import type { ToolContext, ToolResult, ToolImpl, ToolCapabilities } from './toolTypes.js';
+import { makeAskModel } from '../services/toolModel.js';
 import type { WebSource } from '../contracts/clientTypes.js';
 import { WEB_SOURCE_TOOLS } from './webSources.js';
 import { usableToolDefinition } from './toolDefinitionValidation.js';
@@ -644,6 +645,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
 
   // A nested invocation cannot inherit another call's reporter.
   if (ctx.reportComputerUseOutcome) ctx = { ...ctx, reportComputerUseOutcome: undefined };
+  const toolModel = ctx.toolModel;
+  if (toolModel || ctx.askModel) ctx = { ...ctx, toolModel: undefined, askModel: undefined };
   const trackOrigin = name === 'act_ui';
   const owners = trackOrigin ? new Map<string, ToolPluginOwner>() : undefined;
   const origins = trackOrigin ? new Map<string, 'plugin' | 'core'>() : undefined;
@@ -687,6 +690,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     let noteCommit: { path: string; text: string } | undefined;
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
+      ...(toolModel && caps.hostModel === true ? { askModel: makeAskModel(toolModel, timed.scopedCtx.signal) } : {}),
       ...(name === 'multi_edit' && args.note_revision != null ? {
         onNoteCommit: (path: string, text: string) => { noteCommit = { path, text }; },
       } : {}),
