@@ -8,7 +8,7 @@ import { useApp } from '../../stores/appStore'
 import { homeAgentDefs, subscribeHomeAgents } from '../../stores/homeCatalog'
 import { notifyApp } from '../../stores/notificationStore'
 import { windowKind } from '../../windowKind'
-import { automationScope, useAutomation, type AutomationSel } from '../../stores/automationStore'
+import { useAutomation, type AutomationSel } from '../../stores/automationStore'
 import type { MuseTriggerInfo } from '../../types'
 import { deleteMuseTrigger, saveMuseTrigger, saveSpecialConfig, deleteAgentScheduleEntry, saveAgentScheduleEntry } from '../../services/backendService'
 import { museSettingTelemetry } from '../../telemetrySend'
@@ -20,7 +20,6 @@ import { ruleSourceSearchText } from './pluginTemplates'
 import { AUTOMATION_WORKSPACE_MODE } from '../workspaceMode'
 export { AUTOMATION_WORKSPACE_MODE }
 const keyOf = (sel: AutomationSel | null): string | null => sel ? JSON.stringify(sel) : null
-const retryKey = 'retry-rules'
 const openDetail = () => useWorkspace.getState().openView('automation-detail', {}, 'main')
 /** 回首页:取消选中、关掉画布(setSel 自带离开闸:有没保存的修改先问,答「否」就留在画布)。 */
 const goHome = (): void => { useAutomation.getState().setSel(null); openDetail() }
@@ -81,9 +80,7 @@ export function subscribeAutomation(cb: () => void): () => void {
   if (readers++ === 0) {
     const refresh = () => void useAutomation.getState().refresh(useApp.getState().cfg)
     const offState = useAutomation.subscribe((s, p) => { if (s.refreshNonce !== p.refreshNonce) refresh() })
-    const offConfig = useApp.subscribe((s, p) => {
-      if (s.cfg !== p.cfg || (s.authInfo !== p.authInfo && automationScope(s.cfg, s.authInfo) !== automationScope(p.cfg, p.authInfo))) refresh()
-    })
+    const offConfig = useApp.subscribe((s, p) => { if (s.cfg !== p.cfg) refresh() })
     const timer = setInterval(refresh, 8000)
     stopPolling = () => { clearInterval(timer); offState(); offConfig() }
     refresh()
@@ -111,29 +108,20 @@ export const automationListSource: HostListSource = {
     }
     // 12-05 史官退场:「史官记忆维护」那一行并进卜算子(记忆补记归它,详情页里一起看);旧的 {kind:'historian'} 选中项落到同一张卡
     if (!globalThis.window?.tangu?.automationActions) rows.push({ key: keyOf({ kind: 'muse' })!, title: t('automation.muse.title'), icon: 'sparkles', category: 'system', hint: t(state.specialCfg?.muse.enabled ? 'automation.ux.on' : 'automation.ux.off') })
-    const visible = rows.filter((row) => !hiddenKey(row.key) && (!filter?.group ? q || row.category !== 'finished' : row.category === filter.group)
+    return rows.filter((row) => !hiddenKey(row.key) && (!filter?.group ? q || row.category !== 'finished' : row.category === filter.group)
       && (!q || `${row.title} ${row.searchText || ''}`.toLowerCase().includes(q)))
-    if (state.rulesFailed && filter?.group !== 'system' && filter?.group !== 'schedules') {
-      visible.unshift({ key: retryKey, category: 'rules', title: t('automation.ux.loadError'), hint: t('common.retry') })
-    }
-    return visible
   },
   groups: () => ['rules', 'buttons', 'schedules', 'system', 'finished'].map((key) => ({ key,
     title: t(key === 'rules' ? 'automation.ux.myWorkflows' : key === 'finished' ? 'automation.finished' : `automation.group.${key}`),
-    count: automationListSource.items({ group: key }).filter((row) => row.key !== retryKey).length,
-  })).filter((group) => group.count > 0 || group.key === 'rules')
-    .map((group) => useAutomation.getState().rulesFailed && group.key !== 'system' && group.key !== 'schedules'
-      ? { ...group, count: undefined } : group),
-  open(item) {
-    if (item.key === retryKey) return useAutomation.getState().refresh(useApp.getState().cfg)
-    useAutomation.getState().setSel(JSON.parse(item.key)); openDetail()
-  },
+    count: automationListSource.items({ group: key }).length,
+  })).filter((group) => group.count > 0 || group.key === 'rules'),
+  open(item) { useAutomation.getState().setSel(JSON.parse(item.key)); openDetail() },
   actions: [
     // 11-22 方案 A:首页(Muse 建议 + 模板)就是「新建」页,像 ChatGPT 的「+ 新建任务」;从空白开始点页里的「自定义流程」
     { id: 'new', get label() { return t('automation.new') }, run() { goHome() } },
   ],
   itemMenu(item) {
-    if (item.key === retryKey || globalThis.window?.tangu?.automationActions?.length === 0) return []
+    if (globalThis.window?.tangu?.automationActions?.length === 0) return []
     const sel = JSON.parse(item.key) as AutomationSel, state = useAutomation.getState(), cfg = useApp.getState().cfg
     if (sel.kind === 'trigger') {
       const tr = state.triggers.find((r) => r.id === sel.triggerId)

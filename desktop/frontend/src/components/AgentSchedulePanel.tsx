@@ -17,24 +17,19 @@ import { condText, fmtTime, isFinishedTrigger } from '../views/automation/lib'
 import { nextOccurrence, triggerWakes } from './agentScheduleLib'
 import type { AgentScheduleEntry, MuseTriggerInfo, TanguDesktopConfig } from '../../../../tangu-agent/src/contracts/clientTypes'
 import '../views/agentProfile.css'
-import { homeTarget } from '../services/engine/targets'
-import { automationScope } from '../stores/automationStore'
+import { homeTarget, connectionKey } from '../services/engine/targets'
 import { automationInTangu, openAutomationPage } from '../views/tanguPageNav'
 
 type Props = { cfg: TanguDesktopConfig; slug: string; /** run 起止时重读:Agent 刚用 manage_schedule 排的条目不用手动刷新。 */ running?: boolean }
 
 /** 换后端 / 账号 / Agent 整体重挂,旧请求画不进新身份。 */
-export const AgentSchedulePanel: React.FC<Props> = (props) => {
-  const scope = useApp((s) => automationScope(props.cfg, s.authInfo))
-  return <AgentScheduleBody key={JSON.stringify([scope, props.slug])} {...props} />
-}
+export const AgentSchedulePanel: React.FC<Props> = (props) => <AgentScheduleBody key={JSON.stringify([connectionKey(props.cfg), props.slug])} {...props} />
 
 const AgentScheduleBody: React.FC<Props> = ({ cfg, slug, running }) => {
   const { t } = useI18n()
   const spaces = useSpaceStore((s) => s.spaces)
   const [entries, setEntries] = useState<AgentScheduleEntry[] | null>(null)
   const [rules, setRules] = useState<MuseTriggerInfo[]>([])
-  const [rulesFailed, setRulesFailed] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const delegated = tanguDelegatedAdmin()
@@ -50,10 +45,7 @@ const AgentScheduleBody: React.FC<Props> = ({ cfg, slug, running }) => {
     if (!alive.current || mine !== seq.current) return
     if (sched.status === 'fulfilled') { setEntries((Array.isArray(sched.value) ? sched.value : []).find((s) => s.slug === slug)?.entries || []); setError('') }
     else { setEntries([]); setError((sched.reason as any)?.status === 404 ? t('agentProfile.scheduleLocalOnly') : String((sched.reason as any)?.message || sched.reason)) }
-    if (trig.status === 'fulfilled' && Array.isArray(trig.value)) {
-      setRules(trig.value.filter((tr) => triggerWakes(tr, slug) && !isFinishedTrigger(tr)))
-      setRulesFailed(false)
-    } else setRulesFailed(true)
+    setRules(trig.status === 'fulfilled' && Array.isArray(trig.value) ? trig.value.filter((tr) => triggerWakes(tr, slug) && !isFinishedTrigger(tr)) : [])
   }
   useEffect(() => { void load() }, [running]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -91,9 +83,8 @@ const AgentScheduleBody: React.FC<Props> = ({ cfg, slug, running }) => {
 
   return <div className="agent-harness agent-schedule" data-agent-schedule={slug}>
     {error && <p className="agent-profile-error" role="alert">{error}</p>}
-    {rulesFailed && <p className="agent-profile-error" role="alert">{t('automation.ux.loadError')} <button type="button" className="profile-text-action" onClick={() => void load()}>{t('common.retry')}</button></p>}
     {entries === null ? <p className="agent-profile-muted" role="status"><Loader2 size={14} className="spin" /> {t('agentProfile.scheduleLoading')}</p>
-      : !rows.length && !rules.length ? !error && !rulesFailed && <div className="harness-empty">
+      : !rows.length && !rules.length ? !error && <div className="harness-empty">
         <CalendarClock size={22} strokeWidth={1.6} aria-hidden="true" />
         <p>{t(slug === 'muse' ? 'agentProfile.scheduleEmptyMuse' : 'agentProfile.scheduleEmpty')}</p>
         {has('calendar') && <button type="button" className="btn sm" onClick={() => go('calendar')}><CalendarDays size={12} />{t('agentProfile.scheduleOpenCalendar')}</button>}

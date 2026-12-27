@@ -14,7 +14,7 @@ import { create } from 'zustand'
 import { setAutomationBridge, type AutomationRuleInfo } from '@amadeus/blocks/button/automationBridge'
 import { setAutomationKick } from '@amadeus/store/automationKick'
 import { useApp } from './stores/appStore'
-import { automationScope, useAutomation } from './stores/automationStore'
+import { useAutomation } from './stores/automationStore'
 import { fireAutomationTrigger, getMuseTriggers, kickAutomation } from './services/backendService'
 import { registerMessages, translate, useI18n } from './i18n'
 import type { MuseTriggerInfo } from './types'
@@ -53,10 +53,8 @@ export function installAmadeusAutomationBridge(): void {
   setAutomationBridge({
     async getRule(triggerId) {
       const c = cfg()
-      if (!c) throw new Error(translate('amauto.noBackend'))
-      const scope = automationScope(c, useApp.getState().authInfo)
+      if (!c) return null
       const t = (await getMuseTriggers(homeTarget())).find((x) => x.id === triggerId)
-      if (scope !== automationScope(cfg(), useApp.getState().authInfo)) throw new Error(translate('btnblock.readFailed'))
       // 只认手动类:引擎 fire 对 origin='button' 也只放行它们,这里先给出一致的界面反馈。
       return t && t.cond?.type === 'manual' ? { id: t.id, desc: t.desc, enabled: t.enabled } : null
     },
@@ -66,16 +64,13 @@ export function installAmadeusAutomationBridge(): void {
       const r = await fireAutomationTrigger(homeTarget(), triggerId, 'button')
       return { status: (r.status as 'done' | 'failed' | 'busy') ?? 'failed', steps: r.steps ?? [] }
     },
-    async editRule(triggerId, ready) {
+    async editRule(triggerId) {
       const c = cfg()
       if (!c) throw new Error(translate('amauto.noBackend'))
       // 构建器读 automationStore 的动作目录/规则表,而那个 store 只有「自动化」Space 在轮询。
       // 从笔记里开构建器时没人拉过 → 工具步骤会是空目录(表现为「调工具」按钮恒灰)。这里补一次。
-      const scope = automationScope(c, useApp.getState().authInfo)
-      const rules = await useAutomation.getState().refresh(c).catch(() => undefined)
-      if (scope !== automationScope(cfg(), useApp.getState().authInfo) || (triggerId && !rules)) throw new Error(translate('btnblock.readFailed'))
-      const editing = triggerId && rules ? rules.find((x) => x.id === triggerId) : undefined
-      if (ready?.(editing ? { id: editing.id, desc: editing.desc, enabled: editing.enabled } : null) === false) return null
+      await useAutomation.getState().refresh(c).catch(() => { /* 拉不到就退化成只有通知/跑 Agent 两种步骤 */ })
+      const editing = triggerId ? (await getMuseTriggers(homeTarget())).find((x) => x.id === triggerId) : undefined
       return new Promise<AutomationRuleInfo | null>((resolve) => {
         useBuilderReq.getState().req?.resolve(null) // 单例:旧的未决请求先取消
         useBuilderReq.getState().open({ editing, resolve })

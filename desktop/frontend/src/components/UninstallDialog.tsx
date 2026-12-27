@@ -12,8 +12,7 @@ import { useApp } from '../stores/appStore'
 import { panelToast } from './PanelNotice'
 import { ipcErrorText } from '../ipcError'
 import { fmtBytes } from './SyncSetupCard'
-import { homeKind, homeTarget, homeVia } from '../services/engine/targets'
-import { automationScope } from '../stores/automationStore'
+import { homeTarget } from '../services/engine/targets'
 import { isDelegatedAdmin } from '../services/delegatedAdmin'
 import { UninstallReasonChips, type LifecycleReason } from './PluginReasons'
 import {
@@ -38,8 +37,6 @@ registerMessages({
   'uninstall.keep': { zh: '保留', en: 'Keep' },
   // Agent
   'uninstall.agent.title': { zh: '删除 Agent「{name}」？', en: 'Delete agent “{name}”?' },
-  'uninstall.agent.previewFailed': { zh: '无法读取删除清单。请重试后再确认。', en: 'Could not load the deletion details. Retry before confirming.' },
-  'uninstall.agent.rulesFailed': { zh: '无法读取自动化规则，未删除 Agent。', en: 'Could not read automation rules. The agent was not deleted.' },
   'uninstall.agent.msg': { zh: '它会从名册和侧栏消失。它留下的东西各自去哪：', en: 'It leaves the roster and the sidebar. Here is where everything it leaves behind goes:' },
   'uninstall.agent.remoteNoUndo': { zh: '远程管理时删除后在这里撤销不了；要恢复，请到那台设备本机的回收站。', en: 'Remote admins can’t undo this here. To restore it, use the trash on that device.' },
   'uninstall.agent.msgCloud': { zh: '会从 Agent 名册移除，历史会话保留（只读）。', en: 'It is removed from the agent roster; past sessions are kept (read-only).' },
@@ -130,7 +127,7 @@ export interface UninstallRow {
 
 export function UninstallDialog({ title, message, rows, confirmLabel, note, blocked, loading, reasons, onConfirm, onClose }: {
   title: string
-  message?: ReactNode
+  message?: string
   rows: UninstallRow[]
   confirmLabel: string
   note?: string
@@ -250,36 +247,21 @@ export function notifyUninstalled(text: string, name: string, entry: Pick<TrashE
   })
 }
 
-function validPreview(p: AgentUninstallPreview, slug: string): boolean {
-  return p?.slug === slug && typeof p.name === 'string' && (p.blocked === null || ['invalid', 'default', 'muse'].includes(p.blocked))
-    && Number.isFinite(p.size) && p.size >= 0 && Number.isInteger(p.chats) && p.chats >= 0 && typeof p.cloud === 'boolean'
-    && Array.isArray(p.teams) && p.teams.every((team) => typeof team?.slug === 'string' && typeof team.name === 'string' && typeof team.dissolve === 'boolean')
-    && Array.isArray(p.automations) && p.automations.every((rule) => typeof rule?.id === 'string' && typeof rule.desc === 'string')
-}
-
 /** 删除 Agent(侧栏 Agent 行、Agents 名册、商店卸载共用)。只要 slug:商店那头只有目录名,名字由预览带回来。 */
 export function AgentUninstallDialog({ slug, name: fallbackName, onDone, onClose }: { slug: string; name?: string; onDone?: () => void; onClose: () => void }) {
   const { t } = useI18n()
-  const scope = useApp((s) => automationScope(s.cfg, s.authInfo))
-  const simple = isDelegatedAdmin() || (homeVia() !== 'unitPage' && homeKind() === 'cloud')
-  const [attempt, retry] = useState(0)
-  const key = JSON.stringify([scope, slug, simple, attempt])
-  const [result, setResult] = useState<{ key: string; preview: AgentUninstallPreview | null }>()
-  const pv = result?.key === key ? result.preview : undefined
-  const failed = pv === null
+  const [pv, setPv] = useState<AgentUninstallPreview | null | 'cloud'>(null)
   useEffect(() => {
-    setResult(undefined)
-    if (simple) return
     let live = true
-    agentUninstallPreview(homeTarget(), slug).then(
-      (r) => { if (live) setResult({ key, preview: validPreview(r, slug) ? r : null }) },
-      () => { if (live) setResult({ key, preview: null }) },
-    )
+    // 预览只在本机引擎有(云端 Agent 没有本机文件 / 回收站):拿不到就按云端那句说,照旧能删。
+    // 委托管理员:预览在白名单外,远端删又不连带删私聊 —— 直接按「移出名册、历史会话保留」那句说。
+    if (isDelegatedAdmin()) { setPv('cloud'); return }
+    agentUninstallPreview(homeTarget(), slug).then((r) => { if (live) setPv(r) }, () => { if (live) setPv('cloud') })
     return () => { live = false }
-  }, [key, simple, slug])
-  const name = pv?.name || fallbackName || slug
+  }, [slug])
+  const name = (pv && pv !== 'cloud' && pv.name) || fallbackName || slug
   const ic = { size: 15, strokeWidth: 1.8 }
-  const rows: UninstallRow[] = !pv || pv.blocked ? [] : [
+  const rows: UninstallRow[] = !pv || pv === 'cloud' || pv.blocked ? [] : [
     { icon: <FolderClosed {...ic} />, title: t('uninstall.agent.files'), sub: fmtSize(pv.size), dest: t('uninstall.trash30') },
     ...(pv.chats ? [{ icon: <MessageCircle {...ic} />, title: t('uninstall.agent.chats', { n: pv.chats }), dest: t('uninstall.agent.archived'), check: { key: 'deleteChats', label: t('uninstall.agent.deleteChats'), checkedDest: t('uninstall.delete'), checkedTone: 'del' as const } }] : []),
     ...(pv.cloud ? [{ icon: <Cloud {...ic} />, title: t('uninstall.agent.cloud'), sub: t('uninstall.agent.cloudSub'), dest: t('uninstall.delete'), tone: 'del' as const }] : []),
@@ -288,21 +270,18 @@ export function AgentUninstallDialog({ slug, name: fallbackName, onDone, onClose
       : { icon: <Users {...ic} />, title: t('uninstall.agent.seat', { team: tm.name }), dest: t('uninstall.agent.leave') }),
     ...(pv.automations.length ? [{ icon: <Clock {...ic} />, title: t('uninstall.agent.automations', { n: pv.automations.length }), sub: pv.automations.map((a) => a.desc).join(t('common.listSep')), dest: t('uninstall.agent.pause') }] : []),
   ]
-  const blocked = pv?.blocked
-  return <UninstallDialog key={key}
+  const blocked = pv && pv !== 'cloud' ? pv.blocked : null
+  return <UninstallDialog
     title={t('uninstall.agent.title', { name })}
-    message={failed ? <>{t('uninstall.agent.previewFailed')} <button className="dialog-btn" onClick={() => retry((n) => n + 1)}>{t('common.retry')}</button></>
-      : simple ? t('uninstall.agent.msgCloud') : blocked === 'default' ? t('uninstall.agent.default') : blocked === 'muse' ? t('uninstall.agent.muse') : t('uninstall.agent.msg')}
-    rows={rows} loading={!simple && pv === undefined} blocked={failed || !!blocked}
-    confirmLabel={t('uninstall.delete')} note={isDelegatedAdmin() ? t('uninstall.agent.remoteNoUndo') : simple ? undefined : t('uninstall.note')}
+    message={pv === 'cloud' ? t('uninstall.agent.msgCloud') : blocked === 'default' ? t('uninstall.agent.default') : blocked === 'muse' ? t('uninstall.agent.muse') : t('uninstall.agent.msg')}
+    rows={rows} loading={!pv} blocked={!!blocked}
+    confirmLabel={t('uninstall.delete')} note={isDelegatedAdmin() ? t('uninstall.agent.remoteNoUndo') : pv === 'cloud' ? undefined : t('uninstall.note')}
     onConfirm={(checks) => {
       const app = useApp.getState()
-      if ((!simple && !pv) || blocked || automationScope(app.cfg, app.authInfo) !== scope) return
       void app.removeAgent(slug, { deleteChats: !!checks.deleteChats })
         // 委托管理员:回收站恢复在那台设备的白名单外 —— 不给「撤销」(删了要恢复,在那台设备本机的回收站里)
         .then((r) => { notifyUninstalled(t('uninstall.agent.done', { name }), name, r.trashId && !isDelegatedAdmin() ? { id: r.trashId, kind: 'agent', restorer: 'engine' } : null); onDone?.() })
-        .catch((e: any) => panelToast(e?.message === 'Automation rules file is unreadable' ? t('uninstall.agent.rulesFailed')
-          : /run_active/.test(String(e?.message || e)) ? t('uninstall.agent.teamBusy') : String(e?.message || e), true))
+        .catch((e: any) => panelToast(/run_active/.test(String(e?.message || e)) ? t('uninstall.agent.teamBusy') : String(e?.message || e), true))
     }}
     onClose={onClose}
   />
