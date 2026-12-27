@@ -12,6 +12,7 @@
  *   h  Desk 出不来(对话列太窄 / 设置里关了):不自动展开,点图在标签页打开「作品」,同一条对话只开一个
  *   i  打开旧对话:只放卡片,不展开;两扇窗同时开着,每张图只有一份
  *   j  图像工作室:同一份项目,样子还是原来的(标题栏、底栏都在),两边各记各的选中
+ *   l  新对话第一句话就画图:一样展开
  *   k  没声明 surround.desk 的模式、任务模式:没有作品,点图照旧开看图器
  *
  * 跑(排锁):node <仓根>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="作品放上 Desk" --eta=5 -- npm run check:mediadesk
@@ -69,9 +70,9 @@ async function main() {
 
   const session = (sid, title, mode, minute) => ({ id: sid, title, summary: '', archived: false, model_id: 'm1', project_path: proj, project_name: 'tide', projectless: false, ...(mode ? { mode } : {}),
     agent_config: { execMode: 'host', cwd: proj, ...(mode ? { mode, modeFingerprint: 'f' } : {}) }, created_at: `2026-12-27 10:0${minute}:00`, updated_at: `2026-12-27 10:0${minute}:00` })
-  const S = { film: session('film', '潮汐预告短片', FILM, 6), narrow: session('narrow', '窄窗口里的对话', FILM, 5), off: session('off', '关掉 Desk 的对话', FILM, 4), old: session('old', '上周的海报', FILM, 3), plain: session('plain', '普通模式的图', PLAIN, 2), task: session('task', '任务模式的图', null, 1) }
+  const S = { film: session('film', '潮汐预告短片', FILM, 6), narrow: session('narrow', '窄窗口里的对话', FILM, 5), off: session('off', '关掉 Desk 的对话', FILM, 4), old: session('old', '上周的海报', FILM, 3), plain: session('plain', '普通模式的图', PLAIN, 2), task: session('task', '任务模式的图', null, 1), fresh: session('fresh', '第一句话就画图', FILM, 7) }
   const drawn = (sid, files, n = 0) => [{ id: `${sid}-u${n}`, role: 'user', content: '画一张', created_at: S[sid].created_at }, { id: `${sid}-a${n}`, role: 'assistant', content: '画好了。', display_files: files, created_at: S[sid].created_at }]
-  const history = { film: [], narrow: [], off: [], old: drawn('old', [P.old, P.tall]), plain: drawn('plain', [P.plain]), task: drawn('task', [P.plain]) }
+  const history = { film: [], narrow: [], off: [], fresh: [], old: drawn('old', [P.old, P.tall]), plain: drawn('plain', [P.plain]), task: drawn('task', [P.plain]) }
   const film = { tickets: [], storyboard: undefined }
   const ticket = (n) => ({ id: id(n), sessionId: 'film', anchorId: id(n), rev: 1, state: 'draft', prompt: `镜头 ${n}：海面缓慢推近`, params: { model: 'v1', duration: 5, ratio: '16:9', resolution: '720p', count: 1, audio: false, firstFrame: false, lastFrame: false }, modelName: 'Video', frames: {}, clips: [], openedAt: Date.now(), createdAt: Date.now() })
 
@@ -140,6 +141,9 @@ async function main() {
       stub.script([...events, { type: 'token', payload: { delta: '画好了。' } }, { type: 'done', payload: {} }])
       const box = chat(sid).locator('.t2c-ta').first()
       await box.click(); await box.fill(text); await box.press('Enter')
+      // 收完了才记进历史:重新加载之后,这条对话里的图还在
+      const files = events.filter((e) => e.type === 'display_file').map((e) => e.payload)
+      setTimeout(() => history[sid].push(...drawn(sid, files, history[sid].length + 1)), 4000).unref()
     }
     const draws = (...files) => files.map((payload) => ({ type: 'display_file', payload, delay: 200 }))
     const arranged = (n) => [{ type: 'tool_call', payload: { id: `sb${n}`, name: 'edit_storyboard', arguments: '{}' }, delay: 200 }, { type: 'tool_result', payload: { id: `sb${n}`, name: 'edit_storyboard', result: 'ok' }, delay: 200 }]
@@ -387,6 +391,10 @@ async function main() {
         check(`k ${sid}:点图照旧开看图器`, await win.evaluate(() => !!document.querySelector('.image-viewer, .imgv, [class*="viewer"] img')) && !(await works('body')), null)
         await win.keyboard.press('Escape'); await sleep(400)
       }
+    })
+    await step('l', async () => {
+      await open('fresh'); await say('fresh', '画一张', draws(P.tall))
+      check('l 新对话第一句话就画图:也展开', await until(async () => await isOpen() && (await works())?.images.length === 1), await deskOf('fresh'))
     })
     await step('dark', async () => {
       await win.evaluate(() => { localStorage.setItem('forsion_theme_pref', 'dark') }); await win.reload({ waitUntil: 'domcontentloaded' }); await sleep(3500)

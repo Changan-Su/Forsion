@@ -85,6 +85,10 @@ export interface ModeDeskState {
 const JUST_RAN_MS = 5000
 const RETRY_MS = 61_000, RETRIES = 3
 
+type Works = ReturnType<typeof creationTools.chatWorks>
+const workOf = (outputs: Works, file: DisplayFile): Works[number] | undefined =>
+  outputs.find((x) => x.file === file || (!!file.path && x.file.path === file.path && (x.file.sourceSessionId ?? '') === (file.sourceSessionId ?? '')))
+
 export function useModeDesk({ sessionId, desk, on, front, reachable, title, messages, loading, running, board }: ModeDeskInput): ModeDeskState {
   const known = useSyncExternalStore(subscribeViews, () => `${!!getView(WORKS_VIEW)}|${desk?.storyboard ? !!getView(desk.storyboard) : false}`)
   const sid = on && desk ? sessionId : null
@@ -94,12 +98,15 @@ export function useModeDesk({ sessionId, desk, on, front, reachable, title, mess
   const mode = useApp((s) => (sid ? s.deskBySession[sid]?.mode : undefined))
   const outputs = useMemo(() => (canvas ? creationTools.chatWorks(messages) : []), [canvas, messages])
   const signature = outputs.map((x) => x.key).join('\n')
-  const [retry, setRetry] = useState(0)
+  const [retried, setRetried] = useState({ sid, n: 0 })
+  const retry = retried.sid === sid ? retried.n : 0
 
   const base = useRef<{ sid: string; at: DeskBase } | null>(null)
   if (base.current && base.current.sid !== sid) base.current = null
   const owed = useRef<string | null>(null) // 哪条对话有一件当场做出来的作品还没进 Desk
   const ranAt = useRef(0)
+  const ranIn = useRef(sid)
+  if (ranIn.current !== sid) { ranIn.current = sid; ranAt.current = 0 }
   if (running) ranAt.current = Date.now()
   const now = useRef({ front, reachable, title, outputs })
   now.current = { front, reachable, title, outputs }
@@ -114,10 +121,10 @@ export function useModeDesk({ sessionId, desk, on, front, reachable, title, mess
     if (!sid || !canvas || loading || !now.current.outputs.length) return
     if (base.current && Date.now() - ranAt.current < JUST_RAN_MS && madeNow(base.current.at, messages)) owed.current = sid
     let alive = true, timer: number | undefined
-    void creationTools.collectWorks(sid, now.current.outputs, now.current.title, retry > 0).then(async ({ boardId, errors }) => {
+    void creationTools.collectWorks(sid, now.current.outputs, now.current.title, retry > 0).then(async ({ boardId, errors, waiting }) => {
       const there = !!boardId && await creationTools.hasWorks(sid)
       if (!alive) return
-      if (errors.length && retry < RETRIES) timer = window.setTimeout(() => setRetry(retry + 1), RETRY_MS)
+      if ((errors.length || waiting) && retry < RETRIES) timer = window.setTimeout(() => setRetried({ sid, n: retry + 1 }), RETRY_MS)
       if (!there) return
       const store = useApp.getState()
       if (!deskMemory(sid).works) {
@@ -160,8 +167,9 @@ export function useModeDesk({ sessionId, desk, on, front, reachable, title, mess
   }, [sid])
   const works = useMemo<WorksEntry | null>(() => (sid && canvas ? {
     sid,
+    has: (file: DisplayFile) => !!workOf(now.current.outputs, file),
     open: async (file: DisplayFile) => {
-      const mine = now.current.outputs.find((x) => x.file === file || (!!file.path && x.file.path === file.path && (x.file.sourceSessionId ?? '') === (file.sourceSessionId ?? '')))
+      const mine = workOf(now.current.outputs, file)
       if (!mine) return false
       await creationTools.collectWorks(sid, [mine], now.current.title)
       if (!await creationTools.selectWork(sid, mine.key)) return false

@@ -1595,7 +1595,7 @@ export interface TanguState {
   /** view 省略 = 按文件类型自动路由;给了(如 PDF 引用要跳到第 N 页)就照它挂原生视图。 */
   deskShowFile(sessionId: string, path: string, view?: { type: string; params?: Record<string, unknown> }, name?: string): void
   /** Agent Desk:会话模式声明的作品 / 分镜放上来(落位见 deskPlan 的 'mode' 动作)。open = 同时展开 —— 只在用户点了、
-   *  或这条会话唯一一次自动展开时给。返回 false = Desk 这会儿不收东西(关着 / 被伴随面占着),什么都没做。 */
+   *  或这条会话唯一一次自动展开时给。返回 false = Desk 不收东西(设置里关了 / 被伴随面整块占着),什么都没做;收成卡片时照收,返回 true。 */
   deskShowMode(sessionId: string, view: { type: string; params?: Record<string, unknown> }, opts?: { place?: boolean; keep?: boolean; show?: boolean; open?: boolean }): boolean
   patchDesk(sessionId: string, patch: Partial<DeskState>): void
   /** Agent Desk 摆法动作(手动控制 ▾ / ⋯ / 拖放 / 钉住 / 清空;纯决策在 deskPlan.deskReduce)。立刻落盘。 */

@@ -2,7 +2,7 @@ import { creationTools } from './creationTools'
 export { creationTools }
 export type { Creation, CreationEntry, Mark } from './creationEntry'
 export { CreationContext, DeskLook, localChatImage, useCreationEntry, WorksContext, type WorksEntry } from './creationEntry'
-import { localChatImage, useCreationEntry, useWorksEntry } from './creationEntry'
+import { localChatImage, useCreationEntry, useWorksEntry, type CreationEntry, type WorksEntry } from './creationEntry'
 import { useCanvasEntry } from '../useCanvasEntry'
 /**
  * 对话区内联文件:agent 经 display_file / generate_image / 表情包展示给用户的文件。
@@ -146,9 +146,9 @@ const InlineMedia: React.FC<{
   )
   if (!imageSrc) return null
   // 点开 = 就地看图(A2);原来的去处(主区文件标签页)挪到看图顶栏的「在标签页打开」。作品放在 Desk 上的模式里,点图是去「作品」里选中它
-  const viewable = viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onClick }, edit: { sessionId, canvas: works ? () => works.open(f) : entry?.images } })
+  const viewable = viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onClick }, edit: { sessionId, canvas: works ? worksEdit(works, f) : entry?.images } })
   const toWorks = (el: HTMLImageElement): void => { void works?.open(f).then((there) => { if (!there) openImageViewer(el) }) }
-  return <div style={{ maxWidth: '100%' }}><img className="inline-file-img" src={imageSrc} alt={f.name} title={f.name} draggable={false} onError={() => setFailed(true)} {...viewable} {...(works ? {
+  return <div style={{ maxWidth: '100%' }}><img className="inline-file-img" src={imageSrc} alt={f.name} title={f.name} draggable={false} onError={() => setFailed(true)} {...viewable} {...(works?.has(f) ? {
     onClick: (e: React.MouseEvent<HTMLImageElement>) => { e.preventDefault(); toWorks(e.currentTarget) },
     onKeyDown: (e: React.KeyboardEvent<HTMLImageElement>) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toWorks(e.currentTarget) } },
   } : {})} />
@@ -157,6 +157,11 @@ const InlineMedia: React.FC<{
     </div>
   </div>
 }
+
+/** 作品放在 Desk 上的模式里,看图器的「在画布中编辑」:是作品就去「作品」里选中它;不是作品、或已从画布拿掉的,照旧在图像工作室里打开。 */
+const worksEdit = (works: WorksEntry, f: DisplayFile): NonNullable<CreationEntry['images']> | undefined => works.has(f)
+  ? async (picked) => await works.open(f) || (await import('../views/imageStudio/fromChat')).editChatImages(works.sid, picked)
+  : undefined
 
 /** 媒体字节 → 可用的 src:dataUrl / 沙箱下载地址直接用,host 文件读出来转 blob URL(卸载时回收)。want = 现在就要(音视频进视口才取)。 */
 export function useMediaSrc(f: DisplayFile, cfg: TanguDesktopConfig, sessionId: string, execMode: ExecMode, kind: 'image' | 'video' | 'audio', want: boolean) {
@@ -206,7 +211,7 @@ const SetThumb: React.FC<{
   const { src, failed, setFailed } = useMediaSrc(f, cfg, sessionId, execMode, 'image', true)
   useEffect(() => { onSrc(failed ? null : src, failed) }, [src, failed]) // eslint-disable-line react-hooks/exhaustive-deps
   if (failed) return null // 上面那层改画成文件卡
-  const view = viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onOpenTab }, edit: { sessionId, canvas: works ? () => works.open(f) : entry?.images } })
+  const view = viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onOpenTab }, edit: { sessionId, canvas: works ? worksEdit(works, f) : entry?.images } })
   return (
     <button type="button" className={`inline-set-thumb${on ? ' is-on' : ''}`} aria-pressed={on} aria-label={translate('inlineSet.pick', { n })} title={f.name} onClick={onPick}>
       {src && !failed

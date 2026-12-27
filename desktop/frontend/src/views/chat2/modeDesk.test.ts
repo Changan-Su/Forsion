@@ -128,6 +128,7 @@ it('clicking an image selects it on the Desk, or in a tab when the Desk cannot b
   await show({ reachable: false })
   expect(await out.works!.open(a as never)).toBe(true)
   expect(openView).toHaveBeenCalledWith(M.WORKS_VIEW, { sessionId: S }, 'main', { newTab: true })
+  expect([out.works!.has(a as never), out.works!.has(pic('other.png') as never)]).toEqual([true, false])
   expect(await out.works!.open(pic('other.png') as never)).toBe(false)
   creationTools.selectWork = async () => false // taken off the canvas by the user
   expect(await out.works!.open(gone as never)).toBe(false)

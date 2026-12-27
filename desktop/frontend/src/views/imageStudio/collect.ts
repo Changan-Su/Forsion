@@ -9,7 +9,7 @@ import './messages'
 
 type Output = ReturnType<typeof collectImageOutputs>[number]
 /** boardId '' = this chat has no project, or the saved projects could not be read (then `errors` says so). */
-export interface Collected { boardId: string; errors: string[] }
+export interface Collected { boardId: string; errors: string[]; /** Some images failed a moment ago and were not asked for again this time. */ waiting?: boolean }
 
 const find = (sessionId: string, boardId?: string) => {
   const { boards } = useImageStudio.getState()
@@ -55,9 +55,10 @@ async function run(sessionId: string, outputs: readonly Output[], name: string |
   const missing = outputs.filter(output => !board?.collected.includes(output.key))
   if (!missing.length) return { boardId: board?.id || '', errors: [] }
   const errors: string[] = [], additions: CollectedImage[] = []
+  let waiting = false
   for (const output of missing) {
     const key = sessionId + '\n' + output.key
-    if (!retry && Date.now() - (unreadable.get(key) || 0) < 60_000) continue
+    if (!retry && Date.now() - (unreadable.get(key) || 0) < 60_000) { waiting = true; continue }
     try {
       const app = useApp.getState()
       const mode = app.configBySession[output.file.sourceSessionId || sessionId]?.execMode || 'sandbox'
@@ -74,8 +75,8 @@ async function run(sessionId: string, outputs: readonly Output[], name: string |
       unreadable.delete(key)
     } catch (e) { unreadable.set(key, Date.now()); errors.push(String(e)) }
   }
-  if (!additions.length) return { boardId: board?.id || '', errors }
+  if (!additions.length) return { boardId: board?.id || '', errors, waiting }
   const boardId = await studio.collect(sessionId, name === null ? null : name.trim() || translate('imageStudio.untitled'), additions, target)
   if (!boardId) errors.push(useImageStudio.getState().error || 'IMAGE_STUDIO_UNAVAILABLE')
-  return { boardId, errors }
+  return { boardId, errors, waiting }
 }

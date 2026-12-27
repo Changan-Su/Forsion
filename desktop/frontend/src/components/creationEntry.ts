@@ -22,7 +22,7 @@ export function useCreationEntry(sid: string) {
 }
 /** A chat whose mode keeps its works on Agent Desk: clicking one of its images selects it there.
  *  Resolves to false when the image is not among the works (the caller shows it the usual way). */
-export interface WorksEntry { sid: string; open(file: DisplayFile): Promise<boolean> }
+export interface WorksEntry { sid: string; has(file: DisplayFile): boolean; open(file: DisplayFile): Promise<boolean> }
 export const WorksContext = createContext<WorksEntry | null>(null)
 export function useWorksEntry(sid: string) {
   const entry = useContext(WorksContext)

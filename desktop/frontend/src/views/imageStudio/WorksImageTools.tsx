@@ -31,6 +31,12 @@ export function WorksImageTools({ board, image, vp, host, busy, run }: {
     watch.observe(node)
     return () => watch.disconnect()
   }, [])
+  // The button that opened the crop panel is gone by then: keyboard focus goes into the panel, and back to the canvas after it.
+  const cropped = useRef(false)
+  useLayoutEffect(() => {
+    if (cropping) { cropped.current = true; el.current?.querySelector<HTMLElement>('input, button')?.focus({ preventScroll: true }) }
+    else if (cropped.current) { cropped.current = false; host.current?.focus({ preventScroll: true }) }
+  }, [cropping, host])
   const area = hostSize(host.current)
   const left = image.x * vp.z + vp.x, top = image.y * vp.z + vp.y, bottom = top + image.h * vp.z
   const x = Math.max(EDGE, Math.min(area.w - size.w - EDGE, left + image.w * vp.z / 2 - size.w / 2))

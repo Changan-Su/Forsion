@@ -122,10 +122,17 @@ function studioFor(scope?: string | null) {
         const next = { ...boards }, undo = { ...past }, redo = { ...future }
         for (const board of fresh) {
           if (persisted.get(board.id) === board.updatedAt) continue
+          // Only images arrived: the user's undo steps stay valid, with the images in every step. Anything else ends them.
+          const base = bases.get(board.id), added = base && onlyCollected(base, board)
           next[board.id] = board
           settled(board)
-          delete undo[board.id]
-          delete redo[board.id]
+          if (added) {
+            if (undo[board.id]) undo[board.id] = undo[board.id].map(step => addCollected(step, added))
+            if (redo[board.id]) redo[board.id] = redo[board.id].map(step => addCollected(step, added))
+          } else {
+            delete undo[board.id]
+            delete redo[board.id]
+          }
         }
         revision++
         set({ boards: next, past: undo, future: redo, error: '' })
