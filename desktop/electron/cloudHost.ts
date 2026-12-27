@@ -168,6 +168,8 @@ export interface CloudHost {
   // ── 2.15.3 起(可选):本机 Agent 健康检测(引擎 GET /agent/agent-health;形状 = tangu-agent contracts/agentHealth.ts 的 AgentHealthReport)──
   /** 引擎算好的一份;没有托管引擎 / 引擎没就绪 / 超时 / 引擎太老没有这个口 = null。Extend 拿它做状态码上报和诊断快照。 */
   agentHealth?(): Promise<unknown | null>
+  /** sections 用逗号分隔。ok 保留各段的读取错误，只有完整的 404 才是 missing。failed 表示结果未知。 */
+  engineDiagnostics?: import('./engineDiagnostics').EngineDiagnostics
   // ── 可选:后台下发的卜算子设置。Extend 取回后交给引擎,再读回生效情况报给后台(museControlHost.ts)──
   /** 老宿主没有 → Extend 报 unsupported,不改 config.json。 */
   museControl?(): import('./museControlHost').MuseControlHost | null
