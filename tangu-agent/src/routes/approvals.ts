@@ -12,6 +12,7 @@
  * 能力闸门),云端形态下 pending 恒空 → 本路由只会回 410,无新攻击面。
  */
 import { Router } from 'express';
+import { onNoticeSettingsChange } from '../channels/config.js';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { getRunForUser } from '../services/runStore.js';
 import { resolveApproval, approvalLocalOnly, customRules, APPROVAL_LOCAL_ONLY_BODY, type ApprovalAction, type CustomApprovalRules } from '../services/approvals.js';
@@ -134,7 +135,7 @@ router.get('/agent/approvals/pending', authMiddleware, async (req, res) => {
 function wireOf(p: PendingPrompt): Record<string, unknown> {
   return {
     id: p.id, kind: p.kind, runId: p.runId, sessionId: p.sessionId, sessionTitle: p.sessionTitle, tool: p.tool,
-    localOnly: p.localOnly, remote: p.remote, createdAt: new Date(p.createdAt).toISOString(),
+    localOnly: p.localOnly, remote: p.remote, ...(p.channel ? { channel: p.channel } : {}), createdAt: new Date(p.createdAt).toISOString(),
   };
 }
 
@@ -158,11 +159,13 @@ router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
   const unsub = onPromptChange((c) => {
     safeWrite(`data: ${JSON.stringify(c.type === 'added' ? { type: 'added', rev: c.rev, item: wireOf(c.item) } : c)}\n\n`);
   });
+  const offNotice = onNoticeSettingsChange(() => safeWrite('data: {"type":"ownerNoticeChanged"}\n\n'));
   const heartbeat = setInterval(() => safeWrite(': hb\n\n'), 15_000);
   if (typeof heartbeat.unref === 'function') heartbeat.unref();
   req.on('close', () => {
     ended = true;
     unsub();
+    offNotice();
     clearInterval(heartbeat);
   });
   safeWrite(': open\n\n');

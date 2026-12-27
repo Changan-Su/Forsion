@@ -34,6 +34,7 @@ import {
   getLocalWebSearch, type LocalWebSearchRedacted,
 } from '../services/backendService'
 import { ChannelsTab } from './ChannelsTab'
+import { useChannels } from '../stores/channelsStore'
 import { unreadableSlots } from '../sync/legacyUnreadable'
 import { DecisionGateField, disableDecisionGate } from './DecisionGateField'
 import { buildSessionLogPayload, sessionLogFilename } from '../services/sessionLog'
@@ -1639,7 +1640,10 @@ export const SettingsModal: React.FC<{
 
   // ── 设置搜索(U-15):分类名命中照旧过滤左栏;另按静态索引列出具体设置项,点击直达并闪一下锚点。──
   const navQl = navQuery.trim().toLowerCase()
+  const ownerNoticeEnabled = useChannels(s => s.ownerNoticeEnabled)
   const searchEntryVisible = (e: SettingsSearchEntry): boolean => {
+    if (e.id === 'owner-notice' && ownerNoticeEnabled === undefined) return false
+    if (e.id === 'owner-notice-channel' && !ownerNoticeEnabled) return false
     // 与导航同一套门控:一级页在本端存在、子页在 subItemsByTab 里,再加面板自身的显示条件。
     if (!tabItems.some(([id]) => id === e.tab)) return false
     const subKey = e.tab === 'model' && e.sub ? modelSubAlias(e.sub) : e.sub // 11-26:提供方 / 联网搜索并进「模型与服务」,旧子页 id 照旧可搜

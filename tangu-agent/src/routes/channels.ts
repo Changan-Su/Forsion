@@ -2,7 +2,10 @@
  * 多通道路由:设置读写 / 连接与断开 / 会话新建。微信扫码仍走 routes/wechat.ts(QR 流程特有)。
  * host-only:云端 profile 调用返回 500(与 WeChat Remote 历史行为一致,门禁在服务层)。
  */
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
+import { isMultiAccount } from '../core/accountScope.js';
+import { parseRemoteOrigin } from '../services/remoteOrigin.js';
+import { readNoticeConfig, saveNoticeSettings } from '../channels/config.js';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { channelHub } from '../channels/hub.js';
 import type { ChannelKind, ChannelSettings } from '../channels/types.js';
@@ -43,10 +46,53 @@ function settingsPatch(body: any): Partial<ChannelSettings> {
 
 router.get('/agent/channels', authMiddleware, async (req: AuthRequest, res) => {
   try {
-    res.json({ available: channelHub.available(), channels: await channelHub.statusAll(req.user!.userId) });
+    const available = channelHub.available();
+    // Search needs to know which controls exist before the channel page is mounted.
+    let ownerNoticeEnabled: boolean | undefined;
+    if (available && !isMultiAccount() && !parseRemoteOrigin(req.headers)) {
+      try { ownerNoticeEnabled = readNoticeConfig().settings.enabled; } catch { /* unavailable */ }
+    }
+    res.json({ available, channels: await channelHub.statusAll(req.user!.userId), ownerNoticeEnabled });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'channels status failed' });
   }
+});
+
+const localNotice: RequestHandler = (req, res, next) => {
+  if (isMultiAccount() || !channelHub.available()) { res.sendStatus(404); return; }
+  if (parseRemoteOrigin(req.headers)) { res.status(403).json({ code: 'LOCAL_ONLY' }); return; }
+  next();
+};
+
+router.get('/agent/channels/owner-notice', authMiddleware, localNotice, async (req: AuthRequest, res) => {
+  try { res.json(await channelHub.ownerNoticeStatus(req.user!.userId)); }
+  catch { res.sendStatus(503); }
+});
+
+router.put('/agent/channels/owner-notice', authMiddleware, localNotice, async (req: AuthRequest, res) => {
+  const patch = req.body;
+  if (!patch || !Object.keys(patch).length || Object.keys(patch).some(k => k !== 'enabled' && k !== 'channel')
+    || (patch.enabled !== undefined && typeof patch.enabled !== 'boolean')
+    || (patch.channel !== undefined && patch.channel !== 'auto' &&
+        (typeof patch.channel !== 'string' || !channelHub.has(patch.channel) || channelHub.service(patch.channel).multiPeer))) {
+    res.sendStatus(400);
+    return;
+  }
+  try {
+    saveNoticeSettings(patch);
+    res.json(await channelHub.ownerNoticeStatus(req.user!.userId));
+  } catch { res.sendStatus(503); }
+});
+
+router.post('/agent/channels/owner-notice', authMiddleware, localNotice, async (req: AuthRequest, res) => {
+  const { count, deviceName, locale, hasPhone = false } = req.body ?? {};
+  if (!Number.isSafeInteger(count) || count < 1 || typeof deviceName !== 'string' || typeof hasPhone !== 'boolean'
+    || (locale !== 'zh' && locale !== 'en') || Object.keys(req.body).some(k => !['count', 'deviceName', 'locale', 'hasPhone'].includes(k))) {
+    res.sendStatus(400);
+    return;
+  }
+  try { res.json({ ok: await channelHub.noticeOwner(req.user!.userId, { count, deviceName, locale, hasPhone }) }); }
+  catch { res.sendStatus(503); }
 });
 
 router.put('/agent/channels/:kind/config', authMiddleware, async (req: AuthRequest, res) => {

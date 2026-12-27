@@ -26,6 +26,7 @@ import { createHash } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import { v4 as uuidv4 } from 'uuid';
 import { getDbType, query } from '../core/db.js';
+import { isMultiAccount } from '../core/accountScope.js';
 import { withKeyLock } from '../core/keyLock.js';
 import { deps } from '../seams/runtime.js';
 import { createRun, listEventsFrom } from '../services/runStore.js';
@@ -122,6 +123,7 @@ interface BindingRow {
   channel: string;
   account_id: string;
   peer_id: string | null;
+  owner_last_inbound_at?: number | string | null;
   session_id: string;
   /** 库里是 VARCHAR,没有枚举约束:可能是旧版 / 手改的任意值,读的时候一律过 effectiveApprovalMode。 */
   remote_approval_mode: string | null;
@@ -385,6 +387,15 @@ export class ChannelService {
   }
 
   get multiPeer(): boolean { return this.opts.multiPeer === true; }
+  private ownerReminder?: { bindingId: string; reply: string; pending: () => boolean };
+
+  hasPendingCard(accountId: string, peerId: string): boolean {
+    return !!this.prompts.get(this.peerKey(accountId, peerId))?.length;
+  }
+
+  rememberNotice(bindingId: string, reply: string, pending: () => boolean): void {
+    this.ownerReminder = { bindingId, reply, pending };
+  }
   private refusesGroup(peerId: string): boolean { return !this.multiPeer && isGroupPeer(this.kind, peerId); }
 
   private groupNotice(peerId: string, locale: ChannelLocale): string {
@@ -899,7 +910,7 @@ export class ChannelService {
    * 任务的建 run 之后(不会先跑空、再让任务起来)。命令回复同样经 send 发出(驱动的发送本身按 peer / 账号串行,顺序不乱)。
    * 代价:驱动在分派之前就推进了游标(Telegram offset),分派中途崩溃这条不会重投 —— 此时 run 往往已落库,重投只会重复执行。
    */
-  receive(msg: ChannelInbound): Promise<string> {
+  receive(msg: ChannelInbound, receivedAt: number | null = Date.now()): Promise<string> {
     const key = this.peerKey(msg.accountId, msg.peerId);
     // 到达时的代数(通道 epoch + 该账号断开代数),不是轮到分派时的:前面同一 peer 的慢分派(/compact、列模型、大文件)
     // 挡着时断开账号,releasePendingFor 不清分派链,排在后面的旧「批准」轮到时若现取快照,就成了新一代的入站 ——
@@ -907,7 +918,7 @@ export class ChannelService {
     const gen = this.inboundGen(msg.accountId);
     const step = (this.inboundChains.get(key) ?? Promise.resolve()).then(async () => {
       if (this.isStaleGen(gen, msg.accountId)) return; // 排队期间通道停止 / 该账号断开:旧入站整条作废、不回话
-      const r = await this.dispatchInbound(msg, gen);
+      const r = await this.dispatchInbound(msg, gen, receivedAt);
       if (typeof r === 'string') {
         if (r) this.push(msg.accountId, msg.peerId, r);
       } else {
@@ -953,7 +964,7 @@ export class ChannelService {
   }
 
   /** gen = 这条入站**到达**时的代数(receive 传入;handleInbound 直接调用时取调用这一刻)。 */
-  private async dispatchInbound(msg: ChannelInbound, gen: InboundGen = this.inboundGen(msg.accountId)): Promise<Dispatched> {
+  private async dispatchInbound(msg: ChannelInbound, gen: InboundGen = this.inboundGen(msg.accountId), receivedAt: number | null = Date.now()): Promise<Dispatched> {
     const text = normalizeChannelText(msg.text);
     const attachments = msg.attachments ?? [];
     const key = this.peerKey(msg.accountId, msg.peerId);
@@ -968,7 +979,19 @@ export class ChannelService {
     // 按账号串行:receive 只按 peer 串行,两个不同 peer 同时给一个还没认主的绑定发消息,不锁的话两边都读到 peer_id 为空、
     // 都认领成功(TOFU 竞态,peer 隔离失守)。旧版整条轮询串行,碰巧没这个窗口(QQ 本来就有)。
     // 锁内先看代数:排在锁上等的旧入站(别的 peer 的查绑定挡着时账号断开、又重新扫码接入),轮到时不许认领新一代那个还没认主的绑定。
-    const binding = await withKeyLock(`channel-binding:${this.kind}:${msg.accountId}`, () => (channelGone() ? Promise.resolve(null) : this.findBinding(msg.accountId, msg.peerId, msg.agentSlug, channelGone)));
+    const binding = await withKeyLock(`channel-binding:${this.kind}:${msg.accountId}`, async () => {
+      if (channelGone()) return null;
+      const b = await this.findBinding(msg.accountId, msg.peerId, msg.agentSlug, channelGone);
+      if (b && receivedAt !== null && !channelGone() && !isMultiAccount() && !this.multiPeer && b.peer_id === msg.peerId && !isGroupPeer(this.kind, msg.peerId)) {
+        try {
+          await query(`UPDATE tangu_wechat_bindings SET owner_last_inbound_at = ?
+            WHERE id = ? AND account_id = ? AND peer_id = ? AND is_active = TRUE
+              AND (owner_last_inbound_at IS NULL OR owner_last_inbound_at < ?)`,
+          [receivedAt, b.id, msg.accountId, msg.peerId, receivedAt]);
+        } catch { /* A timestamp failure must not drop a message. */ }
+      }
+      return b;
+    });
     // 查绑定期间通道停止 / 账号断开(停用再启用也算:epoch 已变,service 实例常驻)= 这条是上一代的入站:整条作废、零副作用
     // (回 '',连「未绑定」也不往重启后的驱动 / 已移除的账号说)。否则它会拿新一代的状态办事 —— 兑现重启后的新队首审批卡、
     // 停掉新一代的 run、迟到执行 /new /model 与数字选模型。这里到 stop / 批准拒绝 / 询问作答之间没有 await,查这一处即覆盖;
@@ -977,12 +1000,19 @@ export class ChannelService {
     if (channelGone()) return '';
     if (!binding) return this.opts.unboundHint ?? channelMsg(L, 'unbound', { channel: (this.opts.name ?? CHANNEL_NAME[this.kind as BuiltinChannelKind])[L] });
 
-    // Channel Session 关闭时不驱动 agent 会话(收件箱转发独立于此,仍可能在推送)。
-    if (!this.settings().sessions) return channelMsg(L, 'sessionsOff');
-
     const parsed = parseChannelCommand(text);
     // multiPeer 的 peer 不是通道主人:/resume 能切进别的 peer 的会话,/model /voice 写的是全通道设置。只留作用于自己的 /stop,其余当普通消息。
     const cmd = this.multiPeer && parsed?.name !== '/stop' ? null : parsed;
+    const isVerdict = !cmd && (APPROVE_RE.test(text) || REJECT_RE.test(text));
+    const head = this.prompts.get(key)?.[0];
+    const reminder = this.ownerReminder;
+    if (!head && isVerdict && reminder?.bindingId === binding.id && reminder.pending()) {
+      return lockedNow() ? REMOTE_LOCKED_CHANNEL_REPLY : reminder.reply;
+    }
+
+    // Channel Session 关闭时不驱动 agent 会话(收件箱转发独立于此,仍可能在推送)。
+    if (!this.settings().sessions) return channelMsg(L, 'sessionsOff');
+
     // 停止:裸关键词与 /stop 同一条路(旧版 /stop 落进「未知命令」)。
     if (STOP_RE.test(text) || cmd?.name === '/stop') {
       const n = this.stopPeer(key);
@@ -992,8 +1022,6 @@ export class ChannelService {
 
     if (lockedNow()) return REMOTE_LOCKED_CHANNEL_REPLY;
 
-    const isVerdict = !cmd && (APPROVE_RE.test(text) || REJECT_RE.test(text));
-    const head = this.prompts.get(key)?.[0];
     // 通道内审批:队首是审批卡时,「批准/拒绝」直接兑现它(无需回桌面)。命令照常执行,不动卡片。
     // 下面几步必须同步连着做:先摘卡再兑现(resolveApproval 会广播 approval_result,订阅者见卡已摘掉,不会当成「别处代答」);
     // 回复出口要在 run 的下一个事件之前挂上(run 在兑现后的微任务里才继续,同步挂上即赶得上)。
@@ -1959,7 +1987,8 @@ export class ChannelService {
    * 走 receive:与用户自己的消息同一条串行链,回复主动推送。
    */
   private kickoffPlan(addr: PeerAddr): void {
-    void this.receive({ accountId: addr.accountId, peerId: addr.peerId, text: channelMsg(this.locale(), 'planKickoff') });
+    // A synthetic kickoff cannot extend the platform's window for proactive messages.
+    void this.receive({ accountId: addr.accountId, peerId: addr.peerId, text: channelMsg(this.locale(), 'planKickoff') }, null);
   }
 
   /**

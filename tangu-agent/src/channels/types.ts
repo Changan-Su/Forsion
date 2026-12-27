@@ -140,6 +140,8 @@ export type ChannelApprovalOutcome = 'approved' | 'rejected' | 'timeout' | 'canc
 
 /** 通道驱动(传输层):连接生命周期 + 收发。会话映射/审批/slash/交付全在通道无关管线里。 */
 export interface ChannelDriver {
+  /** 主人最后一次来信后可主动发送提醒的小时数。省略表示不限时。 */
+  readonly proactiveWindowHours?: number;
   readonly kind: ChannelKind;
   /**
    * 启动底层连接(长轮询/WS)。入站消息回调 onMessage(由 hub 接到管线)。幂等。
