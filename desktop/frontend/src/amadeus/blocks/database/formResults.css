@@ -58,7 +58,7 @@ button.amx-fr-item:not(:disabled):hover { background: var(--overlay-light); }
 .amx-fr-facts dd { margin: 0; color: var(--text); font-size: var(--ui-font-title); font-weight: 600; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .amx-fr-cols { display: flex; align-items: flex-end; gap: clamp(2px, 1.5%, 14px); }
 .amx-fr-cols > div { flex: 1 1 0; min-width: 0; max-width: 48px; display: flex; flex-direction: column; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--ui-font-caption); line-height: 1.4; font-variant-numeric: tabular-nums; }
-.amx-fr-col { width: 100%; max-width: 27px; border-radius: 4px; background: var(--accent-ink); transition: height var(--duration-slow) var(--ease-surface); }
+.amx-fr-col { width: 100%; max-width: 27px; border-radius: var(--radius-xs, 4px); background: var(--accent-ink); transition: height var(--duration-slow) var(--ease-surface); }
 .amx-fr-col[data-zero] { height: 1px; background: var(--border); }
 .amx-fr-col-n { color: var(--text); min-height: 1.4em; }
 .amx-fr-col-k { min-height: 1.4em; white-space: nowrap; }
