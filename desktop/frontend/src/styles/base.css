@@ -4551,6 +4551,11 @@ html.dark .brand-logo--dark { display: inline-block; }
   display: flex; flex-direction: column; gap: 10px;
   padding: 10px 14px 14px; border-top: var(--border-width) solid var(--border);
 }
+/* 「主动找你」:和通道卡同款的卡;勾选框下面的行缩进到文字左缘。 */
+.settings-body .field.chan-notice { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px 14px; }
+.chan-notice .settings-sec { margin-top: 0; }
+.settings-body .chan-notice > .check-row { display: flex; }
+.chan-notice > .chan-row, .chan-notice > .hint { padding-inline: 30px 8px; }
 .chan-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chan-row > label { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); min-width: 84px; }
 .chan-row select { max-width: 260px; }

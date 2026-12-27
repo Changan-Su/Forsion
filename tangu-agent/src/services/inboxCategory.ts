@@ -14,6 +14,11 @@ export const NEEDS_USER: ReadonlySet<InboxCategory> = new Set(['approval', 'rewa
 /** 用户点过「好」才能自动标的类别。promo 和其余官方信只提醒,不在这里。 */
 export const AUTO_READ_CATEGORIES: readonly InboxCategory[] = ['muse', 'update', 'store', 'maintenance'];
 
+/** Sender of the letter that carries a channel pairing code. Whoever reads the code can claim the channel, so only the local desktop may show it. */
+export const PAIRING_SENDER = 'channel-pairing';
+/** SQL condition that hides those letters from remote callers and from Muse. */
+export const NOT_PAIRING_LETTER = `NOT (sender_kind = 'system' AND COALESCE(sender_id, '') = '${PAIRING_SENDER}')`;
+
 export interface InboxRow { sender_kind?: string | null; sender_id?: string | null; thread?: unknown; attachments?: unknown; body?: string | null; broadcast_kind?: string | null }
 
 /** 有没领的附件(落库形态 {items, claimed},inboxPull 包装;脏 JSON 按没有)。 */

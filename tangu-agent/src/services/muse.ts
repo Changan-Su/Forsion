@@ -67,6 +67,7 @@ import { readDbOrNull } from './amadeusDb.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { launchAutomationTriggers, launchDueSchedules, advanceSelfCursors } from './automation.js';
 import { drainAutomation, isAgentRule } from './automationDrain.js';
+import { quotaLetterFacts, settleAutomationQuota } from './automationQuota.js';
 import { buildCarry, catchUpNote, currentPause, dbTimeMs, isBlocked, liveOwedRules, noteOwed, notePauseLaunch, roundQuotas, settleQuota, shouldResume, splitOwed, type MuseCarry, type Pause } from './museQuota.js';
 import type { QuotaPauseView, RoundQuota } from '../contracts/quotaPause.js';
 import { remoteLocked } from './remoteLock.js'; // P1-K2
@@ -1055,18 +1056,18 @@ let lockPauseLogged = false;
 
 /** 额度停摆算到哪了(museQuota.ts)。读不出 = 不知道 → null,照常起跑。 */
 async function settleQuotaPause(): Promise<Pause | null> {
+  let pause: Pause | null = null;
   try {
     const { enabled, modelId } = effectiveMuseConfig();
     const model = enabled ? await resolveBackgroundModelId(modelId) : '';
-    if (!model) return null;
-    const pause = await settleQuota(museUserId(), model, recentMuseRuns, { load: peekTriggers, isMuse: (t) => !isAgentRule(t) });
-    quotaNextTryAt = pause?.state.nextTryAt ?? 0;
-    return pause;
+    if (model) pause = await settleQuota(museUserId(), model, recentMuseRuns, { load: peekTriggers, isMuse: (t) => !isAgentRule(t) }, quotaLetterFacts);
   } catch (e: any) {
-    quotaNextTryAt = 0;
     log(`额度停摆状态读不出,这次照常:${e?.message || e}`);
-    return null;
   }
+  quotaNextTryAt = pause?.state.nextTryAt ?? 0;
+  // 自动化自己撞上的(卜算子关着也算):只管发信和收信,不挡任何一轮
+  await settleAutomationQuota(museUserId(), !!pause).catch((e: any) => log(`自动化的额度停摆没处理成,下次巡检再来:${e?.message || e}`));
+  return pause;
 }
 /** 停着时下一次再试的时刻:巡检间隔缩到它,额度一回来就接着跑。0 = 没停。 */
 let quotaNextTryAt = 0;

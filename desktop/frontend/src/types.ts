@@ -148,6 +148,8 @@ export interface MemoryUpkeepConfig {
   autoEmoji: boolean
   /** 补记时一并提名工作方法。 */
   harnessCandidates: boolean
+  /** 后台模型的额度用完时,补记 / 摘要 / 起标题改用对话的模型(只有本机引擎有,缺省开)。 */
+  chatModelFallback: boolean
 }
 export interface SpecialAgentsConfig { historian: HistorianConfig; muse: MuseConfig; memory?: MemoryUpkeepConfig }
 // P1-K10b
@@ -158,7 +160,6 @@ export interface SpecialAgentsSummary {
   historian: Pick<HistorianConfig, 'enabled' | 'everyRounds'>
   muse: Pick<MuseConfig, 'enabled' | 'supervisorPollMinutes'>
 }
-/** GET /agent/special/config 的回包:本机整份(+ 默认提示词);云端整份形状 + cloud:true;远程来源只有摘要 + remote:true。 */
 /** Muse settings the Forsion admin manages for this account. `config` still holds the user's own values. */
 export interface MuseControlView {
   unreadable: boolean
@@ -170,8 +171,9 @@ export interface MuseControlView {
     model?: 'cloud-background'
   }
 }
+/** GET /agent/special/config 的回包:本机整份(+ 默认提示词);云端整份形状 + cloud:true;远程来源只有摘要 + remote:true。 */
 export type SpecialConfigResponse =
-  | { config: SpecialAgentsConfig; museControl?: MuseControlView; defaults?: { historianPrompt: string }; cloud?: boolean; remote?: undefined }
+  | { config: SpecialAgentsConfig; museControl?: MuseControlView; defaults?: { historianPrompt: string }; cloud?: boolean; remote?: undefined; /** 补记和摘要的模型此刻用完了额度。 */ memoryModelOut?: boolean }
   | { config: SpecialAgentsSummary; remote: true; museControl?: undefined; defaults?: undefined; cloud?: undefined }
 
 /** GET /agent/special/muse/starters 的一条:用户照原样就能发的一句话;source.label 原样出现在 text 里,桌面把它画成链接。 */
@@ -1386,6 +1388,8 @@ declare global {
       /** 本机任务停在审批 / 提问 / 计划上的增减,和此刻在等的那些(stores/waitingNotify.ts)。仅桌面壳。 */
       onWaitingPrompt?(cb: (c: import('../../shared/waitingPrompt').WaitingPromptChange) => void): () => void
       sessionInFocus?(sessionId: string): Promise<boolean>
+      /** 前台应用是不是 Forsion;仅 Windows 桌面壳(别处 document.hasFocus() 可信)。 */
+      inForeground?(): boolean
       waitingPrompts?(): Promise<import('../../shared/waitingPrompt').WaitingPrompt[]>
       setInboxBadge?(count: number): Promise<void>
       onInboxOpen?(cb: () => void): () => void

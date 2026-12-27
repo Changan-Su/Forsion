@@ -57,6 +57,8 @@ function harness(opts: { creds?: boolean; streamStatus?: number } = {}) {
   const notes: { title: string; body: string; closed: boolean; click?: () => void }[] = []
   const opened: string[] = []
   const local: unknown[] = []
+  const pending: Array<PendingPromptWire[] | null> = []
+  let changes = 0
   const logs: string[] = []
   let engine: { url: string | null; token: string } = { url: 'http://127.0.0.1:4100', token: 'local-tok' }
   let statusCb: ((ready: boolean) => void) | null = null
@@ -93,12 +95,16 @@ function harness(opts: { creds?: boolean; streamStatus?: number } = {}) {
     },
     openSession: (sid) => opened.push(sid),
     onLocal: (c) => { local.push(c) },
+    onPending: items => pending.push(items),
+    onNoticeSettings: () => { changes++ },
+    onEngineStopped: () => pending.push([]),
     log: (m) => logs.push(m),
     fetch: fetchImpl,
     now: c.now, setTimeout: c.setTimeout, clearTimeout: c.clearTimeout,
   })
   return {
     d, c, streams, posts, notes, opened, local, logs, streamUrls,
+    pending, changes: () => changes,
     open: () => notes.filter((n) => !n.closed),
     setEngine: (e: typeof engine) => { engine = e },
     status: (ready: boolean) => statusCb?.(ready),
@@ -116,6 +122,22 @@ async function started(h: ReturnType<typeof harness>, items: PendingPromptWire[]
 }
 
 beforeEach(() => { seq = 0 })
+
+it('feeds complete prompt snapshots, settings and stream gaps to the reminder', async () => {
+  const h = harness()
+  const chat = item({ remote: null, channel: 'chat' })
+  await started(h, [chat])
+  const second = item({ remote: null })
+  h.last().push({ type: 'added', item: second })
+  h.last().push({ type: 'removed', id: chat.id })
+  h.last().push({ type: 'ownerNoticeChanged' })
+  h.last().end()
+  await flush()
+  expect(h.pending).toEqual([[chat], [chat, second], [second], null])
+  expect(h.changes()).toBe(1)
+  h.status(false)
+  expect(h.pending.at(-1)).toEqual([])
+})
 
 describe('通知', () => {
   it('远程 added → 弹一条(标题带调用方设备名、正文带会话标题与工具);点击 → openSession', async () => {

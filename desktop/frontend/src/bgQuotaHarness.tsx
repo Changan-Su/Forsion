@@ -42,7 +42,7 @@ const config = {
     ? { fillIn: false, everyRounds: 3, summary: false, autoTitle: false, titleFollows: false, autoEmoji: true, harnessCandidates: true } as Record<string, unknown>
     : params.has('cloud')
       ? { remember: true, pastSessions: true, dailyTidy: false, fillIn: true, everyRounds: 3, summary: false, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: false } as Record<string, unknown>
-      : { remember: true, pastSessions: true, dailyTidy: true, fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true } as Record<string, unknown>,
+      : { remember: true, pastSessions: true, dailyTidy: true, chatModelFallback: !params.has('nofallback'), fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true } as Record<string, unknown>,
 }
 const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
 const realFetch = window.fetch.bind(window)
@@ -78,7 +78,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     if (params.has('remote')) {
       return json({ config: { historian: { enabled: config.historian.enabled, everyRounds: config.historian.everyRounds }, muse: { enabled: false, supervisorPollMinutes: config.muse.supervisorPollMinutes } }, remote: true })
     }
-    return json({ config, defaults: { historianPrompt: '' }, ...(params.has('cloud') ? { cloud: true } : {}),
+    return json({ config, defaults: { historianPrompt: '' }, ...(params.has('cloud') ? { cloud: true } : {}), ...(params.has('modelout') ? { memoryModelOut: true } : {}),
       ...(managed ? { museControl: managed === 'unreadable' ? { unreadable: true, fields: ['heartbeat', 'cache', 'activeHours', 'model'], settings: {} }
         : managed === 'hours' ? { unreadable: false, fields: ['activeHours'], settings: { activeHours: { start: 22, end: 6 } } }
           : { unreadable: false, fields: ['heartbeat', 'cache', 'activeHours', 'model'], settings: { heartbeat: { mode: 'cloud' }, cache: { mode: 'cloud' }, activeHours: 'all', model: 'cloud-background' } } } : {}) })

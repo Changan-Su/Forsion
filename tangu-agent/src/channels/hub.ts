@@ -3,12 +3,18 @@
  * host/standalone-only(闸门 = profile.capabilities.hostExec,与 WeChat Remote 历史一致)。
  */
 import { query } from '../core/db.js';
+import { isMultiAccount } from '../core/accountScope.js';
+import { withKeyLock } from '../core/keyLock.js';
+import { listPrompts } from '../services/pendingPromptIndex.js';
+import { remoteLocked } from '../services/remoteLock.js';
+import { noticeReply, noticeText, selectNoticeTargets, type NoticeRequest } from './ownerNotice.js';
 import { deps } from '../seams/runtime.js';
+import { isPairedOwner } from './pairing.js';
 import { ChannelService } from './service.js';
 import { WechatChannel } from './wechat.js';
 import { TelegramChannel } from './telegram.js';
 import { QQChannel } from './qq.js';
-import { CHANNEL_DIR_NAME, channelHasCredentials, channelSettings, saveChannelSettings } from './config.js';
+import { CHANNEL_DIR_NAME, channelHasCredentials, channelSettings, readNoticeConfig, saveChannelSettings } from './config.js';
 import type { ChannelKind, ChannelOwner, ChannelSettings, PluginChannelSpec, SendResult } from './types.js';
 import { CHANNEL_KINDS } from './types.js';
 import { CHANNEL_NAME } from './messages.js';
@@ -92,7 +98,7 @@ class ChannelHub {
     if (this.services.has(kind)) throw new Error(`channel "${kind}" is already registered`);
     // `<kind>bot` 是工作区目录:不许落到内置通道的目录上(we → webot、tg → tgbot 会共用微信 / Telegram 的会话);
     // config 段按 kind 当对象键读写,原型上的名字(constructor)不收。
-    if (Object.values(CHANNEL_DIR_NAME).includes(`${kind}bot`) || kind in Object.prototype) throw new Error(`channel kind "${kind}" is reserved`);
+    if (Object.values(CHANNEL_DIR_NAME).includes(`${kind}bot`) || kind in Object.prototype || kind === 'auto') throw new Error(`channel kind "${kind}" is reserved`);
     if (typeof spec.driver.verify !== 'function') throw new Error(`channel "${kind}": driver.verify() is required`);
     this.plugins.set(kind, spec);
     if (owner) this.owners.set(kind, owner);
@@ -213,6 +219,80 @@ class ChannelHub {
     return after;
   }
 
+  private readonly reminded = new Set<string>();
+  private firstNoticePendingWrite = false;
+
+  private async noticeTargets(userId: string) {
+    const config = readNoticeConfig();
+    const bindings = await Promise.all([...this.services].map(async ([kind, svc]) => {
+      if (svc.multiPeer || !config.enabled(kind)) return null;
+      const binding = await svc.activeBinding(userId).catch(() => null); // 一个通道读不出来,别的照样能用
+      return binding?.peer_id ? { kind, svc, binding, peer: binding.peer_id } : null;
+    }));
+    const current = readNoticeConfig();
+    const targets = bindings.flatMap(row => {
+      if (!row || this.services.get(row.kind) !== row.svc) return [];
+      const { kind, svc, binding, peer } = row;
+      const at = Number(binding.owner_last_inbound_at);
+      return [{
+        ...row, enabled: current.enabled(kind) && svc.driver.status().some(s => s.running), multiPeer: svc.multiPeer, busy: svc.hasPendingCard(binding.account_id, peer),
+        lastInbound: binding.owner_last_inbound_at != null && Number.isSafeInteger(at) && at >= 0 ? at : null,
+        hours: svc.driver.proactiveWindowHours,
+      }];
+    });
+    return { settings: current.settings, ...selectNoticeTargets(targets, current.settings.channel, Date.now()) };
+  }
+
+  async ownerNoticeStatus(userId: string) {
+    const { settings, ready, reason } = await this.noticeTargets(userId);
+    const locked = remoteLocked();
+    return { ...settings, available: !locked && ready.length > 0, reason: locked ? 'locked' : reason };
+  }
+
+  private async markFirstNotice(): Promise<void> {
+    this.firstNoticePendingWrite = true;
+    await query(`INSERT INTO global_settings ("key", value) VALUES ('owner_notice_sent', '1') ON CONFLICT ("key") DO NOTHING`);
+    this.firstNoticePendingWrite = false;
+  }
+
+  /** A lost HTTP response must not turn a retry into a second delivery. */
+  async noticeOwner(userId: string, input: NoticeRequest): Promise<boolean> {
+    if (isMultiAccount() || !this.available() || remoteLocked()) return false;
+    return withKeyLock('owner-notice', async () => {
+      if (this.firstNoticePendingWrite) await this.markFirstNotice();
+      const first = !(await query<unknown[]>(`SELECT 1 FROM global_settings WHERE "key" = 'owner_notice_sent'`)).length;
+      const text = noticeText(input, first);
+      const tried = new Set<string>();
+      for (;;) {
+        const { settings, ready } = await this.noticeTargets(userId);
+        if (!settings.enabled || remoteLocked() || (tried.size && settings.channel !== 'auto')) return false;
+        const target = ready.find(t => !tried.has(t.kind) && !t.svc.hasPendingCard(t.binding.account_id, t.peer));
+        if (!target) return false;
+        const pending = listPrompts().filter(p => !p.remote && !p.channel && p.sessionId.trim());
+        const ids = new Set(pending.map(p => p.id));
+        for (const id of this.reminded) if (!ids.has(id)) this.reminded.delete(id);
+        if (new Set(pending.map(p => p.sessionId)).size !== input.count) return false;
+        // Already delivered, but the desktop never got the answer.
+        if (pending.every(p => this.reminded.has(p.id))) return true;
+        if (!pending.some(p => !this.reminded.has(p.id) && Date.now() - p.createdAt >= 60_000)) return false;
+
+        // The owner may have changed while the other channels were being read.
+        const owner = await target.svc.activeBinding(userId);
+        if (owner?.id !== target.binding.id || owner.peer_id !== target.peer || remoteLocked()
+          || target.svc.hasPendingCard(target.binding.account_id, target.peer)) { tried.add(target.kind); continue; }
+        const result = await target.svc.driver.send(target.binding.account_id, target.peer, text);
+        if (result.ok === true) {
+          for (const id of ids) this.reminded.add(id);
+          target.svc.rememberNotice(target.binding.id, noticeReply(input), () => listPrompts().some(p => ids.has(p.id)));
+          if (first) await this.markFirstNotice().catch(() => console.warn('[channels] Could not record first reminder'));
+          return true;
+        }
+        if (result.ok !== false || settings.channel !== 'auto') return false;
+        tried.add(target.kind);
+      }
+    });
+  }
+
   /** 各通道状态汇总(供设置 UI;secrets 不回显,只给布尔)。 */
   async statusAll(userId: string): Promise<any[]> {
     const out: any[] = [];
@@ -245,6 +325,9 @@ class ChannelHub {
         // 活跃绑定的账号 id:断开连接必须用它(iLink 可存多账号,runtime[0] 未必是活跃绑定那个)。
         accountId: binding?.account_id || null,
         peerBound: !!binding?.peer_id,
+        paired: isPairedOwner(kind, binding, svc.multiPeer),
+        pairingSupported: svc.pairingSupported,
+        pairingExpiresAt: svc.pairingExpiry(binding?.id),
         groupReleased,
         workspace: svc.workspaceDir(),
         // 插件通道:设置卡按它画(名称 / 提示 / 凭据字段);内置通道没有这项。

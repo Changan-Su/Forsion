@@ -406,6 +406,8 @@ export type ChannelApprovalAction = 'approve' | 'reject';
 export type ChannelApprovalOutcome = 'approved' | 'rejected' | 'timeout' | 'cancelled' | 'undelivered';
 /** 通道驱动 = 传输层。会话绑定、审批、slash、收件箱转发都在宿主管线里。 */
 export interface ChannelDriver {
+  /** 主人最后一次私聊后,多少小时内还能主动给他发消息(有限正数)。省略 = 不限时。写了它,不知道上次来信时间时按发不到算。multiPeer 通道不收提醒,不用写。 */
+  readonly proactiveWindowHours?: number;
   /** 通道 kind:小写字母开头、`[a-z0-9-]`、2–16 字符,不得与内置 wechat / telegram / qq 撞。 */
   readonly kind: string;
   /** 起连接(幂等)。入站一律交 onMessage;它恒立即回 '',回复都经 send 推送。凭据不齐就直接返回。 */
@@ -436,7 +438,7 @@ export interface ChannelText { zh: string; en: string }
 export interface PluginChannelSpec {
   driver: ChannelDriver;
   /**
-   * 一个账号服务多个 peer:每个 peer 一条绑定 + 一个会话 + 一个工作目录。缺省 = 第一个发消息的 peer 认领,其余拒绝。
+   * 一个账号服务多个 peer:每个 peer 一条绑定 + 一个会话 + 一个工作目录。缺省 = 私聊发对 6 位配对码的 peer 成为主人，别的 peer 发对新码就换主人，其余拒绝。
    * 准入归驱动:它交上来的 peer 都会开会话。这些 peer 不是通道主人:只有 /stop 算命令,收件箱不转发。peerId ≤ 128 字符。
    * 老引擎静默忽略这个键,先判 ctx.channelCapabilities?.multiPeer。
    */

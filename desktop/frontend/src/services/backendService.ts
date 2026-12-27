@@ -997,6 +997,8 @@ export const createWechatSession = (t: EngineTarget, title?: string) =>
 // ── 多通道(Channels:微信/Telegram/QQ + 插件通道;本地后端)──
 export type { ChannelKind } from '../types'
 
+export interface ChannelPairing { code: string; expiresAt: number }
+
 export interface ChannelStatus {
   kind: ChannelKind
   enabled: boolean
@@ -1014,6 +1016,10 @@ export interface ChannelStatus {
   /** 活跃绑定的账号 id(断开连接用;runtime[0] 未必是活跃绑定的账号)。 */
   accountId: string | null
   peerBound: boolean
+  paired?: boolean
+  pairingSupported?: boolean
+  /** When the engine's current pairing code expires (epoch ms); null = no valid code. */
+  pairingExpiresAt?: number | null
   groupReleased?: boolean
   workspace: string
   /** 插件通道(引擎插件 ctx.registerChannel)的卡片声明:显示名 / 提示 / 凭据字段。内置通道没有。 */
@@ -1064,13 +1070,17 @@ export const revokeBrowserSite = (t: EngineTarget, origin: string) =>
   request<{ removed: boolean; sites: BrowserSiteGrant[] }>(t, `/agent/browser-extension/sites?origin=${encodeURIComponent(origin)}`, { method: 'DELETE' }, { timeoutMs: 5000 })
 
 export const listChannels = (t: EngineTarget) =>
-  request<{ available: boolean; channels: ChannelStatus[] }>(t, '/agent/channels')
+  request<{ available: boolean; channels: ChannelStatus[]; ownerNoticeEnabled?: boolean }>(t, '/agent/channels')
 
 export const saveChannelConfig = (t: EngineTarget, kind: ChannelKind, patch: ChannelConfigPatch) =>
   request<{ ok: boolean }>(t, `/agent/channels/${kind}/config`, { method: 'PUT', body: JSON.stringify(patch) })
 
 export const connectChannel = (t: EngineTarget, kind: ChannelKind) =>
-  request<{ ok: boolean; accountId: string; label: string; sessionId: string }>(t, `/agent/channels/${kind}/connect`, { method: 'POST', body: '{}' })
+  request<{ ok: boolean; accountId: string; label: string; sessionId: string; pairing?: ChannelPairing }>(t, `/agent/channels/${kind}/connect`,
+    { method: 'POST', body: JSON.stringify({ showsPairingCode: true }) })
+
+export const newChannelPairing = (t: EngineTarget, kind: ChannelKind) =>
+  request<ChannelPairing>(t, `/agent/channels/${kind}/pairing`, { method: 'POST', body: '{}' }, { timeoutMs: 10000 })
 
 export const disconnectChannel = (t: EngineTarget, kind: ChannelKind, accountId?: string) =>
   request<{ ok: boolean }>(t, `/agent/channels/${kind}/disconnect`, { method: 'POST', body: JSON.stringify({ account_id: accountId }) })

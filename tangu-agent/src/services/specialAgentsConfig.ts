@@ -150,6 +150,11 @@ export interface MemoryUpkeepConfig {
   pastSessions: boolean;
   /** 「每天整理一次」(缺省开):关掉 = 自动整理(Dream)不起;面板上的「立即整理」照样能用。各 Agent 的 Dream 开关照旧也要开着。 */
   dailyTidy: boolean;
+  /**
+   * 「额度用完时，改用对话的模型」(缺省开):后台模型报额度用完时,补记 / 摘要 / 起标题换成这个对话的模型再试一次,
+   * 计入那个模型的额度。关掉 = 额度用完就停,恢复后再来。整理(Dream)不受它管。
+   */
+  chatModelFallback: boolean;
 }
 
 export interface SpecialAgentsConfig {
@@ -234,6 +239,7 @@ export const SPECIAL_AGENTS_DEFAULTS: SpecialAgentsConfig = {
     remember: true,
     pastSessions: true,
     dailyTidy: true,
+    chatModelFallback: true,
   },
 };
 
@@ -322,6 +328,7 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
       remember: asBool(k.remember, d.memory.remember),
       pastSessions: asBool(k.pastSessions, d.memory.pastSessions),
       dailyTidy: asBool(k.dailyTidy, d.memory.dailyTidy),
+      chatModelFallback: asBool(k.chatModelFallback, d.memory.chatModelFallback),
     },
   };
 }
@@ -428,6 +435,14 @@ export function saveSpecialAgentsConfig(patch: SpecialAgentsPatch): SpecialAgent
     if (patch.muse) assertManagedUnchanged(cur.muse, next.muse);
     return next;
   })!;
+}
+
+/** 「额度用完时，改用对话的模型」此刻开着没有。config.json 在却读不出来 = 不知道用户关没关 → 按关(会花对话模型的额度,宁可少跑)。 */
+export function chatModelFallbackOn(): boolean {
+  try {
+    if (configExists() && loadRawConfig() === null) return false;
+    return loadSpecialAgentsConfig().memory.chatModelFallback;
+  } catch { return false; }
 }
 
 /** 补记 / 摘要 / 起标题用的模型:卜算子那一格(跟随时 = 后台模型)。没有可用模型 → ''。 */

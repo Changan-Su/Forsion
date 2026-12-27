@@ -44,6 +44,7 @@ export interface PendingPrompt {
   localOnly: boolean;
   /** 远程污点(起跑时的 input.remote 或之后被远端 steer 染上的);本机 run = null。 */
   remote: PendingRemote | null;
+  channel?: string;
   /** epoch ms */
   createdAt: number;
 }
@@ -110,7 +111,7 @@ const parseInput = (v: unknown): any => {
 };
 
 /** 读 run 行 → 可见会话 / 标题 / 远程判定。任何一步失败都退回能拿到的(宁可有角标,也不因一次读失败丢条目)。 */
-async function resolveMeta(t: Tracked): Promise<Pick<PendingPrompt, 'sessionId' | 'sessionTitle' | 'remote'>> {
+async function resolveMeta(t: Tracked): Promise<Pick<PendingPrompt, 'sessionId' | 'sessionTitle' | 'remote' | 'channel'>> {
   const { runId, origin } = t.input;
   let sessionId = '';
   let sessionTitle: string | null = null;
@@ -130,7 +131,8 @@ async function resolveMeta(t: Tracked): Promise<Pick<PendingPrompt, 'sessionId' 
   }
   // 远程判定两路:审批带着闸里算好的有效污点(origin);询问没有,按 run 行 + 中途 steer 染色现算(与闸同一个 effectiveRemote)。
   const remote = payloadOf(origin ?? effectiveRemote({ remote: remoteOf(input), runId }));
-  return { sessionId, sessionTitle, remote };
+  const channel = input?.source?.channel;
+  return { sessionId, sessionTitle, remote, ...(typeof channel === 'string' && channel ? { channel } : {}) };
 }
 
 /** 登记一条正在等人的提示(approvals.ts / inquiries.ts 在发出请求事件之后调)。解析是异步的,完成后才发 added。 */
@@ -145,8 +147,8 @@ export function trackPrompt(p: { id: string; kind: PromptKind; runId: string; to
     .then((meta) => {
       if (entries.get(p.id) !== t) return; // 解析期间已被兑现 / 中止:静默丢弃(订阅者从没见过它)
       const item: PendingPrompt = {
-        id: p.id, kind: p.kind, runId: p.runId, sessionId: meta.sessionId, sessionTitle: meta.sessionTitle,
-        tool: p.kind === 'approval' ? (p.tool || null) : null, localOnly: p.localOnly === true, remote: meta.remote, createdAt: t.createdAt,
+        id: p.id, kind: p.kind, runId: p.runId, ...meta,
+        tool: p.kind === 'approval' ? (p.tool || null) : null, localOnly: p.localOnly === true, createdAt: t.createdAt,
       };
       t.item = item;
       emit({ type: 'added', rev: nextRev(t.account), item });

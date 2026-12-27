@@ -222,7 +222,7 @@ async function main() {
   check('记忆页(本机):四块、按方案的行与顺序', JSON.stringify(await anchors()) === JSON.stringify([
     'memory-chat', 'memory-remember', 'memory-past-sessions',
     'memory-yours', 'memory-portrait', 'memory-agents', 'memory-projects',
-    'memory-fill', 'memory-fillin', 'memory-harness', 'memory-rounds', 'memory-tidy', 'memory-model',
+    'memory-fill', 'memory-fillin', 'memory-harness', 'memory-rounds', 'memory-tidy', 'memory-model', 'memory-fallback',
     'memory-titles', 'memory-title', 'memory-emoji', 'memory-summary', 'memory-title-follows',
   ]), await anchors())
   const panelTitles = await page.locator('.settings-panel--parts').evaluateAll((els) => els.map((e) => e.querySelector('h3, .settings-panel-title, strong')?.textContent?.trim() || ''))
