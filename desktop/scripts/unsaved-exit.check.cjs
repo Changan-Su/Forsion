@@ -1,15 +1,16 @@
 /**
  * 真 Electron,每次独立启动、独立库。在独立窗的白板或上下滚动的笔记本图片页画一笔,或改一格多维表,离开后读盘。
- * exit 模拟托管引擎用 app.exit 跳过卸载事件,要求目标窗口一问一答。quit 交给应用正常退出。
- * close 只关独立窗,reload 由主进程重载它。打开不动就 exit 时,文件逐字节不变。
- * 上下滚动的画布一直登记着交笔回调,即使没写也会被问一次。其余内容未编辑时不问。
+ * 编辑后 exit 和 quit 都要求目标窗口一问一答。exit 用 app.exit 模拟托管引擎退出，跳过卸载事件。
+ * quit 不启动内置引擎，要求目标窗口触发 beforeunload，应用触发 will-quit。
+ * close 只关独立窗，reload 由主进程重载它。未编辑对照从启动稳定后取基线，exit 后逐字节比对。
+ * 干净的白板和表格问询 0 次。上下滚动的画布一直登记着交笔回调，即使没写也会被问一次。
  * 不覆盖崩溃、强杀、远端并发写或真实引擎停机。
  *
  * 在已构建的 desktop 下排队运行,缺省 0ms、每种一次、并行 4 个。把 <root> 换成工作区根目录。
  * node <root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="白板、笔记本和多维表退出保存" --eta=1.5 -- npm run check:unsaved-exit
  * 选子集可在命令后加 -- --kind=board,db,strip --mode=exit,close --delay=0,300 --repeat=2 --jobs=4
  * --case=edit 或 --case=untouched 只测其中一类。未编辑对照只随 exit 跑,不按延时重复。
- * exit 要测防抖期内的改动。若延时长到自动保存已结束,问询次数会不符合断言。
+ * exit 和 quit 要测防抖期内的改动。若延时长到自动保存已结束,问询次数会不符合断言。
  */
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -122,14 +123,21 @@ async function openDetached(app, kind) {
 }
 
 // 进程退出后才能验盘。先把问询和回执记到临时文件,连同窗口和请求编号一起核对。
-async function watchExit(app, log) {
-  await app.evaluate(({ app: a, BrowserWindow, ipcMain }, file) => {
+async function watchExit(app, log, mode) {
+  await app.evaluate(({ app: a, BrowserWindow, ipcMain }, { file, mode }) => {
     const fs = process.getBuiltinModule('fs')
-    const events = { asks: [], replies: [] }
+    const events = { asks: [], replies: [], beforeUnload: [], willQuit: false }
     const record = () => fs.writeFileSync(file, JSON.stringify(events))
     record()
     for (const win of BrowserWindow.getAllWindows()) {
       const wc = win.webContents
+      if (mode === 'quit') {
+        wc.on('console-message', ({ message }) => {
+          if (message !== 'unsaved-exit:beforeunload') return
+          events.beforeUnload.push(wc.id)
+          record()
+        })
+      }
       const send = wc.send.bind(wc)
       wc.send = (channel, ...args) => {
         if (channel === 'wsfile:quit-save') {
@@ -143,13 +151,17 @@ async function watchExit(app, log) {
       events.replies.push([event.sender.id, requestId])
       record()
     })
-    // 应用已拦下时由它等回执再退出。没拦下也要跳过 beforeunload。
+    if (mode === 'quit') {
+      a.once('will-quit', () => { events.willQuit = true; record() })
+      return
+    }
+    // exit 模式在应用放行退出时跳过 beforeunload。
     a.on('before-quit', event => {
       if (event.defaultPrevented) return
       event.preventDefault()
       setTimeout(() => a.exit(0), 50)
     })
-  }, log)
+  }, { file: log, mode })
 }
 
 async function stroke(win, x, y, step, height) {
@@ -279,8 +291,15 @@ async function trial({ kind, mode, delay, untouched }) {
     child = app.process()
     exited = new Promise(resolve => child.once('exit', (code, signal) => resolve(code ?? signal)))
     const { win, target } = await openDetached(app, kind)
-    if (mode === 'exit') await watchExit(app, log)
+    if (mode === 'exit' || mode === 'quit') await watchExit(app, log, mode)
     await prepare(win, kind, untouched, pages[0] ?? file)
+    if (mode === 'quit') {
+      await win.evaluate(() => {
+        window.addEventListener('beforeunload', event => {
+          if (event.isTrusted) console.info('unsaved-exit:beforeunload')
+        }, { once: true })
+      })
+    }
     const baseline = untouched ? new Map([file, ...pages].map(name => [name, fs.readFileSync(name)])) : null
     if (delay) await sleep(delay)
     if (mode === 'exit' || mode === 'quit') {
@@ -297,8 +316,8 @@ async function trial({ kind, mode, delay, untouched }) {
       ])
       await sleep(3500) // 主进程仍在运行,等它处理关窗时已经发出的写入。
     }
-    if (mode === 'exit') {
-      const { asks, replies } = JSON.parse(fs.readFileSync(log, 'utf8'))
+    if (mode === 'exit' || mode === 'quit') {
+      const { asks, replies, beforeUnload, willQuit } = JSON.parse(fs.readFileSync(log, 'utf8'))
       const count = untouched && kind !== 'strip' ? 0 : 1
       assert.equal(asks.length, count, `问询 ${asks.length} 次,回执 ${replies.length} 次`)
       assert.equal(replies.length, count, `问询 ${asks.length} 次,回执 ${replies.length} 次`)
@@ -306,6 +325,10 @@ async function trial({ kind, mode, delay, untouched }) {
         assert.equal(asks[0][0], target.sender)
         assert.ok(asks[0][1], '问询缺少请求编号')
         assert.deepEqual(replies, asks, '回执的窗口或请求编号不符')
+      }
+      if (mode === 'quit') {
+        assert.equal(willQuit, true, '原生退出应触发 will-quit')
+        assert.ok(beforeUnload.includes(target.sender), '目标窗口未触发 beforeunload')
       }
     }
     checkFiles(file, pages, kind, baseline)

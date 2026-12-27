@@ -145,6 +145,30 @@ describe('dbStore 退出保存', () => {
     expect(report.mock.calls).toEqual([[1], [0]])
   })
 
+  it('绑定写入途中才打开表,退出回执仍要等按路径登记的写入', async () => {
+    useDbStore.setState({ entries: {} })
+    const order: string[] = []
+    let finish!: () => void
+    writeDatabaseCas.mockImplementationOnce(async (_path, data) => {
+      await new Promise<void>(resolve => { finish = resolve })
+      disk = data
+      bump()
+      order.push('write')
+      return { ok: true, version }
+    })
+    const writing = writePinnedDb('T.db', d => ({ table: 'table', claim: true, next: { ...d, name: 'pinned' } }), Date.now() + 5000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(writeDatabaseCas).toHaveBeenCalledOnce()
+    await useDbStore.getState().load('T.db', 'T.db')
+    expect(useDbStore.getState().entries['T.db'].identity).toBeTruthy()
+    const saving = saveOpenMdEditors()!.then(() => order.push('ack'))
+    await vi.advanceTimersByTimeAsync(0)
+    finish()
+    await Promise.all([writing, saving])
+    expect(order).toEqual(['write', 'ack'])
+    expect(saveOpenMdEditors()).toBeNull()
+  })
+
   it('写失败保留改动和登记,能写时再存', async () => {
     edit('pending')
     for (let i = 0; i < 3; i++) writeDatabaseCas.mockRejectedValueOnce(new Error('disk full'))

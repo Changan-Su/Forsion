@@ -8364,6 +8364,21 @@ app.on('before-quit', (e) => {
     })
     return
   }
+  const engineState = backend.getStatus().state
+  if (engineState !== 'ready' && engineState !== 'starting') {
+    const savingEditors = editorQuitSave.quit()
+    if (savingEditors) {
+      e.preventDefault()
+      exitChain = savingEditors.then(() => {
+        exitChain = null
+        app.quit()
+      })
+      return
+    }
+    // app.quit() re-enters before-quit synchronously. New sync records can defer it again.
+    // Reset only after the call that reaches teardown returns, in case beforeunload cancels quit.
+    queueMicrotask(() => editorQuitSave.reset())
+  }
   isQuitting = true // 放行 window close 拦截(否则 hide 会吞掉退出)
   unitCompanion?.quitting() // 组织的 Unit 跟着个人一起退
   pluginDesktop?.persistNow() // 插件桌面小窗的位置(去抖里还没写的)

@@ -93,7 +93,11 @@ function parkOnlineOps(scope: string, entries: Record<string, DbEntry>): void {
 const inFlight = new Map<string, Promise<void>>()
 const quitSaveChanged = registerQuitSave({
   unsaved: () => saveTimers.size > 0 || pendingOps.size > 0 || inFlight.size > 0,
-  save: () => useDbStore.getState().flushAll(),
+  save: async () => {
+    await useDbStore.getState().flushAll()
+    // 表打开后 persist 按新身份查找，绑定写入可能还登记在原路径下。
+    await Promise.allSettled(inFlight.values())
+  },
 })
 
 /** 正在跑的 persist(inFlight 里除去 writePinnedDb 的那部分:它写的是现读的内容,不带 pendingOps,自己还要在写完后重读)。
@@ -287,7 +291,7 @@ export async function writePinnedDb(path: string, plan: PinnedPlan, deadline: nu
 
 /** 武装/重排防抖落盘。 */
 function arm(ref: string): void {
-  // 写失败的回包可能晚于删除或清场,这时不再给旧条目排保存。
+  // 删除或清场后到达的失败回包不能重排已撤销的操作。
   if (!pendingOps.has(ref)) return
   const t = saveTimers.get(ref)
   if (t) clearTimeout(t)

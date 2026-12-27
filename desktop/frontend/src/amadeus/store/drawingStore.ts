@@ -633,7 +633,8 @@ onNotePathGone((from, kind, to) => {
   })
 })
 
-// 关窗时等不到预读返回。桌面宿主会核对原文指纹,其他宿主可能直接覆盖文件。
+// 只有本地桌面桥能在关窗时当场把写入交给主进程核对原文指纹。在线库的桥要先预读，关窗时这一笔仍可能丢失。
+// 其他宿主可能直接覆盖文件。
 // 直接写不确认落盘。关窗若被取消,仍由 flushAll 等待写队列、合并和收尾。
 function writeOnUnload(): void {
   if (!isElectronHost()) return

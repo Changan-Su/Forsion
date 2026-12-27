@@ -56,6 +56,45 @@ describe('quit-save participants', () => {
     expect(m.saveOpenMdEditors()).toBeNull()
   })
 
+  it.each([
+    { initial: false, scenario: 'starts clean' },
+    { initial: true, scenario: 'has already saved' },
+  ])('saves an edit made while another store is saving when the edited store $scenario', async ({ initial }) => {
+    const m = await load()
+    const order: string[] = []
+    let slow = true, edited = initial
+    let finish!: () => void
+    const gate = new Promise<void>(resolve => { finish = resolve })
+    const changedA = m.registerQuitSave({
+      unsaved: () => slow,
+      save: async () => { await gate; slow = false; changedA(); order.push('A') },
+    })
+    const changedB = m.registerQuitSave({
+      unsaved: () => edited,
+      save: async () => { edited = false; changedB(); order.push('B') },
+    })
+    const ack = bridge.quitSave!().then(() => order.push('ack'))
+    await Promise.resolve()
+    expect(order).toEqual(initial ? ['B'] : [])
+    edited = true
+    changedB()
+    finish()
+    await ack
+    expect(order).toEqual(initial ? ['B', 'A', 'B', 'ack'] : ['A', 'B', 'ack'])
+    expect(m.saveOpenMdEditors()).toBeNull()
+  })
+
+  it('limits two persistently dirty stores to three rounds and saves tabs once', async () => {
+    const m = await load()
+    const tab = editor([], 'tab')
+    m.registerOpenMdEditor(tab)
+    const saves = [vi.fn(async () => {}), vi.fn(async () => {})]
+    for (const save of saves) m.registerQuitSave({ unsaved: () => true, save })
+    await bridge.quitSave!()
+    for (const save of saves) expect(save).toHaveBeenCalledTimes(3)
+    expect(tab.save).toHaveBeenCalledOnce()
+  })
+
   it('rechecks each store after saving and caps each one at three attempts', async () => {
     const m = await load()
     let remaining = 2

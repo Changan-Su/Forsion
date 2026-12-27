@@ -31,8 +31,9 @@ export interface OpenMdEditor {
   saveSync(): void
 }
 
+/** All participants share at most three save rounds. Each round waits for every save before rechecking. */
 interface QuitSaveParticipant {
-  /** On retry, count only work left after the first handover. */
+  /** On retry, count pending writes and edits, excluding idle ink holders. */
   unsaved(retry?: boolean): boolean
   save(): Promise<void>
 }
@@ -83,9 +84,18 @@ export function registerOpenMdEditor(e: OpenMdEditor): () => void {
   }
 }
 
-async function saveParticipant(p: QuitSaveParticipant): Promise<void> {
-  for (let attempt = 0; attempt < 3 && p.unsaved(attempt > 0); attempt++) {
-    try { await p.save() } catch { /* retry only if work remains */ }
+async function saveInRounds(): Promise<void> {
+  const tabs = [...editors].map(async (e) => e.save())
+  for (let round = 0; round < 3; round++) {
+    const saves: Promise<unknown>[] = []
+    for (const p of [...dirty]) {
+      try {
+        if (p.unsaved(round > 0)) saves.push(p.save())
+      } catch (error) { saves.push(Promise.reject(error)) }
+    }
+    if (round === 0) saves.push(...tabs, ...pendingWrites.values())
+    if (!saves.length) return
+    await Promise.allSettled(saves)
   }
 }
 
@@ -93,7 +103,5 @@ async function saveParticipant(p: QuitSaveParticipant): Promise<void> {
  *  synchronously. A failed save must not prevent another save or the quit acknowledgement. */
 export function saveOpenMdEditors(): Promise<void> | null {
   if (!editors.size && !pendingWrites.size && !dirty.size) return null
-  const tabs = [...editors].map(async (e) => e.save())
-  const stores = [...dirty].map(saveParticipant)
-  return Promise.allSettled([...tabs, ...stores, ...pendingWrites.values()]).then(() => {})
+  return saveInRounds()
 }
