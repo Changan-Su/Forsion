@@ -334,6 +334,18 @@ it('插件建的单子:没拍不进对话;拍过就画在建它之前最近的�
   expect(made({ state: 'done', clips, from: { sessionId: 'kid', title: 'Shots' } }), '子会话的照旧只认派出它的那条').toEqual([])
 })
 
+it('插件建的、没拍的单子放过了 7 天:从卡片堆里出去,同时画进对话;空的不画', () => {
+  const list = [{ id: 'a1', role: 'assistant', timestamp: 2 } as unknown as UiMessage], day = 86_400_000
+  const seen = (over: Partial<VideoTicket>) => {
+    const tickets = [ticket({ createdAt: 4, ...over })], places = V.placeTickets(list, tickets, () => [])
+    return { chat: [...places.values()], deck: V.pendingVideoCardsOf({ tickets, models: [], canShoot: true, places, board: null }).length }
+  }
+  expect(seen({ openedAt: Date.now() - 6 * day })).toEqual({ chat: [], deck: 1 })
+  expect(seen({ openedAt: Date.now() - 8 * day })).toEqual({ chat: ['a1'], deck: 0 })
+  expect(seen({ openedAt: Date.now() - 8 * day, prompt: '' })).toEqual({ chat: [], deck: 0 })
+  expect(seen({ openedAt: Date.now() - 8 * day, state: 'dismissed' }), '用户自己点了不拍的').toEqual({ chat: [], deck: 0 })
+})
+
 // ── form 样式(插件视图里的输入区) ──
 const Form = ({ t: x }: { t: VideoTicket }) => { const all = V.useSessionVideos(S).tickets; return React.createElement(VideoTicketCard, { ticket: all.find((y) => y.id === x.id) ?? x, sessionId: S, look: 'form' as const }) }
 const openForm = async (t: VideoTicket) => { engine(t); await act(async () => { await V.refreshVideoTickets(S); root.render(React.createElement(Form, { key: ++nth, t })) }); await settle(400) }

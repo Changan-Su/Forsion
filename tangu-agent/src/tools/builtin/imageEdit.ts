@@ -6,7 +6,7 @@ import { deps } from '../../seams/runtime.js';
 import type { ImageGenRequest } from '../../seams/cloudBrain.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
-import { fillPictureArgs } from '../../contracts/composerMake.js';
+import { fillPictureArgs, pictureCountNote } from '../../contracts/composerMake.js';
 
 /** 档位白名单:模型偶尔会编('ultra'/'best'),照发就是上游 400。不在表里 → 当没传。 */
 export const IMAGE_QUALITY_TIERS = ['low', 'medium', 'high', 'xhigh', 'max', 'auto'] as const;
@@ -164,7 +164,8 @@ export function makeImageEditTool(pickModel: PickModel): ReturnType<ToolProvider
           ...(fromAttachments ? [sentAt ? `${fromAttachments} image(s) from the user's message ${minutesAgo(sentAt)}` : `${fromAttachments} attached image(s)`] : []),
           ...outputs.map(o => o.name),
         ].join(' and ');
-        args = fillPictureArgs(args, ctx.make, ctx.currentImageOutputs?.().length);
+        const before = ctx.currentImageOutputs?.().length ?? 0;
+        args = fillPictureArgs(args, ctx.make, before);
         const model = String(args.model || ctx.imageModelId || '').trim() || (await pickModel(ctx.appId)).id;
         if (!model) throw new Error('No image model is available. Check your account connection and image model settings.');
         const size = String(args.size || (options.outputFormat === 'gif' ? 'auto' : '1:1'));
@@ -180,7 +181,7 @@ export function makeImageEditTool(pickModel: PickModel): ReturnType<ToolProvider
         const saved = ctx.execMode === 'host' && ctx.cwd ? 'saved to the generated/ folder as' : 'saved as';
         const reuse = result.images.every(image => image.mime === 'image/gif') ? '' : '; to edit one again, pass its file name in previous_outputs';
         return `Edited ${result.images.length} image(s) using ${sources}. Results are displayed and ${saved} ${names.join(', ')}${reuse}. ` +
-          `Give a brief caption${sentAt ? " that mentions you used the images from the user's earlier message" : ''}; do not call display_file.`;
+          `Give a brief caption${sentAt ? " that mentions you used the images from the user's earlier message" : ''}; do not call display_file.${pictureCountNote(ctx.make, before + names.length)}`;
       } catch (error) {
         if (ctx.signal?.aborted) throw error;
         const message = error instanceof Error ? error.message : String(error);
