@@ -76,9 +76,12 @@ async function main() {
 
   let app = await launch()
   let win
-  const openSecond = async () => {
+  const enterTangu = async () => {
     await win.waitForSelector('.dv-groupview:visible', { timeout: 30000 })
-    await win.evaluate(() => document.querySelector('.rb-slot[data-id="space:tangu"] .rb-space')?.click())
+    await win.locator('.rb-slot[data-id="space:tangu"] .rb-space').click()
+  }
+  const openSecond = async () => {
+    await enterTangu()
     const row = win.locator('.t2s-srow[data-sel-id="s-second"]:visible').first()
     // 左栏可能收着，「不在项目中」那一组也可能折着
     const closed = win.locator('.dv-edge-left[aria-pressed="false"]:visible')
@@ -124,6 +127,9 @@ async function main() {
     await openSecond()
     await tabMenu('split-right')
     await win.locator('.dv-groupview .wb-tab[data-view-type="chat"]').nth(1).waitFor()
+    await win.locator('.dv-groupview .wb-tab[data-view-type="chat"]').first().click()
+    await win.locator('.t2s-srow[data-sel-id="s-first"]:visible').first().click()
+    await win.getByText(said('s-first')).first().waitFor({ timeout: 15000 })
     await sleep(1500)
     await shot(win, 'S-split-before')
     await app.close()
@@ -131,6 +137,7 @@ async function main() {
     reads.length = 0
     app = await launch()
     win = await app.firstWindow()
+    await enterTangu() // 重开后停在主页，进 Tangu 才恢复它的拆分布局
     const mounted = await chat(win).first().waitFor({ timeout: 20000 }).then(() => true, () => false)
     const waiting = await until(() => held > 0)
     check('S-split：重开后拆分的对话先挂上，还没读历史', mounted && waiting && secondReads() === 0, { mounted, held, reads })
@@ -139,9 +146,10 @@ async function main() {
     await sleep(500)
     check('S-split：连上后历史读回来了，只读一次', shown && secondReads() === 1, { shown, reads })
     // 左右两组都在，第二条会话在右边那组
-    const chats = await win.locator('[data-session-id]:visible').evaluateAll((els) => els
-      .map((el) => ({ id: el.dataset.sessionId, x: Math.round(el.getBoundingClientRect().left) })).sort((a, b) => a.x - b.x))
-    check('S-split：重开后仍是左右两组', chats.length === 2 && chats[0].x < chats[1].x && chats[1].id === 's-second', chats)
+    const groups = await win.locator('.dv-groupview:visible').evaluateAll((els) => els
+      .filter((el) => el.querySelector('.wb-tab[data-view-type="chat"]')).map((el) => Math.round(el.getBoundingClientRect().left)).sort((a, b) => a - b))
+    const lefts = await chat(win).evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().left)))
+    check('S-split：重开后仍是左右两组，第二条只在右边', groups.length === 2 && lefts.length > 0 && lefts.every((x) => x >= groups[1]), { groups, lefts })
     await shot(win, 'S-split-after')
   } catch (e) {
     if (win) await shot(win, 'failed').catch(() => {})
