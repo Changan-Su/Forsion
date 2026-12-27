@@ -2,14 +2,134 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { findSensitive, maskPayload, restoreText, restoreArgs, createStreamRestorer, withOutboundMasking, placeholderFor, allowValue, maskSpans, readMaskLog, DEFAULT_MASK_SETTINGS, MASKING_FAILED, type MaskSettings } from './outboundMask.js';
+import { findSensitive, maskPayload, restoreText, restoreArgs, createStreamRestorer, withOutboundMasking, placeholderFor, allowValue, removeAllow, readAllowList, allowHash, maskSpans, readMaskLog, DEFAULT_MASK_SETTINGS, MASKING_FAILED, MASK_SCAN_CACHE_MAX_ENTRIES, MASK_SCAN_CACHE_MAX_BYTES, maskScanCacheStats, resetMaskScanCacheForTests, type MaskSettings } from './outboundMask.js';
 import { LlmError } from '../core/types.js';
 import type { LlmBrain, StreamOpts } from '../seams/cloudBrain.js';
+import { ENGINE_PAYLOAD_MARKS, SESSION_MARK } from './openaiCompat.js';
 
 const KEY = 'sk-proj-7fQm2Lx9KpV3nR8sT1wY6bZc4dHj0aEu';
 const PW = 'Xk9vQ2mLp7Rt';
 const ENV = `DATABASE_URL=postgres://app:${PW}@db.internal:5432/app\nOPENAI_API_KEY=${KEY}\nONCALL=ops-oncall@forsion-demo.net\nLOG_LEVEL=debug`;
 const ON: MaskSettings = DEFAULT_MASK_SETTINGS;
+
+// This reference implementation is kept in the test as a byte-for-byte behavior oracle.
+// It deliberately has its own known-value table so the comparison does not share the new cache or state.
+const LEGACY_SKIP_KEYS = new Set(['tools', 'tool_choice', 'model', 'modelId', 'response_format', 'encrypted_content', 'signature', 'id', 'call_id', 'tool_call_id', 'tool_use_id', 'prompt_cache_key', 'cacheKey', SESSION_MARK]);
+const LEGACY_ROOT_MARKS = new Set([...ENGINE_PAYLOAD_MARKS, 'runId']);
+const LEGACY_BLOB_RE = /^(?:data:[\w/+.-]{1,80};base64,)?[A-Za-z0-9+/=_-]+$/;
+const legacyIsBlob = (s: string) => s.length > 2000 && LEGACY_BLOB_RE.test(s);
+const LEGACY_SEALED_TYPES = new Set(['thinking', 'redacted_thinking', 'reasoning']);
+const LEGACY_PERSONAL_KINDS = new Set(['EMAIL', 'ID_CARD', 'PHONE', 'BANK_CARD']);
+const LEGACY_SECRET_FIELD = /(?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|(?:^|[_.-])key)s?$/i;
+const LEGACY_NOT_SECRET_FIELD = /(?:page|cursor|csrf|xsrf|continuation|element)[_.-]?tokens?$/i;
+const legacyHasLetter = (v: string) => /[A-Za-z]/.test(v);
+const legacyHasDigit = (v: string) => /\d/.test(v);
+const legacyNotAVariable = (v: string) => !/^[$%{<[*]/.test(v) && v.replace(/[*xX.]/g, '') !== '';
+const legacySecretValue = (v: string) => legacyNotAVariable(v) && !/^(?:process\.env|os\.)/.test(v) && legacyHasLetter(v) && legacyHasDigit(v);
+const legacySecretName = (name: string): boolean => LEGACY_SECRET_FIELD.test(name) && !LEGACY_NOT_SECRET_FIELD.test(name);
+function legacyLeafSpans(text: string, opts: Pick<MaskSettings, 'secrets' | 'personal'>, field?: string): Array<{ start: number; end: number; kind: string; value: string }> {
+  const spans = findSensitive(text, opts);
+  if (field && opts.secrets && !spans.length && text.length >= 8 && text.length <= 512 && legacySecretName(field) && legacySecretValue(text)) {
+    spans.push({ start: 0, end: text.length, kind: 'SECRET', value: text });
+  }
+  return spans;
+}
+const legacyTryJson = (s: string): any => { try { return JSON.parse(s); } catch { return undefined; } };
+const legacyValuesRe = (values: string[], flags = 'g') => new RegExp(values.sort((a, b) => b.length - a.length).map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), flags);
+const legacyKnown = new Map<string, { kind: string; ph: string }>();
+const legacyPhValue = new Map<string, string>();
+const legacyCanonicalKind = (value: string, kind: string): string => legacyKnown.get(value)?.kind ?? kind;
+function legacyRemember(value: string, kind: string, ph: string): void {
+  legacyPhValue.set(ph, value);
+  if (value.length < 8) return;
+  const prev = legacyKnown.get(value);
+  legacyKnown.delete(value);
+  legacyKnown.set(value, prev ?? { kind, ph });
+  if (legacyKnown.size > 2000) legacyKnown.delete(legacyKnown.keys().next().value!);
+}
+const legacyKnownFor = (settings: Pick<MaskSettings, 'secrets' | 'personal'>) =>
+  [...legacyKnown.entries()].filter(([, k]) => (LEGACY_PERSONAL_KINDS.has(k.kind) ? settings.personal : settings.secrets));
+function resetLegacyMaskState(): void {
+  legacyKnown.clear();
+  legacyPhValue.clear();
+}
+
+/** Reference implementation for the differential comparison. */
+function legacyMaskPayload(payload: any, settings: MaskSettings): { payload: any; hits: Array<{ kind: string; ph: string; head: string; len: number }>; map: Map<string, string> } {
+  const allowSet = new Set(readAllowList().map((e) => e.hash));
+  const allowedMemo = new Map<string, boolean>();
+  const allowed = (v: string): boolean => {
+    let r = allowedMemo.get(v);
+    if (r === undefined) allowedMemo.set(v, (r = allowSet.has(allowHash(v))));
+    return r;
+  };
+  const hits = new Map<string, { kind: string; ph: string; head: string; len: number }>();
+  const map = new Map<string, string>();
+  const replace = settings.action !== 'warn';
+  let replaced = 0;
+  /** 整包里每个字符串过一遍 fn。JSON 文本(工具参数 / JSON 结果)按叶子过、改了才重新序列化:占位符对应的总是原值,
+   * 不是 JSON 转义后的样子,换回时才对得上。跳过的字段与签过名的块只在 payload 本身的结构上认,不在 JSON 文本里认。 */
+  const each = (v: any, fn: (s: string, field?: string) => string, inner = false, field?: string, root = false): any => {
+    if (typeof v === 'string') {
+      if (v.length < 8 || legacyIsBlob(v)) return v;
+      if (/^\s*[{[]/.test(v)) {
+        const parsed = legacyTryJson(v);
+        if (parsed && typeof parsed === 'object') {
+          const before = replaced;
+          const leaves = each(parsed, fn, true);
+          return replaced > before ? JSON.stringify(leaves) : v;
+        }
+      }
+      return fn(v, inner ? field : undefined);
+    }
+    if (Array.isArray(v)) return v.map((x) => each(x, fn, inner, field));
+    if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return v;
+    if (!inner && LEGACY_SEALED_TYPES.has(v.type) && (v.signature || v.encrypted_content || v.type === 'redacted_thinking')) return v;
+    const o: any = {};
+    for (const [k, x] of Object.entries(v)) o[k] = !inner && (LEGACY_SKIP_KEYS.has(k) || (root && LEGACY_ROOT_MARKS.has(k))) ? x : each(x, fn, inner, k);
+    return o;
+  };
+  /** 整包入口:根上登记过的引擎标记原样留着(ROOT_MARKS)。 */
+  const eachPayload = (v: any, fn: (s: string, field?: string) => string): any => each(v, fn, false, undefined, true);
+  // 第一遍:只认,不换 —— 认出的值进 known,第二遍整包里原样出现的地方都换(模型回复里复述的密码没有上下文,规则认不出来)
+  eachPayload(payload, (s, field) => {
+    for (const sp of legacyLeafSpans(s, settings, field)) {
+      if (allowed(sp.value)) continue;
+      const kind = legacyCanonicalKind(sp.value, sp.kind);
+      legacyRemember(sp.value, kind, placeholderFor(kind, sp.value));
+    }
+    return s;
+  });
+  const knownNow = legacyKnownFor(settings).filter(([value]) => !allowed(value));
+  const byValue = new Map(knownNow);
+  const knownRe = knownNow.length ? legacyValuesRe(knownNow.map(([v]) => v)) : null;
+  const out = eachPayload(payload, (s, field) => {
+    const spans = legacyLeafSpans(s, settings, field).filter((sp) => !allowed(sp.value)).map((sp) => ({ ...sp, kind: legacyCanonicalKind(sp.value, sp.kind) }));
+    if (knownRe) for (const m of s.matchAll(knownRe)) {
+      const start = m.index!, end = start + m[0].length;
+      if (!spans.some((x) => start < x.end && end > x.start)) spans.push({ start, end, kind: byValue.get(m[0])!.kind, value: m[0] });
+    }
+    if (!spans.length) return s;
+    spans.sort((a, b) => a.start - b.start);
+    let res = '', last = 0;
+    for (const sp of spans) {
+      const ph = placeholderFor(sp.kind, sp.value);
+      legacyRemember(sp.value, sp.kind, ph);
+      map.set(ph, sp.value);
+      if (!hits.has(ph)) hits.set(ph, { kind: sp.kind, ph, head: sp.value.slice(0, 4), len: sp.value.length });
+      res += s.slice(last, sp.start) + (replace ? ph : sp.value);
+      last = sp.end;
+    }
+    if (replace) replaced++;
+    return res + s.slice(last);
+  });
+  const long = [...map.values()].filter((v) => v.length >= 8);
+  if (replace && long.length) {
+    const re = legacyValuesRe(long, '');
+    eachPayload(out, (s) => { if (re.test(s)) throw new Error('a masked value is still in the request'); return s; });
+  }
+  return { payload: out, hits: [...hits.values()], map };
+}
 
 let home: string;
 const prev = process.env.TANGU_HOME;
@@ -88,6 +208,121 @@ describe('maskPayload / restore', () => {
     const s = createStreamRestorer(map);
     const out = ['export K={', '{API_KE', 'Y_abcd', 'efgh}} done {not one'].map((d) => s.push(d)).join('') + s.flush();
     expect(out).toBe(`export K=${KEY} done {not one`);
+  });
+});
+
+describe('mask scan cache', () => {
+  const CACHE_ON: MaskSettings = { ...ON, personal: true };
+  const CACHE_KEY = 'sk-proj-CacheFixtureA1B2C3D4E5F6G7H8';
+  const CACHE_PASSWORD = 'CachePw9FixtureX';
+  const CACHE_EMAIL = 'cache-fixture-user@example.net';
+  const CACHE_JSON_VALUE = 'JsonField9Cache';
+  const CACHE_ALLOW = 'sk-or-CacheAllowA1B2C3D4E5F6G7H8';
+  const CACHE_PHONE = '13812345678';
+  const CACHE_CARD = '4111 1111 1111 1111';
+  const CACHE_ID = '11010519491231002X';
+  const CACHE_LATE = 'LaterPw9CacheFixture';
+  const CACHE_EMAIL_2 = 'cache-fixture-second@example.net';
+  const CACHE_JSON_2 = 'SecondJson9Cache';
+  const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+  const serialized = (r: { payload: any; hits: unknown[]; map: Map<string, string> }): string => JSON.stringify({ payload: r.payload, hits: r.hits, map: [...r.map.entries()] });
+
+  it('keeps the uncached output byte-for-byte equal over twenty appended steps and scans only new strings', () => {
+    resetMaskScanCacheForTests();
+    resetLegacyMaskState();
+    const allow = allowValue(CACHE_ALLOW, 'API_KEY');
+    try {
+      const signed = { type: 'thinking', thinking: `signed ${CACHE_KEY}`, signature: 'sig' };
+      const steps: Array<{ messages: any[]; tools?: any[] }> = [
+        { messages: [{ role: 'user', content: `api ${CACHE_KEY}` }] },
+        { messages: [{ role: 'user', content: `DB_PASSWORD=${CACHE_PASSWORD}` }] },
+        { messages: [{ role: 'user', content: `contact ${CACHE_EMAIL}` }] },
+        { messages: [{ role: 'user', content: `bare ${CACHE_JSON_VALUE}` }] },
+        { messages: [{ role: 'user', content: JSON.stringify({ password: CACHE_JSON_VALUE }) }] },
+        { messages: [{ role: 'user', content: [signed] }] },
+        { messages: [{ role: 'user', content: `allowed ${CACHE_ALLOW}` }] },
+        { messages: [{ role: 'user', content: `phone ${CACHE_PHONE}` }] },
+        { messages: [{ role: 'user', content: `card ${CACHE_CARD}` }] },
+        { messages: [{ role: 'user', content: `id ${CACHE_ID}` }] },
+        { messages: [{ role: 'user', content: `the password is ${CACHE_LATE}` }] },
+        { messages: [{ role: 'user', content: `DB_PASSWORD=${CACHE_LATE}` }] },
+        {
+          messages: [
+            { role: 'system', content: `system ${CACHE_KEY}` },
+            { role: 'assistant', content: `reply ${CACHE_KEY}` },
+            { role: 'user', tool_calls: [{ id: 'call-cache', type: 'f', function: { name: 'x', arguments: JSON.stringify({ command: `cmd ${CACHE_KEY}` }) } }] },
+          ],
+          tools: [{ type: 'function', function: { name: 'cached-tool', description: `tool definition ${CACHE_KEY}` } }],
+        },
+        { messages: [{ role: 'user', content: `system ${CACHE_KEY}` }] },
+        { messages: [{ role: 'user', content: 'cache-fixture-plain-new-value' }] },
+        { messages: [{ role: 'user', content: `second contact ${CACHE_EMAIL_2}` }] },
+        { messages: [{ role: 'user', content: JSON.stringify({ secret: CACHE_JSON_2 }) }] },
+        { messages: [{ role: 'user', content: [{ type: 'thinking', thinking: `another signed ${CACHE_KEY}`, signature: 'sig-2' }] }] },
+        { messages: [{ role: 'user', content: 'cache-fixture-final-new-value' }] },
+        { messages: [{ role: 'user', content: JSON.stringify({ password: CACHE_JSON_VALUE }) }] },
+      ];
+      const expectedNewScans = [1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 4, 0, 1, 1, 1, 0, 1, 0];
+      let messages: any[] = [];
+      let tools: any[] = [];
+      for (const [i, step] of steps.entries()) {
+        messages = [...messages, ...step.messages];
+        if (step.tools) tools = step.tools;
+        const payload = { model: 'gpt', messages, ...(tools.length ? { tools } : {}) };
+        const before = maskScanCacheStats().fullRuleScans;
+        const modern = maskPayload(clone(payload), CACHE_ON);
+        const after = maskScanCacheStats().fullRuleScans;
+        const legacy = legacyMaskPayload(clone(payload), CACHE_ON);
+        expect(serialized(modern), `step ${i + 1} payload and mapping`).toBe(serialized(legacy));
+        expect(after - before, `step ${i + 1} full rule scans`).toBe(expectedNewScans[i]);
+      }
+    } finally {
+      removeAllow(allow.hash);
+    }
+  });
+
+  it('invalidates cached spans when settings or the allow list changes', () => {
+    resetMaskScanCacheForTests();
+    resetLegacyMaskState();
+    const emailPayload = { messages: [{ role: 'user', content: `settings ${CACHE_EMAIL_2}` }] };
+    const compare = (payload: any, settings: MaskSettings) => {
+      const before = maskScanCacheStats().fullRuleScans;
+      const modern = maskPayload(clone(payload), settings);
+      const scans = maskScanCacheStats().fullRuleScans - before;
+      const legacy = legacyMaskPayload(clone(payload), settings);
+      expect(serialized(modern)).toBe(serialized(legacy));
+      return scans;
+    };
+    expect(compare(emailPayload, { ...CACHE_ON, personal: false })).toBe(1);
+    expect(compare(emailPayload, CACHE_ON)).toBe(1);
+    expect(compare(emailPayload, { ...CACHE_ON, personal: false })).toBe(1);
+
+    const secret = 'sk-proj-CacheAllowChangeA1B2C3D4E5F6G7H8';
+    const secretPayload = { messages: [{ role: 'user', content: `allow-change ${secret}` }] };
+    expect(compare(secretPayload, CACHE_ON)).toBe(1);
+    const allow = allowValue(secret, 'API_KEY');
+    try {
+      expect(compare(secretPayload, CACHE_ON)).toBe(1);
+    } finally {
+      removeAllow(allow.hash);
+    }
+  });
+
+  it('evicts old entries at the cache limit without changing the result', () => {
+    resetMaskScanCacheForTests();
+    resetLegacyMaskState();
+    const first = { messages: [{ role: 'user', content: 'eviction-cache-0-Qx9Value' }] };
+    for (let i = 0; i <= MASK_SCAN_CACHE_MAX_ENTRIES; i++) {
+      maskPayload({ messages: [{ role: 'user', content: `eviction-cache-${i}-Qx9Value` }] }, CACHE_ON);
+    }
+    const stats = maskScanCacheStats();
+    expect(stats.entries).toBeLessThanOrEqual(MASK_SCAN_CACHE_MAX_ENTRIES);
+    expect(stats.bytes).toBeLessThanOrEqual(MASK_SCAN_CACHE_MAX_BYTES);
+    const before = stats.fullRuleScans;
+    const modern = maskPayload(clone(first), CACHE_ON);
+    expect(maskScanCacheStats().fullRuleScans - before).toBe(1);
+    const legacy = legacyMaskPayload(clone(first), CACHE_ON);
+    expect(serialized(modern)).toBe(serialized(legacy));
   });
 });
 
