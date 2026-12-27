@@ -76,7 +76,7 @@ vi.mock('lucide-react', () => ({ Columns2: () => null, Copy: () => null, Link2: 
 vi.mock('./MediaPlayer', () => ({ MediaPlayer: () => null }))
 vi.mock('./WebEmbed', () => ({ WebEmbed: () => null }))
 vi.mock('./BookmarkCard', () => ({ BookmarkCard: () => null }))
-vi.mock('../blocks/database/DatabaseEmbed', () => ({ DatabaseEmbed: () => null }))
+vi.mock('../blocks/database/EmbeddedDatabase', () => ({ EmbeddedDatabase: () => null }))
 vi.mock('../blocks/excalidraw/ExcalidrawEmbed', () => ({ ExcalidrawEmbed: () => null }))
 vi.mock('../blocks/button/ButtonBlock', () => ({ ButtonBlock: () => null }))
 vi.mock('../blocks/plugin/PluginEmbed', () => ({ PluginEmbed: () => null }))

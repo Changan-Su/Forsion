@@ -43,6 +43,7 @@ import { askString } from '../components/askString'
 import { resolveRenderPage } from '../lib/renderPageLink'
 import { resolveFileLink } from '../lib/vaultFiles'
 import { wikiFilesEnabled } from '../lib/wikiFiles'
+import { InDashboardCard } from '../plugins/databaseCore'
 import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, cascadeFdAfterRename, claimTitleFocus, PageScopeCtx, useActivePageScope, hasPageScope, activePageScope, birthNavGuard, birthNoteFile } from '../store/pageStore'
 // 模式胶囊复用 `.t2s-vaultseg`(见渲染处):样式真源是侧栏那张表。App 里 amadeusViews 已显式引过,
 // 这里再引是给**独立挂载**兜底(harness / 只挂 UnifiedPage 的场景,不引就是一排裸按钮)。
@@ -1461,6 +1462,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   const vaultRoot = scoped.getState().vaultRoot
   /** 所属 leaf(不在面板里 = null):同篇多开时的实例身份 —— 草稿槽位、改名聚焦的认领、openNote 落点都认它(G1-02)。 */
   const scope = useContext(PageScopeCtx)
+  const inDashboard = useContext(InDashboardCard) !== null
   const activeScope = useActivePageScope()
   // 源码模式按 leaf 记(`</>`,评审 C-08:分屏另一侧不再被动切走、重建);不在面板里的实例跟随活动面板。
   // 只读实例(分享页 / 收件箱消息 / 库外预览)一律钉在所见即所得 —— 源码 textarea 可编辑但
@@ -1931,7 +1933,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         // 折叠失败时这个回调根本不会被调,清零动作放在它里面就永远等不到。
         (refs) => { for (const r of refs) pipe.ownedCards.add(r) },
       ),
-      ...createEmbedLayer({ path, readOnly, flash: rect => flashCiteTip(rect, bodyRef.current),
+      ...createEmbedLayer({ path, readOnly, shareTables: !inDashboard, flash: rect => flashCiteTip(rect, bodyRef.current),
         // 「打开」键 = 点双链同一口径:没带修饰键时文件类开在旁边那半屏,笔记就地开(见 MarkdownBlock 的 onOpenWiki)。
         open: (target, o) => void scoped.getState().openWikiLink(target, path, o ?? { legacySplit: true }),
         alive: () => !pipe.dead && !pipe.retired && !pipe.readOnly && !srcRef.current,
@@ -1978,7 +1980,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       ...(hardBreaks ? hardBreakRemark : []),
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layer, path, readOnly, hardBreaks],
+    [layer, path, readOnly, hardBreaks, inDashboard],
   )
   useEffect(() => {
     if (!blockMenu) return
