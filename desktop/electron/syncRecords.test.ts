@@ -109,3 +109,14 @@ describe('sync records store', () => {
     await expect(other.list('acct')).rejects.toBeTruthy() // 读不了 ≠ 没有记录
   })
 })
+
+describe('待确认的数量和跟过去的(新 Extend)', () => {
+  const base = { id: 'r', feed: 'vault:b', engine: 'content', vault: '/v', target: 'penzor', startedAt: 1, finishedAt: 2, completed: true }
+  const move = { id: 'm', at: 1, by: 'app', kind: 'page', from: 'A.md', to: 'B.md', files: 3, reuploaded: 1, failed: 0 }
+  it('认得的形状留下,坏的丢掉,缺的不补 0', () => {
+    expect(cleanRecord(base)).not.toHaveProperty('pending')
+    expect(cleanRecord({ ...base, pending: { total: 'x' } })).not.toHaveProperty('pending')
+    expect(cleanRecord({ ...base, pending: { total: 3, aside: 9 } })?.pending).toEqual({ total: 3, aside: 3 })
+    expect(cleanRecord({ ...base, followed: [move, { ...move, by: 'other' }, null], followedTotal: 25 })).toMatchObject({ followed: [move], followedTotal: 25 })
+  })
+})

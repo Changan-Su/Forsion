@@ -13,7 +13,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import {
   SYNC_RECORD_MAX_FAILED, SYNC_RECORD_MAX_ROWS, SYNC_RECORD_RETENTION_MS, sameVaultRoot,
-  type SyncFailure, type SyncRoundRecord,
+  type FollowedMove, type SyncFailure, type SyncRoundRecord,
 } from '../shared/vaultSync'
 
 const ENGINES = new Set(['legacy', 'content', 'remote', 'web'])
@@ -37,12 +37,30 @@ function cleanFailure(raw: unknown): SyncFailure | null {
   }
 }
 
+const MOVE_KINDS = new Set(['file', 'page', 'folder'])
+function cleanFollowed(raw: unknown): FollowedMove | null {
+  const m = raw as Partial<FollowedMove> | null
+  const id = str(m?.id, 300), from = str(m?.from, 2048), to = str(m?.to, 2048)
+  if (!m || !id || !from || !to || !MOVE_KINDS.has(String(m.kind)) || (m.by !== 'app' && m.by !== 'user')) return null
+  if (typeof m.at !== 'number' || !Number.isFinite(m.at)) return null
+  return { id, at: m.at, by: m.by, kind: m.kind as FollowedMove['kind'], from, to, files: num(m.files), reuploaded: num(m.reuploaded), failed: num(m.failed) }
+}
+/** total 不是数 = 不知道,不留(别写成 0)。 */
+function cleanPending(raw: unknown): SyncRoundRecord['pending'] | null {
+  const p = raw as { total?: unknown; aside?: unknown } | null | undefined
+  if (typeof p?.total !== 'number' || !Number.isFinite(p.total) || p.total < 0) return null
+  const total = num(p.total)
+  return { total, aside: Math.min(total, num(p.aside)) }
+}
+
 /** 收进来的记录先过一遍:形状不对 = 不收(来自 Extend,是数据)。 */
 export function cleanRecord(raw: unknown): SyncRoundRecord | null {
   const r = raw as Partial<SyncRoundRecord> | null
   const id = str(r?.id, 300), feed = str(r?.feed, 2048)
   if (!r || id === null || feed === null || !ENGINES.has(String(r.engine)) || !TARGETS.has(String(r.target))) return null
   if (typeof r.startedAt !== 'number' || typeof r.finishedAt !== 'number' || !Number.isFinite(r.startedAt) || !Number.isFinite(r.finishedAt)) return null
+  const pending = cleanPending(r.pending)
+  const followed = (Array.isArray(r.followed) ? r.followed : []).map(cleanFollowed).filter((m): m is FollowedMove => !!m).slice(0, SYNC_RECORD_MAX_FAILED)
   const failed = (Array.isArray(r.failed) ? r.failed : []).map(cleanFailure).filter((f): f is SyncFailure => !!f).slice(0, SYNC_RECORD_MAX_FAILED)
   return {
     id, feed,
@@ -61,6 +79,8 @@ export function cleanRecord(raw: unknown): SyncRoundRecord | null {
     ...(Array.isArray(r.recoveryEvents) ? { recoveryEvents: r.recoveryEvents.map((x) => str(x, 300)).filter((x): x is string => x !== null).slice(0, SYNC_RECORD_MAX_FAILED) } : {}),
     ...(Array.isArray(r.skipped) ? { skipped: r.skipped.map((x) => ({ path: str((x as { path?: unknown })?.path, 2048), reason: str((x as { reason?: unknown })?.reason, 200) }))
       .filter((x): x is { path: string; reason: string } => x.path !== null && x.reason !== null).slice(0, SYNC_RECORD_MAX_FAILED) } : {}),
+    ...(pending ? { pending } : {}),
+    ...(followed.length ? { followed, followedTotal: Math.max(followed.length, num(r.followedTotal)) } : {}),
   }
 }
 

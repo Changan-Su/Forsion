@@ -44,9 +44,10 @@ import { panelToast } from './PanelNotice'
 import { addFolderTarget, canAuth, cancelAuth, currentTargetKey, finishAuth, hasTargets, listTargets, onAuth, isUnsupportedKind, previewTargetOf, startAuth, targetErrorKey, targetIdentity, type AuthEvent, type AuthKind } from '../sync/v2/targets'
 import type { SyncTargetSummary } from '../types'
 import type {
-  BindingScope, BindingView, Cadence, CadenceSetting, PreviewTarget, ResolveCandidate, ResolveNameResult, ScopeItem, VaultSyncCompatReason,
+  BindingScope, BindingStatusView, BindingView, Cadence, CadenceSetting, PreviewTarget, ResolveCandidate, ResolveNameResult, ScopeItem, VaultSyncCompatReason,
   VaultSyncGet, VaultSyncPreview, LibrariesValue,
 } from '../sync/v2/types'
+import { DecideReview } from '../sync/v2/DecideReview'
 import { DeleteReview, saveHumanOriginal, ExtendOffNotice, HandoverCard, HeldReview, MirrorRetireNotice, RecordsBlock, RecoveryList, SummaryCard } from './SyncSettingsParts'
 import './syncSettingsMessages'
 import './syncSettings.css'
@@ -800,6 +801,7 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
           <VaultRow key={r.root} row={r} binding={bindingOf(r.root)} data={data} names={names[r.root]} message={msg[r.root]}
             busy={busy || pending?.root === r.root} expanded={expanded === r.root} entries={r.current && entries?.root === r.root ? entries : null}
             v2={v2?.bindings.find((x) => x.id === bindingOf(r.root)?.id) as StatusBindingExtras | undefined}
+            decideV1={v2?.decideV1 === true}
             onExpand={() => setExpanded((e) => (e === r.root ? null : r.root))}
             onToggle={async (on) => {
               const b = bindingOf(r.root)
@@ -1121,7 +1123,7 @@ export function HumanRow({ human: h, data, legacy, busy, reload, isCurrentAccoun
   )
 }
 
-function VaultRow({ row, binding: b, data, names, message, busy, expanded, entries, v2, onExpand, onToggle, onScope, onPair, onNewVault, reload, say, onRecovery, targets, auth, onTarget, onAddFolder, onConnect, onAuthCancel, onAuthCode, onOpenDrive, onReupload, onRepoint }: {
+function VaultRow({ row, binding: b, data, names, message, busy, expanded, entries, v2, decideV1, onExpand, onToggle, onScope, onPair, onNewVault, reload, say, onRecovery, targets, auth, onTarget, onAddFolder, onConnect, onAuthCancel, onAuthCode, onOpenDrive, onReupload, onRepoint }: {
   row: { root: string; name: string; display: string; current: boolean; exists: boolean }
   binding: BindingView | undefined
   data: VaultSyncGet
@@ -1130,7 +1132,9 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
   busy: boolean
   expanded: boolean
   entries: { items: ScopeItem[] | null; failed?: boolean } | null
-  v2: StatusBindingExtras | undefined
+  v2: (StatusBindingExtras & { status?: BindingStatusView }) | undefined
+  /** 这个 Extend 会给 review.decide:画 DecideReview,不画「拦下了 N 个删除」 */
+  decideV1: boolean
   onExpand: () => void
   onToggle: (on: boolean) => Promise<void>
   onScope: (b: BindingView, next: BindingScope, added: ScopeItem[]) => void
@@ -1354,7 +1358,11 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
         <HandoverCard bindingId={b.id} items={b.scope.mode === 'some' ? b.scope.items.length : 1} cadence={effectiveCadenceOf(b, data)} card={b.takeoverCard} remoteLabel={b.target.kind === 'remote' ? b.target.label : undefined} onDismissed={() => void reload()} />
       )}
       {b && on && heldCount > 0 && <HeldReview bindingId={b.id} count={heldCount} items={held} token={v2?.review?.differsToken} direction={b.target.kind === 'remote' ? b.target.direction : undefined} onDone={() => { onRecovery(); void reload() }} />}
-      {b && on && (b.status.deletesPending > 0 || deletes) && (
+      {b && on && decideV1 && (
+        <DecideReview bindingId={b.id} name={row.name} decide={v2?.review?.decide ?? null} waiting={v2?.status?.toDecide?.total ?? 0} remote={b.target.kind === 'remote'} busy={busy}
+          onUnlatch={deletes ? () => void act(() => vaultSync.deletesAbandon(b.id, deletes.token)) : null} onChanged={() => void reload()} />
+      )}
+      {b && on && !decideV1 && (b.status.deletesPending > 0 || deletes) && (
         <DeleteReview busy={busy} count={deletes?.count ?? b.status.deletesPending} deletes={deletes}
           onChoose={(remove, token) => void act(() => remove ? vaultSync.deletesConfirm(b.id, token) : vaultSync.deletesAbandon(b.id, token))} />
       )}
