@@ -65,19 +65,37 @@ afterEach(async () => { await runtime?.stopSync(); vi.restoreAllMocks(); await f
 it('refuses embedded vault writes before changing files or notifying peers, and accepts both windows', async () => {
   const { IPC } = await import('@amadeus-shared/ipc')
   const main = env.wins[0].webContents
-  const write = env.handlers.get(IPC.writeTextFile)!
+  const write = env.handlers.get(IPC.saveVaultBytes)!
+  const file = path.join(local, 'A.bin')
+  await fs.writeFile(file, 'base')
   const guest = { ...main, id: 3, getType: () => 'webview', mainFrame: {} }
-  for (const event of [fromWindow(guest), { sender: main, senderFrame: {} }]) {
-    await expect(write(event, 'A.md', 'changed')).rejects.toThrow('forbidden')
+  for (const event of [fromWindow(guest), { sender: main, senderFrame: {} }, { sender: main, senderFrame: null }]) {
+    await expect(write(event, 'A.bin', Buffer.from('changed'))).rejects.toThrow('forbidden')
   }
-  expect(await fs.readFile(path.join(local, 'A.md'), 'utf8')).toBe('# A\n\nbase\n')
+  expect(await fs.readFile(file, 'utf8')).toBe('base')
   expect(remote).toEqual([])
   expect(env.sent).toEqual([])
   for (const w of env.wins) {
     const text = 'window ' + w.webContents.id
-    await write(fromWindow(w.webContents), 'A.md', text)
-    expect(await fs.readFile(path.join(local, 'A.md'), 'utf8')).toBe(text)
+    await write(fromWindow(w.webContents), 'A.bin', Buffer.from(text))
+    expect(await fs.readFile(file, 'utf8')).toBe(text)
   }
+})
+
+it('saves the last note, board and table edits of a page whose frame is already gone', async () => {
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const { emptyDb } = await import('@amadeus-shared/db/schema')
+  const gone = { sender: env.wins[0].webContents, senderFrame: null }
+  const save = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!(gone, ...args)
+  const read = (file: string) => fs.readFile(path.join(local, file), 'utf8')
+  await save(IPC.writeTextFile, 'A.md', 'last words')
+  expect(await read('A.md')).toBe('last words')
+  await save(IPC.drawingWrite, 'Board.excalidraw.md', 'last strokes')
+  expect(await read('Board.excalidraw.md')).toBe('last strokes')
+  await save(IPC.dbWrite, 'T.db', emptyDb('First'))
+  const { version } = await invoke(IPC.dbRead, 'T.db', 'T.db')
+  await expect(save(IPC.dbWriteCas, 'T.db', emptyDb('Last'), version)).resolves.toMatchObject({ ok: true })
+  expect(JSON.parse(await read('T.db')).name).toBe('Last')
 })
 
 it('checks the local vault registry separately from remote dispatch', async () => {

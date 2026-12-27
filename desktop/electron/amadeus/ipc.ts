@@ -263,6 +263,8 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   // A detached renderer may still hold a document from a previous cloud root.
   // Its late relative-path IPC must fail instead of targeting the new root.
   const rendererRoots = new Map<number, string | null>()
+  // A closing or reloading page sends its last edits on these, when its frame may already be gone. No sender check.
+  const UNLOAD_SAVES = new Set<string>([IPC.writeTextFile, IPC.drawingWrite, IPC.dbWrite, IPC.dbWriteCas])
   const BINDS_ROOT = new Set<string>([IPC.restoreVault, IPC.openVault, IPC.switchVault, IPC.createVault, IPC.switchLegacyMirror])
   const remoteRoots = new Map<string, string | null>()
   const pendingVaultWrites = new Set<Promise<unknown>>()
@@ -279,8 +281,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   const handle = (channel: string, fn: (e: unknown, ...args: any[]) => unknown, desktopOnly = false): void => {
     if (!desktopOnly && channel !== IPC.transferEntry) vaultHandlers.set(channel, fn)
     ipcMain.handle(channel, async (e, ...a) => {
-      // A closing page flushes its last table edits here, when its frame may already be gone.
-      if (channel !== IPC.dbWriteCas && !isTrustedSender(e)) throw new Error('forbidden')
+      if (!UNLOAD_SAVES.has(channel) && !isTrustedSender(e)) throw new Error('forbidden')
       if (channel === IPC.transferEntry && (!vault.getRoot() || isManagedCloudVault(vault.getRoot()!))) throw Error('Local vault required')
       const mayBind = BINDS_ROOT.has(channel)
       if (!mayBind && rendererRoots.has(e.sender.id) && rendererRoots.get(e.sender.id) !== vault.getRoot()) {
