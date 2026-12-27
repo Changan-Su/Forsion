@@ -70,6 +70,18 @@ describe('askModel', () => {
     await expect(makeAskModel(run(), stop.signal)({ instructions: '', text: 'T' })).rejects.toThrow(); expect(stream).toHaveBeenCalledTimes(1);
   });
 
+  it('settles by the usage the provider reported, and nothing for a request that was never accepted', async () => {
+    stream.mockImplementation(async ({ onResponseStart }: { onResponseStart: () => void }) => { onResponseStart(); throw Object.assign(new Error('cut'), { partialUsage: { prompt_tokens: 40, completion_tokens: 2, cached_tokens: 9 } }); });
+    await expect(makeAskModel(run())({ instructions: '', text: 'T' })).rejects.toThrow('cut'); expect(charged).toEqual([42]); expect(log.mock.calls[0][10]).toBe(9);
+    stream.mockImplementation(async () => { throw new Error('masking_blocked: 1'); });
+    await expect(makeAskModel(run())({ instructions: '', text: 'T' })).rejects.toThrow('masking_blocked'); expect(charged).toEqual([42]); expect(consume).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends no picture when all pictures go to the image model, and files masked values under the session', async () => {
+    await expect(makeAskModel(run({ visionMode: 'always' }))({ instructions: '', text: 'T', images: [IMAGE] })).rejects.toThrow('images_always_transcribed'); expect(stream).not.toHaveBeenCalled();
+    await makeAskModel(run({ visionMode: 'always' }))({ instructions: '', text: 'T' }); expect(stream.mock.calls[0][0]).toMatchObject({ maskScope: run().sessionId });
+  });
+
   it('limits the calls of one tool call', async () => {
     const ask = makeAskModel(run());
     for (let i = 0; i < TOOL_MODEL_LIMITS.calls; i++) await ask({ instructions: '', text: 'T' });
@@ -87,6 +99,7 @@ describe('askModel', () => {
       for (const name of ['ask_yes', 'ask_no']) await executeTool({ id: name, type: 'function', function: { name, arguments: '{}' } } as never, ctx);
       expect(typeof seen.ask_yes.ask).toBe('function'); expect(seen.ask_yes.raw).toBeUndefined();
       expect(seen.ask_no).toEqual({ ask: undefined, raw: undefined });
+      await expect(seen.ask_yes.ask!({ instructions: '', text: 'T' })).rejects.toThrow('has ended'); expect(stream).not.toHaveBeenCalled();
     } finally { unregisterToolProvider('ask-model-test'); }
   });
 });

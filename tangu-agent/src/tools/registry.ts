@@ -677,7 +677,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     if (cutoverError) return { toolCallId: call.id, name, result: cutoverError, isError: true };
     const caps = mergeCapabilities(name, impl);
     const timed = withTimeoutSignal(ctx, caps.defaultTimeoutMs);
-    const cleanup = timed.cleanup;
+    const ended = new AbortController(); // 工具返回后,它存下来的 ctx.askModel 不能再用
+    const cleanup = (): void => { timed.cleanup(); ended.abort(new Error('The tool call has ended.')); };
     // 客户端原生动作按工具收窄:没声明 clientCapability 的工具拿不到 requestClientAction,声明了的只能发自己的 ns
     // (否则任何插件工具都能直调它绕过中央闸)。⚠️ 这一行被 clientCapabilityGate.test.ts 的执行侧用例覆盖。
     // 结构化来源(web_search / web_fetch):收集器每次调用一份、只挂给这两个内置工具 —— 并行搜索互不串,别的工具(含插件)看不到它。
@@ -690,7 +691,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext, step?: ToolS
     let noteCommit: { path: string; text: string } | undefined;
     const boundCtx = bindClientActionToTool({
       ...timed.scopedCtx,
-      ...(toolModel && caps.hostModel === true ? { askModel: makeAskModel(toolModel, timed.scopedCtx.signal) } : {}),
+      ...(toolModel && caps.hostModel === true ? { askModel: makeAskModel(toolModel, timed.scopedCtx.signal ? AbortSignal.any([timed.scopedCtx.signal, ended.signal]) : ended.signal) } : {}),
       ...(name === 'multi_edit' && args.note_revision != null ? {
         onNoteCommit: (path: string, text: string) => { noteCommit = { path, text }; },
       } : {}),

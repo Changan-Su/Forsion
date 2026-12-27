@@ -4171,6 +4171,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       toolModel: {
         modelId, userId: run.user_id, sessionId, runId, appId, client: clientTag, thinkingLevel: () => thinkingLevel,
         fast: agentConfig.fast === 'ultra' ? 'ultra' : agentConfig.fast === true,
+        visionMode: agentConfig.visionMode as string | undefined,
+        onMasked: (hits, action) => { void publish(runId, 'status', { phase: 'masked', action, n: hits.length, kinds: [...new Set(hits.map((h) => h.kind))] }); },
         charge: (cost) => { if (Number.isFinite(cost) && cost > 0) delegatedCost += cost; },
         costExceeded: () => isOverRunCost(costTotal + delegatedCost, runCostLimit),
       },

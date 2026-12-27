@@ -1,14 +1,15 @@
 /**
  * 工具借用当前对话的模型(ctx.askModel):一次带图的补全,边写边收。只有声明了 capabilities.hostModel 的工具拿得到。
  * 工具拿不到密钥、选不了模型;额度预检、扣费、用量记录同主循环,花费并进 run 的费用上限。
- * 中止和出错也按已流出的字数结算:请求发出去上游就在计费了。
+ * 上游受理之后才中止或出错的,有上游报的用量按用量结算,没有就按估算的提示词和已流出的字数。没受理的(连不上、被隐私规则拦下)不结算。
  */
 import { deps } from '../seams/runtime.js';
 import type { ChatMessage } from '../core/types.js';
 import { cacheWriteArg, cacheWriteLogTail, cacheWriteOf, type CacheWriteUsage } from '../seams/billing.js';
 import { estimateMessagesTokens, estimateTokensRough } from './contextBudget.js';
 import { toImageParts } from './imageAttachments.js';
-import { mainModelSupportsVision } from './visionService.js';
+import type { LlmError } from '../core/types.js';
+import { whyNoImages } from './visionService.js';
 import type { ThinkingLevel } from '../llm/modelCapabilities.js';
 
 export interface ToolModelRequest {
@@ -39,6 +40,10 @@ export interface ToolModelRun {
   client?: string;
   thinkingLevel: () => ThinkingLevel;
   fast?: boolean | 'ultra';
+  /** 「图像识别何时介入」。设成「总是」时原图只能给图像识别模型,这里就不收图。 */
+  visionMode?: string;
+  /** 隐私规则在这次请求里遮住或拦下了内容。 */
+  onMasked?: (hits: Array<{ kind: string }>, action: 'mask' | 'warn' | 'block') => void;
   /** 花费并进 run 的累计,供费用上限判断。 */
   charge: (cost: number) => void;
   costExceeded: () => boolean;
@@ -59,7 +64,8 @@ export function makeAskModel(run: ToolModelRun, callSignal?: AbortSignal): AskMo
     const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
     signal.throwIfAborted();
     if (run.costExceeded()) throw new Error('run_cost_limit');
-    if (images.length && !(await mainModelSupportsVision(run.modelId, run.appId))) throw new Error('model_has_no_vision');
+    const noImages = images.length ? await whyNoImages(run.modelId, run.appId, run.visionMode) : '';
+    if (noImages) throw new Error(noImages === 'always-transcribe' ? 'images_always_transcribed' : 'model_has_no_vision');
 
     const { llm } = deps().brain, { billing } = deps();
     const maxTokens = Math.max(16, Math.min(TOOL_MODEL_LIMITS.tokens, Math.floor(Number(request.maxTokens) || 1_024)));
@@ -88,7 +94,7 @@ export function makeAskModel(run: ToolModelRun, callSignal?: AbortSignal): AskMo
         prompt, completion, !error, error, run.appId, cost, cached, run.client, ...cacheWriteLogTail(cacheWrite),
       ).catch(() => {});
     };
-    let streamed = '', thrown: unknown;
+    let streamed = '', accepted = false, thrown: unknown;
     const onToken = (delta: string): void => {
       if (signal.aborted) return;
       streamed += delta;
@@ -96,11 +102,12 @@ export function makeAskModel(run: ToolModelRun, callSignal?: AbortSignal): AskMo
     };
     let result: Awaited<ReturnType<typeof llm.streamProviderCompletion>>;
     try {
-      result = await llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as { provider?: string })?.provider, signal, onToken, onTextPart: () => { if (streamed && !streamed.endsWith('\n')) onToken('\n'); } });
+      result = await llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as { provider?: string })?.provider, signal, maskScope: run.sessionId, onMasked: run.onMasked, onResponseStart: () => { accepted = true; }, onToken, onTextPart: () => { if (streamed && !streamed.endsWith('\n')) onToken('\n'); } });
       if (thrown) throw thrown;
     } catch (error) {
       const reason = signal.aborted ? 'aborted' : String((error as Error)?.message || error || 'error').slice(0, 200);
-      await settle(promptEstimate, estimateTokensRough(streamed), 0, reason).catch(() => {});
+      const used = (error as LlmError)?.partialUsage;
+      if (accepted || streamed || used) await settle(used?.prompt_tokens || promptEstimate, used?.completion_tokens || estimateTokensRough(streamed), used?.cached_tokens || 0, reason, cacheWriteOf(used)).catch(() => {});
       throw thrown ?? error;
     }
     const usage = result?.usage;
