@@ -279,6 +279,7 @@ registerMessages({
   // 选项弹层
   'dbembed.optMulti': { zh: '多选（点击切换）', en: 'Multi-select (click to toggle)' },
   'dbembed.optSingle': { zh: '选择一项', en: 'Pick one' },
+  'dbembed.optColorOf': { zh: '「{name}」的颜色', en: 'Color of “{name}”' },
   'dbembed.optColorAuto': { zh: '自动（按选项顺序）', en: 'Automatic (by option order)' },
   'dbembed.optColor.red': { zh: '红', en: 'Red' },
   'dbembed.optColor.orange': { zh: '橙', en: 'Orange' },
@@ -3486,7 +3487,7 @@ function ColMenu({
       {!inRecord && <>
       <div className="amx-db-pop-sec">{t('dbembed.sortSec')}</div>
       <div className="amx-db-pop-list">
-        <button className="amx-db-opt" onClick={() => onSort('asc')}>
+        <button className="amx-db-opt" autoFocus={readOnly /* 没有列名框时焦点落在这里,按 Esc 才关得掉 */} onClick={() => onSort('asc')}>
           {dbIcon('sortAsc')}{t('dbembed.sortAsc')}{sort === 'asc' && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
         </button>
         <button className="amx-db-opt" onClick={() => onSort('desc')}>
