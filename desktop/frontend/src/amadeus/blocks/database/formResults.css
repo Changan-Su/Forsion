@@ -14,6 +14,7 @@
 
 .amx-fr-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin-bottom: 6px; color: var(--text-muted); font-size: var(--ui-font-meta); }
 .amx-fr-head h3 { margin: 0; font-size: var(--ui-font-body); font-weight: 600; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.amx-fr .amx-fr-head h3:focus-visible { border-radius: var(--radius-xs, 4px); outline-offset: 2px; }
 .amx-fr-note { padding: 4px 0; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: 1.5; }
 
 .amx-fr-row { display: flex; align-items: center; gap: 6px; margin: 0 -8px; }
@@ -57,7 +58,12 @@ button.amx-fr-item:not(:disabled):hover { background: var(--overlay-light); }
 .amx-fr-facts dt { color: var(--text-muted); font-size: var(--ui-font-meta); }
 .amx-fr-facts dd { margin: 0; color: var(--text); font-size: var(--ui-font-title); font-weight: 600; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .amx-fr-cols { display: flex; align-items: flex-end; gap: clamp(2px, 1.5%, 14px); }
-.amx-fr-cols > div { flex: 1 1 0; min-width: 0; max-width: 48px; display: flex; flex-direction: column; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--ui-font-caption); line-height: 1.4; font-variant-numeric: tabular-nums; }
+.amx-fr-cols > button {
+  flex: 1 1 0; min-width: 0; max-width: 48px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none;
+  color: var(--text-muted); font: inherit; font-size: var(--ui-font-caption); line-height: 1.4; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.amx-fr-cols > button:disabled { cursor: default; }
+.amx-fr-cols > button:not(:disabled):hover { background: var(--overlay-light); }
 .amx-fr-col { width: 100%; max-width: 27px; border-radius: var(--radius-xs, 4px); background: var(--accent-ink); transition: height var(--duration-slow) var(--ease-surface); }
 .amx-fr-col[data-zero] { height: 1px; background: var(--border); }
 .amx-fr-col-n { color: var(--text); min-height: 1.4em; }

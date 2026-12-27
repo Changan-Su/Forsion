@@ -1,4 +1,4 @@
-/** 一张表单视图现在的发布状态。编辑页的状态条用它;题目清单被老客户端丢掉时,也靠它带回来的 keep 补。
+/** 一张表单视图现在的发布状态。编辑页的状态条用它;题目清单被老客户端丢掉时,编辑页和结果页也靠它带回来的 keep 补。
  *
  *  「不会发布过」(none)和「不知道」(unknown)要分开:清单丢了又不知道发布过没有,就不能让改,
  *  按表推出来的清单可能带着后来加的列,写回去就成了公开的题目。 */
@@ -20,7 +20,7 @@ export type FormPublish =
 const FOCUS_GAP_MS = 15_000
 const fileOf = (p: string): string => p.normalize('NFC').split('/').pop()!
 
-/** dbPath 传 null = 不查(只读、内存表、不是编辑页)。hasFields 从有变没有时重查一次。 */
+/** dbPath 传 null = 不查(只读、内存表、填写页)。hasFields 从有变没有时重查一次。 */
 export function useFormPublish(dbPath: string | null, viewId: string, hasFields: boolean): FormPublish {
   const { target } = useShareTarget(dbPath ?? '')
   const shared = usePageStore((s) => vaultKindOf(s) === 'shared')

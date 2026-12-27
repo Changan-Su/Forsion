@@ -34,6 +34,8 @@ export interface OptionTools {
   group: (act: () => void) => void
   /** 改名和合并要连格子一起改。笔记视图的格子在各篇笔记里,不给这两项。 */
   canRename: boolean
+  /** 只能在现有选项里选:不给新建、排序和「更多」。 */
+  fixed?: boolean
 }
 
 /** 单选点一下就关弹层:双击的第二下会落到弹层后面的格子上,把它又点开。在原地挡住紧跟着的那一下。 */
@@ -73,7 +75,7 @@ export function OptionMenu({ col, value, multi, tools, chip, onPick, onToggle, o
   const opts = [...new Set([...listed, ...selected, ...usage.keys()])]
   const needle = draft.trim()
   const filtered = opts.filter((option) => option.toLocaleLowerCase().includes(needle.toLocaleLowerCase()))
-  const canCreate = !!needle && !opts.some((option) => option.toLocaleLowerCase() === needle.toLocaleLowerCase())
+  const canCreate = !tools.fixed && !!needle && !opts.some((option) => option.toLocaleLowerCase() === needle.toLocaleLowerCase())
   const choices = filtered.length + (canCreate ? 1 : 0)
   const chipOf = (option: string) => <span className={`amx-db-chip ${chip(option, listed, col.optionColors)}`}>{option}</span>
   const choose = (index: number, at?: { clientX: number; clientY: number; detail: number }): void => {
@@ -142,7 +144,7 @@ export function OptionMenu({ col, value, multi, tools, chip, onPick, onToggle, o
     </div>
   }
 
-  const canDrag = !needle
+  const canDrag = !needle && !tools.fixed
   const grip = (option: string) => ({
     onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>): void => {
       if (e.button !== 0) return
@@ -201,8 +203,8 @@ export function OptionMenu({ col, value, multi, tools, chip, onPick, onToggle, o
               {!inList && <span className="amx-db-opt-meta">{t('dbopt.unlisted')}</span>}
               {!multi && selected.includes(option) && <span className="amx-db-opt-check">{dbIcon('check')}</span>}
             </button>
-            <button type="button" className="amx-db-opt-more" title={t('dbopt.more', { name: option })} aria-label={t('dbopt.more', { name: option })}
-              onMouseEnter={() => setActive(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => setPage({ at: 'more', name: option })}>{dbIcon('more')}</button>
+            {!tools.fixed && <button type="button" className="amx-db-opt-more" title={t('dbopt.more', { name: option })} aria-label={t('dbopt.more', { name: option })}
+              onMouseEnter={() => setActive(index)} onMouseDown={(event) => event.preventDefault()} onClick={() => setPage({ at: 'more', name: option })}>{dbIcon('more')}</button>}
           </div>
         })}
         {canCreate && <button className="amx-db-opt" data-active={active === filtered.length || undefined}
