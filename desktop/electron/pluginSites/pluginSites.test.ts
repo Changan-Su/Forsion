@@ -168,7 +168,8 @@ it('an allowed name that points into the local network is still refused', async 
   const net = internet({ 'a.example': () => ({ body: 'router' }) }, { 'a.example': '192.168.1.1' })
   grants.save('one', { allow: ['a.example'] })
   expect(await service({}, net).s.call(activation('one').who, 'net', 'https://a.example/')).toMatchObject({ code: 'net_blocked_address' })
-  for (const url of ['http://a.example/', 'https://a.example:8443/', 'https://user:pw@a.example/', 'https://127.0.0.1/']) {
+  expect(await service({}, net).s.call(activation('one').who, 'net', 'https://a.example:8443/')).toMatchObject({ code: 'net_bad_url' })
+  for (const url of ['http://a.example/', 'https://user:pw@a.example/', 'https://127.0.0.1/']) {
     expect(await service({}, net).s.call(activation('one').who, 'net', url)).toMatchObject({ ok: false })
   }
   expect(net.hops).toHaveLength(0)
@@ -211,13 +212,16 @@ it('tells video from the rest of a page', () => {
   expect(videoKind('blob:https://v.example/1', 200, 'video/mp4')).toBeNull()
   expect(ranked([{ kind: 'file' as const, n: 1 }, { kind: 'hls' as const, n: 2 }]).map((v) => v.n)).toEqual([2, 1])
 })
-it('keeps the page itself on allowed sites and everything on https', () => {
+it('restricts top pages to allowed HTTPS hosts on 443 and permits high ports inside the page', () => {
   const allowed = (h: string): boolean => h === 'a.example'
   expect(pageRequest('https://a.example/x', true, allowed)).toBe('load')
   expect(pageRequest('https://b.example/x', true, allowed)).toEqual({ ask: 'b.example' })
-  for (const u of ['http://a.example/', 'https://a.example:444/', 'https://u:p@a.example/', 'file:///etc/passwd', 'data:text/html,x']) expect(pageRequest(u, true, allowed)).toBe('stop')
-  expect(pageRequest('https://cdn.example/x.js', false, allowed)).toBe('load')
-  for (const u of ['http://cdn.example/x.js', 'https://cdn.example:8443/x.js', 'file:///etc/passwd', 'forsion-media://x/y', 'amadeus-asset://vault/x', 'ws://cdn.example/']) expect(pageRequest(u, false, allowed)).toBe('stop')
+  for (const u of ['http://a.example/', 'https://a.example:444/', 'https://a.example:8443/', 'https://u:p@a.example/', 'file:///etc/passwd', 'data:text/html,x']) expect(pageRequest(u, true, allowed)).toBe('stop')
+  for (const scheme of ['https', 'wss']) {
+    for (const port of ['', ':443', ':1024', ':8443', ':65535']) expect(pageRequest(`${scheme}://cdn.example${port}/x.js`, false, allowed)).toBe('load')
+    for (const port of [0, 8, 22, 1023]) expect(pageRequest(`${scheme}://cdn.example:${port}/x.js`, false, allowed)).toBe('stop')
+  }
+  for (const u of ['http://cdn.example/x.js', 'file:///etc/passwd', 'forsion-media://x/y', 'amadeus-asset://vault/x', 'ws://cdn.example/']) expect(pageRequest(u, false, allowed)).toBe('stop')
 })
 
 // ── Playlists ──
@@ -309,6 +313,51 @@ it('rechecks every host including followed segments without treating recovered r
   expect((await get(v.src)).status).toBe(403)
   const next = opened(await media.open(who, { found: 'seen' }))
   expect(media.canCapture(who, next.handle)).toBe(true)
+})
+
+it('distinguishes direct URLs from sightings and preserves high ports for playlists, keys and segments', async () => {
+  const { who } = activation('one')
+  const url = 'https://v.example:8443/top.m3u8'
+  const seen: Sighting = { site: 'page.example', agent: 'UA', video: { id: 'seen', url, referer: 'https://page.example/', kind: 'hls' } }
+  grants.save('one', { allow: ['page.example', 'v.example', 'seg.example'] })
+  const { net, media, get } = player({
+    'v.example': ({ url }) => {
+      if (url.pathname === '/top.m3u8') return { headers: { 'content-type': 'text/html' }, body: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8\n' }
+      if (url.pathname === '/low.m3u8') return { body: '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="k.key"\n#EXTINF:4,\nhttps://seg.example:8443/1.ts\n#EXT-X-ENDLIST\n' }
+      return { body: 'key' }
+    },
+    'seg.example': () => ({ body: 'segment' }),
+  }, seen)
+  const { s } = service({ media })
+  expect(await s.call(who, 'openVideo', { url })).toMatchObject({ ok: false, failure: { reason: 'unsupported' } })
+  expect(net.hops).toHaveLength(0)
+  const v = opened(await media.open(who, { found: 'seen' }))
+  expect(v.kind).toBe('hls')
+  const child = (await (await get(v.src)).text()).match(/^forsion-media:.*$/m)![0]
+  const list = await (await get(child)).text()
+  expect(await (await get(list.match(/URI="([^"]+)"/)![1])).text()).toBe('key')
+  expect(await (await get(list.match(/^forsion-media:.*$/m)![0])).text()).toBe('segment')
+  expect(new Set(net.hops.map((h) => h.url.href))).toEqual(new Set([
+    url, 'https://v.example:8443/low.m3u8', 'https://v.example:8443/k.key', 'https://seg.example:8443/1.ts',
+  ]))
+})
+
+it('checks permission by hostname and blocks private addresses on high-port media redirects', async () => {
+  const { who } = activation('one')
+  const source = { url: 'https://v.example:443/start' }
+  const addresses: Record<string, string> = { 'cdn.example': '10.0.0.5' }
+  const { net, media } = player({
+    'v.example': () => ({ status: 302, headers: { location: 'https://cdn.example:8443/video.mp4' } }),
+    'cdn.example': () => ({ body: 'file-data' }),
+  }, null, addresses)
+  grants.save('one', { allow: ['v.example'] })
+  expect(await media.open(who, source)).toMatchObject({ failure: { reason: 'not-allowed', hosts: ['cdn.example'] } })
+  grants.save('one', { allow: ['cdn.example'] })
+  expect(await media.open(who, source)).toMatchObject({ failure: { reason: 'unsupported' } })
+  expect(net.hops.map((h) => h.url.hostname)).toEqual(['v.example', 'v.example'])
+  delete addresses['cdn.example']
+  expect(opened(await media.open(who, source)).kind).toBe('file')
+  expect(net.hops.at(-1)!.url.host).toBe('cdn.example:8443')
 })
 
 it('plays a playlist through tokens, sending the referring page along', async () => {

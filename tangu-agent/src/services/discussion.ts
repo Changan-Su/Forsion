@@ -130,6 +130,7 @@ export async function waitDiscussion(discRunId: string, userId: string, signal?:
 
 /** 订阅讨论 run 的事件,等 done/error;带超时与父中止(任一即返回,不抛)。 */
 function waitForTerminal(discRunId: string, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
     let settled = false;
     const finish = (): void => {
@@ -153,15 +154,17 @@ function waitForTerminal(discRunId: string, signal?: AbortSignal): Promise<void>
 
 /** 读讨论 session 的发言并格式化结论(主持人总结优先,否则完整转录)。 */
 async function readConclusion(sessionId: string, status: string): Promise<string> {
-  let rows: any[] = [];
+  let rows: any[];
   try {
     // 助手消息在 chat_messages 里 role='model'(非 'assistant'——见 sqlStateStore.finalizeAssistantMessage)。
     rows = await query<any[]>(
       `SELECT content FROM chat_messages WHERE session_id = ? AND role = 'model' ORDER BY timestamp ASC`,
       [sessionId],
     );
-  } catch { /* 读失败按空处理 */ }
-  const msgs = (rows || []).map((r) => String(r?.content || '').trim()).filter(Boolean);
+  } catch {
+    throw new Error('Could not read the discussion output');
+  }
+  const msgs = rows.map((r) => String(r?.content || '').trim()).filter(Boolean);
   return formatConclusion(msgs, status);
 }
 

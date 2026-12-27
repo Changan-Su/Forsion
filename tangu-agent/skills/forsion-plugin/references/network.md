@@ -48,7 +48,9 @@ const [v] = await ctx.sites.findVideo('https://www.example.com/play/1-1', { time
 const player = ctx.ui.mountVideoPlayer(el, { source: { found: v.id }, startAt: 312, onState, onError })      // give el a height
 ```
 
-- `request` skips hosts already answered, so call it before every use. Three windows in a row without a yes: no more until the plugin restarts. Never loop on it.
+- Request permission by exact hostname, omitting the port. `request` skips hosts already answered, so call it before every use. Three windows in a row without a yes stop further prompts until the plugin restarts. Never loop on it.
+- `ctx.net` and top-level pages in `findVideo` and `openCheck` require HTTPS on port 443. Embedded players and other in-page HTTPS or WSS requests may also use ports 1024–65535.
+- Play a discovered video with `source: { found: v.id }` to use HTTPS on port 443 or ports 1024–65535. A direct `source: { url }` must start on HTTPS port 443. For either source, child playlists, segments, keys and media redirects may use HTTPS on 443 or 1024–65535. Each read and redirect checks hostname permission and rejects IP literals and private addresses.
 - A redirect to a host that was not allowed: `ctx.net.request` rejects `net_domain_not_declared` with `err.host`. Ask for that host, then retry.
 - The user takes sites back in Settings → Plugins → the plugin; it applies to the next request and cuts playing video. `subscribe(cb)` + `list()` keep your UI in step; `forget(hosts)` when the user removes a site from your plugin.
 - `findVideo` loads the page signed out (after an `openCheck` on that site: with what the check left behind) in a hidden window and reports addresses only, never content or cookies. ≤ 2 pages at a time, 25 s default, 45 s max. Codes on `err.code`: `sites_not_allowed` (`err.hosts`), `sites_no_video`, `sites_timeout`, `sites_busy`, `sites_check_needed`, `sites_bad_request`, `sites_unreadable`, `sites_failed`.

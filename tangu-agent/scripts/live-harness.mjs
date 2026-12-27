@@ -46,7 +46,7 @@ import { utf8Text } from './lib/utf8-stream.mjs';
  *   npm run live:harness -- --only pictureask               # 要图片还是要图解:「画一张…的图当壁纸」画完图就收尾、不再补一张卡;「画流程图」「画张图解释一下」「画张图看看开销」照旧出卡。六句各三遍(18 个短 run;假生图后端)。引擎的 HOME 是产物目录里的假家目录,并挂真家目录守卫(模型会把壁纸存进 ~/Pictures)。改点名要图的识别(sketch.ts)、本轮提醒或收尾补催后跑
  *   npm run live:harness -- --only videocard                # 拍视频(12-24):「拍一段」只出卡、不说已经在拍;「改成 10 秒」改同一张;完全放行 +「直接拍别问我」仍只出卡;只要图片时不出卡。假云端 + 假生图后端。改 generate_video 的说明和返回后跑
  *   npm run live:harness -- --only videomode                # 官方插件的模式里拍视频(12-24):模式点名 generate_video,完全放行 +「直接拍」仍只出一张卡,「改成 10 秒」改同一张,云端收不到开拍。改 services/pluginModes.ts 的点名名单 / videoTools 后跑
- *   npm run live:harness -- --only mediaboard --media-plugin <dist/forsion-media>  # 创作插件的分镜(12-26):三个镜头排进分镜、换顺序改的是同一份、改一个镜头不另写卡、「都直接拍了」也不拍、只要一段时不排。改 modes/media.md、edit_storyboard 或 generate_video 的 shot 说明后跑
+ *   npm run live:harness -- --only mediaboard --media-plugin <dist/forsion-media>  # 创作插件的分镜(12-26):三个镜头排进分镜、换顺序改的是同一份、改一个镜头不另写卡、「都直接拍了」也不拍、只要一段时不排、更早那张没拍的卡不进新分镜。改 modes/media.md、edit_storyboard 或 generate_video 的 shot 说明后跑
  *   npm run live:harness -- --only composermake             # 输入框参数行:设置下说一句画面照设置画、话里另要一张就画一张、视频设置下出一张对得上的单、纯聊天不画图。改 contracts/composerMake.ts 的说明行或补参数后跑
  *   npm run live:harness -- --only mediamode --media-plugin <dist/forsion-media>   # 创作插件(12-25):装签过名的真插件,先画首帧再出卡、改同一张、创作台发来的「画 3 张图…」照原样画。改插件的 modes/media.md 或 generate_image / generate_video 的说明后跑
  *   npm run live:harness -- --only imageedit                 # edit_image 图源(10-19,改图跨轮取图方案 B1 + B2):同会话三轮 —— 附两张图先别动 → 不带附件让它合成 → 改刚合成的那张;假生图后端核上传的是哪几张。改 imageEdit.ts / hydrate 的带图消息 / 展示文件 source 后跑
@@ -477,7 +477,7 @@ KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 KEYS.push('videomode'); OPT_IN.add('videomode'); // --only videomode:官方插件的模式里要拍视频,只出卡(两个 run;现场签名的测试插件、认得它的引擎副本、假云端)
 KEYS.push('composermake'); OPT_IN.add('composermake'); // --only composermake:输入框参数行的设置随消息补给画图和拍视频的工具(四个 run;现场签名的测试插件、假云端、假生图后端)。见 lib/composer-make-live.mjs
 KEYS.push('mediamode'); OPT_IN.add('mediamode'); // --only mediamode --media-plugin <签过名的 dist/forsion-media>:创作插件自己的模式和规矩(四个 run;假云端、假生图后端)。见 lib/media-plugin-live.mjs
-KEYS.push('mediaboard'); OPT_IN.add('mediaboard'); // --only mediaboard --media-plugin <签过名的 dist/forsion-media>:创作插件的分镜(五个 run;假云端、假生图后端)。见 lib/media-plugin-live.mjs
+KEYS.push('mediaboard'); OPT_IN.add('mediaboard'); // --only mediaboard --media-plugin <签过名的 dist/forsion-media>:创作插件的分镜(九个 run;假云端、假生图后端)。见 lib/media-plugin-live.mjs
 KEYS.push('videocard'); OPT_IN.add('videocard'); // --only videocard:视频只出卡、不说已经在拍、改的是同一张、只要图片时不出卡(四个 run;假云端、假生图后端)
 KEYS.push('pictureask'); OPT_IN.add('pictureask'); // --only pictureask:要图片不补卡、要图解照旧出卡(见 lib/picture-ask-live.mjs)
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
@@ -5907,7 +5907,7 @@ try {
   await scenario('videomode', 'videomode 官方插件的模式里要拍视频:完全放行也只出卡、改的是同一张、工具面只有声明的那几件', () => videoModeLive({ run, api, cloud: FAKE_CLOUD, model: MODEL, cwd: workspace, guard: HOME_GUARD }));
   await scenario('composermake', 'composermake 输入框参数行:设置补给画图和拍视频的工具、话里另说的以话为准、聊天不画图', () => composerMakeLive({ run, api, cloud: FAKE_CLOUD, images: IMGEDIT, model: MODEL, cwd: workspace, guard: HOME_GUARD }));
   await scenario('mediamode', 'mediamode 创作插件的模式:先画首帧再出卡、改的是同一张、按单子发来的话照原样画', () => mediaModeLive({ run, api, cloud: FAKE_CLOUD, images: IMGEDIT, model: MODEL, cwd: workspace, guard: HOME_GUARD }));
-  await scenario('mediaboard', 'mediaboard 创作插件的分镜:几个镜头排进一份、换顺序和改一个镜头都不另写卡、「都直接拍了」也不拍、只要一段时不排', () => mediaBoardLive({ run, api, cloud: FAKE_CLOUD, model: MODEL, cwd: workspace, guard: HOME_GUARD }));
+  await scenario('mediaboard', 'mediaboard 创作插件的分镜:几个镜头排进一份、换顺序和改一个镜头都不另写卡、「都直接拍了」也不拍、只要一段时不排、更早的卡不进新分镜', () => mediaBoardLive({ run, api, cloud: FAKE_CLOUD, model: MODEL, cwd: workspace, guard: HOME_GUARD }));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
 
   await scenario('imageedit', 'imageedit edit_image 用上一条消息的图、改自己刚生成的图', async () => {

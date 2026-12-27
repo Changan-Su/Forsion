@@ -245,8 +245,8 @@ async function main() {
           await closeWindow(sat)
         }
         await win.evaluate(() => { document.body.style.zoom = ''; document.documentElement.style.setProperty('--uiz', '1') })
-        const expandedTop = win.locator('.rb-more[data-rb-more="top"][aria-expanded="true"]')
-        if (await expandedTop.count()) await expandedTop.click()
+        // The top More button stays mounted while the empty flyout retracts.
+        // Clicking it can reopen the flyout. The reload below resets the flyout state.
         const originalRibbon = await win.evaluate((id) => {
           const old = localStorage.getItem('forsion_tangu_ribbon_v3')
           const snapshot = JSON.parse(old || '{}')

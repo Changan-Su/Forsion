@@ -27,6 +27,7 @@ export type HandoffEnd = 'finished' | 'failed' | 'timed_out' | 'stopped';
 
 /** 结局表。到点停的也是引擎停的,所以先判它。 */
 export function endReasonOf(p: BackgroundProcess): HandoffEnd {
+  if (p.handoff?.runStopped) return 'stopped';
   if (p.handoff?.timedOut) return 'timed_out';
   if (p.killRequested) return 'stopped';
   if (p.status === 'error') return 'failed';

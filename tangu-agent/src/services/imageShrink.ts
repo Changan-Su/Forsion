@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import { imageMimeFromBytes } from './imageFormat.js';
 /**
  * 图进模型上下文之前先缩小:最长边 ≤ MAX_EDGE、总像素 ≤ MAX_PIXELS,重新编码成 JPEG。
@@ -19,7 +20,6 @@ import { imageMimeFromBytes } from './imageFormat.js';
  * 认不出 / 解不开的(GIF / WebP / BMP / 损坏文件)、隔行扫描的 PNG、像素多到解码要吃几百 MB 的。
  * 依赖 pngjs + jpeg-js:纯 JS、零传递依赖。引擎还跑在 Windows / Linux worker / Electron 自带的 Node 上,
  * 原生库(sharp)得按平台带预编译包、Electron ABI 另算;没有纯 JS 的 WebP 编码器,所以只出 JPEG。
- * ponytail: 同步跑在主线程。截图 < 150ms;1200 万像素的照片解码 ~200ms、瞬时多占 ~250MB。成了瓶颈再挪进 worker_threads。
  */
 import jpeg from 'jpeg-js';
 import { PNG } from 'pngjs';
@@ -202,6 +202,36 @@ export function fitImageForModel(buf: Buffer, opts: { keepSize?: boolean } = {})
   } catch {
     return null; // 损坏 / 解码器不认的变体:原样放行,由原来的路径决定怎么办
   }
+}
+
+// Keep large decodes serial. Each can use several hundred MB.
+let lastDecode = Promise.resolve();
+export function fitViewedImage(buf: Buffer, signal?: AbortSignal): Promise<FittedImage | null> {
+  signal?.throwIfAborted();
+  const head = buf.length > KEEP_BYTES && readHeader(buf);
+  if (!head || head.width * head.height > MAX_DECODE_PIXELS) return Promise.resolve(null);
+  if (head.width * head.height <= 4_000_000) return Promise.resolve(fitImageForModel(buf));
+  const result = lastDecode.then(async () => {
+    signal?.throwIfAborted();
+    const worker = new Worker(new URL('./imageShrinkWorker.js', import.meta.url), { workerData: buf });
+    const cancel = () => { void worker.terminate(); };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      let fit: FittedImage | null = null;
+      // A worker that fails, like a picture that cannot be decoded, leaves the original picture in use.
+      await new Promise<void>((resolve) => {
+        worker.once('message', (value: FittedImage | null) => { fit = value && { ...value, buf: Buffer.from(value.buf) }; });
+        worker.once('error', (error) => console.warn('[image] resize worker failed:', error));
+        worker.once('exit', () => resolve());
+      });
+      signal?.throwIfAborted();
+      return fit;
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
+  });
+  lastDecode = result.then(() => {}, () => {});
+  return result;
 }
 
 export type ImageResize = Pick<FittedImage, 'fromWidth' | 'fromHeight' | 'width' | 'height'>;

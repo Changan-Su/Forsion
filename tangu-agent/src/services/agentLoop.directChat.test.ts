@@ -1,6 +1,8 @@
 /** 真 loop 接缝:私聊那一轮发给模型的 system 和 tools。工具面和契约各自有单测,这里钉的是 agentLoop 把两边接成同一个判定。 */
 import { settleActivityWrites } from './userActivity.js';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { displayFileProvider } from '../tools/builtin/displayTools.js';
+import * as gates from './dmTurnGates.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -178,3 +180,31 @@ it('私聊主对话和普通会话:没有做法段', async () => {
 it('普通会话自己:没有做法段', async () => {
   expect((await firstRequest('你好', false)).system).not.toContain(TASK_HOW);
 }, 15_000);
+
+it('stops waiting for a file card requested directly at the end of a chat', async () => {
+  const tools = displayFileProvider.tools();
+  const display = tools.find(t => t.name === 'display_file')!;
+  let release!: () => void;
+  const execute = vi.fn((_args, ctx) => new Promise<string>(resolve => {
+    release = () => { ctx.displayFile({ name: 'late', path: 'late' }); resolve('late'); };
+  }));
+  vi.spyOn(gates, 'fallbackCardPaths').mockReturnValue([join(home, 'deliverable.md')]);
+  vi.spyOn(displayFileProvider, 'tools').mockReturnValue(tools.map(t => t === display
+    ? { ...t, capabilities: { sideEffect: 'read' }, execute } : t));
+  const events: string[] = [];
+  const off = subscribe(runId, e => events.push(e.type));
+  const result = firstRequest('别开新任务,就在这里帮我写一个 hello.txt').catch(e => e.message);
+  try {
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce(), { timeout: 2000 });
+    abortRun(runId, { byUser: true });
+    expect(await waitForRunSettlement(runId, 500)).toBe(true);
+    release();
+    expect(await result).toContain('aborted');
+    expect(events).not.toContain('display_file');
+  } finally {
+    release?.();
+    await result;
+    off();
+    vi.restoreAllMocks();
+  }
+});

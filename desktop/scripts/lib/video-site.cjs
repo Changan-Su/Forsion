@@ -60,11 +60,12 @@ async function startVideoSite({ seconds = 24, shows = SHOWS } = {}) {
   }
   const video = (host, req, res, url) => {
     if (state.down) return req.socket.destroy()
-    if (!/^https:\/\/(shows|api|guard)\.sites\.test\//.test(req.headers.referer || '')) { res.writeHead(403); return res.end('no referer') }
+    if (!/^https:\/\/(shows|api|guard)\.sites\.test(?::8443)?\//.test(req.headers.referer || '')) { res.writeHead(403); return res.end('no referer') }
     if (host === 'cdn' && !(Number(url.searchParams.get('until')) > Date.now())) { res.writeHead(403); return res.end('expired') }
     if (url.pathname === '/clip.mp4') return sendFile(req, res, path.join(dir, 'clip.mp4'), 'video/mp4')
     if (url.pathname === '/hls/index.m3u8') {
-      const text = fs.readFileSync(path.join(dir, 'hls/index.m3u8'), 'utf8').replace(/^(\d+\.ts)$/gm, `${at('seg')}/hls/$1`)
+      const high = url.port === '8443'
+      const text = fs.readFileSync(path.join(dir, 'hls/index.m3u8'), 'utf8').replace(/^(\d+\.ts)$/gm, `${at('seg')}${high ? ':8443' : ''}/hls/$1`)
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'access-control-allow-origin': '*' })
       return res.end(text)
     }
@@ -112,15 +113,17 @@ async function startVideoSite({ seconds = 24, shows = SHOWS } = {}) {
     }
     if (p === '/moved') return send(302, 'text/html', '', { location: `${at('moved')}/play/1-mp4-1` })
     if (p === '/lan') return send(302, 'text/html', '', { location: `${at('lan')}/` })
+    if (p === '/framed') return send(200, 'text/html', html(`<iframe src="${at('api')}:8443/player"></iframe>`))
+    if (p === '/player' && url.port === '8443') return send(200, 'text/html', html(`<script>fetch('${at('cdn')}:8443/hls/index.m3u8?until=${sign()}')</script>`))
     if (p === '/plain') return send(200, 'text/html', html('<p>No video here</p>'))
     // A page that tries to reach this computer's own network and to leave through pop-ups and downloads.
     if (p === '/nosy') return send(200, 'text/html', html(`<script>window.open('${at('moved')}/popup');fetch('https://127.0.0.1:${server.address().port}/inside',{mode:'no-cors'}).catch(()=>{});fetch('${at('lan')}/inside',{mode:'no-cors'}).catch(()=>{});navigator.geolocation?.getCurrentPosition(()=>{},()=>{})</script>`))
     send(404, 'text/html', html('not found'))
   }
   const server = https.createServer({ key: fs.readFileSync(path.join(dir, 'site.key')), cert: fs.readFileSync(path.join(dir, 'site.pem')) }, (req, res) => {
-    const host = String(req.headers.host || '').replace(/:\d+$/, ''), url = new URL(req.url, `https://${host || 'x'}`)
+    const url = new URL(req.url, `https://${req.headers.host || 'x'}`), host = url.hostname
     const name = host.endsWith(SUFFIX) ? host.slice(0, -SUFFIX.length) : host
-    log.push({ host: name, path: url.pathname, method: req.method, range: req.headers.range || '', referer: req.headers.referer || '', agent: req.headers['user-agent'] || '', cookie: req.headers.cookie || '' })
+    log.push({ host: name, port: url.port, path: url.pathname, method: req.method, range: req.headers.range || '', referer: req.headers.referer || '', agent: req.headers['user-agent'] || '', cookie: req.headers.cookie || '' })
     if (name === 'cdn' || name === 'seg') return video(name, req, res, url)
     if (['shows', 'api', 'guard', 'old', 'moved'].includes(name)) return page(name, req, res, url)
     if (name === 'repo' && state.files[url.pathname]) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(state.files[url.pathname])) }

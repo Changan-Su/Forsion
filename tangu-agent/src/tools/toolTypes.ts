@@ -41,6 +41,7 @@ export interface ToolContext {
   client?: string;
   /** Set by the run ingress after checking the actual socket and remote provenance. */
   localDesktopBrowser?: true;
+  /** Stop and tool deadlines cancel this signal. Cleanup may outlive the caller. */
   signal?: AbortSignal;
   /** 前台 run_bash 跑着时用户插话,或到了时限还没跑完 → 命令移交进后台进程表、工具立刻返回。
    *  只有主循环、本机交互 run 的那次调用带它(agentLoop runApprovedCall 装配);子代理 / PTC / 远程 / 通道 / 无人值守一律没有。 */
@@ -259,11 +260,7 @@ export interface ToolContext {
   visuals?: 'auto' | 'less' | 'off';
   /** 本 run 冻结的界面语言(zh / en)。工具定义要按语言变时读它,不读会就地刷新的 uiSettings:run 中途变了,前缀缓存和工具绑定都会失效。 */
   uiLocale?: string;
-  /**
-   * 就地刷新 uiSettings 的值(界面动作回执带来的新值)。
-   * ⚠️ registry 给每次工具调用一份 ctx **浅拷贝**(withTimeoutSignal),工具里写 `ctx.uiSettings = …`
-   *    是静默 no-op —— 必须经这条闭包写进 run 级那份(同 unlockTools 的形状)。
-   */
+  /** Update the run's settings. Assigning to the tool's context copy has no effect on the run. */
   updateUiSettings?: (values: Record<string, string>) => void;
   /**
    * 发起端(手机)自报的客户端能力(input.clientCapabilities,经 routes/runs normalizeClientCapabilities 消毒;
