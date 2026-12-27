@@ -80,6 +80,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'POST', path: '/agent/channels/:kind/connect', access: 'deny-remote', src: 'routes/channels.ts', why: 'channel binding is local-only (design appendix C)' },
   { method: 'POST', path: '/agent/channels/:kind/connect-session', access: 'deny-remote', src: 'routes/channels.ts', why: 'channel binding is local-only (design appendix C)' },
   { method: 'POST', path: '/agent/channels/:kind/disconnect', access: 'deny-remote', src: 'routes/channels.ts', why: 'channel binding is local-only' },
+  { method: 'POST', path: '/agent/channels/:kind/pairing', access: 'deny-remote', src: 'routes/channels.ts', why: 'only the local desktop may issue owner pairing codes' },
   { method: 'POST', path: '/agent/channels/:kind/sessions/new', access: 'deny-remote', src: 'routes/channels.ts', why: 'channel binding is local-only (design appendix C)' },
   { method: 'GET', path: '/agent/channels/owner-notice', access: 'deny-remote', src: 'routes/channels.ts', why: 'owner reminder availability is local-only' },
   { method: 'POST', path: '/agent/channels/owner-notice', access: 'deny-remote', src: 'routes/channels.ts', why: 'only the local desktop may send an owner reminder' },

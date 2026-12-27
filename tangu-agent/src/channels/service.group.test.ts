@@ -9,7 +9,11 @@ const state = vi.hoisted(() => ({
   db: null as any, dir: '', enabled: true,
   events: new Map<string, (event: any) => void>(),
   create: vi.fn(async (_run: any) => {}),
+  voice: false, synthesize: vi.fn(),
   abort: vi.fn(), approve: vi.fn(() => true), answer: vi.fn(() => true), forward: vi.fn(),
+}));
+vi.mock('../core/http.js', () => ({
+  authMiddleware: (req: any, _res: any, next: () => void) => { req.user = { userId: 'owner' }; next(); },
 }));
 vi.mock('../core/db.js', () => ({
   getDbType: () => 'sqlite',
@@ -21,6 +25,12 @@ vi.mock('../core/db.js', () => ({
 }));
 vi.mock('../seams/runtime.js', () => ({
   deps: () => ({
+    host: {
+      transactionSync: (fn: any) => state.db.transaction(() => fn((sql: string, params: unknown[]) => {
+        const stmt = state.db.prepare(sql);
+        return stmt.reader ? stmt.all(...params) : (stmt.run(...params), []);
+      })).immediate(),
+    },
     profile: { appId: 'tangu', defaultModelId: 'model', capabilities: { hostExec: true } },
     state: {
       autoCreateSession: async (s: any) => state.db.prepare('INSERT INTO chat_sessions (id,user_id,title,model_id) VALUES (?,?,?,?)').run(s.id, s.userId, s.title, s.modelId),
@@ -28,6 +38,10 @@ vi.mock('../seams/runtime.js', () => ({
       setAgentConfig: async (id: string, json: string) => state.db.prepare('UPDATE chat_sessions SET agent_config=? WHERE id=?').run(json, id),
     },
   }),
+}));
+vi.mock('../services/voiceMessage.js', () => ({
+  resolveVoiceMessage: () => ({ enabled: state.voice, wechat: true, model: 'voice' }),
+  synthesizeVoiceWav: state.synthesize, VOICE_MESSAGE_PLUGIN_ID: 'voice-message',
 }));
 vi.mock('../services/runStore.js', () => ({ createRun: state.create, listEventsFrom: async () => [] }));
 vi.mock('../services/agentLoop.js', () => ({ abortRun: state.abort, enqueueRun: vi.fn(), sessionHasActiveRun: () => false }));
@@ -56,9 +70,14 @@ vi.mock('./config.js', () => ({
     enabled: state.enabled && kind === 'chat', sessions: true, locale: 'zh', approvalMode: 'auto-edit',
     modelId: 'model', inboxForward: { enabled: true, senders: 'all' },
   }),
+  saveChannelSettings: () => ({ enabled: state.enabled }),
   CHANNEL_DIR_NAME: {}, channelWorkspaceDir: (kind: string) => path.join(state.dir, kind),
 }));
 
+import router from '../routes/channels.js';
+import { withKeyLock } from '../core/keyLock.js';
+import { isPairedOwner } from './pairing.js';
+import { channelMsg } from './messages.js';
 import { isGroupPeer } from './groupPeer.js';
 import { channelHub } from './hub.js';
 import { recordOwed } from './owedReplies.js';
@@ -83,15 +102,16 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.events.clear();
   state.enabled = true;
+  state.voice = false;
   state.dir = mkdtempSync(path.join(tmpdir(), 'channel-group-'));
   vi.stubEnv('TANGU_HOME', state.dir);
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
   state.db = new Database(':memory:');
   state.db.exec(`
     CREATE TABLE tangu_wechat_bindings (id TEXT PRIMARY KEY, user_id TEXT, channel TEXT, account_id TEXT, peer_id TEXT, session_id TEXT,
-      remote_approval_mode TEXT DEFAULT 'auto-edit', is_active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+      paired_at BIGINT, owner_last_inbound_at BIGINT, remote_approval_mode TEXT DEFAULT 'auto-edit', is_active BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE tangu_wechat_accounts (id TEXT PRIMARY KEY, user_id TEXT, wx_user_id TEXT, channel TEXT, status TEXT, created_at TEXT, updated_at TEXT);
-    CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, model_id TEXT, agent_config TEXT, project_path TEXT, projectless BOOLEAN DEFAULT FALSE);
+    CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, user_id TEXT, app_id TEXT, title TEXT, model_id TEXT, agent_config TEXT, project_path TEXT, projectless BOOLEAN DEFAULT FALSE);
     CREATE TABLE agent_runs (id TEXT PRIMARY KEY, session_id TEXT, user_id TEXT, status TEXT, input TEXT, result TEXT, cancel_requested TEXT, resumed_by TEXT);
     CREATE TABLE tangu_channel_replies (run_id TEXT PRIMARY KEY, user_id TEXT, channel TEXT, account_id TEXT, peer_id TEXT, binding_id TEXT, state TEXT, attempts INTEGER, created_at TIMESTAMP);
     CREATE TABLE inbox_messages (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, body TEXT, title_en TEXT, body_en TEXT, sender_kind TEXT, sender_id TEXT, idempotency_key TEXT);
@@ -142,6 +162,7 @@ function harness(kind: string, multiPeer = false) {
   const svc = new ChannelService({ kind, driver, inboxDirName: 'inbox', sessionTitle: 'Work', multiPeer, ...(kind === 'chat' ? { name: pluginName } : {}) });
   services.push(svc);
   const accountId = driver.accountId?.() ?? 'acc';
+  driver.status = () => [{ accountId, running: true }];
   const connect = () => svc.bindAccount({ userId: owner, accountId });
   driver.onMessage = (msg: ChannelInbound) => svc.receive(msg);
   let nextId = 0;
@@ -174,25 +195,33 @@ it.each([
 describe.each([
   ['telegram', '-12345678', '42'], ['qq', group, 'c2c:42'], ['chat', group, 'dm:42'],
 ])('%s single-contact channel', (kind, room, dm) => {
-  it('refuses the first group message before lookup and lets a direct message claim the binding', async () => {
+  it('refuses the first group message before lookup and requires a code in a direct message', async () => {
     const { svc, connect, feed, sent, driver } = harness(kind);
     await connect();
-    const lookup = vi.spyOn(svc as any, 'findBinding');
+    const lookup = vi.spyOn(svc as any, 'ownerInbound');
     await feed('hello');
     expect(lookup).not.toHaveBeenCalled();
     expect((await svc.activeBinding(owner))?.peer_id).toBeNull();
     expect(state.create).not.toHaveBeenCalled();
     expect(driver.setTyping).not.toHaveBeenCalled();
     expect(sent).toEqual([[room, refused]]);
+    const pairing = (await svc.issuePairing(owner))!;
     await feed('hello', true);
+    expect((await svc.activeBinding(owner))?.peer_id).toBeNull();
+    expect(sent.at(-1)).toEqual([dm, channelMsg('zh', 'pairingNeeded')]);
+    await feed(pairing.code, true);
+    expect(sent.at(-1)).toEqual([dm, channelMsg('zh', 'paired')]);
+    expect(state.create).not.toHaveBeenCalled();
     expect((await svc.activeBinding(owner))?.peer_id).toBe(dm);
+    await feed('work', true);
     expect(state.create).toHaveBeenCalledTimes(1);
     expect(state.create.mock.calls[0][0].input.source.openid).toBe(dm);
   });
 
   it('keeps approvals, questions and stop commands private', async () => {
-    const { connect, feed, sent } = harness(kind);
+    const { svc, connect, feed, sent } = harness(kind);
     await connect();
+    await feed((await svc.issuePairing(owner))!.code, true);
     await feed('work', true);
     const run = state.create.mock.calls[0][0].id;
     const emit = state.events.get(run)!;
@@ -289,6 +318,8 @@ describe('legacy group bindings', () => {
     expect(mail()[0].body_en).toContain('5678');
     expect(mail()[0].body_en).toContain('`Work`');
     expect(mail()[0].body_en).toContain('Connect');
+    expect(mail()[0].body).toContain('把电脑上显示的 6 位数字发给它');
+    expect(mail()[0].body_en).toContain('6 digits');
     expect(JSON.stringify(mail())).not.toContain('12345678');
     expect(state.forward).not.toHaveBeenCalled();
     expect(sent).toEqual([]);
@@ -479,4 +510,302 @@ it.each([false, true])('stored group workspace tasks respect multiPeer=%s on res
   expect(driver.onTaskEvent).toHaveBeenCalledTimes(multiPeer ? 1 : 0);
   if (!multiPeer) expect(svc.tasks.continue(rec.taskKey)).toBe('not_waiting');
   expect(driver.sendApproval).not.toHaveBeenCalled();
+});
+
+const paired = channelMsg('zh', 'paired');
+const needed = channelMsg('zh', 'pairingNeeded');
+const wrong = channelMsg('zh', 'pairingWrong');
+const retry = channelMsg('zh', 'pairingRetry');
+const otherCode = (code: string) => code === '000000' ? '111111' : '000000';
+
+async function pending() {
+  const h = harness('chat');
+  await h.connect();
+  const issued = (await h.svc.issuePairing(owner))!;
+  const say = (peerId: string, text: string) => h.svc.handleInbound({ accountId: h.accountId, peerId, text });
+  return { ...h, ...issued, say };
+}
+
+describe('single-contact pairing', () => {
+  it('requires an entire code before accepting messages, commands or files', async () => {
+    const { svc, feed, sent, code } = await pending();
+    await expect(svc.bindAccount({ userId: owner, accountId: 'acc', peerId: 'dm:42' })).rejects.toThrow(needed);
+    for (const text of ['hello', '/new', '/stop', '批准', 'code ' + code, code + '!', code + '0', '-' + code, code.slice(1)]) {
+      await feed(text, true);
+    }
+    await feed(code, true, { files: [{ name: 'note.txt', buffer: Buffer.from('Hi') }] });
+    expect(sent).toEqual([['dm:42', needed]]);
+    expect((await svc.activeBinding(owner))?.peer_id).toBeNull();
+    expect(state.db.prepare('SELECT id FROM chat_sessions').all()).toHaveLength(1);
+    expect(state.create).not.toHaveBeenCalled();
+    const wide = Array.from(code, d => String.fromCharCode(d.charCodeAt(0) + 0xfee0)).join('');
+    await feed('  ' + wide.slice(0, 2) + '-' + wide.slice(2, 4) + ' ' + wide.slice(4) + '\n', true);
+    expect(sent.at(-1)).toEqual(['dm:42', paired]);
+    expect((await svc.activeBinding(owner))?.paired_at).toEqual(expect.any(Number));
+    expect(state.create).not.toHaveBeenCalled();
+  });
+
+  it('shares the bounded quiet period with groups and expires each peer separately', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const { say } = await pending();
+    expect(await say('dm', 'hi')).toBe(needed);
+    for (let i = 0; i < 1023; i++) await say('group:' + i, 'hi');
+    expect(await say('new', 'hi')).toBe('');
+    now.mockReturnValue(600999);
+    expect(await say('dm', 'hi')).toBe('');
+    now.mockReturnValue(601000);
+    expect(await say('dm', 'hi')).toBe(needed);
+  });
+
+  it('counts only six-digit guesses across all peers and stops after ten', async () => {
+    const { say, svc, code } = await pending();
+    const miss = otherCode(code);
+    for (let i = 0; i < 12; i++) await say('a', 'hi ' + miss);
+    const binding = (await svc.activeBinding(owner))!.id;
+    for (let i = 0; i < 9; i++) expect(await say(String(i % 3), miss)).toBe(wrong);
+    expect(svc.pairingExpiry(binding)).toBeGreaterThan(Date.now());
+    expect(svc.pairingExpiry('another')).toBeNull();
+    expect(await say('a', miss)).toBe(wrong);
+    expect(svc.pairingExpiry(binding)).toBeNull();
+    expect(await say('b', code)).toBe(needed);
+    expect(await say('b', miss)).toBe('');
+    expect((await svc.activeBinding(owner))?.peer_id).toBeNull();
+    expect(await say('b', (await svc.issuePairing(owner))!.code)).toBe(paired);
+  });
+
+  it('rejects group codes before checking correctness or spending attempts', async () => {
+    const { say, svc, code } = await pending();
+    for (let i = 0; i < 10; i++) expect(await say('group:' + i, otherCode(code))).toBe(refused);
+    expect(await say(group, code)).toBe(refused);
+    expect((await svc.activeBinding(owner))?.peer_id).toBeNull();
+    expect(await say('dm', code)).toBe(paired);
+  });
+
+  it('rotates on demand and expires at exactly ten minutes', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const { say, svc, code, expiresAt } = await pending();
+    expect(/^\d{6}$/.test(code)).toBe(true);
+    expect(expiresAt).toBe(601000);
+    const next = (await svc.issuePairing(owner))!;
+    expect(await say('a', code)).toBe(wrong);
+    now.mockReturnValue(601000);
+    expect(await say('b', next.code)).toBe(needed);
+    expect((await svc.activeBinding(owner))?.peer_id).toBeNull();
+  });
+
+  it('pairs only one of two concurrent peers and consumes the code', async () => {
+    const { say, svc, code } = await pending();
+    const results = await Promise.all([say('one', code), say('two', code)]);
+    expect(results.filter(r => r === paired)).toHaveLength(1);
+    const first = (await svc.activeBinding(owner))!;
+    expect(first.peer_id).toBe(['one', 'two'][results.indexOf(paired)]);
+    expect(await say('third', code)).not.toBe(paired);
+    expect(await svc.activeBinding(owner)).toEqual(first);
+    expect(state.create).not.toHaveBeenCalled();
+  });
+
+  it('reads the current owner inside the account lock before dispatch', async () => {
+    const { say, svc, code } = await pending();
+    const b = (await svc.activeBinding(owner))!;
+    let unlock!: () => void;
+    const hold = withKeyLock('channel-binding:chat:acc', () => new Promise<void>(resolve => { unlock = resolve; }));
+    await flush();
+    const message = say('new', code);
+    await flush();
+    state.db.prepare("UPDATE tangu_wechat_bindings SET peer_id = 'old' WHERE id = ?").run(b.id);
+    unlock();
+    await hold;
+    expect(await message).toBe(paired);
+    expect(binding(b.id).is_active).toBe(0);
+    expect((await svc.activeBinding(owner))?.session_id).not.toBe(b.session_id);
+  });
+
+  it.each(['stop', 'account', 'disconnect', 'exit'])('discards codes and queued messages on %s', async reason => {
+    const { say, svc, code } = await pending();
+    const queued = say('late', code);
+    if (reason === 'stop') svc.releasePending();
+    if (reason === 'account') svc.releasePendingFor('acc');
+    if (reason === 'disconnect') {
+      await svc.disconnect(owner);
+      expect(await svc.issuePairing(owner)).toBeNull();
+      await svc.bindAccount({ userId: owner, accountId: 'acc' });
+    }
+    if (reason === 'exit') svc.detachForExit();
+    expect(await queued).not.toBe(paired);
+    expect(await say('dm', code)).toBe(needed);
+    expect((await svc.activeBinding(owner))?.peer_id).toBeNull();
+  });
+
+  it('leaves the code usable after a failed read or write', async () => {
+    const { svc, say, code } = await pending();
+    state.db.exec('ALTER TABLE tangu_wechat_bindings RENAME TO offline');
+    expect(await say('dm', code)).toBe(retry);
+    state.db.exec('ALTER TABLE offline RENAME TO tangu_wechat_bindings');
+    state.db.exec("CREATE TRIGGER busy BEFORE UPDATE OF paired_at ON tangu_wechat_bindings BEGIN SELECT RAISE(FAIL, 'busy'); END");
+    expect(await say('dm', code)).toBe(retry);
+    expect((await svc.activeBinding(owner))?.peer_id).toBeNull();
+    state.db.exec('DROP TRIGGER busy');
+    expect(await say('dm', code)).toBe(paired);
+  });
+
+  it('confirms the existing owner without replacing the session or its pending card', async () => {
+    seed('chat', 'dm:42');
+    const { svc, feed, sent } = harness('chat');
+    expect(isPairedOwner('chat', binding(), false)).toBe(false);
+    const before = binding();
+    const { code } = (await svc.issuePairing(owner))!;
+    await feed('work', true);
+    const run = state.create.mock.calls[0][0].id;
+    state.events.get(run)!({ type: 'approval_request', payload: { approvalId: 'a', preview: 'write notes.md' } });
+    await flush();
+    const active = binding();
+    await feed(code, true);
+    expect(sent.at(-1)).toEqual(['dm:42', paired]);
+    expect(binding()).toEqual({ ...active, paired_at: expect.any(Number) });
+    expect(binding().session_id).toBe(before.session_id);
+    expect(state.abort).not.toHaveBeenCalled();
+    expect(state.approve).not.toHaveBeenCalled();
+    await feed('批准', true);
+    expect(state.approve).toHaveBeenCalledWith('a', { action: 'approve' }, undefined, { via: 'channel' });
+    expect(state.create).toHaveBeenCalledOnce();
+  });
+
+  it('rolls back a failed transfer, then stops old work and routes new deliveries only to the new owner', async () => {
+    seed('chat', 'dm:42');
+    const { svc, feed, sent } = harness('chat');
+    await feed('work', true);
+    const run = state.create.mock.calls[0][0].id;
+    const emit = state.events.get(run)!;
+    emit({ type: 'approval_request', payload: { approvalId: 'a', preview: 'write notes.md' } });
+    emit({ type: 'inquiry_request', payload: { inquiryId: 'q', question: 'Which file?' } });
+    await flush();
+    svc.rememberNotice('b', 'private', () => true);
+    const { code } = (await svc.issuePairing(owner))!;
+    const claim = () => svc.handleInbound({ accountId: 'acc', peerId: 'new', text: code });
+    state.db.exec("CREATE TRIGGER busy BEFORE INSERT ON tangu_wechat_bindings BEGIN SELECT RAISE(FAIL, 'busy'); END");
+    expect(await claim()).toBe(retry);
+    expect(binding().is_active).toBe(1);
+    expect(state.db.prepare('SELECT id FROM chat_sessions').all()).toHaveLength(1);
+    expect(state.abort).not.toHaveBeenCalled();
+    expect(svc.hasPendingCard('acc', 'dm:42')).toBe(true);
+    state.db.exec('DROP TRIGGER busy');
+    sent.length = 0;
+    expect(await claim()).toBe(paired);
+    expect(binding().is_active).toBe(0);
+    expect((svc as any).ownerReminder).toBeUndefined();
+    expect(svc.hasPendingCard('acc', 'dm:42')).toBe(false);
+    expect(state.abort).toHaveBeenCalledWith(run);
+    expect(state.approve).toHaveBeenCalledWith('a', expect.objectContaining({ action: 'reject' }));
+    expect(state.answer).toHaveBeenCalledWith('q', expect.stringContaining('stopped'));
+    const current = (await svc.activeBinding(owner))!;
+    expect(current).toMatchObject({ peer_id: 'new', paired_at: expect.any(Number) });
+    expect(current.session_id).not.toBe('session-b');
+    emit({ type: 'done', payload: { content: 'old answer' } });
+    await svc.sendToOwner(owner, 'notice');
+    await flush();
+    expect(sent).toEqual([['new', 'notice']]);
+    await feed('work', true);
+    expect(sent).toEqual([['new', 'notice']]);
+    expect(state.create).toHaveBeenCalledOnce();
+    await feed('new task', true, { peerId: 'new' });
+    expect(state.create.mock.calls[1][0].sessionId).toBe(current.session_id);
+  });
+
+  it('drops audio still being synthesized when ownership changes', async () => {
+    seed('chat', 'dm:42');
+    state.voice = true;
+    let finish!: (audio: Buffer) => void;
+    state.synthesize.mockReturnValueOnce(new Promise<Buffer>(resolve => { finish = resolve; }));
+    const { svc, feed, driver, sent } = harness('chat');
+    await feed('work', true);
+    state.events.get(state.create.mock.calls[0][0].id)!({ type: 'done', payload: { content: 'reply' } });
+    await flush();
+    expect(state.synthesize).toHaveBeenCalledOnce();
+    await feed((await svc.issuePairing(owner))!.code, true, { peerId: 'new' });
+    expect(sent.at(-1)).toEqual(['new', paired]);
+    finish(Buffer.from('audio'));
+    await flush();
+    expect(driver.sendMedia).not.toHaveBeenCalled();
+  });
+
+  it('keeps QR and multi-peer channels outside code issuance', async () => {
+    expect(isPairedOwner('wechat', null, false)).toBe(true);
+    expect(isPairedOwner('chat', { paired_at: 1 }, true)).toBe(false);
+    for (const h of [harness('wechat'), harness('chat', true)]) {
+      await h.connect();
+      expect(h.svc.pairingSupported).toBe(false);
+      expect(await h.svc.issuePairing(owner)).toBeNull();
+    }
+  });
+});
+
+function requestChannel(path: string, body = {}, remoteAddress = '127.0.0.1', headers = {}) {
+  return new Promise<{ status: number; data?: any }>((resolve, reject) => {
+    const req = { method: path ? 'POST' : 'GET', url: '/agent/channels' + path, body, socket: { remoteAddress }, headers };
+    let status = 200;
+    const res = {
+      status(n: number) { status = n; return this; },
+      json(data: unknown) { resolve({ status, data }); },
+      sendStatus(n: number) { resolve({ status: n }); },
+    };
+    router(req as any, res as any, reject);
+  });
+}
+
+describe('local channel pairing routes', () => {
+  it.each(['/chat/connect', '/chat/pairing'])('refuses remote calls to %s', async path => {
+    register();
+    expect((await requestChannel(path, {}, '192.0.2.1')).status).toBe(403);
+    expect((await requestChannel(path, {}, '::1', { 'x-forsion-remote': 'lan' })).status).toBe(403);
+    expect(mail()).toHaveLength(0);
+    expect(await channelHub.service('chat').activeBinding(owner)).toBeNull();
+  });
+
+  it('returns only public status, rotates locally and refuses disconnected channels', async () => {
+    const driver = register();
+    const renew = () => requestChannel('/chat/pairing');
+    expect((await renew()).status).toBe(409);
+    const { data } = await requestChannel('/chat/connect', { showsPairingCode: true });
+    expect(data.pairing.code).toMatch(/^\d{6}$/);
+    const list = (await requestChannel('')).data.channels;
+    expect(list.find((c: any) => c.kind === 'chat')).toMatchObject({ pairingSupported: true, paired: false, peerBound: false, pairingExpiresAt: data.pairing.expiresAt });
+    expect(list.find((c: any) => c.kind === 'wechat')).toMatchObject({ pairingSupported: false, paired: true });
+    expect(JSON.stringify(list).includes(JSON.stringify(data.pairing.code))).toBe(false);
+    expect(JSON.stringify(list)).not.toContain('expiresAt');
+    const second = (await renew()).data;
+    expect(second.expiresAt).toEqual(expect.any(Number));
+    expect(second.code !== data.pairing.code).toBe(true);
+    expect(mail()).toHaveLength(0);
+    const svc = channelHub.service('chat');
+    expect(await svc.handleInbound({ accountId: 'acc', peerId: 'p', text: second.code })).toBe(paired);
+    expect(await status('chat')).toMatchObject({ paired: true, peerBound: true, pairingExpiresAt: null });
+    driver.status = () => [{ accountId: 'acc', running: false }];
+    expect((await renew()).status).toBe(409);
+    await svc.disconnect(owner, 'acc');
+    expect((await renew()).status).toBe(409);
+  });
+
+  it('writes a local bilingual letter only for a desktop without code display', async () => {
+    const driver = register();
+    const { data } = await requestChannel('/chat/connect');
+    expect(mail()).toHaveLength(1);
+    const [letter] = mail();
+    expect(letter).toMatchObject({ sender_kind: 'system', sender_id: 'channels', user_id: owner });
+    for (const word of ['工作聊天', '10 分钟', '私聊', '断开连接', data.pairing.code]) expect(letter.body.includes(word)).toBe(true);
+    for (const word of ['Work chat', '10 minutes', 'direct message', 'reconnect', data.pairing.code]) expect(letter.body_en.includes(word)).toBe(true);
+    await requestChannel('/chat/pairing');
+    expect(mail()).toHaveLength(1);
+    expect(state.forward).not.toHaveBeenCalled();
+    expect(driver.send).not.toHaveBeenCalled();
+  });
+
+  it('does not issue codes or letters for multi-peer connections', async () => {
+    register(true);
+    const result = await requestChannel('/chat/connect');
+    expect(result.status).toBe(200);
+    expect(result.data).not.toHaveProperty('pairing');
+    expect(await status('chat')).toMatchObject({ paired: false, pairingSupported: false });
+    expect((await requestChannel('/chat/pairing')).status).toBe(409);
+    expect(mail()).toEqual([]);
+  });
 });

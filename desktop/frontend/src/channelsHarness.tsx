@@ -2,6 +2,7 @@
  * Dev-only visual harness:设置 → 通道 —— 真 ChannelsTab + 生产 CSS,引擎 /agent/channels 是桩。
  * 内置三通道 + 一个插件通道(企业微信,引擎插件 ctx.registerChannel 贡献):卡头名 / 凭据输入 / 提示按插件声明画。
  * ?open(默认展开企业微信卡)/ ?saved(凭据已存:Secret 只显示占位)/ ?connected(已连接)/ ?groupreleased(绑过的群已断开)/ ?reject(「连接」返回网关拒绝)/ ?dark / ?lang=en。
+ * ?pairing=code / expired / used（码被用光或在别的窗口换过） / legacy / paired / old / success（首次刷新时配对成功）
  * ?notice / ?notice=off / ?notice=expired(顶上的「主动找你」:开着 / 关着 / 现在发不到)。
  * __channelsHarness.saves 记录 PUT 的补丁。
  */
@@ -24,7 +25,18 @@ installEngineHost({ cfg: () => ({ backendUrl: BACKEND, token: 'stub' } as TanguD
 
 const harness = { saves: [] as unknown[] }
 ;(window as unknown as { __channelsHarness: typeof harness }).__channelsHarness = harness
-const saved = params.has('saved') || params.has('connected') || params.has('groupreleased')
+const scenario = params.get('pairing')
+let connected = params.has('connected') || !!scenario
+let paired = scenario === 'paired' || (connected && !scenario)
+let issueCount = 0
+let liveUntil: number | null = null
+const issue = () => {
+  const code = ++issueCount === 1 ? '483920' : String(100000 + issueCount)
+  const expiresAt = Date.now() + (scenario === 'expired' && issueCount === 1 ? -1 : 600000)
+  liveUntil = scenario === 'used' && issueCount === 1 ? null : expiresAt
+  return { code, expiresAt }
+}
+const saved = params.has('saved') || connected || params.has('groupreleased')
 const base = (kind: string, extra: object = {}) => ({
   kind, enabled: false, sessions: true, agentSlug: '', modelId: '', imageModelId: '', ttsModelId: '', ttsVoice: '',
   approvalMode: 'auto-edit', locale: null, inboxForward: { enabled: false, senders: 'all' },
@@ -32,11 +44,12 @@ const base = (kind: string, extra: object = {}) => ({
   runtime: [], connectedSessionId: null, accountId: null, peerBound: false, workspace: `/Users/me/Tangu/${kind}`, ...extra,
 })
 const wecom = () => base('wecom', {
-  enabled: saved,
+  enabled: saved || connected,
   credentials: { botTokenSet: false, appIdSet: saved, appSecretSet: saved, appId: saved ? 'aibK3x9QmR2wT7' : '' },
-  runtime: saved ? [{ accountId: 'wecom:aibK3x9QmR2wT7', running: params.has('connected'), label: 'aibK3x9QmR2wT7' }] : [],
-  connectedSessionId: params.has('connected') ? 's-wecom' : null,
-  peerBound: params.has('connected'),
+  runtime: saved || connected ? [{ accountId: 'wecom:aibK3x9QmR2wT7', running: connected, label: 'aibK3x9QmR2wT7' }] : [],
+  connectedSessionId: connected ? 's-wecom' : null,
+  peerBound: connected && (paired || scenario === 'legacy'),
+  ...(scenario === 'old' ? {} : { paired, pairingSupported: true, pairingExpiresAt: liveUntil }),
   groupReleased: params.has('groupreleased'),
   workspace: '/Users/me/Tangu/wecombot',
   plugin: {
@@ -63,13 +76,21 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     return json({ enabled: n !== 'off', channel: 'auto', available: n !== 'expired', reason: n === 'expired' ? 'expired' : null })
   }
   if (path === '/agent/channels') {
+    if (scenario === 'success' && issueCount) paired = true
     return json({ available: true, channels: [base('wechat', { enabled: true }), base('telegram'), base('qq'), wecom()] })
   }
   if (path.endsWith('/config')) { harness.saves.push(JSON.parse(String(init?.body || '{}'))); return json({ ok: true }) }
+  if (path === '/agent/channels/wecom/pairing') return json(issue())
+  if (path === '/agent/channels/wecom/disconnect') {
+    connected = paired = false
+    return json({ ok: true })
+  }
   if (path === '/agent/channels/wecom/connect') {
-    return params.has('reject')
-      ? json({ detail: 'WeCom subscribe rejected: invalid bot_id or secret (853000)' }, 500)
-      : json({ ok: true, accountId: 'wecom:aibK3x9QmR2wT7', label: 'aibK3x9QmR2wT7', sessionId: 's-wecom' })
+    if (params.has('reject')) return json({ detail: 'WeCom subscribe rejected: invalid bot_id or secret (853000)' }, 500)
+    connected = true
+    paired = false
+    return json({ ok: true, accountId: 'wecom:aibK3x9QmR2wT7', label: 'aibK3x9QmR2wT7', sessionId: 's-wecom',
+      ...(scenario === 'old' ? {} : { pairing: issue() }) })
   }
   return json({})
 }

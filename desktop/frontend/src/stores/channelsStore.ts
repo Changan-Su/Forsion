@@ -8,7 +8,7 @@ import { create } from 'zustand'
 import { useApp } from './appStore'
 import {
   listChannels, saveChannelConfig, connectChannel, disconnectChannel,
-  type ChannelStatus, type ChannelConfigPatch,
+  type ChannelStatus, type ChannelConfigPatch, type ChannelPairing,
 } from '../services/backendService'
 import type { ChannelKind, WorkspaceDescriptor } from '../types'
 import { homeTarget } from '../services/engine/targets'
@@ -44,7 +44,7 @@ interface ChannelsState {
   loaded: boolean
   refresh(): Promise<void>
   save(kind: ChannelKind, patch: ChannelConfigPatch): Promise<void>
-  connect(kind: ChannelKind): Promise<{ label: string; sessionId: string }>
+  connect(kind: ChannelKind): Promise<{ label: string; sessionId: string; pairing?: ChannelPairing }>
   disconnect(kind: ChannelKind, accountId?: string): Promise<void>
   startPolling(): void
   stopPolling(): void

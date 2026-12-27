@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
-    'src/channels/service.group.test.ts',
+    'src/channels/service.group.test.ts', 'src/channels/service.multipeer.test.ts', 'src/db/migrate.standalone.test.ts',
     'src/channels/ownerNotice.test.ts', 'src/routes/channels.ownerNotice.test.ts', 'src/services/pendingPromptIndex.test.ts',
     'test/pluginModes.test.ts', 'test/pluginModesRepair.test.ts',
     'test/homeDashboards.test.ts', 'test/widgetStore.test.ts', 'test/widgetTable.test.ts',
@@ -60,7 +60,7 @@ const suites = {
     'src/contracts/addonRebase.test.ts', 'src/routes/inbox.idempotency.test.ts', 'src/routes/inbox.pointSuggestion.test.ts', 'src/db/migrate.inbox.test.ts',
   ],
   desktop: [
-    'frontend/src/components/ChannelsTab.test.tsx',
+    'frontend/src/services/backendService.target.test.ts', 'frontend/src/components/ChannelsTab.test.tsx', 'frontend/src/amadeus/plugins/connectChannelCtx.test.ts',
     'electron/awayReminder.test.ts', 'electron/approvalDelivery.test.ts',
     'frontend/src/media/runtime.test.ts',
     'frontend/src/media/resilience.test.ts',
