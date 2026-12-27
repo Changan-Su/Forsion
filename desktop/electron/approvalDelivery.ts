@@ -65,7 +65,7 @@ export interface ApprovalDeliveryDeps {
   openSession(sessionId: string): void
   /** 本机 run 的待批增减。start() 之后第一份快照里的标 known:它们早就在等,不提醒。 */
   onLocal?(c: WaitingPromptChange): void
-  /** A broken stream suspends reminders until the next complete snapshot. */
+  /** Every prompt after each change. [] = none are waiting. null = the stream broke, so keep what is known until the next snapshot. */
   onPending?(items: PendingPromptWire[] | null): void
   onNoticeSettings?(): void
   onEngineStopped?(): void

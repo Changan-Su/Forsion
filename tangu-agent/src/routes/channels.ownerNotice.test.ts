@@ -37,10 +37,10 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function call(method: string, body?: unknown, remote = false, url = '/agent/channels/owner-notice') {
+function call(method: string, body?: unknown, remote = false, url = '/agent/channels/owner-notice', remoteAddress = '127.0.0.1') {
   return new Promise<{ code: number; data?: any }>((resolve, reject) => {
     let code = 200;
-    const req = { method, url, body, headers: remote ? { 'x-forsion-remote': 'lan' } : {} };
+    const req = { method, url, body, socket: { remoteAddress }, headers: remote ? { 'x-forsion-remote': 'lan' } : {} };
     const res = {
       status(n: number) { code = n; return this; },
       json(data: unknown) { resolve({ code, data }); },
@@ -64,6 +64,7 @@ it('exposes the search flag only locally with readable settings', async () => {
 
 it.each(['GET', 'POST', 'PUT'])('%s is local and single-account only', async method => {
   expect((await call(method, valid, true)).code).toBe(403);
+  expect((await call(method, valid, false, undefined, '192.168.1.5')).code).toBe(403);
   state.host = false;
   expect((await call(method, valid)).code).toBe(404);
   state.host = true;

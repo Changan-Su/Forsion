@@ -1720,7 +1720,8 @@ const awayReminder = createAwayReminder({
   force: (key, on) => keepAwake.force(key, on),
   // 「设备」里改过的名字在云端名册上;查不到就用系统主机名。
   deviceName: async () => {
-    const self = unitHostPairing && await lookupRosterUnit({ base: unitHostCloudUrl, token: loadTanguCreds().token || '', timeoutMs: 5000 }, unitHostPairing.unitId)
+    const id = selfRosterUnitId()
+    const self = id && await lookupRosterUnit({ base: (await loadConfig()).cloudUrl, token: loadTanguCreds().token || '', timeoutMs: 5000 }, id)
     return (self && self !== 'unreachable' && (self.name || self.registeredName)) || hostname().replace(/\.local$/i, '')
   },
   locale: mainLocale,

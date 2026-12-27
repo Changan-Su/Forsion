@@ -141,7 +141,7 @@ function wireOf(p: PendingPrompt): Record<string, unknown> {
 
 //   GET /agent/approvals/stream → text/event-stream
 // 本机专用(桌面主进程订阅远程 run 的待批弹系统通知):unitWeb 允许清单之外的第二道 —— 带 x-forsion-remote 一律 403。
-// 帧:snapshot {rev, items} → added {rev, item} / removed {rev, id, sessionId, outcome, by?};15s 一次 `: hb`。
+// 帧:snapshot {rev, items} → added {rev, item} / removed {rev, id, sessionId, outcome, by?} / ownerNoticeChanged(提醒设置变了,不带 rev);15s 一次 `: hb`。
 router.get('/agent/approvals/stream', authMiddleware, async (req, res) => {
   if (!localOnly()) return res.status(404).json({ detail: 'not available in this deployment' });
   if (parseRemoteOrigin(req.headers)) return res.status(403).json({ code: 'LOCAL_ONLY', detail: 'This feed is only available on the computer running the engine.' });

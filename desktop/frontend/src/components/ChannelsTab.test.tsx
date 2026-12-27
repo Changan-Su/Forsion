@@ -90,7 +90,7 @@ it.each(['zh', 'en'] as const)('shows the notice before cards and saves only the
   await showNotice()
   const checkbox = host.querySelector<HTMLInputElement>('.check-row input')!
   const select = host.querySelector<HTMLSelectElement>('#owner-notice-target')!
-  expect(host.textContent!.indexOf(translate('channels.notice.title'))).toBeLessThan(host.textContent!.indexOf(translate('channels.intro')))
+  expect(host.textContent!.indexOf(translate('channels.intro'))).toBeLessThan(host.textContent!.indexOf(translate('channels.notice.title')))
   expect(checkbox.checked).toBe(true)
   expect([...select.options].map(o => o.value)).toEqual(['auto', 'telegram'])
   expect(host.textContent).toContain(translate('channels.notice.expired'))

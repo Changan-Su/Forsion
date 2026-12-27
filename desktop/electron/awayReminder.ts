@@ -55,7 +55,7 @@ export function createAwayReminder(d: Deps) {
   let unsupported = false
   let lockedSince: number | null = null
   let lastSent: number | null = null
-  /** A failed send may still have arrived, so attempts back off instead of repeating on every check. */
+  /** A failed send may still have arrived, so attempts back off (1, 2, 4… up to 30 minutes) instead of repeating on every check. */
   let failures = 0
   let retryAt = 0
   let checkGap = false
@@ -117,13 +117,16 @@ export function createAwayReminder(d: Deps) {
       keepUntilExpiry(available)
       if (!available || !due()) return
       const [hasPhone, deviceName] = await Promise.all([d.hasPhone().catch(() => false), d.deviceName()])
-      if (version !== revision || !active() || !due()) return
+      if (generation !== engine || !active() || !due()) return // the engine checks the switch again before it sends
       const batch = [...waiting.values()]
       const count = new Set(batch.map(p => p.sessionId)).size
       const sentAt = now()
-      failures++
-      retryAt = sentAt + Math.min(COOLDOWN, MIN_WAIT * 2 ** (failures - 1))
-      const ok = await d.send({ count, deviceName, locale: d.locale(), hasPhone })
+      let ok: boolean | 'unsupported' = false
+      try {
+        ok = await d.send({ count, deviceName, locale: d.locale(), hasPhone })
+      } finally {
+        retryAt = now() + Math.min(COOLDOWN, MIN_WAIT * 2 ** failures++)
+      }
       if (generation !== engine) return
       if (ok === 'unsupported') unsupported = true
       if (ok === true) {
@@ -164,6 +167,7 @@ export function createAwayReminder(d: Deps) {
           })
         }
         for (const id of waiting.keys()) if (!ids.has(id)) waiting.delete(id)
+        if (!fresh().length) failures = retryAt = 0
       }
       refresh()
     },

@@ -76,15 +76,15 @@ function OwnerNoticeSettings({ channels }: { channels: ChannelStatus[] }) {
   const options = channels.filter(c => c.enabled && !c.plugin?.multiPeer)
   const missing = notice.channel !== 'auto' && !options.some(c => c.kind === notice.channel)
   return (
-    <>
+    <div className="field chan-notice">
       <div className="settings-sec" data-setting-anchor="owner-notice">{t('channels.notice.title')}</div>
       <label className="check-row">
-        <span style={{ flex: 1 }}>
+        <input type="checkbox" aria-label={t('channels.notice.enable')} checked={notice.enabled} disabled={saving}
+          onChange={e => void change({ enabled: e.target.checked })} />
+        <span>
           <span className="check-name">{t('channels.notice.enable')}</span><br />
           <span className="check-desc">{t('channels.notice.description')}</span>
         </span>
-        <input type="checkbox" aria-label={t('channels.notice.enable')} checked={notice.enabled} disabled={saving}
-          onChange={e => void change({ enabled: e.target.checked })} />
       </label>
       {notice.enabled && <>
         <div className="chan-row" data-setting-anchor="owner-notice-channel">
@@ -101,7 +101,7 @@ function OwnerNoticeSettings({ channels }: { channels: ChannelStatus[] }) {
         {!notice.available && notice.reason && <div className="hint">{t(`channels.notice.${notice.reason}`)}</div>}
       </>}
       {failed && <div className="hint" role="alert">{t('channels.notice.failed')}</div>}
-    </>
+    </div>
   )
 }
 
@@ -225,8 +225,8 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <OwnerNoticeSettings channels={channels} />
       <div className="hint">{t('channels.intro')}</div>
+      <OwnerNoticeSettings channels={channels} />
       {[...KINDS, ...channels.filter((c) => c.plugin).map((c) => c.kind)].map((kind) => {
         const ch = channels.find((c) => c.kind === kind)
         if (!ch) return null

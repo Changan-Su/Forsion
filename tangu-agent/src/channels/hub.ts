@@ -97,7 +97,7 @@ class ChannelHub {
     if (this.services.has(kind)) throw new Error(`channel "${kind}" is already registered`);
     // `<kind>bot` 是工作区目录:不许落到内置通道的目录上(we → webot、tg → tgbot 会共用微信 / Telegram 的会话);
     // config 段按 kind 当对象键读写,原型上的名字(constructor)不收。
-    if (Object.values(CHANNEL_DIR_NAME).includes(`${kind}bot`) || kind in Object.prototype) throw new Error(`channel kind "${kind}" is reserved`);
+    if (Object.values(CHANNEL_DIR_NAME).includes(`${kind}bot`) || kind in Object.prototype || kind === 'auto') throw new Error(`channel kind "${kind}" is reserved`);
     if (typeof spec.driver.verify !== 'function') throw new Error(`channel "${kind}": driver.verify() is required`);
     this.plugins.set(kind, spec);
     if (owner) this.owners.set(kind, owner);
@@ -225,7 +225,7 @@ class ChannelHub {
     const config = readNoticeConfig();
     const bindings = await Promise.all([...this.services].map(async ([kind, svc]) => {
       if (svc.multiPeer || !config.enabled(kind)) return null;
-      const binding = await svc.activeBinding(userId);
+      const binding = await svc.activeBinding(userId).catch(() => null); // 一个通道读不出来,别的照样能用
       return binding?.peer_id ? { kind, svc, binding, peer: binding.peer_id } : null;
     }));
     const current = readNoticeConfig();
@@ -234,7 +234,7 @@ class ChannelHub {
       const { kind, svc, binding, peer } = row;
       const at = Number(binding.owner_last_inbound_at);
       return [{
-        ...row, enabled: current.enabled(kind), multiPeer: svc.multiPeer, busy: svc.hasPendingCard(binding.account_id, peer),
+        ...row, enabled: current.enabled(kind) && svc.driver.status().some(s => s.running), multiPeer: svc.multiPeer, busy: svc.hasPendingCard(binding.account_id, peer),
         lastInbound: binding.owner_last_inbound_at != null && Number.isSafeInteger(at) && at >= 0 ? at : null,
         hours: svc.driver.proactiveWindowHours,
       }];
@@ -270,10 +270,15 @@ class ChannelHub {
         const pending = listPrompts().filter(p => !p.remote && !p.channel && p.sessionId.trim());
         const ids = new Set(pending.map(p => p.id));
         for (const id of this.reminded) if (!ids.has(id)) this.reminded.delete(id);
-        if (new Set(pending.map(p => p.sessionId)).size !== input.count ||
-            !pending.some(p => !this.reminded.has(p.id) && Date.now() - p.createdAt >= 60_000)) return false;
+        if (new Set(pending.map(p => p.sessionId)).size !== input.count) return false;
+        // Already delivered, but the desktop never got the answer.
+        if (pending.every(p => this.reminded.has(p.id))) return true;
+        if (!pending.some(p => !this.reminded.has(p.id) && Date.now() - p.createdAt >= 60_000)) return false;
 
-        // Send to the checked binding. A second lookup could pick a different owner.
+        // The owner may have changed while the other channels were being read.
+        const owner = await target.svc.activeBinding(userId);
+        if (owner?.id !== target.binding.id || owner.peer_id !== target.peer || remoteLocked()
+          || target.svc.hasPendingCard(target.binding.account_id, target.peer)) { tried.add(target.kind); continue; }
         const result = await target.svc.driver.send(target.binding.account_id, target.peer, text);
         if (result.ok === true) {
           for (const id of ids) this.reminded.add(id);

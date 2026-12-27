@@ -181,6 +181,8 @@ it('a failed attempt leaves the prompt eligible and can never overlap another se
   await advance(500)
   expect(send).toHaveBeenCalledTimes(1)
   finish(false)
+  await advance(50)
+  expect(send).toHaveBeenCalledTimes(1)
   await advance(10)
   expect(send).toHaveBeenCalledTimes(2)
 })
@@ -194,6 +196,10 @@ it('backs off when sending keeps failing', async () => {
   reminder.settingsChanged()
   await advance()
   expect(send).toHaveBeenCalledTimes(5)
+  reminder.pending([])
+  reminder.pending([item('b', 's', 60)])
+  await advance()
+  expect(send).toHaveBeenCalledTimes(6)
 })
 
 it('does not poll while disabled and resumes on a settings change', async () => {

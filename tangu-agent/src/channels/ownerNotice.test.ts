@@ -67,6 +67,7 @@ beforeEach(() => {
   const channels: Record<string, unknown> = {};
   for (const kind of channelHub.kinds()) {
     channels[kind] = { enabled: true, locale: 'zh' };
+    vi.spyOn(channelHub.service(kind).driver, 'status').mockReturnValue([{ accountId: 'a', running: true }]);
     vi.spyOn(channelHub.service(kind).driver, 'send').mockImplementation(async (_a, _p, text) => {
       tries.push(kind);
       sent.push(text);
@@ -164,8 +165,27 @@ describe('delivery', () => {
     state.prompts.push({ ...prompt(), sessionId: 'other' });
     expect(await deliver()).toBe(false);
     state.prompts.pop();
-    expect(await Promise.all([deliver(), deliver()])).toEqual([true, false]);
+    expect(await Promise.all([deliver(), deliver()])).toEqual([true, true]); // the second only learns it was delivered
     expect(sent).toHaveLength(1);
+  });
+  it('skips a stopped driver and a chat whose owner just changed', async () => {
+    bind('chat', now);
+    bind('telegram', now - 5);
+    const old = await channelHub.service('chat').activeBinding(owner);
+    vi.spyOn(channelHub.service('chat'), 'activeBinding').mockResolvedValueOnce(old);
+    state.db.prepare("UPDATE tangu_wechat_bindings SET peer_id = 'someone-new' WHERE channel = 'chat'").run();
+    expect(await deliver()).toBe(true);
+    expect(tries).toEqual(['telegram']);
+    state.prompts = [prompt()];
+    for (const kind of ['chat', 'telegram']) vi.mocked(channelHub.service(kind).driver.status).mockReturnValue([{ accountId: 'a', running: false }]);
+    expect((await status()).available).toBe(false);
+    expect(await deliver()).toBe(false);
+  });
+  it('keeps working when another channel cannot be read', async () => {
+    bind('telegram', now);
+    vi.spyOn(channelHub.service('chat'), 'activeBinding').mockRejectedValue(new Error('busy'));
+    expect(await deliver()).toBe(true);
+    expect(tries).toEqual(['telegram']);
   });
   it('does not fall back if the emergency stop takes effect during delivery', async () => {
     bind('telegram', now);
@@ -233,6 +253,14 @@ describe('owner messages', () => {
     expect(await channelHub.service('telegram').handleInbound({ accountId: 'a', peerId: 'dm', text: 'yes' })).not.toBe(noticeReply(input));
     state.prompts = [prompt()];
     expect(await inbound('批准')).not.toBe(noticeReply(input));
+  });
+  it('stops answering for the reminder once the owner says something else', async () => {
+    bind('chat', now);
+    writeFileSync(configFile(), JSON.stringify({ channels: { chat: { enabled: true, sessions: false } } }));
+    expect(await deliver()).toBe(true);
+    expect(await inbound('好')).toBe(noticeReply(input));
+    await inbound('/status');
+    expect(await inbound('好')).not.toBe(noticeReply(input));
   });
 });
 

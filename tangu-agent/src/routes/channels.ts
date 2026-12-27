@@ -60,7 +60,7 @@ router.get('/agent/channels', authMiddleware, async (req: AuthRequest, res) => {
 
 const localNotice: RequestHandler = (req, res, next) => {
   if (isMultiAccount() || !channelHub.available()) { res.sendStatus(404); return; }
-  if (parseRemoteOrigin(req.headers)) { res.status(403).json({ code: 'LOCAL_ONLY' }); return; }
+  if (parseRemoteOrigin(req.headers) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) { res.status(403).json({ code: 'LOCAL_ONLY' }); return; }
   next();
 };
 

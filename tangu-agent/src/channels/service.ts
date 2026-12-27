@@ -983,12 +983,11 @@ export class ChannelService {
       if (channelGone()) return null;
       const b = await this.findBinding(msg.accountId, msg.peerId, msg.agentSlug, channelGone);
       if (b && receivedAt !== null && !channelGone() && !isMultiAccount() && !this.multiPeer && b.peer_id === msg.peerId && !isGroupPeer(this.kind, msg.peerId)) {
-        try {
-          await query(`UPDATE tangu_wechat_bindings SET owner_last_inbound_at = ?
-            WHERE id = ? AND account_id = ? AND peer_id = ? AND is_active = TRUE
-              AND (owner_last_inbound_at IS NULL OR owner_last_inbound_at < ?)`,
-          [receivedAt, b.id, msg.accountId, msg.peerId, receivedAt]);
-        } catch { /* A timestamp failure must not drop a message. */ }
+        // Not awaited: a slow or failed write must not hold up a message.
+        void query(`UPDATE tangu_wechat_bindings SET owner_last_inbound_at = ?
+          WHERE id = ? AND account_id = ? AND peer_id = ? AND is_active = TRUE
+            AND (owner_last_inbound_at IS NULL OR owner_last_inbound_at < ?)`,
+        [receivedAt, b.id, msg.accountId, msg.peerId, receivedAt]).catch(() => {});
       }
       return b;
     });
@@ -1006,8 +1005,10 @@ export class ChannelService {
     const isVerdict = !cmd && (APPROVE_RE.test(text) || REJECT_RE.test(text));
     const head = this.prompts.get(key)?.[0];
     const reminder = this.ownerReminder;
-    if (!head && isVerdict && reminder?.bindingId === binding.id && reminder.pending()) {
-      return lockedNow() ? REMOTE_LOCKED_CHANNEL_REPLY : reminder.reply;
+    if (!head && reminder?.bindingId === binding.id) {
+      if (isVerdict && !attachments.length && reminder.pending()) return lockedNow() ? REMOTE_LOCKED_CHANNEL_REPLY : reminder.reply;
+      // Any other message moves the chat on, so a later "OK" answers the agent, not the reminder.
+      this.ownerReminder = undefined;
     }
 
     // Channel Session 关闭时不驱动 agent 会话(收件箱转发独立于此,仍可能在推送)。
