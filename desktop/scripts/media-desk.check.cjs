@@ -205,7 +205,7 @@ async function main() {
         const r = el.getBoundingClientRect()
         return { labels: [...el.querySelectorAll('button')].map((b) => b.textContent.trim()), inside: r.left >= area.left && r.right <= area.right && r.top >= area.top && r.bottom <= area.bottom, h: Math.round(r.height), w: Math.round(r.width) }
       })
-      check('c 图旁一排', JSON.stringify(row?.labels) === JSON.stringify(['去除背景', '扩展画面', '裁切', '下载', '图像工作室']) && row.inside, row)
+      check('c 图旁一排', JSON.stringify(row?.labels) === JSON.stringify(['去除背景', '扩展画面', '裁切', '下载', '放进分镜', '图像工作室']) && row.inside, row)
       await shot('selected')
       await win.locator('.agent-desk [data-action="crop"]').click()
       await win.locator('.agent-desk .ims-works-pick .ims-crop').waitFor(); await sleep(300)
