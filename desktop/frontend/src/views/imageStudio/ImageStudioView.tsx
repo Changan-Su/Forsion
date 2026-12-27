@@ -144,7 +144,7 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
   const fit = () => {
     if (!compact) { view.fitTo(visibleWithPlaceholders, 64); return }
     // A chat's canvas is one long column in a narrow place: frame its end, and the selected image when it is further up.
-    view.fitTo(visibleWithPlaceholders.slice().sort((a, b) => a.y + a.h - b.y - b.h).slice(-3).map(i => ({ x: i.x, y: i.y, w: i.w, h: i.h + 28 })), 48)
+    view.fitTo(visibleWithPlaceholders.slice().sort((a, b) => a.y + a.h - b.y - b.h).slice(-3).map(i => ({ x: i.x, y: i.y, w: i.w, h: i.h + 28 })), 68)
     const picked = selection.length === 1 && items.find(i => i.id === selection[0])
     if (!picked) return
     const { h } = hostSize(host.current), top = picked.y * view.vpRef.current.z + view.vpRef.current.y
