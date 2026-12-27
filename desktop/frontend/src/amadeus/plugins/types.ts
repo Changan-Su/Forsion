@@ -3661,8 +3661,19 @@ export interface PluginContext {
      *    `quote(text)`(挂成输入框上方的引用条,不发送、不动草稿)、`prefill(text)`(接在输入框草稿后面并聚焦,回车由用户按)、
      *    `dispose()`(之后 `el` 立刻还给你:宿主只动自己挂进去的那一层,清空 `el` 或在它上面再挂都行)。`quote` / `prefill` 在对话还没接上时调用也不丢;`prefill` 在视图还在后台标签里时也落进输入框,连调几次按先后都接上。
      *    禁用 / 重载时宿主统一收掉。`el` 要有确定的高度(对话撑满它)。
-     *  旧宿主 / 没有对话能力的宿主没有:`ctx.tangu?.mountChat`,缺席时退回 `startChat`。 */
-    mountChat?(el: HTMLElement, o?: { agent?: string; folder?: string; title?: string }): import('./tanguSeam').TanguChatMount
+     *  旧宿主 / 没有对话能力的宿主没有:`ctx.tangu?.mountChat`,缺席时退回 `startChat`。
+     *
+     *  2026-12-27+ (check `chatModeLock`): `mode` pins the chat to one of your own modes — the short id from your
+     *  `tangu-plugin.json`, as in `startChatMode`. The input box then shows the mode's name and offers no way to leave it. When
+     *  the mode is not available you get `ok: false` and an error in the view, never an ordinary chat with every tool. The mode is
+     *  part of what the chat is remembered by, next to `folder`. `onSession(sessionId)` runs each time a chat is attached
+     *  (first time, retry, a new one); the handle's `renew()` starts a new chat in place, with the old one left in the session
+     *  list, and resolves `ok: false` with the old chat still showing when that fails. After your plugin is updated an old chat
+     *  in your mode can be read but not continued; the mode button then reads "Mode updated · New chat" and does the same as
+     *  `renew()` (a plugin signed by Forsion gets "Continue with the new version" instead, in the same chat). **Older hosts ignore `mode` and mount an ordinary chat**: without `chatModeLock`, use `startChatMode`. */
+    mountChat?(el: HTMLElement, o?: { agent?: string; folder?: string; title?: string; mode?: string; onSession?: (sessionId: string) => void }): import('./tanguSeam').TanguChatMount
+    /** `mountChat` takes `mode` and `onSession`, and its handle has `renew()`. */
+    chatModeLock?: true
     /** 把「新对话」输入区整块挂进 `el`(2026-10-18+):就是主页那一套 —— Agent 条、项目栏、运行位置、额外文件夹、
      *  模型 / 模式 / 附件 / 引用 / 语音 / 技能。用户按发送 → 宿主建新会话、切到 Tangu、发出去;插件改不了要发的内容(`draft()` 只读)。
      *  和 `ui.mountChatBox` 的分工:那个是插件自己的草稿、提交归插件;这个提交归宿主。

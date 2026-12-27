@@ -23,6 +23,7 @@ import { openSyncSettings } from '../sync/vaultSyncActions'
 import { failureCodeKey, failureText } from '../sync/vaultSyncText'
 import { openPenzorSync, penzorSyncReady } from '../services/syncSetup'
 import { checkQuotaAlerts } from './quotaAlerts'
+import { sessionOnScreen } from './childChatStore'
 
 /** 已弹过的提醒(localStorage:key → 弹出时刻)。key **不含行号** —— 行号会随编辑上下漂,
  *  用「路径 + 提醒时刻 + 文本」才认得出是同一条。7 天前的条目每次启动顺手清掉。 */
@@ -231,7 +232,8 @@ export function installNotificationWiring(): void {
       if (s.runningBySession[sid]) continue
       // 正看着的会话,结果就在眼前 —— 但只在窗口确实在前台时算「正看着」:发完任务就切去别的应用,这个会话仍是选中的,
       // 不报的话它跑完时应用内、系统都没有任何提醒(用户实报「任务完成没有系统通知」)。在后台照常报,notifyApp 会跟发系统通知。
-      if (sid === s.activeId && windowInFront()) continue
+      // 挂在插件视图、分屏或小窗里的对话不是主区选中的那条,同样算「正看着」
+      if (windowInFront() && (sid === s.activeId || (typeof document !== 'undefined' && sessionOnScreen(sid)))) continue
       const msgs = s.messagesBySession[sid] || []
       const last = [...msgs].reverse().find((m) => m.role === 'assistant')
       if (last?.status !== 'done' && last?.status !== 'error') continue

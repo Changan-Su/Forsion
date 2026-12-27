@@ -473,7 +473,7 @@ async function startChatMode(o: { modes: string[]; draft?: string; alive: () => 
  *  动态 import:那边回头引本文件的 waitBackend / agentKnown。 */
 function mountChat(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount {
   let disposed = false
-  let mounted: { latest(): Promise<TanguStartChatResult>; dispose(): void } | null = null
+  let mounted: { latest(): Promise<TanguStartChatResult>; renew(): Promise<TanguStartChatResult>; dispose(): void } | null = null
   const type = pluginChatType(o)
   let ownQuote = 0 // 这次挂载自己投的那条引用的序号(引用位是全应用共用的一个槽,同名的另一次挂载也往里投)
   const dispose = (): void => {
@@ -509,6 +509,7 @@ function mountChat(el: HTMLElement, o: TanguChatMountOptions): TanguChatMount {
     },
     // 预填按会话投(Composer2 消费):会话接上之后才有 id,所以排在接上之后。
     prefill: (text) => { if (typeof text === 'string' && text.trim()) void session().then((r) => { if (!disposed && r.ok && r.sessionId) usePluginChat.getState().queue(r.sessionId, text) }) },
+    renew: () => ready.then(() => (disposed || !mounted ? { ok: false, error: 'disposed' } : mounted.renew())),
     dispose,
   }
 }
