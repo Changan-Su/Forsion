@@ -2,7 +2,7 @@
 import { expect, it } from 'vitest'
 import { editAnswers } from '@amadeus-shared/db/formEdits'
 import type { FormQuestion } from '@amadeus-shared/db/formView'
-import { changesOf, distinct, editDraftKey, editProblems, editQuestions, leftover, newDraftKey, ownQuestions, saveProblem, touchedOf } from './ownResponse'
+import { changesOf, distinct, editProblems, editQuestions, leftover, ownQuestions, saveProblem, touchedOf } from './ownResponse'
 
 const QS: FormQuestion[] = [
   { id: 'freq', label: '频率', type: 'select', required: true, options: ['偶尔', '经常'] },
@@ -64,11 +64,13 @@ it('没存上的内容只列动过的题,没选中的选项后面写的字也在
   const list = leftover(QS, { freq: '偶尔', from: ['朋友'] }, { why: '忙', f1: '活动' })
   expect(list.map((x) => [x.q.id, x.q.label])).toEqual([['why', '原因'], ['f1', '来源 · 其他']])
 })
-it('草稿键:新填的和修改的分开,每份回答各一把', () => {
-  expect(new Set([newDraftKey('t'), editDraftKey('t', 'a'), editDraftKey('t', 'b'), editDraftKey('u', 'a')]).size).toBe(4)
-})
 it('错误码:先认 code,没有再看状态码', () => {
   expect([[409, 'STALE'], [409, 'LOCKED'], [409, 'CLOSED'], [409, 'FORM_CHANGED'], [410, 'EXPIRED'], [422, 'INVALID'], [401, undefined], [404, 'NOT_FOUND'], [404, 'UNAVAILABLE'], [413, 'TOO_LARGE'], [429, undefined], [500, undefined], [409, 'toString']]
     .map(([s, c]) => saveProblem(s as number, c as string))).toEqual(['stale', 'locked', 'closed', 'changed', 'expired', 'invalid', 'login', 'gone', 'gone', 'large', 'busy', 'offline', 'offline'])
 })
 it('同一分钟交的两份分得清', () => { expect(distinct(['a', 'b', 'a'])).toEqual(['a', 'b', 'a (2)']) })
+it('多选只换了勾选顺序的不算改', () => {
+  const qs: FormQuestion[] = [{ id: 'm', label: '渠道', type: 'multiselect', options: ['甲', '乙'] }]
+  expect(touchedOf(qs, { m: ['甲', '乙'] }, { m: ['乙', '甲'] })).toEqual({})
+  expect(touchedOf(qs, { m: ['甲', '乙'] }, { m: ['乙'] })).toEqual({ m: ['乙'] })
+})

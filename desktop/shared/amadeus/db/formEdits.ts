@@ -3,7 +3,9 @@ import { checkAnswer, isFillable, nowNamed, questionType, responseRowId, shownId
 import type { CellValue, DbColumn, DbFile } from './schema'
 
 const isEmpty = (v: CellValue | undefined): boolean => v == null || v === '' || v === false || (Array.isArray(v) && !v.length)
-const same = (a: CellValue | undefined, b: CellValue | undefined): boolean => (isEmpty(a) ? isEmpty(b) : JSON.stringify(a) === JSON.stringify(b))
+/** 多选只看选了哪些,先后不算。 */
+const plain = (v: CellValue | undefined): string => JSON.stringify(Array.isArray(v) ? v.map((x) => JSON.stringify(x)).sort() : v)
+export const same = (a: CellValue | undefined, b: CellValue | undefined): boolean => (isEmpty(a) ? isEmpty(b) : plain(a) === plain(b))
 const at = <T>(cells: Record<string, T>, id: string): T | undefined => (Object.hasOwn(cells, id) ? cells[id] : undefined)
 /** 选项换成现在的名字。 */
 const named = <T>(c: DbColumn | undefined, v: T | undefined): T | undefined => (c && v !== undefined ? nowNamed(c, v as CellValue) as T : v)
@@ -11,6 +13,7 @@ const named = <T>(c: DbColumn | undefined, v: T | undefined): T | undefined => (
 /** 把填写人这次改的几题套到他存着的那份上。changes 只带改过的题(补充那一格也算一题),null = 清空。回套完的整份。
  *  没改的题原值照留,哪怕现在的题型放不下、选项删了、题不在问卷里了。
  *  出现条件:改之前看得见、改完看不见的才清掉;改之前就看不见(主人后来加的条件)的照留。
+ *  这次新出现的题,原值放不下、他也没填新的,当没填:那个原值填写页上看不到。选项删掉的原值看得到,仍然要他重新选。
  *  校验只管这次改过的题和这次新出现的题,必填也只拦这两类。 */
 export function editAnswers(columns: DbColumn[], questions: FormQuestion[], stored: Record<string, CellValue>, changes: Record<string, unknown>): AnswerCheck {
   const col = new Map(columns.map((c) => [c.id, c])), touched = (id: string): boolean => Object.hasOwn(changes, id)
@@ -22,7 +25,8 @@ export function editAnswers(columns: DbColumn[], questions: FormQuestion[], stor
   const take = (q: Pick<FormQuestion, 'id' | 'type' | 'options'> & { required?: boolean }, was: boolean, is: boolean): void => {
     if (!is) { if (was) delete cells[q.id]; return }
     if (was && !touched(q.id)) return
-    const r = checkAnswer(q, now(q.id))
+    const got = checkAnswer(q, now(q.id))
+    const r = 'problem' in got && got.problem !== 'option' && !touched(q.id) ? { value: undefined } : got
     if ('problem' in r) { problems[q.id] = r.problem; return }
     if (r.value === undefined) { delete cells[q.id]; if (q.required) problems[q.id] = 'required' }
     else if (!same(r.value, old(q.id))) cells[q.id] = r.value

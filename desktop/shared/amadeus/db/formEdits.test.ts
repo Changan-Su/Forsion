@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyAnswerEdits, editAnswers, editText, writtenCells } from './formEdits'
+import { applyAnswerEdits, editAnswers, editText, same, writtenCells } from './formEdits'
 import { mergeResponses, nowNamed, publicForm } from './formView'
 import { removeOption, renameOption } from './options'
 import type { CellValue, DbFile } from './schema'
@@ -20,6 +20,21 @@ const merge = (d: DbFile, cells: Record<string, CellValue>): DbFile =>
   mergeResponses(d, [{ id: 'a', token: 't', viewId: 'f', seq: 1, cells, submittedAt: '2026-12-27T00:00:00Z' }], NAMES)
 const row = (d: DbFile) => d.rows.find((r) => r.id === 'fr_a')?.cells
 
+describe('比对和校验', () => {
+  it('多选只是先后不同算没改,原来的顺序留着,删掉的选项也不挡', () => {
+    expect([same(['a', 'b'], ['b', 'a']), same(['a', 'b'], ['a']), same(['a', 'a', 'b'], ['a', 'b', 'b'])]).toEqual([true, false, false])
+    const q = { id: 'feat', label: '', type: 'multiselect' as const, options: ['笔记', '日历'] }
+    expect(editAnswers([], [q], { feat: ['笔记', '日历'] }, { feat: ['日历', '笔记'] })).toEqual({ ok: true, cells: { feat: ['笔记', '日历'] } })
+  })
+  it('新出现的题原值放不下:选填的清掉,必填的报必填;选项删掉的仍报选项', () => {
+    const on = { id: 'from', label: '', type: 'select' as const, options: ['朋友', '网上'] }, when = { id: 'from', in: ['网上'] }
+    const go = (q: object, old: CellValue) => editAnswers([], [on, { id: 'x', label: '', type: 'number', when, ...q } as never], { from: '朋友', x: old }, { from: '网上' })
+    expect(go({}, '十岁')).toEqual({ ok: true, cells: { from: '网上' } })
+    expect(go({ required: true }, '十岁')).toEqual({ ok: false, problems: { x: 'required' } })
+    expect(go({ required: true }, 10)).toEqual({ ok: true, cells: { from: '网上', x: 10 } })
+    expect(go({ type: 'select', options: ['甲'] }, '乙')).toEqual({ ok: false, problems: { x: 'option' } })
+  })
+})
 describe('选项现在叫什么', () => {
   it('和并表时换名字的口径一样:改名、改两次、并成一项、旧名字又加回来、删掉', () => {
     const once = renameOption(table(), 'from', '朋友', '熟人')

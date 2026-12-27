@@ -45,6 +45,7 @@ registerMessages({
   'dbpub.block.lookup-filter': { zh: '筛选用到引用列或插件列，不能发布', en: 'Filtered by a lookup or plugin column; cannot be published' },
   'dbpub.block.submitter': { zh: '按「提交人」摆放，不能发布', en: 'Arranged by “Submitted by”; cannot be published' },
   'dbpub.formHint': { zh: '对方只看得到题目，看不到表里的数据。', en: 'People only see the questions, never the data in this database.' },
+  'dbpub.formHintOwn': { zh: '对方只看得到题目和自己交的回答，看不到表里的数据。', en: 'People only see the questions and their own responses, never the data in this database.' },
   'dbpub.form.on': { zh: '开始收集，链接已生成', en: 'Accepting responses — link ready' },
   'dbpub.form.off': { zh: '已停止收集。再打开还是原来的链接', en: 'No longer accepting responses. Turning it back on keeps the same link' },
   'dbpub.form.received': { zh: '收到 {n} 份', en: '{n} received' },
@@ -228,17 +229,17 @@ function ViewRow({ view, tag, live, current, disabled, busy, url, onToggle, onFo
           </div>
           {qr && <img className="amxc-qr" src={qr} alt={t('dbpub.qr')} />}
           {onForm && live.kind === 'form' && live.settings && <FormSettings settings={live.settings} features={live.features ?? []} onChange={(p) => onForm(live, p)} />}
-          <div className="amxc-hint">{t(live.kind === 'form' ? 'dbpub.formHint' : 'dbpub.readHint')}</div>
+          <div className="amxc-hint">{t(live.kind !== 'form' ? 'dbpub.readHint' : live.settings?.login && live.settings.viewOwn ? 'dbpub.formHintOwn' : 'dbpub.formHint')}</div>
         </>
       )}
     </div>
   )
 }
 
-/** 点一个开关要发的设置。关掉前一个,靠它的几个在同一次请求里一起关:服务端不收「关登录、开着查看」。旧服务端不认得的键不发。 */
-function flagPatch(key: keyof AmadeusFormSettings, on: boolean, features: string[]): Partial<AmadeusFormSettings> {
+/** 点一个开关要发的设置。关掉前一个,靠它的几个在同一次请求里一起关:服务端不收「关登录、开着查看」。旧服务端不认得的键不发;已经开着的照发,不然关不掉。 */
+function flagPatch(key: keyof AmadeusFormSettings, on: boolean, features: string[], now: AmadeusFormSettings): Partial<AmadeusFormSettings> {
   const off = on ? [] : key === 'login' ? ['viewOwn', 'editOwn'] : key === 'viewOwn' ? ['editOwn'] : []
-  return { [key]: on, ...Object.fromEntries(off.filter((k) => features.includes(k)).map((k) => [k, false])) }
+  return { [key]: on, ...Object.fromEntries(off.filter((k) => features.includes(k) || now[k as 'editOwn']).map((k) => [k, false])) }
 }
 
 /** 问卷的收集设置。改一项存一项,先按改后的显示,按点的先后一个个存;没存成的由上层重取后退回原来的。 */
@@ -259,8 +260,9 @@ function FormSettings({ settings, features, onChange }: { settings: AmadeusFormS
   type Flag = 'login' | 'once' | 'notify' | 'viewOwn' | 'editOwn'
   /** 前一个开关没开,这一个用不了:查看要登录,修改要能查看。 */
   const waits = (key: Flag): boolean => (key === 'viewOwn' ? !s.login : key === 'editOwn' && !(s.login && s.viewOwn))
-  const flag = (key: Flag): React.ReactElement => <SettingsSwitch checked={!!s[key] && !waits(key)} disabled={waits(key)} label={t(`dbpub.form.${key}`)} onChange={(v) => save(flagPatch(key, v, features))} />
-  const views = features.includes('viewOwn'), edits = features.includes('editOwn')
+  const flag = (key: Flag): React.ReactElement => <SettingsSwitch checked={!!s[key] && !waits(key)} disabled={waits(key)} label={t(`dbpub.form.${key}`)} onChange={(v) => save(flagPatch(key, v, features, s))} />
+  // 服务端暂时写不了表时 features 里没有 editOwn:已经开着的照样显示、能关,关了就不能再开
+  const views = features.includes('viewOwn'), edits = features.includes('editOwn') || !!s.editOwn
   return (
     <div className="amxc-form">
       {row(<Users size={14} />, 'login', flag('login'))}

@@ -1,8 +1,8 @@
 /**
  * 填写人看、改自己交的那份问卷答案:公开填写页(web/src/shareFormPage.tsx)用的纯逻辑。
- * ⚠️ 和 FormControl 一样,只能依赖 i18n 和 shared。
+ * ⚠️ 和 FormControl 一样,除了它只能依赖 i18n 和 shared。
  */
-import { editAnswers } from '@amadeus-shared/db/formEdits'
+import { editAnswers, same } from '@amadeus-shared/db/formEdits'
 import type { AnswerProblem, FormQuestion } from '@amadeus-shared/db/formView'
 import type { CellValue } from '@amadeus-shared/db/schema'
 import { answerOf, answersOf, openFills } from './FormControl'
@@ -14,15 +14,13 @@ export type Raw = Record<string, CellValue | null | undefined>
 /** 比打开时改了什么:题目(含补充那一格)的编号 → 新值,null = 清空。 */
 export type Changes = Record<string, CellValue | null>
 
-export const newDraftKey = (token: string): string => `forsion.form.draft:${token}`
-export const editDraftKey = (token: string, id: string): string => `forsion.form.edit:${token}:${id}`
-
-const blank = (v: unknown): boolean => v == null || v === '' || v === false || (Array.isArray(v) && !v.length)
+export const blank = (v: unknown): boolean => v == null || v === '' || v === false || (Array.isArray(v) && !v.length)
 const picksOf = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === 'string' && v ? [v] : [])
 const isChoice = (q: FormQuestion): boolean => q.type === 'select' || q.type === 'multiselect'
 /** 每一格的编号和题型,补充的格子算文字。 */
-const slots = (questions: FormQuestion[]): Map<string, Pick<FormQuestion, 'type'>> => {
-  const out = new Map<string, Pick<FormQuestion, 'type'>>()
+type Slot = Pick<FormQuestion, 'type' | 'options'>
+export const slots = (questions: FormQuestion[]): Map<string, Slot> => {
+  const out = new Map<string, Slot>()
   for (const q of questions) { out.set(q.id, q); for (const f of q.fill ?? []) out.set(f.id, { type: 'text' }) }
   return out
 }
@@ -53,13 +51,12 @@ export const editQuestions = (questions: FormQuestion[], cells: Raw): FormQuesti
   return gone.length ? { ...q, options: [...(q.options ?? []), ...gone] } : q
 })
 
+const valueOf = (q: Slot, v: CellValue | null | undefined): CellValue | null => { const x = answerOf(q, v ?? undefined); return x === undefined || blank(x) ? null : x }
+/** 两个值算不算一样:数字题比数值,多选比选了哪些,空的都一样。 */
+export const eq = (q: Slot, a: CellValue | null | undefined, b: CellValue | null | undefined): boolean => same(valueOf(q, a), valueOf(q, b))
 const pick = (questions: FormQuestion[], was: Raw, now: Raw, ids: Iterable<string>): Changes => {
   const type = slots(questions), out: Changes = {}
-  for (const id of ids) {
-    const value = (raw: Raw): CellValue | null => { const v = answerOf(type.get(id)!, raw[id] ?? undefined); return v === undefined || blank(v) ? null : v }
-    const a = value(was), b = value(now)
-    if (JSON.stringify(a) !== JSON.stringify(b)) out[id] = b
-  }
+  for (const id of ids) if (!eq(type.get(id)!, was[id], now[id])) out[id] = valueOf(type.get(id)!, now[id])
   return out
 }
 /** 他动过的每一格,收起来的题里写的字也算。草稿存的是它,「取消」问不问也看它。 */

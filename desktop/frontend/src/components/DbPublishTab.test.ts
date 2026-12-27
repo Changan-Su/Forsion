@@ -163,6 +163,18 @@ it('关登录、关查看:靠它的开关在同一次请求里一起关', async 
   expect(updateViewPublish).toHaveBeenCalledTimes(2)
   expect([isOn('viewOwn'), isOn('editOwn')]).toEqual([false, false])
 })
+it('服务端暂时不支持修改:已经开着的照样显示、能关,关了不能再开', async () => {
+  const some = ['fill', 'when', 'viewOwn']
+  live = [own({ login: true, viewOwn: true, editOwn: true }, some)]
+  updateViewPublish.mockReset().mockImplementation(async (_t: string, patch: object) => { live = [own({ ...live[0].settings, ...patch }, some)]; return live[0] })
+  await render()
+  expect(isOn('editOwn')).toBe(true)
+  expect(host.textContent).toContain('dbpub.formHintOwn'); expect(host.textContent!.replaceAll('dbpub.formHintOwn', '')).not.toContain('dbpub.formHint')
+  await act(async () => sw('dbpub.form.viewOwn').click())
+  expect(updateViewPublish).toHaveBeenLastCalledWith('t-f', { viewOwn: false, editOwn: false }, 'v')
+  expect(sw('dbpub.form.editOwn')).toBeNull()
+  expect(host.textContent).not.toContain('dbpub.formHintOwn')
+})
 it('服务端没有的功能不画开关,关登录也不带它的键', async () => {
   live = [own({ login: true }, ['fill', 'when', 'viewOwn'])]
   await render()
