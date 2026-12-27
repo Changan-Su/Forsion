@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { editInputs, makeImageEditTool, sha256 } from './imageEdit.js';
+import { editInputs, makeImageEditTool, previousOutputs, sha256 } from './imageEdit.js';
 import { configureTangu } from '../../seams/runtime.js';
 import { createTanguProfile } from '../../profiles/index.js';
 
@@ -84,6 +84,20 @@ describe('edit_image attachment boundary', () => {
     expect(await tool.execute({ prompt: 'Edit', previous_outputs: ['private.png'] }, { ...ctx(), listDisplayFiles: async () => shown })).toMatch(/not an image generated in this conversation/);
     expect(await tool.execute({ prompt: 'Edit', previous_outputs: ['edit-x.png'] }, { ...ctx(), listDisplayFiles: undefined })).toMatch(/not an image generated in this conversation/);
     expect(edit).not.toHaveBeenCalled();
+  });
+  it('a name that ends like another image still finds the one it starts with, and only when one fits', async () => {
+    const one = 'image-5d1d84a1-572d-44ad-aa26-ab2174545212-1.jpg', two = 'image-b288fd8b-5571-42ee-9dca-3f6da29fdf5a-1.jpg';
+    const file = (name: string, source: string | undefined = 'generate_image') => ({ name, mime: 'image/jpeg', dataUrl: `data:image/jpeg;base64,${name}`, source });
+    const find = async (ref: string, files: unknown[]) => (await previousOutputs([ref], { listDisplayFiles: async () => files } as any))[0].name;
+    const mixed = 'image-5d1d84a1-572d-44ee-9dca-3f6da29fdf5a-1.jpg';
+    expect(await find(mixed, [file(one), file(two)])).toBe(one);
+    expect(await find(two, [file(one), file(two)])).toBe(two);
+    for (const files of [
+      [file(two)],
+      [file(one.replace('-1.jpg', '-2.jpg'))], // the other picture of the same call
+      [file(one), file('image-5d1d84a1-0000-4000-8000-000000000000-1.jpg')],
+      [file(one, 'image_search')], [file(one, undefined as any)].map((f) => ({ ...f, source: undefined })),
+    ]) await expect(find(mixed, files)).rejects.toThrow('not an image generated in this conversation');
   });
   it('prefers the session model and propagates cancellation without displaying a late result', async () => {
     const ac = new AbortController();

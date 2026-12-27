@@ -96,6 +96,14 @@ export function editInputs(inputs: ReadonlyArray<{ url: string; name?: string }>
   ];
 }
 
+/** With several of these long names in view, a model starts one and finishes it with the end of another. The first part of the id
+ *  and the number say which image is meant, as long as exactly one image fits. */
+function onlyMatch<T extends { name: string }>(files: readonly T[], ref: string): T | undefined {
+  const key = (name: string) => /^((?:image|edit)-[0-9a-f]{8})-.*(-\d+)\.\w+$/.exec(name)?.slice(1).join('');
+  const want = key(ref), fits = want ? files.filter(f => key(f.name) === want) : [];
+  return new Set(fits.map(f => f.name)).size === 1 ? fits[0] : undefined;
+}
+
 /** previous_outputs → 本会话生图工具产出的图。只当名字去查展示记录,不当路径读;没打 source 标记的(display_file 展示的本机文件)不算。 */
 export async function previousOutputs(refs: unknown, ctx: Pick<ToolContext, 'listDisplayFiles' | 'cwd'>): Promise<Array<{ url: string; name: string }>> {
   if (refs === undefined) return [];
@@ -104,14 +112,15 @@ export async function previousOutputs(refs: unknown, ctx: Pick<ToolContext, 'lis
   const files = (await ctx.listDisplayFiles?.()) ?? [];
   return Promise.all(refs.map(async (ref) => {
     if (typeof ref !== 'string' || !/^[\w.-]{1,128}$/.test(ref)) throw new Error(`previous_outputs takes file names of images generated in this conversation (e.g. edit-3f2a.png), not paths or URLs: ${String(ref)}`);
-    const item = files.find(f => f?.name === ref && IMAGE_TOOL_SOURCES.has(f.source as string));
+    const made = files.filter(f => f && IMAGE_TOOL_SOURCES.has(f.source as string));
+    const item = made.find(f => f.name === ref) ?? onlyMatch(made, ref);
     if (!item) throw new Error(`${ref} is not an image generated in this conversation. Ask the user to attach it instead.`);
-    if (item.dataUrl) return { url: item.dataUrl, name: ref };
+    if (item.dataUrl) return { url: item.dataUrl, name: item.name };
     if (!item.path) throw new Error(`${ref} has no stored bytes. Ask the user to attach it instead.`);
     let buf: Buffer;
     try { buf = await fs.readFile(path.resolve(ctx.cwd || '', item.path)); } catch { throw new Error(`${ref} no longer exists on disk. Ask the user to attach it instead.`); }
     if (!item.sha256 || sha256(buf) !== item.sha256) throw new Error(`${ref} has changed on disk since it was generated. Ask the user to attach it instead.`);
-    return { url: `data:${item.mime || 'image/png'};base64,${buf.toString('base64')}`, name: ref };
+    return { url: `data:${item.mime || 'image/png'};base64,${buf.toString('base64')}`, name: item.name };
   }));
 }
 
