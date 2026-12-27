@@ -10,7 +10,6 @@ export const NOTE_SWITCH_STAGES = [
 export type NoteSwitchStage = typeof NOTE_SWITCH_STAGES[number]
 
 export type NoteSwitchTimingSnapshot = {
-  path: string
   order: NoteSwitchStage[]
   stages: Record<NoteSwitchStage, number | null>
   segments: Record<Exclude<NoteSwitchStage, 'switchStart'>, number | null>
@@ -23,14 +22,14 @@ export type NoteSwitchTiming = {
 }
 
 type Clock = () => number
-type Sample = { path: string; marks: Map<NoteSwitchStage, number> }
+type Sample = { marks: Map<NoteSwitchStage, number> }
 
 const MAX_RECENT_SAMPLES = 8
 const recentSamples: Sample[] = []
 
 const rounded = (value: number): number => Math.round(value)
 
-function snapshotOf({ path, marks }: Sample): NoteSwitchTimingSnapshot {
+function snapshotOf({ marks }: Sample): NoteSwitchTimingSnapshot {
   // A concurrent read may finish between parsing and confirmation that the editor mounted.
   const order = [...marks.keys()].sort((a, b) => marks.get(a)! - marks.get(b)!)
   const start = marks.get('switchStart')
@@ -43,12 +42,12 @@ function snapshotOf({ path, marks }: Sample): NoteSwitchTimingSnapshot {
     const stage = order[i]
     if (stage !== 'switchStart') segments[stage] = rounded(marks.get(stage)! - marks.get(order[i - 1])!)
   }
-  return { path, order, stages, segments }
+  return { order, stages, segments }
 }
 
-/** Only committed unified pages enter the renderer's local history. Nothing is sent externally. */
-export function createNoteSwitchTiming(path: string, clock: Clock = () => performance.now()): NoteSwitchTiming {
-  const sample: Sample = { path, marks: new Map() }
+/** Only mounted unified pages enter local history. It can span accounts, so omit paths. Nothing is sent externally. */
+export function createNoteSwitchTiming(_path: string, clock: Clock = () => performance.now()): NoteSwitchTiming {
+  const sample: Sample = { marks: new Map() }
   let committed = false
 
   const timing: NoteSwitchTiming = {

@@ -23,19 +23,23 @@ describe('note switch timing', () => {
     now = 141; markNoteSwitchTiming(timing, 'bodyParsed')
     now = 158; markNoteSwitchTiming(timing, 'firstPaint')
     now = 171; markNoteSwitchTiming(timing, 'secondRead')
-    markNoteSwitchTiming(timing, 'secondRead')
+    now = 190; markNoteSwitchTiming(timing, 'secondRead')
 
-    const [sample] = getRecentNoteSwitchTimings()
-    expect(sample.order).toEqual([...NOTE_SWITCH_STAGES])
-    expect(sample.stages).toEqual({ switchStart: 0, routeRead: 8, editorConstructed: 16, bodyParsed: 41, firstPaint: 58, secondRead: 71 })
-    expect(sample.segments).toEqual({ routeRead: 8, editorConstructed: 8, bodyParsed: 25, firstPaint: 17, secondRead: 13 })
+    expect(getRecentNoteSwitchTimings()).toStrictEqual([{
+      order: [...NOTE_SWITCH_STAGES],
+      stages: { switchStart: 0, routeRead: 8, editorConstructed: 16, bodyParsed: 41, firstPaint: 58, secondRead: 71 },
+      segments: { routeRead: 8, editorConstructed: 8, bodyParsed: 25, firstPaint: 17, secondRead: 13 },
+    }])
   })
 
-  it('keeps only the last eight committed samples', () => {
-    for (let i = 0; i < 9; i++) createNoteSwitchTiming(`Notes-${i}.md`).commit()
-    expect(getRecentNoteSwitchTimings()).toHaveLength(8)
-    expect(getRecentNoteSwitchTimings()[0].path).toBe('Notes-1.md')
-    expect(getRecentNoteSwitchTimings(1)[0].path).toBe('Notes-8.md')
+  it('keeps the last eight switches in commit order even for the same note', () => {
+    for (let i = 1; i <= 9; i++) {
+      const timing = createNoteSwitchTiming('Notes.md', () => 0)
+      timing.mark('routeRead', i)
+      timing.commit()
+    }
+    expect(getRecentNoteSwitchTimings().map(s => s.stages.routeRead)).toEqual([2, 3, 4, 5, 6, 7, 8, 9])
+    expect(getRecentNoteSwitchTimings(1).map(s => s.stages.routeRead)).toEqual([9])
   })
 
   it('swallows a timing failure without affecting the switch caller', () => {

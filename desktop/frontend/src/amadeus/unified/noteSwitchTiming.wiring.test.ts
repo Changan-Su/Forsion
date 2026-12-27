@@ -27,7 +27,7 @@ beforeEach(() => {
   read.mockReset().mockResolvedValue('Draft')
   write.mockReset()
   onExternalChange.mockClear()
-  usePageStore.setState({ vaultRoot: 'Notes', activePage: null, pages: ['Work.md', 'Notes.md'] })
+  usePageStore.setState({ vaultRoot: 'Notes', onlineVault: null, activePage: null, pages: ['Work.md', 'Notes.md'] })
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -56,6 +56,10 @@ async function open(notePath: string) {
 
 async function frame() {
   await act(async () => { vi.advanceTimersToNextFrame() })
+}
+
+function windowTimings() {
+  return (window as unknown as { __amadeusNoteSwitchTimings: typeof timing.getRecentNoteSwitchTimings }).__amadeusNoteSwitchTimings()
 }
 
 it('starts before the route read and records each milestone once through the mounted editor', async () => {
@@ -89,17 +93,39 @@ it('starts before the route read and records each milestone once through the mou
 
 it('keeps three routed switches separate, including a return to the first path', async () => {
   const paths = ['Notes.md', 'Work.md', 'Notes.md']
-  for (const path of paths) {
+  for (const [index, path] of paths.entries()) {
     await open(path)
     await frame()
+    expect(windowTimings()).toHaveLength(index + 1)
   }
-  expect(read).toHaveBeenCalledTimes(6)
-  const samples = (window as unknown as { __amadeusNoteSwitchTimings: typeof timing.getRecentNoteSwitchTimings }).__amadeusNoteSwitchTimings()
-  expect(samples.map(s => s.path)).toEqual(paths)
-  for (const sample of samples) {
+  expect(read.mock.calls.map(([path]) => path)).toEqual(paths.flatMap(path => [path, path]))
+  for (const sample of windowTimings()) {
+    expect(Object.keys(sample).sort()).toEqual(['order', 'segments', 'stages'])
     expect(sample.order).toHaveLength(6)
     expect(new Set(sample.order)).toEqual(new Set(timing.NOTE_SWITCH_STAGES))
   }
+})
+
+it.each(['before', 'after'])('omits note names when the mount read ends %s an account change in the same window', async when => {
+  const path = '客户甲/报价.md'
+  const vault = { kind: 'online' as const, account: 'A', vaultId: 'notes', libraryId: 'notes', prefix: 'Amadeus/', name: 'Notes' }
+  usePageStore.setState({ vaultRoot: 'cloud://notes', onlineVault: vault, pages: [path] })
+  const second = deferred<string>()
+  read.mockResolvedValueOnce('Draft').mockReturnValueOnce(second.promise)
+  await open(path)
+  await frame()
+  expect(host.querySelector('.ProseMirror')?.textContent).toBe('Draft')
+  if (when === 'before') await act(async () => { second.resolve('Draft') })
+  const pending = timing.beginNoteSwitchTiming(path)
+  await act(async () => { root.render(null) })
+  usePageStore.setState({ onlineVault: { ...vault, account: 'B' }, pages: [] })
+  pending.commit()
+  if (when === 'after') await act(async () => { second.resolve('Draft') })
+
+  const samples = windowTimings()
+  expect(samples.map(s => s.order)).toEqual([timing.NOTE_SWITCH_STAGES, ['switchStart']])
+  for (const sample of samples) expect(sample).not.toHaveProperty('path')
+  expect(JSON.stringify(samples)).not.toMatch(/客户甲|报价/)
 })
 
 it('keeps the actual order and nonnegative intervals when the mount read finishes before creation', async () => {
@@ -164,11 +190,20 @@ it('does not report parsing or a frame when editor creation rejects', async () =
 it('still displays the note if the timing probe throws', async () => {
   const mark = vi.fn(() => { throw new Error('Timing failed') })
   vi.spyOn(timing, 'beginNoteSwitchTiming').mockImplementation(path => ({ ...timing.createNoteSwitchTiming(path), mark }))
+  const first = deferred<string>()
+  read.mockReturnValueOnce(first.promise)
   await open('Work.md')
-  await frame()
-  expect(mark).toHaveBeenCalled()
-  expect(read).toHaveBeenCalledTimes(2)
+  expect(read).toHaveBeenCalledTimes(1)
+  await act(async () => { first.resolve('Draft') })
   expect(host.querySelector('.ProseMirror')?.textContent).toBe('Draft')
+  await frame()
+  expect(host.querySelector('.ProseMirror')?.textContent).toBe('Draft')
+  await act(async () => { root.render(null) })
+  expect(mark).toHaveBeenCalled()
+  expect(read.mock.calls.map(([path]) => path)).toEqual(['Work.md', 'Work.md'])
+  expect(write).not.toHaveBeenCalled()
+  expect(windowTimings().map(s => s.order)).toEqual([['switchStart']])
+  expect(windowTimings()[0]).not.toHaveProperty('path')
 })
 
 it('leaves the frame unknown if scheduling the timing callback fails', async () => {
@@ -198,7 +233,8 @@ it('drops superseded and unreadable routes and preserves the body on a null moun
   read.mockResolvedValueOnce('Draft').mockResolvedValueOnce(null)
   await open('Work.md')
   await frame()
-  expect(timing.getRecentNoteSwitchTimings().map(s => s.path)).toEqual(['Work.md'])
+  expect(timing.getRecentNoteSwitchTimings()).toHaveLength(1)
+  expect(read.mock.calls.at(-1)?.[0]).toBe('Work.md')
   expect(host.querySelector('.ProseMirror')?.textContent).toBe('Draft')
   expect(write).not.toHaveBeenCalled()
 })
