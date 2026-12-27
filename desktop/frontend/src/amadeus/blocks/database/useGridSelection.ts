@@ -302,7 +302,8 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
       if (!second) typed.leave()
       swallow = !second && !direct
       if (!second) select(e.shiftKey ? extendTo(store.get().sel, p) : single(p))
-      if (!direct) startDrag('select', e)
+      // 光标要放进输入框时,拖动归它选字
+      if (!direct && !(second && (e.target as Element).matches(FIELD))) startDrag('select', e)
     }, true)
     on<MouseEvent>(host, 'mousedown', (e) => {
       if ((e.target as Element).closest?.('.amx-db-fillhandle')) { e.preventDefault(); e.stopPropagation(); return }

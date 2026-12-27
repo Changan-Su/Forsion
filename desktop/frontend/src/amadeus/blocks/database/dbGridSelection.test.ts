@@ -436,6 +436,16 @@ describe('letters and focus', () => {
     expect([col('p'), at()]).toEqual([['Bo', 'Ann'], 'r2 p'])
     act(() => { undoDb(REF) }); expect([col('p'), undoDb(REF)]).toEqual([['Ann', 'Ann'], null])
   })
+  it('dragging in a person field that is already selected picks its text, not more cells', async () => {
+    await mount(table({ columns: [{ id: 'p', name: 'Who', type: 'person' }, { id: 'a', name: 'Title', type: 'text' }], rows: [1, 2].map((i) => ({ id: `r${i}`, cells: { a: `t${i}`, p: `P${i}` } })) } as never))
+    const field = cell('r1', 'p').querySelector('input')!, sweep = async (): Promise<string> => {
+      await pointer('pointerdown', field, spot(0, 1)); await pointer('pointermove', document, spot(1, 2)); await pointer('pointerup', document, spot(1, 2))
+      return (await clip('copy'))['text/plain']
+    }
+    await pressCell(field); layOut()
+    expect(await sweep()).toBe('P1')
+    await pressCell(inner('r2', 'a')); expect(await sweep()).toBe('P1\tt1\nP2\tt2')
+  })
   it('Tab while editing saves and selects the next cell; on the last one it goes on below the rows', async () => {
     await mount(table({ columns: [{ id: 'a', name: 'Title', type: 'text' }, { id: 'n', name: 'Num', type: 'number' }] } as never))
     await pressCell(inner('r3', 'a')); await land(grid(), 'x')
