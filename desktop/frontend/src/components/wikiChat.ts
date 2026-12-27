@@ -128,21 +128,32 @@ export function remarkWiki() {
 /** 普通 Markdown 链接指向文件时的目标(D25):`src/a.ts`、`src/a.ts:12`、`a.ts:12-30`、`a.ts:12:5`(行:列,列不用)、
  *  `a.ts#L12-L20`、`file:///abs/a.ts`。GPT / Codex 系模型常这样写。网址、`#锚点`、`mailto:` 之类 → null。
  *  行号写成 0 或解不出来时只丢行号,文件照样打开。 */
-export function parseFileHref(href: string): { path: string; line?: number; end?: number; page?: number } | null {
+export function parseFileHref(href: string, allowDirectory = false): { path: string; line?: number; end?: number; page?: number } | null {
   let s = href.trim()
-  if (!s || s.startsWith('#') || s.includes('?')) return null
-  if (/^file:\/\//i.test(s)) s = s.slice(7)
+  const fileUrl = /^file:\/\/\//i.test(s)
+  if (fileUrl && /%(?:2f|5c)/i.test(s)) return null
+  // Parse the fragment separately so %23 in a file URL stays part of the name.
+  const hash = s.indexOf('#')
+  const fragment = hash < 0 ? '' : s.slice(hash)
+  if (fragment && !/^#(?:L\d+(?:-L?\d+)?|page=[1-9]\d*)$/i.test(fragment)) return null
+  if (hash >= 0) s = s.slice(0, hash)
+  // Markdown encodes Windows separators as %5C. Decode once before testing the scheme.
+  try { s = fileUrl ? decodeURIComponent(s) : decodeURI(s) } catch { return null }
+  if (!s || s.startsWith('#') || /[?|\x00-\x1f]/.test(s)) return null
+  if (fileUrl) s = s.slice(7).replace(/^\/(?=[a-z]:[\\/])/i, '')
   // 带协议的不算文件;Windows 盘符和「文件名.扩展名:行号」长得像协议,放行
   else if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^[a-z]:[\\/]/i.test(s) && !/^[^/\\:]+\.[A-Za-z0-9]{1,10}:\d/.test(s)) return null
-  try { s = decodeURI(s) } catch { /* 留原文 */ }
-  const pdf = /^(.+\.pdf)#page=([1-9]\d*)$/i.exec(s)
-  if (pdf) return { path: pdf[1], page: Number(pdf[2]) }
-  const m = /^(.+?)(?:#L(\d+)(?:-L?(\d+))?|:(\d+)(?:-(\d+)|:\d+)?)?$/i.exec(s)
+  if (/^[\\/]{2}/.test(s)) return null
+  const pdf = /^#page=([1-9]\d*)$/i.exec(fragment)
+  if (pdf) return /\.pdf$/i.test(s) ? { path: s, page: Number(pdf[1]) } : null
+  const m = fragment ? /^#L(\d+)(?:-L?(\d+))?$/i.exec(fragment) : /^(.+?)(?::(\d+)(?:-(\d+)|:\d+)?)?$/.exec(s)
   if (!m) return null
-  const path = m[1]
-  const line = Number(m[2] ?? m[4]) || undefined
-  const end = Number(m[3] ?? m[5]) || undefined
-  if (!line && !/\.[A-Za-z0-9]{1,10}$/.test(path)) return null
+  const path = fragment ? s : m[1]
+  const line = Number(m[fragment ? 1 : 2]) || undefined
+  const end = Number(m[fragment ? 2 : 3]) || undefined
+  const absolute = /^\/|^[A-Za-z]:[\\/]/.test(path)
+  if (/^[a-z]:/i.test(path) && path.slice(2).includes(':')) return null
+  if (!line && !/\.[A-Za-z0-9]{1,10}$/.test(path) && !(allowDirectory && absolute)) return null
   return { path, ...(line ? { line, ...(end && end > line ? { end } : {}) } : {}) }
 }
 

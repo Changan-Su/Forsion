@@ -1,7 +1,7 @@
 import type { Root, Nodes, PhrasingContent } from 'mdast'
 import type { AgentConfig, TanguDesktopConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { isHostPath } from '@amadeus-shared/pdfLink'
-import { resolveAgainst } from './wikiChat'
+import { parseFileHref, resolveAgainst } from './wikiChat'
 
 export interface ChatFileSource extends Pick<UiMessage, 'toolEvents' | 'displayFiles'> {
   sessionId: string
@@ -38,7 +38,8 @@ export function chatFileIndex(source: ChatFileSource, vault?: string | null) {
       }
     }
   }
-  if (source.local && source.execMode === 'host') {
+  const localChat = source.local && source.execMode === 'host'
+  if (localChat) {
     for (const f of source.displayFiles ?? []) if (!f.dataUrl && (!f.sourceSessionId || f.sourceSessionId === source.sessionId)) add(f.path)
     for (const e of source.toolEvents ?? []) {
       if (!e.done || e.result == null || /^Error[:\s]/i.test(e.result) || e.parked || e.isError || !e.arguments || !['read_file', 'read_document', 'write_file', 'edit_file', 'multi_edit', 'view_image', 'display_file'].includes(e.name)) continue
@@ -50,13 +51,55 @@ export function chatFileIndex(source: ChatFileSource, vault?: string | null) {
   const pattern = keys.length && keys.join('').length <= 64000
     ? new RegExp('(^|[\\s(（【「“‘，。；：、])(' + keys.map(escape).join('|') + ')(#page=[1-9]\\d*|#L[1-9]\\d*(?:-L?\\d+)?|:[1-9]\\d*(?:-\\d+)?)?(?=$|[\\s)）】」”’，。；：、！？,;!?]|\\.(?:\\s|$))', 'g')
     : null
-  return { paths, pattern, byName, source }
+  return { paths, pattern, byName, source, localChat }
 }
 export type ChatFileIndex = ReturnType<typeof chatFileIndex>
+
+// A backslash before the wiki alias separator would escape it (including C:\).
+export const pathWithLabel = (path: string, label: string) => path.replace(/\\$/, '/') + '|' + label
 
 // Absolute workspace references cannot be shortened against a different device's vault.
 export function citationRoot(root: string | null, target: string, index?: ChatFileIndex) {
   return index && !index.source.local && isHostPath(target) ? null : root
+}
+
+const command = /^\s*(?:[$>]\s+|(?:[\w.-]+\s+-\S*|rg|grep|find|sed|awk|cat|cd|cp|mv|rm|ls|less|head|tail|open|vim|git|node|python3?|bash|sh|source|sudo|dir|start|explorer|type|copy|del|move|pushd|powershell)\s+)/m
+
+// A drive path needs no tool result to be clickable. Keep quoted paths and code
+// spans intact, but stop at punctuation or whitespace in ordinary prose.
+const driveToken = /(?:file:\/\/\/|[a-z]:[\\/])/i
+const drive = driveToken.source
+const prosePath = new RegExp([
+  // CommonMark leaves a link in a text node if it contains unescaped spaces
+  // or a final backslash that escaped the closing parenthesis.
+  '\\[([^\\[\\]\\r\\n|]+)\\]\\(((?:' + drive + '|/)[^()\\r\\n]*)\\)',
+  '(?:^|[\\s(（【「，。；：、])(?:' + [
+    '["“](' + drive + '[^"”\\r\\n]*)["”]',
+    "['‘](" + drive + "[^'’\\r\\n]*)['’]",
+    '(' + drive + '[^\\s<>"\\x27“”‘’()（）【】「」，。；：、！？,;!?]*?)(?=$|[\\s)）】」，。；：、！？,;!?]|\\.(?:\\s|$))',
+  ].join('|') + ')',
+].join('|'), 'gi')
+
+export function chatPathPieces(text: string, inlineCode = false) {
+  const parts: { text: string; inner?: string; alias?: string }[] = []
+  if ((!driveToken.test(text) && !text.includes('](/')) || (!inlineCode && command.test(text))) return parts
+  const pattern = inlineCode ? /^((?:file:\/\/\/|[a-z]:[\\/])[^\r\n]*)$/gi : prosePath
+  let pos = 0
+  for (const m of text.matchAll(pattern)) {
+    const alias = inlineCode ? undefined : m[1]
+    const label = inlineCode ? m[1] : m[2] ?? m[3] ?? m[4] ?? m[5]
+    if (label.length > 2048 || /[|<>*?[\]]/.test(label)) continue
+    // A literal percent in a native path is not a URL escape.
+    const file = parseFileHref(/^file:/i.test(label) ? label : label.replaceAll('%', '%25'), true)
+    if (!file) continue
+    const suffix = file.page ? '#page=' + file.page : file.line ? '#L' + file.line + (file.end ? '-L' + file.end : '') : ''
+    const start = m.index! + (alias ? 0 : m[0].indexOf(label))
+    if (start > pos) parts.push({ text: text.slice(pos, start) })
+    parts.push({ text: alias ? m[0] : label, inner: file.path.includes('#') ? label : file.path + suffix, alias })
+    pos = start + (alias ? m[0].length : label.length)
+  }
+  if (pos && pos < text.length) parts.push({ text: text.slice(pos) })
+  return parts
 }
 
 // Applied to the cloned Markdown tree after remarkWiki. Never rewrite prompt
@@ -64,16 +107,17 @@ export function citationRoot(root: string | null, target: string, index?: ChatFi
 export function remarkFileRefs(index: ChatFileIndex) {
   const { pattern, byName } = index
   function walk(node: Nodes): void {
-    if (!pattern || !('children' in node) || node.type === 'link' || node.type === 'linkReference') return
+    if (!index.localChat || !('children' in node) || node.type === 'link' || node.type === 'linkReference') return
     const children = node.children
     for (let i = 0; i < children.length; i++) {
       const child = children[i]
       if (child.type !== 'text' && child.type !== 'inlineCode') { walk(child); continue }
       const text = child.value
-      if (child.type === 'text' && /^\s*(?:[$>]\s+|(?:[\w.-]+\s+-\S*|rg|grep|find|sed|awk|cat|cd|cp|mv|rm|ls|less|head|tail|open|vim|git|node|python3?|bash|sh|source|sudo)\s+)/m.test(text)) continue
+      if (child.type === 'text' && command.test(text)) continue
+      if (!pattern && !driveToken.test(text)) continue
       const parts: PhrasingContent[] = []
       let end = 0
-      for (const m of text.matchAll(pattern)) {
+      for (const m of pattern ? text.matchAll(pattern) : []) {
         if (child.type === 'inlineCode' && m[0] !== text) continue
         const path = byName.get(m[2])
         if (!path) continue
@@ -95,8 +139,18 @@ export function remarkFileRefs(index: ChatFileIndex) {
         }
         parts.push({ type: 'link', url: '#wiki=' + encodeURIComponent(path + suffix), children: [{ type: 'text', value: m[2] }] })
       }
-      if (!parts.length) continue
       if (end < text.length) parts.push({ type: 'text', value: text.slice(end) })
+      // Preserve evidence-based aliases and PDF hints above. Never add a path
+      // inferred from text to index.paths, which would grant hover reads.
+      for (let j = parts.length - 1; j >= 0; j--) {
+        const part = parts[j]
+        if (part.type !== 'text') continue
+        const pieces = chatPathPieces(part.value, child.type === 'inlineCode')
+        if (pieces.length) parts.splice(j, 1, ...pieces.map<PhrasingContent>(p => p.inner
+          ? { type: 'link', url: '#wiki=' + encodeURIComponent(p.alias ? pathWithLabel(p.inner, p.alias) : p.inner), children: [{ type: 'text', value: p.text }] }
+          : { type: 'text', value: p.text }))
+      }
+      if (!parts.some(p => p.type === 'link')) continue
       children.splice(i, 1, ...parts)
       i += parts.length - 1
     }

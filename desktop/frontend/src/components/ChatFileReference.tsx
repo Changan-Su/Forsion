@@ -33,6 +33,9 @@ registerMessages({
   'fileRef.failed': { zh: '无法预览，文件可能已移动或无权访问', en: 'Preview unavailable. The file may have moved or access is restricted.' },
   'fileRef.large': { zh: '文件较大，点击打开查看', en: 'Large file. Click to open.' },
   'fileRef.click': { zh: '点击打开文件', en: 'Click to open file' },
+  'fileRef.openFolder': { zh: '打开文件夹', en: 'Open folder' },
+  'fileRef.openPath': { zh: '点击打开文件或文件夹', en: 'Click to open file or folder' },
+  'fileRef.pathError': { zh: '无法打开此路径，请检查它是否存在以及你是否有访问权限。', en: 'Cannot open this path. Check that it exists and you have access.' },
   'fileRef.error': { zh: '操作未完成', en: 'Could not complete action' },
 })
 
@@ -44,7 +47,7 @@ interface Reference {
   quote?: string
   inner: string
   children: ReactNode
-  open: (nt?: { newTab: true }) => Promise<void>
+  open?: (nt?: { newTab: true }) => Promise<void>
 }
 
 const maxBytes = 12 * 1024 * 1024
@@ -60,7 +63,7 @@ function FileExcerpt({ path, index, page, line }: Reference) {
     const unavailable = () => show(t('fileRef.failed'))
     void (async () => {
       const fs = hostFsForSession(index.source.sessionId)
-      if (!fs?.local || !index.source.local || !index.paths.has(path.replace(/\\/g, '/'))) return show(t('fileRef.click'))
+      if (!fs?.local || !index.localChat || !index.paths.has(path.replace(/\\/g, '/'))) return show(t('fileRef.openPath'))
       // The host checks MAX_PREVIEW_BYTES before reading; keep a smaller decode budget here.
       const data = await fs.readHostFile(path)
       if (!live) return
@@ -96,24 +99,33 @@ export function ChatFileReference(props: Reference) {
   const { t } = useI18n()
   const { source } = index
   const { sessionId, cfg, execMode } = source
-  const local = source.local && hostFsForSession(sessionId)?.local === true
-  const name = path.split(/[\\/]/).pop() || path
-  const dir = path.slice(0, -name.length).replace(/^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/])/, '~')
+  const local = index.localChat && hostFsForSession(sessionId)?.local === true
+  const folder = !open
+  const base = path.replace(/[\\/]+$/, '')
+  const name = base.split(/[\\/]/).pop() || path
+  const dir = base.slice(0, -name.length).replace(/^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/])/, '~')
   const loc = page ? ' · ' + t('fileRef.page', { n: String(page) }) : line ? ':' + line.from + (line.to ? '–' + line.to : '') : ''
   const wiki = '[[' + inner + ']]'
   const card = useHoverCard(<>
     <b>{name}{loc}</b>
     <small>{t(local ? 'fileRef.here' : 'fileRef.remote')} · <bdi>{dir}</bdi></small>
-    <FileExcerpt key={sessionId + inner} {...props} />
+    {folder ? <small>{t('fileRef.openFolder')}</small> : <FileExcerpt key={sessionId + inner} {...props} />}
   </>, { className: 'chat-link-card chat-file-card', side: 'bottom', rect: el => el.getClientRects()[0] ?? el.getBoundingClientRect() })
 
   async function go(mode?: 'newTab' | 'split') {
+    if (index.localChat && !hostFsForSession(sessionId)?.local) throw new Error(t('fileRef.pathError'))
     if (!local) {
       const [{ targetFor }, { openWsFile }] = await Promise.all([import('./InlineFiles'), import('../views/wsFileNav')])
       const target = targetFor({ name, path }, cfg, sessionId, execMode)
       if (target.path) throw new Error(t('fileRef.error'))
       return openWsFile(target, { newTab: mode === 'newTab', line: line?.from, endLine: line?.to })
     }
+    if (window.tangu?.openChatDirectory) {
+      const result = await window.tangu.openChatDirectory(path)
+      if (result === 'opened') return
+      if (result !== 'file') throw new Error(t('fileRef.pathError'))
+    }
+    if (!open) throw new Error(t('fileRef.pathError'))
     if (mode === 'split') {
       const [{ followView }, { fileViewRef }, { vaultRelOf }] = await Promise.all([import('../linkNavigation'), import('../amadeusNav'), import('../openFileInstall')])
       // PDF 恒走 fileViewRef(插件或内置阅读器);Office 三种被插件认领时也是(库里的按库内路径问,同点击那条路),
@@ -144,7 +156,7 @@ export function ChatFileReference(props: Reference) {
         }))
       }
       if (window.tangu?.revealHostPath) system.push(item('reveal', /Mac/.test(navigator.platform) ? t('fileRef.finder') : t('fileRef.folder'), <FolderOpen size={14} />, () => window.tangu?.revealHostPath?.(path)))
-      actions.push(item('add', t('fileRef.add'), <MessageSquarePlus size={14} />, async () => {
+      if (!folder) actions.push(item('add', t('fileRef.add'), <MessageSquarePlus size={14} />, async () => {
         const { useApp } = await import('../stores/appStore')
         const app = useApp.getState()
         if (app.activeId === sessionId) app.appendRefs([{ kind: 'file', path }])
@@ -153,7 +165,8 @@ export function ChatFileReference(props: Reference) {
     actions.push(item('wiki', t('fileRef.wiki'), <Link2 size={14} />, () => navigator.clipboard.writeText(wiki)),
       item('copy', t('fileRef.copy'), <Copy size={14} />, () => navigator.clipboard.writeText(path)))
     openMenu({ x, y, returnFocus: el, className: 'chat-file-menu', menu: { title: name, sections: [
-      { items: [item('peek', t('fileRef.peek'), <Eye size={14} />, () => go()), item('tab', t('fileRef.tab'), <Plus size={14} />, () => go('newTab')),
+      { items: folder ? [item('folder', t('fileRef.openFolder'), <FolderOpen size={14} />, () => go())]
+        : [item('peek', t('fileRef.peek'), <Eye size={14} />, () => go()), item('tab', t('fileRef.tab'), <Plus size={14} />, () => go('newTab')),
         ...(local ? [item('split', t('fileRef.split'), <Columns2 size={14} />, () => go('split'))] : [])] },
       { items: system }, { items: actions },
     ] } })
