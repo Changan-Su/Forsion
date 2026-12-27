@@ -9,6 +9,7 @@ import { X, FolderOpen, Check, Cloud, CloudCheck, Info } from 'lucide-react'
 import { useNativeChromeClaim, type NativeChromeClaim } from '@lcl/engine/nativeChrome'
 import { registerMessages, useI18n } from '../i18n'
 import { useMobileBackClose } from '../amadeus/lib/mobileBack'
+import { useCloudWriteWarning } from '../amadeus/lib/cloudLibraryNotice'
 import { cloudLibraryRoot } from '../amadeus/lib/cloudLibraryRoot'
 import { flushAllScopes, usePageStore } from '../amadeus/store/pageStore'
 import { emitAmadeusToast } from '../amadeus/unified/writeSafety'
@@ -96,7 +97,8 @@ export function OnlineVaultSwitcher({ collab, vaultRoot, libraries, fallbackName
   const { current, currentName, menuRows, nameOf } = libraries
   const rows = menuRows ?? []
   const name = currentName ?? fallbackName ?? t('cloudvault.switchTitle')
-  const saved = current ? t('cloudvault.saved') : null
+  const warning = useCloudWriteWarning(t)
+  const saved = current && !warning ? t('cloudvault.saved') : null
   const pick = async (row: CloudLibraryRow): Promise<void> => {
     if (switching.current || row.id === current?.id) return
     if (row.kind === 'legacy' && !collab.switchLibrary) return

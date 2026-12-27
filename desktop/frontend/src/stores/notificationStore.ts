@@ -32,6 +32,8 @@ export interface NotifyInput {
   sourceLabel?: string
   /** 相同 key 的通知合并为一条(更新文案 + 计数 + 重置停留),防轰炸。 */
   dedupeKey?: string
+  /** 不同智库的笔记可以同名。只有来自同一实例的同名通知才能合并或更新。 */
+  dedupeScope?: object
   /** 常驻(手动关);缺省 error 常驻、其余按 level 自动消失。 */
   sticky?: boolean
   /** 无视开关强制弹出(仅设置页「发送测试通知」用,预览位置/样式)。 */
@@ -82,6 +84,7 @@ export interface AppNotification {
   sticky: boolean
   count: number
   dedupeKey?: string
+  dedupeScope?: object
   action?: { label: string; run(): void; reply?: () => void }
   /** 自定义停留时长(见 NotifyInput.durationMs);缺省按 level。补位 / 去重重置停留时都用它。 */
   durationMs?: number
@@ -571,7 +574,8 @@ export const useNotifications = create<NtfState>((set, get) => {
 
       // 去重合并:同 dedupeKey 更新原条(计数 + 文案 + 重置停留),可见或排队中皆然。replace:整条换成这一条,计数回 1。
       if (input.dedupeKey) {
-        const found = st.items.find((n) => n.dedupeKey === input.dedupeKey) || st.queue.find((n) => n.dedupeKey === input.dedupeKey)
+        const matches = (n: AppNotification) => n.dedupeKey === input.dedupeKey && n.dedupeScope === input.dedupeScope
+        const found = st.items.find(matches) || st.queue.find(matches)
         if (found) {
           const visible = st.items.some((n) => n.id === found.id)
           const upd: AppNotification = input.replace
@@ -630,7 +634,7 @@ export const useNotifications = create<NtfState>((set, get) => {
       const n: AppNotification = {
         id: `ntf-${++seq}-${Date.now()}`, text, title, level, event,
         sourceLabel: input.sourceLabel, createdAt: Date.now(), sticky, count: 1,
-        dedupeKey: input.dedupeKey, action: input.action, durationMs, onClose: input.onClose, os: input.os, settle: input.settle,
+        dedupeKey: input.dedupeKey, dedupeScope: input.dedupeScope, action: input.action, durationMs, onClose: input.onClose, os: input.os, settle: input.settle,
         undo, urgent, free: throttleFree(input, sticky, level, event, gestured), inApp: (!!input.inAppOnly || !!input.receipt) || undefined,
       }
       // 系统通知(见 sendOs);非 replace 的去重合并上面已经 return,不重发。先于手机节流:后台的横幅不受它管
