@@ -3740,10 +3740,12 @@ export interface PluginContext {
      *  tool your mode lists; the row never starts a video), `surround.side` ({ view: '<your view id>' }:
      *  entering a chat of this mode opens that view on the right with `params.sessionId`; once the user closes it, this
      *  chat no longer opens it by itself; switching to a chat of another mode takes it away again), `surround.desk` ({ canvas?: true, storyboard?: '<your view id>' }, since 2.15.17:
-     *  the works of a chat of this mode go on Agent Desk. `canvas` puts this chat's canvas ("Works") there, collects the images made in
-     *  the chat into it, and opens an image of the chat on it when it is clicked; `storyboard` is your view that draws this chat's
+     *  the works of a chat of this mode go on Agent Desk. `canvas` puts this chat's canvas ("Works") there, collects the images made and
+     *  the videos finished in the chat into it (videos play on it), and opens an image of the chat on it when it is clicked; `storyboard` is your view that draws this chat's
      *  storyboard, put on the Desk with `params.sessionId` when the chat has one; while the storyboard can be read, video cards that
-     *  are in it are one line at the end of the chat. When `surround.desk` is given, `surround.side` is ignored), `surround.head` ({ kind: 'subject', card })
+     *  are in it are one line at the end of the chat. With `composer.make`, an image clicked in Works goes into the
+     *  input box and, for `'video'`, has "Make video" beside it; with `storyboard` it has "Add to storyboard". They never send or film.
+     *  When `surround.desk` is given, `surround.side` is ignored), `surround.head` ({ kind: 'subject', card })
      *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`; the host rewrites the prefix to the id your cards were registered under (a store install uses `market-…`), so writing your package id works and a reference can only reach your own cards.
      *  Every card the declaration names (head, empty and rail cards) is drawn only for that mode: while plugin modes are
      *  off on this computer, or before the host has confirmed they are on, these cards do not appear in any summary rail.

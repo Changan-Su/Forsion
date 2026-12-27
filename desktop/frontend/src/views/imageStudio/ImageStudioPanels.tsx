@@ -12,8 +12,9 @@ import { ImageThumbnail, LayerFrame } from './LayerPreview'
 import { CropEditor } from './CropEditor'
 import { AIEditPanel } from './AIEditPanel'
 import { pasteSelection, referenceSelection, removeSelection } from './actions'
+import { downloadClip } from './clip'
 import { alignItems, itemKind } from './scene'
-import { boardItems, coverImages, isImage, mapItems, moveItems, reorderItems, transformImage, imageSize, type StudioImage, type StudioItem, type StudioElement } from './model'
+import { boardItems, coverImages, isImage, isVideo, mapItems, moveItems, reorderItems, transformImage, imageSize, type StudioImage, type StudioItem, type StudioElement } from './model'
 import './messages'
 import './imageStudio.css'
 import '../coding/codingNavigation.css' // 导航的样子与 Coding 的项目导航同一份(csn-*),不另抄一套
@@ -73,7 +74,7 @@ export function ImageStudioAssets() {
     <input type="search" aria-label={t('imageStudio.searchLayers')} placeholder={t('imageStudio.searchLayers')} value={query} onChange={e => setQuery(e.target.value)} />
     <div className="ims-asset-list">{items.map(item => <div key={item.id} className={`ims-layer-row${selection.includes(item.id) ? ' is-selected' : ''}`} data-layer-id={item.id}>
       <button className="ims-asset" aria-pressed={selection.includes(item.id)} onClick={e => useImageStudio.getState().select(board!.id, e.shiftKey ? selection.includes(item.id) ? selection.filter(id => id !== item.id) : [...selection, item.id] : [item.id])}>
-        <LayerFrame className="ims-layer-thumb" item={item} /><span><strong>{item.name}</strong><small>{t(`imageStudio.kind.${itemKind(item)}`)}</small></span>
+        <LayerFrame className="ims-layer-thumb" item={item} /><span><strong>{item.name}</strong><small>{t(`imageStudio.kind.${isVideo(item) ? 'video' : itemKind(item)}`)}</small></span>
       </button>
       <button aria-label={t(item.hidden ? 'imageStudio.show' : 'imageStudio.hide')} title={t(item.hidden ? 'imageStudio.show' : 'imageStudio.hide')} onClick={() => patch(item.id, { hidden: !item.hidden })}>{item.hidden ? <EyeOff size={14} /> : <Eye size={14} />}</button>
       <button aria-label={t(item.locked ? 'imageStudio.unlock' : 'imageStudio.lock')} title={t(item.locked ? 'imageStudio.unlock' : 'imageStudio.lock')} onClick={() => patch(item.id, { locked: !item.locked })}>{item.locked ? <Lock size={14} /> : <Unlock size={14} />}</button>
@@ -107,7 +108,7 @@ export function ImageStudioInspector() {
     useImageStudio.getState().update(board.id, b => moveItems(b, new Map([[item.id, box]])))
   }
   return <section className="ims-panel ims-inspector"><h3>{t(items.length > 1 ? 'imageStudio.selection' : 'imageStudio.inspector')}</h3>
-    {items.every(isImage) && <AIEditPanel key={`${board.id}:${selection.join(',')}`} board={board} images={items.filter(isImage)} />}
+    {items.every(i => isImage(i) && !isVideo(i)) && <AIEditPanel key={`${board.id}:${selection.join(',')}`} board={board} images={items.filter(isImage)} />}
     {items.length === 1 ? <>
       <LayerFrame className="ims-preview" style={{ aspectRatio: item.w / item.h }} item={item} />
       <fieldset disabled={item.locked} className="ims-properties">
@@ -116,7 +117,7 @@ export function ImageStudioInspector() {
         {isImage(item) ? <>
           <div className="ims-meta"><span>{t('imageStudio.original')}</span><span>{item.width} × {item.height}</span></div>
           {parent && <button className="ims-lineage" onClick={() => useImageStudio.getState().select(board.id, [parent.id])}><GitBranch size={14} /><span>{t('imageStudio.versionOf')}</span><strong>{parent.name}</strong></button>}
-          <div className="ims-button-row ims-transform">
+          {!isVideo(item) && <><div className="ims-button-row ims-transform">
             <button title={t('imageStudio.crop')} aria-label={t('imageStudio.crop')} onClick={() => setCropping(!cropping)}><Crop size={16} /></button>
             <button title={t('imageStudio.rotate')} aria-label={t('imageStudio.rotate')} onClick={() => transform({ rotation: ((item.rotation || 0) + 90) % 360 })}><RotateCw size={16} /></button>
             <button title={t('imageStudio.flipX')} aria-label={t('imageStudio.flipX')} onClick={() => transform({ flipX: !item.flipX })}><FlipHorizontal2 size={16} /></button>
@@ -126,7 +127,7 @@ export function ImageStudioInspector() {
           <NumberField label={t('imageStudio.angle')} value={item.rotation || 0} min={0} max={359} onChange={rotation => transform({ rotation })} />
           <button onClick={() => transform({ crop: undefined, rotation: 0, flipX: false, flipY: false })}>{t('imageStudio.resetTransform')}</button>
           <div className="ims-adjustments">{(['brightness', 'contrast', 'saturation'] as const).map(property => <label key={property}><span>{t(`imageStudio.${property}`)}<output>{item[property]}%</output></span><input aria-label={t(`imageStudio.${property}`)} type="range" min="0" max="200" step="5" value={item[property]} onChange={e => update({ [property]: Number(e.target.value) })} /></label>)}</div>
-          <button onClick={() => update({ brightness: 100, contrast: 100, saturation: 100 })}><RotateCcw size={14} />{t('imageStudio.reset')}</button>
+          <button onClick={() => update({ brightness: 100, contrast: 100, saturation: 100 })}><RotateCcw size={14} />{t('imageStudio.reset')}</button></>}
         </> : <>
           {item.kind === 'frame' && <><label>{t('imageStudio.framePreset')}<select aria-label={t('imageStudio.framePreset')} value="" onChange={e => { const [w, h] = e.target.value.split('x').map(Number); update({ w, h }) }}><option value="" disabled>{t('imageStudio.customSize')}</option><option value="1080x1080">1:1 · 1080 × 1080</option><option value="1080x1350">4:5 · 1080 × 1350</option><option value="1080x1920">9:16 · 1080 × 1920</option><option value="1920x1080">16:9 · 1920 × 1080</option></select></label><p>{t('imageStudio.frameHint')}</p></>}
           {item.kind === 'text' && <>
@@ -147,9 +148,9 @@ export function ImageStudioInspector() {
     </> : <><p>{t('imageStudio.selectedCount', { count: items.length })}</p><div className="ims-align">{(['left', 'center', 'right', 'top', 'middle', 'bottom'] as const).map(axis => <button key={axis} onClick={() => useImageStudio.getState().update(board.id, b => alignItems(b, selection, axis))}>{t(`imageStudio.align.${axis}`)}</button>)}</div></>}
     <div className="ims-button-row"><button title={t('imageStudio.layerUp')} aria-label={t('imageStudio.layerUp')} onClick={() => useImageStudio.getState().update(board.id, b => reorderItems(b, selection, 'up'))}><ArrowUp size={15} /></button><button title={t('imageStudio.layerDown')} aria-label={t('imageStudio.layerDown')} onClick={() => useImageStudio.getState().update(board.id, b => reorderItems(b, selection, 'down'))}><ArrowDown size={15} /></button><button title={t('imageStudio.remove')} aria-label={t('imageStudio.remove')} onClick={() => removeSelection(board.id)}><Trash2 size={15} /></button></div>
     <div className="ims-panel-actions">
-      <button disabled={busy || items.every(i => i.hidden)} onClick={() => void run(() => referenceSelection(board.id))}><MessageSquarePlus size={14} />{t('imageStudio.reference')}</button>
+      {!items.some(isVideo) && <button disabled={busy || items.every(i => i.hidden)} onClick={() => void run(() => referenceSelection(board.id))}><MessageSquarePlus size={14} />{t('imageStudio.reference')}</button>}
       <button onClick={() => pasteSelection(board.id, true)}><Copy size={14} />{t('imageStudio.duplicate')}</button>
-      {items.length === 1 && isImage(item) && <button className="ims-primary" disabled={busy} onClick={() => void run(async () => downloadBlob(await renderImages([item], true), item.name.replace(/\.[^.]+$/, '') + '.png'))}><Download size={14} />{t('imageStudio.export')}</button>}
+      {items.length === 1 && isImage(item) && <button className="ims-primary" disabled={busy} onClick={() => void run(async () => isVideo(item) ? downloadClip(board.sessionId, item) : downloadBlob(await renderImages([item], true), item.name.replace(/\.[^.]+$/, '') + '.png'))}><Download size={14} />{t(isVideo(item) ? 'imageStudio.downloadClip' : 'imageStudio.export')}</button>}
     </div>{error && <p role="alert">{t('imageStudio.error', { error })}</p>}
   </section>
 }

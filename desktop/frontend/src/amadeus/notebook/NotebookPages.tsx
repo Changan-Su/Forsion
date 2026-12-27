@@ -1,40 +1,26 @@
-/** 笔记本里正在写的那一页。
+/** 笔记本里正在写的那一页:左右翻的在这里,上下滚动的在 StripPages。
  *
  *  一块画布一辈子只绑一个页文件。翻页:旧画布先把邻页的图滑到位,下一页的画布叠在它上面(看不见)装好,
  *  报「第一帧画出来了」再把旧的拿掉。同一时刻最多两块画布,只有上面那块收输入。
  *  翻到哪一页记在 notebookStore 的 `at`:画布里翻的、右栏点的、链接打开的都走它。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { BookFace, BookProps, BookView } from '@forsion/xuan/canvas'
 import { notebookPagePath } from '@amadeus-shared/notebook'
 import { notifyApp } from '../../stores/notificationStore'
-import { registerMessages, translate, useI18n } from '../../i18n'
-import { ExcalidrawEmbed, type BookHost } from '../blocks/excalidraw/ExcalidrawEmbed'
+import { registerMessages, translate } from '../../i18n'
+import { ExcalidrawEmbed } from '../blocks/excalidraw/ExcalidrawEmbed'
 import type { ShellProps } from '../blocks/excalidraw/boardShell'
 import { loadXuanPages } from '../blocks/excalidraw/xuanRuntime'
 import { useDrawStore } from '../store/drawingStore'
-import { addPage, useNotebooks } from '../store/notebookStore'
+import { useNotebooks } from '../store/notebookStore'
+import { HostPill, faceWidth, tools, useAddPage, useNearPages, type NotebookPagesProps } from './bookParts'
 import { usePagePicture } from './pagePictures'
+import { StripPages } from './StripPages'
+import { useViewSwitch } from './viewSwitch'
 
 registerMessages({
-  'notebook.addFailed': { zh: '没能加上新的一页，本子没有改动。', en: 'The new page could not be added. The notebook is unchanged.' },
-  'notebook.prev': { zh: '上一页', en: 'Previous page' },
-  'notebook.next': { zh: '下一页', en: 'Next page' },
-  'notebook.pages': { zh: '页面', en: 'Pages' },
+  'notebook.verticalUnsupported': { zh: '白板组件还不支持上下滚动，这一本先左右翻。', en: 'The whiteboard component cannot scroll up and down yet, so this notebook turns sideways for now.' },
 })
-
-const TOOLS_KEY = 'amx.notebook.tools'
-const tools: BookHost['tools'] = {
-  read() {
-    try {
-      const v = JSON.parse(localStorage.getItem(TOOLS_KEY) ?? '{}') as unknown
-      return v && typeof v === 'object' ? v as Record<string, unknown> : {}
-    } catch { return {} }
-  },
-  write(patch) {
-    try { localStorage.setItem(TOOLS_KEY, JSON.stringify({ ...tools.read(), ...patch })) } catch { /* 存不下:这次的笔只在这块画布上有效 */ }
-  },
-}
 
 interface Layer {
   id: number
@@ -46,8 +32,22 @@ let ids = 0
 /** 新画布这么久还没画出来就不等了,直接露出来(它自己会说在读取还是读不出)。 */
 const GIVE_UP_MS = 6000
 
-export function NotebookPages({ path, shell, onOverview }: { path: string; shell: ShellProps; onOverview: () => void }): React.JSX.Element | null {
-  const { t } = useI18n()
+const told = new Set<string>()
+
+/** 这一本现在怎么翻:先看这台设备设没设,再看笔记本自己的;白板组件不支持上下滚动就一律左右翻。 */
+export function NotebookPages(props: NotebookPagesProps): React.JSX.Element | null {
+  const { path } = props
+  const { asked, can } = useViewSwitch(path)
+  useEffect(() => {
+    if (asked !== 'vertical' || can !== false || told.has(path)) return
+    told.add(path)
+    notifyApp({ text: translate('notebook.verticalUnsupported'), level: 'info', receipt: true, sticky: false })
+  }, [asked, can, path])
+  if (asked === 'vertical' && can === null) return null // 组件还没装好:先不挂,免得挂上一种又换成另一种
+  return asked === 'vertical' && can ? <StripPages {...props} /> : <FlipPages {...props} />
+}
+
+function FlipPages({ path, shell, onOverview }: NotebookPagesProps): React.JSX.Element | null {
   const pages = useNotebooks((s) => s.books[path]?.pages)
   const at = useNotebooks((s) => s.at[path])
   const [layers, setLayers] = useState<Layer[]>([])
@@ -83,20 +83,7 @@ export function NotebookPages({ path, shell, onOverview }: { path: string; shell
     const i = pages?.indexOf(at ?? '') ?? -1
     return i < 0 || !pages ? [] : pages.slice(Math.max(0, i - 1), i + 2)
   }, [pages, at])
-  const loaded = useRef(new Set<string>())
-  useEffect(() => {
-    const store = useDrawStore.getState()
-    const keep = new Set(near.map((file) => notebookPagePath(path, file)))
-    for (const page of keep) { loaded.current.add(page); void store.load(page, page) }
-    const timer = setTimeout(() => {
-      for (const page of loaded.current) {
-        if (keep.has(page)) continue
-        useDrawStore.getState().release(page)
-        if (!useDrawStore.getState().entries[page]) loaded.current.delete(page)
-      }
-    }, 3000)
-    return () => clearTimeout(timer)
-  }, [near, path])
+  useNearPages(path, near)
 
   const open = useCallback(async (file: string, view: BookView): Promise<boolean> => {
     const page = notebookPagePath(path, file)
@@ -117,14 +104,14 @@ export function NotebookPages({ path, shell, onOverview }: { path: string; shell
       {layers.map((layer, i) => (
         <Page
           key={layer.id} path={path} layer={layer} pages={pages} front={i === layers.length - 1} alone={layers.length === 1}
-          shell={shell} onOverview={onOverview} onSettled={settle} open={open} t={t}
+          shell={shell} onOverview={onOverview} onSettled={settle} open={open}
         />
       ))}
     </div>
   )
 }
 
-function Page({ path, layer, pages, front, alone, shell, onOverview, onSettled, open, t }: {
+function Page({ path, layer, pages, front, alone, shell, onOverview, onSettled, open }: {
   path: string
   layer: Layer
   pages: string[]
@@ -134,7 +121,6 @@ function Page({ path, layer, pages, front, alone, shell, onOverview, onSettled, 
   onOverview: () => void
   onSettled: (id: number) => void
   open: (file: string, view: BookView) => Promise<boolean>
-  t: (key: string) => string
 }): React.JSX.Element {
   const page = notebookPagePath(path, layer.file)
   const status = useDrawStore((s) => s.entries[page]?.status)
@@ -166,28 +152,14 @@ function Page({ path, layer, pages, front, alone, shell, onOverview, onSettled, 
       const file = delta < 0 ? prev : next
       return file ? open(file, view) : false
     },
-    onAdd: async (view) => {
-      const file = own ? await addPage(path, own, layer.file) : null
-      if (!file) {
-        notifyApp({ text: translate('notebook.addFailed'), level: 'error', receipt: true, sticky: false })
-        return false
-      }
-      return open(file, view)
-    },
+    onAdd: useAddPage(path, layer.file, open),
     onOverview,
     onReady: () => onSettled(layer.id),
   }
-  const go = (file: string | undefined): void => { if (file) useNotebooks.getState().goTo(path, file) }
   return (
     <div className="amx-book-page" data-page={layer.file} data-hidden={(!layer.ready && !alone) || undefined} data-under={!front || undefined}>
       <ExcalidrawEmbed target={page} pagePath={page} rememberViewport={false} book={{ props, view: layer.view, tools }} {...shell} />
-      {front && (broken || !turns) && (
-        <div className="amx-book-pill">
-          <button type="button" aria-label={t('notebook.prev')} title={t('notebook.prev')} disabled={!prev} onClick={() => go(prev)}><ChevronLeft size={16} /></button>
-          <button type="button" className="amx-book-pill-n" aria-label={t('notebook.pages')} title={t('notebook.pages')} onClick={onOverview}>{index + 1} / {pages.length}</button>
-          <button type="button" aria-label={t('notebook.next')} title={t('notebook.next')} disabled={!next} onClick={() => go(next)}><ChevronRight size={16} /></button>
-        </div>
-      )}
+      {front && (broken || !turns) && <HostPill path={path} pages={pages} index={index} next={next} onOverview={onOverview} />}
     </div>
   )
 }
@@ -196,8 +168,7 @@ function Page({ path, layer, pages, front, alone, shell, onOverview, onSettled, 
 function useFace(page: string | null, on: boolean, like: BookFace['settings'] | undefined): BookFace | null {
   const settings = useDrawStore((s) => (page && s.entries[page]?.status === 'ok' ? s.entries[page].settings : undefined))
   const loaded = !!settings
-  const width = Math.min(1500, Math.round(820 * Math.min(2, typeof devicePixelRatio === 'number' ? devicePixelRatio : 1)))
-  const picture = usePagePicture('face', page, width, on && loaded)
+  const picture = usePagePicture('face', page, faceWidth(), on && loaded)
   const image = picture?.url ?? undefined
   return useMemo(() => {
     const paper = settings ?? like

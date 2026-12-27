@@ -2473,6 +2473,8 @@ export async function fetchProjectIcon(t: EngineTarget, ref: { sessionId: string
 }
 
 export interface SuperSettings {
+  /** 只有 slug = muse 且有后台管理的项时才带 */
+  museControl?:import('../types').MuseControlView
   /** 选「跟随默认」时实际会用的模型;旧引擎或读不出时没有 */
   followModel?:string
   /** 卜算子正连着失败(只有 slug = muse 会带) */

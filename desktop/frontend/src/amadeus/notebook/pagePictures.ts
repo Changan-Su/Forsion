@@ -8,7 +8,7 @@ import { parseDrawing } from '@amadeus-shared/excalidraw/format'
 import { DEFAULT_BOARD, readBoard, type BoardSettings } from '@amadeus-shared/excalidraw/board'
 import type { SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { amadeus } from '../api'
-import { useDrawStore } from '../store/drawingStore'
+import { drawingUnsaved, useDrawStore } from '../store/drawingStore'
 import { onNotePathGone, usePageStore } from '../store/pageStore'
 import { loadXuanPages } from '../blocks/excalidraw/xuanRuntime'
 
@@ -66,11 +66,12 @@ const quiet = async (kind: PictureKind): Promise<void> => {
   }
 }
 
-let line: Promise<unknown> = Promise.resolve()
-const inLine = (job: () => Promise<void>): void => { line = line.then(job, job).catch(() => {}) }
+/** 两种图各排各的:整页图不用排在等着长空当的缩略图后面。 */
+const line: Record<PictureKind, Promise<unknown>> = { face: Promise.resolve(), thumb: Promise.resolve() }
+const inLine = (kind: PictureKind, job: () => Promise<void>): void => { line[kind] = line[kind].then(job, job).catch(() => {}) }
 
-/** 画一张。true = 图换了。 */
-async function draw(kind: PictureKind, path: string, width: number): Promise<boolean> {
+/** 画一张;已有的就是照现在的内容画的则不画。 */
+async function draw(kind: PictureKind, path: string, width: number): Promise<void> {
   const generation = useDrawStore.getState().gen
   const entry = useDrawStore.getState().entries[path]
   const have = pictures[kind].get(path)
@@ -78,13 +79,13 @@ async function draw(kind: PictureKind, path: string, width: number): Promise<boo
   let settings = DEFAULT_BOARD
   let source: Pick<PagePicture, 'scene' | 'rev'>
   if (entry?.status === 'ok' && entry.scene) {
-    if (have?.scene === entry.scene && have.settings === entry.settings) return false
+    if (have?.scene === entry.scene && have.settings === entry.settings) return
     scene = useDrawStore.getState().seedFor(path)
     settings = entry.settings
     source = { scene: entry.scene, rev: revOf(path) }
   } else {
-    if (entry?.status === 'loading') return false
-    if (have && have.rev === revOf(path)) return false
+    if (entry?.status === 'loading') return
+    if (have && have.rev === revOf(path)) return
     source = { scene: null, rev: revOf(path) }
     const text = await amadeus.readTextFile(path).catch(() => null)
     const parsed = text === null ? null : parseDrawing(text)
@@ -92,9 +93,8 @@ async function draw(kind: PictureKind, path: string, width: number): Promise<boo
     try { scene = parsed ? JSON.parse(parsed.sceneJson) as SceneLike : null } catch { scene = null }
   }
   const blob = scene && (await (await loadXuanPages())?.image(scene, settings, { width, lines: kind === 'thumb' }).catch(() => null))
-  if (generation !== useDrawStore.getState().gen) return false
+  if (generation !== useDrawStore.getState().gen) return
   keep(kind, path, { url: blob ? URL.createObjectURL(blob) : null, settings, ...source })
-  return true
 }
 
 /** 这一页的图。path 为空或 on=false 时不画(不在屏幕上);已经画过的照样给。width:图的宽,设备像素。 */
@@ -106,14 +106,23 @@ export function usePagePicture(kind: PictureKind, path: string | null, width: nu
   useEffect(() => {
     if (!path || !on || width <= 0) return
     let gone = false
-    inLine(async () => {
+    inLine(kind, async () => {
       if (gone) return
       if (pictures[kind].has(path) || kind === 'face') await quiet(kind)
-      if (!gone && await draw(kind, path, width) && !gone) redraw()
+      if (gone) return
+      await draw(kind, path, width)
+      // 没画也要看一眼:上一次排的那趟可能已经照新内容画好了,只是它自己作废了,没人通知这里换图
+      if (!gone) redraw()
     })
     return () => { gone = true }
   }, [kind, path, width, on, rev, generation, entry?.scene, entry?.settings, entry?.status])
   return path ? pictures[kind].get(path) ?? null : null
+}
+
+/** 整页图还没跟上这一页写了的。画布换走以后那里只剩图,换之前先等它。读的是此刻,不触发重画。 */
+export function faceBehind(path: string): boolean {
+  const entry = useDrawStore.getState().entries[path]
+  return entry?.status === 'ok' && (drawingUnsaved(path) || pictures.face.get(path)?.scene !== entry.scene)
 }
 
 amadeus?.onExternalChange?.((p) => {

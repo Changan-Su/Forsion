@@ -25,6 +25,11 @@ const fixture = {
   rows: [{ id: 'r1', cells: { name: 'Research database interactions', state: 'In progress', hours: 8 } }, { id: 'r2', cells: { name: 'Validate keyboard editing', state: 'Planned', hours: 3 } }],
   views: [{ id: 'table', name: 'Table', type: 'table' }, { id: 'list', name: 'List', type: 'list' }],
 }
+if (!visual) {
+  fixture.columns.push({ id: 'memo', name: 'Memo', type: 'text' })
+  fixture.rows[0].cells.memo = 'abc'
+  fixture.rows[1].cells.memo = '12abc'
+}
 if (visual) {
   fixture.version = 2
   fixture.name = '项目记录 · Project records'
@@ -71,6 +76,41 @@ async function boot() {
   await note.waitFor({ timeout: 30000 })
   await note.click()
   await win.waitForSelector('.amx-db [data-db-cell]', { timeout: 30000 })
+}
+
+/** 换过类型的列:点开格子又点别处,盘上的原值不变,换回原类型还在。真菜单、真鼠标、真落盘。 */
+async function untouchedCells() {
+  const table = win.locator('.unified-embed .amx-db').first()
+  const memo = (row) => table.locator(`[data-row="${row}"] [data-db-cell="memo"]`)
+  const stored = () => disk().rows.map((row) => row.cells.memo)
+  const retype = async (type, label) => {
+    await table.locator('.amx-db-thbtn').filter({ hasText: 'Memo' }).click()
+    await win.locator('.amx-db-type-trigger').click()
+    await win.locator('.amx-db-type-menu .amx-db-opt').filter({ hasText: new RegExp(`^${label}$`) }).click()
+    await until(() => disk().columns.find((col) => col.id === 'memo').type === type)
+    await win.keyboard.press('Escape')
+    await win.locator('.amx-db-type-trigger').waitFor({ state: 'detached' })
+  }
+  const leaveByClick = async (row) => {
+    await memo(row).locator('.amx-db-value-display').click()
+    await memo(row).locator('input').waitFor()
+    await win.getByText('Before the database.').click()
+    await memo(row).locator('input').waitFor({ state: 'detached' })
+  }
+  await retype('number', '数字')
+  await leaveByClick('r1')
+  await leaveByClick('r2')
+  await win.screenshot({ path: path.join(shots, 'retyped-number.png') })
+  await win.waitForTimeout(1500) // 超过落盘防抖:要断言的是「没有写」,只能等
+  check('opening and leaving retyped cells keeps the stored values', JSON.stringify(stored()) === JSON.stringify(['abc', '12abc']), stored())
+  await retype('text', '文本')
+  check('switching the type back shows the original text', (await memo('r1').innerText()).trim() === 'abc' && (await memo('r2').innerText()).trim() === '12abc', stored())
+  await win.screenshot({ path: path.join(shots, 'retyped-back.png') })
+  await memo('r2').locator('.amx-db-value-display').click()
+  await memo('r2').locator('input').fill('edited')
+  await win.getByText('Before the database.').click()
+  await until(() => stored()[1] === 'edited')
+  check('a real edit is still saved', stored()[0] === 'abc' && stored()[1] === 'edited', stored())
 }
 
 async function visualReview() {
@@ -460,6 +500,7 @@ async function main() {
       console.log(`${passed}/${passed} passed. Visual evidence: ${shots}`)
       return
     }
+    await untouchedCells()
     await win.locator('.amx-db-rowopen').first().click()
     await win.waitForSelector('.amx-db-peek-body .ProseMirror', { timeout: 15000 })
     check('table records open in a non-modal side peek', await win.locator('.amx-db-peek').getAttribute('aria-modal') === 'false')

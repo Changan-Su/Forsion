@@ -56,6 +56,8 @@ export function withoutAccountSync(host: CloudHost, log: (m: string) => void = (
     if (name === 'penzor') { log('[account-sync] off for this Unit: penzor backend not registered'); return }
     host.registerRemoteSyncBackend(name, factory)
   }
+  // 接缝还在但给 null:Extend 据此不取也不报。删掉的话它会当成桌面版太旧,报到账号名下
+  if (host.museControl) gated.museControl = () => null
   gated.handle = (channel, fn) => {
     if (isAccountSyncChannel(channel)) return
     if (channel !== 'cloud:fetch') { host.handle(channel, fn); return }

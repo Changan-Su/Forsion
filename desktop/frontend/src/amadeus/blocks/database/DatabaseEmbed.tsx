@@ -78,7 +78,7 @@ import { UploadRing } from '@lcl/components'
 import { abandonFailures, forgetUpload, oneSaveAtATime, onBatchSettled, retryUpload, startUpload, uploadBusy, uploadFraction, useUploads } from '../../../services/uploads'
 import { openDb } from '../../../amadeusNav'
 import { newTabOf } from '../../../views/itemSelect'
-import { registerMessages, translate, useI18n } from '../../../i18n'
+import { registerMessages, translate, translateFor, useI18n } from '../../../i18n'
 import { calendarSettingsSync, useCalendarConfig, memberOf } from '../../store/calendarConfigStore'
 import { HUMAN_CAL } from '../../store/humanCalendarIo'
 import { todoTitleColumn } from './todoTitle'
@@ -178,11 +178,12 @@ registerMessages({
   'dbembed.folderPick': { zh: '选择数据来源文件夹（行 = 该文件夹里的笔记）', en: 'Choose the source folder (each row is a note inside it)' },
   'dbembed.wholeVault': { zh: '整库', en: 'Whole vault' },
   'dbembed.rowCount': { zh: '{n} 行', en: '{n} rows' },
-  'dbembed.viewTabHint': { zh: '再次点击配置视图（改名/分组/删除）', en: 'Click again to configure this view (rename, group, delete)' },
+  'dbembed.viewTabHint': { zh: '再次点击配置视图（改名/布局/分组/删除）', en: 'Click again to configure this view (rename, layout, group, delete)' },
   'dbembed.addView': { zh: '添加视图', en: 'Add view' },
   'dbembed.filter': { zh: '筛选', en: 'Filter' },
   'dbembed.filterThisView': { zh: '筛选（本视图）', en: 'Filter (this view)' },
   'dbembed.layout': { zh: '布局', en: 'Layout' },
+  'dbembed.changeLayout': { zh: '更改布局', en: 'Change layout' },
   'dbembed.backToSettings': { zh: '返回表格设置', en: 'Back to view settings' },
   'dbembed.autoSize': { zh: '自适应', en: 'Auto size' },
   'dbembed.autoSizeOn': { zh: '自适应列宽已开启：按表头与主内容计算，副内容不参与', en: 'Auto-size is on: widths follow headers and primary content; secondary text is ignored' },
@@ -473,6 +474,22 @@ const VIEW_META: Record<DbViewType, { icon: ReactNode; labelKey: string }> = {
 }
 /** 未知视图类型(前向兼容)回退表格观感的元数据。 */
 const viewMeta = (type: string): { icon: ReactNode; labelKey: string } => VIEW_META[type as DbViewType] ?? VIEW_META.table
+/** 同一个视图能互相换的布局。表单不在内:它发布出去是问卷链接,换进换出会让发过的链接失效。 */
+const LAYOUTS = (Object.keys(VIEW_META) as DbViewType[]).filter((type) => type !== 'form')
+const canChangeLayout = (view: DbView): boolean => (LAYOUTS as string[]).includes(view.type)
+/** 换布局后的视图名:名字还是旧布局的缺省名(任一语言,可带序号)才跟着换,用户起的名字不动。 */
+const layoutName = (views: DbView[], view: DbView, type: DbViewType, t: (key: string) => string): string => {
+  const key = viewMeta(view.type).labelKey
+  const auto = (['zh', 'en'] as const).some((locale) => {
+    const label = translateFor(locale, key)
+    return view.name === label || (view.name.startsWith(label + ' ') && /^\d{1,2}$/.test(view.name.slice(label.length + 1)))
+  })
+  if (!auto) return view.name
+  const base = t(VIEW_META[type].labelKey)
+  let name = base
+  for (let i = 2; (resolveViewSelector(views, name)?.id ?? view.id) !== view.id; i++) name = `${base} ${i}`
+  return name
+}
 const CHART_KIND_KEY: Record<string, string> = { bar: 'dbembed.chartKind.bar', line: 'dbembed.chartKind.line', donut: 'dbembed.chartKind.donut' }
 const CHART_AGG_KEY: Record<string, string> = { count: 'dbembed.chartAgg.count', sum: 'dbembed.chartAgg.sum', avg: 'dbembed.chartAgg.avg' }
 /** 日历可用的日期列:primitive/自定义 baseType=date,或内置 calendarDate / created(baseType=text 需点名;
@@ -883,8 +900,9 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     pickView(copy)
     setPop(null)
   }
-  const patchView = (id: string, patch: Partial<DbView>): void => {
-    m((d) => ({ ...d, views: patchDbView(viewsOf(d), id, patch) }))
+  /** rebase:冲突重放时按最新的视图列表重算 patch;缺 = 原样套上。 */
+  const patchView = (id: string, patch: Partial<DbView>, rebase?: (latest: DbView[]) => Partial<DbView>): void => {
+    m((d) => ({ ...d, views: patchDbView(viewsOf(d), id, rebase ? rebase(viewsOf(d)) : patch) }))
     const previous = views.find(v => v.id === id)
     if (!patch.name || !previous || previous.name === patch.name) return
     const updated = patchDbView(views, id, patch)
@@ -893,6 +911,18 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     if (!viewsLocal && vault && resolveViewSelector(views, previous.name)?.id === id) {
       void propagateDbViewRename(vault, dbPath, id, previous.name)
     }
+  }
+  /** 只换布局(和跟着它走的缺省名);筛选、排序、隐藏列和各布局自己的配置都留着,换回来照旧。 */
+  const changeLayout = (target: DbView, type: DbViewType): void => {
+    if (readOnly || target.type === type || !canChangeLayout(target)) return
+    const was = target.name
+    const name = layoutName(views, target, type, t)
+    patchView(target.id, { type, name }, (latest) => {
+      const now = latest.find((v) => v.id === target.id)
+      if (!now || now.name === was) return { type, name }
+      // 别处刚改过名:留它的名字。嵌入可能已经写成 name,记进曾用名才找得到
+      return name === was || resolveViewSelector(latest, name) ? { type } : { type, previousNames: [...(now.previousNames ?? []), name] }
+    })
   }
   const delView = (id: string): void => {
     if (readOnly) return
@@ -2269,6 +2299,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             onToggleOwnCols={draftMode ? undefined : () => toggleOwnCols(popView.id)}
             onOpenFilters={() => setPop({ kind: 'filters', x: pop.x, y: pop.y })}
             onOpenGroups={() => { pickView(popView); setPop({ kind: 'groups', x: pop.x, y: pop.y, anchorTop: pop.anchorTop }) }}
+            onPickLayout={readOnly || !canChangeLayout(popView) ? undefined : (type) => changeLayout(popView, type)}
             onOpenFold={() => { pickView(popView); setPop({ kind: 'fold', x: pop.x, y: pop.y, anchorTop: pop.anchorTop }) }}
             onAutoSizingChange={setAutoSizing}
             onOpenCalendar={() => setPop({ kind: 'calendar', x: pop.x, y: pop.y })}
@@ -2510,8 +2541,10 @@ function ValueCell({ row, col, pagePath, setCell }: {
   const host = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const finished = useRef(false)
+  const opened = useRef(textValue)
   const begin = (seed?: string): void => {
     finished.current = false
+    opened.current = textValue // seed 是用户打的字,不算打开时的内容
     setDraft(seed ?? textValue)
     setEditing(true)
   }
@@ -2526,7 +2559,9 @@ function ValueCell({ row, col, pagePath, setCell }: {
     finished.current = true
     setEditing(false)
     setWikiPick(null)
-    if (cancel) return
+    // 打开时填进草稿的是按列类型折算后的显示文字,没改过也可能和原值不同(换过类型的列、没写协议的网址)。
+    // 拿它和原值比会把「没改」当成「改了」,原值就丢了,所以先看文字和打开时是否一样。
+    if (cancel || raw === opened.current) return
     const next = cellDraftValue(col.type, raw, row.cells[col.id])
     if (next !== row.cells[col.id]) setCell(row.id, col.id, next)
   }
@@ -3733,8 +3768,31 @@ function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, setOptio
   )
 }
 
+const TILES_PER_ROW = 4 // 与 menuSurface.css 的 .amx-db-layouts 列数一致
+/** 视图设置里的布局方格。左右键只在本行内走。 */
+function LayoutTiles({ current, onPick }: { current: string; onPick: (type: DbViewType) => void }) {
+  const { t } = useI18n()
+  return (
+    <div className="amx-db-layouts" role="group" aria-label={t('dbembed.changeLayout')} onKeyDown={(e) => {
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -TILES_PER_ROW, ArrowDown: TILES_PER_ROW }[e.key]
+      if (!step) return
+      e.preventDefault()
+      const tiles = [...e.currentTarget.querySelectorAll<HTMLElement>('button')]
+      const from = tiles.indexOf(e.target as HTMLElement), to = from + step
+      if (Math.abs(step) === 1 && Math.floor(from / TILES_PER_ROW) !== Math.floor(to / TILES_PER_ROW)) return
+      tiles[to]?.focus()
+    }}>
+      {LAYOUTS.map((type) => (
+        <button key={type} data-layout={type} aria-pressed={current === type} onClick={() => onPick(type)}>
+          {VIEW_META[type].icon}<span>{t(VIEW_META[type].labelKey)}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 /** 视图 tab 菜单:改名 + 按类型的配置(看板/表格分组列/日历日期列)+ 列显隐 + 多列排序 + 删除。 */
-function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, onClearSorts, onRename, onPatch, onPatchForm, onPickGroupBy, onPickDateCol, onToggleHidden, onToggleOwnCols, onOpenFilters, onOpenGroups, onOpenFold, onAutoSizingChange, onOpenCalendar, calendarActive, readOnly, onDelete, onDuplicate }: {
+function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, onClearSorts, onRename, onPatch, onPatchForm, onPickGroupBy, onPickDateCol, onToggleHidden, onToggleOwnCols, onOpenFilters, onPickLayout, onOpenGroups, onOpenFold, onAutoSizingChange, onOpenCalendar, calendarActive, readOnly, onDelete, onDuplicate }: {
   view: DbView
   columns: DbColumn[]
   sorts: Array<{ colId: string; dir: 'asc' | 'desc' }>
@@ -3756,6 +3814,8 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
   /** 没给 = 这一档里每份视图本来就各有列序列宽,开关不出。 */
   onToggleOwnCols?: () => void
   onOpenFilters: () => void
+  /** 没给 = 这个视图不能换布局。 */
+  onPickLayout?: (type: DbViewType) => void
   onOpenGroups: () => void
   onOpenFold: () => void
   onAutoSizingChange: (enabled: boolean) => void
@@ -3767,6 +3827,14 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
   onDuplicate: () => void
 }) {
   const { t } = useI18n()
+  // 换布局会顺带改缺省名;输入框不跟上的话,失焦时会把旧名字又提交回去。正在改、还没提交的字不动。
+  const nameInput = useRef<HTMLInputElement>(null)
+  const shownName = useRef(view.name)
+  useEffect(() => {
+    const input = nameInput.current
+    if (input && input.value.trim() === shownName.current.trim()) input.value = view.name
+    shownName.current = view.name
+  }, [view.name])
   const selectCols = columns.filter((c) => resolveBaseType(c.type) === 'select')
   const dateCols = columns.filter(isDateish)
   const numberCols = columns.filter((c) => resolveBaseType(c.type) === 'number')
@@ -3791,11 +3859,13 @@ function ViewMenu({ view, columns, sorts, chartGroupCol, treeCols, onCycleSort, 
       <input
         className="amx-db-pop-input"
         autoFocus
+        ref={nameInput}
         defaultValue={view.name}
         onBlur={(e) => { const n = e.target.value.trim(); if (n && n !== view.name) onRename(n) }}
         onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
       />
       )}
+      {onPickLayout && <LayoutTiles current={view.type} onPick={onPickLayout} />}
       {view.type !== 'combined' && <>
       {['table', 'list'].includes(view.type) && <>
         <div className="amx-db-pop-sec">{t('dbembed.layout')}</div>

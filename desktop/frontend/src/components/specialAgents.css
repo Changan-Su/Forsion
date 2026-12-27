@@ -96,6 +96,7 @@
 .super-panel .special-agent-content { display: flex; flex-direction: column; gap: 14px; }
 .muse-pref-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 .muse-pref-row input[type=number] { width:96px; }
+.muse-managed-value { display:inline-flex; align-items:center; gap:6px; color:var(--text-muted); }
 .muse-options { display:inline-flex; flex-wrap:wrap; max-width:100%; padding:3px; gap:2px; background:var(--overlay-light); border-radius:var(--radius-md); }
 .muse-options button { font:inherit; font-size:var(--ui-font-meta); font-weight:500; padding:5px 10px; background:transparent; color:var(--text-muted); border:0; border-radius:var(--radius-sm); cursor:pointer; }
 .muse-options button[aria-pressed=true] { color:var(--text); background:var(--bg-card); box-shadow:0 0 0 var(--border-width) var(--overlay-medium); }

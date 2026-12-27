@@ -1,6 +1,6 @@
 import { translate } from '../../i18n'
 import type { Attachment } from '../../types'
-import { imageFilter, imageSize, isImage, IMAGE_TYPES, MAX_IMAGE_BYTES, isImageBoard, newBoard, type StudioImage, type ImageBoard } from './model'
+import { imageFilter, imageSize, isImage, IMAGE_TYPES, MAX_IMAGE_BYTES, isImageBoard, newBoard, readVideo, type StudioImage, type ImageBoard } from './model'
 import { unionBox } from '../../amadeus/unified/canvasKit/geometry'
 import { elementMarkup, escapeXml, exportScene, type ExportScene } from './scene'
 import type { ImageSourceMode } from './generation'
@@ -86,7 +86,8 @@ export async function importProject(file: File): Promise<ImageBoard> {
     const raw = atob(base64)
     const blob = new Blob([Uint8Array.from(raw, c => c.charCodeAt(0))], { type: prefix.slice(5, -7) })
     const image = await makeImage(blob, String(value.name || ''), 'import')
-    return { ...image, id: value.id, source: value.source === 'generated' ? 'generated' : 'import', parentId: typeof value.parentId === 'string' ? value.parentId : undefined, prompt: typeof value.prompt === 'string' ? value.prompt : undefined, x: value.x, y: value.y, w: value.w, h: value.h, brightness: value.brightness, contrast: value.contrast, saturation: value.saturation, crop: value.crop, rotation: value.rotation, flipX: value.flipX, flipY: value.flipY, locked: value.locked, hidden: value.hidden }
+    const video = readVideo(value.video)
+    return { ...image, ...(video ? { video } : {}), id: value.id, source: value.source === 'generated' ? 'generated' : 'import', parentId: typeof value.parentId === 'string' ? value.parentId : undefined, prompt: typeof value.prompt === 'string' ? value.prompt : undefined, x: value.x, y: value.y, w: value.w, h: value.h, brightness: value.brightness, contrast: value.contrast, saturation: value.saturation, crop: value.crop, rotation: value.rotation, flipX: value.flipX, flipY: value.flipY, locked: value.locked, hidden: value.hidden }
   }))
   const board = { ...newBoard(String(data.name || translate('imageStudio.untitled'))), images, elements: data.elements || [], order: data.order || [] }
   if (!isImageBoard(board)) throw new Error('Invalid Image Studio project')

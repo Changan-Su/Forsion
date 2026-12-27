@@ -1,7 +1,6 @@
 /** 独立 .db 数据库视图:树上点 .db 在应用内打开表格(多实例,params.dbPath 认领文件并随布局持久化)。
  *  ref = 完整 vault 相对路径 —— 与 dbAggregateStore 的 load(p,p) 同一约定,与嵌入/聚合共享同一 dbStore entry。 */
 import { useContext, useEffect, useMemo, useState } from 'react'
-import { Share2 } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import type { ViewProps } from '@lcl/engine'
 import { useVisualTheme as useTheme } from '../stores/themeStore'
@@ -11,15 +10,13 @@ import { DatabaseEmbed } from '@amadeus/blocks/database/DatabaseEmbed'
 import { LostSource } from '@amadeus/blocks/database/LostSource'
 import { draftViewOf, readDraft } from '@amadeus/blocks/database/dbCardParams'
 import { InDashboardCard } from '@amadeus/plugins/databaseCore'
-import { useCanShare } from '../stores/shareTarget'
-import { ShareCard } from '../components/ShareCard'
+import { useTableShare } from '../components/useTableShare'
 import '@amadeus/blocks' // 属性类型/块注册 side-effect,独立挂载时不能指望编辑器先加载
 
 registerMessages({
   'amxdbview.noFile': { zh: '未指定多维表文件。', en: 'No database file specified.' },
   'amxdbview.badDraft': { zh: '这一页带的条件读不懂，没有打开。可以从文件列表重新打开这张表。', en: "This page's filters couldn't be read, so the table wasn't opened. Open it again from the file list." },
   'amxdbview.query': { zh: '这次查的', en: 'This query' },
-  'amxdbview.share': { zh: '共享 / 发布', en: 'Share / publish' },
 })
 
 const dbBase = (p: string): string => (p.split(/[\\/]/).pop() || p).replace(/\.db$/i, '')
@@ -49,10 +46,7 @@ export function AmadeusDbView({ leaf }: ViewProps) {
   useEffect(() => {
     if (dbPath) void useDbStore.getState().load(dbPath, dbPath)
   }, [dbPath, gen])
-  // 和笔记同一个入口、同一张卡;仪表盘卡片里不放(分不清分享的是仪表盘还是表)
-  const sharable = useCanShare()
-  const canShare = sharable && !inCard && /\.db$/i.test(dbPath)
-  const [share, setShare] = useState<{ x: number; y: number; viewId: string; tab?: 'publish' } | null>(null)
+  const { viewActions, onPublishView, card } = useTableShare(dbPath)
   // navigateLeaf 会把标题重置为 displayName,挂载/参数/名称变化后设回 db 名(WsFileView 同款)。
   useEffect(() => {
     if (dbPath) leaf.setTitle(name || dbBase(dbPath))
@@ -74,21 +68,10 @@ export function AmadeusDbView({ leaf }: ViewProps) {
         // 全量传参:仪表盘卡(ViewCard.setParams)是整份替换,漏了 dbPath 卡就废;
         // 独立 tab(Dockview)是合并,view: undefined 恰好把键清掉(布局序列化时被丢弃)。
         onViewChange={(name) => leaf.setParams({ ...leaf.params, view: name ?? undefined })}
-        viewActions={canShare ? (view) => (
-          <button className="amx-db-iconbtn" title={t('amxdbview.share')} aria-label={t('amxdbview.share')} data-db-share
-            onClick={(e) => {
-              e.stopPropagation()
-              const r = e.currentTarget.getBoundingClientRect()
-              setShare({ x: r.right, y: r.bottom, viewId: view.id })
-            }}><Share2 size={15} /></button>
-        ) : undefined}
-        onPublishView={canShare ? (e, view) => {
-          e.stopPropagation()
-          const r = e.currentTarget.getBoundingClientRect()
-          setShare({ x: r.right, y: r.bottom, viewId: view.id, tab: 'publish' })
-        } : undefined}
+        viewActions={viewActions}
+        onPublishView={onPublishView}
       />
-      {canShare && share && <ShareCard path={dbPath} anchor={share} viewId={share.viewId} initialTab={share.tab} onClose={() => setShare(null)} />}
+      {card}
     </div>
   )
 }

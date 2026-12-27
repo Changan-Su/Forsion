@@ -86,6 +86,8 @@ export const videoParams = (s: VideoSettings, frames: number): Partial<VideoPara
 })
 
 // ── 给别的界面用 ──
+/** 「作品」画布放进输入框的那一张(worksPick.ts 管进出,磁贴照它标「改这张」)。 */
+export const placedImage = kept<Attachment>()
 export function setComposerKind(sessionId: string, kind: ComposerMakeKind): void { kindOf.set(sessionId, kind) }
 /** 往这条对话的输入框放一张图:图片模式当参考图,视频模式依次是首帧、尾帧。字和别的图不动。 */
 export function putComposerImage(sessionId: string, image: File | Attachment): void { addDraftFile(sessionId, 'attachments', image, null) }

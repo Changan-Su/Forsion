@@ -17,7 +17,7 @@ import { targetForSession, targetKeyOf } from '../../services/engine/targets'
 import { useApp } from '../../stores/appStore'
 import { MAX_REFERENCES, PICTURE_COUNTS, PICTURE_RATIOS, pictures, usePictureModels } from './PictureForm'
 import { Chip, clips, estimateShort, seconds, sharpness } from './VideoCards'
-import { frameRoom, kindOf, kindsGiven, remember, remembered, resolutionsOf, useMemoryVersion, verbatimOf, videoParams, videoSettings, type VideoCatalog } from './composerMake'
+import { frameRoom, kindOf, kindsGiven, placedImage, remember, remembered, resolutionsOf, useMemoryVersion, verbatimOf, videoParams, videoSettings, type VideoCatalog } from './composerMake'
 import { setDraftField } from './composerDrafts'
 import { previewOf, removeDraftFile, uploadIdOf } from './composerUploads'
 import { kept } from './kept'
@@ -35,6 +35,7 @@ registerMessages({
   'make.quality.medium': { zh: '标准', en: 'Standard' },
   'make.quality.high': { zh: '精细', en: 'High quality' },
   'make.reference': { zh: '参考图', en: 'Reference' },
+  'make.edit': { zh: '改这张', en: 'Edit this' },
   'make.first': { zh: '首帧', en: 'First' },
   'make.last': { zh: '尾帧', en: 'Last' },
   'make.add.reference': { zh: '添加参考图', en: 'Add a reference image' },
@@ -73,8 +74,8 @@ export interface ComposerMakeState {
   row: Omit<RowProps, 'off'>
 }
 
-/** 没点名 composer.make 的模式、还没有会话的新对话:null,输入框一处不变。 */
-export function useComposerMake(sessionId: string | null, declared: readonly ComposerMakeKind[] | undefined, modeId: string, attachments: Attachment[]): ComposerMakeState | null {
+/** 这条对话的输入框有哪几类、此刻是哪一类。 */
+export function useMakeKind(sessionId: string | null, declared: readonly ComposerMakeKind[] | undefined): { kinds: readonly ComposerMakeKind[] | undefined; kind: ComposerMakeKind } {
   // 模式没拿到对应工具的那一类不画:引擎不会用它的设置,视频那类还能照原文建单
   const grant = useApp((s) => (sessionId ? (s.configBySession[sessionId] as { modeGrant?: { host?: string[] } } | undefined)?.modeGrant?.host : undefined))
   const kinds = useMemo(() => kindsGiven(declared, grant), [declared, grant])
@@ -89,6 +90,14 @@ export function useComposerMake(sessionId: string | null, declared: readonly Com
   })
   const picked = [kindOf.use(id), last].find((k) => k && kinds?.includes(k))
   const kind: ComposerMakeKind = picked ?? kinds?.[0] ?? 'picture'
+  return { kinds, kind }
+}
+
+/** 没点名 composer.make 的模式、还没有会话的新对话:null,输入框一处不变。 */
+export function useComposerMake(sessionId: string | null, declared: readonly ComposerMakeKind[] | undefined, modeId: string, attachments: Attachment[]): ComposerMakeState | null {
+  const { kinds, kind } = useMakeKind(sessionId, declared)
+  const on = !!sessionId && !!kinds?.length
+  const id = sessionId ?? ''
   const verbatim = !!verbatimOf.use(id) && kind === 'video'
   const memoryVersion = useMemoryVersion()
   const mine = useMemo(() => (on ? remembered() : { picture: {}, video: {} } as ReturnType<typeof remembered>), [memoryVersion, on])
@@ -237,16 +246,17 @@ export function MakeRow({ sessionId, kinds, kind, picture, pictureModels, noPict
 export function MakeTiles({ kind, room, draftKey, attachments, off, onFiles }: { kind: ComposerMakeKind; room: number; draftKey: string; attachments: Attachment[]; off: boolean; onFiles(files: FileList): void }): ReactElement {
   const { t } = useI18n()
   const input = useRef<HTMLInputElement>(null)
-  const tagOf = (i: number): string => (i >= room ? t('make.out') : kind === 'picture' ? t('make.reference') : t(i ? 'make.last' : 'make.first'))
+  const fromWorks = placedImage.use(draftKey)
+  const tagOf = (a: Attachment, i: number): string => (i >= room ? t('make.out') : kind === 'picture' ? t(a === fromWorks ? 'make.edit' : 'make.reference') : t(i ? 'make.last' : 'make.first'))
   const add = (what: 'reference' | 'first' | 'last', locked = false): ReactElement => (
     <button key={`add-${what}`} type="button" className="mk-add" disabled={off || locked} title={t(locked ? 'make.lastNeedsFirst' : `make.add.${what}`)} aria-label={t(`make.add.${what}`)} data-make-add={what} onClick={() => input.current?.click()}>
       <Plus size={12} aria-hidden="true" /><span>{t(`make.${what}`)}</span>
     </button>
   )
   const tile = (a: Attachment, i: number): ReactElement => (
-    <span key={tileKey(a)} className="mk-tile" data-make-slot={i >= room ? 'out' : kind === 'picture' ? 'reference' : i ? 'last' : 'first'}>
+    <span key={tileKey(a)} className="mk-tile" data-from-works={a === fromWorks || undefined} data-make-slot={i >= room ? 'out' : kind === 'picture' ? 'reference' : i ? 'last' : 'first'}>
       <AttachmentTile file={a} uploadId={uploadIdOf(a)} preview={previewOf(a)} removeTitle={t('input.remove')} onRemove={() => removeDraftFile(draftKey, 'attachments', a)} />
-      <span className="mk-tag">{tagOf(i)}</span>
+      <span className="mk-tag">{tagOf(a, i)}</span>
     </span>
   )
   const swap = kind === 'video' && room === 2 && attachments.length >= 2

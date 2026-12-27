@@ -92,6 +92,7 @@ import { privateHostReason } from './netGuard'
 import { execFile, execFileSync, spawn } from 'child_process'
 import { homedir, hostname, networkInterfaces, release as osRelease, tmpdir } from 'os'
 import { randomUUID } from 'crypto'
+import { createMuseControlHost } from './museControlHost'
 import { BackendManager, bundledPythonBin, resolveBundledGit, resolveBundledNode, type BackendStatus, type EngineStopReason } from './backendManager'
 import { applyProviderChange, createDeferredRestart } from './engineRestart'
 import { registerBrowserPickIpc } from './browserPick'
@@ -1539,6 +1540,10 @@ async function migrateCloudTokenToAuthJson(): Promise<void> {
 }
 
 const backend = new BackendManager()
+const museControlHost = createMuseControlHost(() => {
+  const st = PRODUCT.agentBackend ? backend.getStatus() : null
+  return st?.state === 'ready' && st.url ? { url: st.url, token: backend.getToken(), mark: backend.remoteMarkSecret() } : null
+})
 let mainWindow: BrowserWindow | null = null
 const startupTiming = createStartupTiming(samples => writePrivateJson(join(app.getPath('userData'), 'startup-timing.json'), samples))
 startupTiming.watchEngine(PRODUCT.agentBackend && !SANDBOX ? backend : null)
@@ -4723,6 +4728,8 @@ app.whenReady().then(async () => {
           return body?.report ?? null
         } catch { return null }
       },
+      // ── 后台下发的卜算子设置:只转交给引擎 ──
+      museControl: () => museControlHost,
       // ── 0.10 起:退出前问一次(蓬洲云还有文件在传)──
       addQuitGuard: (fn) => quitGuards.add(fn),
       // ── 2.13.8 起(新同步频率 F2):失焦 / 合盖 / 退出时叫一次 ──
@@ -7737,9 +7744,10 @@ app.whenReady().then(async () => {
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
+  const engineAccess = async (): Promise<{ url: string; token: string } | null> => { const c = await effectiveConfig(); return c.backendUrl ? { url: c.backendUrl.replace(/\/+$/, ''), token: c.token } : null }
   const { getVaultRoot, bareAttachments, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, pluginManifest, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(isTrustedAppSender, () => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
     (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost,
-    async () => { const c = await effectiveConfig(); return c.backendUrl ? { url: c.backendUrl.replace(/\/+$/, ''), token: c.token } : null })
+    () => engineAccess())
   drainLocalLandingWrites = drainLocalWrites
   closeAmadeusWatcher = closeWatcher
   amadeusReadPlugins = readExternalPlugins
@@ -7751,7 +7759,7 @@ app.whenReady().then(async () => {
   registerXuanProtocol(join(forsionHomeDir(), 'plugins'))
   registerPluginAssetProtocol() // 插件包内资产(只给官方签名的包;目录由 listPlugins 登记)
   registerPluginSites({ manifest: pluginManifest, quiet: QUIET_WINDOWS, dark: () => (uiAppearance ? uiAppearance.mode === 'dark' : nativeTheme.shouldUseDarkColors) }) // ctx.sites:用户逐个允许的网站,和从那里播放视频。调用方按启用印章认
-  registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'), bareAttachments)
+  registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'), bareAttachments, engineAccess)
   registerIuiLibProtocol()
   registerRemoteSync(isTrustedAppSender) // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)
   registerSyncTargetsIpc(isTrustedAppSender) // 「同步到哪」的网盘列表(设置 › 同步;凭据只进主进程,见 syncTargets.ts)
