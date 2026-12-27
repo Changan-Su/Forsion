@@ -62,11 +62,12 @@ import { optionRanks } from './optionSort'
 import { optionUsage } from '@amadeus-shared/db/options'
 import { TypeChange, convertTarget, isConversion, wantsLook } from './TypeChange'
 import { convertColumn, type ConvertOptions } from '@amadeus-shared/db/convert'
-import { cellDraftValue, nextGridCellIndex, type GridMove } from './cellInteraction'
+import { focusGridCell, gridDestination, inSelectGrid, leaveCell } from './cellFocus'
+import { cellDraftValue, type GridMove } from './cellInteraction'
 import { notifyApp } from '../../../stores/notificationStore'
 import { isCoarsePointer } from '../../../touch'
 import { BulkBar } from './BulkBar'
-import { applyWrites, resolveWrites, withNewOptions, type CellWrite, type ClipGrid, type FitCtx } from './gridClipboard'
+import { applyWrites, filterInitial, hasRepeatedIds, isBlank, rawCol, resolveWrites, titleLine, withNewOptions, withSeen, type CellWrite, type ClipGrid, type FitCtx } from './gridClipboard'
 import { AllCheck, GridLayer, RowCheck } from './GridLayer'
 import { slotOf, type GridShape, type GridSlot } from './gridSelection'
 import { cellOfGridInput, useGridSelection } from './useGridSelection'
@@ -80,7 +81,7 @@ import { joinRel, toAssetUrl } from '@amadeus-shared/assets'
 import { useShallow } from 'zustand/react/shallow'
 import { parseCalDate, splitSide } from '@amadeus-shared/db/calDate'
 import { fmtCalDateL } from '@amadeus/lib/calDateFmt'
-import { deriveColumns } from '@amadeus-shared/db/pageFrontmatter'
+import { cellToFmValue, deriveColumns } from '@amadeus-shared/db/pageFrontmatter'
 import { allPropertyTypes, getPropertyType, isStamped, newRowCells, resolveBaseType, usePropertyTypesVersion } from './propertyTypes'
 import { RelationPicker } from './propertyTypes.builtins'
 import { linkTarget, resolvePageName } from '@amadeus-shared/links'
@@ -216,11 +217,17 @@ registerMessages({
   'dbembed.viewSettings': { zh: '视图设置', en: 'View settings' },
   'dbembed.new': { zh: '新建', en: 'New' },
   'dbembed.renameFail': { zh: '重命名失败：{msg}', en: 'Rename failed: {msg}' },
-  'dbembed.deleteNoteConfirm': { zh: '删除此行会一并删除对应的笔记文件，确定？', en: 'Deleting this row also deletes its note file. Continue?' },
-  'dbembed.deleteNotesConfirm': { zh: '删除这 {n} 行会一并删除对应的笔记文件，确定？', en: 'Deleting these {n} rows also deletes their note files. Continue?' },
-  'dbgrid.failed': { zh: '有 {n} 格填不进去，没有动', en: '{n} cells couldn’t take the value, left as they were' },
+  'dbembed.deleteNoteConfirm': { zh: '删除此行会一并删除对应的笔记文件和它的子页面，确定？', en: 'Deleting this row also deletes its note file and any subpages. Continue?' },
+  'dbembed.deleteNotesConfirm': { zh: '删除这 {n} 行会一并删除对应的笔记文件和它们的子页面，确定？', en: 'Deleting these {n} rows also deletes their note files and any subpages. Continue?' },
+  'dbgrid.failed1': { zh: '有 1 格填不进去，原来的内容没动', en: 'Couldn’t update 1 cell. Its original value was kept.' },
+  'dbgrid.failed': { zh: '有 {n} 格填不进去，原来的内容没动', en: 'Couldn’t update {n} cells. Their original values were kept.' },
+  'dbgrid.droppedCol': { zh: '右边放不下，少贴了 1 列', en: '1 column didn’t fit and was left out' },
   'dbgrid.droppedCols': { zh: '右边放不下，少贴了 {n} 列', en: '{n} columns didn’t fit and were left out' },
-  'dbgrid.droppedRows': { zh: '这张表不能从粘贴里加行，少贴了 {n} 行', en: 'Pasting can’t add rows here, so {n} rows were left out' },
+  'dbgrid.droppedRow': { zh: '下面放不下，少贴了 1 行', en: '1 row didn’t fit and was left out' },
+  'dbgrid.droppedRows': { zh: '下面放不下，少贴了 {n} 行', en: '{n} rows didn’t fit and were left out' },
+  'dbgrid.repeatedIds': { zh: '这张表里有重复的行编号或列编号，分不清要改哪一行，没有动', en: 'Some rows or columns in this table share the same ID, so nothing was changed.' },
+  'dbgrid.input': { zh: '选中的单元格', en: 'Selected cells' },
+  'dbgrid.at': { zh: '{col}，{row}，{value}', en: '{col}, {row}, {value}' },
   // 表体
   'dbembed.noColumns': { zh: '没有列。', en: 'No columns yet.' },
   'dbembed.newColName': { zh: '列 {n}', en: 'Column {n}' },
@@ -1071,7 +1078,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     // 投影列:isComputed 闸对它放行到专用写口(整格赋值 = 指回本行的目标行集合恰好 = v 里的 id;undefined/[] = 全摘);其余计算列照旧拒
     if (col0 && isLinksProjection(col0)) { mutateBackLinks(col0, (t) => backLinkSet(t, col0.lookupBackCol as string, rowId, rowLinkIds(v))); return }
     if (isComputed(colType)) return // 计算列只读,物化值绝不落盘
-    if (isIdentity(colId) && typeof v === 'string') v = v.replace(/\s*\n\s*/g, ' ') // 标题只有一行:文本框里粘进来的换行换成空格
+    if (isIdentity(colId) && typeof v === 'string') v = titleLine(v)
     if (isStamped(colType)) return // 盖章列(自动编号/创建时间)建行即定,之后只读(Cell 不给入口只是纪律,这里才是护栏)
     // 活动日志:行属性变更(通用,任何列类型)——row.edit db+p=列名+v=新值+行标题,同格 10s 防抖取末态。
     // 身份列变更 text=新标题;其余列行名从合成 baseRows 取(笔记视图 db.rows 不是显示行)。
@@ -1082,6 +1089,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       actDebounced('row.edit', { db: dbRef, p: actCol.name, v: shortVal(v), text: name }, `${dbRef}|${rowId}|${colId}`)
     }
     if (isNoteView) {
+      if (localMode) return // 内存表不落盘,笔记文件也不能动
       const col = db.columns.find((c) => c.id === colId)
       if (col?.type === 'page') {
         // Page Name = 文件名:提交即重命名笔记(不落 frontmatter)。
@@ -1109,6 +1117,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     // created(创建时间)虽算日期列,但一张只有它的表不是日程表 → 不算 event.new
     act(db.columns.some((c) => c.type === 'todo') ? 'task.new' : db.columns.some((c) => isDateish(c) && c.type !== 'created') ? 'event.new' : 'row.new', { db: dbRef })
     if (isNoteView) {
+      if (localMode) return
       void nv().addNote(noteFolder as string).then((p) => {
         if (!initial) return
         for (const [k, v] of Object.entries(initial)) {
@@ -1140,18 +1149,24 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       return rows === d.rows ? d : { ...d, rows } // 引用没变 = 没动 → 不产生保存/撤销点
     })
   }
-  const delRow = (rowId: string): void => delRows([rowId])
-  const delRows = (ids: string[]): void => {
-    if (readOnly || !ids.length) return
+  const delRow = (rowId: string): void => { delRows([rowId]) }
+  /** false = 没删,比如笔记视图里问过之后点了取消。 */
+  const delRows = (ids: string[]): boolean => {
+    if (readOnly || !ids.length) return false
     if (isNoteView) {
-      if (window.confirm(t(ids.length > 1 ? 'dbembed.deleteNotesConfirm' : 'dbembed.deleteNoteConfirm', { n: ids.length }))) for (const id of ids) void nv().deleteNote(noteFolder as string, id)
-      return
+      if (localMode || !window.confirm(t(ids.length > 1 ? 'dbembed.deleteNotesConfirm' : 'dbembed.deleteNoteConfirm', { n: ids.length }))) return false
+      void nv().deleteNotes(noteFolder as string, ids)
+      return true
     }
     const gone = new Set(ids)
     // 同文件内的自引用(本表 rowlink 指回本表)顺手摘掉;跨文件悬空刻意不级联(见 rowLink.dropSelfRefs)。
-    // 在回调内按 d 算(CAS 重放语义),不用渲染期闭包的 rows。
-    withRowsDeleted(undoRef, ids.length, () => m((d) => ids.reduce((acc, id) => dropSelfRefs(acc, id, [dbPath, dbRef]), { ...d, rows: d.rows.filter((r) => !gone.has(r.id)) })))
+    // 在回调内按 d 算(CAS 重放语义),不用渲染期闭包的 rows:重放时只删还在的行;表在别处换成了笔记视图就不动。
+    withRowsDeleted(undoRef, ids.length, () => m((d) => {
+      const here = d.source?.folder === undefined ? d.rows.filter((r) => gone.has(r.id)) : []
+      return here.length ? here.reduce((acc, r) => dropSelfRefs(acc, r.id, [dbPath, dbRef]), { ...d, rows: d.rows.filter((r) => !gone.has(r.id)) }) : d
+    }))
     keepFocus(tableRef.current)
+    return true
   }
   /** 加一列(给了 at 就挨着那一列),跟着打开它的菜单、选中列名,接着就能起名和选类型。
    *  笔记视图的列编号 = 笔记里的属性名,要看着最新的列取一个没用过的,只能在函数里定。 */
@@ -1666,46 +1681,87 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       ? foldRows(list, foldRule).flatMap((u) => (u.rows.length === 1 || expandedFolds.has(`${view.id}|${u.key}`) ? u.rows : []))
       : list).map((r) => slotOf(r.id, group))
     return {
-      cols: visCols.map((c) => c.id),
+      scope: view.id, cols: visCols.map((c) => c.id),
+      ...(tableGroupCol ? { folded: shownGroups.filter((g) => collapsedGroups.has(`${view.id}|${tableGroupCol.id}|${g.key}`)).map((g) => g.key) } : {}),
       slots: treeNodes ? treeNodes.map((n) => slotOf(n.row.id)) : !tableGroupCol ? folded(rows)
         : shownGroups.flatMap((g) => (collapsedGroups.has(`${view.id}|${tableGroupCol.id}|${g.key}`) ? [] : folded(g.rows, g.key))),
     }
   }
-  const gridRow = (id: string): DbRow | undefined => compRows.find((r) => r.id === id) ?? baseRows.find((r) => r.id === id)
+  /** 按编号找行。成片复制、写入要找几千次,一次画面里只建一回索引。 */
+  const byId = (list: () => readonly DbRow[]): ((id: string) => DbRow | undefined) => {
+    let index: Map<string, DbRow> | undefined
+    return (id) => (index ??= new Map(list().map((r) => [r.id, r]))).get(id)
+  }
+  const shownRow = byId(() => [...baseRows, ...compRows]), storedRow = byId(() => rawRows)
+  /** 某一组末尾加行时带的初值。按月分的组、创建时间说不定是哪一天,不带。 */
+  const groupInitial = (g: { value: CellValue }): Record<string, CellValue> | undefined => {
+    if (!tableGroupCol) return undefined
+    const kind = groupKind(tableGroupCol)
+    if (tableGroupCol.type === 'created' || (kind === 'date' && view.groupUnit === 'month')) return undefined
+    return { [tableGroupCol.id]: kind === 'multiselect' ? (g.value == null ? [] : [String(g.value)]) : g.value }
+  }
   // 笔记视图的「笔记」列是文件名,成片改等于成片重命名文件,不收
-  const gridFit: FitCtx = { baseOf: resolveBaseType, locked: (c) => isComputed(c.type) || isStamped(c.type) || (isNoteView && c.type === 'page'), stamp: newRowCells }
+  const gridFit: FitCtx = {
+    baseOf: resolveBaseType, locked: (c) => isComputed(c.type) || isStamped(c.type) || (isNoteView && c.type === 'page'), stamp: newRowCells,
+    self: [dbPath, dbRef], tree: treeCol?.id,
+  }
+  /** 老表里有重复的编号时,成片写入和批量删都分不清是哪一行。 */
+  const gridBlocked = (): boolean => {
+    if (!hasRepeatedIds({ columns: db.columns, rows: rawRows })) return false
+    notifyApp({ text: t('dbgrid.repeatedIds'), receipt: true })
+    return true
+  }
   /** 粘贴、清空、向下填、批量改都走这里:一次写完,撤销算一步。 */
   const gridWrite = (writes: readonly CellWrite[], newRows: readonly string[] = []): void => {
-    if (readOnly || !writes.length) return
-    const plan = resolveWrites(db.columns, writes, gridFit)
-    const act1 = (): void => {
+    if (readOnly || !writes.length || (isNoteView && localMode) || gridBlocked()) return
+    const now: DbFile = { ...db, rows: rawRows }, all = withSeen(writes, now)
+    const lastGroup = newRows.length ? gridShape().slots.at(-1)?.group : undefined, into = lastGroup === undefined ? undefined : shownGroups.find((g) => g.key === lastGroup)
+    const fit: FitCtx = newRows.length ? { ...gridFit, initial: { ...filterInitial(view, db.columns, gridFit), ...(into && groupInitial(into)) } } : gridFit
+    const plan = resolveWrites(now, all, newRows, fit), cols = new Map(db.columns.map((c) => [c.id, c]))
+    let failed = plan.failed
+    const run = (): void => {
       if (isNoteView) {
+        const props = new Map((nvProps ?? []).map((p) => [p.path, p.fm])), todo = plan.cells.filter((c) => {
+          const col = cols.get(c.colId)!, raw = props.get(c.rowId)?.[c.colId]
+          if (JSON.stringify(raw) === JSON.stringify(cellToFmValue(c.value, resolveBaseType(col.type)))) return false
+          // 属性里有东西、格子里却显示不出来(一段对象、一个列表):用户没看见它,不能悄悄删掉
+          const shown = noteCellValue(raw, col), hidden = raw !== undefined && raw !== null && raw !== '' && !(Array.isArray(raw) && !raw.length) && (isBlank(shown) || (shown === false && typeof raw === 'object'))
+          if (hidden) failed++
+          return !hidden
+        })
         if (plan.options.size) m((d) => withNewOptions(d, plan.options))
-        for (const c of plan.cells) if (JSON.stringify(gridRow(c.rowId)?.cells[c.colId]) !== JSON.stringify(c.value)) setCell(c.rowId, c.colId, c.value)
+        for (const c of todo) setCell(c.rowId, c.colId, c.value)
         return
       }
-      const idCol = db.columns[0]?.id ?? ''
-      for (const col of db.columns) {
-        const hits = plan.cells.filter((c) => c.colId === col.id)
-        if (hits.length) act('row.edit', { db: dbRef, p: col.name, v: shortVal(hits[0].value), text: `${shortVal(gridRow(hits[0].rowId)?.cells[idCol])}${hits.length > 1 ? ` +${hits.length - 1}` : ''}` })
-      }
-      m((d) => applyWrites(d, writes, newRows, gridFit))
+      if (applyWrites(now, all, newRows, fit) === now) return // 一格都没变就不碰表,免得冲突重放时写出一次撤销里没有的改动
+      const idCol = db.columns[0]?.id ?? '', hits = new Map<string, typeof plan.cells>()
+      for (const c of plan.cells) { const list = hits.get(c.colId); if (list) list.push(c); else hits.set(c.colId, [c]) }
+      for (const [colId, list] of hits) act('row.edit', { db: dbRef, p: cols.get(colId)!.name, v: shortVal(list[0].value), text: `${shortVal(shownRow(list[0].rowId)?.cells[idCol])}${list.length > 1 ? ` +${list.length - 1}` : ''}` })
+      m((d) => (d.source?.folder === undefined ? applyWrites(d, all, newRows, fit) : d)) // 表在别处换成了笔记视图,行就不归它存了
     }
-    if (undoRef === undefined) act1(); else undoGroup(undoRef, undefined, act1)
-    if (plan.failed) notifyApp({ text: t('dbgrid.failed', { n: plan.failed }), receipt: true })
+    if (undoRef === undefined) run(); else undoGroup(undoRef, undefined, run)
+    if (failed) notifyApp({ text: t(failed === 1 ? 'dbgrid.failed1' : 'dbgrid.failed', { n: failed }), receipt: true })
   }
   const gridCopy = (slots: readonly GridSlot[], colIds: readonly string[]): ClipGrid => {
-    const cols = colIds.flatMap((id) => db.columns.find((c) => c.id === id) ?? []), of = slots.map((s) => gridRow(s.rowId))
+    const cols = colIds.flatMap((id) => db.columns.find((c) => c.id === id) ?? []), of = slots.map((s) => shownRow(s.rowId))
     return {
       text: of.map((r) => cols.map((c) => (r ? csvCellText(r, c, { targetDb: refDbByPath }) : ''))),
-      raw: { cols: cols.map((c) => ({ type: c.type, ...(c.refDb ? { refDb: c.refDb } : {}) })), cells: of.map((r) => cols.map((c) => r?.cells[c.id])) },
+      raw: { table: dbPath, cols: cols.map(rawCol), cells: of.map((r) => cols.map((c) => r?.cells[c.id])) },
     }
   }
+  const lost = (n: number, one: string, many: string): string | false => n > 0 && t(n === 1 ? one : many, { n })
   const grid = useGridSelection(tableRef, {
-    enabled: isTableLike && !compact && !onRowOpen && !isCoarsePointer(),
-    readOnly: !!readOnly, shape: gridShape, columns: db.columns, valueOf: (rowId, colId) => gridRow(rowId)?.cells[colId], copyOf: gridCopy,
+    enabled: isTableLike && !compact && !onRowOpen && !isCoarsePointer(), table: dbRef,
+    readOnly: !!readOnly, shape: gridShape, columns: db.columns, valueOf: (rowId, colId) => storedRow(rowId)?.cells[colId], copyOf: gridCopy,
     write: gridWrite, newId: isNoteView ? null : dbId,
-    onDropped: (cols, lost) => notifyApp({ text: [cols && t('dbgrid.droppedCols', { n: cols }), lost && t('dbgrid.droppedRows', { n: lost })].filter(Boolean).join(' · '), receipt: true }),
+    remove: (slots) => !gridBlocked() && delRows(slots.map((s) => s.rowId)),
+    describe: (at) => {
+      const row = at && shownRow(at.rowId), col = at && db.columns.find((c) => c.id === at.col), first = db.columns[0]
+      if (!row || !col || !first) return t('dbgrid.input')
+      const text = (c: DbColumn): string => csvCellText(row, c, { targetDb: refDbByPath }) || t('dbembed.blank')
+      return t('dbgrid.at', { col: col.name, row: text(first), value: text(col) })
+    },
+    onDropped: (cols, rows) => notifyApp({ text: [lost(cols, 'dbgrid.droppedCol', 'dbgrid.droppedCols'), lost(rows, 'dbgrid.droppedRow', 'dbgrid.droppedRows')].filter(Boolean).join(' · '), receipt: true }),
   })
 
   const openPop = (e: ReactMouseEvent, p: Omit<Pop, 'x' | 'y' | 'anchorTop'>): void => {
@@ -2386,9 +2442,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             return shownGroups.map((g) => {
               const gKey = `${view.id}|${tableGroupCol.id}|${g.key}`
               const collapsed = collapsedGroups.has(gKey)
-              const kind = groupKind(tableGroupCol)
-              const canPrefill = tableGroupCol.type !== 'created' && !(kind === 'date' && view.groupUnit === 'month')
-              const add = canPrefill ? { [tableGroupCol.id]: kind === 'multiselect' ? (g.value == null ? [] : [String(g.value)]) : g.value } : undefined
+              const add = groupInitial(g)
               return (
                 <div key={gKey} className="amx-db-group" data-group={g.key}>
                   <button
@@ -2438,8 +2492,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       )}
       {grid.enabled && <BulkBar grid={grid} readOnly={!!readOnly} chip={(c, label) => chipClass(label, c.options, c.optionColors)}
         columns={() => visCols.filter((c) => !gridFit.locked(c) && c.type !== 'rowlink' && c.type !== 'file').map((col) => ({ col, base: resolveBaseType(col.type), icon: colMeta(col.type).icon }))}
-        onSet={(list, col, to) => gridWrite(list.map((r) => ({ rowId: r.rowId, colId: col.id, ...('text' in to ? to : { raw: { value: to.value, type: col.type, ...(col.refDb ? { refDb: col.refDb } : {}) } }) })))}
-        onDelete={(list) => { delRows(list.map((r) => r.rowId)); grid.clear() }}
+        onSet={(list, col, to) => gridWrite(list.map((r) => ({ rowId: r.rowId, colId: col.id, picked: true, ...('text' in to ? to : { raw: { ...rawCol(col), value: to.value } }) })))}
         renderPop={(at, close, children) => <PopShell x={at.x} y={at.y} anchorTop={at.anchorTop} prefer="above" onClose={close}>{children}</PopShell>} />}
 
       {pop && popCol && pop.kind === 'colmenu' && renderColMenu(popCol, pop, () => setPop(null))}
@@ -2660,29 +2713,6 @@ const openCellLink = (ps: ReturnType<typeof useScopedPageStore>, pagePath: strin
 /** 光标处一对**未闭合**的 [[(中文输入法打出的【【同收):补全触发判据 + 选中后被替换的那一段。 */
 const WIKI_OPEN_RE = /(?:\[\[|【【)([^[\]【】\n]*)$/
 
-/** Navigation follows the rendered grid, including collapsed groups and per-view column order.
- * Capture the destination BEFORE commit: sorting/filtering may move or remove the source row. */
-function gridDestination(cell: HTMLElement, move: GridMove): HTMLElement | null {
-  const properties = cell.closest('.amx-db-roweditor')
-  const grid = properties ?? cell.closest('.amx-db-scroll') ?? cell.closest('.amx-db')
-  if (!grid) return null
-  const cells = Array.from(grid.querySelectorAll<HTMLElement>('[data-db-cell]'))
-  const row = cell.closest('[data-row]')
-  const width = properties ? 1 : row?.querySelectorAll('[data-db-cell]').length ?? 0
-  const index = nextGridCellIndex(cells.indexOf(cell), cells.length, width, move)
-  return index < 0 ? null : cells[index]
-}
-function focusGridCell(cell: HTMLElement | null, edit = false, seed?: string): void {
-  if (!cell?.isConnected) return
-  cell.focus({ preventScroll: true })
-  cell.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  if (edit) {
-    const value = cell.querySelector<HTMLElement>('[data-db-value]')
-    if (value) value.dispatchEvent(new CustomEvent('db-cell-edit', { detail: seed }))
-    else cell.querySelector<HTMLButtonElement | HTMLInputElement>('button.amx-db-cellbtn, input.amx-db-checkbox')?.focus()
-  }
-}
-
 function gridCellKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
   if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.keyCode === 229) return
   const moves: Record<string, GridMove> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Tab: event.shiftKey ? 'previous' : 'next' }
@@ -2755,13 +2785,7 @@ function ValueCell({ row, col, pagePath, setCell }: {
     // 记录页的文本属性里 Shift+回车换行;表格里它是「写完往上走」,标题只有一行
     if (event.key === 'Enter' && event.shiftKey && col.type === 'text' && event.currentTarget.closest('.amx-db-rowed-field:not(.amx-db-rowed-title)')) return
     if (!['Enter', 'Tab', 'Escape'].includes(event.key)) return
-    event.preventDefault()
-    const cell = host.current?.closest<HTMLElement>('[data-db-cell]') ?? null
-    const target = cell && event.key !== 'Escape'
-      ? gridDestination(cell, event.key === 'Tab' ? (event.shiftKey ? 'previous' : 'next') : (event.shiftKey ? 'up' : 'down'))
-      : cell
-    commit(event.key === 'Escape')
-    requestAnimationFrame(() => focusGridCell(target ?? cell, event.key === 'Tab'))
+    leaveCell(event, () => commit(event.key === 'Escape'))
   }
   const isText = !['number', 'date', 'url', 'page'].includes(col.type)
   const onDraft = (event: ReactChangeEvent<HTMLInputElement | HTMLTextAreaElement>): void => {
@@ -3350,12 +3374,16 @@ function PendingFileChip({ file }: { file: PendingFile }) {
 
 // ── 弹层(fixed;点外关闭) ────────────────────────────────────────────────────
 
-function PopShell({ x, y, anchorTop, prefer, alignEnd, onClose, children }: { x: number; y: number; anchorTop?: number; prefer?: 'above'; alignEnd?: boolean; onClose: () => void; children: ReactNode }) {
+/** pickOnce:点一下就选好并关掉的单选格。双击它时第一下打开弹层,第二下落在遮罩上,不能又把它关了。 */
+function PopShell({ x, y, anchorTop, prefer, alignEnd, pickOnce, onClose, children }: { x: number; y: number; anchorTop?: number; prefer?: 'above'; alignEnd?: boolean; pickOnce?: boolean; onClose: () => void; children: ReactNode }) {
+  const shell = useRef<HTMLDivElement>(null)
   const trigger = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null)
   useEffect(() => () => {
     const target = trigger.current?.closest<HTMLElement>('[data-db-cell]') ?? trigger.current
     if (target?.isConnected) target.focus({ preventScroll: true })
   }, [])
+  // 从表格里打开的菜单要把焦点拿过来:焦点还留在选中的格子上,Esc 和 Tab 就到不了这里
+  useEffect(() => { if ((document.activeElement as HTMLElement | null)?.dataset.gridInput !== undefined) shell.current?.focus({ preventScroll: true }) }, [])
   // 关闭前先 blur 聚焦元素:React 同步卸载会赶在浏览器焦点转移前,被卸载的 input 不派发 blur,
   // ColMenu 重命名这类「onBlur 提交」的草稿会静默丢失——手动 blur 让 focusout 在卸载前发出。
   const close = (): void => {
@@ -3364,7 +3392,7 @@ function PopShell({ x, y, anchorTop, prefer, alignEnd, onClose, children }: { x:
   }
   return (
     <PopLayer>
-      <div className="amx-db-popwrap" onMouseDown={(event) => { if (event.detail < 2) close() /* 双击的第二下:第一下刚把它打开 */ }} onKeyDown={(event) => {
+      <div ref={shell} tabIndex={-1} className="amx-db-popwrap" onMouseDown={(event) => { if (!pickOnce || event.detail < 2) close() }} onKeyDown={(event) => {
         event.stopPropagation()
         if (event.nativeEvent.isComposing || event.keyCode === 229 || event.defaultPrevented) return
         if (event.key === 'Escape') { event.preventDefault(); close() }
@@ -3374,7 +3402,11 @@ function PopShell({ x, y, anchorTop, prefer, alignEnd, onClose, children }: { x:
             event.preventDefault()
             const next = gridDestination(cell, event.shiftKey ? 'previous' : 'next')
             close()
-            requestAnimationFrame(() => focusGridCell(next, true))
+            requestAnimationFrame(() => focusGridCell(next, !inSelectGrid(next)))
+          } else {
+            // 整行、整列的菜单没有「下一格」,Tab 就在菜单里转
+            const items = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input, select, textarea, a[href]')], last = event.shiftKey ? items[0] : items[items.length - 1]
+            if (items.length && (document.activeElement === last || document.activeElement === event.currentTarget)) { event.preventDefault(); (event.shiftKey ? items[items.length - 1] : items[0]).focus() }
           }
         }
       }}>
@@ -3919,7 +3951,7 @@ function OptionsPop({ x, y, anchorTop, col, row, setCell, createOption, setOptio
 }) {
   const multi = col.type === 'multiselect'
   return (
-    <PopShell x={x} y={y} anchorTop={anchorTop} onClose={onClose}>
+    <PopShell x={x} y={y} anchorTop={anchorTop} pickOnce={!multi} onClose={onClose}>
       <OptionMenu
         tools={tools}
         chip={chipClass}

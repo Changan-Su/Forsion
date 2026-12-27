@@ -93,9 +93,9 @@ export function withRowsDeleted(ref: string | undefined, rows: number, act: () =
     receipt: true, durationMs: 8000, dedupeKey: `db-rows-deleted:${ref}`, replace: true,
     onClose: () => { if (deleting.get(ref) === run) deleting.delete(ref) },
     action: { label: translate('dbundo.undo'), run: () => {
-      const sum = { done: 0, skipped: 0 }
-      for (const e of [...run.entries].reverse()) { const r = undoEntry(ref, e); if (r) { sum.done += r.done; sum.skipped += r.skipped } }
-      report(sum)
+      const back = [...run.entries].reverse().flatMap((e) => undoEntry(ref, e) ?? [])
+      if (back.length) report({ done: back.reduce((n, r) => n + r.done, 0), skipped: back.reduce((n, r) => n + r.skipped, 0) })
+      else notifyApp({ text: translate('dbundo.gone'), receipt: true })
     } },
   })
 }

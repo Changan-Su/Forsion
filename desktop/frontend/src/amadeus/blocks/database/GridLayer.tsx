@@ -8,7 +8,6 @@ import type { Grid } from './useGridSelection'
 import './gridSelection.css'
 
 registerMessages({
-  'dbgrid.input': { zh: '选中的单元格', en: 'Selected cell' },
   'dbgrid.checkRow': { zh: '选中这一行', en: 'Select row' },
   'dbgrid.checkAll': { zh: '选中全部行', en: 'Select all rows' },
 })
@@ -21,14 +20,12 @@ const without = (b: Box, h?: Box): CSSProperties => {
   return { ...at(b), clipPath: `path(evenodd, "M0 0H${b.w}V${b.h}H0ZM${x} ${y}H${r}V${d}H${x}Z")` }
 }
 export function GridLayer({ store, inputRef, readOnly }: { store: GridStore; inputRef: RefObject<HTMLTextAreaElement | null>; readOnly: boolean }) {
-  const { t } = useI18n()
   const p = useGrid(store, (s) => s.painted)
   return <>
     {p.fills.map((f, i) => <div key={`f${i}`} className="amx-db-selfill" style={without(f.box, f.hole)} />)}
     {p.frames.map((b, i) => <div key={`b${i}`} className="amx-db-selframe" data-cut={b.cut || undefined} style={at(b)} />)}
     {p.handle && <div className="amx-db-fillhandle" style={{ left: p.handle.x, top: p.handle.y }} />}
-    <textarea ref={inputRef} className="amx-db-gridinput" data-grid-input="" rows={1} readOnly={readOnly} aria-label={t('dbgrid.input')}
-      autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} style={p.origin && at(p.origin)} />
+    <textarea ref={inputRef} className="amx-db-gridinput" data-grid-input="" rows={1} readOnly={readOnly} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} style={p.origin && at(p.origin)} />
   </>
 }
 

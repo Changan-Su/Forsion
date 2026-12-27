@@ -63,6 +63,7 @@ async function mount(db: DbFile = table(), props: Record<string, unknown> = {}, 
 beforeEach(() => {
   useDbStore.setState((s) => ({ gen: s.gen + 1, entries: {} }))
   useNotifications.setState({ items: [], queue: [] })
+  useNoteViewStore.setState({ folders: {} })
 })
 afterEach(async () => { await act(async () => { root?.unmount() }); root = null; vi.unstubAllGlobals() })
 
@@ -193,7 +194,7 @@ describe('whole rows and columns', () => {
     await mount()
     await act(async () => { host().querySelectorAll<HTMLElement>('.amx-db-thbtn')[1].click() })
     expect(document.querySelector('.amx-db-pop')).not.toBeNull()
-    expect((await clip('copy'))['text/plain']).toBe('1\n2\n3')
+    expect((await clip('copy'))['text/plain']).toBeUndefined()
     await key('Escape', {}, document.querySelector('.amx-db-pop')!)
     expect([document.querySelector('.amx-db-pop'), document.activeElement === grid()]).toEqual([null, true])
     expect((await clip('copy'))['text/plain']).toBe('1\n2\n3')
@@ -220,10 +221,12 @@ describe('groups', () => {
     expect(JSON.parse(grid().dataset.slot!)).toEqual([expect.stringContaining('y'), 'r1'])
     await key('ArrowDown'); expect(JSON.parse(grid().dataset.slot!)).toEqual([expect.stringContaining('y'), 'r2'])
     await key('a', { metaKey: true })
-    expect((await clip('copy'))['text/plain'].split('\n')).toHaveLength(3)
-    await act(async () => { host().querySelector<HTMLElement>('.amx-db-grouphead')!.click() })
+    // r1 在两组里各出现一次,复制只算一行
+    expect((await clip('copy'))['text/plain']).toBe('one\tx, y\ntwo\ty')
+    await act(async () => { host().querySelectorAll<HTMLElement>('.amx-db-grouphead')[1].click() })
+    await pressCell(host().querySelector('.amx-db-row[data-row="r1"] .amx-db-value-display')!)
     await key('a', { metaKey: true })
-    expect((await clip('copy'))['text/plain'].split('\n')).toHaveLength(2)
+    expect((await clip('copy'))['text/plain']).toBe('one\tx, y')
   })
 })
 
@@ -272,5 +275,240 @@ describe('where the table is mounted', () => {
     await pressCell(prose)
     expect(document.activeElement).toBe(prose)
     expect(grid().dataset.slot).toBeUndefined()
+  })
+})
+
+const alter = (fn: (d: DbFile) => DbFile): Promise<void> => act(async () => { useDbStore.getState().mutate(REF, fn); await new Promise((r) => requestAnimationFrame(() => r(undefined))) })
+const tick = (r: string, init: MouseEventInit = {}): Promise<void> => act(async () => { row(r).querySelector('.amx-db-rowcheck')!.dispatchEvent(new MouseEvent('click', { bubbles: true, ...init })) })
+const checked = (): string[] => [...host().querySelectorAll<HTMLElement>('.amx-db-row[data-checked]')].map((el) => el.dataset.row!)
+const said = (): string => toasts().map((n) => n.text).join(' | ')
+const pointer = (type: string, target: EventTarget, init: PointerEventInit = {}): Promise<void> => act(async () => {
+  target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'mouse', pointerId: 1, button: 0, buttons: 1, ...init }))
+})
+/** 台架里没有布局:指针底下是哪一格由测试说了算;滚动位置没有上限,钉在 0,免得拖到边上一直滚。 */
+const over = (el: () => Element): void => {
+  document.elementsFromPoint = () => [el()]
+  Object.defineProperty(host().querySelector('.amx-db-scroll')!, 'scrollLeft', { get: () => 0, set: () => {} })
+}
+const view = (v: Record<string, unknown>): Partial<DbFile> => ({ views: [{ id: 'v', name: 'V', type: 'table', ...v }] }) as never
+
+describe('only the cells that were picked', () => {
+  it('pastes on the ticked rows, says what was left out and adds no rows', async () => {
+    await mount(); await tick('r1'); await tick('r3')
+    await clip('paste', { 'text/plain': 'p\nq\nz' })
+    expect([col('a'), data().rows.length]).toEqual([['p', 't2', 'q'], 3])
+    expect(toasts()).toHaveLength(1)
+    await clip('paste', { 'text/plain': '9' })
+    expect(col('a')).toEqual(['9', 't2', '9'])
+  })
+  it('falls back to the cell it started from when a row or a column comes into the block', async () => {
+    await mount(); await pressCell(inner('r1', 'a')); await pressCell(inner('r3', 'n'), { shiftKey: true })
+    await alter((d) => ({ ...d, rows: [d.rows[0], { id: 'new', cells: { a: 'n' } }, ...d.rows.slice(1)] }))
+    expect((await clip('copy'))['text/plain']).toBe('t1')
+    await pressCell(inner('r1', 'a')); await pressCell(inner('r3', 'n'), { shiftKey: true })
+    await alter((d) => ({ ...d, columns: [d.columns[0], { id: 'x', name: 'X', type: 'text' }, ...d.columns.slice(1)] }))
+    expect((await clip('copy'))['text/plain']).toBe('t1')
+    await alter((d) => ({ ...d, rows: d.rows.filter((r) => r.id !== 'r1') }))
+    expect((await clip('copy'))['text/plain']).toBeUndefined()
+  })
+  it('stops a fill when the rows change order on the way', async () => {
+    await mount()
+    await pressCell(inner('r1', 'n'))
+    const knob = host().querySelector('.amx-db-fillhandle') ?? host().querySelector('.amx-db-scroll')!.appendChild(Object.assign(document.createElement('i'), { className: 'amx-db-fillhandle' }))
+    over(() => cell('r3', 'n'))
+    await pointer('pointerdown', knob); await pointer('pointermove', document, { clientX: 40, clientY: 40 })
+    await alter((d) => ({ ...d, rows: [...d.rows].reverse() }))
+    await pointer('pointerup', document)
+    expect(col('n')).toEqual([3, 2, 1])
+    await pointer('pointerdown', knob); await pointer('pointermove', document, { clientX: 40, clientY: 40 })
+    await alter((d) => ({ ...d, rows: d.rows.filter((r) => r.id !== 'r3') }))
+    await pointer('pointerup', document)
+    expect(col('n')).toEqual([2, 1])
+  })
+  it('selects only the first cell when the pasted rows are sorted apart', async () => {
+    await mount(table(view({ sorts: [{ colId: 'n', dir: 'asc' }] })))
+    await pressCell(inner('r1', 'n'))
+    await clip('paste', { 'text/plain': '1\n9' })
+    expect(col('n')).toEqual([1, 9, 3])
+    expect((await clip('copy'))['text/plain']).toBe('1')
+    await pressCell(inner('r1', 'n')); await clip('paste', { 'text/plain': '1\n2' })
+    expect((await clip('copy'))['text/plain']).toBe('1\n2')
+  })
+  it('writes nothing and says why when two rows share an ID', async () => {
+    const db = table(); db.rows = [db.rows[0], { ...db.rows[1], id: 'r1' }, db.rows[2]]
+    await mount(db); const before = data()
+    await pressCell(inner('r3', 'a')); await clip('paste', { 'text/plain': 'p\nq' }); await key('Delete')
+    await tick('r3'); await key('Delete')
+    expect(data()).toBe(before)
+    expect(said()).toMatch(/编号|same ID/)
+  })
+})
+
+describe('rows added by a paste', () => {
+  it('start like a row added by hand: with the filter and the group they were pasted into', async () => {
+    await mount(table(view({ groupBy: 's', filters: [{ colId: 'ok', op: 'checked' }] })))
+    await alter((d) => ({ ...d, rows: d.rows.map((r) => ({ ...r, cells: { ...r.cells, ok: true } })) }))
+    await pressCell(inner('r2', 'a')); await clip('paste', { 'text/plain': 'p\nq' })
+    expect(data().rows).toHaveLength(4)
+    expect(data().rows[3].cells).toMatchObject({ a: 'q', s: 'B', ok: true })
+  })
+  it('are not added, nor any choice, when not one cell fits', async () => {
+    await mount(); const before = data()
+    await pressCell(inner('r3', 'n')); await clip('paste', { 'text/plain': 'abc\ndef' })
+    expect(data()).toBe(before)
+    expect(said()).toContain('2')
+  })
+})
+
+describe('ticked rows and the keyboard', () => {
+  it('Delete removes them like the button does, in one step that Undo brings back', async () => {
+    for (const k of ['Delete', 'Backspace']) {
+      await mount(); await tick('r1'); await tick('r3'); await key(k)
+      expect(data().rows.map((r) => r.id)).toEqual(['r2'])
+      act(() => { undoDb(REF) })
+      expect(data().rows).toHaveLength(3)
+      await act(async () => { root?.unmount() })
+    }
+  })
+  it('leaves Cmd+D alone and measures Shift from the row clicked last', async () => {
+    await mount(table({ rows: [1, 2, 3, 4, 5].map((i) => ({ id: `r${i}`, cells: { a: `t${i}` } })) } as never)); const before = data()
+    await tick('r1'); await tick('r4')
+    expect(await key('d', { metaKey: true })).toBe(false)
+    expect(data()).toBe(before)
+    await tick('r5', { shiftKey: true })
+    expect(checked()).toEqual(['r1', 'r4', 'r5'])
+  })
+  it('says so when the Undo of a message has nothing left to undo', async () => {
+    await mount(); await tick('r1'); await key('Delete')
+    const undo = toasts()[0].action!
+    act(() => { undoDb(REF) })
+    act(() => { undo.run() })
+    expect(data().rows).toHaveLength(3)
+    expect(said()).toMatch(/已经撤销过了|already/)
+  })
+})
+
+describe('letters and focus', () => {
+  const compose = (type: string): Promise<void> => act(async () => { grid().dispatchEvent(new Event(type)); await new Promise((r) => setTimeout(r, 1)) })
+  it('text still being composed goes to the cell it was started in, and the focus stays where the user went', async () => {
+    await mount(); await pressCell(inner('r1', 'a'))
+    await compose('compositionstart'); grid().value = '你'
+    await pressCell(inner('r2', 'a'))
+    await compose('compositionend')
+    expect([col('a'), at(), editor()]).toEqual([['你', 't2', 't3'], 'r2 a', null])
+    await compose('compositionstart'); grid().value = '好'
+    const prose = document.getElementById('prose')!
+    await act(async () => { prose.focus() }); await compose('compositionend')
+    expect([col('a')[1], document.activeElement === prose, editor()]).toEqual(['好', true, null])
+  })
+  it('Shift and a press always extend, also back onto the first cell or onto a link', async () => {
+    const db = table({ columns: [{ id: 'a', name: 'Title', type: 'text' }, { id: 'u', name: 'Link', type: 'url' }], rows: [1, 2].map((i) => ({ id: `r${i}`, cells: { a: `t${i}`, u: 'https://example.com' } })) } as never)
+    await mount(db); await pressCell(inner('r1', 'a')); await pressCell(inner('r1', 'a'), { shiftKey: true })
+    expect(editor()).toBeNull()
+    await pressCell(cell('r2', 'u').querySelector('a') ?? inner('r2', 'u'), { shiftKey: true })
+    expect((await clip('copy'))['text/plain'].split('\n')).toHaveLength(2)
+  })
+  it('a person cell saves once on Enter or Tab and not at all on Escape', async () => {
+    const db = (): DbFile => table({ columns: [{ id: 'a', name: 'Title', type: 'text' }, { id: 'p', name: 'Who', type: 'person' }], rows: [1, 2].map((i) => ({ id: `r${i}`, cells: { a: `t${i}`, p: 'Ann' } })) } as never)
+    const type = (el: HTMLInputElement, v: string): Promise<void> => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await mount(db())
+    const field = (r: string): HTMLInputElement => cell(r, 'p').querySelector('input')!
+    await pressCell(field('r1')); await key('Enter'); expect(document.activeElement).toBe(field('r1'))
+    await type(field('r1'), 'B'); await type(field('r1'), 'Bo'); await key('Escape'); await frame()
+    expect([col('p'), field('r1').value, at()]).toEqual([['Ann', 'Ann'], 'Ann', 'r1 p'])
+    await key('Enter'); await type(field('r1'), 'B'); await type(field('r1'), 'Bo'); await key('Enter'); await frame()
+    expect([col('p'), at()]).toEqual([['Bo', 'Ann'], 'r2 p'])
+    act(() => { undoDb(REF) }); expect([col('p'), undoDb(REF)]).toEqual([['Ann', 'Ann'], null])
+  })
+  it('Tab while editing saves and selects the next cell; on the last one it leaves the table', async () => {
+    await mount(table({ columns: [{ id: 'a', name: 'Title', type: 'text' }, { id: 'n', name: 'Num', type: 'number' }] } as never))
+    await pressCell(inner('r3', 'a')); await land(grid(), 'x')
+    expect(await key('Tab', {}, editor()!)).toBe(true); await frame()
+    expect([col('a')[2], at(), editor()]).toEqual(['x', 'r3 n', null])
+    await key('Enter')
+    expect(await key('Tab', {}, editor()!)).toBe(false)
+  })
+  it('after Cmd+A, typing changes the cell that was selected before', async () => {
+    await mount(); await pressCell(inner('r2', 'a')); await key('a', { metaKey: true })
+    await land(grid(), 'x'); await key('Enter', {}, editor()!)
+    expect(col('a')).toEqual(['t1', 'x', 't3'])
+  })
+  it('keeps selection shortcuts away while a menu is open, and starts the menu on its first item', async () => {
+    await mount(); await tick('r1'); const before = data()
+    await act(async () => { host().querySelector<HTMLElement>('[data-bulk="edit"]')!.click() })
+    expect((document.activeElement as HTMLElement).dataset.bulkCol).toBeTruthy()
+    await key('Delete', {}, grid()); await clip('paste', { 'text/plain': 'z' }); await clip('cut')
+    expect(data()).toBe(before)
+    await key('Escape'); expect(document.querySelector('.amx-db-pop')).toBeNull()
+    expect(checked()).toEqual(['r1'])
+  })
+  it('closes a multi choice menu on the second press outside, but not a single choice one', async () => {
+    const tags = { id: 't', name: 'Tags', type: 'multiselect', options: ['x'] }
+    await mount(table({ columns: [...table().columns, tags] } as never))
+    for (const [c, left] of [['s', true], ['t', false]] as const) {
+      await pressCell(inner('r1', c)); await pressCell(inner('r1', c))
+      const shade = document.querySelector('.amx-db-popwrap')!
+      await act(async () => { shade.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, detail: 2 })) })
+      expect(!!document.querySelector('.amx-db-popwrap')).toBe(left)
+      if (left) await act(async () => { shade.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, detail: 1 })) })
+    }
+  })
+  it('gives up a drag on Escape, on a lost pointer and when the button was let go outside', async () => {
+    await mount()
+    over(() => cell('r3', 'n'))
+    for (const stop of [() => key('Escape'), () => pointer('pointercancel', document), () => pointer('pointermove', document, { buttons: 0 }), () => act(async () => { window.dispatchEvent(new Event('blur')) })]) {
+      await pressCell(inner('r1', 'a'))
+      await pointer('pointerdown', inner('r2', 'a')); await pointer('pointermove', document, { pointerId: 2, clientX: 40, clientY: 40 })
+      expect(at()).toBe('r2 a')
+      await pointer('pointermove', document, { clientX: 40, clientY: 40 })
+      expect((await clip('copy'))['text/plain']).toBe('t2\t2\nt3\t3')
+      await stop()
+      expect((await clip('copy'))['text/plain']).toBe('t2')
+      expect(host().querySelector('[data-grid-drag]')).toBeNull()
+    }
+  })
+  it('Tab from outside selects the first cell and names it; without a selection letters go nowhere', async () => {
+    await mount()
+    await act(async () => { grid().focus() })
+    const e = new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: 'x' })
+    grid().dispatchEvent(e); expect(e.defaultPrevented).toBe(true)
+    await act(async () => { grid().blur(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); grid().focus() })
+    expect(at()).toBe('r1 a')
+    await key('ArrowRight')
+    expect(grid().getAttribute('aria-label')).toMatch(/Num.*t1.*1/)
+  })
+})
+
+describe('notes shown as a table', () => {
+  let dir = ''
+  const notes = async (type: string, inMemory = false): Promise<HTMLElement[]> => {
+    usePageStore.setState({ vaultRoot: '/v' })
+    dir = inMemory ? 'mem' : type // 没落盘的改动按路径记着,换个文件夹才不会带进下一条
+    disk.fm = { [`${dir}/a.md`]: { k: { deep: 1 } }, [`${dir}/b.md`]: { k: 'old' } }
+    await act(async () => { await useNoteViewStore.getState().load(dir) })
+    const db = { version: 2, name: 'N', source: { kind: 'notes', folder: dir }, columns: [{ id: 'title', name: 'Note', type: 'page' }, { id: 'k', name: 'k', type }], rows: [] } as never
+    await mount(db, inMemory ? { db, target: undefined } : {})
+    await frame()
+    return [...host().querySelectorAll<HTMLElement>('.amx-db-row[data-row]')]
+  }
+  const props = (): unknown[] => useNoteViewStore.getState().folders[dir].props.map((p) => p.fm.k)
+  it.each(['number', 'checkbox'])('does not wipe a property that a %s column shows as blank', async (type) => {
+    await notes(type)
+    await act(async () => { host().querySelectorAll<HTMLElement>('.amx-db-thbtn')[1].click() })
+    await key('Escape', {}, document.querySelector('.amx-db-pop')!); await key('Delete')
+    expect(props()).toEqual([{ deep: 1 }, undefined])
+    expect(said()).toContain('1')
+  })
+  it('kept in memory: writes no property, deletes no note, records nothing', async () => {
+    const rows = await notes('text', true), ask = vi.fn(() => true), del = vi.spyOn(useNoteViewStore.getState(), 'deleteNotes')
+    vi.stubGlobal('confirm', ask)
+    if (rows.length) {
+      await act(async () => { host().querySelectorAll<HTMLElement>('.amx-db-thbtn')[1].click() })
+      await key('Escape', {}, document.querySelector('.amx-db-pop')!); await key('Delete'); await clip('paste', { 'text/plain': 'z' })
+      await act(async () => { rows[0].querySelector<HTMLElement>('.amx-db-rowcheck')!.click() }); await key('Delete')
+    }
+    expect([rows.length > 0, props(), del.mock.calls.length, ask.mock.calls.length, undoDb(REF)]).toEqual([true, [{ deep: 1 }, 'old'], 0, 0, null])
   })
 })

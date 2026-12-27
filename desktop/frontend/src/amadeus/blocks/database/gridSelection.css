@@ -12,6 +12,8 @@
 /* 鼠标不好对准 9px,命中区放宽一圈 */
 .amx-db-fillhandle::after { content: ''; position: absolute; inset: -4px; }
 .amx-db-scroll[data-grid-drag] .amx-db-fillhandle { pointer-events: none; }
+/* 手指对不准这一小块,还会挡住滚动 */
+.amx-db-scroll[data-touch] .amx-db-fillhandle { display: none; }
 .amx-db-scroll[data-grid-drag], .amx-db-scroll[data-grid-drag] * { user-select: none; }
 .amx-db-scroll[data-grid-drag='fill'], .amx-db-scroll[data-grid-drag='fill'] * { cursor: crosshair; }
 
@@ -49,9 +51,9 @@
 .amx-db-pop .amx-db-bulklabel { padding: var(--menu-item-pad-block) var(--menu-item-pad-inline); color: var(--text-muted); font: 400 var(--db-meta-size)/var(--db-meta-line-height) var(--font-ui); }
 
 /* 勾着行时浮在表底下;表比一屏长就贴着可见区的下沿。自己不占高度,出来时表不挪。 */
-.amx-db-bulk { position: sticky; bottom: 56px; z-index: var(--z-view-float); display: flex; justify-content: center; height: 0; pointer-events: none; }
+.amx-db-bulk { position: sticky; bottom: calc(var(--bulk-h, 40px) + 16px); z-index: var(--z-view-float); display: flex; justify-content: center; height: 0; pointer-events: none; }
 .amx-db-bulkbar {
-  position: absolute; top: 8px; display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 6px 0 14px; pointer-events: auto; white-space: nowrap;
+  position: absolute; top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; box-sizing: border-box; min-height: 40px; max-width: 100%; padding: 5px 6px 5px 14px; pointer-events: auto; white-space: nowrap;
   border-radius: var(--radius-md); outline: var(--border-width) solid var(--border); background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow);
   color: var(--text); font: 400 var(--db-meta-size)/var(--db-meta-line-height) var(--font-ui);
   animation: amx-db-bulk-in var(--duration-fast, 0.15s) var(--ease-surface);
@@ -74,3 +76,5 @@
 .amx-db-pop .amx-db-bulkapply:hover { background: var(--action-fill-hover); }
 @media (max-width: 640px) { .amx-db-bulkbar > button:not([aria-label]) svg { display: none; } }
 @media (prefers-reduced-motion: reduce) { .amx-db-bulkbar { animation: none; } .amx-db-rowcheck { transition: none; } }
+/* 菜单打开时焦点先落在外壳上接 Esc 和 Tab,外壳铺满全屏,不画焦点框 */
+.amx-db-popwrap:focus { outline: none; }

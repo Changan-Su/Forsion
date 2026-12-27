@@ -9,11 +9,12 @@
  *  - 数名字:按 entries 对象身份备忘一格(personCountOf),下拉渲染与键盘处理共用;
  *  - 取前 8:O(n) 插入式选取(topByCount),不再排完整候选集。
  *  刻意**不**建增量人员索引:名字只在下拉打开的那一刻要,索引得跟着每次 mutate 维护,不划算。 */
-import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { DbColumn, DbFile } from '@amadeus-shared/db/schema'
 import { useDbStore, type DbEntry } from '../../store/dbStore'
 import { usePageStore } from '../../store/pageStore'
 import { OverlayAt } from '../../lib/clampMenu'
+import { leaveCell } from './cellFocus'
 import type { PropCellProps } from './propertyTypes'
 
 /** ⚠️ 'person' 是发布出去的类型 id(存进 DbColumn.type,自动化「通知到人」将来点名认它),永不改名。 */
@@ -155,13 +156,21 @@ function PersonPop({ x, y, anchorTop, query, exclude, active, onPick }: {
 }
 
 export function PersonCell({ value, onChange }: PropCellProps) {
-  const s = typeof value === 'string' ? value : ''
+  const saved = typeof value === 'string' ? value : ''
+  // 打字时先留在草稿里,回车、Tab、离开时存一次;逐字写的话,改一个名字要撤销好几下
+  const [draft, setDraft] = useState<string | null>(null)
+  const latest = useRef<string | null>(null)
+  const edit = (next: string | null): void => { latest.current = next; setDraft(next) }
+  const s = draft ?? saved
   const [pos, setPos] = useState<{ x: number; y: number; anchorTop: number } | null>(null)
   const [active, setActive] = useState(-1)
   // 打开后用户改过字才按字过滤;刚聚焦时(格里已有名字)列全部候选 —— 否则拿整个已填名当 query 永远只剩自己
   const [typed, setTyped] = useState(false)
   const query = typed ? s : ''
-  const put = (next: string): void => onChange(next === '' ? undefined : next)
+  const save = (next = latest.current): void => {
+    edit(null); close()
+    if (next !== null && next !== saved) onChange(next === '' ? undefined : next)
+  }
   const open = (el: HTMLElement): void => {
     const r = el.getBoundingClientRect()
     setPos({ x: r.left, y: r.bottom + 4, anchorTop: r.top })
@@ -171,21 +180,21 @@ export function PersonCell({ value, onChange }: PropCellProps) {
     pullVaultDbs()
   }
   const close = (): void => { setPos(null); setActive(-1) }
-  /** 键盘:↑↓ 选候选、Enter 取选中(没选中就只关下拉)、Esc 关。候选在下拉子组件里算,这里按同一路子再取一次名字
+  /** 键盘:↑↓ 选候选;Enter、Tab 存下(选中了候选就存它)往下一格走,Esc 放弃。候选在下拉子组件里算,这里按同一路子再取一次名字
    *  —— 走 personCountOf 的备忘,与下拉那次共用同一份计数,不会每敲一下方向键就重扫全库。 */
   const onKey = (e: ReactKeyboardEvent<HTMLInputElement>): void => {
-    if (!pos) return
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return close() }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return
-    const names = topByCount(personCountOf(useDbStore.getState().entries), query).filter((n) => n !== s)
-    if (e.key === 'Enter') {
-      if (active >= 0 && names[active]) { e.preventDefault(); put(names[active]) }
-      return close()
+    const names = (): string[] => topByCount(personCountOf(useDbStore.getState().entries), query).filter((n) => n !== s)
+    if (e.key === 'Escape') { e.stopPropagation(); leaveCell(e, () => { edit(null); close() }) }
+    else if (e.key === 'Enter' || e.key === 'Tab') {
+      const picked = pos && active >= 0 ? names()[active] : undefined
+      e.stopPropagation(); leaveCell(e, () => save(picked ?? latest.current))
+    } else if (pos && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      const n = names().length
+      if (!n) return
+      e.preventDefault()
+      setActive((a) => (e.key === 'ArrowDown' ? (a + 1) % n : (a - 1 + n) % n))
     }
-    if (!names.length) return
-    e.preventDefault()
-    setActive((a) => (e.key === 'ArrowDown' ? (a + 1) % names.length : (a - 1 + names.length) % names.length))
   }
   return (
     <>
@@ -193,11 +202,11 @@ export function PersonCell({ value, onChange }: PropCellProps) {
         className="amx-db-input amx-db-personin"
         value={s}
         onFocus={(e) => open(e.currentTarget)}
-        onBlur={close}
+        onBlur={() => save()}
         onKeyDown={onKey}
-        onChange={(e) => { put(e.target.value); setActive(-1); if (!pos) open(e.currentTarget); setTyped(true) }} // open 先(它会清 typed)
+        onChange={(e) => { edit(e.target.value); setActive(-1); if (!pos) open(e.currentTarget); setTyped(true) }} // open 先(它会清 typed)
       />
-      {pos && <PersonPop x={pos.x} y={pos.y} anchorTop={pos.anchorTop} query={query} exclude={s} active={active} onPick={(n) => { put(n); close() }} />}
+      {pos && <PersonPop x={pos.x} y={pos.y} anchorTop={pos.anchorTop} query={query} exclude={s} active={active} onPick={(n) => save(n)} />}
     </>
   )
 }

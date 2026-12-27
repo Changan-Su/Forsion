@@ -109,6 +109,8 @@ describe('没改内容就离开:不写', () => {
     for (const col of ['c1', 'c2', 'c3', 'c4']) {
       expect(cell(col).contains(input())).toBe(true)
       await press(input(), 'Tab')
+      expect(input()).toBeNull() // 下一格只是选中,回车才进去
+      if (col !== 'c4') await press(document.activeElement as HTMLElement, 'Enter')
     }
     expect(data()).toBe(before)
     expect(raw('c2')).toEqual(['甲', '乙'])

@@ -127,7 +127,7 @@ describe('person', () => {
     expect(personCandidates(dbs)).toEqual(['王五', '李四']) // 李四不翻倍(翻倍后 2:2 会按名排到王五前面)
   })
 
-  it('Cell:聚焦弹全库候选(已填的名字不重复列),点选即 onChange;Esc 关;打字直接写值;↓+Enter 取选中', async () => {
+  it('Cell:聚焦弹全库候选(已填的名字不重复列),点选即 onChange;Esc 放弃;打完一次写入;↓+Enter 取选中', async () => {
     const { useDbStore } = await import('../../store/dbStore')
     const { usePageStore } = await import('../../store/pageStore')
     useDbStore.setState({ entries: { 'a.db': { status: 'ok', path: 'a.db', data: personDb('A', '李四', '王五') }, 'b.db': { status: 'missing', path: null, data: null } } })
@@ -161,11 +161,12 @@ describe('person', () => {
     // 打字:受控 input 走原生 setter + input 事件;清空 → undefined(与 text 单元格同语义)
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
     await act(async () => { setter.call(input, '赵六'); input.dispatchEvent(new Event('input', { bubbles: true })) })
-    expect(onChange).toHaveBeenLastCalledWith('赵六')
+    expect([onChange.mock.calls.length, input.value]).toEqual([1, '赵六']) // 还在草稿里
     expect(host.querySelector('.amx-db-pop')).toBeNull() // 打了字就按字过滤:没有含「赵六」的候选 → 隐去
-    await act(async () => { setter.call(input, ''); input.dispatchEvent(new Event('input', { bubbles: true })) })
+    await act(async () => { setter.call(input, ''); input.dispatchEvent(new Event('input', { bubbles: true })); input.blur() })
     expect(onChange).toHaveBeenLastCalledWith(undefined)
-    // 键盘:清空后 query='' → 全部候选(李四、王五)→ ↓ 高亮首项 → Enter 取它并关下拉
+    // 键盘:空格子聚焦 → 全部候选(李四、王五)→ ↓ 高亮首项 → Enter 取它并关下拉
+    await act(async () => { input.focus() })
     const key = (k: string): Promise<void> => act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })) })
     expect([...host.querySelectorAll('.amx-db-pop .amx-db-opt')].map((b) => b.textContent)).toEqual(['李四', '王五'])
     await key('ArrowDown')
