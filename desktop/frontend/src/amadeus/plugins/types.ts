@@ -3598,7 +3598,10 @@ export interface PluginContext {
      *  (host blocks 'steps' | 'hint' | 'terms' | 'cite'), `composer.placeholder` / `composer.quick` (up to four
      *  buttons that only put text in the input box; they never send), `composer.ticket` (`'above'`: video cards waiting to
      *  be filmed sit above the input box instead of at the end of the chat; `'view'`: the chat leaves them out while your own view
-     *  shows one, and has them at its end again when the view is closed or hidden), `surround.side` ({ view: '<your view id>' }:
+     *  shows one, and has them at its end again when the view is closed or hidden), `composer.make` (an array of `'picture'` and/or `'video'`:
+     *  the host draws a settings row in the input box for them, the first one being the default; what the user picks is sent with each
+     *  message and fills the parameters the model leaves out of `generate_image`, `edit_image` and `generate_video`, for the kinds whose
+     *  tool your mode lists; the row never starts a video), `surround.side` ({ view: '<your view id>' }:
      *  entering a chat of this mode opens that view on the right with `params.sessionId`; once the user closes it, this
      *  chat no longer opens it by itself; switching to a chat of another mode takes it away again), `surround.head` ({ kind: 'subject', card })
      *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`; the host rewrites the prefix to the id your cards were registered under (a store install uses `market-…`), so writing your package id works and a reference can only reach your own cards.
@@ -3607,7 +3610,7 @@ export interface PluginContext {
      *  Head and empty cards never appear in a summary rail. Cards you do not name in any mode show as usual.
      *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
      *  no session handle. Hosts before 2.15.4 do not have this method; hosts up to 2.15.15 ignore `composer.ticket`
-     *  and `surround.side`. */
+     *  and `surround.side`; hosts before 2.15.17 ignore `composer.make`. */
     registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void
     /** Open a new chat in one of your own modes on this computer (2026-12-19+). `modeId` is the short mode id
      *  from your `tangu-plugin.json` (`study`, not `plugin:…/study`); only modes declared by the engine plugin in

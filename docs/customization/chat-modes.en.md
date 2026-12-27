@@ -87,6 +87,7 @@ ctx.tangu?.registerChatMode?.({
     placeholder: { zh: '说说你在学什么', en: "Tell me what you're studying" },
     quick: [{ id: 'hint', label: { zh: '给个提示', en: 'Hint' }, insert: { zh: '给我一个提示。', en: 'Give me a hint.' } }],
     // ticket: 'above',                           // where unfilmed video cards sit: 'above' | 'view', see below
+    // make: ['picture', 'video'],                // the picture / video settings row in the input box, see below
   },
   surround: {
     head: { kind: 'subject', card: 'plugin:forsion-study:subject' },
@@ -105,8 +106,9 @@ ctx.tangu?.registerChatMode?.({
 - Hosts without this method (older versions, hosts without Tangu) exist; check before calling. The same goes for `startChatMode`.
 
 - `composer.ticket`: where video cards that have not been filmed sit. Leave it out and they are at the end of the chat. `'above'` puts them above the input box. `'view'` says your view has a place for them: while it is on screen and shows a card of this chat with `ctx.media.mountVideo`, the cards are not repeated at the end of the chat, and the message only says "Video card · on the right". When the view is closed or covered they are at the end of the chat again, so the user always has a Film button.
+- `composer.make`: the host draws a row of picture / video settings (type, model, length, aspect ratio, quality or resolution, how many) between the text and the buttons of the input box, and the reference images or first and last frame above the text. Write `['picture', 'video']`, `['picture']` or `['video']`; the first is the default type. The settings go out with each message and fill in the parameters the model leaves out of `generate_image`, `edit_image` and `generate_video`; what the model passes wins. A type does not appear when `run.tools.host` of the mode lacks its tool. Images that do not fit (up to 4 references; for a video, the first and last frame the model accepts) are left out when the message is sent, and the row says how many beforehand. Videos also have a "Use my words as is" switch, off by default: with it on, sending skips the model and makes a video card straight from the text and settings, which the user still has to film; if the card cannot be made, the text and images stay in the input box. The host remembers what the user picked last; a plugin can neither read nor change it.
 - `surround.side: { view }`: entering a chat of this mode opens a view you registered with `ctx.registerView` on the right. Read the chat from `view.getParams().sessionId`; when the user moves to another chat the host changes that value without mounting the view again, so follow it with `view.onParamsChanged`. `view` is the short view id and can only be your own. Once the user closes it or folds the right sidebar, this chat no longer opens it by itself; when the plugin is disabled the view goes away with it. Moving to a chat of another mode closes the one on the right without counting as closed by the user; one the user put in the main area stays. It does not open by itself on phones.
-- Desktop 2.15.15 and earlier ignore both fields; the rest of the mode works as usual.
+- Desktop 2.15.15 and earlier ignore `composer.ticket` and `surround.side`, and 2.15.16 and earlier ignore `composer.make`; the rest of the mode works as usual.
 
 ### Cards
 
