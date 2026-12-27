@@ -164,6 +164,13 @@ describe('Windows Mini free resize surface', () => {
       gesture.release()
       expect(surface.setBounds).toHaveBeenCalledTimes(1)
       await vi.advanceTimersByTimeAsync(0)
+      expect(surface.setBounds).toHaveBeenCalledTimes(1)
+      expect(surface.send.mock.lastCall![0]).toMatchObject({
+        rect: { ...visible, x: 0, y: 0 },
+        viewport: { width: envelope.width, height: envelope.height },
+      })
+      ack()
+      await vi.advanceTimersByTimeAsync(48)
       expect(surface.setBounds.mock.calls).toEqual([[envelope], [visible]])
       expect(surface.send.mock.lastCall![0].rect).toBeNull()
       ack()
@@ -199,8 +206,13 @@ describe('Windows Mini free resize surface', () => {
       ack()
       await vi.advanceTimersByTimeAsync(0)
       expect(cover.mock.lastCall?.[0]).toEqual(requested)
-      const compact = surface.send.mock.lastCall![0].id
+      expect(surface.send.mock.lastCall![0]).toMatchObject({ rect: { ...requested, x: 0, y: 0 } })
       gesture.release()
+      gesture.painted(priming)
+      expect(surface.setBounds.mock.calls).toEqual([[envelope]])
+      ack()
+      await vi.advanceTimersByTimeAsync(48)
+      const compact = surface.send.mock.lastCall![0].id
       gesture.painted(priming)
       expect(surface.setBounds.mock.calls).toEqual([[envelope], [requested]])
       expect(surface.send.mock.lastCall![0]).toEqual({ id: compact, rect: null,

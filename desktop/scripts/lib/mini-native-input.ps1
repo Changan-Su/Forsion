@@ -88,7 +88,7 @@ public static class MiniNativeInput {
     if(GetForegroundWindow()!=h) throw new Exception("Owned main window did not receive foreground");
   }
   public sealed class Frame {
-    public string phase;
+    public string phase,phaseAfter;
     public int timeMs,durationMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,nextClientWidth,nextClientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop,coverMatchesCard;
     public long coverHwnd,foreground,hitOwner;
@@ -238,6 +238,7 @@ public static class MiniNativeInput {
           int start=(int)watch.ElapsedMilliseconds;
           Bitmap image;
           var sample=Sample(window,backdrop,phase,start,useRegion,verifyHandoff,out image);
+          sample.phaseAfter=phase;
           sample.durationMs=(int)watch.ElapsedMilliseconds-start;
           frames.Add(sample);
           images.Add(image);

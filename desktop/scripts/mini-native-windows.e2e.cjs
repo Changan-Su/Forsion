@@ -270,16 +270,21 @@ async function main() {
       }
       const quickHandoffs=handoffFrames(quick)
       const quickWindow=quick.frames.filter(frame=>frame.stableGeometry)
+      const quickCovered=quickWindow.filter(frame=>frame.coverHwnd)
       const quickSettled=quickWindow.at(-1)
+      // A capture can start with the button held and finish in the backing
+      // viewport after release. The release IPC independently observes the old bounds.
       check('quick northwest release completes both viewports with the correct card and cleans up',
         releaseBounds&&Object.keys(quick.before).every(key=>releaseBounds[key]===quick.before[key])&&
-        quickHandoffs.firstBacking?.phase==='released'&&coveredHandoffs(quickHandoffs)&&
+        quickHandoffs.firstBacking?.phaseAfter==='released'&&quickHandoffs.backed?.phase==='released'&&
+        coveredHandoffs(quickHandoffs)&&quickCovered.every(frame=>frame.hitOwner===quick.hwnd)&&
         quickWindow.every(frame=>visuallyWhole(frame)&&headerAligned(frame))&&quickSettled&&!quickSettled.coverHwnd&&
         closeEnough(quick.after.x,quick.before.x-72)&&closeEnough(quick.after.y,quick.before.y-48)&&
         closeEnough(quick.after.x+quick.after.width,quick.before.x+quick.before.width)&&
         closeEnough(quick.after.y+quick.after.height,quick.before.y+quick.before.height),
         {handoffs:quickHandoffs,before:quick.before,releaseBounds,after:quick.after,
-          bad:quickWindow.filter(frame=>!visuallyWhole(frame)||!headerAligned(frame)),quickSettled},true)
+          bad:quickWindow.filter(frame=>!visuallyWhole(frame)||!headerAligned(frame)),
+          wrongOwner:quickCovered.filter(frame=>frame.hitOwner!==quick.hwnd),quickSettled},true)
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }
