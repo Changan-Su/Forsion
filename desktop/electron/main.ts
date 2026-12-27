@@ -7740,7 +7740,7 @@ app.whenReady().then(async () => {
   const engineAccess = async (): Promise<{ url: string; token: string } | null> => { const c = await effectiveConfig(); return c.backendUrl ? { url: c.backendUrl.replace(/\/+$/, ''), token: c.token } : null }
   const { getVaultRoot, bareAttachments, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, pluginManifest, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(isTrustedAppSender, () => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
     (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost,
-    engineAccess)
+    () => engineAccess())
   drainLocalLandingWrites = drainLocalWrites
   closeAmadeusWatcher = closeWatcher
   amadeusReadPlugins = readExternalPlugins
