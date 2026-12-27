@@ -203,9 +203,12 @@ async function serveClip(request: Request, pathname: string, engine?: () => Prom
     const got = await fetch(`${at.url}/agent/video-tickets/${m[1]}/clips/${m[2]}`, {
       headers: { Authorization: `Bearer ${at.token}`, 'Accept-Encoding': 'identity', ...(range ? { Range: range } : {}) }, signal: request.signal, redirect: 'error',
     })
-    if (!got.ok) { void got.body?.cancel().catch(() => {}); return new Response('unavailable', { status: got.status, headers: cors }) }
+    const size = got.headers.get('content-range')
+    if (!got.ok) { void got.body?.cancel().catch(() => {}); return new Response('unavailable', { status: got.status, headers: { ...cors, ...(size ? { 'Content-Range': size } : {}) } }) }
     const headers = new Headers({ ...cors, 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store' })
-    for (const name of ['content-length', 'content-range']) { const v = got.headers.get(name); if (v) headers.set(name, v) }
+    const length = got.headers.get('content-length')
+    if (length) headers.set('Content-Length', length)
+    if (size) headers.set('Content-Range', size)
     return new Response(got.body, { status: got.status, headers })
   } catch {
     return new Response('engine unreachable', { status: 502, headers: cors })

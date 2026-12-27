@@ -38,7 +38,7 @@ describe('the stored reference', () => {
   it('drops a reference that makes no sense and keeps the item and the project', () => {
     const bad = [null, 'x', {}, { ticket: T }, { ticket: '../x', index: 0 }, { ticket: T, index: -1 }, { ticket: T, index: 1.5 }, { ticket: T, index: '0' }]
     const board = boardOf(picture('ok', { video: { ticket: T, index: 1, extra: 1 } }), ...bad.map((video, i) => picture(`bad${i}`, { video })), picture('still'))
-    expect(isImageBoard(board)).toBe(true) // one refused board makes every project unreadable
+    expect(isImageBoard(board)).toBe(true) // loadBoards refuses the whole read when one board fails this check
     const clean = cleanVideos(board)
     expect(clean.images.map(i => i.id)).toEqual(board.images.map(i => i.id))
     expect(clean.images.filter(isVideo).map(i => i.id)).toEqual(['ok'])

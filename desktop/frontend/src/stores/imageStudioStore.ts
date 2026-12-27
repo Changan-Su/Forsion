@@ -201,6 +201,7 @@ function studioFor(scope?: string | null) {
         const sameBase = known === from
         // Edited meanwhile on top of a copy that is no longer the newest: the next save finds out and decides.
         if (dirty.has(board.id) && !sameBase) return
+        const base = bases.get(board.id), arrived = base && onlyCollected(base, board)
         settled(board)
         if (sameBase && get().boards[board.id]) {
           const edited = dirty.has(board.id)
@@ -209,9 +210,13 @@ function studioFor(scope?: string | null) {
           return
         }
         revision++
+        // As in refresh: when only images arrived, the undo steps stay, with the images in every step.
         set(s => {
           const past = { ...s.past }, future = { ...s.future }
-          delete past[board.id]; delete future[board.id]
+          for (const steps of [past, future]) {
+            if (arrived && steps[board.id]) steps[board.id] = steps[board.id].map(step => addCollected(step, arrived))
+            else delete steps[board.id]
+          }
           return { boards: { ...s.boards, [board.id]: board }, past, future }
         })
       }

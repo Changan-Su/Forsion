@@ -105,7 +105,7 @@ export function useModeDesk({ sessionId, desk, on, front, reachable, title, mess
   const base = useRef<{ sid: string; at: DeskBase } | null>(null)
   if (base.current && base.current.sid !== sid) base.current = null
   const owed = useRef<string | null>(null) // 哪条对话有一件当场做出来的作品还没进 Desk
-  // 打开对话后第一次读到单子列表时就拍好的片子。之后多出来的才算刚拍好:片子不跟着回合到,看不了在不在跑
+  // 打开对话后第一次读到单子列表时已经拍好的片子,不为它们展开。片子拍好时回合早已结束,不能像图片那样按回合在不在跑来判断,只看比这份名单多出了谁
   const clipBase = useRef<{ sid: string; keys: ReadonlySet<string> } | null>(null)
   if (clipBase.current && clipBase.current.sid !== sid) clipBase.current = null
   const ranAt = useRef(0)

@@ -5,13 +5,13 @@ import { currentPlatform } from '../../services/platform'
 import { translate } from '../../i18n'
 import type { ClipOutput, StudioImage, StudioVideo } from './model'
 
-/** Where a player reads a clip. `close` gives back what `open` took. Throws with the HTTP `status` when it cannot be had. */
+/** The address a player reads a clip from; call `close` when done with it. `openClip` throws when the clip cannot be read, with the HTTP `status` if there was an answer. */
 export interface OpenClip { src: string; close(): void }
 export async function openClip(sessionId: string | null | undefined, { ticket, index }: Pick<StudioVideo, 'ticket' | 'index'>): Promise<OpenClip> {
   const target = targetForSession(sessionId || undefined)
   if (currentPlatform() === 'desktop' && target.via === 'local') {
     const src = videoClipUrl(ticket, index)
-    // A player only says that it failed. One byte tells a clip that is gone from an engine that does not answer.
+    // A <video> only reports that it failed. Asking for one byte first shows whether the clip is gone or the engine did not answer.
     const r = await fetch(src, { headers: { Range: 'bytes=0-0' } })
     void r.body?.cancel().catch(() => {})
     if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status })
@@ -80,5 +80,7 @@ export async function coverOf(sessionId: string, clip: ClipOutput): Promise<{ bl
   // A clip that would have to be downloaded whole is not, when the picture it starts from is at hand.
   if (target.via !== 'local' && clip.firstFrame) try { return { blob: await frame(), blank: false } } catch { /* then from the clip */ }
   const open = await openClip(sessionId, clip)
-  try { return { blob: await frameOf(open.src).catch(frame), blank: false } } catch { return { blob: await blankCover(clip.ratio), blank: true } } finally { open.close() }
+  try { return { blob: await frameOf(open.src).catch(frame), blank: false } } catch { /* a format this app cannot decode, or the clip went away meanwhile */ } finally { open.close() }
+  ;(await openClip(sessionId, clip)).close() // throws in the second case: a blank cover would be kept for good
+  return { blob: await blankCover(clip.ratio), blank: true }
 }

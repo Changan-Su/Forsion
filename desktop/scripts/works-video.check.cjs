@@ -153,7 +153,7 @@ async function main() {
     const root = '.agent-desk.open .ims-works'
     const item = (name) => win.locator(`${root} .ims-layer`).filter({ hasText: name }).first()
     const isOpen = () => win.locator('.agent-desk.open').first().isVisible().catch(() => false)
-    const unfold = async () => { if (!await isOpen()) { await win.locator('.agent-desk-card .ims-works-card').first().click(); await until(isOpen); await sleep(900) } }
+    const unfold = async () => { if (!await isOpen()) { await win.locator('.agent-desk-card [title="展开"]').first().click({ position: { x: 6, y: 6 } }); await until(isOpen); await sleep(900) } }
     const fit = async () => { await win.locator(`${root} .amx-stage-hud button`).last().click().catch(() => {}); await sleep(500) }
     const blank = async () => { const r = await win.locator(`${root} .ims-stage`).boundingBox(); await win.mouse.click(r.x + 12, r.y + r.height / 2); await sleep(400) }
     const tiles = (sid = 'film') => chat(sid).evaluate((el) => [...el.querySelectorAll('.mk-tile')].filter((e) => !e.querySelector('.is-leaving')).map((e) => ({ tag: e.querySelector('.mk-tag')?.textContent, slot: e.dataset.makeSlot, works: !!e.dataset.fromWorks, img: !!e.querySelector('img') })))
