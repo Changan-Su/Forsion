@@ -687,13 +687,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies) {
       },
     }
     const refsBefore = await snapshotDbRefs(bareNames, refIo, oldRel)
-    const root = vault.getRoot()
     await vault.moveEntry(oldRel, newPath)
-    // Peer edits must follow the committed move even if the initiating frame disappears during reference rewrites.
-    if (_e != null && root) {
-      const relative = (file: string) => vaultRel(path.relative(root, path.resolve(root, file)))
-      deps.notifyPeers?.(_e, IPC.pathGone, { from: relative(oldRel), to: relative(newPath), kind: 'file', root })
-    }
 
     const moved = (ref: string) => ref === oldRel ? newPath : ref
     const readTable = async (file: string) => Buffer.from(await vault.readVaultBytes(file)).toString('utf8')

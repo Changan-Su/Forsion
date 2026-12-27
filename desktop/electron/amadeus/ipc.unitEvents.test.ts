@@ -11,8 +11,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PathGoneEvent } from '@amadeus-shared/ipc'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 const env = vi.hoisted(() => {
   const sent: Array<{ win: number; channel: string; payload: unknown }> = []
@@ -26,7 +25,6 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../forsionHome', () => ({
   isDevMode: () => false, forsionHomeDir: () => path.join(env.root, 'app-data'), defaultWorkspaceDir: () => path.join(env.root, 'workspace'),
-  tanguDataDir: () => path.join(env.root, 'data'),
 }))
 vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
 vi.mock('../activityLog', () => ({ logActivity: vi.fn(), logNoteEdit: vi.fn() }))
@@ -90,176 +88,6 @@ it('checks the local vault registry separately from remote dispatch', async () =
     await expect(runtime.vaultFace.call(ch, [], 'peer'), ch).rejects.toThrow('unknown vault channel')
   }
   await expect(invoke(IPC.listVaults)).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ root: local })]))
-})
-
-it('keeps pending database edits in the other window when a path notification is refused', async () => {
-  const { IPC } = await import('@amadeus-shared/ipc')
-  const { emptyDb } = await import('@amadeus-shared/db/schema')
-  const file = 'Notes.db'
-  await invoke(IPC.dbWrite, file, emptyDb('Notes'))
-  const [source, peer] = env.wins.map(w => w.webContents)
-  const change = { from: file, kind: 'file', to: null, root: local } as const
-  const peerCall = (channel: string) => (...args: unknown[]) => env.handlers.get(channel)!(fromWindow(peer), ...args)
-  vi.doMock('@/amadeus/api', () => ({
-    amadeus: { readDatabase: peerCall(IPC.dbRead), writeDatabaseCas: peerCall(IPC.dbWriteCas) },
-  }))
-  vi.doMock('@/amadeus/store/pageStore', () => ({
-    usePageStore: { subscribe: vi.fn(), getState: () => ({ vaultRoot: local }) },
-    onNotePathGone: (listener: (from: string, kind: string, to: string | null) => void) => {
-      const send = peer.send
-      vi.spyOn(peer, 'send').mockImplementation((channel, payload) => {
-        if (channel === IPC.pathGone) {
-          const event = payload as typeof change
-          listener(event.from, event.kind, event.to)
-        }
-        return send(channel, payload)
-      })
-    },
-  }))
-  try {
-    const { useDbStore, dbBusy } = await import('@/amadeus/store/dbStore')
-    const db = useDbStore.getState()
-    await db.load(file, file)
-    db.mutate(file, data => ({ ...data, name: 'Work' }))
-    expect(dbBusy(file)).toBe(true)
-    env.sent.length = 0
-    remote.length = 0
-    const notify = env.handlers.get(IPC.pathGone)!
-    for (const event of [{ sender: source, senderFrame: {} }, { sender: source, senderFrame: null }, { sender: { id: 3 } }]) {
-      await notify(event, change)
-    }
-    await expect(runtime.vaultFace.call(IPC.pathGone, [change], 'peer')).rejects.toThrow('unknown vault channel')
-    expect(env.sent).toEqual([])
-    expect(remote).toEqual([])
-    await db.flushAll(true)
-    expect(await invoke(IPC.dbRead, file, file)).toMatchObject({ status: 'ok', data: { name: 'Work' } })
-    env.sent.length = 0
-    await invoke(IPC.pathGone, change)
-    expect(env.sent).toEqual([{ win: peer.id, channel: IPC.pathGone, payload: change }])
-    expect(useDbStore.getState().entries[file].status).toBe('missing')
-  } finally {
-    vi.doUnmock('@/amadeus/api')
-    vi.doUnmock('@/amadeus/store/pageStore')
-  }
-})
-
-describe('local database edits across navigation', () => {
-  afterEach(() => {
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
-  })
-
-  async function openTable(peerRoot: string) {
-    const { IPC } = await import('@amadeus-shared/ipc')
-    const { emptyDb } = await import('@amadeus-shared/db/schema')
-    const [source, peer] = env.wins.map(w => w.webContents)
-    const file = 'Notes.db'
-    await invoke(IPC.dbWrite, file, emptyDb('Notes'))
-    const original = await invoke(IPC.dbRead, file, file)
-    const call = (channel: string) => (...args: unknown[]) => env.handlers.get(channel)!(fromWindow(peer), ...args)
-    const send = peer.send
-    const amadeus = {
-      readDatabase: peerRoot === local ? call(IPC.dbRead) : async () => original,
-      writeDatabaseCas: vi.fn(call(IPC.dbWriteCas)),
-      broadcastPathGone: vi.fn(),
-      onPathGone: (receive: (event: PathGoneEvent) => void) => {
-        vi.spyOn(peer, 'send').mockImplementation((channel, payload) => {
-          if (channel === IPC.pathGone) receive(payload as PathGoneEvent)
-          return send(channel, payload)
-        })
-      },
-    }
-    vi.stubGlobal('window', { amadeus, addEventListener: vi.fn(), removeEventListener: vi.fn() })
-    const { pageStoreFor, MAIN_SCOPE } = await import('@/amadeus/store/pageStore')
-    pageStoreFor(MAIN_SCOPE).setState({ vaultRoot: peerRoot })
-    const { useDbStore, dbBusy } = await import('@/amadeus/store/dbStore')
-    const db = useDbStore.getState()
-    await db.load(file, file)
-    vi.useFakeTimers()
-    db.mutate(file, data => ({ ...data, rows: [...data.rows, { id: 'pending', cells: {} }] }))
-    expect(dbBusy(file)).toBe(true)
-    env.sent.length = 0
-    remote.length = 0
-    return { IPC, file, source, peer, amadeus, db, dbBusy, entry: () => useDbStore.getState().entries[file] }
-  }
-
-  it('delivers the committed rename once even if the initiating frame is replaced, and saves both batches to the new file', async () => {
-    const { IPC, file, source, peer, amadeus, db, entry } = await openTable(local)
-    const renamed = invoke(IPC.renameDbFile, './' + file, 'Work')
-    source.mainFrame = {}
-    await expect(renamed).resolves.toEqual({ newPath: 'Work.db', rewrittenPages: [] })
-    expect(env.sent.filter(s => s.channel === IPC.pathGone)).toEqual([{
-      win: peer.id, channel: IPC.pathGone, payload: { root: local, from: file, to: 'Work.db', kind: 'file' },
-    }])
-    expect(remote.some(s => s.channel === IPC.pathGone)).toBe(false)
-    expect(amadeus.broadcastPathGone).not.toHaveBeenCalled()
-    expect(entry().path).toBe('Work.db')
-    await db.flushAll(true)
-    const read = async () => JSON.parse(await fs.readFile(path.join(local, 'Work.db'), 'utf8'))
-    expect(await read()).toMatchObject({ name: 'Work', rows: [expect.anything(), { id: 'pending' }] })
-    db.mutate('Work.db', data => ({ ...data, rows: [...data.rows, { id: 'later', cells: {} }] }))
-    await db.flushAll(true)
-    expect(await read()).toMatchObject({ name: 'Work', rows: [expect.anything(), { id: 'pending' }, { id: 'later' }] })
-    expect(amadeus.writeDatabaseCas.mock.calls.every(([p]) => p === 'Work.db')).toBe(true)
-    await expect(fs.stat(path.join(local, file))).rejects.toMatchObject({ code: 'ENOENT' })
-  })
-
-  it.each(['collision', 'unchanged path', 'different vault'])('keeps the peer path and pending edit (%s)', async reason => {
-    const other = reason === 'different vault'
-    const { IPC, file, dbBusy, entry, amadeus } = await openTable(other ? path.join(env.root, 'Other') : local)
-    if (reason === 'collision') {
-      await fs.copyFile(path.join(local, file), path.join(local, 'Work.db'))
-      await expect(invoke(IPC.renameDbFile, file, 'Work')).rejects.toThrow()
-    } else {
-      await expect(invoke(IPC.renameDbFile, file, other ? 'Work' : 'Notes')).resolves.toMatchObject({ newPath: other ? 'Work.db' : file })
-    }
-    expect(env.sent.filter(s => s.channel === IPC.pathGone)).toHaveLength(other ? 1 : 0)
-    expect(entry()).toMatchObject({ path: file, data: { rows: [expect.anything(), { id: 'pending' }] } })
-    expect(dbBusy(file)).toBe(true)
-    expect(amadeus.writeDatabaseCas).not.toHaveBeenCalled()
-  })
-
-  it('keeps remote renames on the structure change channel', async () => {
-    const { IPC } = await import('@amadeus-shared/ipc')
-    const { emptyDb } = await import('@amadeus-shared/db/schema')
-    await invoke(IPC.dbWrite, 'Notes.db', emptyDb('Notes'))
-    env.sent.length = 0
-    remote.length = 0
-    await runtime.vaultFace.call(IPC.renameDbFile, ['Notes.db', 'Work'], 'peer')
-    expect(env.sent.map(s => s.channel)).toEqual([IPC.structureChange, IPC.structureChange])
-    expect(remote).toEqual([{ channel: IPC.structureChange, payload: undefined, origin: 'peer' }])
-  })
-
-  it('rejects embedded, missing and replaced frames before rename, CAS or path relay, and finishes an admitted CAS', async () => {
-    const { IPC } = await import('@amadeus-shared/ipc')
-    const { emptyDb } = await import('@amadeus-shared/db/schema')
-    const file = 'Notes.db'
-    await invoke(IPC.dbWrite, file, emptyDb('Notes'))
-    const { version } = await invoke(IPC.dbRead, file, file)
-    const data = emptyDb('Saved')
-    const [source, peer] = env.wins.map(w => w.webContents)
-    const guest = { ...source, id: 3, mainFrame: {}, getType: () => 'webview' }
-    const change = { root: local, from: file, to: 'Work.db', kind: 'file' }
-    const stale = fromWindow(source)
-    source.mainFrame = {}
-    env.sent.length = 0
-    remote.length = 0
-    for (const event of [fromWindow(guest), { sender: source, senderFrame: {} }, { sender: source, senderFrame: null }, stale]) {
-      await expect(env.handlers.get(IPC.renameDbFile)!(event, file, 'Work')).rejects.toThrow('forbidden')
-      await expect(env.handlers.get(IPC.dbWriteCas)!(event, file, data, version)).rejects.toThrow('forbidden')
-      await env.handlers.get(IPC.pathGone)!(event, change)
-    }
-    expect(env.sent).toEqual([])
-    expect(remote).toEqual([])
-    expect(await invoke(IPC.dbRead, file, file)).toMatchObject({ version, data: { name: 'Notes' } })
-    await expect(fs.stat(path.join(local, change.to))).rejects.toMatchObject({ code: 'ENOENT' })
-    const saving = invoke(IPC.dbWriteCas, file, data, version)
-    source.mainFrame = {}
-    await expect(saving).resolves.toMatchObject({ ok: true })
-    expect(await invoke(IPC.dbRead, file, file)).toMatchObject({ data: { name: 'Saved' } })
-    await invoke(IPC.pathGone, change)
-    expect(env.sent).toEqual([{ win: peer.id, channel: IPC.pathGone, payload: change }])
-  })
 })
 
 it('另一台设备经 Unit RPC 写 v4 笔记 → 本机每个窗口收到 externalChange(开着的编辑器回灌),不是只进插件 watchFile 的 fileChange', async () => {

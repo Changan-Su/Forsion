@@ -11,7 +11,6 @@ import { amadeus } from '../api'
 import { kickAutomation } from './automationKick'
 import { HUMAN_CAL, readHumanCal, writeHumanCalCas, type HumanCalMissingReason } from './humanCalendarIo'
 import { onNotePathGone, usePageStore } from './pageStore'
-import { vaultKindOf } from './vaultKind'
 import { registerMessages, translate } from '../../i18n'
 
 registerMessages({
@@ -171,12 +170,6 @@ async function persistInner(ref: string, attempt: number, gen = useDbStore.getSt
 
 /** 这个 ref 还有没落盘 / 正在落盘的改动。 */
 export const dbBusy = (ref: string): boolean => { const key = identityOf(ref); return saveTimers.has(key) || !!pendingOps.get(key)?.length || inFlight.has(key) }
-
-export function hasPendingLocalDbWrites(): boolean {
-  if (!pendingOps.size && !inFlight.size) return false
-  const kind = vaultKindOf(usePageStore.getState())
-  return kind === 'local' || kind === 'legacy-mirror'
-}
 
 /** What a table-bound write wants to do with the data now on disk: the table it is bound to, whether it may tag a table
  *  that has no tableId yet (claim), and the new data (=== d: nothing left to write). null: this is not the table any more. */
