@@ -1699,7 +1699,6 @@ const DISPLAY_FILE_LOOKUP_ROWS = 100;
 const HYDRATE_EXTEND_MAX = 100; // 有检查点但没覆盖到窗口起点时,窗口最多再往前扩这么多行(宁可多回放,不静默丢)
 const FIRST_CHECKPOINT_WAIT_MS = 3_000;
 const LAZY_CHECKPOINT_WAIT_MS = 45_000; // 扩到上限仍无法补齐历史时保留的等待上限
-const LAZY_CHECKPOINT_TIMEOUT_MS = 60_000;
 /** 同一会话的收尾摘要串行执行，后一个任务按落库后的覆盖范围判断还有哪些行需要摘要。 */
 const lazyCheckpoints = new Map<string, Promise<void>>();
 /** 每会话在飞的私聊话题记忆整理(跟在惰性检查点后面);hydrate 只短等它。 */
@@ -1744,15 +1743,12 @@ export function sessionHasActiveRun(sessionId: string): boolean {
  */
 export async function checkpointRowsOutsideWindow(
   sessionId: string, modelId: string, appId: string, settings: CompactionSettings, runThinking: ThinkingLevel,
-  signal?: AbortSignal,
 ): Promise<void> {
   const previous = lazyCheckpoints.get(sessionId);
   if (!settings.enabled || !modelId) return previous;
-  // 先固定本轮的行数，等前一份摘要落库或到期后再判断哪些行还没覆盖。
+  // 按本轮收尾时的行数定窗口，避免把后续轮次的消息算进来。计数失败也要等前一个任务结束才能解除串行。
   const revision = historyRevision(sessionId);
-  const n = await deps().state.countSessionMessages(sessionId);
-  if (previous) await previous;
-  signal?.throwIfAborted();
+  const n = await deps().state.countSessionMessages(sessionId).finally(() => previous);
   if (previous && historyRevision(sessionId) !== revision) return;
   const next = n + 1; // 下个 run hydrate 时已多落一行 user;窗口起点按它算
   if (next <= HYDRATE_MAX) return;
@@ -1766,7 +1762,7 @@ export async function checkpointRowsOutsideWindow(
   // 最后一行与边界同一毫秒时每轮收尾再压一次、另插一份同时间戳的检查点、锚点来回换。时间戳缺失的行(thin worker)不拦:
   // compactSession 也不会推进到它们。
   if (prev && outside.every((r) => !(Number(r.timestamp) > 0) || rowCoverage(r, prev) === 'covered')) return;
-  const r = await compactSession(sessionId, modelId, appId, signal, { throughTs, settings, runThinking });
+  const r = await compactSession(sessionId, modelId, appId, undefined, { throughTs, settings, runThinking });
   if (r.ok) console.info(`[agent-core] session=${sessionId} hydrate 窗口外 ${outside.length} 行已做持久压缩检查点(through=${throughTs})`);
   // thin worker 没有本地库:每个长会话 run 收尾都会 'load messages failed',那是 fail-safe 不是故障,别刷 warn
   else if (r.reason !== 'nothing to compact' && r.reason !== 'load messages failed') console.warn(`[agent-core] session=${sessionId} 窗口外老行压缩未成: ${r.reason}`);
@@ -6467,17 +6463,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (!workRun) void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
     // 收尾任务独立于下一轮，是否需要等它由历史覆盖范围决定。
     if (!modeSpec) { // 插件模式:收尾后另起的这次压缩请求不在模式的准入里,不做(run 内按阈值 / 溢出的压缩照常)
-      const previous = lazyCheckpoints.get(sessionId);
-      const controller = new AbortController();
-      const work = checkpointRowsOutsideWindow(sessionId, callModelId, appId, compactionCfg, thinkingLevel, controller.signal)
-        .catch((e) => { if (!controller.signal.aborted) console.warn(`[agent-core] session=${sessionId} 窗口外老行压缩失败:`, e?.message || e); });
-      // 排队不占本次摘要的期限。到期后即使模型忽略取消也要放行下一份，迟到的结果无权落库。
-      const task: Promise<void> = Promise.resolve(previous)
-        .then(() => waitForCheckpoint(work, LAZY_CHECKPOINT_TIMEOUT_MS))
-        .finally(() => {
-          controller.abort();
-          if (lazyCheckpoints.get(sessionId) === task) lazyCheckpoints.delete(sessionId);
-        });
+      const task: Promise<void> = checkpointRowsOutsideWindow(sessionId, callModelId, appId, compactionCfg, thinkingLevel)
+        .catch((e) => console.warn(`[agent-core] session=${sessionId} 窗口外老行压缩失败:`, e?.message || e))
+        .finally(() => { if (lazyCheckpoints.get(sessionId) === task) lazyCheckpoints.delete(sessionId); });
       lazyCheckpoints.set(sessionId, task);
       // 私聊:线性检查点前进之后按话题整理(检查点没动就什么都不做);另记一份在飞,下一轮 hydrate 只短等它
       if (dmTopicMemoryOn) {

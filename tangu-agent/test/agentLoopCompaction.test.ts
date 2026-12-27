@@ -23,7 +23,6 @@ import { saveAgent } from '../src/agents/agentRegistry.js';
 import { LlmError } from '../src/core/types.js';
 import { learnedWindow } from '../src/services/contextWindowStore.js';
 import { createHttpStateStore } from '../src/services/stateStore/httpStateStore.js';
-import { registerPluginModelProvider, withPluginModelProviders } from '../src/llm/pluginModels.js';
 import { __resetDmTopicMemoryForTests } from '../src/services/dmTopicMemory.js';
 
 const USER = 'u1';
@@ -661,82 +660,6 @@ describe('run 收尾后的惰性检查点与下一轮历史回放', () => {
       expect(await statusEvents('R2', 'compacted')).toMatchObject([{ persisted: !edited }]);
     } finally {
       vi.unstubAllGlobals();
-    }
-  });
-
-  it('插件摘要挂起时短等不取消它，后台到期后正常模型接手，迟到的结果不能写入', async () => {
-    await seedHistory();
-    const plugin = gate();
-    const signals: AbortSignal[] = [];
-    const off = registerPluginModelProvider('notes', {
-      id: 'local', listModels: async () => [], resolveModel: async id => ({ id, name: 'Notes', contextWindow: WINDOW }),
-      stream: async ({ signal }) => {
-        signals.push(signal);
-        await plugin.wait;
-        return reply(summaryReply('late summary'))();
-      },
-    });
-    deps().brain = withPluginModelProviders(deps().brain);
-    script = [reply('first answer'), reply('second answer'), reply('third answer')];
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    try {
-      await start('R1', 'A1', 'U1', 'first question', { ...COMPACTION, model: 'plugin:notes/local/test' });
-      await vi.waitFor(() => expect(signals).toHaveLength(1));
-      const waiting = waitForPhase('checkpoint_wait');
-      await start('R2', 'A2', 'U2', 'second question');
-      await waiting;
-      await vi.advanceTimersByTimeAsync(3_000);
-      await vi.waitFor(() => expect(mainCalls()).toHaveLength(2));
-      expect(await waitForRunSettlement('R2')).toBe(true);
-      expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(0));
-      expect(signals[0].aborted).toBe(false);
-      expect(payloads.filter(isSummaryCall)).toHaveLength(0);
-      await vi.advanceTimersByTimeAsync(57_000);
-      expect(signals[0].aborted).toBe(true);
-      expect(await checkpoints()).toMatchObject([{ through_message_id: 'H19', summary: expect.stringContaining('SUMMARY-1') }]);
-      plugin.release();
-      await vi.advanceTimersByTimeAsync(1);
-      vi.useRealTimers();
-      expect((await launch('R3', 'A3', 'U3', 'third question')).status).toBe('done');
-      expect(historyRows(mainCalls()[2].messages)).toEqual(rowsFrom(20));
-      expect(JSON.stringify(mainCalls()[2].messages)).toContain('SUMMARY-1');
-      expect(payloads.filter(isSummaryCall)).toHaveLength(1);
-      expect(signals).toHaveLength(1);
-    } finally {
-      plugin.release();
-      off();
-      if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
-      vi.useRealTimers();
-    }
-  });
-
-  it('摘要请求忽略取消时仍能释放后续任务，旧结果迟到不覆盖已保存的摘要', async () => {
-    const late = gate();
-    await seedHistory();
-    await query(`INSERT INTO session_summaries (id, session_id, summary, through_timestamp, through_message_id) VALUES ('cp', 'S', 'OLD-SUM', 1005, 'H5')`);
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    try {
-      summaryGate = late.wait;
-      script = [reply('first answer'), reply('second answer')];
-      await start('R1', 'A1', 'U1', 'first question');
-      await vi.waitFor(() => expect(payloads.filter(isSummaryCall)).toHaveLength(1));
-      summaryGate = null;
-      await start('R2', 'A2', 'U2', 'second question');
-      await vi.waitFor(() => expect(mainCalls()).toHaveLength(2));
-      expect(await waitForRunSettlement('R2')).toBe(true);
-      expect(historyRows(mainCalls()[1].messages)).toEqual(rowsFrom(6));
-      expect(payloads.filter(isSummaryCall)).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(payloads.filter(isSummaryCall)).toHaveLength(2);
-      expect(await checkpoints()).toMatchObject([{}, { through_message_id: 'H19', summary: expect.stringContaining('SUMMARY-1') }]);
-      late.release();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(summaries).toHaveLength(2);
-      expect((await checkpoints()).at(-1).summary).toContain('SUMMARY-1');
-    } finally {
-      late.release();
-      await vi.advanceTimersByTimeAsync(0);
-      vi.useRealTimers();
     }
   });
 
