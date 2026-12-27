@@ -51,7 +51,7 @@ describe('VaultIndex.marks 缓存', () => {
     expect(parseSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('重建后重新解析全部新条目，反映改期和删除', async () => {
+  it('重建后只重新解析原文变了的笔记，反映改期和删除', async () => {
     const index = await setup({ ...FILES, 'removed.md': '会议 @2026-09-03' })
     expect(index.marks().map((m) => m.path)).toStrictEqual(['marked.md', 'removed.md'])
 
@@ -63,7 +63,7 @@ describe('VaultIndex.marks 缓存', () => {
     await index.build()
 
     expect(index.marks()).toStrictEqual(expected)
-    expect(parseSpy).toHaveBeenCalledTimes(4)
+    expect(parseSpy).toHaveBeenCalledTimes(1)
   })
 
   it('切换时区后重新判断日期，空结果也随时区失效', async () => {
