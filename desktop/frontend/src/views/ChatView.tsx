@@ -2,7 +2,7 @@ import { useAgentVisibility } from '../tangu/agentVisibility'
 /** 主区聊天 leaf：followActive 跟随侧栏；分屏 leaf 用 sessionId 固定会话。 */
 import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { AnimatePresence } from 'framer-motion'
-import { ArrowDown, CircleAlert, Folder, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
+import { ArrowDown, ChevronRight, CircleAlert, Clapperboard, Folder, MessageCircleQuestion, MessageSquare, Quote, Waypoints } from 'lucide-react'
 import type { AgentConfig, UiMessage } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { appendReviewDraft, setDraftField, useDraftField } from './chat2/composerDrafts'
 import type { FailedSend } from '../tangu/store/failedSend'
@@ -21,7 +21,7 @@ import { ProjectSelector } from '../components/ProjectSelector'
 import { RunLocationPicker, useRunPickerVisible } from '../components/RunLocationPicker' // P1-K7a
 import { useRemoteNewChatWorkspaces } from '../stores/newChatWorkspaces'
 import { WorkspaceFilePreview } from '../components/WorkspaceFilePreview'
-import { CreationContext, targetFor } from '../components/InlineFiles'
+import { CreationContext, targetFor, WorksContext } from '../components/InlineFiles'
 import { openWsFile } from './wsFileNav'
 import { openNewChat, openSession, openTaskChat, rotateSolo, taskJumpLeaf, useDmTaskJump } from '../sessionNav'
 import { TeamEditor } from '../components/TeamEditor'
@@ -52,8 +52,9 @@ import { turnHasOutput } from './chat2/continueTurn'
 import { CHILD_UPDATE_OPEN, ChildFromLine, ChildSessionsPill, SESSION_MESSAGE_OPEN, childIdsOf } from './chat2/ChildSessions'
 import { VideoStrip } from './chat2/VideoCards'
 import { useModeSide } from './chat2/modeSide'
+import { useModeDesk } from './chat2/modeDesk'
 import { CHAT_TOP, pendingVideoCardsOf, useInView, useVideoTicketDriver } from './chat2/videoTickets'
-import { TicketsInModeView, VideoTickets } from './chat2/VideoCards'
+import { TicketsInModeView, TicketsInStoryboard, VideoTickets } from './chat2/VideoCards'
 import { SessionPeekHost } from '../components/ChatWikiLink'
 import { RunStatsLine } from './chat2/RunStatsLine'
 import { SessionTraceLines, useSessionTraces } from '../components/SessionTraces'
@@ -428,7 +429,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const sessionInCreation = useSessionCreation(activeId ?? undefined).inCreation
   // 视频确认卡:单子在引擎里,这里读列表、算每张画在哪条消息下面
   const videos = useVideoTicketDriver(activeId, cardRows, !!running, childIdsOf)
-  const pendingVideos = useMemo(() => pendingVideoCardsOf(videos), [videos])
+  const allPendingVideos = useMemo(() => pendingVideoCardsOf(videos), [videos])
   // 建单时还没有回答的片子画在对话最前面;一句话都没有的对话也画。没翻到头时不画:那时「前面没有回答」只是没加载
   const topVideos = !!activeId && !transcript.hasEarlier && !waitingForTail && [...videos.places.values()].includes(CHAT_TOP)
   const pendingCreations = useMemo(() => (activeId && creationCardsSupported() && !sessionInCreation ? pendingCreationCardsOf(cardRows, activeId) : []), [cardRows, activeId, taskHandledV, sessionInCreation])
@@ -1049,6 +1050,20 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   }
   const [review, setReview] = useState<ReviewTarget>()
   const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
+  // 模式把这条对话的作品 / 分镜放上 Agent Desk(surround.desk)。Desk 这会儿摆不出来时:不自动展开,点图和分镜在标签页里打开
+  const modeDesk = useModeDesk({
+    sessionId: activeId, desk: modeRender.desk, title: activeSession?.title || '', messages: activeMessages, loading: historyLoading, running: !!running, board: videos.board,
+    on: leaf.loc === 'main' && leaf.type !== 'chat-panel' && UI_MODE !== 'mobile' && !window.tangu?.mobile && !singleColumnShell && !params.childSurface && !params.miniSurface && !params.readOnly && !studioChat,
+    front: modeSideHere, reachable: deskTakesFiles && !canvasOn && !showReview && ((nativeRight && deskOpenNow) || deskFits),
+  })
+  // 排进分镜的单子不在对话末尾画,收成一行指到分镜
+  const boarded = modeDesk.storyboard
+  const pendingVideos = useMemo(() => (boarded ? allPendingVideos.filter((x) => !boarded.cards.has(x.ticket.id)) : allPendingVideos), [allPendingVideos, boarded])
+  const storyboardLine = boarded && pendingVideos.length < allPendingVideos.length ? (
+    <button type="button" className="t2-dim t2-tasktrace t2-tasktrace-jump" data-storyboard-line="" onClick={boarded.open}>
+      <Clapperboard size={13} /><span>{t(boarded.shots === 1 ? 'modeDesk.storyboardOne' : 'modeDesk.storyboard', { n: boarded.shots })}</span><ChevronRight size={12} />
+    </button>
+  ) : null
   useLayoutEffect(() => {
     if (!nativeRight || !isActiveSpace || !tabInFront || !activeId) return
     return registerChatRight((sid, request) => {
@@ -1204,6 +1219,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const full = !!creation.current && (phoneCanvas || creation.expanded || !creationFits || occupied)
   return (
     <CreationContext.Provider value={creation.entry}>
+    <WorksContext.Provider value={modeDesk.works}>
+    <TicketsInStoryboard.Provider value={boarded}>
     {/* 会话链接点了开右边的迷你会话小窗(12-19「随用随走」);小窗只挂在非子会话、非 Mini、非手机的这块聊天里 */}
     {/* 小窗里面(childSurface)沿用外层的挂点:小窗里再点会话链接 / 子会话行 = 小窗就地换成它,不整页换、也不挂到没有面板的会话下 */}
     <SessionPeekHost.Provider value={peekHost}>
@@ -1378,9 +1395,10 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
             )}
             {/* 对话末尾:任务清单一行 + 等你处理的卡片堆,跟着最新内容走(画布模式下卡片堆回到输入框上方) */}
             {/* 翻到较早的一页时清单那行不画在页底(它说的是最新这一轮);卡片堆和失败气泡照画:里面有没发出去的草稿和要你点的重试 */}
-            {!canvasOn && ((tailTodo && !transcript.hasNewer && !tailInSummary) || deck) && (
+            {!canvasOn && ((tailTodo && !transcript.hasNewer && !tailInSummary) || deck || storyboardLine) && (
               <div className="t2-tail" data-pending-deck>
                 {tailTodo && !transcript.hasNewer && !tailInSummary && <TodoList key={tailTodo.id} todos={tailTodo.todos!} live={tailTodo.status === 'streaming' && running} stopped={tailTodo.status === 'stopped' || tailTodo.status === 'error'} folded />}
+                {storyboardLine}
                 {deck}
               </div>
             )}
@@ -1726,6 +1744,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     </OperationContext.Provider>
     </ReviewContext.Provider>
     </SessionPeekHost.Provider>
+    </TicketsInStoryboard.Provider>
+    </WorksContext.Provider>
     </CreationContext.Provider>
   )
 }

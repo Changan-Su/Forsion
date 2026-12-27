@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useApp } from '../../stores/appStore'
 import { useImageStudio } from '../../stores/imageStudioStore'
-import { targetFor } from '../../components/InlineFiles'
-import { collectImageOutputs, imageBox, type ImageBoard } from './model'
-import { makeImage } from './files'
+import { chatWorks, collectImageOutputs, isChatBoard, type ImageBoard } from './model'
+import { collectImages } from './collect'
 import type { UiMessage } from '../../types'
-import { centerCropForAspect, imageToolRequest } from './generation'
+import { imageToolRequest } from './generation'
 
 const EMPTY: UiMessage[] = []
-const collecting = new Set<string>()
 export function useBlobUrl(blob: Blob): string {
   const [url, setUrl] = useState('')
   useEffect(() => {
@@ -76,38 +74,8 @@ export function useCollectImages(board: ImageBoard, onError: (message: string) =
   useEffect(() => {
     const sessionId = board.sessionId
     if (!sessionId) return
-    let cancelled = false
-    const outputs = collectImageOutputs(messages)
-    void (async () => {
-      for (const output of outputs) {
-        if (cancelled) return
-        const current = useImageStudio.getState().boards[board.id]
-        if (!current || current.collected.includes(output.key) || collecting.has(output.key)) continue
-        collecting.add(output.key)
-        try {
-          const app = useApp.getState()
-          const mode = app.configBySession[output.file.sourceSessionId || sessionId]?.execMode || 'sandbox'
-          const data = await targetFor(output.file, app.cfg, sessionId, mode).load()
-          if (cancelled) return
-          if (!data || 'tooLarge' in data) throw new Error(output.file.name)
-          const blob = new Blob([data.bytes as BlobPart], { type: data.mimeType || output.file.mime })
-          const image = await makeImage(blob, output.file.name, 'generated')
-          if (cancelled) return
-          const placement = useImageStudio.getState().takeGeneration(board.id, sessionId)
-          const crop = placement ? centerCropForAspect(image.width, image.height, placement.aspect) : undefined
-          useImageStudio.getState().update(board.id, b => b.collected.includes(output.key) ? b : ({
-            ...b, collected: [...b.collected, output.key], images: [...b.images, {
-              ...image,
-              ...(placement ? { x: placement.x, y: placement.y, w: placement.w, h: placement.h } : imageBox(image.width, image.height, b.images)),
-              ...(crop ? { crop } : {}),
-              ...(placement?.sourceIds[0] ? { parentId: placement.sourceIds[0] } : {}),
-              sourceKey: output.key, prompt: output.prompt,
-            }],
-          }))
-        } catch (e) { if (!cancelled) onError(String(e)) }
-        finally { collecting.delete(output.key) }
-      }
-    })()
-    return () => { cancelled = true }
-  }, [board.id, board.sessionId, messages, onError, retry])
+    let alive = true
+    void collectImages(sessionId, (isChatBoard(board) ? chatWorks : collectImageOutputs)(messages), null, retry > 0, board.id).then(({ errors }) => { if (alive && errors.length) onError(errors[0]) })
+    return () => { alive = false }
+  }, [board.id, board.sessionId, messages, onError, retry]) // eslint-disable-line react-hooks/exhaustive-deps
 }
