@@ -27,7 +27,7 @@ export interface ToolModelRequest {
 export interface ToolModelReply { text: string }
 export type AskModel = (request: ToolModelRequest) => Promise<ToolModelReply>;
 
-export const TOOL_MODEL_LIMITS = { calls: 60, images: 4, imageChars: 4_000_000, textChars: 60_000, tokens: 4_096 };
+export const TOOL_MODEL_LIMITS = { calls: 60, liveCalls: 600, images: 4, imageChars: 4_000_000, textChars: 60_000, tokens: 4_096 };
 const EST_TOKENS_PER_IMAGE = 1_500;
 const IMAGE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
 
@@ -49,16 +49,22 @@ export interface ToolModelRun {
   costExceeded: () => boolean;
 }
 
-/** 一次工具调用一份:次数上限按调用算,调用结束(signal 中止)后再用会被拒。 */
-export function makeAskModel(run: ToolModelRun, callSignal?: AbortSignal): AskModel {
-  let calls = 0;
+/** Only a final consumed by this call starts a fresh allowance. */
+export function makeAskModel(run: ToolModelRun, callSignal?: AbortSignal, liveTurn?: () => number | undefined): AskModel {
+  let calls = 0, turn = 0, turnCalls = 0;
   return async (request) => {
     const instructions = String(request?.instructions ?? ''), text = String(request?.text ?? ''), images = request?.images ?? [];
     if (!text.trim()) throw new Error('askModel needs text.');
     if (instructions.length + text.length > TOOL_MODEL_LIMITS.textChars) throw new Error(`askModel accepts at most ${TOOL_MODEL_LIMITS.textChars} characters.`);
     if (!Array.isArray(images) || images.length > TOOL_MODEL_LIMITS.images) throw new Error(`askModel accepts at most ${TOOL_MODEL_LIMITS.images} images.`);
     if (images.some((url) => typeof url !== 'string' || url.length > TOOL_MODEL_LIMITS.imageChars || !IMAGE.test(url))) throw new Error('askModel images must be JPEG, PNG or WebP data URLs.');
-    if (++calls > TOOL_MODEL_LIMITS.calls) throw new Error(`askModel can be used ${TOOL_MODEL_LIMITS.calls} times in one tool call.`);
+    const current = liveTurn?.();
+    if (current !== undefined && current !== turn) { turn = current; turnCalls = 0; }
+    if (calls >= TOOL_MODEL_LIMITS.liveCalls) throw new Error(`askModel allows at most ${TOOL_MODEL_LIMITS.liveCalls} calls per live session.`);
+    if ((current === undefined ? calls : turnCalls) >= TOOL_MODEL_LIMITS.calls) {
+      throw new Error(`askModel can be used ${TOOL_MODEL_LIMITS.calls} times in one ${current === undefined ? 'tool call' : 'user turn'}.`);
+    }
+    calls++; turnCalls++;
     const stop = new AbortController();
     const signals = [stop.signal, callSignal, request.signal].filter((s): s is AbortSignal => !!s);
     const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];

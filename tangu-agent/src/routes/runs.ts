@@ -10,7 +10,7 @@ import { UNREADABLE, modeEntryDenied, storedConfigForAdmission } from '../servic
 import { normalizeSecretEnv, setRunSecretEnv } from '../sandbox/runSecretEnv.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
 import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import { L } from '../tui/i18n.js';
 import { isDeepStrictEqual } from 'node:util';
 import { currentCloudAccount, accountChanged } from '../services/cloudAccount.js';
@@ -20,7 +20,7 @@ import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js'
 import { deps } from '../seams/runtime.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import { type AgentRun, createRun, getRunForUser, listActiveRunsBySession, listEventsFrom } from '../services/runStore.js';
-import { enqueueRun, abortRun, enqueueSteer, expediteSteer, cancelSteer, waitForRunSettlement, isRunLive } from '../services/agentLoop.js';
+import { enqueueRun, abortRun, enqueueSteer, offerPartial, expediteSteer, cancelSteer, waitForRunSettlement, isRunLive } from '../services/agentLoop.js';
 import { isInterruptReason } from '../contracts/turnResume.js';
 import { subscribe, type AgentEvent } from '../services/eventBus.js';
 import { skipRunCompaction } from '../services/runCompaction.js';
@@ -596,7 +596,41 @@ router.post('/agent/runs/:id/compaction/skip', authMiddleware, async (req: AuthR
   }
 });
 
-// 运行时转向(steer)：把消息注入仍在跑的 run，下一迭代边界生效；run 已结束/仅排队 → 409，前端回退起新 run。
+async function admitRunInput(req: AuthRequest, res: Response) {
+  const run = await getRunForUser(req.params.id, req.user!.userId);
+  if (!run) {
+    res.status(404).json({ detail: 'Run not found' });
+    return;
+  }
+  const remote = parseRemoteOrigin(req.headers);
+  if (remote) {
+    const stored = await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE);
+    const code = modeEntryDenied(stored, 'steer-remote');
+    if (code) {
+      res.status(409).json({ detail: 'Not available in this mode', code });
+      return;
+    }
+  }
+  return { remote };
+}
+
+router.post('/agent/runs/:id/partial', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const { text, seq, attachments, images } = req.body || {};
+    const limit = Math.min(2000, Number(process.env.TANGU_MAX_INPUT_CHARS) || 400_000);
+    if (typeof text !== 'string' || !text.trim() || text.length > limit || !Number.isSafeInteger(seq) || seq < 0 || attachments?.length || images?.length) {
+      return res.status(400).json({ accepted: false });
+    }
+    const admission = await admitRunInput(req, res);
+    if (!admission) return;
+    const accepted = offerPartial(req.params.id, text, seq);
+    if (accepted && admission.remote) taintRunRemote(req.params.id, admission.remote);
+    res.json({ accepted });
+  } catch {
+    res.status(500).json({ accepted: false });
+  }
+});
+
 router.post('/agent/runs/:id/steer', authMiddleware, async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.userId;
@@ -617,30 +651,31 @@ router.post('/agent/runs/:id/steer', authMiddleware, async (req: AuthRequest, re
     if (message.length > MAX_INPUT_CHARS) {
       return res.status(400).json({ detail: `消息过长(${message.length.toLocaleString()} 字符,上限 ${MAX_INPUT_CHARS.toLocaleString()})。` });
     }
-    const run = await getRunForUser(req.params.id, userId);
-    if (!run) return res.status(404).json({ detail: 'Run not found' });
+    const admission = await admitRunInput(req, res);
+    if (!admission) return;
+    const { remote } = admission;
     const userMessageId = uuidv4();
     const make = normalizeMake(req.body.make);
-    const remote = parseRemoteOrigin(req.headers);
-    // 插件模式的会话只收本机输入框的话:远端插话不进
-    if (remote) {
-      const steerDenied = modeEntryDenied(await deps().state.getAgentConfig(String(run.session_id)).then(storedConfigForAdmission, () => UNREADABLE), 'steer-remote');
-      if (steerDenied) return res.status(409).json({ detail: 'Not available in this mode', code: steerDenied });
-    }
+    let live: Promise<void> | undefined;
     const ok = enqueueSteer(req.params.id, {
       id: userMessageId,
       content: message,
       attachments: Array.isArray(attachments) ? attachments : [],
+      ...(Array.isArray(req.body.images) && { images: req.body.images }),
       // 远端插话不把本机前台命令挪进后台(染色在入队之后,订阅者在入队时就被叫到,只能看消息自己的标记)
       ...(remote ? { viaRemote: true } : {}),
       // 「另起话题」(输入区 ⌘Enter / 发送键菜单):手头没做完的挪到独立会话,这句在这里答(agentLoop.NEW_TOPIC_NOTE)
       ...(req.body?.newTopic === true ? { newTopic: true } : {}),
       ...(make ? { make } : {}),
-    });
+    }, commit => { live = commit; });
     if (!ok) return res.status(409).json({ detail: 'run not active', reason: 'not_active' });
     // 远端 steer 本机 run:注入的文字从下一迭代起驱动它 → 染色,审批闸 / 路径策略 / 验证命令从此按远程钳制(C3)。
     // 只在入队成功后登记(失败的 steer 不占表);与 enqueueSteer 同一同步段,loop 在迭代边界消费前必已染上。
     if (remote) taintRunRemote(req.params.id, remote);
+    if (live) {
+      await live;
+      return res.json({ ok: true, userMessageId, delivered: 'tool' });
+    }
     res.json({ ok: true, userMessageId });
   } catch (err: any) {
     res.status(500).json({ detail: err?.message || 'Failed to steer run' });
