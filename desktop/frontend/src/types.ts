@@ -1377,6 +1377,8 @@ declare global {
       /** 本机任务停在审批 / 提问 / 计划上的增减,和此刻在等的那些(stores/waitingNotify.ts)。仅桌面壳。 */
       onWaitingPrompt?(cb: (c: import('../../shared/waitingPrompt').WaitingPromptChange) => void): () => void
       sessionInFocus?(sessionId: string): Promise<boolean>
+      /** 前台应用是不是 Forsion;仅 Windows 桌面壳(别处 document.hasFocus() 可信)。 */
+      inForeground?(): boolean
       waitingPrompts?(): Promise<import('../../shared/waitingPrompt').WaitingPrompt[]>
       setInboxBadge?(count: number): Promise<void>
       onInboxOpen?(cb: () => void): () => void
