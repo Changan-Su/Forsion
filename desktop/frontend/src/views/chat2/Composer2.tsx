@@ -2250,6 +2250,8 @@ export const Composer2: React.FC<{
             )}
           </div>
         )}
+        {/* 图片 / 视频参数站在输入卡外面、紧贴上沿;输入卡里只留文字、图和工具栏 */}
+        {mk && <MakeRow {...mk.row} off={!!disabled || carding} perched={!!perch} />}
         <ChatBoxSurface ref={cardRef} data-guide-anchor="chat-composer" data-dm={dm ? '' : undefined} className={`${phoneCard ? 't2c-card--phone' : ''}${dragOver ? ' dragover' : ''}`}>
           {perch}
           {advisory}
@@ -2537,7 +2539,6 @@ export const Composer2: React.FC<{
             </div>
           )}
 
-          {mk && <MakeRow {...mk.row} off={!!disabled || carding} />}
           <ChatBoxToolbar data-compact={layout.compact || undefined} data-tight={layout.tight || undefined}>
             <AddContentMenu
               triggerRef={addAnchorRef}
