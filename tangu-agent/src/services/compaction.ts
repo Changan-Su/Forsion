@@ -252,10 +252,10 @@ export async function getLatestSummary(sessionId: string): Promise<Checkpoint | 
 }
 
 // A failed read must never authorize a replacement checkpoint.
-async function readLatestSummary(sessionId: string): Promise<Checkpoint | null> {
+export async function readLatestSummary(sessionId: string, opts?: { preserveHistory?: boolean }): Promise<Checkpoint | null> {
   const remote = deps().state?.compaction;
   if (remote) {
-    const cp = await remote.latest(sessionId);
+    const cp = await remote.latest(sessionId, opts);
     if (!cp) return null;
     // 网关原样回传;旧网关没有这个字段 → 空(保守)。坏值同样当空。
     const peers = parsePeerIds((cp as any).throughPeerIds);
