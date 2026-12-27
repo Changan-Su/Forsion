@@ -17,6 +17,18 @@ function fakeHost() {
 }
 
 describe('不参加账号同步的那份交给 Extend 的接缝', () => {
+  it('和诊断通道一起裁掉引擎汇总，保留健康检测和匿名遥测', () => {
+    const { host } = fakeHost()
+    host.engineDiagnostics = async () => ({ status: 'missing' })
+    host.agentHealth = async () => null
+    host.telemetry = { subscribe: () => () => {}, sessionId: 'test', packaged: false, channel: () => 'stable', coreVersion: () => null }
+    const gated = withoutAccountSync(host)
+    expect(gated).not.toHaveProperty('engineDiagnostics')
+    expect(host.engineDiagnostics).toBeTypeOf('function')
+    expect(gated.agentHealth).toBe(host.agentHealth)
+    expect(gated.telemetry).toBe(host.telemetry)
+  })
+
   it('同步用的接缝成员一个都不给,登录那些照给,原来的 host 不改', () => {
     const { host } = fakeHost()
     const gated = withoutAccountSync(host) as unknown as Record<string, unknown>
