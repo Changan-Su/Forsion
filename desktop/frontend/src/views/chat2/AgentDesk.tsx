@@ -25,6 +25,7 @@ import { ensureAmadeusReady } from '../../amadeusPlugins'
 import { useDeskCompanion } from '@amadeus/plugins/deskCompanion'
 import { DeskCompanionHost } from './DeskCompanionHost'
 import { registerMessages, useI18n } from '../../i18n'
+import { DeskLook } from '../../components/InlineFiles'
 import { DeskItemIcon, deskDragTip, deskOpenItems, isOwnDeskDrag, startDeskItemDrag, canDragDeskItem, useDeskItemDrop } from './deskOpen'
 import { fileViewRef, openDb, openFile, openNote, opensAsTab } from '../../amadeusNav'
 import type { CtxItem } from '../../components/RightPanel'
@@ -889,7 +890,7 @@ export function DeskCard({ sessionId }: { sessionId: string }) {
                 {it.live ? <DeskLivePane sessionId={sessionId} item={it} />
                   : it.tool ? <DeskToolCardPane sessionId={sessionId} callId={it.tool.callId} />
                   : it.key==="home:topics" ? <TopicPanel key={sessionId} sessionId={sessionId} />
-                  : it.view ? <DeskViewPane item={it} />
+                  : it.view ? <DeskLook.Provider value="card"><DeskViewPane item={it} /></DeskLook.Provider>
                     : <DeskFilePane item={it} allowNative={it.key === claimKey && !humanClaims} />}
               </div>
             ))

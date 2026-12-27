@@ -57,7 +57,10 @@ export interface ChatModeRender {
    *  (ctx.media.mountVideo)时对话里不重复出,视图没开着、没露出来时照常进卡片堆。 */
   /** `make`(2.15.17+):宿主在输入框里画图片 / 视频参数行,第一个是缺省的那一类;设置随消息带给引擎,补进生图、拍视频的工具。 */
   composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }>; ticket?: 'above' | 'view'; make?: Array<'picture' | 'video'> }
-  surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] }; side?: { view: string } }
+  surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] }; side?: { view: string }
+    /** 这条对话的东西放上 Agent Desk。canvas = 这条对话的画布(「作品」);storyboard = 你画分镜的那个视图,
+     *  params.sessionId = 这条对话。写了它就不看 side。 */
+    desk?: { canvas?: true; storyboard?: string } }
   empty?: { card: string }
   /** 术语表(这条会话在学的那一章的知识点名):只读,宿主拿来在正文里垫底。 */
   terms?: (sessionId: string) => Promise<Array<{ term: string; def?: string }>>
@@ -161,9 +164,13 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
     }
   }
   // 只写自己视图的短名,宿主拼成 plugin:<生效插件 id>:<视图>:点不到别家的,也点不到宿主的视图
-  if (body.surround && sr.side && typeof sr.side === 'object' && typeof sr.side.view === 'string' && /^[A-Za-z0-9][\w.-]{0,63}$/.test(sr.side.view)) {
-    body.surround.side = { view: `plugin:${cardOwner ?? names[0]}:${sr.side.view}` }
+  const ownView = (view: unknown): string | null => typeof view === 'string' && /^[A-Za-z0-9][\w.-]{0,63}$/.test(view) ? `plugin:${cardOwner ?? names[0]}:${view}` : null
+  if (body.surround && sr.desk && typeof sr.desk === 'object') {
+    const storyboard = ownView(sr.desk.storyboard)
+    if (sr.desk.canvas === true || storyboard) body.surround.desk = { ...(sr.desk.canvas === true ? { canvas: true as const } : {}), ...(storyboard ? { storyboard } : {}) }
   }
+  const side = body.surround && !body.surround.desk && sr.side && typeof sr.side === 'object' ? ownView(sr.side.view) : null
+  if (side) body.surround!.side = { view: side }
   if (d.empty && own(d.empty.card) && d.empty.card.startsWith('plugin:')) body.empty = { card: rehome(d.empty.card) }
   const out: Array<ChatModeRender & { plugin: string }> = []
   for (const plugin of names) {

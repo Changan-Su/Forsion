@@ -1,5 +1,7 @@
 import { registerMessages } from '../../i18n'
 registerMessages({
+  'imageStudio.works': { zh: '作品', en: 'Works' },
+  'imageStudio.works.empty': { zh: '这条对话里画好的图会放在这里。', en: 'Images made in this chat appear here.' },
   'imageStudio.conflict': { zh: '另一扇窗口已修改画布。请先导出本地项目备份，再重新加载窗口。', en: 'Another window changed this canvas. Export a local project backup before reloading.' },
   'imageStudio.downloadImage': { zh: '下载图片', en: 'Download image' },
   'imageStudio.downloadOriginal': { zh: '下载原图', en: 'Download original' },
