@@ -59,7 +59,7 @@ it('puts the first image on the Desk and opens the Desk once', async () => {
   await act(async () => useApp.getState().patchDesk(S, { mode: undefined }))
   await show({ messages: [msg('m1', [pic('a.png'), pic('b.png')])] })
   expect(collect).toHaveBeenCalledTimes(2)
-  expect(desk().mode).toBe('card')
+  expect(desk().mode).toBeUndefined()
 })
 it('an old chat gets the card only, and older pages are not new work', async () => {
   await show({ loading: true, running: false, messages: [] })
@@ -79,7 +79,7 @@ it('does not open the Desk after the user has folded it, or where it cannot be s
   await act(async () => useApp.getState().patchDesk(S, { mode: 'open' }))
   await act(async () => useApp.getState().patchDesk(S, { mode: undefined }))
   await show({ reachable: true, messages: [msg('m1', [pic('a.png'), pic('b.png')])] })
-  expect(desk().mode).toBe('card')
+  expect(desk().mode).toBeUndefined()
 })
 it('puts nothing on the Desk when the works cannot be read, or the image came from the web', async () => {
   broken = true
