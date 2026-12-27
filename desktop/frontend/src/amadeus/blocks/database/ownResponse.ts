@@ -2,7 +2,8 @@
  * 填写人看、改自己交的那份问卷答案:公开填写页(web/src/shareFormPage.tsx)用的纯逻辑。
  * ⚠️ 和 FormControl 一样,只能依赖 i18n 和 shared。
  */
-import { checkAnswers, type AnswerProblem, type FormQuestion } from '@amadeus-shared/db/formView'
+import { editAnswers } from '@amadeus-shared/db/formEdits'
+import type { AnswerProblem, FormQuestion } from '@amadeus-shared/db/formView'
 import type { CellValue } from '@amadeus-shared/db/schema'
 import { answerOf, answersOf, openFills } from './FormControl'
 
@@ -68,9 +69,8 @@ export const changesOf = (questions: FormQuestion[], was: Raw, now: Raw): Change
 
 /** 修改要拦下的问题:只看改过的格子和这次新出现的格子。current = 问卷现在的题目,已经删掉的选项留在改过的题里也算问题。 */
 export function editProblems(current: FormQuestion[], was: Raw, now: Raw): Record<string, AnswerProblem> {
-  const before = new Set(answersOf(current, was).asked), changes = changesOf(current, was, now)
-  const r = checkAnswers(current, answersOf(current, now).answers)
-  return r.ok ? {} : Object.fromEntries(Object.entries(r.problems).filter(([id]) => Object.hasOwn(changes, id) || !before.has(id)))
+  const r = editAnswers([], current, was as Record<string, CellValue>, changesOf(editQuestions(current, was), was, now))
+  return r.ok ? {} : r.problems
 }
 
 /** 没存上的内容,一题一条,给他复制。所在的选项没选中的补充也单独列出来。 */

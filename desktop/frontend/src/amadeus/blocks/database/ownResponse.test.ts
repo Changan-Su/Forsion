@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it } from 'vitest'
+import { editAnswers } from '@amadeus-shared/db/formEdits'
 import type { FormQuestion } from '@amadeus-shared/db/formView'
 import { changesOf, distinct, editDraftKey, editProblems, editQuestions, leftover, newDraftKey, ownQuestions, saveProblem, touchedOf } from './ownResponse'
 
@@ -44,6 +45,20 @@ it('必填只拦改过的和新出现的;改过的题里留着删掉的选项要
   const was = { from: ['旧选项'] }
   expect(editProblems(QS, was, { ...was, n: 'x' })).toEqual({ n: 'type' })
   expect(editProblems(QS, was, { from: ['旧选项', '朋友'] })).toEqual({ from: 'option' })
+})
+it('交上去的改动,服务端那套规则得出一样的结果', () => {
+  const was = { freq: '偶尔', why: '忙', from: ['其他', '旧选项'], f1: '活动', n: 5 }
+  const save = (now: Record<string, unknown>) => {
+    const next = { ...was, ...now } as Parameters<typeof changesOf>[2], r = editAnswers([], QS, was, changesOf(editQuestions(QS, was), was, next))
+    expect(editProblems(QS, was, next)).toEqual(r.ok ? {} : r.problems)
+    return r.ok ? r.cells : r.problems
+  }
+  expect(save({ n: '4' })).toEqual({ ...was, n: 4 })
+  expect(save({ f1: '展会' })).toEqual({ ...was, f1: '展会' })
+  expect(save({ n: null, freq: '经常' })).toEqual({ freq: '经常', from: was.from, f1: '活动' })
+  expect(save({ from: ['朋友'] })).toEqual({ freq: '偶尔', why: '忙', from: ['朋友'], n: 5 })
+  expect(save({ f1: null })).toEqual({ f1: 'required' })
+  expect(save({ from: ['其他', '旧选项', '朋友'] })).toEqual({ from: 'option' })
 })
 it('没存上的内容只列动过的题,没选中的选项后面写的字也在', () => {
   const list = leftover(QS, { freq: '偶尔', from: ['朋友'] }, { why: '忙', f1: '活动' })
