@@ -67,6 +67,7 @@
 .amx-fe-opt[data-fill] > .amx-fe-optname { width: auto; flex: 0 1 auto; min-width: 2em; max-width: 45%; }
 .amx-fe-opt > .amx-fe-optfill { flex: 1; min-width: 0; margin-block: -1px; padding: 0 10px; border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .amx-fe-opt > .amx-fe-optreq { flex: none; display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.amx-fe-opt > .amx-fe-optreq > span { flex: none; white-space: nowrap; }
 .amx-fe-opt[data-held] { opacity: .45; }
 .amx-fe-opt > span { flex: 1; }
 .amx-fe-opt:has(> .amx-fe-optname:focus) { box-shadow: inset 0 0 0 1px var(--accent-line); }
@@ -150,6 +151,9 @@
 @container form-editor (max-width: 640px) { .amx-fe-page { width: min(100% - 36px, 580px); } .amx-fe-q[data-child] { margin-inline-start: 14px; } }
 /* 题目这一行放不下题型和必填:挪到题底,和其他按钮排在一起 */
 @container form-editor (max-width: 520px) {
+  /* 一行放不下:「必须填写」换到第二行,和选项名对齐 */
+  .amx-fe-opt[data-fill] { flex-wrap: wrap; row-gap: 6px; }
+  .amx-fe-opt > .amx-fe-optreq { order: 1; box-sizing: border-box; flex-basis: 100%; padding-inline-start: 25px; }
   .amx-fe-head { padding-inline-end: 0; }
   .amx-fe-tools { position: static; justify-content: space-between; height: auto; margin: 8px 0 0 -5px; }
 }
@@ -165,6 +169,8 @@
   .amx-fe-optnew { min-height: 40px; box-sizing: border-box; }
   .amx-fe-btn, .amx-fe-note > button { min-height: 36px; padding-inline: 9px; }
   .amx-fe-opt[data-fill] { padding-inline-end: 0; }
+  .amx-fe-opt[data-fill] > .amx-fe-optmore { margin-inline-start: auto; }
+  @container form-editor (max-width: 520px) { .amx-fe-opt[data-fill] { row-gap: 0; } .amx-fe-opt > .amx-fe-optreq { min-height: 40px; padding-inline-start: 67px; } }
   .amx-fe-chip { min-height: 36px; }
   .amx-fe-chip > button { min-height: 36px; }
   .amx-fe-chip > button:last-child { min-width: 32px; justify-content: center; margin-inline-end: -8px; }
