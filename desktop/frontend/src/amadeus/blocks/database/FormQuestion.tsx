@@ -203,9 +203,10 @@ export function Question({ col, q, title, desc, on, required, dragging, locked, 
           {picks && <button className="amx-fe-btn" data-fe-layout title={t('dbfe.layout')} aria-haspopup="menu" aria-expanded={menu?.kind === 'layout'} onClick={openMenu('layout')}><LayoutList size={13} aria-hidden /><span>{t(layoutName)}</span><ChevronDown size={12} aria-hidden /></button>}
           <button className="amx-fe-btn" data-fe-default aria-expanded={defaulting} onClick={() => setDefaulting(!defaulting)}><PencilLine size={13} aria-hidden /><span>{t('dbfe.default')}</span></button>
           <button className="amx-fe-btn" data-fe-column aria-haspopup="menu" aria-expanded={menu?.kind === 'column'} onClick={openMenu('column')}><Columns3 size={13} aria-hidden /><span>{t('dbfe.savesTo', { name: col.name })}</span><ChevronDown size={12} aria-hidden /></button>
-          <i />
-          {act.duplicate && <button className="amx-fe-btn" data-fe-duplicate onClick={act.duplicate}><Copy size={13} aria-hidden /><span>{t('dbfe.duplicate')}</span></button>}
-          <button className="amx-fe-btn" data-fe-remove title={t('dbfe.removeHint')} onClick={act.remove}><CircleMinus size={13} aria-hidden /><span>{t('dbfe.remove')}</span></button>
+          <span className="amx-fe-ends">
+            {act.duplicate && <button className="amx-fe-btn" data-fe-duplicate onClick={act.duplicate}><Copy size={13} aria-hidden /><span>{t('dbfe.duplicate')}</span></button>}
+            <button className="amx-fe-btn" data-fe-remove title={t('dbfe.removeHint')} onClick={act.remove}><CircleMinus size={13} aria-hidden /><span>{t('dbfe.remove')}</span></button>
+          </span>
           {menu && (
             <Menu key={menu.kind} x={menu.x} y={menu.y} anchorTop={menu.anchorTop} onClose={() => setMenu(null)}>
               {menu.kind === 'type' && <div className="amx-db-pop-list">
