@@ -150,7 +150,7 @@ async function main() {
       const live = panelsOf(await mainLayout()).some((p) => typeof p.imagePath === 'string')
       return !live && (await rightStash()).some((v) => v.params && v.params.imagePath === '资料/图.png')
     })
-    check('S1b 折叠后图片视图只在 stash 里(没有挂载的面板)', stashed, JSON.stringify(await rightStash()))
+    check('S1b 折叠后图片视图只在 stash 里(没有挂载的面板)', stashed, JSON.stringify({ stash: await rightStash(), live: panelsOf(await mainLayout()).filter((p) => typeof p.imagePath === 'string') }))
     await shot('s1-stashed')
 
     // ── S2 PDF 标签移到新窗口 ──────────────────────────────────────────────
