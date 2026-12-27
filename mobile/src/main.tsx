@@ -12,12 +12,10 @@
  * 切换 = 旧桥落盘 → 换 impl → 作废各面板编辑器状态 → restoreVault() 重拉新库(与桌面 switchVaultSide 同构)。
  */
 import { installMobileShim } from './mobileShim'
-import type { AmadeusApi } from '@amadeus-shared/ipc'
 import { createMobileAmadeusBridge } from './amadeus/mobileAmadeusBridge'
 import { createCloudAmadeusBridge, setCloudNotify } from '@webamadeus/cloudBridge'
 import { installCloudCollab } from '@webamadeus/cloudCollab'
 import { cloudApiBaseOf } from '@/services/engine/cloudBase'
-import { translate } from '@/i18n'
 import { installMobilePlugins } from './plugins/installMobilePlugins'
 import { capacitorPluginStorageFs, pluginStorageBaseUrl } from './plugins/capacitorPluginFs'
 import { createMobilePluginStorage } from './plugins/pluginStorageHost'
@@ -79,15 +77,7 @@ void installMobileShim().then(async (ok) => {
     void import('@/amadeus/store/pageStore').then((ps) => ps.usePageStore.getState().refreshStructure()).catch(() => {})
   }
 
-  type Bridge = Record<string, unknown> & Partial<Pick<AmadeusApi, 'onDbExternalChange' | 'writeDatabaseCas'>>
-  let activeRoot: () => string | null = () => null
-  const makeLocalBridge = (): Bridge => {
-    const local: Bridge = createMobileAmadeusBridge({
-      apiBase: () => cloudApi, getToken, pluginExts: () => pluginExts,
-      activeRoot: () => impl === local ? activeRoot() : null,
-    }) as unknown as Bridge
-    return local
-  }
+  type Bridge = Record<string, unknown>
   const makeBridge = (side: 'local' | 'cloud'): Bridge =>
     side === 'cloud'
       ? (createCloudAmadeusBridge({
@@ -100,7 +90,8 @@ void installMobileShim().then(async (ok) => {
           migratePluginStorage: storage.migrateVaultRoot,
           pausePluginStorageMigration: storage.pauseVaultMigration,
         }) as unknown as Bridge)
-      : makeLocalBridge()
+      : // 本地 Capacitor vault;cfg 供 fetchLinkMeta(书签卡 server 代理)/searchImages。
+        (createMobileAmadeusBridge({ apiBase: () => cloudApi, getToken, pluginExts: () => pluginExts }) as unknown as Bridge)
 
   // 插件数据文件夹(ctx.storage,2026-11-26):Data/plugin-data/<id>/,不属于任何库 —— 同插件宿主一样叠在转发壳上,两种库模式共用。
   // 库那一层核对的「当前库」= 渲染层发请求时用的同一个 pageStore.vaultRoot(本地 `/vault`,云端 `cloud://<v>`)。
@@ -131,37 +122,12 @@ void installMobileShim().then(async (ok) => {
 
   let side = vaultMode()
   let impl = makeBridge(side)
-  // 表缓存只在模块加载时订阅一次。换桥后仍需接收当前库的改名通知。
-  const dbListeners = new Map<(path: string) => void, (() => void) | undefined>()
-  const onDbExternalChange: AmadeusApi['onDbExternalChange'] = cb => {
-    if (!dbListeners.has(cb)) dbListeners.set(cb, impl.onDbExternalChange?.(cb))
-    return () => { dbListeners.get(cb)?.(); dbListeners.delete(cb) }
-  }
-  const replaceBridge = (next: Bridge): void => {
-    impl = next
-    for (const [cb, off] of dbListeners) {
-      off?.()
-      dbListeners.set(cb, next.onDbExternalChange?.(cb))
-    }
-  }
-  // 插件收到普通冲突就会从代理重读。旧桥在切库后才返回的冲突不能触发新库重试。
-  const dbWriter = (bridge: Bridge): AmadeusApi['writeDatabaseCas'] => {
-    const write = bridge.writeDatabaseCas
-    if (!write) return undefined
-    return async (...args) => {
-      const root = activeRoot()
-      if (!root || impl !== bridge) throw new Error(translate('mobilevault.inactive'))
-      const result = await write(...args)
-      if (!result.ok && (impl !== bridge || activeRoot() !== root)) throw new Error(translate('mobilevault.inactive'))
-      return result
-    }
-  }
   window.tangu?.onAuthChanged?.(() => {
     // The bridge and collaboration callbacks close over cfg; revoke that credential immediately.
     cfg.token = ''
     window.amadeusCollab?.stopHeartbeat?.()
     if (side !== 'cloud') return
-    replaceBridge(makeBridge('cloud'))
+    impl = makeBridge('cloud')
     void import('@/amadeus/store/pageStore').then((ps) => {
       ps.resetAllScopeDocs()
       ps.invalidateVaultRestore() // 旧账号那趟在途的断网重开作废,也别再按它的失败去重试
@@ -175,8 +141,6 @@ void installMobileShim().then(async (ok) => {
   const hostKey = (k: string | symbol): boolean => typeof k === 'string' && Object.prototype.hasOwnProperty.call(pluginHost, k)
   const view = (k: string | symbol): unknown => {
     if (hostKey(k)) return pluginHost[k as string]
-    if (k === 'onDbExternalChange') return onDbExternalChange
-    if (k === 'writeDatabaseCas') return dbWriter(impl)
     if (k === 'hostCaps') return { ...((impl.hostCaps as Record<string, unknown> | undefined) ?? {}), pluginsFolder: false }
     return impl[k as string]
   }
@@ -212,9 +176,8 @@ void installMobileShim().then(async (ok) => {
       try {
         const ps = await import('@/amadeus/store/pageStore')
         // ① 待存内容先在【旧桥】落盘 —— 换完桥再写就是写进另一个库(桌面同款泄漏,见 pageStore 注释)。
-        try { await ps.flushAllScopes(true) }
-        catch (cause) { throw new Error(translate('mobilevault.switchPending'), { cause }) }
-        replaceBridge(makeBridge(next))
+        await ps.flushAllScopes()
+        impl = makeBridge(next)
         // amadeusCloudVaults 由云桥挂在 window 上(侧栏据它判「这是云端库」并切分同步 Vault 分区)。
         // 切回本地必须撤掉,否则本地树会被当云端树渲染出幽灵分区。切回云端时 makeBridge 会重挂。
         if (next === 'local') delete (window as unknown as { amadeusCloudVaults?: unknown }).amadeusCloudVaults
@@ -236,7 +199,6 @@ void installMobileShim().then(async (ok) => {
   }
 
   const { usePageStore } = await import('@/amadeus/store/pageStore')
-  activeRoot = () => usePageStore.getState().vaultRoot
   usePageStore.setState({ vaultSurface: side === 'cloud' ? 'online' : 'local' })
   await import('./mobileEntry')
   // 云端桥提示(保存冲突/仅桌面可用…)接应用 toast(web main 同款,appStore 到位后)。
