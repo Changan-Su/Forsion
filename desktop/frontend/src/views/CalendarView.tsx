@@ -1141,15 +1141,13 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
       }
     }
   }
-  const up = (current: CalEvent, e: ReactPointerEvent): void => {
+  const up = (ev: CalEvent, e: ReactPointerEvent): void => {
     const d = dragRef.current
     if (d && e.pointerId !== d.pid) return
     dragRef.current = null
     if (!d) {
       return
     }
-    // 笔记标记用行号作键，刷新后同一按钮可能已经显示另一行。
-    const ev = d.ev.db.writeCell ? d.ev : current
     onGesture?.(null)
     d.el.classList.remove('dragging')
     d.el.style.opacity = ''
@@ -1227,20 +1225,19 @@ const TimeScroll = forwardRef<CalApi, TimeProps>(function TimeScroll({ n, weekSt
   }, [])
 
   // 全天事件「拖出来」→ 拖进某天的时间格 = 转成该时刻起 30 分钟的定时事件;没拖进则视作点击开卡片。
-  const allDrag = useRef<{ ev: CalEvent; x: number; y: number; mode: 'move' | 'start' | 'end' } | null>(null)
+  const allDrag = useRef<{ x: number; y: number; mode: 'move' | 'start' | 'end' } | null>(null)
   const allDown = (ev: CalEvent, e: ReactPointerEvent): void => {
     e.stopPropagation()
     if (e.button !== 0 || ev.readonly || (!DESK && selectedKey !== ev.key)) return
     const r = e.currentTarget.getBoundingClientRect()
     const edge = Math.min(8, r.width / 4)
-    allDrag.current = { ev, x: e.clientX, y: e.clientY, mode: selectedKey === ev.key && DESK ? e.clientX - r.left < edge ? 'start' : r.right - e.clientX < edge ? 'end' : 'move' : 'move' }
+    allDrag.current = { x: e.clientX, y: e.clientY, mode: selectedKey === ev.key && DESK ? e.clientX - r.left < edge ? 'start' : r.right - e.clientX < edge ? 'end' : 'move' : 'move' }
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   }
-  const allUp = (current: CalEvent, e: ReactPointerEvent): void => {
+  const allUp = (ev: CalEvent, e: ReactPointerEvent): void => {
     const drag = allDrag.current
     allDrag.current = null
     if (!drag) return
-    const ev = drag.ev.db.writeCell ? drag.ev : current
     if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) { onPick(ev.key, rectOf(e)); return }
     const all = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('.amx-cal-allday2')
     if (all?.dataset.date) {
@@ -1619,12 +1616,12 @@ export const MonthScroll = forwardRef<CalApi, MonthProps>(function MonthScroll({
     el.scrollTo({ top: Math.max(0, idxOfMonth(day.getFullYear(), day.getMonth() + delta)) * rowH, behavior: 'smooth' })
   }
 
-  const chipDrag = useRef<{ ev: CalEvent; x: number; y: number } | null>(null)
+  const chipDrag = useRef<{ x: number; y: number } | null>(null)
   const chipDown = (ev: CalEvent, e: ReactPointerEvent): void => {
     e.stopPropagation()
     if (e.button !== 0 || ev.readonly) return
     const el = e.currentTarget as HTMLElement
-    const at = { ev, x: e.clientX, y: e.clientY }
+    const at = { x: e.clientX, y: e.clientY }
     // 手机上没选中的芯片:长按到点再拖(同周视图事件块)
     if (!DESK && selectedKey !== ev.key) {
       if (e.pointerType === 'touch') armLongPress(e, (pid) => { chipDrag.current = at; el.setPointerCapture(pid) })
@@ -1633,11 +1630,10 @@ export const MonthScroll = forwardRef<CalApi, MonthProps>(function MonthScroll({
     chipDrag.current = at
     el.setPointerCapture(e.pointerId)
   }
-  const chipUp = (current: CalEvent, e: ReactPointerEvent): void => {
+  const chipUp = (ev: CalEvent, e: ReactPointerEvent): void => {
     const drag = chipDrag.current
     chipDrag.current = null
     if (!drag) return
-    const ev = drag.ev.db.writeCell ? drag.ev : current
     const rect = rectOf(e)
     if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) { onPick(ev.key, rect); return }
     if (ev.readonly) { onPick(ev.key, rect); return } // 只读:月视图芯片不可跨日拖,只开卡

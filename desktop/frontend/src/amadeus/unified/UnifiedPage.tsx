@@ -26,8 +26,8 @@ import { amadeus } from '../api'
 import { getAttachmentPrefs } from '../lib/attachments'
 import { useMobileBackClose } from '../lib/mobileBack'
 import { touchScrollMarginPlugin } from './touchScroll'
-import { awaitTypingQuiet, installTypingGuard, isComposing } from '../store/typingGuard'
 import { useMdMarkStore } from '../store/mdMarkStore'
+import { awaitTypingQuiet, installTypingGuard, isComposing } from '../store/typingGuard'
 import { COMPOSE_SAVE_POLL_MS, createTypingDraftPacer, saveTickAction, typingDraftPlugin, type TypingDraftPacer } from './typingDraft'
 import {
   DbLinkPicker, MilkdownInner, normalizeSerializedMd, serializeUnified, stampedFileName,
@@ -361,6 +361,8 @@ interface Pipe {
   /** 写盘串行链(Codex P0):并发 writeNow 一律排队,且**执行时**才 compose——
    *  旧内容的大写入绝不可能后完成盖掉新状态。 */
   chain: Promise<void>
+  /** 本次打开期间写成功过:离开时据此刷新一次 `@` 标记投影。 */
+  wrote?: boolean
   /** 只读实例(公开分享页):writeNow / 生命周期 flush 在此短路。挂在 pipe 上而不是闭包读 prop ——
    *  writeFailures.test 把 writeNow 与 flush 两段源码切出来单独求值,闭包里的自由标识符会让它炸。 */
   readOnly: boolean
@@ -1457,9 +1459,6 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   const pageDir = path.replace(/\\/g, '/').split('/').slice(0, -1).join('/')
   const scoped = useScopedPageStore()
   const vaultRoot = scoped.getState().vaultRoot
-  const refreshMarks = (savedPath: string): void => {
-    if (vaultRoot) void useMdMarkStore.getState().load({ vaultRoot, path: savedPath })
-  }
   /** 所属 leaf(不在面板里 = null):同篇多开时的实例身份 —— 草稿槽位、改名聚焦的认领、openNote 落点都认它(G1-02)。 */
   const scope = useContext(PageScopeCtx)
   const activeScope = useActivePageScope()
@@ -2844,7 +2843,6 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             pipe.moveHandoff?.acknowledge(text, fromDisk(merged).text)
             clearDraft(vaultRoot, movedTo, text, pipe.slot)
             settle()
-            refreshMarks(movedTo)
             return
           }
           if (r.current == null) break // 新路径也没了
@@ -2910,9 +2908,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   /** 写成功:收掉「未保存」;通知同窗同路径的其它实例回灌(G1-01,跨窗那半在主进程)。 */
   const noteWriteOk = (written: string): void => {
     pipe.peerPatch = null // 自己写成功:盘上 fm 已是本实例的,别人的补丁记录作废
+    pipe.wrote = true
     settleUnsaved(written)
     announceUnifiedWrite(path, pipe)
-    refreshMarks(path)
   }
 
   const writeNow = (strict = false): Promise<void> => {
@@ -3456,6 +3454,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       pipe.dead = true
       window.removeEventListener('beforeunload', onUnload)
       flush()
+      // 写过的笔记离开时刷新 `@` 标记投影(与 v3 换页同一个 load)。等写链落定:flush 刚排的那发还在路上。
+      void pipe.chain.then(() => { if (pipe.wrote) void useMdMarkStore.getState().load() })
       // D-17:改名后交给新实例的「接着写」按**卸载这一刻**的 doc / 选区刷新(新实例在渲染期已拿到同一个对象,
       // 它的编辑器异步建好后才读)—— 改名 IPC 到重建之间打进旧实例的字不随旧实例一起消失。
       // 放在 flush 外面:writeFailures.test 把 flush 的源码单独切出来求值,不往里加自由标识符。
@@ -4018,8 +4018,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           // 补写抛错不能吞(Codex 0b):存成新路径草稿 + 提示,新实例打开时会提示恢复。交接落定之后才改指标签、退休别的实例。
           try {
             const r = await amadeus.writeTextFile(newPath, toDisk(text, pipe.eol), { base: textFingerprint(toDisk(pipe.lastSaved, pipe.eol)) })
-            if (!r || r.ok !== false) refreshMarks(newPath)
-            else if (r.current !== toDisk(text, pipe.eol)) {
+            if (r && r.ok === false && r.current !== toDisk(text, pipe.eol)) {
               try {
                 toastRenameCopy(newPath, await writeConflictCopy(newPath, toDisk(text, pipe.eol)))
                 void usePageStore.getState().refreshPages()

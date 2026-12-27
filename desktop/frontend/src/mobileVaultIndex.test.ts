@@ -4,23 +4,6 @@ import { describe, it, expect } from 'vitest'
 const MOBILE_INDEX = '../../../mobile/src/amadeus/vaultIndex'
 // 手机本地库的索引(mobile/src/amadeus/vaultIndex.ts):同一篇的读取交错时只认最后发起的那次(Codex 评审 2026-11-19)
 describe('手机库索引:同一篇的更新交错', () => {
-  it('手机只保留在途读取的令牌，失败后不保留路径或旧正文', async () => {
-    const { VaultIndex } = await import(/* @vite-ignore */ MOBILE_INDEX)
-    let fail!: (error: Error) => void
-    const index = new VaultIndex({
-      getRoot: () => 'Notes', absPath: (p: string) => p, isPagePath: () => true,
-      readTextAbs: () => new Promise<string>((_, reject) => { fail = reject }),
-    })
-    const update = index.update('Work.md')
-    expect(typeof index.pending.get('Work.md')).toBe('symbol')
-    fail(Error('EIO'))
-    await update
-    expect(index.pending.size).toBe(0)
-    expect(index).not.toHaveProperty('unread')
-    expect(index.fallback).toBeUndefined()
-    expect(index.resolveBlock('Work')).toBeNull()
-  })
-
   it('早发起、晚读完的那次不覆盖后一次;remove 之后迟到的读不把那篇塞回去', async () => {
     const texts: Record<string, string> = { 'n.md': '# n\n\nold #oldtag\n' }
     const gates: Array<() => void> = []

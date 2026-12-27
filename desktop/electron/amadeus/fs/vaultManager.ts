@@ -152,7 +152,7 @@ export class VaultManager {
   /** Bound the number of outstanding directory reads, including across nested folders.
    * Carry the vault-relative prefix: on Windows this avoids resolving and folding
    * two full paths per leaf just to turn the result back into forward slashes. */
-  private async scan(want: 'pages' | 'files' | 'folders' | 'tree', strict = false, skipped?: string[]) {
+  private async scan(want: 'pages' | 'files' | 'folders' | 'tree', strict = false) {
     const root = this.requireRoot()
     const pages: string[] = [], files: string[] = [], folders: string[] = []
     const pending = ['']
@@ -163,7 +163,6 @@ export class VaultManager {
       } catch (error) {
         // Strict callers must distinguish "unreadable" from "missing".
         if (strict) throw error
-        skipped?.push(dir)
         return
       }
       const prefix = dir ? dir + '/' : ''
@@ -193,8 +192,8 @@ export class VaultManager {
    *  `*.excalidraw.md`(Excalidraw 画板)磁盘上虽是 .md,却绝不是笔记:放进来就会被笔记树收录、被
    *  compiler 当页面解析,一存就把插件的载荷改写成 `<!-- a id -->` 块 + amadeus_* frontmatter
    *  —— 对 Obsidian 侧即毁档。页面侧的消费方(树/索引/搜索/反链/tags)全从这一个口取,挡这里就够。 */
-  async listPages(skipped?: string[]): Promise<string[]> {
-    return (await this.scan('pages', false, skipped)).pages
+  async listPages(): Promise<string[]> {
+    return (await this.scan('pages')).pages
   }
 
   /** 「这条路径算不算一篇笔记」的**单一判据** —— listPages 与「写盘后要不要更索引」共用这一份。

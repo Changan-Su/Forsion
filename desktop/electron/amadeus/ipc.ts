@@ -284,7 +284,6 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         throw new Error('The active vault changed; reload the current account before editing')
       }
       if (writesVault(channel) && landingHost?.blocksLocalWrite(vault.getRoot(), e.sender)) throw new Error('vault-scope-changed')
-      const noteRoot = channel === IPC.writeTextFile && typeof a[2]?.base === 'string' ? vault.getRoot() : null
       const operation = Promise.resolve(fn(e, ...a))
       if (writesVault(channel)) pendingVaultWrites.add(operation)
       try {
@@ -305,14 +304,6 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         const ev = inspecting || casRejected(channel, r) ? undefined : VAULT_WRITE_EVENTS[channel]?.(a, isPagePath) // 被拒的 CAS 没写,不叫人回灌
         if (ev) {
           emitRemote(ev[0], ev[1], 'host')
-          // The vault root stays local. Only windows bound to this vault can refresh its projection.
-          if (noteRoot && noteRoot === vault.getRoot() && ev[0] === IPC.externalChange) {
-            const note = { vaultRoot: noteRoot, path: vaultRel(a[0]) }
-            for (const w of BrowserWindow.getAllWindows()) {
-              if (w.isDestroyed() || w.webContents === e.sender || rendererRoots.get(w.webContents.id) !== noteRoot) continue
-              try { w.webContents.send(IPC.peerNoteSaved, note) } catch { /* A closing peer cannot fail a committed write. */ }
-            }
-          }
           // Drawing echoes are suppressed by the watcher. Other local renderers
           // need the same committed scene notification as Unit clients.
           if (channel === IPC.drawingWrite) {

@@ -141,58 +141,12 @@ export class VaultIndex extends LocalVaultIndex<VaultManager> {
     }
   }
 
-  protected readonly fallback = new Map<string, ReturnType<typeof this.entries.get>>()
-  private markRoot = this.vault.getRoot()
-  private readonly markWaiters = new Set<() => void>()
-
-  protected onReadSettled(): void {
-    for (const check of this.markWaiters) check()
-  }
-
-  override build(): Promise<void> {
-    const root = this.vault.getRoot()
-    if (root !== this.markRoot) {
-      this.markRoot = root
-      this.pending.clear()
-      this.fallback.clear()
-      this.publish(new Map())
-      this.onReadSettled()
-    }
-    return super.build()
-  }
-
-  /** 只等当前仍有效的增量读取。替换或移除后，以同一次查询的截止时间为准。 */
-  async listMarks(pagePath?: string): Promise<MdMark[]> {
-    const root = this.vault.getRoot()
-    const path = pagePath === undefined ? undefined : vaultRel(pagePath)
-    const busy = () => path === undefined ? this.pending.size > 0 : this.pending.has(path)
-    if (busy()) await new Promise<void>(resolve => {
-      const finish = () => {
-        clearTimeout(timer)
-        this.markWaiters.delete(check)
-        resolve()
-      }
-      const check = () => { if (this.vault.getRoot() !== root || !busy()) finish() }
-      const timer = setTimeout(finish, 2000)
-      this.markWaiters.add(check)
-    })
-    if (this.vault.getRoot() !== root) throw new Error('Vault changed before reading note marks')
-    return this.marks(path)
-  }
-
-  /** 整库查询沿用读失败的笔记上次的标记。单篇查询只返回已确认的正文，空数组表示该篇没有标记。 */
-  marks(pagePath?: string): MdMark[] {
-    if (this.vault.getRoot() !== this.markRoot) throw new Error('Vault changed before reading note marks')
-    if (pagePath !== undefined) {
-      const path = vaultRel(pagePath)
-      const entry = this.entries.get(path)
-      if (!entry || this.pending.has(path) || this.fallback.has(path)) throw new Error('Note is not indexed')
-      return parseMdMarks(entry.text, entry.path, entry.title)
-    }
-    const entries = [...this.entries.values()]
-    for (const [path, entry] of this.fallback) if (entry && !this.entries.has(path)) entries.push(entry)
+  /** 全库正文里带 `@` 时间标记的行(只读)。索引已持有清洗后的全文(stripForIndex 只剥
+   *  frontmatter 与注释,`- [ ]` 与 `#` 标题原样留着)且随 watcher 逐文件增量更新 ——
+   *  这里只遍历内存字符串,不读盘、不碰 build()。解析口径单源在 @amadeus-shared/mdMarks。 */
+  marks(): MdMark[] {
     const out: MdMark[] = []
-    for (const e of entries.sort((a, b) => a.path.localeCompare(b.path))) {
+    for (const e of [...this.entries.values()].sort((a, b) => a.path.localeCompare(b.path))) {
       out.push(...parseMdMarks(e.text, e.path, e.title))
     }
     return out

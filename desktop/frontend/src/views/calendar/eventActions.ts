@@ -3,7 +3,7 @@ import { deleteAggRow, restoreAggRow, setAggCell, getAggDb, type AggDb, type Agg
 import { usePageStore } from '../../amadeus/store/pageStore'
 import { useDbStore } from '../../amadeus/store/dbStore'
 import { isStamped } from '../../amadeus/blocks/database/propertyTypes'
-import { currentCalendarMark, effectiveDue, patchMark, useMdMarkStore } from '../../amadeus/store/mdMarkStore'
+import { effectiveDue, patchMark, useMdMarkStore } from '../../amadeus/store/mdMarkStore'
 import { resolveMark, type MdMark } from '@amadeus-shared/mdMarks'
 import { notifyApp, useNotifications } from '../../stores/notificationStore'
 import { registerMessages, translate } from '../../i18n'
@@ -120,9 +120,8 @@ export function rescheduleCalendarRow(db: AggDb, row: AggRow, colId: string, bef
   if (isStamped(db.columns.find((c) => c.id === colId)?.type ?? '')) return
   if (db.readonly && !db.writeCell) return
   if (db.writeCell) {
-    const mark = currentCalendarMark(row)
-    if (!mark || effectiveDue(mark) !== before) return conflict()
-    rescheduleNoteTask(mark, before, after, title)
+    const mark = useMdMarkStore.getState().marks.find((m) => `${m.path}:${m.line}` === row.rowId)
+    if (mark) rescheduleNoteTask(mark, before, after, title)
     return
   }
   if (!currentCalendarRow(db, row.rowId)) return
