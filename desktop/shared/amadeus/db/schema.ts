@@ -29,6 +29,8 @@ export interface DbColumn {
    *  不认识的颜色名也按没写处理。旧版本保存时会丢掉这个字段(颜色退回按顺序取),所以不为它升 DB_VERSION:
    *  升了旧版本打不开整张表。 */
   optionColors?: Record<string, string>
+  /** 改过名的选项:旧名 → 现在的名字。问卷里先交的答案可能晚到,带的还是旧名字,并进来时照这个换。旧版本保存会丢掉它。 */
+  optionWas?: Record<string, string>
   /** 列宽 px,拖拽落盘;缺=弹性列。 */
   width?: number
   /** type='formula':表达式源码(语法见 db/formula.ts);单元格值为计算结果,不落盘。 */
@@ -213,7 +215,14 @@ export interface DbViewForm {
   layout?: Record<string, 'tiles' | 'menu'>
   /** 写提交人名字的列(问卷要求登录时)。 */
   submitterCol?: string
+  /** 选中后要填空的选项:题目的列 → 选项 → 填的字写进哪一列;optional = 可以不填。
+   *  没有的时候写成 {},不要去掉这个键:键不在 = 被不认识它的老客户端丢了,会用服务端留的那份补回来(formView.ts 的 withKeep)。 */
+  fills?: Record<string, Record<string, DbFormFill>>
+  /** 满足条件才出现的题:题目的列 → 看哪道选择题、选了其中哪几项。空的时候同样写成 {}。 */
+  when?: Record<string, DbFormWhen>
 }
+export interface DbFormFill { col: string; optional?: boolean }
+export interface DbFormWhen { col: string; in: string[] }
 
 /** 「笔记视图」数据源(Bases 式):行 = folder 里的笔记(实时)。 */
 export interface DbSource {
@@ -256,6 +265,7 @@ const dbColumnSchema = z.object({
   optionLabels: z.record(z.string(), z.string()).optional(),
   // 颜色名不在这里校验:认不出的名字只是退回按顺序取色,拒进会让整张表打不开。
   optionColors: z.record(z.string(), z.string()).optional(),
+  optionWas: z.record(z.string(), z.string()).optional(),
   width: z.number().positive().optional(),
   formula: z.string().optional(),
   refDb: z.string().optional(),
@@ -330,6 +340,8 @@ const dbViewSchema = z.object({
     intro: z.string().optional(),
     layout: z.record(z.string(), z.enum(['tiles', 'menu'])).optional(),
     submitterCol: z.string().optional(),
+    fills: z.record(z.string(), z.record(z.string(), z.object({ col: z.string(), optional: z.boolean().optional() }))).optional(),
+    when: z.record(z.string(), z.object({ col: z.string(), in: z.array(z.string()) })).optional(),
   }).optional(),
   // 甘特视图嵌套配置:接口 DbViewGantt 加字段必须同步到这里(strip 陷阱同上)。
   gantt: z.object({

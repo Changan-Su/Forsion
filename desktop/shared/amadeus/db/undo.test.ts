@@ -33,7 +33,8 @@ describe('多维表撤销', () => {
     roundTrip(db(), (d) => ({ ...d, columns: d.columns.filter((c) => c.id !== 's'), rows: d.rows.map((r) => ({ ...r, cells: { a: r.cells.a } })) }))
     roundTrip(db(), (d) => renameOption(d, 's', 'x', '新'))
     roundTrip(db(), (d) => convertColumn(d, 'a', { type: 'select', base: 'select' }))
-    roundTrip(db(), (d) => ({ ...d, views: d.views!.map((v) => (v.type === 'form' ? withFields(d.columns, pinFields(d.columns, v), ['s']) : v)) }))
+    const pinned = { ...db(), views: db().views!.map((v) => (v.type === 'form' ? pinFields(db().columns, v) : v)) }
+    roundTrip(pinned, (d) => ({ ...d, views: d.views!.map((v) => (v.type === 'form' ? withFields(d.columns, v, ['s']) : v)) }))
     roundTrip(db(), (d) => ({ ...d, views: d.views!.slice(0, 1) }))
   })
   it('撤销期间别处加的行、改的别的格子、并入的问卷答案都留着', () => {
@@ -68,6 +69,11 @@ describe('多维表撤销', () => {
     const before = db(), after = dropRows('2', '4')(before), patch = diffDb(before, after)
     const once = applyUndo(after, patch, 'undo').db
     expect(applyUndo(once, patch, 'undo').db).toBe(once)
+  })
+  it('第一次给问卷加条件再撤销:条件写回空的,不是把键去掉(键不在会被当成老客户端弄丢的)', () => {
+    const d = db(), when = { s: { col: 'a', in: ['x'] } }
+    const after = { ...d, views: d.views!.map((v) => (v.type === 'form' ? { ...v, form: { ...v.form, when } } : v)) }
+    expect(applyUndo(after, diffDb(d, after), 'undo').db.views![1].form).toEqual({ fields: ['a', 's'], when: {} })
   })
   it('只改列宽、排序、筛选不记', () => {
     const d = db()

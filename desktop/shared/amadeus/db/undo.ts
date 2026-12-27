@@ -32,6 +32,8 @@ const changedKeys = (a: object, b: object, skip: string[] = []): string[] => {
   const x = a as Record<string, unknown>, y = b as Record<string, unknown>
   return [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => !skip.includes(k) && !same(x[k], y[k]))
 }
+/** 这两项空着时写 {}、不去掉键(schema.ts 的 DbViewForm):撤销回到没有,也写成 {}。 */
+const blank = (key: string): object | undefined => (key === 'fills' || key === 'when' ? {} : undefined)
 const get = (o: object | undefined, k: string): unknown => (o as Record<string, unknown> | undefined)?.[k]
 
 function listSteps<T extends { id: string }>(before: T[], after: T[], step: (item: T, at: Place, on: boolean) => void, pair: (a: T, b: T) => void): void {
@@ -72,7 +74,10 @@ export function diffDb(before: DbFile, after: DbFile): UndoPatch {
   if (before.views && after.views && before.views !== after.views) {
     listSteps(before.views, after.views, (view, at, on) => { out.push({ t: 'view', view, at, on }) }, (a, b) => {
       for (const key of changedKeys(a, b, ['id', 'form'])) out.push({ t: 'viewKey', view: a.id, key, was: get(a, key), now: get(b, key) })
-      for (const key of changedKeys(a.form ?? {}, b.form ?? {})) out.push({ t: 'viewKey', view: a.id, key: `form.${key}`, was: get(a.form, key), now: get(b.form, key) })
+      for (const key of changedKeys(a.form ?? {}, b.form ?? {})) {
+        const was = get(a.form, key) ?? blank(key), now = get(b.form, key) ?? blank(key)
+        if (!same(was, now)) out.push({ t: 'viewKey', view: a.id, key: `form.${key}`, was, now })
+      }
     })
   }
   return out
@@ -128,7 +133,7 @@ export function applyUndo(d: DbFile, patch: UndoPatch, dir: 'undo' | 'redo'): Un
       if (hit(!!c && same(get(c, s.key), from))) columns = columns.map((x) => (x.id === s.col ? put(x, s.key, to) : x))
     } else if (s.t === 'viewKey') {
       const v = views?.find((x) => x.id === s.view), inner = s.key.startsWith('form.') ? s.key.slice(5) : null
-      if (!hit(!!v && same(inner ? get(v.form, inner) : get(v, s.key), from))) continue
+      if (!hit(!!v && same(inner ? get(v.form, inner) ?? blank(inner) : get(v, s.key), from))) continue
       views = views!.map((x) => (x.id !== s.view ? x : inner ? { ...x, form: put(x.form ?? {}, inner, to) } : put(x, s.key, to)))
     } else if (s.t === 'col') {
       const has = columns.some((c) => c.id === s.column.id)
