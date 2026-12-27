@@ -156,6 +156,8 @@ export function ensureHumanFolder(): void {
 
 /** Special Agent(Historian/Muse)配置文件(默认关;桌面/TUI 经端点读写)。 */
 export const specialAgentsConfigFile = (): string => join(tanguHome(), 'special-agents.json');
+/** 后台下发的卜算子设置,每个账号一份(services/museControl.ts)。 */
+export const museControlDir = (): string => join(tanguHome(), 'muse-control');
 /** 代码检查点(写工具落盘前的 pre-image;每会话一个子目录,见 services/checkpoints.ts)。 */
 export const checkpointsDir = (): string => join(tanguHome(), 'checkpoints');
 export const pgdataDir = (): string => join(tanguHome(), 'pgdata');

@@ -19,7 +19,9 @@ import { query } from '../core/db.js';
 import { backgroundClientTag } from '../core/version.js';
 import { remoteLocked } from './remoteLock.js';
 import { appendProactiveMessage, asksUser, proactiveHourFull } from './proactiveMessage.js';
+import { effectiveMuseConfig } from './effectiveMuse.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId, isWithinActiveHours } from './specialAgentsConfig.js';
+import { readMuseControl } from './museControl.js';
 import {
   alignMuse,
   museOutOfStep,
@@ -294,7 +296,11 @@ export async function runSuper(
     const owner = () => deps().brain.amadeus?.accountNamespace?.() ?? '';
     const account = owner(),
       vault = amadeusVaultPath();
-    const cfg = loadSpecialAgentsConfig().muse;
+    const cfg = effectiveMuseConfig();
+    // Managed hours are Muse's. The other agents keep the hours the user chose.
+    const inHours = (slug: string) =>
+      isWithinActiveHours(slug === 'muse' ? effectiveMuseConfig() : loadSpecialAgentsConfig().muse, new Date().getHours());
+    const anyInHours = () => inHours('muse') || inHours('');
     let s = state();
     if (museOutOfStep(s, cfg.enabled)) {
       try {
@@ -304,13 +310,16 @@ export async function runSuper(
         console.warn('[super] Muse settings not aligned:', (e as Error)?.message);
       }
     }
-    if (!Object.values(s.profiles).some((p) => p.enabled) || !isWithinActiveHours(cfg, new Date().getHours())) return;
+    if (!Object.values(s.profiles).some((p) => p.enabled) || !anyInHours()) return;
     const eligible = (await listAgents()).filter(
       (a) =>
         valid(a.slug) &&
         !a.disabled &&
         !a.engine &&
         !a.standInOf &&
+        // Muse's managed settings cannot be read: its timed activity waits, like its heartbeat.
+        (a.slug !== 'muse' || readMuseControl().state !== 'unreadable') &&
+        inHours(a.slug) &&
         participatesInSuper(s, a.slug, cfg.enabled),
     );
     const names = eligible.map((a) => a.slug);
@@ -322,7 +331,7 @@ export async function runSuper(
     if (!(await idle())) return;
     const check = () =>
       !ac.signal.aborted &&
-      isWithinActiveHours(loadSpecialAgentsConfig().muse, new Date().getHours()) &&
+      anyInHours() &&
       !remoteLocked() &&
       statePath() === file &&
       owner() === account &&
@@ -718,7 +727,7 @@ export async function runSuper(
             policyDeferred = true;
             return;
           }
-          const fresh = loadSpecialAgentsConfig().muse;
+          const fresh = effectiveMuseConfig();
           const latest = state();
           if (
             !unchanged(s, latest, slug) ||
@@ -727,7 +736,7 @@ export async function runSuper(
             fresh.tokenBudgetWindowHours !== cfg.tokenBudgetWindowHours ||
             fresh.enabled !== cfg.enabled ||
             fresh.modelId !== cfg.modelId ||
-            !isWithinActiveHours(fresh, new Date().getHours()) ||
+            !inHours(slug) ||
             latest.life !== s.life ||
             latest.social !== s.social ||
             JSON.stringify(latest.profiles[slug]) !== JSON.stringify(p) ||

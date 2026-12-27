@@ -36,6 +36,7 @@ import { runWithAgentSlug } from '../seams/runContext.js';
 import { DEFAULT_AGENT_SLUG, readHumanFile, readUserMdForPrompt } from '../core/tanguHome.js';
 import { ABOUT_HUMAN_LIMITS, clipWholeLines } from '../contracts/promptClip.js';
 import { getAgent, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
+import { effectiveMuseConfig } from './effectiveMuse.js';
 import { loadSpecialAgentsConfig, memoryUse, resolveBackgroundModelId } from './specialAgentsConfig.js';
 import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { forwardInboxToChannels } from '../channels/forward.js';
@@ -427,7 +428,7 @@ export async function judgeApproval(input: {
 }): Promise<{ approve: boolean; reason: string }> {
   try {
     const def = await getAgent(DEFAULT_AGENT_SLUG).catch(() => null);
-    const modelId = def?.model || (await resolveBackgroundModelId(loadSpecialAgentsConfig().muse.modelId));
+    const modelId = def?.model || (await resolveBackgroundModelId(effectiveMuseConfig().modelId));
     if (!modelId) return { approve: false, reason: 'no model available for the approving agent' };
     let memory = '';
     // 「设置 › 记忆」关了「让 Agent 记住你」:代批也不看用户的长期记忆、本子和画像(同 runLoop 的 renderAboutHuman({ private: false }))
