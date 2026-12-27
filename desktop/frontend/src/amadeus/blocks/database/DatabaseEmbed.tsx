@@ -2510,8 +2510,10 @@ function ValueCell({ row, col, pagePath, setCell }: {
   const host = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const finished = useRef(false)
+  const opened = useRef(textValue)
   const begin = (seed?: string): void => {
     finished.current = false
+    opened.current = textValue // seed 是用户打的字,不算打开时的内容
     setDraft(seed ?? textValue)
     setEditing(true)
   }
@@ -2526,7 +2528,9 @@ function ValueCell({ row, col, pagePath, setCell }: {
     finished.current = true
     setEditing(false)
     setWikiPick(null)
-    if (cancel) return
+    // 草稿是按列类型折算后的显示文字,和格子里的原值本来就可能不同(换过类型的列、没写协议的网址)。
+    // 拿折算值和原值比会把「没改」当成「改了」,原值就丢了;只看文字和打开时是否一样。
+    if (cancel || raw === opened.current) return
     const next = cellDraftValue(col.type, raw, row.cells[col.id])
     if (next !== row.cells[col.id]) setCell(row.id, col.id, next)
   }
