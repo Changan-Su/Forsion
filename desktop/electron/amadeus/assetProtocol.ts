@@ -191,7 +191,7 @@ export function registerAssetProtocol(
 }
 
 /** 视频单子的成片:`<video>` 带不了引擎的登录头,由主进程带上、按区间一段段转过来。只有这一条读的路,地址里只认单号和第几条。
- *  单号是 80 位随机数,知道它才取得到;引擎照样核这张单子是不是这个账号的。 */
+ *  单号里有 20 个随机的十六进制字符,知道它才取得到;引擎照样核这张单子是不是这个账号的。 */
 async function serveClip(request: Request, pathname: string, engine?: () => Promise<{ url: string; token: string } | null>): Promise<Response> {
   const cors = { 'Access-Control-Allow-Origin': '*' }
   const m = /^\/(vt_[0-9a-f]{20})\/(\d{1,3})$/.exec(pathname)

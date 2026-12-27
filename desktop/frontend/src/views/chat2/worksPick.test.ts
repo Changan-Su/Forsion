@@ -10,7 +10,7 @@ vi.mock('./VideoCards', () => ({ say: String }))
 vi.mock('./useModeRender', () => ({ useModeRender: () => ({}) }))
 vi.mock('../../services/engine/targets', () => ({ targetForSession: () => ({ base: '', via: 'local' }) }))
 vi.mock('../../services/backendService', () => ({ changeStoryboard: m.change, uploadWorkspaceFiles: vi.fn(), deleteWorkspaceFile: vi.fn() }))
-vi.mock('./videoTickets', () => ({ videosOf: () => ({ board: m.board }), takeBoard: (_: string, b: unknown) => { m.board = b }, quoteTicket: m.quote, freshVideoTickets: m.fresh }))
+vi.mock('./videoTickets', () => ({ videosOf: () => ({ board: m.board, tickets: [] }), takeBoard: (_: string, b: unknown) => { m.board = b }, quoteTicket: m.quote, freshVideoTickets: m.fresh }))
 const { addToStoryboard, followImage, makeVideoOf, placeImage, takeBack } = await import('./worksPick')
 const { kindOf, placedImage } = await import('./composerMake')
 const { addDraftFile, removeDraftFile } = await import('./composerUploads')
@@ -101,6 +101,15 @@ describe('an image clicked on the works goes into the composer', () => {
     await followImage(S, [image('a')])
     expect(inBox()).toEqual([])
   })
+  it('a crop that could not be read is taken in the next time', async () => {
+    const cropped = image('a', { crop: { x: 0, y: 0, w: 1, h: 1 } } as Partial<StudioImage>)
+    await placeImage(S, image('a'), false)
+    m.encode.mockRejectedValueOnce(new Error('unreadable'))
+    await expect(followImage(S, [cropped])).rejects.toThrow('unreadable')
+    expect(inBox()).toEqual(['a'])
+    await followImage(S, [cropped])
+    expect(inBox()).toEqual(['a-cropped'])
+  })
 })
 
 describe('make video', () => {
@@ -143,5 +152,11 @@ describe('add to the storyboard', () => {
     await expect(addToStoryboard(S, ['studio'], image('three'))).rejects.toThrow('offline')
     expect(m.board.shots).toEqual([])
     expect(await addToStoryboard(S, ['studio'], image('three'))).toBe('added')
+  })
+  it('keeps that shot when the user named it meanwhile', async () => {
+    engine(); m.board = null
+    m.quote.mockImplementationOnce(async () => { m.board = { ...m.board, shots: m.board.shots.map((x: object) => ({ ...x, name: 'Opening' })) }; throw new Error('offline') })
+    await expect(addToStoryboard(S, ['studio'], image('four'))).rejects.toThrow('offline')
+    expect(m.board.shots.map((x: { name: string }) => x.name)).toEqual(['Opening'])
   })
 })

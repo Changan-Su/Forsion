@@ -246,6 +246,8 @@ async function main() {
       const tile = await chat('film').locator('.mk-tile').first().evaluate((e) => e.querySelector('img').src.length)
       await item(P.tall.name).click({ position: { x: 24, y: 134 } }); await sleep(500)
       check('e 再点同一张:不变', (await tags()) === '改这张*,参考图', { tile })
+      await item('海面推近-2').click({ position: { x: 12, y: 12 } }); await sleep(600)
+      check('e 点视频:不放视频,也不拿走那张图', (await tags()) === '改这张*,参考图', await tiles())
       await blank()
       check('e 点空白:只拿走画布放的那张', await until(async () => (await tags()) === '参考图'), await tiles())
       // 拖动、多选、框选

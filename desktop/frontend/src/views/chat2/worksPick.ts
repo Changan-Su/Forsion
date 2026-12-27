@@ -76,9 +76,9 @@ export function takeBack(sid: string): void {
 export async function followImage(sid: string, images: readonly StudioImage[]): Promise<void> {
   const have = managed(sid), now = have && images.find((i) => i.id === have.id)
   if (!now || lookOf(now) === have.look) return
-  const turn = turns.get(sid)
+  const turn = turns.get(sid), before = have.look
   have.look = lookOf(now) // 同一次改动只编码一遍
-  const attachment = await imageAttachment(now)
+  const attachment = await imageAttachment(now).catch((e) => { if (have.look === lookOf(now)) have.look = before; throw e })
   if (turns.get(sid) === turn && managed(sid) === have && have.look === lookOf(now)) swapIn(sid, now, attachment, false)
 }
 export async function makeVideoOf(sid: string, image: StudioImage): Promise<void> {
@@ -112,9 +112,13 @@ export async function addToStoryboard(sid: string, plugins: readonly string[], i
     try {
       await quoteTicket(sid, added.cards[0], { first_frame: { data: `data:${picture.mimeType};base64,${picture.data}`, name: picture.name } })
     } catch (e) {
-      // 没放上首帧:空镜头不留。它在这期间被别处改过就留着,不删用户的东西
-      await change({ do: 'remove', shot: added.id, cards: added.cards }).then((b) => takeBoard(sid, b), () => {})
+      // 没放上首帧:空镜头不留。用户在这期间给它起了名字或写了描述就留着
       await freshVideoTickets(sid).catch(() => {})
+      const now = boardOf(sid)?.shots.find((s) => s.id === added.id)
+      if (JSON.stringify(now) === JSON.stringify(added) && !videosOf(sid).tickets.find((x) => x.id === added.cards[0])?.prompt) {
+        await change({ do: 'remove', shot: added.id, cards: added.cards }).then((b) => takeBoard(sid, b), () => {})
+        await freshVideoTickets(sid).catch(() => {})
+      }
       throw e
     }
     shots.set(key, added.id)
@@ -124,7 +128,7 @@ export async function addToStoryboard(sid: string, plugins: readonly string[], i
 
 /** 「作品」画布拿到的几件事;模式没声明的那件没有。 */
 export interface WorksPick {
-  /** 单击选中了一张图;null = 点了空白或不是图的东西。 */
+  /** 单击选中了一张图;null = 点了空白。点视频和别的元素不调用。 */
   pick?(image: StudioImage | null): void
   follow?(images: readonly StudioImage[]): void
   film?(image: StudioImage): void

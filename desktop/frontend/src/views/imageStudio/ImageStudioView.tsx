@@ -68,7 +68,7 @@ export function ImageStudioView(_props: ViewProps) {
 /** One project's canvas. `compact` is the look it has as a chat's works on Agent Desk: no header, footer or panels, one floating
  *  row of tools, and a row of actions beside a selected image. `picking`: the chat beside it takes the image that is clicked. */
 export interface CanvasPicking extends WorksImageUse {
-  /** One image was selected with a plain click; null = the click was on an empty place or on something that is not an image. */
+  /** One image was selected with a plain click; null = the click was on an empty place. A click on a video or a drawn element does not call this. */
   pick?(image: StudioImage | null): void
   /** The images as they are now. */
   follow?(images: readonly StudioImage[]): void
@@ -142,7 +142,7 @@ export function ImageCanvas({ boardId, compact = false, picking }: { boardId: st
     const now = latest.current
     if (key && (now.sel.length !== 1 || now.sel[0] !== key)) return
     const image = now.images.find(i => i.id === key)
-    now.picking?.pick?.(image && !isVideo(image) ? image : null)
+    if (!key || (image && !isVideo(image))) now.picking?.pick?.(image || null)
   }
   const follow = picking?.follow
   useEffect(() => { follow?.(images) }, [follow, images])
