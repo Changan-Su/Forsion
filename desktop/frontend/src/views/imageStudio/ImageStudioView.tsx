@@ -15,9 +15,10 @@ import { ImageContextMenu, type ImageMenuTarget } from './ImageContextMenu'
 import { copySelection, pasteSelection, referenceSelection, removeSelection } from './actions'
 import { useCollectImages } from './useImages'
 import { makeImage, exportProject } from './files'
-import { arrangeImages, nextBox, isChatBoard, boardItems, replaceItems, moveItems, newElement, isImage, imageSize, type ImageBoard, type StudioElement } from './model'
+import { arrangeImages, nextBox, isChatBoard, boardItems, replaceItems, moveItems, newElement, isImage, isVideo, imageSize, type ImageBoard, type StudioElement, type StudioImage } from './model'
 import { promptImageStudio } from './session'
-import { WorksImageTools } from './WorksImageTools'
+import { WorksImageTools, type WorksImageUse } from './WorksImageTools'
+import { ClipPlayer } from './ClipPlayer'
 import { ImageLaunchpad } from './ImageLaunchpad'
 import { STUDIO_CHAT, STUDIO_INSPECTOR, STUDIO_LAYERS, enterProjectLayout, leaveProjectLayout, revealStudioPanel } from './layout'
 import type { GenerationPlaceholder } from './generation'
@@ -65,8 +66,15 @@ export function ImageStudioView(_props: ViewProps) {
   return id ? <ImageCanvas key={id} boardId={id} /> : <ImageLaunchpad />
 }
 /** One project's canvas. `compact` is the look it has as a chat's works on Agent Desk: no header, footer or panels, one floating
- *  row of tools, and a row of actions beside a selected image. */
-export function ImageCanvas({ boardId, compact = false }: { boardId: string; compact?: boolean }) {
+ *  row of tools, and a row of actions beside a selected image. `picking`: the chat beside it takes the image that is clicked. */
+export interface CanvasPicking extends WorksImageUse {
+  /** One image was selected with a plain click; null = the click was on an empty place or on something that is not an image. */
+  pick(image: StudioImage | null): void
+  /** The images as they are now. */
+  follow(images: readonly StudioImage[]): void
+}
+const CLICK_SLOP = 4
+export function ImageCanvas({ boardId, compact = false, picking }: { boardId: string; compact?: boolean; picking?: CanvasPicking }) {
   const { t } = useI18n()
   const board = useImageStudio(s => s.boards[boardId])
   const saving = useImageStudio(s => s.saving), saveError = useImageStudio(s => s.error)
@@ -125,6 +133,19 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
     window.addEventListener('blur', clear)
     return () => window.removeEventListener('blur', clear)
   }, [])
+  const [playing, setPlaying] = useState<string | null>(null)
+  // A click is a press that neither moved nor added to the selection. Dragging, the marquee and the hand tool are not clicks.
+  const press = useRef<{ id: number; x: number; y: number; key: string | null } | null>(null)
+  const latest = useRef({ sel: gesture.sel, images, picking })
+  latest.current = { sel: gesture.sel, images, picking }
+  const clicked = (key: string | null) => {
+    const now = latest.current
+    if (key && (now.sel.length !== 1 || now.sel[0] !== key)) return
+    const image = now.images.find(i => i.id === key)
+    now.picking?.pick(image && !isVideo(image) ? image : null)
+  }
+  const follow = picking?.follow
+  useEffect(() => { follow?.(images) }, [follow, images])
   const previousSelection = useRef(gesture.sel)
   useEffect(() => {
     if (previousSelection.current === gesture.sel) return
@@ -240,7 +261,7 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
         <button disabled={!images.some(i => !i.locked && !i.hidden)} title={t('imageStudio.arrange')} aria-label={t('imageStudio.arrange')} onClick={arrange}><LayoutGrid size={15} /></button>
         <button disabled={!selected.length} title={t('imageStudio.remove')} aria-label={t('imageStudio.remove')} onClick={() => removeSelection(board?.id)}><Trash2 size={15} /></button>
         <button disabled={!selected.length} title={t('imageStudio.duplicate')} aria-label={t('imageStudio.duplicate')} onClick={() => pasteSelection(board?.id, true)}><Copy size={15} /></button>
-        <button disabled={!selected.length || busy} title={t('imageStudio.reference')} aria-label={t('imageStudio.reference')} onClick={() => void run(() => referenceSelection(board?.id))}><MessageSquarePlus size={15} /></button>
+        <button disabled={!selected.length || busy || selected.some(isVideo)} title={t('imageStudio.reference')} aria-label={t('imageStudio.reference')} onClick={() => void run(() => referenceSelection(board?.id))}><MessageSquarePlus size={15} /></button>
       </>}
       <span className="ims-toolbar-space" />
       {([[STUDIO_CHAT, MessageCircle, 'imageStudio.chat'], [STUDIO_LAYERS, Layers, 'imageStudio.layers'], [STUDIO_INSPECTOR, SlidersHorizontal, 'imageStudio.inspector']] as const).map(([type, Icon, key]) => <button key={type} title={t(key)} aria-label={t(key)} onClick={() => revealStudioPanel(type)}><Icon size={16} /></button>)}
@@ -251,6 +272,9 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
     <div ref={host} className={`ims-stage${hand || spaceHand ? ' is-panning' : ''}`} tabIndex={0}
       onContextMenu={e => e.stopPropagation()}
       onPointerDownCapture={e => {
+        const on = e.target as HTMLElement
+        press.current = picking && e.isPrimary && e.button === 0 && !hand && !spaceHand && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !on.closest('.amx-stage-tools, .amx-stage-hud, .amx-stage-minimap, [data-generation-id], button, [data-resize]')
+          ? { id: e.pointerId, x: e.clientX, y: e.clientY, key: on.closest<HTMLElement>('[data-image-id]')?.dataset.imageId || null } : null
         if (e.button === 2 || !(hand || spaceHand) || (e.target as HTMLElement).closest('.amx-stage-tools, .amx-stage-hud, .amx-stage-minimap')) return
         e.stopPropagation(); e.preventDefault(); e.currentTarget.focus(); e.currentTarget.setPointerCapture(e.pointerId)
         pan.current = { id: e.pointerId, x: e.clientX, y: e.clientY, vx: view.vp.x, vy: view.vp.y }
@@ -259,12 +283,17 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
         if (!p || p.id !== e.pointerId) return
         e.stopPropagation(); const { u } = hostSize(host.current)
         view.setVp({ ...view.vp, x: p.vx + (e.clientX - p.x) / u, y: p.vy + (e.clientY - p.y) / u })
-      }} onPointerUpCapture={e => { if (pan.current?.id === e.pointerId) { e.stopPropagation(); pan.current = null } }} onPointerCancel={() => { pan.current = null }} aria-label={t('imageStudio.title')} onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true) } }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false) }} onDrop={e => { e.preventDefault(); setDropping(false); if (!busy) void run(() => importFiles(Array.from(e.dataTransfer.files))) }}>
+      }} onPointerUpCapture={e => {
+        const p = press.current
+        press.current = null
+        // After the canvas has set its selection.
+        if (p?.id === e.pointerId && Math.hypot(e.clientX - p.x, e.clientY - p.y) <= CLICK_SLOP) setTimeout(() => clicked(p.key), 0)
+        if (pan.current?.id === e.pointerId) { e.stopPropagation(); pan.current = null } }} onPointerCancel={() => { pan.current = null; press.current = null }} aria-label={t('imageStudio.title')} onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true) } }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false) }} onDrop={e => { e.preventDefault(); setDropping(false); if (!busy) void run(() => importFiles(Array.from(e.dataTransfer.files))) }}>
       <div className="ims-grid" style={gridLayerStyle(view.vp)} />
       <div className="ims-world" style={{ transform: `translate(${view.vp.x}px, ${view.vp.y}px) scale(${view.vp.z})` }}>{visible.map(image => {
         const rect = liveItems.find(i => i.id === image.id) || image
         return <div key={image.id} data-image-id={image.id} className={`ims-layer ${isImage(image) ? 'ims-image' : `ims-${image.kind}`}${gesture.sel.includes(image.id) ? ' is-selected' : ''}${image.locked ? ' is-locked' : ''}`} style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
-          <LayerPreview item={image} /><div className="ims-image-label">{image.name}</div>
+          <LayerPreview item={image} />{isVideo(image) && <ClipPlayer item={{ ...image, w: rect.w }} sessionId={board!.sessionId} zoom={view.vp.z} playing={playing === image.id} onPlay={() => setPlaying(image.id)} onStop={() => setPlaying(now => now === image.id ? null : now)} />}<div className="ims-image-label">{image.name}</div>
           {gesture.sel.includes(image.id) && !image.locked && <div className="ims-resize" data-resize="se" />}
         </div>
       })}{placeholders.map(item => {
@@ -294,7 +323,7 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
           <button disabled={!future} title={t('imageStudio.redo')} aria-label={t('imageStudio.redo')} onClick={() => useImageStudio.getState().undo(board.id, true)}><Redo2 size={15} /></button>
           <button disabled={!images.some(i => !i.locked && !i.hidden)} title={t('imageStudio.arrange')} aria-label={t('imageStudio.arrange')} onClick={arrange}><LayoutGrid size={15} /></button>
         </div>
-        {picked && <WorksImageTools key={picked.id} board={board} image={picked} vp={view.vp} host={host} busy={busy || running} run={run} />}
+        {picked && <WorksImageTools key={picked.id} board={board} image={picked} vp={view.vp} host={host} busy={busy || running} run={run} use={picking} />}
       </>}
       {!compact && <div className="ims-create-tools amx-stage-tools" role="toolbar" aria-label={t('imageStudio.canvasTools')}>
         <button title={t('imageStudio.selectTool')} aria-label={t('imageStudio.selectTool')} aria-pressed={!hand} onClick={() => { setHand(false); host.current?.focus() }}><MousePointer2 size={17} /></button>

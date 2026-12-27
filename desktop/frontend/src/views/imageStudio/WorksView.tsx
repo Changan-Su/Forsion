@@ -5,8 +5,10 @@ import { DeskLook } from '../../components/creationEntry'
 import { useI18n } from '../../i18n'
 import { useImageStudio } from '../../stores/imageStudioStore'
 import { ImageCanvas, useStudioSaving } from './ImageStudioView'
+import { useWorksPick } from '../chat2/worksPick'
+import { ClipMark } from './ClipPlayer'
 import { LayerPreview } from './LayerPreview'
-import { boardForSession, boardItems, cardColumns } from './model'
+import { boardForSession, boardItems, cardColumns, isVideo } from './model'
 import './messages'
 import './imageStudio.css'
 
@@ -19,11 +21,12 @@ export function WorksView({ leaf, params }: ViewProps) {
   const card = useContext(DeskLook) === 'card'
   const ready = useImageStudio(s => s.ready), error = useImageStudio(s => s.error)
   const boardId = useImageStudio(s => boardForSession(Object.values(s.boards), sessionId)?.id)
+  const picking = useWorksPick(sessionId)
   useStudioSaving()
   useEffect(() => { leaf.setTitle(t('imageStudio.works')) }, [leaf, t])
   if (!ready) return <div className="ims-panel ims-panel-empty">{error ? <><p role="alert">{t('imageStudio.error', { error })}</p>{!card && <button onClick={() => void useImageStudio.getState().hydrate()}>{t('imageStudio.retry')}</button>}</> : <Loader2 className="ims-spin" />}</div>
   if (!boardId) return <div className="ims-panel ims-panel-empty"><p>{t('imageStudio.works.empty')}</p></div>
-  return card ? <WorksCard boardId={boardId} /> : <ImageCanvas key={boardId} boardId={boardId} compact />
+  return card ? <WorksCard boardId={boardId} /> : <ImageCanvas key={boardId} boardId={boardId} compact picking={picking} />
 }
 
 function WorksCard({ boardId }: { boardId: string }) {
@@ -44,7 +47,7 @@ function WorksCard({ boardId }: { boardId: string }) {
   const columns = cardColumns(items, size.w - CARD_GAP * 2, size.h - CARD_GAP * 2, CARD_GAP)
   return <div ref={host} className="ims-works-card">
     {items.length ? <div style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${Math.ceil(items.length / columns)}, minmax(0, 1fr))` }}>
-      {items.map(item => <figure key={item.id}><LayerPreview item={item} /></figure>)}
+      {items.map(item => <figure key={item.id}><LayerPreview item={item} />{isVideo(item) && <ClipMark />}</figure>)}
     </div> : <p className="ims-works-empty">{t('imageStudio.works.empty')}</p>}
   </div>
 }

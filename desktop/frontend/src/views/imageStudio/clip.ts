@@ -1,8 +1,9 @@
 import { videoClipUrl } from '@amadeus-shared/assets'
-import { videoTicketFile } from '../../services/backendService'
+import { saveVideoClip, videoTicketFile } from '../../services/backendService'
 import { targetForSession } from '../../services/engine/targets'
 import { currentPlatform } from '../../services/platform'
-import type { ClipOutput, StudioVideo } from './model'
+import { translate } from '../../i18n'
+import type { ClipOutput, StudioImage, StudioVideo } from './model'
 
 /** Where a player reads a clip. `close` gives back what `open` took. Throws with the HTTP `status` when it cannot be had. */
 export interface OpenClip { src: string; close(): void }
@@ -21,6 +22,12 @@ export async function openClip(sessionId: string | null | undefined, { ticket, i
   return { src, close: () => URL.revokeObjectURL(src) }
 }
 export const clipGone = (error: unknown): boolean => (error as { status?: number } | null)?.status === 404
+
+/** Saves the clip itself, not its cover. */
+export async function downloadClip(sessionId: string | null | undefined, item: StudioImage & { video: StudioVideo }): Promise<void> {
+  await saveVideoClip(targetForSession(sessionId || undefined), item.video.ticket, item.video.index, item.name.replace(/\.[^.]+$/, '') + '.mp4')
+    .catch(error => { throw new Error(translate(clipGone(error) ? 'imageStudio.clip.gone' : 'imageStudio.clip.failed')) })
+}
 
 const COVER_SIDE = 1280
 /** An early picture of the clip, scaled down. */
