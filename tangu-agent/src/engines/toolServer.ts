@@ -343,7 +343,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
             delete pending.start;
             start();
           }
-          return { result: await executeTool(approved, { ...toolCtx, signal, toolCallId: id, ...(isTableWrite(name) || name === 'manage_widget' ? { userConfirmedCall: !!decision.userConfirmed, approvedChange: decision.approvedChange } : {}), ...(collectImage ? { collectImage } : {}) }, step) };
+          return { result: await executeTool(approved, { ...toolCtx, toolCallId: id, ...(isTableWrite(name) || name === 'manage_widget' ? { userConfirmedCall: !!decision.userConfirmed, approvedChange: decision.approvedChange } : {}), ...(collectImage ? { collectImage } : {}) }, step) };
         });
         if ('blocked' in ran) return finish(ran.blocked, true);
         const result = ran.result;
