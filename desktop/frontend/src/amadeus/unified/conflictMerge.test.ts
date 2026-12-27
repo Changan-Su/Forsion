@@ -19,7 +19,7 @@ const between = (from: string, to: string): string => {
 }
 const writer = between('  const writeNow =', '  /** 从编辑器 doc 派生')
 const merger = between('  const mergeIntoEditor =', '  /** 挪动 IPC 落定后放手')
-const reconciler = between('    const reconcile = async (): Promise<void> => {', '    reconcileRef.current = () => { void reconcile() }')
+const reconciler = between('    const reconcile = async (', '    reconcileRef.current = () => { void reconcile() }')
 const listener = between('  const onEditorChange =', '  // 源码模式草稿')
 
 const BASE = '# T\n\npara1 AAA\n\npara2 BBB\n\npara3 CCC\n'

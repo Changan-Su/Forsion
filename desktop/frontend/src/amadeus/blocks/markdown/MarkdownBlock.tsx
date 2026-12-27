@@ -20,6 +20,8 @@ import { requestLink } from '@amadeus/lib/linkRequest'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Editor,
+  EditorStateReady,
+  ParserReady,
   commandsCtx,
   defaultValueCtx,
   editorViewCtx,
@@ -85,6 +87,7 @@ import { amadeus } from '../../api'
 import { getAttachmentPrefs } from '../../lib/attachments'
 import { birthNavGuard, usePageStore, useScopedPageStore } from '../../store/pageStore'
 import { registerBlockType, type BlockEditorProps, type FocusPlace } from '../registry'
+import { markNoteSwitchTiming, type NoteSwitchTiming } from '../../unified/noteSwitchTiming'
 import { usePluginStore } from '../../plugins/pluginStore'
 import {
   BookmarkIcon, BulletedListIcon, CheckBoxCheckLinearIcon, CodeBlockIcon, DatabaseListViewIcon, DatabaseTableViewIcon,
@@ -617,6 +620,7 @@ export function MilkdownInner({
   extraPlugins,
   onAskTangu,
   aiMenu,
+  switchTiming,
 }: {
   initial: string
   onChange: (md: string) => void
@@ -668,6 +672,8 @@ export function MilkdownInner({
   aiMenu?: { items: ToolbarAiItem[]; translate?: boolean; more?: (from: number, to: number) => ToolbarAiItem[]; onPick: (id: string, view: EditorView) => void
     /** 动作区整份(2026-11-21):给了就由它画动作区与 ⋯。close = 收起格式栏(动作带走了选区时调)。 */
     bar?: (from: number, to: number, close: () => void) => ToolbarBarModel }
+  /** UnifiedPage 的本地切换计时，不参与编辑器行为。 */
+  switchTiming?: NoteSwitchTiming
 }) {
   const ready = useRef(false)
   const pagePathRef = useRef(attachmentPagePath)
@@ -713,6 +719,7 @@ export function MilkdownInner({
   const wikiOpenRef = useRef(false)
   const mentionOpenRef = useRef(false)
   const [loading, getInstance] = useInstance()
+  const parsedAt = useRef<number | undefined>(undefined)
   const ps = useScopedPageStore() // 本面板那份文档 store(撤销/重做、库存订阅都必须对着自己那篇)
 
   /** 用 Milkdown 自己的序列化器把任意节点转成 markdown(自定义 mark / 待办 attrs 一并认)。 */
@@ -1165,6 +1172,17 @@ export function MilkdownInner({
 
     return Editor.make()
       .config((ctx) => {
+        if (unified && switchTiming) {
+          // Observe Milkdown's existing signals without making creation wait for the probe.
+          void (async () => {
+            try {
+              await ctx.wait(ParserReady)
+              markNoteSwitchTiming(switchTiming, 'editorConstructed')
+              await ctx.wait(EditorStateReady)
+              parsedAt.current = switchTiming.now()
+            } catch { /* Leave unavailable timestamps unset. */ }
+          })()
+        }
         ctx.set(rootCtx, root)
         ctx.set(defaultValueCtx, initial)
         ctx.update(editorViewOptionsCtx, (prev) => ({
@@ -1450,6 +1468,16 @@ export function MilkdownInner({
     }
     return () => { if (slashOpsRef) slashOpsRef.current = null }
   }, [slashOpsRef, getInstance])
+
+  useLayoutEffect(() => {
+    // State is ready before view creation. Publish its time only on success, since rejection also clears loading.
+    if (!unified || !switchTiming || loading || !getInstance()) return
+    if (parsedAt.current != null) markNoteSwitchTiming(switchTiming, 'bodyParsed', parsedAt.current)
+    try {
+      const frame = requestAnimationFrame(() => markNoteSwitchTiming(switchTiming, 'firstPaint'))
+      return () => { try { cancelAnimationFrame(frame) } catch { /* best effort */ } }
+    } catch { /* The frame timestamp stays unknown. */ }
+  }, [getInstance, loading, switchTiming, unified])
 
   useEffect(() => {
     const id = requestAnimationFrame(() => {
