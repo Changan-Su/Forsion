@@ -355,7 +355,8 @@ if (!out.setupError && ADAPTER) {
   out.schedule = [];
   if (!out.bases[KIT] || !out.bases[POMO]) err('adapter drive', `needs bases ${KIT} and ${POMO}, got ${Object.keys(out.bases).join(', ')}`);
   else {
-    const deliver = (pkg, ev) => {
+    const deliver = async (pkg, ev) => {
+      await settle(1);
       for (const [p, route, name, fn] of sigs) {
         if (p !== pkg || route !== ev.route || (name !== undefined && name !== ev.name)) continue;
         try { const r = fn({ ...ev, at: Date.now() }); r?.catch?.((e) => err(`${pkg} ${route} listener`, e)); } catch (e) { err(`${pkg} ${route} listener`, e); }
@@ -372,20 +373,23 @@ if (!out.setupError && ADAPTER) {
     for (const [kind, k] of ADAPTER_STEPS) {
       const label = `${kind}-${k}`;
       current = label; // a reminder from here on belongs to this step
+      let delivery;
       if (kind === 'kit') {
         daily = k;
         const ev = { type: 'click', target: button, currentTarget: button, preventDefault() {}, stopPropagation() {} };
         for (const [, v, sel, fn] of onAdd) if (v === where) { try { fn.call(button, ev, button); } catch (e) { err(`click ${sel}`, e); } }
         savedBy[KIT] = { counts: { daily, weekly: 12 } };
-        setTimeout(() => deliver(KIT, { route: 'data' }), 1);
+        delivery = deliver(KIT, { route: 'data' });
       } else if (kind === 'focus') {
         savedBy[POMO] = { date: day, focused: k };
-        setTimeout(() => { deliver(POMO, { route: 'data' }); setTimeout(() => deliver(POMO, { route: 'activity', name: 'focus-done', detail: { minutes: '25' } }), 1); }, 1);
+        delivery = deliver(POMO, { route: 'data' })
+          .then(() => deliver(POMO, { route: 'activity', name: 'focus-done', detail: { minutes: '25' } }));
       } else {
-        setTimeout(() => deliver(POMO, { route: 'activity', name: 'break-done' }), 1);
+        delivery = deliver(POMO, { route: 'activity', name: 'break-done' });
       }
       out.schedule.push({ label, kind, daily });
-      await settle(45);
+      // A busy event loop can let the step timer fire before focus-done. Wait for the drive's signals only.
+      await Promise.all([settle(45), delivery]);
     }
     await settle(60);
   }
