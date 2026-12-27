@@ -4,10 +4,11 @@
  *
  * 值是「正在填的样子」:数字题存原文字符串(填到一半的 "1." 也要留得住),交之前用 answerOf 换成答案。
  */
-import { useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { CellValue } from '@amadeus-shared/db/schema'
 import type { FormQuestion } from '@amadeus-shared/db/formView'
 import { registerMessages, useI18n } from '../../../i18n'
+import { tilesFit } from './formTiles'
 import './formControl.css'
 
 registerMessages({
@@ -37,7 +38,32 @@ export function useAutoHeight(ref: RefObject<HTMLTextAreaElement | null>, text: 
   }, [ref, text])
 }
 
-export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad, extra }: {
+let ruler: CanvasRenderingContext2D | null | undefined
+/** 平铺的选项要不要整题竖着排。ref = 和选项等宽的那一层;宽度、字号变了重新量。 */
+export function useStacked(ref: RefObject<HTMLElement | null>, options: string[], tiles: boolean): boolean {
+  const [stacked, setStacked] = useState(false)
+  const key = tiles ? options.join('\n') : null
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || key === null) { setStacked(false); return }
+    let live = true
+    const measure = (): void => {
+      if (!live) return
+      ruler ??= document.createElement('canvas').getContext('2d')
+      if (!ruler) return
+      ruler.font = getComputedStyle(el.querySelector('.fq-tile') ?? el).font
+      setStacked(!tilesFit(key.split('\n').map((o) => ruler!.measureText(o).width), el.clientWidth))
+    }
+    measure()
+    void document.fonts?.ready.then(measure)
+    const seen = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    seen?.observe(el)
+    return () => { live = false; seen?.disconnect() }
+  }, [ref, key])
+  return stacked
+}
+
+export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad, nameOf = (o) => o }: {
   q: FormQuestion
   value?: CellValue
   onChange?: (v: CellValue | undefined) => void
@@ -46,8 +72,8 @@ export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad
   /** 说明或报错那段文字的 id。 */
   hintId?: string
   bad?: boolean
-  /** 跟在选项后面的东西(编辑页的「添加选项」)。 */
-  extra?: ReactNode
+  /** 选项的显示名(插件给的翻译);缺 = 选项原文。 */
+  nameOf?: (option: string) => string
 }) {
   const { t } = useI18n()
   const name = useId()
@@ -55,6 +81,8 @@ export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad
   const text = typeof value === 'string' || typeof value === 'number' ? String(value) : ''
   const area = useRef<HTMLTextAreaElement>(null)
   useAutoHeight(area, text)
+  const tiles = useRef<HTMLDivElement>(null)
+  const stacked = useStacked(tiles, (q.options ?? []).map(nameOf), (q.type === 'select' || q.type === 'multiselect') && q.layout !== 'menu')
   const aria = { 'aria-labelledby': labelId, 'aria-describedby': hintId, 'aria-invalid': bad || undefined, 'aria-required': q.required }
   const common = { className: 'fq-input', disabled, ...aria }
   if (q.type === 'select' || q.type === 'multiselect') {
@@ -62,16 +90,15 @@ export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad
     const multi = q.type === 'multiselect', menu = q.layout === 'menu'
     const picked = multi ? (Array.isArray(value) ? value.map(String).filter((x) => options.includes(x)) : []) : text ? [text] : []
     if (menu && !multi) {
-      return <>
+      return (
         <select {...common} value={text} data-empty={!text || undefined} onChange={(e) => set(e.target.value || undefined)}>
           <option value="">{t('dbq.pick')}</option>
-          {options.map((o) => <option key={o} value={o}>{o}</option>)}
+          {options.map((o) => <option key={o} value={o}>{nameOf(o)}</option>)}
         </select>
-        {extra}
-      </>
+      )
     }
     return (
-      <div className="fq-tiles" data-menu={menu || undefined} role={multi ? 'group' : 'radiogroup'} {...aria} aria-required={multi ? undefined : q.required}>
+      <div className="fq-tiles" ref={tiles} data-menu={menu || undefined} data-stacked={stacked || undefined} role={multi ? 'group' : 'radiogroup'} {...aria} aria-required={multi ? undefined : q.required}>
         {options.map((o) => {
           const on = picked.includes(o)
           return (
@@ -81,12 +108,11 @@ export function FormControl({ q, value, onChange, disabled, labelId, hintId, bad
                 onClick={() => { if (!multi && on) set(undefined) }}
                 onChange={() => set(multi ? (on ? picked.filter((x) => x !== o) : [...picked, o]) : o)} />
               <i className="fq-mark" data-multi={multi || undefined} aria-hidden />
-              <span>{o}</span>
+              <span>{nameOf(o)}</span>
             </label>
           )
         })}
-        {!options.length && !extra && <span className="fq-empty">{t('dbq.noOptions')}</span>}
-        {extra}
+        {!options.length && <span className="fq-empty">{t('dbq.noOptions')}</span>}
       </div>
     )
   }
