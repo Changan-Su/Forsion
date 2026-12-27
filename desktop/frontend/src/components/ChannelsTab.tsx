@@ -233,6 +233,8 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
   })
 
   const showCode = (kind: ChannelKind, sessionId: string, pairing: ChannelPairing) => {
+    // The last status still describes the previous code. Without this the new one would read as expired until the next poll.
+    useChannels.setState(s => ({ channels: s.channels.map(c => c.kind === kind && c.pairingExpiresAt !== undefined ? { ...c, pairingExpiresAt: pairing.expiresAt } : c) }))
     setCodes(prev => ({ ...prev, [kind]: { ...pairing, sessionId } }))
   }
 
@@ -415,7 +417,6 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
                   pairing={codes[kind]?.sessionId === ch.connectedSessionId ? codes[kind] : undefined}
                   renew={() => void withBusy(kind, async () => {
                     const pairing = await newChannelPairing(homeTarget(), kind)
-                    await useChannels.getState().refresh()
                     if (ch.connectedSessionId) showCode(kind, ch.connectedSessionId, pairing)
                   })} />}
                 {!bound && ch.groupReleased && <div className="hint">

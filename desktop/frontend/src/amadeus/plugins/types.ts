@@ -3545,7 +3545,7 @@ export interface PluginContext {
      *  the settings card. Desktop with a local engine only. Any other kind is refused, and only the credential keys the
      *  channel declares are accepted; both checks run in the host. `options.modelId` is the channel's default model when
      *  it has none yet; a model chosen in the channel's settings stays. Show the six-digit pairing code locally
-     *  until expiresAt (Unix milliseconds). Older hosts and multi-peer channels omit pairing. Returns `{ ok: false, error }` instead of throwing. */
+     *  until expiresAt (Unix milliseconds). Older hosts, older engines and multi-peer channels omit pairing. Returns `{ ok: false, error }` instead of throwing. */
     connectChannel?(kind: string, fields: Partial<Record<'appId' | 'appSecret' | 'botToken', string>>, options?: { modelId?: string }): Promise<
       { ok: true; accountId: string; label: string; sessionId: string; pairing?: { code: string; expiresAt: number } } | { ok: false; error: string }>
     /** Create an agent on this device's engine (2026-11-16+). Declared `"agentImport"` only; desktop writes to the local

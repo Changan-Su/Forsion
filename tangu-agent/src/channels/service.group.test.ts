@@ -114,7 +114,7 @@ beforeEach(() => {
     CREATE TABLE chat_sessions (id TEXT PRIMARY KEY, user_id TEXT, app_id TEXT, title TEXT, model_id TEXT, agent_config TEXT, project_path TEXT, projectless BOOLEAN DEFAULT FALSE);
     CREATE TABLE agent_runs (id TEXT PRIMARY KEY, session_id TEXT, user_id TEXT, status TEXT, input TEXT, result TEXT, cancel_requested TEXT, resumed_by TEXT);
     CREATE TABLE tangu_channel_replies (run_id TEXT PRIMARY KEY, user_id TEXT, channel TEXT, account_id TEXT, peer_id TEXT, binding_id TEXT, state TEXT, attempts INTEGER, created_at TIMESTAMP);
-    CREATE TABLE inbox_messages (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, body TEXT, title_en TEXT, body_en TEXT, sender_kind TEXT, sender_id TEXT, idempotency_key TEXT);
+    CREATE TABLE inbox_messages (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, body TEXT, title_en TEXT, body_en TEXT, sender_kind TEXT, sender_id TEXT, idempotency_key TEXT, expires_at TIMESTAMP);
     CREATE UNIQUE INDEX inbox_key ON inbox_messages(user_id, sender_kind, sender_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
   `);
 });
@@ -658,10 +658,11 @@ describe('single-contact pairing', () => {
     const run = state.create.mock.calls[0][0].id;
     state.events.get(run)!({ type: 'approval_request', payload: { approvalId: 'a', preview: 'write notes.md' } });
     await flush();
+    state.db.exec('UPDATE tangu_wechat_bindings SET owner_last_inbound_at = NULL');
     const active = binding();
     await feed(code, true);
     expect(sent.at(-1)).toEqual(['dm:42', paired]);
-    expect(binding()).toEqual({ ...active, paired_at: expect.any(Number) });
+    expect(binding()).toEqual({ ...active, paired_at: expect.any(Number), owner_last_inbound_at: expect.any(Number) });
     expect(binding().session_id).toBe(before.session_id);
     expect(state.abort).not.toHaveBeenCalled();
     expect(state.approve).not.toHaveBeenCalled();
@@ -709,6 +710,56 @@ describe('single-contact pairing', () => {
     expect(state.create).toHaveBeenCalledOnce();
     await feed('new task', true, { peerId: 'new' });
     expect(state.create.mock.calls[1][0].sessionId).toBe(current.session_id);
+  });
+
+  it('answers a repeated code instead of handing it to the agent', async () => {
+    const { say, svc, code } = await pending();
+    expect(await say('dm', code)).toBe(paired);
+    expect(await say('dm', code)).toBe(paired);
+    expect(state.create).not.toHaveBeenCalled();
+    expect(await say('other', code)).not.toBe(paired);
+    expect((await svc.activeBinding(owner))?.peer_id).toBe('dm');
+  });
+
+  it('ends the old contact\'s work when the channel is connected again', async () => {
+    seed('chat', 'dm:42');
+    const { svc, feed, sent } = harness('chat');
+    await feed('work', true);
+    const run = state.create.mock.calls[0][0].id;
+    const emit = state.events.get(run)!;
+    emit({ type: 'approval_request', payload: { approvalId: 'a', preview: 'write notes.md' } });
+    await flush();
+    sent.length = 0;
+    await svc.bindAccount({ userId: owner, accountId: 'acc' });
+    expect(state.abort).toHaveBeenCalledWith(run);
+    expect(state.approve).toHaveBeenCalledWith('a', expect.objectContaining({ action: 'reject' }));
+    emit({ type: 'done', payload: { content: 'old answer' } });
+    await feed('批准', true);
+    expect(sent).toEqual([['dm:42', needed]]);
+  });
+
+  it('leaves one active binding when two windows connect at once', async () => {
+    const { svc } = harness('chat');
+    // Hold both at the same step, so only the lock keeps their writes apart.
+    let go!: () => void;
+    const gate = new Promise<void>(resolve => { go = resolve; });
+    let n = 0;
+    vi.spyOn(svc, 'createChannelSession').mockImplementation(async () => { const id = 'fresh-' + n++; await gate; return id; });
+    const both = Promise.all([svc.bindAccount({ userId: owner, accountId: 'acc' }), svc.bindAccount({ userId: owner, accountId: 'acc' })]);
+    await flush();
+    go();
+    await both;
+    expect(state.db.prepare('SELECT COUNT(*) n FROM tangu_wechat_bindings WHERE is_active').get().n).toBe(1);
+  });
+
+  it('stops the old owner\'s tasks that were not picked up again after a restart', async () => {
+    seed('chat', 'dm:42');
+    await owe('run-b', 'running');
+    const { svc } = harness('chat');
+    const { code } = (await svc.issuePairing(owner))!;
+    expect(await svc.handleInbound({ accountId: 'acc', peerId: 'new', text: code })).toBe(paired);
+    expect(state.abort).toHaveBeenCalledWith('run-b', { byUser: true });
+    expect(owedState('run-b')).toBe('dropped');
   });
 
   it('drops audio still being synthesized when ownership changes', async () => {
@@ -790,7 +841,8 @@ describe('local channel pairing routes', () => {
     const { data } = await requestChannel('/chat/connect');
     expect(mail()).toHaveLength(1);
     const [letter] = mail();
-    expect(letter).toMatchObject({ sender_kind: 'system', sender_id: 'channels', user_id: owner });
+    expect(letter).toMatchObject({ sender_kind: 'system', sender_id: 'channel-pairing', user_id: owner });
+    expect(Date.parse(letter.expires_at.replace(' ', 'T') + 'Z')).toBe(Math.floor(data.pairing.expiresAt / 1000) * 1000);
     for (const word of ['工作聊天', '10 分钟', '私聊', '断开连接', data.pairing.code]) expect(letter.body.includes(word)).toBe(true);
     for (const word of ['Work chat', '10 minutes', 'direct message', 'reconnect', data.pairing.code]) expect(letter.body_en.includes(word)).toBe(true);
     await requestChannel('/chat/pairing');

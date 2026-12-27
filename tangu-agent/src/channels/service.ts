@@ -28,6 +28,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { getDbType, query } from '../core/db.js';
 import { isMultiAccount } from '../core/accountScope.js';
 import { withKeyLock } from '../core/keyLock.js';
+import { PAIRING_SENDER } from '../services/inboxCategory.js';
 import { deps } from '../seams/runtime.js';
 import { createRun, listEventsFrom } from '../services/runStore.js';
 import { isProcessExiting } from '../services/runProgress.js';
@@ -117,6 +118,8 @@ export const INQUIRY_QUESTION_MAX = PREVIEW_PART_MAX * 3;
 const APPROVAL_RANK: Record<ApprovalMode, number> = { readonly: 0, 'auto-edit': 1, 'full-auto': 2 };
 /** 通道三档阶梯:custom / 不认识的档一律按 readonly 算(通道设置只提供三档;custom 只可能是遗留 / 手改的绑定值)。 */
 const approvalLadder = channelApprovalLadder;
+
+interface ConnectInput { userId: string; accountId: string; peerId?: string | null; label?: string | null; approvalMode?: ApprovalMode }
 
 interface BindingRow {
   id: string;
@@ -391,6 +394,8 @@ export class ChannelService {
   get multiPeer(): boolean { return this.opts.multiPeer === true; }
   get pairingSupported(): boolean { return !this.multiPeer && this.kind !== 'wechat'; }
   #pairing?: PairingCode & { bindingId: string; accountId: string; attempts: number };
+  /** The code that last succeeded. A driver may deliver the same message twice, and the repeat must not reach the agent. */
+  #spent?: { code: string; peerId: string; until: number };
   private ownerReminder?: { bindingId: string; reply: string; pending: () => boolean };
 
   hasPendingCard(accountId: string, peerId: string): boolean {
@@ -556,7 +561,12 @@ export class ChannelService {
    * 与 hub.applySettings 同一口径(设置是唯一真源,设置值 = 各绑定上的值);只写设置不同步的话,本通道别的绑定
    * 要到下次改设置才对齐。
    */
-  async bindAccount(input: { userId: string; accountId: string; peerId?: string | null; label?: string | null; approvalMode?: ApprovalMode }): Promise<{ sessionId: string }> {
+  async bindAccount(input: ConnectInput): Promise<{ sessionId: string }> {
+    // Two windows can press Connect at once. Without the lock both would deactivate the old binding and then both add one.
+    return withKeyLock(`channel-connect:${this.kind}`, () => this.connectAccount(input));
+  }
+
+  private async connectAccount(input: ConnectInput): Promise<{ sessionId: string }> {
     if (input.peerId && this.refusesGroup(input.peerId)) throw new Error(channelMsg(this.locale(), 'groupRefused'));
     if (this.pairingSupported && input.peerId) throw new Error(channelMsg(this.locale(), 'pairingNeeded'));
     const st = this.settings();
@@ -574,8 +584,12 @@ export class ChannelService {
     );
     // 单活跃绑定不变式:每 (用户, 通道) 同一时刻只有一个 is_active 绑定。multiPeer 没有这条不变式。
     if (!this.multiPeer) {
+      const old = this.pairingSupported ? await query<BindingRow[]>(
+        `SELECT * FROM tangu_wechat_bindings WHERE user_id = ? AND channel = ? AND is_active = TRUE`, [input.userId, this.kind]) : [];
       await query(`UPDATE tangu_wechat_bindings SET is_active = FALSE WHERE user_id = ? AND channel = ?`, [input.userId, this.kind]);
-      this.#pairing = undefined;
+      this.#pairing = this.#spent = undefined;
+      // The next owner may be someone else, so the previous contact's tasks and cards end here, as they do on disconnect.
+      for (const accountId of new Set(old.map((b) => b.account_id))) this.releasePendingFor(accountId);
       // 旧绑定没了:重启后接回来的 run 不再往旧联系人发卡片(结局由 settleOwed 核对后作废)
       for (const st of [...this.runs.values()]) if (st.owed?.user_id === input.userId) this.detachRecovered(st);
     }
@@ -724,25 +738,26 @@ export class ChannelService {
         || (connection ? connection.sessionId !== b.session_id
           : !this.driver.status().some(row => row.accountId === accountId && row.running))) return null;
       const pairing = newPairingCode(this.#pairing?.code);
-      if (connection?.inbox) await this.notifyPairing(userId, pairing.code);
+      if (connection?.inbox) await this.notifyPairing(userId, pairing);
       if (this.isStaleGen(gen, accountId)) return null;
       this.#pairing = { ...pairing, bindingId: b.id, accountId, attempts: 0 };
       return pairing;
     });
   }
 
-  private async notifyPairing(userId: string, code: string): Promise<void> {
+  private async notifyPairing(userId: string, { code, expiresAt }: PairingCode): Promise<void> {
     const name = this.opts.name ?? CHANNEL_NAME[this.kind as BuiltinChannelKind];
     const zh = name?.zh.trim() || this.opts.sessionTitle;
     const en = name?.en.trim() || this.opts.sessionTitle;
-    // Write directly to the local inbox. Never forward a pairing code to a channel.
+    // Written straight to the local inbox, not through the channel forwarder. PAIRING_SENDER hides it from remote callers and Muse.
     await query(
-      `INSERT INTO inbox_messages (id, user_id, title, body, title_en, body_en, sender_kind, sender_id)
-       VALUES (?, ?, ?, ?, ?, ?, 'system', 'channels')`,
+      `INSERT INTO inbox_messages (id, user_id, title, body, title_en, body_en, sender_kind, sender_id, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'system', ?, ?)`,
       [uuidv4(), userId, `${zh} 配对码`,
-        `请在 10 分钟内用自己的账号把 ${code} 私聊发给 ${zh} 机器人。过期后，在 设置 → 通道 里断开连接，再连接一次。`,
+        `请在 10 分钟内用自己的账号把 ${code} 私聊发给 ${zh} 机器人，只发数字。这个码失效后，在 设置 → 通道 里断开连接，再连接一次。`,
         `${en} pairing code`,
-        `Send ${code} to the ${en} bot in a direct message from your own account within 10 minutes. If it expires, disconnect and reconnect in Settings → Channels.`],
+        `Send only ${code} to the ${en} bot in a direct message from your own account within 10 minutes. If the code stops working, disconnect and reconnect in Settings → Channels.`,
+        PAIRING_SENDER, new Date(expiresAt).toISOString().slice(0, 19).replace('T', ' ')],
     );
   }
 
@@ -758,6 +773,7 @@ export class ChannelService {
     if (!b || (b.peer_id && this.refusesGroup(b.peer_id))) return null;
     if (this.#pairing && this.#pairing.expiresAt <= Date.now()) this.#pairing = undefined;
     const digits = pairingDigits(msg);
+    if (digits && this.#spent?.code === digits && this.#spent.peerId === peerId && this.#spent.until > Date.now()) return channelMsg(L, 'paired');
     if (!digits || !this.#pairing || this.#pairing.bindingId !== b.id) {
       if (!b.peer_id) return this.peerNotice(peerId, L, 'pairingNeeded');
       if (b.peer_id === peerId) return b;
@@ -777,19 +793,21 @@ export class ChannelService {
     } else {
       const now = Date.now();
       const rows = b.peer_id
-        ? await query<any[]>(`UPDATE tangu_wechat_bindings SET paired_at = ?
-            WHERE id = ? AND peer_id = ? AND is_active = TRUE RETURNING id`, [now, b.id, peerId])
+        ? await query<any[]>(`UPDATE tangu_wechat_bindings SET paired_at = ?, owner_last_inbound_at = ?
+            WHERE id = ? AND peer_id = ? AND is_active = TRUE RETURNING id`, [now, now, b.id, peerId])
         : await query<any[]>(`UPDATE tangu_wechat_bindings SET peer_id = ?, paired_at = ?, owner_last_inbound_at = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ? AND peer_id IS NULL AND is_active = TRUE RETURNING id`, [peerId, now, now, b.id]);
       if (!rows.length) return channelMsg(L, 'pairingRetry');
     }
     if (gone()) return '';
     this.#pairing = undefined;
+    this.#spent = { code: digits, peerId, until: pairing.expiresAt };
     if (replacing) {
       this.ownerReminder = undefined;
       this.releasePendingFor(accountId);
       // Only this acknowledgement belongs to the new owner. Queued messages retain the previous generation.
       gen.accGen++;
+      await this.stopOwed(b); // tasks from before a restart that this process has not picked up again yet
     }
     return channelMsg(L, 'paired');
   }

@@ -214,7 +214,7 @@ const box = ctx.tangu?.mountComposer?.(el, {
 
 `ctx.tangu.connectChannel?.(kind, fields, { modelId })` 给**本包捆绑的引擎插件**注册的通道存凭据并连接,回 `{ ok: true, accountId, label, sessionId, pairing?: { code: string, expiresAt: number } }` 或 `{ ok: false, error }`，不抛。`fields` 只收通道 `fields` 声明过的键。只在有本机引擎的桌面上有,先判存在;别的插件的通道一律拒绝,判定在宿主。
 
-单联系人通道每次连接都会新建会话并换码。收到 `pairing` 时，只在本机显示 6 位数字字符串 `code`，保留开头的零。提示用户 10 分钟内把数字单独私聊发给机器人，别发到群里。`expiresAt` 是到期时的 Unix 毫秒时间戳。驱动将消息原样交给引擎，不存储、记录或转发配对码。引擎负责核对和回复，配对消息不进入会话。旧宿主和 `multiPeer` 通道不返回 `pairing`。`multiPeer` 重复连接保留已有联系人和会话。
+单联系人通道每次连接都会新建会话并换码。收到 `pairing` 时，只在本机显示 6 位数字字符串 `code`，保留开头的零。提示用户 10 分钟内把数字单独私聊发给机器人，别发到群里。`expiresAt` 是到期时的 Unix 毫秒时间戳。驱动将消息原样交给引擎，不存储、记录或转发配对码。引擎负责核对和回复，配对消息不进入会话。旧宿主、旧引擎和 `multiPeer` 通道不返回 `pairing`。`multiPeer` 重复连接保留已有联系人和会话。
 
 ## 正文 AI:ctx.tangu.complete 与 registerSelectionAction(2026-09-28 起)
 
