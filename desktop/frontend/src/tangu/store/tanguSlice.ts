@@ -1516,8 +1516,8 @@ export interface TanguState {
   /** A pending run lookup guards the history tail. Known unsuccessful replies are guarded by id. */
   uiRunCheckBySession: Record<string, 'pending' | readonly string[] | undefined>
   clearUnread(ids: readonly string[]): void
-  /** quietMissing：会话已经不在了（404）时不弹提示。给不是用户点出来的补读用，恢复出来的旧标签页可能指着删掉的会话。 */
-  loadSessionHistory(sessionId: string, options?: { preserveUnread?: boolean; quietMissing?: boolean }): Promise<void>
+  /** quiet：给不是用户点出来的补读用。missing = 会话已经不在了（404）时不弹提示，恢复出来的旧标签页可能指着删掉的会话；all = 失败都不弹。 */
+  loadSessionHistory(sessionId: string, options?: { preserveUnread?: boolean; quiet?: 'missing' | 'all' }): Promise<void>
   historyTail(sessionId: string): api.ChatPage | undefined
   readTranscriptPage(sessionId: string, cursor: api.ChatPageCursor): Promise<TranscriptPage>
   ensureHistoryDepth(sessionId: string, messageId?: string, needPrompt?: boolean): Promise<boolean>
@@ -3121,7 +3121,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     } catch (e: any) {
       if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
       loadedHistory.delete(sessionId)
-      if (options?.quietMissing && e?.status === 404) return
+      if (options?.quiet === 'all' || (options?.quiet === 'missing' && e?.status === 404)) return
       get().toast(t('app.historyLoadFail', { e: e?.message || e }), true)
     } finally {
       landed()

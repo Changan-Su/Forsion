@@ -137,11 +137,16 @@ it('reads a local session again when the account changes mid-read', async () => 
   expect(env.reads).toEqual(['a', 'a'])
 })
 
-it('reads again on the next connection after a failed read', async () => {
+it('retries a failed read on the next connection and reports it only once', async () => {
   env.status = 500
   await connection('ok')
   await open('a')
   await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1))
+  await connection('idle')
+  await connection('ok')
+  await vi.waitFor(() => expect(env.reads).toHaveLength(2))
+  await vi.waitFor(() => expect(useApp.getState().historyLoading.a).toBeUndefined())
+  expect(toast).toHaveBeenCalledTimes(1)
   env.status = 200
   await connection('idle')
   await connection('ok')

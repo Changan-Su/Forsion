@@ -111,7 +111,7 @@ async function main() {
       // 第一条会话由窗口自己读，读到它说明已经连上
       const connected = await until(() => reads.includes('s-first'))
       const shown = await text(page).waitFor({ timeout: 6000 }).then(() => true, () => false)
-      check(`${name}：连上后历史读回来了，只读一次`, connected && shown && secondReads() === 1, { connected, shown, reads })
+      check(`${name}：连上后历史读回来了`, connected && shown && secondReads() === 1, { connected, shown, reads })
       await shot(page, name)
       await page.close().catch(() => {})
     }
@@ -144,7 +144,7 @@ async function main() {
     release()
     const shown = await text(win).waitFor({ timeout: 10000 }).then(() => true, () => false)
     await sleep(500)
-    check('S-split：连上后历史读回来了，只读一次', shown && secondReads() === 1, { shown, reads })
+    check('S-split：连上后历史读回来了', shown && secondReads() === 1, { shown, reads })
     // 左右两组都在，第二条会话在右边那组
     const groups = await win.locator('.dv-groupview:visible').evaluateAll((els) => els
       .filter((el) => el.querySelector('.wb-tab[data-view-type="chat"]')).map((el) => Math.round(el.getBoundingClientRect().left)).sort((a, b) => a - b))

@@ -10,23 +10,25 @@ import { useTargetHealth } from '../services/engine/health'
  * 窗口连上时自己只读当前会话，钉在标签页、分屏或新窗口里的那条只能靠这里。
  *
  * 读到一次就算完：之后断线重连不重读，也不再清一次未读。没读到的（没连上、途中换号或会话改指另一台电脑、读失败）
- * 等下一次连接变化再读。
+ * 等下一次连接变化再读，读失败只提示第一次。
  */
 export function useSessionHistory(sessionId: string | null | undefined, preserveUnread: boolean): void {
   const target = targetKeyOf(useComposerRef(sessionId))
   const connState = useApp((s) => s.connState)
   const health = useTargetHealth((s) => s.byKey[target]?.state)
-  const pending = useRef<{ account: number; home: boolean } | null>(null)
+  const pending = useRef<{ account: number; home: boolean; failed?: boolean } | null>(null)
 
   const read = (id: string, retry: boolean): void => {
     const claim = pending.current
     const before = historyReadState(id).connection
-    void useApp.getState().loadSessionHistory(id, retry ? { preserveUnread, quietMissing: true } : { preserveUnread }).then(() => {
-      if (pending.current !== claim) return
+    const tried = sessionReachable(useApp.getState(), id)
+    void useApp.getState().loadSessionHistory(id, retry ? { preserveUnread, quiet: claim?.failed ? 'all' : 'missing' } : { preserveUnread }).then(() => {
+      if (!claim || pending.current !== claim) return
       const { loaded, connection } = historyReadState(id)
       if (loaded) pending.current = null
       // 读的途中连接变了，那次结果作废；新连接可能已经就绪，不会再有变化来触发，当场再读
       else if (connection !== before) catchUp(id)
+      else if (tried) claim.failed = true
     })
   }
   const catchUp = (id: string): void => {
