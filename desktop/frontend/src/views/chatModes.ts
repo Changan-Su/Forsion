@@ -55,7 +55,8 @@ export interface ChatModeRender {
   prose?: Array<'steps' | 'hint' | 'terms' | 'cite'>
   /** 这条对话还没拍的生成单放哪。'above' = 输入区上方,不进对话末尾的卡片堆;'view' = 你的视图正摆着单子
    *  (ctx.media.mountVideo)时对话里不重复出,视图没开着、没露出来时照常进卡片堆。 */
-  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }>; ticket?: 'above' | 'view' }
+  /** `make`(2.15.17+):宿主在输入框里画图片 / 视频参数行,第一个是缺省的那一类;设置随消息带给引擎,补进生图、拍视频的工具。 */
+  composer?: { placeholder?: Text; quick?: Array<{ id: string; label: Text; insert: Text }>; ticket?: 'above' | 'view'; make?: Array<'picture' | 'video'> }
   surround?: { head?: { kind: 'subject'; card: string }; rail?: { open?: 'auto' | 'closed'; cards?: string[] }; side?: { view: string }
     /** 这条对话的东西放上 Agent Desk。canvas = 这条对话的画布(「作品」);storyboard = 你画分镜的那个视图,
      *  params.sessionId = 这条对话。写了它就不看 side。 */
@@ -150,6 +151,8 @@ export function parseChatModeRender(owners: string | readonly string[], def: unk
       .filter((q: any) => q && typeof q.id === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(q.id) && textOk(q.label) && textOk(q.insert))
       .slice(0, 4).map((q: any) => ({ id: q.id, label: { zh: q.label.zh, en: q.label.en }, insert: { zh: q.insert.zh, en: q.insert.en } }))
     if (c.ticket === 'above' || c.ticket === 'view') body.composer.ticket = c.ticket
+    const make = Array.isArray(c.make) ? [...new Set<'picture' | 'video'>(c.make.filter((k: unknown) => k === 'picture' || k === 'video'))] : []
+    if (make.length) body.composer.make = make
   }
   const sr = d.surround
   if (sr && typeof sr === 'object') {

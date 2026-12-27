@@ -3,6 +3,12 @@ import { describe, it, expect } from 'vitest'
 import { chatModeRender, parseChatModeRender, registerChatModeRender } from './chatModes'
 
 describe('registerChatModeRender', () => {
+  it('composer.make:按写的顺序,只收图片和视频,不重复;不认识的当没写', () => {
+    const make = (v: unknown) => parseChatModeRender('studio', { id: 'm', composer: { make: v } })[0].composer
+    expect(make(['picture', 'video'])).toEqual({ make: ['picture', 'video'] })
+    expect(make(['video', 'video', 'sound', 'picture'])).toEqual({ make: ['video', 'picture'] })
+    for (const v of ['picture', [], ['sound'], true]) expect(make(v)).toEqual({})
+  })
   it('composer.ticket、surround.side:只收认得的写法,视图拼成本插件自己的', () => {
     const one = (def: object, owner?: string) => parseChatModeRender(['studio', 'eng'], { id: 'm', ...def }, owner)[0]
     expect(one({ composer: { ticket: 'above' }, surround: { side: { view: 'bench' } } }, 'market-1234')).toMatchObject({ composer: { ticket: 'above' }, surround: { side: { view: 'plugin:market-1234:bench' } } })
