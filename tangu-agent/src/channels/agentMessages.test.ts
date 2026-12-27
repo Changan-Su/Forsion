@@ -78,7 +78,8 @@ describe('inbox tool surface', () => {
 
     writeFileSync(configFile(), JSON.stringify({ channels: { wechat: { enabled: false }, telegram: { enabled: true }, qq: { enabled: false } }, agentMessages: { enabled: true, channels: { telegram: true } } }));
     const shown = inboxSendProvider.tools()[0].definitionFor!({ ...base } as any) as any;
-    expect(shown.function.parameters.properties.channel.enum).toEqual(['telegram']);
+    expect(shown.function.parameters.properties.channel.enum).toEqual(['telegram', 'none']);
+    expect(shown.function.parameters.required).toEqual(['title', 'channel']);
     expect(shown.function.parameters.properties).toHaveProperty('user_asked');
   });
 });

@@ -207,7 +207,7 @@ describe('agent messages', () => {
 
     it('moves on after a clear failure and says so', async () => {
       driver.send.mockResolvedValue({ ok: false, error: 'secret detail' });
-      expect(await send()).toBe('Saved to the inbox and sent to the user on mail fixture. It could not be sent on chat fixture.');
+      expect(await send()).toBe('Saved to the inbox and sent to the user on mail fixture, because chat fixture cannot reach them right now. It is delivered. Do not send it again.');
       expect(receipts()).toEqual([{ channel: 'mail', status: 'sent' }]);
     });
 

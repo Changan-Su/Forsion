@@ -95,7 +95,9 @@ const channelsFor = (ctx: ToolContext) => (mayMessageChannel(ctx) ? agentMessage
 function outcomeText({ result, channel }: AgentMessageOutcome, asked: string | undefined, name: (kind?: string) => string): string {
   const on = name(channel);
   switch (result) {
-    case 'sent': return `Saved to the inbox and sent to the user on ${on}.${asked && asked !== channel ? ` It could not be sent on ${name(asked)}.` : ''}`;
+    case 'sent': return asked && asked !== channel
+      ? `Saved to the inbox and sent to the user on ${on}, because ${name(asked)} cannot reach them right now. It is delivered. Do not send it again.`
+      : `Saved to the inbox and sent to the user on ${on}.`;
     case 'forwarded': return `Saved to the inbox. The user's inbox forwarding also sends it to ${on}.`;
     case 'unconfirmed': return `Saved to the inbox and passed to ${on}, but it is not certain that it arrived. Do not send it again.`;
     case 'failed': return `Saved to the inbox. Not sent to a channel: ${on} did not accept it.`;
@@ -150,28 +152,38 @@ export const inboxSendProvider: ToolProvider = {
         const kinds = channelsFor(ctx);
         if (!kinds.length) return base;
         const fn = base.function;
+        // The model took the inbox itself for an instant alert and picked `none` for failures, so the text says who sees what.
+        // One case for each kind of run: with both in one text, the model followed one and dropped the other.
+        const when = ctx.runOrigin === 'unattended'
+          ? 'Nobody is watching this run, and a user who is away learns of a problem only through a channel: pick one when the message reports a failure or something that needs them. When everything is as expected, pick `none`.'
+          : 'They cannot see this conversation once they leave the computer: when they say they are going out and need the result, send it with `channel` before you give your final reply.';
         const plugins = kinds.filter((c) => c.name.en.toLowerCase() !== c.kind).map((c) => `${c.kind} is ${c.name.en}`).join(', ');
         return {
           ...base,
           function: {
             ...fn,
-            description: `${fn.description}\nWith \`channel\` the message also reaches the user's phone. When they say they are leaving and need the result, reply here and send it there too.`,
+            description: `${fn.description}\nThe inbox is only seen at the computer. With \`channel\` the message also reaches the user's phone. ${when}`,
             parameters: {
               ...fn.parameters,
               properties: {
                 ...fn.parameters.properties,
+                // Required, with `none` as an answer: left optional, the model skipped it even for a backup that had failed for days.
                 channel: {
                   type: 'string',
-                  enum: kinds.map((c) => c.kind),
-                  description: "Also send this message to the user's phone through a chat channel. Use it for news they would want before they are back: "
-                    + 'a long task finished, a result they are waiting for, something going wrong. Leave it out for routine reports. '
-                    + `While they are at the computer the message stays in the inbox.${plugins ? ` (${plugins})` : ''}`,
+                  enum: [...kinds.map((c) => c.kind), 'none'],
+                  description: "Chat channel that also takes this message to the user's phone. Pick one when something in it went wrong or needs attention, "
+                    + 'when a long task finished, or for a result they are waiting for. '
+                    + 'Pick `none` when a routine check found nothing unusual, or the message can wait until they open the app. '
+                    + `While they are at the computer the message stays in the inbox either way.${plugins ? ` (${plugins})` : ''}`,
                 },
                 user_asked: {
                   type: 'boolean',
-                  description: 'True only when the user asked in this conversation to be messaged on a channel. It is then sent even while they are at the computer.',
+                  // Someone who just said they are leaving still counts as at the computer for a few minutes.
+                  description: 'True only when the user asked in this conversation to be messaged on their phone or a channel, or said they are going out and need the result. '
+                    + 'It is then sent even while they are at the computer.',
                 },
               },
+              required: [...fn.parameters.required, 'channel'],
             },
           },
         };
@@ -192,7 +204,7 @@ export const inboxSendProvider: ToolProvider = {
         const kinds = channelsFor(ctx);
         const channel = kinds.find((c) => c.kind === args.channel)?.kind;
         // Asked for a message on a channel but not which one: the hub picks.
-        if (r.id && (channel || (kinds.length && args.user_asked === true))) {
+        if (r.id && (channel || (kinds.length && args.channel !== 'none' && args.user_asked === true))) {
           const outcome = await agentMessageHub()!.deliverAgentMessage({
             inboxId: r.id, userId: ctx.userId, title: String(args.title || ''), body, senderId, sessionId: ctx.sessionId,
             channel, userAsked: args.user_asked === true, forwarded: shouldForward({}, senderId),

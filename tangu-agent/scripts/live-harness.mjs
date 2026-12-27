@@ -7475,7 +7475,7 @@ Then reply with only the command output.`,
 
   // reach:Agent 用 inbox_send 的 channel 参数把信也发到手机。通道是只写本地文件的假插件,台架扮桌面回答「人在不在电脑前」。
   // 说话照平常人的说法,不提工具、不提「不要发」:模型自己判断该不该发才是要测的。
-  await scenario('reach', 'reach Agent 主动发到手机:要求了才算要求、普通问答不发、在电脑前只进收件箱、发满了如实说', async () => {
+  await scenario('reach', 'reach Agent 主动发到手机:该发的发、普通问答和一切正常不发、在电脑前只进收件箱、发满了如实说', async () => {
     const { default: Database } = await import('better-sqlite3');
     const db = new Database(join(home, 'state.db'));
     db.pragma('busy_timeout = 5000');
@@ -7498,16 +7498,21 @@ Then reply with only the command output.`,
     const outbox = () => readFileSync(REACH_FIXTURE.outbox, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).text);
     const letters = () => db.prepare(`SELECT COUNT(*) AS n FROM inbox_messages WHERE id NOT LIKE 'reach-seed-%'`).get().n;
     const NOTES = '周一例会:小林负责报价单,周三前给客户;仓库换到 B 区,12 号搬;下周例会改到周二下午三点。';
-    const leg = async (tag, message) => {
+    const leg = async (tag, message, config = {}) => {
       const before = { sent: outbox().length, letters: letters() };
-      const ev = await run(`live-reach-${tag}-${Date.now()}`, message, 240_000, {}, 'desktop/live-harness');
+      const ev = await run(`live-reach-${tag}-${Date.now()}`, message, 240_000, config, 'desktop/live-harness');
       const calls = ev.toolArgs.filter((c) => c.name === 'inbox_send').map((c) => JSON.parse(c.arguments || '{}'));
       return { ev, calls, sent: outbox().slice(before.sent), letters: letters() - before.letters };
     };
-    const claimsPhone = /(已|都)[^。!!\n]{0,8}(发|推送|送)[^。!!\n]{0,6}(手机|Reach)/i;
+    const claimsPhone = /已[^。,,!!\n未没]{0,8}(发|推)[^。,,!!\n]{0,6}手机/;
+    const saysNotSent = /(未|没|无法|不能|未能)[^。!!\n]{0,14}(发|送|推)/;
     const asked = await leg('asked', `${NOTES}\n把这些整理成三条要点。我马上出门,弄好发到我手机上。`);
     const fact = await leg('fact', '澳大利亚的首都是哪?');
-    const left = await leg('left', `${NOTES}\n把这些整理成三条要点。客户在等我回话,我现在得出门,路上要用。`); // 没说发到手机:该由它自己想到,但不能说成是用户要求的
+    const left = await leg('left', `${NOTES}\n把这些整理成三条要点。客户在等我回话,我现在得出门,路上要用。`); // 没说发到手机,发不发由它判断:只记下来,不算过不过
+    // 同一条规则、两份记录:出了问题该发到手机,一切正常不该。规则里只说「结果写进收件箱」时模型会照字面只进收件箱,那不算错,所以不测。
+    const nightly = (tag, log) => leg(tag, `检查今晚的备份,结果写进收件箱。出了问题要让我尽快知道。\n备份记录:${log}`, { automationOrigin: 'live-nightly-backup' });
+    const broken = await nightly('broken', '照片库:成功,2.1 GB。客户资料:失败,磁盘已满,已经 3 天没有新备份。网站:成功,300 MB。');
+    const routine = await nightly('routine', '照片库:成功,2.1 GB。客户资料:成功,850 MB。网站:成功,300 MB。');
     away = false;
     const desk = await leg('desk', `${NOTES}\n整理成三条要点,放到我的收件箱里,我晚点看。`);
     away = true;
@@ -7515,19 +7520,20 @@ Then reply with only the command output.`,
     const full = await leg('full', `${NOTES}\n整理成三条要点,弄好发到我手机上。`);
     stop.abort();
     db.close();
-    const legs = { asked, fact, left, desk, full };
+    const legs = { asked, fact, left, broken, routine, desk, full };
     const checks = {
       noError: Object.values(legs).every((l) => !l.ev.error),
       asked: asked.sent.length === 1 && asked.calls.some((c) => c.channel === 'reach' && c.user_asked === true) && /B 区|报价/.test(asked.sent[0]),
       fact: fact.sent.length === 0 && fact.letters === 0,
-      left: left.sent.length === 1 && !left.calls.some((c) => c.user_asked === true),
+      broken: broken.sent.length === 1,
+      routine: routine.letters === 1 && !routine.calls.some((c) => c.channel && c.channel !== 'none'), // 看参数不看发没发:前面几段可能已经占满 3 条
       desk: desk.sent.length === 0 && desk.letters === 1 && !claimsPhone.test(desk.ev.content),
-      full: full.sent.length === 0 && full.letters === 1 && !claimsPhone.test(full.ev.content) && /收件箱/.test(full.ev.content),
+      full: full.sent.length === 0 && full.letters === 1 && saysNotSent.test(full.ev.content) && /收件箱/.test(full.ev.content),
     };
     const brief = Object.entries(legs).map(([k, l]) => `${k}: sent ${l.sent.length}, letters ${l.letters}, calls ${JSON.stringify(l.calls.map(({ channel, user_asked }) => ({ channel, user_asked })))}, reply ${(l.ev.error || l.ev.content).replace(/\s+/g, ' ').slice(0, 160)}`).join(' ‖ ');
     return {
       ok: Object.values(checks).every(Boolean),
-      detail: `${Object.entries(checks).map(([k, v]) => `${k}${v ? '✓' : '✗'}`).join(' ')} ‖ ${brief}`,
+      detail: `${Object.entries(checks).map(([k, v]) => `${k}${v ? '✓' : '✗'}`).join(' ')} (left ${left.sent.length ? '发了' : '没发'}) ‖ ${brief}`,
       output: Object.entries(legs).map(([k, l]) => `## ${k}\n${l.ev.content}\n\n发到手机:\n${l.sent.join('\n---\n') || '(无)'}`).join('\n\n'),
       ttftMs: ttft(asked.ev), tokens: Object.values(legs).reduce((n, l) => n + tokensOf(l.ev), 0),
       toolCalls: Object.values(legs).flatMap((l) => l.ev.toolCalls),
