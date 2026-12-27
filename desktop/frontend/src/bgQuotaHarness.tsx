@@ -7,6 +7,7 @@
  * ?super(还开着三个 Super Agent:行香子用别的云端模型、日记助手用自己接的、Recita 用后台模型)/
  * ?group=activity|permissions|records(卜算子设置的另外三组;缺省 heart)/
  * ?localbg=<id>(本机「设置 → 模型 → 后台任务」那格选了它:m-direct 自己接的 Key / m-pro 别的 Forsion 模型)。
+ * ?managed(后台管理的项:all / hours 只管运行时段 / unreadable 读不到)
  * 跑法:node scripts/e2e-editor.cjs --check=bgquota-settings --shot
  */
 import { createRoot } from 'react-dom/client'
@@ -64,6 +65,8 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
         run: { input: 12000, output: 120, calls: 1, cached: 0, reportedInput: 0 }, keepalive: empty, lastRefreshAt: null },
     ] })
   }
+  const managed = params.get('managed')
+  if (path === '/agent/special/muse/status' && managed === 'all') return json({ status: { enabled: true, mode: 'ask', heartbeatAdvice: { active: true, minutes: 60, cacheMinutes: 20, reason: 'steady', checkedAt: Date.now() } } })
   if (path === '/agent/special/config') {
     if (init?.method === 'POST') {
       const body = JSON.parse(String(init.body || '{}'))
@@ -75,7 +78,10 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     if (params.has('remote')) {
       return json({ config: { historian: { enabled: config.historian.enabled, everyRounds: config.historian.everyRounds }, muse: { enabled: false, supervisorPollMinutes: config.muse.supervisorPollMinutes } }, remote: true })
     }
-    return json({ config, defaults: { historianPrompt: '' }, ...(params.has('cloud') ? { cloud: true } : {}), ...(params.has('modelout') ? { memoryModelOut: true } : {}) })
+    return json({ config, defaults: { historianPrompt: '' }, ...(params.has('cloud') ? { cloud: true } : {}), ...(params.has('modelout') ? { memoryModelOut: true } : {}),
+      ...(managed ? { museControl: managed === 'unreadable' ? { unreadable: true, fields: ['heartbeat', 'cache', 'activeHours', 'model'], settings: {} }
+        : managed === 'hours' ? { unreadable: false, fields: ['activeHours'], settings: { activeHours: { start: 22, end: 6 } } }
+          : { unreadable: false, fields: ['heartbeat', 'cache', 'activeHours', 'model'], settings: { heartbeat: { mode: 'cloud' }, cache: { mode: 'cloud' }, activeHours: 'all', model: 'cloud-background' } } } : {}) })
   }
   if (path === '/agent/models') {
     return json({ models: [{ id: 'm-cheap', name: 'Luna Lite', provider: 'forsion', source: 'forsion' }, { id: 'm-pro', name: 'Opus 5.5', provider: 'forsion', source: 'forsion' },

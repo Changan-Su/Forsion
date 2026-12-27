@@ -3,8 +3,9 @@ import { ContextMenu, type CtxItem } from '../../components/RightPanel'
 import { useI18n } from '../../i18n'
 import { useImageStudio } from '../../stores/imageStudioStore'
 import { copySelection, hasCopiedItems, pasteSelection, referenceSelection, removeSelection } from './actions'
+import { downloadClip } from './clip'
 import { downloadBlob, renderImages } from './files'
-import { boardItems, isImage, mapItems, reorderItems, type ImageBoard } from './model'
+import { boardItems, isImage, isVideo, mapItems, reorderItems, type ImageBoard } from './model'
 
 export interface ImageMenuTarget { x: number; y: number; ids: string[] }
 
@@ -24,7 +25,10 @@ export function ImageContextMenu({ target, board, busy, compact, onClose, onImpo
     action()
   }
   const entries: CtxItem[] = []
-  if (image) entries.push(
+  if (image && isVideo(image)) entries.push(
+    { label: t('imageStudio.downloadClip'), icon: <Download size={14} />, disabled: busy, run: act(() => void run(() => downloadClip(board?.sessionId, image))) },
+  )
+  else if (image) entries.push(
     { label: t('imageStudio.downloadImage'), icon: <Download size={14} />, disabled: busy, run: act(() => void run(async () => downloadBlob(await renderImages([image], true), image.name.replace(/\.[^.]+$/, '') + '.png'))) },
     { label: t('imageStudio.downloadOriginal'), icon: <Download size={14} />, run: act(() => {
       const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as Record<string, string>)[image.blob.type] || 'png'
@@ -35,7 +39,7 @@ export function ImageContextMenu({ target, board, busy, compact, onClose, onImpo
     // The export, chat and inspector panels belong to Image Studio; the canvas on the Desk does not have them.
     ...(compact ? [] : [
     { label: t('imageStudio.exportSelection'), icon: <Download size={14} />, disabled: busy, run: act(onExport) },
-    { label: t('imageStudio.reference'), icon: <MessageSquarePlus size={14} />, separatorBefore: true, disabled: busy || items.length > 8, run: act(() => void run(() => referenceSelection(board.id))) },
+    ...(items.some(isVideo) ? [] : [{ label: t('imageStudio.reference'), icon: <MessageSquarePlus size={14} />, separatorBefore: true, disabled: busy || items.length > 8, run: act(() => void run(() => referenceSelection(board.id))) }]),
     { label: t('imageStudio.inspector'), icon: <SlidersHorizontal size={14} />, run: act(onInspect) },
     ]),
     { label: t('imageStudio.copyObjects'), icon: <Copy size={14} />, shortcut: `${command}C`, separatorBefore: true, run: act(() => copySelection(board.id)) },

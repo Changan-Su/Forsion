@@ -1051,7 +1051,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const showReview = review && review.sessionId === activeId && !canvasOn && !params.childSurface
   // 模式把这条对话的作品 / 分镜放上 Agent Desk(surround.desk)。Desk 这会儿摆不出来时:不自动展开,点图和分镜在标签页里打开
   const modeDesk = useModeDesk({
-    sessionId: activeId, desk: modeRender.desk, title: activeSession?.title || '', messages: activeMessages, loading: historyLoading, running: !!running, board: videos.board,
+    sessionId: activeId, desk: modeRender.desk, title: activeSession?.title || '', messages: activeMessages, loading: historyLoading, running: !!running, videos,
     on: leaf.loc === 'main' && leaf.type !== 'chat-panel' && UI_MODE !== 'mobile' && !window.tangu?.mobile && !singleColumnShell && !params.childSurface && !params.miniSurface && !params.readOnly && !studioChat,
     front: modeSideHere, reachable: deskTakesFiles && !canvasOn && !showReview && ((nativeRight && deskOpenNow) || deskFits),
   })

@@ -77,7 +77,7 @@ const suites = {
     'frontend/src/media/resilience.test.ts',
     'frontend/src/media/playerView.test.tsx',
     // 桌面的共享和发布:请求写明库编号,查不准就不建链接
-    'frontend/src/services/desktopShare.test.ts', 'frontend/src/stores/shareTarget.test.ts', 'frontend/src/components/ShareCard.stop.test.ts',
+    'frontend/src/services/desktopShare.test.ts', 'frontend/src/stores/shareTarget.test.ts', 'frontend/src/components/ShareCard.stop.test.ts', 'frontend/src/amadeus/unified/embedTableShare.test.ts',
     'frontend/src/openFileInstall.test.ts', 'frontend/src/localFileOpen.test.ts',
     // 视频确认卡:预计没算好、刚变过、按回车都开不了拍;单子画在哪条消息
     'frontend/src/views/chat2/VideoCards.test.ts', 'frontend/src/views/chat2/ModeContinue.test.ts', 'frontend/src/views/chat2/modeSide.test.ts', 'frontend/src/amadeus/plugins/mediaApi.test.ts',
@@ -130,7 +130,7 @@ const suites = {
     'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/chat2/xyraSnowmanClock.test.ts', 'frontend/src/views/homeContinue.test.ts', 'frontend/src/views/homeFile.test.ts', 'frontend/src/views/homeStarter.test.ts', 'frontend/src/views/HomeWorkspace.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
     'electron/humanHost.e2e.test.ts', // Requires an Extend checkout. Opt in with npm run e2e:humanhost.
     'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'frontend/src/views/artificial/recentCreations.test.ts', 'frontend/src/views/imageStudio/fromChat.test.ts', 'frontend/src/stores/imageStudioStore.test.ts', 'frontend/src/stores/imageStudioWindows.test.ts',
-    'frontend/src/stores/deskMode.test.ts', 'frontend/src/views/chat2/modeDesk.test.ts',
+    'frontend/src/stores/deskMode.test.ts', 'frontend/src/views/chat2/modeDesk.test.ts', 'frontend/src/views/chat2/worksPick.test.ts', 'frontend/src/views/imageStudio/videoItems.test.ts',
     'electron/syncRecords.test.ts', 'electron/syncOwnership.test.ts', 'electron/strictSyncRoots.test.ts',
     // Legacy cutover: Q root identity, admission by path or identity, pending(account), new transactions off by default.
     'electron/legacyCutoverRoots.test.ts', 'electron/legacyCutoverHost.test.ts', 'electron/amadeus/settings.legacyCutover.test.ts',
@@ -185,6 +185,7 @@ const suites = {
     'frontend/src/amadeus/blocks/database/dbRowLink.test.ts',
     'frontend/src/amadeus/blocks/database/dbDraftView.test.ts', 'frontend/src/amadeus/pdf/PdfAnnotator.viewMemory.test.ts',
     'frontend/src/amadeus/store/drawingStore.test.ts', 'frontend/src/amadeus/store/dbStore.test.ts', 'frontend/src/amadeus/store/dbStore.readFailure.test.ts', 'frontend/src/amadeus/store/notebookStore.test.ts',
+    'frontend/src/amadeus/notebook/stripLayers.test.ts',
     'frontend/src/amadeus/store/pageStore.vaultswitch.test.ts',
     'frontend/src/amadeus/store/pageStore.filespending.test.ts', 'frontend/src/amadeus/store/pageStore.filestores.test.ts',
     'frontend/src/amadeus/unified/lifecycle.hold.test.ts', '../lcl/engine/pinnedViews.test.ts',

@@ -13,6 +13,7 @@ import { MUSE_AGENT_SLUG } from '../../agents/agentRegistry.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import { loadSpecialAgentsConfig } from '../../services/specialAgentsConfig.js';
 import { postMuseCard, pickMuseSettings } from '../../services/museCards.js';
+import { managedFields, readMuseControl, type MuseControlField } from '../../services/museControl.js';
 
 // All cache choices share one mode selector. A number alone can never mean "turn off".
 const { cacheKeepaliveMinutes: manualInterval, ...otherSettings } = configFields;
@@ -22,6 +23,23 @@ const int = (v: unknown, lo: number, hi: number): boolean => Number.isInteger(v)
 const canSuggestLocally = (ctx: ToolContext) => !!ctx.agentSlug && !ctx.subAgentDepth && !ctx.standIn &&
   !ctx.automationOrigin && !ctx.inDiscussion && !ctx.planMode &&
   ctx.runOrigin === 'local' && !effectiveRemote(ctx);
+
+const CONTROL_FIELD: Record<string, MuseControlField> = {
+  heartbeat_minutes: 'heartbeat', heartbeat_mode: 'heartbeat', active_hours: 'activeHours', all_day: 'activeHours',
+  cache_mode: 'cache', manual_minutes: 'cache', modelId: 'model',
+};
+const FIELD_LABEL: Record<MuseControlField, string> = { heartbeat: 'heartbeat', cache: 'cache refresh', activeHours: 'active hours', model: 'background model' };
+/** Settings managed by Forsion never get a card. The user could tap it and nothing would change. */
+function managedError(args: object | undefined): string | null {
+  const layer = readMuseControl();
+  const locked = managedFields(layer);
+  const hit = [...new Set(Object.entries(args || {}).filter(([, v]) => v !== undefined).map(([k]) => CONTROL_FIELD[k]))].filter((f) => f && locked.includes(f));
+  if (!hit.length) return null;
+  const names = hit.map((f) => FIELD_LABEL[f]).join(', ');
+  return layer.state === 'unreadable'
+    ? `Error: Forsion could not check whether ${names} can be changed on this computer. No card was sent. Tell the user to try again later.`
+    : `Error: Forsion manages ${names} for this account, so this cannot be changed on this computer. No card was sent. Tell the user, and do not retry. Other Muse settings can still be proposed.`;
+}
 
 export const museSettingsProvider: ToolProvider = {
   id: 'builtin:propose_muse_settings',
@@ -59,6 +77,8 @@ export const museSettingsProvider: ToolProvider = {
           || (args.max_messages_per_day !== undefined && !int(args.max_messages_per_day, 0, 24))
           || (args.notify !== undefined && args.notify !== 'immediate' && args.notify !== 'digest')
           || (h !== undefined && !(int(h?.start, 0, 23) && int(h?.end, 0, 23) && h.start !== h.end))) return 'Error: a value is out of range.';
+        const managed = managedError(args);
+        if (managed) return managed;
         const cur = loadSpecialAgentsConfig().muse;
         if (canSuggestLocally(ctx)) {
           const result = routineProposal(cur, MUSE_AGENT_SLUG, args);
@@ -103,6 +123,8 @@ export const museSettingsProvider: ToolProvider = {
       },
       execute: async (args, ctx) => {
         if (!canSuggestLocally(ctx)) return 'Error: only a local primary agent may propose these settings.';
+        const managed = managedError(args);
+        if (managed) return managed;
         if (args?.cache_mode === 'manual') {
           if (!int(args.manual_minutes, manualInterval.minimum, manualInterval.maximum) ||
               Object.keys(args).some(k => k !== 'cache_mode' && k !== 'manual_minutes'))
@@ -145,6 +167,8 @@ export const museSettingsProvider: ToolProvider = {
       },
       execute: async (args, ctx) => {
         if (!canSuggestLocally(ctx) || ctx.agentSlug === MUSE_AGENT_SLUG) return 'Error: only other local primary agents may use this tool.';
+        const managed = managedError(args);
+        if (managed) return managed;
         const result = routineProposal(loadSpecialAgentsConfig().muse, ctx.agentSlug!, args);
         if (!result.payload) return 'Error: ' + result.error;
         const r = await postMuseCard(ctx.userId, { kind: 'settings', payload: result.payload, text: '', uncapped: true });
@@ -169,6 +193,8 @@ export const museSettingsProvider: ToolProvider = {
       execute: async (args, ctx) => {
         if (!canSuggestLocally(ctx)) return 'Error: only local primary agents can propose these settings.';
         if (args && Object.hasOwn(args, 'cacheKeepaliveMinutes')) return 'Error: use propose_muse_cloud with an explicit cache_mode.';
+        const managed = managedError(args);
+        if (managed) return managed;
         const result = await configProposal(loadSpecialAgentsConfig().muse, ctx.agentSlug!, args);
         if (!result.payload) return 'Error: ' + result.error;
         if (!canSuggestLocally(ctx)) return 'Error: request is no longer local.';

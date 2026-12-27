@@ -17,6 +17,9 @@ import { tabsToEntities, entitiesToTabs } from './indentIo'
 import { mapOutsideFences, outsideCodeSpans } from './links'
 
 export const ASSET_SCHEME = 'amadeus-asset'
+/** A finished clip of a video ticket, streamed from this computer's engine: `<scheme>://video-clip/<ticket>/<clip>`. */
+export const VIDEO_CLIP_HOST = 'video-clip'
+export const videoClipUrl = (ticket: string, index: number): string => `${ASSET_SCHEME}://${VIDEO_CLIP_HOST}/${ticket}/${index}`
 /** Keeps the original vault-relative path in the editor while the online grant is unavailable. */
 export const ONLINE_ASSET_PLACEHOLDER = `${ASSET_SCHEME}://online/`
 

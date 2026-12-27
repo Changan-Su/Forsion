@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import type { AddressInfo } from 'node:net'
 import { IPC } from '@amadeus-shared/ipc'
 import type { VaultFace } from './amadeus/ipc'
@@ -719,6 +720,85 @@ describe('unitWeb', () => {
       r.on('error', rej)
       r.end()
     })
+
+  const rawBytes = (base: string, method: string, path: string, headers: Record<string, string>): Promise<{ status: number; body: Buffer; headers: http.IncomingHttpHeaders }> =>
+    new Promise((resolve, reject) => {
+      const u = new URL(base)
+      const r = http.request({ host: u.hostname, port: u.port, method, path, headers }, (resp) => {
+        const chunks: Buffer[] = []
+        resp.on('data', (c: Buffer) => chunks.push(c))
+        resp.on('end', () => resolve({ status: resp.statusCode || 0, body: Buffer.concat(chunks), headers: resp.headers }))
+      })
+      r.on('error', reject)
+      r.end()
+    })
+
+  it('直连静态文本按 Accept-Encoding gzip 流式响应,不带协商头仍返回原文', async () => {
+    const dist = await mkdtemp(join(tmpdir(), 'unitweb-gzip-'))
+    await mkdir(join(dist, 'assets'))
+    const source = 'const repeated = "static text";\n'.repeat(4096)
+    await writeFile(join(dist, 'assets', 'app.js'), source)
+    const b = await boot(dist)
+    try {
+      const compressed = await rawBytes(b.base, 'GET', '/assets/app.js', { 'Accept-Encoding': 'gzip' })
+      expect(compressed.status).toBe(200)
+      expect(compressed.headers['content-encoding']).toBe('gzip')
+      expect(compressed.headers.vary).toBe('Accept-Encoding')
+      expect(compressed.body.length).toBeLessThan(Buffer.byteLength(source))
+      expect(gunzipSync(compressed.body)).toEqual(Buffer.from(source))
+
+      const plain = await rawBytes(b.base, 'GET', '/assets/app.js', {})
+      expect(plain.headers['content-encoding']).toBeUndefined()
+      expect(plain.headers.vary).toBe('Accept-Encoding')
+      expect(plain.body).toEqual(Buffer.from(source))
+
+      const relayed = await rawBytes(b.base, 'GET', '/assets/app.js', { 'Accept-Encoding': 'gzip', 'x-unit-internal': b.handle.internalSecret })
+      expect(relayed.headers['content-encoding']).toBeUndefined()
+
+      const ranged = await rawBytes(b.base, 'GET', '/assets/app.js', { Range: 'bytes=0-3', 'Accept-Encoding': 'gzip' })
+      expect(ranged.headers['content-encoding']).toBeUndefined()
+      expect(ranged.body).toEqual(Buffer.from(source))
+
+      const head = await rawBytes(b.base, 'HEAD', '/assets/app.js', { 'Accept-Encoding': 'gzip' })
+      expect(head.headers['content-encoding']).toBeUndefined()
+      expect(head.headers['content-length']).toBe(String(Buffer.byteLength(source)))
+      expect(head.body).toHaveLength(0)
+    } finally { b.close() }
+  })
+
+  it('直连插件清单按内容哈希返回 ETag,命中 If-None-Match 返回空 304,内容变化生成新 ETag', async () => {
+    let plugins: unknown[] = [{ id: 'demo' }]
+    const b = await boot(null, undefined, undefined, { readPlugins: async () => plugins })
+    try {
+      const token = await pairUp(b)
+      const first = await rawBytes(b.base, 'GET', '/unit/plugins', { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip' })
+      expect(first.status).toBe(200)
+      expect(first.headers.etag).toMatch(/^"[0-9a-f]{64}"$/)
+      expect(first.headers['content-encoding']).toBe('gzip')
+      expect(JSON.parse(gunzipSync(first.body).toString())).toEqual({ appVersion: '9.9.9', plugins: [{ id: 'demo' }] })
+
+      const hit = await rawBytes(b.base, 'GET', '/unit/plugins', { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip', 'If-None-Match': first.headers.etag! })
+      expect(hit.status).toBe(304)
+      expect(hit.body).toHaveLength(0)
+      expect(hit.headers.etag).toBe(first.headers.etag)
+
+      for (const condition of [`W/${first.headers.etag!}`, '*']) {
+        const weakOrWildcard = await rawBytes(b.base, 'GET', '/unit/plugins', { Authorization: `Bearer ${token}`, 'If-None-Match': condition })
+        expect(weakOrWildcard.status).toBe(304)
+        expect(weakOrWildcard.body).toHaveLength(0)
+      }
+
+      plugins = [{ id: 'changed' }]
+      const changed = await rawBytes(b.base, 'GET', '/unit/plugins', { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip', 'If-None-Match': first.headers.etag! })
+      expect(changed.status).toBe(200)
+      expect(changed.headers.etag).not.toBe(first.headers.etag)
+      expect(JSON.parse(gunzipSync(changed.body).toString())).toEqual({ appVersion: '9.9.9', plugins: [{ id: 'changed' }] })
+
+      const relayed = await rawBytes(b.base, 'GET', '/unit/plugins', { 'x-unit-internal': b.handle.internalSecret, 'Accept-Encoding': 'gzip' })
+      expect(relayed.headers.etag).toBeUndefined()
+      expect(relayed.headers['content-encoding']).toBeUndefined()
+    } finally { b.close() }
+  })
 
   it('default-deny:危险路由 / 未知路由 403 LOCAL_ONLY 且到不了引擎;歧义路径 400;放行的路径以规整形态转发、query 不动', async () => {
     const b = await boot()

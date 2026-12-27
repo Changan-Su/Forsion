@@ -12,7 +12,7 @@ import { splitBoard } from '@amadeus-shared/notebookSplit'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { amadeus } from '../api'
 import { fileViewKey, readFileView, writeFileView } from '../lib/fileViewMemory'
-import { drawingUnsaved, useDrawStore } from './drawingStore'
+import { collectInk, drawingUnsaved, useDrawStore } from './drawingStore'
 import { onNotePathGone, trashVaultFiles, usePageStore } from './pageStore'
 
 export interface Notebook {
@@ -134,6 +134,7 @@ async function insertText(path: string, text: string, after: string | null | und
 
 /** 把这几页还没存的笔迹写下去。返回没写成的那些。 */
 export async function flushPages(path: string, files: readonly string[]): Promise<string[]> {
+  collectInk()
   const pages = files.map((f) => [f, notebookPagePath(path, f)] as const)
   await Promise.all(pages.map(([, page]) => useDrawStore.getState().flush(page).catch(() => {})))
   return pages.filter(([, page]) => drawingUnsaved(page)).map(([f]) => f)
@@ -182,8 +183,14 @@ export async function removePages(path: string, files: readonly string[]): Promi
 
 export const movePages = (path: string, files: readonly string[], after: string | null): Promise<boolean> => editDirectory(path, { op: 'move', files, after })
 
-/** Change the notebook's persisted view without changing its pages. Returns false when the vault or directory is unavailable, or the write loses its compare-and-set retries. */
-export const setNotebookView = (path: string, view: NotebookView): Promise<boolean> => editDirectory(path, { op: 'view', view })
+/** Change the notebook's persisted view without changing its pages. Ink that is still waiting is saved first, because the canvases
+ *  are mounted anew. Returns false when that ink, the vault or the directory is unavailable, or the write loses its compare-and-set retries. */
+export async function setNotebookView(path: string, view: NotebookView): Promise<boolean> {
+  path = slash(path)
+  const at = root()
+  const unsaved = await flushPages(path, useNotebooks.getState().books[path]?.pages ?? [])
+  return !unsaved.length && editDirectory(path, { op: 'view', view }, at)
+}
 
 /** 这一页的纸。读不出 = null。 */
 export async function paperOfPage(path: string, file: string): Promise<PagePaper | null> {

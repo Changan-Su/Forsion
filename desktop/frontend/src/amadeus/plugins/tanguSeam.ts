@@ -20,6 +20,7 @@ import type { tableCardTitle, tableUndoNote } from '@tangu/ui/views/chat2/TableC
 import type { TableRowsView } from '@tangu/ui/views/chat2/TableRowsView'
 import type { SpecialKind } from '@tangu/ui/tangu/store/tanguSlice'
 import type { mountPluginVideo, mountStoryboardBar } from '@tangu/ui/views/chat2/videoSurface'
+import type { WorksPicking } from '@tangu/ui/views/chat2/worksPick'
 import type { mountPluginPicture } from '@tangu/ui/views/chat2/PictureForm'
 import type { actOnTicket, boardTurnOf, freshVideoTickets, quoteTicket, takeBoard, takeTicket, videosOf, watchVideos } from '@tangu/ui/views/chat2/videoTickets'
 import type { CtxItem } from '../../components/RightPanel'
@@ -463,6 +464,8 @@ export interface TanguAgentSelf {
 /** 宿主交给 Tangu 入口 `activateTangu(host)` 的东西(界面热更新 3b):只放入口 import 不到的宿主私有件,
  *  其余宿主模块照共享模块表直接 import。**宿主内部接缝,不进 `ctx.tangu`**。 */
 export interface TanguHost {
+  /** Read-only Muse model row, shown while the admin manages the model. */
+  MuseManagedModel?: ComponentType<{ control: import('../../types').MuseControlView; label: string }>
   MusePreferences?: ComponentType<{cfg:import('../../types').TanguDesktopConfig;group:'heart'|'activity'|'permissions'|'records';
     modelId:string;enabled?:boolean;localHost?:boolean;onOpenMemory?:()=>void}>
   /** 把 Tangu 的 store 半身装进 useApp(宿主 stores/appStore.ts 的 installTanguSlice;界面热更新 3c)。入口第一件事就做。 */
@@ -691,6 +694,8 @@ export interface TanguChatViews {
   Chat: ComponentType<ViewProps>
   /** 外观预览窗口里的样例对话。 */
   Preview: ComponentType
+  /** 套在对话的「作品」画布外面,交出画布和输入框、分镜之间的几件事。没交 → 画布照常,只是没有这几件。 */
+  WorksPicking?: typeof WorksPicking
 }
 
 let chatViews: TanguChatViews | null = null
