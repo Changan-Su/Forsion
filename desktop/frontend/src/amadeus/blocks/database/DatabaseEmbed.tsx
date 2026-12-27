@@ -111,6 +111,7 @@ import { autoColumnWidths, type AutoWidthSample } from './autoColumnWidth'
 import { openAppRefInner } from '../../../components/appRefs'
 import { firstBodyImage } from './galleryCover'
 import { resolveFileLink } from '../../lib/vaultFiles'
+import { tableVirtualLayout, tableVirtualRange, TABLE_OVERSCAN, TABLE_ROW_ESTIMATE, TABLE_VIRTUAL_THRESHOLD } from './tableVirtualization'
 
 registerMessages({
   'dbembed.directory': { zh: '切换多维表与视图', en: 'Open database view' },
@@ -728,6 +729,13 @@ const mergeIncoming = (next: DbFile, prev: DbFile, prevProp: DbFile): DbFile => 
   columns: next.columns.map((c) => ({ ...c, width: prev.columns.find((p) => p.id === c.id)?.width ?? c.width })),
 })
 
+type TableBodyItem =
+  | { kind: 'row'; key: string; row: DbRow; rowIndex: number; node?: { depth: number; hasKids: boolean } }
+  | { kind: 'fold'; key: string; unit: FoldUnit }
+  | { kind: 'group'; key: string; group: RowGroup; groupCol: DbColumn; collapsed: boolean }
+  | { kind: 'add'; key: string; initial?: Record<string, CellValue> }
+  | { kind: 'stats'; key: 'stats' }
+
 function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewChange: onViewChangeProp, memory, readOnly, onRowOpen, rowAttrs, cellMeta, popHost, hideHead, hideTools, selectedRowId, initialSort, onSort, foldMeta, viewActions: viewActionsProp, onPublishView: onPublishViewProp, draftView, onRowOpened, openRowId, compact }: {
   dbRef: string
   db: DbFile
@@ -774,6 +782,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   const [directory, setDirectory] = useState(false)
   const [pop, setPop] = useState<Pop | null>(null)
   const tableRef = useRef<HTMLDivElement>(null)
+  const pendingVirtualFocus = useRef<{ rowId: string; colIndex: number } | null>(null)
+  const pendingVirtualCell = useRef<{ rowIndex: number; colIndex: number } | null>(null)
   const scopedPages = useScopedPageStore()
   const [q, setQ] = useState('') // 工具栏搜索:按行标题过滤
   // 拖拽改宽的过程态:pointermove 只写这里驱动 gridTemplateColumns 即时反馈,pointerup 才落进 column。
@@ -1046,12 +1056,17 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     // 磁盘行,引擎刚加进来的那行也在里面 → 编号不撞;initial(看板分组值/日历日期)压在盖章之后。
     // 盖章压在**最后**(与 dbAggregateStore.createAggEvent 同序):看板/日历给的 initial 只会是分组列或日期列,
     // 与盖章键不重叠时照常保留;若用户把日历锚在 created 列上,点击日不得伪造创建时间(codex 抓的)。
+    const shouldFocusNewRow = view.type !== 'form'
+    if (shouldFocusNewRow && virtualEnabled) pendingVirtualFocus.current = { rowId, colIndex: 0 }
     m((d) => ({ ...d, rows: [...d.rows, { id: rowId, cells: { ...(initial ?? {}), ...newRowCells(d) } }] }))
-    if (view.type !== 'form') requestAnimationFrame(() => {
-      const cell = tableRef.current?.querySelector<HTMLElement>(`[data-row="${rowId}"] [data-db-cell]`)
-      if (cell) focusGridCell(cell, true)
-      else setPop({ kind: 'row', rowId, x: 0, y: 0 })
-    })
+    if (shouldFocusNewRow) {
+      requestAnimationFrame(() => {
+        const cell = tableRef.current?.querySelector<HTMLElement>(`[data-row="${rowId}"] [data-db-cell]`)
+        if (cell) focusGridCell(cell, true)
+        else if (virtualEnabled) tableRef.current?.dispatchEvent(new CustomEvent('db-grid-focus-row', { bubbles: true, detail: { rowId, colIndex: 0 } }))
+        else setPop({ kind: 'row', rowId, x: 0, y: 0 })
+      })
+    }
   }
   /** 拖拽重排:把 dragId 挪到 targetId 之前/之后。顺序就是 db.rows 的数组序,直接落盘。 */
   const reorderRow = (dragId: string, targetId: string, after: boolean): void => {
@@ -1500,6 +1515,212 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     return out
   }, [tree, collapsedNodes, view.id])
 
+  const rowIndexById = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows])
+  /** The virtual table consumes one ordered description for all table-body shapes.
+   * Group headings, folded summaries, and the add-row affordance take a slot too,
+   * so their heights are included in the same fixed total as data rows. */
+  const tableBodyItems = useMemo<TableBodyItem[]>(() => {
+    const items: TableBodyItem[] = []
+    const addFolded = (list: DbRow[]): void => {
+      if (!foldRule) {
+        for (const row of list) {
+          const rowIndex = rowIndexById.get(row.id)
+          if (rowIndex !== undefined) items.push({ kind: 'row', key: `row:${row.id}`, row, rowIndex })
+        }
+        return
+      }
+      for (const unit of foldRows(list, foldRule)) {
+        if (unit.rows.length === 1) {
+          const row = unit.rows[0]
+          const rowIndex = rowIndexById.get(row.id)
+          if (rowIndex !== undefined) items.push({ kind: 'row', key: `row:${row.id}`, row, rowIndex })
+          continue
+        }
+        items.push({ kind: 'fold', key: `fold:${unit.key}`, unit })
+        if (expandedFolds.has(`${view.id}|${unit.key}`)) {
+          for (const row of unit.rows) {
+            const rowIndex = rowIndexById.get(row.id)
+            if (rowIndex !== undefined) items.push({ kind: 'row', key: `row:${row.id}`, row, rowIndex, node: { depth: 1, hasKids: false } })
+          }
+        }
+      }
+    }
+
+    if (treeNodes) {
+      for (const node of treeNodes) {
+        const rowIndex = rowIndexById.get(node.row.id)
+        if (rowIndex !== undefined) items.push({ kind: 'row', key: `row:${node.row.id}`, row: node.row, rowIndex, node })
+      }
+      if (!readOnly) items.push({ kind: 'add', key: 'add:tree' })
+    } else if (!tableGroupCol) {
+      addFolded(rows)
+      if (!readOnly) items.push({ kind: 'add', key: 'add:table' })
+    } else {
+      for (const group of shownGroups) {
+        const gKey = `${view.id}|${tableGroupCol.id}|${group.key}`
+        const collapsed = collapsedGroups.has(gKey)
+        items.push({ kind: 'group', key: `group:${gKey}`, group, groupCol: tableGroupCol, collapsed })
+        if (!collapsed) addFolded(group.rows)
+        if (!collapsed && !readOnly) {
+          const kind = groupKind(tableGroupCol)
+          const canPrefill = tableGroupCol.type !== 'created' && !(kind === 'date' && view.groupUnit === 'month')
+          const initial = canPrefill ? { [tableGroupCol.id]: kind === 'multiselect' ? (group.value == null ? [] : [String(group.value)]) : group.value } : undefined
+          items.push({ kind: 'add', key: `add:${gKey}`, initial })
+        }
+      }
+    }
+    items.push({ kind: 'stats', key: 'stats' })
+    return items
+  }, [treeNodes, tableGroupCol, shownGroups, rows, foldRule, expandedFolds, collapsedGroups, view.id, view.groupUnit, rowIndexById, readOnly])
+
+  const virtualEnabled = isTableLike && rows.length > TABLE_VIRTUAL_THRESHOLD
+  const virtualBodyRef = useRef<HTMLDivElement>(null)
+  const virtualHeights = useRef<Map<string, number>>(new Map())
+  const virtualKeys = useMemo(() => tableBodyItems.map((item) => item.key), [tableBodyItems])
+  const virtualSignature = virtualKeys.join('\u0000')
+  const virtualTotal = useRef<{ signature: string; total: number } | null>(null)
+  if (!virtualTotal.current || virtualTotal.current.signature !== virtualSignature) {
+    virtualTotal.current = { signature: virtualSignature, total: tableVirtualLayout(virtualKeys, virtualHeights.current).totalHeight }
+  }
+  const [virtualVersion, setVirtualVersion] = useState(0)
+  const virtualLayout = useMemo(() => {
+    const layout = tableVirtualLayout(virtualKeys, virtualHeights.current, TABLE_ROW_ESTIMATE, virtualTotal.current?.total)
+    return { ...layout, totalHeight: virtualTotal.current?.total ?? layout.totalHeight }
+  }, [virtualKeys, virtualSignature, virtualVersion])
+  const virtualRowIds = useMemo(
+    () => tableBodyItems.filter((item): item is Extract<TableBodyItem, { kind: 'row' }> => item.kind === 'row').map((item) => item.row.id),
+    [tableBodyItems],
+  )
+  const virtualRowIndexById = useMemo(() => new Map(virtualRowIds.map((id, index) => [id, index])), [virtualRowIds])
+  const virtualItemIndexByRowIndex = useMemo(() => {
+    const result = new Map<number, number>()
+    tableBodyItems.forEach((item, index) => {
+      if (item.kind === 'row') {
+        const rowIndex = virtualRowIndexById.get(item.row.id)
+        if (rowIndex !== undefined) result.set(rowIndex, index)
+      }
+    })
+    return result
+  }, [tableBodyItems, virtualRowIndexById])
+  useEffect(() => {
+    const pending = pendingVirtualFocus.current
+    if (!virtualEnabled || !pending || !virtualRowIndexById.has(pending.rowId)) return
+    pendingVirtualFocus.current = null
+    tableRef.current?.dispatchEvent(new CustomEvent('db-grid-focus-row', { bubbles: true, detail: pending }))
+  }, [virtualEnabled, virtualRowIndexById, virtualSignature])
+  const [virtualViewport, setVirtualViewport] = useState({ top: 0, height: 720 })
+  const virtualRange = useMemo(
+    () => tableVirtualRange(virtualLayout, virtualViewport.top, virtualViewport.height, TABLE_OVERSCAN),
+    [virtualLayout, virtualViewport],
+  )
+
+  const scrollParentOf = (element: HTMLElement): HTMLElement | null => {
+    let parent = element.parentElement
+    while (parent) {
+      try {
+        const style = getComputedStyle(parent)
+        if (/(auto|scroll|overlay)/.test(`${style.overflowY} ${style.overflow}`)) return parent
+      } catch { /* test DOMs may not expose computed styles */ }
+      parent = parent.parentElement
+    }
+    return null
+  }
+  const viewportOf = (body: HTMLElement): { top: number; height: number } => {
+    const bodyRect = body.getBoundingClientRect()
+    const parent = scrollParentOf(body)
+    if (parent) {
+      const rect = parent.getBoundingClientRect()
+      return { top: Math.max(0, rect.top - bodyRect.top), height: Math.max(1, rect.height || parent.clientHeight || 720) }
+    }
+    const height = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 720)
+    return { top: Math.max(0, -bodyRect.top), height }
+  }
+  const refreshVirtualViewport = (): void => {
+    if (!virtualEnabled || !virtualBodyRef.current) return
+    const next = viewportOf(virtualBodyRef.current)
+    setVirtualViewport((prev) => prev.top === next.top && prev.height === next.height ? prev : next)
+  }
+  useEffect(() => {
+    if (!virtualEnabled) return
+    const update = (): void => refreshVirtualViewport()
+    window.addEventListener('scroll', update, true)
+    window.addEventListener('resize', update)
+    update()
+    return () => {
+      window.removeEventListener('scroll', update, true)
+      window.removeEventListener('resize', update)
+    }
+  }, [virtualEnabled, virtualSignature])
+  const measureVirtualItem = (key: string, element: HTMLElement | null): void => {
+    if (!virtualEnabled || !element) return
+    const measured = element.getBoundingClientRect().height || element.offsetHeight
+    if (!Number.isFinite(measured) || measured <= 0 || virtualHeights.current.get(key) === measured) return
+    virtualHeights.current.set(key, measured)
+    setVirtualVersion((n) => n + 1)
+  }
+  const scrollVirtualTo = (index: number): void => {
+    if (!virtualEnabled || !virtualBodyRef.current || !virtualLayout.heights.length) return
+    const target = Math.max(0, Math.min(virtualLayout.heights.length - 1, index))
+    const body = virtualBodyRef.current
+    const bodyRect = body.getBoundingClientRect()
+    const parent = scrollParentOf(body)
+    const view = viewportOf(body)
+    const top = bodyRect.top + virtualLayout.offsets[target]
+    const bottom = top + virtualLayout.heights[target]
+    let delta = 0
+    if (top < bodyRect.top + view.top) delta = top - (bodyRect.top + view.top)
+    else if (bottom > bodyRect.top + view.top + view.height) delta = bottom - (bodyRect.top + view.top + view.height)
+    if (parent) parent.scrollTop += delta
+    else if (document.scrollingElement) document.scrollingElement.scrollTop += delta
+    else if (delta && window.scrollBy) window.scrollBy(0, delta)
+    // A test DOM may have no layout. Keeping the requested item in the range
+    // still makes focus and the next render deterministic in that environment.
+    setVirtualViewport((prev) => ({ ...prev, top: Math.max(0, virtualLayout.offsets[target]) }))
+  }
+  const focusVirtualCell = (rowIndex: number, colIndex: number): void => {
+    const body = virtualBodyRef.current
+    if (!body) return
+    const itemIndex = virtualItemIndexByRowIndex.get(rowIndex)
+    if (itemIndex === undefined) return
+    const targetSelector = `[data-grid-row-index="${rowIndex}"][data-grid-col-index="${colIndex}"]`
+    const current = body.querySelector<HTMLElement>(targetSelector)
+    if (current) {
+      pendingVirtualCell.current = null
+      body.closest('[data-virtual-table]')?.removeAttribute('data-virtual-focus-pending')
+      focusGridCell(current)
+      return
+    }
+    pendingVirtualCell.current = { rowIndex, colIndex }
+    scrollVirtualTo(itemIndex)
+  }
+  useEffect(() => {
+    const pending = pendingVirtualCell.current
+    if (!virtualEnabled || !pending || !virtualBodyRef.current) return
+    const target = virtualBodyRef.current.querySelector<HTMLElement>(
+      `[data-grid-row-index="${pending.rowIndex}"][data-grid-col-index="${pending.colIndex}"]`,
+    )
+    if (!target) return
+    pendingVirtualCell.current = null
+    virtualBodyRef.current.closest('[data-virtual-table]')?.removeAttribute('data-virtual-focus-pending')
+    focusGridCell(target)
+  }, [virtualEnabled, virtualRange.start, virtualRange.end, virtualVersion])
+  useEffect(() => {
+    if (!virtualEnabled || !tableRef.current) return
+    const host = tableRef.current
+    const onGridFocus = (event: Event): void => {
+      const detail = (event as CustomEvent<{ rowIndex?: number; colIndex?: number; rowId?: string }>).detail ?? {}
+      const rowIndex = detail.rowIndex ?? (detail.rowId ? virtualRowIndexById.get(detail.rowId) : undefined)
+      if (rowIndex === undefined) return
+      focusVirtualCell(rowIndex, detail.colIndex ?? 0)
+    }
+    host.addEventListener('db-grid-focus', onGridFocus)
+    host.addEventListener('db-grid-focus-row', onGridFocus)
+    return () => {
+      host.removeEventListener('db-grid-focus', onGridFocus)
+      host.removeEventListener('db-grid-focus-row', onGridFocus)
+    }
+  }, [virtualEnabled, virtualSignature, virtualRowIndexById, virtualItemIndexByRowIndex, virtualVersion])
+
   /** 表格视图今天没有开行入口(行首 28px 那格只放拖柄+删除,再塞第二个子元素会让表头/统计行错列)。
    *  所以只读表把「开行」挂到整行上:点/回车即开,落在按钮/链接/输入控件上的那些不算。 */
   const canOpenRow = !!readOnly && !!onRowOpen
@@ -1709,8 +1930,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
   // 从合成后的 rows 找(而非 db.rows):笔记视图的行 id = 笔记路径,db.rows 恒空,
   // 旧写法让笔记视图的 select 选项弹层永远开不出来。
   useEffect(() => {
-    if (openRowId) { setPop({ kind: 'row', rowId: openRowId, x: 0, y: 0 }); onRowOpened?.() }
-  }, [openRowId])
+    if (!openRowId) return
+    setPop({ kind: 'row', rowId: openRowId, x: 0, y: 0 })
+    onRowOpened?.()
+    if (virtualEnabled) requestAnimationFrame(() => tableRef.current?.dispatchEvent(new CustomEvent('db-grid-focus-row', { bubbles: true, detail: { rowId: openRowId, colIndex: 0 } })))
+  }, [openRowId, virtualEnabled, onRowOpened])
   const popRow = pop?.rowId ? compRows.find((r) => r.id === pop.rowId) : undefined
   if (invalidBinding || invalidField) {
     if (opts?.dashTableId && db.tableId !== opts.dashTableId) return <LostSource path={dbPath} table={opts.dashTableId} card />
@@ -1924,6 +2148,10 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       ) : (
         <div
           className="amx-db-scroll"
+          data-virtual-table={virtualEnabled || undefined}
+          data-grid-row-count={virtualEnabled ? virtualRowIds.length : undefined}
+          data-grid-columns={virtualEnabled ? visCols.length : undefined}
+          data-virtual-total-height={virtualEnabled ? virtualLayout.totalHeight : undefined}
           data-tree={treeCol ? (tree.flat ? `flat:${tree.reason ?? ''}` : 'tree') : undefined}
           data-orphans={treeCol && tree.orphanIds.length ? String(tree.orphanIds.length) : undefined}
         >
@@ -1989,15 +2217,19 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
 
           {(() => {
             /** 树节点(平铺 / 非树时为 null):只影响首个数据格里的缩进条 + 折叠钮,行本身的结构一格不动。 */
-            const renderRow = (row: DbRow, node?: { depth: number; hasKids: boolean } | null): ReactNode => {
+            const renderRow = (row: DbRow, node?: { depth: number; hasKids: boolean } | null, bodyIndex?: number): ReactNode => {
               // rowAttrs 里的 `class` 并进行的 className(与降级路径的 `<tr class>` 同语义),不能原样摊给 React。
               const { class: extraClass, ...extraAttrs } = (rowAttrs?.(row) ?? {}) as Record<string, string>
+              const gridRowIndex = bodyIndex === undefined ? undefined : virtualRowIndexById.get(row.id)
               return (
               <div
                 {...extraAttrs}
                 className={`amx-db-row${selectedRowId === row.id ? ' amx-db-row--selected' : ''}${extraClass ? ' ' + extraClass : ''}`}
                 key={row.id}
+                ref={bodyIndex === undefined ? undefined : (element) => measureVirtualItem(`row:${row.id}`, element)}
                 data-row={row.id}
+                data-virtual-index={bodyIndex}
+                data-grid-row-index={gridRowIndex}
                 data-depth={node ? node.depth : undefined}
                 data-haskids={node?.hasKids || undefined}
                 style={{ gridTemplateColumns: gridCols }}
@@ -2040,7 +2272,9 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                 {visCols.map((col, ci) => {
                   const meta = cellMeta?.[row.id]?.[col.id]
                   return (
-                  <div className="amx-db-cell" key={col.id} data-coltype={resolveBaseType(col.type)} {...(meta?.attrs ?? {})}
+                    <div className="amx-db-cell" key={col.id} data-coltype={resolveBaseType(col.type)} {...(meta?.attrs ?? {})}
+                    data-grid-row-index={bodyIndex === undefined ? undefined : virtualRowIndexById.get(row.id)}
+                    data-grid-col-index={bodyIndex === undefined ? undefined : ci}
                     data-db-cell={readOnly ? undefined : col.id} tabIndex={readOnly ? undefined : 0}
                     onKeyDown={readOnly ? undefined : gridCellKeyDown}>
 
@@ -2144,7 +2378,133 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                 return open ? [head, ...u.rows.map((r) => renderRow(r, { depth: 1, hasKids: false }))] : [head]
               })
             }
+            const renderVirtualFold = (unit: FoldUnit, itemIndex: number): ReactNode => {
+              const fKey = `${view.id}|${unit.key}`
+              const open = expandedFolds.has(fKey)
+              const toggle = (): void => setExpandedFolds((prev) => {
+                const n = new Set(prev)
+                if (n.has(fKey)) n.delete(fKey)
+                else n.add(fKey)
+                return n
+              })
+              const sum = foldSummary(unit, db.columns, groupKind)
+              const hostMeta = foldMeta?.(unit.rows) ?? {}
+              return (
+                <div
+                  className="amx-db-row amx-db-row--fold"
+                  key={`fold:${unit.key}`}
+                  ref={(element) => measureVirtualItem(`fold:${unit.key}`, element)}
+                  data-fold={unit.key}
+                  data-foldcount={unit.rows.length}
+                  data-virtual-index={itemIndex}
+                  style={{ gridTemplateColumns: gridCols }}
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={open}
+                  title={t('dbfold.toggle', { n: unit.rows.length })}
+                  onClick={(e) => { if (!hitInteractive(e)) toggle() }}
+                  onKeyDown={(e: ReactKeyboardEvent<HTMLDivElement>) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); toggle() } }}
+                >
+                  <div className="amx-db-rowgutter" />
+                  {visCols.map((col, ci) => {
+                    const meta = hostMeta[col.id]
+                    const mixed = meta ? undefined : sum.mixed[col.id]
+                    const kind = groupKind(col)
+                    return (
+                      <div className="amx-db-cell" key={col.id} data-coltype={resolveBaseType(col.type)}>
+                        {ci === 0 && (
+                          <span className="amx-db-treelead">
+                            <button className="amx-db-treecaret" data-open={open || undefined} aria-expanded={open} title={t('dbfold.toggle', { n: unit.rows.length })} onClick={toggle}>
+                              <ChevronRight size={13} strokeWidth={2.5} aria-hidden />
+                            </button>
+                            <span className="amx-db-foldcount" title={t('dbfold.count', { n: unit.rows.length })}>{unit.rows.length}</span>
+                          </span>
+                        )}
+                        {mixed
+                          ? <FoldMixedCell kind={kind} values={mixed} fmt={(v, rowId) => fmtFoldValue(col, v, cellMeta?.[rowId]?.[col.id])} toneOf={(rowId) => cellMeta?.[rowId]?.[col.id]?.tone} />
+                          : <ReadOnlyCell row={sum.row} col={col} env={cellEnv} meta={meta ?? foldSingleMeta(cellMeta?.[unit.rows[0].id]?.[col.id], kind)} pagePath={pagePath} />}
+                      </div>
+                    )
+                  })}
+                  <div />
+                </div>
+              )
+            }
+            const renderVirtualGroup = (item: Extract<TableBodyItem, { kind: 'group' }>, itemIndex: number): ReactNode => {
+              const gKey = `${view.id}|${item.groupCol.id}|${item.group.key}`
+              return (
+                <div className="amx-db-virtual-group" key={item.key} data-group={item.group.key} data-virtual-index={itemIndex}
+                  ref={(element) => measureVirtualItem(item.key, element)}>
+                  <button
+                    className="amx-db-grouphead"
+                    onClick={() => setCollapsedGroups((s) => {
+                      const n = new Set(s)
+                      if (n.has(gKey)) n.delete(gKey)
+                      else n.add(gKey)
+                      return n
+                    })}
+                    aria-expanded={!item.collapsed}
+                  >
+                    <span className="amx-db-groupcaret" data-open={!item.collapsed || undefined}>▸</span>
+                    <span className={item.group.value === null ? 'amx-db-lane-none' : `amx-db-chip ${typeof item.group.value === 'string' ? chipClass(item.group.value, item.groupCol.options, item.groupCol.optionColors) : chipClass(groupLabel(item.group))}`}>{groupLabel(item.group)}</span>
+                    <span className="amx-db-lane-count">{item.group.rows.length}</span>
+                  </button>
+                </div>
+              )
+            }
+            const renderVirtualAdd = (item: Extract<TableBodyItem, { kind: 'add' }>, itemIndex: number): ReactNode => (
+              <button className="amx-db-addrow" data-virtual-index={itemIndex} key={item.key}
+                ref={(element) => measureVirtualItem(item.key, element)} onClick={() => addRow(item.initial)}>{t('dbembed.addRow')}</button>
+            )
+            const renderVirtualStats = (itemIndex: number): ReactNode => (
+              <div className="amx-db-row amx-db-statsrow" key="stats" data-virtual-index={itemIndex} style={{ gridTemplateColumns: gridCols }}
+                ref={(element) => measureVirtualItem('stats', element)}>
+                <div />
+                {visCols.map((col) => {
+                  const stat = view.stats?.[col.id]
+                  const kind = kindOf(col.id) ?? 'text'
+                  return (
+                    <button key={col.id} className="amx-db-stat" data-on={stat || undefined}
+                      onClick={(e) => openPop(e, { kind: 'stat', colId: col.id })} title={t('dbembed.statTitle')}>
+                      {stat ? `${STAT_LABEL[stat] ?? stat} ${computeStat(displayRows, col.id, kind, stat)}` : t('dbembed.stat')}
+                    </button>
+                  )
+                })}
+                <div />
+              </div>
+            )
+            const renderVirtualItem = (item: TableBodyItem, itemIndex: number): ReactNode => {
+              if (item.kind === 'row') return renderRow(item.row, item.node, itemIndex)
+              if (item.kind === 'fold') return renderVirtualFold(item.unit, itemIndex)
+              if (item.kind === 'group') return renderVirtualGroup(item, itemIndex)
+              if (item.kind === 'add') return renderVirtualAdd(item, itemIndex)
+              return renderVirtualStats(itemIndex)
+            }
+            const edgeScroll = (event: ReactDragEvent<HTMLDivElement>): void => {
+              if (!canReorder || !virtualEnabled || !virtualBodyRef.current) return
+              const parent = scrollParentOf(virtualBodyRef.current)
+              const rect = parent?.getBoundingClientRect() ?? virtualBodyRef.current.getBoundingClientRect()
+              const edge = 48
+              const delta = event.clientY < rect.top + edge ? -Math.max(2, (rect.top + edge - event.clientY) / 4)
+                : event.clientY > rect.bottom - edge ? Math.max(2, (event.clientY - (rect.bottom - edge)) / 4) : 0
+              if (!delta) return
+              event.preventDefault()
+              if (parent) parent.scrollTop += delta
+              else if (document.scrollingElement) document.scrollingElement.scrollTop += delta
+              refreshVirtualViewport()
+            }
             // 层级树:按树序渲染(父在前、子紧随、折叠隐藏后代)。treeNodes=null 即 buildTree 判了平铺 —— 走下面的老路。
+            if (virtualEnabled) {
+              return (
+                <div className="amx-db-virtual-body" ref={virtualBodyRef}
+                  data-virtual-range-start={virtualRange.start} data-virtual-range-end={virtualRange.end}
+                  style={{ height: virtualLayout.totalHeight, minWidth: 'max-content' }} onDragOver={edgeScroll}>
+                  <div aria-hidden style={{ height: virtualRange.top, minWidth: '100%' }} />
+                  {tableBodyItems.slice(virtualRange.start, virtualRange.end).map((item, offset) => renderVirtualItem(item, virtualRange.start + offset))}
+                  <div aria-hidden style={{ height: virtualRange.bottom, minWidth: '100%' }} />
+                </div>
+              )
+            }
             if (treeNodes) {
               return (
                 <>
@@ -2192,7 +2552,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             })
           })()}
 
-          <div className="amx-db-row amx-db-statsrow" style={{ gridTemplateColumns: gridCols }}>
+          {!virtualEnabled && <div className="amx-db-row amx-db-statsrow" style={{ gridTemplateColumns: gridCols }}>
             <div />
             {visCols.map((col) => {
               const stat = view.stats?.[col.id]
@@ -2210,7 +2570,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
               )
             })}
             <div />
-          </div>
+          </div>}
         </div>
       )}
 
@@ -2476,10 +2836,35 @@ function focusGridCell(cell: HTMLElement | null, edit = false, seed?: string): v
   }
 }
 
+function requestVirtualGridFocus(cell: HTMLElement, move: GridMove): boolean {
+  const virtualHost = cell.closest<HTMLElement>('[data-virtual-table]')
+  if (!virtualHost) return false
+  const rowIndex = Number(cell.dataset.gridRowIndex)
+  const colIndex = Number(cell.dataset.gridColIndex)
+  const rowCount = Number(virtualHost.dataset.gridRowCount)
+  const width = Number(virtualHost.dataset.gridColumns)
+  if (!Number.isInteger(rowIndex) || !Number.isInteger(colIndex) || rowIndex < 0 || colIndex < 0 || rowCount <= 0 || width <= 0) return false
+  const index = rowIndex * width + colIndex
+  const next = nextGridCellIndex(index, rowCount * width, width, move)
+  virtualHost.dispatchEvent(new CustomEvent('db-grid-focus', {
+    bubbles: true,
+    detail: { rowIndex: Math.floor(next / width), colIndex: next % width },
+  }))
+  return true
+}
+
 function gridCellKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
   if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.keyCode === 229) return
   const moves: Record<string, GridMove> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Tab: event.shiftKey ? 'previous' : 'next' }
   const move = moves[event.key]
+  const virtualHost = event.currentTarget.closest<HTMLElement>('[data-virtual-table]')
+  if (virtualHost && move) {
+    if (requestVirtualGridFocus(event.currentTarget, move)) {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    return
+  }
   if (move) {
     const target = gridDestination(event.currentTarget, move)
     if (target) { event.preventDefault(); event.stopPropagation(); focusGridCell(target) }
@@ -2536,11 +2921,11 @@ function ValueCell({ row, col, pagePath, setCell }: {
     if (!['Enter', 'Tab', 'Escape'].includes(event.key)) return
     event.preventDefault()
     const cell = host.current?.closest<HTMLElement>('[data-db-cell]') ?? null
-    const target = cell && event.key !== 'Escape'
-      ? gridDestination(cell, event.key === 'Tab' ? (event.shiftKey ? 'previous' : 'next') : (event.shiftKey ? 'up' : 'down'))
-      : cell
+    const move = event.key === 'Tab' ? (event.shiftKey ? 'previous' : 'next') : (event.shiftKey ? 'up' : 'down') as GridMove
+    const movedVirtual = cell && event.key !== 'Escape' ? requestVirtualGridFocus(cell, move) : false
+    const target = cell && event.key !== 'Escape' && !movedVirtual ? gridDestination(cell, move) : cell
     commit(event.key === 'Escape')
-    requestAnimationFrame(() => focusGridCell(target ?? cell, event.key === 'Tab'))
+    requestAnimationFrame(() => { if (!movedVirtual) focusGridCell(target ?? cell, event.key === 'Tab') })
   }
   const isText = !['number', 'date', 'url', 'page'].includes(col.type)
   const shown = col.type === 'number' && typeof value === 'number' ? formatNumber(value, col) : textValue
