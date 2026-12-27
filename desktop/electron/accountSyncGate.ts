@@ -17,6 +17,7 @@ import type { RemoteBackendFactory } from './remotesync/backends'
 /** 同步要用的接缝成员。新加同步用的接缝时加进来。 */
 export const ACCOUNT_SYNC_SEAMS = [
   'contentSync', 'syncTargets', 'syncRecords', 'setAmadeusSyncFactory', 'openLibrary', 'canOpenOnline',
+  'engineDiagnostics',
 ] as const satisfies readonly (keyof CloudHost)[]
 
 const CHANNEL_PREFIXES = ['cloudvault:', 'penzor:', 'vaultsync:', 'contentsync:', 'diagnostics:']

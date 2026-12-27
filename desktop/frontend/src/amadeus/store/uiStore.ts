@@ -10,7 +10,8 @@ interface UiState {
   palette: Palette
   setPalette(p: Palette): void
   toast: string | null
-  notify(message: string): void
+  saveFailure?: { owner: object; name: string }
+  notify(message: string, saveFailure?: UiState['saveFailure']): void
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -19,9 +20,9 @@ export const useUiStore = create<UiState>((set) => ({
   palette: null,
   setPalette: (palette) => set({ palette }),
   toast: null,
-  notify: (message) => {
-    set({ toast: message })
+  notify: (message, saveFailure) => {
+    set({ toast: message, saveFailure })
     if (toastTimer) clearTimeout(toastTimer)
-    toastTimer = setTimeout(() => set({ toast: null }), 2600)
+    toastTimer = setTimeout(() => set({ toast: null, saveFailure: undefined }), 2600)
   },
 }))

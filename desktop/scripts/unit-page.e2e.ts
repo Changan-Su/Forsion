@@ -289,21 +289,22 @@ async function main(): Promise<void> {
     check('手机形态(coarse+窄):设备页装 Mobile 壳(.mb-shell)', true)
     check('手机形态:无桌面 Ribbon(.rb)', !mobileState.rb)
     check('设备页无 unitsList 桥(互联入口不套娃)', !mobileState.unitsBridge)
-    // 9b 手机形态下对方插件同样装载并出图:插件 Space 落在移动壳的左抽屉脚部空间条
-    //    (桌面是 Ribbon)。⚠️必须查页面侧痕迹,数服务端下发数是假绿(本仪器栽过)。
-    await mpage.click('[aria-label="left panel"]')
+    await mpage.waitForTimeout(400)
+    await mpage.screenshot({ path: path.join(SHOT_DIR, 'unit-page-mobile.png') })
+
+    // 9b 服务端下发了配方，手机壳也可能没显示。插件 Space 在「应用」页的「常用」或「全部」里。
+    await mpage.locator('.bmc-dock [data-space="@apps"]').click()
+    const spaceName = mpage.locator('.mb-phonepage[data-phone-page="apps"] .pp-tile[data-space="demo-space"]')
+      .getByText('远程演示空间', { exact: true })
     let spaceOnMobile = false
     for (let i = 0; i < 20 && !spaceOnMobile; i++) {
       await mpage.waitForTimeout(500)
-      spaceOnMobile = await mpage.evaluate(() =>
-        [...document.querySelectorAll('.mb-spacebar .mb-tab-label')].some((el) => (el.textContent || '').includes('远程演示空间')))
+      spaceOnMobile = await spaceName.isVisible()
     }
-    check('手机形态:对方插件 Space 上移动壳空间条(页面侧痕迹)', spaceOnMobile)
+    check('手机形态下「应用」页显示对方插件的「远程演示空间」', spaceOnMobile)
+    if (spaceOnMobile) await spaceName.scrollIntoViewIfNeeded()
     await mpage.waitForTimeout(600)
     await mpage.screenshot({ path: path.join(SHOT_DIR, 'unit-page-mobile-spaces.png') })
-    await mpage.keyboard.press('Escape').catch(() => {})
-    await mpage.waitForTimeout(400)
-    await mpage.screenshot({ path: path.join(SHOT_DIR, 'unit-page-mobile.png') })
     await mpage.close()
 
     // 10 设备页审批卡(Codex 终审 F#2):引擎对远端拒收改参数(400 REMOTE_ARGS_OVERRIDE_FORBIDDEN)、「总允许」降成单次。

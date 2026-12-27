@@ -8,7 +8,7 @@ import type { LinkRequest } from '@amadeus/lib/linkRequest'
 import { chatToastDock } from './lib/chatToastDock'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useUiStore } from '@amadeus/store/uiStore'
-import { watchCloudLibraryNotices } from '@amadeus/lib/cloudLibraryNotice'
+import { cloudNoticeOwner, cloudWriteWarning, watchCloudLibraryNotices, type CloudWriteWarning } from '@amadeus/lib/cloudLibraryNotice'
 import { ConfirmDialog, ViewportLayer } from '@amadeus/components/Dialogs'
 import { WikiHoverPreview } from '@amadeus/components/WikiHoverPreview'
 import { AskStringHost } from '@amadeus/components/askString'
@@ -37,9 +37,9 @@ import { templateFolders } from '@amadeus/plugins/templateHooks'
 import { openTagView } from './amadeusPanels'
 import { registerMessages, useI18n } from './i18n'
 import { useIcsSaveToast } from './stores/icsCalendarStore'
-import { useNotifications } from './stores/notificationStore'
+import { useNotifications, type AppNotification } from './stores/notificationStore'
 import { windowKind } from './windowKind'
-import type { AmadeusToastDetail } from '@amadeus/unified/writeSafety'
+import { saveFailureName, stoppedSaveText, type AmadeusToastDetail } from '@amadeus/unified/writeSafety'
 
 // ⚠️ `amoverlay.noTemplates` 值里的 {{date}} 之类是**给用户看的模板变量**,不是 i18n 占位符 ——
 //    这条永远不带 vars 调用(interpolate 无 vars 时原样返回);一旦给它传 vars,`{date}` 会被吃掉。
@@ -66,19 +66,42 @@ registerMessages({
 
 const baseName = (p: string): string => (p.split(/[\\/]/).pop() ?? p).replace(/\.md$/i, '')
 
+// 首次写失败后编辑器不会再发通知。只更新当前云桥的文字，保留通知编号、队列位置和到期时间。
+function updateSaveWarnings(warning: CloudWriteWarning) {
+  const owner = cloudNoticeOwner()
+  if (!owner) return
+  const matches = (n: AppNotification) => n.dedupeScope === owner
+  const update = (n: AppNotification) => {
+    const name = matches(n) ? saveFailureName(n.dedupeKey) : undefined
+    return name == null ? n : { ...n, text: stoppedSaveText(name, warning).slice(0, 500) }
+  }
+  const { items, queue } = useNotifications.getState()
+  if (items.some(matches) || queue.some(matches)) {
+    useNotifications.setState({ items: items.map(update), queue: queue.map(update) })
+  }
+  const { toast, saveFailure } = useUiStore.getState()
+  if (toast && saveFailure?.owner === owner) {
+    useUiStore.setState({ toast: stoppedSaveText(saveFailure.name, warning) })
+  }
+}
+
 export function AmadeusOverlays() {
   const vaultSurface = usePageStore((s) => s.vaultSurface)
   // 手机换云桥时，转发壳和 vaultSurface 都可能保持不变。
   const [bridgeVersion, refreshBridge] = useReducer((version: number) => version + 1, 0)
   const [vaultToast, setVaultToast] = useState<string | null>(null)
   useEffect(() => {
-    if (vaultSurface !== 'local') return watchCloudLibraryNotices(refreshBridge, setVaultToast)
+    if (vaultSurface !== 'local') return watchCloudLibraryNotices(refreshBridge, setVaultToast, updateSaveWarnings)
   }, [vaultSurface, bridgeVersion])
   const overlay = useUiOverlay((s) => s.overlay)
   const templateCtx = useUiOverlay((s) => s.templateCtx)
   // 停写原因和编辑器的未保存提示可能同时到达，各自到期或撤回。
   const message = useUiStore((s) => s.toast)
-  const toast = vaultToast && message ? `${vaultToast} ${message}` : vaultToast ?? message
+  const saveFailure = useUiStore((s) => s.saveFailure)
+  const { t } = useI18n()
+  const detail = vaultToast && saveFailure && saveFailure.owner === cloudNoticeOwner() && cloudWriteWarning(t)
+    ? t('unisave.failed.note', { name: saveFailure.name }) : message
+  const toast = vaultToast && message ? `${vaultToast} ${detail}` : vaultToast ?? message
   // 聊天列可见时挂到输入卡上方(走查续六 6.5,见 lib/chatToastDock);每条新吐司查一次落点
   const toastDock = useMemo(() => (toast ? chatToastDock() : null), [toast])
   // 斜杠菜单「模板」经 CustomEvent 解耦触发(vendored MarkdownBlock 不 import 桌面 store)。
@@ -97,16 +120,18 @@ export function AmadeusOverlays() {
     const onToast = (e: Event): void => {
       const d = (e as CustomEvent<Partial<AmadeusToastDetail>>).detail
       if (!d?.text) return
+      const name = saveFailureName(d.dedupeKey)
+      const owner = name == null ? undefined : cloudNoticeOwner()
       // 带级别 / 动作的(写盘冲突副本、写失败 —— 评审 D-03/D-04)走右上角通知栈:error 常驻到手动关、能挂
       // 「打开副本」。NotificationHost 只挂在主窗(Root / MobileRoot);独立窗 / Mini 卡没有它,退回底部吐司,
       // 文字照样看得见。用户在设置里关掉了通知(notify 回 null)时同样退回吐司 —— 写盘出事不能静默。
       if ((d.level || d.action) && windowKind() === 'main') {
         const id = useNotifications.getState().notify({
-          text: d.text, level: d.level, action: d.action, dedupeKey: d.dedupeKey, inAppOnly: true,
+          text: d.text, level: d.level, action: d.action, dedupeKey: d.dedupeKey, dedupeScope: owner, inAppOnly: true,
         })
         if (id != null) return
       }
-      useUiStore.getState().notify(d.text) // 与插件 ctx.notify 同一条吐司通道(2.6s 自动消失)
+      useUiStore.getState().notify(d.text, owner && name != null ? { owner, name } : undefined)
     }
     window.addEventListener('amadeus:toast', onToast)
     return () => window.removeEventListener('amadeus:toast', onToast)

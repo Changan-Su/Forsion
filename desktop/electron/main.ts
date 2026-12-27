@@ -4728,6 +4728,9 @@ app.whenReady().then(async () => {
           return body?.report ?? null
         } catch { return null }
       },
+      ...(PRODUCT.agentBackend ? {
+        engineDiagnostics: (await import('./engineDiagnostics')).createEngineDiagnostics(backend),
+      } : {}),
       // ── 后台下发的卜算子设置:只转交给引擎 ──
       museControl: () => museControlHost,
       // ── 0.10 起:退出前问一次(蓬洲云还有文件在传)──
