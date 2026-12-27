@@ -206,7 +206,7 @@ async function main() {
     r = await find('framed', '/framed')
     const framed = r.value?.[0]
     check('the player iframe loads on port 8443', site.hits('api', from).some((x) => x.path === '/player' && x.port === '8443'))
-    check('findVideo finds the mislabeled playlist on port 8443', framed?.kind === 'hls' && framed.url.startsWith(`${at('cdn')}:8443/hls/index.m3u8?`), j(r))
+    check('findVideo finds the playlist on port 8443', framed?.kind === 'hls' && framed.url.startsWith(`${at('cdn')}:8443/hls/index.m3u8?`), j(r))
     if (framed) {
       from = site.log.length
       await mount({ found: framed.id })
