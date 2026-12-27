@@ -1,0 +1,76 @@
+/* 选区盖在表上面。淡底有的主题是不透明的,用正常叠法会盖住字;取暗 / 取亮只给空白处上色,字和芯片不变。 */
+.amx-db-scroll[data-grid] { position: relative; }
+.amx-db-selfill, .amx-db-selframe { position: absolute; pointer-events: none; }
+.amx-db-selfill { z-index: 2; background: var(--sel-fill); mix-blend-mode: darken; }
+:root.dark .amx-db-selfill { mix-blend-mode: lighten; }
+.amx-db-selframe { z-index: 2; box-sizing: border-box; border: var(--focus-ring) solid var(--sel-line); }
+.amx-db-selframe[data-cut] { border-left: 0; }
+.amx-db-fillhandle {
+  position: absolute; z-index: 2; box-sizing: border-box; width: 9px; height: 9px; margin: -5px 0 0 -5px;
+  border: 1px solid var(--bg-card); background: var(--sel-line); cursor: crosshair; touch-action: none;
+}
+/* 鼠标不好对准 9px,命中区放宽一圈 */
+.amx-db-fillhandle::after { content: ''; position: absolute; inset: -4px; }
+.amx-db-scroll[data-grid-drag] .amx-db-fillhandle { pointer-events: none; }
+.amx-db-scroll[data-grid-drag], .amx-db-scroll[data-grid-drag] * { user-select: none; }
+.amx-db-scroll[data-grid-drag='fill'], .amx-db-scroll[data-grid-drag='fill'] * { cursor: crosshair; }
+
+.amx-db-gridinput {
+  position: absolute; left: 0; top: 0; z-index: 2; box-sizing: border-box; width: 1px; height: 1px; margin: 0;
+  padding: var(--db-cell-pad-block) var(--db-cell-pad-inline); border: 0; outline: none; resize: none; overflow: hidden;
+  background: var(--bg-card); color: var(--text); font: 400 var(--db-text-size)/var(--db-line-height) var(--font-ui);
+  opacity: 0; pointer-events: none;
+}
+/* 输入法正在拼的这一串直接显示在格子里 */
+.amx-db-gridinput[data-composing] { opacity: 1; outline: var(--focus-ring) solid var(--sel-line); outline-offset: calc(-1 * var(--focus-ring)); }
+
+.amx-db-scroll[data-grid] .amx-db-value-display { cursor: default; }
+.amx-db .amx-db-scroll[data-grid] .amx-db-cellbtn:hover { background: transparent; }
+.amx-db .amx-db-scroll[data-grid] .amx-db-cell[data-gcol]:focus { box-shadow: none; }
+
+/* 行首 28px:手柄 13px,剩下的给勾选。删除挪到行尾那一格。 */
+.amx-db-rowcheck {
+  flex: 1 1 auto; display: flex; align-items: center; justify-content: center; min-width: 0; padding: 0; border: 0; background: transparent; cursor: default; opacity: 0;
+  transition: opacity var(--duration-instant) var(--ease-surface);
+}
+.amx-db-rowgutter .amx-db-rowcheck { padding-inline-end: 2px; }
+.amx-db-hrow > .amx-db-rowgutter { border-right-color: transparent; }
+.amx-db-hrow > .amx-db-rowgutter .amx-db-rowcheck { padding-inline-start: 13px; }
+.amx-db-row:hover > .amx-db-rowgutter .amx-db-rowcheck, .amx-db-rowcheck:focus-visible, .amx-db-scroll[data-checking] .amx-db-rowcheck { opacity: 1; }
+.amx-db-tick {
+  flex: none; display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: 13px; height: 13px;
+  border: 1px solid var(--text-faint); border-radius: 3px; background: var(--bg-card);
+}
+.amx-db-tick[data-state] { border-color: var(--action-fill); background: var(--action-fill); color: var(--on-action); }
+.amx-db-tick svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.amx-db .amx-db-row[data-checked], .amx-db .amx-db-row[data-checked]:hover { --fz-row: var(--sel-fill); background: var(--sel-fill); }
+.amx-db-rowtail { display: flex; align-items: stretch; }
+
+.amx-db-pop .amx-db-bulklabel { padding: var(--menu-item-pad-block) var(--menu-item-pad-inline); color: var(--text-muted); font: 400 var(--db-meta-size)/var(--db-meta-line-height) var(--font-ui); }
+
+/* 勾着行时浮在表底下;表比一屏长就贴着可见区的下沿。自己不占高度,出来时表不挪。 */
+.amx-db-bulk { position: sticky; bottom: 56px; z-index: var(--z-view-float); display: flex; justify-content: center; height: 0; pointer-events: none; }
+.amx-db-bulkbar {
+  position: absolute; top: 8px; display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 6px 0 14px; pointer-events: auto; white-space: nowrap;
+  border-radius: var(--radius-md); outline: var(--border-width) solid var(--border); background: var(--surface-menu, var(--bg-card)); backdrop-filter: var(--surface-blur, none); box-shadow: var(--card-shadow);
+  color: var(--text); font: 400 var(--db-meta-size)/var(--db-meta-line-height) var(--font-ui);
+  animation: amx-db-bulk-in var(--duration-fast, 0.15s) var(--ease-surface);
+}
+@keyframes amx-db-bulk-in { from { opacity: 0; transform: translateY(6px); } }
+.amx-db-bulkbar > .amx-db-bulksep { width: 1px; height: 18px; margin: 0 4px; background: var(--border); }
+.amx-db-bulkbar > button {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.amx-db-bulkbar > button:is(:hover, :focus-visible, [aria-expanded='true']) { background: var(--menu-hover); }
+.amx-db-bulkbar > button:focus-visible { outline: var(--focus-ring) solid var(--accent-line); outline-offset: calc(-1 * var(--focus-ring)); }
+.amx-db-bulkbar > button[data-danger] { color: var(--danger); }
+.amx-db-bulkbar > button svg { width: 14px; height: 14px; }
+.amx-db-pop:not(.amx-coverpick) .amx-db-opt > .amx-db-bulknext { margin-inline-start: auto; color: var(--text-muted); }
+.amx-db-pop .amx-db-bulkfield { display: flex; gap: 6px; padding: var(--menu-item-pad-block) var(--menu-item-pad-inline); }
+.amx-db-pop .amx-db-bulkfield > input { flex: 1; min-width: 0; }
+.amx-db-pop .amx-db-bulkapply {
+  flex: none; height: 28px; padding: 0 12px; border: 0; border-radius: var(--radius-sm); background: var(--action-fill); color: var(--on-action); font: inherit; cursor: pointer;
+}
+.amx-db-pop .amx-db-bulkapply:hover { background: var(--action-fill-hover); }
+@media (max-width: 640px) { .amx-db-bulkbar > button:not([aria-label]) svg { display: none; } }
+@media (prefers-reduced-motion: reduce) { .amx-db-bulkbar { animation: none; } .amx-db-rowcheck { transition: none; } }

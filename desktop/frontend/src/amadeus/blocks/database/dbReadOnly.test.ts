@@ -116,7 +116,7 @@ describe('内存源 / 只读 / 开行接缝', () => {
     await mount({ db: memDb(), readOnly: true })
     const gutters = dataRows()[0].querySelectorAll('.amx-db-rowgutter')
     expect(gutters).toHaveLength(1)
-    expect(gutters[0].children).toHaveLength(0) // 拖柄/删除都撤了,格子本身留着
+    expect(gutters[0].querySelectorAll('.amx-db-rowdrag, .amx-db-rowdel')).toHaveLength(0) // 拖柄/删除都撤了,留下勾选(能复制整行)
     // 每行的直接子元素数 = 1(槽位) + 列数 + 1(末位占位),与表头行逐格对齐
     const cols = host().querySelectorAll('.amx-db-hrow .amx-db-th').length
     expect(dataRows()[0].children).toHaveLength(cols + 2)

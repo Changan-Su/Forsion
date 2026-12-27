@@ -2,7 +2,7 @@
  *  筛选、排序、折叠之后还认得出是哪几格,中间的行没画出来也能复制、清空、填充。 */
 
 /** 显示出来的一处行。同一行会同时出现在几个组里,key 把它们分开;普通表的 key 就是行编号。 */
-export interface GridSlot { key: string; rowId: string }
+export interface GridSlot { key: string; rowId: string; group?: string }
 export interface GridPoint extends GridSlot { col: string }
 export type GridSel =
   | { kind: 'cells'; anchor: GridPoint; focus: GridPoint }
@@ -11,9 +11,9 @@ export type GridSel =
   | { kind: 'rows'; keys: string[] }
 export interface GridShape { slots: readonly GridSlot[]; cols: readonly string[] }
 export interface GridRect { r0: number; r1: number; c0: number; c1: number }
-export type GridStep = 'left' | 'right' | 'up' | 'down' | 'next' | 'previous' | 'home' | 'end' | 'first' | 'last'
+export type GridStep = 'left' | 'right' | 'up' | 'down' | 'next' | 'previous' | 'home' | 'end' | 'top' | 'bottom' | 'first' | 'last'
 
-export const slotOf = (rowId: string, group?: string): GridSlot => ({ key: group === undefined ? rowId : JSON.stringify([group, rowId]), rowId })
+export const slotOf = (rowId: string, group?: string): GridSlot => (group === undefined ? { key: rowId, rowId } : { key: JSON.stringify([group, rowId]), rowId, group })
 export const single = (p: GridPoint): GridSel => ({ kind: 'cells', anchor: p, focus: p })
 
 /** 这一处还在就用它;改了分组的值,行会跳到别的组里,这时跟着行走。 */
@@ -70,6 +70,8 @@ export function stepPoint(g: GridShape, from: GridPoint, step: GridStep): GridPo
   else if (step === 'down') r = Math.min(last, r + 1)
   else if (step === 'home') c = 0
   else if (step === 'end') c = w - 1
+  else if (step === 'top') r = 0
+  else if (step === 'bottom') r = last
   else if (step === 'first') { r = 0; c = 0 }
   else if (step === 'last') { r = last; c = w - 1 }
   else {

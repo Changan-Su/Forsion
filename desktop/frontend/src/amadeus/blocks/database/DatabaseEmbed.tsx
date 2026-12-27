@@ -43,7 +43,7 @@ import { backLinkEdit, backLinkSet, isLinksProjection, projectionIssue } from '@
 import { orderColumns } from '@amadeus-shared/db/viewCols'
 import { formatNumber, hasNumberFormat, PRECISION_MAX, PRECISION_MIN } from '@amadeus-shared/db/numberFormat'
 import { addFileRefs, fileRefs, removeFileAt } from '@amadeus-shared/db/fileCell'
-import { buildDbCsv, csvExportMode, exportCsvFile } from './csvExport'
+import { buildDbCsv, csvCellText, csvExportMode, exportCsvFile } from './csvExport'
 import './cellFormat.css'
 import './readOnlyCells.css'
 import './cellInteraction.css'
@@ -63,6 +63,13 @@ import { optionUsage } from '@amadeus-shared/db/options'
 import { TypeChange, convertTarget, isConversion, wantsLook } from './TypeChange'
 import { convertColumn, type ConvertOptions } from '@amadeus-shared/db/convert'
 import { cellDraftValue, nextGridCellIndex, type GridMove } from './cellInteraction'
+import { notifyApp } from '../../../stores/notificationStore'
+import { isCoarsePointer } from '../../../touch'
+import { BulkBar } from './BulkBar'
+import { applyWrites, resolveWrites, withNewOptions, type CellWrite, type ClipGrid, type FitCtx } from './gridClipboard'
+import { AllCheck, GridLayer, RowCheck } from './GridLayer'
+import { slotOf, type GridShape, type GridSlot } from './gridSelection'
+import { cellOfGridInput, useGridSelection } from './useGridSelection'
 import { buildTree } from '@amadeus-shared/db/tree'
 import { GROUP_TYPES, groupRows, visibleGroups, type RowGroup } from '@amadeus-shared/db/groupRows'
 import { foldRows, foldSummary, resolveFold, type FoldUnit } from '@amadeus-shared/db/foldRows'
@@ -80,7 +87,7 @@ import { linkTarget, resolvePageName } from '@amadeus-shared/links'
 import { useDbStore } from '../../store/dbStore'
 import { mutateWithUndo, undoGroup, withoutUndo } from '../../store/dbUndo'
 import { mutateLinked, renameNoteKey, setNoteCell } from './undoableEdits'
-import { handleUndoKey, keepFocus, useDbUndoKeys, withUndoToast } from './dbUndoKeys'
+import { handleUndoKey, keepFocus, useDbUndoKeys, withRowsDeleted, withUndoToast } from './dbUndoKeys'
 import { renameDb } from '../../lib/dbFileOps'
 import { useNoteViewStore } from '../../store/noteViewStore'
 import { usePageStore, useScopedPageStore } from '../../store/pageStore'
@@ -210,6 +217,10 @@ registerMessages({
   'dbembed.new': { zh: '新建', en: 'New' },
   'dbembed.renameFail': { zh: '重命名失败：{msg}', en: 'Rename failed: {msg}' },
   'dbembed.deleteNoteConfirm': { zh: '删除此行会一并删除对应的笔记文件，确定？', en: 'Deleting this row also deletes its note file. Continue?' },
+  'dbembed.deleteNotesConfirm': { zh: '删除这 {n} 行会一并删除对应的笔记文件，确定？', en: 'Deleting these {n} rows also deletes their note files. Continue?' },
+  'dbgrid.failed': { zh: '有 {n} 格填不进去，没有动', en: '{n} cells couldn’t take the value, left as they were' },
+  'dbgrid.droppedCols': { zh: '右边放不下，少贴了 {n} 列', en: '{n} columns didn’t fit and were left out' },
+  'dbgrid.droppedRows': { zh: '这张表不能从粘贴里加行，少贴了 {n} 行', en: 'Pasting can’t add rows here, so {n} rows were left out' },
   // 表体
   'dbembed.noColumns': { zh: '没有列。', en: 'No columns yet.' },
   'dbembed.newColName': { zh: '列 {n}', en: 'Column {n}' },
@@ -599,6 +610,8 @@ interface CellEnv {
  *  ⚠️ 点外关闭走的是遮罩的 React onMouseDown —— 合成事件穿 portal 照常冒泡到 DbTable,所以 portal 之后
  *  「点弹层里面」仍被 stopPropagation 挡住,不会被当成外面。 */
 const PopHostCtx = createContext<HTMLElement | null>(null)
+/** 这一格在「点一下选中」的表里。记录页、触屏上的表不在。 */
+const InGridCtx = createContext(false)
 /** The column whose text is inline Markdown (a todo list's title column, written by the todo Chat Box with
  *  `format: 'inline'`): table cells show the formatting, the other layouts read it as plain text. null = none. */
 const MarkdownTitleColCtx = createContext<string | null>(null)
@@ -1118,15 +1131,17 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       return rows === d.rows ? d : { ...d, rows } // 引用没变 = 没动 → 不产生保存/撤销点
     })
   }
-  const delRow = (rowId: string): void => {
-    if (readOnly) return
+  const delRow = (rowId: string): void => delRows([rowId])
+  const delRows = (ids: string[]): void => {
+    if (readOnly || !ids.length) return
     if (isNoteView) {
-      if (window.confirm(t('dbembed.deleteNoteConfirm'))) void nv().deleteNote(noteFolder as string, rowId)
+      if (window.confirm(t(ids.length > 1 ? 'dbembed.deleteNotesConfirm' : 'dbembed.deleteNoteConfirm', { n: ids.length }))) for (const id of ids) void nv().deleteNote(noteFolder as string, id)
       return
     }
+    const gone = new Set(ids)
     // 同文件内的自引用(本表 rowlink 指回本表)顺手摘掉;跨文件悬空刻意不级联(见 rowLink.dropSelfRefs)。
     // 在回调内按 d 算(CAS 重放语义),不用渲染期闭包的 rows。
-    withUndoToast(undoRef, t('dbundo.rowDeleted'), () => m((d) => dropSelfRefs({ ...d, rows: d.rows.filter((r) => r.id !== rowId) }, rowId, [dbPath, dbRef])))
+    withRowsDeleted(undoRef, ids.length, () => m((d) => ids.reduce((acc, id) => dropSelfRefs(acc, id, [dbPath, dbRef]), { ...d, rows: d.rows.filter((r) => !gone.has(r.id)) })))
     keepFocus(tableRef.current)
   }
   /** 加一列(给了 at 就挨着那一列),跟着打开它的菜单、选中列名,接着就能起名和选类型。
@@ -1633,6 +1648,54 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     return { ...rest, avatar: rest.avatar ? { src: rest.avatar.src, letter: rest.avatar.letter } : undefined }
   }
 
+  /** 显示出来的每一处行,按屏幕上的顺序。折叠着的组和汇总行不算,同一行在几个组里就有几处。 */
+  const gridShape = (): GridShape => {
+    const folded = (list: DbRow[], group?: string): GridSlot[] => (foldRule
+      ? foldRows(list, foldRule).flatMap((u) => (u.rows.length === 1 || expandedFolds.has(`${view.id}|${u.key}`) ? u.rows : []))
+      : list).map((r) => slotOf(r.id, group))
+    return {
+      cols: visCols.map((c) => c.id),
+      slots: treeNodes ? treeNodes.map((n) => slotOf(n.row.id)) : !tableGroupCol ? folded(rows)
+        : shownGroups.flatMap((g) => (collapsedGroups.has(`${view.id}|${tableGroupCol.id}|${g.key}`) ? [] : folded(g.rows, g.key))),
+    }
+  }
+  const gridRow = (id: string): DbRow | undefined => compRows.find((r) => r.id === id) ?? baseRows.find((r) => r.id === id)
+  // 笔记视图的「笔记」列是文件名,成片改等于成片重命名文件,不收
+  const gridFit: FitCtx = { baseOf: resolveBaseType, locked: (c) => isComputed(c.type) || isStamped(c.type) || (isNoteView && c.type === 'page'), stamp: newRowCells }
+  /** 粘贴、清空、向下填、批量改都走这里:一次写完,撤销算一步。 */
+  const gridWrite = (writes: readonly CellWrite[], newRows: readonly string[] = []): void => {
+    if (readOnly || !writes.length) return
+    const plan = resolveWrites(db.columns, writes, gridFit)
+    const act1 = (): void => {
+      if (isNoteView) {
+        if (plan.options.size) m((d) => withNewOptions(d, plan.options))
+        for (const c of plan.cells) if (JSON.stringify(gridRow(c.rowId)?.cells[c.colId]) !== JSON.stringify(c.value)) setCell(c.rowId, c.colId, c.value)
+        return
+      }
+      const idCol = db.columns[0]?.id ?? ''
+      for (const col of db.columns) {
+        const hits = plan.cells.filter((c) => c.colId === col.id)
+        if (hits.length) act('row.edit', { db: dbRef, p: col.name, v: shortVal(hits[0].value), text: `${shortVal(gridRow(hits[0].rowId)?.cells[idCol])}${hits.length > 1 ? ` +${hits.length - 1}` : ''}` })
+      }
+      m((d) => applyWrites(d, writes, newRows, gridFit))
+    }
+    if (undoRef === undefined) act1(); else undoGroup(undoRef, undefined, act1)
+    if (plan.failed) notifyApp({ text: t('dbgrid.failed', { n: plan.failed }), receipt: true })
+  }
+  const gridCopy = (slots: readonly GridSlot[], colIds: readonly string[]): ClipGrid => {
+    const cols = colIds.flatMap((id) => db.columns.find((c) => c.id === id) ?? []), of = slots.map((s) => gridRow(s.rowId))
+    return {
+      text: of.map((r) => cols.map((c) => (r ? csvCellText(r, c, { targetDb: refDbByPath }) : ''))),
+      raw: { cols: cols.map((c) => ({ type: c.type, ...(c.refDb ? { refDb: c.refDb } : {}) })), cells: of.map((r) => cols.map((c) => r?.cells[c.id])) },
+    }
+  }
+  const grid = useGridSelection(tableRef, {
+    enabled: isTableLike && !compact && !onRowOpen && !isCoarsePointer(),
+    readOnly: !!readOnly, shape: gridShape, columns: db.columns, valueOf: (rowId, colId) => gridRow(rowId)?.cells[colId], copyOf: gridCopy,
+    write: gridWrite, newId: isNoteView ? null : dbId,
+    onDropped: (cols, lost) => notifyApp({ text: [cols && t('dbgrid.droppedCols', { n: cols }), lost && t('dbgrid.droppedRows', { n: lost })].filter(Boolean).join(' · '), receipt: true }),
+  })
+
   const openPop = (e: ReactMouseEvent, p: Omit<Pop, 'x' | 'y' | 'anchorTop'>): void => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
     setPop({ ...p, x: r.left, y: r.bottom + 4, anchorTop: r.top })
@@ -2057,14 +2120,16 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
           onGoTable={() => { const tv = views.find((v) => !['kanban', 'calendar', 'gallery', 'chart', 'form', 'gantt'].includes(v.type)); if (tv) pickView(tv) }}
         />
       ) : (
-        <div
+        <InGridCtx.Provider value={grid.enabled}><div
           className="amx-db-scroll"
+          ref={grid.hostRef}
+          data-grid={grid.enabled || undefined}
           data-tree={treeCol ? (tree.flat ? `flat:${tree.reason ?? ''}` : 'tree') : undefined}
           data-orphans={treeCol && tree.orphanIds.length ? String(tree.orphanIds.length) : undefined}
         >
           {frozenCols > 0 && <FrozenColumns count={frozenCols} layout={gridCols} />}
           <div className="amx-db-row amx-db-hrow" style={{ gridTemplateColumns: gridCols }}>
-            <div />
+            {grid.enabled ? <div className="amx-db-rowgutter"><AllCheck grid={grid} slots={() => gridShape().slots} /></div> : <div />}
             {visCols.map((col) => {
               const cs = sortOf(col.id)
               const typeLabel = t(colMeta(col.type).labelKey)
@@ -2102,7 +2167,12 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                       setColDrag({ id: col.id, overId: col.id, after: false })
                     }}
                     onDragEnd={() => setColDrag(null)}
-                    onClick={(e) => (readOnly ? cycleColSortLocal(col.id) : openPop(e, { kind: 'colmenu', colId: col.id }))}
+                    onClick={(e) => {
+                      if (grid.enabled) grid.selectCol(col.id, e.shiftKey)
+                      if (grid.enabled && e.shiftKey) return
+                      if (readOnly) cycleColSortLocal(col.id)
+                      else openPop(e, { kind: 'colmenu', colId: col.id })
+                    }}
                     onContextMenu={readOnly ? (e) => { e.preventDefault(); openPop(e, { kind: 'colmenu', colId: col.id }) } : undefined}
                     title={isIdentity(col.id) ? t('dbembed.colMenuHintFixed', { type: typeLabel }) : t('dbembed.colMenuHint', { type: typeLabel })}
                   >
@@ -2125,7 +2195,8 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
 
           {(() => {
             /** 树节点(平铺 / 非树时为 null):只影响首个数据格里的缩进条 + 折叠钮,行本身的结构一格不动。 */
-            const renderRow = (row: DbRow, node?: { depth: number; hasKids: boolean } | null): ReactNode => {
+            const rowDel = (id: string): ReactNode => !readOnly && <button className="amx-db-rowdel" onClick={() => delRow(id)} title={t('dbembed.deleteRow')} aria-label="delete row">✕</button>
+            const renderRow = (row: DbRow, group?: string, node?: { depth: number; hasKids: boolean } | null): ReactNode => {
               // rowAttrs 里的 `class` 并进行的 className(与降级路径的 `<tr class>` 同语义),不能原样摊给 React。
               const { class: extraClass, ...extraAttrs } = (rowAttrs?.(row) ?? {}) as Record<string, string>
               return (
@@ -2134,6 +2205,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                 className={`amx-db-row${selectedRowId === row.id ? ' amx-db-row--selected' : ''}${extraClass ? ' ' + extraClass : ''}`}
                 key={row.id}
                 data-row={row.id}
+                data-slot={grid.enabled ? slotOf(row.id, group).key : undefined}
                 data-depth={node ? node.depth : undefined}
                 data-haskids={node?.hasKids || undefined}
                 style={{ gridTemplateColumns: gridCols }}
@@ -2171,13 +2243,13 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                     ⠿
                   </div>
                   )}
-                  {!readOnly && <button className="amx-db-rowdel" onClick={() => delRow(row.id)} title={t('dbembed.deleteRow')} aria-label="delete row">✕</button>}
+                  {grid.enabled ? <RowCheck grid={grid} slot={slotOf(row.id, group).key} /> : rowDel(row.id)}
                 </div>
                 {visCols.map((col, ci) => {
                   const meta = cellMeta?.[row.id]?.[col.id]
                   return (
                   <div className="amx-db-cell" key={col.id} data-coltype={resolveBaseType(col.type)} {...(meta?.attrs ?? {})}
-                    data-db-cell={readOnly ? undefined : col.id} tabIndex={readOnly ? undefined : 0}
+                    data-gcol={grid.enabled ? col.id : undefined} data-db-cell={readOnly ? undefined : col.id} tabIndex={readOnly ? undefined : grid.enabled ? -1 : 0}
                     onKeyDown={readOnly ? undefined : gridCellKeyDown}>
 
                     {/* 缩进条 + 折叠钮只挂在**首个数据格**(标题列):行首 28px 那格已被拖柄/删除占满,
@@ -2219,16 +2291,16 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                   </div>
                   )
                 })}
-                <div />
+                {grid.enabled ? <div className="amx-db-rowtail">{rowDel(row.id)}</div> : <div />}
               </div>
               )
             }
             /** 规则行折叠:一个单元 = 一条汇总行(点整行 / 折叠钮展开)+ 展开后的成员行(借树的缩进条,depth=1)。
              *  汇总行是合成的:恒只读(可编辑表里也是)、不给拖柄 / 删除 / rowAttrs / 开行;单成员的单元照常渲染成普通行。 */
-            const renderFolded = (list: DbRow[]): ReactNode[] => {
-              if (!foldRule) return list.map((r) => renderRow(r))
+            const renderFolded = (list: DbRow[], group?: string): ReactNode[] => {
+              if (!foldRule) return list.map((r) => renderRow(r, group))
               return foldRows(list, foldRule).flatMap((u) => {
-                if (u.rows.length === 1) return [renderRow(u.rows[0])]
+                if (u.rows.length === 1) return [renderRow(u.rows[0], group)]
                 const fKey = `${view.id}|${u.key}`
                 const open = expandedFolds.has(fKey)
                 const toggle = (): void => setExpandedFolds((prev) => {
@@ -2277,14 +2349,14 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                     <div />
                   </div>
                 )
-                return open ? [head, ...u.rows.map((r) => renderRow(r, { depth: 1, hasKids: false }))] : [head]
+                return open ? [head, ...u.rows.map((r) => renderRow(r, group, { depth: 1, hasKids: false }))] : [head]
               })
             }
             // 层级树:按树序渲染(父在前、子紧随、折叠隐藏后代)。treeNodes=null 即 buildTree 判了平铺 —— 走下面的老路。
             if (treeNodes) {
               return (
                 <>
-                  {treeNodes.map((n) => renderRow(n.row, n))}
+                  {treeNodes.map((n) => renderRow(n.row, undefined, n))}
                   {!readOnly && <button className="amx-db-addrow" onClick={() => addRow()}>{t('dbembed.addRow')}</button>}
                 </>
               )
@@ -2319,7 +2391,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                     <span className={g.value === null ? 'amx-db-lane-none' : `amx-db-chip ${typeof g.value === 'string' ? chipClass(g.value, tableGroupCol?.options, tableGroupCol?.optionColors) : chipClass(groupLabel(g))}`}>{groupLabel(g)}</span>
                     <span className="amx-db-lane-count">{g.rows.length}</span>
                   </button>
-                  {!collapsed && renderFolded(g.rows)}
+                  {!collapsed && renderFolded(g.rows, g.key)}
                   {!collapsed && !readOnly && (
                     <button className="amx-db-addrow" onClick={() => addRow(add)}>{t('dbembed.addRow')}</button>
                   )}
@@ -2347,8 +2419,14 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
             })}
             <div />
           </div>
-        </div>
+          {grid.enabled && <GridLayer store={grid.store} inputRef={grid.inputRef} readOnly={!!readOnly} />}
+        </div></InGridCtx.Provider>
       )}
+      {grid.enabled && <BulkBar grid={grid} readOnly={!!readOnly} chip={(c, label) => chipClass(label, c.options, c.optionColors)}
+        columns={() => visCols.filter((c) => !gridFit.locked(c) && c.type !== 'rowlink' && c.type !== 'file').map((col) => ({ col, base: resolveBaseType(col.type), icon: colMeta(col.type).icon }))}
+        onSet={(list, col, to) => gridWrite(list.map((r) => ({ rowId: r.rowId, colId: col.id, ...('text' in to ? to : { raw: { value: to.value, type: col.type, ...(col.refDb ? { refDb: col.refDb } : {}) } }) })))}
+        onDelete={(list) => { delRows(list.map((r) => r.rowId)); grid.clear() }}
+        renderPop={(at, close, children) => <PopShell x={at.x} y={at.y} anchorTop={at.anchorTop} prefer="above" onClose={close}>{children}</PopShell>} />}
 
       {pop && popCol && pop.kind === 'colmenu' && renderColMenu(popCol, pop, () => setPop(null))}
       {pop && popCol && popRow && pop.kind === 'options' && (
@@ -2616,6 +2694,7 @@ function ValueCell({ row, col, pagePath, setCell }: {
   const { t } = useI18n()
   const ps = useScopedPageStore()
   const mdCol = useContext(MarkdownTitleColCtx)
+  const inGrid = useContext(InGridCtx)
   const value = coerceForDisplay(row.cells[col.id], resolveBaseType(col.type))
   const kept = leftoverOf(row.cells[col.id], col)
   const textValue = kept ?? (value == null ? '' : String(value))
@@ -2697,7 +2776,7 @@ function ValueCell({ row, col, pagePath, setCell }: {
         onChange={onDraft}
         onBlur={() => { if (!wikiPick) commit() }}
         onKeyDown={keyDown}
-      /> : <div className="amx-db-value-display" onClick={() => begin()} title={t('dbembed.clickToEdit')}>
+      /> : <div className="amx-db-value-display" onClick={() => begin()} title={inGrid ? undefined : t('dbembed.clickToEdit')}>
         <span className="amx-db-value-text">
           {kept !== null ? <LeftoverText text={kept} type={t(colMeta(col.type).labelKey)} /> : shown ? (isText ? (col.id === mdCol ? inlineMdSegments : wikiSegments)(shown, (raw, nt) => openCellLink(ps, pagePath, raw, nt)) : shown) : <span className="amx-db-blank">{t('dbembed.blank')}</span>}
         </span>
@@ -3256,7 +3335,7 @@ function PendingFileChip({ file }: { file: PendingFile }) {
 
 // ── 弹层(fixed;点外关闭) ────────────────────────────────────────────────────
 
-function PopShell({ x, y, anchorTop, alignEnd, onClose, children }: { x: number; y: number; anchorTop?: number; alignEnd?: boolean; onClose: () => void; children: ReactNode }) {
+function PopShell({ x, y, anchorTop, prefer, alignEnd, onClose, children }: { x: number; y: number; anchorTop?: number; prefer?: 'above'; alignEnd?: boolean; onClose: () => void; children: ReactNode }) {
   const trigger = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null)
   useEffect(() => () => {
     const target = trigger.current?.closest<HTMLElement>('[data-db-cell]') ?? trigger.current
@@ -3270,12 +3349,12 @@ function PopShell({ x, y, anchorTop, alignEnd, onClose, children }: { x: number;
   }
   return (
     <PopLayer>
-      <div className="amx-db-popwrap" onMouseDown={close} onKeyDown={(event) => {
+      <div className="amx-db-popwrap" onMouseDown={(event) => { if (event.detail < 2) close() /* 双击的第二下:第一下刚把它打开 */ }} onKeyDown={(event) => {
         event.stopPropagation()
         if (event.nativeEvent.isComposing || event.keyCode === 229 || event.defaultPrevented) return
         if (event.key === 'Escape') { event.preventDefault(); close() }
         if (event.key === 'Tab') {
-          const cell = trigger.current?.closest<HTMLElement>('[data-db-cell]')
+          const cell = trigger.current?.closest<HTMLElement>('[data-db-cell]') ?? cellOfGridInput(trigger.current)
           if (cell) {
             event.preventDefault()
             const next = gridDestination(cell, event.shiftKey ? 'previous' : 'next')
@@ -3284,7 +3363,7 @@ function PopShell({ x, y, anchorTop, alignEnd, onClose, children }: { x: number;
           }
         }
       }}>
-        <OverlayAt className="amx-db-pop" alignEnd={alignEnd} x={x} y={y} anchorTop={anchorTop} onMouseDown={(e) => e.stopPropagation()}>
+        <OverlayAt className="amx-db-pop" alignEnd={alignEnd} x={x} y={y} anchorTop={anchorTop} prefer={prefer} onMouseDown={(e) => e.stopPropagation()}>
           {children}
         </OverlayAt>
       </div>

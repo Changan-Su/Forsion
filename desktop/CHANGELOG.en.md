@@ -21,6 +21,7 @@
 - **Database options** — Open an option cell and use More next to an option to rename it, change its color, merge it into another option or delete it. Drag the handle on the left to reorder. Renaming and merging update every cell that uses the option, and sorting by the column follows the order of its options.
 - **Database columns** — Click a column name to insert a column on either side, copy the column, or freeze up to it so it stays on the left while you scroll sideways. Name a new column by typing right away. On a record page, click a property name to open the same menu.
 - **Longer text in databases** — Open a text cell to see all of its text; it grows as you type. On a record page, press ⇧Return for a new line.
+- **Select cells in databases** — Click a cell to select it; click again, press Return or just start typing to edit it. Drag, ⇧-click or press ⇧ with an arrow key to select a block, press ⌘A for the whole table, or click a column name for the whole column. Copy and paste to and from Excel and tables on web pages: rows are added when there are not enough, and cells that cannot take a number or date stay as they were, with a notice of how many. Press Delete to clear, drag the small square at the corner or press ⌘D to fill down; each of these is one step to undo. Tick rows at the left edge, then use the bar below the table to edit a property, copy or delete them together. On Windows, use Ctrl instead of ⌘. On touch screens, one tap still opens a cell for editing.
 
 ## 2.15.16 (2026-12-26)
 
