@@ -189,26 +189,6 @@ export function quotaAdvisoryFor(quota: AccountQuotaView | null | undefined): Qu
   }
 }
 
-/**
- * 后台额度提醒:桶生效(有计入模型)且本期真的用过才提醒 —— 从没让 Muse 跑过云端默认模型的人,
- * 不该被一条「后台额度已用尽」吓到(份额被 admin 调成 0 时上限就是 0)。
- */
-export function backgroundAdvisoryFor(quota: AccountQuotaView | null | undefined): QuotaAdvisory | null {
-  const bg = quota?.background
-  if (!bg?.modelId) return null
-  if (!(Number(bg.dailyUsed) > 0 || Number(bg.weeklyUsed) > 0)) return null
-  return quotaAdvisoryFor(bg)
-}
-
-/** 聊天框只有一个提醒位:剩余比例更低的那条赢,打平时主额度优先(那是用户自己的对话)。 */
-export function pickQuotaAdvisory(
-  main: QuotaAdvisory | null,
-  background: QuotaAdvisory | null,
-): { advisory: QuotaAdvisory; bucket: 'main' | 'background' } | null {
-  if (main && (!background || main.remainingPercent <= background.remainingPercent)) return { advisory: main, bucket: 'main' }
-  return background ? { advisory: background, bucket: 'background' } : null
-}
-
 // ── 「用积分继续」开关的读写代数(2026-11-13)──────────────────────────────────────────────
 /**
  * 旧额度回包不能覆盖最近一次确认的积分开关。确认可以来自本窗口的写入，也可以来自设置窗口修改之后的一次读取。

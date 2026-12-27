@@ -5,7 +5,7 @@
  * 点底栏的一格 = dispatchNativeChromeSpace(NativeChromePlugin 的 action 回调走的同一个入口)。
  * 用 dev 服务而不是 build 产物:只有它能让台架 import 到与应用同一份 @lcl/engine 模块实例。
  *  ① 1180×820:从主页经底栏换到笔记 Space,并排左栏(.mb-sidecol)还在;停在笔记里重载(冷启动还原),左栏还在。
- *  ② 1180×820:主页(.hp-phone 版式)那一列左右留白相等。
+ *  ② 1180×820:主页的卡片左右留白相等。
  *  ③ 390×844:主页那一列左右留白相等、数值同改前(列宽 = 内容区,居中前后一个样)。
  * 截图与结果在 $OUT(缺省系统临时目录下的 forsion-pad-layout/)。
  */
@@ -94,13 +94,14 @@ async function openShell(browser, url, viewport, stub) {
   return { ctx, page, errors, boot, tapSpace }
 }
 
-/** 主页那一列相对内容区(.hp-root 去掉左右 padding)的左右留白。 */
+/** 主页卡片网格相对主页的左右留白。 */
 const stackGaps = (page) => page.evaluate(() => {
-  const root = document.querySelector('.hp-root.hp-phone')
-  const stack = root?.querySelector('.hp-stack')
-  if (!stack) return null
-  const r = root.getBoundingClientRect(); const s = stack.getBoundingClientRect(); const c = getComputedStyle(root)
-  return { left: s.left - r.left - parseFloat(c.paddingLeft), right: r.right - parseFloat(c.paddingRight) - s.right, width: s.width }
+  const root = document.querySelector('.home-portable')
+  const cards = [...(root?.querySelectorAll('.dash3-card') ?? [])].map((el) => el.getBoundingClientRect())
+  if (!cards.length) return null
+  const r = root.getBoundingClientRect()
+  const left = Math.min(...cards.map((c) => c.left)); const right = Math.max(...cards.map((c) => c.right))
+  return { left: left - r.left, right: r.right - right, width: right - left }
 })
 const sidecol = (page) => page.evaluate(() => {
   const el = document.querySelector('.mb-sidecol')
@@ -122,14 +123,11 @@ async function main() {
     const pad = await openShell(browser, dev.url, { width: 1180, height: 820 }, stub)
     await pad.boot()
     await pad.tapSpace('home')
-    // Measure the legacy composer on its own surface, after checking today's default.
     await pad.page.waitForSelector('.home-portable .hc')
-    await pad.page.locator('.home-portable-picker').selectOption('classic')
-    await pad.page.waitForSelector('.hp-root.hp-phone')
     await pad.page.screenshot({ path: path.join(OUT, 'home-1180.png') })
     await check(pad.page, '1180 主页那一列左右留白相等', async () => {
       const g = await stackGaps(pad.page)
-      assert(g, '没有 .hp-phone 主页')
+      assert(g, '主页没有卡片')
       assert(Math.abs(g.left - g.right) < 2, JSON.stringify(g))
       return g
     })
@@ -154,14 +152,11 @@ async function main() {
     const phone = await openShell(browser, dev.url, { width: 390, height: 844 }, stub)
     await phone.boot()
     await phone.tapSpace('home')
-    // Measure the legacy composer on its own surface, after checking today's default.
     await phone.page.waitForSelector('.home-portable .hc')
-    await phone.page.locator('.home-portable-picker').selectOption('classic')
-    await phone.page.waitForSelector('.hp-root.hp-phone')
     await phone.page.screenshot({ path: path.join(OUT, 'home-390.png') })
-    await check(phone.page, '390 主页那一列左右留白相等(改前:2.35 / 2.35,宽 354)', async () => {
+    await check(phone.page, '390 主页那一列左右留白相等', async () => {
       const g = await stackGaps(phone.page)
-      assert(g, '没有 .hp-phone 主页')
+      assert(g, '主页没有卡片')
       assert(Math.abs(g.left - g.right) < 1, JSON.stringify(g))
       return g
     })

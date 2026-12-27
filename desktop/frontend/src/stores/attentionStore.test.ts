@@ -195,6 +195,17 @@ describe('私聊 attention(Muse 主动发来 / 等你)', () => {
     off()
   })
 
+  it('任务回执返回时，新问题继续等用户回复', async () => {
+    const row = (id: string) => ({ id: 'task', awaiting_user: true, last_question: { id, text: 'Continue?', at: 1 } })
+    useApp.setState({ sessions: [row('first')] } as any)
+    state.dm.mockResolvedValueOnce(json({ unread: false, awaiting: false }))
+    const submitted = useAttention.getState().markRead('task', 'first')
+    useApp.setState({ sessions: [row('second')] } as any)
+    await submitted
+    expect(state.dm).toHaveBeenCalledOnce()
+    expect(useApp.getState().sessions[0].awaiting_user).toBe(true)
+  })
+
   it('failed receipt or a newer arrival keeps unread', async () => {
     useApp.setState({ sessions: [solo] } as any)
     useAttention.setState({ dm: { dm1: { unread: true, awaiting: false, count: 1 } } })

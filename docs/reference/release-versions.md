@@ -1,3 +1,8 @@
+---
+title: Desktop and engine release versions
+description: Desktop and the engine have independent version numbers. Desktop tags start with v and engine tags start with tangu-v.
+---
+
 # Release versions
 
 Desktop and engine versions are independent. Their tags are `v<desktop>` and `tangu-v<engine>`.

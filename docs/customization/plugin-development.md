@@ -181,10 +181,10 @@ Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚
 
 | 时刻 | 怎么动 | 用什么写 |
 |---|---|---|
-| 换一页、换一题 | 新内容淡入，从下方 8px 上来；旧的直接消失 | 关键帧；整块一起来就用 `data-motion="enter"`（宿主的是 4px） |
-| 列表依次出现（用户刚触发的） | 同上，每行比上一行晚 25ms，第 5 行往后和第 5 行同时 | 关键帧加延迟 |
-| 答对、答错、成功、失败 | 颜色渐变到位，对勾淡入；错的那一行左右轻晃一次（±4px） | 关键帧 |
-| 同一个东西从一处挪到另一处 | 从原来的位置滑到新位置，不是一处消失、另一处出现 | 关键帧加位置差 |
+| 换一页、换一题 | 新内容淡入，从下方上来一点；旧的直接消失 | 整块一起来用 `data-motion="enter"`（4px）；是一列就用 `"list"`（8px） |
+| 列表依次出现（用户刚触发的） | 同上，每行比上一行晚 25ms，第 5 行往后和第 5 行同时 | `data-motion="list"`，写在容器上 |
+| 答对、答错、成功、失败 | 颜色渐变到位，对勾淡入；错的那一行左右轻晃一次（±4px） | 晃动用 `data-motion="shake"`，其余用关键帧 |
+| 同一个东西从一处挪到另一处 | 从原来的位置滑到新位置，不是一处消失、另一处出现 | `ctx.ui?.slideFrom?.(el, was)` |
 | 进度变了 | 从刚才的长度走到新的长度 | 节点一直留着，用 `transition` |
 | 图或内容晚到 | 先把位置留好，到了再淡入，周围的东西不跳 | `data-motion="enter"` |
 | 点开、收起一块 | 展开、收起 | `data-motion="collapse"` 和 `"chevron"` |
@@ -194,22 +194,24 @@ Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚
 
 ### 先用宿主现成的
 
-`data-motion="enter"`、`data-motion="collapse"`、`data-motion="chevron"`、原生 `<details>` / `<dialog>` / `popover`，以及 `ctx.ui` 的菜单、对话框、提示框、分段控件，动画都由宿主负责，写法见[可复用界面组件](./ui-components.md)「宿主自动给的动效」。宿主没有的（错开出现、换位置、对错反馈）再自己写关键帧。
+`data-motion="enter"`、`"list"`、`"shake"`、`"collapse"`、`"chevron"`，`ctx.ui.slideFrom`，原生 `<details>` / `<dialog>` / `popover`，以及 `ctx.ui` 的菜单、对话框、提示框、分段控件，动画都由宿主负责，写法见[可复用界面组件](./ui-components.md)「宿主自动给的动效」。宿主没有的（颜色渐变到位、对勾淡入、正在播放）再自己写关键帧。
+
+`"list"`、`"shake"`、`ctx.ui.slideFrom` 是 2026-12-26 加的，2.15.16 和更早的版本没有：在那些版本上界面照常显示，只是这几处不动，不用另写一份。
 
 ### 自己写时的规矩
 
-- 时长和缓动只用宿主的：`--duration-instant` / `--duration-fast` / `--duration-slow`（100 / 150 / 250ms）；出现用 `--ease-surface`，离开用 `--ease-exit`，颜色和透明度用 `--ease-calm`，大块布局挪动用 `--ease-drawer`。
+- 时长和缓动只用宿主的：`--duration-instant` / `--duration-fast` / `--duration-base` / `--duration-slow`（100 / 150 / 200 / 250ms）；出现用 `--ease-surface`，离开用 `--ease-exit`，颜色和透明度用 `--ease-calm`，大块布局挪动用 `--ease-drawer`。
 - 一次变化从开始到停下不超过 250ms，错开的延迟也算在内。「正在播放」这种循环除外。
 - 不挡输入：动到一半，按键和点击照常生效，不等动画放完。
 - 只有刚发生的那一处动。点一行打勾，动的是这一行，不是整页。
 - 只动透明度、`translate`、`scale` 和颜色，不动宽高和边距。想让自定义属性本身渐变（数字滚动、底色浓度），先用 `@property` 登记它的类型。
-- 同一个元素上的两条动画别写同一个属性：后一条会整个盖掉前一条，不会叠加。进场还没放完就要晃动时，进场写 `translate`，晃动写 `transform`，并把两条列在同一个 `animation` 里。
+- 同一个元素上的两条动画别写同一个属性：后一条会整个盖掉前一条，不会叠加。宿主的 `shake` 可以和 `enter` 或 `list` 的进场同时放，不会互相盖。你自己给这个元素写了 `animation`，宿主的就整条不放了。
 - 不做动画强弱、开关之类的设置项。动画风格由用户在 Forsion 的外观设置里选，插件不读也不写 `<html>` 上的 `data-motion-theme`、`data-motion-fade`。
 
 ### 两个容易踩的坑
 
-1. **整页重画时 `transition` 不会动。** `el.innerHTML = …` 换掉了节点，新节点一出来就是终点的样子，`transition` 没有起点。最常见的是进度条：写了 `transition: width .3s`，因为每次点击都整页重画，实际从来没动过。两种办法：会连续变的东西（进度条）只建一次，放在重画的那块外面，以后只改样式，用 `transition`；非重画不可的用关键帧，并且只在刚发生时挂上。漏了「刚发生」这个判断，后面每次重画都会把动画再放一遍。动到一半又重画，新节点直接到终点就可以；想接着放，重画前读 `row.getAnimations()[0]?.currentTime`，重画后从延迟里减掉它（延迟可以是负的）。别拿时钟去推算，会往前蹦一帧。
-2. **减少动态效果时，错开的动画会晚一拍才冒出来。** 用户开了系统的「减少动态效果」或 Forsion 的「只淡入淡出」，宿主会把动画时长压到接近 0，但不压延迟，错开的那几行要空等一会儿才出现。这时一条都不要挂。用 `ctx.app.motion?.().reduce` 判断（两个开关都算在内），旧宿主没有这个接口就看 `prefers-reduced-motion`。
+1. **整页重画时 `transition` 不会动。** `el.innerHTML = …` 换掉了节点，新节点一出来就是终点的样子，`transition` 没有起点。最常见的是进度条：写了 `transition: width .3s`，因为每次点击都整页重画，实际从来没动过。两种办法：会连续变的东西（进度条）只建一次，放在重画的那块外面，以后只改样式，用 `transition`；非重画不可的用关键帧，并且只在刚发生时挂上。`data-motion` 也一样：写死在模板里，每次重画都是新节点，每次都会再放一遍。动到一半又重画，新节点直接到终点就可以；想接着放，重画前读 `row.getAnimations()[0]?.currentTime`，重画后从延迟里减掉它（延迟可以是负的）。别拿时钟去推算，会往前蹦一帧。
+2. **减少动态效果时，自己写的延迟会晚一拍。** 宿主的 `data-motion` 和 `ctx.ui.slideFrom` 已经处理好，不用判断。自己写了带延迟的关键帧才要管：用户开了系统的「减少动态效果」或 Forsion 的「只淡入淡出」时，2.15.16 和更早的版本只把时长压到接近 0，不压延迟，内容要空等一会儿才出现，所以 `ctx.app.motion?.().reduce` 为真时一条都不要挂（两个开关都算在内；没有这个接口就看 `prefers-reduced-motion`）。之后的版本在插件界面里连延迟一起去掉。靠延迟防闪的（进度圈 300ms 后才出现）写 `animation-delay: 300ms !important` 留住。
 
 ### 最小例子
 
@@ -219,8 +221,6 @@ Forsion 自己的界面里，刚发生的变化都会动一下，让人看清楚
 ctx.addStyle(`
 .pk-bar { height: 6px; border-radius: var(--radius-pill); background: var(--overlay-medium); overflow: hidden; }
 .pk-bar i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transition: scale var(--duration-slow) var(--ease-surface); }
-@keyframes pk-in { from { opacity: 0; translate: 0 8px; } }
-.pk-row[data-in] { animation: pk-in var(--duration-fast) var(--ease-surface) calc(var(--i) * 25ms) backwards; }
 `)
 ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list' }, mount(el) {
   const items = Array.from({ length: 12 }, (_, i) => ({ name: `物品 ${i + 1}`, done: false }))
@@ -228,16 +228,15 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
   root.innerHTML = '<div class="pk-bar"><i></i></div><div class="pk-list"></div><button class="btn sm pk-next">下一页</button>'
   const bar = root.querySelector('i'), list = root.querySelector('.pk-list')
   let page = 0, just = null                       // just：刚刚发生了什么，下一次重画用掉
-  const calm = () => ctx.app.motion?.().reduce ?? matchMedia('(prefers-reduced-motion: reduce)').matches
 
   function draw() {
-    const now = calm() ? null : just; just = null // 用完就清：同一页再画一遍不会重放
+    const now = just; just = null                 // 用完就清：同一页再画一遍不会重放
     bar.style.scale = `${items.filter((x) => x.done).length / items.length} 1` // 进度条一直是同一个节点，transition 就够
     list.innerHTML = items.slice(page * 5, page * 5 + 5)
       .map((x) => `<div class="pk-row"><button class="btn ghost sm">${x.done ? '✓' : '○'}</button> ${x.name}</div>`).join('')
+    list.dataset.motion = now === 'page' ? 'list' : '' // 换页：一行接一行进来；别的重画都清掉
     list.querySelectorAll('.pk-row').forEach((row, i) => {
-      if (now === 'page') { row.style.setProperty('--i', Math.min(i, 4)); row.dataset.in = '' } // 换页：一行接一行进来
-      if (now === i) row.firstChild.dataset.motion = 'enter' // 打勾：只有这一格动，用宿主现成的
+      if (now === i) row.firstChild.dataset.motion = 'enter' // 打勾：只有这一格动
       row.onclick = () => { const x = items[page * 5 + i]; x.done = !x.done; just = i; draw() }
     })
   }
@@ -247,27 +246,23 @@ ctx.registerView({ id: 'packing', title: { zh: '行李清单', en: 'Packing list
 } })
 ```
 
-同一个东西换位置（比如单词从题目滑到词卡），重画前后各量一次，把差值交给关键帧。界面有缩放，差值要除以 `currentCSSZoom`：
+同一个东西换位置（比如单词从题目滑到词卡），重画前量一次，重画后交给宿主。从旧位置滑到新位置要 250ms，界面缩放和减少动态效果由宿主处理。行内元素（`<span>`）要写 `display: inline-block` 才滑得动：
 
 ```js
-// CSS：@keyframes pk-move { from { translate: var(--dx) var(--dy); } }
-//      .pk-word[data-move] { animation: pk-move var(--duration-slow) var(--ease-surface); }
-const was = box.querySelector('.pk-word')?.getBoundingClientRect() // 上一次还没走完时，量到的就是半路的位置，会从那里接着走
+const was = box.querySelector('.pk-word')?.getBoundingClientRect() // 上一次还没滑完时，量到的就是半路的位置，会从那里接着走
 redraw()
-const word = box.querySelector('.pk-word')
-if (was && word && !calm()) {
-  const is = word.getBoundingClientRect(), z = word.currentCSSZoom || 1
-  word.style.setProperty('--dx', `${(was.left - is.left) / z}px`)
-  word.style.setProperty('--dy', `${(was.top - is.top) / z}px`)
-  word.dataset.move = ''
-}
+ctx.ui?.slideFrom?.(box.querySelector('.pk-word'), was)            // 没有旧位置、没挪动，就什么都不做
 ```
 
-答错时晃一下、声音播放时图标闪动：
+答错时晃一下，只在答完后的那次重画写上：
+
+```js
+if (now === 'wrong') row.dataset.motion = 'shake' // 左右各 4px，240ms；放完宿主会摘掉这个属性
+```
+
+声音播放时图标闪动，宿主没有现成的：
 
 ```css
-@keyframes pk-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
-.pk-row[data-wrong] { animation: pk-shake var(--duration-slow) var(--ease-calm); }          /* 只在答完后的那次重画写上 */
 @keyframes pk-pulse { 50% { opacity: 0.3; } }
 .pk-speaker[data-playing] { animation: pk-pulse calc(var(--duration-slow) * 3) var(--ease-calm) infinite; } /* 放完、出错或换页时去掉这个属性 */
 ```
@@ -374,7 +369,7 @@ const cookie = await acc.cookie('bilibili')     // Cookie 请求头;没登录 / 
 ```
 
 - 目前只有 `bilibili`（`platforms()` 列出当前宿主支持的）。平台名单由宿主写死，不能传任意域名。
-- 登录信息只在内置浏览器里（与内置浏览器共用登录状态），不进智库、不随云同步。`pasteCookie(platform, text)` 是给高级用户的兜底，也是写进内置浏览器。`disconnect` 会让内置浏览器退出这个平台，并撤回所有插件的授权。
+- 登录信息只在内置浏览器里（与内置浏览器共用登录状态），不进智库、不参与在线同步。`pasteCookie(platform, text)` 是给高级用户的兜底，也是写进内置浏览器。`disconnect` 会让内置浏览器退出这个平台，并撤回所有插件的授权。
 - 授权按「插件 × 平台」：用户在你的插件里点了连接 / 粘贴即视为同意你的插件使用；没授权过的插件调 `cookie()` 时，宿主先弹框问用户。
 - **登录信息别写进智库、日志、插件数据或提示词。**要交给 Agent 跑的脚本，放进 `POST /agent/runs` 的 `secret_env`（如 `{ "BLUEBIRD_COOKIE": cookie }`）：它只在内存里、只给这次 run 的 `run_bash` 子进程，脚本打印出来也会在交给模型前被替换成 `[REDACTED:名字]`；远程来源的 run 不收。变量名须全大写（`^[A-Z][A-Z0-9_]{2,63}$`），最多 8 个，不能用 `PATH`、`TANGU_*`、`FORSION_*` 等保留名。旧引擎会忽略这个字段（等于不带登录去取）。提示词里只告诉模型「变量已经设好、不要打印」。
 - 只有 `run_bash` 拿得到 `secret_env`，`run_background` 起的后台进程拿不到。Cookie 这种 `a=b; c=d` 的值会逐项打码。打码挡的是无意中打印；变量交给了模型能编程的 shell，存心编码绕得过，所以只交给你信任的脚本要用的东西。
@@ -521,6 +516,10 @@ await ctx.tts?.speak(text, { signal })
 ### 日历叠加源与日历设置
 
 日历插件还需要宿主日历叠上去的那几类只读来源：Agent 日程、你加的 .ics 订阅、Local↔Cloud 另一侧库里的表，以及你的日历设置（哪些表在日历里、各用哪一列当日期和完成勾选、颜色、藏起来的来源、新建事件默认落进哪张表）。插件必须声明 `calendar` 才拿得到；没声明的插件只能用原来的「把自己的表登记进日历」。拿到之后，插件改颜色、加减日历里的表，和你在日历左栏「日历」列表里改是同一处，只对当前库生效；叠加源只能看不能改。插件订阅期间，宿主替它按时刷新这些来源（.ics 订阅要联网，和打开着的日历共用一个计时器，不会多拉）。同一项还让插件增删、改名、立刻刷新 .ics 订阅，或导入一份本地 .ics 文本，和日历设置里的「订阅」是同一份列表；2026-12-24 起还能原地替换一份导入日历的内容（`ctx.calendar.ics.replaceText`），名字、颜色、隐藏都不变，有订阅地址的不能这样换；插件详情页那一行会多一项「读取 Agent 日程、.ics 订阅和另一侧库里的日历，管理 .ics 订阅并改日历设置」。另外，插件可以打开笔记并直接跳到某个标题（`ctx.app.openNote(path, { heading })`），加上 `preview: true` 就先在链接预览卡里打开（和正文点 `[[笔记#标题]]` 是同一张卡，卡头有展开、新标签、分屏，手机上没有后两个；用户关了链接预览时照旧整页打开）；通知上可以带一个按钮（比如「撤销」）；声明了 `databases` 的插件还能把宿主事件浮卡里那排字段（标题、时间、属性）挂进自己的卡片（`ctx.ui.mountRecord`），改动直接写回那张表。仪表盘卡片和插件自己的定时提醒还没有开放。2026-11-15 起，.ics 订阅和导入的日历里有事件写了地点、说明、链接时，这本日历多出 `location`、`description`、`url` 三列（列名按界面语言），某个事件没有这一项时那一格就是空的；老宿主只有名称和日期两列。接口细节见插件开发技能「日历叠加源与设置」一节。 声明了 `calendar` 的插件还可以用 `ctx.calendar.registerSourceOpener` 接住 Muse 卡片里的日历 / 待办来源：用户点那个来源时，宿主先把「日程还是待办、链接上的字、日期（有的话）、点的位置」交给插件，插件在原地弹那一条的小卡（⌘ / Ctrl 点，或主页建议卡这类没有点击位置的入口，则切到日历、定位到那一天）；插件认不出是哪一条就自己整页定位，回 false 时宿主照旧只切到日历。
+
+使用 `ctx.calendar.ics` 时，`importText(name, text, onSaved?)` 返回日历编号，`replaceText(id, text, onSaved?)` 返回 `true`，都表示日程已在当前窗口生效。两者在生效后同步调用可选的 `onSaved(saved)`，告诉插件这次改动是否已保存。导入返回 `null` 或替换返回 `false` 时，内容未变，也不会调用回调。旧宿主会忽略回调，没收到结果时保存状态未知。
+
+`refresh(id)` 只在这次拉取的内容已生效并保存时返回 `true`。请求被后一次刷新取代、日历被移除、没有订阅地址、拉取失败或保存失败时都返回 `false`。保存失败时，新日程仍可在当前窗口查看，关窗后可能丢失。宿主会提示用户，快照的 `icsSubscriptions[].error` 只记录拉取错误。
 
 ### Space 与 Ribbon 收纳架
 
@@ -1676,13 +1675,19 @@ off?.()
 
 ## IM 通道
 
-引擎插件可以接入一个新的聊天软件(比如企业微信),和内置的微信、Telegram、QQ 通道用同一套:连接即新会话、远程审批、`/new` `/model` 等命令、收件箱转发、侧栏里的通道文件夹都现成。装好之后「设置 → 通道」里多一张卡,填上插件要的凭据、点「连接」就能用;停用插件,这个通道随之停下,已绑定的会话还在。接口见插件开发技能「引擎插件」一节的 `ctx.registerChannel`;企业微信插件是现成的例子。
+引擎插件可以接入一个新的聊天软件(比如企业微信),和内置的微信、Telegram、QQ 通道用同一套:连接即新会话、远程审批、`/new` `/model` 等命令、收件箱转发、侧栏里的通道文件夹都现成。装好之后「设置 → 通道」里多一张卡,填上插件要的凭据并点「连接」。停用插件,这个通道随之停下,已绑定的会话还在。接口见插件开发技能「引擎插件」一节的 `ctx.registerChannel`;企业微信插件是现成的例子。
+
+单联系人通道由用户把电脑上显示的 6 位配对码私聊发给机器人来确认主人。驱动把消息原样交给引擎，不记录配对码。引擎处理配对消息，不把它交给 Agent。未启用 `multiPeer` 时，驱动必须给群聊的 `peerId` 加上 `group:` 前缀，引擎据此拒绝群聊绑定和群消息。
+
+如果平台限制主动发送的时间，请在 `ChannelDriver` 上声明 `proactiveWindowHours`（正数，单位为小时）。例如，设为 `24` 后，只有主人最后一次私聊来信未满 24 小时时，引擎才会向该通道发桌面任务提醒。没有来信时间时也会跳过。省略该字段表示不限时。`multiPeer` 通道不接收这类提醒。
 
 一个账号也可以服务多个联系人:写 `multiPeer: true`,每个联系人就有自己的绑定、会话和工作目录,对话互不相通。他们用的是同一个 Agent、同一个账号身份,所以 Agent 记忆是共用的,这些会话不用项目记忆。工作目录只是把文件分开,不是沙箱:工具走主机执行时仍然能读到别的目录,所以要自己把好谁能说话、工具怎么审批。谁能说话由驱动决定;这些联系人不是通道主人,所以只有 `/stop` 算命令,收件箱不转发,桌面也切换不了连接的会话。老引擎会静默忽略这个键,先判 `ctx.channelCapabilities?.multiPeer`。入站消息带 `agentSlug` 可以给这个联系人钉一个 Agent。
 
-凭据直接写进配置、没有人点「连接」的无人值守部署,再加 `selfConnect: true`:账号从没连过时,驱动交上来的第一个联系人会替本机用户连上。用户断开过的账号不会被连回去。
+无人值守部署可在 `multiPeer: true` 下加 `selfConnect: true`。凭据写在配置里、账号从没连过时，驱动交来的第一条消息会触发连接。用户断开过的账号不会自动重连。
 
 驱动实现 `sendApproval` 后,审批不再发文字卡,而是把工具名、参数和预览交给驱动画,由 `respond` 兑现:文字消息批不了它,也作废不了它,10 分钟没人答按拒绝。实现 `settleApproval` 能知道卡是怎么结束的。界面半身可以用 `ctx.tangu.connectChannel(kind, fields, { modelId })` 替用户填好并连接自己捆绑的通道,只在桌面可用,别的插件的通道会被拒绝。`modelId` 在通道还没选过模型时当默认模型,用户选过的不动。
+
+连接成功时返回 `{ ok: true, accountId, label, sessionId, pairing?: { code: string, expiresAt: number } }`。有 `pairing` 时，在本机显示 6 位数字字符串 `code`，保留开头的零，提示用户在 10 分钟内私聊发给机器人。`expiresAt` 是到期时的 Unix 毫秒时间戳。不要存储、记录或转发配对码。旧宿主、旧引擎和 `multiPeer` 通道不会返回 `pairing`。插件不显示配对码也不影响使用，用户可以在「设置 → 通道」里拿到新码。
 
 驱动可以让别人派来的活在主人的一个文件夹里做:先判 `ctx.channelCapabilities?.workspace`,入站消息带上 `workspace: { root, autonomy, requester, taskKey }`,并实现 `onTaskEvent` 接收进度和结果。谁能用、用哪个文件夹由驱动按主人在本机的设置核对,宿主看到这个字段就当主人已经放行。git 仓在单独的副本里做,只含已提交的内容;其他文件夹就地做,一次一件。推送只推新分支。推送、删除已有文件和联网每次都经 `sendApproval` 问主人,卡上带 `ownerOnly`,不能让派活的人答;推送卡要把 `change` 里的远端地址、分支、提交号和提交说明都给主人看。再实现 `workspaceStillGranted`:引擎开工前会问一次,重新读主人的设置,仍然允许才回 `true`。`onTaskEvent` 抛错表示稍后再送,永远送不到的要正常返回。`ctx.channelWorkspace` 用来验文件夹、查这台电脑有没有命令行、取消和续做。同一个 `taskKey` 只做一次。
 
@@ -2004,7 +2009,7 @@ ctx.summary?.registerCard({ id, title: { zh, en }, defaultCollapsed, mount(el, h
 
 ## 主页小组件（2026-11-07 起）
 
-主页左右两栏和下排可以放小组件。插件可以出自己的卡：卡长什么样声明在 manifest，数据由插件喂、卡由宿主画，和内置的「收件箱」「最近笔记」同一套样子。用户在主页右键 →「编辑主页」→「添加组件」，插件的卡在「插件」那一组里；插件停用时卡上留一个「已停用」占位，插件卸载了卡就不画（摆放留着，装回来就回来）。
+主页是一块仪表盘，上面可以放小组件。插件可以出自己的卡：卡长什么样声明在 manifest，数据由插件喂、卡由宿主画，和内置的「收件箱」「最近笔记」同一套样子。用户在主页点「编辑布局」→「添加组件」，插件的卡在「内容」那一组里；插件停用时卡上留一个「已停用」占位，插件卸载了卡就不画（摆放留着，装回来就回来）。
 
 这一版只开**列表型**：一行是左边的时间或勾选框、标题、右边一小段说明，可以分组（比如「明天」），底下可以有一行小字。卡只读，点卡头或点行会打开你声明的 Space；第一版不能在卡上勾选或写回。
 
@@ -2041,14 +2046,14 @@ ctx.widgets?.invalidate('today') // 数据变了，请宿主重拿
 
 ### 小 / 中 / 大三档，放进仪表盘（2026-12-19 起）
 
-卡也能摆进仪表盘（包括当主页用的仪表盘）：编辑仪表盘 →「添加组件」，在「内容」组里。仪表盘上的卡按三档取数：`sm` 是小，`md` / `wide` 是中，`lg` / `full` 是大。经典主页这一版不分档，按中档取数、整份画。
+卡也能摆进仪表盘（包括当主页用的仪表盘）：编辑仪表盘 →「添加组件」，在「内容」组里。仪表盘上的卡按三档取数：`sm` 是小，`md` / `wide` 是中，`lg` / `full` 是大。换成插件画的主页时不分档，按中档取数、整份画。
 
 `provide` 的回调第一个参数是 `{ size, surface }`：`size` 是 `'s'` / `'m'` / `'l'`，`surface` 是 `'home'` 或 `'dashboard'`。同一张卡在两处、两种大小，宿主会各调一次、各存一份。旧宿主传 `{}`，按中档处理。
 
 ```js
 ctx.widgets?.provide('today', async ({ size = 'm', surface } = {}, { signal }) => {
   const events = await readToday(signal)
-  // 经典主页(surface 是 home 或没给)整份画:只在仪表盘上按档出行
+  // 插件画的主页(surface 是 home 或没给)整份画:只在仪表盘上按档出行
   if (surface !== 'dashboard') return { rows: events }
   if (size === 's') return { rows: events.slice(0, 1), footer: `还有 ${Math.max(0, events.length - 1)} 个` }
   return { rows: events.slice(0, size === 'l' ? 12 : 4) }
@@ -2262,7 +2267,7 @@ else button.hidden = true
 
 #### 写回原文档：条件提交（2026-12-19 起，桌面本机智库）
 
-往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节、版本（内容的 sha256）和文档身份，提交时带上；宿主在云同步下载用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
+往智库里的原文档（`.docx` / `.xlsx` / `.pptx` 等你要原地写回的文件）写，用 `ctx.app.commitBytes`，不用 `writeBytes`。先用 `readVersioned` 读到字节、版本（内容的 sha256）和文档身份，提交时带上；宿主在「在线同步」下载时用的同一把按路径的锁里重读、比对，对不上就一个字节都不写：
 
 ```js
 if (!ctx.app.commitBytes || !ctx.app.readVersioned) return showReadOnly()   // 网页 / 手机 / 旧宿主：只读
@@ -2291,7 +2296,7 @@ else rebaseOrAsk(out.current)                        // version-mismatch / not-s
 
 ### 共享账号
 
-桌面(装载了 Forsion Extend 时)、Unit 网页账号宿主与移动端都提供 `ctx.account`,同一份插件代码三端能跑。先判断能力存在，再使用 `status()`、`login()`、`logout()`、`request(path, init)` 与 `subscribe(listener)`。`request` 只访问账号 API，不接受其他源；宿主代发凭据并保留 FormData/Blob 文件上传。账号切换会取消旧请求并使旧响应体读取失败；插件仍须取消自己的延迟任务并清空旧账号界面。可选的 `saveDownload(blob, name)` 返回 `{ ok, cancelled?, error? }`：Android 保存到系统下载，iOS 弹系统面板让用户选位置，浏览器保存为下载文件。`cancelled: true`（此时 `ok` 为 `false`）是用户没存就关了面板，不要当错误提示。不要保存、导入或传递账号令牌。
+桌面(装载了 Forsion Extend 时)、Unit 网页账号宿主与移动端都提供 `ctx.account`,同一份插件代码三端能跑。先判断能力存在，再使用 `status()`、`login()`、`logout()`、`request(path, init)` 与 `subscribe(listener)`。`request` 只访问账号 API，不接受其他源；宿主代发凭据并保留 FormData/Blob 文件上传。账号切换会取消旧请求并使旧响应体读取失败；插件仍须取消自己的延迟任务并清空旧账号界面。可选的 `saveDownload(blob, name)` 返回 `{ ok, cancelled?, error? }`：Android 保存到系统下载，iOS 弹系统面板让用户选位置，浏览器保存为下载文件。`cancelled: true`（此时 `ok` 为 `false`）是用户没存就关了面板，不要当错误提示。不要保存、导入或传递账号令牌。`login()` 返回不等于登录成功：桌面上用户关掉登录框也会正常返回，手机上登录框一打开就返回；被另一次登录、切换账号或退出顶掉时会抛错。账号真的变了由 `subscribe` 通知，到那时再用 `status()` 读新状态。
 
 桌面的 `request` 走主进程代发,有几条限制:请求体只收 JSON 字符串(FormData 和 Blob 直接报错,大文件用预签名地址),响应体只有 JSON,自定义请求头不带过去,单次最长 120 秒,DELETE 不带请求体;`abort` 立刻拒绝,但已经发出的请求会跑完,结果丢弃。桌面的 `status()` 没有 `userId`。路径一律相对 `/api`。
 

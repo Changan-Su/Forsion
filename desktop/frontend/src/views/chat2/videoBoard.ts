@@ -11,7 +11,7 @@
  */
 import type { Storyboard, StoryboardView } from '../../../../../tangu-agent/src/contracts/storyboard'
 import type { VideoEstimate, VideoQuote, VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
-import { freshVideoTickets, isChanging, isShooting, mineOf, mineUnsaved, shootTicket, shotOnScreen, videosOf } from './videoTickets'
+import { freshVideoTickets, isChanging, isShooting, mineOf, mineUnsaved, shootTicket, shotOnScreen, videosOf, type Press } from './videoTickets'
 import { kept } from './kept'
 
 export interface ShotPlan { /** 第几个镜头,从 1 数。 */ n: number; ticket: VideoTicket }
@@ -60,11 +60,11 @@ const BATCH_MS = 3 * 60_000
 /** 交出去没回音的那张,等它这么久再决定要不要接着交后面的。 */
 const UNSURE_MS = 20_000
 /** 这几种和单子无关,换一张也一样交不了:停下。满 8 条不在这里:云端按条数算,条数更少的那张可能还放得下。 */
-const STOPS = new Set(['signed_out', 'unauthorized', 'forbidden', 'not_allowed', 'quota_unknown', 'storage_unavailable', 'unreachable'])
+const STOPS = new Set(['signed_out', 'unauthorized', 'forbidden', 'not_allowed', 'quota_unknown', 'storage_unavailable', 'unreachable', 'press_required', 'app_outdated'])
 const nap = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go, ms) })
 
 /** 逐张交。只从 VideoBoardBar 上真人按的那一下调。 */
-export async function shootBoard(sessionId: string, all: Pressed[]): Promise<void> {
+export async function shootBoard(press: Press, sessionId: string, all: Pressed[]): Promise<void> {
   if (batchOf.get(sessionId)?.running) return
   const until = Date.now() + BATCH_MS
   const b: Batch = { running: true, sent: 0, left: [] }
@@ -91,7 +91,7 @@ export async function shootBoard(sessionId: string, all: Pressed[]): Promise<voi
       if (now(p.id)!.params.count >= room) { leave(p, 'too_many_active'); continue }
       batchOf.set(sessionId, { ...b, at: p.id })
       let t: VideoTicket | undefined
-      try { t = await shootTicket(sessionId, p.id, p.rev, p.quoteId) } catch (e) {
+      try { t = await shootTicket(press, sessionId, p.id, p.rev, p.quoteId) } catch (e) {
         const { code, status, message } = e as { code?: string; status?: number; message?: string }
         await freshVideoTickets(sessionId)
         t = now(p.id)

@@ -1,5 +1,6 @@
 import { showModeReview } from './modeReview'
 import { installBlankWindowDrag } from './blankWindowDrag'
+import { observeStartupUi } from './startupTimingPreload'
 import { createDragOut } from './dragOut'
 import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
@@ -25,6 +26,7 @@ import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
 import type { RemoteSessionsApi, RemoteSessionsView } from '../shared/remoteSessions' // P1-K4
 import type { RemoteSafetyApi, RemoteSafetyState } from '../shared/remoteSafety' // P1-K2
 import { APPROVAL_OPEN_CHANNEL, type ApprovalOpenPayload } from '../shared/approvalOpen' // P1-K3
+import { IN_FOREGROUND_CHANNEL, NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, SESSION_IN_FOCUS_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL, type WaitingPrompt, type WaitingPromptChange } from '../shared/waitingPrompt'
 import { UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync' // P1-KF
 import { PRODUCT } from './product'
 import { cloudPresent } from './cloudPresent'
@@ -48,6 +50,19 @@ const appearanceListeners = new Set<(value: StartupAppearance) => void>()
 ipcRenderer.on('appearance:changed', (_event, value: StartupAppearance) => {
   currentAppearance = value
   for (const listener of appearanceListeners) listener(value)
+})
+
+document.addEventListener('forsion:single-column-ready', () => {
+  try { ipcRenderer.send('window:singleColumnReady') } catch { /* 页面可能已退出 */ }
+}, { once: true })
+let stopStartupUi: (() => void) | undefined
+ipcRenderer.on('window:observeStartup', (_event, request: number | null) => {
+  stopStartupUi?.()
+  const report = (stage: string) => {
+    if (stage === 'inputReady') stopStartupUi = undefined
+    try { ipcRenderer.send('window:startupStage', stage, request) } catch { /* 重载期间允许丢失本次采样 */ }
+  }
+  stopStartupUi = request === null ? undefined : observeStartupUi(report, blocked => report(blocked ? 'inputBlocked' : 'inputPending'))
 })
 
 const openVoiceInput: OpenVoiceInput = (modelId, listener) => {
@@ -162,8 +177,26 @@ const api = {
   },
   // ── 收件箱:系统通知 + dock 角标(仅 mac)+ 通知点击回跳订阅 ──
   notifyInbox: (title: string, body: string): Promise<void> => ipcRenderer.invoke('inbox:notify', title, body),
-  /** 通用系统通知(所有应用内通知同步发;点击仅聚焦窗口,不强制回跳 Inbox)。 */
-  notify: (title: string, body: string): Promise<void> => ipcRenderer.invoke('ui:notify', title, body),
+  /** 通用系统通知(所有应用内通知同步发;点击聚焦窗口,不强制回跳 Inbox)。meta.id:点了由 onNoticeClick 送回,closeNotice 按它收走。 */
+  notify: (title: string, body: string, meta?: { event?: string; key?: string; id?: string }): Promise<void> =>
+    ipcRenderer.invoke('ui:notify', title, body, meta?.id ? { id: meta.id } : undefined),
+  closeNotice: (id: string): void => ipcRenderer.send(NOTICE_CLOSE_CHANNEL, id),
+  onNoticeClick: (cb: (id: string) => void): (() => void) => {
+    const listener = (_e: unknown, id: unknown): void => { if (typeof id === 'string') cb(id) }
+    ipcRenderer.on(NOTICE_CLICK_CHANNEL, listener)
+    return () => { ipcRenderer.removeListener(NOTICE_CLICK_CHANNEL, listener) }
+  },
+  /** 本机任务停在审批 / 提问上的增减(只发给主窗),和此刻在等的那些。 */
+  onWaitingPrompt: (cb: (c: WaitingPromptChange) => void): (() => void) => {
+    const listener = (_e: unknown, c: WaitingPromptChange): void => cb(c)
+    ipcRenderer.on(WAITING_PROMPT_CHANNEL, listener)
+    return () => { ipcRenderer.removeListener(WAITING_PROMPT_CHANNEL, listener) }
+  },
+  /** 前台应用是不是 Forsion。只在 Windows 上有:那里页面的 hasFocus() 会在窗口没到前台时也说 true(electron/foregroundWin.ts)。 */
+  ...(process.platform === 'win32' ? { inForeground: (): boolean => ipcRenderer.sendSync(IN_FOREGROUND_CHANNEL) !== false } : {}),
+  /** 这条会话正露在用户正用着的另一个窗口里。 */
+  sessionInFocus: (sessionId: string): Promise<boolean> => ipcRenderer.invoke(SESSION_IN_FOCUS_CHANNEL, sessionId),
+  waitingPrompts: (): Promise<WaitingPrompt[]> => ipcRenderer.invoke(WAITING_PROMPT_LIST_CHANNEL),
   setInboxBadge: (count: number): Promise<void> => ipcRenderer.invoke('inbox:badge', count),
   /** 截当前窗口的一块视口矩形(Agent Desk 截屏);返回 data:image/png;base64,… ,失败 null。 */
   captureRect: (rect: { x: number; y: number; width: number; height: number }): Promise<string | null> =>

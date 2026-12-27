@@ -1,5 +1,20 @@
-import { open } from 'node:fs/promises'
+import { open, rename, rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
+
+/** The guard runs after the flush so revocation during a slow write still blocks the rename.
+ * Success means the rename completed. The caller handles directory sync and its failures.
+ * On failure we only try to remove a temp file we created. */
+export async function replaceWithSyncedFile(temp: string, file: string, data: string, guard?: () => Promise<void>) {
+  const handle = await open(temp, 'wx', 0o600)
+  try {
+    try { await handle.writeFile(data); await handle.sync() } finally { await handle.close() }
+    if (guard) await guard()
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
+}
 
 // Persist file contents before the receipt, then persist each new directory entry.
 // Node cannot open directory handles on Windows.

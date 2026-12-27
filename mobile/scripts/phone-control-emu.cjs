@@ -51,10 +51,11 @@ const ledger = [] // { t, ackId, phase, status, body }
 const aborts = [] // { t, runId } —— T2 急停(Stop 药丸 → 主包 POST /abort)
 let seq = 0
 const RUN = 'run_emu_1'
+const SESSION = 'sess_emu'
 
 function issue(op, args, opts = {}) {
   const ackId = `cc_${Date.now().toString(36)}_${++seq}_${crypto.randomBytes(9).toString('base64url')}`
-  const body = JSON.stringify({ v: 1, runId: RUN, sessionId: 'sess_emu', ackId, ns: 'phone', op, args, iat: Date.now(), target: { kind: 'origin' } })
+  const body = JSON.stringify({ v: 1, runId: RUN, sessionId: opts.sessionId || SESSION, ackId, ns: 'phone', op, args, iat: Date.now(), target: { kind: 'origin' } })
   const digest = crypto.createHash('sha256').update(Buffer.from(body, 'utf8')).digest('hex')
   pending.set(ackId, { runId: RUN, body, digest, state: 'pending', nonce: null, claims: 0, commits: 0, results: [], t0: Date.now(), execMs: opts.execMs || 20000 })
   return { runId: RUN, ackId, body }
@@ -681,8 +682,16 @@ async function runT2Gated() {
     c = issue('tap', { node: Number(sendNode) }); await exec(c); r = await waitResult(c.ackId, 12000)
     check('tap a Send/发送 target → commit_target (handed back)', r && r.code === 'commit_target', { code: r && r.code })
     // G-coord-commit · 同一颗按钮按坐标点:在接住触摸的窗口的整棵树里命中测试(09-26 二轮评审 P1 #2),同样交还用户
-    c = issue('tap', { x: Number(sendLine[3]), y: Number(sendLine[4]) }); await exec(c); r = await waitResult(c.ackId, 12000)
-    check('tap the Send/发送 target by coordinates → commit_target', r && r.code === 'commit_target', { code: r && r.code, at: [sendLine[3], sendLine[4]] })
+    c = issue('observe', {}); await exec(c); r = await waitResult(c.ackId, 12000)
+    const sendObs = Number((((r && r.text) || '').split('\n')[0].match(/· obs (\d+)$/) || [])[1])
+    const sendAt = (r && r.text || '').match(/\[(\d+)\][^\n]*(发送|Send)[^\n]*\((\d+),(\d+)\)/) || sendLine
+    c = issue('tap', { x: Number(sendAt[3]), y: Number(sendAt[4]), obs: sendObs }); await exec(c); r = await waitResult(c.ackId, 12000)
+    check('tap the Send/发送 target by coordinates → commit_target', r && r.code === 'commit_target', { code: r && r.code, at: [sendAt[3], sendAt[4]] })
+    // G-coord-obs · 坐标不带 obs / 带旧 obs → 什么都不点
+    c = issue('tap', { x: Number(sendAt[3]), y: Number(sendAt[4]) }); await exec(c); r = await waitResult(c.ackId, 12000)
+    check('coordinates without obs → invalid_args', r && r.code === 'invalid_args', { code: r && r.code })
+    c = issue('tap', { x: Number(sendAt[3]), y: Number(sendAt[4]), obs: sendObs - 1 }); await exec(c); r = await waitResult(c.ackId, 12000)
+    check('coordinates with an older obs → stale_handle with fresh tree', r && r.code === 'stale_handle' && /· obs \d+/.test(r.text || ''), { code: r && r.code })
   } else {
     skip('commit_target refusal', 'no Send/发送 target visible in the SMS compose screen')
   }
@@ -709,8 +718,14 @@ async function runT2Gated() {
   if (!consentTests) {
     skip('consent behaviour (deny / re-ask after account change / Stop → abort / re-ask after Stop)', 'needs extra human taps; covered by JUnit (LeaseState / ConsentWait / HandsClient). Run with CONSENT_TESTS=1 to include')
   } else {
+    // G-session · 同一账号的另一个对话,第一条 T2 op 必须重新弹同意;换过去会撤掉原来那份,回来也要再问。
+    c = issue('observe', {}, { execMs: 90000, sessionId: 'sess_emu_other' }); await exec(c)
+    const reaskedSession = !!(await denyLease())
+    r = await waitResult(c.ackId, HUMAN_MS)
+    check('another conversation → asks again (deny → lease_declined)', reaskedSession && r && r.code === 'lease_declined', { reaskedSession, r })
+
     // G-account · 换号(forsion_token 变了)之后的第一条 T2 op 必须重新弹同意,不沿用上一个账号的租约(09-26 二轮评审 P1 #5)。
-    // 两道防线:主包 cancelAll(没绑上时记账、绑上先还)+ 伴随包租约认账号键(token 摘要)。这里走真链路,断言只认「又弹了浮层」。
+    // 两道防线:主包 cancelAll(没绑上时记账、绑上先还)+ 伴随包租约认授权键(账号 + 对话的摘要)。这里走真链路,断言只认「又弹了浮层」。
     await setToken(TOKEN2); await sleep(800)
     openSettings(); await sleep(1500)
     c = issue('observe', {}, { execMs: 90000 }); await exec(c)

@@ -1,0 +1,43 @@
+name: structure-report
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: structure-report-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        continue-on-error: true
+        with:
+          node-version: 24.22.1
+      - name: 安装锁定的依赖 / Install locked dependencies
+        continue-on-error: true
+        working-directory: desktop
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: 生成结构报告 / Report structure
+        if: ${{ !cancelled() }}
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          node desktop/scripts/structure-report.mjs --base "$PR_BASE" ||
+            echo '结构报告不可用。 / Structure report unavailable.' >> "$GITHUB_STEP_SUMMARY"
+      - name: 验证统计口径 / Test measurements
+        working-directory: desktop
+        continue-on-error: true
+        run: node --test scripts/structure-report.test.mjs

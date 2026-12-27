@@ -12,6 +12,7 @@
  *  **信任闸**:卡只对「本地引擎发来的 agent 消息」渲染;服务端广播 / 系统消息里的同名围栏一律按普通代码块显示 ——
  *  防远端往用户面前放一个「执行」按钮。suggest 芯片不认(没处发),原样留在正文。
  *  「按钮」块(forsion-button)无需闸:它只能引用本机已保存的手动自动化规则(见 ButtonBlock 头注),外来消息里的按钮找不到规则就是废按钮。 */
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import { Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { CardTop, ChoiceDeck, ChoiceRows } from '../../components/ChoiceRows'
 import { lazyRetry } from '../../lazyRetry'
@@ -95,6 +96,7 @@ function PluginCard({ card, id }: { card: PluginInboxCard; id: string }) {
     const el = ref.current
     if (!el || !card.mount) return
     let undo: (() => void) | void
+    motionSurface(el)
     try { undo = card.mount(el, { id }) } catch (e) { console.error('[inbox] plugin card mount failed', e) }
     return () => { try { undo?.() } catch { /* 插件清理出错不拖累阅读面板 */ } el.replaceChildren() }
   }, [card, id])

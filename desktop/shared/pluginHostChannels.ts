@@ -6,6 +6,7 @@ import type { PluginStorageRequest } from './amadeus/pluginStorage'
 export const HOST_IPC = {
   claim: 'pluginHost:claim', open: 'pluginHost:open', close: 'pluginHost:close',
   usage: 'pluginHost:usage', changed: 'pluginHost:changed',
+  signShoot: 'pluginHost:signShoot',
 } as const
 
 // Use the single add-on id, never the account. Multi-add-on imports have no claimed id.
@@ -52,6 +53,8 @@ export interface HostFactory {
   grant(op: GrantWrite, ...args: unknown[]): Promise<unknown>
   /** ctx.handoff 的主进程半边。只在这里给,不挂到公开的桥上:插件和宿主同页,公开的桥它也叫得到,那就绕过了「只认真人按」。 */
   handoff: HandoffCall
+  /** 开拍凭证,同样只在这里给。托管引擎没在跑 → null。 */
+  signShoot(id: string, rev: number, quoteId: string | null): Promise<string | null>
   track(url: string, pluginId: string): () => void
   watch(listener: (rows: HostUsageSummary, initial: boolean) => void): void
 }

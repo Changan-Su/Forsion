@@ -1,3 +1,8 @@
+---
+title: Exposing plugin settings to agents
+description: UI and engine plugins can use ctx.registerAgentSettings to give agents read-only access to selected settings.
+---
+
 # Exposing plugin settings to agents
 
 UI and engine plugins share `ctx.registerAgentSettings`. This is an explicit read-only contract. It does not expose `registerSetting`, raw plugin files or secret storage automatically. Use optional chaining for older hosts.

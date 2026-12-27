@@ -396,9 +396,10 @@ describe('multiPeer: one binding and session per peer', () => {
 });
 
 describe('multiPeer off keeps the single-contact behaviour', () => {
-  it('lets the first peer claim the binding and refuses the next', async () => {
+  it('keeps an existing owner and refuses the next peer', async () => {
     const { svc, say } = harness();
     await svc.bindAccount({ userId: 'u1', accountId: 'acc' });
+    state.db.exec("UPDATE tangu_wechat_bindings SET peer_id = 'p1'");
     await say('p1', 'hi');
     expect(state.runs).toHaveLength(1);
     expect(await say('p2', 'hi')).toBe('unbound');
@@ -419,6 +420,7 @@ describe('multiPeer off keeps the single-contact behaviour', () => {
   it('still runs slash commands and still answers the owner', async () => {
     const { svc, say, sent } = harness();
     await svc.bindAccount({ userId: 'u1', accountId: 'acc' });
+    state.db.exec("UPDATE tangu_wechat_bindings SET peer_id = 'p1'");
     await say('p1', 'hi');
     const before = state.runs.length;
     expect(await say('p1', '/status')).toContain('xyra');
@@ -430,10 +432,12 @@ describe('multiPeer off keeps the single-contact behaviour', () => {
   it('still shows a text card that text can approve', async () => {
     const { svc, say, sent } = harness();
     await svc.bindAccount({ userId: 'u1', accountId: 'acc' });
+    state.db.exec("UPDATE tangu_wechat_bindings SET peer_id = 'p1'");
     await say('p1', 'do it');
     state.emit(lastRun().id, 'approval_request', approvalEvent());
     await flush();
     expect(sent.some(([, t]) => t.includes('write notes.md'))).toBe(true);
+    state.db.exec("UPDATE tangu_wechat_bindings SET peer_id = 'p1'");
     await say('p1', '批准');
     expect(state.approvals.map(([id, d]) => [id, d.action])).toEqual([['a1', 'approve']]);
   });
@@ -443,6 +447,7 @@ describe('sendApproval: structured approval cards', () => {
   async function start(opts: Parameters<typeof harness>[0] = {}) {
     const h = harness({ multiPeer: true, approvals: true, ...opts });
     await h.svc.bindAccount({ userId: 'u1', accountId: 'acc' });
+    if (!h.svc.multiPeer) state.db.exec("UPDATE tangu_wechat_bindings SET peer_id = 'p1'");
     await h.say('p1', 'do it');
     return { ...h, runId: lastRun().id as string };
   }

@@ -10,10 +10,13 @@
 //   noresume :SIGTERM、没有意图(不会自动续)→ 发一句「没有继续」的说明
 //   stopped  :联系人发过「停止」再重启 → 除了停止的回执,什么都不发
 //   unbound  :crash 后、起新引擎前把绑定作废 → 不发
-//   rebind   :crash,续跑那一轮还没回完时重新接入通道、换成另一个联系人认领 → 结果谁也不发
+//   rebind   :crash,续跑那一轮还没回完时重新接入通道、换成另一个联系人认领 → 任务停下,结果谁也不发
+//   takeover :同上,但不重新接入,另一个联系人直接用新配对码换成主人 → 任务停下,结果谁也不发
 //   stoplate :crash,续跑那一轮还没回完时联系人发「停止」→ 任务真停下,只有一条停止的回执
 //   locked   :crash,续跑完成、通道连上时远程访问锁着 → 不发;解锁后补发
 //   approval :crash,续跑那一轮要写一个需要批准的文件 → 卡片发到原联系人,回「批准」后收到结果
+//   computer :不重启。电脑上两个会话各等着写一个文件,主人在聊天里处理:没看过就回「批准」→ 不写;「看看」→「批准」→ 只写看过的那个;
+//             再「看看」→「拒绝」→ 另一个不写。没配对过的联系人回「看看」拿不到内容
 // 用法:npm run build && npm run e2e:channelresume [-- crash intent …]。退出码 1 = 有场景不符合预期。
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
@@ -31,7 +34,7 @@ const TOKEN = 'repro-token';
 const KIND = 'fakechan';
 const PEER = 'peer-1';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const ALL = ['crash', 'intent', 'queued', 'late', 'again', 'fail', 'noresume', 'stopped', 'unbound', 'rebind', 'stoplate', 'locked', 'approval'];
+const ALL = ['crash', 'intent', 'queued', 'late', 'again', 'fail', 'noresume', 'stopped', 'unbound', 'rebind', 'takeover', 'stoplate', 'locked', 'approval', 'computer'];
 const scenarios = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 
 function startMock(kind) {
@@ -55,6 +58,7 @@ function startMock(kind) {
       const msgs = j.messages || [];
       const userTexts = msgs.filter((m) => m.role === 'user').map((m) => text(m.content));
       const isLoop = (j.tools || []).some((t) => t?.function?.name === 'list_dir');
+      const desk = isLoop && userTexts.map((t) => /DESK-(\w+)/.exec(t)?.[1]).find(Boolean);
       const second = isLoop && userTexts.some((t) => t.includes('SECOND'));
       const resumed = isLoop && !second && userTexts.some((t) => t.includes('[auto-resume:'));
       if (resumed && kind === 'fail') {
@@ -66,10 +70,15 @@ function startMock(kind) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       if (!isLoop) { reply('ok'); return; } // 标题 / 记忆之类的旁路请求
       if (second) { reply('SECOND-DONE'); return; }
+      if (desk) {
+        if (msgs.some((m) => m.role === 'tool')) reply('DESK-DONE');
+        else call(`call_${desk}`, 'write_file', { path: `${desk}.txt`, content: `content of ${desk}` });
+        return;
+      }
       if (resumed) {
         stats.resume++;
         if (kind === 'approval' && !msgs.some((m) => m.role === 'tool' && m.tool_call_id === 'call_resume')) { call('call_resume', 'write_file', { path: 'approved.txt', content: 'hi' }); return; }
-        if (kind === 'rebind' || kind === 'stoplate') held.push(() => reply('RESUMED-DONE'));
+        if (['rebind', 'takeover', 'stoplate'].includes(kind)) held.push(() => reply('RESUMED-DONE'));
         else reply('RESUMED-DONE');
         return;
       }
@@ -96,11 +105,14 @@ function writeFixture(home) {
   writeFileSync(join(dir, 'dist', 'index.js'), `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const OFFLINE = ${JSON.stringify(join(home, 'offline'))};
 const IN = ${JSON.stringify(inbox)}, OUT = ${JSON.stringify(outbox)};
-let timer = null, offset = 0;
+let timer = null, offset = 0, receive = null;
+// Pair over IPC so the code stays out of both fixture files.
+process.on('message', m => { if (m?.type === 'pair' && receive) void receive({ accountId: 'acct-1', peerId: m.peer, text: m.code }); });
 const driver = {
   kind: ${JSON.stringify(KIND)},
   async start(onMessage) {
     if (timer) return;
+    receive = onMessage;
     offset = readFileSync(IN, 'utf8').length;
     timer = setInterval(() => {
       const chunk = readFileSync(IN, 'utf8').slice(offset); const nl = chunk.lastIndexOf('\\n'); if (nl < 0) return;
@@ -108,7 +120,7 @@ const driver = {
       for (const line of chunk.slice(0, nl).split('\\n').filter(Boolean)) { const m = JSON.parse(line); void onMessage({ accountId: 'acct-1', peerId: m.peer, text: m.text }); }
     }, 100);
   },
-  stop() { if (timer) clearInterval(timer); timer = null; },
+  stop() { if (timer) clearInterval(timer); timer = null; receive = null; },
   status() { return [{ accountId: 'acct-1', running: !!timer && !existsSync(OFFLINE) }]; },
   async send(accountId, peerId, text) {
     if (!timer || existsSync(OFFLINE)) return { ok: false, error: 'not connected' };
@@ -140,7 +152,7 @@ function startEngine(home, provFile) {
     '--sandbox', 'none', '--cloud-url', 'http://127.0.0.1:9', '--token', TOKEN, '--providers-file', provFile,
   ], {
     env: { ...process.env, TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: join(home, 'ws'), TANGU_WECHAT_STATE_DIR: join(home, 'wechat'), TANGU_WECHAT_ENABLED: '0', FORSION_REMOTE_LOCK_FILE: join(home, 'lock.json') },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   child.stdout.on('data', (d) => logs.push(String(d)));
   child.stderr.on('data', (d) => logs.push(String(d)));
@@ -158,6 +170,7 @@ async function waitHealth(e) {
 async function api(e, method, action, body = {}) {
   const r = await fetch(`http://127.0.0.1:${e.port}/agent/channels/${KIND}/${action}`, { method, headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(`${action} 失败 ${r.status} ${await r.text()}`);
+  return r.json();
 }
 async function waitFor(pred, ms, what) {
   for (let t = 0; t < ms; t += 100) { if (pred()) return true; await sleep(100); }
@@ -170,6 +183,64 @@ function withDb(home, fn, write = false) {
 }
 const runs = (home) => withDb(home, (db) => db.prepare('SELECT * FROM agent_runs ORDER BY rowid').all().map((r) => ({ ...r, input: JSON.parse(r.input || '{}') })));
 
+/** 电脑上的两个普通会话等着批,主人在聊天里一件一件处理。全程走真引擎的 HTTP 起任务、真的写文件。 */
+async function computerScenario({ home, chan, boot, pair }) {
+  const fails = [];
+  const e = await boot();
+  await pair(e, PEER);
+  const ws = join(home, 'desk');
+  mkdirSync(ws, { recursive: true });
+  const http = async (path, body) => {
+    const r = await fetch(`http://127.0.0.1:${e.port}${path}`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(`${path} 失败 ${r.status} ${await r.text()}`);
+    return r.json();
+  };
+  const cfg = { execMode: 'host', cwd: ws, approvalMode: 'readonly' };
+  const files = ['alpha', 'beta'];
+  const written = () => files.filter((f) => existsSync(join(ws, `${f}.txt`)));
+  const talk = async (text, peer = PEER, ms = 10_000) => {
+    const n = chan.sent().length;
+    chan.say(text, peer);
+    await waitFor(() => chan.sent().length > n, ms);
+    await sleep(700); // 分几条发的、多发的都等齐
+    return chan.sent().slice(n);
+  };
+  const runOf = {};
+  for (const f of files) {
+    const { session } = await http('/agent/sessions', { title: `Session ${f}`, model_id: 'mock/test-model', agent_config: cfg }).then((r) => ({ session: r.session ?? r }));
+    runOf[f] = (await http('/agent/runs', { session_id: session.id, model_id: 'mock/test-model', message: `DESK-${f}`, agent_config: cfg })).runId;
+  }
+  const status = (f) => runs(home).find((r) => r.id === runOf[f])?.status;
+  const steps = [];
+  const expect = (ok, what, got) => { steps.push(`${ok ? 'ok' : 'NO'} ${what}`); if (!ok) fails.push(`${what},实际 ${JSON.stringify(got)}`); };
+  await sleep(4000); // 两个任务都走到等批准
+  expect(files.every((f) => status(f) === 'running') && !written().length, '两个任务都在等', files.map(status));
+
+  const stranger = await talk('看看', 'peer-2', 2000);
+  expect(!stranger.some((m) => /content of|alpha|beta/.test(m.text)), '别的联系人回「看看」拿不到内容', stranger);
+
+  const first = await talk('看看');
+  const shown = files.find((f) => first.some((m) => m.text.includes(`content of ${f}`)));
+  expect(!!shown && first.every((m) => m.peer === PEER) && first.filter((m) => m.text.includes('content of')).length === 1, '「看看」只给主人看一件,带全文', first);
+  if (!shown) return { fails, steps };
+  const other = files.find((f) => f !== shown);
+  const ok = await talk('批准');
+  expect(ok.length === 1 && ok[0].text.includes('已批准') && ok[0].text.includes('还有 1 件'), '「批准」的回执', ok);
+  await waitFor(() => status(shown) === 'done', 10_000);
+  expect(written().join() === shown && readFileSync(join(ws, `${shown}.txt`), 'utf8') === `content of ${shown}`, '只写了看过的那个文件', written());
+  expect(status(shown) === 'done' && status(other) === 'running', '看过的那个任务跑完,另一个还在等', files.map((f) => `${f}:${status(f)}`));
+
+  const again = await talk('批准');
+  expect(!again.some((m) => m.text.includes('已批准')) && written().length === 1, '没看过就再回「批准」不生效', again);
+  const second = await talk('看看');
+  expect(second.some((m) => m.text.includes(`content of ${other}`)), '再「看看」是另一件', second);
+  const no = await talk('拒绝');
+  expect(no.length === 1 && no[0].text.includes('已拒绝'), '「拒绝」的回执', no);
+  await waitFor(() => status(other) === 'done', 10_000);
+  expect(written().join() === shown && status(other) === 'done', '拒绝的那个没写,任务收尾', written());
+  return { fails, steps };
+}
+
 async function scenario(kind) {
   if (!ALL.includes(kind)) throw new Error(`未知场景 ${kind}`);
   const home = mkdtempSync(join(tmpdir(), `tangu-chan-${kind}-`));
@@ -181,6 +252,13 @@ async function scenario(kind) {
   writeFileSync(configFile, JSON.stringify({ channels: { [KIND]: { enabled: true, modelId: 'mock/test-model', approvalMode: kind === 'approval' ? 'readonly' : 'full-auto', locale: 'zh' } } }));
   const offline = (on) => (on ? writeFileSync(join(home, 'offline'), '') : rmSync(join(home, 'offline'), { force: true }));
   const chan = writeFixture(home);
+  const pair = async (engine, peer, via = 'connect') => {
+    const r = await api(engine, 'POST', via, { showsPairingCode: true });
+    const pairing = r.pairing ?? r; // connect wraps the code, /pairing returns it bare
+    const before = chan.sent().length;
+    engine.child.send({ type: 'pair', peer, code: pairing.code });
+    await waitFor(() => chan.sent().slice(before).some(m => m.peer === peer && /配对好了|Paired\./.test(m.text)), 10_000, '配对回执');
+  };
   const engines = [];
   const boot = async () => { const e = startEngine(home, provFile); engines.push(e); await waitHealth(e); return e; };
   const graceful = ['intent', 'queued', 'noresume'].includes(kind);
@@ -190,12 +268,18 @@ async function scenario(kind) {
     await e.exited;
   };
   try {
+    if (kind === 'computer') {
+      const { fails, steps } = await computerScenario({ home, chan, boot, pair });
+      console.log(`\n[${kind}]\n  ${steps.join('\n  ')}\n  ${fails.length ? `FAIL  ${fails.join(';')}` : 'OK'}`);
+      if (fails.length && process.env.VERBOSE) console.log(engines.at(-1).logs.join('').slice(-3000));
+      return !fails.length;
+    }
     const A = await boot();
-    await api(A, 'POST', 'connect');
+    await pair(A, PEER);
     chan.say('go');
     await waitFor(() => mock.stats.hungAfterTool >= 1, 30_000, '任务跑到第二轮挂住').catch((e) => { throw new Error(`${e.message}\n${A.logs.join('').slice(-1500)}\n已发:${JSON.stringify(chan.sent())}`); });
     if (kind === 'queued') { chan.say('SECOND'); await waitFor(() => runs(home).length === 2, 10_000, '第二条排队'); }
-    if (kind === 'stopped') { chan.say('停止'); await waitFor(() => chan.sent().length >= 1, 10_000, '停止的回执'); }
+    if (kind === 'stopped') { const sent = chan.sent().length; chan.say('停止'); await waitFor(() => chan.sent().length > sent, 10_000, '停止的回执'); }
     const before = chan.sent().length;
     await halt(A);
     const atExit = chan.sent().slice(before);
@@ -232,14 +316,12 @@ async function scenario(kind) {
       await sleep(6000);
       if (fresh().length) fails.push(`不该发却发了 ${JSON.stringify(fresh())}`);
       if (kind === 'unbound' && !runs(home).some((r) => r.input.trigger === 'recovery' && r.status === 'done')) fails.push('续跑没跑完,这条没测到东西');
-    } else if (kind === 'rebind') {
+    } else if (kind === 'rebind' || kind === 'takeover') {
       await waitFor(() => mock.stats.resume >= 1, 20_000, '续跑那一轮发出请求');
       await sleep(3000); // 等通道把它接回来
-      await api(B, 'POST', 'connect');
-      chan.say('/help', 'peer-2');
-      await waitFor(() => fresh().some((m) => m.peer === 'peer-2'), 10_000, '新联系人认领');
+      await pair(B, 'peer-2', kind === 'rebind' ? 'connect' : 'pairing');
       mock.release();
-      await waitFor(() => runs(home).some((r) => r.input.trigger === 'recovery' && r.status === 'done'), 20_000, '续跑完成');
+      await waitFor(() => runs(home).some((r) => r.input.trigger === 'recovery' && r.status === 'aborted'), 20_000, '续跑停下');
       await sleep(5000);
       if (fresh().some((m) => m.peer === PEER || m.text.includes('RESUMED'))) fails.push(`旧绑定的结果被发出去了 ${JSON.stringify(fresh())}`);
     } else if (kind === 'stoplate') {

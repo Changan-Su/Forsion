@@ -100,7 +100,7 @@ export function NotificationsTab() {
     },
     {
       id: 'events', icon: 'list-checks', title: t('ntf.events'), desc: t('ntf.eventsHint'),
-      items: NOTIFY_EVENTS.map((ev) => eventLevelItem(ev.id, t(ev.labelKey))),
+      items: NOTIFY_EVENTS.filter((ev) => !ev.desktopOnly || window.tangu?.onWaitingPrompt).map((ev) => eventLevelItem(ev.id, t(ev.labelKey))),
     },
   ]
   if (activePlugins.length > 0) {

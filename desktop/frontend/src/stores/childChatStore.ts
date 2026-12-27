@@ -70,6 +70,11 @@ export function registerPeekHost(el: HTMLElement, sessionId: string): () => void
 export function visiblePeekHosts(): string[] {
   return peekHosts.filter((h) => shown(h.el)).map((h) => h.sessionId)
 }
+/** 这段会话正显示在某块聊天里,哪个 Space 都算(上面的登记表只收能挂小窗的那几种)。开着预览卡时底下整层是 inert,被盖住的不算;
+ *  后台标签页上的量不到尺寸;被同一栏里的 Extend 页盖住的有尺寸、但是 visibility: hidden,也不算。 */
+export const sessionOnScreen = (sessionId: string): boolean =>
+  [...document.querySelectorAll<HTMLElement>(`.t2-chat-view[data-session-id="${CSS.escape(sessionId)}"]`)]
+    .some((el) => !el.closest('[inert]') && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden')
 export function visiblePeekHost(): string | null {
   return visiblePeekHosts().at(-1) ?? null
 }
