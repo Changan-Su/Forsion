@@ -549,6 +549,15 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     })
   }
 
+  const matchesIfNoneMatch = (value: string | string[] | undefined, etag: string): boolean => {
+    const fields = Array.isArray(value) ? value : typeof value === 'string' ? [value] : []
+    return fields.some((field) => field.split(',').some((tag) => {
+      const candidate = tag.trim()
+      if (candidate === '*') return true
+      return (candidate.startsWith('W/') ? candidate.slice(2) : candidate) === etag
+    }))
+  }
+
   const directResponse = (req: http.IncomingMessage): boolean => {
     const via = authInfo(req).via
     return via !== 'tunnel' && via !== 'p2p'
@@ -563,11 +572,11 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     if (negotiated) {
       h.ETag = etag
       h.Vary = 'Accept-Encoding'
-      const ifNoneMatch = req.headers['if-none-match']
-      const matches = typeof ifNoneMatch === 'string'
-        ? ifNoneMatch.split(',').some((tag) => tag.trim() === etag)
-        : Array.isArray(ifNoneMatch) && ifNoneMatch.some((value) => value.split(',').some((tag) => tag.trim() === etag))
-      if (matches) { res.writeHead(304, { ETag: etag, Vary: 'Accept-Encoding' }); res.end(); return }
+      if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+        res.writeHead(304, { ETag: etag, Vary: 'Accept-Encoding' })
+        res.end()
+        return
+      }
     }
     const gzip = negotiated && acceptsGzip(req.headers['accept-encoding'])
     if (gzip) {

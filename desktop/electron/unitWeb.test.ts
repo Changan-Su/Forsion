@@ -782,6 +782,12 @@ describe('unitWeb', () => {
       expect(hit.body).toHaveLength(0)
       expect(hit.headers.etag).toBe(first.headers.etag)
 
+      for (const condition of [`W/${first.headers.etag!}`, '*']) {
+        const weakOrWildcard = await rawBytes(b.base, 'GET', '/unit/plugins', { Authorization: `Bearer ${token}`, 'If-None-Match': condition })
+        expect(weakOrWildcard.status).toBe(304)
+        expect(weakOrWildcard.body).toHaveLength(0)
+      }
+
       plugins = [{ id: 'changed' }]
       const changed = await rawBytes(b.base, 'GET', '/unit/plugins', { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip', 'If-None-Match': first.headers.etag! })
       expect(changed.status).toBe(200)
