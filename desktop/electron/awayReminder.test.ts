@@ -80,6 +80,20 @@ it('treats unknown idle as present unless a lock lasts a full minute', async () 
   expect(send).toHaveBeenCalledTimes(1)
 })
 
+it('exposes the same pure away decision used by the reminder loop', async () => {
+  const { reminder, idle } = harness()
+  idle.mockReturnValue(179)
+  expect(reminder.isAway()).toBe(false)
+  idle.mockReturnValue(180)
+  expect(reminder.isAway()).toBe(true)
+  idle.mockImplementation(() => { throw new Error('no sensor') })
+  reminder.screen(true)
+  await advance(59)
+  expect(reminder.isAway()).toBe(false)
+  await advance(1)
+  expect(reminder.isAway()).toBe(true)
+})
+
 it('marks the entire batch once, including young prompts, until each is removed', async () => {
   const { reminder, send } = harness()
   const items = [item('a', 'work', 60), item('b')]

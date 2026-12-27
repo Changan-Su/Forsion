@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configFile } from '../core/tanguHome.js';
-import { onNoticeSettingsChange, readNoticeConfig } from '../channels/config.js';
+import { onNoticeSettingsChange, readAgentMessagesConfig, readNoticeConfig } from '../channels/config.js';
+import { registerPresenceSink, requestPresence } from '../services/presenceQuery.js';
 import router from './channels.js';
 
 const state = vi.hoisted(() => ({ multi: false, host: true, send: vi.fn(async () => true) }));
@@ -20,6 +21,8 @@ vi.mock('../channels/hub.js', () => ({ channelHub: {
   service: (kind: string) => ({ multiPeer: kind === 'shared' }),
   ownerNoticeStatus: async () => ({ ...readNoticeConfig().settings, available: true }),
   noticeOwner: state.send,
+  kinds: () => ['chat', 'qq'],
+  agentMessageSettings: () => readAgentMessagesConfig(),
 } }));
 
 let dir: string;
@@ -102,4 +105,49 @@ it.each(['', '{', '{"ownerNotice":null}', '{"ownerNotice":{"enabled":"false"}}']
   expect((await call('GET')).code).toBe(503);
   expect((await call('PUT', { enabled: true })).code).toBe(503);
   expect(readFileSync(configFile(), 'utf8')).toBe(raw);
+});
+
+const agentMessages = '/agent/channels/agent-messages';
+const presence = '/agent/channels/presence';
+
+it.each([['GET', agentMessages], ['PUT', agentMessages], ['POST', presence]])('%s %s is local and single-account only', async (method, url) => {
+  const body = { enabled: true };
+  expect((await call(method, body, true, url)).code).toBe(403);
+  expect((await call(method, body, false, url, '192.168.1.5')).code).toBe(403);
+  state.multi = true;
+  expect((await call(method, body, false, url)).code).toBe(404);
+  state.multi = false;
+  expect(JSON.parse(readFileSync(configFile(), 'utf8'))).toEqual(initial);
+});
+
+it('keeps agent messages off until the user turns them on, and saves one channel at a time', async () => {
+  expect((await call('GET', undefined, false, agentMessages)).data).toEqual({ enabled: false, channels: {} });
+  expect(JSON.parse(readFileSync(configFile(), 'utf8'))).toEqual(initial);
+  await call('PUT', { enabled: true }, false, agentMessages);
+  await call('PUT', { channels: { chat: false } }, false, agentMessages);
+  await call('PUT', { channels: { qq: true } }, false, agentMessages);
+  for (const patch of [{ enabled: 1 }, { channels: { missing: true } }, { channels: { chat: 'yes' } }, { channels: [] }, { text: 'abc' }]) {
+    expect((await call('PUT', patch, false, agentMessages)).code).toBe(400);
+  }
+  expect(JSON.parse(readFileSync(configFile(), 'utf8'))).toEqual({ ...initial, agentMessages: { enabled: true, channels: { chat: false, qq: true } } });
+});
+
+it.each(['', '{', '{"agentMessages":null}', '{"agentMessages":{"channels":{"chat":"no"}}}'])('does not overwrite unreadable agent message settings (%s)', async raw => {
+  writeFileSync(configFile(), raw);
+  expect((await call('GET', undefined, false, agentMessages)).code).toBe(503);
+  expect((await call('PUT', { enabled: true }, false, agentMessages)).code).toBe(503);
+  expect(readFileSync(configFile(), 'utf8')).toBe(raw);
+});
+
+it('accepts one answer per presence question', async () => {
+  let id = '';
+  const off = registerPresenceSink(frame => { id = frame.id; });
+  try {
+    const answer = requestPresence();
+    expect((await call('POST', { id: 'other', away: true }, false, presence)).data).toEqual({ ok: false });
+    expect((await call('POST', { id, away: 'yes' }, false, presence)).data).toEqual({ ok: false });
+    expect((await call('POST', { id, away: true }, false, presence)).data).toEqual({ ok: true });
+    expect((await call('POST', { id, away: false }, false, presence)).data).toEqual({ ok: false });
+    expect(await answer).toBe(true);
+  } finally { off(); }
 });

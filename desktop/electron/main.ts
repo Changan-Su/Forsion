@@ -1750,6 +1750,7 @@ const approvalDelivery = createApprovalDelivery({
   unitCreds: () => (unitHub?.status().connected && unitHostPairing
     ? { cloudUrl: unitHostCloudUrl, token: loadTanguCreds().token || '', unitId: unitHostPairing.unitId, secret: unitHostPairing.secret } : null),
   t: mt,
+  isAway: awayReminder.isAway,
   notify: (o) => {
     if (!approvalE2E) {
       let click = (): void => {}

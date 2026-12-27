@@ -5,7 +5,7 @@ const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
     'src/channels/service.group.test.ts', 'src/channels/service.multipeer.test.ts', 'src/db/migrate.standalone.test.ts',
-    'src/channels/computerPrompts.test.ts', 'src/channels/ownerNotice.test.ts', 'src/routes/channels.ownerNotice.test.ts', 'src/services/pendingPromptIndex.test.ts',
+    'src/channels/computerPrompts.test.ts', 'src/channels/ownerNotice.test.ts', 'src/channels/agentMessages.test.ts', 'src/channels/agentMessages.delivery.test.ts', 'src/routes/channels.ownerNotice.test.ts', 'src/services/pendingPromptIndex.test.ts',
     'test/pluginModes.test.ts', 'test/pluginModesRepair.test.ts',
     'test/homeDashboards.test.ts', 'test/widgetStore.test.ts', 'test/widgetTable.test.ts',
     'test/personaMigration.test.ts', 'src/services/agentLoop.amadeusVault.test.ts',
