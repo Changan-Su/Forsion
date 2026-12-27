@@ -42,3 +42,6 @@ export function inquiryAnswerFor(answers: string[], text: string): string {
   }
   return text;
 }
+
+/** A title with line breaks or invisible characters could pass for part of the card. */
+export const oneLine = (s: string): string => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim();

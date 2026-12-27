@@ -2104,7 +2104,8 @@ export interface PluginAccountStatus {
 
 /** Error codes `ctx.net.request` and `ctx.net.download` reject with (on `err.code`). */
 export type PluginNetErrorCode =
-  /** The URL's host is not covered by the manifest `network` list (also: the plugin declares none). */
+  /** The URL's host is not covered by the manifest `network` list or by what the user allowed through `ctx.sites`.
+   *  `err.host` names it when it is known. */
   | 'net_domain_not_declared'
   /** The host is an IP address, or resolves (at connect time, every redirect hop included) to a loopback,
    *  private, link-local, CGNAT, multicast or reserved address. */
@@ -2203,6 +2204,129 @@ export interface PluginNetApi {
     /** The server's Content-Type as sent, e.g. `image/png`; null when it sent none. */
     contentType: string | null
   }>
+}
+
+// ── Websites the user allows at run time, and video from them ────────────────────────────────────────────────────
+
+/** Error codes the promises of `ctx.sites` reject with (on `err.code`). */
+export type PluginSitesErrorCode =
+  /** A host the user has not allowed. `err.hosts` names it: it can be one a redirect led to, not the one you asked for. */
+  | 'sites_not_allowed'
+  /** The saved answers cannot be read or written, so nothing is allowed. Nothing was overwritten. */
+  | 'sites_unreadable'
+  | 'sites_bad_request'
+  /** Too many pages at once (2 per plugin, 4 for all), or a check window is already open. */
+  | 'sites_busy'
+  /** The page did not load in time. */
+  | 'sites_timeout'
+  /** The page loaded but asked for no video. */
+  | 'sites_no_video'
+  /** The website refused the page (`err.status`: 401, 403, 429 or 503). Offer the user `openCheck`. */
+  | 'sites_check_needed'
+  /** Anything else: no connection, the page crashed, the plugin was disabled. */
+  | 'sites_failed'
+
+export interface PluginSite {
+  /** One exact host name; `www.` and other subdomains are separate. */
+  host: string
+  state: 'allowed' | 'refused'
+  /** The user also allowed the video hosts that pages on this site load from. */
+  videos: boolean
+}
+export interface PluginFoundVideo {
+  /** Pass it to `mountVideoPlayer` as `source: { found: id }`. Good until the plugin stops. */
+  id: string
+  url: string
+  /** The page address the website's own player sent along. */
+  referer: string
+  /** `hls` = an m3u8 playlist, `file` = one file such as mp4 or webm. */
+  kind: 'hls' | 'file'
+}
+
+/**
+ * Websites the user adds while using the plugin (desktop only; absent on web, mobile and older hosts, so check
+ * `if (ctx.sites)`). For hosts you know in advance use the manifest's `network` list instead.
+ *
+ * The manifest must say `"userSites": true`. Each host is then allowed by the user in a window of Forsion's own that no
+ * plugin code can reach, and can be taken back any time in Settings → Plugins; that takes effect on the next request and
+ * cuts video that is playing. Once allowed, `ctx.net.request` reaches the host under its usual rules (https on the
+ * default port, no private addresses, every redirect checked). When something leads to a host that was not allowed,
+ * `ctx.net.request` rejects with `net_domain_not_declared` and `err.host` names it.
+ *
+ * Permission belongs to this plugin on this computer. It is not synced and is removed when the plugin is uninstalled.
+ */
+export interface PluginSitesApi {
+  /**
+   * Ask for up to 20 hosts in one dialog. `reason` is one short line shown under the host as written by you. Resolves
+   * once the user answered. Hosts already allowed or refused are not asked about again, so it is safe to call before
+   * every use; after three dialogs in a row without a yes no more open until the plugin restarts.
+   *
+   * `videosFrom`: a site already allowed whose page led to these video hosts, as reported by `findVideo` or by the
+   * player's `not-allowed`; other hosts reject with `sites_bad_request`. The dialog then offers to allow video hosts
+   * that this site uses later as well. A host the user refused stays refused.
+   */
+  request(sites: ReadonlyArray<string | { host: string; reason?: string }>, opts?: { videosFrom?: string }): Promise<{ allowed: string[]; refused: string[] }>
+  list(): Promise<PluginSite[]>
+  /** Give up sites that are no longer needed, for example when the user removes one from your plugin. Refused ones stay refused. */
+  forget(hosts: readonly string[]): Promise<void>
+  /** Called when the user's answers for this plugin change. Read them with `list()`. */
+  subscribe(cb: () => void): () => void
+  /**
+   * Open a page of an allowed site in a hidden, separate browser session and report the video it loads, playlists first.
+   * For websites whose video address only appears after their scripts ran. You get addresses, never page content or
+   * cookies. The page starts signed out, except that it uses what an earlier `openCheck` on that site left behind. It
+   * cannot open windows, download or ask for permissions, and is destroyed afterwards. Like in a browser, it may load
+   * scripts and frames from other public hosts. Default limit 25 seconds, at most 45. DRM-protected video is not supported.
+   */
+  findVideo(page: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<PluginFoundVideo[]>
+  /**
+   * Show the page in a window so the user can complete the website's own check (a captcha, an age question). Resolves when
+   * the user closes it. What the check left behind is used by this plugin's later `ctx.net.request`, `findVideo` and
+   * video reads on that site until the plugin stops; you never see it. Nothing fills the check in for the user.
+   */
+  openCheck(page: string): Promise<void>
+}
+
+export type PluginVideoSource =
+  /** From `ctx.sites.findVideo`. */
+  | { found: string }
+  /** An address you know. Its host must be allowed. */
+  | { url: string; referer?: string }
+export interface PluginVideoState {
+  phase: 'opening' | 'playing' | 'paused' | 'buffering' | 'ended'
+  /** Seconds. */
+  position: number
+  /** Seconds; null while unknown, and for live video. */
+  duration: number | null
+}
+/** `position`: where playback stopped, in seconds. Pass it as `startAt` to go on from there. */
+export type PluginVideoError =
+  /** Ask for `hosts` with `ctx.sites.request`. */
+  | { reason: 'not-allowed'; hosts: string[]; position: number }
+  /** `expired`: the website no longer serves the address (`status` 401, 403, 404 or 410), find it again. `unsupported`: the
+   *  format or its protection. `network`: the connection or the server. */
+  | { reason: 'expired' | 'unsupported' | 'network'; status?: number; position: number }
+export interface PluginVideoPlayerOptions {
+  source: PluginVideoSource
+  /** Seconds. Ignored within the last 3 seconds of the video. */
+  startAt?: number
+  /** Default true. */
+  autoplay?: boolean
+  /** Adds a button next to the controls. */
+  next?: { label: string; run(): void } | null
+  /** On every change of phase, and about once a second while the position moves. */
+  onState?(state: PluginVideoState): void
+  /** Without it the player shows the message itself. */
+  onError?(error: PluginVideoError): void
+}
+export interface PluginVideoPlayerHandle {
+  /** Naming `source` starts it from `startAt` (0 if left out), also when it is the one that just failed. */
+  update(patch: Partial<PluginVideoPlayerOptions>): void
+  play(): void
+  pause(): void
+  seek(seconds: number): void
+  state(): PluginVideoState
+  dispose(): void
 }
 
 /** Error codes `ctx.secrets` rejects with (on `err.code`). */
@@ -2948,6 +3072,9 @@ export interface PluginContext {
   /** Host-made HTTPS requests to the domains in manifest `network` (2026-11-16+, desktop only; see {@link PluginNetApi}).
    *  Absent on web, mobile and older hosts. */
   net?: PluginNetApi
+  /** Websites the user allows one by one, for plugins whose manifest says `userSites` (desktop only; {@link PluginSitesApi}).
+   *  `if (ctx.sites)`. */
+  sites?: PluginSitesApi
   /** Small secrets (third-party API keys) kept in this computer's system keychain (2026-11-24+, desktop only;
    *  see {@link PluginSecretsApi}). Absent on web, mobile and older hosts. */
   secrets?: PluginSecretsApi
@@ -3339,6 +3466,9 @@ export interface PluginContext {
      *  notifications — only clipboard writes. Keyboard focus inside it stays with the page (as in the built-in browser).
      *  The host removes it on disable / reload. */
     mountWebSurface?(el: HTMLElement, opts: PluginWebSurfaceOptions): PluginWebSurfaceHandle
+    /** Forsion's video player with its own controls, for video on websites the user allowed. Present together with
+     *  `ctx.sites`. It fills `el`, which needs a height of its own. Not related to `ctx.media`, which makes videos. */
+    mountVideoPlayer?(el: HTMLElement, opts: PluginVideoPlayerOptions): PluginVideoPlayerHandle
     /** Your view's head row (2026-10-26+): the same 32px row `setViewModes` draws, without needing view modes — a title
      *  at the left and your buttons at the right (`handle.actions`). Works together with `setViewModes`: the switch comes
      *  first, then the title, then the buttons of both. `el` = the element `mount()` received. Calling it again on the
@@ -3603,14 +3733,18 @@ export interface PluginContext {
      *  message and fills the parameters the model leaves out of `generate_image`, `edit_image` and `generate_video`, for the kinds whose
      *  tool your mode lists; the row never starts a video), `surround.side` ({ view: '<your view id>' }:
      *  entering a chat of this mode opens that view on the right with `params.sessionId`; once the user closes it, this
-     *  chat no longer opens it by itself; switching to a chat of another mode takes it away again), `surround.head` ({ kind: 'subject', card })
+     *  chat no longer opens it by itself; switching to a chat of another mode takes it away again), `surround.desk` ({ canvas?: true, storyboard?: '<your view id>' }, since 2.15.17:
+     *  the works of a chat of this mode go on Agent Desk. `canvas` puts this chat's canvas ("Works") there, collects the images made in
+     *  the chat into it, and opens an image of the chat on it when it is clicked; `storyboard` is your view that draws this chat's
+     *  storyboard, put on the Desk with `params.sessionId` when the chat has one; while the storyboard can be read, video cards that
+     *  are in it are one line at the end of the chat. When `surround.desk` is given, `surround.side` is ignored), `surround.head` ({ kind: 'subject', card })
      *  and `surround.rail.cards`, `empty.card`. Cards are your own summary cards, named `plugin:<your id>:<card id>`; the host rewrites the prefix to the id your cards were registered under (a store install uses `market-…`), so writing your package id works and a reference can only reach your own cards.
      *  Every card the declaration names (head, empty and rail cards) is drawn only for that mode: while plugin modes are
      *  off on this computer, or before the host has confirmed they are on, these cards do not appear in any summary rail.
      *  Head and empty cards never appear in a summary rail. Cards you do not name in any mode show as usual.
      *  `terms(sessionId)` returns the glossary the host underlines in replies. Data only: you get no messages and
      *  no session handle. Hosts before 2.15.4 do not have this method; hosts up to 2.15.15 ignore `composer.ticket`
-     *  and `surround.side`; hosts before 2.15.17 ignore `composer.make`. */
+     *  and `surround.side`; hosts before 2.15.17 ignore `composer.make` and `surround.desk` (they still read `surround.side`, so give both to support them). */
     registerChatMode?(def: import('../../views/chatModes').ChatModeRender): void
     /** Open a new chat in one of your own modes on this computer (2026-12-19+). `modeId` is the short mode id
      *  from your `tangu-plugin.json` (`study`, not `plugin:…/study`); only modes declared by the engine plugin in
@@ -3661,8 +3795,19 @@ export interface PluginContext {
      *    `quote(text)`(挂成输入框上方的引用条,不发送、不动草稿)、`prefill(text)`(接在输入框草稿后面并聚焦,回车由用户按)、
      *    `dispose()`(之后 `el` 立刻还给你:宿主只动自己挂进去的那一层,清空 `el` 或在它上面再挂都行)。`quote` / `prefill` 在对话还没接上时调用也不丢;`prefill` 在视图还在后台标签里时也落进输入框,连调几次按先后都接上。
      *    禁用 / 重载时宿主统一收掉。`el` 要有确定的高度(对话撑满它)。
-     *  旧宿主 / 没有对话能力的宿主没有:`ctx.tangu?.mountChat`,缺席时退回 `startChat`。 */
-    mountChat?(el: HTMLElement, o?: { agent?: string; folder?: string; title?: string }): import('./tanguSeam').TanguChatMount
+     *  旧宿主 / 没有对话能力的宿主没有:`ctx.tangu?.mountChat`,缺席时退回 `startChat`。
+     *
+     *  2026-12-27+ (check `chatModeLock`): `mode` pins the chat to one of your own modes — the short id from your
+     *  `tangu-plugin.json`, as in `startChatMode`. The input box then shows the mode's name and offers no way to leave it. When
+     *  the mode is not available you get `ok: false` and an error in the view, never an ordinary chat with every tool. The mode is
+     *  part of what the chat is remembered by, next to `folder`. `onSession(sessionId)` runs each time a chat is attached
+     *  (first time, retry, a new one); the handle's `renew()` starts a new chat in place, with the old one left in the session
+     *  list, and resolves `ok: false` with the old chat still showing when that fails. After your plugin is updated an old chat
+     *  in your mode can be read but not continued; the mode button then reads "Mode updated · New chat" and does the same as
+     *  `renew()` (a plugin signed by Forsion gets "Continue with the new version" instead, in the same chat). **Older hosts ignore `mode` and mount an ordinary chat**: without `chatModeLock`, use `startChatMode`. */
+    mountChat?(el: HTMLElement, o?: { agent?: string; folder?: string; title?: string; mode?: string; onSession?: (sessionId: string) => void }): import('./tanguSeam').TanguChatMount
+    /** `mountChat` takes `mode` and `onSession`, and its handle has `renew()`. */
+    chatModeLock?: true
     /** 把「新对话」输入区整块挂进 `el`(2026-10-18+):就是主页那一套 —— Agent 条、项目栏、运行位置、额外文件夹、
      *  模型 / 模式 / 附件 / 引用 / 语音 / 技能。用户按发送 → 宿主建新会话、切到 Tangu、发出去;插件改不了要发的内容(`draft()` 只读)。
      *  和 `ui.mountChatBox` 的分工:那个是插件自己的草稿、提交归插件;这个提交归宿主。
@@ -4626,6 +4771,8 @@ export interface AmadeusPlugin extends PluginExtensionFields {
   internalsVerified?: string[]
   /** ctx.net 能访问的主机名模式(manifest `network`,2026-11-16+):只给详情页 / 商店展示;主进程每次请求都从磁盘重读。 */
   network?: string[]
+  /** Manifest `userSites`: may ask for websites the user adds. The main process re-reads the manifest on every call. */
+  userSites?: boolean
   /** README.md content for the detail page (external plugins only). */
   readme?: string
   /** CHANGELOG.md content — rendered as the "更新日志" section on the detail page (external plugins only). */

@@ -8,6 +8,8 @@ import { chatModeRender, chatModeRenders, heldModeCards, isPluginModeId, session
 import type { ModeTerm } from '../../components/modeProse'
 import type { SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
 
+export type ModeDesk = NonNullable<NonNullable<ChatModeRender['surround']>['desk']>
+
 export interface ModeRender {
   modeId: string
   prose: ReadonlySet<string>
@@ -17,13 +19,15 @@ export interface ModeRender {
   rail: string[] | null
   /** 进入会话时在右侧打开的视图(完整类型名)。 */
   side: string | null
+  /** 这条对话放上 Agent Desk 的东西:画布(「作品」)、画分镜的那个视图 */
+  desk: ModeDesk | null
   terms: ChatModeRender['terms'] | null
   /** 输入框:提示语、快捷动作(只往输入框填字,不发送)。 */
   composer: NonNullable<ChatModeRender['composer']> | null
 }
 
 const NONE: ReadonlySet<string> = new Set()
-const EMPTY: Omit<ModeRender, 'modeId'> = { prose: NONE, process: 'inline', head: null, empty: null, rail: null, side: null, terms: null, composer: null }
+const EMPTY: Omit<ModeRender, 'modeId'> = { prose: NONE, process: 'inline', head: null, empty: null, rail: null, side: null, desk: null, terms: null, composer: null }
 
 let version = 0
 subscribeChatModeRenders(() => { version++ })
@@ -49,6 +53,7 @@ export function modeRenderOf(modeId: string): ModeRender {
     empty: r.empty ?? null,
     rail: r.surround?.rail?.cards ?? null,
     side: r.surround?.side?.view ?? null,
+    desk: r.surround?.desk ?? null,
     terms: r.terms ?? null,
     composer: r.composer ?? null,
   }

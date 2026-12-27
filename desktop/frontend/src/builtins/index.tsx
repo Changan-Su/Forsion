@@ -111,7 +111,7 @@ interface BuiltinDef {
 
 export const BUILTINS: BuiltinDef[] = [
   {
-    id: 'image-studio', icon: Images, types: ['image-studio', 'image-studio-nav', 'image-studio-chat', 'image-studio-assets', 'image-studio-inspector'],
+    id: 'image-studio', icon: Images, types: ['image-studio', 'image-studio-nav', 'image-studio-chat', 'image-studio-assets', 'image-studio-inspector', 'chat-works'],
     name: () => tr('imageStudio.title'), description: () => tr('imageStudio.desc'), available: imageStudioAvailable,
     install: installImageStudioViews, installSpace: installImageStudioSpace, removeSpace: removeImageStudioSpace,
   },

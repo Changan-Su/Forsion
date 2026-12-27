@@ -1738,6 +1738,8 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
       await waitFor(async () => { last = await rows(baseId, ids); return !!last && pred(last) }, timeout, 500)
       return last
     }
+    // 退回旧版或活动恢复后，等判定用的每一行都出现。还没渲染的行也读不到状态标签。
+    const restoredRows = () => rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || noRowState(r, fx.onFc))
     // 换版:改写闪卡的文件 → 设置里点「重新加载」→ 等主窗真换上(代码变了:闪卡 setup 恰好多一次;开着时叠在它上面的拓展也各多一次、
     // 读到的 ctx.base.version 是新版。只改清单:谁都不重起)
     let current = vers.base
@@ -1759,7 +1761,12 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
         }, 25000, 300)
       } else {
         await win.waitForTimeout(3000)
-        ok = cnt((await sm()).up, 'flashcards') === cnt(before.up, 'flashcards')
+        // 设置窗重载后才广播。只改清单时 setup 次数不变，等主窗写完目标版的快照和活动监听拓展的体检记录。
+        const ready = !expectOn || await waitFor(async () => {
+          const { surface, checked } = await records()
+          return surface?.versions?.at(-1)?.version === next.version && checked[UPG.SIG_REQ]?.baseVersion === next.version
+        }, 25000, 300)
+        ok = ready && cnt((await sm()).up, 'flashcards') === cnt(before.up, 'flashcards')
       }
       current = next
       await win.waitForTimeout(800) // 体检(微任务)和发信落定
@@ -1865,7 +1872,7 @@ ctx.base.commands.after('flashcards-open', () => { v.dataAfter = (v.dataAfter ||
       await shot(fl, 'cmd-data-confirmed')
     }
     A.back = { reload: await reloadTo('base') }
-    A.back.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || !r[UPG.RENAME]?.state)
+    A.back.rows = await restoredRows()
     A.back.rec = await records()
     A.back.open = await runOpen()
     await closeReview()
@@ -1902,7 +1909,7 @@ ctx.base.commands.after('flashcards-open', () => { v.dataAfter = (v.dataAfter ||
     C.cb = { open: await runOpen(), hdr: await hdrs() }
     C.cb.flip = await flip()
     await closeReview()
-    C.cb.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || (!r[UPG.VIEW]?.state && !r[UPG.VIEW_REQ]?.state))
+    C.cb.rows = await restoredRows()
     C.lettersBack = lettersFor(vers.cls.version).length
 
     // ── event:清单里去掉声明过的活动(代码照旧记)。换版 → 退回(一次都没记过)→ 再换版 → 做完一轮复习 → 退回
@@ -1917,7 +1924,7 @@ ctx.base.commands.after('flashcards-open', () => { v.dataAfter = (v.dataAfter ||
     B.letters = lettersFor(vers.event.version).length
     B.rec = await records()
     B.back = { reload: await reloadTo('base') }
-    B.back.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || (!r[UPG.SIG_OPT]?.state && !r[UPG.SIG_REQ]?.state))
+    B.back.rows = await restoredRows()
     B.back.open = await runOpen()
     await closeReview()
     const G = B.again = { reload: await reloadTo('event') }
@@ -1937,14 +1944,14 @@ ctx.base.commands.after('flashcards-open', () => { v.dataAfter = (v.dataAfter ||
     G.lines = reviewLines(home).length - lines0
     G.lineCount = (reviewLines(home).slice(-1)[0] || '').match(/ count=(\d+)/)?.[1] ?? null
     await closeReview()
-    G.rowsAfter = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || (!r[UPG.SIG_OPT]?.state && !r[UPG.SIG_REQ]?.state))
+    G.rowsAfter = await restoredRows()
     await shot(fl, 'event-recovered-settings')
     G.open = await runOpen()
     await closeReview()
     G.letters = lettersFor(vers.event.version).length
     G.rec = await records()
     B.final = { reload: await reloadTo('base') }
-    B.final.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || UPG_ON_FC.every((id) => !r[id]?.state))
+    B.final.rows = await restoredRows()
     B.final.rec = await records()
 
     // ── 菜单(检查第 5 条菜单那一路):拓展加的那一项点了异步出错,1 分钟内 3 次

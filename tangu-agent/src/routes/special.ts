@@ -738,6 +738,12 @@ router.delete('/agent/special/muse/triggers/:id', authMiddleware, async (req: Au
   }
 });
 
+async function readPreviousTrigger(id: string): Promise<MuseTrigger | undefined> {
+  const rules = await peekTriggers();
+  if (!rules) throw new Error('Automation rules file is unreadable');
+  return rules.find((rule) => rule.id === id);
+}
+
 // upsert 规则(桌面「自动化」构建器;校验与 manage_automation 工具共用)。HTTP 无 cwd → path 需绝对路径(~ 展开可用)。
 // tool_call 步骤只在这条 UI 通道放行(allowToolCall:保存即人工预批);agent 经工具只能建 notify/agent_run。
 // 插件种子规则(id `plugin:<插件id>:<key>`,宿主 ctx.automation.ensure 下发):**先读 id 再校验**——
@@ -764,7 +770,7 @@ router.post('/agent/special/muse/triggers', authMiddleware, async (req: AuthRequ
       bodyOrigin = po.value;
     }
     // 前置读无副作用(坏文件不改名搬走;是否新建、提交都在 upsertTrigger 的锁里对实际记录判)
-    const prev = id ? (await peekTriggers())?.find((x) => x.id === id) : undefined;
+    const prev = id ? await readPreviousTrigger(id) : undefined;
     if (bodyOrigin?.kind === 'market' && prev) {
       // 「换成新版」:启停沿用原规则(没写 enabled 就不当成「开」);库沿用原绑定,当前库不是它就拒,让用户切回去再换
       if (body.enabled === undefined) body.enabled = prev.enabled;
@@ -889,7 +895,8 @@ router.post('/agent/special/automation/kick', authMiddleware, async (req: AuthRe
   try {
     // 电脑历史每次切 App 都来一下(主进程节流 5s):没有电脑类规则的用户不该为此跑整个 tick。
     if (req.body?.scope === 'computer') {
-      const list = await loadTriggers().catch(() => []);
+      const list = await loadTriggers().catch(() => undefined);
+      if (!list) return void res.status(500).json({ ok: false, error: 'rules-unreadable' });
       if (!list.some((t) => t.enabled && getTriggerSource(t.cond?.type)?.eventSource === 'computer')) { res.json({ ok: true, skipped: true }); return; }
     }
     kickMuse();
@@ -1016,8 +1023,7 @@ router.post('/agent/special/automation/template-draft', authMiddleware, async (r
   }
 });
 
-// 商店查「添加过没有 / 换新版」用的只读严格列表:只回带商店来源的规则摘要;规则文件读不出来 = 500(界面显示「暂时查不到」),
-// 不走普通列表那条会把坏文件挪走、当成空的宽松读。
+// 商店只查带来源的规则摘要。和普通列表一样，读不出就返回 500，但商店查询只读，单账号也不另存副本。
 router.get('/agent/special/automation/market-rules', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureThisComputer(req, res)) return;
   try {
@@ -1060,7 +1066,7 @@ router.post('/agent/special/automation/plugin-templates/set-enabled', authMiddle
   try {
     if (body.enabled) {
       // 打开 = 让规则更活跃:和规则保存同一套闸(以 Agent 身份发消息的发件人、监听列预检),按现在存着的那份判
-      const prev = (await peekTriggers())?.find((x) => x.id === id);
+      const prev = await readPreviousTrigger(id);
       for (const a of prev?.actions ?? []) {
         if (a.type !== 'send_message') continue;
         const error = await automationSenderError(a);

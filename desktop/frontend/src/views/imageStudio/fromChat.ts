@@ -23,6 +23,21 @@ export async function saveChatCanvas(sid: string, images: StudioImage[], active:
   return openChatBoard(sid, { images, active })
 }
 
+/** Open a project in Image Studio, in the main window when this one is detached. */
+export async function openStudioProject(id: string, selected?: string[]): Promise<void> {
+  const studio = useImageStudio.getState()
+  if (WINDOW_SPACE_ID && WINDOW_SPACE_ID !== 'tangu') {
+    await studio.flush()
+    if (useImageStudio.getState().error || !window.tangu?.requestMainAction) throw Error(useImageStudio.getState().error || 'IMAGE_STUDIO_UNAVAILABLE')
+    window.tangu.requestMainAction('open-studio-item', 'image:' + id)
+    return
+  }
+  studio.open(id)
+  if (selected) studio.select(id, selected)
+  if (imageInTangu()) openTanguPage('image-studio')
+  else setActiveSpace('image-studio')
+}
+
 async function openChatBoard(sessionId: string, source: Input[] | { images: StudioImage[]; active(): boolean }): Promise<boolean> {
   const inputs = Array.isArray(source) ? source : source.images
   if (!inputs.length || !chatCanvasAvailable()) return false
@@ -59,15 +74,7 @@ async function openChatBoard(sessionId: string, source: Input[] | { images: Stud
       id = studio.create(inputs[0].name.replace(/\.[^.]+$/, '') || translate('imageStudio.untitled'))
       studio.update(id, (b) => ({ ...b, images, order: images.map((i) => i.id), collected: [key] }), false)
     }
-    if (WINDOW_SPACE_ID && WINDOW_SPACE_ID !== 'tangu') {
-      await studio.flush()
-      if (useImageStudio.getState().error || !window.tangu?.requestMainAction) throw Error()
-      window.tangu.requestMainAction('open-studio-item', 'image:' + id)
-      return true
-    }
-    studio.open(id)
-    if (imageInTangu()) openTanguPage('image-studio')
-    else setActiveSpace('image-studio')
+    await openStudioProject(id)
     return true
   } catch {
     useApp.getState().toast(translate('viewer.canvasFailed'), true)

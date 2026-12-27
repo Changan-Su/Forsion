@@ -6,6 +6,10 @@
 import { defineMainMessages } from './mainI18n'
 
 export const MAIN_MESSAGES = defineMainMessages({
+  'main.providers.modeUnreadable': {
+    zh: '无法读取引擎设置，未保存渠道。请检查设置文件后重试。',
+    en: 'Could not read the engine settings. Check the settings file and save the provider again.',
+  },
   'main.pair.title': { zh: '设备连接请求', en: 'Device connection request' },
   'main.pair.message': { zh: '「{name}」（{ip}）请求连接本机 Forsion', en: '{name} ({ip}) wants to connect to Forsion on this computer' },
   'main.pair.detail': {

@@ -125,6 +125,8 @@ export const NOTIFY_EVENTS: Array<{ id: string; labelKey: string; defaultOn: boo
   // Amadeus 在线同步每轮完成:后台自动跑、一天几十轮且没有信息量,**默认关**(用户实报「太烦」)。
   // 独立事件 id 而非复用 sync.done —— 否则想关它就得把有用的远程同步报告一起关掉。
   { id: 'sync.doneOnline', labelKey: 'ntf.event.syncDoneOnline', defaultOn: false },
+  // 应用内一次改名 / 移动了好几个文件、云端已经跟着改好位置(syncNotices.takeFollowed)。
+  { id: 'sync.moved', labelKey: 'ntf.event.syncMoved', defaultOn: true, desktopOnly: true },
   // 本机任务停在审批 / 计划 / 提问上(waitingNotify.ts)。只有桌面有这条提醒:手机由 Agent 运行状态通知报,网页没有。
   { id: 'agent.waiting', labelKey: 'ntf.event.agentWaiting', defaultOn: true, desktopOnly: true },
   { id: 'agent.done', labelKey: 'ntf.event.agentDone', defaultOn: true },

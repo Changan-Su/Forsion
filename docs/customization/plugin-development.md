@@ -123,7 +123,7 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 
 | 接口 | 读什么 | 副作用 | 沙箱 / 舞台 | 要托管引擎？ |
 |---|---|---|---|---|
-| `ctx.tangu.mountChat(el, { agent, folder, title })` | **引擎会话**，每个（插件, 工作目录绝对路径）一条；对应关系记在 localStorage `tangu.pluginChats`。挂载时接回那条；被删了（404）或归档了就**新建一条真会话** | 建出来的会话出现在用户的对话列表里。**不能注入消息**：句柄只有 `quote()`（全应用共用的引用位）和 `prefill()`（草稿），发送要用户点。要写历史用 `ctx.tangu.importSessions`（能力 `agentImport`），那是另建的会话 | 沙箱没有引擎，15 秒后报 `engine is not connected`。舞台用 `engine: 'scripted'` 时不带 `folder` 能用，会话存在回放引擎的内存里，而且演不出「会话被删后新建」那条路（不认识的 id 回 200、没有会话，不是 404）；带 `folder` 就失败 | 要引擎；带 `folder` 时要托管引擎 |
+| `ctx.tangu.mountChat(el, { agent, folder, title, mode, onSession })` | **引擎会话**，每个（插件, 工作目录绝对路径, 模式）一条；对应关系记在 localStorage `tangu.pluginChats`。挂载时接回那条；被删了（404）或归档了就**新建一条真会话** | 建出来的会话出现在用户的对话列表里。**不能注入消息**：句柄能放引用 `quote()`（全应用共用的引用位）、填草稿 `prefill()`、另开一条 `renew()`，发送要用户点。要写历史用 `ctx.tangu.importSessions`（能力 `agentImport`），那是另建的会话 | 沙箱没有引擎，15 秒后报 `engine is not connected`。舞台用 `engine: 'scripted'` 时不带 `folder` 能用，会话存在回放引擎的内存里，而且演不出「会话被删后新建」那条路（不认识的 id 回 200、没有会话，不是 404）；带 `folder` 就失败 | 要引擎；带 `folder` 时要托管引擎 |
 | `ctx.tangu.mountComposer` | Tangu 新对话输入区；`prefill` 只在新对话草稿为空时填 | 发送归宿主，`draft()` 只读 | 未核实 | 否 |
 | `ctx.tangu.startChat` | 宿主状态，开一个看得见的新对话；`send: true` 只对本插件播种的 Agent 生效，否则只填进输入框 | 改变用户眼前的主区；允许的 `send: true` 会把话发出去、**开始一轮运行** | `folder` 被丢（见上表） | 只有 `folder` 要 |
 | `ctx.ui.mountChatBox` | 关掉模型选择（`modelPicker: false`）后**照样订阅**宿主的默认模型和 Agent 名册，只是不用：拿到的模型是 `options.modelId ?? ''`。`@` 页面提及读库里的页名 | 无；`onSubmit` 归插件 | 有 DOM 就能用 | 否 |
@@ -148,6 +148,8 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 | `ctx.agent` | 引擎里 Muse 的接口；只给 Agent 自己的 Space 插件（今天只有 Muse） | 改它的待办 | 未核实 | 要引擎 |
 | `ctx.internals` | 宿主状态的冻结副本；`internals-raw` 是活的宿主模块；只在 Electron 桌面 | raw 什么都能动 | 沙箱算桌面 | 否 |
 | `ctx.net` | 主进程代发请求，按 manifest `network` 放行 | 发网络请求；`download` 往当前本机智库里新建文件 | 沙箱读开发副本里的 `network` | 否 |
+| `ctx.sites` | 主进程；用户在 Forsion 自己的窗口里逐个允许的网站，按插件存在本机，不同步。清单要写 `userSites`；只在桌面 | 弹许可窗口、打开隐藏网页、发网络请求 | 沙箱里要重新允许 | 否 |
+| `ctx.ui.mountVideoPlayer` | 主进程读视频，每次读都核对 `ctx.sites` 的许可 | 播放；不存进度 | 沙箱里要重新允许 | 否 |
 
 ### 身份与路由
 
@@ -473,7 +475,7 @@ View 内需要输入框和模型选择时，使用 `ctx.ui.mountChatBox`；它�
 
 选中一段文字要「问 Tangu」时，先调 `ctx.tangu.askInChat(text)`（2026-11-15 起）：引文挂进原生侧栏对话（和笔记划线「问 Tangu」同一个面板）的输入框上方，不发送、不动草稿；出处自己拼在末尾，库里的文件写成 `[[路径]]`（可带 `#page=N`）。返回 `false` 表示这个窗口没有侧栏对话（独立窗、Mini、浮窗），这时再退回 `file.extendView` + `mountChat` 或复制到剪贴板。旧宿主没有这个方法：`ctx.tangu?.askInChat?.(text)`。
 
-View 内需要一个完整的常驻对话时（例如创作类 Space 的右栏），使用 `ctx.tangu.mountChat`：宿主把原生对话固定在该插件、该文件夹的一条会话上，Agent 生成的文件直接落进这个文件夹。见 [可复用 UI 组件](./ui-components.md)。
+View 内需要一个完整的常驻对话时（例如创作类 Space 的右栏），使用 `ctx.tangu.mountChat`：宿主把原生对话固定在该插件、该文件夹（和 `mode`）的一条会话上，Agent 生成的文件直接落进这个文件夹。见 [可复用 UI 组件](./ui-components.md)。对话只许用你自己的一个模式时，给 `mode`，见 [聊天模式](./chat-modes.md)。
 
 要一个「在这里打字、按发送就去 Tangu 开新对话」的输入区时（主页就是这么用的），使用 `ctx.tangu.mountComposer`：宿主把主页那一整块新对话输入区挂进来（附件、模式、项目、运行位置、语音、通话都在），用户按发送后由宿主建会话、切到 Tangu 并发出，插件只能读到草稿（`draft()`），改不了要发的内容。插件可以往空着的输入框里填一句并聚焦（`prefill(text)`，2026-11-09 起），已经写了一半的草稿原样留着，回车仍由用户按。
 
@@ -816,6 +818,61 @@ if (ctx.net?.download) {
 - 用 `signal` 取消时抛 `AbortError`。其余失败看 `err.code`：上面那些之外，多了 `net_exists` 和 `net_write_failed`（网络没问题，是存不下来：磁盘满、没权限、智库被关掉或换掉，重试同一个链接没有用）。服务器回了 4xx、5xx 时是 `net_failed`，`err.status` 是状态码；带签名的链接过期通常是 403，重新取一个链接再下。
 
 网页版和手机版的 CSP 不一样，要在那两端单独试。
+
+## 用户自己添加的网站，和从网站播放视频：`ctx.sites`、`ctx.ui.mountVideoPlayer`（2026-12-27 起）
+
+事先知道要访问哪些主机，写进 `network` 就够了。网站由用户在使用时才加进来的插件（订阅、规则、自建服务），清单写 `"userSites": true`，用 `ctx.sites` 逐个请用户允许。只在桌面版有，先判断 `if (ctx.sites)`。
+
+```js
+const { allowed, refused } = await ctx.sites.request([{ host: 'www.example.com', reason: '搜索和选集' }])
+if (allowed.includes('www.example.com')) {
+  const res = await ctx.net.request('https://www.example.com/search?q=…')
+}
+```
+
+- 许可窗口由 Forsion 的主进程画，插件碰不到。窗口列出每个主机和你写的 `reason`（一行，最多 80 个字符），用户可以只允许其中几个。一次最多问 20 个。
+- 已经答过的不会再问，每次用之前都可以直接调 `request`。用户关掉窗口不算拒绝，但这次运行里不再问同一个主机；连着 3 次没有得到允许，插件重新启动之前不再弹窗。
+- 允许按完整主机名算，不含子域名。允许之后 `ctx.net.request` 就能访问它，规则和上面一样：只走 https、内网地址一律拒绝、重定向逐跳核对。跳到没允许的主机时报 `net_domain_not_declared`，`err.host` 是那个主机名，可以拿去再问用户。
+- 用户在「设置 → 插件 → 这个插件」里能看到所有答过的网站，逐个收回。收回对下一次请求立即生效，正在放的视频也会断。`ctx.sites.subscribe(cb)` 在答案变化时通知，`list()` 读现状，`forget(hosts)` 放弃不再需要的网站（拒绝过的不会因此消失）。
+- 许可只属于这个插件和这台电脑，卸载插件时清掉。
+
+### 找出网页里的视频地址：`ctx.sites.findVideo`
+
+很多网站的视频地址要等页面脚本运行后才出现。`findVideo` 在一个看不见的独立网页会话里打开它，把页面请求过的视频地址告诉你，播放列表排在前面：
+
+```js
+const [video] = await ctx.sites.findVideo('https://www.example.com/play/1-1', { timeoutMs: 20000, signal })
+// { id, url, referer, kind: 'hls' | 'file' }
+```
+
+- 你只拿得到地址，拿不到网页内容和 Cookie。页面不带任何登录；只有用户在这个网站完成过 `openCheck` 时，才带上那次验证留下的状态。页面不能开新窗口、下载或申请权限，用完就销毁。它可以像在浏览器里一样，从别的公网主机加载脚本和内嵌页面。缺省等 25 秒，最多 45 秒；每个插件同时最多 2 页。
+- 失败看 `err.code`：`sites_not_allowed`（`err.hosts` 是还要用户允许的主机）、`sites_no_video`、`sites_timeout`、`sites_busy`、`sites_check_needed`（网站回了 401、403、429 或 503）、`sites_bad_request`、`sites_unreadable`（本机的许可记录读不出来，全部按不允许处理）、`sites_failed`。
+- 网站要求人工验证时，调 `ctx.sites.openCheck(page)` 打开一个看得见的窗口，由用户自己完成，关掉窗口后再重试。验证留下的状态只用于这个插件之后对那个网站的访问，插件停用就没了。Forsion 不会代替用户完成验证。
+
+### 播放：`ctx.ui.mountVideoPlayer`
+
+```js
+const player = ctx.ui.mountVideoPlayer(el, {
+  source: { found: video.id },            // 或 { url, referer }，主机必须允许过
+  startAt: 312,
+  next: { label: '下一集', run: playNext },
+  onState: ({ phase, position, duration }) => {},
+  onError: async (e) => {
+    if (e.reason === 'not-allowed') {
+      const { allowed } = await ctx.sites.request(e.hosts, { videosFrom: 'www.example.com' })
+      if (allowed.length) player.update({ source: { found: video.id }, startAt: e.position })
+    }
+  },
+})
+```
+
+- 用的是 Forsion 自己的播放器和控制条，支持 HLS（m3u8）和浏览器能放的单个文件（mp4、webm 等）。`el` 要有高度。
+- 视频由主进程代读，带上网站自己播放器用的 Referer。读到的每个地址、每一跳重定向都核对许可，播放列表里的分片也算。
+- 视频常常放在另一个主机，并且会换。带着 `videosFrom` 去问，窗口里会多一个选项「以后这个网站的视频放在别的地址，也直接播放」。它只对 `findVideo` 在那个网站的页面上见到的视频有效，用户拒绝过的主机仍然拒绝。带 `videosFrom` 时，主机必须是 `findVideo` 或播放器的 `not-allowed` 报出来的，否则报 `sites_bad_request`。
+- `onError` 的 `reason`：`not-allowed`（看 `hosts`）、`expired`（网站回了 401、403、404 或 410，重新 `findVideo`）、`unsupported`（格式或加密放不了）、`network`。`position` 是停在哪里，重试时当 `startAt` 传回去。不给 `onError` 时播放器自己显示原因。
+- `phase` 是 `opening`、`playing`、`paused`、`buffering` 或 `ended`；播放中大约每秒通知一次。进度由插件自己存。
+- `update({ source })` 换视频，也用来重试同一个；`play()`、`pause()`、`seek(秒)`、`state()`、`dispose()` 照字面。
+- 不支持 DRM，也没有下载。
 
 ## 密钥与翻译服务：`ctx.secrets`、`ctx.registerTranslationEngine`（2026-11-24 起）
 

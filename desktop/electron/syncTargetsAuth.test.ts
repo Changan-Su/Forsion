@@ -126,9 +126,10 @@ beforeEach(async () => {
   vi.resetModules()
   env.handlers.clear()
   const ipc = await import('./remotesyncIpc')
-  ipc.registerRemoteSync()
+  const trusted = (e: Electron.IpcMainInvokeEvent) => Object.is(e.sender, sender)
+  ipc.registerRemoteSync(trusted)
   const { registerSyncTargetsIpc } = await import('./syncTargets')
-  registerSyncTargetsIpc()
+  registerSyncTargetsIpc(trusted)
 })
 afterEach(async () => {
   try {
@@ -144,6 +145,16 @@ afterEach(async () => {
     vi.useRealTimers()
     rmSync(env.root, { recursive: true, force: true })
   }
+})
+
+it.each([
+  'get', 'set', 'run', 'rootStats', 'adoptRemote', 'check', 'dropboxAuthStart', 'dropboxAuthFinish',
+  'targets:authStart', 'targets:authFinish', 'targets:list', 'targets:save', 'targets:remove', 'targets:check',
+])('rejects an untrusted sender for remotesync:%s', async name => {
+  const guest = { sender: { getType: () => 'webview' } }
+  await expect(env.handlers.get('remotesync:' + name)!(guest)).rejects.toThrow('forbidden')
+  expect(env.opened).toEqual([])
+  expect(env.requests).toEqual([])
 })
 
 describe('authorizing a new Dropbox target', () => {

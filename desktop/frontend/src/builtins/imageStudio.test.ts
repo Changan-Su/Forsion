@@ -15,7 +15,7 @@ beforeEach(() => { vi.clearAllMocks(); engine.space.spaces = []; engine.tangu = 
 describe('Image Studio builtin contribution', () => {
   it('registers native Views and builds the Space with native panels', () => {
     installImageStudioViews(); imageStudioSpace.build()
-    expect(engine.registerView.mock.calls.map(call => call[0].type)).toEqual(['image-studio', 'image-studio-nav', 'image-studio-chat', 'image-studio-assets', 'image-studio-inspector'])
+    expect(engine.registerView.mock.calls.map(call => call[0].type)).toEqual(['image-studio', 'image-studio-nav', 'image-studio-chat', 'image-studio-assets', 'image-studio-inspector', 'chat-works'])
     expect(engine.workspace.openView.mock.calls).toEqual([['image-studio', {}, 'main'], ['image-studio-nav', {}, 'left']])
     expect(engine.workspace.initializeSidebar).toHaveBeenCalledWith('right', false)
   })

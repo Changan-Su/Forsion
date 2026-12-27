@@ -151,6 +151,17 @@ describe('deep trial in the sample renderer', () => {
     expect(await run({ ...request, target: { ...request.target, version: '2.0.0' } })).toBeNull()
   })
 
+  it('rejects untrusted trial data calls before touching storage', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'trial-storage-'))
+    try {
+      registerDeepTrialData({ handle: (channel, fn) => { env.handlers.set(channel, fn) } }, root, 'reading', () => false)
+      await expect(invoke(IPC.pluginDataRead, 'reading')).rejects.toThrow('forbidden')
+      await expect(invoke(IPC.pluginDataWrite, 'reading', '{}')).rejects.toThrow('forbidden')
+      await expect(invoke(IPC.pluginStorage, { id: 'reading', op: 'write', path: 'row.txt', data: 'bad' })).rejects.toThrow('forbidden')
+      expect(existsSync(join(root, 'storage'))).toBe(false)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
   it('isolates saveData and storage per side and rejects vault writes without touching the original', async () => {
     const root = mkdtempSync(join(tmpdir(), 'trial-storage-'))
     const home = join(root, 'original')
@@ -175,7 +186,7 @@ describe('deep trial in the sample renderer', () => {
         const dir = join(root, side)
         mkdirSync(dir)
         env.handlers.clear()
-        registerDeepTrialData({ handle: (channel, fn) => { env.handlers.set(channel, fn) } }, dir, 'reading')
+        registerDeepTrialData({ handle: (channel, fn) => { env.handlers.set(channel, fn) } }, dir, 'reading', () => true)
         const { run, request } = await fixture(setup, side)
         const n = side === 'before' ? 10 : 11
         expect(await run(request)).toEqual({ declarationHash: request.declarationHash, side, values: [n] })
