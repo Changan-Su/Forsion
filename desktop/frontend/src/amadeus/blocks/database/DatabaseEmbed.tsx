@@ -69,6 +69,7 @@ import { allPropertyTypes, getPropertyType, isStamped, newRowCells, resolveBaseT
 import { RelationPicker } from './propertyTypes.builtins'
 import { linkTarget, resolvePageName } from '@amadeus-shared/links'
 import { useDbStore } from '../../store/dbStore'
+import { mutateWithUndo } from '../../store/dbUndo'
 import { renameDb } from '../../lib/dbFileOps'
 import { useNoteViewStore } from '../../store/noteViewStore'
 import { usePageStore, useScopedPageStore } from '../../store/pageStore'
@@ -821,11 +822,11 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       setDraftViews((prev) => viewsOf(fn({ ...dbProp, views: prev })).map((v) => localView(dbProp, v)))
       const half = fileHalf(fn, ownViews)
       // 只动了视图就别排队:mutate 无条件进重放队列,空改动会在冲突后变成一次多余的写。
-      if (half(dbProp) !== dbProp) useDbStore.getState().mutate(dbRef, (d) => keepNewColumnsOut(d, half(d)))
+      if (half(dbProp) !== dbProp) mutateWithUndo(dbRef, (d) => keepNewColumnsOut(d, half(d)))
       return
     }
     const next = (d: DbFile): DbFile => keepNewColumnsOut(d, fn(d))
-    useDbStore.getState().mutate(dbRef, opts?.dashTableId ? d => d.tableId === opts.dashTableId ? next(d) : d : next)
+    mutateWithUndo(dbRef, opts?.dashTableId ? d => d.tableId === opts.dashTableId ? next(d) : d : next)
   }
   const dbPath = useDbStore((s) => (memory ? undefined : s.entries[dbRef]?.path)) ?? dbRef // 规范文件路径(= 日历成员键 / openDb 用)
   const vault = usePageStore((s) => s.vaultRoot) ?? ''
@@ -1937,7 +1938,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       ) : view.type === 'gantt' ? (
         <GanttBody db={db} rows={rows} view={view} openRow={openRow} rowTitle={rowTitle} addDateCol={addDateCol} patchView={(p) => patchView(view.id, p)} colIcon={(ct) => colMeta(ct).icon} />
       ) : formView && formMode === 'edit' && !hideTools && !opts ? (
-        <FormEditor key={view.id} db={db} view={view} publish={formPublish} mutate={m} Menu={PopShell}
+        <FormEditor key={view.id} db={db} view={view} publish={formPublish} mutate={m} undoKey={localMode ? undefined : dbRef} Menu={PopShell}
           colIcon={(ct) => colMeta(ct).icon} colLabel={(ct) => t(colMeta(ct).labelKey)}
           onPublish={onPublishView && ((e) => onPublishView(e, view))} />
       ) : formView ? ( // 只读不给表单视图:它渲的是可编辑 Cell,提交还会假报成功

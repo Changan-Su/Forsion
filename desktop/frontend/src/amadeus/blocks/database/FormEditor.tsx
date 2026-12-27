@@ -76,6 +76,8 @@ export interface FormEditorProps {
   view: DbView
   publish: FormPublish
   mutate: (fn: (d: DbFile) => DbFile) => void
+  /** 撤销记录记在哪张表名下(store/dbUndo.ts)。没有 = 改动不落盘,不给「撤销」。 */
+  undoKey?: string
   colIcon: (type: string) => ReactNode
   colLabel: (type: string) => string
   /** 数据库的弹层外壳。 */
