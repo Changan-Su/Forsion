@@ -10,7 +10,7 @@ const env = vi.hoisted(() => ({
 }))
 vi.mock('electron', () => ({
   app: { getPath: () => env.root, once: vi.fn(), removeListener: vi.fn() },
-  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: env.send } }] }, dialog: {}, shell: {},
+  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { id: 1, send: env.send } }] }, dialog: {}, shell: {},
   ipcMain: { handle: (channel: string, fn: (...args: any[]) => any) => env.handlers.set(channel, fn) },
 }))
 vi.mock('../forsionHome', () => ({
@@ -44,6 +44,7 @@ beforeEach(async () => {
   const runtime = registerIpc(() => true, () => null)
   stop = runtime.stopSync
   await invoke(IPC.restoreVault)
+  await invoke(IPC.pageIcons) // Count only scans and notifications caused by the operation under test.
 })
 afterEach(async () => {
   vi.useRealTimers()
@@ -268,6 +269,9 @@ it('drops the previous watcher’s queued and late events when mounting another 
   const { IPC, build, emit, icons } = await structure()
   emit('add', 'Old.md')
   await invoke(IPC.createVault, 'Work')
+  await invoke(IPC.pageIcons)
+  expect(icons).toHaveLength(1)
+  icons.length = 0
   build.mockClear()
   emit('unlink', 'Old.md')
   await vi.advanceTimersByTimeAsync(300)

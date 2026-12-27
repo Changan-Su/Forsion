@@ -56,6 +56,7 @@ beforeEach(async () => {
   const { IPC } = await import('@amadeus-shared/ipc')
   runtime = registerIpc(e => env.wins.some(w => Object.is(w.webContents, e.sender) && e.senderFrame === w.webContents.mainFrame), () => null)
   await invoke(IPC.restoreVault)
+  await invoke(IPC.pageIcons) // Finish the mount notification before recording write events.
   remote = []
   runtime.vaultFace.onEvent((channel, payload, origin) => { remote.push({ channel, payload, origin }) })
   env.sent.length = 0

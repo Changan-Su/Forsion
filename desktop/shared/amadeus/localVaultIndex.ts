@@ -98,8 +98,10 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   private touched: Set<string> | null = null
   private building: Promise<void> | null = null
   private again = false
+  private generation = 0
   private indexedRoot: string | null = null
   private complete = false
+  private readable = false
   /** A source can be recreated and removed again while the scan is reading it. */
   scannedRemoval(source: string, folder: boolean): boolean {
     if (!this.complete || this.building || this.pending.size || this.indexedRoot !== this.vault.getRoot()) return false
@@ -130,20 +132,37 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
   protected relative(path: string): string { return path }
   protected terms(q: string): string[] { return [q] }
 
+  /** Detach the old scan immediately, even if the same root is opened again before its reads finish. */
+  resetForRoot(): void {
+    this.generation++
+    this.building = this.touched = null
+    this.again = this.complete = this.readable = false
+    this.pending.clear()
+    this.indexedRoot = null
+    this.publish(new Map())
+  }
+
+  /** Incremental edits invalidate removal evidence, but still supply valid entries for readers. */
+  async buildForOpen(): Promise<void> {
+    await this.build()
+    if (!this.readable || this.indexedRoot !== this.vault.getRoot()) throw new Error('vault-index-incomplete')
+  }
+
   /** Full rebuild from disk. Safe to call before a vault is open (no-ops).
    *  ⚠️ 建在新表上、读完一次性换:原先先 clear 再分片重读,读者(pageIcons/search/marks)撞上半截索引,
    *  渲染端拿残表整表覆盖图标 = 「有图标的笔记不显示图标」(2026-09-16 实报)。
    *  并发调用合并成「在途这遍跑完再来一遍」,await 返回时索引一定反映调用之后的盘面。 */
   build(): Promise<void> {
     this.again = true
+    const generation = this.generation
     this.building ??= (async () => {
       try {
-        while (this.again) {
+        while (this.again && generation === this.generation) {
           this.again = false
           await this.rebuild()
         }
       } finally {
-        this.building = null
+        if (generation === this.generation) this.building = null
       }
     })()
     return this.building
@@ -151,6 +170,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
 
   private async rebuild(): Promise<void> {
     this.complete = false
+    this.readable = false
     const root = this.vault.getRoot()
     const snapshot = this.entries
     const sameRoot = root !== null && this.indexedRoot === root
@@ -170,6 +190,7 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
       }
       if (snapshot !== this.entries || root !== this.vault.getRoot()) return
       const next = new Map<string, Entry>()
+      const missing: string[] = []
       // Preserve only the unreadable subtrees of this vault. Other paths can still have been removed.
       if (sameRoot && unreadable.size) {
         for (const [p, entry] of snapshot) {
@@ -185,7 +206,10 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
         const read = await Promise.all(slice.map((p) => this.readEntry(p)))
         if (snapshot !== this.entries || root !== this.vault.getRoot()) return
         for (const [j, entry] of read.entries()) {
-          if (!entry) complete = false
+          if (!entry) {
+            complete = false
+            missing.push(slice[j])
+          }
           const e = entry ?? (sameRoot ? snapshot.get(slice[j]) : undefined)
           if (e) next.set(e.path, e)
         }
@@ -197,9 +221,10 @@ export abstract class LocalVaultIndex<V extends LocalVault> {
       }
       this.publish(next)
       this.indexedRoot = root
+      this.readable = !unreadable.size && missing.every(p => touched.has(p))
       this.complete = complete && !unreadable.size && !touched.size
     } finally {
-      this.touched = null
+      if (this.touched === touched) this.touched = null
     }
   }
 

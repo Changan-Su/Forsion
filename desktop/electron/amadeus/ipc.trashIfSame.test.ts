@@ -49,6 +49,7 @@ beforeEach(async () => {
   IPC = (await import('@amadeus-shared/ipc')).IPC
   runtime = registerIpc(() => true, () => null)
   await invoke(IPC.restoreVault)
+  await invoke(IPC.pageIcons) // The mount notification cannot stand in for a trash event.
   env.sent.length = 0
 })
 afterEach(async () => { await runtime?.stopSync(); vi.restoreAllMocks(); await fs.rm(env.root, { recursive: true, force: true }) })

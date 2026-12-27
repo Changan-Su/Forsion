@@ -222,11 +222,35 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
     logActivity,
   })
   const index = new VaultIndex(vault)
+  const indexReads = new Set<string>([
+    IPC.search, IPC.backlinks, IPC.exclusiveAssets, IPC.listTags, IPC.listMarks, IPC.pagesByTag,
+    IPC.resolveEmbed, IPC.blockBacklinks, IPC.pageIcons, IPC.pageAliases, IPC.unresolvedLinks, IPC.unlinkedMentions,
+  ])
+  // Install the wait before the first await after setRoot. Another window can already query this root.
+  const beginIndex = () => {
+    let finish!: () => void, fail!: (error: unknown) => void
+    const ready = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject })
+    const mount = { ready, finish, fail, failed: false }
+    void ready.catch(() => { mount.failed = true })
+    return mount
+  }
+  let indexMount: ReturnType<typeof beginIndex> | undefined
+  const readIndex = async (read: () => unknown) => {
+    const mount = indexMount
+    if (mount) await mount.ready
+    if (mount !== indexMount) throw new Error('vault-scope-changed')
+    const result = await read()
+    // Attachment lookups can yield to another switch after the index is ready.
+    if (mount !== indexMount) throw new Error('vault-scope-changed')
+    return result
+  }
   let structureTimer: ReturnType<typeof setTimeout> | null = null
   const structureEchoes = new StructureEchoLedger()
   let pendingScan: Promise<boolean> | undefined
   let watcherGeneration = 0
   const resetStructure = () => {
+    indexMount?.fail(new Error('vault-scope-changed'))
+    indexMount = undefined
     watcherGeneration++
     if (structureTimer) clearTimeout(structureTimer)
     structureTimer = null
@@ -254,6 +278,18 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   const notifyAll = (channel: string, payload?: unknown): void => {
     notifyWindows(channel, payload)
     emitRemote(channel, payload, null)
+  }
+  const buildIndex = async (mount: ReturnType<typeof beginIndex>) => {
+    if (mount !== indexMount) return
+    try {
+      await index.buildForOpen()
+      if (mount !== indexMount) return
+      mount.finish()
+      // A detached window can still be bound to the previous vault.
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (!w.isDestroyed() && rendererRoots.get(w.webContents.id) === vault.getRoot()) w.webContents.send(IPC.structureChange)
+      }
+    } catch (error) { mount.fail(error) }
   }
   // 渲染层的路径广播(树上改名 / 挪走 / 删除)转给**其它**窗口:标签、scope、多维表白板条目的跟随都只在
   // 发起窗口的 realm 里跑,structureChange 又不带路径 → 分离窗 / Mini 卡一直攥着旧路径。发起窗口已处理过,不回发。
@@ -292,6 +328,18 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   const vaultHandlers = new Map<string, (e: unknown, ...args: any[]) => unknown>()
   const isPagePath = (rel: string): boolean => vault.isPagePath(rel)
   const handle = (channel: string, fn: (e: unknown, ...args: any[]) => unknown, desktopOnly = false): void => {
+    if (indexReads.has(channel)) {
+      const query = fn
+      fn = (e, ...args) => readIndex(() => query(e, ...args))
+    } else if (channel === IPC.reindex) {
+      const rebuild = fn
+      fn = (e, ...args) => {
+        if (!indexMount?.failed) return rebuild(e, ...args)
+        const mount = indexMount = beginIndex()
+        void buildIndex(mount)
+        return mount.ready
+      }
+    }
     if (!desktopOnly && channel !== IPC.transferEntry) vaultHandlers.set(channel, fn)
     ipcMain.handle(channel, async (e, ...a) => {
       if (!UNLOAD_SAVES.has(channel) && !isTrustedSender(e)) throw new Error('forbidden')
@@ -419,27 +467,38 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
     const switched = vault.getRoot() !== root
     resetStructure()
     vault.setRoot(root)
-    if (switched) { downloads?.vaultChanged(root); handoffs?.vaultChanged(root) }
-    if (!isManagedCloudVault(root)) void downloads?.sweep(root)
-    if (switched && !isManagedCloudVault(root)) {
-      await recoverNoteMove(vault, root, replayMove).catch(e => console.warn('[amadeus] interrupted move requires attention', e))
-    }
-    watcher.start(root)
-    // 只有默认库是我们种过的;失败不挡开库,下次再试
-    if (path.resolve(root) === defaultVaultRoot()) await trashSeedCalendar(vault).catch((e) => console.warn('[amadeus] seed calendar cleanup failed', e))
-    const { pages, folders } = await vault.listPageTree()
-    // Take a fresh listing for the index: the watcher can still be discovering
-    // initial files and suppress an addition made during the tree traversal.
-    await index.build()
-    trashJanitor.sweepSoon()
-    const stored = (await readConfig()).lastPage
-    const lastPage = stored && vaultRel(stored) // 老版本在 Windows 上记的是 `\` 写法
-    return {
-      root,
-      pages,
-      folders,
-      strictExistingWrites: true,
-      lastPage: keepLastPage && lastPage && pages.includes(lastPage) ? lastPage : undefined,
+    const mount = indexMount = beginIndex()
+    try {
+      if (switched) {
+        index.resetForRoot()
+        downloads?.vaultChanged(root)
+        handoffs?.vaultChanged(root)
+      }
+      if (!isManagedCloudVault(root)) void downloads?.sweep(root)
+      if (switched && !isManagedCloudVault(root)) {
+        await recoverNoteMove(vault, root, replayMove).catch(e => console.warn('[amadeus] interrupted move requires attention', e))
+        if (mount !== indexMount) throw new Error('vault-scope-changed')
+      }
+      watcher.start(root)
+      // 只有默认库是我们种过的;失败不挡开库,下次再试
+      if (path.resolve(root) === defaultVaultRoot()) await trashSeedCalendar(vault).catch((e) => console.warn('[amadeus] seed calendar cleanup failed', e))
+      const [{ pages, folders }, { lastPage: stored }] = await Promise.all([vault.listPageTree(), readConfig()])
+      if (mount !== indexMount) throw new Error('vault-scope-changed')
+      // Take a fresh listing after returning the tree. The watcher can still
+      // suppress additions made during its initial directory traversal.
+      setImmediate(() => void buildIndex(mount))
+      trashJanitor.sweepSoon()
+      const lastPage = stored && vaultRel(stored) // 老版本在 Windows 上记的是 `\` 写法
+      return {
+        root,
+        pages,
+        folders,
+        strictExistingWrites: true,
+        lastPage: keepLastPage && lastPage && pages.includes(lastPage) ? lastPage : undefined,
+      }
+    } catch (error) {
+      mount.fail(error)
+      throw error
     }
   }
 
@@ -530,6 +589,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
       resetStructure()
       watcher.stop()
       vault.setRoot(null)
+      index.resetForRoot()
       downloads?.vaultChanged(null)
       handoffs?.vaultChanged(null)
     }
@@ -1700,7 +1760,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
     ensureDefaultVault,
     bindRenderer: (senderId, root) => { rendererRoots.set(senderId, root) },
     awaitPendingVaultWrites: async () => { while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites]) },
-    relatedClosure: (rootRel, kind) => index.relatedClosure(rootRel, kind),
+    relatedClosure: (rootRel, kind) => readIndex(() => index.relatedClosure(rootRel, kind)),
     notifyAll,
     onBeforeQuit: (cb) => onQuitProceeding(app, quitHeld, cb),
     log: (m) => console.warn(m),
