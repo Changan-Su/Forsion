@@ -17,7 +17,6 @@ vi.mock('../services/agentLoop.js', () => ({
 import { configureTangu } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
 import runsRouter from './runs.js';
-import workspaceRouter from './workspace.js';
 
 const sessions = new Map<string, string>(); // 会话 id → 归属
 const runs: Array<{ sessionId: string; userId: string }> = [];
@@ -68,43 +67,22 @@ beforeAll(() => {
   const app = express();
   app.use(express.json());
   app.use(runsRouter);
-  app.use(workspaceRouter);
   srv = app.listen(0);
   base = `http://127.0.0.1:${(srv.address() as any).port}`;
 });
 afterAll(() => { srv?.close(); });
 beforeEach(() => { sessions.clear(); accepted.clear(); runs.length = 0; ownerReads = 0; together = null; enqueueRun.mockClear(); });
 
-const send = async (user: string, sessionId: string, requireExisting?: boolean): Promise<{ status: number; body: any }> => {
+const send = async (user: string, sessionId: string): Promise<{ status: number; body: any }> => {
   const r = await fetch(`${base}/agent/runs`, {
     method: 'POST', headers: { Authorization: `Bearer ${user}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id: sessionId, model_id: 'm1', message: 'hi', require_existing_session: requireExisting }),
+    body: JSON.stringify({ session_id: sessionId, model_id: 'm1', message: 'hi' }),
   });
   return { status: r.status, body: await r.json().catch(() => null) };
 };
 const notFound = { status: 404, body: { detail: 'Session not found' } };
 
-it('待发上传不为已删除或不属于当前账号的会话写文件', async () => {
-  sessions.set('B', 'u2');
-  for (const sessionId of ['A', 'B']) {
-    const r = await fetch(`${base}/agent/workspace/upload`, {
-      method: 'POST', headers: { Authorization: 'Bearer u1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId, files: [], requireExistingSession: true }),
-    });
-    expect(r.status).toBe(404);
-  }
-});
-
 describe('POST /agent/runs:会话归属', () => {
-  it('待发消息不能重建已删除的会话，原会话仍在时可发送', async () => {
-    expect(await send('u1', 'A', true)).toEqual(notFound);
-    expect(sessions.has('A')).toBe(false);
-    expect(enqueueRun).not.toHaveBeenCalled();
-    sessions.set('B', 'u1');
-    expect((await send('u1', 'B', true)).status).toBe(200);
-    expect(runs).toEqual([{ sessionId: 'B', userId: 'u1' }]);
-  });
-
   it('新会话的第一条消息:建会话、起 run', async () => {
     const r = await send('u1', 's-new');
     expect(r.status).toBe(200);

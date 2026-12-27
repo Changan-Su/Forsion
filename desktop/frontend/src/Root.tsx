@@ -4,7 +4,7 @@ import { amadeusAvailable } from './features/runtime'
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Shell, UI_MODE, setActiveSpace, useSpaceStore, useWorkspace } from '@lcl/engine'
-import { syncDesktopMode, useApp } from './stores/appStore'
+import { useApp } from './stores/appStore'
 import { useTheme, useVisualTheme } from './stores/themeStore'
 import { getLanguage } from './theme/registry'
 import { useBootstrap } from './stores/bootstrap'
@@ -272,8 +272,7 @@ export function Root() {
             onReconnect={() => {
               void window.tangu?.getConfig().then((c) => {
                 const eff = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId }
-                syncDesktopMode(c.mode)
-                useApp.setState({ cfg: eff, desktopConfig: c })
+                useApp.setState({ cfg: eff, desktopMode: 'managed' })
                 void useApp.getState().connect(eff)
               })
             }}
@@ -281,8 +280,7 @@ export function Root() {
               a.setOnboarding(false)
               void window.tangu?.getConfig().then((c) => {
                 const eff = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId }
-                syncDesktopMode(c.mode)
-                useApp.setState({ cfg: eff, desktopConfig: c, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '' })
+                useApp.setState({ cfg: eff, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '' })
                 void useApp.getState().connect(eff)
               })
             }}

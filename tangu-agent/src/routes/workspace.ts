@@ -254,10 +254,6 @@ router.post('/agent/workspace/upload', authMiddleware, async (req: AuthRequest, 
     if (!sessionId || !Array.isArray(files)) {
       return res.status(400).json({ detail: 'sessionId and files[] are required' });
     }
-    // 待发可能跨过另一个窗口的删除操作，不能回退到按旧会话 ID 创建目录。
-    if (req.body.requireExistingSession === true && await deps().state.getSessionOwner(String(sessionId)) !== userId) {
-      return res.status(404).json({ detail: 'Session not found' });
-    }
     if (isMultiAccount()) {
       const me = requireAccountId('workspace upload');
       const dir = accountSessionDir(String(sessionId), true);

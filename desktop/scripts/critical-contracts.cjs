@@ -17,7 +17,6 @@ const suites = {
     'src/adapters/standalone/sqliteCopyCheck.test.ts', 'src/mcp/toolPages.test.ts',
     'src/services/checkpoints.changes.test.ts', 'src/tui/approvalPrompt.test.ts',
     'src/routes/memory.contentOwner.test.ts',
-    'src/routes/runs.sessionOwner.test.ts', 'src/services/projectContext.startup.test.ts',
     'src/tools/noteColumns.test.ts', 'test/writeFileStale.test.ts', 'test/applyPatch.test.ts', 'test/lineEndings.test.ts',
     'src/profiles/promptSections.test.ts', 'src/services/taskProgressGuard.test.ts', 'src/services/loopNudge.test.ts', 'src/services/agentLoop.finishNudge.test.ts', 'test/hostExec.test.ts',
     'src/services/pullReview.test.ts', 'test/repoAgentsDoc.test.ts', 'src/services/thinkingCatalog.test.ts', 'src/llm/effortWire.test.ts',
@@ -105,7 +104,6 @@ const suites = {
     'frontend/src/components/LocalMigrationCheck.test.ts', 'frontend/src/components/remarkLlmMath.test.ts', 'frontend/src/components/chatFileRefs.test.ts',
     'frontend/src/components/providerModels.test.ts', 'frontend/src/components/modelPill.test.ts', 'frontend/src/views/chat2/AttentionDot.test.ts', 'frontend/src/components/modelPillHub.test.ts', 'frontend/src/components/modelPickerHost.test.ts',
     'frontend/src/views/chat2/elementPick.test.ts',
-    'frontend/src/stores/appStore.boot.test.ts',
     'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/chat2/xyraSnowmanClock.test.ts', 'frontend/src/views/homeContinue.test.ts', 'frontend/src/views/homeFile.test.ts', 'frontend/src/views/homeStarter.test.ts', 'frontend/src/views/HomeWorkspace.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
     'electron/humanHost.e2e.test.ts', // Requires an Extend checkout. Opt in with npm run e2e:humanhost.
     'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'frontend/src/views/artificial/recentCreations.test.ts', 'frontend/src/views/imageStudio/fromChat.test.ts', 'frontend/src/stores/imageStudioStore.test.ts',
@@ -114,7 +112,6 @@ const suites = {
     'electron/legacyCutoverRoots.test.ts', 'electron/legacyCutoverHost.test.ts', 'electron/amadeus/settings.legacyCutover.test.ts',
     'electron/createContentSyncHost.legacyCutover.test.ts', 'electron/legacyRetirementFacts.test.ts',
     'frontend/src/components/SyncSettings.human.test.ts', 'frontend/src/sync/vaultSyncText.test.ts', 'frontend/src/syncSettingsHarness.smoke.test.ts',
-    'frontend/src/components/SettingsModal.connection.test.ts',
     'frontend/src/components/SettingsModal.sync.test.ts', 'frontend/src/services/syncRunFeedback.test.ts', 'frontend/src/components/FeedbackModal.test.ts', 'frontend/src/services/syncSetup.test.ts',
     'frontend/src/sync/syncNotices.test.ts', 'frontend/src/sync/composeVaultSync.test.ts', 'frontend/src/sync/v2/v2.test.ts',
     'frontend/src/stores/notificationWiring.sync.test.ts',

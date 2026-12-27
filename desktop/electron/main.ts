@@ -4989,12 +4989,6 @@ app.whenReady().then(async () => {
     const save = (): Promise<TanguStoredConfig> => saveConfig(patch, accountCreds)
     // before 与写入同一队位读出(见 saveConfig);下面的内存镜像紧跟本次落盘赋值,先于下一个排队的写 → 顺序与盘面一致。
     const before = computerHistory && Object.keys(chPatch).length ? await computerHistory.configSet(chPatch, save) : await save()
-    // 设置浮窗和主窗各有连接状态。先让所有窗口撤销旧模式的待发，再停引擎。
-    if (patch.mode && patch.mode !== before.mode) {
-      for (const w of BrowserWindow.getAllWindows()) {
-        if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('config:changed', patch.mode)
-      }
-    }
     if (mainWindow && !mainWindow.isDestroyed() && [
       'modelId', 'imageModelId', 'videoModelId', 'backgroundModelId', 'visionModelId', 'asrModelId', 'asrBackend',
       'realtimeModelId', 'ttsModelId', 'translateModelId', 'fimModelId', 'quotaFallbackModelId',

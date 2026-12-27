@@ -318,8 +318,7 @@ router.get('/agent/project-context/settings', authMiddleware, async (req: AuthRe
   try {
     const cwd = await readableDirOf(req, res);
     if (!cwd) return;
-    const strict = req.query.strict === '1';
-    res.json({ settings: await readProjectSettings(cwd, strict), ...(strict && { confirmed: true }) });
+    res.json({ settings: await readProjectSettings(cwd) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'read project settings failed' });
   }

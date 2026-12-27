@@ -290,32 +290,22 @@ export function sanitizeProjectSettings(input: unknown): ProjectSettings | null 
   return Object.keys(out).length ? out : null;
 }
 
-async function readSettingsFile(strict = false): Promise<SettingsFile> {
+async function readSettingsFile(): Promise<SettingsFile> {
   try {
     const parsed = JSON.parse(await fs.readFile(projectSettingsFile(), 'utf8')) as Partial<SettingsFile>;
-    if (parsed && typeof parsed === 'object' && parsed.projects && typeof parsed.projects === 'object' && (!strict || !Array.isArray(parsed.projects))) {
+    if (parsed && typeof parsed === 'object' && parsed.projects && typeof parsed.projects === 'object') {
       const remotes = parsed.remotes && typeof parsed.remotes === 'object' && !Array.isArray(parsed.remotes) ? parsed.remotes as Record<string, string> : undefined;
       return { version: 1, projects: parsed.projects as Record<string, ProjectSettings>, ...(remotes ? { remotes } : {}) };
     }
-    if (strict) throw new Error('Invalid project settings');
-  } catch (error) {
-    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
+  } catch { /* 没有文件 / 坏 JSON → 空表;写回时整份重写 */ }
   return { version: 1, projects: {} };
 }
 
-/** 严格读取时，只有未配置才返回 null。路径或记录不可读时由调用方取消待发。 */
-export async function readProjectSettings(cwd: string, strict = false): Promise<ProjectSettings | null> {
-  const key = strict ? await fs.realpath(cwd) : await fs.realpath(cwd).catch(() => path.resolve(cwd));
-  const file = await readSettingsFile(strict);
-  const raw = file.projects[key];
-  const settings = sanitizeProjectSettings(raw);
-  if (strict && raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw)
-    || (raw.defaultTeam && !raw.defaultAgent && !settings?.defaultTeam)
-    || (raw.defaultAgent && !settings?.defaultAgent) || (raw.model && !settings?.model))) {
-    throw new Error('Invalid project defaults');
-  }
-  return settings;
+/** 该项目的默认项;cwd 先 realpath(索引键),读不到 / 无记录 → null。 */
+export async function readProjectSettings(cwd: string): Promise<ProjectSettings | null> {
+  const key = await fs.realpath(cwd).catch(() => path.resolve(cwd));
+  const file = await readSettingsFile();
+  return sanitizeProjectSettings(file.projects[key]);
 }
 
 /** 同一把键上的写操作串行化(settings 文件 / 某份指令文件):两个窗口同时保存时,读-改-写不能交错 —— 后写的会把先写的整份盖掉,

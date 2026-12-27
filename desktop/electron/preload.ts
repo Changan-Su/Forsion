@@ -149,8 +149,8 @@ const api = {
     return () => { off = true; ipcRenderer.removeListener('backend:status', listener) }
   },
   /** 主进程替用户改了配置(如门铃上点了「允许并打开」打开互联):各窗口收到就重读一次,开着的设置页不显示旧值。 */
-  onConfigChanged: (cb: (mode?: 'managed' | 'external') => void): (() => void) => {
-    const listener = (_event: unknown, mode?: 'managed' | 'external'): void => cb(mode)
+  onConfigChanged: (cb: () => void): (() => void) => {
+    const listener = (): void => cb()
     ipcRenderer.on('config:changed', listener)
     return () => { ipcRenderer.removeListener('config:changed', listener) }
   },

@@ -39,17 +39,6 @@ registerMessages({
  *  EngineTarget(homeTarget / targetForSession / focusTarget / connectionTarget),本文件不读 cfg(棘轮 R1 + 品牌类型钉住)。 */
 type RequestOptions = { timeoutMs?: number; onUploadProgress?: (sent: number, total: number) => void }
 
-export const STARTUP_READ_MS = 15_000
-
-// IPC 和部分宿主的响应体不响应 AbortSignal。过期后只结束等待，迟到的结果不能继续派发。
-export function startupRead<T>(read: Promise<T>, ms = STARTUP_READ_MS): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new DOMException('Startup read timed out', 'TimeoutError')), ms)
-  })
-  return Promise.race([read, timeout]).finally(() => clearTimeout(timer))
-}
-
 export async function request<T>(t: EngineTarget, path: string, init?: RequestInit, opts?: RequestOptions): Promise<T> {
   return (await requestResponse(t, path, init, opts)).json() as Promise<T>
 }
@@ -201,8 +190,8 @@ export async function synthesizeTts(
 // ── 会话 ──
 // list/create 与 run 同源显式带 app_id:此前不带,云端落 worker 基线(ai-studio)→ 会话归属
 // 与 run/用量(tangu)分叉。存量误标行由引擎 runMigration 按 run 证据归位(db/migrate.ts)。
-export const listSessions = (t: EngineTarget, archived = false, opts?: RequestOptions) =>
-  request<{ sessions: SessionRecord[] }>(t, `/agent/sessions?archived=${archived}&app_id=${encodeURIComponent(AGENT_APP_ID)}`, undefined, opts).then((r) => r.sessions)
+export const listSessions = (t: EngineTarget, archived = false) =>
+  request<{ sessions: SessionRecord[] }>(t, `/agent/sessions?archived=${archived}&app_id=${encodeURIComponent(AGENT_APP_ID)}`).then((r) => r.sessions)
 
 export const resolveLocalUsageChats = (target: EngineTarget, keys: readonly string[]) =>
   request<{ sessions: Array<Pick<SessionRecord, 'id' | 'title' | 'project_path' | 'project_name' | 'projectless'> & { key: string }> }>(
@@ -242,13 +231,9 @@ export const soloOpen = (t: EngineTarget, kind: 'agent' | 'engine', id: string) 
   request<{ session: SessionRecord; created: boolean }>(t, `/agent/solo/${kind}/${encodeURIComponent(id)}/open`, { method: 'POST', body: '{}' })
 
 /** 独立团队(host-only,云端 [] / 404)。 */
-export const listTeams = (t: EngineTarget, strict = false) => {
-  const list = request<{ teams: TeamDef[] }>(t, '/agent/teams', undefined, strict ? { timeoutMs: STARTUP_READ_MS } : undefined).then(r => {
-    if (!Array.isArray(r?.teams)) throw new Error('Unexpected team list response')
-    return r.teams
-  })
-  return strict ? list : list.catch(() => [] as TeamDef[])
-}
+export const listTeams = (t: EngineTarget) =>
+  // 老引擎 / 桩引擎对未知路由可能回 200 空对象:形状不对一律当空表,别让 undefined 流进 store(OrbitsView .map 会炸掉整块侧栏)。
+  request<{ teams: TeamDef[] }>(t, '/agent/teams').then((r) => (Array.isArray(r?.teams) ? r.teams : [])).catch(() => [] as TeamDef[])
 export const getTeam = (t: EngineTarget, slug: string) =>
   request<{ team: TeamDef }>(t, `/agent/teams/${encodeURIComponent(slug)}`).then((r) => {
     if (!r.team || !Array.isArray(r.team.members)) throw new Error('Team unavailable')
@@ -1098,8 +1083,8 @@ export const setChannelConnectedSession = (t: EngineTarget, kind: ChannelKind, s
 
 // ── Normal Agent（本地自定义人格;仅本地后端可用,云端返回 404 → 调用方降级空列表）──
 /** 读失败 / 返回形状不对就抛(读失败 ≠ 空名册);要「失败当空」的调用方用 listAgents。 */
-export const readAgents = (t: EngineTarget, opts?: RequestOptions) =>
-  request<{ agents: NormalAgentDef[]; approvalCap?: string }>(t, '/agent/agents', undefined, opts).then((r) => {
+export const readAgents = (t: EngineTarget) =>
+  request<{ agents: NormalAgentDef[]; approvalCap?: string }>(t, '/agent/agents').then((r) => {
     if (!Array.isArray(r?.agents)) throw new Error('Unexpected agent list response')
     noteApprovalCap(r.approvalCap)
     return r.agents
@@ -1188,10 +1173,8 @@ export async function fetchAgentAvatar(t: EngineTarget, slug: string): Promise<s
 }
 
 /** 列表顺序 + 默认 agent。 */
-export const getAgentsMeta = (t: EngineTarget, strict = false) => {
-  const meta = request<AgentsMeta>(t, '/agent/agents-meta', undefined, strict ? { timeoutMs: STARTUP_READ_MS } : undefined)
-  return strict ? meta : meta.catch(() => ({ order: [], defaultSlug: 'xyra' } as AgentsMeta))
-}
+export const getAgentsMeta = (t: EngineTarget) =>
+  request<AgentsMeta>(t, '/agent/agents-meta').catch(() => ({ order: [], defaultSlug: 'xyra' } as AgentsMeta))
 export const putAgentsMeta = (t: EngineTarget, patch: Partial<AgentsMeta>) =>
   request<AgentsMeta>(t, '/agent/agents-meta', { method: 'PUT', body: JSON.stringify(patch) })
 
@@ -1957,7 +1940,7 @@ export const UNIT_UPLOAD_BATCH_BYTES = 9 * 1024 * 1024
 const uploadBytes = (f: UploadFile): number => new TextEncoder().encode(JSON.stringify(f)).length + 8
 
 /** progress:已发出的请求体占全部请求体的比例(0..1,分批时按批累计);signal:中止(移除附件 / 取消)。 */
-export const uploadWorkspaceFiles = async (t: EngineTarget, sessionId: string, files: UploadFile[], opts?: { onProgress?: (fraction: number) => void; signal?: AbortSignal; requireExistingSession?: boolean }): Promise<UploadResult> => {
+export const uploadWorkspaceFiles = async (t: EngineTarget, sessionId: string, files: UploadFile[], opts?: { onProgress?: (fraction: number) => void; signal?: AbortSignal }): Promise<UploadResult> => {
   const totalBytes = opts?.onProgress ? files.reduce((n, f) => n + uploadBytes(f), 0) || 1 : 1
   let doneBytes = 0
   const post = (batch: UploadFile[]): Promise<UploadResult> => {
@@ -1965,7 +1948,7 @@ export const uploadWorkspaceFiles = async (t: EngineTarget, sessionId: string, f
     const onProgress = opts?.onProgress
     return request<UploadResult>(t, '/agent/workspace/upload', {
       method: 'POST',
-      body: JSON.stringify({ sessionId, files: batch, ...(opts?.requireExistingSession && { requireExistingSession: true }) }),
+      body: JSON.stringify({ sessionId, files: batch }),
       ...(opts?.signal ? { signal: opts.signal } : {}),
     }, onProgress ? { onUploadProgress: (sent, total) => onProgress(Math.min(1, (doneBytes + (total ? (sent / total) * batchBytes : 0)) / totalBytes)) } : undefined)
       .finally(() => { doneBytes += batchBytes })
@@ -2226,22 +2209,17 @@ export interface CommandsCatalogResponse {
 }
 
 /** 用户自定义命令列表。引擎不可达/云端 profile 无此能力 → 空表（输入框照常可用）。 */
-export const getCustomCommands = (t: EngineTarget, strict = false) => {
-  const list = request<CommandsCatalogResponse>(t, '/agent/commands', undefined, strict ? { timeoutMs: STARTUP_READ_MS } : undefined).then((r) => {
-    if (strict && (!Array.isArray(r?.custom) || r.custom.some(command => typeof command?.name !== 'string' || !command.name.trim()))) {
-      throw new Error('Unexpected command list response')
-    }
-    return r.custom || []
-  })
-  return strict ? list : list.catch(() => [] as CustomCommandInfo[])
-}
+export const getCustomCommands = (t: EngineTarget) =>
+  request<CommandsCatalogResponse>(t, '/agent/commands')
+    .then((r) => r.custom || [])
+    .catch(() => [] as CustomCommandInfo[])
 
 /** 展开自定义命令（$ARGUMENTS/$1..$9 的替换在服务端做，两端不各写一份正则）。 */
-export const expandCustomCommand = (t: EngineTarget, name: string, args: string, opts?: RequestOptions) =>
+export const expandCustomCommand = (t: EngineTarget, name: string, args: string) =>
   request<{ text: string }>(t, `/agent/commands/${encodeURIComponent(name)}/expand`, {
     method: 'POST',
     body: JSON.stringify({ args }),
-  }, opts).then((r) => r.text)
+  }).then((r) => r.text)
 
 // ── 项目上下文(桌面「PROJECT 详情」;只有本地引擎有,按 sessionId 绑定项目 —— cwd 不从客户端传)──
 /** 形状不对(老引擎 / 桩引擎对未知路由回 200 空对象)按 404 抛:面板显示「只在本地引擎上可用」,而不是拿 undefined.doc 崩掉整个右栏。 */
@@ -2255,13 +2233,8 @@ const projectContextShape = (r: ProjectContext): ProjectContext => {
 export const getProjectContext = (t: EngineTarget, sessionId: string) =>
   request<ProjectContext>(t, `/agent/project-context?sessionId=${encodeURIComponent(sessionId)}`).then(projectContextShape)
 /** 有会话就按 sessionId 绑定;没有会话可借的项目(全删光又加回来)按路径读用户侧记录 —— 只有这个只读端点收 cwd。 */
-export const getProjectSettings = (t: EngineTarget, ref: { sessionId: string } | { cwd: string }, opts?: { timeoutMs?: number }, strict = false) =>
-  request<{ settings: ProjectSettings | null; confirmed?: boolean }>(t, `/agent/project-context/settings?${'sessionId' in ref ? `sessionId=${encodeURIComponent(ref.sessionId)}` : `cwd=${encodeURIComponent(ref.cwd)}`}${strict ? '&strict=1' : ''}`, undefined, opts).then(r => {
-    if (strict && (r?.confirmed !== true || (r.settings !== null && (typeof r.settings !== 'object' || Array.isArray(r.settings))))) {
-      throw new Error('Project settings unavailable')
-    }
-    return r.settings ?? null
-  })
+export const getProjectSettings = (t: EngineTarget, ref: { sessionId: string } | { cwd: string }, opts?: { timeoutMs?: number }) =>
+  request<{ settings: ProjectSettings | null }>(t, `/agent/project-context/settings?${'sessionId' in ref ? `sessionId=${encodeURIComponent(ref.sessionId)}` : `cwd=${encodeURIComponent(ref.cwd)}`}`, undefined, opts).then((r) => r.settings ?? null)
 // ── 项目的 git 动作(PROJECT 详情「Git」页;用户点了才做)。失败带机器码 code(not_repo / nothing_to_commit / embedded_repo /
 //    too_many_files / large_files / no_identity / invalid_branch / no_remote / no_upstream / diverged / dirty_worktree /
 //    forsion_git_needs_setup / git_failed …)+ info(git 原文 / 点名的文件 / 要去的网址)。

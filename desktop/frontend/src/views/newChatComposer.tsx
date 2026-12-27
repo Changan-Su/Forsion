@@ -16,7 +16,7 @@ import { currentPlatform } from '../services/agentRunService'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { ProjectSelector } from '../components/ProjectSelector'
 import { ExtraFolders } from '../components/ExtraFolders'
-import { useTargetComposerPlaceholder } from '../components/TargetHealthNotice'
+import { useComposerStarting, useTargetComposerPlaceholder } from '../components/TargetHealthNotice'
 import { RunLocationPicker } from '../components/RunLocationPicker'
 import { useRemoteNewChatWorkspaces } from '../stores/newChatWorkspaces'
 import { AgentSelectStrip } from '../components/AgentSelectStrip'
@@ -42,6 +42,7 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
   const activeSpaceId = useSpaceStore((state) => state.activeSpaceId)
   // 运行位置在一台还没连上的电脑上:占位说「等那台连上」(同 ChatView),不退回本端的「先在设置里连接后端」
   const targetPlaceholder = useTargetComposerPlaceholder(null)
+  const composerStarting = useComposerStarting(null)
   const s = useApp(useShallow((state) => ({
     cfg: state.cfg,
     desktopConfig: state.desktopConfig,
@@ -159,8 +160,8 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
         liveOwner={!!liveSpaceId && activeSpaceId === liveSpaceId}
         prepareLiveSession={onStartCall}
         autoFocus={false}
-        disabled={false}
-        targetReady={s.connState === 'ok'}
+        disabled={s.connState !== 'ok'}
+        editableWhileDisabled={composerStarting}
         disabledPlaceholder={targetPlaceholder}
         running={false}
         execConfig={config}
@@ -210,7 +211,7 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
         recipientChip={<AgentSelectStrip sessionId={null} cfg={config} />} // 主页恒是新对话(sessionId=null)
         onOpenSettings={() => s.openSettings('skills')}
         onExecConfigChange={(patch) => s.setExecConfig(patch, null)}
-        onSend={onDispatch}
+        onSend={(text, attachments, workspaceFiles, skillIds, mentions) => onDispatch(text, attachments, workspaceFiles, skillIds, mentions)}
         onStop={() => {}}
         autoRefFromMain={false}
       />
@@ -225,13 +226,12 @@ const hasTangu = (): boolean => useSpaceStore.getState().spaces.some((s) => s.id
  *  ③ 不调 openNewChat,因此 Composer2 里刚选的模型/模式/工作区不会被它的「清新会话草稿」逻辑擦掉。
  *  没有 Tangu Space(单品档案)→ false,不发。 */
 export function sendFromNewChat(...args: Parameters<NewChatDispatch>): Promise<boolean> {
-  const [text, attachments, workspaceFiles, skillIds, mentions, opts] = args
-  if (opts?.startup && !opts.startup.valid()) return Promise.resolve(false)
   if (!hasTangu()) return Promise.resolve(false)
   setActiveSpace('tangu')
   // 老用户的 Tangu 命名布局可能把主 chat 关过;发话就是显式要去聊天,这里保证有一张聊天视图接住新会话。
   useWorkspace.getState().openView('chat', { followActive: true, reuseKey: 'primary' }, 'main')
-  return useApp.getState().send(text, attachments, workspaceFiles, skillIds, mentions, null, false, true, opts)
+  const [text, attachments, workspaceFiles, skillIds, mentions] = args
+  return useApp.getState().send(text, attachments, workspaceFiles, skillIds, mentions, null, false, true)
 }
 
 /** 开通话 = 与发第一句同一条路:切到 Tangu、保证有主聊天视图,再建新会话;通话条随之出现在那边的输入框。

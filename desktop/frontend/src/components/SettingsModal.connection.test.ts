@@ -25,7 +25,7 @@ vi.mock('../services/sessionLog', () => ({}))
 vi.mock('../services/ttsService', () => ({}))
 vi.mock('../achievements/store', () => ({ track: vi.fn() }))
 vi.mock('../stores/themeStore', () => ({ useTheme: (pick: any) => pick({ bg: 'cream', bgSeed: '', setBg: vi.fn(), setBgSeedValue: vi.fn() }) }))
-vi.mock('../stores/appStore', () => ({ useApp: Object.assign(vi.fn(), { getState: () => ({ cfg: {} }) }), syncDesktopMode: vi.fn() }))
+vi.mock('../stores/appStore', () => ({ useApp: Object.assign(vi.fn(), { getState: () => ({ cfg: {} }) }) }))
 vi.mock('../theme/registry', () => ({ listLanguages: () => [], listSkins: () => [], forcedSchemeForLanguage: () => null }))
 vi.mock('../fontPresets', () => ({ listFonts: () => [] }))
 vi.mock('../uiFont', () => ({ readFont: () => '', applyUiFonts: vi.fn(), writeFont: vi.fn() }))
@@ -125,11 +125,6 @@ it('H1-1 持久配置读回前:外部连接表单与保存只读,点保存不写
   await act(async () => externalCard!.click())
   expect(saveBtn()!.disabled).toBe(false)
   expect(urlInput()!.value).toBe('https://ext.example')
-  const external = { mode: 'external', ...saved.externalConnection }
-  setConfig.mockResolvedValueOnce(external)
-  await act(async () => saveBtn()!.click())
-  expect(setConfig).toHaveBeenCalledWith(external)
-  expect(onReconnect).toHaveBeenCalledWith(saved.externalConnection)
 })
 
 it('H1-1 读持久配置失败:说明原因并保持只读', async () => {

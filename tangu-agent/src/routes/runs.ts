@@ -305,7 +305,7 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     // session 可能尚未从客户端同步到服务端（AI Studio 客户端建 session、懒同步）。
     // 存在且属他人 → 拒绝；不存在 → 自动建一条（agent 端自给自足，避免新会话首条消息 404）。
     const owner = await deps().state.getSessionOwner(session_id);
-    if (owner ? owner !== userId : req.body.require_existing_session === true) {
+    if (owner && owner !== userId) {
       return res.status(404).json({ detail: 'Session not found' });
     }
     if ((await import('../services/delegateTranscript.js')).isDelegateActive(session_id)) {
