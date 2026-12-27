@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { applyUndo, diffDb, isUndoable } from './undo'
-import { pinFields, withFields } from './formView'
+import { addFill, pinFields, withFields } from './formView'
 import { renameOption } from './options'
 import { convertColumn } from './convert'
 import type { DbFile } from './schema'
@@ -87,15 +87,29 @@ describe('多维表撤销', () => {
     const edit = diffDb(before, setCell('1', 'a', 'mine')(before)), gone = { ...setCell('1', 'a', 'mine')(before), columns: before.columns.slice(1) }
     expect(applyUndo(gone, edit, 'undo').done).toBe(0)
   })
+  it('撤销新加的列:问卷还拿它当题目、填空或条件就留着,算没有动', () => {
+    const before = db(), after = { ...before, columns: [...before.columns, { id: 'n', name: '新', type: 'text' }] }, patch = diffDb(before, after)
+    const using = [{ fields: ['a', 's', 'n'] }, { fields: ['a', 's'], fills: { s: { x: { col: 'n' } } } }, { fields: ['a', 's'], when: { a: { col: 'n', in: ['x'] } } }]
+    for (const form of using) {
+      const live = { ...after, views: after.views!.map((v) => (v.type === 'form' ? { ...v, form } : v)) }
+      expect(applyUndo(live, patch, 'undo')).toMatchObject({ db: live, done: 0, skipped: 1 })
+    }
+  })
+  it('撤销打开填空:同一步里先退掉填空,再去掉那一列', () => {
+    const d = db()
+    d.views![1].form = { fields: ['a', 's'], fills: {} }
+    roundTrip(d, (x) => addFill(x, 'f', 's', 'x', { id: 'n', name: 'S（补充）' }))
+  })
   it('存盘冲突后重放两次,结果一样', () => {
     const before = db(), after = dropRows('2', '4')(before), patch = diffDb(before, after)
     const once = applyUndo(after, patch, 'undo').db
     expect(applyUndo(once, patch, 'undo').db).toBe(once)
   })
   it('第一次给问卷加条件再撤销:条件写回空的,不是把键去掉(键不在会被当成老客户端弄丢的)', () => {
-    const d = db(), when = { s: { col: 'a', in: ['x'] } }
+    const d = db(), when = { a: { col: 's', in: ['x'] } }
+    d.views![1].form!.fields = ['s', 'a']
     const after = { ...d, views: d.views!.map((v) => (v.type === 'form' ? { ...v, form: { ...v.form, when } } : v)) }
-    expect(applyUndo(after, diffDb(d, after), 'undo').db.views![1].form).toEqual({ fields: ['a', 's'], when: {} })
+    expect(applyUndo(after, diffDb(d, after), 'undo').db.views![1].form).toEqual({ fields: ['s', 'a'], when: {} })
   })
   it('只改列宽、排序、筛选不记', () => {
     const d = db()

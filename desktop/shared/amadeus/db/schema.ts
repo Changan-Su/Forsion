@@ -218,7 +218,7 @@ export interface DbViewForm {
   /** 写提交人名字的列(问卷要求登录时)。 */
   submitterCol?: string
   /** 选中后要填空的选项:题目的列 → 选项 → 填的字写进哪一列;optional = 可以不填。
-   *  没有的时候写成 {},不要去掉这个键:键不在 = 被不认识它的老客户端丢了,会用服务端留的那份补回来(formView.ts 的 withKeep)。 */
+   *  用户清空时写成 {},不要去掉这个键。键不在 = 从没设过,或者被不认识它的客户端丢了;发布过的问卷会用服务端留的那份补上(formView.ts 的 withKeep)。 */
   fills?: Record<string, Record<string, DbFormFill>>
   /** 满足条件才出现的题:题目的列 → 看哪道选择题、选了其中哪几项。空的时候同样写成 {}。 */
   when?: Record<string, DbFormWhen>

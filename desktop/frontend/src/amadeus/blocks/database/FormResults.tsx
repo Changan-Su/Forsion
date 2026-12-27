@@ -46,7 +46,7 @@ registerMessages({
   'dbres.showAll': { zh: '看全部 {n} 条', en: 'Show all {n}' },
   'dbres.showOptions': { zh: '还有 {n} 项，共 {m} 份', en: 'More options: {n}, chosen in {m}' },
   'dbres.showLess': { zh: '收起', en: 'Show less' },
-  'dbres.yes': { zh: '是', en: 'Yes' },
+  'dbres.yes': { zh: '勾了', en: 'Checked' },
   'dbres.no': { zh: '没勾', en: 'Not checked' },
   'dbres.mean': { zh: '平均', en: 'Average' },
   'dbres.median': { zh: '中位', en: 'Median' },
@@ -58,6 +58,7 @@ registerMessages({
   'dbres.openRows': { zh: '在表格里看这几份', en: 'Show these responses in the table' },
   'dbres.only.chose': { zh: '选了「{o}」的 {n} 份', en: 'Responses that chose “{o}”: {n}' },
   'dbres.only.wrote': { zh: '填了「{o}」的 {n} 份', en: 'Responses with “{o}”: {n}' },
+  'dbres.only.checked': { zh: '勾了的 {n} 份', en: 'Responses with this checked: {n}' },
   'dbres.only.unchecked': { zh: '没勾的 {n} 份', en: 'Responses with this not checked: {n}' },
   'dbres.clear': { zh: '清除', en: 'Clear' },
 })
@@ -84,7 +85,7 @@ function numberNames(bars: ResultBar[], col: DbColumn): string[] {
   return clear ? names : join(write({ ...col, precision: undefined }))
 }
 
-type How = 'chose' | 'wrote' | 'unchecked'
+type How = 'chose' | 'wrote' | 'checked' | 'unchecked'
 /** ids 打开时定下:在表格里改了格子,这一行还留在原处;后来收到的不进来。 */
 interface Drill { ids: ReadonlySet<string>; colId: string; question: string; label: string; how: How }
 type Open = (el: HTMLElement, rows: string[], label: string, how?: How) => void
@@ -193,7 +194,7 @@ function Question({ q, col, onOpen }: { q: QuestionResult; col: DbColumn; onOpen
       {b.kind === 'other' ? q.answered > 0 && <div className="amx-fr-note">{t('dbres.other')}</div>
         : b.kind === 'choice' ? <Options options={b.options} question={q.label} onOpen={onOpen} />
           : b.kind === 'check' ? <>
-            <Bar label={t('dbres.yes')} rows={b.yes.rows} share={b.yes.share} onOpen={onOpen} />
+            <Bar label={t('dbres.yes')} rows={b.yes.rows} share={b.yes.share} how="checked" onOpen={onOpen} />
             <Bar label={t('dbres.no')} rows={b.no.rows} share={b.no.share} how="unchecked" onOpen={onOpen} />
           </>
             : b.kind === 'number' ? <>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addFill, checkAnswers, fillCols, formFields, keepOf, mergeResponses, needsClientIntake, pinFields, pruneWhen, publicForm, shownIds, withFields, withKeep, type FormResponse } from './formView'
+import { addFill, checkAnswers, fillCols, fillsOf, formColumns, formFields, keepOf, mergeResponses, needsClientIntake, pinFields, pruneWhen, publicForm, shownIds, withFields, withKeep, type FormResponse } from './formView'
 import { zonedMinuteStamp } from './stamp'
 import { removeOption, renameOption } from './options'
 import { parseDb, serializeDb, type DbFile, type DbView, type DbViewForm } from './schema'
@@ -36,6 +36,30 @@ describe('选中后填空', () => {
     const again = addFill(off, 'f', 'from', '其他', { id: 'x2', name: '从哪里知道的（补充）' })
     expect(again.columns).toBe(off.columns)
     expect(view(again).form!.fills).toEqual({ from: { 其他: { col: 'x1' } } })
+  })
+  const off = (d: DbFile): DbFile => ({ ...d, views: d.views!.map((v) => (v.id === 'f' ? { ...v, form: { ...v.form, fills: {} } } : v)) })
+  const row = (id: string, cells: Record<string, string>) => (d: DbFile): DbFile => ({ ...d, rows: [...d.rows, { id, cells }] })
+  it('旧列里有字的行都选了这一项,才还给它', () => {
+    const d = off(row('r2', { from: '其他', x1: '播客' })(filled())), col = { id: 'x2', name: '从哪里知道的（补充）' }
+    expect(view(addFill(d, 'f', 'from', '朋友', col)).form!.fills).toEqual({ from: { 朋友: { col: 'x2' } } })
+    expect(view(addFill(d, 'f', 'from', '其他', col)).form!.fills).toEqual({ from: { 其他: { col: 'x1' } } })
+    // 那一行后来改选了别的:字已经对不上
+    const moved = { ...d, rows: d.rows.map((r) => (r.id === 'r2' ? { ...r, cells: { ...r.cells, from: '朋友' } } : r)) }
+    expect(view(addFill(moved, 'f', 'from', '其他', col)).form!.fills).toEqual({ from: { 其他: { col: 'x2' } } })
+  })
+  it('别的问卷正拿那一列当题目:不接着用,没有题目清单的老问卷也算', () => {
+    const d = off(filled()), old = { ...d, views: [...d.views!, { id: 'g', name: '老问卷', type: 'form' as const }] }
+    expect(view(addFill(old, 'f', 'from', '其他', { id: 'x2', name: '从哪里知道的（补充）' })).form!.fills).toEqual({ from: { 其他: { col: 'x2' } } })
+  })
+  it('再来一次不改绑、不改回必填、不多建列;编号被占了、选项没了就不动', () => {
+    const d = filled(), loose = { ...d, views: d.views!.map((v) => (v.id === 'f' ? { ...v, form: { ...v.form, fills: { from: { 其他: { col: 'x1', optional: true } } } } } : v)) }
+    expect(addFill(loose, 'f', 'from', '其他', { id: 'x9', name: '另起一列' })).toBe(loose)
+    expect(addFill(d, 'f', 'from', '朋友', { id: 'why', name: '另起一列' })).toBe(d)
+    expect(addFill(d, 'f', 'from', '没有这项', { id: 'x9', name: '另起一列' })).toBe(d)
+  })
+  it('选项列表里有重复的:填空只算一次', () => {
+    const d = filled(), twice = { ...d, columns: d.columns.map((c) => (c.id === 'from' ? { ...c, options: ['其他', '朋友', '其他'] } : c)) }
+    expect(fillsOf(twice.columns, view(twice), twice.columns[2])).toHaveLength(1)
   })
   it('选了它才收字、才必填;改选别的就不收', () => {
     const d = filled()
@@ -79,7 +103,7 @@ describe('满足条件才出现', () => {
     const d = renameOption(renameOption(filled(db({ when })), 'freq', '偶尔', '很少'), 'from', '其他', '别的')
     expect(view(d).form).toMatchObject({ when: { why: { col: 'freq', in: ['很少'] } }, fills: { from: { 别的: { col: 'x1' } } } })
     const gone = removeOption(removeOption(d, 'freq', '很少'), 'from', '别的')
-    expect(view(gone).form).toMatchObject({ when: {}, fills: { from: {} } })
+    expect([view(gone).form!.when, view(gone).form!.fills]).toEqual([{}, {}])
   })
 })
 
@@ -94,9 +118,17 @@ describe('老客户端和存盘', () => {
     expect(withKeep({ ...view(d), form: lost }, keep).form).toMatchObject({ when, fills: { from: { 其他: { col: 'x1' } } } })
     expect(withKeep({ ...view(d), form: { ...lost, fills: {}, when: {} } }, keep).form).toMatchObject({ fills: {}, when: {} })
   })
+  it('写死题目清单时不替用户写成 {}:键缺着,以后读到留下的那份还补得回来', () => {
+    const d = filled(db({ when })), keep = keepOf(view(d)), { fills: _f, when: _w, ...lost } = view(d).form!
+    const pinned = pinFields(d.columns, { ...view(d), form: lost })
+    expect(Object.keys(pinned.form!)).not.toContain('fills')
+    expect(Object.keys(pinned.form!)).not.toContain('when')
+    expect(withKeep(pinned, keep).form).toMatchObject({ when, fills: { from: { 其他: { col: 'x1' } } } })
+  })
   it('装着填写人名字的那列:不当题目、不当填空,也不拿来复用', () => {
     const d = db({ submitterCol: 'more', defaults: { more: '甲' }, fills: { from: { 其他: { col: 'more' } } } })
     expect(JSON.stringify(pub(d))).not.toMatch(/甲|"more"/)
+    expect(formColumns(d).map((c) => c.id)).not.toContain('more')
     const hidden = { ...d, views: d.views!.map((v) => (v.id === 'f' ? { ...v, form: { ...v.form, fields: ['freq', 'from'], fills: {} } } : v)) }
     expect([...fillCols(view(addFill(hidden, 'f', 'from', '其他', { id: 'x1', name: '补充' })))]).toEqual(['x1'])
   })

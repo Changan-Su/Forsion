@@ -4,7 +4,7 @@ import { MANY_OPTIONS, type ConvertPreview } from '@amadeus-shared/db/convert'
 import { keepQuestionLabels } from '@amadeus-shared/db/columnOps'
 import { renameColumnAndFormulas } from '@amadeus-shared/db/formula'
 import { addOptions } from '@amadeus-shared/db/options'
-import { addFill, fillCols, fillsOf, formLabel, pruneWhen, submitterCols, whenOf, withFields } from '@amadeus-shared/db/formView'
+import { addFill, fillCols, fillsOf, formColumns, formFields, formLabel, idleFills, isFillable, pruneWhen, whenOf, withFields } from '@amadeus-shared/db/formView'
 import { viewsOf, type DbColumn, type DbFile, type DbFormFill, type DbFormWhen, type DbView } from '@amadeus-shared/db/schema'
 
 // ── 选项 ─────────────────────────────────────────────────────────────────────
@@ -75,12 +75,14 @@ export function renameKeepingTitles(d: DbFile, colId: string, name: string): DbF
 }
 
 /** 复制一道题:新加一列(类型、选项一样,没有数据),排在原题后面,题目、设置和出现条件照抄。
- *  选项后面的填空不带过去:填空记的是列编号,照抄会让两道题写进同一列。 */
-export function duplicateQuestion(d: DbFile, viewId: string, colId: string, newId: string): DbFile {
-  const col = d.columns.find((c) => c.id === colId)
-  if (!col || d.columns.some((c) => c.id === newId)) return d
-  const columns = [...d.columns, { ...structuredClone(col), id: newId, name: freeName(d.columns, col.name) }]
-  return mapView({ ...d, columns }, viewId, (v) => {
+ *  开着填空的选项各建一列新的补充列,编号从 newId 往下排;照抄列编号会让两道题写进同一列。
+ *  选项的曾用名不带:那是给原来那一列晚到的回答对名字用的。 */
+export function duplicateQuestion(d: DbFile, viewId: string, colId: string, newId: string, names: FillNames): DbFile {
+  const col = d.columns.find((c) => c.id === colId), view = viewsOf(d).find((v) => v.id === viewId)
+  if (!col || !view || d.columns.some((c) => c.id === newId)) return d
+  const { optionWas: _was, ...bare } = structuredClone(col)
+  const copy: DbColumn = { ...bare, id: newId, name: freeName(d.columns, col.name) }, columns = [...d.columns, copy]
+  let next = mapView({ ...d, columns }, viewId, (v) => {
     const f = v.form ?? {}, fields = [...(f.fields ?? [])], at = fields.indexOf(colId)
     fields.splice(at < 0 ? fields.length : at + 1, 0, newId)
     const form = { ...f, labels: { ...f.labels, [newId]: formLabel(v, col) } }
@@ -92,26 +94,48 @@ export function duplicateQuestion(d: DbFile, viewId: string, colId: string, newI
     if (f.when && Object.hasOwn(f.when, colId)) form.when = { ...f.when, [newId]: structuredClone(f.when[colId]) }
     return withFields(columns, { ...v, form }, fields)
   })
+  fillsOf(d.columns, view, col).forEach((f, i) => {
+    next = addFill(next, viewId, newId, f.option, { id: `${newId}_${i + 1}`, name: newFillName(next, copy.name, f.option, names) })
+    if (!f.required) next = requireFill(next, viewId, newId, f.option, false)
+  })
+  return next
 }
 
 /** 换一列来装这道题的答案:写过的题目、必填、说明和出现条件留着,默认值和选项摆法跟着旧列的类型,不带过去。
- *  看这道题的条件改成看新的那一列;选项对不上就不成立了,由 settleWhen 收拾。 */
+ *  看这道题的条件改成看新的那一列,新列没有的选项从条件里去掉;一项都对不上的原样搬过去,由 settleWhen 收拾。
+ *  题已经移出问卷、新列没了或者已经在这份问卷里用着,就不动。 */
 export function swapColumn(d: DbFile, viewId: string, from: string, to: string, label: string | undefined): DbFile {
+  const view = viewsOf(d).find((v) => v.id === viewId), dest = formColumns(d).find((c) => c.id === to)
+  if (!view?.form?.fields?.includes(from) || !dest || !isFillable(dest.type) || view.form.fields.includes(to) || fillCols(view).has(to)) return d
   return mapView(d, viewId, (v) => {
-    const f = v.form ?? {}, next = withFields(d.columns, v, (f.fields ?? []).filter((x) => x !== to).map((x) => (x === from ? to : x)))
+    const f = v.form ?? {}, next = withFields(d.columns, v, (f.fields ?? []).map((x) => (x === from ? to : x)))
     const move = <T,>(map: Record<string, T> | undefined, value: T | undefined): Record<string, T> | undefined => {
       const { [from]: _was, [to]: _had, ...rest } = map ?? {}
       return value === undefined ? (Object.keys(rest).length ? rest : undefined) : { ...rest, [to]: value }
     }
     const required = (f.required ?? []).filter((x) => x !== from && x !== to)
-    const when = Object.fromEntries(Object.entries(move(f.when, f.when?.[from]) ?? {}).map(([id, w]) => [id, w.col === from ? { ...w, col: to } : w]))
-    return { ...next, form: { ...next.form, labels: move(f.labels, label), desc: move(f.desc, f.desc?.[from] ?? f.desc?.[to]), when,
+    const follow = (w: DbFormWhen): DbFormWhen => {
+      if (w.col !== from) return w
+      const picks = w.in.filter((o) => dest.options?.includes(o))
+      return { col: to, in: picks.length ? picks : w.in }
+    }
+    const when = f.when && Object.fromEntries(Object.entries(move(f.when, f.when[from]) ?? {}).map(([id, w]) => [id, follow(w)]))
+    return { ...next, form: { ...next.form, labels: move(f.labels, label), desc: move(f.desc, f.desc?.[from] ?? f.desc?.[to]), ...(when ? { when } : {}),
       required: f.required?.includes(from) ? [...required, to] : required } }
+  })
+}
+/** 换列以后条件还在、但少了几个选项的题。界面据此提示。 */
+export function trimmedWhen(before: DbFile, after: DbFile, viewId: string): string[] {
+  const a = viewsOf(before).find((v) => v.id === viewId), b = viewsOf(after).find((v) => v.id === viewId)
+  if (!a || !b) return []
+  return Object.keys(a.form?.when ?? {}).filter((id) => {
+    const was = whenOf(formColumns(before), a, id), now = whenOf(formColumns(after), b, id)
+    return !!was && !!now && now.in.length < was.in.length
   })
 }
 
 // ── 选中后填空 ───────────────────────────────────────────────────────────────
-// 关掉以后 fills 写成 {},不去掉键:键不在 = 被老客户端丢了,会从服务端留的那份补回来。
+// 关掉最后一个以后 fills 写成 {},不去掉键:问卷发布着时,键不在会被当成丢了,用服务端留的那份补回来。
 
 /** 现成的「其他」。两种语言的都认,界面换过语言也不会再加一个。 */
 const OTHER = /^(其他|其它|other)$/i
@@ -119,19 +143,25 @@ export const otherOption = (options: string[] | undefined): string | undefined =
 
 /** first / own = 「列名（补充）」「列名（选项名）」。 */
 export interface FillNames { first: (column: string) => string; own: (column: string, option: string) => string }
-/** 给一个选项打开填空,选项还没有就先加上。同一题里先开的那个用「列名（补充）」,再开的用「列名（选项名）」。 */
-export function openFill(d: DbFile, viewId: string, colId: string, option: string, newId: string, names: FillNames): DbFile {
-  const next = addOptions(d, colId, [option]), col = next.columns.find((c) => c.id === colId), view = viewsOf(next).find((v) => v.id === viewId)
-  if (!col || !view) return d
-  const open = fillsOf(next.columns, view, col)
-  if (open.some((f) => f.option === option)) return next
-  const used = new Set([...submitterCols(next), ...viewsOf(next).flatMap((v) => [...(v.form?.fields ?? []), ...fillCols(v)])])
-  // 关掉过的那一列还在,addFill 按名字接着用
-  const idle = (name: string): boolean => next.columns.some((c) => c.type === 'text' && c.name === name && !used.has(c.id))
-  const first = names.first(col.name), own = names.own(col.name, option)
-  const name = idle(own) || open.some((f) => next.columns.find((c) => c.id === f.id)?.name === first) ? own : first
-  return addFill(next, viewId, colId, option, { id: newId, name: idle(name) ? name : freeName(next.columns, name) })
+/** 新的补充列叫什么:「列名（补充）」还空着就用它,不然用「列名（选项名）」,再撞就加序号。 */
+const newFillName = (d: DbFile, column: string, option: string, names: FillNames): string => {
+  const first = names.first(column)
+  return d.columns.some((c) => c.name === first) ? freeName(d.columns, names.own(column, option)) : first
 }
+/** 给一个选项打开填空。选项已经不在了就不动。
+ *  按名字找以前给这道题建过的补充列(带序号的也算),能还给这个选项的(idleFills)接着用,先挑有字的;没有就新建一列。 */
+export function openFill(d: DbFile, viewId: string, colId: string, option: string, newId: string, names: FillNames): DbFile {
+  const col = d.columns.find((c) => c.id === colId)
+  if (!col) return d
+  const like = (base: string, name: string): boolean => name === base || (name.startsWith(`${base} `) && /^\d+$/.test(name.slice(base.length + 1)))
+  const first = names.first(col.name), own = names.own(col.name, option)
+  const rank = (x: { column: DbColumn; written: boolean }): number => (x.written ? 0 : 2) + (like(own, x.column.name) ? 0 : 1)
+  const [old] = idleFills(d, colId, option).filter((x) => like(own, x.column.name) || like(first, x.column.name)).sort((a, b) => rank(a) - rank(b))
+  return addFill(d, viewId, colId, option, { id: newId, name: old?.column.name ?? newFillName(d, col.name, option, names) })
+}
+/** 「添加『其他』」:选项还没有就先加上,再打开填空。 */
+export const openOther = (d: DbFile, viewId: string, colId: string, label: string, newId: string, names: FillNames): DbFile =>
+  openFill(addOptions(d, colId, [label]), viewId, colId, label, newId, names)
 /** fill = undefined 是关掉。只动问卷里这一条,旁边那一列和里面的字留着。 */
 const putFill = (d: DbFile, viewId: string, colId: string, option: string, change: (f: DbFormFill) => DbFormFill | undefined): DbFile => {
   const now = viewsOf(d).find((v) => v.id === viewId)?.form?.fills?.[colId]
@@ -155,10 +185,30 @@ export function setWhen(d: DbFile, viewId: string, colId: string, when: DbFormWh
     return { ...v, form: { ...v.form, when: when?.in.length ? { ...rest, [colId]: when } : rest } }
   })
 }
-/** 选了这一项就追问:加一道文字题,条件带好。排在这道题和已经跟着它的那几道后面。 */
+const whenNow = (d: DbFile, viewId: string, colId: string): DbFormWhen | undefined => viewsOf(d).find((v) => v.id === viewId)?.form?.when?.[colId]
+/** 现在能不能拿 source 给 colId 设条件:排在它前面、有选项的单选或多选。返回那道题现在的选项。 */
+function sourceOptions(d: DbFile, viewId: string, colId: string, source: string): string[] {
+  const view = viewsOf(d).find((v) => v.id === viewId), list = view ? formFields(formColumns(d), view) : []
+  const at = list.findIndex((c) => c.id === source), col = list[at]
+  return col && at < list.findIndex((c) => c.id === colId) && ['select', 'multiselect'].includes(col.type) ? col.options ?? [] : []
+}
+/** 条件里加一项或去一项,都在最新的表上算。原来看的是别的题,加的时候换成看这道;去完最后一项,这题变成一直显示。 */
+export function pickWhen(d: DbFile, viewId: string, colId: string, source: string, option: string, on: boolean): DbFile {
+  const now = whenNow(d, viewId, colId), picked = now?.col === source ? now.in : []
+  if (picked.includes(option) === on) return d
+  if (!on) return setWhen(d, viewId, colId, { col: source, in: picked.filter((o) => o !== option) })
+  const options = sourceOptions(d, viewId, colId, source), next = [...picked, option]
+  return !options.includes(option) ? d : setWhen(d, viewId, colId, { col: source, in: [...options.filter((o) => next.includes(o)), ...picked.filter((o) => !options.includes(o))] })
+}
+/** 已经有条件的题换成看另一道:先选上那道题的第一项,条件不会悄悄没了。 */
+export function lookWhen(d: DbFile, viewId: string, colId: string, source: string): DbFile {
+  const now = whenNow(d, viewId, colId), [first] = sourceOptions(d, viewId, colId, source)
+  return !now || now.col === source || first === undefined ? d : setWhen(d, viewId, colId, { col: source, in: [first] })
+}
+/** 选了这一项就追问:加一道文字题,条件带好。选项已经不在了就不动。排在这道题和已经跟着它的那几道后面。 */
 export function addFollowUp(d: DbFile, viewId: string, colId: string, option: string, column: { id: string; name: string }): DbFile {
   const fields = viewsOf(d).find((v) => v.id === viewId)?.form?.fields ?? []
-  if (d.columns.some((c) => c.id === column.id) || !fields.includes(colId)) return d
+  if (d.columns.some((c) => c.id === column.id) || !fields.includes(colId) || !d.columns.find((c) => c.id === colId)?.options?.includes(option)) return d
   const columns: DbColumn[] = [...d.columns, { ...column, type: 'text' }]
   const next = mapView({ ...d, columns }, viewId, (v) => {
     let at = fields.indexOf(colId) + 1
@@ -167,11 +217,11 @@ export function addFollowUp(d: DbFile, viewId: string, colId: string, option: st
   })
   return setWhen(next, viewId, column.id, { col: colId, in: [option] })
 }
-/** 一次改动弄坏了条件(看的题移走、排到后面、换了题型):一起收拾掉,撤销时一起回来。
- *  lost = 因此变成一直显示、还在问卷里的题。本来就不成立的条件不在这里清:在表格里换过列类型的,换回来还能用。 */
+/** 一次改动弄坏了条件(看的题移走、排到后面、换了题型):只去掉这次弄坏的那几条,撤销时一起回来。
+ *  lost = 因此变成一直显示、还在问卷里的题。改动之前就不成立的条件留着:多半是在表格里换过列类型,换回来还能用。 */
 export function settleWhen(before: DbFile, after: DbFile, viewId: string): { db: DbFile; lost: string[] } {
   const a = viewsOf(before).find((v) => v.id === viewId), b = viewsOf(after).find((v) => v.id === viewId)
-  const broken = !a || !b ? [] : Object.keys(a.form?.when ?? {}).filter((id) => whenOf(before.columns, a, id) && !whenOf(after.columns, b, id))
+  const broken = !a || !b ? [] : Object.keys(a.form?.when ?? {}).filter((id) => whenOf(formColumns(before), a, id) && !whenOf(formColumns(after), b, id))
   if (!b || !broken.length) return { db: after, lost: [] }
-  return { db: mapView(after, viewId, (v) => pruneWhen(after.columns, v).view), lost: broken.filter((id) => b.form?.fields?.includes(id)) }
+  return { db: mapView(after, viewId, (v) => pruneWhen(formColumns(after), v, broken).view), lost: broken.filter((id) => b.form?.fields?.includes(id)) }
 }

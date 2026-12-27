@@ -3,18 +3,19 @@
  * 选中前后,题目、说明、选项的位置都不动:右上角的地方平时就留着,多出来的只往题底加。
  */
 import { Fragment, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DOMAttributes, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
-import { Check, ChevronDown, CircleMinus, Columns3, Copy, Ellipsis, GripVertical, LayoutList, Palette, Pencil, PencilLine, Plus, Split, TextCursorInput, TextQuote, Trash2, TriangleAlert } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, CircleMinus, Columns3, Copy, Ellipsis, GripVertical, LayoutList, Palette, Pencil, PencilLine, Plus, Split, TextCursorInput, TextQuote, Trash2, TriangleAlert } from 'lucide-react'
 import { land, dragGrab, releasePoint, type LandPoint } from '@lcl/engine/dropIndicator'
 import { needsLook, previewConvert } from '@amadeus-shared/db/convert'
 import { optionUsage } from '@amadeus-shared/db/options'
-import type { CellValue, DbColumn, DbFormWhen, DbRow } from '@amadeus-shared/db/schema'
+import type { CellValue, DbColumn, DbRow } from '@amadeus-shared/db/schema'
 import type { FormQuestion, FormWhen } from '@amadeus-shared/db/formView'
 import { SettingsSwitch } from '../../../components/SettingsPrimitives'
 import { registerMessages, useI18n } from '../../../i18n'
 import { FormControl, useAutoHeight, useStacked } from './FormControl'
 import { FormDefaultInput } from './FormBody'
 import { convertNotes, dropSpot, otherOption, pastedLabels } from './formEditorLogic'
-import { menuUnder, useMenuEsc, type FormMenu, type MenuAt } from './formMenu'
+import { undoDirection } from './dbUndoKeys'
+import { focusMenu, menuKeys, menuUnder, refocus, useMenuEsc, type FormMenu, type MenuAt } from './formMenu'
 import { WhenEditor, WhenLine, type WhenSource } from './FormWhen'
 import { OPTION_COLOR_NAMES, optionColorClass, optionColorOf, type OptionColorName } from './optionColors'
 import { resolveBaseType } from './propertyTypes'
@@ -44,9 +45,13 @@ registerMessages({
   'dbfe.opt.more': { zh: '「{name}」的更多操作', en: 'More for “{name}”' },
   'dbfe.opt.rename': { zh: '改名', en: 'Rename' },
   'dbfe.opt.color': { zh: '换颜色', en: 'Change color' },
+  'dbfe.opt.colorOf': { zh: '「{name}」的颜色', en: 'Color of “{name}”' },
   'dbfe.opt.fill': { zh: '选中后填空', en: 'Ask for details' },
   'dbfe.opt.follow': { zh: '选了它，追问一题', en: 'Add a follow-up question' },
   'dbfe.opt.fillRequired': { zh: '必须填写', en: 'Required' },
+  'dbfe.opt.fillRequiredOf': { zh: '选了「{name}」必须填写', en: 'Details for “{name}” are required' },
+  'dbfe.opt.back': { zh: '回到「{name}」', en: 'Back to “{name}”' },
+  'dbfe.hold': { zh: '读到发布状态以后才能改填空和条件', en: 'You can change fill-ins and conditions once the publish status loads' },
   'dbfe.when': { zh: '显示条件', en: 'Condition' },
   'dbfe.move': { zh: '拖动调整顺序，也可以按上下方向键', en: 'Drag to reorder, or press the up and down arrows' },
   'dbfe.appOnly': { zh: '这种列只能在应用里填，公开的问卷里不会出现', en: 'This type can only be filled in inside the app. It never appears in the public form.' },
@@ -69,12 +74,14 @@ registerMessages({
 export const NEW_TYPES = ['text', 'number', 'select', 'multiselect', 'calendarDate', 'checkbox', 'url'] as const
 /** 就地改的文字:失焦或回车提交,Esc 退回。看起来就是最后的样子。needed = 不能清空,清空了退回原来的。
  *  onCommit 返回 false = 没收下,框里也退回原来的。 */
-export function EditText({ value, placeholder, label, className, disabled, multiline, needed, autoFocus, onCommit, onFocus, onLeave, onEnter, onPaste }: {
+export function EditText({ value, placeholder, label, className, disabled, multiline, needed, autoFocus, onCommit, onFocus, onLeave, onEnter, onPaste, onUndo }: {
   value: string; placeholder: string; label: string; className: string; disabled?: boolean; multiline?: boolean; needed?: boolean; autoFocus?: boolean
   onCommit: (v: string) => void | false; onFocus?: () => void; onLeave?: () => void
   /** 回车提交以后(缺 = 焦点回到这道题上)。 */
   onEnter?: () => void
   onPaste?: (e: ReactClipboardEvent<HTMLTextAreaElement>) => void
+  /** 字还没改过就按了撤销。返回 true = 撤掉了别的,输入框自己不用再退。 */
+  onUndo?: () => boolean
 }) {
   const [draft, setDraft] = useState(value)
   const last = useRef(value)
@@ -102,6 +109,7 @@ export function EditText({ value, placeholder, label, className, disabled, multi
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return
         const at = e.currentTarget
+        if (onUndo && draft === value && undoDirection(e.nativeEvent) === 'undo' && onUndo()) { e.preventDefault(); return }
         if (e.key === 'Enter' && !(multiline && (e.shiftKey || matchMedia('(pointer: coarse)').matches))) { e.preventDefault(); if (onEnter) { at.blur(); onEnter() } else done(at) }
         if (e.key === 'Escape') { e.preventDefault(); setDraft(value); requestAnimationFrame(() => done(at)) }
       }} />
@@ -124,23 +132,29 @@ export interface QuestionActions {
   moveOption: (label: string, target: string, after: boolean) => void
   removeOption: (label: string) => void
   optionColor: (label: string, color?: OptionColorName) => void
-  /** null = 去掉条件,一直显示。 */
-  when: (w: DbFormWhen | null) => void
+  /** 出现条件里加一项或去一项;去掉最后一项 = 一直显示。 */
+  pickWhen: (source: string, option: string, on: boolean) => void
+  /** 条件换成看另一道题。 */
+  lookWhen: (source: string) => void
+  /** 题目没改过时按了撤销:这道题是刚加的就退掉它。 */
+  undoNew: () => boolean
   remove: () => void
   /** 行来自笔记的表没有这两样。 */
   renameColumn?: (name: string) => void
   duplicate?: () => void
-  /** 选中后填空、追问都要在表里加一列,行来自笔记的表也没有。option 缺 = 「其他」,没有就加上。 */
+  /** 选中后填空、追问都要在表里加一列:行来自笔记的表和临时视图没有,已经开着的填空只显示。option 缺 = 「其他」,没有就加上。 */
   fill?: (on: boolean, option?: string) => void
   fillRequired?: (option: string, on: boolean) => void
   followUp?: (option: string) => void
 }
 
-export function Question({ col, q, when, sources, title, desc, on, required, dragging, locked, fixedType, rows, unused, defaultValue, Menu, colIcon, colLabel, onSelect, grip, act }: {
+export function Question({ col, q, when, sources, title, desc, on, required, dragging, locked, hold, fixedType, rows, unused, defaultValue, Menu, colIcon, colLabel, onSelect, grip, act }: {
   col: DbColumn; q: FormQuestion | null; when: FormWhen | undefined
   /** 排在前面、能拿来设条件的题。 */
   sources: WhenSource[]
   title: string; desc?: string; on: boolean; required: boolean; dragging: boolean; locked: boolean
+  /** 表里缺着填空或条件、发布状态又没读到:可能是丢了,先不让改这两样,免得盖掉留下的那份。 */
+  hold: { fill: boolean; when: boolean }
   /** 题型不能换:表的首列、行来自笔记的表。 */
   fixedType: boolean
   rows: DbRow[]
@@ -183,7 +197,7 @@ export function Question({ col, q, when, sources, title, desc, on, required, dra
       {when && <WhenLine when={when} sources={sources} />}
       <div className="amx-fe-body">
         <div className="amx-fe-head">
-          <EditText className="amx-fe-label" value={title} placeholder={t('dbfe.untitled')} label={t('dbfe.untitled')} disabled={locked} needed onFocus={onSelect} onCommit={act.title} />
+          <EditText className="amx-fe-label" value={title} placeholder={t('dbfe.untitled')} label={t('dbfe.untitled')} disabled={locked} needed onFocus={onSelect} onCommit={act.title} onUndo={act.undoNew} />
           {required && <span className="amx-fe-req" aria-label={t('dbfe.required')}>*</span>}
         </div>
         {on && (desc || describing)
@@ -196,7 +210,7 @@ export function Question({ col, q, when, sources, title, desc, on, required, dra
         )}
         <div className="amx-fe-answer" ref={answer}>
           {!q ? <div className="amx-fe-apponly">{colIcon(col.type)}{t('dbfe.appOnly')}</div>
-            : on && picks ? <OptionList col={col} q={q} stacked={stacked} rows={rows} canRename={!!act.renameColumn} Menu={Menu} act={act} />
+            : on && picks ? <OptionList col={col} q={q} stacked={stacked} rows={rows} hold={hold} canRename={!!act.renameColumn} Menu={Menu} act={act} />
               : <div className="amx-fe-preview" inert><FormControl q={q} value={q.value} disabled /></div>}
         </div>
         {on && <>
@@ -207,10 +221,10 @@ export function Question({ col, q, when, sources, title, desc, on, required, dra
             </button>
             <span className="amx-fe-reqset"><span aria-hidden>{t('dbfe.required')}</span><SettingsSwitch checked={required} label={t('dbfe.required')} onChange={act.required} /></span>
           </div>
-          {conditioning && <div onClick={stop}><WhenEditor when={when} sources={sources} Menu={Menu} onChange={act.when} /></div>}
+          {conditioning && !hold.when && <div onClick={stop}><WhenEditor when={when} sources={sources} Menu={Menu} onPick={act.pickWhen} onLook={act.lookWhen} /></div>}
           <div className="amx-fe-acts" onClick={stop}>
             {!desc && !describing && <button className="amx-fe-btn" data-fe-desc onClick={() => setDescribing(true)}><TextQuote size={13} aria-hidden /><span>{t('dbfe.desc')}</span></button>}
-            <button className="amx-fe-btn" data-fe-when data-off={!sources.length || undefined} aria-expanded={conditioning} onClick={() => setConditioning(!conditioning)}><Split size={13} aria-hidden /><span>{t('dbfe.when')}</span></button>
+            <button className="amx-fe-btn" data-fe-when disabled={hold.when} title={hold.when ? t('dbfe.hold') : undefined} data-off={!sources.length || undefined} aria-expanded={conditioning} onClick={() => setConditioning(!conditioning)}><Split size={13} aria-hidden /><span>{t('dbfe.when')}</span></button>
             {picks && <button className="amx-fe-btn" data-fe-layout title={t('dbfe.layout')} aria-haspopup="menu" aria-expanded={menu?.kind === 'layout'} onClick={openMenu('layout')}><LayoutList size={13} aria-hidden /><span>{t(layoutName)}</span><ChevronDown size={12} aria-hidden /></button>}
             <button className="amx-fe-btn" data-fe-default aria-expanded={defaulting} onClick={() => setDefaulting(!defaulting)}><PencilLine size={13} aria-hidden /><span>{t('dbfe.default')}</span></button>
             <button className="amx-fe-btn" data-fe-column aria-haspopup="menu" aria-expanded={menu?.kind === 'column'} onClick={openMenu('column')}><Columns3 size={13} aria-hidden /><span>{t('dbfe.savesTo', { name: col.name })}</span><ChevronDown size={12} aria-hidden /></button>
@@ -258,8 +272,8 @@ function Note({ go, no, onGo, onNo, children }: { go: string; no: string; onGo: 
 }
 
 /** 选中的选择题:按填写时的摆法画,文字点开就改,左边的手柄排序。 */
-function OptionList({ col, q, stacked, rows, canRename, Menu, act }: {
-  col: DbColumn; q: FormQuestion; stacked: boolean; rows: DbRow[]
+function OptionList({ col, q, stacked, rows, hold, canRename, Menu, act }: {
+  col: DbColumn; q: FormQuestion; stacked: boolean; rows: DbRow[]; hold: { fill: boolean; when: boolean }
   /** 行来自笔记的表:答案写在笔记里,改名带不动它们,所以不给改。 */
   canRename: boolean
   Menu: FormMenu
@@ -278,11 +292,19 @@ function OptionList({ col, q, stacked, rows, canRename, Menu, act }: {
     if (options.includes(to) || usage.has(to)) { setAsk({ on: from, to }); return false }
     act.renameOption(from, to)
   }
-  const drop = (o: string): void => { if (usage.get(o)) setAsk({ on: o }); else act.removeOption(o) }
+  const drop = (o: string): void => { if (usage.get(o)) setAsk({ on: o }); else gone(o, () => act.removeOption(o)) }
+  const moreOf = (el: HTMLElement | undefined): HTMLElement | null | undefined => el?.querySelector<HTMLElement>('.amx-fe-optmore')
+  const optionEl = (o: string): HTMLElement | undefined => items().find((x) => x.dataset.option === o)
+  /** 做完以后 o 这一项就没了:焦点交给 to,没说就给补到它位置上的那一项,一项都不剩就给题底的按钮。 */
+  const gone = (o: string, run: () => void, to?: string): void => {
+    const i = options.indexOf(o), acts = box.current?.closest('.amx-fe-q')
+    run()
+    refocus(() => { const all = items(); return moreOf((to !== undefined && optionEl(to)) || all[Math.min(i, all.length - 1)]) ?? acts?.querySelector<HTMLElement>('.amx-fe-acts button:not(:disabled)') })
+  }
 
   // ── 每一项的「更多」 ──
   const [menu, setMenu] = useState<(MenuAt & { on: string; coloring?: boolean }) | null>(null)
-  useMenuEsc(!!menu, () => setMenu(null))
+  useMenuEsc(!!menu, () => setMenu((m) => (m?.coloring ? { ...m, coloring: false } : null)))
   const fillOf = (o: string) => q.fill?.find((f) => f.option === o)
   const openMore = (o: string) => (e: ReactMouseEvent): void => setMenu({ ...menuUnder(e.currentTarget), x: e.currentTarget.getBoundingClientRect().right, on: o })
   /** 先收起菜单再做:菜单收起时会把焦点还给按钮,改名要晚它一步。 */
@@ -291,33 +313,33 @@ function OptionList({ col, q, stacked, rows, canRename, Menu, act }: {
 
   // ── 拖动排序 ──
   const [spot, setSpot] = useState<{ index: number; after: boolean } | null>(null)
-  const [held, setHeld] = useState(-1)
-  const live = useRef<{ index: number; grab: LandPoint; spot: { index: number; after: boolean } | null } | null>(null)
+  const [held, setHeld] = useState<string | null>(null)
+  // 拖着的时候选项可能被别处改了:记名字不记位置
+  const live = useRef<{ label: string; grab: LandPoint; over: { label: string; after: boolean } | null } | null>(null)
   const landing = useRef<{ label: string; at?: LandPoint } | null>(null)
   const column = stacked || q.layout === 'menu'
-  const start = (e: ReactPointerEvent<HTMLElement>, i: number): void => {
+  const start = (e: ReactPointerEvent<HTMLElement>, o: string): void => {
     if (e.button !== 0) return
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
     ;(document.activeElement as HTMLElement | null)?.blur?.() // 先存下正在改的字;按住手柄不会让它失焦
-    live.current = { index: i, grab: dragGrab(items()[i], e), spot: null }
-    setHeld(i)
+    live.current = { label: o, grab: dragGrab(optionEl(o)!, e), over: null }
+    setHeld(o)
   }
   const move = (e: ReactPointerEvent<HTMLElement>): void => {
     const d = live.current
     if (!d) return
-    const at = dropSpot(items().map((x) => x.getBoundingClientRect()), e.clientX, e.clientY, column)
-    d.spot = at
+    const all = items(), at = dropSpot(all.map((x) => x.getBoundingClientRect()), e.clientX, e.clientY, column)
+    d.over = at && { label: all[at.index].dataset.option!, after: at.after }
     setSpot((now) => (now?.index === at?.index && now?.after === at?.after ? now : at))
   }
   const end = (e: ReactPointerEvent<HTMLElement>, commit: boolean): void => {
     const d = live.current
     live.current = null
-    setSpot(null); setHeld(-1)
-    const label = d && options[d.index], over = d?.spot && options[d.spot.index]
-    if (!d || !commit || !label || !over || over === label) return
-    landing.current = { label, at: releasePoint(e, d.grab) }
-    act.moveOption(label, over, d.spot!.after)
+    setSpot(null); setHeld(null)
+    if (!d?.over || !commit || d.over.label === d.label) return
+    landing.current = { label: d.label, at: releasePoint(e, d.grab) }
+    act.moveOption(d.label, d.over.label, d.over.after) // 其中一项已经不在了,moveOption 不动
   }
   const key = (e: ReactKeyboardEvent, i: number): void => {
     const by = e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : 0
@@ -353,9 +375,9 @@ function OptionList({ col, q, stacked, rows, canRename, Menu, act }: {
     <div ref={box} className="fq-tiles amx-fe-opts" data-menu={(q.layout === 'menu') || undefined} data-dropdown={dropdown || undefined} data-stacked={stacked || undefined} data-column={column || undefined}>
       {options.map((o, i) => (
         <Fragment key={i}>
-          <div className="fq-tile amx-fe-opt" data-option={o} data-fill={fillOf(o) ? '' : undefined} data-on={(!dropdown && picked.has(o)) || undefined} data-held={held === i || undefined} data-drop={spot?.index === i ? (spot.after ? 'after' : 'before') : undefined}>
+          <div className="fq-tile amx-fe-opt" data-option={o} data-fill={fillOf(o) ? '' : undefined} data-on={(!dropdown && picked.has(o)) || undefined} data-held={held === o || undefined} data-drop={spot?.index === i ? (spot.after ? 'after' : 'before') : undefined}>
             <button className="amx-fe-optgrip" title={t('dbfe.move')} aria-label={t('dbfe.move')} onKeyDown={(e) => key(e, i)}
-              onPointerDown={(e) => start(e, i)} onPointerMove={move} onPointerUp={(e) => end(e, true)} onPointerCancel={(e) => end(e, false)}><GripVertical size={12} aria-hidden /></button>
+              onPointerDown={(e) => start(e, o)} onPointerMove={move} onPointerUp={(e) => end(e, true)} onPointerCancel={(e) => end(e, false)}><GripVertical size={12} aria-hidden /></button>
             {!dropdown && <i className="fq-mark" data-multi={multi || undefined} aria-hidden />}
             {canRename
               ? <EditText className="amx-fe-optname" value={o} placeholder={t('dbfe.optionName')} label={t('dbfe.optionName')} needed onCommit={(v) => rename(o, v)} onEnter={() => adder.current?.focus()}
@@ -363,13 +385,15 @@ function OptionList({ col, q, stacked, rows, canRename, Menu, act }: {
               : <span>{o}</span>}
             {fillOf(o) && <>
               <span className="amx-fe-optfill" data-motion="enter">{t('dbq.fill')}</span>
-              <span className="amx-fe-optreq"><span aria-hidden>{t('dbfe.opt.fillRequired')}</span><SettingsSwitch checked={fillOf(o)!.required} label={t('dbfe.opt.fillRequired')} onChange={(on) => act.fillRequired?.(o, on)} /></span>
+              {act.fillRequired
+                ? <span className="amx-fe-optreq"><span aria-hidden>{t('dbfe.opt.fillRequired')}</span><SettingsSwitch checked={fillOf(o)!.required} label={t('dbfe.opt.fillRequiredOf', { name: o })} onChange={(on) => act.fillRequired!(o, on)} /></span>
+                : fillOf(o)!.required && <span className="amx-fe-optreq">{t('dbfe.opt.fillRequired')}</span>}
             </>}
             <button className="amx-fe-optmore" title={t('dbfe.opt.more', { name: o })} aria-label={t('dbfe.opt.more', { name: o })} aria-haspopup="menu" aria-expanded={menu?.on === o} onClick={openMore(o)}><Ellipsis size={14} aria-hidden /></button>
           </div>
           {ask?.on === o && (ask.to === undefined
-            ? <Note go={t('dbfe.opt.remove')} no={t('dbfe.opt.keep')} onGo={() => { setAsk(null); act.removeOption(o) }} onNo={() => setAsk(null)}>{t('dbfe.opt.used', { n: usage.get(o) ?? 0 })}</Note>
-            : <Note go={t('dbfe.opt.merge')} no={t('dbfe.opt.noMerge')} onGo={() => { setAsk(null); act.renameOption(o, ask.to!) }} onNo={() => setAsk(null)}>
+            ? <Note go={t('dbfe.opt.remove')} no={t('dbfe.opt.keep')} onGo={() => { setAsk(null); gone(o, () => act.removeOption(o)) }} onNo={() => { setAsk(null); refocus(() => moreOf(optionEl(o))) }}>{t('dbfe.opt.used', { n: usage.get(o) ?? 0 })}</Note>
+            : <Note go={t('dbfe.opt.merge')} no={t('dbfe.opt.noMerge')} onGo={() => { setAsk(null); gone(o, () => act.renameOption(o, ask.to!), ask.to) }} onNo={() => { setAsk(null); refocus(() => moreOf(optionEl(o))) }}>
                 {t(usage.get(o) ? 'dbfe.opt.clashUsed' : 'dbfe.opt.clash', { from: o, to: ask.to, n: usage.get(o) ?? 0 })}
               </Note>)}
         </Fragment>
@@ -390,24 +414,25 @@ function OptionList({ col, q, stacked, rows, canRename, Menu, act }: {
             if (e.key === 'Escape') { e.preventDefault(); setDraft(''); const at = e.currentTarget; requestAnimationFrame(() => at.closest<HTMLElement>('.amx-fe-q')?.focus({ preventScroll: true })) }
           }} />
       </label>
-      {act.fill && !(other && fillOf(other)) && <button className="amx-fe-btn" data-fe-other onClick={() => act.fill!(true)}><Plus size={14} aria-hidden /><span>{t('dbfe.addOther')}</span></button>}
+      {act.fill && !(other && fillOf(other)) && <button className="amx-fe-btn" data-fe-other disabled={hold.fill} title={hold.fill ? t('dbfe.hold') : undefined} onClick={() => { act.fill!(true); refocus(() => moreOf(items().at(-1))) }}><Plus size={14} aria-hidden /><span>{t('dbfe.addOther')}</span></button>}
     </div>
     {menu && (
       <Menu key={menu.on} x={menu.x} y={menu.y} anchorTop={menu.anchorTop} alignEnd onClose={() => setMenu(null)}>
-        {menu.coloring ? <>
-          <div className="amx-db-pop-sec">{t('dbembed.optColorOf', { name: menu.on })}</div>
+        {menu.coloring ? <div key="color" role="menu" aria-label={t('dbfe.opt.colorOf', { name: menu.on })} ref={focusMenu} onKeyDown={menuKeys}>
+          <button className="amx-db-opt amx-db-menu-back" role="menuitem" data-do="back" onClick={() => setMenu({ ...menu, coloring: false })}><ChevronLeft size={14} aria-hidden /><span>{t('dbfe.opt.back', { name: menu.on })}</span></button>
+          <div className="amx-db-pop-sec" aria-hidden>{t('dbfe.opt.colorOf', { name: menu.on })}</div>
           <div className="amx-db-pop-list">
-            {[undefined, ...OPTION_COLOR_NAMES].map((c) => <button key={c ?? 'auto'} className="amx-db-opt" data-color={c ?? 'auto'} aria-pressed={optionColorOf(menu.on, col.optionColors) === c} onClick={from((o) => act.optionColor(o, c))}>
+            {[undefined, ...OPTION_COLOR_NAMES].map((c) => <button key={c ?? 'auto'} className="amx-db-opt" role="menuitemradio" data-color={c ?? 'auto'} aria-checked={optionColorOf(menu.on, col.optionColors) === c} onClick={from((o) => act.optionColor(o, c))}>
               {c && <span className={`amx-db-opt-swatch ${optionColorClass(c)}`} aria-hidden />}<span>{t(c ? `dbembed.optColor.${c}` : 'dbembed.optColorAuto')}</span>
               {optionColorOf(menu.on, col.optionColors) === c && <Check className="amx-fe-tick" size={14} aria-hidden />}
             </button>)}
           </div>
-        </> : <div className="amx-db-pop-list amx-fe-optmenu">
-          {canRename && <button className="amx-db-opt" data-do="rename" onClick={from((o) => requestAnimationFrame(() => { const at = items()[options.indexOf(o)]?.querySelector('textarea'); at?.focus(); at?.select() }))}><Pencil size={14} aria-hidden /><span>{t('dbfe.opt.rename')}</span></button>}
-          <button className="amx-db-opt" data-do="color" onClick={() => setMenu({ ...menu, coloring: true })}><Palette size={14} aria-hidden /><span>{t('dbfe.opt.color')}</span></button>
-          {act.fill && <button className="amx-db-opt" data-do="fill" role="switch" aria-checked={!!fillOf(menu.on)} onClick={from((o) => act.fill!(!fillOf(o), o))}><TextCursorInput size={14} aria-hidden /><span>{t('dbfe.opt.fill')}</span><span className={`settings-switch amx-fe-tick${fillOf(menu.on) ? ' active' : ''}`} aria-hidden><span /></span></button>}
-          {act.followUp && <button className="amx-db-opt" data-do="follow" onClick={from((o) => act.followUp!(o))}><Split size={14} aria-hidden /><span>{t('dbfe.opt.follow')}</span></button>}
-          <button className="amx-db-opt" data-do="drop" onClick={from(drop)}><Trash2 size={14} aria-hidden /><span>{t('dbfe.opt.remove')}</span></button>
+        </div> : <div key="more" className="amx-db-pop-list amx-fe-optmenu" role="menu" aria-label={t('dbfe.opt.more', { name: menu.on })} ref={focusMenu} onKeyDown={menuKeys}>
+          {canRename && <button className="amx-db-opt" role="menuitem" data-do="rename" onClick={from((o) => requestAnimationFrame(() => { const at = items()[options.indexOf(o)]?.querySelector('textarea'); at?.focus(); at?.select() }))}><Pencil size={14} aria-hidden /><span>{t('dbfe.opt.rename')}</span></button>}
+          <button className="amx-db-opt" role="menuitem" data-do="color" onClick={() => setMenu({ ...menu, coloring: true })}><Palette size={14} aria-hidden /><span>{t('dbfe.opt.color')}</span></button>
+          {act.fill && <button className="amx-db-opt" data-do="fill" role="menuitemcheckbox" disabled={hold.fill} title={hold.fill ? t('dbfe.hold') : undefined} aria-checked={!!fillOf(menu.on)} onClick={from((o) => act.fill!(!fillOf(o), o))}><TextCursorInput size={14} aria-hidden /><span>{t('dbfe.opt.fill')}</span><span className={`settings-switch amx-fe-tick${fillOf(menu.on) ? ' active' : ''}`} aria-hidden><span /></span></button>}
+          {act.followUp && <button className="amx-db-opt" role="menuitem" data-do="follow" disabled={hold.when} title={hold.when ? t('dbfe.hold') : undefined} onClick={from((o) => act.followUp!(o))}><Split size={14} aria-hidden /><span>{t('dbfe.opt.follow')}</span></button>}
+          <button className="amx-db-opt" role="menuitem" data-do="drop" onClick={from(drop)}><Trash2 size={14} aria-hidden /><span>{t('dbfe.opt.remove')}</span></button>
         </div>}
       </Menu>
     )}
