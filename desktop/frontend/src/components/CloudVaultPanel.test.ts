@@ -2,6 +2,8 @@
 import React, { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createCloudAmadeusBridge } from '../../../../web/src/amadeus/cloudBridge'
+import { emitCloudLibraryState } from '../../../../web/src/amadeus/cloudScope'
 import type { CtxMenu } from './RightPanel'
 import type { CloudLibraryRow } from '../types'
 
@@ -63,6 +65,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  emitCloudLibraryState(null)
+  setLocaleGlobal('zh')
   host.remove()
   vi.unstubAllGlobals()
 })
@@ -88,6 +92,53 @@ async function click(element: HTMLElement | null | undefined) {
 const open = () => click(host.querySelector('button'))
 const sheet = () => document.querySelector<HTMLDivElement>('.cloud-vault-sheet')
 const menu = () => document.querySelector<HTMLDivElement>('.ctx-vault-menu')
+
+it.each([
+  { mobile: true, locale: 'zh', saved: '已保存' },
+  { mobile: true, locale: 'en', saved: 'Saved' },
+  { mobile: false, locale: 'zh', saved: '已保存' },
+  { mobile: false, locale: 'en', saved: 'Saved' },
+] as const)('hides the saved label for a deleted or moved vault until the bridge changes ($locale, mobile=$mobile)', async ({ mobile, locale, saved }) => {
+  vi.stubGlobal('tangu', { cloudWeb: true, mobile })
+  vi.stubGlobal('amadeusCloudVaults', vi.fn())
+  media.matches = true
+  setLocaleGlobal(locale)
+  const from = { vaultId: 'default', libraryId: 'default:Amadeus/Notes/' }
+  const moved = { kind: 'moved', from, to: { vaultId: 'work', libraryId: 'work' }, prefix: 'Notes/', reopen: true } as const
+  const label = () => host.querySelector('.cloud-vault-saved')?.textContent
+  const accessible = () => host.querySelector('button')?.getAttribute('aria-label')
+  emitCloudLibraryState({ kind: 'deleted', ...from, purgeAt: null })
+  await mount(mobile)
+  expect.soft(label()).toBeUndefined()
+  if (mobile) expect.soft(accessible()).toBe('Notes')
+  act(() => emitCloudLibraryState(null))
+  expect(label()).toBe(saved)
+  act(() => emitCloudLibraryState(moved))
+  expect.soft(label()).toBeUndefined()
+  if (mobile) expect.soft(accessible()).toBe('Notes')
+  act(() => emitCloudLibraryState({ ...moved, reopen: false }))
+  expect(label()).toBe(saved)
+  if (mobile) expect(accessible()).toBe(`Notes · ${saved}`)
+  state.vault.vaultRoot = 'cloud://work'
+  act(() => emitCloudLibraryState({ kind: 'open', ...moved.to }))
+  await mount(mobile)
+  expect(label()).toBe(saved)
+  if (mobile) expect(accessible()).toBe(`Work · ${saved}`)
+  const ctrl = new AbortController()
+  try {
+    await act(async () => {
+      const bridge = createCloudAmadeusBridge({
+        apiBase: 'https://cloud.test/api', getToken: () => 'test-' + 'fixture', onAuthError: vi.fn(), signal: ctrl.signal,
+        library: moved.to,
+        request: async () => Response.json({ path: 'a.md', content: 'saved', seq: 1 }),
+      })
+      await bridge.readTextFile('a.md')
+      emitCloudLibraryState(moved)
+    })
+    expect(label()).toBe(saved)
+    if (mobile) expect(accessible()).toBe(`Work · ${saved}`)
+  } finally { act(() => ctrl.abort()) }
+})
 
 it('renders the mobile footer from the full library id and opens the cloud-only bottom sheet', async () => {
   media.matches = true // Native mobile keeps the same sheet even in a wide viewport.
