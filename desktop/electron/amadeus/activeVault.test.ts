@@ -15,6 +15,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watchTempSync } from './fs/tempSync.fixture'
 
 const env = vi.hoisted(() => ({
   root: '', creds: {} as { cloudUrl?: string; token?: string },
@@ -789,20 +790,17 @@ describe('active-vault:migrate (on demand, from the main window)', () => {
     const before = await bytes()
     const t = await setup()
     t.capable()
-    const write = fs.writeFile.bind(fs)
-    const staged = vi.spyOn(fs, 'writeFile').mockImplementationOnce((async (...args: Parameters<typeof fs.writeFile>) => {
-      await write(...args)
+    const staged = watchTempSync().mockImplementationOnce(() => {
       if (change === 'account') login('B')
       else {
         t.state.main!.emit('did-navigate')
         t.capable()
       }
-    }) as typeof fs.writeFile)
-    try {
-      await expect(t.migrate()).rejects.toThrow(change === 'account' ? 'account_changed' : 'renderer_unsupported')
-      expect(await bytes()).toBe(before)
-      expect(t.broadcasts).toEqual([])
-    } finally { staged.mockRestore() }
+    })
+    await expect(t.migrate()).rejects.toThrow(change === 'account' ? 'account_changed' : 'renderer_unsupported')
+    expect(staged).toHaveBeenCalledOnce()
+    expect(await bytes()).toBe(before)
+    expect(t.broadcasts).toEqual([])
   })
 })
 

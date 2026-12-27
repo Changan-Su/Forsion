@@ -14,7 +14,7 @@ import { agentsDir, teamsDir } from '../core/tanguHome.js';
 import { query } from '../core/db.js';
 import { getAgent, libDirOf, listStandIns, isValidSlug, builtinAgentDef, readAgentsMeta, writeAgentsMeta, type NormalAgentDef } from './agentRegistry.js';
 import { listTeams, saveTeam } from './teamRegistry.js';
-import { loadTriggers, saveTriggers, triggersFile, type MuseTrigger } from '../services/museTriggers.js';
+import { loadTriggers, loadTriggersStrict, saveTriggers, type MuseTrigger } from '../services/museTriggers.js';
 import { getRawSection, updateSection } from '../core/config.js';
 import { personaCloudHolds } from './personaCloud.js';
 import { BUNDLE_ORIGIN_FILE } from '../plugins/bundles.js';
@@ -82,14 +82,12 @@ export interface ReferenceScope {
 }
 
 async function strictTriggers(): Promise<MuseTrigger[]> {
-  const raw = await fs.readFile(triggersFile(),'utf8').catch(e => {
-    if (e.code === 'ENOENT') return '[]';
-    throw e;
-  });
-  const data = JSON.parse(raw);
-  if (!Array.isArray(data) || data.some(t => !t || typeof t.id !== 'string' || !t.cond?.type))
-    throw new AgentRenameError('unreadable',409);
-  return data;
+  try {
+    return await loadTriggersStrict();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code) throw error;
+    throw new AgentRenameError('unreadable', 409);
+  }
 }
 
 async function strictTeam(slug: string) {

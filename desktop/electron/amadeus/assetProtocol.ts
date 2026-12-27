@@ -2,11 +2,13 @@
 // vault-clamped protocol:
 //   amadeus-asset://v/<encoded vault-relative path>
 
-import { createReadStream, promises as fs } from 'node:fs'
+import { constants, createReadStream, promises as fs } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import path from 'node:path'
 import { protocol } from 'electron'
 import { ASSET_SCHEME, ONLINE_ASSET_PLACEHOLDER } from '@amadeus-shared/assets'
+import { BareAttachmentIndex } from './fs/bareAttachmentIndex'
 import { insidePluginData, resolvePluginDataAsset } from './pluginStorage'
 
 /** 插件数据文件夹的地址前缀:amadeus-asset://plugin-data/<id>/<路径>(渲染层 ctx.storage.url 拼同一个)。 */
@@ -59,8 +61,7 @@ export function registerAssetSchemes(): void {
   ])
 }
 
-/** Find the first file with `basename` anywhere in the vault (for Obsidian-style `![[pic.png]]`).
- *  ponytail: linear walk on cache-miss (browser caches the served image); add a basename index if slow. */
+/** Find the first file with `basename` anywhere in the vault (for Obsidian-style `![[pic.png]]`). */
 async function findByBasename(root: string, basename: string): Promise<string | null> {
   const target = basename.toLowerCase()
   const walk = async (dir: string): Promise<string | null> => {
@@ -86,7 +87,12 @@ async function findByBasename(root: string, basename: string): Promise<string | 
 }
 
 /** Must run AFTER app 'ready'. */
-export function registerAssetProtocol(getVaultRoot: () => string | null, resolveShared?: (vaultRel: string) => string | null, pluginDataBase?: () => string): void {
+export function registerAssetProtocol(
+  getVaultRoot: () => string | null,
+  resolveShared?: (vaultRel: string) => string | null,
+  pluginDataBase?: () => string,
+  bareAttachments = new BareAttachmentIndex(),
+): void {
   protocol.handle(ASSET_SCHEME, async (request) => {
     let url: URL
     try {
@@ -127,7 +133,7 @@ export function registerAssetProtocol(getVaultRoot: () => string | null, resolve
 
     // 共享镜像里页面的相对引用按服务端目录写,文件可能绑定在别的目录,先按绑定换成它在镜像里的位置(Extend 的 sharedLocalPathFor)。
     // 只在这里换,显示地址不动:它会被存盘算成相对路径写回所有者的页面。
-    let abs = path.resolve(root, resolveShared?.(vaultRel) ?? vaultRel)
+    const abs = path.resolve(root, resolveShared?.(vaultRel) ?? vaultRel)
     const rel = path.relative(root, abs)
     if (rel.startsWith('..') || path.isAbsolute(rel)) {
       return new Response('forbidden', { status: 403 })
@@ -144,13 +150,35 @@ export function registerAssetProtocol(getVaultRoot: () => string | null, resolve
       if (!st.isFile()) throw new Error('not a file')
     } catch {
       // Bare basename (e.g. `![[pic.png]]`) → locate it anywhere in the vault.
-      const found = vaultRel.includes('/') ? null : await findByBasename(root, path.basename(vaultRel))
+      if (vaultRel.includes('/') || getVaultRoot() !== root) return new Response('not found', { status: 404 })
+      const basename = path.basename(vaultRel)
+      const hit = await bareAttachments.find(root, basename.toLowerCase())
+      if (hit === null || getVaultRoot() !== root) return new Response('not found', { status: 404 })
+      const found = hit?.abs ?? await findByBasename(root, basename)
       if (!found) return new Response('not found', { status: 404 })
-      abs = found
+      let file: FileHandle | undefined
       try {
-        st = await fs.stat(abs)
+        // A bare lookup skips symlinks. A parent can be replaced between the
+        // directory walk and open, so bind the stream to the verified handle.
+        const [base, real, expected] = await Promise.all([
+          fs.realpath(root), fs.realpath(found), hit?.stat ?? fs.lstat(found, { bigint: true }),
+        ])
+        if (!expected.isFile() || path.relative(base, real) !== path.relative(root, found)) {
+          return new Response('not found', { status: 404 })
+        }
+        file = await fs.open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+        const actual = await file.stat({ bigint: true })
+        if (!actual.isFile() || actual.dev !== expected.dev || actual.ino !== expected.ino ||
+            await fs.realpath(found) !== real || getVaultRoot() !== root) {
+          return new Response('not found', { status: 404 })
+        }
+        const response = serveFile(request, real, Number(actual.size), file)
+        if (actual.size > 0n && response.body) file = undefined // The stream owns the handle.
+        return response
       } catch {
         return new Response('not found', { status: 404 })
+      } finally {
+        await file?.close()
       }
     }
     return serveFile(request, abs, st.size)
@@ -158,14 +186,14 @@ export function registerAssetProtocol(getVaultRoot: () => string | null, resolve
 }
 
 /** 已核过身份的文件按 Range 流式回给渲染层(库资源与插件数据共用)。 */
-function serveFile(request: Request, abs: string, size: number): Response {
+function serveFile(request: Request, abs: string, size: number, file?: FileHandle): Response {
   const ext = path.extname(abs).slice(1).toLowerCase()
   const mime = MIME[ext] ?? 'application/octet-stream'
   // 截帧要把 <video> 画进 canvas —— 自定义 scheme 与渲染器不同源,没有这个头 canvas 会被污染,
   // toBlob 直接抛 SecurityError。协议本身已 vault 夹紧(上面的 `..` 闸),放开读取无新增暴露面。
   const cors = { 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes' }
-  const body = (from: number, to: number): ReadableStream =>
-    Readable.toWeb(createReadStream(abs, { start: from, end: to })) as ReadableStream
+  const body = (start: number, end: number): ReadableStream =>
+    Readable.toWeb(file ? file.createReadStream({ start, end }) : createReadStream(abs, { start, end })) as ReadableStream
 
   // 音视频拖进度条 / PDF 阅读器分页都靠 Range;Chromium 只发单区间,支持 bytes=a-b / a- / -n 三形。
   const range = request.headers.get('range')

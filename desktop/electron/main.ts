@@ -93,7 +93,7 @@ import { execFile, execFileSync, spawn } from 'child_process'
 import { homedir, hostname, networkInterfaces, release as osRelease, tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import { BackendManager, bundledPythonBin, resolveBundledGit, resolveBundledNode, type BackendStatus, type EngineStopReason } from './backendManager'
-import { createDeferredRestart } from './engineRestart'
+import { applyProviderChange, createDeferredRestart } from './engineRestart'
 import { registerBrowserPickIpc } from './browserPick'
 import { createBrowserControl } from './browserControl'
 import { registerPageThumbIpc } from './pageThumb'
@@ -774,14 +774,21 @@ function readLegacyProviders(): DirectProviderConfig[] {
   return list
 }
 /** Resolve the fallback only when the locked configuration has no provider section. */
-async function updateProvidersFile(fn: (list: DirectProviderConfig[]) => DirectProviderConfig[]): Promise<DirectProviderConfig[]> {
-  let next: DirectProviderConfig[] = []
-  await saveHomeSection('providers', (sec: unknown) => { // 唯一真源:落 config.json providers 段(0600)
-    if (sec !== undefined && !Array.isArray(sec)) throw new Error('invalid-providers')
-    next = fn(sec === undefined ? readLegacyProviders() : sec)
-    return next
+async function updateProvidersFile(fn: (list: DirectProviderConfig[]) => DirectProviderConfig[]) {
+  return configQueue(async () => {
+    // Resolve the mode in the same queue slot, before committing. Never reject a completed save over a later read.
+    const shell = await readShellConfig().catch(() => { throw new Error(mt('main.providers.modeUnreadable')) })
+    const mode = engineMode(shell)
+    let list: DirectProviderConfig[] = []
+    await updateHomeConfig((home) => {
+      const sec = home.providers
+      if (sec !== undefined && !Array.isArray(sec)) throw new Error('invalid-providers')
+      list = fn(sec === undefined ? readLegacyProviders() : sec)
+      home.providers = list
+      return home
+    })
+    return { list, mode }
   })
-  return next
 }
 
 // ── 环境检测 + 引导安装(首启向导;检测+用户确认后执行,绝不静默自动装)──────────────
@@ -2322,7 +2329,7 @@ function ensureBackend(reason: EngineStopReason, opts?: { defer?: boolean }): Pr
     // 先停旧引擎、再读配置(评审 #4):旧进程退出最多要等 5s,这期间存下的设置 / 提供方也要算进这一次 ——
     // 读在停之前的话,它们得再重启一回。两条分支本来都要停(下面 start 里的 stop 此时手里已没有进程,不再写意图)。
     await backend.stop(reason)
-    deferredEngineRestart.markCovered() // 到这一刻登记过的改动,都由下面这次读配置 / 拉起带上
+    const requireSavedProviders = deferredEngineRestart.markCovered()
     const stored = await loadConfig()
     backend.setAutoResume(stored.autoResumeInterrupted !== false)
     // 商店里内置的 skills.sh 来源开着,Tangu 才搜得到收录技能;读不到来源状态按关算
@@ -2341,6 +2348,7 @@ function ensureBackend(reason: EngineStopReason, opts?: { defer?: boolean }): Pr
     if (isQuitting) return
     await backend.start({
       cloudUrl: stored.cloudUrl,
+      requireSavedProviders,
       modelId: stored.modelId || undefined,
       sandbox: stored.sandbox,
       pythonMode: stored.pythonMode,
@@ -5879,15 +5887,37 @@ app.whenReady().then(async () => {
       importMcp(Array.isArray(names) ? names.filter((x) => typeof x === 'string') : [], { configFile: homeConfigPath(), legacyFile: mcpFile() }))
   })
 
-  // ── 直连 provider 管理(写 ~/.tangu/providers.json;managed 模式保存后重启后端加载)──
+  // ── 直连 provider 管理 ──
+  // Replies can arrive out of order. Keep the latest committed list only while saves are awaiting replies.
+  let pendingProviders: { count: number; list: DirectProviderConfig[] } | undefined
+  const providersChanged = async ({ list, mode }: Awaited<ReturnType<typeof updateProvidersFile>>) => {
+    const pending = pendingProviders ??= { count: 0, list }
+    pending.list = list
+    pending.count++
+    try {
+      if (PRODUCT.agentBackend && !SANDBOX && !isQuitting && await applyProviderChange(mode, backend, () => {
+        if (!isQuitting) void deferredEngineRestart.request('providers')
+      })) {
+        deferredEngineRestart.providersApplied()
+        for (const w of BrowserWindow.getAllWindows()) {
+          try {
+            if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('providers:reloaded')
+          } catch { /* A closing window cannot undo a completed save. */ }
+        }
+      }
+      return pending.list
+    } finally {
+      if (--pending.count === 0) pendingProviders = undefined
+    }
+  }
   ipcMain.handle('providers:list', (e) => {
     if (!isTrustedAppSender(e)) throw new Error('forbidden')
     return readProvidersFile()
   })
-  ipcMain.handle('providers:save', async (_e, provider: DirectProviderConfig, expected?: DirectProviderConfig | null) => {
-    if (!isTrustedAppSender(_e)) throw new Error('forbidden')
+  ipcMain.handle('providers:save', async (e, provider: DirectProviderConfig, expected?: DirectProviderConfig | null) => {
+    if (!isTrustedAppSender(e)) throw new Error('forbidden')
     if (!provider?.providerId || !provider?.baseUrl) throw new Error('providerId 与 baseUrl 必填')
-    const list = await updateProvidersFile((cur) => {
+    const saved = await updateProvidersFile((cur) => {
       const i = cur.findIndex((p) => p.providerId === provider.providerId)
       // A snapshot guards edits, null is create-only. Legacy callers omit the precondition.
       if (expected !== undefined && (
@@ -5901,40 +5931,34 @@ app.whenReady().then(async () => {
       return cur
     })
     telemetry.count('byokSave') // 匿名遥测只数次数:渠道 id、地址、key 一概不报
-    const stored = await loadConfig()
-    if (stored.mode === 'managed') void ensureBackend('engine_restart', { defer: true })
-    return list
+    return providersChanged(saved)
   })
   // 导入本机配置(electron/discovery/providers.ts):打开提供方页时查,最多一分钟一次;导入按 id 在主进程重读,key 不经渲染端
   let localScan: { at: number; list: LocalProviderCandidate[] } | null = null
   const localScanOpts = async () => { const u = (await loadConfig()).cloudUrl; try { return { skipHosts: u ? [new URL(u).hostname] : [] } } catch { return {} } }
-  ipcMain.handle('providers:scanLocal', async (_e, force?: boolean) => {
-    if (!isTrustedAppSender(_e)) throw new Error('forbidden')
+  ipcMain.handle('providers:scanLocal', async (e, force?: boolean) => {
+    if (!isTrustedAppSender(e)) throw new Error('forbidden')
     if (!force && localScan && Date.now() - localScan.at < 60_000) return localScan.list
     localScan = { at: Date.now(), list: await scanLocalProviders(await readProvidersFile(), await localScanOpts()) }
     return localScan.list
   })
-  ipcMain.handle('providers:importLocal', async (_e, ids: string[]) => {
-    if (!isTrustedAppSender(_e)) throw new Error('forbidden')
+  ipcMain.handle('providers:importLocal', async (e, ids: string[]) => {
+    if (!isTrustedAppSender(e)) throw new Error('forbidden')
     const opts = await localScanOpts()
     const add = await localProvidersFor(Array.isArray(ids) ? ids : [], await readProvidersFile(), opts)
     localScan = null
     // 选的那几条在原来的应用里刚改过(指纹变了)或已经加过:一条都没取到就如实报,界面重扫一遍让人重选
     if (!add.length) { telemetry.count('byokImportStale'); throw new Error('import_stale') }
-    const list = await updateProvidersFile((cur) => [...cur, ...add.filter((a) => !cur.some((p) => p.providerId === a.providerId))])
+    const saved = await updateProvidersFile((cur) => [...cur, ...add.filter((a) => !cur.some((p) => p.providerId === a.providerId))])
     telemetry.count('byokImport', add.length)
     localScan = null
-    const stored = await loadConfig()
-    if (stored.mode === 'managed') void ensureBackend('engine_restart', { defer: true })
-    return list
+    return providersChanged(saved)
   })
-  ipcMain.handle('providers:delete', async (_e, providerId: string) => {
-    if (!isTrustedAppSender(_e)) throw new Error('forbidden')
-    const list = await updateProvidersFile((cur) => cur.filter((p) => p.providerId !== providerId))
+  ipcMain.handle('providers:delete', async (e, providerId: string) => {
+    if (!isTrustedAppSender(e)) throw new Error('forbidden')
+    const saved = await updateProvidersFile((cur) => cur.filter((p) => p.providerId !== providerId))
     telemetry.count('byokDelete')
-    const stored = await loadConfig()
-    if (stored.mode === 'managed') void ensureBackend('engine_restart', { defer: true })
-    return list
+    return providersChanged(saved)
   })
 
   // ── 桌面级共享语音转写(任意功能复用:聊天框、Amadeus…;本地/自带-key,不经引擎/服务端)──
@@ -7711,7 +7735,7 @@ app.whenReady().then(async () => {
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
-  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(isTrustedAppSender, () => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
+  const { getVaultRoot, bareAttachments, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(isTrustedAppSender, () => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
     (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost,
     async () => { const c = await effectiveConfig(); return c.backendUrl ? { url: c.backendUrl.replace(/\/+$/, ''), token: c.token } : null })
   drainLocalLandingWrites = drainLocalWrites
@@ -7724,7 +7748,7 @@ app.whenReady().then(async () => {
   stopAmadeusSync = stopSync
   registerXuanProtocol(join(forsionHomeDir(), 'plugins'))
   registerPluginAssetProtocol() // 插件包内资产(只给官方签名的包;目录由 listPlugins 登记)
-  registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'))
+  registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'), bareAttachments)
   registerIuiLibProtocol()
   registerRemoteSync(isTrustedAppSender) // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)
   registerSyncTargetsIpc(isTrustedAppSender) // 「同步到哪」的网盘列表(设置 › 同步;凭据只进主进程,见 syncTargets.ts)

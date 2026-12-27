@@ -12,6 +12,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watchTempSync } from './fs/tempSync.fixture'
 
 const env = vi.hoisted(() => ({
   root: '', creds: {} as { cloudUrl?: string; token?: string },
@@ -670,17 +671,14 @@ describe('ownership.patchMirrorRetired', () => {
     const { seam, restartSync } = await fixture()
     const before = JSON.stringify(accountConfig({ syncOwnershipV2: claim() }))
     await fs.writeFile(cfgFile(), before)
-    const write = fs.writeFile.bind(fs)
     let allowed = true
     const canCommit = vi.fn(() => allowed)
-    vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (...args) => {
-      await write(...args)
-      allowed = false
-    })
+    const staged = watchTempSync().mockImplementationOnce(() => { allowed = false })
     await expect(seam.patchMirrorRetired!(ACCOUNT, seal, canCommit)).resolves.toBe(false)
+    expect(staged).toHaveBeenCalledOnce()
     expect(canCommit).toHaveBeenCalledOnce()
     expect(await readDisk()).toBe(before)
-    expect(await fs.readdir(env.root)).not.toContain(`amadeus-config.json.tmp-${process.pid}`)
+    expect((await fs.readdir(env.root)).filter(n => n.startsWith(`${path.basename(cfgFile())}.tmp-`))).toEqual([])
     expect(restartSync).not.toHaveBeenCalled()
   })
 
@@ -787,12 +785,11 @@ describe('ownership.patchMirrorRetired', () => {
     expect(contentSyncOwnershipV2(host)).not.toHaveProperty('patchMirrorRetired')
     const before = JSON.stringify(accountConfig({ syncOwnershipV2: claim() }))
     await fs.writeFile(cfgFile(), before)
-    const write = fs.writeFile.bind(fs)
-    vi.spyOn(fs, 'writeFile').mockImplementationOnce(async (...args) => {
-      await write(...args)
+    const staged = watchTempSync().mockImplementationOnce(() => {
       env.creds = { cloudUrl: CLOUD, token: token('B') }
     })
     await expect(seam.patchMirrorRetired!(ACCOUNT, seal, () => true)).resolves.toBe(false)
+    expect(staged).toHaveBeenCalledOnce()
     expect(await readDisk()).toBe(before)
     expect(restartSync).not.toHaveBeenCalled()
   })

@@ -261,11 +261,12 @@ it('accepts the settings window and preserves config, provider and MCP results',
   const mcpServers = { local: {} }
   const loadTanguCreds = vi.fn(() => ({}))
   const readMcpServers = vi.fn(() => ({}))
-  const updateProvidersFile = vi.fn((update: (current: unknown[]) => unknown[]) => update(providers))
+  const updateProvidersFile = vi.fn((update: (current: unknown[]) => unknown[]) => ({ list: update(providers), mode: 'external' }))
   const { call } = register({
     mainWindow: null, computerHistory: null, saveConfig, isDeepStrictEqual, loadTanguCreds,
     effectiveConfig: () => config, loadConfig: () => config, telemetry: { count: vi.fn() },
     updateProvidersFile, readMcpServers, newReservedMcpNames: () => [],
+    providersChanged: async (saved: { list: unknown[] }) => saved.list, // the reload after a save is covered in engineStopReasons.test.ts
     saveHomeSection: (_key: string, update: () => unknown) => update(),
     applyMcpSnapshot: (_current: unknown, next: unknown) => next,
   })
