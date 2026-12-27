@@ -16,7 +16,7 @@ import { currentPlatform } from '../services/agentRunService'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { ProjectSelector } from '../components/ProjectSelector'
 import { ExtraFolders } from '../components/ExtraFolders'
-import { useTargetComposerPlaceholder } from '../components/TargetHealthNotice'
+import { useComposerStarting, useTargetComposerPlaceholder } from '../components/TargetHealthNotice'
 import { RunLocationPicker } from '../components/RunLocationPicker'
 import { useRemoteNewChatWorkspaces } from '../stores/newChatWorkspaces'
 import { AgentSelectStrip } from '../components/AgentSelectStrip'
@@ -42,6 +42,7 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
   const activeSpaceId = useSpaceStore((state) => state.activeSpaceId)
   // 运行位置在一台还没连上的电脑上:占位说「等那台连上」(同 ChatView),不退回本端的「先在设置里连接后端」
   const targetPlaceholder = useTargetComposerPlaceholder(null)
+  const composerStarting = useComposerStarting(null)
   const s = useApp(useShallow((state) => ({
     cfg: state.cfg,
     desktopConfig: state.desktopConfig,
@@ -160,6 +161,7 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
         prepareLiveSession={onStartCall}
         autoFocus={false}
         disabled={s.connState !== 'ok'}
+        editableWhileDisabled={composerStarting}
         disabledPlaceholder={targetPlaceholder}
         running={false}
         execConfig={config}
