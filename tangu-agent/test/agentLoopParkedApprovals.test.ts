@@ -26,6 +26,7 @@ import { subscribe } from '../src/services/eventBus.js';
 import { resolveApproval, type ApprovalDecision } from '../src/services/approvals.js';
 import { enqueueRun, abortRun, enqueueSteer, cancelSteer, APPROVAL_UPDATE_OPEN } from '../src/services/agentLoop.js';
 import { markRecoveryHost, CALL_NOT_STARTED_RESULT } from '../src/services/runProgress.js';
+import { readCallProgress } from '../src/services/stateStore/callProgress.js';
 
 // ⑧⑨ 用:路径带 prectx → PreToolUse 注入上下文;参数带 boom → 执行抛错。其余一律透传原实现(①–⑦ 不受影响)。
 vi.mock('../src/hooks/index.js', async (importOriginal) => {
@@ -170,6 +171,37 @@ const until = async (cond: () => boolean, what: string): Promise<void> => {
 };
 
 describe('挂起审批(托盘 run)', () => {
+  it('keeps the waiting text and reasoning when approval starts an earlier call', async () => {
+    vi.stubEnv('TANGU_CALL_PROGRESS', '1');
+    markRecoveryHost(true);
+    const state = deps().state;
+    const persist = state.persistAssistantProgress!;
+    const saved: any[] = [];
+    state.persistAssistantProgress = async m => {
+      await persist(m);
+      const result = m.toolResults.find(r => r.tool_call_id === 'early');
+      if (result && !result.parked && result.inflight?.state !== 'pending') {
+        const row = deps().host.transactionSync!(run => readCallProgress(run, m.runId, 'S'));
+        saved.push([result.inflight?.state ?? 'done', row?.content, row?.reasoning, m.toolCalls.map(call => call.id)]);
+      }
+    };
+    try {
+      script = [outsideWrite('early', 'Notes'), sideWrite('later', 'Work'),
+        () => ({ ...finalStep('Waiting for approval.')(), reasoning: 'Details' }), finalStep('Done.')];
+      const r = await start(true);
+      const req = await r.nextApproval();
+      await until(() => payloads.length === 3, 'waiting for approval');
+      expect(decide(req, { action: 'approve' })).toBe(true);
+      expect((await r.settled()).status).toBe('done');
+      expect(saved).toEqual([['started', 'Waiting for approval.', 'Details', ['early']], ['done', 'Waiting for approval.', 'Details', ['early']]]);
+      expect((await persistedResult('early'))?.isError).toBe(false);
+    } finally {
+      state.persistAssistantProgress = persist;
+      markRecoveryHost(false);
+      vi.unstubAllEnvs();
+    }
+  }, 20_000);
+
   it('withdrawn steering revokes an in-flight grant and permits a fresh approval', async () => {
     const receipts: { id?: string; confirmed?: boolean; signal?: AbortSignal }[] = [];
     const name = 'test_withdrawn_turn';

@@ -114,15 +114,18 @@ export function harmlessSideEffect(sideEffect: string): boolean {
 export const callProgressStore = Symbol('callProgressStore');
 export type AssistantProgress = FinalizeMessageInput & { runId: string };
 export type CallProgressWrite = AssistantProgress & {
-  changes: { positions: number[]; firstNew: number; contentOffset: number };
+  changes: { positions: number[]; firstNew: number; contentOffset: number; amendment?: number };
 };
 
-/** 位置按模型发出调用的顺序编号。完成顺序可能不同，切段后同一个 run 从零开始编号。 */
+/** 调用位置按段编号。审批兑现可能晚于其他批次，正文和文件按写入顺序追加。 */
 export function createCallProgress() {
   const positions = new Map<string, number>();
   let dirty = new Set<string>();
   let count = 0;
   let content = '';
+  let reasoning = '';
+  let identity = '';
+  let amendment = 0;
   let fileCount = 0;
 
   return {
@@ -130,8 +133,8 @@ export function createCallProgress() {
     reset() {
       positions.clear();
       dirty.clear();
-      count = fileCount = 0;
-      content = '';
+      count = fileCount = amendment = 0;
+      content = reasoning = identity = '';
     },
     async write(
       row: Omit<AssistantProgress, 'toolCalls' | 'toolResults'>,
@@ -154,23 +157,31 @@ export function createCallProgress() {
       const toolCalls = indices.map(i => calls[i]);
       const toolResults = indices.map(i => resultAt(calls[i], i));
       // 正文通常只追加。撤回一段文字时从头替换，不能把撤回的部分拼回历史。
-      const contentOffset = end === count || row.content.startsWith(content) ? content.length : 0;
+      const contentOffset = row.content.startsWith(content) ? content.length : 0;
       const files = row.displayFiles ?? [];
+      const nextFileCount = files.length;
+      const nextIdentity = JSON.stringify([row.modelId, row.agentSlug, row.origin]);
+      const amend = end === count && (row.content !== content || row.reasoning !== reasoning
+        || nextIdentity !== identity || nextFileCount > fileCount);
       const writing = dirty;
       dirty = new Set();
       try {
         await persist({
           ...row, toolCalls, toolResults, content: row.content.slice(contentOffset),
-          displayFiles: files.length > fileCount ? files : undefined,
-          changes: { positions: indices, firstNew: count, contentOffset },
+          displayFiles: nextFileCount > fileCount ? files.slice(fileCount) : undefined,
+          changes: { positions: indices, firstNew: count, contentOffset, amendment: amend ? amendment + 1 : undefined },
         });
       } catch (error) {
+        // 事务回滚的项仍未落库。只在下一次正常的进度请求中带上它们。
         for (const id of writing) dirty.add(id);
         throw error;
       }
-      if (end > count) content = row.content;
+      if (amend) amendment++;
+      content = row.content;
+      reasoning = row.reasoning;
+      identity = nextIdentity;
       count = end;
-      fileCount = files.length;
+      fileCount = nextFileCount;
     },
   };
 }

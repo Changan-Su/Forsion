@@ -6,7 +6,9 @@
  * SQLite(standalone)/Postgres(microserver) 通吃。
  */
 import { v4 as uuidv4 } from 'uuid';
-import { messageTimeOrder, query } from '../core/db.js';
+import { getDbType, messageTimeOrder, query } from '../core/db.js';
+import { deps } from '../seams/runtime.js';
+import { readCallProgress } from './stateStore/callProgress.js';
 import { rawConfigIsPluginMode } from './pluginModes.js';
 
 /** JSON 列归一:对象→字符串、字符串原样、空→null。匹配既有 INSERT 风格(两后端都吃字符串)。 */
@@ -61,8 +63,18 @@ export async function branchSession(input: BranchSessionInput): Promise<{ id: st
     `SELECT timestamp FROM chat_messages WHERE id = ? AND session_id = ? LIMIT 1`,
     [messageId, sourceSessionId],
   );
-  if (!msgRows[0]) return null;
-  const throughTs = Number(msgRows[0].timestamp);
+  // 取分支点时可能正好封段。事务内重查正式消息，尚未封段时只为分支拼一次进度。
+  const pending = !msgRows[0] && getDbType() === 'sqlite' ? deps().host.transactionSync?.(run => {
+    const [saved] = run('SELECT timestamp FROM chat_messages WHERE id = ? AND session_id = ?', [messageId, sourceSessionId]);
+    if (saved) { msgRows.push(saved); return; }
+    if (!run("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_runs'").length) return;
+    const [owner] = run(`SELECT r.id FROM agent_runs r JOIN agent_call_progress p ON p.run_id = r.id
+      WHERE p.message_id = ? AND p.call_index = 0 AND r.session_id = ? AND r.user_id = ? AND r.app_id = ?`,
+    [messageId, sourceSessionId, userId, appId]);
+    if (owner) return readCallProgress(run, owner.id, sourceSessionId);
+  }) : undefined;
+  if (!msgRows[0] && !pending) return null;
+  const throughTs = Number(pending?.timestamp ?? msgRows[0].timestamp);
 
   // 3) 建新会话:克隆模型/配置/工程信息(archived/todos 走默认,从干净状态起;kind 可指定,缺省 'user')
   const newId = uuidv4();
@@ -85,15 +97,21 @@ export async function branchSession(input: BranchSessionInput): Promise<{ id: st
   // 同一毫秒的几行按落库先后排:不然最近 N 条的名额会让给同毫秒里更早的那条,倒序再翻回来时它们在新会话里的先后也会反过来
   const msgs = lastN && lastN > 0
     ? (await query<any[]>(
-        `SELECT role, content, timestamp, model_id, reasoning, is_error, tool_calls, tool_results, attachments, display_files, agent_slug, origin
+        `SELECT id, role, content, timestamp, model_id, reasoning, is_error, tool_calls, tool_results, attachments, display_files, agent_slug, origin
          FROM chat_messages WHERE session_id = ? AND timestamp <= ? ORDER BY ${messageTimeOrder('DESC')} LIMIT ?`,
         [sourceSessionId, throughTs, Math.floor(lastN)],
       )).reverse()
     : await query<any[]>(
-        `SELECT role, content, timestamp, model_id, reasoning, is_error, tool_calls, tool_results, attachments, display_files, agent_slug, origin
+        `SELECT id, role, content, timestamp, model_id, reasoning, is_error, tool_calls, tool_results, attachments, display_files, agent_slug, origin
          FROM chat_messages WHERE session_id = ? AND timestamp <= ? ORDER BY ${messageTimeOrder('ASC')}`,
         [sourceSessionId, throughTs],
       );
+  if (pending && !msgs.some(m => m.id === messageId)) {
+    msgs.push({ role: 'model', content: pending.content, timestamp: pending.timestamp, model_id: pending.modelId,
+      reasoning: pending.reasoning || null, is_error: false, tool_calls: pending.toolCalls, tool_results: pending.toolResults,
+      display_files: pending.displayFiles?.length ? pending.displayFiles : null, agent_slug: pending.agentSlug, origin: pending.origin });
+    if (lastN && lastN > 0 && msgs.length > Math.floor(lastN)) msgs.shift();
+  }
   // ponytail: 逐行插入。分支是一次性操作(非热路径),量大再批量;与既有删除级联一样不开显式事务。
   for (const m of msgs) {
     await query(

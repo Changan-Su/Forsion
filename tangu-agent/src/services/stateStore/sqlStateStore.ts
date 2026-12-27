@@ -8,7 +8,7 @@
  */
 import { query, getOlderThanSql, getDbType, messageTimeOrder } from '../../core/db.js';
 import { deps } from '../../seams/runtime.js';
-import { ownerAlive, SELF_OWNER } from '../runOwner.js';
+import { SELF_OWNER } from '../runOwner.js';
 import { callProgressStore, type AssistantProgress, type CallProgressWrite } from '../runProgress.js';
 import { clearCallProgress, readCallProgress, writeCallProgress } from './callProgress.js';
 import { appendEventLocal, drainLocal, type AgentEvent } from '../eventBus.js';
@@ -113,24 +113,26 @@ function patchResults(raw: unknown, entries: any[]): any[] | null {
 
 type Segment = FinalizeMessageInput & { progressRunId?: string };
 
-async function restoreAssistantProgress(): Promise<void> {
-  if (getDbType() !== 'sqlite') return;
-  // 开关只管写入。停在认领续跑之前的中断行也要补，不能只看 running。
-  const pending = await query<any[]>(`SELECT r.id, r.session_id, r.status, r.owner FROM agent_runs r
-    JOIN (SELECT DISTINCT run_id FROM agent_call_progress) p ON p.run_id = r.id
-    WHERE r.status = 'running' OR (r.status = 'interrupted' AND r.resumed_by IS NULL)`);
-  for (const row of pending) {
-    if (row.status === 'running' && await ownerAlive(row.owner)) continue;
-    const tx = syncTx();
-    if (!tx) throw new Error('Cannot restore call progress without a transaction');
-    tx(run => {
-      const message = readCallProgress(run, row.id, row.session_id);
-      if (!message) return;
+/** 持有者由启动恢复统一判断。事务里再核对状态，避免另一进程已经接手时覆盖它的历史。 */
+export function restoreAssistantProgress(id: string, status: string, transition?: SqlStmt): 'ready' | 'unknown' | false {
+  const tx = syncTx();
+  if (!tx) throw new Error('Cannot restore call progress without a transaction');
+  return tx<'ready' | 'unknown' | false>(run => {
+    const [row] = run('SELECT session_id, resumed_by FROM agent_runs WHERE id = ? AND status = ?', [id, status]);
+    if (!row || row.resumed_by != null) return false;
+    const missing = run('SELECT 1 FROM agent_call_progress WHERE run_id = ? AND call_index = -1', [id]).length;
+    if (missing && run('SELECT 1 FROM agent_call_progress WHERE run_id = ? AND call_index >= 0 LIMIT 1', [id]).length) {
+      throw new Error('Conflicting progress records');
+    }
+    const message = missing ? undefined : readCallProgress(run, id, row.session_id);
+    if (message) {
       const st = finalizeMessageStmt(message);
       run(st.sql, st.params);
-      clearCallProgress(run, row.id, message.messageId);
-    });
-  }
+      clearCallProgress(run, id, message.messageId);
+    }
+    if (transition && !run(transition.sql, transition.params).length) throw new Error('Run changed during restoration');
+    return missing ? 'unknown' : 'ready';
+  });
 }
 
 export function createSqlStateStore(): StateStore & { [callProgressStore]: true } {
@@ -190,12 +192,6 @@ export function createSqlStateStore(): StateStore & { [callProgressStore]: true 
       );
     },
     async listPendingRunsForRecovery() {
-      // 整张表不可读时连调用 id 都无法核对。保留原记录，不把缺少进度的历史交给自动续跑。
-      try { await restoreAssistantProgress(); }
-      catch (error) {
-        console.warn('[agent-core] Could not restore call progress. Interrupted runs were left unclaimed.');
-        throw error;
-      }
       const rows = await query<any[]>(
         `SELECT id, session_id, status, owner FROM agent_runs
          WHERE status IN ('queued','running')
@@ -207,7 +203,7 @@ export function createSqlStateStore(): StateStore & { [callProgressStore]: true 
       const keep = keepOwners.length ? `AND (owner IS NULL OR owner NOT IN (${keepOwners.map(() => '?').join(',')}))` : '';
       const rows = await query<any[]>(
         `UPDATE agent_runs SET status = 'failed', error = 'stale: process restarted', updated_at = CURRENT_TIMESTAMP
-         WHERE status IN ('queued','running')
+         WHERE ${getDbType() === 'sqlite' && syncTx() ? "status = 'queued'" : "status IN ('queued','running')"}
            AND ${getOlderThanSql('updated_at', olderThanMinutes)}
            ${keep}
          RETURNING id`,
@@ -317,9 +313,22 @@ export function createSqlStateStore(): StateStore & { [callProgressStore]: true 
       const proof = getDbType() === 'sqlite'
         ? `EXISTS (SELECT 1 FROM json_each(m.display_files) f WHERE json_extract(f.value, '$.imageDelivery.id') = ? AND json_extract(f.value, '$.imageDelivery.receipt') = ?)`
         : `EXISTS (SELECT 1 FROM jsonb_array_elements(m.display_files) f WHERE f->'imageDelivery'->>'id' = ? AND f->'imageDelivery'->>'receipt' = ?)`;
-      const rows = await query<any[]>(`SELECT m.id FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id
-        WHERE s.user_id = ? AND m.display_files IS NOT NULL AND ${proof} LIMIT 1`, [userId, delivery.id, delivery.receipt]);
-      return rows.length > 0;
+      const saved = `SELECT m.id FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id
+        WHERE s.user_id = ? AND m.display_files IS NOT NULL AND ${proof} LIMIT 1`;
+      const params = [userId, delivery.id, delivery.receipt];
+      const tx = getDbType() === 'sqlite' && syncTx();
+      if (!tx) return (await query<any[]>(saved, params)).length > 0;
+      // 同一快照里核对两处回执，不能在两次查询之间恰好封段而漏掉交付。
+      return tx(run => {
+        if (run(saved, params).length) return true;
+        if (!run("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_runs'").length) return false;
+        return run(`SELECT 1 FROM agent_call_progress m
+          JOIN agent_runs r ON r.id = m.run_id JOIN chat_sessions s ON s.id = r.session_id
+          WHERE s.user_id = ? AND r.user_id = s.user_id AND (${proof} OR EXISTS (
+            SELECT 1 FROM json_each(m.amendments) a, json_each(a.value, '$.files') f
+            WHERE json_extract(f.value, '$.imageDelivery.id') = ? AND json_extract(f.value, '$.imageDelivery.receipt') = ?
+          )) LIMIT 1`, [...params, delivery.id, delivery.receipt]).length > 0;
+      });
     },
     async correctUserMessage(m) {
       const rows = await query<any[]>(

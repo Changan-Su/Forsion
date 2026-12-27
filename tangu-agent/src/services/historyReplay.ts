@@ -42,6 +42,7 @@ import { expiredParkedText, inflightResultText, isInflightEntry, isLiveRow } fro
 import { deps } from '../seams/runtime.js';
 import { messageEvidence, tagMessageEvidence, type ReplayOutcome } from './compactionSources.js';
 import { harmlessSideEffect } from './runProgress.js';
+import { canonicalToolName } from '../tools/toolRegistry.js';
 import { capToolResult, capHistoryContent, markLossy } from './contextBudget.js';
 
 /** 落库到 agent_steps.llm_response 的 outputItems 字节硬帽。超帽**整组丢弃**并留标记(而不是存半组):
@@ -227,6 +228,36 @@ function sanitizeCalls(value: unknown): ToolCall[] {
   return calls;
 }
 
+// 不同批次可能重复使用同一个调用 ID。仅当位置和工具名都能核对时，才把同名调用分开回放。
+// 临时 ID 只用于配对，不写回历史，也不拿它匹配分步记录里的原始调用。
+function pairRepeatedCalls(calls: any[], results: any[]): { calls: ToolCall[]; results: any[] } {
+  const clean = sanitizeCalls(calls);
+  if (calls.length === clean.length) return { calls: clean, results };
+  const ids = new Set<string>();
+  const repeated = new Set<string>();
+  for (const c of calls) {
+    if (typeof c?.id !== 'string' || !c.id) continue;
+    if (ids.has(c.id)) repeated.add(c.id);
+    ids.add(c.id);
+  }
+  if (!repeated.size) return { calls: clean, results };
+  if (calls.length !== results.length || calls.some((c, i) => !c?.id || c.id !== results[i]?.tool_call_id
+    || typeof c.function?.name !== 'string' || !c.function.name || typeof c.function.arguments !== 'string'
+    || typeof results[i]?.name !== 'string' || canonicalToolName(c.function.name) !== canonicalToolName(results[i].name))) {
+    return { calls: clean, results: results.filter(r => !repeated.has(r?.tool_call_id)) };
+  }
+  const paired = results.slice();
+  const unique = calls.map((call, i) => {
+    if (!repeated.has(call.id)) return call;
+    let id = `call_replay_${i}`;
+    while (ids.has(id)) id += '_';
+    ids.add(id);
+    paired[i] = { ...paired[i], tool_call_id: id };
+    return { ...call, id };
+  });
+  return { calls: sanitizeCalls(unique), results: paired };
+}
+
 /** tool 结果消息的正文 = **落库的 model-visible 正文原样**,`isError` 不加任何前缀。
  *  在线时 executeOneToolCall 送给模型的就是 capped 正文本身(失败与否只进 tool_result 事件与
  *  toolResult.isError,从不进 tool 消息)—— 回放再拼一个 `[Tool failed]\n` 就是模型当时没见过的
@@ -296,10 +327,10 @@ export function replayAssistantHistory(
    *  (见文件头 ①)。protocol 取模型上的静态标记(hydrate 时 payload 还没造),故只会假不匹配。 */
   replayFor?: { apiModelId?: string; protocol?: string; account?: string },
 ): ChatMessage[] {
-  const calls = sanitizeCalls(row.tool_calls);
+  const { calls, results: entries } = pairRepeatedCalls(array(row.tool_calls), array(row.tool_results));
   const content = capHistoryContent(row.content || '');
   if (!calls.length) return content.trim() ? [{ role: 'assistant', content }] : [];
-  const results = settledResults(row.id, array(row.tool_results));
+  const results = settledResults(row.id, entries);
   // Array.isArray:调用方可能是 rows.flatMap(replayAssistantHistory),第二个实参会是**下标**
   // (第三个则会是整个数组)—— 故 replayFor 也按 apiModelId 的类型认,不按「有没有传」认。
   const wantModel = typeof (replayFor as any)?.apiModelId === 'string' && (replayFor as any).apiModelId

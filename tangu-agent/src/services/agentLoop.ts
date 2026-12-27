@@ -171,6 +171,7 @@ import { AUTOMATION_DM_ORIGIN } from '../contracts/automationMessage.js';
 import { query, getDbType } from '../core/db.js';
 import { historyEpoch, historyRevision } from './historyRevision.js';
 import { SELF_OWNER, ownerAlive } from './runOwner.js';
+import { restoreAssistantProgress } from './stateStore/sqlStateStore.js';
 import { TEAMWORK_KIND } from './teamRuns.js';
 import { getTeam } from '../agents/teamRegistry.js';
 import { listPluginMetas } from '../plugins/registry.js';
@@ -1337,14 +1338,13 @@ async function terminalizeQueuedAbort(runId: string): Promise<void> {
  *  原因按停引擎意图(pid 对得上)定,没有意图 = crash;补一条终态事件给还连着的客户端。CAS:同时启动的两个引擎只有一个标得上。
  *  interrupted_at 记它最后一次动静的时间(标记前的 updated_at,评审 #10):过期与崩溃计数按它算,不按补标的这一刻。
  *  返回 'marked' / 'lost'(别人先标了)/ 'error'。 */
-async function markOrphanInterrupted(runId: string, reason: InterruptReason): Promise<'marked' | 'lost' | 'error'> {
+async function markOrphanInterrupted(runId: string, reason: InterruptReason, restore = false): Promise<'marked' | 'lost' | 'error'> {
   try {
-    const marked = await query<any[]>(
-      `UPDATE agent_runs SET status = 'interrupted', error = ?, interrupted_at = COALESCE(interrupted_at, updated_at), updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND status = 'running' RETURNING id`,
-      [`interrupted:${reason}`, runId],
-    );
-    if (!marked.length) return 'lost';
+    const sql = `UPDATE agent_runs SET status = 'interrupted', error = ?, interrupted_at = COALESCE(interrupted_at, updated_at), updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'running' RETURNING id`;
+    const params = [`interrupted:${reason}`, runId];
+    const marked = restore ? restoreAssistantProgress(runId, 'running', { sql, params }) : (await query<any[]>(sql, params)).length;
+    if (!marked) return 'lost';
     await publish(runId, 'error', { error: 'interrupted', aborted: true, interrupted: reason });
     await drain(runId);
     return 'marked';
@@ -1395,7 +1395,7 @@ async function settleCancelled(run: { id: string; session_id: string; model_id?:
  * 认领(resumed_by)与写行 / 建续跑 run 一起提交(评审 #8,runResume.commitResume / commitNotice),同时起来的两个引擎、TUI 与桌面都只处理一次。
  * 返回是否起了续跑 run。绝不从原始输入重跑(10-02 R2):续跑是新的一轮(trigger: recovery),消息是 autoResumeMarker,模型从落库的现场接着做。
  */
-async function settleInterruptedRun(runId: string, kindOf: (sessionId: string) => Promise<string>): Promise<boolean> {
+async function settleInterruptedRun(runId: string, kindOf: (sessionId: string) => Promise<string>, unknownProgress = false): Promise<boolean> {
   const run = await getRun(runId).catch(() => null) as any;
   if (!run || run.status !== 'interrupted' || run.resumed_by != null) return false;
   if (run.cancel_requested) { await settleCancelled(run, 'interrupted'); return false; }
@@ -1404,6 +1404,7 @@ async function settleInterruptedRun(runId: string, kindOf: (sessionId: string) =
   // 团队成员会话:团队 run 重新激活时会新建子 run,这里只记「处理过了」,不往成员会话里插行
   if (kind === TEAMWORK_KIND) { await claimInterruptedRun(runId, '-'); return false; }
   const input = runInput(run);
+  if (unknownProgress) run.input = { ...input, resumeReviewRequired: true };
   await ensureUserRow(run, input);
   let blocker = await resumeBlocker(run, reason, await runAgeFlags(runId), kind).catch(() => 'error');
   if (!blocker) {
@@ -1489,20 +1490,48 @@ export async function recoverQueuedRuns(): Promise<number> {
   const intent = readShutdownIntent();
   let intentRowsLeft = false; // 意图那个进程名下有行没标上(库写失败):意图留着,下次再认
   let n = 0;
+  // 写入开关不影响读。某段无法核实时只拦住同一会话，避免后面的任务用残缺历史开跑。
+  const restore = callProgressStore in deps().state && getDbType() === 'sqlite' && !!deps().host.transactionSync;
+  const blocked = new Set<string>();
+  const ready = (row: { id: string; session_id: string; status: string }) => {
+    if (!restore) return 'ready';
+    try { return restoreAssistantProgress(row.id, row.status); }
+    catch {
+      blocked.add(row.session_id);
+      console.warn('[agent-core] Could not restore call progress for run', row.id);
+      return false;
+    }
+  };
   try {
+    // 终态写入前，异常收尾也可能没能提交助手段。这些记录只补历史，不再启动任务。
+    if (restore) {
+      const unfinished = await query<any[]>(`SELECT DISTINCT r.id, r.session_id, r.status
+        FROM agent_call_progress p JOIN agent_runs r ON r.id = p.run_id
+        WHERE r.status IN ('failed','aborted')`).catch(() => null);
+      if (unfinished) for (const r of unfinished) ready(r);
+      else console.warn('[agent-core] Could not check unfinished call progress for stopped runs');
+    }
     const first = await listPendingRunsForRecovery();
     // ② 持有者已死的 running → aborted(有取消请求)/ interrupted
     for (const r of first) {
       if (r.status !== 'running' || await alive(r.owner)) continue;
+      const planned = intentReasonForOwner(intent, r.owner);
       if (await kindOf(r.session_id) === TEAMWORK_KIND) {
+        if (!ready(r)) { if (planned) intentRowsLeft = true; continue; }
         await updateRunStatus(r.id, 'aborted', { error: 'orphaned teamwork run (engine restart)' }).catch(() => {});
         continue;
       }
       const row = await getRun(r.id).catch(() => null) as any;
-      if (row?.cancel_requested) { await settleCancelled(row, 'running'); continue; }
-      const planned = intentReasonForOwner(intent, r.owner);
+      if (row?.cancel_requested) {
+        if (ready(r)) await settleCancelled(row, 'running');
+        else if (planned) intentRowsLeft = true;
+        continue;
+      }
       const reason = planned ?? 'crash';
-      if ((await markOrphanInterrupted(r.id, reason)) === 'error' && planned) intentRowsLeft = true;
+      if ((await markOrphanInterrupted(r.id, reason, restore)) === 'error') {
+        if (planned) intentRowsLeft = true;
+        if (restore) blocked.add(r.session_id);
+      }
     }
     // ③ 陈旧的排队行
     const owners = [...new Set(first.map((r) => r.owner).filter((o): o is string => !!o))];
@@ -1511,10 +1540,14 @@ export async function recoverQueuedRuns(): Promise<number> {
     if (stale) console.log(`[tangu] marked ${stale} stale runs as failed`);
     // ④ 被停下、还没处理过的,按建的先后;再补齐认领了却没建成的续跑
     const pendingInterrupted = await query<any[]>(
-      `SELECT id FROM agent_runs WHERE status = 'interrupted' AND resumed_by IS NULL ORDER BY created_at ASC`,
+      `SELECT id, session_id, status FROM agent_runs WHERE status = 'interrupted' AND resumed_by IS NULL ORDER BY created_at ASC`,
     ).catch(() => []);
-    for (const { id } of pendingInterrupted) {
-      if (await settleInterruptedRun(String(id), kindOf).catch((e) => { console.warn('[agent-core] settle interrupted failed:', e); return false; })) n++;
+    for (const r of pendingInterrupted) {
+      if (blocked.has(r.session_id)) continue;
+      const progress = ready(r);
+      if (!progress) continue;
+      const { id } = r;
+      if (await settleInterruptedRun(String(id), kindOf, progress === 'unknown').catch((e) => { console.warn('[agent-core] settle interrupted failed:', e); return false; })) n++;
     }
     for (const fixed of await repairDanglingResumes(pickResumeModel)) {
       enqueueRun(fixed.sessionId, fixed.runId);
@@ -1524,7 +1557,7 @@ export async function recoverQueuedRuns(): Promise<number> {
     // ⑤ 排队行认领入队
     for (const r of await listPendingRunsForRecovery()) {
       // ④ 刚建好入队的续跑 run 也还是 queued:非 SQLite 库不记持有者(owner 为空 = 按已死算),不跳过就会再认领入队一次、跑两遍
-      if (r.status !== 'queued' || runSession.has(r.id) || await alive(r.owner)) continue;
+      if (r.status !== 'queued' || blocked.has(r.session_id) || runSession.has(r.id) || await alive(r.owner)) continue;
       if (await kindOf(r.session_id) === TEAMWORK_KIND) {
         await updateRunStatus(r.id, 'aborted', { error: 'orphaned teamwork run (engine restart)' }).catch(() => {});
         continue;
@@ -1541,9 +1574,13 @@ export async function recoverQueuedRuns(): Promise<number> {
       enqueueRun(r.session_id, r.id);
       n++;
     }
+    if (restore) await query(`DELETE FROM agent_call_progress WHERE call_index = -1 AND run_id IN
+      (SELECT id FROM agent_runs WHERE resumed_by IS NOT NULL OR status IN ('done','failed','aborted'))`).catch(() => {});
   } finally {
-    // 意图只在写它的进程已经没了、它名下的行都处理完时才删:那个引擎还活着(别的桌面实例正停它)就留给它
-    if (intent && !intentRowsLeft && !pidAlive(intent.pid)) clearShutdownIntent();
+    if (intent && !intentRowsLeft && !pidAlive(intent.pid)) {
+      const left = await query<any[]>("SELECT owner FROM agent_runs WHERE status = 'running'").catch(() => null);
+      if (left && !left.some(r => intentReasonForOwner(intent, r.owner))) clearShutdownIntent();
+    }
   }
   return n;
 }
@@ -2713,8 +2750,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     for (const r of allToolResults) if (r && typeof r.tool_call_id === 'string') byId.set(r.tool_call_id, r);
     const out: any[] = [];
     const seen = new Set<string>();
-    for (const call of allToolCalls) {
+    for (const [index, call] of allToolCalls.entries()) {
       seen.add(call.id);
+      // 不同批次可能复用调用 ID。中止时，已并入的真结果不能被后一个同 ID 的状态覆盖。
+      const saved = allToolResults[index];
+      if (callRows && saved?.tool_call_id === call.id && !saved.parked) {
+        out.push(saved);
+        continue;
+      }
       const done = batchDone.get(call.id);
       const p = callProgress.get(call.id);
       if (done) out.push(done);
@@ -2724,12 +2767,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     for (const r of allToolResults) if (!seen.has(r?.tool_call_id)) out.push(r);
     return out;
   };
-  const writeProgress = async (): Promise<void> => {
+  const writeProgress = async (files: DisplayFileItem[] = pendingDisplayFiles): Promise<void> => {
     const id = currentAssistantId;
     if (sealedRows.has(id) || (!finalContent.trim() && !allToolCalls.length)) return;
     // 快照在第一个 await 之前取完:写链串行,后取的快照不会被先取的盖掉
     const row = { runId, messageId: id, sessionId, content: finalContent, reasoning: finalReasoning,
-      displayFiles: [...pendingDisplayFiles], ...assistantRowIdentity(modelId) };
+      displayFiles: files, ...assistantRowIdentity(modelId) };
     if (!finalizedOnce.has(id)) restampPending.add(id);
     markLiveRow(id); liveMarked.add(id);
     if (callRows) {
@@ -2740,7 +2783,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           : allToolResults[index]);
       }, update => deps().state.persistAssistantProgress!(update));
     }
-    await deps().state.persistAssistantProgress!({ ...row, toolCalls: [...allToolCalls], toolResults: progressResults() });
+    await deps().state.persistAssistantProgress!({ ...row, displayFiles: [...files], toolCalls: [...allToolCalls], toolResults: progressResults() });
   };
   /** 回 true = 这次进度写落库了(没开进度写也算 true)。 */
   const requestProgress = (callId?: string): Promise<boolean> => {
@@ -2755,10 +2798,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (!progressOn) return finalizeAssistantMessage(messageId, sessionId, modelId, content, reasoning, toolCalls, toolResults, displayFiles, { origin: opts?.origin, done: opts?.done });
     return rowWriter.exclusive(async () => {
       if (opts?.seal) sealedRows.add(messageId);
-      const restamp = restampPending.delete(messageId);
-      finalizedOnce.add(messageId);
+      const restamp = restampPending.has(messageId);
       await finalizeAssistantMessage(messageId, sessionId, modelId, content, reasoning, toolCalls, toolResults, displayFiles,
         { restamp, origin: opts?.origin, done: opts?.done, progressRunId: opts?.seal && callRows && liveMarked.has(messageId) ? runId : undefined });
+      restampPending.delete(messageId);
+      finalizedOnce.add(messageId);
       if (opts?.seal) { callRows?.reset(); unmarkLiveRow(messageId); liveMarked.delete(messageId); }
     }, { close: opts?.close });
   };
@@ -2779,11 +2823,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   /** 一个调用开始执行(之后可能已经生效)。当前段里的 → 记 started 并等这次进度写落地;已经切段落库、还挂着的待批调用 → 只改那一段的 tool_results。
    *  回 false = 「已开始」没落上库、而它可能有副作用(sideEffect 不是 none / read):调用方不许执行它(评审 #4) ——
    *  否则崩在执行中,回放会说「没开始」,续跑的模型会把已经生效的事再做一遍。 */
-  const markCallStarted = async (callId: string, sideEffect: string): Promise<boolean> => {
+  const markCallStarted = async (callId: string, sideEffect: string, name: string): Promise<boolean> => {
     if (!progressOn) return true;
     if (allToolCalls.some((c) => c.id === callId)) {
       callProgress.set(callId, { state: 'started', sideEffect });
-      return (await requestProgress(callId)) || harmlessSideEffect(sideEffect);
+      // 受限读取也要先留下可供跨会话检索排除的调用记录。
+      return (await requestProgress(callId)) || (harmlessSideEffect(sideEffect) && !(callRows && declaredPersistPlaceholder(name)));
     }
     for (const [segId, snap] of finalizedWithParked) {
       const k = snap.toolResults.findIndex((r) => r?.tool_call_id === callId);
@@ -4097,9 +4142,16 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const finalizedId = currentAssistantId;
       const finalizedContent = finalContent;
       if (finalContent.trim() || allToolCalls.length) {
-        const files = pendingDisplayFiles.splice(0);
-        await finalizeSegment(finalizedId, finalContent, finalReasoning, allToolCalls, allToolResults, files, { seal: true, origin: safetyStopped ? SAFETY_STOP_ORIGIN : undefined });
-        await settleCheckpointAfterFinalize(finalizedId);
+        const files = pendingDisplayFiles.slice();
+        try {
+          await finalizeSegment(finalizedId, finalContent, finalReasoning, allToolCalls, allToolResults, files, { seal: true, origin: safetyStopped ? SAFETY_STOP_ORIGIN : undefined });
+          await settleCheckpointAfterFinalize(finalizedId);
+        } catch (error) {
+          // 插话已离开队列。封段失败也要保住已接收的用户输入，机器回执由各自的来源处理。
+          if (callRows && humanSteers.length) await persistSteers(humanSteers, 0);
+          throw error;
+        }
+        pendingDisplayFiles.length = 0;
         if (allToolResults.some((r) => r?.parked)) {
           finalizedWithParked.set(finalizedId, { content: finalContent, reasoning: finalReasoning, toolCalls: [...allToolCalls], toolResults: [...allToolResults], displayFiles: files });
         }
@@ -4223,6 +4275,33 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       tracker.display(currentAssistantId, index, !!item.source, item.path, proof);
     };
+    const persistImageFiles = async (items: DisplayFileItem[], id: string, segment: string) => {
+      if (!items.length || pendingDisplayFiles.length + items.length > MAX_DISPLAY_FILES_PER_RUN) {
+        throw new Error('Image display limit reached. Use recover_image in a new turn; no points were charged.');
+      }
+      const remember = () => {
+        items.forEach((item, i) => trackCard(item, pendingDisplayFiles.length + i));
+        pendingDisplayFiles.push(...items);
+      };
+      // 交付确认要等回执落库。段号在工具开始时绑定，避免旧回调把文件加到下一段。
+      if (callRows && (rowWriter.closed || segment !== currentAssistantId || sealedRows.has(segment))) throw new AbortLikeError();
+      if (callRows && allToolCalls.some(c => c.id === id)) {
+        await rowWriter.exclusive(async () => {
+          if (rowWriter.closed || segment !== currentAssistantId || sealedRows.has(segment)
+            || pendingDisplayFiles.length + items.length > MAX_DISPLAY_FILES_PER_RUN) throw new AbortLikeError();
+          callRows.changed(id);
+          await writeProgress([...pendingDisplayFiles, ...items]);
+          remember();
+        });
+      } else {
+        await finalizeSegment(currentAssistantId, finalContent, finalReasoning,
+          [...allToolCalls], progressOn ? progressResults() : [...allToolResults], [...pendingDisplayFiles, ...items]);
+        remember();
+      }
+      dmCardShown = true;
+      rememberImages(items);
+      for (const item of items) await publish(runId, 'display_file', item);
+    };
     const toolCtx: ToolContext = {
       compactionUnsaved: () => !!checkpoint.pending,
       // 门禁字段单源:与上面 listDeferredTools 拿到的是同一份,目录与工具面不会分叉。
@@ -4283,22 +4362,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           rememberImages([item]);
           void publish(runId, 'display_file', item); // 即时扇出给在线桌面端
         }
-      },
-      persistImageFiles: async (items) => {
-        if (!items.length || pendingDisplayFiles.length + items.length > MAX_DISPLAY_FILES_PER_RUN) {
-          throw new Error('Image display limit reached. Use recover_image in a new turn; no points were charged.');
-        }
-        // A thin worker's publish only queues an event. Persist the complete message first;
-        // this HTTP/SQL call must succeed before the image tool can acknowledge delivery.
-        const files = [...pendingDisplayFiles, ...items];
-        // 边跑边落库开着时带上这一批的进度(同一行,只是此刻比收尾时多了在飞记录;收尾那次照常覆盖)。
-        await finalizeSegment(currentAssistantId, finalContent, finalReasoning,
-          [...allToolCalls], progressOn ? progressResults() : [...allToolResults], files);
-        items.forEach((item, i) => trackCard(item, pendingDisplayFiles.length + i));
-        pendingDisplayFiles.push(...items);
-        dmCardShown = true;
-        rememberImages(items);
-        for (const item of items) await publish(runId, 'display_file', item);
       },
       presentDesk: (spec) => {
         if (spec && Array.isArray(spec.views) && spec.views.length && deskPresentCount < MAX_DESK_PRESENTS_PER_RUN) {
@@ -4595,7 +4658,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (refusal) return mkRejected(call, startedAt, parallelGroup, refusal, undefined, 'progress');
       }
       if (!ptc) {
-        const started = await markCallStarted(call.id, effect);
+        const started = await markCallStarted(call.id, effect, name);
         (ac.signal).throwIfAborted();
         // 「已开始」没落上库(评审 #4):有副作用的不执行,如实告诉模型没跑 —— 崩了也不会被说成「没开始」而其实已经生效
         if (!started) return mkRejected(call, startedAt, parallelGroup, CALL_NOT_STARTED_RESULT, undefined, 'progress');
@@ -4615,14 +4678,18 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         const sha256 = item.dataUrl ? imageDigest(item.dataUrl) : item.sha256;
         if (sha256) cardProofs.set(item, { callId: call.id, sha256 });
       };
+      const segment = currentAssistantId;
       const result = await executeTool(execCall, {
         ...executionContext,
+        persistImageFiles: async items => {
+          items.forEach(identify);
+          await persistImageFiles(items, call.id, segment);
+        },
         collectImage: (img) => { imageCallIds.add(ptc?.parentCallId ?? call.id); return toolCtx.collectImage!(img); },
         ...(eligible() && {
           [deliveryHooks]: { digest: provider === displayFileProvider,
             ...(observeCapture && { capture: (value: Capture) => { if (eligible()) frame = value; } }) },
           displayFile: (item: DisplayFileItem) => { identify(item); toolCtx.displayFile!(item); },
-          persistImageFiles: async (items: DisplayFileItem[]) => { items.forEach(identify); await toolCtx.persistImageFiles!(items); },
         }),
         ...probeMs ? { shellProbeTimeoutMs: probeMs } : {},
         ...!ptc && execCall.function.name === 'read_file' ? { onNoteRead: columns.remember.bind(columns) } : {},
@@ -6435,7 +6502,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // SSE 在这段空档里不抢先补 done(routes/runs.ts 看 isRunLive),真的 done 事件随后照发。
       await flush();
       await finalizeSegment(
-        currentAssistantId, finalContent, finalReasoning, allToolCalls, allToolResults, pendingDisplayFiles.splice(0),
+        currentAssistantId, finalContent, finalReasoning, allToolCalls, allToolResults, pendingDisplayFiles.slice(),
         { seal: true, close: true, origin: finalOrigin, done: doneCommit },
       );
       doneRecorded = true;

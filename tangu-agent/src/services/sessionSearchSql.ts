@@ -10,6 +10,7 @@
  */
 import path from 'node:path';
 import { getDbType, query } from '../core/db.js';
+import { deps } from '../seams/runtime.js';
 import { DEFAULT_AGENT_SLUG } from '../core/tanguHome.js';
 import { notRemoteTaintedSql } from './remoteTaint.js';
 import {
@@ -50,10 +51,22 @@ export function notPluginModeSql(alias = 's', dbType: string = getDbType()): str
 const toolCallMatch = (tool: string): { sql: string; params: string[] } =>
   ({ sql: `LOWER(CAST(tc.tool_calls AS TEXT)) LIKE ? ESCAPE '\\'`, params: [likePattern(tool)] });
 
+// 封段前也要隔离整场会话。调用身份损坏时无法证明它没读过受限数据。
+function pendingToolMatch(session: string): string {
+  if (getDbType() !== 'sqlite' || !deps().host.transactionSync) return '';
+  return `EXISTS (SELECT 1 FROM agent_runs r JOIN agent_call_progress p ON p.run_id = r.id
+    WHERE r.session_id = ${session} AND (LOWER(p.name) = LOWER(?) OR
+      CASE WHEN json_valid(p.tool_call) THEN COALESCE(
+        json_extract(p.tool_call, '$.id') <> p.call_id OR json_extract(p.tool_call, '$.function.name') <> p.name
+        OR LOWER(p.tool_call) LIKE ? ESCAPE '\\', 1) ELSE 1 END))`;
+}
+
 /** 「有任一消息调过 tool 的会话」排除谓词。 */
 function noToolCallPredicate(tool: string, alias = 's'): { sql: string; params: string[] } {
   const m = toolCallMatch(tool);
-  return { sql: `NOT EXISTS (SELECT 1 FROM chat_messages tc WHERE tc.session_id = ${alias}.id AND ${m.sql})`, params: m.params };
+  const pending = pendingToolMatch(`${alias}.id`);
+  return { sql: `NOT EXISTS (SELECT 1 FROM chat_messages tc WHERE tc.session_id = ${alias}.id AND ${m.sql})`
+    + (pending ? ` AND NOT ${pending}` : ''), params: pending ? [...m.params, tool, ...m.params] : m.params };
 }
 
 /** 该会话是否有任一消息调过 tool(按会话不按消息:追问轮会复述结果而不再调工具)。localHistorian 用它把
@@ -61,8 +74,10 @@ function noToolCallPredicate(tool: string, alias = 's'): { sql: string; params: 
 export async function sessionCalledTool(sessionId: string, tool: string, since?: unknown): Promise<boolean> {
   const m = toolCallMatch(tool);
   // since:只看这个时刻之后的消息(SQL TIMESTAMP,与 special_agent_log.created_at 同域可比)
-  const rows = await query<any[]>(`SELECT 1 AS hit FROM chat_messages tc WHERE tc.session_id = ? AND ${m.sql}${since ? ' AND tc.created_at > ?' : ''} LIMIT 1`,
-    [sessionId, ...m.params, ...(since ? [since] : [])]);
+  const pending = pendingToolMatch('?');
+  const rows = await query<any[]>(`SELECT 1 AS hit FROM chat_messages tc WHERE tc.session_id = ? AND ${m.sql}${since ? ' AND tc.created_at > ?' : ''}
+    ${pending ? `UNION ALL SELECT 1 WHERE ${pending}` : ''} LIMIT 1`,
+    [sessionId, ...m.params, ...(since ? [since] : []), ...(pending ? [sessionId, tool, ...m.params] : [])]);
   return rows.length > 0;
 }
 

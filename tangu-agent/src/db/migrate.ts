@@ -65,28 +65,41 @@ export async function runMigration(): Promise<void> {
   await query(`CREATE INDEX IF NOT EXISTS idx_agent_steps_run ON agent_steps(run_id)`);
 
   if (getDbType() === 'sqlite') {
-    await query(`
+    const createProgress = `
       CREATE TABLE IF NOT EXISTS agent_call_progress (
         run_id TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
         message_id TEXT NOT NULL,
         call_index INTEGER NOT NULL,
-        call_id TEXT NOT NULL,
-        name TEXT NOT NULL,
+        call_id TEXT,
+        name TEXT,
         state TEXT NOT NULL,
         side_effect TEXT NOT NULL,
         result TEXT,
-        tool_call TEXT NOT NULL,
+        tool_call TEXT,
         content_offset INTEGER,
         content TEXT,
         reasoning TEXT,
         display_files TEXT,
+        amendments TEXT,
         model_id TEXT NOT NULL,
         agent_slug TEXT,
         origin TEXT,
         timestamp INTEGER NOT NULL,
         PRIMARY KEY (run_id, message_id, call_index)
       )
-    `);
+    `;
+    const host = deps().host;
+    if (!host.transactionSync) await query(createProgress);
+    else host.transactionSync(run => {
+      const exists = run("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_call_progress'").length;
+      run(createProgress);
+      if (exists || !run('PRAGMA table_info(agent_runs)').some(c => c.name === 'resumed_by')) return;
+      // 缺表时无法区分首次升级和进度丢失。只给尚未认领的旧任务留一条未知记录，绝不编造调用或工具结果。
+      run(`INSERT INTO agent_call_progress (run_id, message_id, call_index, state, side_effect, model_id, timestamp)
+        SELECT id, COALESCE(assistant_message_id, ''), -1, 'started', 'unknown', COALESCE(model_id, ''), 0
+        FROM agent_runs WHERE status IN ('running', 'interrupted') AND resumed_by IS NULL
+          AND CASE WHEN json_valid(input) THEN json_extract(input, '$.hostRecovery') = 1 ELSE 0 END`);
+    });
   }
 
   await query(ddl(`
