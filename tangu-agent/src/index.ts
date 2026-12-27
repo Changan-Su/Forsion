@@ -37,6 +37,7 @@ import projectContextRouter from './routes/projectContext.js';
 import maskingRouter from './routes/masking.js';
 import pluginsRouter from './routes/plugins.js';
 import specialRouter from './routes/special.js';
+import museControlRouter from './routes/museControl.js';
 import commandsRouter from './routes/commands.js';
 import hooksRouter from './routes/hooks.js';
 import wechatRouter from './routes/wechat.js';
@@ -128,6 +129,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
   dataRouter.use(maskingRouter);
   dataRouter.use(pluginsRouter);
   dataRouter.use(specialRouter);
+  dataRouter.use(museControlRouter);
   dataRouter.use(hooksRouter);
   dataRouter.use(wechatRouter);
   dataRouter.use(channelsRouter);

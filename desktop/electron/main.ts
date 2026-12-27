@@ -92,6 +92,7 @@ import { privateHostReason } from './netGuard'
 import { execFile, execFileSync, spawn } from 'child_process'
 import { homedir, hostname, networkInterfaces, release as osRelease, tmpdir } from 'os'
 import { randomUUID } from 'crypto'
+import { createMuseControlHost } from './museControlHost'
 import { BackendManager, bundledPythonBin, resolveBundledGit, resolveBundledNode, type BackendStatus, type EngineStopReason } from './backendManager'
 import { createDeferredRestart } from './engineRestart'
 import { registerBrowserPickIpc } from './browserPick'
@@ -1525,6 +1526,10 @@ async function migrateCloudTokenToAuthJson(): Promise<void> {
 }
 
 const backend = new BackendManager()
+const museControlHost = createMuseControlHost(() => {
+  const st = PRODUCT.agentBackend ? backend.getStatus() : null
+  return st?.state === 'ready' && st.url ? { url: st.url, token: backend.getToken() } : null
+})
 let mainWindow: BrowserWindow | null = null
 const startupTiming = createStartupTiming(samples => writePrivateJson(join(app.getPath('userData'), 'startup-timing.json'), samples))
 startupTiming.watchEngine(PRODUCT.agentBackend && !SANDBOX ? backend : null)
@@ -4679,6 +4684,8 @@ app.whenReady().then(async () => {
           return body?.report ?? null
         } catch { return null }
       },
+      // ── 后台下发的卜算子设置:只转交给引擎 ──
+      museControl: () => museControlHost,
       // ── 0.10 起:退出前问一次(蓬洲云还有文件在传)──
       addQuitGuard: (fn) => quitGuards.add(fn),
       // ── 2.13.8 起(新同步频率 F2):失焦 / 合盖 / 退出时叫一次 ──

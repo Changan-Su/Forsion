@@ -1,7 +1,8 @@
 import { deps } from '../seams/runtime.js';
 import type { HeartbeatLease } from '../core/heartbeatContext.js';
 import { DIRECT_MARK } from '../llm/openaiCompat.js';
-import { completeFirstHeartbeat, loadSpecialAgentsConfig, resolveBackgroundModelId, type MuseConfig } from './specialAgentsConfig.js';
+import { effectiveMuseConfig } from './effectiveMuse.js';
+import { completeFirstHeartbeat, resolveBackgroundModelId, type MuseConfig } from './specialAgentsConfig.js';
 import { state, statePath } from './superAgent.js';
 import { paused } from './superQuota.js';
 
@@ -85,7 +86,7 @@ export async function readHeartbeat(cfg:MuseConfig,force=false):Promise<Advice|u
 
 export function fixedStillAllowed(minutes?:number){
   try{
-    const fresh=loadSpecialAgentsConfig().muse;
+    const fresh=effectiveMuseConfig();
     return fresh.enabled && fresh.heartbeatMode==='fixed' && fresh.heartbeatMinutes===minutes;
   }catch{return false;}
 }
@@ -93,10 +94,10 @@ export function fixedStillAllowed(minutes?:number){
 export async function claimHeartbeat(cfg:MuseConfig,kind:'heartbeat'|'cache'):Promise<HeartbeatLease|undefined>{
   if(cfg.heartbeatMode!=='cloud')return;
   const entry=last;
-  const selected=loadSpecialAgentsConfig().muse;
+  const selected=effectiveMuseConfig();
   const binding=account(),seq=generation;
   const same=()=>{
-    const current=loadSpecialAgentsConfig().muse;
+    const current=effectiveMuseConfig();
     return !!binding && seq===generation && current.enabled && current.modelId===selected.modelId &&
       keyOf({...current,modelId:cfg.modelId})===entry?.key && !paused(state(),'muse');
   };

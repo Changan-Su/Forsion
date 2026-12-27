@@ -19,7 +19,9 @@ import { query } from '../core/db.js';
 import { backgroundClientTag } from '../core/version.js';
 import { remoteLocked } from './remoteLock.js';
 import { appendProactiveMessage, asksUser, proactiveHourFull } from './proactiveMessage.js';
+import { effectiveMuseConfig } from './effectiveMuse.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId, isWithinActiveHours } from './specialAgentsConfig.js';
+import { readMuseControl } from './museControl.js';
 import {
   alignMuse,
   museOutOfStep,
@@ -294,7 +296,7 @@ export async function runSuper(
     const owner = () => deps().brain.amadeus?.accountNamespace?.() ?? '';
     const account = owner(),
       vault = amadeusVaultPath();
-    const cfg = loadSpecialAgentsConfig().muse;
+    const cfg = effectiveMuseConfig();
     let s = state();
     if (museOutOfStep(s, cfg.enabled)) {
       try {
@@ -311,6 +313,8 @@ export async function runSuper(
         !a.disabled &&
         !a.engine &&
         !a.standInOf &&
+        // Muse's managed settings cannot be read: its timed activity waits, like its heartbeat.
+        (a.slug !== 'muse' || readMuseControl().state !== 'unreadable') &&
         participatesInSuper(s, a.slug, cfg.enabled),
     );
     const names = eligible.map((a) => a.slug);
@@ -322,7 +326,7 @@ export async function runSuper(
     if (!(await idle())) return;
     const check = () =>
       !ac.signal.aborted &&
-      isWithinActiveHours(loadSpecialAgentsConfig().muse, new Date().getHours()) &&
+      isWithinActiveHours(effectiveMuseConfig(), new Date().getHours()) &&
       !remoteLocked() &&
       statePath() === file &&
       owner() === account &&

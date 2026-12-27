@@ -15,6 +15,7 @@ import { specialAgentsConfigFile } from '../core/tanguHome.js';
 import { configExists, getRawSection, loadRawConfig, updateConfigFile, updateSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import { currentAccountId, isMultiAccount } from '../core/accountScope.js';
+import { assertManagedUnchanged, assertUnmanaged, CLOUD_BACKGROUND_MODEL } from './museControl.js';
 
 export interface HistorianConfig {
   enabled: boolean;
@@ -374,6 +375,7 @@ export function legacyMusePrompt(): string {
   }
 }
 
+/** 用户自己的设置(不含后台下发的那一层)。写回、比较改动用它;决定卜算子何时跑、用哪个模型用 effectiveMuse.ts 的 effectiveMuseConfig。 */
 export function loadSpecialAgentsConfig(): SpecialAgentsConfig {
   return specialAgentsFrom(getRawSection('specialAgents'));
 }
@@ -414,11 +416,13 @@ function patchMuse(cur:MuseConfig,patch:Partial<MuseConfig>) {
 export function saveSpecialAgentsConfig(patch: SpecialAgentsPatch): SpecialAgentsConfig {
   return updateSection('specialAgents', (sec): SpecialAgentsConfig => { // 锁内读改写
     const cur = specialAgentsFrom(sec);
-    return normalizeConfig({
+    const next = normalizeConfig({
       historian: { ...cur.historian, ...(patch.historian || {}) },
       muse: patchMuse(cur.muse,patch.muse || {}),
       memory: { ...cur.memory, ...mirrorLegacyHistorian(patch.historian), ...(patch.memory || {}) },
     });
+    if (patch.muse) assertManagedUnchanged(cur.muse, next.muse);
+    return next;
   })!;
 }
 
@@ -429,11 +433,13 @@ export async function memoryUpkeepModelId(): Promise<string> {
   return resolveBackgroundModelId(explicit).catch(() => '');
 }
 
-/** 在配置锁里按当前值算出 Muse 的改动:用户点卡要往列表里加一项,读改写不能隔着锁。 */
+/** 在配置锁里按当前值算出 Muse 的改动:用户点卡要往列表里加一项,读改写不能隔着锁。改动里有后台受控的字段就抛 MuseControlled、不写。 */
 export function updateMuseConfig(fn: (cur: MuseConfig) => Partial<MuseConfig>): SpecialAgentsConfig {
   return updateSection('specialAgents', (sec): SpecialAgentsConfig => {
     const cur = specialAgentsFrom(sec);
-    return normalizeConfig({ ...cur, muse: patchMuse(cur.muse,fn(cur.muse)) });
+    const patch = fn(cur.muse);
+    assertUnmanaged(patch);
+    return normalizeConfig({ ...cur, muse: patchMuse(cur.muse,patch) });
   })!;
 }
 
@@ -583,8 +589,10 @@ async function backgroundCatalog(): Promise<BgSlots> {
 }
 
 export async function resolveBackgroundModelId(explicit: string): Promise<string> {
-  const local = String((getRawSection('models') as any)?.background || '').trim();
-  const picks = [() => explicit, () => local, async () => (await backgroundCatalog()).bg, async () => (await backgroundCatalog()).def];
+  // 后台下发了「用云端后台模型」:本机选的两格都不看,云端也没有就没有,不回落到 profile 默认
+  const managed = explicit === CLOUD_BACKGROUND_MODEL;
+  const local = managed ? '' : String((getRawSection('models') as any)?.background || '').trim();
+  const picks = [() => (managed ? '' : explicit), () => local, async () => (await backgroundCatalog()).bg, async () => (await backgroundCatalog()).def];
   for (const pick of picks) {
     const id = await pick();
     if (!id) continue;
@@ -596,7 +604,7 @@ export async function resolveBackgroundModelId(explicit: string): Promise<string
       console.warn(`[specialAgents] 后台模型 ${id} 已被停用或下架,回落下一档`);
     }
   }
-  return deps().profile.defaultModelId || '';
+  return managed ? '' : deps().profile.defaultModelId || '';
 }
 
 export function __resetBackgroundSlotCacheForTests(): void {

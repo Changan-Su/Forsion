@@ -168,6 +168,9 @@ export interface CloudHost {
   // ── 2.15.3 起(可选):本机 Agent 健康检测(引擎 GET /agent/agent-health;形状 = tangu-agent contracts/agentHealth.ts 的 AgentHealthReport)──
   /** 引擎算好的一份;没有托管引擎 / 引擎没就绪 / 超时 / 引擎太老没有这个口 = null。Extend 拿它做状态码上报和诊断快照。 */
   agentHealth?(): Promise<unknown | null>
+  // ── 可选:后台下发的卜算子设置。Extend 取回后交给引擎,再读回生效情况报给后台(museControlHost.ts)──
+  /** 老宿主没有 → Extend 报 unsupported,不改 config.json。 */
+  museControl?(): import('./museControlHost').MuseControlHost
   // ── 0.10 起(蓬洲云传输队列):退出前问一次 ──
   /** 登记一条「还有事没做完」的判断:返回非 null 时宿主在退出前弹「退出 / 取消」(文案用它给的,按钮宿主翻)。
    *  locale = 主进程当前的界面语言(mainI18n)。返回退订。见 electron/quitGuard.ts。 */

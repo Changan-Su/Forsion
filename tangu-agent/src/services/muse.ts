@@ -40,6 +40,7 @@ import { beginScheduledDelivery, pendingFileRetries } from './museScheduleDelive
 import { failQueuedSchedule, scheduleInput, type MuseReceipt } from './agentScheduleExecution.js';
 import { getRunForUser, setRunTerminalListener } from './runStore.js';
 import { enqueueRun } from './agentLoop.js';
+import { effectiveMuseConfig } from './effectiveMuse.js';
 import { loadSpecialAgentsConfig, legacyMusePrompt, isWithinActiveHours, buildTodoDedupHint, resolveBackgroundModelId, memoryUse, type MuseConfig } from './specialAgentsConfig.js';
 import { MAX_STARTERS, starterHint } from './museStarters.js';
 import { suggestionHint } from './museAutomationSuggestions.js';
@@ -923,9 +924,9 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
     }
   }
   if(trigger==='heartbeat'&&!lease) {
-    const selected=loadSpecialAgentsConfig().muse;
+    const selected=effectiveMuseConfig();
     const model=await resolveBackgroundModelId(selected.modelId);
-    const fresh=loadSpecialAgentsConfig().muse;
+    const fresh=effectiveMuseConfig();
     if(!fresh.enabled||fresh.heartbeatMode!=='fixed'||fresh.heartbeatMinutes!==cfg.heartbeatMinutes||
        model!==cfg.modelId||selected.modelId!==fresh.modelId||remoteLocked()||wakeRequestedAt||deferForWake()||
        !isWithinActiveHours(fresh,nowHour())) throw new Error('heartbeat_changed');
@@ -1053,7 +1054,7 @@ let lockPauseLogged = false;
 /** 额度停摆算到哪了(museQuota.ts)。读不出 = 不知道 → null,照常起跑。 */
 async function settleQuotaPause(): Promise<Pause | null> {
   try {
-    const { enabled, modelId } = loadSpecialAgentsConfig().muse;
+    const { enabled, modelId } = effectiveMuseConfig();
     const model = enabled ? await resolveBackgroundModelId(modelId) : '';
     if (!model) return null;
     const pause = await settleQuota(museUserId(), model, recentMuseRuns, { load: peekTriggers, isMuse: (t) => !isAgentRule(t) });
@@ -1119,7 +1120,7 @@ async function tickOutsideRun(): Promise<void> {
     let trigCursors: Record<string, EventCursor> = {};
     // 停不停要在评估规则之前知道:停着时唤醒 Muse 的数据库改动不推进游标。
     const pause = await settleQuotaPause();
-    const holdMuse = !!pause && !wakeRequestedAt && isBlocked(pause, await resolveBackgroundModelId(loadSpecialAgentsConfig().muse.modelId));
+    const holdMuse = !!pause && !wakeRequestedAt && isBlocked(pause, await resolveBackgroundModelId(effectiveMuseConfig().modelId));
     try {
       const triggers = await loadTriggers();
       if (triggers.length) {
@@ -1165,7 +1166,7 @@ async function tickOutsideRun(): Promise<void> {
       log(`日程评估失败:${e?.message || e}`);
     }
 
-    const cfg = loadSpecialAgentsConfig().muse;
+    const cfg = effectiveMuseConfig();
     allowSuper = !!timer && !wakeRequestedAt && !pendingJournal;
     if (!cfg.enabled || (!cfg.cacheKeepalive&&cfg.cacheMode!=='cloud')) clearMuseCache();
     if (!cfg.enabled) { lastRunning = false; dropWake('disabled'); return; }
@@ -1304,7 +1305,7 @@ async function tickOutsideRun(): Promise<void> {
       // 不让网络等待阻塞下一次巡检或手动叫醒。新周期、停用和急停会中止旧请求。
       void refreshMuseCache(cfg, scope, poll, async () => {
         if (await anyUserRunActive()) return false;
-        const fresh = effectiveHeartbeat(loadSpecialAgentsConfig().muse,advice);
+        const fresh = effectiveHeartbeat(effectiveMuseConfig(),advice);
         if (!fresh.enabled || !fresh.cacheKeepalive || fresh.cacheKeepaliveMinutes !== cfg.cacheKeepaliveMinutes ||
             await resolveBackgroundModelId(fresh.modelId) !== cfg.modelId) return false;
         const latest = sharedUsage(Date.now()-fresh.tokenBudgetWindowHours*3600000);
@@ -1396,7 +1397,7 @@ export function pollIntervalMs(pollMinutes: number, heartbeatMinutes: number): n
 }
 function nextPollMs(): number {
   let ms = 5 * 60_000;
-  try { const m = loadSpecialAgentsConfig().muse; ms = pollIntervalMs(m.supervisorPollMinutes, m.heartbeatMinutes); } catch { /* 用缺省 */ }
+  try { const m = effectiveMuseConfig(); ms = pollIntervalMs(m.supervisorPollMinutes, m.heartbeatMinutes); } catch { /* 用缺省 */ }
   const wait = quotaNextTryAt - Date.now();
   return wait > 0 ? Math.min(ms, Math.max(wait + 5_000, 15_000)) : ms;
 }
@@ -1488,7 +1489,7 @@ export interface MuseStatus {
 export async function museStatus(): Promise<MuseStatus> {
   await loadMuseState(); // 桌面每 4s 轮询,比首个 tick(15s)早:没有这句,启动头 15 秒 lastCycleAt 一律显示「从未」
   let cfg;
-  try { cfg = loadSpecialAgentsConfig().muse; } catch { cfg = null; }
+  try { cfg = effectiveMuseConfig(); } catch { cfg = null; }
   // sessionId/running 从 DB 实查(进程内 flag 重启后漂移;工作视图的「当前思考」也靠 sessionId 复原)。
   let sessionId = currentSessionId;
   let running = lastRunning;
