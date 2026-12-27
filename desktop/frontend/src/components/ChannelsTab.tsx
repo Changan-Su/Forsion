@@ -10,7 +10,7 @@ import { MessageCircle, Send, MessagesSquare, Bot, Loader2, RefreshCw } from 'lu
 import { useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { useChannels, type ChannelStatus } from '../stores/channelsStore'
-import { startWechatLogin, pollWechatLogin, type ChannelConfigPatch } from '../services/backendService'
+import { request, startWechatLogin, pollWechatLogin, type ChannelConfigPatch } from '../services/backendService'
 import { QrImage } from './QrImage'
 import type { ChannelKind, TanguDesktopConfig } from '../types'
 import { SettingsState } from './SettingsPrimitives'
@@ -24,6 +24,86 @@ const ICONS: Partial<Record<ChannelKind, React.ReactNode>> = {
 }
 
 const KINDS: ChannelKind[] = ['wechat', 'telegram', 'qq']
+
+interface OwnerNotice {
+  enabled: boolean
+  channel: string
+  available: boolean
+  reason: 'unbound' | 'expired' | 'selected' | 'busy' | 'locked' | null
+}
+
+const noticePath = '/agent/channels/owner-notice'
+
+function OwnerNoticeSettings({ channels }: { channels: ChannelStatus[] }) {
+  const { t, locale } = useI18n()
+  const [notice, setNotice] = useState<OwnerNotice | null>(null)
+  const [saving, setSaving] = useState(false)
+  const writing = React.useRef(false)
+  const [failed, setFailed] = useState(false)
+  const unsupported = React.useRef(false)
+  const revision = React.useRef(0)
+
+  // Reuse the channel list refresh. An older engine needs only one probe.
+  useEffect(() => {
+    if (unsupported.current || writing.current) return
+    const id = ++revision.current
+    void request<OwnerNotice>(homeTarget(), noticePath, undefined, { timeoutMs: 5000 }).then(value => {
+      if (revision.current === id) setNotice(value)
+    }, error => {
+      if (revision.current !== id) return
+      if (error?.status === 404) unsupported.current = true
+      setNotice(null)
+    })
+    return () => { revision.current++ }
+  }, [channels])
+
+  async function change(patch: Partial<Pick<OwnerNotice, 'enabled' | 'channel'>>) {
+    revision.current++
+    writing.current = true
+    setSaving(true)
+    setFailed(false)
+    try {
+      const value = await request<OwnerNotice>(homeTarget(), noticePath, { method: 'PUT', body: JSON.stringify(patch) }, { timeoutMs: 5000 })
+      setNotice(value)
+      useChannels.setState({ ownerNoticeEnabled: value.enabled })
+    } catch (error: any) {
+      if (error?.status === 404) { unsupported.current = true; setNotice(null) }
+      else setFailed(true)
+    } finally { writing.current = false; setSaving(false) }
+  }
+
+  if (typeof notice?.enabled !== 'boolean') return null
+  const options = channels.filter(c => c.enabled && !c.plugin?.multiPeer)
+  const missing = notice.channel !== 'auto' && !options.some(c => c.kind === notice.channel)
+  return (
+    <div className="field chan-notice">
+      <div className="settings-sec" data-setting-anchor="owner-notice">{t('channels.notice.title')}</div>
+      <label className="check-row">
+        <input type="checkbox" aria-label={t('channels.notice.enable')} checked={notice.enabled} disabled={saving}
+          onChange={e => void change({ enabled: e.target.checked })} />
+        <span>
+          <span className="check-name">{t('channels.notice.enable')}</span><br />
+          <span className="check-desc">{t('channels.notice.description')}</span>
+        </span>
+      </label>
+      {notice.enabled && <>
+        <div className="chan-row" data-setting-anchor="owner-notice-channel">
+          <label htmlFor="owner-notice-target">{t('channels.notice.sendTo')}</label>
+          <select id="owner-notice-target" value={notice.channel} disabled={saving}
+            onChange={e => void change({ channel: e.target.value })}>
+            <option value="auto">{t('channels.notice.auto')}</option>
+            {missing && <option hidden disabled value={notice.channel}>{notice.channel}</option>}
+            {options.map(c => <option key={c.kind} value={c.kind}>
+              {c.plugin ? c.plugin.name[locale] : t(`channel.name.${c.kind}`)}
+            </option>)}
+          </select>
+        </div>
+        {!notice.available && notice.reason && <div className="hint">{t(`channels.notice.${notice.reason}`)}</div>}
+      </>}
+      {failed && <div className="hint" role="alert">{t('channels.notice.failed')}</div>}
+    </div>
+  )
+}
 
 export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
   const { t, locale } = useI18n()
@@ -146,6 +226,7 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className="hint">{t('channels.intro')}</div>
+      <OwnerNoticeSettings channels={channels} />
       {[...KINDS, ...channels.filter((c) => c.plugin).map((c) => c.kind)].map((kind) => {
         const ch = channels.find((c) => c.kind === kind)
         if (!ch) return null
