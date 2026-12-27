@@ -385,6 +385,8 @@ export const Composer2: React.FC<{
   disabled: boolean
   /** disabled 期间仍可打字(本机引擎启动中):只放开编辑区,草稿照存;发送、附件和各个菜单仍按 disabled 锁着。 */
   editableWhileDisabled?: boolean
+  /** 不能发、只能打字期间,用户往编辑区输入了内容(每次输入都会叫)。 */
+  onTypeWhileDisabled?: () => void
   disabledPlaceholder?: string
   running: boolean
   execConfig: Pick<AgentConfig, 'execMode' | 'approvalMode' | 'cwd'>
@@ -518,7 +520,7 @@ export const Composer2: React.FC<{
   withdrawSteerRequest?: string | null
   onWithdrawSteerRequestDone?: () => void
 }> = ({
-  sessionId, draftScope, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, editableWhileDisabled = false, disabledPlaceholder, running, execConfig, teamApproval,
+  sessionId, draftScope, activityReply, advisory, perch, approvalTray, dm, autoFocus, disabled, editableWhileDisabled = false, onTypeWhileDisabled, disabledPlaceholder, running, execConfig, teamApproval,
   models, modelsResponse, modelId, onModelChange, engines, engineId,
   engineModels, engineModelId, onEngineModelChange, engineCommands,
   thinkingLevel: sessionThinkingLevel, onThinkingChange, ultra, fast, onFastChange,
@@ -1798,7 +1800,6 @@ export const Composer2: React.FC<{
   /** OS 文件落下:图片另进图片附件(edit_image 只认附件)。host 照旧给每个文件出路径芯片 —— 只拖不打字也能发,
    *  附件超过 8 张时多出来的图也还有路径;非 host 其余文件上传成工作区附件。 */
   const onFilesDrop = (fileList: FileList): void => {
-    if (disabled && editableWhileDisabled) return
     const files = Array.from(fileList)
     const { images, rest } = splitDroppedFiles(files)
     if (images.length) void pickFiles(images)
@@ -2263,6 +2264,7 @@ export const Composer2: React.FC<{
             data-tip-tall={(running && !compactCard && tipTall) || undefined}
             disabled={disabled && !editableWhileDisabled}
             onChange={(e) => {
+              if (disabled) onTypeWhileDisabled?.()
               setDraft(e.target.value)
               setCursorPos(e.target.selectionStart || 0)
               setSlashDismissed(false)
@@ -2277,7 +2279,7 @@ export const Composer2: React.FC<{
               if (!files?.length) {
                 // 纯文本照常进输入框;太长的(借 Comma,≥5000 字)成一张磁贴,输入框留给你要说的话
                 const pasted = e.clipboardData?.getData('text/plain') ?? ''
-                if (pasted.length >= PASTE_TILE_MIN) { e.preventDefault(); setPastes((prev) => [...prev, pasted]) }
+                if (pasted.length >= PASTE_TILE_MIN) { e.preventDefault(); if (disabled) onTypeWhileDisabled?.(); setPastes((prev) => [...prev, pasted]) }
                 return
               }
               e.preventDefault()

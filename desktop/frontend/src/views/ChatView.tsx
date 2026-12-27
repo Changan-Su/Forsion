@@ -70,7 +70,7 @@ import { TaskSummary } from './chat2/TaskSummary'
 import { useChatPageMenu } from './chat2/chatPageMenu'
 import { useChangeTrailDriver } from './chat2/changeTrail'
 import { BgStrip } from './chat2/BackgroundProcs'
-import { useApp, activeChatModelId } from '../stores/appStore'
+import { useApp, activeChatModelId, noteTypedWhileStarting } from '../stores/appStore'
 import { stickyDefaults, withAmadeusWorkspace, applyPreset } from '../../../../tangu-agent/src/contracts/sessionDefaults'
 import { newSessionPreset, amadeusLandingRoot, type QueueItem } from '../tangu/store/tanguSlice'
 import { settleModes } from '../stores/projectSettings'
@@ -1518,6 +1518,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
           liveSessionKey={activeId}
           disabled={!!params.readOnly || !composerTargetReady || (studioChat && !studioRoot) || agentEngineHere !== 'ready'}
           editableWhileDisabled={composerStarting && !params.readOnly && !(studioChat && !studioRoot) && agentEngineHere === 'ready'}
+          onTypeWhileDisabled={followActive && !activeId ? noteTypedWhileStarting : undefined}
           disabledPlaceholder={studioChat && !studioRoot ? t('studio.chooseProject') : agentEnginePlaceholder(agentEngine, agentEngineHere, t) || targetPlaceholder}
           running={running}
           execConfig={teamCfg ? { ...mvCfg, approvalMode: teamCfg.approvalMode || mvCfg.approvalMode } : mvCfg}

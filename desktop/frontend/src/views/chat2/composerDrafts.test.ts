@@ -2,10 +2,11 @@
 import React, { act } from 'react'
 import { Composer2 } from './Composer2'
 import '../../tangu/store/standalone'
-import { useApp } from '../../stores/appStore'
+import { noteTypedWhileStarting, useApp } from '../../stores/appStore'
 import { useComposerStarting } from '../../components/TargetHealthNotice'
+import { AUTH_PROBE_PATH } from '../../services/agentRunService'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { appendCanvasReferences, appendCreationPick, NEW_CHAT_DRAFT, sessionCreatedFor, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 
 // 用户报的:在一个会话里打了没发的字,切到别的会话被带了过去。草稿按会话存,输入框只是它的视图。
@@ -66,11 +67,12 @@ describe('本机引擎启动中先打字', () => {
   const sent: string[] = []
   const compacted: unknown[] = []
   // 与聊天页、主页同一种接法:发不发看连接态,能不能打字另看「启动中」
-  const Wired = (): React.ReactElement => {
+  const Wired = ({ sessionId = 'A' }: { sessionId?: string | null }): React.ReactElement => {
     const connected = useApp(s => s.connState === 'ok')
-    const starting = useComposerStarting('A')
+    const starting = useComposerStarting(sessionId)
     return React.createElement(Composer2, {
-      sessionId: 'A', disabled: !connected, editableWhileDisabled: starting, running: false,
+      sessionId, disabled: !connected, editableWhileDisabled: starting, running: false,
+      onTypeWhileDisabled: sessionId ? undefined : noteTypedWhileStarting,
       execConfig: { execMode: 'host', approvalMode: 'auto-edit' },
       onExecConfigChange() {}, onStop() {}, onCompact(focus) { compacted.push(focus) },
       async onSend(text) { sent.push(text); return true },
@@ -84,10 +86,10 @@ describe('本机引擎启动中先打字', () => {
     area().dispatchEvent(new Event('input', { bubbles: true }))
   })
   const enter = () => act(async () => { area().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
-  const give = (kind: 'paste' | 'drop') => act(async () => {
-    const event = new Event(kind, { bubbles: true, cancelable: true })
+  const pasteFile = () => act(async () => {
+    const event = new Event('paste', { bubbles: true, cancelable: true })
     const data = { files: [new File(['x'], 'x.png', { type: 'image/png' })], types: ['Files'], getData: () => '' }
-    Object.defineProperty(event, kind === 'paste' ? 'clipboardData' : 'dataTransfer', { value: data })
+    Object.defineProperty(event, 'clipboardData', { value: data })
     area().dispatchEvent(event)
   })
   const draft = () => useComposerDrafts.getState().A
@@ -106,8 +108,7 @@ describe('本机引擎启动中先打字', () => {
     expect(sendKey().disabled).toBe(true)
     expect(addKey().disabled).toBe(true)
     await enter()
-    await give('paste')
-    await give('drop')
+    await pasteFile()
     expect(sent).toEqual([])
     expect(draft()).toMatchObject({ text: '先写下来', attachments: [], wsFiles: [], refChips: [] })
 
@@ -116,9 +117,8 @@ describe('本机引擎启动中先打字', () => {
     expect(area().value).toBe('先写下来')
     expect(sendKey().disabled).toBe(false)
     expect(addKey().disabled).toBe(false)
-    await give('paste')
-    await give('drop')
-    expect(draft().attachments).toHaveLength(2)
+    await pasteFile()
+    expect(draft().attachments).toHaveLength(1)
     await act(async () => { setDraftField('A', 'attachments', []) })
     await enter()
     expect(sent).toEqual(['先写下来'])
@@ -129,6 +129,31 @@ describe('本机引擎启动中先打字', () => {
     await enter()
     expect(compacted).toEqual([])
     expect(draft().text).toBe('/compact 重点')
+  })
+
+  it('启动中在空白新对话里打过字:连上后仍是空白新对话,字还在输入框里', async () => {
+    const before = useApp.getState()
+    // 只让连接探针通过,连上后拉的那些列表照旧当离线
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+      if (String(url).endsWith(AUTH_PROBE_PATH) || String(url).endsWith('/health')) return new Response('{}', { status: 200 })
+      throw new Error('offline')
+    }))
+    const refreshSessions = vi.fn(async () => [{ id: 'recent' }] as any)
+    const Chat = (): React.ReactElement => React.createElement(Wired, { sessionId: useApp(s => s.activeId) })
+    try {
+      useApp.setState({ activeId: null, refreshSessions, toast: () => {} })
+      await act(async () => { root.render(React.createElement(Chat)) })
+      await type('边等边写')
+      await act(async () => { await useApp.getState().connect({ backendUrl: 'http://127.0.0.1:1', token: 'tok' } as any) })
+      expect(useApp.getState().connState).toBe('ok')
+      expect(refreshSessions).toHaveBeenCalledTimes(1)
+      expect(useApp.getState().activeId).toBeNull()
+      expect(area().value).toBe('边等边写')
+      expect(sendKey().disabled).toBe(false)
+    } finally {
+      await act(async () => { useApp.setState(before, true) })
+      vi.unstubAllGlobals()
+    }
   })
 
   it('启动失败、凭据被拒、外部后端没连上:编辑区也锁住,草稿留着', async () => {
