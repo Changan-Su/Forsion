@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest'
+import { applyUndo, diffDb, isUndoable } from './undo'
+import { pinFields, withFields } from './formView'
+import { renameOption } from './options'
+import { convertColumn } from './convert'
+import type { DbFile } from './schema'
+
+const db = (): DbFile => ({
+  version: 2, name: 't',
+  columns: [{ id: 'a', name: 'A', type: 'text' }, { id: 's', name: 'S', type: 'select', options: ['x', 'y'], optionColors: { x: 'red' } }, { id: 'u', name: 'U', type: 'updated' }],
+  rows: ['1', '2', '3', '4', '5'].map((id) => ({ id, cells: { a: `v${id}`, s: 'x' } })),
+  views: [{ id: 't', name: 'T', type: 'table', filters: [{ colId: 's', op: 'is', value: 'x' }] }, { id: 'f', name: 'F', type: 'form', form: { fields: ['a', 's'] } }],
+})
+const setCell = (row: string, col: string, v: string) => (d: DbFile): DbFile => ({ ...d, rows: d.rows.map((r) => (r.id === row ? { ...r, cells: { ...r.cells, [col]: v } } : r)) })
+const dropRows = (...ids: string[]) => (d: DbFile): DbFile => ({ ...d, rows: d.rows.filter((r) => !ids.includes(r.id)) })
+const ids = (d: DbFile): string => d.rows.map((r) => r.id).join('')
+/** 改 → 撤销回到原样 → 重做回到改完的样子。 */
+const roundTrip = (d: DbFile, fn: (d: DbFile) => DbFile): void => {
+  const after = fn(d), patch = diffDb(d, after)
+  expect(applyUndo(after, patch, 'undo')).toMatchObject({ db: d, skipped: 0 })
+  expect(applyUndo(d, patch, 'redo')).toMatchObject({ db: after, skipped: 0 })
+  expect(isUndoable(patch)).toBe(true)
+}
+
+describe('多维表撤销', () => {
+  it('每一种改动都能来回', () => {
+    roundTrip(db(), setCell('2', 'a', 'z'))
+    roundTrip(db(), dropRows('1'))
+    roundTrip(db(), dropRows('2', '3', '5'))
+    roundTrip(db(), dropRows('1', '2', '3', '4', '5'))
+    roundTrip(db(), (d) => ({ ...d, rows: [d.rows[3], ...d.rows.filter((r) => r.id !== '4')] }))
+    roundTrip(db(), (d) => ({ ...d, rows: [...d.rows, { id: '6', cells: { a: 'new' } }] }))
+    roundTrip(db(), (d) => ({ ...d, columns: d.columns.filter((c) => c.id !== 's'), rows: d.rows.map((r) => ({ ...r, cells: { a: r.cells.a } })) }))
+    roundTrip(db(), (d) => renameOption(d, 's', 'x', '新'))
+    roundTrip(db(), (d) => convertColumn(d, 'a', { type: 'select', base: 'select' }))
+    roundTrip(db(), (d) => ({ ...d, views: d.views!.map((v) => (v.type === 'form' ? withFields(d.columns, pinFields(d.columns, v), ['s']) : v)) }))
+    roundTrip(db(), (d) => ({ ...d, views: d.views!.slice(0, 1) }))
+  })
+  it('撤销期间别处加的行、改的别的格子、并入的问卷答案都留着', () => {
+    const before = db(), after = dropRows('2')(setCell('1', 'a', 'mine')(before)), patch = diffDb(before, after)
+    const now: DbFile = { ...setCell('3', 'a', 'other')(after), intake: { t: 7 } }
+    const live = { ...now, rows: [...now.rows, { id: 'fr_9', cells: { a: '答案' } }] }
+    const r = applyUndo(live, patch, 'undo')
+    expect(ids(r.db)).toBe('12345fr_9')
+    expect(r.db.rows[0].cells.a).toBe('v1')
+    expect(r.db.rows[2].cells.a).toBe('other')
+    expect(r.db.intake).toEqual({ t: 7 })
+  })
+  it('我改过的格子又被别处改了:不覆盖,记成没动', () => {
+    const before = db(), patch = diffDb(before, setCell('1', 'a', 'mine')(before))
+    const live = setCell('1', 'a', 'theirs')(before)
+    expect(applyUndo(live, patch, 'undo')).toEqual({ db: live, done: 0, skipped: 1 })
+  })
+  it('撤销新加的行:后来被别处填过就留着', () => {
+    const before = db(), after = { ...before, rows: [...before.rows, { id: '6', cells: {} }] }, patch = diffDb(before, after)
+    const live = setCell('6', 'a', 'theirs')(after)
+    expect(applyUndo(live, patch, 'undo').db).toBe(live)
+    // 修改时间列是程序写的,不算被改过
+    expect(ids(applyUndo(setCell('6', 'u', '2026-01-01T00:00')(after), patch, 'undo').db)).toBe('12345')
+  })
+  it('删掉的行,邻居也不在了还是放得回去;已经有同编号的行就不再放', () => {
+    const before = db(), after = dropRows('3')(before), patch = diffDb(before, after)
+    expect(ids(applyUndo(dropRows('2')(after), patch, 'undo').db)).toBe('1345')
+    expect(ids(applyUndo(dropRows('2', '4')(after), patch, 'undo').db)).toBe('153')
+    expect(applyUndo(before, patch, 'undo').db).toBe(before)
+  })
+  it('存盘冲突后重放两次,结果一样', () => {
+    const before = db(), after = dropRows('2', '4')(before), patch = diffDb(before, after)
+    const once = applyUndo(after, patch, 'undo').db
+    expect(applyUndo(once, patch, 'undo').db).toBe(once)
+  })
+  it('只改列宽、排序、筛选不记', () => {
+    const d = db()
+    expect(isUndoable(diffDb(d, { ...d, columns: d.columns.map((c) => ({ ...c, width: 200 })) }))).toBe(false)
+    expect(isUndoable(diffDb(d, { ...d, views: d.views!.map((v) => ({ ...v, sorts: [{ colId: 'a', dir: 'asc' as const }] })) }))).toBe(false)
+    expect(isUndoable(diffDb(d, d))).toBe(false)
+  })
+  it('行编号重复的表不记', () => {
+    const d = { ...db(), rows: [{ id: '1', cells: { a: 'p' } }, { id: '1', cells: { a: 'q' } }] }
+    expect(diffDb(d, setCell('1', 'a', 'z')(d))).toEqual([])
+  })
+  it('删几千行再撤销不卡', () => {
+    const rows = Array.from({ length: 6000 }, (_, i) => ({ id: `r${i}`, cells: { a: i } }))
+    const d = { ...db(), rows }, after = { ...d, rows: rows.filter((_, i) => i % 2) }, patch = diffDb(d, after), t = performance.now()
+    expect(applyUndo(after, patch, 'undo').db.rows).toEqual(rows)
+    expect(performance.now() - t).toBeLessThan(1500)
+  })
+})
