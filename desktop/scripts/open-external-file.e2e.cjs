@@ -15,6 +15,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { pathToFileURL } = require('node:url')
 const { spawn } = require('child_process')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
@@ -65,6 +66,72 @@ async function waitFor(fn, ms = 15_000, step = 300) {
 
 /** dockview 标签条上的标题(数重复开了几个用)。 */
 const tabTitles = (win) => win.evaluate(() => [...document.querySelectorAll('.dv-tab')].map((t) => (t.textContent || '').trim())).catch(() => [])
+
+// Real message rendering, clicks, IPC, stat and file preview. Exercise the real
+// Explorer handoff on Windows CI without opening a window on a developer's machine.
+async function chatPaths(outside) {
+  const { launch, boot, shotDir } = require('./lib/uiux-electron.cjs')
+  const folder = path.join(outside, '资料 归档.v1')
+  const file = path.join(folder, '行程 计划.txt')
+  fs.mkdirSync(folder, { recursive: true })
+  fs.writeFileSync(file, 'Chat file preview 6371')
+  const plain = process.platform === 'win32' ? file : 'D:\\项目 A\\行程.txt'
+  const content = [
+    '[行程计划](<' + file + '>)',
+    '[文件链接](' + pathToFileURL(file).href + ')',
+    '[打开归档](<' + folder + '>)',
+    '[打开资料](' + pathToFileURL(outside).href + '/)',
+    '文件路径　\x60' + plain + '\x60',
+  ].join('\n\n')
+  const messages = [
+    { id: 'request', role: 'user', timestamp: Date.now() - 1000, content: '请查看 D:\\项目\\文稿.txt' },
+    { id: 'reply', role: 'model', timestamp: Date.now(), content },
+  ]
+  const env = await launch({ tag: 'open-chat', overrideHome: true, messages, windowTimeoutMs: 40000 })
+  const { app, win } = env
+  const realShell = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
+  const shot = name => win.screenshot({ path: path.join(shotDir('open-chat'), name + '.png'), timeout: 7000 })
+  try {
+    await boot(app, win, { space: 'tangu', width: 1280, height: 840 })
+    const links = win.locator('.t2-content a[data-chat-file]')
+    if (!await links.count()) await win.getByText('Probe session one', { exact: true }).first().click({ timeout: 8000 })
+    await links.first().waitFor({ timeout: 15000 })
+    const targets = await links.evaluateAll(els => els.map(a => a.getAttribute('data-chat-file')))
+    const same = (a, b) => !!a && path.resolve(a) === path.resolve(b)
+    check('Chat native path and file URL preserve Chinese names and spaces', same(targets[0], file) && same(targets[1], file))
+    check('Chat recognizes Windows paths without tool results in both bubbles', same(targets[4], plain)
+      && await win.locator('.t2-user a[data-chat-file]').first().getAttribute('data-chat-file', { timeout: 5000 }) === 'D:\\项目\\文稿.txt')
+    await shot('chat-paths')
+    await app.evaluate(({ shell }, real) => {
+      const open = shell.openPath.bind(shell)
+      globalThis.chatOpens = []
+      shell.openPath = async p => {
+        const error = real ? await open(p) : ''
+        globalThis.chatOpens.push({ path: p, error })
+        return error
+      }
+    }, realShell)
+    const opened = () => app.evaluate(() => globalThis.chatOpens)
+    for (const [i, target] of [folder, outside].entries()) {
+      const link = links.nth(i + 2)
+      if (i) await link.press('Enter', { timeout: 5000 })
+      else await link.click({ timeout: 5000 })
+      const call = await waitFor(async () => (await opened())[i], 8000)
+      check('Chat opens directory itself via ' + (i ? 'Enter' : 'click') + (realShell ? ' (Windows shell)' : ' (shell stub)'),
+        same(call?.path, fs.realpathSync(target)) && call.error === '')
+    }
+    await links.first().click({ timeout: 5000 })
+    const body = win.getByText('Chat file preview 6371', { exact: false }).first()
+    await body.waitFor({ timeout: 15000 })
+    check('Chat opens the file in app without launching the default program', (await opened()).length === 2)
+    await shot('chat-preview')
+  } catch (err) {
+    await shot('chat-failed').catch(() => {})
+    throw err
+  } finally {
+    await env.close()
+  }
+}
 
 async function main() {
   if (!fs.existsSync(path.join(ROOT, 'out/main/main.js'))) {
@@ -297,6 +364,7 @@ async function main() {
     await app.close().catch(() => {})
     try { await stub.close() } catch { /* ignore */ }
   }
+  await chatPaths(outside)
   const failed = results.filter((r) => !r.ok)
   console.log(`\n${results.length - failed.length}/${results.length} 通过`)
   if (failed.length) console.log(`失败截图在 ${os.tmpdir()}/openfile-*.png`)

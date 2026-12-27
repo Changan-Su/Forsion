@@ -1,5 +1,6 @@
 import './socketTos' // 排在最前,见该文件
 import { confirmModes, requestModeReview } from './confirmModes'
+import { openChatDirectory } from './chatDirectory'
 import { inspectHostEntry, transferHostEntry, type HostTransfer } from './hostClipboard'
 import { isDeepStrictEqual } from 'node:util'
 import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skillsSh'
@@ -5477,6 +5478,10 @@ app.whenReady().then(async () => {
     const root = join(forsionWorkspaceDir(), 'Project')
     await mkdir(root, { recursive: true }).catch(() => { /* ignore */ })
     return root
+  })
+  ipcMain.handle('fs:openChatDirectory', async (e, path: string) => {
+    if (!isTrustedAppSender(e)) throw new Error('forbidden')
+    return openChatDirectory(path, dir => shell.openPath(dir))
   })
   // 用系统默认应用打开(预览不支持的类型走这里);openPath 失败返回错误串而非抛异常。
   ipcMain.handle('fs:openPath', async (_e, p: string) => {
