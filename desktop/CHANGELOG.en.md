@@ -11,6 +11,7 @@
 - **Conversations run by Claude Code, Codex and other engines** — When a reply to something you sent ends with a question, the conversation is now marked as waiting for you too.
 - **Folders on Windows** — While Forsion is open, a folder in your vault that has subfolders can now be renamed and moved in File Explorer; before, Windows said it was in use. In a vault on an exFAT drive, a deleted folder no longer leaves behind an empty folder that cannot be opened.
 - **Reminders on Windows** — Sometimes no system notification appeared for things like “waiting for your approval” while Forsion was open and you were using another app. It now appears.
+- **Share a database from inside a note** — Databases embedded in a note now have "Share or publish this database" in their toolbar, so you no longer open them on their own page first. An embedded form can be published from its Edit page too. Only the database is shared, not the note around it.
 
 ## 2.15.16 (2026-12-26)
 
