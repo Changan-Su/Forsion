@@ -4,9 +4,12 @@ import { createPortal } from 'react-dom'
 import { Share2 } from 'lucide-react'
 import type { DbView } from '@amadeus-shared/db/schema'
 import { amadeus } from '@amadeus/api'
+import { usePageStore } from '@amadeus/store/pageStore'
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 import { InDashboardCard } from '@amadeus/plugins/databaseCore'
 import { registerMessages, useI18n } from '../i18n'
 import { useCanShare } from '../stores/shareTarget'
+import { foreignVaultOwner, useSharedVault } from '../stores/sharedVaultStore'
 import { useVisualTheme } from '../stores/themeStore'
 import { ShareCard } from './ShareCard'
 
@@ -24,12 +27,16 @@ export interface TableShare {
 const stop = (e: SyntheticEvent): void => e.stopPropagation()
 
 /** path 必须是解析好的库内完整路径;给空串 = 这里不给入口。
- *  identity:这张表的内部编号,改名和移动不变。嵌入改指另一张表时编号会变,开着的卡随之收起,不会换成另一张表接着分享。
+ *  identity:dbStore 条目的编号(不是表自己的 tableId),改名和移动不变。嵌入改指另一张表时编号会变,开着的卡随之收起,不会换成另一张表接着分享。
+ *  单独打开的表路径由标签参数定,不用传。
  *  embedded:表在笔记里,提示文字写明分享的是这张表,不是所在的笔记。 */
 export function useTableShare(path: string, { identity, embedded }: { identity?: string; embedded?: boolean } = {}): TableShare {
   const { t } = useI18n()
   const mode = useVisualTheme((s) => s.mode)
-  const sharable = useCanShare()
+  // 只有库的主人能分享。useCanShare 认得在线打开的共享库,网页切到对方的库、桌面的共享镜像在这里排除
+  const foreign = useSharedVault((s) => foreignVaultOwner(s) !== null)
+  const others = usePageStore((s) => vaultKindOf(s) === 'shared' || (!s.onlineVault && foreign))
+  const sharable = useCanShare() && !others
   // 仪表盘卡片里不放:分不清分享的是仪表盘还是表
   const inCard = useContext(InDashboardCard)
   const can = sharable && !inCard && !amadeus.hostCaps?.dbViewRefs && /\.db$/i.test(path) && !path.includes('://')

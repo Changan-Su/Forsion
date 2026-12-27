@@ -15,7 +15,7 @@ import { MediaPlayer } from './MediaPlayer'
 import { WebEmbed } from './WebEmbed'
 import type { EmbedResolved } from '@amadeus-shared/ipc'
 import { getBlockType } from '../blocks/registry'
-import { EmbeddedDatabase } from '../blocks/database/EmbeddedDatabase'
+import { EmbeddedDatabase, ShareTables } from '../blocks/database/EmbeddedDatabase'
 import { ExcalidrawEmbed } from '../blocks/excalidraw/ExcalidrawEmbed'
 import { BookmarkCard } from './BookmarkCard'
 import { ButtonBlock } from '../blocks/button/ButtonBlock'
@@ -176,7 +176,6 @@ export const BlockHost = memo(function BlockHost({
   readOnly,
   webEmbedMenuLocked,
   gutterLead,
-  shareTables,
 }: {
   blockId: string
   autoFocus?: boolean
@@ -188,8 +187,6 @@ export const BlockHost = memo(function BlockHost({
    *  行壳(.amx-hfold-wrap)与块的左缘差着一个 .edge-zone(14px,且「大杂烩行」还不渲染),
    *  在行壳里绝对定位怎么算都会压到 ⠿ 上(2026-08-08 实测)。 */
   gutterLead?: ReactNode
-  /** 嵌的多维表给「共享 / 发布」。只有笔记正文传;仪表盘直接摆的卡片和插件画布不给。 */
-  shareTables?: boolean
 }) {
   const { t } = useI18n()
   const ps = useScopedPageStore() // 本面板那份文档 store:写操作绝不能落到隔壁半屏那篇去
@@ -213,6 +210,7 @@ export const BlockHost = memo(function BlockHost({
     (s) => s.dndOverId === blockId && s.dndActiveId !== null && s.dndActiveId !== blockId,
   )
   const pagePath = usePageStore((s) => s.activePage ?? '')
+  const shareTables = useContext(ShareTables)
   const surface = useContext(BlockSurfaceContext) // mindmap 等宿主:接管结构语义(见 context 注释)
   const embedRenderers = usePluginStore((s) => s.embedRenderers)
   const selected = useBlockSelection((s) => s.ids.has(blockId))
@@ -713,7 +711,7 @@ export const BlockHost = memo(function BlockHost({
             target={embedDb.name}
             pagePath={pagePath}
             initialView={embedDb.view}
-            share={!!shareTables && !surface}
+            share={shareTables && !readOnly && !surface}
             onViewChange={(v) => setBlockContent(blockId, v ? `![[${embedDb.name}|${v}]]` : `![[${embedDb.name}]]`)}
           />
         </div>

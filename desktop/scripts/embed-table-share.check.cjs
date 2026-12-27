@@ -23,7 +23,8 @@ async function open(browser, width, extra = '') {
   const page = await browser.newPage({ locale: 'zh-CN', viewport: { width, height: 850 } })
   page.on('pageerror', (e) => check('页面没有报错', false, String(e)))
   await page.goto(`${URL}?upage&upane${extra}&useed=${encodeURIComponent('x\n')}`, { waitUntil: 'domcontentloaded', timeout: 180000 })
-  await page.waitForFunction(() => window.__upage?.probe?.view?.(), null, { timeout: 180000 })
+  await page.waitForSelector('.unified-body .ProseMirror', { timeout: 180000 })
+  await page.waitForFunction(() => !!window.__upage?.probe?.view?.(), null, { timeout: 30000 })
   await page.evaluate(async ({ md, db }) => {
     const { usePageStore } = await import('/src/amadeus/store/pageStore.ts')
     usePageStore.setState({ vaultRoot: 'cloud://harness' })

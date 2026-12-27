@@ -1,8 +1,12 @@
-/** 笔记里嵌的多维表(`![[x.db]]`):DatabaseEmbed 加上这张表自己的「共享 / 发布」。 */
+/** 笔记里嵌的多维表(`![[x.db]]`):表本身,和它自己的「共享 / 发布」入口。 */
+import { createContext } from 'react'
 import { useTableShare } from '../../../components/useTableShare'
 import { fileReferenceKey } from '../../store/fileIdentity'
 import { useDbStore } from '../../store/dbStore'
 import { DatabaseEmbed } from './DatabaseEmbed'
+
+/** 这篇内容里的表给不给分享入口。缺省不给:仪表盘和插件的笔记面也用同一套块,只有自家的笔记编辑器开。 */
+export const ShareTables = createContext(false)
 
 export function EmbeddedDatabase({ target, pagePath, placement, initialView, readOnly, share, onViewChange }: {
   /** 笔记里写的引用,可能只是文件名。 */

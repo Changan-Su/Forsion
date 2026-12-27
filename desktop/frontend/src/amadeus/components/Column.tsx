@@ -22,7 +22,7 @@ export function Column({ col, gutterLead }: { col: ColumnNode; gutterLead?: Reac
     >
       <SortableContext items={ids} strategy={verticalListSortingStrategy}>
         {ids.map((id, i) => (
-          <BlockHost key={id} blockId={id} shareTables gutterLead={i === 0 ? gutterLead : undefined} />
+          <BlockHost key={id} blockId={id} gutterLead={i === 0 ? gutterLead : undefined} />
         ))}
       </SortableContext>
       <button className="col-add" onClick={() => insertBlockAfter(null, col.id)}>

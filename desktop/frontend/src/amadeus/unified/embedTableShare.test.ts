@@ -63,8 +63,8 @@ afterEach(async () => {
   root = null; editor = null
   document.body.innerHTML = ''
   useDbStore.setState({ entries: {} })
-  usePageStore.setState({ onlineVault: null })
-  useSharedVault.setState({ onlineReceived: null })
+  usePageStore.setState({ onlineVault: null, vaultSurface: undefined } as never)
+  useSharedVault.setState({ onlineReceived: null, items: [], activeVault: '', ownVaults: [] })
   delete window.amadeusCollab
 })
 
@@ -116,4 +116,12 @@ it('没有入口:别人共享来的库', async () => {
   useSharedVault.setState({ onlineReceived: { ref } as never })
   await mount()
   expect(button()).toBeNull()
+  // 网页切到对方的库
+  await act(async () => { usePageStore.setState({ onlineVault: null }); useSharedVault.setState({ onlineReceived: null, items: [{ vaultId: 'theirs' }] as never, activeVault: 'theirs', ownVaults: ['mine'] }) })
+  expect(button()).toBeNull()
+  // 桌面的共享镜像
+  await act(async () => { useSharedVault.setState({ items: [], activeVault: '', ownVaults: [] }); usePageStore.setState({ vaultSurface: 'shared' } as never) })
+  expect(button()).toBeNull()
+  await act(async () => usePageStore.setState({ vaultSurface: undefined } as never))
+  expect(button()).toBeTruthy()
 })
