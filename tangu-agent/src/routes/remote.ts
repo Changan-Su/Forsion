@@ -9,6 +9,7 @@
  *   POST /agent/remote/estop {source}     急停:上闩 → 中止全部非本机 run(reason:'remote_estop')→ 杀其后台进程 → 撤回远端批准的 Muse 条目
  *   POST /agent/remote/unlock             清闩:只在主进程已写好解锁(锁文件可读且 lock===null)时成立,否则 409
  * 全部 deny-remote(unitWeb 允许清单之外的第二道:带 x-forsion-remote 一律 403);hostExec=false(云端 worker)一律 404。
+ * GET /agent/diagnostics/summary   版本化的本机诊断聚合(只读、白名单字段、可按段请求)。
  * estop 幂等、与锁状态无关、**恒上闩**。活动快照只列已 dispatch 的 run:排在本机 run 后面(sessionQueue)与刚起还没登记的非本机 run
  * 由 abortUnregisteredNonLocalRuns 按 run 行现分类一并中止 —— 只靠扼流点的话,用户先解锁它们就会在急停之后照跑(独立评审 P1)。
  */
@@ -23,11 +24,13 @@ import { clearRemoteLatch, latchRemoteLock, remoteLatchId, remoteLocked, remoteL
 import { killProcessesWhere, runningProcessCount } from '../tools/processRegistry.js';
 import { activeDelegateCount } from '../services/delegateTranscript.js';
 import { revertRemoteMuseEntries } from '../services/remoteCreated.js';
+import { parseDiagnosticsSections, readDiagnosticsSummary, type DiagnosticsSummaryRequest } from '../services/diagnosticsSummary.js';
 
 const router = Router();
 
 const LOCAL_ONLY_BODY = { code: 'LOCAL_ONLY', detail: 'This is only available on the computer running the engine.' };
 const SOURCES = new Set(['hotkey', 'tray', 'settings']);
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
 /**
  * 急停报告。计数是**这段锁定期**(上闩 → 解锁清闩)累计的:主进程超时后补发、或反向对账重发的 estop 回的是整段结果,
@@ -50,6 +53,52 @@ function localOnly(req: any, res: any): boolean {
   if (parseRemoteOrigin(req.headers)) { res.status(403).json(LOCAL_ONLY_BODY); return false; }
   return true;
 }
+
+function diagnosticsLocalOnly(req: any, res: any): boolean {
+  if (!localOnly(req, res)) return false;
+  if (!LOOPBACK.has(String(req.socket?.remoteAddress ?? ''))) {
+    res.status(403).json(LOCAL_ONLY_BODY);
+    return false;
+  }
+  if (['origin', 'referer', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest'].some((name) => req.headers?.[name] !== undefined)) {
+    res.status(403).json(LOCAL_ONLY_BODY);
+    return false;
+  }
+  return true;
+}
+
+const firstQueryValue = (value: unknown): string | undefined => {
+  if (Array.isArray(value)) return typeof value[0] === 'string' ? value[0] : undefined;
+  return typeof value === 'string' ? value : undefined;
+};
+
+router.get('/agent/diagnostics/summary', authMiddleware, async (req, res) => {
+  if (!diagnosticsLocalOnly(req, res)) return;
+  try {
+    const query = req.query as Record<string, unknown>;
+    const request: DiagnosticsSummaryRequest = {
+      sections: parseDiagnosticsSections(query.sections),
+      sessionsSince: firstQueryValue(query.sessionsSince),
+      runsSince: firstQueryValue(query.runsSince),
+      until: firstQueryValue(query.until),
+      runCursorAt: firstQueryValue(query.runCursorAt),
+      runCursorId: firstQueryValue(query.runCursorId),
+      runBefore: firstQueryValue(query.runBefore),
+      ledgerAfter: firstQueryValue(query.ledgerAfter),
+      ledgerBefore: firstQueryValue(query.ledgerBefore),
+      museUsageAfter: firstQueryValue(query.museUsageAfter),
+      accountId: firstQueryValue(query.accountId),
+    };
+    res.json(await readDiagnosticsSummary(request));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    if (message === 'invalid section' || message === 'invalid date' || message === 'invalid day' || message === 'invalid cursor') {
+      res.status(400).json({ error: { code: 'INVALID_QUERY' } });
+      return;
+    }
+    res.status(503).json({ error: { code: 'READ_FAILED' } });
+  }
+});
 
 router.get('/agent/remote/activity', authMiddleware, (req, res) => {
   if (!localOnly(req, res)) return;
