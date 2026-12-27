@@ -187,7 +187,7 @@ export const videoProvider: ToolProvider = {
           return 'Error: No first_frame was given. Draw the opening picture with generate_image first and pass its file name as first_frame. If the user said to skip the picture or to film it directly, call again with first_frame: "none".';
         }
         const { row, adjusted } = await createTicket(
-          { userId: ctx.userId, sessionId: await shownIn(ctx), sourceSessionId: ctx.sessionId, cwd: ctx.execMode === 'host' && ctx.cwd ? ctx.cwd : null, byAgent: true, ...(loose ? { noShot: true as const } : {}) },
+          { userId: ctx.userId, sessionId: await shownIn(ctx), sourceSessionId: ctx.sessionId, cwd: ctx.execMode === 'host' && ctx.cwd ? ctx.cwd : null, turnId: ctx.userTurnId, ...(loose ? { noShot: true as const } : {}) },
           { prompt, params: { ...(pick === film.model ? film : {}), ...filled, model: pick }, firstFrame: first, lastFrame: last });
         await notify(ctx, row);
         return `Video card ${row.id} is ready: ${describe(row)}.${adjustedNote(row, adjusted)}${shots ? await intoStoryboard(row, shot) : ''} ${WAIT} To change it, call generate_video with ticket_id "${row.id}".`;

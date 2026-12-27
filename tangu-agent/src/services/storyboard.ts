@@ -365,8 +365,9 @@ export async function joinDerived(userId: string, source: string, made: TicketRo
 //   shot 是已有镜头的 id 或名字    → 那个镜头的另一条
 //   shot 是新名字                → 排在最后的新镜头
 //   没写 shot,分镜里已经有镜头     → 排在最后的新镜头,没有名字
-//   没写 shot,还没有分镜          → 已经有另一张 Agent 写的、没拍的单子在等:两张都排进去;没有:只是一张单子
-// 新建分镜时,在等的那几张一起排进去。
+//   没写 shot,还没有分镜          → 回同一句话时已经写过另一张:两张都排进去;没有:只是一张单子
+// 新建分镜时,回同一句话时先写的那几张排在它前面:只算没拍的、不是空白的、没写 "none" 的。用户中途插一句话就算下一句。
+// 别的单子(更早写的、没记着是回哪句话的)留在对话里不动,要算进片子就用 edit_storyboard 的 add。
 
 /** 建单子之前先认:指的是哪个镜头。那个镜头还有没拍的单子时给回那张单子的 id,该改它,不该再写一张。 */
 export function existingShot(board: Storyboard, tickets: TicketRow[], shot: string | undefined): { shot: StoryboardShot; draft?: string } | null {
@@ -379,7 +380,7 @@ export function existingShot(board: Storyboard, tickets: TicketRow[], shot: stri
 export async function placeAgentCard(row: TicketRow, shot: string | undefined): Promise<{ board: Storyboard; began: boolean } | null> {
   if (shot?.trim().toLowerCase() === 'none') return null;
   const { userId, sessionId } = row;
-  const waiting = (await listTickets(userId, sessionId)).filter((t) => t.id !== row.id && t.sessionId === sessionId && t.state === 'draft' && t.data.byAgent && !t.data.noShot && !isBlankTicket(t));
+  const waiting = (await listTickets(userId, sessionId)).filter((t) => t.id !== row.id && t.sessionId === sessionId && t.state === 'draft' && !!t.data.turnId && t.data.turnId === row.data.turnId && !t.data.noShot && !isBlankTicket(t));
   let placed = false, began = false;
   const board = await write(userId, sessionId, (b) => {
     if (!b.shots.length && !shot && !waiting.length) return false;
