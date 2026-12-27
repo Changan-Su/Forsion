@@ -64,13 +64,12 @@ describe('手机动态里的任务', () => {
     ])
   })
 
-  it('只取设备列表，已注入的旧问句不能重复出现或盖过已读状态', () => {
-    const injected = { ...asked('remote', 42), location: { kind: 'unit', unitId: 'desktop' } as const }
-    const app = { ...state, sessions: [injected] }
-    const fresh = asked('remote', 23)
-    const rows = phoneTaskRows(app, { desktop: { sessions: [fresh] } }, waits, {})
-    expect(rows.map(r => r.session)).toEqual([fresh])
-    expect(phoneTaskRows(app, { desktop: { sessions: [{ ...fresh, awaiting_user: false }] } }, waits, {})).toEqual([])
+  it('打开过的设备会话只列一行，看过以后设备列表里的旧状态不再亮回来', () => {
+    const opened = { ...asked('remote', 42), location: { kind: 'unit', unitId: 'desktop' } as const }
+    const devices = { desktop: { sessions: [asked('remote', 42)] }, laptop: { sessions: [asked('other', 8)] } }
+    const list = (row: SessionRecord) => phoneTaskRows({ ...state, sessions: [row] }, devices, waits, {}).map(r => [r.session.id, r.unit])
+    expect(list(opened)).toEqual([['remote', 'desktop'], ['other', 'laptop']])
+    expect(list({ ...opened, awaiting_user: false })).toEqual([['other', 'laptop']])
   })
 
   it('按目标和会话排除等你处理里的行，停用的目标不算', () => {

@@ -65,9 +65,13 @@ export function phoneTaskRows(
       rows.push({ key: JSON.stringify([target, session.id]), session, unit, note })
     }
   }
-  // 已打开的设备会话也在 app.sessions 里，任务状态只取设备列表那份。
   collect(app.sessions.filter(isHomeSession))
-  for (const [unit, entry] of Object.entries(byUnit)) collect(entry.sessions, unit)
+  // 打开过的设备会话在 app.sessions 里另有一份:看过问句只清那一份，列表刷新也会回填它，所以有就用它。
+  const opened = new Map(app.sessions.filter(s => s.location?.kind === 'unit').map(s => [s.id, s]))
+  for (const [unit, entry] of Object.entries(byUnit)) collect(entry.sessions.map((s) => {
+    const own = opened.get(s.id)
+    return own?.location?.kind === 'unit' && own.location.unitId === unit ? own : s
+  }), unit)
   return rows.sort((a, b) => b.note.at - a.note.at)
 }
 
