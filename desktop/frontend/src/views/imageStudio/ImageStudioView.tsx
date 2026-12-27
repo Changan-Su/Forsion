@@ -82,6 +82,7 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
   const [snap, setSnap] = useState(true), [mini, setMini] = useState(false), [dropping, setDropping] = useState(false)
   const host = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null)
   const moved = useRef(false)
+  const fitRef = useRef(() => {})
   const [menu, setMenu] = useState<ImageMenuTarget | null>(null)
   const closeMenu = useCallback(() => { setMenu(null); host.current?.focus({ preventScroll: true }) }, [])
   const view = useCanvasViewport(host, `${compact ? 'image-works' : 'image-studio'}:${board?.id || ''}`, () => { moved.current = true }, { x: 56, y: 64, z: 1 })
@@ -137,7 +138,8 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
       if (image) {
         const { w, h } = hostSize(host.current), vp = view.vpRef.current
         const cx = (image.x + image.w / 2) * vp.z + vp.x, cy = (image.y + image.h / 2) * vp.z + vp.y
-        if (cx < 0 || cx > w || cy < 0 || cy > h) view.centerOn(image.x + image.w / 2, image.y + image.h / 2)
+        if (compact && !moved.current) fitRef.current()
+        else if (cx < 0 || cx > w || cy < 0 || cy > h) view.centerOn(image.x + image.w / 2, image.y + image.h / 2)
       }
     }
   }, [selection, gesture.setSel]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -145,10 +147,12 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
     if (!compact) { view.fitTo(visibleWithPlaceholders, 64); return }
     // A chat's canvas is one long column in a narrow place: frame its end, and the selected image when it is further up.
     view.fitTo(visibleWithPlaceholders.slice().sort((a, b) => a.y + a.h - b.y - b.h).slice(-3).map(i => ({ x: i.x, y: i.y, w: i.w, h: i.h + 28 })), 68)
+    moved.current = false // framing the picture also reports a move
     const picked = selection.length === 1 && items.find(i => i.id === selection[0])
     if (!picked) return
     const { h } = hostSize(host.current), top = picked.y * view.vpRef.current.z + view.vpRef.current.y
     if (h && (top < 0 || top + picked.h * view.vpRef.current.z > h)) view.centerOn(picked.x + picked.w / 2, picked.y + picked.h / 2)
+    moved.current = false
   }
   const previousCount = useRef(0)
   useEffect(() => {
@@ -157,7 +161,6 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
     previousCount.current = count
   }, [items, placeholders, view.fitTo]) // eslint-disable-line react-hooks/exhaustive-deps
   // The Desk grows and shrinks around this canvas: keep the picture framed until the user moves the view themselves.
-  const fitRef = useRef(fit)
   fitRef.current = fit
   useEffect(() => {
     const el = host.current
@@ -192,7 +195,7 @@ export function ImageCanvas({ boardId, compact = false }: { boardId: string; com
     useImageStudio.getState().update(id, b => replaceItems(b, [...boardItems(b), element]))
     useImageStudio.getState().select(id, [element.id]); revealStudioPanel(STUDIO_INSPECTOR)
   }
-  const zoomBy = (factor: number) => { const { w, h } = hostSize(host.current); view.setVp(zoomAt(view.vp, view.vp.z * factor, w / 2, h / 2)) }
+  const zoomBy = (factor: number) => { const { w, h } = hostSize(host.current); if (compact) moved.current = true; view.setVp(zoomAt(view.vp, view.vp.z * factor, w / 2, h / 2)) }
   const arrange = () => {
     if (!board) return
     const free = images.filter(i => !i.locked && !i.hidden)

@@ -90,18 +90,19 @@ export function boardForSession(boards: readonly ImageBoard[], sessionId: string
 /** Vertical room under each image for its name, on a chat's canvas. */
 export const COLUMN_GAP = 56
 /** Where the next image goes: a chat's canvas is one column (it lives on the narrow Desk), other projects one row. */
-export function nextBox(board: Pick<ImageBoard, 'id'>, width: number, height: number, images: readonly StudioImage[]): Box {
-  const box = imageBox(width, height, images)
-  return isChatBoard(board) ? { ...box, x: 0, y: images.length ? Math.max(...images.map(i => i.y + i.h)) + COLUMN_GAP : 0 } : box
+export function nextBox(board: Pick<ImageBoard, 'id'>, width: number, height: number, images: readonly StudioImage[], pending: readonly Box[] = []): Box {
+  const box = imageBox(width, height, images), column = [...images, ...pending]
+  return isChatBoard(board) ? { ...box, x: 0, y: column.length ? Math.max(...column.map(i => i.y + i.h)) + COLUMN_GAP : 0 } : box
 }
 export interface CollectedImage { key: string; image: StudioImage; box?: Box }
-/** Add images made in the chat. An output that was ever collected stays out, also when the user has removed it since. */
-export function addCollected(board: ImageBoard, additions: readonly CollectedImage[]): ImageBoard {
+/** Add images made in the chat. An output that was ever collected stays out, also when the user has removed it since.
+ *  `pending` = places on the canvas held by images still being made. */
+export function addCollected(board: ImageBoard, additions: readonly CollectedImage[], pending: readonly Box[] = []): ImageBoard {
   const had = new Set(board.collected), images = [...board.images], keys: string[] = []
   for (const { key, image, box } of additions) {
     if (had.has(key)) continue
     had.add(key); keys.push(key)
-    images.push({ ...image, ...(box || nextBox(board, image.width, image.height, images)), sourceKey: key })
+    images.push({ ...image, ...(box || nextBox(board, image.width, image.height, images, pending)), sourceKey: key })
   }
   return keys.length ? { ...board, images, collected: [...board.collected, ...keys] } : board
 }

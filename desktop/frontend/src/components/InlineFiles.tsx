@@ -145,9 +145,13 @@ const InlineMedia: React.FC<{
     </div>
   )
   if (!imageSrc) return null
-  const inWorks = works && (async () => works.open(f))
-  // 点开 = 就地看图(A2);原来的去处(主区文件标签页)挪到看图顶栏的「在标签页打开」
-  return <div style={{ maxWidth: '100%' }}><img className="inline-file-img" src={imageSrc} alt={f.name} title={f.name} draggable={false} onError={() => setFailed(true)} {...viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onClick }, edit: { sessionId, canvas: entry?.images } })} />
+  // 点开 = 就地看图(A2);原来的去处(主区文件标签页)挪到看图顶栏的「在标签页打开」。作品放在 Desk 上的模式里,点图是去「作品」里选中它
+  const viewable = viewableProps({ name: f.name, alt: { label: translate('viewer.openTab'), run: onClick }, edit: { sessionId, canvas: works ? () => works.open(f) : entry?.images } })
+  const toWorks = (el: HTMLImageElement): void => { void works?.open(f).then((there) => { if (!there) openImageViewer(el) }) }
+  return <div style={{ maxWidth: '100%' }}><img className="inline-file-img" src={imageSrc} alt={f.name} title={f.name} draggable={false} onError={() => setFailed(true)} {...viewable} {...(works ? {
+    onClick: (e: React.MouseEvent<HTMLImageElement>) => { e.preventDefault(); toWorks(e.currentTarget) },
+    onKeyDown: (e: React.KeyboardEvent<HTMLImageElement>) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toWorks(e.currentTarget) } },
+  } : {})} />
     <div style={{ fontSize: 'var(--ui-font-caption)', color: 'var(--text-muted)' }}>{translate(imageSourceKey(f))}<ImageOrigin f={f} />
       {entry && !works && canvasEnabled && localChatImage(imageSrc) && <button type="button" className="inline-set-link" onClick={() => void entry.images([{ src: imageSrc, name: f.name }], 0)}><Images size={12} />{translate('viewer.canvas')}</button>}
     </div>

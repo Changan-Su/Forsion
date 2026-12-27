@@ -170,7 +170,7 @@ function studioFor(scope?: string | null) {
             const boards = await io.loadBoards(), saved = boardId ? boards.find(b => b.id === boardId) : boardForSession(boards, sessionId) // a failed read throws: nothing is created or written
             if (!saved && (boardId || name === null || !additions.length)) return
             const from = saved || { ...newBoard(name || ''), id: chatBoardId(sessionId), sessionId }
-            const next = addCollected(from, additions)
+            const next = addCollected(from, additions, get().placeholders[from.id])
             if (saved && next === from) { id = saved.id; adopt(saved, saved.updatedAt, []); return }
             const board = { ...next, updatedAt: Math.max(Date.now(), from.updatedAt + 1) }
             await io.saveBoard(board, saved?.updatedAt)

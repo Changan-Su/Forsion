@@ -84,6 +84,9 @@ async function main() {
       if (m && method === 'GET') return { messages: history[m[1]] || [] }
       m = route.match(/^\/agent\/sessions\/([^/]+)\/video-tickets$/)
       if (m && method === 'GET') return { tickets: m[1] === 'film' ? film.tickets : [], models: [], canShoot: true, ...(m[1] === 'film' && film.storyboard ? { storyboard: film.storyboard } : {}) }
+      // 价钱由假引擎报;没有「开拍」的路由,谁都拍不出来
+      m = route.match(/^\/agent\/video-tickets\/([^/]+)\/quote$/)
+      if (m) { const one = film.tickets.find((x) => x.id === m[1]); return { ticket: one, quote: { params: one.params, adjusted: [], estimate: { source: 'points', points: 30 }, quote: { id: `q-${one.id}`, expiresAt: '' } } } }
       return undefined
     },
   })
@@ -124,7 +127,11 @@ async function main() {
     const chat = (sid) => win.locator(`.t2-chat-view[data-session-id="${sid}"]`).first()
     const open = async (sid) => {
       const row = win.locator('.t2s-srow, .t2o-row').filter({ hasText: S[sid].title }).first()
-      for (let i = 0; i < 25 && !await row.count(); i++) await sleep(400)
+      for (let i = 0; i < 25 && !await row.count(); i++) {
+        const more = win.getByText(/^查看更多/).first()
+        if (i > 2 && await more.count()) await more.click().catch(() => {})
+        await sleep(400)
+      }
       await row.click()
       await chat(sid).waitFor(); await sleep(1500)
     }
@@ -244,10 +251,10 @@ async function main() {
       const card = await until(() => win.evaluate(() => {
         const c = document.querySelector('.agent-desk-card .ims-works-card')
         if (!c) return null
-        const a = c.getBoundingClientRect(), pics = [...c.querySelectorAll('svg')].map((e) => e.getBoundingClientRect())
-        return { pics: pics.length, buttons: c.querySelectorAll('button, input').length, inside: pics.every((r) => r.width > 8 && r.left >= a.left - 1 && r.right <= a.right + 1 && r.top >= a.top - 1 && r.bottom <= a.bottom + 1), w: Math.round(a.width), h: Math.round(a.height) }
+        const a = c.getBoundingClientRect(), head = c.closest('.agent-desk-card').querySelector('summary, .t2-card-head').getBoundingClientRect(), pics = [...c.querySelectorAll('figure > svg')].map((e) => e.getBoundingClientRect())
+        return { pics: pics.length, buttons: c.querySelectorAll('button, input').length, inside: pics.every((r) => r.width > 8 && r.left >= a.left - 1 && r.right <= a.right + 1 && r.top >= a.top - 1 && r.bottom <= a.bottom + 1), clear: a.top >= head.bottom - 1, w: Math.round(a.width), h: Math.round(a.height) }
       }))
-      check('d 卡片里只有画面,全都放得下', card && card.pics === 4 && card.buttons === 0 && card.inside, card)
+      check('d 卡片里只有画面,全都放得下', card && card.pics === 4 && card.buttons === 0 && card.inside && card.clear, card)
       await shot('card')
       const extra = pic('潮汐-横幅.png', 1600, 500, 1)
       await say('film', '再来一张横幅', draws(extra))
@@ -260,7 +267,10 @@ async function main() {
       const w = await until(async () => { const v = await works(); return v?.images.some((i) => i.on) && v })
       check('e 点图:进「作品」并选中那张,Desk 展开', !!w && w.images.filter((i) => i.on).map((i) => i.name).join() === P.tall.name && await isOpen(), w?.images)
       await sleep(600)
-      check('e 选中的那张看得见', (await works()).images.find((i) => i.on)?.inside, (await works()).images)
+      const framed = await works()
+      check('e 选中的那张看得见,大小合适', framed.images.find((i) => i.on)?.inside && framed.images.find((i) => i.on).h > 180, framed.images)
+      const boxes = (await board('film')).images
+      check('e 没有两张叠在一起', boxes.every((a, i) => boxes.every((b, j) => i >= j || a.y + a.h <= b.y || b.y + b.h <= a.y)), boxes)
       check('e 没开看图器,也没开原来右边那块', !(await win.locator('.image-viewer, .imgv, .creation-desk').count()), null)
       await shot('from-chat')
       check('e 图下面没有「在画布中编辑」', !(await chat('film').getByText('在画布中编辑').count()), null)
