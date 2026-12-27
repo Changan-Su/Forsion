@@ -5,6 +5,7 @@
  *  指针一律用原生监听:外层的笔记编辑器在自己的 DOM 上听 mousedown,React 的合成事件拦不住它选字和搬块。 */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { CellValue, DbColumn } from '@amadeus-shared/db/schema'
+import { besideRows } from './cellFocus'
 import { keepFocus } from './dbUndoKeys'
 import { encodeHtml, encodeTsv, planClear, planFill, planPaste, readClipboard, type CellWrite, type ClipGrid } from './gridClipboard'
 import { cellIn, frozenEdge, NOTHING, paint, rowEls } from './gridPaint'
@@ -52,6 +53,7 @@ const DIRECT = 'a[href], .wikilink, .amx-db-wikilink, .amx-db-filethumb, .amx-db
 const POPUP = '.amx-db-popwrap, .amx-db-pop'
 /** 这些开着时按键归它们,不归选区。 */
 const MENU = '.amx-db-popwrap, .ctx-menu'
+const ROW = '.amx-db-row[data-slot]'
 const EDGE = 28
 const FIELD = 'input:not([type="checkbox"]):not([type="file"]), textarea, select, [contenteditable="true"]'
 
@@ -300,9 +302,19 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
       swallow = false
       e.preventDefault(); e.stopPropagation()
     }, true)
+    let tabbed = false
+    on<KeyboardEvent>(doc, 'keydown', (e) => { tabbed = e.key === 'Tab' }, true)
+    on(doc, 'keyup', () => { tabbed = false }, true)
     // 别处把焦点还给了某一格(编辑完往下走、弹层关掉):选中它,焦点交给看不见的输入框
     on<FocusEvent>(host, 'focusin', (e) => {
-      const t = e.target as HTMLElement, cell = cellFrom(t), p = pointOf(cell)
+      const t = e.target as HTMLElement, cell = cellFrom(t), p = pointOf(cell), from = e.relatedTarget as Element | null
+      // 按 Tab 从表外走进行里:落到选中的格子上,没有就落在第一格,不在每行的按钮上一个个停
+      if (tabbed && from && t !== input && from !== input && t.closest(ROW) && !from.closest(`${ROW}, ${POPUP}`)) {
+        const g = shape()
+        if (!store.get().sel && g.slots.length && g.cols.length) { const first = { ...g.slots[0], col: g.cols[0] }; select(single(first)); act.reveal(host, first) }
+        focus(); sync(host)
+        return
+      }
       if (cell && p && (t === cell || t.matches('button.amx-db-cellbtn, input.amx-db-checkbox'))) { select(single(p)); focus() }
       sync(host)
     })
@@ -329,14 +341,6 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
         select(single(p))
         openEditor(cell, live.current.columns.find((c) => c.id === p.col)?.type ?? '', seed)
       }
-      // 从别处按 Tab 走进来的落在第一格;弹层关掉时把焦点还回来的不算
-      let tabbed = false
-      on<KeyboardEvent>(doc, 'keydown', (e) => { tabbed = e.key === 'Tab' }, true)
-      on(doc, 'keyup', () => { tabbed = false }, true)
-      on(input, 'focus', () => {
-        const g = shape()
-        if (tabbed && !store.get().sel && g.slots.length && g.cols.length) { const p = { ...g.slots[0], col: g.cols[0] }; select(single(p)); act.reveal(host, p) }
-      })
       on<InputEvent>(input, 'beforeinput', (e) => { if (!active() || busy()) e.preventDefault() })
       on<KeyboardEvent>(input, 'keydown', (e) => {
         if (e.isComposing || e.keyCode === 229 || busy()) return
@@ -352,7 +356,11 @@ export function useGridSelection(root: RefObject<HTMLElement | null>, api: GridH
         const step = e.altKey ? undefined : steps[e.key]
         if (step) {
           const next = stepSel(sel, shape(), step, e.shiftKey && e.key !== 'Tab'), was = active()
-          if (e.key === 'Tab' && next?.kind === 'cells' && was && next.anchor.key === was.key && next.anchor.col === was.col) return // 走到头了,让焦点出表
+          if (e.key === 'Tab' && next?.kind === 'cells' && was && next.anchor.key === was.key && next.anchor.col === was.col) { // 走到头了,焦点出表
+            const out = besideRows(host, e.shiftKey)
+            if (out) { done(e); out.focus() }
+            return
+          }
           done(e); select(next)
           if (next?.kind === 'cells') act.reveal(host, next.focus)
           return

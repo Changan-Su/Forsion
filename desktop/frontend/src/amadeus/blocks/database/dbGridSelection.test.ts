@@ -422,13 +422,14 @@ describe('letters and focus', () => {
     expect([col('p'), at()]).toEqual([['Bo', 'Ann'], 'r2 p'])
     act(() => { undoDb(REF) }); expect([col('p'), undoDb(REF)]).toEqual([['Ann', 'Ann'], null])
   })
-  it('Tab while editing saves and selects the next cell; on the last one it leaves the table', async () => {
+  it('Tab while editing saves and selects the next cell; on the last one it goes on below the rows', async () => {
     await mount(table({ columns: [{ id: 'a', name: 'Title', type: 'text' }, { id: 'n', name: 'Num', type: 'number' }] } as never))
     await pressCell(inner('r3', 'a')); await land(grid(), 'x')
     expect(await key('Tab', {}, editor()!)).toBe(true); await frame()
     expect([col('a')[2], at(), editor()]).toEqual(['x', 'r3 n', null])
     await key('Enter')
-    expect(await key('Tab', {}, editor()!)).toBe(false)
+    await key('Tab', {}, editor()!)
+    expect((document.activeElement as HTMLElement).className).toBe('amx-db-addrow')
   })
   it('after Cmd+A, typing changes the cell that was selected before', async () => {
     await mount(); await pressCell(inner('r2', 'a')); await key('a', { metaKey: true })
@@ -474,7 +475,11 @@ describe('letters and focus', () => {
     await act(async () => { grid().focus() })
     const e = new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: 'x' })
     grid().dispatchEvent(e); expect(e.defaultPrevented).toBe(true)
-    await act(async () => { grid().blur(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); grid().focus() })
+    await act(async () => {
+      host().querySelector<HTMLElement>('.amx-db-thbtn')!.focus()
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+      row('r1').querySelector<HTMLElement>('.amx-db-rowcheck')!.focus()
+    })
     expect(at()).toBe('r1 a')
     await key('ArrowRight')
     expect(grid().getAttribute('aria-label')).toMatch(/Num.*t1.*1/)

@@ -14,7 +14,7 @@ import { fileReferenceKey } from '../../store/fileIdentity'
  *  排序仅视图态不写盘(文件 rows 顺序即规范顺序);列类型切换非破坏(coerceForDisplay 宽容显示)。
  *  弹层(选项/列菜单)用 fixed 定位:表格外层是 overflow 滚动层,absolute 会被裁剪。 */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ChangeEvent as ReactChangeEvent, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import {
   COLUMN_TYPES,
   DEFAULT_DB_VIEW,
@@ -2759,7 +2759,8 @@ function ValueCell({ row, col, pagePath, setCell }: {
   }
   useEffect(() => {
     const el = host.current
-    const edit = (event: Event): void => begin((event as CustomEvent<string | undefined>).detail)
+    // 当场换出编辑框:晚一拍的话,回车后紧跟着打的字会落在外面,被当成「直接打字」盖掉整格
+    const edit = (event: Event): void => flushSync(() => begin((event as CustomEvent<string | undefined>).detail))
     el?.addEventListener('db-cell-edit', edit)
     return () => el?.removeEventListener('db-cell-edit', edit)
   }, [textValue])

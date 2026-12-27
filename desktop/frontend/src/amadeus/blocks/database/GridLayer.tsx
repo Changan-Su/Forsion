@@ -25,20 +25,21 @@ export function GridLayer({ store, inputRef, readOnly }: { store: GridStore; inp
     {p.fills.map((f, i) => <div key={`f${i}`} className="amx-db-selfill" style={without(f.box, f.hole)} />)}
     {p.frames.map((b, i) => <div key={`b${i}`} className="amx-db-selframe" data-cut={b.cut || undefined} style={at(b)} />)}
     {p.handle && <div className="amx-db-fillhandle" style={{ left: p.handle.x, top: p.handle.y }} />}
-    <textarea ref={inputRef} className="amx-db-gridinput" data-grid-input="" rows={1} readOnly={readOnly} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} style={p.origin && at(p.origin)} />
+    <textarea ref={inputRef} className="amx-db-gridinput" data-grid-input="" tabIndex={-1} rows={1} readOnly={readOnly} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} style={p.origin && at(p.origin)} />
   </>
 }
 
 const Tick = ({ state }: { state: boolean | 'mixed' }) => <span className="amx-db-tick" data-state={state === 'mixed' ? 'mixed' : state ? 'on' : undefined} aria-hidden>
   {state !== false && <svg viewBox="0 0 12 12"><path d={state === 'mixed' ? 'M3 6h6' : 'M2.6 6.2 5 8.5l4.4-5'} /></svg>}
 </span>
+/** 留着 Tab 位:从表头按 Tab 走进行里时总有一处能落,useGridSelection 再把它带到第一格。 */
 export function RowCheck({ grid, slot }: { grid: Grid; slot: string }) {
   const { t } = useI18n()
   const on = useGrid(grid.store, (s) => s.checked.has(slot))
   const ref = useRef<HTMLButtonElement>(null)
   // 整行的淡底挂在行上;行由大表画,勾一下不该让它重画
   useLayoutEffect(() => { ref.current?.closest('.amx-db-row')?.toggleAttribute('data-checked', on) })
-  return <button ref={ref} type="button" className="amx-db-rowcheck" role="checkbox" aria-checked={on} aria-label={t('dbgrid.checkRow')} title={t('dbgrid.checkRow')} tabIndex={-1}
+  return <button ref={ref} type="button" className="amx-db-rowcheck" role="checkbox" aria-checked={on} aria-label={t('dbgrid.checkRow')} title={t('dbgrid.checkRow')}
     onMouseDown={(e) => e.preventDefault()} onClick={(e) => grid.toggle(slot, e.shiftKey)}><Tick state={on} /></button>
 }
 export function AllCheck({ grid, slots }: { grid: Grid; slots: () => readonly GridSlot[] }) {
