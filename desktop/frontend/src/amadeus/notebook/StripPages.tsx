@@ -7,12 +7,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { BookView } from '@forsion/xuan/canvas'
 import { notebookPagePath } from '@amadeus-shared/notebook'
 import type { BoardSettings } from '@amadeus-shared/excalidraw/board'
-import type { SceneElement } from '@amadeus-shared/excalidraw/reconcile'
+import { sameElements, type SceneElement, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { notifyApp } from '../../stores/notificationStore'
 import { registerMessages, translate } from '../../i18n'
 import { ExcalidrawEmbed, type BookStrip } from '../blocks/excalidraw/ExcalidrawEmbed'
 import type { ShellProps } from '../blocks/excalidraw/boardShell'
-import { appendInk, drawingUnsaved, useDrawStore } from '../store/drawingStore'
+import { appendInk, useDrawStore } from '../store/drawingStore'
 import { useNotebooks } from '../store/notebookStore'
 import { HostPill, faceWidth, tools, useAddPage, useNearPages, type NotebookPagesProps } from './bookParts'
 import { faceBehind, usePagePicture } from './pagePictures'
@@ -35,8 +35,8 @@ export function StripPages({ path, shell, onOverview }: NotebookPagesProps): Rea
   const [looks, setLooks] = useState<Record<string, Look>>({})
   const host = useRef<HTMLDivElement>(null)
   const gen = useRef(useDrawStore.getState().gen)
-  /** 每块画布挂上时那一页是什么场景。换下来时不是它了 = 在这里写过。 */
-  const seeds = useRef(new Map<number, unknown>())
+  /** 每块画布挂上时那一页有什么。换下来时不一样了 = 写过,有撤销历史要留。 */
+  const seeds = useRef(new Map<number, SceneLike | null | undefined>())
   const asked = useRef(0)
 
   const bring = useCallback(async (file: string, view: BookView | null): Promise<boolean> => {
@@ -49,7 +49,7 @@ export function StripPages({ path, shell, onOverview }: NotebookPagesProps): Rea
     if (turn !== asked.current) return true // 等着的时候又去了别处:听后来的
     if (!useNotebooks.getState().books[path]?.pages.includes(file)) return false
     const id = ++ids
-    seeds.current.set(id, useDrawStore.getState().entries[page]?.scene)
+    seeds.current.set(id, useDrawStore.getState().seedFor(page))
     setLayers((now) => bringPage(now, file, view, id))
     useNotebooks.getState().goTo(path, file)
     return true
@@ -72,7 +72,7 @@ export function StripPages({ path, shell, onOverview }: NotebookPagesProps): Rea
     setReady(id)
     setLayers((now) => settlePage(now, id, (old) => {
       const page = notebookPagePath(path, old.file)
-      const wrote = drawingUnsaved(page) || useDrawStore.getState().entries[page]?.scene !== seeds.current.get(old.id)
+      const wrote = !sameElements(seeds.current.get(old.id)?.elements ?? [], useDrawStore.getState().seedFor(page)?.elements ?? [])
       return wrote && !!useNotebooks.getState().books[path]?.pages.includes(old.file)
     }))
   }, [path])

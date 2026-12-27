@@ -11,7 +11,7 @@ registerMessages({
   'notebook.viewFailed': { zh: '没能换成另一种翻法，笔记本没有改动。', en: 'The scrolling mode could not be changed. The notebook is unchanged.' },
 })
 
-const openSetting = (): void => { useApp.getState().openSettings('notes/notebook-scroll' as Parameters<ReturnType<typeof useApp.getState>['openSettings']>[0]) }
+const openSetting = (): void => useApp.getState().openSettings('notes')
 
 async function change(path: string, view: NotebookView): Promise<void> {
   const pages = useNotebooks.getState().books[path]?.pages

@@ -27,9 +27,10 @@ const params = new URLSearchParams(location.search)
 const num = (key: string, or: number): number => Number(params.get(key) ?? or)
 export const BOOK = '课/生物.notebook.md'
 const files = new Map<string, string>()
-const listeners = new Set<(path: string) => void>()
+const listeners = (window as unknown as { __notebookListeners: Set<(path: string) => void> }).__notebookListeners
 
-/** 手写似的一串笔画:每页不同,看得出翻到了哪一页。 */
+/** 手写似的一串笔画:每页不同,看得出翻到了哪一页。`index` 的首字母定位数(d = 后面四位、e = 五位),
+ *  位数不对引擎会全部重编、版本号加一,看着就像有人写过。 */
 export function strokes(page: number, count: number): object[] {
   return Array.from({ length: count }, (_, i) => {
     const row = Math.floor(i / 8)
@@ -37,7 +38,7 @@ export function strokes(page: number, count: number): object[] {
     return {
       id: `s${page}-${i}`, type: 'freedraw', x: 90 + (i % 8) * 78, y: 118 + row * 32, width: 65, height: 22, angle: 0,
       strokeColor: page % 3 === 1 ? '#1971c2' : '#1e1e1e', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 1, strokeStyle: 'solid', roughness: 0, opacity: 100,
-      groupIds: [], frameId: null, index: `a${String(i).padStart(4, '0')}`, roundness: null, seed: 1 + i, version: 2, versionNonce: 7 + i, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false,
+      groupIds: [], frameId: null, index: `d${String(i).padStart(4, '0')}`, roundness: null, seed: 1 + i, version: 2, versionNonce: 7 + i, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false,
       points, pressures: points.map(() => 0.5), simulatePressure: false, lastCommittedPoint: null,
     }
   })
@@ -65,7 +66,7 @@ function richScene(): { elements: object[]; files: Record<string, object> } {
       { ...base, ...image, id: 'svg', x: 260, y: 920, width: 90, height: 60, fileId: 'f2' },
       { ...base, id: 'frame', type: 'frame', x: 430, y: 900, width: 160, height: 100, name: 'Frame' },
       { ...base, id: 'inside', type: 'rectangle', x: 540, y: 930, width: 120, height: 40, frameId: 'frame', backgroundColor: '#ffd43b' },
-    ].map((e, i) => ({ ...e, index: `b${String(i).padStart(4, '0')}` })),
+    ].map((e, i) => ({ ...e, index: `e${String(i).padStart(5, '0')}` })),
     files: { f1: { id: 'f1', mimeType: 'image/png', dataURL: PNG, created: 1 }, f2: { id: 'f2', mimeType: 'image/svg+xml', dataURL: SVG, created: 1 } },
   }
 }
@@ -88,7 +89,7 @@ function edgeScene(): ReturnType<typeof richScene> {
       { ...rect, id: 'out', x: 120, y: 60, width: 200, height: 30, frameId: 'top', backgroundColor: '#1971c2', fillStyle: 'solid', angle: 0 },
       { ...png, id: 'cut', x: 100, y: 600, width: 180, height: 150, fileId: 'q1', crop },
       { ...png, id: 'cut2', x: 400, y: 600, width: 180, height: 150, fileId: 'q2', crop, angle: 0.5, roundness: { type: 3 } },
-    ].map((e, i) => ({ ...e, index: `b${String(i).padStart(4, '0')}` })),
+    ].map((e, i) => ({ ...e, index: `e${String(i).padStart(5, '0')}` })),
     files: { q1: { id: 'q1', mimeType: 'image/png', dataURL: quarters('image/png'), created: 1 }, q2: { id: 'q2', mimeType: 'image/jpeg', dataURL: quarters('image/jpeg'), created: 1 } },
   }
 }
@@ -131,7 +132,6 @@ export function installNotebookHarness(): void {
     readDrawing: async (_: string, ref: string) => { await wait(); const source = files.get(ref); return source === undefined ? { status: 'missing' } : { status: 'ok', path: ref, source } },
     writeDrawing: async (path: string, source: string) => { files.set(path, source); return { ok: true } },
     trashEntry: async (path: string) => { files.delete(path) },
-    onExternalChange: (fn: (path: string) => void) => { listeners.add(fn); return () => listeners.delete(fn) },
   })
   usePageStore.setState({ vaultRoot: '/harness', status: 'ready', refreshStructure: async () => structure() })
   structure()
@@ -152,7 +152,7 @@ export function installNotebookHarness(): void {
       const blob = await (await loadXuanPages())!.image({ ...scene, elements: [...scene.elements, under] } as never, readBoard(text), { width, lines: true })
       return new Promise<string>((resolve) => { const r = new FileReader(); r.onload = () => resolve(String(r.result)); r.readAsDataURL(blob!) })
     },
-    external: (path: string, text: string) => { files.set(path, text); if (path === BOOK) void useNotebooks.getState().load(BOOK); else for (const fn of listeners) fn(path) },
+    external: (path: string, text: string) => { files.set(path, text); for (const fn of listeners) fn(path) },
   }
 }
 

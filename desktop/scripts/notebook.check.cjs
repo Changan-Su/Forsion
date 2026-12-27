@@ -109,6 +109,12 @@ async function roll(page, i) {
   await page.waitForFunction((f) => document.querySelector('.amx-book-page:not([data-under])')?.dataset.page === f, pageName(i), { timeout: 10000 })
   await verticalSettled(page)
 }
+/** 从外面直接去第 i 页(总览、链接走的那条路)。 */
+async function visit(page, i) {
+  await page.evaluate((f) => window.__notebook.goTo(f), pageName(i))
+  await page.waitForFunction((f) => document.querySelector('.amx-book-page:not([data-under])')?.dataset.page === f, pageName(i), { timeout: 10000 })
+  await verticalSettled(page)
+}
 /** 第 1 页的末尾停在屏幕六成高,下面露出第 2 页。 */
 async function seam(page) {
   await page.mouse.move(640, 420)
@@ -122,6 +128,22 @@ async function seam(page) {
   await page.waitForTimeout(500)
   if (await front(page) !== pageName(1)) throw new Error('第 1 页该还在管事')
   await page.locator('.amx-book-page:not([data-under]) .amx-tool[title^="画笔"], .amx-book-page:not([data-under]) [data-testid="toolbar-freedraw"]').first().click()
+}
+/** 屏幕这一块里有多少深色的点、多少蓝色的点。 */
+async function inked(page, { x, y, width, height }) {
+  const png = await page.screenshot({ clip: { x: Math.round(x), y: Math.max(0, Math.round(y)), width, height } })
+  return page.evaluate(async (data) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob())
+    const c = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+    c.drawImage(bitmap, 0, 0)
+    const { data: px } = c.getImageData(0, 0, bitmap.width, bitmap.height)
+    let [dark, blue] = [0, 0]
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i] + px[i + 1] + px[i + 2] < 300) dark++
+      if (px[i + 2] - px[i] > 80) blue++
+    }
+    return { dark, blue }
+  }, png.toString('base64'))
 }
 /** 用笔写短短一横。 */
 async function pen(page, x, y, width = 60) {
@@ -435,7 +457,8 @@ const scenarios = {
   async vertical(browser) {
     const page = await openVertical(browser, '&pages=5')
     if (!page) return
-    const texts = () => Promise.all([1, 2, 3, 4, 5].map((i) => file(page, pageName(i))))
+    // 滚过的页会按引擎的格式重存一遍(台架里的文件是紧凑写法),所以那几页比内容;没到过的页比字节
+    const texts = () => page.evaluate(() => [...window.__notebook.files.entries()].filter(([p]) => p.endsWith('.excalidraw.md')).map(([p, text]) => (/page000[45]/.test(p) ? text : JSON.stringify(JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)[1]).elements.map((e) => [e.id, e.version, e.x, e.y])))))
     const counts = () => Promise.all([1, 2, 3, 4, 5].map((i) => count(page, pageName(i))))
     const blank = await texts()
     await roll(page, 3)
@@ -443,10 +466,12 @@ const scenarios = {
     await shot(page, 'V1-第三页')
 
     // 第 1 页的末尾和第 2 页的开头同时在屏上
-    await goTo(page, pageName(1))
+    await visit(page, 1)
     await seam(page)
     const before = await counts()
     const [top, foot] = [await sheet(page, 1), await sheet(page, 2)]
+    const seen = await inked(page, { x: foot.x + 60, y: foot.y + 60, width: 600, height: 120 })
+    check('V2 图片页看得见:上面原来写的都在', seen.blue > 500, seen)
     await pen(page, top.x + 200, top.y + top.height - 90)
     await pen(page, foot.x + 200, foot.y + 40)
     await pen(page, foot.x + 420, foot.y + 40)
@@ -525,7 +550,7 @@ const scenarios = {
     await settled(page)
     const flip = await lines()
     const same = await at(page) === pageName(2)
-    check('V6 换成左右翻:停在同一页,目录只少那一行', same && flip.join() === vertical.filter((l) => !l.startsWith('forsion-notebook-view')).join(), { at: await at(page), flip: flip.slice(0, 6) })
+    check('V6 换成左右翻:停在同一页,目录只改那一行', same && flip.join() === vertical.join().replace('forsion-notebook-view: vertical', 'forsion-notebook-view: flip'), { at: await at(page), flip: flip.slice(0, 6) })
     await next(page)
     await choose('上下滚动')
     await verticalSettled(page)
@@ -563,16 +588,7 @@ const scenarios = {
     const seen = await watching
     await verticalSettled(page)
     const [now, front1] = [await sheet(page, 1), await front(page)]
-    const png = await page.screenshot({ clip: { x: Math.round(now.x + (spot.x - first.x)) - 4, y: Math.max(0, Math.round(now.y + (spot.y - first.y)) - 12), width: 130, height: 26 } })
-    const ink = await page.evaluate(async (data) => {
-      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob())
-      const c = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
-      c.drawImage(bitmap, 0, 0)
-      const { data: px } = c.getImageData(0, 0, bitmap.width, bitmap.height)
-      let dark = 0
-      for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] < 300) dark++
-      return dark
-    }, png.toString('base64'))
+    const { dark: ink } = await inked(page, { x: now.x + (spot.x - first.x) - 4, y: now.y + (spot.y - first.y) - 12, width: 130, height: 26 })
     check('V7 写完马上滚走:没有一帧是空的,那一页的图上有刚写的', seen.bad === 0 && front1 === pageName(2) && ink > 30, { ...seen, front: front1, ink })
     await page.context().close()
   },
