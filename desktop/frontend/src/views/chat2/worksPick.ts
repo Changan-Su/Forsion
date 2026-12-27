@@ -87,15 +87,16 @@ export async function makeVideoOf(sid: string, image: StudioImage): Promise<void
 
 /** 对话 + 图 → 它的镜头。连着点只加一个;那个镜头被删掉以后再点,照常再加。 */
 const shots = new Map<string, string>()
-const adding = new Map<string, Promise<'added' | 'already'>>()
+const adding = new Set<string>()
 const boardOf = (sid: string): Storyboard | null => { const { board } = videosOf(sid); return board && 'shots' in board ? board : null }
-export function addToStoryboard(sid: string, plugins: readonly string[], image: StudioImage): Promise<'added' | 'already'> {
+/** `adding` = 上一次点的还没加完,这一次什么都没做。 */
+export async function addToStoryboard(sid: string, plugins: readonly string[], image: StudioImage): Promise<'added' | 'already' | 'adding'> {
   const key = `${sid}|${lookOf(image)}`
-  const busy = adding.get(key)
-  if (busy) return busy
+  if (adding.has(key)) return 'adding'
   const shot = shots.get(key)
-  if (shot && boardOf(sid)?.shots.some((s) => s.id === shot)) return Promise.resolve('already')
-  const job = (async () => {
+  if (shot && boardOf(sid)?.shots.some((s) => s.id === shot)) return 'already'
+  adding.add(key)
+  try {
     const picture = await imageAttachment(image)
     const target = targetForSession(sid)
     const change = (c: Parameters<typeof changeStoryboard>[3]): Promise<Storyboard> => changeStoryboard(target, sid, plugins, c).then((r) => r.storyboard, (e) => {
@@ -117,10 +118,8 @@ export function addToStoryboard(sid: string, plugins: readonly string[], image: 
       throw e
     }
     shots.set(key, added.id)
-    return 'added' as const
-  })().finally(() => adding.delete(key))
-  adding.set(key, job)
-  return job
+    return 'added'
+  } finally { adding.delete(key) }
 }
 
 /** 「作品」画布拿到的几件事;模式没声明的那件没有。 */
@@ -147,7 +146,7 @@ export function useWorksPick(sessionId: string): WorksPick | undefined {
       toStoryboard: async (image: StudioImage) => {
         try {
           const did = await addToStoryboard(sessionId, [plugin], image)
-          notifyApp({ text: translate(`works.toStoryboard.${did === 'added' ? 'done' : 'already'}`), level: did === 'added' ? 'success' : 'info', dedupeKey: `works-storyboard:${sessionId}` })
+          if (did !== 'adding') notifyApp({ text: translate(`works.toStoryboard.${did === 'added' ? 'done' : 'already'}`), level: did === 'added' ? 'success' : 'info', dedupeKey: `works-storyboard:${sessionId}` })
         } catch (e) { failed(e) }
       },
     } : {}),

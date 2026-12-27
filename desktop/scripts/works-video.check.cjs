@@ -56,7 +56,7 @@ async function main() {
   const ticket = (n, clips, over = {}) => ({ id: vt(n), sessionId: 'film', anchorId: vt(n), rev: 1, state: clips.length ? 'done' : 'draft', prompt: clips.length ? `海面缓慢推近，第 ${n} 段` : '', params: { model: 'v1', duration: 5, ratio: '16:9', resolution: '720p', count: 1, audio: false, firstFrame: false, lastFrame: false }, modelName: 'Video One', frames: {}, clips, openedAt: Date.now(), createdAt: Date.now(), ...over })
   const ready = (index, name) => ({ index, state: 'ready', file: { name, path: path.join(proj, name), bytes: CLIP.length } })
   const stub = await startStubEngine({
-    sessions: Object.values(S), messages: [],
+    sessions: Object.values(S), messages: [], models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000 }, { id: 'draw', name: 'Draw One', provider: 'stub', modelType: 'image_gen' }],
     override: async ({ path: route, method, body, headers }) => {
       if (/\/shoot$/.test(route)) { video.shoots.push(route); return { __code: 403, body: { detail: 'no filming here' } } }
       if (route === '/agent/runs' && method === 'GET') return { runs: [] }
@@ -152,6 +152,7 @@ async function main() {
     const board = async (sid) => (await boards()).find((b) => b.sessionId === sid)
     const root = '.agent-desk.open .ims-works'
     const item = (name) => win.locator(`${root} .ims-layer`).filter({ hasText: name }).first()
+    const LOW = { x: 20, y: 130 } // 第二张图靠下的地方:上半截被第一张图旁边那排按钮盖着
     const isOpen = () => win.locator('.agent-desk.open').first().isVisible().catch(() => false)
     const unfold = async () => { if (!await isOpen()) { await win.locator('.agent-desk-card [title="展开"]').first().click({ position: { x: 6, y: 6 } }); await until(isOpen); await sleep(900) } }
     const fit = async () => { await win.locator(`${root} .amx-stage-hud button`).last().click().catch(() => {}); await sleep(500) }
@@ -233,18 +234,17 @@ async function main() {
     await step('e', async () => {
       await unfold(); await fit(); await blank()
       const runs = stub.seen.runs.length
-      await chat('film').locator('.mk-add, input[type="file"][accept="image/*"]').first().waitFor({ state: 'attached' })
       await item(P.wide.name).click({ position: { x: 20, y: 20 } })
       check('e 点一张图:进输入框,标「改这张」', await until(async () => (await tags()) === '改这张*' && (await tiles())[0].img), await tiles())
       const row = await win.evaluate(() => [...document.querySelectorAll('.agent-desk .ims-works-pick button')].map((b) => b.textContent.trim()))
       check('e 图旁一排加了两样', row.join() === '去除背景,扩展画面,裁切,下载,做成视频,放进分镜,图像工作室', row)
       await shot('image-in-composer')
-      await chat('film').locator('input[type="file"][accept="image/*"]').last().setInputFiles(own)
+      await chat('film').locator('input[type="file"]:not([accept])').first().setInputFiles(own)
       await until(async () => (await tiles()).length === 2)
-      await item(P.tall.name).click({ position: { x: 20, y: 20 } }); await sleep(900)
+      await item(P.tall.name).click({ position: LOW }); await sleep(900)
       check('e 换一张:换掉那张,用户的图还在', (await tags()) === '改这张*,参考图', await tiles())
       const tile = await chat('film').locator('.mk-tile').first().evaluate((e) => e.querySelector('img').src.length)
-      await item(P.tall.name).click({ position: { x: 24, y: 24 } }); await sleep(500)
+      await item(P.tall.name).click({ position: { x: 24, y: 134 } }); await sleep(500)
       check('e 再点同一张:不变', (await tags()) === '改这张*,参考图', { tile })
       await blank()
       check('e 点空白:只拿走画布放的那张', await until(async () => (await tags()) === '参考图'), await tiles())
@@ -252,7 +252,7 @@ async function main() {
       let at = await item(P.wide.name).boundingBox()
       await win.mouse.move(at.x + 30, at.y + 30); await win.mouse.down(); await win.mouse.move(at.x + 60, at.y + 40, { steps: 6 }); await win.mouse.up(); await sleep(700)
       check('e 拖动不触发', (await tags()) === '参考图', await tiles())
-      await item(P.tall.name).click({ position: { x: 20, y: 20 }, modifiers: ['Shift'] }); await sleep(700)
+      await item(P.tall.name).click({ position: LOW, modifiers: ['Shift'] }); await sleep(700)
       check('e 多选不触发', (await tags()) === '参考图', await tiles())
       const stage = await win.locator(`${root} .ims-stage`).boundingBox()
       await blank(); await fit()
@@ -266,7 +266,7 @@ async function main() {
       await item(P.wide.name).click({ position: { x: 20, y: 20 } }); await until(async () => (await tags()).includes('改这张'))
       await say('film', '把天空改成黄昏', []); await until(async () => stub.seen.runs.length > runs); await sleep(1500)
       check('e 发出去带着两张图,输入框清空', !(await tiles()).length && (JSON.stringify(stub.seen.runs[runs]).match(/"mimeType":"image\/png"/g) || []).length === 2, await tiles())
-      await chat('film').locator('input[type="file"][accept="image/*"]').last().setInputFiles(own); await until(async () => (await tiles()).length === 1)
+      await chat('film').locator('input[type="file"]:not([accept])').first().setInputFiles(own); await until(async () => (await tiles()).length === 1)
       await blank(); check('e 发过之后点空白:后来加的图不动', (await tags()) === '参考图', await tiles())
       await chat('film').locator('.mk-tile button').first().click({ force: true }); await sleep(500)
     })
@@ -278,7 +278,7 @@ async function main() {
       check('f 切到视频,这张在首帧,只有一份', await until(async () => (await tags()) === '首帧*'), await tiles())
       await sleep(800); await shot('make-video')
       check('f 没发送、没开拍', stub.seen.runs.length === runs && !video.shoots.length, null)
-      await item(P.tall.name).click({ position: { x: 20, y: 20 } }); await sleep(900)
+      await item(P.tall.name).click({ position: LOW }); await sleep(900)
       check('f 视频里点另一张:换掉首帧', (await tags()) === '首帧*' && (await tiles()).length === 1, await tiles())
       await blank(); check('f 点空白:拿走', await until(async () => !(await tiles()).length), await tiles())
     })
@@ -301,9 +301,9 @@ async function main() {
     })
     await step('d', async () => {
       await unfold(); await fit()
-      const box = await item('海面推近-2').boundingBox()
-      await win.mouse.click(box.x + 12, box.y + 12); await sleep(300); await win.keyboard.press('Delete')
-      check('d 删得掉', await until(async () => (await board('film')).images.length === 3), (await board('film')).images.length)
+      await item('海面推近-2').click({ position: { x: 12, y: 12 } }); await sleep(300)
+      await win.keyboard.press('Delete')
+      check('d 点一下再按删除键:删得掉', await until(async () => (await board('film')).images.length === 3), (await board('film')).images.length)
       video.tickets = [...video.tickets, ticket(2, [ready(0, '灯塔亮起.mp4')])]
       await say('film', '再拍一段', filmed(2))
       check('d 新片子收进来,删掉的不回来', await until(async () => { const n = (await board('film')).images.map((i) => i.name).join(); return n.includes('灯塔亮起') && !n.includes('推近-2') }, 25_000), (await board('film')).images.map((i) => i.name))

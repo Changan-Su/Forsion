@@ -132,7 +132,7 @@ describe('add to the storyboard', () => {
   it('repeated clicks add one shot; it can be added again after that shot was removed', async () => {
     engine()
     const a = image('two')
-    await Promise.all([addToStoryboard(S, ['studio'], a), addToStoryboard(S, ['studio'], a)])
+    expect(await Promise.all([addToStoryboard(S, ['studio'], a), addToStoryboard(S, ['studio'], a)])).toEqual(['added', 'adding'])
     expect(await addToStoryboard(S, ['studio'], a)).toBe('already')
     expect(m.board.shots).toHaveLength(1)
     m.board = { rev: 99, film: {}, shots: [] }

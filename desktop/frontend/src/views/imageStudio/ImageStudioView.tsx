@@ -286,6 +286,8 @@ export function ImageCanvas({ boardId, compact = false, picking }: { boardId: st
       }} onPointerUpCapture={e => {
         const p = press.current
         press.current = null
+        // A click on an item leaves the focus where it was. Beside a chat that can be the chat box or a button, and Delete would go there.
+        if (compact && e.target === host.current) host.current.focus({ preventScroll: true })
         // After the canvas has set its selection.
         if (p?.id === e.pointerId && Math.hypot(e.clientX - p.x, e.clientY - p.y) <= CLICK_SLOP) setTimeout(() => clicked(p.key), 0)
         if (pan.current?.id === e.pointerId) { e.stopPropagation(); pan.current = null } }} onPointerCancel={() => { pan.current = null; press.current = null }} aria-label={t('imageStudio.title')} onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true) } }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false) }} onDrop={e => { e.preventDefault(); setDropping(false); if (!busy) void run(() => importFiles(Array.from(e.dataTransfer.files))) }}>
