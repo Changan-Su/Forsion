@@ -151,7 +151,7 @@ const between = (a: string, b: string): string => {
   if (i < 0 || j < 0) throw new Error(`marker not found: ${i < 0 ? a : b}`)
   return source.slice(i, j)
 }
-const typingStashSrc = between('    const typingStash = (): void => {', '    const pacer = createTypingDraftPacer(')
+const typingStashSrc = between('    const typingStash = ', '    const pacer = createTypingDraftPacer(')
 const settleSrc = between('  const settleUnsaved = (written?: string): void => {', '  /** 写成功:收掉')
 const restoreSrc = between('  const [draft, setDraft] = useState<UnsavedDraft | null>(() => {', '  const discardDraft = ')
 const isPristineSrc = between('  const [canonMemo] = useState(createCanonicalMemo)', '  /** 回灌入口')

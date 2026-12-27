@@ -26,7 +26,7 @@ export const TYPING_DRAFT_COMPOSE_POLL_MS = 150
 
 export interface TypingDraftDeps {
   /** 存一次草稿(同步)。返回值不影响节拍。 */
-  stash: () => void
+  stash: (reason?: 'quit') => void
   /** 此刻是否在输入法组字中。 */
   composing: () => boolean
   /** 此刻不宜存(例如笔记正在挪动、旧路径随时会没):跳过这一跳,下一次改动再起计时。 */
@@ -37,6 +37,8 @@ export interface TypingDraftDeps {
 }
 
 export interface TypingDraftPacer {
+  /** 退出时同步取一次，不等待组字提交，也不改变正在计时的节拍。 */
+  stashOnQuit: () => void
   /** 文档变了(每个改文档的事务都调)。已在计时就什么都不做 —— max-wait 语义。 */
   edit: () => void
   /** 卸载:停掉计时。 */
@@ -72,6 +74,9 @@ export function createTypingDraftPacer(deps: TypingDraftDeps): TypingDraftPacer 
   }
 
   return {
+    stashOnQuit: () => {
+      if (!disposed && !deps.composing() && !deps.blocked?.()) deps.stash('quit')
+    },
     edit: () => {
       if (disposed || timer != null) return
       timer = setTimer(fire, gap)

@@ -3554,10 +3554,10 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     // 连续打字期间的本机草稿(max-wait,见 typingDraft.ts):两级防抖在连打时一直被重置,崩溃会丢整段。只存草稿、不写盘,
     // 写盘节奏照旧等停手。和上面 stashNow 的差别:后面没有一发 writeNow 来收尾,所以不碰 pending,且「没有待写」时要
     // 主动收掉本实例存过的草稿 —— 不然打了字又撤回到盘上那版,这份过时草稿会在下次打开时误弹「恢复」。
-    const typingStash = (): void => {
+    const typingStash = (reason?: 'quit'): void => {
       if (pipe.readOnly || pipe.retired || pipe.dead) return
-      // 窗口没焦点:用户不在这里打字,停手后的正常写盘(及失焦那条)会接手;也省一次整篇序列化。
-      if (!document.hasFocus()) return
+      // 从别处发起退出时，失焦窗口也可能还握着最后几击。
+      if (reason !== 'quit' && !document.hasFocus()) return
       syncFromEditor()
       const text = composeFm(pipe.fm, pipe.body)
       if (!pipe.writing && text === pipe.lastSaved) { settleUnsaved(); return }
@@ -3642,6 +3642,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   useLayoutEffect(() => {
     return registerUnifiedPipe({
       path,
+      stashOnQuit: pipe.readOnly ? undefined : () => typingDraft.current?.stashOnQuit(),
       owner: pipe, // 同窗同篇通知时排除自己(announceUnifiedWrite)
       peerWrote: () => reconcileNow(), // 同窗另一实例刚写盘:与外部改动同一条回灌路径
       // ── 同篇多开的路由依据(G1-02):按路径的操作落到最近用过的实例;fm 补丁交给手里有待写的那个写。 ──

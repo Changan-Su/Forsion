@@ -1,16 +1,19 @@
 /**
- * 真 Electron,每次独立启动、独立库。在独立窗的白板或上下滚动的笔记本图片页画一笔,或改一格多维表,离开后读盘。
+ * 真 Electron，每例独立库。主窗编辑普通笔记，独立窗画白板、写笔记本图片页或改一格多维表。
  * 编辑后 exit 和 quit 都要求目标窗口一问一答。exit 用 app.exit 模拟托管引擎退出，跳过卸载事件。
  * quit 不启动内置引擎，要求目标窗口触发 beforeunload，应用触发 will-quit。
- * close 只关独立窗，reload 由主进程重载它。未编辑对照从启动稳定后取基线，exit 后逐字节比对。
- * 干净的白板和表格问询 0 次。上下滚动的画布一直登记着交笔回调，即使没写也会被问一次。
+ * close 只关独立窗（笔记也在独立窗打开），reload 由主进程重载目标窗口。和 quit 一样，离开后读盘核对最后内容。
+ * note 的 exit 等进程结束后先验文件，再用同一用户数据目录重开。0、300ms 要求文件不变，点恢复后正文与退出前一致。
+ * 未编辑对照要求文件字节不变，1500ms 要求文件已保存，两者重开都不提示。笔记和上下滚动的画布即使没改也会被问一次。
+ * 干净的白板和表格问询 0 次，未编辑对照从启动稳定后取基线。
  * 不覆盖崩溃、强杀、远端并发写或真实引擎停机。
  *
- * 在已构建的 desktop 下排队运行,缺省 0ms、每种一次、并行 4 个。把 <root> 换成工作区根目录。
+ * 在已构建的 desktop 下排队运行，缺省测 strip、board、db，0ms、每种一次、并行 4 个。把 <root> 换成工作区根目录。
  * node <root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what="白板、笔记本和多维表退出保存" --eta=1.5 -- npm run check:unsaved-exit
  * 选子集可在命令后加 -- --kind=board,db,strip --mode=exit,close --delay=0,300 --repeat=2 --jobs=4
+ * 只验笔记加 -- --kind=note。默认串行，避免其他窗口抢焦点触发失焦保存。exit 默认跑 0、300、1500ms，其余模式跑 0ms。
  * --case=edit 或 --case=untouched 只测其中一类。未编辑对照只随 exit 跑,不按延时重复。
- * exit 和 quit 要测防抖期内的改动。若延时长到自动保存已结束,问询次数会不符合断言。
+ * 白板、笔记本和多维表的 exit 和 quit 要在防抖期内测，自动保存后问询次数会变。
  */
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -22,7 +25,12 @@ const electron = require('./lib/launch-electron.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 
 const DESK = path.resolve(__dirname, '..')
-const files = { board: 'B.excalidraw.md', db: 'T.db', strip: 'N.notebook.md' }
+const files = { board: 'B.excalidraw.md', db: 'T.db', strip: 'N.notebook.md', note: 'Work.md' }
+const noteText = 'Draft'
+const noteInput = ' LASTEDIT'
+const noteLatest = noteText + noteInput
+const notePage = `[data-unified-path="${files.note}"]`
+const noteBody = `${notePage} ~ .unified-body .ProseMirror[contenteditable="true"]:visible`
 const pageNames = ['first.excalidraw.md', 'second.excalidraw.md']
 const notebook = [
   '---', 'forsion-notebook: 1', 'forsion-notebook-view: vertical', '---', '',
@@ -46,9 +54,9 @@ function plan() {
     kind: { type: 'string', default: 'strip,board,db' },
     mode: { type: 'string', default: 'exit,quit,close,reload' },
     case: { type: 'string', default: 'edit,untouched' },
-    delay: { type: 'string', default: '0' },
+    delay: { type: 'string' },
     repeat: { type: 'string', default: '1' },
-    jobs: { type: 'string', default: '4' },
+    jobs: { type: 'string' },
   } })
   const select = (key, options) => values[key].split(',').map(value => {
     if (!options.includes(value)) throw new Error(`--${key} 只接受 ${options.join(', ')}`)
@@ -61,13 +69,16 @@ function plan() {
   const kinds = select('kind', Object.keys(files))
   const modes = select('mode', ['exit', 'quit', 'close', 'reload'])
   const cases = select('case', ['edit', 'untouched'])
-  const delays = values.delay.split(',').map(s => number(s, 0))
+  const delays = (values.delay ?? '0').split(',').map(s => number(s, 0))
   const repeat = number(values.repeat, 1)
   const trials = []
   for (let run = 1; run <= repeat; run++) {
     for (const kind of kinds) {
       if (cases.includes('edit')) {
-        for (const mode of modes) for (const delay of delays) trials.push({ kind, mode, delay, run })
+        for (const mode of modes) {
+          const times = kind === 'note' && mode === 'exit' && values.delay == null ? [0, 300, 1500] : delays
+          for (const delay of times) trials.push({ kind, mode, delay, run })
+        }
       }
       if (cases.includes('untouched') && modes.includes('exit')) {
         trials.push({ kind, mode: 'exit', untouched: true, delay: 0, run })
@@ -75,7 +86,7 @@ function plan() {
     }
   }
   if (!trials.length) throw new Error('未编辑对照需要 --mode=exit')
-  return { trials, jobs: number(values.jobs, 1) }
+  return { trials, jobs: number(values.jobs ?? (kinds.includes('note') ? '1' : '4'), 1) }
 }
 
 function fixture(temp, kind) {
@@ -99,17 +110,17 @@ function fixture(temp, kind) {
       pages.push(page)
     }
     fs.writeFileSync(file, notebook)
+  } else if (kind === 'note') {
+    fs.writeFileSync(file, noteText + '\n')
   } else {
     fs.writeFileSync(file, kind === 'board' ? board() : db)
   }
   return { userData, file, pages }
 }
 
-async function openDetached(app, kind) {
-  const main = await app.firstWindow({ timeout: 30000 })
-  await main.waitForSelector('.dv-groupview', { timeout: 20000, state: 'attached' })
-  assert(await skipOnboarding(main), '未离开首启引导')
+async function openDetached(app, main, kind) {
   const view = {
+    note: { type: 'amadeus-editor', params: { notePath: files.note } },
     board: { type: 'amadeus-drawing', params: { drawingPath: files.board } },
     db: { type: 'amadeus-db', params: { dbPath: files.db } },
     strip: { type: 'amadeus-notebook', params: { notebookPath: files.strip } },
@@ -118,20 +129,19 @@ async function openDetached(app, kind) {
     app.waitForEvent('window', { timeout: 20000 }),
     main.evaluate(v => window.tangu.openDetached([v]), view),
   ])
-  const target = await (await app.browserWindow(win)).evaluate(w => ({ id: w.id, sender: w.webContents.id }))
-  return { win, target }
+  return win
 }
 
 // 进程退出后才能验盘。先把问询和回执记到临时文件,连同窗口和请求编号一起核对。
-async function watchExit(app, log, mode) {
-  await app.evaluate(({ app: a, BrowserWindow, ipcMain }, { file, mode }) => {
+async function watchExit(app, log, mode, note) {
+  await app.evaluate(({ app: a, BrowserWindow, ipcMain }, { file, mode, note }) => {
     const fs = process.getBuiltinModule('fs')
     const events = { asks: [], replies: [], beforeUnload: [], willQuit: false }
     const record = () => fs.writeFileSync(file, JSON.stringify(events))
     record()
     for (const win of BrowserWindow.getAllWindows()) {
       const wc = win.webContents
-      if (mode === 'quit') {
+      if (mode === 'quit' || note) {
         wc.on('console-message', ({ message }) => {
           if (message !== 'unsaved-exit:beforeunload') return
           events.beforeUnload.push(wc.id)
@@ -159,9 +169,11 @@ async function watchExit(app, log, mode) {
     a.on('before-quit', event => {
       if (event.defaultPrevented) return
       event.preventDefault()
-      setTimeout(() => a.exit(0), 50)
+      // 笔记要验证回执后立即退出，不能额外留时间让 localStorage 落盘。
+      if (note) queueMicrotask(() => a.exit(0))
+      else setTimeout(() => a.exit(0), 50)
     })
-  }, { file: log, mode })
+  }, { file: log, mode, note })
 }
 
 async function stroke(win, x, y, step, height) {
@@ -217,6 +229,17 @@ async function settleDrawing(file, initial) {
 }
 
 async function prepare(win, kind, untouched, drawing) {
+  if (kind === 'note') {
+    const editor = win.locator(noteBody)
+    await editor.waitFor({ timeout: 20000 })
+    assert.equal(await editor.textContent(), noteText, '未打开夹具笔记')
+    if (untouched) return
+    await editor.locator('p').first().click()
+    await win.keyboard.press('End')
+    await win.keyboard.insertText(noteInput)
+    assert.equal(await editor.textContent(), noteLatest, '最后一次输入未进入正文')
+    return
+  }
   if (kind === 'db') {
     const cell = win.locator('.amx-db-value-display', { hasText: /^abc$/ })
     await cell.waitFor({ timeout: 12000 })
@@ -244,6 +267,18 @@ async function prepare(win, kind, untouched, drawing) {
   await win.keyboard.press('p')
   await sleep(200)
   await stroke(win, box.x + box.width / 2 - 80, box.y + box.height / 2, 14, 12)
+}
+
+async function checkReopenedNote(win, expected, recover) {
+  const editor = win.locator(noteBody)
+  await editor.waitFor({ timeout: 20000 })
+  assert.equal(await editor.textContent(), expected, '重开后应先显示文件正文')
+  const draft = win.locator(`${notePage} [data-save="draft"]`)
+  assert.equal(await draft.count(), recover ? 1 : 0, recover ? '重开后没有恢复提示' : '重开后出现过时草稿')
+  if (!recover) return
+  await draft.locator('button.primary').click()
+  await editor.filter({ hasText: noteLatest }).waitFor()
+  assert.equal(await editor.textContent(), noteLatest, '恢复后的正文和退出前不同')
 }
 
 async function withTimeout(work, ms, label) {
@@ -281,27 +316,39 @@ async function trial({ kind, mode, delay, untouched }) {
   try {
     const { file, pages, userData } = fixture(temp, kind)
     const log = path.join(temp, 'quit.json')
-    app = await electron.launch({
-      args: [`--user-data-dir=${userData}`, '--lang=zh-CN', DESK], cwd: DESK,
-      env: {
-        ...process.env, TANGU_HOME: path.join(temp, 'home'), FORSION_WORKSPACE_DIR: path.join(temp, 'workspace'),
-        TANGU_BACKEND_URL: 'http://127.0.0.1:1', TANGU_HARNESS_QUIET: '1', PI_CU_SOCKET_PATH: path.join(temp, 'b.sock'),
-      },
-    })
-    child = app.process()
-    exited = new Promise(resolve => child.once('exit', (code, signal) => resolve(code ?? signal)))
-    const { win, target } = await openDetached(app, kind)
-    if (mode === 'exit' || mode === 'quit') await watchExit(app, log, mode)
+    const mainNote = kind === 'note' && mode !== 'close'
+    const launch = async (reopen = false) => {
+      app = await electron.launch({
+        args: [`--user-data-dir=${userData}`, '--lang=zh-CN', DESK, ...(mainNote ? [file] : [])], cwd: DESK,
+        env: {
+          ...process.env, TANGU_HOME: path.join(temp, 'home'), FORSION_WORKSPACE_DIR: path.join(temp, 'workspace'),
+          TANGU_BACKEND_URL: 'http://127.0.0.1:1', TANGU_HARNESS_QUIET: '1', PI_CU_SOCKET_PATH: path.join(temp, 'b.sock'),
+        },
+      })
+      child = app.process()
+      exited = new Promise(resolve => child.once('exit', (code, signal) => resolve(code ?? signal)))
+      const main = await app.firstWindow({ timeout: 30000 })
+      await main.waitForSelector('.dv-groupview', { timeout: 20000, state: 'attached' })
+      assert(await skipOnboarding(main, reopen ? 1000 : undefined), '未离开首启引导')
+      return main
+    }
+    const main = await launch()
+    const win = mainNote ? main : await openDetached(app, main, kind)
+    const target = await (await app.browserWindow(win)).evaluate(w => ({ id: w.id, sender: w.webContents.id }))
+    if (mode === 'exit' || mode === 'quit') await watchExit(app, log, mode, mainNote)
     await prepare(win, kind, untouched, pages[0] ?? file)
-    if (mode === 'quit') {
+    if (mode === 'quit' || (mainNote && mode === 'exit')) {
       await win.evaluate(() => {
         window.addEventListener('beforeunload', event => {
           if (event.isTrusted) console.info('unsaved-exit:beforeunload')
         }, { once: true })
       })
     }
-    const baseline = untouched ? new Map([file, ...pages].map(name => [name, fs.readFileSync(name)])) : null
+    const baseline = untouched && kind !== 'note' ? new Map([file, ...pages].map(name => [name, fs.readFileSync(name)])) : null
     if (delay) await sleep(delay)
+    if (mainNote && mode === 'exit' && delay >= 1500) {
+      assert.equal(fs.readFileSync(file, 'utf8'), noteLatest + '\n', '退出前自动保存未完成')
+    }
     if (mode === 'exit' || mode === 'quit') {
       await app.evaluate(({ app: a }) => { setTimeout(() => a.quit(), 0) })
       assert.equal(await withTimeout(exited, 20000, '退出'), 0, '进程异常退出')
@@ -316,9 +363,15 @@ async function trial({ kind, mode, delay, untouched }) {
       ])
       await sleep(3500) // 主进程仍在运行,等它处理关窗时已经发出的写入。
     }
+    if (kind === 'note') {
+      const recover = mode === 'exit' && !untouched && delay < 1000
+      const expected = untouched || recover ? noteText : noteLatest
+      assert.deepEqual(fs.readFileSync(file), Buffer.from(expected + '\n'), '离开后笔记文件内容不符')
+      if (mode === 'exit') await checkReopenedNote(await launch(true), expected, recover)
+    }
     if (mode === 'exit' || mode === 'quit') {
       const { asks, replies, beforeUnload, willQuit } = JSON.parse(fs.readFileSync(log, 'utf8'))
-      const count = untouched && kind !== 'strip' ? 0 : 1
+      const count = untouched && kind !== 'strip' && kind !== 'note' ? 0 : 1
       assert.equal(asks.length, count, `问询 ${asks.length} 次,回执 ${replies.length} 次`)
       assert.equal(replies.length, count, `问询 ${asks.length} 次,回执 ${replies.length} 次`)
       if (count) {
@@ -329,9 +382,11 @@ async function trial({ kind, mode, delay, untouched }) {
       if (mode === 'quit') {
         assert.equal(willQuit, true, '原生退出应触发 will-quit')
         assert.ok(beforeUnload.includes(target.sender), '目标窗口未触发 beforeunload')
+      } else if (mainNote) {
+        assert.ok(!beforeUnload.includes(target.sender), 'exit 不应触发 beforeunload')
       }
     }
-    checkFiles(file, pages, kind, baseline)
+    if (kind !== 'note') checkFiles(file, pages, kind, baseline)
   } finally {
     try {
       if (child && child.exitCode === null && child.signalCode === null) {

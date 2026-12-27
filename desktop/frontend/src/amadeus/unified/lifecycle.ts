@@ -5,10 +5,13 @@
  *  - flushUnifiedScopes():换库/全局落盘前,所有 unified 实例待写先落地(pageStore.flushAllScopes 调)。
  *  - retireUnifiedPath(path):该路径(或其子树)的 unified 实例全部退休 —— 此后任何写盘一律跳过。
  *    删除/改名/移动的发起方在动文件**之前**调它。
- *  零依赖(被 pageStore 反向 import,不许在这里 import pageStore/UnifiedPage,否则模块环)。 */
+ *  pageStore 依赖本模块，这里不能反向导入 pageStore 或 UnifiedPage。 */
+import { registerQuitSave } from '../../views/openMdEditors'
 
 export interface UnifiedPipeHandle {
   path: string
+  /** 只同步保留本机草稿，不进入文件保存流程。只读实例不提供。 */
+  stashOnQuit?: () => void
   /** strict=true must reject write failures and drain all pending edits before retiring. */
   flush: (strict?: boolean) => Promise<void>
   /** 停写。movedTo = 这篇是被**挪走 / 改名**到了那里(删除 / 切号时不给):实例据此把还没落盘的字存成新路径的草稿
@@ -110,9 +113,15 @@ export function subscribeUnified(f: () => void): () => void {
 
 export function registerUnifiedPipe(h: UnifiedPipeHandle): () => void {
   handles.add(h)
+  // 退出可能早于编辑器上报第一击。每个实例只参加首轮，异常由握手逐个隔离。
+  const changed = h.stashOnQuit && registerQuitSave({
+    unsaved: retry => !retry && handles.has(h),
+    save: async () => { h.stashOnQuit?.() },
+  })
   bumpGen()
   return () => {
     handles.delete(h)
+    changed?.()
     bumpGen()
   }
 }
