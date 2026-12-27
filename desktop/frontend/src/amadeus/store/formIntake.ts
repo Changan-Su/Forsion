@@ -1,5 +1,5 @@
 /**
- * 问卷答案并进多维表。服务端只收着答案,写表由主人开着的客户端做。
+ * 问卷答案并进多维表。服务端收到就先自己并;没并成的留着(表读不出、有它算不出的列、还不知道主人的时区,或者服务端太旧),由主人开着的客户端并。
  *
  * 写的是云端那份,不管当前打开的是哪个库、有没有同步到本机:读到什么版本就只在那个版本上写(序号、内容、文件编号都要对上),
  * 写成功才告诉服务端「已并入」。打开着的表和本机的副本按平常的外部改动跟上来。
@@ -13,6 +13,7 @@ import { registerMessages, translate } from '../../i18n'
 import type { CloudTableRef } from '../../types'
 import { emitAmadeusToast } from '../unified/writeSafety'
 import { newRowCells } from '../blocks/database/propertyTypes'
+import { useApp } from '../../stores/appStore'
 
 registerMessages({
   'formintake.time': { zh: '提交时间', en: 'Submitted at' },
@@ -83,9 +84,37 @@ export function pullForms(): Promise<void> {
 async function pull(): Promise<void> {
   const collab = window.amadeusCollab
   if (!collab?.pendingResponses) return
-  const r = await collab.pendingResponses()
+  const who = account(), r = await collab.pendingResponses()
   live = r.live
+  void tellWriter(collab, r, who).catch(() => {}) // 送不成不耽误并表,下一轮再送
   for (const { vaultId, path } of r.pending) await intakeTable({ vaultId, path }).catch(() => {}) // 一张表没并成不影响别的
+}
+
+const WRITER_KEY = 'forsion.form.writer'
+/** 现在登录的是哪台服务端上的哪个账号(编号里带着服务端地址)。手机端没有编号,用地址加用户名。还不知道时是空的。 */
+const account = (): string => {
+  const a = useApp.getState().authInfo
+  return a?.accountId ?? (a?.username ? `${a.cloudUrl}::${a.username}` : '')
+}
+const writerNow = (): string => JSON.stringify({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...formColumnNames() })
+let telling: Promise<void> | null = null
+/** 服务端替主人写表时要用的时区和两个列名。服务端还没有就送;有了,只在这台设备的时区或界面语言变了时再送,
+ *  几台设备各在各的时区时才不会互相改来改去。送过什么按账号记在本机,不知道是哪个账号就不记。
+ *  上一次还没回来时不送第二次,回来后值变了再送一次。旧服务端不带 writer,不送。 */
+async function tellWriter(collab: NonNullable<Window['amadeusCollab']>, r: { live: boolean; pending: unknown[]; writer?: boolean }, who: string): Promise<void> {
+  if (typeof r.writer !== 'boolean' || !collab.setFormWriter || (!r.live && !r.pending.length) || telling || account() !== who) return
+  const now = writerNow(), key = `${WRITER_KEY}:${who}`
+  const remember = (value: string): void => { if (who) try { localStorage.setItem(key, value) } catch { /* 记不住就当没变过 */ } }
+  let last: string | null = null
+  if (who) try { last = localStorage.getItem(key) } catch { /* 同上 */ }
+  if (r.writer && (last === null || last === now)) { if (last === null) remember(now); return }
+  const send = async (value: string): Promise<void> => { await collab.setFormWriter!(JSON.parse(value)); remember(value) }
+  telling = (async () => {
+    await send(now)
+    const next = writerNow()
+    if (next !== now && account() === who) await send(next)
+  })()
+  try { await telling } finally { telling = null }
 }
 
 const EVERY_MS = 60_000, FOCUS_GAP_MS = 10_000

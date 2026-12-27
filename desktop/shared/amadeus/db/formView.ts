@@ -1,8 +1,8 @@
 /** 表单视图 = 问卷。题目清单、公开的问卷定义、答案校验、并入表里,都在这里;服务端和客户端用同一份
  *  (正典在本仓,`server/scripts/sync-amadeus-shared.mjs` 拷过去)。纯逻辑,不碰存储。
  *
- *  ⚠️ 新字段(DbViewForm 的 fields / labels / intro / layout / submitterCol,DbFile.intake)都可选,老客户端存一次表就会丢。
- *  丢了 fields 时不能按 hidden 推题目:后来加的列会跟着跑进已经公开的问卷。已发布的用服务端留的那份(FormKeep)。 */
+ *  ⚠️ DbViewForm 的 fields / labels / intro / layout / submitterCol / fills / when 和 DbFile.intake 都可选:不认识它们的客户端存一次表,这几项就没了。
+ *  fields 没了不能按 hidden 推题目:后来加的列会跟着跑进已经公开的问卷。发布过的问卷在服务端有一份(FormKeep),从那里补;没发布过的补不回来。 */
 import { parseCalDate } from './calDate'
 import { localMinuteStamp } from './stamp'
 import { viewsOf, type CellValue, type DbColumn, type DbFile, type DbRow, type DbView, type DbViewForm } from './schema'
@@ -21,15 +21,21 @@ export const isFillable = (type: string): boolean => !NOT_FILLABLE.has(type)
 export const TILE_MAX = 8
 export const FORM_LIMITS = { text: 5000, url: 2000, bytes: 64 * 1024 }
 
-/** 老客户端会丢的那几项设置。服务端给已发布的问卷留一份。 */
-export type FormKeep = Pick<DbViewForm, 'labels' | 'intro' | 'layout' | 'submitterCol'> & { fields: string[] }
+/** 不认识的客户端存盘时会丢的那几项设置。问卷发布着,服务端就留有一份。 */
+export type FormKeep = Pick<DbViewForm, 'labels' | 'intro' | 'layout' | 'submitterCol' | 'fills' | 'when'> & { fields: string[] }
 export const keepOf = (view: DbView): FormKeep | null => {
   const f = view.form
-  return f?.fields ? { fields: f.fields, labels: f.labels, intro: f.intro, layout: f.layout, submitterCol: f.submitterCol } : null
+  return f?.fields ? { fields: f.fields, labels: f.labels, intro: f.intro, layout: f.layout, submitterCol: f.submitterCol, fills: f.fills, when: f.when } : null
 }
-/** 表里还有题目清单就用表里的;没有才用留下的那份。 */
-export const withKeep = (view: DbView, keep: FormKeep | null | undefined): DbView =>
-  view.form?.fields || !keep ? view : { ...view, form: { ...view.form, ...keep } }
+/** 补上丢了的设置。表里有题目清单就用表里的,没有才整份换成 keep。
+ *  fills 和 when 各看各的:客户端可能只认得题目清单,存盘时只丢这两样。键在、值是 {} 表示用户清空过,不补。
+ *  keep 为空(没发布过、还没读到)时原样返回。编辑、应用内填写和公开页都要先过这一步,看到的才是同一份问卷。 */
+export const withKeep = (view: DbView, keep: FormKeep | null | undefined): DbView => {
+  const f = view.form
+  if (!keep) return view
+  if (!f?.fields) return { ...view, form: { ...f, ...keep } }
+  return (f.fills || !keep.fills) && (f.when || !keep.when) ? view : { ...view, form: { ...f, fills: f.fills ?? keep.fills, when: f.when ?? keep.when } }
+}
 
 /** 问卷里的列,按题目顺序。没有题目清单的老表单:表里的列序减去隐藏的。 */
 export function formFields(columns: DbColumn[], view: Pick<DbView, 'hidden' | 'form'>): DbColumn[] {
@@ -66,10 +72,81 @@ export function keepNewColumnsOut(before: DbFile, after: DbFile): DbFile {
     return hide.length ? { ...v, hidden: [...(v.hidden ?? []), ...hide] } : v
   }) }
 }
-/** 改这张问卷之前先把题目清单写死。 */
+/** 问卷的题目、填空、条件只从这些列里取。装着填写人名字的列不在内。 */
+export const formColumns = (db: DbFile): DbColumn[] => { const secret = submitterCols(db); return db.columns.filter((c) => !secret.has(c.id)) }
+/** 改这张问卷之前先把题目清单写死。fills、when 缺着就让它缺着:替用户写成 {} 等于说「清空过」,以后读到 keep 也不会补。 */
 export const pinFields = (columns: DbColumn[], view: DbView, keep?: FormKeep | null): DbView => {
   const v = withKeep(view, keep)
   return withFields(columns, v, v.form?.fields ?? formFields(columns, v).map((c) => c.id))
+}
+
+// ── 选中后填空、满足条件才出现 ───────────────────────────────────────────────
+
+const own = <T>(map: Record<string, T> | undefined, key: string): T | undefined => (map && Object.hasOwn(map, key) ? map[key] : undefined)
+const isChoice = (type: string): boolean => type === 'select' || type === 'multiselect'
+/** 填空写进去的那些列。它们跟着题目走,不单独当题,也不出现在「还没放进来的列」里。 */
+export const fillCols = (view: DbView): Set<string> => new Set(Object.values(view.form?.fills ?? {}).flatMap((m) => Object.values(m).map((x) => x.col)))
+/** 这道题哪些选项选中后要填空。选项或列没了、列不是文字了、列自己就是一道题:不算。 */
+export function fillsOf(columns: DbColumn[], view: DbView, col: DbColumn): FormFill[] {
+  const map = isChoice(col.type) ? own(view.form?.fills, col.id) : undefined
+  return !map ? [] : [...new Set(col.options ?? [])].flatMap((option) => {
+    const f = own(map, option), to = f && columns.find((c) => c.id === f.col)
+    return to?.type === 'text' && !view.form?.fields?.includes(to.id) ? [{ option, id: to.id, required: !f!.optional }] : []
+  })
+}
+/** 这道题的出现条件。看的那道题得排在它前面、还是选择题、选项还在;不成立就没有条件,一直显示。 */
+export function whenOf(columns: DbColumn[], view: DbView, colId: string): FormWhen | undefined {
+  const w = own(view.form?.when, colId), list = w ? formFields(columns, view) : [], at = list.findIndex((c) => c.id === w?.col)
+  if (!w || at < 0 || at >= list.findIndex((c) => c.id === colId) || !isChoice(list[at].type)) return undefined
+  const picks = w.in.filter((o) => list[at].options?.includes(o))
+  return picks.length ? { id: w.col, in: picks } : undefined
+}
+/** 去掉已经不成立的条件(看的题移走了、排到后面去了)。only = 只收拾这几道题的。dropped = 去掉了哪几道题的。 */
+export function pruneWhen(columns: DbColumn[], view: DbView, only?: string[]): { view: DbView; dropped: string[] } {
+  const dropped = Object.keys(view.form?.when ?? {}).filter((id) => (!only || only.includes(id)) && !whenOf(columns, view, id))
+  if (!dropped.length) return { view, dropped }
+  return { view: { ...view, form: { ...view.form, when: Object.fromEntries(Object.entries(view.form!.when!).filter(([id]) => !dropped.includes(id))) } }, dropped }
+}
+/** 按现在的答案,哪些题该出现。看的那道题自己没出现,它也不出现。list 按题目顺序。 */
+export function shownIds(list: Array<{ id: string; when?: FormWhen }>, answers: Record<string, unknown>): Set<string> {
+  const shown = new Set<string>()
+  for (const q of list) {
+    if (q.when) {
+      const v = shown.has(q.when.id) ? own(answers, q.when.id) : undefined
+      if (!(Array.isArray(v) ? v : [v]).some((x) => typeof x === 'string' && q.when!.in.includes(x))) continue
+    }
+    shown.add(q.id)
+  }
+  return shown
+}
+/** 关着的补充列里,哪些能还给这个选项:一列文字,不是任何一张问卷的题目、填空或提交人,而且有字的每一行在这道题上都选了它。
+ *  后一条防止把别的选项收来的回答接到它名下。written = 里面有字;空列谁都能用。 */
+export function idleFills(d: DbFile, colId: string, option: string): Array<{ column: DbColumn; written: boolean }> {
+  const taken = new Set([...submitterCols(d), ...viewsOf(d).flatMap((v) => [
+    ...(v.form?.fields ?? []), ...(v.type === 'form' ? formFields(d.columns, v).map((c) => c.id) : []), ...fillCols(v)])])
+  return d.columns.flatMap((column) => {
+    if (column.type !== 'text' || column.id === colId || taken.has(column.id)) return []
+    const rows = d.rows.filter((r) => String(r.cells[column.id] ?? '').trim())
+    const mine = rows.every((r) => { const v = r.cells[colId]; return Array.isArray(v) ? v.includes(option) : v === option })
+    return mine ? [{ column, written: rows.length > 0 }] : []
+  })
+}
+/** 给一个选项加上填空。已经开着的、选项不在了的,原样返回。
+ *  有同名又能还给它的旧列就接着用,那一列的位置和显隐不动;没有就新建:排在题目那一列右边,有自己列序的视图里也排在它右边。
+ *  问卷里不多出一道题。column.id 要在外面取好,存盘冲突重放时用同一个编号,才不会建出两列;这个编号已经有别的列在用就不动。 */
+export function addFill(d: DbFile, viewId: string, colId: string, option: string, column: { id: string; name: string }): DbFile {
+  const col = d.columns.find((c) => c.id === colId), view = viewsOf(d).find((v) => v.id === viewId)
+  if (!col || !view || !isChoice(col.type) || !col.options?.includes(option) || fillsOf(d.columns, view, col).some((f) => f.option === option)) return d
+  const same = idleFills(d, colId, option).filter((x) => x.column.name === column.name), old = (same.find((x) => x.written) ?? same[0])?.column
+  if (!old && d.columns.some((c) => c.id === column.id)) return d
+  const id = old?.id ?? column.id
+  const columns = old ? d.columns : d.columns.flatMap((c) => (c.id === colId ? [c, { id, name: column.name, type: 'text' }] : [c]))
+  const next = keepNewColumnsOut(d, { ...d, columns })
+  return { ...next, views: viewsOf(next).map((v) => {
+    const at = v.order?.includes(id) ? -1 : v.order?.indexOf(colId) ?? -1
+    const o = at < 0 ? v : { ...v, order: [...v.order!.slice(0, at + 1), id, ...v.order!.slice(at + 1)] }
+    return v.id !== viewId ? o : { ...o, form: { ...o.form, fills: { ...o.form?.fills, [colId]: { ...own(o.form?.fills, colId), [option]: { col: id } } } } }
+  }) }
 }
 
 // ── 公开的问卷 ───────────────────────────────────────────────────────────────
@@ -83,13 +160,18 @@ export interface FormQuestion {
   options?: string[]
   layout?: 'tiles' | 'menu'
   value?: CellValue
+  /** 选中后要填空的选项;答案按 id 单独交。 */
+  fill?: FormFill[]
+  when?: FormWhen
 }
+export interface FormFill { option: string; id: string; required: boolean }
+export interface FormWhen { id: string; in: string[] }
 export interface PublicForm { title: string; intro?: string; submitText?: string; questions: FormQuestion[]; rev: string }
 
 const layoutOf = (view: DbView, col: DbColumn, options: string[]): 'tiles' | 'menu' => view.form?.layout?.[col.id] ?? (options.length <= TILE_MAX ? 'tiles' : 'menu')
 
-/** 一道题。值不合规矩的缺省值不带。 */
-export function questionOf(view: DbView, col: DbColumn): FormQuestion | null {
+/** 一道题。值不合规矩的缺省值不带。给了 columns 才带填空和出现条件。 */
+export function questionOf(view: DbView, col: DbColumn, columns?: DbColumn[]): FormQuestion | null {
   const type = questionType(col.type)
   if (!type) return null
   const f = view.form ?? {}
@@ -99,19 +181,24 @@ export function questionOf(view: DbView, col: DbColumn): FormQuestion | null {
   if (type === 'select' || type === 'multiselect') { q.options = [...new Set(col.options ?? [])]; q.layout = layoutOf(view, col, q.options) }
   const value = f.defaults && Object.hasOwn(f.defaults, col.id) ? checkAnswer(q, f.defaults[col.id]) : null
   if (value && 'value' in value && value.value !== undefined) q.value = value.value
+  const fill = columns ? fillsOf(columns, view, col) : [], when = columns && whenOf(columns, view, col.id)
+  if (fill.length) q.fill = fill
+  if (when) q.when = when
   return q
 }
 
 /** 发给填写人的那一份:只有放进问卷、又能对外的列。 */
 export function publicForm(db: DbFile, view: DbView): PublicForm {
   const f = view.form ?? {}
-  const questions = cleanJson(formFields(db.columns, view).flatMap((c) => questionOf(view, c) ?? []))
+  const columns = formColumns(db)
+  const questions = cleanJson(formFields(columns, view).flatMap((c) => questionOf(view, c, columns) ?? []))
   return cleanJson({
     title: f.title?.trim() || view.name,
     ...(f.intro?.trim() ? { intro: f.intro.trim() } : {}),
     ...(f.submitText?.trim() ? { submitText: f.submitText.trim() } : {}),
     questions,
-    rev: fingerprint(JSON.stringify(questions.map((q) => [q.id, q.type, !!q.required, q.options ?? null]))),
+    // 没有填空和条件时不往指纹里加东西:只多了空位置也会让正开着的填写页白白重新取题
+    rev: fingerprint(JSON.stringify(questions.map((q) => [q.id, q.type, !!q.required, q.options ?? null, ...(q.fill || q.when ? [q.fill ?? null, q.when ?? null] : [])]))),
   })
 }
 export function fingerprint(text: string): string {
@@ -156,14 +243,21 @@ export function checkAnswer(q: Pick<FormQuestion, 'type' | 'options'>, raw: unkn
 }
 
 export type AnswerCheck = { ok: true; cells: Record<string, CellValue> } | { ok: false; problems: Record<string, AnswerProblem> }
-/** 只看 questions 里的题;别的键一律丢掉,不报错。 */
+/** 只看 questions 里的题;别的键一律丢掉,不报错。没出现的题不收也不拦,没选中的选项后面填的字不收。 */
 export function checkAnswers(questions: FormQuestion[], answers: Record<string, unknown>, enforceRequired = true): AnswerCheck {
   const cells: Record<string, CellValue> = {}, problems: Record<string, AnswerProblem> = {}
-  for (const q of questions) {
-    const r = checkAnswer(q, Object.hasOwn(answers, q.id) ? answers[q.id] : undefined)
+  const shown = shownIds(questions, answers)
+  const take = (q: Pick<FormQuestion, 'id' | 'type' | 'options' | 'required'>): void => {
+    const r = checkAnswer(q, own(answers, q.id))
     if ('problem' in r) problems[q.id] = r.problem
     else if (r.value !== undefined) cells[q.id] = r.value
     else if (q.required && enforceRequired) problems[q.id] = 'required'
+  }
+  for (const q of questions) {
+    if (!shown.has(q.id)) continue
+    take(q)
+    const v = own(cells, q.id), picked = Array.isArray(v) ? v : [v]
+    for (const f of q.fill ?? []) if (picked.includes(f.option)) take({ id: f.id, type: 'text', ...(f.required ? { required: true } : {}) })
   }
   return Object.keys(problems).length ? { ok: false, problems } : { ok: true, cells }
 }
@@ -221,12 +315,21 @@ export function intakeText(text: string, before: DbFile, after: DbFile): string 
   return `${JSON.stringify(raw, null, 2)}\n`
 }
 
+/** 建行时只有客户端才算得出值的列:自动编号,和插件注册的列(可能有自己的初值)。有这种列的表,答案留给客户端来并。 */
+const SERVER_KNOWN = new Set([...Object.keys(QUESTION), 'page', 'rowlink', 'relation', 'person', 'file', 'formula', 'lookup', 'created', 'updated'])
+export const needsClientIntake = (d: DbFile): boolean => !!d.source || d.columns.some((c) => !SERVER_KNOWN.has(c.type))
+
 export const responseRowId = (id: string): string => `fr_${id}`
+/** 交的时候选项还叫旧名字:换成现在的。旧名字又被重新加成了选项,就照原样。 */
+const nowNamed = (c: DbColumn, v: CellValue): CellValue => {
+  const one = (s: string): string => (c.options?.includes(s) ? s : own(c.optionWas, s) ?? s)
+  return !isChoice(c.type) || !c.optionWas ? v : Array.isArray(v) ? [...new Set(v.map(one))] : typeof v === 'string' ? one(v) : v
+}
 
 /** 把一批答案并进表。纯函数,重放多次结果一样:
  *  已经并到第几份记在 intake 里,和新行一起写盘;小于等于它的跳过,用户删掉的行不会再冒出来;行编号由答案编号定。
  *  stamp = 建行时程序写的格子(自动编号等),按当时的表算。 */
-export function mergeResponses(d: DbFile, items: FormResponse[], names: FormColumnNames, opts: { hideIn?: string[]; resets?: FormClaim['resets']; stamp?: (d: DbFile) => Record<string, CellValue> } = {}): DbFile {
+export function mergeResponses(d: DbFile, items: FormResponse[], names: FormColumnNames, opts: { hideIn?: string[]; resets?: FormClaim['resets']; stamp?: (d: DbFile) => Record<string, CellValue>; /** 时刻 → 写进「提交时间」的字;缺 = 本机时区。 */ at?: (d: Date) => string } = {}): DbFile {
   let next = d
   const intake = { ...(d.intake ?? {}) }
   // 只认服务端看见的那个坏值:别的设备可能刚并过更新的答案,进度比手里这批大是正常的
@@ -238,9 +341,9 @@ export function mergeResponses(d: DbFile, items: FormResponse[], names: FormColu
     if (next.rows.some((r) => r.id === id)) continue
     next = ensureFormColumns(next, it.viewId, names, { submitter: !!it.submitter, hideIn: opts.hideIn })
     const cells: Record<string, CellValue> = {}
-    for (const c of next.columns) if (isFillable(c.type) && Object.hasOwn(it.cells, c.id) && it.cells[c.id] != null) cells[c.id] = it.cells[c.id]
+    for (const c of next.columns) if (isFillable(c.type) && Object.hasOwn(it.cells, c.id) && it.cells[c.id] != null) cells[c.id] = nowNamed(c, it.cells[c.id])
     Object.assign(cells, opts.stamp?.(next))
-    for (const c of next.columns) if (c.type === 'created') cells[c.id] = localMinuteStamp(new Date(it.submittedAt))
+    for (const c of next.columns) if (c.type === 'created') cells[c.id] = (opts.at ?? localMinuteStamp)(new Date(it.submittedAt))
     const user = it.submitter ? viewsOf(next).find((v) => v.id === it.viewId)?.form?.submitterCol ?? SUBMITTER_COL : null
     if (user && next.columns.some((c) => c.id === user)) cells[user] = it.submitter!
     next = { ...next, rows: [...next.rows, { id, cells } satisfies DbRow] }

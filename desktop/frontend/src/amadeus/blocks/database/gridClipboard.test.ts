@@ -147,6 +147,15 @@ describe('rows added by a paste', () => {
     expect(applyWrites(d, [{ rowId: 'n1', colId: 'score', text: 'abc' }, { rowId: 'n2', colId: 'no', text: '5' }], ['n1', 'n2'], ctx)).toBe(d)
     expect(applyWrites(d, [{ rowId: 'gone', colId: 'pick', text: 'New' }], [], ctx)).toBe(d)
   })
+  it('adds no choice when the view does not allow new ones', () => {
+    const d = table()
+    const fixed = { ...ctx, noNewOptions: true }
+    expect(applyWrites(d, [{ rowId: 'r1', colId: 'pick', text: 'New' }, { rowId: 'r1', colId: 'tags', text: 'x, y' }], [], fixed)).toBe(d)
+    const next = applyWrites(d, [{ rowId: 'r1', colId: 'pick', text: 'B' }, { rowId: 'r2', colId: 'pick', text: 'New' }], [], fixed)
+    expect(next.rows[0].cells.pick).toBe('B')
+    expect(next.rows[1].cells.pick).toBeUndefined()
+    expect(next.columns.find((c) => c.id === 'pick')?.options).toEqual(['A', 'B'])
+  })
   it('keeps an empty line between two pasted rows', () => {
     const out = applyWrites(table(), ['a', '', 'b'].map((text, i) => ({ rowId: `n${i}`, colId: 'title', text })), ['n0', 'n1', 'n2'], ctx)
     expect(out.rows.slice(3).map((r) => [r.cells.title, r.cells.no])).toEqual([['a', 4], [undefined, 5], ['b', 6]])

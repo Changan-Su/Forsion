@@ -1535,7 +1535,9 @@ declare global {
       /** 改问卷设置。 */
       updateViewPublish?(token: string, patch: Partial<AmadeusFormSettings>, vaultId?: string): Promise<AmadeusViewPublish>
       // 问卷答案并进表(amadeus/store/formIntake.ts)。对着云端那份,和当前打开的是哪个库无关
-      pendingResponses?(): Promise<{ pending: Array<CloudTableRef & { count: number }>; live: boolean }>
+      pendingResponses?(): Promise<{ pending: Array<CloudTableRef & { count: number }>; live: boolean; /** 服务端存过这个账号的时区和列名没有。旧服务端不带。 */ writer?: boolean }>
+      /** 服务端替主人把答案写进表时用的时区和列名。 */
+      setFormWriter?(writer: { zone: string; time: string; submitter: string }): Promise<void>
       claimResponses?(target: CloudTableRef, device: string): Promise<FormClaim>
       ackResponses?(ids: string[]): Promise<{ merged: number }>
       readCloudTable?(target: CloudTableRef): Promise<CloudTable>
@@ -1800,6 +1802,8 @@ export interface AmadeusViewPublish {
   settings?: AmadeusFormSettings
   /** 服务端留的题目清单:表里的被老客户端丢掉时用它补回。 */
   keep?: FormKeep
+  /** 服务端会收的问卷功能:'fill' 选中后填空、'when' 出现条件。缺 = 服务端还不认得。 */
+  features?: string[]
 }
 
 /** 云端的一张多维表:哪个库、库内路径。 */

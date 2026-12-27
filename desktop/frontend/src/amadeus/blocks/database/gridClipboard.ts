@@ -193,6 +193,8 @@ export interface FitCtx {
   self: readonly string[]
   /** 当前视图按哪一列排层级;这一列不许绕成环,一成环整棵树就平铺了。 */
   tree?: string
+  /** 选项不许增加:要新加选项才放得下的,算填不进去。 */
+  noNewOptions?: boolean
 }
 /** undefined = 清空;null = 换不过去,原来的值留着。 */
 type Fitted = { value: CellValue | undefined; labels?: string[] } | null
@@ -317,7 +319,7 @@ export function resolveWrites(d: DbFile, writes: readonly CellWrite[], newRows: 
     if (w.from && !same(rows.get(w.from.rowId)?.cells[col.id], w.from.value)) continue
     let fit = fitCell(w, col, ctx.baseOf(col.type), ctx.self)
     if (fit && isSelfRefCol(col, self) && rowLinkIds(fit.value).includes(w.rowId)) fit = null
-    if (fit?.labels && w.picked && fit.labels.some((l) => !col.options?.includes(l))) fit = null
+    if (fit?.labels && (w.picked || ctx.noNewOptions) && fit.labels.some((l) => !col.options?.includes(l))) fit = null
     if (!fit) { out.failed++; if (added) added.failed++; continue }
     const value = typeof fit.value === 'string' && col === d.columns[0] ? titleLine(fit.value) : fit.value
     if (added) { if (value === undefined) added.cleared++; else added.filled++ }

@@ -50,7 +50,10 @@ export function renameColumnId(d: DbFile, from: string, to: string): DbFile {
     groupBy: id, treeCol: id, valueCol: id, dateCol: id, freezeCol: id, hidden: ids, order: ids, widths: keys, stats: keys,
     filters: (list) => list?.map(sorted), sorts: (list) => list?.map(sorted), sort: (s) => s && sorted(s),
     fold: (f) => f && swap(f, { by: ids, timeCol: id }), gantt: (g) => g && swap(g, { startCol: id, endCol: id }),
-    form: (f) => f && swap<DbViewForm>(f, { fields: ids, required: ids, labels: keys, desc: keys, layout: keys, defaults: keys, submitterCol: id }),
+    form: (f) => f && swap<DbViewForm>(f, { fields: ids, required: ids, labels: keys, desc: keys, layout: keys, defaults: keys, submitterCol: id,
+      fills: (all) => keys(all && Object.fromEntries(Object.entries(all).map(([q, m]) => [q, Object.fromEntries(Object.entries(m).map(([o, x]) => [o, { ...x, col: id(x.col) }]))]))),
+      when: (all) => keys(all && Object.fromEntries(Object.entries(all).map(([q, w]) => [q, { ...w, col: id(w.col) }]))),
+    }),
   }))
   return { ...d, columns: renameColumnAndFormulas(d.columns, from, to, to), ...(views ? { views } : {}) }
 }

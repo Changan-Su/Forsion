@@ -33,6 +33,8 @@ const changedKeys = (a: object, b: object, skip: string[] = []): string[] => {
   const x = a as Record<string, unknown>, y = b as Record<string, unknown>
   return [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => !skip.includes(k) && !same(x[k], y[k]))
 }
+/** 这两项空着时写 {}、不去掉键(schema.ts 的 DbViewForm):撤销回到没有,也写成 {}。 */
+const blank = (key: string): object | undefined => (key === 'fills' || key === 'when' ? {} : undefined)
 const get = (o: object | undefined, k: string): unknown => (o as Record<string, unknown> | undefined)?.[k]
 
 function listSteps<T extends { id: string }>(before: T[], after: T[], step: (item: T, at: Place, on: boolean) => void, pair: (a: T, b: T) => void): void {
@@ -81,7 +83,10 @@ export function diffDb(before: DbFile, after: DbFile): UndoPatch {
   if (before.views && after.views && before.views !== after.views) {
     listSteps(before.views, after.views, (view, at, on) => { out.push({ t: 'view', view, at, on }) }, (a, b) => {
       for (const key of changedKeys(a, b, ['id', 'form'])) out.push({ t: 'viewKey', view: a.id, key, was: get(a, key), now: get(b, key) })
-      for (const key of changedKeys(a.form ?? {}, b.form ?? {})) out.push({ t: 'viewKey', view: a.id, key: `form.${key}`, was: get(a.form, key), now: get(b.form, key) })
+      for (const key of changedKeys(a.form ?? {}, b.form ?? {})) {
+        const was = get(a.form, key) ?? blank(key), now = get(b.form, key) ?? blank(key)
+        if (!same(was, now)) out.push({ t: 'viewKey', view: a.id, key: `form.${key}`, was, now })
+      }
     })
   }
   return out
@@ -168,7 +173,7 @@ export function applyUndo(d: DbFile, patch: UndoPatch, dir: 'undo' | 'redo'): Un
       if (hit(s, !!c && same(get(c, s.key), back ? s.now : s.was))) columns = columns.map((x) => (x.id === s.col ? put(x, s.key, back ? s.was : s.now) : x))
     } else if (s.t === 'viewKey') {
       const v = views?.find((x) => x.id === s.view), inner = s.key.startsWith('form.') ? s.key.slice(5) : null
-      if (!hit(s, !!v && same(inner ? get(v.form, inner) : get(v, s.key), back ? s.now : s.was))) continue
+      if (!hit(s, !!v && same(inner ? get(v.form, inner) ?? blank(inner) : get(v, s.key), back ? s.now : s.was))) continue
       const to = back ? s.was : s.now
       views = views!.map((x) => (x.id !== s.view ? x : inner ? { ...x, form: put(x.form ?? {}, inner, to) } : put(x, s.key, to)))
     } else {
@@ -203,10 +208,13 @@ export function applyUndo(d: DbFile, patch: UndoPatch, dir: 'undo' | 'redo'): Un
     })
     for (const [id, steps] of cells) if (!seen.has(id)) skipped += steps.length
   }
-  // 新加的列最后才去掉:列改过,或者里面又填了东西(自己那一步填的上面已经退掉),就留着
+  // 新加的列最后才去掉:列改过,里面又填了东西(自己那一步填的上面已经退掉),或者问卷还在用它,就留着。
+  // 重做「删除列」不看问卷用不用:用户当时就是在用着的时候删的
+  const inUse = (id: string): boolean => !!views?.some(({ form: f }) => f && (f.fields?.includes(id) || Object.values(f.when ?? {}).some((w) => w.col === id)
+    || Object.entries(f.fills ?? {}).some(([q, m]) => (q === id && Object.keys(m).length > 0) || Object.values(m).some((x) => x.col === id))))
   for (const s of dropCols) {
     const c = columns.find((x) => x.id === s.column.id)
-    if (hit(s, !!c && same({ ...c, width: 0 }, { ...s.column, width: 0 }) && !rows.some((r) => r.cells[c.id] != null && r.cells[c.id] !== ''))) columns = columns.filter((x) => x.id !== s.column.id)
+    if (hit(s, !!c && !(back && inUse(c.id)) && same({ ...c, width: 0 }, { ...s.column, width: 0 }) && !rows.some((r) => r.cells[c.id] != null && r.cells[c.id] !== ''))) columns = columns.filter((x) => x.id !== s.column.id)
   }
   const done = applied.size
   return { db: done ? { ...d, rows, columns, ...(views ? { views } : {}) } : d, done, skipped, applied: patch.filter((s) => applied.has(s)) }
