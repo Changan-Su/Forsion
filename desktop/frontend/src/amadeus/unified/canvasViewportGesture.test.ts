@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, Profiler, useEffect, useRef, useState, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { createViewportGestureDriver, VIEWPORT_IDLE_MS, viewportInnerTransform, writeViewportDom } from './canvasViewportGesture'
-import { recallViewport, rememberViewport, type Viewport } from './canvasKit'
+import { forgetViewport, recallViewport, rememberViewport, type Viewport } from './canvasKit'
 import { CanvasStage } from './canvasStage'
 import { noteMemoryId } from './viewMemory'
 
@@ -274,6 +274,63 @@ describe('canvas viewport gesture driver', () => {
     expect(updates).toBe(1)
     expect(recallViewport(mounted.key)).toEqual({ x: 0, y: -7, z: 1 })
     act(() => mounted.root.unmount())
+    mounted.host.remove()
+  })
+
+  it('does not create inactive viewport memory and fits after a later active mount', () => {
+    vi.useFakeTimers()
+    const path = 'canvas-stage-inactive-fit'
+    const key = noteMemoryId(null, path)
+    forgetViewport(key)
+
+    const inactiveHost = document.createElement('div')
+    document.body.appendChild(inactiveHost)
+    const inactiveRoot = createRoot(inactiveHost)
+    act(() => inactiveRoot.render(createElement(CanvasStage, {
+      ...stageProps(path),
+      active: false,
+    })))
+    act(() => inactiveRoot.unmount())
+    inactiveHost.remove()
+    expect(recallViewport(key)).toBeUndefined()
+
+    const activeHost = document.createElement('div')
+    document.body.appendChild(activeHost)
+    const activeRoot = createRoot(activeHost)
+    const view: { dom: HTMLElement | null } = { dom: null }
+    act(() => activeRoot.render(createElement(CanvasStage, {
+      ...stageProps(path, () => view as never),
+      children: createElement('div', { className: 'amx-ucard', 'data-anchor': 'far-card' }),
+    })))
+    const stage = activeHost.querySelector<HTMLElement>('.amx-stage')!
+    const inner = activeHost.querySelector<HTMLElement>('.amx-stage-inner')!
+    stage.getBoundingClientRect = () => ({
+      left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}),
+    })
+    const card = activeHost.querySelector<HTMLElement>('.amx-ucard')!
+    card.getBoundingClientRect = () => ({
+      left: 1000, top: 800, right: 1200, bottom: 1000, width: 200, height: 200,
+      x: 1000, y: 800, toJSON: () => ({}),
+    })
+    view.dom = card
+    act(() => { vi.advanceTimersByTime(220) })
+    expect(inner.style.transform).toBe(viewportInnerTransform({ x: -700, y: -600, z: 1 }))
+    expect(recallViewport(key)).toEqual({ x: -700, y: -600, z: 1 })
+    act(() => activeRoot.unmount())
+    activeHost.remove()
+  })
+
+  it('persists the latest visual viewport when an active stage is cut out', () => {
+    vi.useFakeTimers()
+    const mounted = mountStage('canvas-stage-cutout', () => {})
+    act(() => { mounted.stage.dispatchEvent(new WheelEvent('wheel', { deltaY: 9, bubbles: true })) })
+    expect(recallViewport(mounted.key)).toEqual({ x: 0, y: 0, z: 1 })
+    act(() => mounted.root.render(createElement(CanvasStage, { ...stageProps('canvas-stage-cutout'), active: false })))
+    expect(recallViewport(mounted.key)).toEqual({ x: 0, y: -9, z: 1 })
+    expect(vi.getTimerCount()).toBe(0)
+    act(() => mounted.root.unmount())
+    expect(recallViewport(mounted.key)).toEqual({ x: 0, y: -9, z: 1 })
+    expect(vi.getTimerCount()).toBe(0)
     mounted.host.remove()
   })
 })

@@ -556,7 +556,7 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
   }, [vp])
   useEffect(() => () => {
     const pending = viewportDriver.cancel()
-    rememberViewport(viewportKeyRef.current, pending ?? vpRef.current)
+    if (activeRef.current) rememberViewport(viewportKeyRef.current, pending ?? vpRef.current)
     viewportDriver.dispose()
   }, [viewportDriver])
   /** 本机画布 chrome 偏好：默认显示，HUD 开关即时生效并跨页面/重启记忆，不写进笔记。 */
@@ -3978,7 +3978,8 @@ export function CanvasStage({ path, vaultRoot = null, active, getView, main, mai
     host.addEventListener('cut', onCopy, true)
     host.addEventListener('paste', onPaste, true)
     return () => {
-      viewportDriver.flush()
+      const settled = viewportDriver.flush()
+      if (active) rememberViewport(viewportKeyRef.current, settled ?? vpRef.current)
       window.removeEventListener('pointerup', onWinUp, true)
       window.removeEventListener('pointercancel', onWinUp, true)
       window.removeEventListener('contextmenu', onWinCtx, true)
