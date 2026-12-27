@@ -2769,13 +2769,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     return progressOn ? rowWriter.exclusive(guarded) : guarded();
   };
   /** 一个调用开始执行(之后可能已经生效)。当前段里的 → 记 started 并等这次进度写落地;已经切段落库、还挂着的待批调用 → 只改那一段的 tool_results。
+   *  当前段里重跑无害的(none / read)只记在内存、不单独写一次整行:引擎此刻被杀,库里可能仍是 pending,续跑重做一遍没有害处。
    *  回 false = 「已开始」没落上库、而它可能有副作用(sideEffect 不是 none / read):调用方不许执行它(评审 #4) ——
    *  否则崩在执行中,回放会说「没开始」,续跑的模型会把已经生效的事再做一遍。 */
   const markCallStarted = async (callId: string, sideEffect: string): Promise<boolean> => {
     if (!progressOn) return true;
     if (allToolCalls.some((c) => c.id === callId)) {
       callProgress.set(callId, { state: 'started', sideEffect });
-      return (await requestProgress()) || harmlessSideEffect(sideEffect);
+      return harmlessSideEffect(sideEffect) || requestProgress();
     }
     for (const [segId, snap] of finalizedWithParked) {
       const k = snap.toolResults.findIndex((r) => r?.tool_call_id === callId);
@@ -2785,11 +2786,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     }
     return true;
   };
-  /** 一个调用有了结果(真结果 / 拒绝 / 挂起占位):记进这一批的已完成表,合并式落一次进度(并行工具各自完成时都会来)。 */
+  /** 一个调用有了结果(真结果 / 拒绝 / 挂起占位):记进这一批的已完成表,合并式落一次进度(并行工具各自完成时都会来)。
+   *  重跑无害的调用只记不写:结果由后面最近的一次写带上(同批有副作用的调用、下一批执行前、切段、收尾或中止)。
+   *  查不到 sideEffect 的按有副作用处理,照写。 */
   const noteCallDone = (toolResult: any): Promise<void> => {
     if (!progressOn || !toolResult || typeof toolResult.tool_call_id !== 'string') return Promise.resolve();
+    const sideEffect = callProgress.get(toolResult.tool_call_id)?.sideEffect;
     callProgress.delete(toolResult.tool_call_id);
     batchDone.set(toolResult.tool_call_id, toolResult);
+    if (sideEffect !== undefined && harmlessSideEffect(sideEffect)) return Promise.resolve();
     return requestProgress().then(() => {});
   };
 
