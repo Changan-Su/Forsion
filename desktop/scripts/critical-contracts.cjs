@@ -150,6 +150,7 @@ const suites = {
     'frontend/src/views/workFileScope.test.ts', 'frontend/src/features/nativeFeatures.test.ts',
     'frontend/src/views/OrbitsView.test.ts', 'frontend/src/views/workspaceMode.test.ts',
     'frontend/src/amadeus/store/noteViewStore.test.ts',
+    'frontend/src/amadeus/store/mdMarkStore.test.ts',
     'frontend/src/amadeus/blocks/markdown/marks.test.ts',
     'frontend/src/amadeus/blocks/markdown/wikilinkMarks.test.ts',
     'frontend/src/amadeus/blocks/markdown/WikiSuggest.appRefs.test.ts', 'frontend/src/amadeus/blocks/markdown/wikiRank.test.ts',
