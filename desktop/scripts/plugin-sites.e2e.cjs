@@ -124,6 +124,7 @@ async function main() {
       document.body.append(box)
       const seen = window.__seen = { states: [], errors: [], next: false }
       window.__player = window.__ps.ctx.ui.mountVideoPlayer(box, { source, startAt: extra.startAt, ...(extra.next ? { next: { label: extra.next, run() { seen.next = true } } } : {}), onState: (s) => seen.states.push(s), ...(extra.silent ? {} : { onError: (e) => seen.errors.push(e) }) })
+      if (extra.checkOpening) return window.__player.capture().then(() => null, (e) => e.code)
     }, { source, extra })
     const seen = () => win.evaluate(() => ({ ...window.__seen, now: window.__player.state() }))
     const playing = async (past, ms = 25_000) => {
@@ -131,6 +132,27 @@ async function main() {
       return until(`it plays past ${past}s`, async () => { last = await seen(); return last.now.phase === 'playing' && last.now.position > past && last }, ms).catch((e) => { throw new Error(`${e.message}: ${j({ now: last?.now, errors: last?.errors })}`) })
     }
     const broken = (ms = 30_000) => until('an error', async () => (await seen()).errors[0], ms)
+    const captureError = () => win.evaluate(() => window.__player.capture().then(() => null, (e) => e.code))
+    const checkFrame = async (kind, width, height, opts, expectColor = true) => {
+      const frame = await win.evaluate(async (options) => {
+        const at = document.querySelector('#probe-box video').currentTime
+        const { bytes, mime, width, height, position } = await window.__player.capture(options)
+        if (!(bytes instanceof Uint8Array) || mime !== 'image/jpeg' || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error('Expected JPEG bytes')
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: mime }))
+        try {
+          const canvas = document.createElement('canvas')
+          canvas.width = bitmap.width
+          canvas.height = bitmap.height
+          const context = canvas.getContext('2d')
+          context.drawImage(bitmap, 0, 0)
+          const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data
+          const hasColor = pixels.some((value, i) => i % 4 !== 3 && value > 16)
+          return { width, height, decodedWidth: bitmap.width, decodedHeight: bitmap.height, position, at, hasColor }
+        } finally { bitmap.close() }
+      }, opts)
+      check(`${kind} JPEG has the expected dimensions`, frame.width === width && frame.height === height && frame.decodedWidth === width && frame.decodedHeight === height, j(frame))
+      check(`${kind} frame has the expected pixels and playback time`, frame.hasColor === expectColor && Math.abs(frame.position - frame.at) < 1 / 24, j(frame))
+    }
 
     await mount({ found: mp4.id })
     let s = await broken()
@@ -143,25 +165,42 @@ async function main() {
     r = await done('ask-video')
     check('allowed', r.value?.allowed[0] === CDN, j(r))
     from = site.log.length
-    await mount({ found: mp4.id }, { startAt: 6, next: '下一集' })
+    const early = await mount({ found: mp4.id }, { startAt: 6, next: '下一集', checkOpening: true })
+    check('capture before the first frame is unavailable', early === 'player_no_frame', early)
     s = await playing(7)
     check('a file plays from where it was left', s.states.find((x) => x.phase === 'playing').position >= 5.5 && Math.abs(s.now.duration - site.seconds) < 1, j(s.now))
     check('it is read by ranges, with the website as Referer', site.hits('cdn', from).every((x) => x.referer.startsWith(at('shows'))) && site.hits('cdn', from).some((x) => x.range), j(site.hits('cdn', from).slice(0, 2)))
+    await checkFrame('File with maxWidth', 320, 180, { maxWidth: 320 })
     await sleep(500); await win.screenshot({ path: path.join(shots, 'player-mp4.png') })
     check('the page only holds a read handle', await win.evaluate(() => ((v) => v.length === 1 && v[0].src.startsWith('forsion-media:'))([...document.querySelectorAll('#probe-box video')])))
     await win.locator('#probe-box .plugin-video-next').click()
     check('the extra button runs', (await seen()).next === true)
-    await win.evaluate(() => window.__player.seek(18.5))
+    await win.evaluate(() => { window.__player.pause(); window.__player.seek(10.5) })
+    await until('the black frame', () => win.evaluate(() => {
+      const v = document.querySelector('#probe-box video')
+      return v.paused && !v.seeking && Math.abs(v.currentTime - 10.5) < 1 / 24
+    }))
+    await checkFrame('Black file frame', 640, 360, undefined, false)
+    await win.evaluate(() => { window.__player.seek(18.5); window.__player.play() })
     s = await until('it ends', async () => { const x = await seen(); return x.now.phase === 'ended' && x })
     check('the end is reported', s.now.position > 19, j(s.now))
 
     from = site.log.length
+    // Hold a later segment so the whole clip cannot buffer before capture.
+    let breakStream
+    site.state.breakSegment = new Promise(resolve => { breakStream = resolve })
     await mount({ found: hls.id })
     s = await playing(1.5)
     check('HLS plays; following the website covers its segment host', site.hits('seg', from).length > 0 && s.now.duration > 19, j(s.now))
     check('there is a picture', (await win.evaluate(() => { const v = document.querySelector('#probe-box video'); return `${v.videoWidth}x${v.videoHeight}` })) === '640x360')
+    await checkFrame('HLS', 640, 360)
     await win.evaluate(() => window.__player.seek(12)); await playing(12.5)
     check('seeking works', true)
+    breakStream()
+    s = await broken()
+    site.state.breakSegment = null
+    check('the stream broke after playback started', s.reason === 'network' && s.status === 503, j(s))
+    check('capture after a stream failure is unavailable', await captureError() === 'player_no_frame')
 
     // ── failures told apart ──
     site.state.ttlMs = 1500
@@ -175,6 +214,7 @@ async function main() {
     await mount({ found: later.id })
     s = await broken()
     check('a server that hangs up: network', s.reason === 'network', j(s))
+    check('capture after a playback error is unavailable', await captureError() === 'player_no_frame')
     await mount({ found: later.id }, { silent: true })
     await until('the player says it itself', () => win.locator('#probe-box .plugin-video-note', { hasText: '网络' }).count(), 30_000)
     await win.screenshot({ path: path.join(shots, 'player-broken.png') })
@@ -182,6 +222,7 @@ async function main() {
     await win.evaluate((id) => window.__player.update({ source: { found: id }, startAt: 3 }), later.id)
     s = await playing(3.5)
     check('naming the source again retries from startAt', s.now.position < 9, j(s.now))
+    await checkFrame('Retried file', 640, 360)
 
     // ── the check window: what it leaves behind is used later and never shown to the plugin ──
     site.state.guard = true
@@ -210,10 +251,34 @@ async function main() {
     const row = (host) => settings.locator(`[data-plugin-site="${host}"]`), state = (host) => row(host).getAttribute('data-state')
     check('settings list allowed and refused websites', (await state(SHOWS)) === 'allowed' && (await state(CDN)) === 'allowed' && (await state(OTHER)) === 'refused')
     await sleep(400); await settings.screenshot({ path: path.join(shots, 'settings-sites.png') })
+    await win.evaluate(() => {
+      const original = HTMLCanvasElement.prototype.toBlob
+      HTMLCanvasElement.prototype.toBlob = function (done, ...args) {
+        const release = new Promise(resolve => { window.__finishCapture = resolve })
+        original.call(this, blob => release.then(() => done(blob)), ...args)
+      }
+      try {
+        window.__pendingCapture = window.__player.capture().then(() => null, e => e.code)
+      } finally { HTMLCanvasElement.prototype.toBlob = original }
+      if (!window.__finishCapture) throw new Error('Capture did not reach the encoder')
+      window.__buffered = document.querySelector('#probe-box video')
+    })
     await row(CDN).locator('button').click(); await until('the row changes', async () => (await state(CDN)) === 'refused')
     await row(SHOWS).locator('button').click(); await until('the row changes', async () => (await state(SHOWS)) === 'refused')
     s = await broken()
     check('taking a site back cuts what is playing', s.reason === 'not-allowed', j(s))
+    const pending = await win.evaluate(() => {
+      window.__finishCapture()
+      delete window.__finishCapture
+      return window.__pendingCapture
+    })
+    check('revocation cancels a pending JPEG', pending === 'player_no_frame', pending)
+    check('revocation clears and removes the video', await win.evaluate(() => {
+      const v = window.__buffered
+      delete window.__buffered
+      return !v.isConnected && !v.hasAttribute('src') && v.readyState === 0
+    }))
+    check('capture of buffered video after revocation is unavailable', await captureError() === 'player_no_frame')
     r = await call('taken', (c, u) => c.net.request(u), `${at('shows')}/search?wd=fog`)
     check('and the next request', r.code === 'net_domain_not_declared', j(r))
     r = await call('forget', (c, h) => c.sites.forget([h]).then(() => c.sites.request([h])), SHOWS, 5000)

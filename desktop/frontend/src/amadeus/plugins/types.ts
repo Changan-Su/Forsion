@@ -2304,7 +2304,7 @@ export type PluginVideoError =
   /** Ask for `hosts` with `ctx.sites.request`. */
   | { reason: 'not-allowed'; hosts: string[]; position: number }
   /** `expired`: the website no longer serves the address (`status` 401, 403, 404 or 410), find it again. `unsupported`: the
-   *  format or its protection. `network`: the connection or the server. */
+   *  format or its protection. `network`: a connection or server issue, or a fifth player stopping the oldest one. */
   | { reason: 'expired' | 'unsupported' | 'network'; status?: number; position: number }
 export interface PluginVideoPlayerOptions {
   source: PluginVideoSource
@@ -2326,6 +2326,12 @@ export interface PluginVideoPlayerHandle {
   pause(): void
   seek(seconds: number): void
   state(): PluginVideoState
+  /** Video pixels only, including black frames. The result contains no address or read handle.
+   * `position` is the playback time in seconds at capture. The width limit defaults to 1280 px.
+   * Waits up to 3 seconds for a seek. A timeout, missing frame, playback error, loss of permission,
+   * source change, retry or unmount rejects with `player_no_frame`. Unreadable pixels or a failed
+   * JPEG encode reject with `player_capture_failed`. */
+  capture?(opts?: { maxWidth?: number }): Promise<{ bytes: Uint8Array; mime: 'image/jpeg'; width: number; height: number; position: number }>
   dispose(): void
 }
 

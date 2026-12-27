@@ -52,6 +52,9 @@ export function createHostPreload(ipc: Transport) {
       watchSites(listener) {
         ipc.on(IPC.pluginSitesChanged, (_event, pluginId: unknown) => { if (typeof pluginId === 'string') listener(pluginId) })
       },
+      watchVideo(listener) {
+        ipc.on(HOST_IPC.videoStopped, (_event, handle, failure) => listener(handle, failure))
+      },
       signShoot: (id, rev, quoteId) => host(HOST_IPC.signShoot, id, rev, quoteId),
       open(id, version) {
         const stamp = ipc.sendSync(HOST_IPC.open, key, id, version)

@@ -1,6 +1,7 @@
 /** Connects ctx.sites and the plugin video player to Electron: channels, the `forsion-media:` protocol, windows. */
 import { app, BrowserWindow, ipcMain, protocol } from 'electron'
 import { IPC } from '../../shared/amadeus/ipc'
+import { HOST_IPC } from '../../shared/pluginHostChannels'
 import { MEDIA_SCHEME } from '../../shared/pluginSites'
 import { startBrowserControlProxy } from '../browserControlNetwork'
 import { mainLocale } from '../mainI18n'
@@ -53,6 +54,9 @@ export function registerPluginSites(h: {
   const media = createSiteMedia({
     allows: (id, host) => grants.allowed(id, host) || hostMatchesNetworkPatterns(host, declared.get(id) ?? []),
     followsVideos: grants.followsVideos, sighting: pages.sighting, net, cookieFor: pages.cookieFor,
+    stopped({ webContents }, handle, failure) {
+      if (!webContents.isDestroyed()) webContents.send(HOST_IPC.videoStopped, handle, failure)
+    },
   })
   const service = createSitesService({
     manifest, grants, pages, media, net,

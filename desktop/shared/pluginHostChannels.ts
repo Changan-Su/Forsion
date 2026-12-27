@@ -1,6 +1,6 @@
 import type { GrantOperations } from './addonDataAccess'
 import type { HandoffCall } from './pluginHandoff'
-import type { PluginSitesAdmin, PluginSitesCall } from './pluginSites'
+import type { PluginSitesAdmin, PluginSitesCall, VideoFailure } from './pluginSites'
 import { IPC, type AmadeusApi } from './amadeus/ipc'
 import type { PluginStorageRequest } from './amadeus/pluginStorage'
 
@@ -8,6 +8,7 @@ export const HOST_IPC = {
   claim: 'pluginHost:claim', open: 'pluginHost:open', close: 'pluginHost:close',
   usage: 'pluginHost:usage', changed: 'pluginHost:changed',
   signShoot: 'pluginHost:signShoot',
+  videoStopped: 'pluginHost:videoStopped',
 } as const
 
 // Use the single add-on id, never the account. Multi-add-on imports have no claimed id.
@@ -63,6 +64,7 @@ export interface HostFactory {
   /** Settings → Plugins. The plugin itself never gets this. */
   sites: PluginSitesAdmin
   watchSites(listener: (pluginId: string) => void): void
+  watchVideo(listener: (handle: string, failure: VideoFailure) => void): void
   track(url: string, pluginId: string): () => void
   watch(listener: (rows: HostUsageSummary, initial: boolean) => void): void
 }

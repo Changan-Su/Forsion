@@ -23,7 +23,7 @@ export const STALL_MS = 30_000
 
 type Part = HlsPart | 'root'
 interface Entry { url: string; part: Part }
-interface Read { hosts: Set<string>; stop(why: VideoFailure): void }
+interface Read { stop(why: VideoFailure): void }
 interface Handle {
   id: string
   who: Activation
@@ -38,6 +38,7 @@ interface Handle {
   /** Hosts it was read from. */
   used: Set<string>
   failure: VideoFailure | null
+  revoked?: VideoFailure
   gone(): void
 }
 
@@ -48,6 +49,7 @@ export interface MediaDeps {
   /** manifest `network` plus what the user allowed. */
   allows(pluginId: string, host: string): boolean
   followsVideos(pluginId: string, site: string, host: string): boolean
+  stopped(who: Activation, handle: string, failure: VideoFailure): void
   sighting(who: Activation, id: string): Sighting | null
   net: Pick<PluginNetDeps, 'resolve' | 'transport' | 'isBlockedIp' | 'userAgent'>
   cookieFor(who: Activation, url: URL): Promise<string>
@@ -87,7 +89,9 @@ export function createSiteMedia(d: MediaDeps) {
 
   /** One request. Resolves with the response open; `end` must be called when it is done with. */
   async function request(h: Handle, url: string, range: string | null) {
-    const ctl = new AbortController(), state = { blocked: false }, hosts = new Set<string>()
+    if (h.revoked) throw h.revoked
+    if (!handles.has(h.id)) throw { reason: 'network' } satisfies VideoFailure
+    const ctl = new AbortController(), state = { blocked: false }
     let res: NetHopResponse | null = null
     let stopped: VideoFailure | null = null
     // Ends a waiting reader itself, without relying on the connection to notice that it was closed.
@@ -95,7 +99,7 @@ export function createSiteMedia(d: MediaDeps) {
     const over = new Promise<never>((_ok, no) => { cut = no })
     over.catch(() => {})
     const stop = (f: VideoFailure): void => { stopped ??= f; ctl.abort(); res?.discard(); cut(stopped) }
-    const read: Read = { hosts, stop }
+    const read: Read = { stop }
     const gone = (): void => stop({ reason: 'network' })
     const end = (): void => { h.reads.delete(read); h.who.signal.removeEventListener('abort', gone); res?.discard() }
     h.reads.add(read)
@@ -107,7 +111,8 @@ export function createSiteMedia(d: MediaDeps) {
         rawUrl: url, method: 'GET', headers, body: null, signal: ctl.signal, state, wholeFile: true,
         patterns: (host) => {
           const ok = permits(h, host)
-          if (ok) { hosts.add(host); h.used.add(host) } else want(h, [host])
+          if (ok) h.used.add(host)
+          else want(h, [host])
           return ok
         },
       }, { ...d.net, ...(h.agent ? { userAgent: h.agent } : {}), cookieFor: (u) => d.cookieFor(h.who, u) })
@@ -211,7 +216,11 @@ export function createSiteMedia(d: MediaDeps) {
     }
     // A plugin that forgets to close players loses its oldest one instead of piling them up.
     const mine = [...handles.values()].filter((h) => h.who.stamp === who.stamp)
-    if (mine.length >= MAX_HANDLES_PER_PLUGIN) drop(mine[0])
+    if (mine.length >= MAX_HANDLES_PER_PLUGIN) {
+      const oldest = mine[0]
+      drop(oldest)
+      if (!oldest.revoked) d.stopped(oldest.who, oldest.id, { reason: 'network' })
+    }
     const h: Handle = { id: randomUUID(), who, kind: 'file', referer, site, ...(agent ? { agent } : {}), tokens: new Map(), byUrl: new Map(), reads: new Set(), used: new Set(), failure: null, gone: () => drop(h) }
     if (who.signal.aborted) return bad('plugin disabled')
     handles.set(h.id, h)
@@ -238,11 +247,12 @@ export function createSiteMedia(d: MediaDeps) {
         }
         missing(hosts)
       }
-      if (who.signal.aborted) throw { reason: 'network' } satisfies VideoFailure
+      if (!handles.has(h.id)) throw { reason: 'network' } satisfies VideoFailure
+      if (h.revoked) throw h.revoked
       return { ok: true, value: { handle: h.id, kind: h.kind, src: address(h, url, h.kind === 'hls' ? 'playlist' : 'root') } }
     } catch (e) {
       drop(h)
-      return { ok: false, failure: e instanceof HlsError ? { reason: 'unsupported' } : e as VideoFailure }
+      return { ok: false, failure: h.revoked ?? (e instanceof HlsError ? { reason: 'unsupported' } : e as VideoFailure) }
     }
   }
 
@@ -251,6 +261,7 @@ export function createSiteMedia(d: MediaDeps) {
     try { at = new URL(req.url) } catch { return plain(400) }
     const h = handles.get(at.hostname), entry = h?.tokens.get(at.pathname.slice(1))
     if (!h || !entry || (req.method !== 'GET' && req.method !== 'HEAD')) return plain(404)
+    if (h.revoked) return plain(403)
     if (h.reads.size >= MAX_READS_PER_HANDLE) return plain(429)
     const fail = (f: VideoFailure): Response => {
       h.failure = f
@@ -302,23 +313,32 @@ export function createSiteMedia(d: MediaDeps) {
     const h = typeof id === 'string' ? handles.get(id) : undefined
     return h && h.who.stamp === who.stamp ? h : undefined
   }
+  // A read can recover. Losing permission ends this playback even if the host is allowed again.
+  function stillAllowed(h: Handle): boolean {
+    if (h.revoked) return false
+    const lost = [...h.used].filter((host) => !permits(h, host))
+    if (!lost.length) return true
+    const failure: VideoFailure = { reason: 'not-allowed', hosts: lost }
+    h.revoked = failure
+    for (const read of [...h.reads]) read.stop(failure)
+    d.stopped(h.who, h.id, failure)
+    return false
+  }
   return {
     open, serve,
-    failure: (who: Activation, id: unknown): VideoFailure | null => own(who, id)?.failure ?? null,
+    canCapture(who: Activation, id: unknown): boolean {
+      const h = own(who, id)
+      return !!h && !who.signal.aborted && h.used.size > 0 && stillAllowed(h)
+    },
+    failure(who: Activation, id: unknown): VideoFailure | null {
+      const h = own(who, id)
+      return h?.revoked ?? h?.failure ?? null
+    },
     close: (who: Activation, id: unknown): void => { const h = own(who, id); if (h) drop(h) },
     /** A video found on this site really led to this host. */
     wanted: (who: Activation, site: string, host: string): boolean => wanted.get(who.stamp)?.has(`${site} ${host}`) ?? false,
-    /** The user's answers changed: cut whatever is no longer allowed. Players hear of it separately and ask for the reason,
-     *  so one that is playing from its buffer stops too. */
     recheck(pluginId: string): void {
-      for (const h of handles.values()) {
-        if (h.who.pluginId !== pluginId) continue
-        const lost = [...h.used].filter((x) => !permits(h, x))
-        if (!lost.length) continue
-        const why: VideoFailure = { reason: 'not-allowed', hosts: lost }
-        h.failure = why
-        for (const r of [...h.reads]) if ([...r.hosts].some((x) => lost.includes(x))) r.stop(why)
-      }
+      for (const h of handles.values()) if (h.who.pluginId === pluginId) stillAllowed(h)
     },
     size: () => handles.size,
   }

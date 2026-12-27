@@ -112,7 +112,7 @@ import { isJsonText, isPluginDataUnreadable, PluginDataUnreadableError, readLoca
 import { attachHost, withHost } from './hostContext'
 import type { DeepTrialRequest, DeepTrialRunner } from '../../../../shared/addonDeepSource'
 import { runTrialEntry } from '../../sandbox/deepTrial'
-import { closeHost, dataFor, hostHandoff, openHost, sitesFor, sourceFor, watchSites } from './hostRuntime'
+import { closeHost, dataFor, hostHandoff, openHost, sitesFor, sourceFor, watchSites, watchVideo } from './hostRuntime'
 import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
 import { registerCalendarSourceOpener } from './calendarSourceOpener'
@@ -2282,7 +2282,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
     const watchAnswers = (cb: () => void): (() => void) => watchSites((id) => { if (id === pluginId) cb() })
     const uiMountVideoPlayer = (el: HTMLElement, o: import('./types').PluginVideoPlayerOptions): import('./types').PluginVideoPlayerHandle => {
       const idle: import('./types').PluginVideoState = { phase: 'opening', position: 0, duration: null }
-      if (!ctxAlive()) return { update() {}, play() {}, pause() {}, seek() {}, state: () => idle, dispose() {} }
+      const noFrame = (): Promise<never> => Promise.reject(Object.assign(new Error('player_no_frame'), { code: 'player_no_frame' }))
+      if (!ctxAlive()) return { update() {}, play() {}, pause() {}, seek() {}, state: () => idle, capture: noFrame, dispose() {} }
       if (!(el instanceof HTMLElement)) throw new TypeError('mountVideoPlayer needs an HTMLElement')
       let mounted: import('./types').PluginVideoPlayerHandle | null = null, cancelled = false, pending = o
       const dispose = scope.own('mount', () => { cancelled = true; mounted?.dispose(); mounted = null }, 'videoPlayer')
@@ -2290,11 +2291,15 @@ export const usePluginStore = create<PluginState>((set, get) => {
       void import('./videoPlayerSurface').then((m) => {
         if (cancelled) return
         if (!mine()) { dispose(); return }
-        mounted = m.mountPluginVideoPlayer(el, pending, { call: sitesCall!, alive: ctxAlive, watch: watchAnswers })
-      }).catch((e) => console.error(`[amadeus] plugin "${pluginId}" videoPlayer mount failed`, e))
+        mounted = m.mountPluginVideoPlayer(el, pending, {
+          call: sitesCall!, alive: ctxAlive, watch: watchVideo,
+          onDispose() { cancelled = true; mounted = null; dispose.forget() },
+        })
+      }).catch((e) => { dispose(); console.error(`[amadeus] plugin "${pluginId}" videoPlayer mount failed`, e) })
       return {
         update(patch) { if (cancelled || !patch || typeof patch !== 'object') return; if (mounted) mounted.update(patch); else pending = { ...pending, ...patch } },
         play: () => mounted?.play(), pause: () => mounted?.pause(), seek: (at) => mounted?.seek(at), state: () => mounted?.state() ?? idle,
+        capture: (opts) => mounted?.capture?.(opts) ?? noFrame(),
         dispose,
       }
     }

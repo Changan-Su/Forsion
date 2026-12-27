@@ -97,7 +97,7 @@ it.each(['', '{"version":1', '[]', '{"version":2,"plugins":{}}'])('an unreadable
 function service(over: Partial<SitesServiceDeps> = {}, net = internet({})) {
   const ask = vi.fn(async (_who: Activation, q: SitesQuestion): Promise<SitesAnswer> => ({ allowed: q.sites.map((s) => s.host), follow: false }))
   const pages = { find: vi.fn(async () => ({ ok: true as const, value: [] })), check: vi.fn(async () => ({ ok: true as const, value: null })), cookieFor: vi.fn(async () => ''), agentFor: vi.fn(async () => undefined), foundOn: vi.fn(() => false), forgetSightings: vi.fn() }
-  const media = { open: vi.fn(), failure: vi.fn(), close: vi.fn(), wanted: vi.fn((_who: Activation, _site: string, _host: string) => false) }
+  const media = { open: vi.fn(), canCapture: vi.fn(), failure: vi.fn(), close: vi.fn(), wanted: vi.fn((_who: Activation, _site: string, _host: string) => false) }
   const s = createSitesService({ manifest: async () => ({ userSites: true, network: ['api.example'] }), nameOf: () => 'P', grants, pages, media, ask, net, ...over } as SitesServiceDeps)
   return { s, ask: (over.ask as typeof ask) ?? ask, pages, media }
 }
@@ -242,14 +242,74 @@ it('refuses DRM, variables and things that are not playlists', () => {
 // ── Reading video ──
 const HLS = '#EXTM3U\n#EXTINF:4,\nhttps://seg.example/1.ts\n#EXTINF:4,\n2.ts\n#EXT-X-ENDLIST\n'
 function player(sites: Parameters<typeof internet>[0], sighting: Sighting | null = null, addresses?: Record<string, string>) {
-  const net = internet(sites, addresses)
+  const net = internet(sites, addresses), stopped = vi.fn()
   const media = createSiteMedia({
+    stopped,
     allows: grants.allowed, followsVideos: grants.followsVideos, net, cookieFor: async () => '', firstByteMs: 300, stallMs: 60,
     sighting: (who, id) => (id === 'seen' && who.pluginId === 'one' ? sighting : null),
   })
-  return { net, media, get: (src: string, headers?: Record<string, string>, method = 'GET') => media.serve({ url: src, method, headers: new Headers(headers) } as Request) }
+  return { net, media, stopped, get: (src: string, headers?: Record<string, string>, method = 'GET') => media.serve({ url: src, method, headers: new Headers(headers) } as Request) }
 }
 const opened = (r: SitesReply<OpenedVideo> | { ok: false; failure: VideoFailure }): OpenedVideo => { if (!r.ok) throw new Error(JSON.stringify(r)); return r.value }
+
+it('requires a live handle from this activation and a readable permission record for capture', async () => {
+  const { who, end } = activation('one')
+  // A declared host still passes the read check when the permission file is unreadable.
+  grants.allowed = (_id, host) => host === 'api.example'
+  const { media, get, stopped } = player({ 'api.example': () => ({ body: 'file-data' }) })
+  const { s } = service({ media })
+  const open = async () => opened(await media.open(who, { url: 'https://api.example/a.mp4' }))
+  const allowed = (id: string) => s.call(who, 'canCaptureVideo', id)
+  const first = await open()
+  expect(await allowed(first.handle)).toBe(true)
+  expect(await s.call(activation('one', 'other').who, 'canCaptureVideo', first.handle)).toBe(false)
+  expect(await allowed('missing')).toBe(false)
+  await open(); await open(); await open()
+  const last = await open()
+  expect(stopped).toHaveBeenCalledExactlyOnceWith(who, first.handle, { reason: 'network' })
+  expect(await allowed(first.handle)).toBe(false)
+  expect((await get(first.src)).status).toBe(404)
+  expect(await allowed(last.handle)).toBe(true)
+  media.close(who, last.handle)
+  expect(await allowed(last.handle)).toBe(false)
+  const live = await open()
+  writeFileSync(join(dir, SITE_GRANTS_FILE), '{')
+  expect(await allowed(live.handle)).toBe(false)
+  end()
+  expect(media.canCapture(who, live.handle)).toBe(false)
+})
+
+it('rechecks every host including followed segments without treating recovered reads as withdrawal', async () => {
+  const { who } = activation('one')
+  const seen: Sighting = { site: 'page.example', agent: 'UA', video: { id: 'seen', url: 'https://v.example/a.m3u8', referer: 'https://page.example/', kind: 'hls' } }
+  grants.save('one', { allow: ['page.example'], videosFrom: 'page.example' })
+  let retry = false
+  const { media, get, stopped } = player({
+    'v.example': () => ({ body: HLS }),
+    'seg.example': () => retry ? { body: 'segment' } : { status: 503 },
+  }, seen)
+  const v = opened(await media.open(who, { found: 'seen' }))
+  const part = (await (await get(v.src)).text()).match(/^forsion-media:.*$/m)![0]
+  expect((await get(part)).status).toBe(502)
+  retry = true
+  expect(await (await get(part)).text()).toBe('segment')
+  expect(media.failure(who, v.handle)).toEqual({ reason: 'network', status: 503 })
+  grants.save('one', { refuse: ['other.example'] })
+  media.recheck('one')
+  expect(media.canCapture(who, v.handle)).toBe(true)
+  expect(stopped).not.toHaveBeenCalled()
+  // A change on disk need not have sent this process a notification.
+  grants.save('one', { refuse: ['seg.example'] })
+  expect(media.canCapture(who, v.handle)).toBe(false)
+  const why = { reason: 'not-allowed', hosts: ['seg.example'] }
+  expect(stopped).toHaveBeenCalledExactlyOnceWith(who, v.handle, why)
+  grants.save('one', { allow: ['seg.example'] })
+  expect(media.failure(who, v.handle)).toEqual(why)
+  expect(media.canCapture(who, v.handle)).toBe(false)
+  expect((await get(v.src)).status).toBe(403)
+  const next = opened(await media.open(who, { found: 'seen' }))
+  expect(media.canCapture(who, next.handle)).toBe(true)
+})
 
 it('plays a playlist through tokens, sending the referring page along', async () => {
   grants.save('one', { allow: ['v.example', 'seg.example'] })
@@ -297,12 +357,25 @@ it('asks for every host a playlist needs before playing, and for nothing the use
 })
 it('serves a file by ranges', async () => {
   grants.save('one', { allow: ['v.example'] })
-  const { net, media, get } = player({ 'v.example': (h): Reply => (h.headers.range === 'bytes=5-9' ? { status: 206, headers: { 'content-range': 'bytes 5-9/20', 'content-length': '5', 'content-type': 'video/mp4', 'set-cookie': 'a=1' }, body: '56789' } : { status: 206, headers: { 'content-type': 'video/mp4' }, body: '0123' }) })
+  const { net, media, get } = player({ 'v.example': (h): Reply => {
+    if (h.headers.range === 'bytes=20-') return { status: 416 }
+    if (h.headers.range === 'bytes=5-9') return { status: 206, headers: { 'content-range': 'bytes 5-9/20', 'content-length': '5', 'content-type': 'video/mp4', 'set-cookie': 'a=1' }, body: '56789' }
+    return { status: 200, headers: { 'content-type': 'video/mp4' }, body: '01234567890123456789' }
+  } })
   const v = opened(await media.open(activation('one').who, { url: 'https://v.example/a.mp4' }))
   const r = await get(v.src, { range: 'bytes=5-9' })
   expect([r.status, r.headers.get('content-range'), r.headers.get('content-type'), r.headers.get('set-cookie'), await r.text()]).toEqual([206, 'bytes 5-9/20', 'video/mp4', null, '56789'])
-  await get(v.src, { range: 'bytes=0-1, 4-5' })
+  expect(r.headers.get('access-control-allow-origin')).toBe('*')
+  expect(r.headers.get('access-control-expose-headers')).toContain('content-range')
+  const badRange = await get(v.src, { range: 'bytes=20-' })
+  expect([badRange.status, badRange.headers.get('access-control-allow-origin')]).toEqual([416, '*'])
+  const full = await get(v.src, { range: 'bytes=0-1, 4-5' })
   expect(net.hops.at(-1)!.headers.range).toBeUndefined()
+  expect([full.status, full.headers.get('access-control-allow-origin')]).toEqual([200, '*'])
+  await full.text()
+  grants.save('one', { refuse: ['v.example'] })
+  const denied = await get(v.src)
+  expect([denied.status, denied.headers.get('access-control-allow-origin')]).toEqual([403, '*'])
 })
 it('tells a refused address, a dead server and a wrong format apart', async () => {
   grants.save('one', { allow: ['v.example', 'lan.example'] })

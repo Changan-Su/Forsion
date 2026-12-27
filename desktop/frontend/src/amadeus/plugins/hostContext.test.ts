@@ -32,6 +32,7 @@ const factory = {
     return {
       close() { live = false; env.close() },
       pluginStorage: guarded(env.issued), readPluginData: guarded(env.read),
+      sites: guarded(async () => ({ ok: false, failure: { reason: 'network' } })),
       writePluginData: guarded(env.write), peekPluginData: guarded(env.peek),
     }
   },
@@ -39,7 +40,7 @@ const factory = {
   watch: vi.fn(),
 } as unknown as HostFactory
 Object.assign(window, { takePluginHost: () => factory })
-const { usePluginStore } = await import('./pluginStore')
+const { usePluginStore, pluginFootprint } = await import('./pluginStore')
 const { setAddonsEnabledForTest } = await import('./addons/flag')
 const { getDevRecord } = await import('./devRecords')
 const store = usePluginStore.getState
@@ -135,6 +136,26 @@ it('keeps dynamic getters, optional absence, shallow freeze and the explicit cop
   expect(Object.isFrozen(ctx)).toBe(false)
   locations = ['left']
   expect(copy.host!.ui.viewLocations).toBe(locations)
+})
+
+it('forgets a video mount when another player takes its container', async () => {
+  const id = 'one'
+  env.sources = [plugin(id, [], { userSites: true })]
+  await store().loadExternal()
+  const box = document.createElement('div')
+  const mount = contexts.get(id)!.ui!.mountVideoPlayer!
+  const mounts = () => pluginFootprint(id).effects.filter(e => e.label === 'videoPlayer')
+  const onError = vi.fn()
+  const first = mount(box, { source: { found: 'first' }, onError })
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce())
+  const second = mount(box, { source: { found: 'second' }, onError })
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2))
+  expect(mounts()).toHaveLength(1)
+  await expect(first.capture!()).rejects.toMatchObject({ code: 'player_no_frame' })
+  first.dispose()
+  expect(mounts()).toHaveLength(1)
+  second.dispose()
+  expect(mounts()).toHaveLength(0)
 })
 
 it('uses the issued storage bridge and revokes the scope on disable', async () => {
