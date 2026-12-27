@@ -5,12 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TanguDesktopConfig } from '../../types'
 
 const calls: Array<{ route: string; method: string; body?: unknown }> = []
-const channels = { list: [] as unknown[] }
+const channels = { list: [] as unknown[], pairing: undefined as { code: string; expiresAt: number } | undefined }
 vi.mock('../../services/backendService', () => ({
   request: vi.fn(async (_target: unknown, route: string, init?: RequestInit) => {
     calls.push({ route, method: init?.method ?? 'GET', ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) })
     if (route === '/agent/channels') return { available: true, channels: channels.list }
-    if (route.endsWith('/connect')) return { ok: true, accountId: 'acc', label: 'Chat', sessionId: 's1' }
+    if (route.endsWith('/connect')) return { ok: true, accountId: 'acc', label: 'Chat', sessionId: 's1', ...(channels.pairing && { pairing: channels.pairing }) }
     return { ok: true }
   }),
   listPlugins: vi.fn(async () => []),
@@ -35,6 +35,7 @@ function ctxOf(id: string, bundle: { dir?: string; enginePlugins: string[] }): C
 
 beforeEach(() => {
   calls.length = 0
+  channels.pairing = undefined
   channels.list = [channel('chat', { engine: 'chat-engine', bundle: 'acme-chat' }), channel('wecom', { engine: 'wecom', bundle: 'wecom-plugin' }), { kind: 'telegram' }]
   setTanguProbe({
     activeModel: () => null, models: () => [], activeSpace: () => null, subscribe: () => () => {},
@@ -53,6 +54,14 @@ describe('ctx.tangu.connectChannel', () => {
       ['GET', '/agent/channels'], ['PUT', '/agent/channels/chat/config'], ['POST', '/agent/channels/chat/connect'],
     ])
     expect(calls[1].body).toEqual({ appId: 'unit-1', appSecret: 'secret' })
+    expect(calls[2].body).toEqual({ showsPairingCode: true })
+    expect(result).not.toHaveProperty('pairing')
+  })
+
+  it('passes the code through only to the connecting plugin', async () => {
+    channels.pairing = { code: '012345', expiresAt: 600000 }
+    const result = await ctxOf('acme', own).tangu!.connectChannel!('chat', { appId: 'unit-1' })
+    expect(result).toMatchObject({ ok: true, pairing: channels.pairing })
   })
 
   it('sets the default model only when the channel has none', async () => {

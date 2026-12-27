@@ -13,7 +13,7 @@ import { parseComponentKey } from '@amadeus-shared/componentRef'
 import { registerMessages, useI18n } from '../i18n'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { pluginDisplayName } from '../amadeus/plugins/display'
-import { drawsOwnHead, findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
+import { motionSurface, drawsOwnHead, findWidget, mountContext, pinnedStateHandle, useWidgetDeleted, clearWidgetDeleted, widgetTitle, type WidgetSize } from '../amadeus/plugins/widgetFaces'
 import { clampTier, findListWidget, invalidatePluginWidget, tierOfSize } from '../amadeus/plugins/pluginWidgets'
 import { isPhoneHost, pickWidgetFace } from '../amadeus/plugins/widgetData'
 import { WidgetDataFace } from './WidgetDataFace'
@@ -87,6 +87,7 @@ export function PluginWidgetFace({ id, surface, size = 'auto', onRemove }: { id:
     let cleanup: (() => void) | void
     const mc = mountContext({ key: id, item, params: ref.params, surface, size, state: pinnedStateHandle(id, surface) })
     try {
+      motionSurface(el)
       cleanup = item.mount(el, mc.ctx)
     } catch (e) {
       console.error(`[plugin:${ref.pluginId}] 组件 ${ref.widgetId} 挂载失败(${surface})`, e)

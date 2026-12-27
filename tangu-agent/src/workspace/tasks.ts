@@ -21,6 +21,7 @@ import { abortRun } from '../services/agentLoop.js';
 import { subscribe, type AgentEvent } from '../services/eventBus.js';
 import { ownerAlive, SELF_OWNER } from '../services/runOwner.js';
 import { remoteLocked } from '../services/remoteLock.js';
+import { isGroupPeer } from '../channels/groupPeer.js';
 import type { ChannelApprovalAction, ChannelApprovalCard, ChannelApprovalOutcome, ChannelDriver, ChannelTaskChange, ChannelTaskEvent, ChannelWorkspaceGrant, RemoteWorkspace } from '../channels/types.js';
 import { branchNameProblem, commitFiles, commitLeftovers, commitTree, copyBytes, describeChange, describeCommits, differsFrom, dropWorkspaceRef, folderBytes, importCommits, isGitDirty, isGitRoot, prepareGitCopy, PushChanged, pushCommit, pushTarget, showChanges } from './gitCopy.js';
 import { normalizeHosts, startNetworkProxy } from './networkProxy.js';
@@ -58,6 +59,7 @@ const OWNER_WAIT_MS = DAY;
 /** What the channel does for the tasks; the rest is engine code. */
 export interface TaskHost {
   kind: string;
+  multiPeer?: boolean;
   driver: ChannelDriver;
   locale(): Locale;
   createSession(input: { userId: string; modelId: string; title: string; cwd: string; agentSlug: string }): Promise<string>;
@@ -129,6 +131,10 @@ export class WorkspaceTasks {
 
   constructor(private readonly host: TaskHost) {}
   private get supported(): boolean { return !!this.host.driver.onTaskEvent && !!this.host.driver.sendApproval; }
+  /** Stored tasks can outlive their channel binding and replay events without a new message. */
+  private blocked(rec: TaskRecord): boolean {
+    return !this.host.multiPeer && (typeof rec.peerId !== 'string' || isGroupPeer(this.host.kind, rec.peerId));
+  }
 
   // ── The chat turn ────────────────────────────────────────────────────────
 
@@ -175,7 +181,7 @@ export class WorkspaceTasks {
 
   bind(id: string): void {
     const rec = readTask(id);
-    if (rec?.state !== 'offered') return;
+    if (rec?.state !== 'offered' || this.blocked(rec)) return;
     const runId = rec.chatRunId;
     bindWorkspaceRun(runId, {
       domain: { taskId: id, role: 'offer', folder: path.basename(rec.source), root: '', git: false, shell: false, online: false, ...(rec.remote ? { remote: rec.remote.root } : {}) },
@@ -234,7 +240,7 @@ export class WorkspaceTasks {
   }
   /** One at a time per task and in order. A failure keeps the event and tries again later. */
   private async send(rec: TaskRecord, delay = 2_000): Promise<void> {
-    if (this.sending.has(rec.id) || this.detached) return;
+    if (this.sending.has(rec.id) || this.detached || this.blocked(rec)) return;
     this.sending.add(rec.id);
     try {
       while (rec.unsent.length && !this.detached) {
@@ -846,7 +852,7 @@ export class WorkspaceTasks {
   continue(taskKey: string): 'continued' | 'not_waiting' | 'unknown' {
     const rec = readTask(taskId(this.host.kind, taskKey));
     if (!rec?.chatRunId) return 'unknown';
-    if (rec.state !== 'timed_out' || rec.sandboxes.length || this.recovering.has(rec.id) || this.live.has(rec.id)) return 'not_waiting';
+    if (rec.state !== 'timed_out' || this.blocked(rec) || rec.sandboxes.length || this.recovering.has(rec.id) || this.live.has(rec.id)) return 'not_waiting';
     clearTimeout(this.retries.get(rec.id));
     rec.activeMs = 0;
     delete rec.finishedAt;

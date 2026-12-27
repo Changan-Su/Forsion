@@ -48,7 +48,7 @@ interface AttentionState {
   byTarget: Record<string, TargetAttention>
   dm: Record<string, DmAttention>
   /** 只确认实际显示过的消息；以引擎回执为准，不用全局 activeId 推断已读。 */
-  markRead(sessionId: string, messageId: string): void
+  markRead(sessionId: string, messageId: string): void | Promise<void>
   /** 装轮询(幂等,可重复调用 —— StrictMode 双 effect 只装一份);返回卸载。 */
   install(): () => void
   refresh(targetKey?: string): Promise<void>
@@ -111,14 +111,15 @@ export const useAttention = create<AttentionState>((set, get) => ({
     readAttemptAt.set(attemptKey, Date.now())
     // 等你不在本地先熄:引擎说了算(Muse 后台待批、回报没送回的子会话读了也留着;老引擎不回 awaiting = 没清)。
     reading.add(sessionId)
-    void engineFetch(targetForSession(sessionId), `/agent/sessions/${encodeURIComponent(sessionId)}/read`, { method: 'POST', body: JSON.stringify({ messageId }), headers: { 'Content-Type': 'application/json' } }, { timeoutMs: REQUEST_TIMEOUT_MS })
+    return engineFetch(targetForSession(sessionId), `/agent/sessions/${encodeURIComponent(sessionId)}/read`, { method: 'POST', body: JSON.stringify({ messageId }), headers: { 'Content-Type': 'application/json' } }, { timeoutMs: REQUEST_TIMEOUT_MS })
       .then(async (r) => {
         const j = r.ok ? await r.json().catch(() => null) as { awaiting?: unknown; unread?: unknown } | null : null
         if (j?.unread === false && j.awaiting === false) acknowledged.set(sessionId, messageId)
         // Only the engine can acknowledge the observed watermark; a newer arrival stays unread.
         if (j?.unread === false && get().dm[sessionId] === cur) set((s) => ({ dm: { ...s.dm, [sessionId]: { ...s.dm[sessionId], unread: false, count: 0 } } }))
         if (j?.awaiting !== false) return
-        useApp.setState((s) => ({ sessions: s.sessions.map((x) => (x.id === sessionId && x.awaiting_user ? { ...x, awaiting_user: false } : x)) }))
+        useApp.setState((s) => ({ sessions: s.sessions.map((x) => (x.id === sessionId && x.awaiting_user
+          && (!x.last_question || x.last_question.id === messageId) ? { ...x, awaiting_user: false } : x)) }))
         if (get().dm[sessionId]?.awaiting) void get().refresh('home') // 私聊的等你来自轮询,重拉一次(待批那路照样亮)
       })
       .catch(() => {})

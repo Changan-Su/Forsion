@@ -64,10 +64,23 @@ async function main() {
       await win.waitForTimeout(400); await win.screenshot({ path: path.join(shots, `${name}.png`) })
     }
     const card = win.locator('.mk-chat-card:visible'), off = win.locator('[data-store-offer="dismissed"]:visible'), no = card.getByRole('button', { name: '不感兴趣' })
+    // 商店里有图标的条目画它自己的图标,没有的画类型字形
+    const ownIcon = async () => {
+      const icon = await card.first().evaluate(async (el) => {
+        el.scrollIntoView({ block: 'center', behavior: 'instant' })
+        const id = el.dataset.marketplaceItem, url = (await window.tangu.marketList()).items.find((i) => i.id === id)?.iconUrl, has = !!url, t0 = Date.now()
+        const own = () => el.querySelector('.mk-chat-icon img[data-ready="true"]')?.src === url
+        while (has && !own() && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 100))
+        return { id, has, own: has && own(), glyph: !!el.querySelector('.mk-chat-icon svg'), waitedMs: Date.now() - t0 }
+      })
+      console.log('icon', JSON.stringify(icon))
+      return icon.has ? icon.own && !icon.glyph : icon.glyph
+    }
     await win.waitForSelector('#root'); await boot('light')
     await ask(CASES.offer)
     check('ordinary work: one offered card with Not interested', await card.count() === 1 && await no.count() === 1)
     const below = await win.evaluate(() => { const c = document.querySelector('.mk-chat-card'), text = [...document.querySelectorAll('.t2-content')].at(-1); return c.getBoundingClientRect().top >= text.getBoundingClientRect().bottom })
+    check('the card shows the listing\'s own icon', await ownIcon())
     check('the offered card comes after the whole reply', below); await shot('1-offer', card.first())
     await no.click(); await off.waitFor()
     check('Not interested folds the card into one line', await card.count() === 0); await shot('2-dismissed', off)
@@ -79,7 +92,8 @@ async function main() {
     check('asked for: card without Not interested', await card.count() >= 1 && await no.count() === 0); await shot('3-asked', card.first())
     await ask(CASES.quiet)
     check('one-off question: no card', await card.count() === 0); await shot('4-quiet')
-    await boot('dark'); await open(CASES.offer); await card.first().waitFor(); await shot('5-offer-dark', card.first())
+    await boot('dark'); await open(CASES.offer); await card.first().waitFor()
+    check('dark, after a reload: the listing\'s own icon', await ownIcon()); await shot('5-offer-dark', card.first())
   } finally {
     fs.writeFileSync(path.join(OUT, 'offer-ui.json'), JSON.stringify(checks, null, 2)); await app?.close()
   }

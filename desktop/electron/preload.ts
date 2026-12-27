@@ -1,5 +1,6 @@
 import { showModeReview } from './modeReview'
 import { installBlankWindowDrag } from './blankWindowDrag'
+import { observeStartupUi } from './startupTimingPreload'
 import { createDragOut } from './dragOut'
 import { marketReadPath } from '../shared/marketReview'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
@@ -25,7 +26,7 @@ import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
 import type { RemoteSessionsApi, RemoteSessionsView } from '../shared/remoteSessions' // P1-K4
 import type { RemoteSafetyApi, RemoteSafetyState } from '../shared/remoteSafety' // P1-K2
 import { APPROVAL_OPEN_CHANNEL, type ApprovalOpenPayload } from '../shared/approvalOpen' // P1-K3
-import { NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, SESSION_IN_FOCUS_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL, type WaitingPrompt, type WaitingPromptChange } from '../shared/waitingPrompt'
+import { IN_FOREGROUND_CHANNEL, NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, SESSION_IN_FOCUS_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL, type WaitingPrompt, type WaitingPromptChange } from '../shared/waitingPrompt'
 import { UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync' // P1-KF
 import { PRODUCT } from './product'
 import { cloudPresent } from './cloudPresent'
@@ -49,6 +50,19 @@ const appearanceListeners = new Set<(value: StartupAppearance) => void>()
 ipcRenderer.on('appearance:changed', (_event, value: StartupAppearance) => {
   currentAppearance = value
   for (const listener of appearanceListeners) listener(value)
+})
+
+document.addEventListener('forsion:single-column-ready', () => {
+  try { ipcRenderer.send('window:singleColumnReady') } catch { /* 页面可能已退出 */ }
+}, { once: true })
+let stopStartupUi: (() => void) | undefined
+ipcRenderer.on('window:observeStartup', (_event, request: number | null) => {
+  stopStartupUi?.()
+  const report = (stage: string) => {
+    if (stage === 'inputReady') stopStartupUi = undefined
+    try { ipcRenderer.send('window:startupStage', stage, request) } catch { /* 重载期间允许丢失本次采样 */ }
+  }
+  stopStartupUi = request === null ? undefined : observeStartupUi(report, blocked => report(blocked ? 'inputBlocked' : 'inputPending'))
 })
 
 const openVoiceInput: OpenVoiceInput = (modelId, listener) => {
@@ -183,6 +197,8 @@ const api = {
     ipcRenderer.on(WAITING_PROMPT_CHANNEL, listener)
     return () => { ipcRenderer.removeListener(WAITING_PROMPT_CHANNEL, listener) }
   },
+  /** 前台应用是不是 Forsion。只在 Windows 上有:那里页面的 hasFocus() 会在窗口没到前台时也说 true(electron/foregroundWin.ts)。 */
+  ...(process.platform === 'win32' ? { inForeground: (): boolean => ipcRenderer.sendSync(IN_FOREGROUND_CHANNEL) !== false } : {}),
   /** 这条会话正露在用户正用着的另一个窗口里。 */
   sessionInFocus: (sessionId: string): Promise<boolean> => ipcRenderer.invoke(SESSION_IN_FOCUS_CHANNEL, sessionId),
   waitingPrompts: (): Promise<WaitingPrompt[]> => ipcRenderer.invoke(WAITING_PROMPT_LIST_CHANNEL),

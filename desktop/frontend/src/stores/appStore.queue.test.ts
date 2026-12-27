@@ -178,6 +178,41 @@ describe('new topic while a run is active', () => {
     expect(service.steer.mock.calls[1][2]).toEqual({ message: 'ssh port?', attachments: [], newTopic: true })
   })
 
+  // 输入框参数行(composer.make)的设置跟着那一条走
+  const film = { kind: 'video' as const, video: { seconds: 8, ratio: '9:16' } }
+  it('sends the composer settings with a steer and leaves them out when there are none', async () => {
+    await useApp.getState().send('shorter', [], undefined, undefined, undefined, 's', false, true, { make: film })
+    expect(service.steer.mock.calls[0][2]).toMatchObject({ message: 'shorter', make: film })
+    expect(useApp.getState().steerPendingBySession.s[0].make).toEqual(film)
+    await useApp.getState().send('and warmer', [], undefined, undefined, undefined, 's')
+    expect(service.steer.mock.calls[1][2]).not.toHaveProperty('make')
+  })
+
+  it('a queued message runs with the settings it was queued with, also after a failed send', async () => {
+    service.receipt.mockResolvedValueOnce(false)
+    service.start.mockRejectedValueOnce(new Error('offline'))
+    useApp.setState({ steerPendingBySession: { s: [{ id: 'q1', text: 'first', localOnly: true }] } })
+    await useApp.getState().send('a clip', [], undefined, undefined, undefined, 's', false, true, { make: film })
+    useApp.setState((s) => ({ steerPendingBySession: { s: s.steerPendingBySession.s.slice(1) } }))
+    useApp.getState().reduceEvent('s', 'r', { current: 'a' }, { seq: 1, type: 'done', payload: { content: 'ok' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.start.mock.calls[0][1]).toMatchObject({ message: 'a clip', make: film })
+    await useApp.getState().send('next', [], undefined, undefined, undefined, 's')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.start.mock.calls[1][1]).toMatchObject({ message: 'a clip', make: film })
+    expect(useApp.getState().messagesBySession.s.find((m) => m.content === 'a clip')?.make).toEqual(film)
+  })
+
+  it('an edited or retried message goes out with its own settings', async () => {
+    useApp.setState({ runningBySession: {}, messagesBySession: { s: [
+      { id: 'u', role: 'user', content: 'a clip', timestamp: 1, status: 'done', make: film }, { id: 'a', role: 'assistant', content: 'here', timestamp: 2, status: 'done' },
+    ] } })
+    service.del.mockResolvedValue({ success: true })
+    void useApp.getState().truncateAndResend(0, 'a longer clip', [], 's')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(service.start.mock.calls[0][1]).toMatchObject({ message: 'a longer clip', make: film })
+  })
+
   it('falls back to a plain new run when the run already ended (409)', async () => {
     service.steer.mockResolvedValueOnce({ ok: false, reason: 'not_active' })
     expect(await useApp.getState().send('ssh port?', [], undefined, undefined, undefined, 's', false, true, { newTopic: true })).toBe(true)

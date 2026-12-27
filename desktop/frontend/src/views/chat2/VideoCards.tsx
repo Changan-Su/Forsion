@@ -188,7 +188,7 @@ const ALIAS: Record<string, string> = { quote_mismatch: 'quote_expired', price_m
 
 type Tr = (k: string, v?: Record<string, unknown>) => string
 const known = (key: string): string | null => { const s = translate(key); return s !== key ? s : null }
-const say = (e: unknown): string => {
+export const say = (e: unknown): string => {
   const { code, message } = e as { code?: string; message?: string }
   return (code && known(`video.err.${ALIAS[code] ?? code}`)) || message || String(e)
 }
@@ -200,9 +200,9 @@ function reasonOf(e: { code: string; message: string } | undefined): string {
 }
 const surface = (e: unknown): void => { notifyApp({ text: say(e), level: 'error' }) }
 
-const seconds = (n: number, t: Tr): string => t('video.val.seconds', { n })
-const clips = (n: number, t: Tr): string => (n === 1 ? t('video.val.countOne') : t('video.val.count', { n }))
-const sharpness = (r: string): string => r.replace(/k$/, 'K')
+export const seconds = (n: number, t: Tr): string => t('video.val.seconds', { n })
+export const clips = (n: number, t: Tr): string => (n === 1 ? t('video.val.countOne') : t('video.val.count', { n }))
+export const sharpness = (r: string): string => r.replace(/k$/, 'K')
 const percent = (e: { percent: number; underOne: boolean }, t: Tr): string => (e.underOne ? t('video.menu.low') : `${e.percent}%`)
 /** 卡左下那句。不限额度、用自己的 Key:不写。 */
 export function estimateText(e: VideoEstimate, t: Tr): string {

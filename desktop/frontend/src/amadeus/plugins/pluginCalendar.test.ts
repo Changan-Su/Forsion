@@ -7,6 +7,8 @@
  *  回调前不看 scope.alive() → 「停用后」红;订阅不做一次性迁移 / removeMember 不看迁移 → 「迁移」那条红;
  *  签名不含语言 → 「切语言」红;ics.add 不查协议 / 不去重、importText 不查大小、refresh 恒 true、add 不看 alive → ics 三条各红。 */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import type { DbFile } from '@amadeus-shared/db/schema'
 import type { AgentScheduleInfo } from '../../types'
 
@@ -46,6 +48,7 @@ const { usePageStore } = await import('../store/pageStore')
 const { useCalendarConfig, EVENT_PALETTE } = await import('../store/calendarConfigStore')
 const { useAgentSchedules, acquireAgentSchedulePolling } = await import('../../stores/agentScheduleStore')
 const { useIcsCalendars } = await import('../../stores/icsCalendarStore')
+const { useNotifications } = await import('../../stores/notificationStore')
 const { useOtherSideCal } = await import('../../stores/otherVaultCalStore')
 const { createCalendarApi } = await import('./pluginCalendar')
 const { createDatabasesApi } = await import('./pluginData')
@@ -305,7 +308,20 @@ describe('ctx.calendar 写口的信任边界', () => {
 
 describe('ctx.calendar.ics:订阅管理的信任边界', () => {
   const ICS_TEXT = 'BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:x1\nSUMMARY:评审\nDTSTART;VALUE=DATE:20261020\nEND:VEVENT\nEND:VCALENDAR\n'
-  afterEach(() => { delete (window as { tangu?: unknown }).tangu })
+  const KEY = 'amadeus.calendar.ics'
+  const CACHE = 'amadeus.calendar.ics.cache'
+  const blockWrite = (key: string) => {
+    const write = localStorage.setItem.bind(localStorage)
+    return vi.spyOn(localStorage, 'setItem').mockImplementation((k, value) => {
+      if (k === key) throw new DOMException('full', 'QuotaExceededError')
+      write(k, value)
+    })
+  }
+  afterEach(() => {
+    delete (window as { tangu?: unknown }).tangu
+    vi.restoreAllMocks()
+    useNotifications.getState().dismissAll()
+  })
 
   it('add:只收 http(s) / webcal;同一个地址不订两份;进快照的 icsSubscriptions', async () => {
     const api = createCalendarApi(fakeScope())
@@ -339,6 +355,123 @@ describe('ctx.calendar.ics:订阅管理的信任边界', () => {
     expect(api.ics.remove('没有')).toBe(false)
     expect(api.ics.remove(bad)).toBe(true)
     expect(useIcsCalendars.getState().subs.some((x) => x.id === bad)).toBe(false)
+  })
+
+  it('写入失败时有效导入仍有可用的编号，刷新返回 false，恢复写入后刷新成功', async () => {
+    const api = createCalendarApi(fakeScope())
+    const remote = api.ics.add('https://calendar.example/feed')!
+    ;(window as { tangu?: unknown }).tangu = { fetchIcs: async () => ({ ok: true, text: ICS_TEXT }) }
+    const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+    const imported = api.ics.importText('Work', ICS_TEXT)!
+    const saved = await api.ics.refresh(remote).finally(() => blocked.mockRestore())
+    await expect(api.ics.refresh(remote)).resolves.toBe(true)
+    expect(saved).toBe(false)
+    expect(useIcsCalendars.getState().events[imported]).toHaveLength(1)
+  })
+
+  it('较早的刷新被作废，不能在新请求保存失败后报成功', async () => {
+    const api = createCalendarApi(fakeScope())
+    const id = api.ics.add('https://calendar.example/feed')!
+    let finish!: (value: { ok: boolean; text: string }) => void
+    const first = new Promise<{ ok: boolean; text: string }>((resolve) => { finish = resolve })
+    ;(window as { tangu?: unknown }).tangu = {
+      fetchIcs: vi.fn().mockReturnValueOnce(first).mockResolvedValue({ ok: true, text: ICS_TEXT }),
+    }
+    const blocked = blockWrite(CACHE)
+    const earlier = api.ics.refresh(id)
+    const later = await api.ics.refresh(id)
+    finish({ ok: true, text: 'BEGIN:VCALENDAR\nEND:VCALENDAR' })
+    const stale = await earlier
+    blocked.mockRestore()
+    expect(JSON.parse(localStorage.getItem(CACHE)!)[id]).toBeUndefined()
+    expect(useIcsCalendars.getState().events[id]).toHaveLength(1)
+    expect([later, stale]).toEqual([false, false])
+    expect(useNotifications.getState().items).toMatchObject([{ level: 'error', count: 1 }])
+    await expect(api.ics.refresh(id)).resolves.toBe(true)
+    expect(useNotifications.getState().items).toEqual([])
+  })
+
+  it.each([KEY, CACHE])('导入时 %s 写不进去，编号仍可用，回调单独报告保存结果', (key) => {
+    const api = createCalendarApi(fakeScope())
+    const report = vi.fn()
+    expect(api.ics.importText('Notes', 'invalid', report)).toBeNull()
+    expect(report).not.toHaveBeenCalled()
+    const blocked = blockWrite(key)
+    const id = api.ics.importText('Work', ICS_TEXT, report)!
+    blocked.mockRestore()
+    expect(useIcsCalendars.getState().events[id]).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem(CACHE)!)[id] !== undefined).toBe(key !== CACHE)
+    expect(JSON.parse(localStorage.getItem(KEY)!).some((s: { id: string }) => s.id === id)).toBe(key !== KEY)
+    expect(report.mock.calls).toEqual([[false]])
+    expect(api.ics.importText('Notes', ICS_TEXT, report)).toBeTruthy()
+    expect(report.mock.calls).toEqual([[false], [true]])
+  })
+
+  it('替换已导入的内容时，替换结果与保存结果分开，重试保存后撤下提示', () => {
+    const api = createCalendarApi(fakeScope())
+    const report = vi.fn()
+    expect(api.ics.replaceText!('s1', 'invalid', report)).toBe(false)
+    expect(report).not.toHaveBeenCalled()
+    const before = localStorage.getItem(CACHE)
+    const blocked = blockWrite(CACHE)
+    expect(api.ics.replaceText!('s1', ICS_TEXT, report)).toBe(true)
+    blocked.mockRestore()
+    expect(localStorage.getItem(CACHE)).toBe(before)
+    expect(useIcsCalendars.getState().events.s1[0].uid).toBe('x1')
+    expect(report.mock.calls).toEqual([[false]])
+    expect(useNotifications.getState().items).toMatchObject([{ level: 'error', text: expect.stringContaining('未能保存导入的日历') }])
+    expect(api.ics.replaceText!('s1', ICS_TEXT, report)).toBe(true)
+    expect(report.mock.calls).toEqual([[false], [true]])
+    expect(JSON.parse(localStorage.getItem(CACHE)!).s1[0].uid).toBe('x1')
+    expect(useNotifications.getState().items).toEqual([])
+  })
+
+  it('保存回调抛错不改变导入结果，插件停用后不再回调', () => {
+    const scope = fakeScope()
+    const api = createCalendarApi(scope)
+    const report = vi.fn(() => { throw new Error('callback failed') })
+    const id = api.ics.importText('Work', ICS_TEXT, report)!
+    expect(id).toBeTruthy()
+    const off = useIcsCalendars.subscribe(() => scope.dispose())
+    try {
+      expect(api.ics.replaceText!(id, ICS_TEXT, report)).toBe(true)
+      expect(report.mock.calls).toEqual([[true]])
+    } finally { off() }
+  })
+
+  it.each(['floating', 'disabled', 'main'])('插件在界面挂载前导入，挂载后能看到保存失败的提示（%s）', async (mode) => {
+    const { IcsSaveToast } = await import('../../amadeusOverlays')
+    const { NotificationHost } = await import('../../components/NotificationHost')
+    const api = createCalendarApi(fakeScope())
+    const prefs = useNotifications.getState().prefs
+    const originalUrl = location.href
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.useFakeTimers()
+    try {
+      if (mode === 'floating') history.replaceState(null, '', '?window=floating')
+      if (mode === 'disabled') useNotifications.setState({ prefs: { ...prefs, enabled: false } })
+      const blocked = blockWrite(CACHE)
+      const id = api.ics.importText('Work', ICS_TEXT)!
+      blocked.mockRestore()
+      vi.advanceTimersByTime(10000)
+      await act(async () => root.render(createElement('div', null,
+        mode === 'floating' ? null : createElement(NotificationHost), createElement(IcsSaveToast))))
+      expect(host.querySelectorAll('.amx-toast, .ntf-error')).toHaveLength(1)
+      expect(host.querySelector(mode === 'main' ? '.ntf-text' : '.amx-toast')?.textContent).toContain('未能保存导入的日历「Work」')
+      if (mode !== 'main') expect(useNotifications.getState().items).toEqual([])
+      await act(async () => { expect(api.ics.replaceText!(id, ICS_TEXT)).toBe(true) })
+      expect(useNotifications.getState().items).toEqual([])
+      expect(host.querySelector('.amx-toast:not([data-lcl-exit])')).toBeNull()
+    } finally {
+      // 断言失败时也让这次挂载的底部提示到期，避免下一扇窗口读到它。
+      await act(async () => { vi.advanceTimersByTime(10000) })
+      await act(async () => root.unmount())
+      history.replaceState(null, '', originalUrl)
+      useNotifications.setState({ prefs })
+      vi.unstubAllGlobals()
+    }
   })
 
   it('replaceText:连换五次,编号 / 名字 / 颜色 / 显隐都不变,自动色不多留记录;只认导入件、≤ 8MB、得像日历', async () => {

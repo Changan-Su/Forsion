@@ -44,9 +44,15 @@ export interface PendingPrompt {
   localOnly: boolean;
   /** 远程污点(起跑时的 input.remote 或之后被远端 steer 染上的);本机 run = null。 */
   remote: PendingRemote | null;
+  channel?: string;
   /** epoch ms */
   createdAt: number;
 }
+/** What the prompt asks. Read only by the paired owner's chat (channels/computerPrompts.ts); never part of PendingPrompt, a route, a log or a tool. */
+export type PromptContent =
+  | { kind: 'approval'; tool: string; args: string; preview: string; /** Never approved from chat. */ computerOnly: boolean }
+  | { kind: 'inquiry'; question: string; options: string[] }
+  | { kind: 'plan'; plan: string; options: string[] };
 export type PromptOutcome = 'approved' | 'rejected' | 'answered' | 'expired';
 export type PromptChange =
   | { type: 'added'; rev: string; item: PendingPrompt }
@@ -58,7 +64,7 @@ const BOOT_ID = randomUUID().slice(0, 8);
 let seq = 0;
 
 interface Tracked {
-  input: { id: string; kind: PromptKind; runId: string; tool?: string; localOnly?: boolean; origin?: RemoteInfo };
+  input: { id: string; kind: PromptKind; runId: string; tool?: string; localOnly?: boolean; origin?: RemoteInfo; content?: PromptContent };
   createdAt: number;
   /** 解析完成、已发 added 的条目;未解析 = null。 */
   item: PendingPrompt | null;
@@ -110,7 +116,7 @@ const parseInput = (v: unknown): any => {
 };
 
 /** 读 run 行 → 可见会话 / 标题 / 远程判定。任何一步失败都退回能拿到的(宁可有角标,也不因一次读失败丢条目)。 */
-async function resolveMeta(t: Tracked): Promise<Pick<PendingPrompt, 'sessionId' | 'sessionTitle' | 'remote'>> {
+async function resolveMeta(t: Tracked): Promise<Pick<PendingPrompt, 'sessionId' | 'sessionTitle' | 'remote' | 'channel'>> {
   const { runId, origin } = t.input;
   let sessionId = '';
   let sessionTitle: string | null = null;
@@ -130,11 +136,12 @@ async function resolveMeta(t: Tracked): Promise<Pick<PendingPrompt, 'sessionId' 
   }
   // 远程判定两路:审批带着闸里算好的有效污点(origin);询问没有,按 run 行 + 中途 steer 染色现算(与闸同一个 effectiveRemote)。
   const remote = payloadOf(origin ?? effectiveRemote({ remote: remoteOf(input), runId }));
-  return { sessionId, sessionTitle, remote };
+  const channel = input?.source?.channel;
+  return { sessionId, sessionTitle, remote, ...(typeof channel === 'string' && channel ? { channel } : {}) };
 }
 
 /** 登记一条正在等人的提示(approvals.ts / inquiries.ts 在发出请求事件之后调)。解析是异步的,完成后才发 added。 */
-export function trackPrompt(p: { id: string; kind: PromptKind; runId: string; tool?: string; localOnly?: boolean; origin?: RemoteInfo }): void {
+export function trackPrompt(p: { id: string; kind: PromptKind; runId: string; tool?: string; localOnly?: boolean; origin?: RemoteInfo; content?: PromptContent }): void {
   if (!p?.id || entries.has(p.id)) return;
   const t: Tracked = { input: p, createdAt: Date.now(), item: null, ...(isMultiAccount() ? { account: currentAccountId() } : {}) };
   entries.set(p.id, t);
@@ -145,8 +152,8 @@ export function trackPrompt(p: { id: string; kind: PromptKind; runId: string; to
     .then((meta) => {
       if (entries.get(p.id) !== t) return; // 解析期间已被兑现 / 中止:静默丢弃(订阅者从没见过它)
       const item: PendingPrompt = {
-        id: p.id, kind: p.kind, runId: p.runId, sessionId: meta.sessionId, sessionTitle: meta.sessionTitle,
-        tool: p.kind === 'approval' ? (p.tool || null) : null, localOnly: p.localOnly === true, remote: meta.remote, createdAt: t.createdAt,
+        id: p.id, kind: p.kind, runId: p.runId, ...meta,
+        tool: p.kind === 'approval' ? (p.tool || null) : null, localOnly: p.localOnly === true, createdAt: t.createdAt,
       };
       t.item = item;
       emit({ type: 'added', rev: nextRev(t.account), item });
@@ -167,6 +174,12 @@ export function listPrompts(): PendingPrompt[] {
   const out: PendingPrompt[] = [];
   for (const t of entries.values()) if (t.item && visible(t)) out.push({ ...t.item, remote: t.item.remote ? { ...t.item.remote } : null });
   return out.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+/** 还在等的那一条问的是什么。随条目一起删。 */
+export function promptContent(id: string, runId: string): PromptContent | null {
+  const t = entries.get(id);
+  return t && t.input.runId === runId && visible(t) ? t.input.content ?? null : null;
 }
 
 /** 按可见会话聚合的计数(角标用):不带任何 id / 工具名 / 内容。会话未知的条目不进聚合。 */

@@ -6,6 +6,7 @@ import { deps } from '../../seams/runtime.js';
 import type { ImageGenRequest } from '../../seams/cloudBrain.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
+import { fillPictureArgs } from '../../contracts/composerMake.js';
 
 /** 档位白名单:模型偶尔会编('ultra'/'best'),照发就是上游 400。不在表里 → 当没传。 */
 export const IMAGE_QUALITY_TIERS = ['low', 'medium', 'high', 'xhigh', 'max', 'auto'] as const;
@@ -163,6 +164,7 @@ export function makeImageEditTool(pickModel: PickModel): ReturnType<ToolProvider
           ...(fromAttachments ? [sentAt ? `${fromAttachments} image(s) from the user's message ${minutesAgo(sentAt)}` : `${fromAttachments} attached image(s)`] : []),
           ...outputs.map(o => o.name),
         ].join(' and ');
+        args = fillPictureArgs(args, ctx.make, ctx.currentImageOutputs?.().length);
         const model = String(args.model || ctx.imageModelId || '').trim() || (await pickModel(ctx.appId)).id;
         if (!model) throw new Error('No image model is available. Check your account connection and image model settings.');
         const size = String(args.size || (options.outputFormat === 'gif' ? 'auto' : '1:1'));

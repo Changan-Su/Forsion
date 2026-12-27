@@ -25,7 +25,7 @@ const rejected = (e: E): string => ('reject' in e ? e.reject : '');
 
 const T2 = ['phone_observe', 'phone_tap', 'phone_type', 'phone_scroll', 'phone_key'];
 /** §9.6 全部码。 */
-const T2_CODES = ['hands_missing', 'hands_disabled', 'hands_signature_mismatch', 'lease_declined', 'locked', 'stale_handle',
+const T2_CODES = ['hands_missing', 'hands_disabled', 'hands_signature_mismatch', 'lease_declined', 'lease_expired', 'locked', 'stale_handle',
   'protected_app', 'read_only_app', 'redacted', 'commit_target', 'needs_user'];
 
 const TREE = 'app: 设置 (com.android.settings) · screen 1080x2400 · obs 7\n'
@@ -70,7 +70,7 @@ describe('参数 → 原生 op(契约 §9.2)', () => {
   it('tap:句柄必须带 obs;坐标 x/y 成对;两者恰给其一;long 只在 true 时带', () => {
     expect(ok(mapTap({ node: 3, obs: 7 }))).toEqual({ op: 'tap', args: { node: 3, obs: 7 } });
     expect(ok(mapTap({ node: '3', obs: '7', long: true }))).toEqual({ op: 'tap', args: { node: 3, obs: 7, long: true } }); // 数字串宽松收
-    expect(ok(mapTap({ x: 540, y: 610 }))).toEqual({ op: 'tap', args: { x: 540, y: 610 } });
+    expect(rejected(mapTap({ x: 540, y: 610 }))).toMatch(/"obs" is required with x and y[^]*Nothing was tapped/);
     expect(ok(mapTap({ x: 540, y: 610, obs: 7 }))).toEqual({ op: 'tap', args: { x: 540, y: 610, obs: 7 } });
     expect(rejected(mapTap({ node: 3 }))).toMatch(/"obs" is required with "node"[^]*Nothing was tapped/);
     expect(rejected(mapTap({}))).toMatch(/either node \(with obs\) or x and y/);
@@ -78,7 +78,7 @@ describe('参数 → 原生 op(契约 §9.2)', () => {
     expect(rejected(mapTap({ x: 540 }))).toMatch(/x and y must both/);
     for (const node of [0, -1, 1.5, 'abc', 5000]) expect(rejected(mapTap({ node, obs: 1 })), String(node)).toMatch(/"node" must be/);
     expect(rejected(mapTap({ node: 1, obs: -1 }))).toMatch(/"obs" is required/);
-    expect(rejected(mapTap({ x: 1, y: 2, obs: 'x' }))).toMatch(/"obs" must be/);
+    expect(rejected(mapTap({ x: 1, y: 2, obs: 'x' }))).toMatch(/"obs" is required with x and y/);
   });
   it('type:text 必填(空串 = 清空);超长直接拒不截断;缺省 node = 焦点框;append 只在 true 时带', () => {
     expect(ok(mapType({ text: '原神 新角色' }))).toEqual({ op: 'type', args: { text: '原神 新角色' } });
@@ -174,7 +174,7 @@ describe('经 registry.executeTool(假手机)', () => {
   it('变更类结果:一句「做了什么」+ 新屏幕(obs 提到围栏外)', async () => {
     answer = () => ({ ok: true, text: TREE });
     expect((await call('phone_tap', { node: 2, obs: 6 })).result).toMatch(/^Tapped \[2\] \(obs 6\)\.\n\nCurrent screen: obs 7\. [^]*<phone_data>\napp: 设置/);
-    expect((await call('phone_tap', { x: 980, y: 1210, long: true })).result).toMatch(/^Long-pressed \(980, 1210\)\./);
+    expect((await call('phone_tap', { x: 980, y: 1210, obs: 7, long: true })).result).toMatch(/^Long-pressed \(980, 1210\)\./);
     expect((await call('phone_type', { text: '原神' })).result).toMatch(/^Typed 2 characters into the focused field\. Nothing was submitted\./);
     expect((await call('phone_scroll', { direction: 'down', node: 4, obs: 7 })).result).toMatch(/^Scrolled down in \[4\] \(obs 7\)\./);
     expect((await call('phone_key', { key: 'notifications' })).result).toMatch(/^Opened the notification shade\./);
@@ -256,6 +256,7 @@ describe('结果码指引(契约 §9.6,与 T1 共用一张表)', () => {
         expect(t, `${tool}:${code}`).toMatch(/nothing was done|did not complete|Nothing was done/);
       }
     }
+    expect(formatFailure('phone_tap', { ok: false, code: 'lease_expired' })).toMatch(/not a refusal: call phone_observe to continue/);
     expect(formatFailure('phone_tap', { ok: false, code: 'locked' })).toMatch(/Ask the user to unlock the phone/);
     expect(formatFailure('phone_tap', { ok: false, code: 'protected_app' })).toMatch(/Ask the user to do this step themselves/);
     expect(formatFailure('phone_tap', { ok: false, code: 'read_only_app' })).toMatch(/can only be read[^]*let them do it/);

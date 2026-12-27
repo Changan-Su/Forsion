@@ -20,6 +20,7 @@ import { installAmbientPalette } from './ambientPalette'
 import { installPluginCapture } from './pluginCapture'
 import { unitConfigFace } from './unitConfigFace'
 import { registerStartupAppearance } from './startupAppearance'
+import { createStartupTiming } from './startupTiming'
 import { MCP_NAME_RESERVED, newReservedMcpNames } from '../shared/mcpNames'
 import { createConnectorCatalog } from './connectorCatalog'
 import { buildUnitScopeGuard, openUnitHostRegularFile, withVerifiedUnitPath } from './unitHostScope'
@@ -124,8 +125,10 @@ import { createContentFlush } from './contentSyncFlush'
 import { createRendererQuitGateUi, createSyncQuitGate } from './syncQuitGate'
 import { createUiLocaleSync, UI_LOCALE_FILE } from './uiLocaleSync' // P1-KF:主进程文案跟渲染层的生效语言
 import { createApprovalDelivery, engineFromBackend } from './approvalDelivery' // P1-K3
+import { createAwayReminder, noticeClient } from './awayReminder'
 import { createOsNotices } from './osNotices'
-import { NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, SESSION_IN_FOCUS_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL } from '../shared/waitingPrompt'
+import { foreground } from './foregroundWin'
+import { IN_FOREGROUND_CHANNEL, NOTICE_CLICK_CHANNEL, NOTICE_CLOSE_CHANNEL, SESSION_IN_FOCUS_CHANNEL, WAITING_PROMPT_CHANNEL, WAITING_PROMPT_LIST_CHANNEL } from '../shared/waitingPrompt'
 import { APPROVAL_OPEN_CHANNEL } from '../shared/approvalOpen' // P1-K3
 import './mainMessages' // P1-K5:登记 main.* 原生界面文案(配对框 / 崩溃框 / 下载通知 / 选择框标题)
 import * as deviceSecrets from './deviceSecrets' // P1-K5:设备凭据(配对 / external token)进 safeStorage
@@ -857,8 +860,9 @@ async function runEnvCheck(): Promise<EnvProbe[]> {
     if (!programOk.has(prog)) programOk.set(prog, programExists(prog))
     return programOk.get(prog)!
   }
-  for (const p of probes) {
-    const version = p.cmd ? await probeVersion(p.cmd, p.args) : null
+  const versions = await Promise.all(probes.map((p) => p.cmd ? probeVersion(p.cmd, p.args) : null))
+  for (const [i, p] of probes.entries()) {
+    const version = versions[i]
     // npm 跟随 node 装,无独立安装命令
     let installCommand = version === null && p.tool !== 'npm' ? installCommandFor(p.tool, process.platform, mirror) : null
     if (installCommand && !(await programAvailable(installCommand))) installCommand = null
@@ -1531,6 +1535,8 @@ async function migrateCloudTokenToAuthJson(): Promise<void> {
 
 const backend = new BackendManager()
 let mainWindow: BrowserWindow | null = null
+const startupTiming = createStartupTiming(samples => writePrivateJson(join(app.getPath('userData'), 'startup-timing.json'), samples))
+startupTiming.watchEngine(PRODUCT.agentBackend && !SANDBOX ? backend : null)
 // 插件桌面小窗(2026-11-26,electron/pluginDesktopWindows.ts):第一次用时才建(userData 路径要等启动时改完)
 let pluginDesktop: PluginDesktopWindows | null = null
 function desktopWindows(): PluginDesktopWindows {
@@ -1715,7 +1721,26 @@ let uiAppearance: { skin: string; bg: string; mode: 'light' | 'dark' } | null = 
 // globalThis.__forsionE2E,台架据此读 pending()、在真通知上 emit('click') 走完「点击 → approval:open → 打开会话」整链。
 const approvalE2E = !app.isPackaged && process.env.FORSION_E2E_APPROVAL_DELIVERY === '1' && process.env.TANGU_BACKEND_URL
   ? { engineUrl: process.env.TANGU_BACKEND_URL, notifications: [] as Array<{ n: Notification; closed: boolean }>, notices: [] as Array<{ title: string; body: string; closed: boolean; click: () => void }> } : null
+const awayReminder = createAwayReminder({
+  ...noticeClient(engineFromBackend(backend).getEngine),
+  idleSeconds: () => powerMonitor.getSystemIdleTime(),
+  isLocked: () => remoteSafety.isLocked(),
+  force: (key, on) => keepAwake.force(key, on),
+  // 「设备」里改过的名字在云端名册上;查不到就用系统主机名。
+  deviceName: async () => {
+    const id = selfRosterUnitId()
+    const self = id && await lookupRosterUnit({ base: (await loadConfig()).cloudUrl, token: loadTanguCreds().token || '', timeoutMs: 5000 }, id)
+    return (self && self !== 'unreachable' && (self.name || self.registeredName)) || hostname().replace(/\.local$/i, '')
+  },
+  locale: mainLocale,
+  hasPhone: async () => (await remoteSessions.view()).trusted.some(row => row.principal === 'unit' && row.kind === 'phone'),
+})
 const approvalDelivery = createApprovalDelivery({
+  ...(!approvalE2E && {
+    onPending: awayReminder.pending,
+    onEngineStopped: awayReminder.stop,
+    onNoticeSettings: awayReminder.settingsChanged,
+  }),
   ...(approvalE2E ? { getEngine: () => ({ url: approvalE2E.engineUrl, token: '' }), onEngineStatus: () => () => {} } : engineFromBackend(backend)),
   unitCreds: () => (unitHub?.status().connected && unitHostPairing
     ? { cloudUrl: unitHostCloudUrl, token: loadTanguCreds().token || '', unitId: unitHostPairing.unitId, secret: unitHostPairing.secret } : null),
@@ -2308,6 +2333,7 @@ function ensureBackend(reason: EngineStopReason, opts?: { defer?: boolean }): Pr
     // 「允许其他设备连接本机」开着时引擎必须常驻:本机 UI 切去别的 Unit(mode≠managed)
     // 也不能停 —— 停了 = 别的设备那头断服(设备通道与局域网面的转发目标就是这个引擎)。
     if (stored.mode !== 'managed' && !stored.unitHostEnabled) {
+      startupTiming.noEngine()
       telemetryStartup.noEngine()
       return
     }
@@ -2331,6 +2357,7 @@ function ensureBackend(reason: EngineStopReason, opts?: { defer?: boolean }): Pr
       defaultWorkspaceDir,
     }, reason)
   }).catch((e) => {
+    startupTiming.noEngine()
     console.error('[tangu-desktop] ensureBackend failed:', e)
   })
   deferredEngineRestart.track(ensureChain) // 这次进行中:期间来的「改设置重启」先等它,已被带上的不再排第二次
@@ -2633,6 +2660,7 @@ function createWindow(presentEarly?: (win: BrowserWindow) => void): void {
     show: false,
     webPreferences: satelliteWebPreferences(),
   })
+  startupTiming.watchWindow(mainWindow, () => mainWindow, isTrustedSender)
   watchTabTitleBar(mainWindow)
   attachViewNavigation(mainWindow)
   sinkForHarness(mainWindow)
@@ -5174,9 +5202,10 @@ app.whenReady().then(async () => {
     osNotices.retain((id) => !id.startsWith('wait:') || list.some((it) => id === `wait:${it.sessionId}`))
     return list
   })
+  ipcMain.on(IN_FOREGROUND_CHANNEL, (e) => { e.returnValue = foreground.owned() })
   ipcMain.handle(SESSION_IN_FOCUS_CHANNEL, async (_e, sessionId: unknown) => {
     const w = BrowserWindow.getFocusedWindow()
-    if (!w || w === mainWindow || typeof sessionId !== 'string') return false
+    if (!w || w === mainWindow || typeof sessionId !== 'string' || !foreground.owned()) return false
     return !!(await w.webContents.executeJavaScript(
       `[...document.querySelectorAll('.t2-chat-view')].some((el) => el.dataset.sessionId === ${JSON.stringify(sessionId)} && el.getClientRects().length > 0)`,
     ).catch(() => false))
@@ -7497,7 +7526,12 @@ app.whenReady().then(async () => {
   const registerMiniShortcut = (): void => { try { globalShortcut.register(MINI_ACCEL, openMiniFromShell) } catch { /* 快捷键冲突 */ } }
   if (MACHINE_OWNER) registerMiniShortcut()
   if (MACHINE_OWNER) globalHotkeyPause.add({ pause: () => globalShortcut.unregister(MINI_ACCEL), resume: registerMiniShortcut })
-  if (PRODUCT.agentBackend && !SANDBOX) approvalDelivery.start() // P1-K3:订阅本机引擎待批流(引擎未就绪时 idle,ready 后自连)
+  if (PRODUCT.agentBackend && !SANDBOX) {
+    powerMonitor.on('lock-screen', () => awayReminder.screen(true))
+    powerMonitor.on('unlock-screen', () => awayReminder.screen(false))
+    remoteSafety.onChange(awayReminder.refresh)
+    approvalDelivery.start()
+  }
   if (PRODUCT.agentBackend && !SANDBOX) void remoteSafety.start() // P1-K2:读锁文件(跨重启)→ 注册急停热键 ⌃⌥⇧.(失败托盘 / 设置页可见)→ 订引擎活动流
 
   // 启动即续期(2 周滑动窗口),且**必须先于 ensureBackend**:后端 token 走 env 快照,而本地端点鉴权
