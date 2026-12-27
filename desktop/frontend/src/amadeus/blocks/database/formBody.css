@@ -2,7 +2,9 @@
    颜色只吃 token,明暗两档自动跟随。⚠️ 根不用 .amx-db-scroll(那是表格的 grid 容器,另一会话正在改它)。 */
 .amx-db-form { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 16px; max-width: 520px; }
 .amx-db-form-title { font-size: 15px; font-weight: 600; color: var(--text); padding-bottom: 2px; }
-.amx-db-form-field { display: flex; flex-direction: column; gap: 3px; }
+/* 题与题的间隔算在每道题里面:收起一道题时,间隔跟着一起收 */
+.amx-db-form-fields { margin-bottom: -10px; }
+.amx-db-form-field { display: flex; flex-direction: column; gap: 3px; padding-bottom: 10px; }
 .amx-db-form-label { display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
 .amx-db-form-req { color: var(--danger, #e5484d); font-weight: 600; }
 .amx-db-form-desc { color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-caption, 11px); }
@@ -21,3 +23,7 @@
 .amx-db-formcfg-na { font-size: var(--ui-font-caption, 11px); padding: 2px 4px; }
 .amx-db .amx-db-formseg { width: 112px; margin: 0 4px 0 0; }
 .amx-db-form-intro { color: var(--text-muted); font-size: var(--ui-font-body, 13px); line-height: 1.5; white-space: pre-wrap; margin-top: -6px; }
+.amx-db-formcfg-picks { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.amx-db-formcfg-picks > button { min-height: 24px; max-width: 100%; padding: 2px 9px; border: 0; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text); font: inherit; font-size: var(--ui-font-meta); overflow-wrap: anywhere; cursor: pointer; }
+.amx-db-formcfg-picks > button[aria-pressed='true'] { background: var(--accent-wash); box-shadow: inset 0 0 0 1px var(--accent-line); }
+@media (pointer: coarse) { .amx-db-formcfg-picks > button { min-height: 36px; padding-inline: 12px; } }

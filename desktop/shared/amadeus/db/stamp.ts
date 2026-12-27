@@ -13,6 +13,12 @@ export const localMinuteStamp = (d: Date = new Date()): string => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
+/** 同一个时刻在 zone(IANA 时区名)里的样子,格式同 localMinuteStamp。时区名不认识就抛错。服务端替主人写表时用:服务器在哪个时区与表无关。 */
+export const zonedMinuteStamp = (d: Date, zone: string): string => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(d).map((x) => [x.type, x.value]))
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`
+}
+
 /** 忽略 updated 列本身后,两行 cells 是否不同:引用相同直接判等;否则按键序无关的 JSON 比。 */
 function cellsChanged(a: DbRow, b: DbRow, skip: Set<string>): boolean {
   if (a.cells === b.cells) return false

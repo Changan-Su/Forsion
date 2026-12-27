@@ -167,7 +167,8 @@ export function installCloudCollab(cfg: CollabCfg): void {
     inviteUrl: (token: string) => `${linkBase()}/invite/${token}`,
     publishUrl: (token: string) => `${linkBase()}/share/${token}`,
     publishesOfView: async (viewId: string) => (await call<{ publishes: AmadeusViewPublish[] }>('GET', `/view-publishes?viewId=${encodeURIComponent(viewId)}`)).publishes,
-    pendingResponses: () => call<{ pending: Array<CloudTableRef & { count: number }>; live: boolean }>('GET', '/form-responses/pending'),
+    pendingResponses: () => call<{ pending: Array<CloudTableRef & { count: number }>; live: boolean; writer?: boolean }>('GET', '/form-responses/pending'),
+    setFormWriter: (writer: { zone: string; time: string; submitter: string }) => call('PUT', '/form-responses/writer', writer).then(() => undefined),
     claimResponses: (target: CloudTableRef, device: string) => call<FormClaim>('POST', '/form-responses/claim', { ...target, device }),
     readCloudTable: ({ vaultId, path }: CloudTableRef) => call<CloudTable>('GET', `/vaults/${encodeURIComponent(vaultId)}/file?path=${encodeURIComponent(path)}`),
     writeCloudTable: ({ vaultId, path }: CloudTableRef, content: string, base: CloudTable) =>
