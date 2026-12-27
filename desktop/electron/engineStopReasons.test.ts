@@ -103,6 +103,7 @@ describe('engine stop paths × shutdown reason', () => {
 function providerIpc() {
   const code = [
     between('function isTrustedSender(', '\n}\n') + '}',
+    between('function isTrustedAppSender(', '\n}\n') + '}',
     between('async function updateProvidersFile(', '\n}\n') + '}',
     between('// ── 直连 provider 管理', '// ── 桌面级共享语音转写'),
   ].join('\n')
@@ -126,6 +127,7 @@ function providerIpc() {
     ipcMain: { handle: (channel: string, fn: (...args: any[]) => unknown) => handlers.set(channel, fn) },
     BrowserWindow: { fromWebContents: () => ({}), getAllWindows: () => [{ isDestroyed: () => false, webContents: { ...sender, send } }] },
     PRODUCT: { agentBackend: true }, SANDBOX: false, isQuitting: false, telemetry: { count: vi.fn() },
+    appRenderers: { has: () => true }, // every sender here is an app window, so the frame and type checks decide
     isDeepStrictEqual, mt, applyProviderChange, backend: { readyProcess: () => child, reloadProviders },
     deferredEngineRestart: { request, providersApplied: vi.fn() }, ensureBackend: request,
     readShellConfig, engineMode: (shell: { mode: string }) => shell.mode, loadConfig, readProvidersFile, updateHomeConfig, configQueue,
