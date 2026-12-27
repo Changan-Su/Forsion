@@ -51,7 +51,7 @@ const agents = ['xyra','muse'].map((slug) => ({ slug, name: slug==='muse'?'ÂçúÁÆ
 const special = {
   historian: { enabled: true, modelId: '', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', prompt: '', harnessCandidates: true, autoEmoji: true },
   muse: { enabled: true, modelId: '', restartWindowHours: 1, maxRestartsPerWindow: 3, maxIterationsPerCycle: 20, maxTodosPerWindow: 5, supervisorPollMinutes: 5, activeHours: null, allowedFolders: [], mode: 'ask', heartbeatMinutes: 120, notify: 'immediate', escalateTo: '' },
-  memory: { remember: true, pastSessions: true, dailyTidy: true, fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true },
+  memory: { remember: true, pastSessions: true, dailyTidy: true, chatModelFallback: true, fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true },
 }
 const posts = []
 let historianPolls = 0

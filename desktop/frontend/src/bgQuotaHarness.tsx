@@ -41,7 +41,7 @@ const config = {
     ? { fillIn: false, everyRounds: 3, summary: false, autoTitle: false, titleFollows: false, autoEmoji: true, harnessCandidates: true } as Record<string, unknown>
     : params.has('cloud')
       ? { remember: true, pastSessions: true, dailyTidy: false, fillIn: true, everyRounds: 3, summary: false, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: false } as Record<string, unknown>
-      : { remember: true, pastSessions: true, dailyTidy: true, fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true } as Record<string, unknown>,
+      : { remember: true, pastSessions: true, dailyTidy: true, chatModelFallback: !params.has('nofallback'), fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true } as Record<string, unknown>,
 }
 const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
 const realFetch = window.fetch.bind(window)
@@ -75,7 +75,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
     if (params.has('remote')) {
       return json({ config: { historian: { enabled: config.historian.enabled, everyRounds: config.historian.everyRounds }, muse: { enabled: false, supervisorPollMinutes: config.muse.supervisorPollMinutes } }, remote: true })
     }
-    return json({ config, defaults: { historianPrompt: '' }, ...(params.has('cloud') ? { cloud: true } : {}) })
+    return json({ config, defaults: { historianPrompt: '' }, ...(params.has('cloud') ? { cloud: true } : {}), ...(params.has('modelout') ? { memoryModelOut: true } : {}) })
   }
   if (path === '/agent/models') {
     return json({ models: [{ id: 'm-cheap', name: 'Luna Lite', provider: 'forsion', source: 'forsion' }, { id: 'm-pro', name: 'Opus 5.5', provider: 'forsion', source: 'forsion' },

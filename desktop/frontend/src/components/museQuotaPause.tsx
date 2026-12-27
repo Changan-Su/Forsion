@@ -24,6 +24,7 @@ registerMessages({
   'quotaPause.sep': { zh: '、', en: '; ' },
   'quotaPause.resets': { zh: '{at} 恢复', en: 'resets {at}' },
   'quotaPause.resetsUnknown': { zh: '没说几点恢复，每小时试一次', en: 'no reset time given, tries every hour' },
+  'quotaPause.resetsUnknownAuto': { zh: '没说几点恢复', en: 'no reset time given' },
   'quotaPause.auto': { zh: '{at} 恢复，到点自己接着跑', en: 'Resets {at}, then picks up by itself' },
   'quotaPause.autoUnknown': { zh: '没说几点恢复，每小时试一次，成了就接着跑', en: 'No reset time given. Tries every hour and picks up once it works' },
   'quotaPause.autoShort': { zh: '{at} 恢复后自己接着跑', en: 'resumes by itself {at}' },
@@ -46,6 +47,7 @@ registerMessages({
   'quotaPause.change': { zh: '换后台模型', en: 'Change background model' },
   'quotaPause.changeHint.chatgpt': { zh: '选不走 ChatGPT 订阅的，选好马上接着跑', en: 'Pick one outside your ChatGPT plan to start right away' },
   'quotaPause.changeHint.other': { zh: '选别的来源的，选好马上接着跑', en: 'Pick one from another source to start right away' },
+  'quotaPause.changeHint.automation': { zh: '自动化跟随的是这个模型，选好后下一次触发就用它', en: 'Automations follow this model. They use the new one from their next run' },
   'quotaPause.sameQuota': { zh: '同一份额度，用完了', en: 'Same quota, used up' },
   'quotaPause.modelNote.chatgpt': { zh: '{model} 走 ChatGPT 订阅，额度用完了。换一个不走它的，马上接着跑。', en: '{model} uses your ChatGPT plan, which is out of quota. To continue now, pick one that doesn’t.' },
   'quotaPause.modelNote.other': { zh: '{model} 的额度用完了。换一个别的来源的，马上接着跑。', en: '{model} is out of quota. Pick one from another source to continue now.' },
@@ -60,7 +62,7 @@ registerMessages({
 type Tr = (key: string, vars?: Record<string, string | number>) => string
 const one = (n: number): 'one' | 'many' => (n === 1 ? 'one' : 'many')
 const whyText = (chatgpt: boolean, t: Tr): string => t(`quotaPause.why.${chatgpt ? 'chatgpt' : 'other'}`)
-export const backText = (p: QuotaPauseView, t: Tr): string => (p.resetAt ? t('quotaPause.resets', { at: formatDateTime(p.resetAt) }) : t('quotaPause.resetsUnknown'))
+export const backText = (p: QuotaPauseView, t: Tr): string => (p.resetAt ? t('quotaPause.resets', { at: formatDateTime(p.resetAt) }) : t(p.automationOnly ? 'quotaPause.resetsUnknownAuto' : 'quotaPause.resetsUnknown'))
 
 /** 「停着 · ChatGPT 额度用完」 */
 export const pauseTitle = (p: QuotaPauseView, t: Tr): string => `${t('quotaPause.state')} · ${whyText(p.chatgpt, t)}`
@@ -100,6 +102,9 @@ export function roundQuotaText(r: RoundQuota, t: Tr): string {
 
 /** 去换后台模型:打开卜算子资料页的概览,并把「后台模型」菜单展开。 */
 export const openMuseModelMenu = (): void => openAgentProfile('muse', 'model')
+
+/** 自动化跟随的后台模型在「默认模型」里换,不在卜算子那一格。 */
+export const openAutomationModel = (): void => useApp.getState().openSettings('model/m-models')
 
 /** 菜单里和停摆同一份额度的模型后面那句「同一份额度，用完了」;id '' = 「跟随默认」,按它实际落到的模型判。 */
 export const sameQuotaTag = (p: QuotaPauseView | undefined | null, followModel: string | undefined, t: Tr) => (id: string) => {
