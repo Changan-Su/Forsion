@@ -55,6 +55,18 @@ registerMessages({
     zh: '补记、摘要和整理用卜算子的模型。模型标着「后台额度」时计入后台额度，用完会暂停，除非你在「额度与积分」里开了「用完后改用 AI 额度继续」。',
     en: 'Fill-in, summaries and tidying use Muse’s model. When it is marked Background quota they count against the background quota and pause when it runs out, unless you chose to continue on your AI quota under Quota & points.',
   },
+  // 上面那句给还没有「额度用完时，改用对话的模型」的旧引擎
+  'memoryUi.fill.descFallback': {
+    zh: '补记、摘要和整理用卜算子的模型。模型标着「后台额度」时计入后台额度。',
+    en: 'Fill-in, summaries and tidying use Muse’s model. When it is marked Background quota they count against the background quota.',
+  },
+  'memoryUi.fallback': { zh: '额度用完时，改用对话的模型', en: 'Use the conversation’s model when quota runs out' },
+  'memoryUi.fallbackHint': {
+    zh: '补记和摘要改用你正在聊的那个模型，计入那个模型的额度。自动整理等额度恢复再做。关掉后，额度用完就暂停。',
+    en: 'Fill-in and summaries switch to the model you are chatting with and count against its quota. Tidying waits until the quota is back. When off, they pause once the quota runs out.',
+  },
+  'memoryUi.modelOut.chat': { zh: '额度用完了，补记和摘要现在用对话的模型', en: 'Out of quota. Fill-in and summaries now use the conversation’s model' },
+  'memoryUi.modelOut.paused': { zh: '额度用完了，补记和摘要停着，恢复后继续', en: 'Out of quota. Fill-in and summaries are paused until it is back' },
   'memoryUi.fill.descCloud': {
     zh: '在云端运行，按实际用量计入你的 AI 额度；额度用完的那一轮会跳过。',
     en: 'Runs in the cloud and counts against your AI quota at actual usage. Rounds are skipped once your quota runs out.',
@@ -123,7 +135,7 @@ registerMessages({
 
 /** 引擎还没升级(没有 memory 段)时的读法:跟引擎 normalizeConfig 同一套缺省,新加的三项缺省开。 */
 const DEFAULT_MEMORY: MemoryUpkeepConfig = {
-  remember: true, pastSessions: true, dailyTidy: true,
+  remember: true, pastSessions: true, dailyTidy: true, chatModelFallback: true,
   fillIn: false, everyRounds: 3, summary: false, autoTitle: false, titleFollows: false, autoEmoji: true, harnessCandidates: true,
 }
 export const memoryOf = (config: Partial<SpecialAgentsConfig> | null | undefined): MemoryUpkeepConfig => ({ ...DEFAULT_MEMORY, ...(config?.memory || {}) })
@@ -151,7 +163,7 @@ export function cloudLegacyPatch(patch: Partial<MemoryUpkeepConfig>): Record<str
 
 /** legacy:还没升级的云端网关(读到时 memory 段里没有 remember;按读到时定,别拿乐观改过的值重判)。
  *  has:本机引擎认得的 memory 键(老引擎不认的开关不画:发过去会被丢掉、开关弹回)。 */
-type Loaded = { kind: 'local' | 'cloud'; config: SpecialAgentsConfig; legacy: boolean; has: ReadonlySet<string> } | { kind: 'remote' } | { kind: 'loading' } | { kind: 'error' }
+type Loaded = { kind: 'local' | 'cloud'; config: SpecialAgentsConfig; legacy: boolean; has: ReadonlySet<string>; /** 补记和摘要的模型此刻用完了额度(引擎判)。 */ modelOut?: boolean } | { kind: 'remote' } | { kind: 'loading' } | { kind: 'error' }
 /** 还在路上的改动(按键记),叠在引擎确认过的值上显示;每个键记着最后一次改它的保存序号,只有那一次能撤它。 */
 type Draft = { mem: Partial<MemoryUpkeepConfig>; modelId?: string }
 
@@ -191,7 +203,7 @@ export function MemorySettings({ cfg, nav, activeSession }: { cfg: TanguDesktopC
       if (r.remote) setLoaded({ kind: 'remote' })
       else {
         const memKeys = new Set(Object.keys(r.config?.memory || {}))
-        setLoaded({ kind: r.cloud ? 'cloud' : 'local', config: r.config, legacy: !!r.cloud && !memKeys.has('remember'), has: memKeys })
+        setLoaded({ kind: r.cloud ? 'cloud' : 'local', config: r.config, legacy: !!r.cloud && !memKeys.has('remember'), has: memKeys, modelOut: r.memoryModelOut === true })
       }
     }).catch(() => { if (alive) setLoaded({ kind: 'error' }) })
     listModels(homeTarget()).then((r) => { if (alive) { setModels(r.models); setCatalogStatus(catalogStatusOf(r)); setSlotDefault(r.backgroundModelId || r.defaultModelId || '') } }).catch(() => { if (alive) setCatalogStatus('failed') })
@@ -253,6 +265,7 @@ export function MemorySettings({ cfg, nav, activeSession }: { cfg: TanguDesktopC
   const bgModel = quota?.background?.modelId || ''
   const modelName = (id: string): string => models.find((m) => m.id === id)?.name || id
   const bgTagged = !!bgModel && effectiveModel === bgModel && models.find((m) => m.id === effectiveModel)?.source !== 'direct'
+  const modelOut = loaded.kind === 'local' && !!loaded.modelOut && ((mem.fillIn && mem.remember) || mem.summary)
   const projectPath = activeSession?.project_path || ''
 
   const schema = useMemo((): { groups: HostSettingsGroup[] } | null => {
@@ -272,7 +285,8 @@ export function MemorySettings({ cfg, nav, activeSession }: { cfg: TanguDesktopC
         <ModelSelect models={models} value={cloudModel} onChange={(modelId) => { void save({}, { modelId }).catch(() => {}) }}
           cloudDefaultId={followTarget || null} catalogStatus={catalogStatus} />} />
       : <SettingsRow anchor="memory-model" fit="inline" label={t('memoryUi.model')}
-        description={<>{effectiveModel ? t('memoryUi.modelFollow', { model: modelName(effectiveModel) }) : t('memoryUi.modelFollowNone')}{bgTagged && <> <BackgroundQuotaTag /></>}</>}
+        description={<>{effectiveModel ? t('memoryUi.modelFollow', { model: modelName(effectiveModel) }) : t('memoryUi.modelFollowNone')}{bgTagged && <> <BackgroundQuotaTag /></>}
+          {modelOut && <span className="memory-model-out" role="status" data-memory-model-out={mem.chatModelFallback ? 'chat' : 'paused'}>{t(mem.chatModelFallback ? 'memoryUi.modelOut.chat' : 'memoryUi.modelOut.paused')}</span>}</>}
         control={nav.openMuse ? <button type="button" className="btn ghost sm" onClick={nav.openMuse}>{t('memoryUi.modelEdit')} <ChevronRight size={12} aria-hidden="true" /></button> : undefined} />
 
     const groups: HostSettingsGroup[] = []
@@ -303,7 +317,9 @@ export function MemorySettings({ cfg, nav, activeSession }: { cfg: TanguDesktopC
       value: mem.everyRounds, min: 1, max: 20, step: 1, onChange: (everyRounds) => { void save({ everyRounds }).catch(() => {}) } })
     if (!cloud && knows('dailyTidy')) fill.push(sw({ anchor: 'memory-tidy' }, 'dailyTidy', t('memoryUi.tidy'), withNote(t('memoryUi.tidyHint'), rememberOff && t('memoryUi.needRemember')), { disabled: rememberOff }))
     fill.push({ type: 'block', id: 'memory-model', node: <div className="settings-control-list settings-parts-list">{modelRow}</div> })
-    groups.push({ id: 'memory-fill', anchor: 'memory-fill', icon: <Sparkles size={16} />, title: t(cloud ? 'memoryUi.fill.titleCloud' : 'memoryUi.fill.title'), desc: t(cloud ? 'memoryUi.fill.descCloud' : 'memoryUi.fill.desc'), items: fill })
+    const fallback = !cloud && knows('chatModelFallback')
+    if (fallback) fill.push(sw({ anchor: 'memory-fallback' }, 'chatModelFallback', t('memoryUi.fallback'), t('memoryUi.fallbackHint')))
+    groups.push({ id: 'memory-fill', anchor: 'memory-fill', icon: <Sparkles size={16} />, title: t(cloud ? 'memoryUi.fill.titleCloud' : 'memoryUi.fill.title'), desc: t(cloud ? 'memoryUi.fill.descCloud' : fallback ? 'memoryUi.fill.descFallback' : 'memoryUi.fill.desc'), items: fill })
 
     const titles: HostSettingsItem[] = [
       sw({ anchor: 'memory-title' }, 'autoTitle', t('memoryUi.autoTitle'), t('memoryUi.autoTitleHint')),
@@ -315,7 +331,7 @@ export function MemorySettings({ cfg, nav, activeSession }: { cfg: TanguDesktopC
     )
     groups.push({ id: 'memory-titles', anchor: 'memory-titles', icon: <Captions size={16} />, title: t('memoryUi.titles.title'), desc: t(cloud ? 'memoryUi.titles.descCloud' : 'memoryUi.titles.desc'), items: titles })
     return { groups }
-  }, [conf, cloud, draft, models, catalogStatus, followTarget, effectiveModel, bgTagged, projectPath, nav, t, loaded]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [conf, cloud, draft, models, catalogStatus, followTarget, effectiveModel, bgTagged, modelOut, projectPath, nav, t, loaded]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loaded.kind === 'loading') return <SettingsPage host schema={{ state: { kind: 'loading', title: t('memoryUi.loading') } }} />
   if (loaded.kind === 'remote') return <SettingsPage host schema={{ state: { kind: 'empty', title: t('memoryUi.remoteOnly') } }} />

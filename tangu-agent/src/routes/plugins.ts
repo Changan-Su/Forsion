@@ -4,7 +4,8 @@
  */
 import { listPluginModes, modeGrant, pluginModesEnabled } from '../services/pluginModes.js';
 import { Router } from 'express';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { L } from '../tui/i18n.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { listPluginMetas, getPluginMeta, pluginsNeedingRestart } from '../plugins/registry.js';
 import type { PluginStatus } from '../plugins/bootstrap.js';
@@ -56,8 +57,13 @@ async function pluginViews() {
 
 router.get('/agent/plugins/external-tools',authMiddleware,async(req:AuthRequest,res)=>{
   if(!ensureLocal(res))return;if(req.headers['x-forsion-remote'])return res.status(403).json({detail:'Local Desktop MCP only'});
-  const {pluginExternalTools}=await import('../plugins/externalTools.js');
-  res.json({tools:pluginExternalTools(req.user!.userId).map(t=>t.definition.function)});
+  try {
+    const { pluginExternalTools } = await import('../plugins/externalTools.js');
+    res.json({ tools: pluginExternalTools(req.user!.userId).map(t => t.definition.function) });
+  } catch (e) {
+    // 外部 MCP 会转发 detail，枚举时未对外开放的工具也可能抛错。
+    sendInternalError(res, e, L('无法读取插件工具列表', 'Failed to list plugin tools'), { fixedDetail: true });
+  }
 });
 router.post('/agent/plugins/external-tools/call',authMiddleware,async(req:AuthRequest,res)=>{
   if(!ensureLocal(res))return;if(req.headers['x-forsion-remote'])return res.status(403).json({detail:'Local Desktop MCP only'});
@@ -69,8 +75,12 @@ router.post('/agent/plugins/external-tools/call',authMiddleware,async(req:AuthRe
 router.get('/agent/plugins/:id/runtime', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
   if (req.headers['x-forsion-remote']) return res.sendStatus(403);
-  const { pluginRuntime } = await lifecycle();
-  res.set('Cache-Control', 'no-store').json({ runtime: pluginRuntime(String(req.params.id)) });
+  try {
+    const { pluginRuntime } = await lifecycle();
+    res.set('Cache-Control', 'no-store').json({ runtime: pluginRuntime(String(req.params.id)) });
+  } catch (e) {
+    sendInternalError(res, e, L('无法读取插件运行状态', 'Failed to read plugin runtime'));
+  }
 });
 
 // 插件加的 Chat 模式(闸开着才有):菜单里的插件行、装之前的声明摘要都读这里。只给本机。

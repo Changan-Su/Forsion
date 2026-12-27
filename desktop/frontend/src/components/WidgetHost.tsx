@@ -236,7 +236,7 @@ export function usePlaces(id: string | null, { disabled, before }: { disabled?: 
   const homeAccount = useHomeAccount().account
   const railItem = rail.status === 'ok' ? rail.items.find((w) => w.ref.id === id) : undefined
   const onDash = today.status === 'ok' && today.items.some((w) => w.ref.id === id)
-  // 主页是哪份就看哪份:内置主页看本机摆放,仪表盘主页看那份文件里有没有这条引用(读不到 = 不亮)
+  // 主页是哪份就看哪份:主页插件看本机摆放,仪表盘主页看那份文件里有没有这条引用(读不到 = 不亮)
   const onHome = !id ? false : place.kind === 'layout' ? isOnHome(home, id) : homeFile.status === 'ok' && homeFile.ids.includes(id)
   const off = !!disabled
   const fail = (e: unknown): void => {
@@ -254,6 +254,7 @@ export function usePlaces(id: string | null, { disabled, before }: { disabled?: 
     return target
   }
   const toggleHome = async (el?: HTMLElement): Promise<void> => {
+    if (place.kind === 'none') return
     if (place.kind === 'readonly' || place.kind === 'pending') { panelToast(t(place.kind === 'readonly' ? 'widget.homeReadonly' : 'widget.homePending'), true); return }
     // 先看放不放得下,再去换 id:换 id 可能要往用户的表里存一个视图,存完才说「满了」就晚了
     if (place.kind === 'layout' && !onHome && !placeOnHome(readHomeLayout(), id ?? 'pw:a/b~e30')) { panelToast(t('widget.homeFull'), true); return }
@@ -277,7 +278,7 @@ export function usePlaces(id: string | null, { disabled, before }: { disabled?: 
   const acts = [
     act('rail', !!railItem, <PanelRight size={13} />, 'widget.toRail', 'widget.onRail', (el) => toggleBoard('rail', !!railItem, el)),
     act('dash', onDash, <LayoutDashboard size={13} />, 'widget.toDash', 'widget.onDash', (el) => toggleBoard('dash', onDash, el)),
-    act('home', onHome, <House size={13} />, 'widget.toHome', 'widget.onHome', toggleHome),
+    ...(place.kind === 'none' ? [] : [act('home', onHome, <House size={13} />, 'widget.toHome', 'widget.onHome', toggleHome)]),
   ]
   return { acts, fail, rail, today, railItem }
 }

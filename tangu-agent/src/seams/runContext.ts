@@ -128,9 +128,10 @@ export function setRunClientTag(clientTag?: string): void {
 /**
  * 在一个**有界**作用域里换客户端标签(als.run,不用 enterWith —— 不会漏回调用方剩下的同步代码)。
  * 给「挂在用户 run 收尾上的后台活」用:记忆补记 / 会话摘要在对话 run 的上下文里被拉起,不换标签就会继承 `desktop/…`
- * 进 AI 额度(12-04 方案:它们走 `muse/` 进后台额度)。作用域里的 buildProviderPayload / logApiUsage 都经接缝咽喉继承这个标签。
+ * 进 AI 额度(它们走 `muse/`,进后台额度)。反过来,后台额度用完、改用对话的模型时,用它换回对话的标签
+ * (undefined = 对话那一轮本来就没有标签)。作用域里的 buildProviderPayload / logApiUsage 都经接缝咽喉继承这个标签。
  */
-export function runWithClientTag<T>(clientTag: string, fn: () => T): T {
+export function runWithClientTag<T>(clientTag: string | undefined, fn: () => T): T {
   const s = als.getStore();
   return als.run({ ...(s ?? { userId: '' }), clientTag }, fn);
 }

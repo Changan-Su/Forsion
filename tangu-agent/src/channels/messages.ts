@@ -35,6 +35,65 @@ type Pair = { zh: string; en: string };
 
 export const CHANNEL_MESSAGES = {
   // ── 管线 ──
+  // 群聊只回拒绝提示，不透露配对码是否有效。
+  groupRefused: {
+    zh: '这里是群聊,我不处理群里的消息。',
+    en: 'This is a group chat. I don’t act on messages sent in groups.',
+  },
+  pairingNeeded: {
+    zh: '还没配对。请在电脑上打开 Forsion 的 设置 → 通道，把那里显示的 6 位数字发给我。',
+    en: 'Not paired yet. On your computer, open Settings → Channels in Forsion and send me the 6-digit code shown there.',
+  },
+  paired: {
+    zh: '配对好了。以后只有你能在这里给 Agent 派活。',
+    en: 'Paired. From now on, only you can give the agent tasks here.',
+  },
+  pairingWrong: {
+    zh: '这个数字不对或过期了，请看电脑上最新的那个。',
+    en: 'That code is wrong or expired. Check the latest one on your computer.',
+  },
+  pairingRetry: {
+    zh: '暂时无法确认配对，请稍后再试。',
+    en: 'Could not verify pairing. Please try again later.',
+  },
+  // ── 电脑上的待办(computerPrompts.ts)──
+  deskNeedsPairing: {
+    zh: '配对以后才能在这里处理电脑上的事。请在电脑上打开 Forsion 的 设置 → 通道，点「配对」，把那里显示的 6 位数字发给我。',
+    en: 'Pair this chat before handling tasks from your computer here. On your computer, open Settings → Channels in Forsion, click Pair and send me the 6-digit code shown there.',
+  },
+  deskOwnCardFirst: { zh: '请先回复这个聊天里正在等你的那件，再回「看看」。', en: 'Answer the request already waiting in this chat first, then reply “show”.' },
+  deskNothing: { zh: '现在没有事在等你了。', en: 'Nothing is waiting for you now.' },
+  deskApproval: { zh: '第 {i} 件（共 {n} 件），{session}，想{action}：', en: 'Item {i} of {n}: “{session}” wants to {action}.' },
+  deskQuestion: { zh: '第 {i} 件（共 {n} 件），{session}，想问你：', en: 'Item {i} of {n}: “{session}” has a question.' },
+  deskPlan: { zh: '第 {i} 件（共 {n} 件），{session}，计划等你确认：', en: 'Item {i} of {n}: “{session}” has a plan for you to confirm.' },
+  deskOther: { zh: '第 {i} 件（共 {n} 件），{session}。', en: 'Item {i} of {n}: “{session}”.' },
+  deskActionRun: { zh: '运行命令', en: 'run a command' },
+  deskActionEdit: { zh: '改文件', en: 'change files' },
+  deskActionOther: { zh: '做这一步', en: 'do this' },
+  deskReplyVerdict: { zh: '回「批准」或「拒绝」。', en: 'Reply “approve” or “reject”.' },
+  deskReplyOption: {
+    zh: '你的下一条消息就是回答：回序号，或者直接写。先不回答就回「取消」。',
+    en: 'Your next message is the answer: reply with a number or type your own. To answer later, reply “cancel”.',
+  },
+  deskReplyText: { zh: '你的下一条消息就是回答。先不回答就回「取消」。', en: 'Your next message is the answer. To answer later, reply “cancel”.' },
+  deskMore: { zh: '想先看下一件，再回一次「看看」。', en: 'For the next one, reply “show” again.' },
+  deskApproveOnComputer: { zh: '这件事只能在电脑上批准。在这里可以回「拒绝」。', en: 'This one can only be approved on your computer. You can reply “reject” here.' },
+  deskOnlyOnComputer: { zh: '这件事只能在电脑上处理。', en: 'This one can only be handled on your computer.' },
+  deskTooLong: {
+    zh: '内容太长，这里发不全，请在电脑上看完再批准。在这里可以回「拒绝」。',
+    en: 'It’s too long to show in full here. Review and approve it on your computer. You can reply “reject” here.',
+  },
+  deskAnswerOnComputer: { zh: '这里显示不了全部内容，请在电脑上回答。', en: 'It can’t be shown in full here. Answer it on your computer.' },
+  deskNotDelivered: { zh: '内容没有全部发到，请再回一次「看看」。', en: 'Part of it didn’t get through. Reply “show” again.' },
+  deskStale: { zh: '这件事已经变了或处理过了。请回「看看」看最新的。', en: 'That item changed or was already handled. Reply “show” to see the latest.' },
+  deskExpired: { zh: '看过超过 10 分钟了，请回「看看」再看一遍。', en: 'You viewed that more than 10 minutes ago. Reply “show” to see it again.' },
+  deskLookFirst: { zh: '请先回「看看」，看过内容再决定。', en: 'Reply “show” first to see what you’re deciding on.' },
+  deskOneAtATime: { zh: '一次只能处理一件，请回「批准」或「拒绝」。', en: 'You can handle one item at a time. Reply “approve” or “reject”.' },
+  deskApproved: { zh: '已批准，任务接着跑。', en: 'Approved. The task continues.' },
+  deskRejected: { zh: '已拒绝，这一步不会执行。', en: 'Rejected. This step won’t run.' },
+  deskAnswered: { zh: '已回答，任务接着跑。', en: 'Answered. The task continues.' },
+  deskPostponed: { zh: '好，先不回答。这件事还在等你。', en: 'OK, not answered. It’s still waiting for you.' },
+  deskRemaining: { zh: '还有 {n} 件，回「看看」继续。', en: '{n} more waiting. Reply “show” to continue.' },
   unbound: {
     zh: '这个{channel}聊天尚未绑定 Tangu Agent,请先在 Tangu Desktop 设置 → 通道 里连接。',
     en: 'This {channel} chat is not bound to Tangu Agent yet. Connect it in Tangu Desktop → Settings → Channels first.',
@@ -204,8 +263,8 @@ export const CHANNEL_MESSAGES = {
 
   // ── /approval ──
   approvalShow: {
-    zh: '审批档:{label} — {desc}\n\n通道里不能改审批档:通道消息不带发送者身份,群聊里任何人都能发命令。要改请在 Tangu Desktop 设置 → 通道 里调整,已连接的会话从下一条消息起按新档跑(已在跑的任务不变)。',
-    en: "Approval mode: {label} — {desc}\n\nThe approval mode can't be changed from the chat: channel messages carry no sender identity, so in a group anyone could send the command. Change it in Tangu Desktop → Settings → Channels; connected sessions use the new mode from your next message (a task already running keeps its mode).",
+    zh: '审批档:{label} — {desc}\n\n通道里不能改审批档:能用你这个聊天账号的人都能发命令。要改请在 Tangu Desktop 设置 → 通道 里调整,已连接的会话从下一条消息起按新档跑(已在跑的任务不变)。',
+    en: "Approval mode: {label} — {desc}\n\nThe approval mode can't be changed from the chat, because anyone with access to your chat account could send the command. Change it in Tangu Desktop → Settings → Channels; connected sessions use the new mode from your next message (a task already running keeps its mode).",
   },
 
   // ── /loop ──

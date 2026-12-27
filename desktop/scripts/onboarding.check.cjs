@@ -211,7 +211,7 @@ async function main() {
       }
     }
 
-    // ①b 跳过引导 → 主页输入框下面再问一次电脑历史(这时电脑历史还从没动过);✕ 之后不再出。② 之前做:② 会开了又关(dataGen +1)
+    // ①b 跳过引导 → 主页顶上再问一次电脑历史(这时电脑历史还从没动过);✕ 之后不再出。② 之前做:② 会开了又关(dataGen +1)
     await setLocale('zh'); await size(1280, 800); await fresh()
     await next(); await ready.theme(); await next(); await ready.you(); await next(); await ready.plugins(); await next(); await ready.team()
     const historyOffered = await win.locator('[data-ob-history]').count() > 0
@@ -224,10 +224,10 @@ async function main() {
       await ask.waitFor({ timeout: 20000 })
       await win.waitForTimeout(600)
       const placed = await ask.evaluate((el) => {
-        const r = el.getBoundingClientRect(), composer = document.querySelector('.hp-composer')?.getBoundingClientRect()
-        return { inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, belowComposer: !composer || r.top >= composer.bottom - 1 }
+        const r = el.getBoundingClientRect(), home = document.querySelector('.home-content')?.getBoundingClientRect()
+        return { inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, aboveHome: !!home && r.bottom <= home.top + 1 }
       })
-      assert(placed.inView && placed.belowComposer, `home ask row sits under the composer, inside the window: ${JSON.stringify(placed)}`)
+      assert(placed.inView && placed.aboveHome, `home ask row sits above the home page, inside the window: ${JSON.stringify(placed)}`)
       await win.screenshot({ path: path.join(OUT, 'zh-home-ask.png') })
       await ask.locator('[data-ch-ask-enable]').click(); await win.waitForSelector('.ob-history-dialog[open] .ob-history-consent')
       await win.waitForTimeout(350)
@@ -408,7 +408,7 @@ async function main() {
     if (historyOffered) {
       assert.equal(await historyEnabled(), false, 'skipping leaves computer history off')
       // 电脑历史在 ② 里开过又关(动过了):跳过也不在主页再问
-      await win.waitForSelector('.hp-composer', { timeout: 20000 }); await win.waitForTimeout(1200)
+      await win.waitForSelector('.home-workspace', { timeout: 20000 }); await win.waitForTimeout(1200)
       assert.equal(await win.locator('[data-ch-ask]').count(), 0, 'someone who has touched computer history is not asked on Home')
     }
 

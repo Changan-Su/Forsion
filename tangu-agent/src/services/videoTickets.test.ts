@@ -20,6 +20,11 @@ import { videoProvider } from '../tools/builtin/videoTools.js';
 import { FAKE_MP4, startFakeVideoServer, type FakeVideoServer } from '../testing/videoBench.js';
 import { createTicket, deleteSessionVideoTickets, resumeVideoTickets, stopVideoTickets, videoTiming } from './videoTickets.js';
 import { setCloudTokenSource } from './cloudAccount.js';
+import { SHOOT_PERMIT_MS, shootPermitText, type ShootClaim } from '../contracts/shootPermit.js';
+import { createHmac, randomBytes } from 'node:crypto';
+import { startHostChannel } from '../core/hostChannel.js';
+import { refuseShoot, resetShootPermitsForTests } from './shootPermit.js';
+import { PassThrough } from 'node:stream';
 import type { VideoTicket, VideoTicketList } from '../contracts/videoTickets.js';
 
 const USER = 'local';
@@ -54,6 +59,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   stopVideoTickets();
+  resetShootPermitsForTests();
   setCloudTokenSource(null);
   Object.assign(videoTiming, saved);
   srv.closeAllConnections(); srv.close();
@@ -87,6 +93,69 @@ const until = async (id: string, ok: (t: VideoTicket) => boolean) => {
 };
 
 const own = { model: 'bailian/wan3.0-video' };
+
+describe('桌面拉起的引擎:开拍要一张凭证', () => {
+  const KEY = 'c3'.repeat(32);
+  const tunnel = { 'x-forsion-remote': 'tunnel', 'x-forsion-remote-mark': 'mark-for-tests' };
+  /** 照桌面的样子接上 stdin 通道;key = null 是钥匙没到。 */
+  const managed = async (key: string | null = KEY) => {
+    const stdin = new PassThrough();
+    expect(startHostChannel(stdin as any, { FORSION_HOST_STDIN: '1' })).toBe(true);
+    if (key) { stdin.write(`${JSON.stringify({ shootKey: key })}\n`); await new Promise((r) => setImmediate(r)); }
+  };
+  const sign = (claim: ShootClaim, key = KEY, now = Date.now()) => {
+    const exp = now + SHOOT_PERMIT_MS, nonce = randomBytes(16).toString('hex');
+    return `${exp}.${nonce}.${createHmac('sha256', Buffer.from(key, 'hex')).update(shootPermitText(claim, exp, nonce)).digest('hex')}`;
+  };
+  const send = async (id: string, permit?: string, headers?: Record<string, string>) => {
+    const q = (await quote(id, { look: true })).body;
+    return call('POST', `/agent/video-tickets/${id}/shoot`, { rev: q.ticket.rev, quote_id: q.quote.quote.id, permit }, headers);
+  };
+  const refused = { status: 403, body: { code: 'press_required' } };
+
+  it('没有凭证、钥匙没到:不拍,单子还是没开拍的样子', async () => {
+    const id = await card();
+    await managed(null);
+    expect(await send(id), '桌面太旧,不会交钥匙').toMatchObject({ status: 403, body: { code: 'app_outdated' } });
+    await managed();
+    expect(await send(id)).toMatchObject(refused);
+    expect(await send(id, undefined, tunnel)).toMatchObject(refused);
+    expect((await one(id)).state).toBe('draft');
+    expect(fake.posts).toHaveLength(0);
+  });
+  it('凭证要对得上这张单子、这个版本、这份报价,没过期,是这把钥匙签的', async () => {
+    await managed();
+    const id = await card(), other = await card({ another: true });
+    const { ticket: { rev }, quote: { quote: { id: quoteId } } } = (await quote(id, { look: true })).body;
+    const good = { kind: 'press' as const, id, rev, quoteId };
+    const press = (permit: unknown) => call('POST', `/agent/video-tickets/${id}/shoot`, { rev, quote_id: quoteId, permit });
+    for (const permit of [
+      sign({ ...good, id: other }), sign({ ...good, rev: rev + 1 }), sign({ ...good, quoteId: 'another' }), sign({ ...good, quoteId: null }),
+      sign(good, 'd4'.repeat(32)), sign(good, KEY, Date.now() - 61_000), sign({ kind: 'relay', id }), 'junk', 7, null,
+    ]) expect(await press(permit), String(permit)).toMatchObject(refused);
+    expect(fake.posts).toHaveLength(0);
+    const permit = sign(good);
+    expect((await press(permit)).body.ticket.state).toBe('shooting');
+    expect(await press(permit), '重发同一个请求:答在拍的那一次').toMatchObject({ status: 200, body: { ticket: { id } } });
+    await until(id, (t) => t.state === 'done');
+    expect(await press(permit), '拍完了再重发:答拍好的那一张,不说没拍').toMatchObject({ status: 200, body: { ticket: { id, state: 'done' } } });
+    const again = sign(good), take = () => refuseShoot({}, { id, rev, quoteId }, again);
+    expect([take(), take()], '一张只能用一次').toEqual([null, 'press_required']);
+    expect(fake.posts).toHaveLength(1);
+  });
+  it('别的设备来的认请求头里的那一种,两种不能互相顶替', async () => {
+    await managed();
+    const id = await card();
+    const { ticket: { rev }, quote: { quote: { id: quoteId } } } = (await quote(id, { look: true })).body;
+    const relay = sign({ kind: 'relay', id }), press = sign({ kind: 'press', id, rev, quoteId });
+    expect(await send(id, relay, tunnel)).toMatchObject(refused);
+    expect(await send(id, press, { ...tunnel, 'x-forsion-shoot-permit': press })).toMatchObject(refused);
+    expect(await send(id, undefined, { 'x-forsion-shoot-permit': relay })).toMatchObject(refused);
+    expect(await send(id, undefined, { ...tunnel, 'x-forsion-shoot-permit': sign({ kind: 'relay', id: await card({ another: true }) }) })).toMatchObject(refused);
+    expect(fake.posts).toHaveLength(0);
+    expect((await send(id, undefined, { ...tunnel, 'x-forsion-shoot-permit': relay })).body.ticket.state).toBe('shooting');
+  });
+});
 
 describe('generate_video 只写单', () => {
   it('写好一张卡就返回,没有碰过开拍接口', async () => {

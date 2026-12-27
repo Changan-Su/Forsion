@@ -53,10 +53,10 @@ let pythonImageResolved: string | null = null;
 // 按需装包：共享包缓存目录（持久化=跨 run 复用，重启清空可接受）；开关 + 安全选项。
 export const PKG_DIR = process.env.AGENT_SANDBOX_PKG_DIR || path.join(os.tmpdir(), 'forsion-agent-pkgs');
 const ALLOW_INSTALL = (process.env.AGENT_SANDBOX_ALLOW_INSTALL ?? 'true') !== 'false';
-const INSTALL_ONLY_BINARY = (process.env.AGENT_SANDBOX_INSTALL_ONLY_BINARY ?? 'true') !== 'false';
-const INSTALL_TIMEOUT_MS = Number(process.env.AGENT_SANDBOX_INSTALL_TIMEOUT_MS) || 120_000;
+export const INSTALL_ONLY_BINARY = (process.env.AGENT_SANDBOX_INSTALL_ONLY_BINARY ?? 'true') !== 'false';
+export const INSTALL_TIMEOUT_MS = Number(process.env.AGENT_SANDBOX_INSTALL_TIMEOUT_MS) || 120_000;
 // pip 镜像源(中国大陆:桌面「中国大陆镜像」开关经 env 注入清华源);空=直连 PyPI。
-const PIP_INDEX_URL = (process.env.AGENT_SANDBOX_PIP_INDEX_URL || process.env.PIP_INDEX_URL || '').trim();
+export const PIP_INDEX_URL = (process.env.AGENT_SANDBOX_PIP_INDEX_URL || process.env.PIP_INDEX_URL || '').trim();
 const MAX_INSTALL_PKGS = 20;
 // 包名/版本规格允许集：名字[extras](==/>=/... 版本)*；禁止 flags/URL/路径/shell 元字符。
 const PKG_SPEC_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?([=<>!~]=?[0-9A-Za-z.*+!-]+)*$/;
@@ -313,19 +313,27 @@ function installErr(msg: string): ExecResult {
   return { stdout: '', stderr: msg, exitCode: 1, timedOut: false };
 }
 
+/** 装包请求的共同校验（Docker 与第三方沙箱同一套规则）。 */
+export function checkPackages(packages: string[]): { packages: string[] } | { error: string } {
+  if (!ALLOW_INSTALL) return { error: 'package install is disabled (AGENT_SANDBOX_ALLOW_INSTALL=false)' };
+  const pkgs = (packages || []).map((p) => String(p).trim()).filter(Boolean);
+  if (!pkgs.length) return { error: 'no packages specified' };
+  if (pkgs.length > MAX_INSTALL_PKGS) return { error: `too many packages (max ${MAX_INSTALL_PKGS})` };
+  for (const p of pkgs) {
+    if (!PKG_SPEC_RE.test(p)) return { error: `invalid package spec: "${p}" (only name[extras][version] allowed)` };
+  }
+  return { packages: pkgs };
+}
+
 /**
  * 按需安装 Python 包到共享缓存（供后续 run_python import）。
  * 在一个「短命、带网、只挂 /pkgs」的安装容器里 `pip install --target /pkgs` 执行；
  * exec 沙箱本身仍 --network none。默认 --only-binary（不跑 setup.py）。串行化避免 --target 竞态。
  */
 export async function installPackages(packages: string[], opts?: ExecOpts): Promise<ExecResult> {
-  if (!ALLOW_INSTALL) return installErr('package install is disabled (AGENT_SANDBOX_ALLOW_INSTALL=false)');
-  const pkgs = (packages || []).map((p) => String(p).trim()).filter(Boolean);
-  if (!pkgs.length) return installErr('no packages specified');
-  if (pkgs.length > MAX_INSTALL_PKGS) return installErr(`too many packages (max ${MAX_INSTALL_PKGS})`);
-  for (const p of pkgs) {
-    if (!PKG_SPEC_RE.test(p)) return installErr(`invalid package spec: "${p}" (only name[extras][version] allowed)`);
-  }
+  const checked = checkPackages(packages);
+  if ('error' in checked) return installErr(checked.error);
+  const pkgs = checked.packages;
   opts?.signal?.throwIfAborted();
   await installQueue.acquire(opts?.signal);
   try {

@@ -2,6 +2,7 @@
  *  一个引擎视图类型(amadeus-plugin-file)服务所有插件文件类型 —— 挂载时按 params.filePath 反查已
  *  注册的 FileTypeContribution,调它的 mount(el, { filePath }) 把编辑器画进容器。插件晚于 boot 加载
  *  也没关系(挂载/重渲即查表;fileTypes 变化会触发重挂)。与 AmadeusDrawingView 同一套契约域包裹。 */
+import { motionSurface } from '@amadeus/plugins/pluginMotion'
 import { useEffect, useRef, useState } from 'react'
 import { amadeus } from '../amadeus/api'
 import { isHostPath } from '@amadeus-shared/pdfLink'
@@ -140,6 +141,7 @@ export function AmadeusPluginFileView({ leaf, extendView }: ViewProps) {
     }
     let cleanup: (() => void | Promise<void>) | void
     try {
+      motionSurface(el)
       cleanup = ft.mount(el, { filePath, ...(external ? { io: external.io } : {}), surface: vs.surface, onGoto, ...(extension ? { extendView: extension.controller } : {}), ...(system.open ? { openWithSystem: system.open } : {}) })
     } catch (e) {
       console.error('[amadeus] 插件文件视图挂载失败', e)

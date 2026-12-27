@@ -62,8 +62,9 @@ import { configVisible } from '../services/museConfigProposal.js';
 import { clearMuseCache } from '../services/museCacheKeepalive.js';
 import { automationSenderError } from '../services/automationMessage.js';
 import { Router } from 'express';
+import { L } from '../tui/i18n.js';
 import { v4 as uuidv4 } from 'uuid';
-import { authMiddleware, AuthRequest } from '../core/http.js';
+import { authMiddleware, AuthRequest, sendInternalError } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { query } from '../core/db.js';
 import { isHistorianBusy } from '../services/localHistorian.js';
@@ -120,12 +121,14 @@ function ensureLocal(res: any): boolean {
 /** 云端(web/安卓)只有按轮的补记 + 第一轮标题,每用户一份。回完整形状(Muse 等取缺省)让前端 dirty 判定稳定;cloud:true 让前端只露云端有的那几项。
  *  memory 段按每用户那份现算(不能摊 SPECIAL_AGENTS_DEFAULTS.memory:那是桌面的静态缺省 = 全关);云端没有摘要 / 随对话改标题 / 每天整理 /
  *  工作方法提名;「记住你」「过去的对话」两项云端读不到每人的本机设置,恒开(设置页不露这两行)。 */
+// 云端没有「额度用完时改用对话的模型」:那里的补记本来就扣 AI 额度
+const { chatModelFallback: _localOnly, ...CLOUD_MEMORY_DEFAULTS } = SPECIAL_AGENTS_DEFAULTS.memory;
 const cloudConfigView = (h: UserHistorianConfig) => ({
   config: {
     ...SPECIAL_AGENTS_DEFAULTS,
     historian: { ...SPECIAL_AGENTS_DEFAULTS.historian, enabled: h.enabled, modelId: h.modelId, everyRounds: h.everyRounds, firstRoundTrigger: h.firstRoundTrigger, autoEmoji: h.autoEmoji },
     memory: {
-      ...SPECIAL_AGENTS_DEFAULTS.memory,
+      ...CLOUD_MEMORY_DEFAULTS,
       fillIn: h.fillIn, everyRounds: h.everyRounds, autoTitle: h.autoTitle, autoEmoji: h.autoEmoji,
       summary: false, titleFollows: false, harnessCandidates: false,
       remember: true, pastSessions: true, dailyTidy: false,
@@ -177,8 +180,12 @@ router.get('/agent/special/config', authMiddleware, async (req: AuthRequest, res
   try {
     // 头在就按远程(值不在契约内也算 —— 同 parseRemoteOrigin 的 fail-closed:标记只会收紧)
     if (parseRemoteOrigin(req.headers)) { res.json(remoteConfigView(loadSpecialAgentsConfig())); return; }
+    // 设置 › 记忆的状态行:补记和摘要的模型此刻是不是用完了额度(读不出、太慢就不带)
+    const { memoryModelOut } = await import('../services/memoryQuotaFallback.js');
+    const modelOut = await Promise.race([memoryModelOut(req.user!.userId).catch(() => false), new Promise<false>((done) => { setTimeout(() => done(false), 1500).unref?.(); })]);
     res.json({
       config: loadSpecialAgentsConfig(),
+      ...(modelOut && { memoryModelOut: true }),
       // 默认提示词随配置下发,供前端预填进「可修改框」(留空=用默认)。
       // Muse 的人格/指令已迁入 ~/.tangu/agents/muse/(在 Agent 名册编辑),不再有 musePrompt。
       defaults: { historianPrompt: DEFAULT_HISTORIAN_PROMPT },
@@ -874,14 +881,18 @@ router.post('/agent/special/automation/triggers/:id/fire', authMiddleware, async
  */
 router.post('/agent/special/automation/kick', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  // 电脑历史每次切 App 都来一下(主进程节流 5s):没有电脑类规则的用户不该为此跑整个 tick。
-  if (req.body?.scope === 'computer') {
-    const list = await loadTriggers().catch(() => undefined);
-    if (!list) return void res.status(500).json({ ok: false, error: 'rules-unreadable' });
-    if (!list.some((t) => t.enabled && getTriggerSource(t.cond?.type)?.eventSource === 'computer')) { res.json({ ok: true, skipped: true }); return; }
+  try {
+    // 电脑历史每次切 App 都来一下(主进程节流 5s):没有电脑类规则的用户不该为此跑整个 tick。
+    if (req.body?.scope === 'computer') {
+      const list = await loadTriggers().catch(() => undefined);
+      if (!list) return void res.status(500).json({ ok: false, error: 'rules-unreadable' });
+      if (!list.some((t) => t.enabled && getTriggerSource(t.cond?.type)?.eventSource === 'computer')) { res.json({ ok: true, skipped: true }); return; }
+    }
+    kickMuse();
+    res.json({ ok: true });
+  } catch (e) {
+    sendInternalError(res, e, L('无法启动自动化检查', 'Failed to start automation check'));
   }
-  kickMuse();
-  res.json({ ok: true });
 });
 
 router.post('/agent/special/automation/plugin-triggers', authMiddleware, (req: AuthRequest, res) => {
@@ -1090,14 +1101,18 @@ router.post('/agent/special/automation/plugin-templates/resume', authMiddleware,
 // 触发源目录(自动化画布的类型菜单直接从这里出)。电脑那组:本平台没有电脑历史 = 不给(Linux);关着 = 给但 available:false,界面灰掉。
 router.get('/agent/special/automation/sources', authMiddleware, async (_req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  const supported = process.platform === 'darwin' || process.platform === 'win32';
-  const sources = listTriggerSources()
-    .filter((s) => supported || !s.requires?.includes('computer_history'))
-    .map((s) => {
-      const reason = triggerUnmet({ cond: { type: s.id } as MuseTrigger['cond'] });
-      return { id: s.id, group: s.group, name: s.name, params: s.params, requires: s.requires ?? [], eventSource: s.eventSource, defaultCooldownHours: s.defaultCooldownHours, timed: !!s.timed, available: !reason, ...(reason ? { reason } : {}) };
-    });
-  res.json({ sources });
+  try {
+    const supported = process.platform === 'darwin' || process.platform === 'win32';
+    const sources = listTriggerSources()
+      .filter((s) => supported || !s.requires?.includes('computer_history'))
+      .map((s) => {
+        const reason = triggerUnmet({ cond: { type: s.id } as MuseTrigger['cond'] });
+        return { id: s.id, group: s.group, name: s.name, params: s.params, requires: s.requires ?? [], eventSource: s.eventSource, defaultCooldownHours: s.defaultCooldownHours, timed: !!s.timed, available: !reason, ...(reason ? { reason } : {}) };
+      });
+    res.json({ sources });
+  } catch (e) {
+    sendInternalError(res, e, L('无法读取触发源列表', 'Failed to list trigger sources'));
+  }
 });
 
 // 动作目录:tool_call 步骤选择器的数据源(白名单内置 + automationSafe 插件工具;参数 JSON schema 供表单生成)。
@@ -1208,10 +1223,19 @@ router.delete('/agent/special/schedule/:slug/entries/:id', authMiddleware, async
 // 反馈行(任务卡「在此/新会话/交给 Muse/忽略」等用户动作):与 TODO 处理同一条 [feedback] 通道,下周期 read_log 即见。
 router.post('/agent/special/muse/feedback', authMiddleware, async (req: AuthRequest, res) => {
   if (!ensureLocal(res)) return;
-  const text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  let text: string | undefined;
+  try {
+    text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  } catch {
+    text = undefined;
+  }
   if (!text) return res.status(400).json({ detail: 'text required' });
-  await appendMuseFeedback(req.user!.userId, `[feedback] ${text}`);
-  res.json({ ok: true });
+  try {
+    await appendMuseFeedback(req.user!.userId, `[feedback] ${text}`);
+    res.json({ ok: true });
+  } catch (e) {
+    sendInternalError(res, e, L('无法保存反馈', 'Failed to save feedback'));
+  }
 });
 
 // ── 新对话页的开场建议(muse_starters;方案 docs/ToBeImproved/Muse预制提示词方案_2026-10-25) ──

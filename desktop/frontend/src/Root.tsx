@@ -279,7 +279,10 @@ export function Root() {
             onFinish={() => {
               a.setOnboarding(false)
               void window.tangu?.getConfig().then((c) => {
-                const eff = { backendUrl: c.backendUrl, token: c.token, modelId: c.modelId }
+                const eff = {
+                  backendUrl: c.backendUrl, token: c.token, modelId: c.modelId,
+                  ...(window.tangu?.modelConfigOnly ? { imageModelId: c.imageModelId, visionModelId: c.visionModelId } : {}),
+                }
                 useApp.setState({ cfg: eff, homeDir: c.homeDir, defaultWsDir: c.defaultWorkspaceDir || '' })
                 void useApp.getState().connect(eff)
               })

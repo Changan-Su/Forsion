@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { configBackupDir } from '../core/config.js';
 import { tmpdir } from 'node:os';
-import { initial, updatePreferences, choose, reserve, record, usage, visible, state, UNDELIVERED_KEEP, alignMuse, museOutOfStep, participatesInSuper, preferencesOf, snapshot } from './superAgent.js';
+import { initial, updatePreferences, choose, reserve, record, usage, visible, unpublished, state, UNDELIVERED_KEEP, alignMuse, museOutOfStep, participatesInSuper, preferencesOf, snapshot } from './superAgent.js';
 const now = 1700000000000;
 function setup() {
   const s = initial();
@@ -18,6 +18,22 @@ describe('Super Agent local runtime', () => {
     expect(choose(s, ['aria', 'other'], now)).toEqual([]);
     expect(() => updatePreferences(s, '__proto__', { enabled: true })).toThrow();
     expect(() => updatePreferences(s, 'aria', { life: 99 })).toThrow();
+  });
+  it('shows an agent the text of its own unpublished drafts and nothing written by others', () => {
+    const s = setup();
+    const add = (from: string, kind: 'draft' | 'post' | 'chat' | 'journal', text: string, more = {}) =>
+      s.entries.push({ id: text, at: now + s.entries.length, from, lane: 'life', to: [], kind, text, ...more });
+    add('aria', 'draft', 'own draft');
+    add('aria', 'draft', 'claimed', { claimed: true });
+    add('aria', 'post', 'published');
+    add('aria', 'journal', 'note');
+    add('xyra', 'draft', 'draft by another agent', { to: ['aria'] });
+    add('xyra', 'chat', 'message to aria', { to: ['aria'] });
+    expect(unpublished(s, 'aria').map((d) => d.text)).toEqual(['own draft']);
+    expect(unpublished(s, 'recita')).toEqual([]);
+    for (const text of ['second', 'third', 'x'.repeat(5000)]) add('aria', 'draft', text);
+    const latest = unpublished(s, 'aria');
+    expect(latest.map((d) => [d.text.length, d.cut])).toEqual([[6, undefined], [5, undefined], [1000, true]]);
   });
   it('respects explicit reading revocation even with legacy automatic posts', () => {
     const s = initial();

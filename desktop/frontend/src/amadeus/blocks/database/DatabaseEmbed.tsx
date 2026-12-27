@@ -78,7 +78,7 @@ import { UploadRing } from '@lcl/components'
 import { abandonFailures, forgetUpload, oneSaveAtATime, onBatchSettled, retryUpload, startUpload, uploadBusy, uploadFraction, useUploads } from '../../../services/uploads'
 import { openDb } from '../../../amadeusNav'
 import { newTabOf } from '../../../views/itemSelect'
-import { registerMessages, useI18n } from '../../../i18n'
+import { registerMessages, translate, useI18n } from '../../../i18n'
 import { calendarSettingsSync, useCalendarConfig, memberOf } from '../../store/calendarConfigStore'
 import { HUMAN_CAL } from '../../store/humanCalendarIo'
 import { todoTitleColumn } from './todoTitle'
@@ -391,6 +391,11 @@ registerMessages({
   'dbembed.addCondition': { zh: '添加条件', en: 'Add condition' },
   'dbembed.clearAll': { zh: '清除全部', en: 'Clear all' },
   // 看板 / 日历 / 画廊
+  'amadeus.default.statusColumn': { zh: '状态', en: 'Status' },
+  'amadeus.default.statusTodo': { zh: '待办', en: 'To do' },
+  'amadeus.default.statusInProgress': { zh: '进行中', en: 'In progress' },
+  'amadeus.default.statusDone': { zh: '完成', en: 'Done' },
+  'amadeus.default.dateColumn': { zh: '日期', en: 'Date' },
   'dbembed.kanbanNeedSelect': { zh: '看板按单选列分组，这张表还没有单选列。', en: 'Board view groups by a select column, and this table has none yet.' },
   'dbembed.addStatusCol': { zh: '＋ 添加「状态」单选列', en: '＋ Add a Status select column' },
   'dbembed.newCard': { zh: '新卡片', en: 'New card' },
@@ -476,6 +481,16 @@ const CHART_AGG_KEY: Record<string, string> = { count: 'dbembed.chartAgg.count',
 const isDateish = (c: DbColumn): boolean => resolveBaseType(c.type) === 'date' || c.type === 'calendarDate' || c.type === 'created'
 const firstDateish = (cols: DbColumn[]): DbColumn | undefined =>
   cols.find((c) => isDateish(c) && c.type !== 'created') ?? cols.find(isDateish)
+
+/** 按列名写入时优先匹配 ID，冲突重放时也要避开最新的列名和 ID。 */
+const guideColumnName = (columns: DbColumn[], base: string): string => {
+  const key = (s: string): string => s.trim().toLowerCase()
+  const used = new Set(columns.flatMap((c) => [key(c.name), key(c.id)]))
+  let name = base
+  let n = 1
+  while (used.has(key(name))) name = `${base} ${++n}`
+  return name
+}
 
 /** 列的筛选/统计求值语义(按给定列集解析,本表与关联目标表都用它):日历日期列(基类 text)按 date 求值;
  *  关联表列按 select(单值)/ multiselect(多选)求值(值 = 目标行 id,FiltersPop 给标题 picker);其余走 baseType。 */
@@ -1221,23 +1236,32 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
     setPop({ kind: 'row', rowId, x: r.left, y: r.bottom + 4, anchorTop: r.top })
   }
-  /** 看板/日历引导:一键补齐可分组/可上历的列(笔记视图列 id = frontmatter 键,撞键则不动)。 */
+  /** 笔记视图列 id 是固定的 frontmatter 键。列名和选项在点击时翻译，保存冲突重放时沿用。 */
   const addStatusCol = (): void => {
     if (readOnly) return
     const rid = dbId()
+    const baseName = translate('amadeus.default.statusColumn')
+    const options = [
+      translate('amadeus.default.statusTodo'),
+      translate('amadeus.default.statusInProgress'),
+      translate('amadeus.default.statusDone'),
+    ]
     m((d) => {
       const id = isNoteView ? '状态' : rid
       if (isNoteView && d.columns.some((c) => c.id === id)) return d
-      return { ...d, columns: [...d.columns, { id, name: '状态', type: 'select', options: ['待办', '进行中', '完成'] }] }
+      const name = guideColumnName(d.columns, baseName)
+      return { ...d, columns: [...d.columns, { id, name, type: 'select', options }] }
     })
   }
   const addDateCol = (): void => {
     if (readOnly) return
     const rid = dbId()
+    const baseName = translate('amadeus.default.dateColumn')
     m((d) => {
       const id = isNoteView ? '日期' : rid
       if (isNoteView && d.columns.some((c) => c.id === id)) return d
-      return { ...d, columns: [...d.columns, { id, name: '日期', type: 'calendarDate' }] }
+      const name = guideColumnName(d.columns, baseName)
+      return { ...d, columns: [...d.columns, { id, name, type: 'calendarDate' }] }
     })
   }
 
@@ -1354,18 +1378,87 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         const raw = r.cells[col.id]
         return typeof raw === 'number' ? raw : Array.isArray(raw) ? raw.join(', ') : String(raw ?? '')
       }
-      // 关联表列:按目标行**标题**排(不是按 id 串);多选拼接。目标库没到 → 退回 id 串。
-      if (col.type === 'rowlink' || isLinksProjection(col)) {
-        const tgt = targetOf(col)
-        return rowLinkIds(r.cells[col.id]).map((id) => { const hit = tgt?.db.rows.find((x) => x.id === id); return hit ? linkLabel(tgt!.db, hit, col.titleCol) : id }).join(', ')
-      }
       const base = resolveBaseType(col.type)
       const v = coerceForDisplay(r.cells[col.id], base)
       if (base === 'number') return typeof v === 'number' ? v : Number.NEGATIVE_INFINITY
       if (base === 'checkbox') return v === true ? 1 : 0
       return Array.isArray(v) ? v.join(', ') : String(v ?? '')
     }
-    if (!foldRule) return applySorts(filtered, sorts, keyOf)
+    const linkCols = new Map<string, DbColumn>()
+    for (const { colId } of sorts) {
+      const col = db.columns.find((c) => c.id === colId)
+      if (!col || (col.type !== 'rowlink' && !isLinksProjection(col))) continue
+      if (!getPropertyType(col.type)?.sortValue) linkCols.set(colId, col)
+    }
+    // 折叠单元和成员共用行索引。列配置变化时目标行数组可能不变，标题只在本次排序内有效。
+    const indexes = new Map<DbRow[], Map<string, DbRow>>()
+    const sortLabel = (target: DbFile | undefined, id: string, titleCol?: string): string => {
+      if (!target) return id
+      let byId = indexes.get(target.rows)
+      if (!byId) {
+        byId = new Map()
+        for (const row of target.rows) {
+          const key = row.id
+          if (!byId.has(key)) byId.set(key, row) // 重复 ID 取首行，与 find 一致。
+        }
+        indexes.set(target.rows, byId)
+      }
+      const hit = byId.get(id)
+      return hit ? linkLabel(target, hit, titleCol) : id
+    }
+    const tiedGroups = (rows: DbRow[], keys: Map<DbRow, string | number>): DbRow[][] => {
+      const byKey = new Map<string, DbRow[]>()
+      let hasText = false
+      for (const row of rows) {
+        const key = keys.get(row)!
+        if (typeof key === 'string') hasText = true
+        const label = String(key)
+        const group = byKey.get(label)
+        if (group) group.push(row)
+        else byKey.set(label, [row])
+      }
+      // applySorts 遇到文本时按中文排序规则比较，编码不同的字符串也可能相等。
+      if (hasText) {
+        const labels = [...byKey.keys()].sort((a, b) => a.localeCompare(b, 'zh'))
+        let first = labels[0]
+        for (const label of labels.slice(1)) {
+          if (first.localeCompare(label, 'zh') !== 0) { first = label; continue }
+          const group = byKey.get(first)!
+          for (const row of byKey.get(label)!) group.push(row)
+          byKey.delete(label)
+        }
+      }
+      // 两个空数字相减得到 NaN，applySorts 在这一列停止比较。
+      return [...byKey.values()].filter((group) => group.length > 1 &&
+        group.some((row) => typeof keys.get(row) === 'string' || Number.isFinite(keys.get(row))))
+    }
+    const sortRows = (batch: DbRow[]): DbRow[] => {
+      if (!linkCols.size || batch.length < 2) return applySorts(batch, sorts, keyOf)
+      const sortKeys = new Map<string, Map<DbRow, string | number>>()
+      let groups = [batch]
+      let remaining = linkCols.size
+      for (const { colId } of sorts) {
+        if (sortKeys.has(colId)) continue
+        const col = linkCols.get(colId)
+        const target = col && targetOf(col)?.db
+        const keys = new Map<DbRow, string | number>()
+        for (const group of groups) {
+          for (const row of group) {
+            keys.set(row, col
+              ? rowLinkIds(row.cells[colId]).map((id) => sortLabel(target, id, col.titleCol)).join(', ')
+              : keyOf(row, colId))
+          }
+        }
+        sortKeys.set(colId, keys)
+        if (col) remaining--
+        if (!remaining) break
+
+        groups = groups.flatMap((group) => tiedGroups(group, keys))
+        if (!groups.length) break
+      }
+      return applySorts(batch, sorts, (row, id) => sortKeys.get(id)?.get(row) ?? keyOf(row, id))
+    }
+    if (!foldRule) return sortRows(filtered)
     // 行折叠:排序作用在**折叠单元**上(汇总行的值:数字 = 求和、日期 = 最晚),成员在单元内部按同一排序 ——
     // 逐行排再折会把「这半小时一共花了多少」排成「这半小时里最贵的那一条」。产出仍是平铺的成员行(单元相邻),
     // 分组 / 统计 / 导出照旧吃 rows,渲染处再按同一规则折一遍。
@@ -1376,7 +1469,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       unitOf.set(head.id, u)
       return head
     })
-    return applySorts(heads, sorts, keyOf).flatMap((h) => applySorts(unitOf.get(h.id)!.rows, sorts, keyOf))
+    return sortRows(heads).flatMap((h) => sortRows(unitOf.get(h.id)!.rows))
     // eslint-disable-next-line react-hooks/exhaustive-deps -- kindOf/rowTitle/groupKind 只依赖 db.columns,targetOf 只依赖 refPaths/refDbs(都已在列)
   }, [compRows, db.columns, sorts, view.filters, view.filterMode, q, refDbs, refPaths, foldRule, pageFilters, combined, opts, mine, point])
 
@@ -4176,10 +4269,11 @@ function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitl
       const v = coerceForDisplay(r.cells[groupCol.id], 'select') as string
       return opt === null ? !v || !opts.includes(v) : v === opt
     })
-  const onDrop = (opt: string | null) => (e: ReactDragEvent): void => {
+  const onDrop = (opt: string | null, lane: DbRow[]) => (e: ReactDragEvent): void => {
     e.preventDefault()
     const id = e.dataTransfer.getData('text/plain')
-    if (id) setCell(id, groupCol.id, opt ?? undefined)
+    // 未分组也包含不在选项中的原值，同组放下不能清空它。
+    if (id && !lane.some((r) => r.id === id)) setCell(id, groupCol.id, opt ?? undefined)
   }
   const shownLanes = compact ? lanes.filter((opt) => laneRows(opt).length).slice(0, compact.lanes) : lanes
   return (
@@ -4188,7 +4282,7 @@ function KanbanBody({ db, rows, view, visCols, setCell, addRow, openRow, rowTitl
         const all = laneRows(opt)
         const cards = compact ? all.slice(0, compact.cards) : all
         return (
-          <div key={opt ?? '__none'} className="amx-db-lane" onDragOver={readOnly ? undefined : (e) => e.preventDefault()} onDrop={readOnly ? undefined : onDrop(opt)}>
+          <div key={opt ?? '__none'} className="amx-db-lane" onDragOver={readOnly ? undefined : (e) => e.preventDefault()} onDrop={readOnly ? undefined : onDrop(opt, all)}>
             <div className="amx-db-lane-head">
               {opt ? <span className={`amx-db-chip ${chipClass(opt, groupCol.options, groupCol.optionColors)}`}>{opt}</span> : <span className="amx-db-lane-none">{t('dbembed.laneNone')}</span>}
               <span className="amx-db-lane-count">{all.length}</span>

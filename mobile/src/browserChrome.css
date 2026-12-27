@@ -67,15 +67,6 @@ html[data-browser-rail] .mb-shell { left: calc(var(--bmc-rail-w) + env(safe-area
 .bmc-rail-cells { flex: 1 1 0; min-height: 0; align-self: stretch; overflow: hidden; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .bmc-rail .bmc-destination { flex: none; width: 62px; height: 58px; min-height: 0; border-radius: var(--radius-lg); }
 
-/* The phone home already has a frosted tray. Keep only the dock sampling below it. */
-body:has(.mb-main > .mb-view[data-view='homepage'] .hp-phone) .bmc-capsule::before {
-  background: var(--bg-card); border: 0; -webkit-backdrop-filter: none; backdrop-filter: none;
-}
-:root:not([data-glass='off']) body:has(.mb-main > .mb-view[data-view='homepage'] .hp-phone) .bmc-dock::before {
-  background: color-mix(in srgb, var(--bg-card) 78%, transparent); border: 0;
-  -webkit-backdrop-filter: blur(14px) saturate(1.35); backdrop-filter: blur(14px) saturate(1.35);
-}
-
 .bmc-track { pointer-events: none; position: absolute; inset: 4px; z-index: -1; }
 .bmc-track::before, .bmc-track::after {
   content: ''; position: absolute; inset-block: 0; left: 0;

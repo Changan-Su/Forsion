@@ -70,6 +70,12 @@ describe('只给 Muse', () => {
 });
 
 describe('inbox_read', () => {
+  it('hides channel pairing codes and keeps other system letters', async () => {
+    seed('code', { sender_kind: 'system', sender_id: 'channel-pairing', body: '483920' });
+    seed('plain', { sender_kind: 'system', sender_id: null, body: 'Hi' });
+    expect(JSON.parse(await read.execute({}, ctx)).unread.map((u: any) => u.id)).toEqual(['plain']);
+    expect(await read.execute({ id: 'code' }, ctx)).toBe('Error: no such message.');
+  });
   it('列未读带类别与过期,不改已读;按 id 取正文', async () => {
     seed('a', { sender_kind: 'server', attachments: reward, body: 'secret' });
     seed('b', { read_at: '2026-10-30 01:00:00' });

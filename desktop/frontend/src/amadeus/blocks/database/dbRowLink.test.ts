@@ -9,6 +9,7 @@ import * as React from 'react'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { DbFile, DbView } from '@amadeus-shared/db/schema'
+import type { DbCellMeta } from './DatabaseEmbed'
 
 vi.mock('../../api', () => ({ amadeus: {} }))
 const g = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean; React: typeof React }
@@ -60,7 +61,7 @@ beforeAll(async () => {
   await import('../../store/pageStore')
 })
 
-async function mount(db: DbFile = ordersDb(), parts: DbFile = partsDb(), files: string[] = [ORDERS, PARTS]): Promise<void> {
+async function mount(db: DbFile = ordersDb(), parts: DbFile = partsDb(), files: string[] = [ORDERS, PARTS], cellMeta?: DbCellMeta): Promise<void> {
   const { DatabaseEmbed } = await import('./DatabaseEmbed')
   const { useDbStore } = await import('../../store/dbStore')
   const { usePageStore } = await import('../../store/pageStore')
@@ -71,7 +72,7 @@ async function mount(db: DbFile = ordersDb(), parts: DbFile = partsDb(), files: 
   usePageStore.setState({ pages: [], files })
   document.body.innerHTML = '<div id="host"></div>'
   root = createRoot(host())
-  await act(async () => { root!.render(createElement(DatabaseEmbed, { target: ORDERS, pagePath: 'n.md' })) })
+  await act(async () => { root!.render(createElement(DatabaseEmbed, { target: ORDERS, pagePath: 'n.md', cellMeta })) })
 }
 afterEach(async () => { if (root) await act(async () => { root!.unmount() }); root = null })
 
@@ -164,6 +165,137 @@ describe('关联表多值 / 反向引用 / 盖章', () => {
     // applySorts 用 localeCompare('zh'):CLDR zh 把汉字排在拉丁字母前(拼音序)→ 内存 < 显卡 < CPU → 乙 丙 甲;
     // 若按 id 串排则 p1 < p2 < p3 → 甲 丙 乙(不同序,能区分)
     expect(firstCol()).toEqual(['乙', '丙', '甲'])
+  })
+
+  it.each(['asc', 'desc'] as const)('关联排序 %s 与逐个查找标题的行序一致，空值和同名行保持原有次序', async (dir) => {
+    const { linkLabel, rowLinkIds } = await import('./rowLink')
+    const db = ordersDb([{ id: 'v', name: 'Work', type: 'table', sorts: [{ colId: 'rel', dir }] }])
+    db.columns = db.columns.slice(0, 2)
+    db.rows = [
+      { id: 'same2', cells: { rel: 'z' } },
+      { id: 'empty2', cells: { rel: [] } },
+      { id: 'multi', cells: { rel: ['z', 'a'] } },
+      { id: 'missing', cells: { rel: 'Middle' } },
+      { id: 'same1', cells: { rel: 'b' } },
+      { id: 'empty1', cells: {} },
+      { id: 'single', cells: { rel: 'c' } },
+      { id: 'mixed', cells: { rel: ['a', 'Middle', 'z'] } },
+      { id: 'blank', cells: { rel: 'd' } },
+    ]
+    const parts = partsDb()
+    parts.rows = [
+      { id: 'z', cells: { n: 'Alpha' } },
+      { id: 'a', cells: { n: 'Omega' } },
+      { id: 'z', cells: { n: 'Zulu' } },
+      { id: 'b', cells: { n: 'Alpha' } },
+      { id: 'c', cells: { n: 'Alpha, Omega' } },
+      { id: 'd', cells: {} },
+    ]
+    const expected = db.rows.map(({ id, cells }) => ({
+      id,
+      key: rowLinkIds(cells.rel).map((ref) => {
+        const hit = parts.rows.find((row) => row.id === ref)
+        return hit ? linkLabel(parts, hit) : ref
+      }).join(', '),
+    })).sort((a, b) => (dir === 'asc' ? 1 : -1) * a.key.localeCompare(b.key, 'zh'))
+    const original = db.rows.map((r) => r.id)
+    await mount(db, parts)
+    expect(dataRows().map((r) => r.dataset.row)).toEqual(expected.map((r) => r.id))
+    expect(db.rows.map((r) => r.id)).toEqual(original)
+  })
+
+  it('关联排序随目标加载、标题列和编号前缀更新，即使目标行数组未变', async () => {
+    const db = ordersDb([{ id: 'v', name: 'Work', type: 'table', sorts: [{ colId: 'rel', dir: 'asc' }] }])
+    db.columns = db.columns.slice(0, 2)
+    db.rows = [{ id: 'hit', cells: { rel: 'z' } }, { id: 'missing', cells: { rel: 'Middle' } }]
+    const parts = partsDb()
+    parts.columns.push({ id: 'code', name: 'Code', type: 'autonumber', prefix: 'Z-' })
+    parts.rows = [{ id: 'z', cells: { n: 'Alpha', code: 1 } }]
+    await mount(db, parts)
+    const order = () => dataRows().map((r) => r.dataset.row)
+    const { useDbStore } = await import('../../store/dbStore')
+    const setTarget = async (data: DbFile | null) => act(async () => {
+      useDbStore.setState((s) => ({ entries: { ...s.entries, [PARTS]: { status: data ? 'ok' : 'loading', path: PARTS, data } } }))
+    })
+    await setTarget(null)
+    expect(order()).toEqual(['missing', 'hit'])
+    await setTarget(parts)
+    expect(order()).toEqual(['hit', 'missing'])
+    await act(async () => {
+      const data = { ...db, columns: db.columns.map((c) => c.id === 'rel' ? { ...c, titleCol: 'code' } : c) }
+      useDbStore.setState((s) => ({ entries: { ...s.entries, [ORDERS]: { ...s.entries[ORDERS], data } } }))
+    })
+    expect(order()).toEqual(['missing', 'hit'])
+    await setTarget({ ...parts, columns: parts.columns.map((c) => c.id === 'code' ? { ...c, prefix: 'A-' } : c) })
+    expect(order()).toEqual(['hit', 'missing'])
+  })
+
+  it('折叠单元按关联标题排序，单元内同值时按反向投影标题排序', async () => {
+    const db = ordersDb([{
+      id: 'v', name: 'Work', type: 'table', fold: { by: ['rel'] },
+      sorts: [{ colId: 'rel', dir: 'asc' }, { colId: 'back', dir: 'asc' }],
+    }])
+    db.columns = db.columns.filter((c) => c.id !== 'sum').map((c) => c.id === 'back' ? { ...c, lookupKind: 'links' as const } : c)
+    db.rows = [
+      { id: 'o1', cells: { rel: 'p1' } },
+      { id: 'o2', cells: { rel: 'p1' } },
+      { id: 'o3', cells: { rel: 'p2' } },
+    ]
+    const parts = partsDb()
+    parts.rows = [
+      { id: 'p1', cells: { n: 'Zulu', ord: 'o1' } },
+      { id: 'p2', cells: { n: 'Alpha', ord: 'o2' } },
+      { id: 'p3', cells: { n: 'Zulu2', ord: 'o3' } },
+    ]
+    await mount(db, parts)
+    await act(async () => { host().querySelector<HTMLElement>('[data-fold] .amx-db-treecaret')!.click() })
+    expect(dataRows().map((r) => r.dataset.row).filter(Boolean)).toEqual(['o3', 'o2', 'o1'])
+  })
+
+  it.each([
+    { scenario: '数字互异', ranks: [2, 3, 1], order: ['o3', 'o1', 'o2'], ids: 0, titles: 0 },
+    { scenario: '两个数字相等', ranks: [2, 2, 1], order: ['o3', 'o2', 'o1'], ids: 3, titles: 2 },
+    { scenario: '两个数字为空', ranks: [null, null, 1], order: ['o1', 'o2', 'o3'], ids: 0, titles: 0 },
+    { scenario: '文本按中文排序规则相等', ranks: ['é', 'e\u0301', ''], order: ['o3', 'o2', 'o1'], ids: 3, titles: 2 },
+  ])('首列$scenario 时只读取排序用到的关联标题', async ({ ranks, order, ids, titles }) => {
+    const db = ordersDb([{
+      id: 'v', name: 'Work', type: 'table', hidden: ['rel'],
+      sorts: [{ colId: 'rank', dir: 'asc' }, { colId: 'rel', dir: 'asc' }],
+    }])
+    const type = typeof ranks[0] === 'string' ? 'text' : 'number'
+    db.columns = [...db.columns.slice(0, 2), { id: 'rank', name: 'Rank', type }]
+    db.rows = ranks.map((rank, i) => ({ id: 'o' + (i + 1), cells: { rank, rel: 'p' + (i + 1) } }))
+    const parts = partsDb()
+    const reads = { ids: 0, titles: 0 }
+    parts.rows = ['Zulu', 'Alpha', 'Middle'].map((title, i) => ({
+      get id() { reads.ids++; return `p${i + 1}` },
+      cells: { get n() { reads.titles++; return title } },
+    }))
+    const meta = Object.fromEntries(db.rows.map((row) => [row.id, { rel: { text: row.id } }]))
+    await mount(db, parts, undefined, meta)
+    expect(dataRows().map((r) => r.dataset.row)).toEqual(order)
+    expect(reads).toEqual({ ids, titles })
+  })
+
+  it.each([32, 64])('关联排序只读一遍目标行 ID，每个单选格只取一次标题（%i 行）', async (size) => {
+    // 隐藏关联列并给列宽估算提供文字，隔开单元格渲染和测宽的查找。
+    const db = ordersDb([{ id: 'v', name: 'Work', type: 'table', hidden: ['rel'], sorts: [{ colId: 'rel', dir: 'asc' }] }])
+    db.columns = db.columns.slice(0, 2)
+    const parts = partsDb()
+    let ids = 0
+    let titles = 0
+    parts.rows = Array.from({ length: size }, (_, i) => ({
+      get id() { ids++; return String(i) },
+      cells: { get n() { titles++; return String(i).padStart(3, '0') } },
+    }))
+    db.rows = Array.from({ length: size }, (_, i) => {
+      const id = String((i * 17) % size)
+      return { id, cells: { rel: id } }
+    })
+    const meta = Object.fromEntries(db.rows.map((row) => [row.id, { rel: { text: row.id } }]))
+    await mount(db, parts, undefined, meta)
+    expect(dataRows().map((r) => r.dataset.row)).toEqual(Array.from({ length: size }, (_, i) => String(i)))
+    expect({ ids, titles }).toEqual({ ids: size, titles: size })
   })
 
   it('目标表改了标题 → 按关联列的排序跟着重排(rows useMemo 依赖里有 refDbs,不是陈旧序)', async () => {

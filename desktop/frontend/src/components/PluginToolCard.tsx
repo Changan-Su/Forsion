@@ -24,7 +24,7 @@ export { useToolCardOf, type ToolCardClaim } from '../amadeus/plugins/toolResult
 import { quoteInMainChat } from '../views/chat2/btwStore'
 import { deskAcceptsFiles } from '../amadeus/plugins/deskCompanion'
 import { UI_MODE } from '@lcl/engine'
-import { drawsOwnHead, LazyWidgetDataFace, pickWidgetFace, planWidgetCards, useWidgetDeleted } from '../amadeus/plugins/widgetFaces'
+import { motionSurface, drawsOwnHead, LazyWidgetDataFace, pickWidgetFace, planWidgetCards, useWidgetDeleted } from '../amadeus/plugins/widgetFaces'
 import { PlaceActions } from './WidgetHost'
 import './PluginToolCard.css'
 
@@ -176,6 +176,7 @@ export function CardMount({ event, claim, surface, onQuote, fallback }: {
     el.textContent = ''
     let cleanup: (() => void) | void
     try {
+      motionSurface(el)
       cleanup = item.mount(el, {
         id: event.id, tool: event.name, args: parseToolArgs(event.arguments), result: event.result ?? '', surface,
         state: cardStateHandle(event.id),

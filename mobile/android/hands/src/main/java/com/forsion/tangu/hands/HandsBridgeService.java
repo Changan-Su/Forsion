@@ -40,7 +40,7 @@ import java.util.Map;
  * 只接受主包在 claim 成功后转来的指令;所有策略(§9.4)、租约(§9.5)、期限、锁屏检查都在这里 fail closed。
  *
  * ⚠️ 不联网、不持 token —— 急停只经 IHandsListener.onStop 通知主包,由主包用自持 token 去 abort。
- *    租约认主包下发的**账号键**(token 摘要,LeaseState):换号后的第一条 T2 op 一定重新弹同意。
+ *    租约认主包下发的**授权键**(账号 + 对话的摘要,LeaseState):换号、换对话后的第一条 T2 op 一定重新弹同意。
  * ⚠️ 句柄解析绝不复用上一轮的 AccessibilityNodeInfo(跨 binder 调用后多半已失效):每次变更类 op **现读**当前树,
  *    按存下的签名(按 obs)解析后再动手(§9.3,TreeSerializer.resolve)。
  * ⚠️ 每条 op 只取**一份** getWindows() 快照(Snap),策略与序列化同源 —— 先判策略、再现读树,中间切进脱敏 App 就会漏一棵树。
@@ -62,11 +62,12 @@ public final class HandsBridgeService extends Service {
     private final Runnable leaseExpiry = this::expireLease;
     private volatile Map<String, String> strings;
     private volatile IHandsListener listener;
-    /** 租约(在期 / 属主账号 / 撤销代数),纯状态,见 LeaseState。效果(药丸、事件订阅、到期定时)一律在主线程做。 */
+    /** 租约(在期 / 属主 / 撤销代数),纯状态,见 LeaseState。效果(药丸、事件订阅、到期定时)一律在主线程做。 */
     private final LeaseState lease = new LeaseState();
 
     // obs 状态(单进程单实例):currentObs 对应最近一次 observe 序列化出的签名表;历史保留最近 8 个 obs 供重绑。
     private int obsCounter;
+    private final ObsGuard obsGuard = new ObsGuard();
     private int currentObs = -1;
     private final LinkedHashMap<Integer, List<Sig>> obsHistory = new LinkedHashMap<Integer, List<Sig>>(16, 0.75f, false) {
         @Override protected boolean removeEldestEntry(Map.Entry<Integer, List<Sig>> e) {
@@ -215,13 +216,14 @@ public final class HandsBridgeService extends Service {
         long now = SystemClock.elapsedRealtime();
         if (now >= cmd.deadline) return expired(); // 已过期:别弹一个 wait=0 的浮层
         if (locked()) return leaseJson(false, false, "locked");
-        if (cmd.acct == null) return leaseJson(false, false, "error"); // 主包没给账号键:不认(fail closed)
+        if (cmd.acct == null) return leaseJson(false, false, "error"); // 主包没给授权键:不认(fail closed)
         if (lease.valid(now, cmd.acct)) {
-            renewLease(cmd.acct);
-            return leaseJson(true, false, null); // 租约期内:无需再 commit
+            return leaseJson(true, false, null); // 租约期内:无需再 commit(也不顺延)
         }
-        // 在期但属于别的账号(换号后主包那发 cancelAll 丢了 / HandsClient 还没建):先撤掉(药丸一并撤),再重新征得同意。
-        if (lease.active(now)) revokeLease();
+        // 在期但属于别的对话 / 别的账号(换号后主包那发 cancelAll 丢了 / HandsClient 还没建):先撤掉(药丸一并撤),再重新征得同意。
+        // 到点但定时还没跑的也在这里当场清掉:留着的话,排着队的 expireLease 会推进代数,把接下来这次「允许」作废。
+        if (lease.expire(now)) hideLeaseEffects();
+        else if (lease.active(now)) revokeLease();
         Map<String, String> s = strings;
         if (s == null) return leaseJson(false, false, "error"); // 未配置文案:不弹无字浮层
         // ⚠️ 弹浮层之前记下撤销代数:等用户的这段时间里 cancelAll / 急停 / 关服务跑过,这次「允许」作废(09-26 评审 P1)。
@@ -234,6 +236,10 @@ public final class HandsBridgeService extends Service {
         if (!lease.grantIf(gen, after, cmd.deadline, cmd.acct)) {
             return after >= cmd.deadline ? expired() : leaseJson(false, false, "lease_declined");
         }
+        // 观察编号跟着授权走:上一份授权(可能属于另一个对话)里看到的屏幕,这份授权不能拿来点。
+        currentObs = -1;
+        obsHistory.clear();
+        obsGuard.clear();
         applyLeaseEffects();
         return leaseJson(true, true, null); // 首次同意:主包随后 commit 再执行
     }
@@ -248,19 +254,16 @@ public final class HandsBridgeService extends Service {
         String g = gate(cmd, gen);
         if (g != null) return g;
         try {
-            if ("observe".equals(op)) return observe(cmd, svc, gen);
-            return mutate(cmd, svc, gen);
+            return withholdIfEnded(cmd, gen, "observe".equals(op) ? observe(cmd, svc, gen) : mutate(cmd, svc, gen));
         } catch (RuntimeException e) {
             Log.w(TAG, "run " + op + " failed: " + e.getClass().getSimpleName());
             return err("error", "The screen action hit an unexpected error.");
-        } finally {
-            renewLease(cmd.acct);
         }
     }
 
     /**
-     * 执行前与每个副作用前一刻现查:过了本地期限 → expired(主包不回执);租约已撤 / 已到期 / 不属本账号 / 本条 op 开始后被撤过
-     * → lease_declined。
+     * 执行前与每个副作用前一刻现查:过了本地期限 → expired(主包不回执);租约到点 → lease_expired(不是用户拒绝,可以再请求);
+     * 租约已撤 / 不属本账号本对话 / 本条 op 开始后被撤过 → lease_declined。
      * ⚠️ 急停不能只靠主包 abort:abort 是异步 POST,可能输给 commit;run 阶段自己不认租约的话,
      *    点了「停止」之后已过 lease 阶段的这一下照样点下去(09-26 评审 P1)。
      */
@@ -268,9 +271,30 @@ public final class HandsBridgeService extends Service {
         long now = SystemClock.elapsedRealtime();
         if (now >= cmd.deadline) return expired();
         if (!lease.valid(now, cmd.acct, gen)) {
-            return err("lease_declined", "Screen control was stopped or has lapsed, so nothing was done.");
+            return lease.lapsed(now, gen)
+                ? err("lease_expired", "The time-limited permission to use the screen ran out, so nothing was done.")
+                : err("lease_declined", "Screen control was stopped, so nothing was done.");
         }
         return null;
+    }
+
+    /**
+     * 读屏、等界面稳定都要时间,期间授权可能被停止或到点:这时读到的屏幕不交出去。
+     * 只读的 observe → 回授权已结束;变更类 op 可能已经做了,结果码照实回,只去掉屏幕内容。
+     */
+    private String withholdIfEnded(HandsVerbs.Cmd cmd, long gen, String result) {
+        long now = SystemClock.elapsedRealtime();
+        if (lease.valid(now, cmd.acct, gen)) return result;
+        dropShot();
+        if ("observe".equals(cmd.op)) return now >= cmd.deadline ? expired() : gate(cmd, gen);
+        try {
+            JSONObject out = new JSONObject(result);
+            out.remove("text");
+            out.remove("image_pending");
+            return out.toString();
+        } catch (JSONException e) {
+            return err("error", "The screen action hit an unexpected error.");
+        }
     }
 
     /** gate 的布尔版(输入链每一步用)。 */
@@ -384,8 +408,16 @@ public final class HandsBridgeService extends Service {
                     if (x < 0 || y < 0 || x >= dm.widthPixels || y >= dm.heightPixels) {
                         return err("invalid_args", "x/y is outside the screen.");
                     }
+                    int obs = HandsVerbs.obs(cmd.args);
+                    if (obs < 0) return err("invalid_args", "x/y needs the obs number of the observation it came from.");
+                    Win at = GestureGuard.receiver(snap.wins, x, y);
+                    if (!snap.listed || at == null || !obsGuard.current(obs, snap.keys(), snap.front.id)) {
+                        JSONObject out = errObj("stale_handle", "Those coordinates are from an earlier screen; here is a fresh one.");
+                        put(out, "text", capture(svc, snap).text);
+                        return out.toString();
+                    }
                     if (overlay.isInsidePill(x, y)) return err("refused", "That point is on Tangu's own control, so it was ignored.");
-                    expectWin = -1; // 坐标点:派发前按落点所在的最上层窗口判
+                    expectWin = at.id; // 派发前那次重判里,接住触摸的必须还是这个窗口
                 }
                 if (actor != null) {
                     String g = gate(cmd, gen);
@@ -425,7 +457,9 @@ public final class HandsBridgeService extends Service {
                     HandsVerbs.boolArg(cmd.args, "append"), () -> live(cmd, gen));
                 if (o == TypeChain.Outcome.STOPPED) {
                     if (SystemClock.elapsedRealtime() >= cmd.deadline) return expired(); // 过了期限:不回执(同 gate)
-                    return err("lease_declined", "Screen control was stopped while typing, so Tangu stopped; the field may be partly filled.");
+                    return lease.lapsed(SystemClock.elapsedRealtime(), gen)
+                        ? err("lease_expired", "The time-limited permission ran out while typing, so Tangu stopped; the field may be partly filled.")
+                        : err("lease_declined", "Screen control was stopped while typing, so Tangu stopped; the field may be partly filled.");
                 }
                 if (o != TypeChain.Outcome.DONE) return err("error", "Could not enter text.");
                 return afterAction(svc, note);
@@ -498,6 +532,7 @@ public final class HandsBridgeService extends Service {
         Snap snap = snapshot(svc);
         JSONObject out = ok();
         if (Policy.observeBlock(snap.front.policy.pkg) != null) {
+            obsGuard.clear();
             put(out, "text", "app: (" + snap.front.policy.pkg + ") · hidden");
             return out.toString();
         }
@@ -551,6 +586,8 @@ public final class HandsBridgeService extends Service {
         TreeSerializer.Result r = serialize(svc, snap, obs);
         currentObs = obs;
         obsHistory.put(obs, r.sigs);
+        if (snap.listed) obsGuard.record(obs, snap.keys(), snap.front.id);
+        else obsGuard.clear(); // 窗口列不全,之后没法核对坐标
         return r;
     }
 
@@ -582,10 +619,6 @@ public final class HandsBridgeService extends Service {
         });
     }
 
-    private void renewLease(String acct) {
-        if (lease.renew(SystemClock.elapsedRealtime(), acct)) scheduleExpiry();
-    }
-
     /** 到点自动撤租约(撤药丸 + 关事件订阅)。⚠️ 没有它药丸「Tangu 正在操作」会在租约过期后一直挂着(09-26 评审)。 */
     private void scheduleExpiry() {
         main.removeCallbacks(leaseExpiry);
@@ -602,7 +635,8 @@ public final class HandsBridgeService extends Service {
             main.postDelayed(leaseExpiry, left);
             return;
         }
-        revokeLease();
+        // 不动同意浮层:浮层只在没有在期租约时才弹,这时弹着的一定是下一次授权。
+        if (lease.expire(SystemClock.elapsedRealtime())) hideLeaseEffects();
     }
 
     private void onPillStop() {
@@ -618,12 +652,22 @@ public final class HandsBridgeService extends Service {
     }
 
     /**
-     * 撤租约(cancelAll / 急停 / 到期 / 服务销毁,任意线程):状态当场撤(推进撤销代数)、在途的同意当场按拒绝了结
+     * 撤租约(cancelAll / 急停 / 服务销毁,任意线程;到点走 expireLease):状态当场撤(推进撤销代数)、在途的同意当场按拒绝了结
      * (等浮层的 binder 线程立刻返回,执行道放行);药丸 / 事件订阅 / 定时在主线程撤 —— 与 applyLeaseEffects 同一队列,不会乱序。
      */
     private void revokeLease() {
         lease.revoke();
         overlay.cancelConsent();
+        hideLeaseEffects();
+    }
+
+    private void dropShot() {
+        lastShotToken = null;
+        lastShot = null;
+    }
+
+    private void hideLeaseEffects() {
+        dropShot(); // 截好还没取走的图随授权一起作废
         main.post(() -> {
             if (lease.active(SystemClock.elapsedRealtime())) return; // 期间又经新的同意开了租约:效果归它
             main.removeCallbacks(leaseExpiry);
