@@ -9,7 +9,7 @@
  *   E7 删除:目录和页都不在了,没有留下空文件夹
  *   E8 纸张白板的「⋯」里「转成笔记本」:旁边多一本同名的(重名加数字),按页切开、转完打开,白板文件一个字节不变;无限画布没有这一行
  *      (桌面的这一行由 Xuan 画,0.2.6 还不认 menuRows:XUAN_TGZ=<npm pack 出来的包> 照自动更新的摆法装上它再跑。不给就用应用自带的,E8 在旧版上会红)
- *   E9 换成上下滚动:目录多一行;两页都在屏上时写在还是图的那一页,抬笔就退出应用,那一笔在那一页的文件里(这个 Xuan 不会上下滚动就跳过)
+ *   E9 换成上下滚动:目录多一行;两页都在屏上时写在还是图的那一页,抬笔就点开别的笔记,那一笔在那一页的文件里(这个 Xuan 不会上下滚动就跳过)
  * 截图落 OUT_DIR(缺省系统临时目录)。
  *
  * 跑(先 `npm run build`):node ../../.claude/hooks/devlock.cjs run --vehicle=e2e --what="笔记本" --eta=3 -- npm run check:notebook-app
@@ -196,7 +196,7 @@ async function main() {
     check('E7 目录和页都删掉了', !fs.existsSync(disk('植物.notebook.md')) && !fs.existsSync(disk('植物.notebook.fd')), fs.readdirSync(vault).join(' '))
     await shot('6-deleted')
 
-    // ── E9 上下滚动,写完就退出 ──
+    // ── E9 上下滚动,写完就走 ──
     await row('讲义 2').click()
     await win.waitForSelector('.amx-pagepill', { timeout: 30000 })
     await settled()
@@ -223,8 +223,9 @@ async function main() {
       await win.mouse.down()
       for (let i = 1; i <= 10; i++) await win.mouse.move(spot.x + spot.width / 2 + i * 10, spot.y + 60 + (i % 2) * 8)
       await win.mouse.up()
-      await app.close()
-      check('E9 写在图片页上就退出:那一笔在那一页的文件里', on === cut[0] && strokes('讲义 2', cut[0]) === 1 && strokes('讲义 2', cut[1]) === 2, `${on} ${cut.map((f) => strokes('讲义 2', f)).join(' / ')}`)
+      await row('欢迎').click()
+      await win.waitForTimeout(1500)
+      check('E9 写在图片页上就点开别的笔记:那一笔在那一页的文件里', on === cut[0] && strokes('讲义 2', cut[0]) === 1 && strokes('讲义 2', cut[1]) === 2, `${on} ${cut.map((f) => strokes('讲义 2', f)).join(' / ')}`)
     }
   } catch (error) {
     check('没跑完', false, String(error.message).split('\n')[0])

@@ -27,7 +27,7 @@
 //   V5 别处写进来的:图跟上;正换着画布时写进来的不会被冲掉
 //   V6 换翻法:停在同一页,目录只改那一行;这台设备固定了就不改本子
 //   V7 写完马上滚走:没有空帧,图上有刚写的
-//   V8 刚写在图片页上就退出:那一笔已经在它自己那页的文件里
+//   V8 刚写在图片页上就换库、切账号:那一笔已经在它自己那页的文件里
 //
 // 用法:HARNESS_URL=http://localhost:<端口>/harness.html npm run check:notebook(要带翻页的 Xuan,npm 上早于它的版本 N1 起全红)
 //   SHOTS=<目录>:顺手拍图。
@@ -611,7 +611,7 @@ const scenarios = {
     await page.context().close()
   },
   /** 笔还在画布手里,没到那一页的文件里。 */
-  async verticalQuit(browser) {
+  async verticalLeave(browser) {
     const page = await openVertical(browser, '&pages=3')
     if (!page) return
     await seam(page)
@@ -624,7 +624,7 @@ const scenarios = {
       return before
     }, pageName(2))
     const now = await count(page, pageName(2))
-    check('V8 刚写在图片页上就退出:那一笔已经在它自己那页的文件里', own === pageName(1) && then === was && now === was + 1, { own, was, then, now })
+    check('V8 刚写在图片页上就换库、切账号:那一笔已经在它自己那页的文件里', own === pageName(1) && then === was && now === was + 1, { own, was, then, now })
     await page.context().close()
   },
   async create(browser) {
