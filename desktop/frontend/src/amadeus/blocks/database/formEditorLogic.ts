@@ -1,6 +1,7 @@
 /** 问卷编辑页的纯逻辑(FormEditor.tsx / FormQuestion.tsx)。
  *  改表的函数都是 `(表) => 表`,在存盘队列里重放也成立;没变化时原样返回同一个引用。 */
 import { MANY_OPTIONS, type ConvertPreview } from '@amadeus-shared/db/convert'
+import { keepQuestionLabels } from '@amadeus-shared/db/columnOps'
 import { renameColumnAndFormulas } from '@amadeus-shared/db/formula'
 import { addOptions } from '@amadeus-shared/db/options'
 import { addFill, fillCols, fillsOf, formLabel, pruneWhen, submitterCols, whenOf, withFields } from '@amadeus-shared/db/formView'
@@ -65,13 +66,12 @@ export function writeTitle(d: DbFile, viewId: string, colId: string, text: strin
   const next = mapView(d, viewId, (v) => ({ ...v, form: { ...v.form, labels: { ...v.form?.labels, [colId]: text } } }))
   return adopt !== undefined && col.name === adopt ? { ...next, columns: renameColumnAndFormulas(next.columns, colId, freeName(next.columns, text, colId)) } : next
 }
-/** 改列名,不动题目:放了这一列、题目一直取列名的问卷,先把原来的字写成题目。 */
+/** 改列名,不动题目:题目一直取列名的问卷,先把原来的字写成题目。 */
 export function renameKeepingTitles(d: DbFile, colId: string, name: string): DbFile {
   const col = d.columns.find((c) => c.id === colId)
   if (!col || !name || col.name === name) return d
-  const views = viewsOf(d).map((v) => (v.type === 'form' && v.form?.fields?.includes(colId) && !Object.hasOwn(v.form.labels ?? {}, colId)
-    ? { ...v, form: { ...v.form, labels: { ...v.form.labels, [colId]: col.name } } } : v))
-  return { ...d, views, columns: renameColumnAndFormulas(d.columns, colId, name) }
+  const kept = keepQuestionLabels(d, colId)
+  return { ...kept, columns: renameColumnAndFormulas(kept.columns, colId, name) }
 }
 
 /** 复制一道题:新加一列(类型、选项一样,没有数据),排在原题后面,题目、设置和出现条件照抄。

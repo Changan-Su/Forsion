@@ -287,3 +287,24 @@ describe('拆改动', () => {
     expect(out.map((v) => v.name)).toEqual(['这次查的', '全部改名', '看板', '新的'])
   })
 })
+
+describe('在没存的条件上改选项名', () => {
+  it('文件里别的视图按旧名字筛的也跟着改,这边没存的条件不进文件', async () => {
+    disk.file.views![0].filters = [{ colId: 'c3', op: 'eq', value: '餐饮' }]
+    await act(async () => { root.render(createElement(DatabaseEmbed, { target: '账单.db', pagePath: '账单.db', draftView: draft(), onViewChange })) })
+    await act(async () => { await Promise.resolve() })
+    await click(q('[data-row="r1"] .amx-db-chip'))
+    await click(q('[data-option="餐饮"] .amx-db-opt-more'))
+    const input = q('.amx-db-type-menu .amx-db-pop-input') as HTMLInputElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '吃饭')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(rowIds()).toEqual(['r1'])
+    await flush()
+    expect(disk.file.views![0].filters).toEqual([{ colId: 'c3', op: 'eq', value: '吃饭' }])
+    expect(disk.file.views!.map((v) => v.id)).toEqual(['v1', 'v2'])
+    expect(disk.file.rows[0].cells.c3).toBe('吃饭')
+  })
+})
