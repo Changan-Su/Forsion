@@ -56,7 +56,7 @@ export interface ToolContext {
   /** 本次 run 的 id(一条用户消息引起的那一整轮)。拿来做「每轮只做一次」;缺省时按 sessionId 兜底。 */
   /** Host-issued scope for this user turn. An incoming steer invalidates the previous scope. */
   userTurnId?: string;
-  /** Revoked immediately on incoming user input, including during a running tool call. */
+  /** Ordinary steers revoke this signal. Input delivered directly to the tool does not. */
   userTurnSignal?: AbortSignal;
   /** Set on this call only after its mandatory interactive approval in the same turn. */
   userConfirmedCall?: boolean;
@@ -75,10 +75,20 @@ export interface ToolContext {
    *  ⚠️ 若工具声明了 capabilities.defaultTimeoutMs,它必须 ≥ claimMs + execMs —— 否则工具先被判超时,
    *  手机那边却可能在稍后照样执行。 */
   requestClientAction?: (req: ClientActionRequest, opts?: ClientActionOptions) => Promise<ClientActionResult>;
-  /** 2026-12-27+:用当前对话的模型做一次补全,边写边收。只有声明了 `capabilities.hostModel` 的工具拿得到;老宿主没有,先判断再用。
-   *  模型、密钥、额度都由宿主管,费用算在这次对话里。一次工具调用最多 60 次。
-   *  抛错:`model_has_no_vision`(带了图而模型看不了图)、`images_always_transcribed`(用户把图像识别设成「总是」)、`token_quota_exceeded`、`run_cost_limit`,其余为上游错误。 */
+  /** Requires hostModel. The host manages credentials, quota and charges for the conversation.
+   *  Up to 60 calls. While reading live input, each final read renews the 60 calls, up to 600 in total.
+   *  May throw model_has_no_vision, images_always_transcribed, token_quota_exceeded, run_cost_limit or a provider error. */
   askModel?: (request: ToolModelRequest) => Promise<{ text: string }>;
+  /** Requires liveInput. Only one reader can be open per run. Unread finals return to the steer queue. */
+  liveInput?: {
+    open(): {
+      /** Rejects on abort, close or tool return. Only the newest partial is kept. */
+      next(signal?: AbortSignal): Promise<{ text: string; final: boolean; seq: number }>;
+      close(): void;
+    };
+  };
+  /** Requires liveInput. Publishes tool_say and appends the masked text to the result. Up to 400 characters, 60 times. */
+  say?: (text: string) => void;
 }
 
 export interface ToolModelRequest {
@@ -146,6 +156,8 @@ export interface ToolCapabilities {
   automationSafe?: boolean;
   /** 本工具要用 `ctx.askModel`(2026-12-27+)。老宿主忽略它。 */
   hostModel?: boolean;
+  /** Enable ctx.liveInput and ctx.say during this tool call. */
+  liveInput?: boolean;
   /** Explicitly expose this plugin tool through Desktop MCP. Writes require native approval. */
   externalMcp?: boolean;
   /** 审批卡文案(同步,收到本次调用的参数)。**只对官方签名捆绑包里的插件生效**,第三方插件写了也被忽略(卡上照旧是整份参数)。

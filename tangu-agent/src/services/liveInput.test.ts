@@ -1,0 +1,358 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
+import { configureTangu, deps } from '../seams/runtime.js';
+import { createTanguProfile } from '../profiles/index.js';
+import { query } from '../core/db.js';
+import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
+import { toSqliteDDL } from '../core/dialectDDL.js';
+import { runMigration } from '../db/migrate.js';
+import { registerToolProvider, unregisterToolProvider } from '../tools/toolRegistry.js';
+import type { ToolContext } from '../tools/toolTypes.js';
+import runs from '../routes/runs.js';
+import { createRun, getRun } from './runStore.js';
+import { abortRun, cancelSteer, enqueueRun, enqueueSteer, waitForRunSettlement } from './agentLoop.js';
+import { subscribe, type AgentEvent } from './eventBus.js';
+import { effectiveRemote } from './remoteOrigin.js';
+import { noteWorkspaceUpload } from './workspaceUploads.js';
+import { markRecoveryHost } from './runProgress.js';
+import { bindLiveInput, LiveInputRun } from './liveInput.js';
+
+let home: string, close: () => void, id: string;
+let events: AgentEvent[], second: AgentEvent[], requests: any[][], modelCalls: number;
+let sequence = 0;
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+const users = (stream = events) => stream.filter(e => e.type === 'turn_boundary').flatMap(e => e.payload.userMessages);
+const toolResult = () => events.find(e => e.type === 'tool_result')?.payload.result;
+const rows = () => query<any[]>('SELECT * FROM chat_messages ORDER BY timestamp, rowid');
+
+// Exercise the router and its authentication middleware without opening a socket.
+function post(path: string, body: object, remote = false, token = 'fixture') {
+  return new Promise<{ status: number; body: any }>((resolve, reject) => {
+    const headers = { authorization: 'Bearer ' + token, ...(remote && { 'x-forsion-remote': 'lan' }) };
+    let status = 200;
+    runs({ method: 'POST', url: '/agent/runs/' + id + '/' + path, headers, body } as any, {
+      status(code: number) { status = code; return this; },
+      json(data: any) { resolve({ status, body: data }); },
+    } as any, (err: any) => err ? reject(err) : resolve({ status: 404, body: {} }));
+  });
+}
+const partial = (text: string, seq: number, remote = false) => post('partial', { text, seq }, remote);
+
+beforeEach(async () => {
+  home = mkdtempSync(join(tmpdir(), 'live-input-'));
+  vi.stubEnv('TANGU_HOME', home);
+  vi.stubEnv('TANGU_PLUGIN_MODES', '1');
+  id = 'input-' + ++sequence;
+  events = []; second = []; requests = []; modelCalls = 0;
+  const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'fixture', userId: 'u' });
+  close = () => db.close();
+  db.exec(toSqliteDDL(STANDALONE_SCHEMA));
+  const brain: any = {
+    llm: {
+      resolveModelAndKey: async () => ({ model: { provider: 'test', name: 'm' }, apiKey: 'test', baseUrl: 'test', apiModelId: 'm' }),
+      buildProviderPayload: async (o: any) => ({ tools: o.tools, messages: structuredClone(o.messages) }),
+      streamProviderCompletion: async (o: any) => {
+        const usage = { prompt_tokens: 10, completion_tokens: 5 };
+        const done = { content: 'Done.', reasoning: '', toolCalls: [], usage, finishReason: 'stop' };
+        if (!o.onToken) return done;
+        if (!o.payload.tools) { modelCalls++; return done; }
+        requests.push(o.payload.messages);
+        if (requests.length > 1) return done;
+        return { content: '', reasoning: '', usage, finishReason: 'tool_calls',
+          toolCalls: [{ id: 'c1', type: 'function', function: { name: 'fixture_input', arguments: '{}' } }] };
+      },
+    },
+    users: { getUserById: async () => ({ id: 'u', username: 'fixture' }) },
+    memory: { getMemory: async () => ({ content: '' }) },
+    models: { hasDirectModel: () => false },
+  };
+  configureTangu({ host, brain, profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['fixture_input', 'load_tools'] }),
+    billing: { canConsumeTokenPoints: async () => ({ ok: true }), consumeTokenPoints: async () => ({}), calculateCost: async () => 0, logApiUsage: async () => {} } as any });
+  await runMigration();
+  await query("INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('S','u','tangu','test','m','user')");
+});
+afterEach(() => {
+  markRecoveryHost(false);
+  vi.restoreAllMocks();
+  unregisterToolProvider('test:input');
+  close();
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+
+async function run(execute: (ctx: ToolContext) => Promise<string>, caps: { liveInput: boolean; defaultTimeoutMs: number; hostModel?: boolean } = { liveInput: true, defaultTimeoutMs: 1_800_000 }, stopped = false) {
+  let called = false, failure: unknown;
+  registerToolProvider({ id: 'test:input', origin: 'plugin', tools: () => [{
+    name: 'fixture_input', mode: 'host', capabilities: { sideEffect: 'read', ...caps },
+    definition: { type: 'function', function: { name: 'fixture_input', description: 'Read input', parameters: { type: 'object', properties: {} } } },
+    isEnabledFor: (_p, ctx) => {
+      if (ctx.liveInputRun || ctx.liveInput || ctx.say) failure = new Error('Capability exposed during discovery');
+      return true;
+    },
+    execute: async (_args, ctx) => {
+      called = true;
+      try {
+        expect(ctx.liveInputRun).toBeUndefined();
+        if (caps.liveInput) expect(ctx.liveInput).toBeDefined();
+        return await execute(ctx);
+      } catch (e) { failure = e; throw e; }
+    },
+  }] });
+  await createRun({ id, sessionId: 'S', userId: 'u', appId: 'tangu', modelId: 'm', assistantMessageId: id + '-a',
+    input: { message: 'Start', origin: 'client', userMessageId: id + '-u', attachments: [],
+      agentConfig: { cwd: home, execMode: 'host', approvalMode: 'full-auto', visionMode: 'off', compaction: { enabled: false } } } });
+  const off = subscribe(id, ev => events.push(ev)), off2 = subscribe(id, ev => second.push(ev));
+  try {
+    enqueueRun('S', id);
+    if (!await waitForRunSettlement(id, 25_000)) {
+      abortRun(id);
+      await waitForRunSettlement(id, 3000);
+      throw new Error('The fixture run did not settle.');
+    }
+    if (failure) throw failure;
+    const saved = await getRun(id);
+    expect(saved?.status, saved?.error || undefined).toBe(stopped ? 'aborted' : 'done');
+    expect(called).toBe(true);
+  } finally { off(); off2(); }
+}
+
+it('persists before delivery, publishes once and places finals after the result in both histories', async () => {
+  markRecoveryHost();
+  let retained!: ToolContext;
+  const ids: string[] = [];
+  await run(async ctx => {
+    retained = ctx;
+    const input = ctx.liveInput!.open();
+    expect(() => ctx.liveInput!.open()).toThrow();
+    const waiting = input.next(ctx.signal);
+    const r = await post('steer', { message: 'first' });
+    expect(r.body).toMatchObject({ ok: true, delivered: 'tool', userMessageId: expect.any(String) });
+    ids.push(r.body.userMessageId);
+    const first = await waiting;
+    expect(first).toEqual({ text: 'first', final: true, seq: expect.any(Number) });
+    expect((await rows()).at(-1)).toMatchObject({ id: ids[0], role: 'user', content: 'first' });
+    expect(users()).toEqual([{ id: ids[0], content: 'first' }]);
+    expect(users(second)).toEqual(users());
+    expect(cancelSteer(id, ids[0])).toBe(false);
+    expect((await post('steer', { flush: true })).body).toEqual({ ok: true });
+    expect(ctx.userTurnSignal?.aborted).toBe(false);
+    expect(ctx.signal?.aborted).toBe(false);
+    expect(enqueueSteer(id, { id: 'second-id', content: 'second' })).toBe(true);
+    ids.push('second-id');
+    const next = await input.next();
+    expect(next).toMatchObject({ text: 'second', final: true });
+    expect(next.seq).toBeGreaterThan(first.seq);
+    ids.push((await post('steer', { message: 'unread' })).body.userMessageId);
+    input.close();
+    expect(ctx.userTurnSignal?.aborted).toBe(true);
+    const reopened = ctx.liveInput!.open();
+    ids.push((await post('steer', { message: 'reopened' })).body.userMessageId);
+    expect((await reopened.next()).text).toBe('reopened');
+    expect(enqueueSteer(id, { id: 'last-id', content: 'last' })).toBe(true);
+    ids.push('last-id');
+    return 'handled';
+  });
+  expect(users().map(m => m.id)).toEqual(ids);
+  expect(users(second)).toEqual(users());
+  const tail = requests[1].slice(requests[1].findIndex(m => m.tool_call_id === 'c1'));
+  expect(tail.map(m => [m.role, m.content])).toEqual([
+    ['tool', 'handled'], ['user', 'first'], ['user', 'second'], ['user', 'unread'], ['user', 'reopened'], ['user', 'last'],
+  ]);
+  const saved = await rows();
+  expect(saved.slice(1, -1).map(m => m.id)).toEqual([id + '-a', ...ids]);
+  expect(JSON.parse(saved[1].tool_results)[0].content).toBe('handled');
+  expect(() => retained.liveInput!.open()).toThrow();
+  expect(() => retained.say!('late')).toThrow();
+  expect((await partial('late', 99)).body).toEqual({ accepted: false });
+});
+
+it('keeps only the newest partial, rejects stale, oversized or malformed input and never records drafts', async () => {
+  const draft = 'temporary-draft';
+  await run(async ctx => {
+    expect((await partial(draft, 0)).body).toEqual({ accepted: false });
+    const input = ctx.liveInput!.open();
+    expect((await partial(draft, 1)).body.accepted).toBe(true);
+    expect((await partial('x'.repeat(2000), 3)).body.accepted).toBe(true);
+    expect((await partial(draft, 2)).body.accepted).toBe(false);
+    expect((await partial('x'.repeat(2001), 4)).status).toBe(400);
+    expect((await partial(' ', 4)).status).toBe(400);
+    expect((await partial(draft, 1.2)).status).toBe(400);
+    expect((await post('partial', { text: draft, seq: 4, attachments: [{}] })).status).toBe(400);
+    expect(await input.next()).toEqual({ text: 'x'.repeat(2000), seq: 3, final: false });
+    await partial(draft, 4);
+    await post('steer', { message: 'final' });
+    expect(await input.next()).toMatchObject({ text: 'final', final: true });
+    const waiting = input.next();
+    input.close();
+    await expect(waiting).rejects.toThrow();
+    await expect(input.next()).rejects.toThrow();
+    expect((await partial(draft, 6, true)).body.accepted).toBe(false);
+    expect(effectiveRemote({ runId: id })).toBeUndefined();
+    return 'ok';
+  });
+  expect(JSON.stringify([events, requests, await rows(), await query('SELECT * FROM agent_run_events')])).not.toContain(draft);
+});
+
+it.each(['steer', 'partial'])('checks authentication, ownership and unknown modes for %s', async path => {
+  const body = { text: 'received', message: 'received', seq: 1 };
+  expect((await post(path, body, true, 'invalid')).status).toBe(401);
+  expect((await post(path, body, true)).status).toBe(404);
+  vi.spyOn(deps().state, 'getRunForUser').mockResolvedValue({ session_id: 'S' } as any);
+  vi.spyOn(deps().state, 'getAgentConfig').mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValueOnce({ mode: 'plugin:missing/mode' });
+  expect((await post(path, body, true)).body.code).toBe('session_unreadable');
+  expect((await post(path, body, true)).body.code).toBe('mode_unavailable');
+  expect(effectiveRemote({ runId: id })).toBeUndefined();
+});
+
+it.each(['steer', 'partial'])('taints the run before a remote %s reaches a waiting reader', async path => {
+  await run(async ctx => {
+    const input = ctx.liveInput!.open();
+    const body = { text: 'received', message: 'received', seq: 1 };
+    const waiting = input.next().then(m => [m.text, effectiveRemote({ runId: id })?.via]);
+    expect((await post(path, body, true)).status).toBe(200);
+    expect(await waiting).toEqual(['received', 'lan']);
+    return 'ok';
+  });
+});
+
+it('does not expose capabilities or change ordinary steering when not declared', async () => {
+  await run(async ctx => {
+    expect(ctx.liveInput).toBeUndefined();
+    expect(ctx.say).toBeUndefined();
+    expect((await partial('unused', 1)).body).toEqual({ accepted: false });
+    const r = await post('steer', { message: 'ordinary' });
+    expect(r.body).toEqual({ ok: true, userMessageId: expect.any(String) });
+    expect(ctx.userTurnSignal?.aborted).toBe(true);
+    expect(users()).toEqual([]);
+    return 'ok';
+  }, { liveInput: false, defaultTimeoutMs: 0 });
+  expect(users().map(m => m.content)).toEqual(['ordinary']);
+});
+
+it('routes attachments, separate images and pending workspace uploads through normal steering', async () => {
+  await run(async ctx => {
+    const input = ctx.liveInput!.open();
+    for (const extra of [{ attachments: [{ name: 'file.txt' }] }, { images: [{ name: 'photo.png' }] }, {}]) {
+      if (!Object.keys(extra).length) noteWorkspaceUpload('S', join(home, 'file.txt'), { remote: false });
+      expect((await post('steer', { message: 'ordinary', ...extra })).body.delivered).toBeUndefined();
+    }
+    expect(ctx.userTurnSignal?.aborted).toBe(true);
+    expect(users()).toEqual([]);
+    const waiting = input.next();
+    input.close();
+    await expect(waiting).rejects.toThrow();
+    return 'ok';
+  });
+  expect(users()).toHaveLength(3);
+  expect((await rows()).filter(m => m.role === 'user' && m.attachments)).toHaveLength(2);
+});
+
+it('rejects a pending read immediately on run abort', async () => {
+  await run(async ctx => {
+    const input = ctx.liveInput!.open();
+    const pending = input.next();
+    abortRun(id);
+    await expect(pending).rejects.toThrow();
+    return 'stopped';
+  }, undefined, true);
+});
+
+it('cancels one wait without consuming a final and closes the reader on return', async () => {
+  let after!: Promise<unknown>;
+  await run(async ctx => {
+    const input = ctx.liveInput!.open();
+    const ac = new AbortController();
+    const pending = input.next(ac.signal);
+    await expect(input.next()).rejects.toThrow();
+    ac.abort();
+    await expect(pending).rejects.toThrow();
+    vi.spyOn(deps().state, 'insertUserMessage').mockRejectedValueOnce(new Error('unavailable'));
+    expect((await post('steer', { message: 'failed' })).status).toBe(500);
+    expect(users()).toEqual([]);
+    await post('steer', { message: 'preserved' });
+    await expect(input.next(ac.signal)).rejects.toThrow();
+    expect((await input.next()).text).toBe('preserved');
+    after = input.next().catch(e => e);
+    return 'ok';
+  });
+  expect(await after).toBeInstanceOf(Error);
+});
+
+it('masks speech before publishing, enforces both limits and appends once to the result', async () => {
+  const secret = 'ghp_' + 'T'.repeat(32);
+  await run(async ctx => {
+    expect(() => ctx.say!('x'.repeat(401))).toThrow();
+    ctx.say!('value ' + secret);
+    ctx.say!('x'.repeat(400));
+    for (let i = 2; i < 60; i++) ctx.say!(('line-' + i).padEnd(400, '界'));
+    expect(() => ctx.say!('overflow')).toThrow();
+    return 'result';
+  });
+  const said = events.filter(e => e.type === 'tool_say').map(e => e.payload);
+  expect(said).toHaveLength(60);
+  expect(said[0]).toEqual({ callId: 'c1', text: expect.stringMatching(/^value \{\{API_KEY_/) });
+  expect(JSON.stringify([events, requests, await rows()])).not.toContain(secret);
+  const text = said.map(s => s.text).join('\n');
+  expect(toolResult()).toBe('result\n\n' + text);
+  expect(requests[1].find(m => m.tool_call_id === 'c1').content).toBe(toolResult());
+});
+
+it('renews the model allowance only on reading a final and stops at 600', async () => {
+  await run(async ctx => {
+    const input = ctx.liveInput!.open();
+    const ask = () => ctx.askModel!({ instructions: '', text: 'check' });
+    for (let n = 0; n < 10; n++) {
+      for (let i = 0; i < 60; i++) await ask();
+      await expect(ask()).rejects.toThrow('60');
+      await partial('hint', n * 3 + 1);
+      expect((await input.next()).final).toBe(false);
+      await expect(ask()).rejects.toThrow('60');
+      await post('steer', { message: 'turn-' + n });
+      await expect(ask()).rejects.toThrow('60');
+      expect((await input.next()).final).toBe(true);
+    }
+    await expect(ask()).rejects.toThrow('600');
+    input.close();
+    await expect(ask()).rejects.toThrow();
+    return 'ok';
+  }, { liveInput: true, hostModel: true, defaultTimeoutMs: 1_800_000 });
+  expect(modelCalls).toBe(600);
+});
+
+it('releases the reader and requeues in-flight writes in order on timeout', async () => {
+  const run = new LiveInputRun(async () => {}, () => false);
+  const stop = new AbortController();
+  const a = bindLiveInput(run, 'a', stop.signal);
+  const b = bindLiveInput(run, 'b', new AbortController().signal);
+  const input = a.liveInput.open();
+  expect(() => b.liveInput.open()).toThrow();
+  const pending = input.next();
+  const order: string[] = [];
+  for (const text of ['one', 'two']) {
+    run.offer(text, async () => { order.push('write ' + text); }, () => order.push('taken'), () => order.push('queue ' + text));
+  }
+  stop.abort(new Error('timeout'));
+  const other = b.liveInput.open();
+  await expect(pending).rejects.toThrow('timeout');
+  await a.settle();
+  expect(order).toEqual(['write one', 'queue one', 'write two', 'queue two']);
+  expect(() => a.say('late')).toThrow();
+  expect(run.partial('new reader', 1)).toBe(true);
+  expect((await other.next()).text).toBe('new reader');
+  other.close();
+});
+
+it('uses the declared tool timeout to interrupt next and preserves speech on failure', async () => {
+  await run(async ctx => {
+    const input = ctx.liveInput!.open();
+    ctx.say!('waiting');
+    await expect(input.next()).rejects.toThrow();
+    expect(ctx.signal?.aborted).toBe(true);
+    return 'timeout observed';
+  }, { liveInput: true, defaultTimeoutMs: 40 });
+  expect(toolResult()).toBe('timeout observed\n\nwaiting');
+});

@@ -522,8 +522,9 @@ function resolveToolsUnscoped(profile: AppProfile, ctx: ToolContext, origins?: M
   const sandboxRestricted = isHostSandboxRestricted(sandboxCtx);
   // 工具自己的 isEnabledFor 拿不到 run 级 requestClientAction:可见性判定用不着它,而插件在这里存下闭包,
   // 之后就能绕过 executeTool 的按工具收窄(bindClientActionToTool)直调。
-  const enabledForCtx: ToolContext = ctx.requestClientAction || ctx.reportComputerUseOutcome || ctx.toolModel || ctx.askModel
-    ? { ...ctx, requestClientAction: undefined, reportComputerUseOutcome: undefined, toolModel: undefined, askModel: undefined } : ctx;
+  const enabledForCtx: ToolContext = ctx.requestClientAction || ctx.reportComputerUseOutcome || ctx.toolModel || ctx.askModel || ctx.liveInputRun || ctx.liveInput || ctx.say
+    ? { ...ctx, requestClientAction: undefined, reportComputerUseOutcome: undefined, toolModel: undefined, askModel: undefined,
+        liveInputRun: undefined, liveInput: undefined, say: undefined } : ctx;
   let builtins = profile.toolLoadout.builtins;
   if (builtins !== 'all') builtins = builtins.map(canonicalToolName); // 代码里写死的白名单也可能还写着旧名(sketch)
   // 部署级白名单(TANGU_TOOL_BUILTINS 等)含 deferred 工具却漏列 load_tools → 自动补上:

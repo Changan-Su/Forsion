@@ -183,7 +183,8 @@ import { filterTaggedEntries, filterTaggedText, foldNote } from '../contracts/de
 import { runTagContext, textForThisDevice } from './deviceTagContext.js';
 import { buildProjectMemoryLayers, resolveProjectMemory } from './projectMemory.js';
 import { computerHistoryDigest, computerHistoryRecallHide } from './computerHistory.js';
-import { takeWorkspaceUploads, withUploadRefs } from './workspaceUploads.js';
+import { hasWorkspaceUploads, takeWorkspaceUploads, withUploadRefs } from './workspaceUploads.js';
+import { LiveInputRun } from './liveInput.js';
 import { sessionRemoteTainted } from './remoteTaint.js';
 import './remoteTaint.js'; // 首次远程染色 → 落进 run 行(input.remoteTainted),会话级污点判据据此跨重启认得(P1 · M1A)
 import { buildProbe, promptSlots, currentDateSection, formatCwdListing, processTimeZone, type ProbeSegment } from './promptHead.js';
@@ -229,10 +230,18 @@ const VERIFY_MAX_ROUNDS = 2;
 // 接受注入；排队中的 run 还没 AC → 拒收（前端回退起新 run）。
 /** newTopic = 用户在跑的时候选了「另起话题」(⌘Enter / 发送键菜单):这一句另起一件事,手头没做完的挪到独立会话(hand_off_task)。 */
 /** viaRemote:远端发来的插话(不移交本机前台命令,见 steerHandoff);machine:引擎自己写的结局行(不拼用户刚上传的附件)。 */
-interface SteerMsg { receivedTurn?: string; id: string; content: string; attachments?: any[]; newTopic?: boolean; viaRemote?: boolean; machine?: boolean; make?: ComposerMake }
+interface SteerMsg {
+  receivedTurn?: string; id: string; content: string; attachments?: any[]; images?: any[];
+  newTopic?: boolean; viaRemote?: boolean; machine?: boolean; make?: ComposerMake;
+  /** Position of an already stored and published live final. */
+  liveStored?: number;
+}
 const steerQueue = new Map<string, SteerMsg[]>();
 // Remains current while a drained batch waits for pending approvals to settle.
-interface UserTurnScope { id: string; lifetime: AbortController; approvals: AbortController; pending: Set<string> }
+interface UserTurnScope {
+  id: string; lifetime: AbortController; approvals: AbortController; pending: Set<string>;
+  live?: { run: LiveInputRun; persist(msg: SteerMsg): Promise<void>; history: SteerMsg[]; position: number };
+}
 const userTurnScopes = new WeakMap<AbortController, UserTurnScope>();
 function userTurnScope(ac: AbortController): UserTurnScope {
   let scope = userTurnScopes.get(ac);
@@ -283,6 +292,7 @@ export function expediteSteer(runId: string): boolean {
   if (foreignRun(runId)) return false;
   const ac = abortControllers.get(runId);
   if (!ac || ac.signal.aborted) return false;
+  if (userTurnScopes.get(ac)?.live?.run.active) return true;
   if (steerQueue.get(runId)?.length) {
     immediateSteers.add(runId);
     steerWakeups.get(runId)?.();
@@ -312,11 +322,35 @@ export const DM_STEER_NOTE_TASKS = '<while_working>The user sent the message abo
   + 'Unless it cancels or changes the earlier message, anything from that one that was not run because they wrote still has to be run in this turn, start_session included. '
   + 'Background tasks you already started keep going on their own: do not start them again and do not do their work here.</while_working>';
 
-/** 入队一条转向消息；run 非活跃返回 false（前端据此回退 startRun）。 */
-export function enqueueSteer(runId: string, msg: SteerMsg): boolean {
+export function offerPartial(runId: string, text: string, seq: number): boolean {
+  if (foreignRun(runId) || steerClosed.has(runId)) return false;
+  const ac = abortControllers.get(runId);
+  if (!ac || ac.signal.aborted) return false;
+  return userTurnScopes.get(ac)?.live?.run.partial(text, seq) ?? false;
+}
+
+/** Synchronous callers keep the queue receipt. HTTP waits for the durable live receipt. */
+export function enqueueSteer(runId: string, msg: SteerMsg, onLive?: (commit: Promise<void>) => void): boolean {
   if (foreignRun(runId)) return false;
   const ac = abortControllers.get(runId);
   if (!ac || ac.signal.aborted || steerClosed.has(runId)) return false;
+  const live = userTurnScopes.get(ac)?.live;
+  if (live?.run.active && msg.images?.length) msg = { ...msg, attachments: [...(msg.attachments ?? []), ...msg.images] };
+  if (live?.run.active && !msg.machine && !msg.attachments?.length && !live.run.hasUploads(!!msg.viaRemote)) {
+    const row = { ...msg, liveStored: ++live.position };
+    const commit = live.run.offer(msg.content, () => live.persist(row),
+      () => live.history.push(row),
+      () => queueSteer(runId, ac, row));
+    if (commit) {
+      if (onLive) onLive(commit);
+      else void commit.catch(() => queueSteer(runId, ac, msg));
+      return true;
+    }
+  }
+  return queueSteer(runId, ac, msg);
+}
+
+function queueSteer(runId: string, ac: AbortController, msg: SteerMsg): boolean {
   if (!msg.machine) {
     const scope = userTurnScope(ac);
     scope.lifetime.abort();
@@ -355,7 +389,7 @@ export function cancelSteer(runId: string, msgId: string): boolean {
   if (foreignRun(runId)) return false;
   const q = steerQueue.get(runId);
   if (!q) return false;
-  const i = q.findIndex((m) => m.id === msgId);
+  const i = q.findIndex((m) => m.id === msgId && !m.liveStored);
   if (i < 0) return false;
   const [removed] = q.splice(i, 1);
   const ac = abortControllers.get(runId);
@@ -4021,7 +4055,31 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 即「一个 loop 结束即注入」。A 无正文且无工具调用(刚开跑就转向)则不落库,空段交前端丢弃。
     const scope = userTurnScope(ac);
     const activeUserTurn = () => scope.pending.size ? undefined : scope.id;
+    let liveAssistantId: string | undefined;
+    const liveHistory: SteerMsg[] = [];
+    const liveRun = new LiveInputRun(
+      (callId, text) => publish(runId, 'tool_say', { callId, text }),
+      viaRemote => hasWorkspaceUploads(sessionId, viaRemote || !!effectiveRemote({ remote, runId })),
+    );
+    const userRow = (m: SteerMsg) => ({ id: m.id, content: m.content, ...(m.make ? { make: m.make } : {}) });
+    scope.live = {
+      run: liveRun, history: liveHistory, position: 0,
+      async persist(m) {
+        // Pin the assistant row before the first user row. The result updates it in place.
+        if (!liveAssistantId && (finalContent.trim() || allToolCalls.length)) {
+          await finalizeSegment(currentAssistantId, finalContent, finalReasoning, [...allToolCalls], progressResults(), [...pendingDisplayFiles]);
+        }
+        await deps().state.insertUserMessage({ id: m.id, sessionId, content: m.content, modelId, attachments: null });
+        const finalizedAssistantId = liveAssistantId ?? currentAssistantId;
+        const finalizedContent = liveAssistantId ? '' : finalContent;
+        liveAssistantId = uuidv4();
+        await publish(runId, 'turn_boundary', {
+          finalizedAssistantId, finalizedContent, userMessages: [userRow(m)], newAssistantId: liveAssistantId,
+        });
+      },
+    };
     const persistSteers = async (msgs: SteerMsg[], firstUser: number) => {
+      if (msgs[firstUser]?.liveStored) firstUser = msgs.findIndex(m => !m.machine && !m.liveStored);
       // 运行中追加的一句同样带上它之前刚上传的附件(appStore.send:先 upload 再 steer),拼在这一批的第一条上。
       // 同来源才拼:远端 steer 在入队成功后已给本 run 染色(effectiveRemote 为真),本机 steer 进本机 run。
       // 拼在这一批第一条**用户**消息上:结局行(审批 / 后台命令)不是用户说的话,拼上去附件就跟错了人、界面也认不出那一行;
@@ -4029,6 +4087,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const steerUploads = execMode === 'host' && firstUser >= 0 ? takeWorkspaceUploads(sessionId, { remote: !!effectiveRemote({ remote, runId }) }) : [];
       if (steerUploads.length) msgs[firstUser] = { ...msgs[firstUser], content: withUploadRefs(msgs[firstUser].content, steerUploads) };
       for (const m of msgs) {
+        if (m.liveStored) continue;
         await deps().state.insertUserMessage({
           id: m.id, sessionId, content: m.content, modelId,
           attachments: Array.isArray(m.attachments) && m.attachments.length ? m.attachments : null,
@@ -4099,9 +4158,20 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // Tools called from here on answer the newest of these messages, with the settings it was sent with.
       if (humanSteers.length) toolCtx.make = makeForTools(humanSteers.at(-1)!.make, makeTools);
       await persistSteers(msgs, firstUser);
+      // A reader can close with unread finals and reopen before the batch ends.
+      const ordered = liveAssistantId ? [...liveHistory.splice(0), ...msgs].sort(
+        (a, b) => (a.liveStored ?? Infinity) - (b.liveStored ?? Infinity),
+      ) : msgs;
       // The batch has already left the steer queue. Save every message before a
       // photo decoder can reject one, so later accepted messages remain recoverable.
-      for (const m of msgs) {
+      for (const m of ordered) {
+        if (m.liveStored && !m.receivedTurn) {
+          const pushed: ChatMessage = { role: 'user', content: m.content };
+          workingMessages.push(pushed);
+          const ts = await messageTimestamp(m.id);
+          if (ts) tagMessageSource(pushed, { id: m.id, ts });
+          continue;
+        }
         const originals = normalizeImageAttachments(m.attachments);
         if (originals.length) { imageInputs = originals; imageInputsSentAt = undefined; } // 改图工具要原图,不缩
         const images = await fitUserImages(originals, ac.signal);
@@ -4137,11 +4207,18 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       allToolCalls.length = 0;
       allToolResults.length = 0;
       callProgress.clear(); batchDone.clear();
+      const pendingUsers = msgs.filter(m => !m.liveStored);
+      const publishedId = liveAssistantId;
+      liveAssistantId = undefined;
+      if (publishedId && !pendingUsers.length) {
+        currentAssistantId = publishedId;
+        return;
+      }
       currentAssistantId = uuidv4();
       await publish(runId, 'turn_boundary', {
-        finalizedAssistantId: finalizedId,
-        finalizedContent,
-        userMessages: msgs.map((m) => ({ id: m.id, content: m.content, ...(m.make ? { make: m.make } : {}) })),
+        finalizedAssistantId: publishedId ?? finalizedId,
+        finalizedContent: publishedId ? '' : finalizedContent,
+        userMessages: pendingUsers.map(userRow),
         newAssistantId: currentAssistantId,
       });
     };
@@ -4576,7 +4653,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       (ptc?.signal ?? ac.signal).throwIfAborted();
       // 意图先落盘(E2):执行前把「已开始」写进这一行 —— 崩在执行中,下次回放说「结局不明,先核对」,而不是「没跑过」。
       // 只读程序里嵌套的调用(ptc)不在 allToolCalls 里,不记。
-      const effect = ptc ? 'read' : String(getToolCapabilities(execCall.function.name, toolCtx).sideEffect || 'unknown');
+      const caps = ptc ? undefined : getToolCapabilities(execCall.function.name, toolCtx);
+      const effect = ptc ? 'read' : String(caps?.sideEffect || 'unknown');
       const name = canonicalToolName(execCall.function.name);
       const provider = request.bindings.get(name)?.source;
       // A continuation may reopen a card or load definitions. Only the bound built-ins qualify.
@@ -4617,6 +4695,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       };
       const result = await executeTool(execCall, {
         ...executionContext,
+        ...(caps?.liveInput === true && { liveInputRun: liveRun }),
         collectImage: (img) => { imageCallIds.add(ptc?.parentCallId ?? call.id); return toolCtx.collectImage!(img); },
         ...(eligible() && {
           [deliveryHooks]: { digest: provider === displayFileProvider,
@@ -4674,10 +4753,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             + 'Use a larger-context model or a smaller complete skill, then retry. Do not treat a partial skill as successfully loaded.';
         }
       }
-      const capped = ptc ? result.result : privateResult
-        ? result.result.slice(0, 48_000) // private data must not create a spill file
-        : await formatToolOutput(executionContext, result.name, result.result,
-          result.isError ? 'data' : outputKind);
+      const speech = result.speechLength ? result.result.slice(-result.speechLength) : '';
+      const body = speech ? result.result.slice(0, -speech.length) : result.result;
+      const capped = (ptc ? body : privateResult
+        ? body.slice(0, 48_000) // private data must not create a spill file
+        : await formatToolOutput(executionContext, result.name, body,
+          result.isError ? 'data' : outputKind)) + speech;
       const elapsedMs = Date.now() - startedAt;
       // 产物路径会随事件落库:屏幕上碰巧有「文件 /xxx」这样的字不能被当成路径抄出去。
       const artifactPath = artifactPathFromText(result.name, phoneScreen ? withoutPhoneScreen(capped) : capped, result.artifactPath);
@@ -5131,7 +5212,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const outcomes = parked.size ? await settleParkedCalls() : [];
       // 被移交进后台的命令收尾了(本轮或本会话早先那一轮移交的):结局行跟在审批结局后、用户插话前
       const { rows: bg, taken: bgTaken } = takeBgRows(iteration >= maxIterations - 1);
-      if (steered.length || outcomes.length || bg.length) await applyWithBg([...outcomes, ...bg, ...steered], bgTaken);
+      if (liveHistory.length || steered.length || outcomes.length || bg.length) await applyWithBg([...outcomes, ...bg, ...steered], bgTaken);
       if (reconsider) {
         workingMessages.push({ role: 'user', content: '<tool_update>Some earlier actions did not start. Respect the latest user scope, including any pause or change of topic. For a progress question or clarification, answer briefly and continue unfinished authorized work. Issue fresh calls only for missing work. Keep completed results and verify uncertain effects before any retry.</tool_update>' });
         reconsider = false;
