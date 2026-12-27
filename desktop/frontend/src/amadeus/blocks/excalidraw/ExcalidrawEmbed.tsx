@@ -4,7 +4,8 @@ import { fileReferenceKey } from '../../store/fileIdentity'
  *  —— 格式细节见 shared/amadeus/excalidraw/format。 */
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { lazyRetry } from '../../../lazyRetry'
-import { holdDrawing, useDrawStore, registerDrawingApplier } from '../../store/drawingStore'
+import { holdDrawing, useDrawStore, registerDrawingApplier, type DrawingRemoteApplier } from '../../store/drawingStore'
+import { mergeScenes, sameElements, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { useVisualTheme as useTheme } from '../../../stores/themeStore'
 import { registerMessages, useI18n } from '../../../i18n'
 import { amadeus } from '../../api'
@@ -16,11 +17,23 @@ import { usePluginStore } from '../../plugins/pluginStore'
 import { XUAN_ID } from './xuanSource'
 import { sendToTanguProps } from './boardSendToTangu'
 import type { ShellProps } from './boardShell'
-import type { BookProps } from '@forsion/xuan/canvas'
+import type { BookFace, BookProps, BookView } from '@forsion/xuan/canvas'
+
+/** 上下滚动用的那几样。Xuan 0.2.7 / 0.2.8 的类型里还没有,旧组件收到也不看;钉上带 `pages.vertical` 的版本以后换成它自己的类型。
+ *  每一项的约定写在 Xuan 的 canvasTypes.ts。 */
+export interface BookStrip {
+  ids: readonly string[]
+  page(i: number): (BookFace & { stale?: boolean }) | null
+  onRange(first: number, last: number): void
+  onGo(i: number, view: BookView): boolean | void | Promise<boolean | void>
+  onInk(i: number, elements: readonly unknown[]): Promise<boolean>
+  registerFlush?(flush: () => void): () => void
+}
+export type StripBookProps = Omit<BookProps, 'prev' | 'next' | 'onTurn'> & { strip: BookStrip; asleep: boolean; view: BookView | null }
 
 /** 笔记本的一页:只在 AmadeusNotebookView 里给。 */
 export interface BookHost {
-  props: BookProps
+  props: BookProps | StripBookProps
   /** 翻过来的那一刻画面停在哪;null = 按页摆好。 */
   view: { x: number; y: number; z: number } | null
   /** 笔、颜色、粗细整个应用共用一份:翻一页不该换笔,页文件里也不写它。 */
@@ -37,7 +50,7 @@ declare global {
 const ExcalidrawCanvasLazy = lazyRetry(() => import('./ExcalidrawCanvas'))
 /** Xuan 的 `chrome` 档(笔记卡片里的精简工具岛)。Genesis 钉的 npm 版类型里还没有它 —— 放宽类型传;
  *  旧 Xuan 忽略这个 prop,编辑态退回整套界面,照样能用。 */
-type CanvasWithChrome = React.ComponentType<React.ComponentProps<typeof ExcalidrawCanvasLazy> & { chrome?: 'full' | 'embed'; book?: BookProps }>
+type CanvasWithChrome = React.ComponentType<Omit<React.ComponentProps<typeof ExcalidrawCanvasLazy>, 'book'> & { chrome?: 'full' | 'embed'; book?: BookHost['props'] }>
 const ExcalidrawCanvas = ExcalidrawCanvasLazy as unknown as CanvasWithChrome
 
 // 嵌入层(unified/embedLayer)的独立 React 根也渲染本组件 —— 那里靠 HostLocaleProvider 拿到 useI18n(评审 R-15)。
@@ -116,6 +129,9 @@ function Board({ target, settings: saved, context, generation, readOnly = false,
   // 笔记本里没有无限画布:手工排进目录的无限白板按 A4 显示,文件不改
   const settings = useMemo(() => (book && !saved.paper ? { ...saved, paper: 'A4' as const } : saved), [saved, !book])
   const [seed] = useState(() => useDrawStore.getState().seedFor(target) ?? {})
+  const applier = useRef<DrawingRemoteApplier | null>(null)
+  /** 画布装好以后报过第一次场景了(见 onSceneChange)。 */
+  const loaded = useRef(false)
   const [initialTools] = useState(() => book ? book.tools.read() : useDrawStore.getState().toolsFor(target))
   const root = usePageStore((s) => s.vaultRoot)
   const path = useDrawStore((s) => s.entries[target]?.path ?? '')
@@ -159,9 +175,26 @@ function Board({ target, settings: saved, context, generation, readOnly = false,
           }}
           onSceneChange={(readScene, penDown) => {
             const store = useDrawStore.getState()
-            if (!readOnly && store.gen === generation) store.save(target, penDown ? readScene : readScene(), owner.current)
+            if (store.gen !== generation) return
+            if (!loaded.current) {
+              loaded.current = true
+              // 从取种子到引擎装好隔着几百毫秒。这中间别处写进来的(图片页上的笔、Agent、另一台设备)画布没见过,照它报的存就冲掉了。
+              // 登记应用器那一刻补也不行:引擎随后才装入种子,补的又被盖掉。第一次报场景 = 已经装好
+              const now = store.seedFor(target)
+              if (now && now !== seed && !sameElements(seed.elements ?? [], now.elements ?? [])) {
+                applier.current?.(now)
+                if (!readOnly) store.save(target, JSON.stringify(mergeScenes(JSON.parse(readScene()) as SceneLike, now)), owner.current)
+                return
+              }
+            }
+            if (!readOnly) store.save(target, penDown ? readScene : readScene(), owner.current)
           }}
-          registerApplier={(fn) => useDrawStore.getState().gen === generation ? registerDrawingApplier(target, fn) : () => {}}
+          registerApplier={(fn) => {
+            if (useDrawStore.getState().gen !== generation) return () => {}
+            applier.current = fn
+            const off = registerDrawingApplier(target, fn)
+            return () => { off(); if (applier.current === fn) applier.current = null }
+          }}
           // 右键「发给 Tangu」(boardSendToTangu.ts):放宽类型展开传,钉的 Xuan 0.1.0 类型里还没有这个 prop。
           {...sendToTanguProps(path, readOnly)}
         />
