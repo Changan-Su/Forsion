@@ -158,9 +158,9 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
   }
 
   async function vaultInfo(): Promise<VaultInfo> {
-    const pages = await vault.listPages()
+    const [pages, folders] = await Promise.all([vault.listPages(), vault.listFolders()])
     const lp = lastPage()
-    return { root: ROOT, pages, folders: await vault.listFolders(), lastPage: lp && pages.includes(lp) ? lp : undefined }
+    return { root: ROOT, pages, folders, lastPage: lp && pages.includes(lp) ? lp : undefined }
   }
 
   // 结构操作(改名 / 移动 / 删除 / 回收站)连同其链接重写走库级有序队列(G2-04 复核 P1,见 queueStructureOps)。

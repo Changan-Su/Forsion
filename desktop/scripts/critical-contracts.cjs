@@ -174,6 +174,7 @@ const suites = {
     'electron/amadeus/ipc.dbRenameRefs.test.ts', 'shared/amadeus/db/rewriteDbRefs.test.ts',
     'frontend/src/amadeus/unified/dbRefEmbedParity.test.ts',
     'shared/amadeus/db/lookup.test.ts', 'shared/amadeus/db/backlink.test.ts',
+    'shared/amadeus/db/undo.test.ts', 'shared/amadeus/db/options.test.ts', 'shared/amadeus/db/convert.test.ts', 'frontend/src/amadeus/store/dbUndo.test.ts', 'shared/amadeus/db/formLogic.test.ts',
     'frontend/src/services/cloudAssetsRoundtrip.test.ts', 'frontend/src/amadeus/unified/assetDelete.refs.test.ts',
     'electron/amadeus/fs/vaultIntegrity.test.ts', 'electron/amadeus/fs/trashLock.test.ts', 'electron/amadeus/fs/textWriteCas.test.ts',
     'electron/amadeus/fs/renameAtomic.test.ts', 'electron/amadeus/fs/watcher.ledger.test.ts',
@@ -217,7 +218,7 @@ const suites = {
     'frontend/src/amadeus/plugins/hostContext.test.ts', 'frontend/src/amadeus/plugins/contractDocs.test.ts', 'frontend/src/amadeus/plugins/partsSurface.test.ts',
     'electron/pluginHostIdentity.test.ts', 'electron/pluginHostUsage.test.ts',
     // Websites the user allows: one plugin's permission never serves another, unreadable answers allow nothing.
-    'electron/pluginSites/pluginSites.test.ts', 'frontend/src/amadeus/plugins/videoPlayerSurface.test.ts',
+    'electron/pluginNet.test.ts', 'electron/pluginSites/pluginSites.test.ts', 'frontend/src/amadeus/plugins/videoPlayerSurface.test.ts',
     'frontend/src/components/AmadeusPluginsTab.host.test.ts', 'frontend/src/amadeus/bridgeShell.test.ts',
     'frontend/src/amadeus/plugins/agentSpaceSource.test.ts',
     'frontend/src/amadeus/plugins/addons/surface.test.ts', 'frontend/src/amadeus/plugins/addons/state.test.ts',

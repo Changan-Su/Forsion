@@ -6,7 +6,7 @@ import type { CellValue, DbFile } from './schema'
 const T = (type: string, base = type): ConvertTarget => ({ type, base } as ConvertTarget)
 const db = (type: string, values: Array<CellValue | undefined>, options?: string[]): DbFile => ({
   version: 2, name: 't', columns: [{ id: 'c', name: 'C', type, ...(options ? { options } : {}) }],
-  rows: values.map((v, i) => ({ id: `${i}`, cells: v === undefined ? {} : { c: v } })),
+  rows: values.map((v, i) => ({ id: `${i}`, cells: (v === undefined ? {} : { c: v }) as Record<string, CellValue> })),
 })
 const look = (d: DbFile, to: ConvertTarget, opts = {}) => previewConvert(d.rows, d.columns[0], to, opts)
 const values = (d: DbFile) => d.rows.map((r) => r.cells.c)
@@ -29,12 +29,13 @@ describe('换列类型', () => {
     expect(needsLook(look(db('text', Array.from({ length: 51 }, (_, i) => `s${i}`)), T('select')))).toBe(true)
   })
   it('文本 → 多选:拆开才改格子,不拆只加选项', () => {
-    const d = db('text', ['甲、乙', '乙,丙；甲'])
+    const d = db('text', ['甲、乙', '乙,丙，甲', '、，'])
     expect(convertColumn(d, 'c', T('multiselect')).rows).toBe(d.rows)
     const s = convertColumn(d, 'c', T('multiselect'), { split: true })
-    expect(values(s)).toEqual([['甲', '乙'], ['乙', '丙', '甲']])
+    expect(values(s)).toEqual([['甲', '乙'], ['乙', '丙', '甲'], '、，'])
+    expect(look(d, T('multiselect'), { split: true }).none).toBe(1)
     expect(s.columns[0].options).toEqual(['甲', '乙', '丙'])
-    expect(splitLabels(' a , ,a、b\nc')).toEqual(['a', 'b', 'c'])
+    expect(splitLabels(' a , ,a、b，c d')).toEqual(['a', 'b', 'c d'])
   })
   it('多选 → 单选:选了多项的算受影响,换回来一项不少', () => {
     const d = db('multiselect', [['a', 'b'], ['a'], []], ['a', 'b']), p = look(d, T('select'))

@@ -122,7 +122,7 @@ export function shownIds(list: Array<{ id: string; when?: FormWhen }>, answers: 
 export function addFill(d: DbFile, viewId: string, colId: string, option: string, column: { id: string; name: string }): DbFile {
   const col = d.columns.find((c) => c.id === colId), view = viewsOf(d).find((v) => v.id === viewId)
   if (!col || !view || !isChoice(col.type) || !col.options?.includes(option)) return d
-  const used = new Set(viewsOf(d).flatMap((v) => [...(v.form?.fields ?? []), ...fillCols(v)]))
+  const used = new Set([...submitterCols(d), ...viewsOf(d).flatMap((v) => [...(v.form?.fields ?? []), ...fillCols(v)])])
   const old = d.columns.find((c) => c.type === 'text' && c.name === column.name && !used.has(c.id)), id = old?.id ?? column.id
   const columns = old || d.columns.some((c) => c.id === id) ? d.columns : d.columns.flatMap((c) => (c.id === colId ? [c, { id, name: column.name, type: 'text' }] : [c]))
   const next = keepNewColumnsOut(d, { ...d, columns })
@@ -174,7 +174,8 @@ export function questionOf(view: DbView, col: DbColumn, columns?: DbColumn[]): F
 /** 发给填写人的那一份:只有放进问卷、又能对外的列。 */
 export function publicForm(db: DbFile, view: DbView): PublicForm {
   const f = view.form ?? {}
-  const questions = cleanJson(formFields(db.columns, view).flatMap((c) => questionOf(view, c, db.columns) ?? []))
+  const secret = submitterCols(db), columns = db.columns.filter((c) => !secret.has(c.id)) // 提交人那列不当题目,也不当填空
+  const questions = cleanJson(formFields(columns, view).flatMap((c) => questionOf(view, c, columns) ?? []))
   return cleanJson({
     title: f.title?.trim() || view.name,
     ...(f.intro?.trim() ? { intro: f.intro.trim() } : {}),

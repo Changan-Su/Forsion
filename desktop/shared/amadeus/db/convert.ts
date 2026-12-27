@@ -8,7 +8,7 @@ import type { CellValue, ColumnType, DbColumn, DbFile, DbRow } from './schema'
 
 /** 目标类型和它折算成的基础类型(插件类型由渲染层的 resolveBaseType 折算好再传进来)。 */
 export interface ConvertTarget { type: string; base: ColumnType }
-export interface ConvertOptions { /** 换成多选时,把一格里用逗号、顿号、分号隔开的字拆成几项。 */ split?: boolean }
+export interface ConvertOptions { /** 换成多选时,把一格里用逗号、顿号隔开的字拆成几项。 */ split?: boolean }
 
 /** full = 原样过去;part = 只过去一部分(「30 分钟」→ 30、多选 → 单选只留第一项);none = 过不去,格子里的字留着。 */
 export type Fit = 'full' | 'part' | 'none'
@@ -29,13 +29,16 @@ export interface ConvertPreview {
 export const MANY_OPTIONS = 50
 
 const isEmpty = (v: CellValue | undefined): boolean => v == null || v === '' || v === false || (Array.isArray(v) && !v.length) || (typeof v === 'string' && !v.trim())
-export const splitLabels = (s: string): string[] => [...new Set(s.split(/[,，、;；\n]/).map((x) => x.trim()).filter(Boolean))]
+export const splitLabels = (s: string): string[] => [...new Set(s.split(/[,，、]/).map((x) => x.trim()).filter(Boolean))]
 const picks = (t: ConvertTarget): boolean => t.type === 'select' || t.type === 'multiselect'
 
 function fitOf(v: CellValue, to: ConvertTarget, opts: ConvertOptions): { to: CellValue; fit: Fit } {
   if (to.type === 'calendarDate') return typeof v === 'string' && parseCalDate(v) ? { to: v, fit: 'full' } : { to: null, fit: 'none' }
   if (picks(to) && typeof v === 'number') return { to: to.type === 'select' ? String(v) : [String(v)], fit: 'full' }
-  if (to.type === 'multiselect' && opts.split && typeof v === 'string') return { to: splitLabels(v), fit: 'full' }
+  if (to.type === 'multiselect' && opts.split && typeof v === 'string') {
+    const labels = splitLabels(v)
+    return labels.length ? { to: labels, fit: 'full' } : { to: null, fit: 'none' } // 只有标点的格子拆完什么也不剩
+  }
   const shown = coerceForDisplay(v, to.base)
   if (isEmpty(shown)) return { to: null, fit: 'none' }
   if (to.base === 'number' && typeof v === 'string') return { to: shown, fit: Number(v.trim()) === shown ? 'full' : 'part' }
@@ -67,8 +70,12 @@ export function convertColumn(d: DbFile, colId: string, to: ConvertTarget, opts:
   if (!col || col.type === to.type) return d
   const cells = convertCells(d.rows, colId, to, opts), fresh = newOptionsOf(col, to, cells)
   const columns = d.columns.map((c) => (c.id === colId ? { ...c, type: to.type, ...(fresh.length ? { options: [...(c.options ?? []), ...fresh] } : {}) } : c))
-  const write = new Map(picks(to) ? cells.filter((c) => typeof c.from === 'number' || (opts.split && to.type === 'multiselect' && typeof c.from === 'string')).map((c) => [c.rowId, c.to]) : [])
-  return { ...d, columns, ...(write.size ? { rows: d.rows.map((r) => (write.has(r.id) ? { ...r, cells: { ...r.cells, [colId]: write.get(r.id)! } } : r)) } : {}) }
+  const rewrites = (v: CellValue | undefined): boolean => picks(to) && (typeof v === 'number' || (!!opts.split && to.type === 'multiselect' && typeof v === 'string'))
+  if (!cells.some((c) => c.to !== null && rewrites(c.from))) return { ...d, columns }
+  return { ...d, columns, rows: d.rows.map((r) => {
+    const v = r.cells[colId], next = isEmpty(v) || !rewrites(v) ? null : fitOf(v!, to, opts).to
+    return next === null ? r : { ...r, cells: { ...r.cells, [colId]: next } }
+  }) }
 }
 
 /** 这一格的字在当前类型下显示不出来(换类型之前留下的)。返回留着的原文,界面用灰字画;能正常显示的返回 null。 */

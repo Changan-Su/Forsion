@@ -2276,7 +2276,8 @@ export interface PluginSitesApi {
    * For websites whose video address only appears after their scripts ran. You get addresses, never page content or
    * cookies. The page starts signed out, except that it uses what an earlier `openCheck` on that site left behind. It
    * cannot open windows, download or ask for permissions, and is destroyed afterwards. Like in a browser, it may load
-   * scripts and frames from other public hosts. Default limit 25 seconds, at most 45. DRM-protected video is not supported.
+   * scripts and frames from other public hosts. Top pages require HTTPS on port 443. Embedded HTTPS and WSS requests
+   * may also use ports 1024–65535. Default limit 25 seconds, at most 45. DRM-protected video is not supported.
    */
   findVideo(page: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<PluginFoundVideo[]>
   /**
@@ -2288,9 +2289,9 @@ export interface PluginSitesApi {
 }
 
 export type PluginVideoSource =
-  /** From `ctx.sites.findVideo`. */
+  /** A `ctx.sites.findVideo` result. Found videos, HLS resources and media redirects may use HTTPS on 443 or 1024–65535. */
   | { found: string }
-  /** An address you know. Its host must be allowed. */
+  /** An HTTPS URL on port 443. Each host needs permission, regardless of port. */
   | { url: string; referer?: string }
 export interface PluginVideoState {
   phase: 'opening' | 'playing' | 'paused' | 'buffering' | 'ended'

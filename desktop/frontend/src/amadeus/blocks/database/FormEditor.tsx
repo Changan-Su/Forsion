@@ -11,11 +11,11 @@ import { land, dragGrab, releasePoint, type LandPoint } from '@lcl/engine/dropIn
 import { convertColumn } from '@amadeus-shared/db/convert'
 import { addOptions, moveOption, removeOption, renameOption } from '@amadeus-shared/db/options'
 import { dbId, viewsOf, type DbColumn, type DbFile, type DbView, type DbViewForm } from '@amadeus-shared/db/schema'
-import { formFields, formLabel, isFillable, pinFields, questionOf, withFields, withKeep } from '@amadeus-shared/db/formView'
+import { formFields, formLabel, isFillable, pinFields, questionOf, withFields, withKeep, submitterCols } from '@amadeus-shared/db/formView'
 import { formatDateTime } from '../../../format/time'
 import { registerMessages, useI18n } from '../../../i18n'
 import { notifyApp } from '../../../stores/notificationStore'
-import { lastUndo, undoEntry } from '../../store/dbUndo'
+import { lastUndo, undoEntry, withoutUndo } from '../../store/dbUndo'
 import { duplicateQuestion, freeName, nextColumnName, renameKeepingTitles, writeTitle } from './formEditorLogic'
 import { EditText, menuUnder, NEW_TYPES, Question, useMenuEsc, type FormMenu, type MenuAt, type QuestionActions } from './FormQuestion'
 import { resolveBaseType } from './propertyTypes'
@@ -29,7 +29,7 @@ registerMessages({
   'dbfe.add': { zh: '添加题目', en: 'Add question' },
   'dbfe.addExisting': { zh: '表里还没放进来的列', en: 'Columns not in this form' },
   'dbfe.addNew': { zh: '新题目（会在表的最后加一列）', en: 'New question (adds a column to the database)' },
-  'dbfe.newName': { zh: '题目 {n}', en: 'Question {n}' },
+  'amadeus.default.questionColumn': { zh: '题目 {n}', en: 'Question {n}' },
   'dbfe.did.convert': { zh: '换成了{type}', en: 'Changed to {type}' },
   'dbfe.did.remove': { zh: '移出了问卷，列和回答都还在', en: 'Removed from the form. The column and its answers are still there' },
   'dbfe.did.dropOption': { zh: '删了选项「{name}」', en: 'Removed option “{name}”' },
@@ -98,13 +98,15 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
   /** 改整张表。清单先写死,再改。没改动就不写。 */
   const editDb = (fn: (d: DbFile) => DbFile): void => {
     if (locked) return
-    mutate((d) => {
-      const v = viewsOf(d).find((x) => x.id === raw.id)
-      if (!v) return d
-      const pinned = { ...d, views: viewsOf(d).map((x) => (x.id === raw.id ? pinFields(d.columns, v, keep) : x)) }
-      const next = fn(pinned)
+    const pin = (d: DbFile): DbFile => ({ ...d, views: viewsOf(d).map((x) => (x.id === raw.id ? pinFields(d.columns, x, keep) : x)) })
+    const edited = (d: DbFile): DbFile => {
+      if (!viewsOf(d).some((x) => x.id === raw.id)) return d
+      const pinned = pin(d), next = fn(pinned)
       return next === pinned ? d : next
-    })
+    }
+    // 写死清单不算用户的一步:撤销退掉的只是这次的改动,清单留着
+    if (!raw.form?.fields && edited(db) !== db) withoutUndo(() => mutate(pin))
+    mutate(edited)
   }
   /** 只改这张视图。 */
   const edit = (fn: (columns: DbColumn[], v: DbView) => DbView): void => editDb((d) => ({ ...d, views: viewsOf(d).map((x) => (x.id === raw.id ? fn(d.columns, x) : x)) }))
@@ -133,7 +135,7 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
     const id = dbId()
     editDb((d) => {
       if (d.columns.some((c) => c.id === id)) return d
-      const name = nextColumnName(d.columns, (n) => t('dbfe.newName', { n }))
+      const name = nextColumnName(d.columns, (n) => t('amadeus.default.questionColumn', { n }))
       newNames.set(id, name)
       const columns = [...d.columns, { id, name, type } as DbColumn]
       return { ...d, columns, views: viewsOf(d).map((v) => (v.id === raw.id ? withFields(columns, v, [...(v.form?.fields ?? []), id]) : v)) }
@@ -252,7 +254,8 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
   /** 落点线画在哪道题上面(末尾 = fields.length)。 */
   const line = drag ? (() => { const rest = fields.filter((c) => c.id !== drag.id); const next = rest[drag.to]; return next ? fields.indexOf(next) : fields.length })() : -1
 
-  const unused = db.columns.filter((c) => isFillable(c.type) && !fields.includes(c))
+  const submitters = submitterCols(db) // 装着填写人名字的列不能当题目
+  const unused = db.columns.filter((c) => isFillable(c.type) && !fields.includes(c) && !submitters.has(c.id))
   return (
     <div className="amx-fe" ref={root} data-view={view.id} data-locked={locked || undefined} tabIndex={-1}
       onKeyDown={(e) => { if (e.key === 'Escape' && sel && !e.defaultPrevented) { e.preventDefault(); deselect() } }}>
