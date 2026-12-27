@@ -199,7 +199,8 @@ return () => { offTangu?.() }
 
 /** quitHeld:这一次 before-quit 正被同步门禁拦着问用户(main.ts 递 syncGateChain 在不在)。旧引擎的退出钩子那次不停同步,
  *  放行时才停;「取消退出」= 旧引擎一直在跑(syncQuitGate.onQuitProceeding)。缺省恒假 = 和原来的 app.once 一样。 */
-export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null, quitHeld: () => boolean = () => false, getSettingsWindow: () => BrowserWindow | null = () => null,
+export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
+  getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null, quitHeld: () => boolean = () => false, getSettingsWindow: () => BrowserWindow | null = () => null,
   landingHost?: Pick<ReturnType<typeof createOnlineLandingHost>, 'commitGuard' | 'committed' | 'localMounted' | 'blocksLocalWrite' | 'waitForLocalMount'>,
   engine: () => Promise<{ url: string; token: string } | null> = async () => null): {
   getVaultRoot: () => string | null
@@ -265,6 +266,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // A detached renderer may still hold a document from a previous cloud root.
   // Its late relative-path IPC must fail instead of targeting the new root.
   const rendererRoots = new Map<number, string | null>()
+  // A closing or reloading page sends its last edits on these, when its frame may already be gone. No sender check.
+  const UNLOAD_SAVES = new Set<string>([IPC.writeTextFile, IPC.drawingWrite, IPC.dbWrite, IPC.dbWriteCas])
   const BINDS_ROOT = new Set<string>([IPC.restoreVault, IPC.openVault, IPC.switchVault, IPC.createVault, IPC.switchLegacyMirror])
   const remoteRoots = new Map<string, string | null>()
   const pendingVaultWrites = new Set<Promise<unknown>>()
@@ -281,6 +284,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   const handle = (channel: string, fn: (e: unknown, ...args: any[]) => unknown, desktopOnly = false): void => {
     if (!desktopOnly && channel !== IPC.transferEntry) vaultHandlers.set(channel, fn)
     ipcMain.handle(channel, async (e, ...a) => {
+      if (!UNLOAD_SAVES.has(channel) && !isTrustedSender(e)) throw new Error('forbidden')
       if (channel === IPC.transferEntry && (!vault.getRoot() || isManagedCloudVault(vault.getRoot()!))) throw Error('Local vault required')
       const mayBind = BINDS_ROOT.has(channel)
       if (!mayBind && rendererRoots.has(e.sender.id) && rendererRoots.get(e.sender.id) !== vault.getRoot()) {
@@ -522,15 +526,23 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       exists: await fs.stat(v.root).then((s) => s.isDirectory(), () => false),
     })))
   }
-  ipcMain.handle(IPC.listVaults, async () => listVaultRows(await withVaultRegistry(async (stored) => stored)))
-  ipcMain.handle(IPC.listVaultsForMenu, async () => {
+  ipcMain.handle(IPC.listVaults, async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    return listVaultRows(await withVaultRegistry(async (stored) => stored))
+  })
+  ipcMain.handle(IPC.listVaultsForMenu, async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
     const { config, degraded } = await readVaultMenuRegistry()
     return { rows: await listVaultRows(config), degraded }
   })
   // 插件 ctx.app.vaults(2026-11-27+):同一份清单 + 当前挂着的根,标出云端镜像。配置读失败或清单待恢复时 reject(readConfigStrict)。
   // ⚠️ 直接 ipcMain.handle、不走 handle():那张派发表会经 /vault/rpc 交给设备页,这里全是本机绝对路径。
-  ipcMain.handle(IPC.pluginVaults, async () => pluginVaultRows(normalizeLocal(await readConfigStrict(), isManagedCloudVault), vault.getRoot(), isManagedCloudVault))
+  ipcMain.handle(IPC.pluginVaults, async (e) => {
+    if (!isTrustedSender(e)) throw new Error('forbidden')
+    return pluginVaultRows(normalizeLocal(await readConfigStrict(), isManagedCloudVault), vault.getRoot(), isManagedCloudVault)
+  })
   ipcMain.handle(IPC.forgetVault, async (_e, root: unknown) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     if (typeof root !== 'string') return false
     let ok = false
     try {
@@ -549,6 +561,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return ok
   })
   ipcMain.handle(IPC.revealVault, async (_e, root: unknown) => {
+    if (!isTrustedSender(_e)) throw new Error('forbidden')
     const listed = vaultList(await localConfig()).find((v) => typeof root === 'string' && samePath(v.root, root))
     if (listed) shell.showItemInFolder(listed.root)
   })
