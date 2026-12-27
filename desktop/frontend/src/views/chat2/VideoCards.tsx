@@ -583,8 +583,9 @@ export function VideoTicketView({ ticket, sessionId, onJump, inStoryboard }: { t
   const { t } = useI18n()
   const { canShoot } = useSessionVideos(sessionId)
   const elsewhere = useContext(TicketsInModeView)
-  const watched = useRef(false) // 这里亲眼看着它拍过:拍好时才有显影那一下
+  const watched = useRef(false) // 这张单子在这里画过「在拍」:拍好时才有显影那一下
   if (isShooting(ticket)) watched.current = true
+  const frame = useFirstFrame(ticket, sessionId, watched.current)
   const [busy, setBusy] = useState(false)
   const act = (what: () => Promise<void>, then?: () => void): void => {
     if (busy) return
@@ -615,8 +616,8 @@ export function VideoTicketView({ ticket, sessionId, onJump, inStoryboard }: { t
     )
     default: return (
       <div className="t2v" data-video-ticket={ticket.id} data-video-state={ticket.state}>
-        {ticket.clips.some((c) => c.state === 'ready') && <Finished ticket={ticket} sessionId={sessionId} canShoot={canShoot} busy={busy} act={act} onJump={onJump} fresh={watched.current} />}
-        {isShooting(ticket) && <Waiting ticket={ticket} sessionId={sessionId} canShoot={canShoot} busy={busy} onLetGo={() => act(() => actOnTicket(sessionId, ticket.id, 'cancel'))} />}
+        {ticket.clips.some((c) => c.state === 'ready') && <Finished ticket={ticket} sessionId={sessionId} canShoot={canShoot} busy={busy} act={act} onJump={onJump} frame={frame} fresh={watched.current} />}
+        {isShooting(ticket) && <Waiting ticket={ticket} sessionId={sessionId} canShoot={canShoot} busy={busy} frame={frame} onLetGo={() => act(() => actOnTicket(sessionId, ticket.id, 'cancel'))} />}
         {ticket.clips.some((c) => c.state === 'failed') && <Failed ticket={ticket} sessionId={sessionId} />}
       </div>
     )
@@ -656,6 +657,24 @@ const unfinished = (c: VideoClipView): boolean => c.state === 'queued' || c.stat
 const clockText = (ms: number): string => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
 type WaitStage = 'queued' | 'running' | 'saving'
 
+type FirstFrame = { img: HTMLImageElement; shape: number } | null
+/** 在拍的单子的首帧。元素留在单子这一层:从等待换成成片时挪的是同一个元素,重新建一个会空一帧。打不开的图当没有。 */
+function useFirstFrame(ticket: VideoTicket, sessionId: string, on: boolean): FirstFrame {
+  const { src } = useTicketFile(sessionId, ticket.id, on && ticket.frames.first ? 'frames/first' : null, ticket.frames.first?.version)
+  const [frame, setFrame] = useState<FirstFrame>(null)
+  useEffect(() => {
+    setFrame(null)
+    if (!src) return
+    const img = new Image()
+    img.alt = ''
+    img.draggable = false
+    img.onload = () => { if (img.naturalWidth && img.naturalHeight) setFrame({ img, shape: img.naturalWidth / img.naturalHeight }) }
+    img.src = src
+    return () => { img.onload = null }
+  }, [src])
+  return frame
+}
+
 /** 在拍的单子此刻走到哪一步,一秒走一次字。says 是一行话(带时间),stage / label / clock 是进度圈用的三样。 */
 function useWaiting(ticket: VideoTicket): { says: string; more: string; letGo: string | null; stage: WaitStage; label: string; clock: string } {
   const { t } = useI18n()
@@ -663,7 +682,8 @@ function useWaiting(ticket: VideoTicket): { says: string; more: string; letGo: s
   useEffect(() => { const timer = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(timer) }, [])
   const left = ticket.clips.filter(unfinished)
   const running = left.filter((c) => c.state === 'running')
-  const since = Math.min(...running.map((c) => Date.parse(c.startedAt ?? '') || Date.now()))
+  // 从最早开始的那条算,拍完的也算在内:一条先拍好时,时间不往回跳
+  const since = Math.min(...ticket.clips.map((c) => Date.parse(c.startedAt ?? '')).filter(Number.isFinite), Date.now())
   const stage: WaitStage = running.length ? 'running' : left.some((c) => c.state === 'saving') ? 'saving' : 'queued'
   const all = (state: string): string => (left.length > 1 ? t('video.wait.many', { n: left.length, state }) : state)
   return {
@@ -676,12 +696,14 @@ function useWaiting(ticket: VideoTicket): { says: string; more: string; letGo: s
   }
 }
 
-/** 等片子时的画面:首帧压暗铺满(没有首帧时是两团淡光),正中一个圈。圈不代表进度,云端没有给;里面写的是已经拍了多久。 */
-function Filming({ stage, label, clock = '', frame, onShape }: { stage: WaitStage; label: string; clock?: string; frame: string | null; onShape?: (shape: number) => void }) {
+/** 等片子时的画面:首帧压暗铺满(没有首帧时是两团淡光),中间一个圈。圈不代表进度,云端没有给;里面写的是已经拍了多久。 */
+function Filming({ stage, label, clock = '', frame }: { stage: WaitStage; label: string; clock?: string; frame: FirstFrame }) {
+  // 底下的慢动作按页面时钟对齐:等待换成成片时重新挂上,位置接着走
+  const [at] = useState(() => ({ '--t2v-at': `${-Math.round(performance.now())}ms` }) as CSSProperties)
+  const back = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => { if (frame) back.current?.replaceChildren(frame.img) }, [frame])
   return <>
-    {frame
-      ? <img src={frame} alt="" draggable={false} onLoad={(e) => { const { naturalWidth: w, naturalHeight: h } = e.currentTarget; if (w && h) onShape?.(w / h) }} />
-      : <i className="t2v-mist" aria-hidden="true" />}
+    {frame ? <span className="t2v-frame" style={at} ref={back} aria-hidden="true" /> : <i className="t2v-mist" style={at} aria-hidden="true" />}
     <div className="t2v-filming" data-stage={stage} data-frame={frame ? '' : undefined} data-still={reducedMotion() || undefined}>
       <span className="t2v-ring">
         <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="30" /><circle className="t2v-arc" cx="32" cy="32" r="30" pathLength={100} /></svg>
@@ -692,15 +714,13 @@ function Filming({ stage, label, clock = '', frame, onShape }: { stage: WaitStag
   </>
 }
 
-function Waiting({ ticket, sessionId, canShoot, busy, onLetGo }: { ticket: VideoTicket; sessionId: string; canShoot: boolean; busy: boolean; onLetGo: () => void }) {
+function Waiting({ ticket, sessionId, canShoot, busy, frame, onLetGo }: { ticket: VideoTicket; sessionId: string; canShoot: boolean; busy: boolean; frame: FirstFrame; onLetGo: () => void }) {
   const { t } = useI18n()
   const { more, letGo, stage, label, clock } = useWaiting(ticket)
-  const frame = useTicketFile(sessionId, ticket.id, ticket.frames.first ? 'frames/first' : null, ticket.frames.first?.version)
-  const [shape, setShape] = useState(() => shapeOf(ticket.params.ratio))
   return (
     <div>
-      <div className="t2v-screen t2v-wait" style={screenStyle(shape)}>
-        <Filming stage={stage} label={label} clock={clock} frame={frame.src} onShape={setShape} />
+      <div className="t2v-screen t2v-wait" style={screenStyle(frame?.shape ?? shapeOf(ticket.params.ratio))}>
+        <Filming stage={stage} label={label} clock={clock} frame={frame} />
       </div>
       <div className="inline-set-meta">
         {more && <span>{more}</span>}
@@ -720,13 +740,14 @@ function ClipBytes({ ticket, clip, sessionId, onLoaded }: { ticket: VideoTicket;
   return null
 }
 
-function Finished({ ticket, sessionId, canShoot, busy, act, onJump, fresh }: { ticket: VideoTicket; sessionId: string; fresh: boolean; canShoot: boolean; busy: boolean; act: (what: () => Promise<void>, then?: () => void) => void; onJump?: () => void }) {
+function Finished({ ticket, sessionId, canShoot, busy, act, onJump, frame, fresh }: { ticket: VideoTicket; sessionId: string; frame: FirstFrame; fresh: boolean; canShoot: boolean; busy: boolean; act: (what: () => Promise<void>, then?: () => void) => void; onJump?: () => void }) {
   const { t } = useI18n()
   const ready = ticket.clips.filter((c) => c.state === 'ready')
   const [picked, setPicked] = useState<number | null>(null)
   const cur = ready.find((c) => c.index === picked) ?? ready[0]
   const [loaded, setLoaded] = useState<Record<number, Loaded>>({})
-  const shown = useRef(new Set<number>()) // 已经亮过相的:来回换着看时不再显影
+  // 显影只有一次,给整张单子拍完时露面的那条。还有别的在拍就先不来:那边的等待画面正用着首帧
+  const shown = useRef(!fresh || isShooting(ticket))
   // 进了视口才取字节:翻老对话时别一口气下一串片子
   const box = useRef<HTMLDivElement>(null)
   const [seen, setSeen] = useState(false)
@@ -754,7 +775,7 @@ function Finished({ ticket, sessionId, canShoot, busy, act, onJump, fresh }: { t
     <div className="inline-set" ref={box}>
       {seen && ready.map((c) => <ClipBytes key={c.index} ticket={ticket} clip={c} sessionId={sessionId} onLoaded={(i, l) => setLoaded((all) => ({ ...all, [i]: l }))} />)}
       <div className="inline-set-row">
-        <div className="inline-set-main"><Screen key={cur.index} ticket={ticket} sessionId={sessionId} src={src} error={error} name={name} fresh={fresh && !shown.current.has(cur.index)} onShown={() => shown.current.add(cur.index)} /></div>
+        <div className="inline-set-main"><Screen key={cur.index} ticket={ticket} sessionId={sessionId} src={src} error={error} name={name} frame={frame} fresh={!shown.current} onShown={() => { shown.current = true }} /></div>
         {ready.length > 1 && (
           <div className="inline-set-strip" role="group">
             {ready.map((c, i) => (
@@ -778,30 +799,37 @@ function Finished({ ticket, sessionId, canShoot, busy, act, onJump, fresh }: { t
   )
 }
 
-/** fresh = 用户眼看着拍好的:字节取到之前接着等待的画面,第一帧到了再由虚变清。翻老对话时没有这一下。 */
-function Screen({ ticket, sessionId, src, error, name, fresh, onShown }: { ticket: VideoTicket; sessionId: string; src: string | null; error: unknown; name: string; fresh: boolean; onShown: () => void }) {
+/** fresh = 刚在这里画过等待的画面:字节取到之前接着画它,第一帧到了再由虚变清。翻老对话时没有这一下。 */
+function Screen({ ticket, sessionId, src, error, name, frame, fresh, onShown }: { ticket: VideoTicket; sessionId: string; src: string | null; error: unknown; name: string; frame: FirstFrame; fresh: boolean; onShown: () => void }) {
   const { t } = useI18n()
   const [reveal, setReveal] = useState<'wait' | 'play' | null>(() => (fresh ? 'wait' : null))
-  const poster = useTicketFile(sessionId, ticket.id, ticket.frames.first && (!src || reveal) ? 'frames/first' : null, ticket.frames.first?.version)
-  const [shape, setShape] = useState(() => shapeOf(ticket.params.ratio))
+  const poster = useTicketFile(sessionId, ticket.id, ticket.frames.first && !reveal && !src ? 'frames/first' : null, ticket.frames.first?.version)
+  const [shape, setShape] = useState(() => (fresh && frame?.shape) || shapeOf(ticket.params.ratio))
   const [length, setLength] = useState(ticket.params.duration)
   const [started, setStarted] = useState(false)
   const [broken, setBroken] = useState(false)
   const video = useRef<HTMLVideoElement>(null)
+  const settle = (): void => { setReveal(null); onShown() }
+  // 片子到手了,第一帧的事件却一直没来:直接露出来,别让它和播放按钮一直藏着
+  useEffect(() => {
+    if (!reveal || !src) return
+    const timer = setTimeout(settle, 4000)
+    return () => clearTimeout(timer)
+  }, [reveal, src]) // eslint-disable-line react-hooks/exhaustive-deps
   if (error || broken) return <div className="t2v-fail"><CircleAlert size={14} aria-hidden="true" /><span>{broken ? t('video.cantPlay') : (error as { status?: number })?.status === 404 ? t('video.gone') : t('video.notLoaded')}</span></div>
   return (
     <div className={`t2v-screen${reveal ? ' t2v-wait' : ''}`} style={screenStyle(shape)}>
-      {reveal && <Filming stage="saving" label={t('video.wait.saving')} frame={poster.src} onShape={src ? undefined : setShape} />}
+      {reveal && <Filming stage="saving" label={t('video.wait.saving')} frame={frame} />}
       {src
         ? <video
             ref={video} src={src} playsInline controls={started} preload={reveal ? 'auto' : 'metadata'} aria-label={name} data-video-player="" data-reveal={reveal ?? undefined}
             onLoadedData={() => setReveal((r) => (r === 'wait' ? 'play' : r))}
-            onAnimationEnd={() => { setReveal(null); onShown() }}
+            onAnimationEnd={settle}
             onLoadedMetadata={(e) => { const v = e.currentTarget; if (v.videoWidth && v.videoHeight) setShape(v.videoWidth / v.videoHeight); if (Number.isFinite(v.duration)) setLength(v.duration) }}
             onError={() => setBroken(true)}
           />
         : !reveal && poster.src && <img src={poster.src} alt="" draggable={false} onLoad={(e) => { const { naturalWidth: w, naturalHeight: h } = e.currentTarget; if (w && h) setShape(w / h) }} />}
-      {src && !started && reveal !== 'wait' && <>
+      {src && !started && !reveal && <>
         <button type="button" className="t2v-play" aria-label={t('video.play')} data-video-play="" onClick={() => { setStarted(true); void video.current?.play().catch(() => { /* 浏览器不让自动放:控件已经露出来了 */ }) }}><Play size={16} /></button>
         <span className="t2v-badge">{`${Math.floor(Math.round(length) / 60)}:${String(Math.round(length) % 60).padStart(2, '0')}`}</span>
       </>}

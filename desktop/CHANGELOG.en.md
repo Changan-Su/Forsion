@@ -2,7 +2,7 @@
 
 ## Unreleased (2026-12-27)
 
-- **See that a video is being filmed** — After you press Film, a ring turns in the middle of the card, with the time so far inside it. The first frame fills the background, or two soft lights when there is none. When the video is ready, the picture comes into focus. While it waits in line the ring is empty. With reduced motion on, the ring stands still and the time keeps counting.
+- **See how long a video has been filming** — After you press Film, a ring turns in the middle of the card, with the time so far inside it. The first frame fills the background, or two soft lights when there is none. When the video is ready, the picture comes into focus. While it waits in line the ring is empty. With reduced motion on, the ring stands still and the time keeps counting.
 
 ## 2.15.17 (2026-12-27)
 
