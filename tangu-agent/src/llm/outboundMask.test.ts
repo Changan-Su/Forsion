@@ -21,7 +21,7 @@ const legacyToolHoldFrom = (buf: string): number => {
   return buf.length;
 };
 const legacyJsonEsc = (v: string) => JSON.stringify(v).slice(1, -1);
-// The pre-change callback implementation stays here as the byte-for-byte oracle for the stream cases below.
+// An independent callback reference implementation stays here as the byte-for-byte oracle for the stream cases below.
 const legacyToolCallDeltas = (frames: ToolDeltaFixture[], map: Map<string, string>): ToolDeltaFixture[] => {
   const argsSeen = new Map<string, string>();
   const argsRaw = new Map<string, string>();
@@ -358,6 +358,10 @@ describe('streaming tool argument restoration', () => {
         { id: 'rewrite', name: 'Notes', argsLen: 0, args: first, argsDelta: first },
         { id: 'rewrite', name: 'Notes', argsLen: 0, args: second, argsDelta: second },
       ],
+      [
+        { id: 'rewrite-suffix', name: 'Notes', argsLen: 0, args: 'ab', argsDelta: 'ab' },
+        { id: 'rewrite-suffix', name: 'Notes', argsLen: 0, args: 'XYcd', argsDelta: 'cd' },
+      ],
       interleaved,
     ];
     for (const frames of cases) compare(frames, map);
@@ -379,12 +383,38 @@ describe('streaming tool argument restoration', () => {
     for (let i = 0; i < 10_000; i++) {
       const remaining = argsText.length - at;
       const sizeForFrame = i === 9_999 ? remaining : Math.ceil(remaining / (10_000 - i));
-      last = restore({ id: 'long', argsDelta: argsText.slice(at, at + sizeForFrame) });
-      at += sizeForFrame;
+      const next = at + sizeForFrame;
+      last = restore({ id: 'long', args: argsText.slice(0, next), argsDelta: argsText.slice(at, next) });
+      at = next;
     }
     expect(at).toBe(argsText.length);
     expect(last?.argsLen).toBe(last?.args.length);
+    expect(last?.args).toBe(argsText.replace(ph, KEY));
     expect(restoredChars).toBeLessThanOrEqual(argsText.length * 2);
+  });
+
+  it('routes cumulative and rewritten frames through the real masking wrapper', async () => {
+    const ph = placeholderFor('API_KEY', KEY);
+    const first = JSON.stringify({ command: `echo ${ph}` });
+    const second = JSON.stringify({ command: `printf ${ph}` });
+    const frames: ToolDeltaFixture[] = [
+      { id: 'cumulative', name: 'Notes', argsLen: 0, args: first.slice(0, 9), argsDelta: first.slice(0, 9) },
+      { id: 'cumulative', name: 'Notes', argsLen: 0, args: first, argsDelta: first.slice(9) },
+      { id: 'cumulative', name: 'Notes', argsLen: 0, args: second, argsDelta: second },
+    ];
+    const seen: ToolDeltaFixture[] = [];
+    const llm = {
+      streamProviderCompletion: async (opts: StreamOpts) => {
+        for (const frame of frames) opts.onToolCallDelta?.(frame as any);
+        return { content: '', reasoning: '', toolCalls: [], usage: { prompt_tokens: 0, completion_tokens: 0 } };
+      },
+    } as unknown as LlmBrain;
+    await withOutboundMasking(llm, () => ON).streamProviderCompletion({
+      apiKey: '', baseUrl: '', payload: { messages: [{ role: 'user', content: ENV }] },
+      onToolCallDelta: (frame) => seen.push(frame),
+    });
+    const expected = legacyToolCallDeltas(frames, new Map([[ph, KEY]]));
+    expect(seen.map(project)).toEqual(expected.map(project));
   });
 
   it('leaves tool callback frames untouched when the mapping table is empty', async () => {

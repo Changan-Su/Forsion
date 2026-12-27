@@ -473,33 +473,54 @@ function holdFrom(buf: string): number {
   return buf.length;
 }
 type ToolCallDeltaInput = { id: string; args?: string; argsDelta?: string };
-type ToolCallDeltaState = { raw: string; hold: string; full: string };
+type ToolCallDeltaState = { raw: string; rawLength: number; rawParts: string[]; hold: string; full: string };
 export function createToolCallDeltaRestorer(
   map: Map<string, string>,
   restore: (text: string) => string = (text) => restoreText(text, map, jsonEsc),
 ) {
   const states = new Map<string, ToolCallDeltaState>();
   return (info: ToolCallDeltaInput): { args: string; argsLen: number; argsDelta: string } => {
-    const state = states.get(info.id) ?? { raw: '', hold: '', full: '' };
+    const state = states.get(info.id) ?? { raw: '', rawLength: 0, rawParts: [], hold: '', full: '' };
     const previousFull = state.full;
     const cumulative = typeof info.args === 'string';
-    const raw = cumulative ? info.args! : state.raw + (info.argsDelta ?? '');
+    const inputDelta = info.argsDelta ?? '';
+    let raw = '';
+    if (cumulative) {
+      raw = info.args!;
+    } else if (inputDelta) {
+      if (!state.rawParts.length && state.raw) state.rawParts.push(state.raw);
+      state.rawParts.push(inputDelta);
+      state.rawLength += inputDelta.length;
+    }
+    const previousRaw = cumulative ? (state.rawParts.length ? state.rawParts.join('') : state.raw) : '';
+    // Cumulative frames use the raw prefix to distinguish an append from a replacement. The
+    // append path below then restores only the newly received suffix.
+    const cumulativeAppend = cumulative && raw.length >= state.rawLength
+      && raw.slice(0, state.rawLength) === previousRaw;
     let full: string;
-    if (cumulative && !info.args!.startsWith(state.raw)) {
+    let argsDelta: string;
+    if (cumulative && !cumulativeAppend) {
       const cut = holdFrom(raw);
       state.hold = raw.slice(cut);
       full = restore(raw.slice(0, cut));
+      argsDelta = full.startsWith(previousFull) ? full.slice(previousFull.length) : full;
     } else {
-      const appended = cumulative ? raw.slice(state.raw.length) : (info.argsDelta ?? '');
+      const appended = cumulative ? raw.slice(state.rawLength) : inputDelta;
       const pending = state.hold + appended;
       const cut = holdFrom(pending);
       state.hold = pending.slice(cut);
-      full = state.full + restore(pending.slice(0, cut));
+      const restored = restore(pending.slice(0, cut));
+      full = state.full + restored;
+      argsDelta = restored;
     }
-    state.raw = raw;
+    if (cumulative) {
+      state.raw = raw;
+      state.rawLength = raw.length;
+      state.rawParts = [];
+    }
     state.full = full;
     states.set(info.id, state);
-    return { args: full, argsLen: full.length, argsDelta: full.startsWith(previousFull) ? full.slice(previousFull.length) : full };
+    return { args: full, argsLen: full.length, argsDelta };
   };
 }
 export function createStreamRestorer(map: Map<string, string>) {
