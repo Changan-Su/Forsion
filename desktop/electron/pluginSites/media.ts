@@ -108,7 +108,7 @@ export function createSiteMedia(d: MediaDeps) {
     try {
       const headers: Record<string, string> = { accept: '*/*', ...(h.referer ? { referer: h.referer } : {}), ...(range ? { range } : {}) }
       const got = await followHops({
-        rawUrl: url, method: 'GET', headers, body: null, signal: ctl.signal, state, wholeFile: true,
+        rawUrl: url, method: 'GET', headers, body: null, signal: ctl.signal, state, wholeFile: true, allowMediaPorts: true,
         patterns: (host) => {
           const ok = permits(h, host)
           if (ok) h.used.add(host)
@@ -209,6 +209,8 @@ export function createSiteMedia(d: MediaDeps) {
     } else {
       if (typeof s.url !== 'string' || s.url.length > 8192) return bad('url must be a string')
       url = s.url
+      // Only page sightings, playlist entries and redirects may supply a non-default port.
+      if (URL.parse(url)?.port !== '') return { ok: false, failure: { reason: 'unsupported' } }
       if (s.referer != null) {
         if (typeof s.referer !== 'string' || s.referer.length > 8192 || !/^https?:\/\/[^\s]+$/i.test(s.referer)) return bad('referer must be an http(s) address')
         referer = s.referer

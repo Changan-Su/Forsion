@@ -202,6 +202,19 @@ async function main() {
     check('the stream broke after playback started', s.reason === 'network' && s.status === 503, j(s))
     check('capture after a stream failure is unavailable', await captureError() === 'player_no_frame')
 
+    from = site.log.length
+    r = await find('framed', '/framed')
+    const framed = r.value?.[0]
+    check('the player iframe loads on port 8443', site.hits('api', from).some((x) => x.path === '/player' && x.port === '8443'))
+    check('findVideo finds the playlist on port 8443', framed?.kind === 'hls' && framed.url.startsWith(`${at('cdn')}:8443/hls/index.m3u8?`), j(r))
+    if (framed) {
+      from = site.log.length
+      await mount({ found: framed.id })
+      s = await playing(1.5)
+      check('the playlist and segments play on port 8443', s.now.duration > 19 &&
+        site.hits('cdn', from).some((x) => x.port === '8443') && site.hits('seg', from).some((x) => x.port === '8443'), j(s.now))
+    }
+
     // ── failures told apart ──
     site.state.ttlMs = 1500
     const stale = (await find('stale', '/play/1-hls-3')).value[0]
