@@ -48,7 +48,7 @@ import { humanProjectScope } from './humanContext.js';
  */
 import { v4 as uuidv4 } from 'uuid';
 import { usageSessionKeyOf } from '../core/usageSession.js';
-import { deps } from '../seams/runtime.js';
+import { deps, withProviderSnapshot } from '../seams/runtime.js';
 import { cacheWriteArg, cacheWriteOf, cacheWriteLogTail, type CacheWriteUsage } from '../seams/billing.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import type { StreamOpts, BuildPayloadOpts } from '../seams/cloudBrain.js';
@@ -543,7 +543,7 @@ async function waitMcpAdmission(ready: Promise<void>, signal: AbortSignal): Prom
 }
 
 export function startRun(runId: string): void {
-  if (!isMultiAccount()) return startRunInAccount(runId);
+  if (!isMultiAccount()) return withProviderSnapshot(() => startRunInAccount(runId));
   const owner = runAccount.get(runId);
   if (!owner) {
     // 没登记属主的 run 不起(不该发生:enqueueRun 恒登记)。照「run 行不存在」那条路收拾,别让会话队列卡死。

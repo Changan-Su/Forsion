@@ -87,6 +87,13 @@ function refOfKey(key: TargetKey): TargetRef {
 const inflight = new Map<TargetKey, Promise<TargetCatalog | null>>()
 const modelInflight = new Map<TargetKey, Promise<ModelsResponse | null>>()
 
+// A provider reload only invalidates home models. Older requests can finish after the new catalog.
+export let homeModelsRevision = 0
+export function invalidateHomeModels(): number {
+  modelInflight.delete('home')
+  return ++homeModelsRevision
+}
+
 /** Recheck model availability without making a completion wait for skills, agents or avatars. */
 export function ensureCatalogModels(key: TargetKey, maxAgeMs: number): Promise<ModelsResponse | null> {
   if (!isTargetKey(key)) return Promise.resolve(null)
@@ -119,6 +126,7 @@ export function ensureCatalog(key: TargetKey, opts: { force?: boolean } = {}): P
   if (running) return running
   const t = targetForRef(refOfKey(key))
   if (!t) return Promise.resolve(cached)
+  const revision = homeModelsRevision
   const p = (async (): Promise<TargetCatalog | null> => {
     const [models, agents, meta, skills] = await Promise.allSettled([
       listModels(t).then((models) => ({ models, at: Date.now() })), listAgents(t), getAgentsMeta(t), listSkills(t),
@@ -131,7 +139,8 @@ export function ensureCatalog(key: TargetKey, opts: { force?: boolean } = {}): P
     const avatarPairs = await Promise.all(agentList.filter(a => a?.avatar || a?.legacyMusePortrait).map(async a =>
       [a.slug, await displayAvatar(a, account, () => fetchAgentAvatar(t, a.slug)).catch(() => null)] as const))
     const latest = catalogFor(key) ?? base
-    const modelUpdate = models.status === 'fulfilled' && models.value.models && models.value.at >= (latest.modelsAt ?? 0) ? models.value : null
+    const modelUpdate = (key !== 'home' || revision === homeModelsRevision) &&
+      models.status === 'fulfilled' && models.value.models && models.value.at >= (latest.modelsAt ?? 0) ? models.value : null
     const next: TargetCatalog = {
       models: modelUpdate?.models ?? latest.models,
       modelsAt: modelUpdate?.at ?? latest.modelsAt,
