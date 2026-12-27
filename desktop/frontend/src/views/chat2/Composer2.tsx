@@ -4,6 +4,9 @@ import { chatModeIcon, isPluginModeId } from '../chatModes'
 import { openSpecial } from '../SpecialViews'
 import { useModeContinue } from './ModeContinue'
 import { useModeRender } from './useModeRender'
+import { MakeRow, MakeTiles, useComposerMake } from './MakeRow'
+import { say as sayVideo } from './VideoCards'
+import type { ComposerMake } from '../../../../../tangu-agent/src/contracts/composerMake'
 import { replyText } from './replyText'
 /**
  * Composer2 —— 输入区「完全重写」为编辑式新视觉(悬浮圆角卡 + 圆形发送 + 下方药丸 chips),
@@ -460,7 +463,7 @@ export const Composer2: React.FC<{
   onOpenSettings?: () => void
   onExecConfigChange: (patch: Pick<AgentConfig, 'execMode' | 'approvalMode' | 'cwd'>) => void
   /** opts.newTopic:运行中按「另起话题」发(⌘/Ctrl+Enter 或发送键右键 / 长按菜单),宿主把它带进 steer 请求;没在跑时不会带。 */
-  onSend: (text: string, attachments: Attachment[], workspaceFiles?: Attachment[], skillIds?: string[], mentions?: { priorityAgent?: string; mentionAgents?: string[]; mentionProjects?: Array<{ name: string; path: string }> }, opts?: { newTopic?: boolean }) => Promise<boolean>
+  onSend: (text: string, attachments: Attachment[], workspaceFiles?: Attachment[], skillIds?: string[], mentions?: { priorityAgent?: string; mentionAgents?: string[]; mentionProjects?: Array<{ name: string; path: string }> }, opts?: { newTopic?: boolean; make?: ComposerMake }) => Promise<boolean>
   /** 私聊会话(Agent 轨道):@ 候选池换成本机项目(派遣,方案 §5.4);给了非空数组即视为私聊。 */
   mentionProjects?: Array<{ name: string; path: string }>
   onStop: () => void
@@ -665,7 +668,10 @@ export const Composer2: React.FC<{
   useEffect(() => { if (histPos > 0 && recalledRef.current !== null && draft !== recalledRef.current) setHistPos(0) }, [draft]) // eslint-disable-line react-hooks/exhaustive-deps
   const taRef = useRef<HTMLTextAreaElement>(null)
   // 插件模式点名的输入框提示语和快捷动作(内置模式没有;只填字不发送)
-  const modeComposer = useModeRender(activeSessionId).composer
+  const { composer: modeComposer, modeId: renderedModeId } = useModeRender(activeSessionId)
+  const mk = useComposerMake(sessionId ?? null, modeComposer?.make, renderedModeId, attachments)
+  const [carding, setCarding] = useState(false)
+  const cardingRef = useRef(false)
   const modePlaceholder = modeComposer?.placeholder ? (locale === 'zh' ? modeComposer.placeholder.zh : modeComposer.placeholder.en) : ''
   const modeQuick = modeComposer?.quick ?? []
   const [quickMore, setQuickMore] = useState(false)
@@ -1642,6 +1648,8 @@ export const Composer2: React.FC<{
       setDraft('')
       return
     }
+    const newTopic = running && opts?.newTopic ? { newTopic: true } : undefined
+    const sendOpts = mk ? { ...newTopic, make: mk.make } : newTopic
     // 用户自定义命令:服务端展开($ARGUMENTS/$1..$9)后当普通消息发出去。
     const customMatch = /^\/([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(cmd)
     if (customMatch && customCommands.some((c) => c.name === customMatch[1].toLowerCase())) {
@@ -1650,14 +1658,29 @@ export const Composer2: React.FC<{
       if (activityReply && (disabled || uploadGate)) return
       if (!activityReply) setDraft('')
       return expandCustomCommand(homeTarget(), name, args)
-        .then((expanded) => onSend(expanded, [], [], undefined, undefined, running && opts?.newTopic ? { newTopic: true } : undefined))
+        .then((expanded) => onSend(expanded, [], [], undefined, undefined, sendOpts))
         .then(accepted => {
           if (accepted && activityReply) setDraftField(draftKey, 'text', current => current === draft ? '' : current)
           return accepted
         })
         .catch((e: any) => { setHint(String(e?.message || e)); return false })
     }
-    if (disabled || uploadGate) return // 附件还在读 / 传,或传失败:底排那句话说了为什么,发送键也灰着
+    if (disabled || uploadGate || cardingRef.current) return // 附件还在读 / 传,或传失败:底排那句话说了为什么,发送键也灰着
+    // 描述照原文:不发消息,直接出一张没拍的视频单。没建成时字和图都还在输入框里。
+    if (mk?.verbatim && override === undefined) {
+      if (refChips.length || quotes.length || elements.length || wsFiles.length || pinnedSkills.length) { setHint(t('make.verbatimExtras')); return }
+      const key = draftKey, shown = attachments.filter((a) => !isLeaving(a))
+      cardingRef.current = true
+      setCarding(true); setHint(null)
+      return mk.createCard(composePastes(text, pastes), shown.slice(0, mk.room)).then(() => {
+        release(shown)
+        const later = (useComposerDrafts.getState()[key]?.attachments ?? []).filter((a) => !shown.includes(a) && !isLeaving(a))
+        clearDraft(key, false, draft)
+        if (later.length) setDraftField(key, 'attachments', later)
+        requestAnimationFrame(autoGrow)
+        return true
+      }, (e) => { setHint(sayVideo(e)); return false }).finally(() => { cardingRef.current = false; setCarding(false) })
+    }
     // 通话中:纯文字送进电话(实时模型听到、用语音回);带附件 / 引用 / 技能的照常交给 Tangu。
     // Mini 没确认(崩了 / 刚挂)就改走普通发送并提示 —— 打的字不能丢。override(兜底重发、听写)不再进这条。
     if (inCall && !override && text && text.length <= CALL_TEXT_MAX && !attachments.length && !wsFiles.length && !allRefChips.length && !quotes.length && !pastes.length && !elements.length && !pinnedSkills.length) {
@@ -1675,7 +1698,8 @@ export const Composer2: React.FC<{
     // 句子里已经写了的引用不再进这一行(否则模型看到两遍、气泡也画两遍)。
     const leadChips = allRefChips.filter((c) => !(c.run && inlined?.used.has(c.run)))
     const refs = leadChips.length ? leadChips.map((c) => c.token).join(' ') + '\n' : ''
-    const sentAtts = attachments.filter((a) => !isLeaving(a))
+    const shownAtts = attachments.filter((a) => !isLeaving(a))
+    const sentAtts = mk ? shownAtts.slice(0, mk.room) : shownAtts // 放不下的那几张,参数行里已经说了会拿掉
     const allAttachments = [...sentAtts, ...elementImages(elements)]
     if (elements.some(el => el.canvas) && (allAttachments.length > creationTools.MAX_ATTACHMENTS || allAttachments.reduce((n, a) => n + a.data.length, 0) > creationTools.TOTAL_B64_BUDGET)) {
       setHint(t('input.creationLimit'))
@@ -1708,8 +1732,8 @@ export const Composer2: React.FC<{
       heldKey = id
       moveDraftSend(sentKey, id)
     }) : undefined
-    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, running && opts?.newTopic ? { newTopic: true } : undefined).finally(() => { unwatch?.(); setSendingFiles(null) }).then((accepted) => {
-      if (accepted) release([...sentAtts, ...sentWs])
+    return onSend(outgoing, allAttachments, toUpload, pinnedSkills.map((s) => s.id), mentions, sendOpts).finally(() => { unwatch?.(); setSendingFiles(null) }).then((accepted) => {
+      if (accepted) release([...shownAtts, ...sentWs])
       if (!accepted) {
         dropSend(outgoing)
         announceSend('drop', sentKey, taRef.current)
@@ -1722,7 +1746,7 @@ export const Composer2: React.FC<{
       announceSend('sent', sentKey, taRef.current)
       if (!override && draftKeyRef.current === heldKey) fadeOutDraft(taRef.current) // 输入框里的字上移淡出,再清空
       // 发送途中又加进来的附件不跟着这条清掉(它们不在这次发出去的里面)
-      const sent = new Set([...sentAtts, ...sentWs])
+      const sent = new Set([...shownAtts, ...sentWs])
       const cur = useComposerDrafts.getState()[heldKey]
       const keep = (list: Attachment[] = []) => list.filter((a) => !sent.has(a) && !isLeaving(a))
       const lateAtts = keep(cur?.attachments), lateWs = keep(cur?.wsFiles)
@@ -2127,7 +2151,7 @@ export const Composer2: React.FC<{
     </ChatBoxSubmit>
   ) : (
     // 只挂了引用、一个字没写也可发(与 send() 的放行条件同源;不同步的话按钮灰着 = 哑火)
-    <ChatBoxSubmit onClick={send} disabled={disabled || !!uploadGate || (!draft.trim() && !allRefChips.length && !quotedNote && !pastes.length && !elements.length)} title={t('input.send')} aria-label={t('input.send')} />
+    <ChatBoxSubmit onClick={send} disabled={disabled || carding || !!uploadGate || (!draft.trim() && !allRefChips.length && !quotedNote && !pastes.length && !elements.length)} title={t('input.send')} aria-label={t('input.send')} />
   )
 
   const showContext = !isChat && !!ringWindow && ringWindow > 0
@@ -2227,7 +2251,7 @@ export const Composer2: React.FC<{
               ))}
             </div>
           )}
-          {(quotes.length > 0 || pastes.length > 0 || elements.length > 0 || attachments.length > 0 || shownWs.length > 0) && (
+          {(quotes.length > 0 || pastes.length > 0 || elements.length > 0 || attachments.length > 0 || shownWs.length > 0 || (mk?.kind === 'video' && mk.room > 0)) && (
             // 附件磁贴(B2):随消息发的与「到工作区」的排在同一行。删按对象认、写回点删那一刻的草稿(draftKey 闭包),
             // 淡出那 130ms 里删了别的、切了会话都不会删错;发送时跳过正在淡出的(isLeaving)。
             // 引用磁贴(10-23)排在最前:点一下看全文,发出去照旧是正文前的引用块(quotes.ts)。
@@ -2241,7 +2265,7 @@ export const Composer2: React.FC<{
               {elements.map((el) => (
                 <ElementTile key={el.id} pick={el} onOpen={() => setPreviewElement(el.id)} removeTitle={t('input.remove')} onRemove={() => setDraftField(draftKey, 'elements', (prev) => prev.filter((x) => x.id !== el.id))} />
               ))}
-              {attachments.map((a) => (
+              {mk ? <MakeTiles kind={mk.kind} room={mk.room} draftKey={draftKey} attachments={attachments} off={!!disabled || carding} onFiles={(files) => void pickFiles(files)} /> : attachments.map((a) => (
                 <AttachmentTile key={tileKey(a)} file={a} uploadId={uploadIdOf(a)} preview={previewOf(a)} removeTitle={t('input.remove')} onRemove={() => removeDraftFile(draftKey, 'attachments', a)} />
               ))}
               {shownWs.map((a) => {
@@ -2484,6 +2508,7 @@ export const Composer2: React.FC<{
             </div>
           )}
 
+          {mk && <MakeRow {...mk.row} off={!!disabled || carding} />}
           <ChatBoxToolbar data-compact={layout.compact || undefined} data-tight={layout.tight || undefined}>
             <AddContentMenu
               triggerRef={addAnchorRef}

@@ -340,6 +340,9 @@ export const listVideoTickets = (t: EngineTarget, sessionId: string, plugins?: r
   request<VideoTicketList>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/video-tickets${forPlugins(plugins)}`, undefined, { timeoutMs: 20_000 })
 export const listVideoModels = (t: EngineTarget) =>
   request<{ models: VideoModel[]; defaultModelId: string | null }>(t, '/agent/video-models', undefined, { timeoutMs: 20_000 })
+/** 输入框参数行的价钱:按这几项问一次,什么都不建。帧只说有没有。旧引擎没有这条路,调用方当没有价钱。 */
+export const quoteVideoParams = (t: EngineTarget, params: Partial<VideoParams>, frames: { first: boolean; last: boolean }) =>
+  request<{ quote: VideoQuote }>(t, '/agent/video-quote', { method: 'POST', body: JSON.stringify({ params, first_frame: frames.first, last_frame: frames.last }) }, { timeoutMs: 30_000 })
 /** 插件建单:只出一张没拍的卡。 */
 export const createVideoTicket = (t: EngineTarget, sessionId: string, plugins: readonly string[], draft: VideoTicketPatch) =>
   request<{ ticket: VideoTicket }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/video-tickets`, { method: 'POST', body: JSON.stringify({ ...draft, plugins }) }, { timeoutMs: 60_000 })
