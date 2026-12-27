@@ -263,8 +263,8 @@ function App({ token, base, account }: { token: string; base: string; account: A
     checking.current ??= (async () => {
       setCovered(true)
       try {
-        const got = await current(), same = held.current.id !== undefined && whoIs(got.view) === held.current.id
-        if (same) held.current.token = got.token; else apply(got)
+        const got = await current(), same = whoIs(got.view) === held.current.id
+        if (same && got.view.login) held.current.token = got.token; else apply(got)
         return same
       } catch (e) { failed(e); return false } finally { checking.current = null; setCovered(false) }
     })()
