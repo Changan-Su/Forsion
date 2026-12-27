@@ -16,7 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import {
-  createHttpsTransport, createManifestPatternLookup, guardedLookup, NET_MAX_BYTES, pluginNetRequest,
+  createHttpsTransport, createManifestPatternLookup, followHops, guardedLookup, NET_MAX_BYTES, pluginNetRequest,
   type NetHop, type NetResolver, type NetTransport, type PluginNetDeps,
 } from './pluginNet'
 
@@ -128,6 +128,32 @@ describe('③ redirects', () => {
     expect(await req('https://api.example.com/', undefined, deps(to('https://10.0.0.1/').transport))).toMatchObject({ ok: false, code: 'net_blocked_address' })
     const rel = to('/next?a=1')
     expect(await req('https://api.example.com/start', undefined, deps(rel.transport))).toMatchObject({ ok: true, url: 'https://api.example.com/next?a=1' })
+  })
+
+  it('keeps ctx.net on port 443 even with a media option in the request or a redirect', async () => {
+    const high = 'https://cdn.example.com:8443/x'
+    const f = fake(() => ({ status: 302, headers: { location: high } }))
+    for (const url of [high, 'https://api.example.com/']) {
+      expect(await req(url, { allowMediaPorts: true }, deps(f.transport))).toMatchObject({ ok: false, code: 'net_bad_url' })
+    }
+    expect(f.hops.map((h) => h.url.href)).toEqual(['https://api.example.com/'])
+  })
+
+  it.each([
+    ['https://cdn.example.com:8/', 'net_bad_url'],
+    ['https://cdn.example.com:22/', 'net_bad_url'],
+    ['https://cdn.example.com:1023/', 'net_bad_url'],
+    ['https://user:pw@cdn.example.com:8443/', 'net_bad_url'],
+    ['https://93.184.216.34:8443/', 'net_blocked_address'],
+    ['https://other.example.org:8443/', 'net_domain_not_declared'],
+    ['https://rebind.example.com:8443/', 'net_blocked_address'],
+  ])('rechecks media redirects to %s', async (location, code) => {
+    const f = fake((_hop, i) => i === 0 ? { status: 302, headers: { location } } : ok())
+    await expect(followHops({
+      rawUrl: 'https://api.example.com:1024/start', method: 'GET', headers: {}, body: null, patterns: PATTERNS,
+      allowMediaPorts: true, signal: new AbortController().signal, state: { blocked: false },
+    }, deps(f.transport))).rejects.toMatchObject({ code })
+    expect(f.hops[0].url.port).toBe('1024')
   })
 
   it('follows at most 5 redirects', async () => {
@@ -280,6 +306,18 @@ describe('⑤ production transport', () => {
     resolve: async () => [{ address: '127.0.0.1', family: 4 }],
     isBlockedIp: () => false,
     transport: createHttpsTransport({ ca: cert, port }),
+  })
+
+  it.skipIf(!hasOpenssl)('connects to the media URL port and preserves Host when the bench remaps it', async () => {
+    for (const [target, transport] of [[port, createHttpsTransport({ ca: cert })], [8443, local().transport]] as const) {
+      const { res } = await followHops({
+        rawUrl: `https://api.example.com:${target}/json`, method: 'GET', headers: {}, body: null, patterns: PATTERNS,
+        allowMediaPorts: true, signal: new AbortController().signal, state: { blocked: false },
+      }, { ...local(), transport })
+      res.discard()
+      expect(res.status).toBe(200)
+      expect(seenHeaders.at(-1)?.host).toBe(`api.example.com:${target}`)
+    }
   })
 
   it.skipIf(!hasOpenssl)('decodes gzip, sends no cookies, verifies the certificate', async () => {

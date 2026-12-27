@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { DbFile } from '@amadeus-shared/db/schema'
 vi.mock('./pageStore', () => ({ onNotePathGone: () => () => {}, usePageStore: { getState: () => ({ vaultRoot: '/vault' }), subscribe: () => () => {} } }))
 vi.mock('./automationKick', () => ({ kickAutomation: () => {} }))
@@ -29,6 +29,8 @@ async function setup() {
 }
 let t: Awaited<ReturnType<typeof setup>>
 beforeEach(async () => { t = await setup() })
+// 存盘是延后的:不等它写完,机器忙的时候会写进下一条测试的盘里
+afterEach(() => t.flush())
 
 it('撤销、重做一步步来;又改了新的就没有重做', () => {
   t.mutateWithUndo('a.db', set('1', 'x1')); t.mutateWithUndo('a.db', drop('2'), { label: '删行' })
@@ -82,4 +84,17 @@ it('不在表文件里的改动自己给撤法', () => {
   expect(t.undoDb('a.db')).toEqual({ done: 1, skipped: 0, label: '改属性' })
   t.redoDb('a.db')
   expect(run.mock.calls).toEqual([['undo'], ['redo']])
+})
+it('不算编辑的改动照写,不进记录', () => {
+  t.withoutUndo(() => t.mutateWithUndo('a.db', drop('2')))
+  expect(t.text()).toBe('1x')
+  expect(t.undoDb('a.db')).toBeNull()
+})
+it('一组里有一张表正在改名写不了:这一步还在,改完名再撤就好', () => {
+  t.undoGroup('a.db', '删行', () => { t.mutateWithUndo('a.db', set('1', 'p')); t.mutateWithUndo('b.db', drop('1'), { on: 'a.db' }) })
+  t.useDbStore.setState({ renaming: new Set(['a.db']) })
+  expect(() => t.undoDb('a.db')).toThrow()
+  t.useDbStore.setState({ renaming: new Set() })
+  expect(t.undoDb('a.db')).toMatchObject({ done: 1 })
+  expect([t.text(), t.text('b.db')]).toEqual(['1x 2y', '1x 2y'])
 })

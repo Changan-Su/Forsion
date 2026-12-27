@@ -31,6 +31,16 @@ describe('选项', () => {
     expect(renameOption(db(), 's', 'x', 'y').rows.map((r) => r.cells.s)).toEqual(['y', 'y', undefined, '野值'])
     expect(mergeOption(db(), 's', 'x', '没有的')).toEqual(db())
   })
+  it('合并时颜色、分组的位置和隐藏都用已有的那项', () => {
+    const d = mergeOption(db(), 's', 'x', 'y')
+    expect(col(d).optionColors).toBeUndefined()
+    expect(d.views![0]).toMatchObject({ groupOrder: [groupValueKey('y')], groupHidden: [] })
+  })
+  it('这一项已经被别处改掉、列已经不是选择题:不动', () => {
+    const d = db(), text = { ...d, columns: d.columns.map((c) => ({ ...c, type: 'text' })) }
+    expect(renameOption(d, 's', '早就没有的', '新')).toBe(d)
+    expect(renameOption(text, 's', 'x', '新')).toBe(text)
+  })
   it('不在列表里的值也能改名,改完进列表', () => {
     const d = renameOption(db(), 's', '野值', '正式')
     expect(col(d).options).toEqual(['x', 'y', 'z', '正式'])
@@ -39,7 +49,9 @@ describe('选项', () => {
   it('删除只动列表,格子里的字留着', () => {
     const d = removeOption(db(), 's', 'x')
     expect(col(d)).toEqual({ id: 's', name: 'S', type: 'select', options: ['y', 'z'] })
-    expect(d.rows).toBe(d.rows); expect(d.rows[0].cells.s).toBe('x')
+    expect(d.rows[0].cells.s).toBe('x')
+    expect(d.views![1].form!.defaults).toEqual({ m: ['x'] })
+    expect(removeOption(db(), 'm', 'x').views![1].form!.defaults).toEqual({ s: 'x' })
   })
   it('排序、加一批、数用了几格', () => {
     expect(col(moveOption(db(), 's', 'z', 'x', false)).options).toEqual(['z', 'x', 'y'])

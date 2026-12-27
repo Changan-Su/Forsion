@@ -22,9 +22,8 @@ export function ranked<T extends { kind: VideoKind }>(list: readonly T[]): T[] {
 
 export type PageVerdict = 'load' | 'stop' | { ask: string }
 /**
- * What a page may request. The top page stays on allowed sites. What it loads may come from anywhere on the public internet,
- * as in a browser: pages keep their scripts and players on other hosts, and stopping those would leave no video to find.
- * It must be https on the default port, and the proxy keeps private addresses out.
+ * Top pages stay on allowed hosts over HTTPS on port 443. Embedded players may use other
+ * public hosts and HTTPS or WSS ports above 1023. The proxy blocks private addresses.
  */
 export function pageRequest(raw: string, top: boolean, allowed: (host: string) => boolean): PageVerdict {
   let u: URL
@@ -33,5 +32,7 @@ export function pageRequest(raw: string, top: boolean, allowed: (host: string) =
     if (u.protocol !== 'https:' || u.port || u.username || u.password) return 'stop'
     return allowed(u.hostname) ? 'load' : { ask: u.hostname }
   }
-  return u.protocol === 'data:' || u.protocol === 'blob:' || ((u.protocol === 'https:' || u.protocol === 'wss:') && !u.port) ? 'load' : 'stop'
+  if (u.protocol === 'data:' || u.protocol === 'blob:') return 'load'
+  if (u.protocol !== 'https:' && u.protocol !== 'wss:') return 'stop'
+  return !u.port || Number(u.port) >= 1024 ? 'load' : 'stop'
 }

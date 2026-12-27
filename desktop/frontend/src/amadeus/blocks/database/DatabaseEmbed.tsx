@@ -78,7 +78,7 @@ import { allPropertyTypes, getPropertyType, isStamped, newRowCells, resolveBaseT
 import { RelationPicker } from './propertyTypes.builtins'
 import { linkTarget, resolvePageName } from '@amadeus-shared/links'
 import { useDbStore } from '../../store/dbStore'
-import { mutateWithUndo, undoGroup } from '../../store/dbUndo'
+import { mutateWithUndo, undoGroup, withoutUndo } from '../../store/dbUndo'
 import { mutateLinked, renameNoteKey, setNoteCell } from './undoableEdits'
 import { handleUndoKey, keepFocus, useDbUndoKeys, withUndoToast } from './dbUndoKeys'
 import { renameDb } from '../../lib/dbFileOps'
@@ -2041,18 +2041,18 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
       ) : view.type === 'gantt' ? (
         <GanttBody db={db} rows={rows} view={view} openRow={openRow} rowTitle={rowTitle} addDateCol={addDateCol} patchView={(p) => patchView(view.id, p)} colIcon={(ct) => colMeta(ct).icon} />
       ) : formView && formMode === 'edit' && !hideTools && !opts ? (
-        <FormEditor key={view.id} db={db} view={view} publish={formPublish} mutate={m} undoKey={localMode ? undefined : dbRef} Menu={PopShell}
+        <FormEditor key={`${dbRef}:${view.id}`} db={db} view={view} publish={formPublish} mutate={m} undoKey={localMode ? undefined : dbRef} Menu={PopShell}
           colIcon={(ct) => colMeta(ct).icon} colLabel={(ct) => t(colMeta(ct).labelKey)}
           onPublish={onPublishView && ((e) => onPublishView(e, view))} />
       ) : formView ? ( // 只读不给表单视图:它渲的是可编辑 Cell,提交还会假报成功
         <FormBody
-          key={view.id}
+          key={`${dbRef}:${view.id}`}
           db={db}
           view={view}
           colIcon={(ct) => colMeta(ct).icon}
           renderCell={(row, col, sc, openOptions) => <Cell row={row} col={col} pagePath={pagePath} env={cellEnv} setCell={sc} openOptions={openOptions} />}
           renderOptions={(p) => <OptionsPop x={p.x} y={p.y} anchorTop={p.anchorTop} col={p.col} row={p.row} setCell={p.setCell} createOption={createOption} setOptionColor={setOptionColor} tools={optionTools} onClose={p.onClose} />}
-          onSubmit={(draft) => addRow(draft)}
+          onSubmit={(draft) => withoutUndo(() => addRow(draft))}
           onGoTable={() => { const tv = views.find((v) => !['kanban', 'calendar', 'gallery', 'chart', 'form', 'gantt'].includes(v.type)); if (tv) pickView(tv) }}
         />
       ) : (

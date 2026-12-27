@@ -11,6 +11,7 @@ textarea.fq-input { display: block; resize: none; field-sizing: content; max-hei
 .fq-input:disabled { opacity: 1; -webkit-text-fill-color: currentColor; }
 
 .fq-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(132px, 100%), 1fr)); gap: 6px; }
+.fq-tiles[data-stacked] { grid-template-columns: 1fr; }
 .fq-tiles[data-menu] { grid-template-columns: 1fr; max-height: 240px; overflow-y: auto; }
 .fq-tile {
   display: flex; align-items: center; gap: 9px; min-width: 0; padding: var(--fq-pad, 7px) 12px; border-radius: var(--radius-md); position: relative;
