@@ -481,6 +481,30 @@ describe('letters and focus', () => {
   })
 })
 
+describe('controls that act on the first press', () => {
+  it('action buttons in a read-only table', async () => {
+    const { ACTIONS_COL_ID } = await import('./DatabaseEmbed')
+    await mount(table({ columns: [{ id: 'a', name: 'Title', type: 'text' }, { id: ACTIONS_COL_ID, name: '', type: 'text' }] } as never), { readOnly: true, cellMeta: { r1: { [ACTIONS_COL_ID]: { actions: [{ act: 'go', label: 'Go' }] } } } })
+    const heard = vi.fn()
+    host().addEventListener('click', (e) => heard((e.target as HTMLElement).textContent))
+    await pressCell(host().querySelector('.amx-db-actbtn')!)
+    expect(heard).toHaveBeenCalledWith('Go')
+  })
+  it('Enter opens the picker of a linked cell, not one of the links in it', async () => {
+    const link = { id: 'l', name: 'Rel', type: 'rowlink', refDb: REF, multiple: true }
+    await mount(table({ columns: [{ id: 'a', name: 'Title', type: 'text' }, link], rows: [{ id: 'r1', cells: { a: 't1', l: ['r2'] } }, { id: 'r2', cells: { a: 't2' } }] } as never))
+    await pressCell(cell('r1', 'l')); await key('Enter')
+    expect([document.querySelectorAll('.amx-db-pop').length, data().rows[0].cells.l]).toEqual([1, ['r2']])
+  })
+  it('a bulk edit whose column changed type meanwhile goes back to the list and writes nothing', async () => {
+    await mount(); await tick('r1')
+    await act(async () => { host().querySelector<HTMLElement>('[data-bulk="edit"]')!.click() })
+    await act(async () => { document.querySelector<HTMLElement>('[data-bulk-col="s"]')!.click() })
+    await alter((d) => ({ ...d, columns: d.columns.map((c) => (c.id === 's' ? { ...c, type: 'text' } : c)) }))
+    expect([document.querySelector('[data-bulk-option]'), !!document.querySelector('[data-bulk-col="s"]')]).toEqual([null, true])
+  })
+})
+
 describe('notes shown as a table', () => {
   let dir = ''
   const notes = async (type: string, inMemory = false): Promise<HTMLElement[]> => {

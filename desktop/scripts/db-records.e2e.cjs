@@ -308,7 +308,7 @@ async function visualReview() {
     typography.body.line >= typography.body.size * 1.4 && typography.chip.size >= 12 && before.rowHeight <= 34 &&
     typography.names.every((name) => !name.clipped), typography)
   await title.locator('.amx-db-value-display').dblclick()
-  await title.locator('input').waitFor()
+  await title.locator('.amx-db-input').waitFor()
   await pause()
   const editing = await cellGeometry(title)
   verify('Editing preserves text origin, font and row geometry', Math.abs(before.rowHeight - editing.rowHeight) <= 1 &&
@@ -398,7 +398,7 @@ async function visualReview() {
   verify('Record page title is the title column itself, not repeated as a property', !peekTitle.h1 && peekTitle.title && peekTitle.first && !peekTitle.labels.some((l) => l.includes('任务名称')) && peekTitle.size >= 20, peekTitle)
   const prop = win.locator('.amx-db-peek [data-db-cell="name"]')
   await prop.locator('.amx-db-value-display').click()
-  await prop.locator('input').waitFor()
+  await prop.locator('.amx-db-input').waitFor()
   await focusSurface(prop, 'Peek property editor')
   await shoot('visual-light-peek-editing')
   await win.keyboard.press('Escape')

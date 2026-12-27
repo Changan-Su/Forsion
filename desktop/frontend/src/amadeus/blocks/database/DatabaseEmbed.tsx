@@ -1639,7 +1639,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
     return out
   }, [tree, collapsedNodes, view.id])
 
-  /** 表格视图今天没有开行入口(行首 28px 那格只放拖柄+删除,再塞第二个子元素会让表头/统计行错列)。
+  /** 表格视图今天没有开行入口(行首 28px 那格只放拖柄和勾选(触屏上是删除),再塞第二个子元素会让表头/统计行错列)。
    *  所以只读表把「开行」挂到整行上:点/回车即开,落在按钮/链接/输入控件上的那些不算。 */
   const canOpenRow = !!readOnly && !!onRowOpen
   const hitInteractive = (e: ReactMouseEvent): boolean => {
@@ -2297,7 +2297,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                   setDrag(null)
                 } : undefined}
               >
-                {/* 手柄和删除同处**一个**网格单元(首列 28px):行首必须只有一个子元素,
+                {/* 手柄和勾选(触屏上是删除)同处**一个**网格单元(首列 28px):行首必须只有一个子元素,
                     否则表头/统计行(各自只放一个占位 div)与数据行的列就错开了。
                     手柄单独 draggable、整行不 draggable —— 整行可拖会让单元格里的文字选不中。
                     ⚠️ 只读时这一格照样要在(空着),否则整行的网格轨道相对表头整体左移一格。 */}
@@ -2322,7 +2322,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
                     data-gcol={grid.enabled ? col.id : undefined} data-db-cell={readOnly ? undefined : col.id} tabIndex={readOnly ? undefined : grid.enabled ? -1 : 0}
                     onKeyDown={readOnly ? undefined : gridCellKeyDown}>
 
-                    {/* 缩进条 + 折叠钮只挂在**首个数据格**(标题列):行首 28px 那格已被拖柄/删除占满,
+                    {/* 缩进条 + 折叠钮只挂在**首个数据格**(标题列):行首 28px 那格已被拖柄和勾选占满,
                         再塞东西会让表头/统计行与数据行的网格轨道对不上(E9 那条对齐断言守的就是它)。 */}
                     {node && ci === 0 && (
                       <span className="amx-db-treelead" style={{ paddingLeft: node.depth * 14 }}>
