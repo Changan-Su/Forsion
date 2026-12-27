@@ -59,14 +59,25 @@ const PILL = '.amx-book-page:not([data-under]) .amx-pagepill, .amx-book-page:not
 const pageName = (i) => `page${String(i).padStart(4, '0')}.excalidraw.md`
 const PATH = (file) => `课/生物.notebook.fd/${file}`
 
-async function open(browser, query, options = {}) {
+async function open(browser, query, options = {}, far) {
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1280, height: 820 }, deviceScaleFactor: 1, ...options })
   const page = await context.newPage()
   page.on('pageerror', (e) => console.log('  [pageerror]', e.message))
+  if (far) await page.addInitScript(`(${farInk})(${JSON.stringify(far)})`)
   await page.goto(`${BASE}?notebook${query}`)
   await page.waitForSelector(PILL, { timeout: 60000 })
   await settled(page)
   return page
+}
+/** 在页面里跑:从别处往一页里加一笔。`when` = 等这一页的画布一进页面就写,不给 = 现在写。 */
+async function farInk({ p, id, y, when }) {
+  if (when) await new Promise((done) => {
+    const seen = new MutationObserver(() => { if (document.querySelector(`.amx-book-page[data-page="${when}"]`)) { seen.disconnect(); done() } })
+    seen.observe(document, { childList: true, subtree: true })
+  })
+  const text = window.__notebook.files.get(p)
+  const stroke = JSON.stringify({ id, type: 'freedraw', x: 300, y, width: 60, height: 20, angle: 0, strokeColor: '#e03131', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 0, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 1, version: 5, versionNonce: 9, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false, index: null, points: [[0, 0], [30, 20], [60, 5]], pressures: [], simulatePressure: true, lastCommittedPoint: null })
+  window.__notebook.external(p, text.replace(/"elements":\s*\[/, (m) => `${m}${stroke},`).replace(/,(\s*\])/, '$1'))
 }
 /** 只剩一块画布,而且露出来了。 */
 const settled = (page) => page.waitForFunction(() => {
@@ -79,8 +90,9 @@ const verticalSettled = (page) => page.waitForFunction(() => {
 }, null, { timeout: 15000 }).then(() => page.waitForTimeout(250))
 let skipped = false
 /** 一本缺省上下滚动的。这个 Xuan 不会的话说一声,整组跳过。 */
-async function openVertical(browser, query) {
-  const page = await open(browser, `${query}&view=vertical&side`)
+/** `far` = 画布一挂上就从别处写一笔(见 farInk)。 */
+async function openVertical(browser, query, far) {
+  const page = await open(browser, `${query}&view=vertical&side`, {}, far)
   if (await page.waitForSelector('.amx-strip-face', { timeout: 5000 }).catch(() => null)) return page
   await page.context().close()
   if (!skipped) console.log('SKIP V1-V7  | 这个 Xuan 不支持上下滚动')
@@ -222,6 +234,7 @@ async function draw(page, x, y) {
   await page.keyboard.press('Escape')
   await page.locator('.amx-book-page:not([data-under]) .excalidraw').first().focus()
   await page.keyboard.press('p')
+  await page.waitForTimeout(150) // 按键和落笔之间没有间隔时,落笔那一下工具还没换过来
   await page.mouse.move(x, y)
   await page.mouse.down()
   for (let i = 1; i <= 8; i++) await page.mouse.move(x + i * 14, y + (i % 2) * 12)
@@ -512,26 +525,18 @@ const scenarios = {
     check('V4 一页页写过去,画布最多三块,每页都多一笔', most <= 3 && String((await counts()).slice(2)) === String(before.slice(2).map((n) => n + 1)), { most, counts: await counts() })
     await page.context().close()
   },
-  /** 换画布那几百毫秒里从别处写进来的。 */
+  /** 从别处写进来的:写在图片页上、正换着画布时、画布刚挂上还没登记收外面的改动时。 */
   async verticalRemote(browser) {
     const page = await openVertical(browser, '&pages=4')
     if (!page) return
-    /** `when` = 等这一页的画布一挂上就写,不给 = 现在写。 */
-    const add = (i, id, y, when) => page.evaluate(async ({ p, id, y, when }) => {
-      while (when && !document.querySelector(`.amx-book-page[data-page="${when}"]`)) await new Promise(requestAnimationFrame)
-      const text = window.__notebook.files.get(p)
-      const stroke = JSON.stringify({ id, type: 'freedraw', x: 300, y, width: 60, height: 20, angle: 0, strokeColor: '#e03131', backgroundColor: 'transparent', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 0, opacity: 100, groupIds: [], frameId: null, roundness: null, seed: 1, version: 5, versionNonce: 9, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false, index: null, points: [[0, 0], [30, 20], [60, 5]], pressures: [], simulatePressure: true, lastCommittedPoint: null })
-      window.__notebook.external(p, text.replace(/"elements":\s*\[/, (m) => `${m}${stroke},`).replace(/,(\s*\])/, '$1'))
-    }, { p: PATH(pageName(i)), id, y, when })
-    const has = (i, id) => page.evaluate(({ p, id }) => window.__notebook.files.get(p).includes(`"${id}"`), { p: PATH(pageName(i)), id })
+    const has = (page, i, id) => page.evaluate(({ p, id }) => window.__notebook.files.get(p).includes(`"${id}"`), { p: PATH(pageName(i)), id })
     const picture = (i) => page.evaluate((n) => document.querySelector(`.amx-book-page:not([data-under]) [data-strip-page="${n}"] img`)?.src ?? null, i - 1)
     await seam(page)
     const was = await picture(2)
-    await add(2, 'far-a', 200)
+    await page.evaluate(farInk, { p: PATH(pageName(2)), id: 'far-a', y: 200 })
     await page.waitForFunction(({ n, was }) => { const now = document.querySelector(`.amx-book-page:not([data-under]) [data-strip-page="${n}"] img`)?.src; return now && now !== was }, { n: 1, was }, { timeout: 8000 }).catch(() => {})
     check('V5 另一台设备写了图片页:图换成新的,人不动', await picture(2) !== was && await front(page) === pageName(1), { front: await front(page) })
-    // 新画布取了种子、还没登记上的那一段:读文件一慢就错过了,所以这一组不带 slow
-    const race = add(2, 'far-b', 400, pageName(2))
+    const race = page.evaluate(farInk, { p: PATH(pageName(2)), id: 'far-b', y: 400, when: pageName(2) })
     const at2 = await sheet(page, 2)
     await pen(page, at2.x + 200, at2.y + 60)
     await race
@@ -540,8 +545,17 @@ const scenarios = {
     const own = await sheet(page, 2)
     await pen(page, own.x + 200, own.y + 160)
     await page.waitForTimeout(1600)
-    check('V5 正换着画布时写进来的也还在,之后接着写不会冲掉', await has(2, 'far-a') && await has(2, 'far-b') && await count(page, pageName(2)) >= 4, { a: await has(2, 'far-a'), b: await has(2, 'far-b'), count: await count(page, pageName(2)) })
+    check('V5 正换着画布时写进来的也还在,之后接着写不会冲掉', await has(page, 2, 'far-a') && await has(page, 2, 'far-b') && await count(page, pageName(2)) === 44, { a: await has(page, 2, 'far-a'), b: await has(page, 2, 'far-b'), count: await count(page, pageName(2)) })
     await page.context().close()
+
+    // 引擎第一次装要几百毫秒:画布已经取了内容,还收不到外面的改动
+    const fresh = await openVertical(browser, '&pages=2', { p: PATH(pageName(1)), id: 'far-c', y: 700, when: pageName(1) })
+    await fresh.waitForTimeout(600)
+    const first = await sheet(fresh, 1)
+    await draw(fresh, first.x + 300, first.y + 420)
+    await fresh.waitForTimeout(1600)
+    check('V5 画布刚挂上那一刻写进来的,接着写也不会冲掉', await has(fresh, 1, 'far-c') && await count(fresh, pageName(1)) === 42, { c: await has(fresh, 1, 'far-c'), count: await count(fresh, pageName(1)) })
+    await fresh.context().close()
   },
   async verticalSwitch(browser) {
     const page = await openVertical(browser, '&pages=4')
@@ -593,7 +607,7 @@ const scenarios = {
     await verticalSettled(page)
     const [now, front1] = [await sheet(page, 1), await front(page)]
     const { dark: ink } = await inked(page, { x: now.x + (spot.x - first.x) - 4, y: now.y + (spot.y - first.y) - 12, width: 130, height: 26 })
-    check('V7 写完马上滚走:没有一帧是空的,那一页的图上有刚写的', seen.bad === 0 && front1 === pageName(2) && ink > 30, { ...seen, front: front1, ink })
+    check('V7 写完马上滚走:没有一帧是空的,那一页的图上有刚写的', seen.bad === 0 && front1 === pageName(2) && ink > 30, { ...seen, front: front1, ink, count: await count(page, pageName(1)) })
     await page.context().close()
   },
   /** 笔还在画布手里,没到那一页的文件里。 */

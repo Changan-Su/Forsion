@@ -4,7 +4,8 @@ import { fileReferenceKey } from '../../store/fileIdentity'
  *  —— 格式细节见 shared/amadeus/excalidraw/format。 */
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { lazyRetry } from '../../../lazyRetry'
-import { holdDrawing, useDrawStore, registerDrawingApplier } from '../../store/drawingStore'
+import { holdDrawing, useDrawStore, registerDrawingApplier, type DrawingRemoteApplier } from '../../store/drawingStore'
+import { mergeScenes, sameElements, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { useVisualTheme as useTheme } from '../../../stores/themeStore'
 import { registerMessages, useI18n } from '../../../i18n'
 import { amadeus } from '../../api'
@@ -128,8 +129,9 @@ function Board({ target, settings: saved, context, generation, readOnly = false,
   // 笔记本里没有无限画布:手工排进目录的无限白板按 A4 显示,文件不改
   const settings = useMemo(() => (book && !saved.paper ? { ...saved, paper: 'A4' as const } : saved), [saved, !book])
   const [seed] = useState(() => useDrawStore.getState().seedFor(target) ?? {})
-  /** 画布已经跟上了挂载以后写进这份文件的东西(见 registerApplier)。 */
-  const caughtUp = useRef(false)
+  const applier = useRef<DrawingRemoteApplier | null>(null)
+  /** 画布装好以后报过第一次场景了(见 onSceneChange)。 */
+  const loaded = useRef(false)
   const [initialTools] = useState(() => book ? book.tools.read() : useDrawStore.getState().toolsFor(target))
   const root = usePageStore((s) => s.vaultRoot)
   const path = useDrawStore((s) => s.entries[target]?.path ?? '')
@@ -173,19 +175,25 @@ function Board({ target, settings: saved, context, generation, readOnly = false,
           }}
           onSceneChange={(readScene, penDown) => {
             const store = useDrawStore.getState()
-            if (!readOnly && caughtUp.current && store.gen === generation) store.save(target, penDown ? readScene : readScene(), owner.current)
+            if (store.gen !== generation) return
+            if (!loaded.current) {
+              loaded.current = true
+              // 从取种子到引擎装好隔着几百毫秒。这中间别处写进来的(图片页上的笔、Agent、另一台设备)画布没见过,照它报的存就冲掉了。
+              // 登记应用器那一刻补也不行:引擎随后才装入种子,补的又被盖掉。第一次报场景 = 已经装好
+              const now = store.seedFor(target)
+              if (now && now !== seed && !sameElements(seed.elements ?? [], now.elements ?? [])) {
+                applier.current?.(now)
+                if (!readOnly) store.save(target, JSON.stringify(mergeScenes(JSON.parse(readScene()) as SceneLike, now)), owner.current)
+                return
+              }
+            }
+            if (!readOnly) store.save(target, penDown ? readScene : readScene(), owner.current)
           }}
-          // 从取种子到登记上隔着装引擎的几百毫秒。这中间别处写进来的(图片页上的笔、Agent、另一台设备)画布没见过,
-          // 它照旧种子存一次就把那些冲掉了:登记时先补上,补上之前不存。
           registerApplier={(fn) => {
             if (useDrawStore.getState().gen !== generation) return () => {}
+            applier.current = fn
             const off = registerDrawingApplier(target, fn)
-            if (!caughtUp.current) {
-              caughtUp.current = true
-              const now = useDrawStore.getState().seedFor(target)
-              if (now && now !== seed) fn(now)
-            }
-            return off
+            return () => { off(); if (applier.current === fn) applier.current = null }
           }}
           // 右键「发给 Tangu」(boardSendToTangu.ts):放宽类型展开传,钉的 Xuan 0.1.0 类型里还没有这个 prop。
           {...sendToTanguProps(path, readOnly)}
