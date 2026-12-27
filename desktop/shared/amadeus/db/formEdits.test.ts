@@ -96,14 +96,21 @@ describe('把改过的答案写回那一行', () => {
     expect(writtenCells(merge(d, { ...was, 没有这列: 1 }), 'a', { ...was, 没有这列: 1 })).toEqual({ ...was, from: '熟人' })
     expect(writtenCells(d, 'a', was)).toBeNull()
   })
-  it('列删了、列换过类型放不下、选项删了、成了提交人列:不写', () => {
+  it('列删了、列换过类型放不下、选项删了、成了提交人列:不写;换了类型、选项删了的计入 kept', () => {
     const d = start(), now = { ...was, name: '乙', from: '其他' }
     expect(cells(apply({ ...d, columns: d.columns.filter((c) => c.id !== 'name') }, now).db)).toMatchObject({ name: '甲', from: '其他' })
     const typed = (type: string): DbFile => ({ ...d, columns: d.columns.map((c) => (c.id === 'name' ? { ...c, type } : c)) })
-    for (const type of ['number', 'formula', 'person']) expect(cells(apply(typed(type), now).db)).toMatchObject({ name: '甲', from: '其他' })
-    expect(cells(apply(removeOption(d, 'from', '其他'), now).db)).toMatchObject({ name: '乙', from: '朋友' })
+    for (const type of ['number', 'formula', 'person']) {
+      const out = apply(typed(type), now)
+      expect(cells(out.db)).toMatchObject({ name: '甲', from: '其他' })
+      expect(out.done[0].kept).toBe(1)
+    }
+    const less = apply(removeOption(d, 'from', '其他'), now)
+    expect(cells(less.db)).toMatchObject({ name: '乙', from: '朋友' })
+    expect(less.done[0].kept).toBe(1)
     const user = { ...d, views: [{ ...d.views![0], form: { ...d.views![0].form, submitterCol: 'name' } }] }
     expect(cells(apply(user, now).db)).toMatchObject({ name: '甲', from: '其他' })
+    expect(apply(user, now).done[0].kept).toBe(0)
   })
   it('行被删了不加回来,结果里没有这一份;修改时间只在行真的变了时写', () => {
     const gone = { ...start(), rows: [] }

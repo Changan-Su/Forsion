@@ -40,7 +40,7 @@ export function editAnswers(columns: DbColumn[], questions: FormQuestion[], stor
 
 /** 一份改过的答案。was = 上次由这份答案写进表里的内容,now = 现在的内容。 */
 export interface AnswerEdit { id: string; was: Record<string, CellValue>; now: Record<string, CellValue> }
-/** 改完的结果。cells = 到现在为止由这份答案写进表里的内容,下次改的时候当 was;kept = 主人改过、没有动的格数。 */
+/** 改完的结果。cells = 到现在为止由这份答案写进表里的内容,下次改的时候当 was;kept = 他改了、表里却没有跟着改的格数。 */
 export interface AnswerEdited { id: string; cells: Record<string, CellValue>; kept: number }
 
 /** 刚并进表的一份,实际写进那一行的是什么:选项换过名的是新名字,没地方放的列不在里面。表里没有这一行回 null。 */
@@ -57,7 +57,7 @@ const fits = (c: DbColumn, v: CellValue | undefined, anyOption = false): boolean
 
 /** 把填写人改过的答案写回他那一行。只写他这次改了、并且表里现在的值还等于上次由这份答案写进去的值的格子;改成空的就清空。
  *  比的是按现在的选项名换算过的旧值:选项改过名不算主人改过,主人自己把格子写回旧名字算。
- *  不写的:主人改过的(计入 kept),列没了,列换过类型、旧值或新值放不下的,选项已经删掉的,「提交人」那一列。
+ *  不写的:主人改过的,列换过类型、旧值或新值放不下的,选项已经删掉的。这三种计入 kept:不会再试,要告诉主人。列没了的和「提交人」那一列不写也不计。
  *  表里没有这一行(主人删了)不加回来;同一个行编号出现两次,分不清是哪一行。这两种整份不动,结果里没有这一份。stamp = 行真的变了才写的格子(修改时间)。 */
 export function applyAnswerEdits(d: DbFile, edits: AnswerEdit[], opts: { stamp?: (d: DbFile) => Record<string, CellValue> } = {}): { db: DbFile; done: AnswerEdited[] } {
   const done: AnswerEdited[] = [], secret = submitterCols(d), rows = [...d.rows]
@@ -71,8 +71,8 @@ export function applyAnswerEdits(d: DbFile, edits: AnswerEdit[], opts: { stamp?:
     let kept = 0, changed = false
     for (const c of d.columns) {
       const was = named(c, at(e.was, c.id)), now = named(c, at(e.now, c.id)), here = at(cells, c.id)
-      if (secret.has(c.id) || same(was, now) || !fits(c, was, true) || !fits(c, now)) continue
-      if (!same(here, was)) { if (!same(here, now)) kept++; continue }
+      if (secret.has(c.id) || same(was, now)) continue
+      if (!fits(c, was, true) || !fits(c, now) || !same(here, was)) { if (!same(here, now)) kept++; continue }
       changed = true
       if (now === undefined || isEmpty(now)) { delete cells[c.id]; delete wrote[c.id] } else cells[c.id] = wrote[c.id] = now
     }
