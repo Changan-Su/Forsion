@@ -19,8 +19,9 @@ import {
   ArrowUp, Square, Mic, X, ClipboardList, Check, ChevronDown, ChevronRight, Users, Sparkles,
   Hand, ShieldCheck, ShieldAlert, Settings2, SlidersHorizontal, Lightbulb, CircleHelp, MessageCircle, Bot, Loader2, Clock, Zap, AudioLines, CircleAlert, CornerDownRight, Split, BookOpen, type LucideIcon } from 'lucide-react'
 import { joinVoiceText, useVoiceInput } from '../../hooks/useVoiceInput'
-import { CALL_TEXT_MAX, getCallPresence, onCallEvent, openCallLayer, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
-import { resolveRealtimeCall } from '../../services/realtimeModel'
+import { CALL_TEXT_MAX, sessionCallMode, onCallEvent, openCallLayer, postCallEvent, sendTextToCall, subscribeCallPresence, useRealtimeConfig } from '../../services/realtimeCall'
+import { effectiveTtsConfig } from '../../services/ttsService'
+import { dictationStreamable, resolveRealtimeCall, type ChatCallParams } from '../../services/realtimeModel'
 import { claimComposerPrefill, subscribeComposerPrefill } from '../../amadeus/plugins/tanguSeam'
 import { VoiceRecordingBar } from './VoiceRecordingBar'
 
@@ -840,9 +841,10 @@ export const Composer2: React.FC<{
   const [callStarting, setCallStarting] = useState(false)
   const [callError, setCallError] = useState('')
   const phoneCall = !!window.tangu?.mobile // 手机:通话走云网关,通话卡是页面顶上的一条(mini/VoiceCallView 的 VoiceCallBar)
-  // 这个会话正在 Mini 里通话 → 纯文字送进电话(见 sendMessage)
-  const callSessionId = useSyncExternalStore(subscribeCallPresence, getCallPresence)
-  const inCall = !!activeSessionId && callSessionId === activeSessionId
+  const callPresenceMode = useSyncExternalStore(subscribeCallPresence, () => sessionCallMode(activeSessionId))
+  const hasCall = callPresenceMode !== null
+  const inCall = callPresenceMode === 'realtime'
+  const chatCallId = liveOwnerResolved && !phoneCall && callPresenceMode === 'chat' ? activeSessionId : null
   // 输入建议(promptSuggest.ts,默认开):一轮结束后猜的下一句,空输入框里显示,Tab 填入。
   // 只认明确给了 sessionId 的输入框(聊天视图)。和占位文字一样常驻:只有新一轮起跑才作废(appStore subscribeRun),
   // 打字 / Tab 采用都只是因为输入框不空而藏起来,删空了还在。
@@ -873,6 +875,20 @@ export const Composer2: React.FC<{
         [e.sessionId]: { ...st.configBySession[e.sessionId], thinkingLevel: e.level as AgentConfig['thinkingLevel'], ...(e.level !== 'max' ? { ultra: undefined } : {}) } } } : {})
     })
   }, [liveOwnerResolved])
+  // Mini has a separate store. Only publish updates for the connected chat call.
+  const callSessionModel = useApp((s) => chatCallId ? s.sessions.find((x) => x.id === chatCallId)?.model_id : undefined)
+  const callSessionCfg = useApp((s) => chatCallId ? s.configBySession[chatCallId] : undefined)
+  const activeRunId = useApp((s) => chatCallId ? s.runningBySession[chatCallId] : undefined)
+  useEffect(() => {
+    if (!chatCallId) return
+    const st = useApp.getState()
+    const { modelId, agentConfig } = st.voiceRunParams(chatCallId)
+    const modelName = st.modelsResp?.models?.find((m) => m.id === modelId)?.name || modelId.split('/').pop()
+    postCallEvent({ kind: 'run', sessionId: chatCallId, run: { model_id: modelId, agent_config: agentConfig }, modelName })
+  }, [chatCallId, callSessionModel, callSessionCfg])
+  useEffect(() => {
+    if (chatCallId && activeRunId) postCallEvent({ kind: 'run-started', sessionId: chatCallId, runId: activeRunId })
+  }, [chatCallId, activeRunId])
   const startVoiceCall = async () => {
     if (callStarting) return
     track('chat.voiceCall') // 打过一通 = 通话键首次提示「会了」(宿主 amadeus/plugins/hostTips.ts)
@@ -891,8 +907,19 @@ export const Composer2: React.FC<{
       // 通话只走本端的引擎(桌面 = 本机引擎,只收回环;手机 = 云网关);绑在别的电脑上的会话没有 WebSocket 转发,别带着令牌白连一趟
       if (target.key !== 'home') { setCallError(t(phoneCall ? 'livecall.cloudOnly' : 'livecall.localOnly')); return }
       const { modelId, agentConfig } = useApp.getState().voiceRunParams(sid)
+      const cfg = phoneCall ? null : await window.tangu?.getConfig?.().catch(() => null)
+      if (!phoneCall && (!cfg || cfg.voiceCallMode === null)) { setCallError(t('livecall.configFailed')); return }
+      const localAsrReady = cfg?.asrBackend === 'local' ? !!(await window.tangu?.asrLocalStatus?.().catch(() => null))?.ready : false
+      const st = useApp.getState()
+      const ttsCfg = cfg ? effectiveTtsConfig(cfg, st.modelsResp, forsionSignedIn) : null
+      const chat: ChatCallParams | undefined = cfg ? {
+        tts: ttsCfg?.ttsModelId?.trim() ? { model: ttsCfg.ttsModelId.trim(), ...(ttsCfg.ttsVoice ? { voice: ttsCfg.ttsVoice } : {}), ...(ttsCfg.ttsSpeed && ttsCfg.ttsSpeed !== 1 ? { speed: ttsCfg.ttsSpeed } : {}) } : null,
+        asr: dictationStreamable(cfg, { bridge: !!window.tangu?.openVoiceInput, localReady: localAsrReady, signedIn: forsionSignedIn, directProviderIds: (st.modelsResp?.directProviders || []).map((p) => p.providerId) }),
+        modelName: st.modelsResp?.models?.find((m) => m.id === modelId)?.name || modelId.split('/').pop() || '',
+      } : undefined
       const view = { type: 'voice-call', params: { sessionId: sid, model: realtimeModel, voice: realtimeVoice, title: t('livecall.title'),
-        agentSlug: agentConfig.agentSlug, run: { model_id: modelId, agent_config: agentConfig } } }
+        agentSlug: agentConfig.agentSlug, run: { model_id: modelId, agent_config: agentConfig },
+        ...(chat ? { chat, mode: cfg?.voiceCallMode === 'chat' ? 'chat' : 'realtime' } : {}) } }
       // 同一会话再按一次 = 把(可能被 ⌘⇧M 藏起来的)通话卡叫回来:Mini 只更新同一 leaf 的参数,不重挂、不重拨(e2e R14)。
       // 手机没有 Mini 窗:同一组参数交给页面顶上的通话条(正在打时再按同样不重拨;上一通已经收线则拨新的,见 openCallLayer)。
       if (window.tangu?.openMini) window.tangu.openMini({ view, mainView: { type: 'chat', params: { sessionId: sid } }, title: t('livecall.title') })
@@ -2153,12 +2180,12 @@ export const Composer2: React.FC<{
     <ChatBoxSubmit
       className="t2c-live-control"
       // 通话键首次提示的锚点(宿主 amadeus/plugins/hostTips.ts 登记;billing 决定文案说扣额度还是服务商收费):只在它真是「开始通话」时挂,通话中按它是叫回 Mini,不提示
-      data-guide-anchor={inCall ? undefined : 'chat-call'}
+      data-guide-anchor={hasCall ? undefined : 'chat-call'}
       data-call-billing={realtimeModel && realtimeModel === cloudCallModel?.id ? 'cloud' : 'direct'}
       onClick={() => { void startVoiceCall() }}
       disabled={!!disabled || callStarting}
-      title={t(inCall ? 'livecall.return' : 'livecall.start')}
-      aria-label={t(inCall ? 'livecall.return' : 'livecall.start')}
+      title={t(hasCall ? 'livecall.return' : 'livecall.start')}
+      aria-label={t(hasCall ? 'livecall.return' : 'livecall.start')}
     >
       {callStarting ? <Loader2 size={16} className="spin" /> : <AudioLines size={16} />}
     </ChatBoxSubmit>

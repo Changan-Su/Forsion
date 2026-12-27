@@ -54,7 +54,12 @@ export interface CallState {
   analyser: AnalyserNode | null
   /** 接通(ready)的时刻;通话计时从这里起。 */
   connectedAt: number | null
+  mode?: CallMode
+  line?: string | null
+  acting?: boolean
+  waiting?: boolean
 }
+export type CallMode = 'realtime' | 'chat'
 
 export interface StartCallOptions {
   target: EngineTarget
@@ -71,6 +76,8 @@ export interface StartCallOptions {
   onActivity?: () => void
   /** 引擎改正了某行语音转写(实时模型听对、旁路识别听错时)。 */
   onTranscriptFix?: (messageId: string, text: string) => void
+  connectedAt?: number | null
+  muted?: boolean
 }
 
 /** 跨窗口事件(通话跑在 Mini 窗,聊天区在主窗):localStorage 的 storage 事件只投给**别的**窗口。 */
@@ -80,6 +87,8 @@ export type CallEvent = { kind: 'activity'; sessionId: string } | { kind: 'effor
   | { kind: 'text'; sessionId: string; text: string; id: string; at: number } | { kind: 'text-ack'; id: string }
   /** Mini → 主窗:引擎用实时模型听到的原话改正了一行语音转写(轮询不刷已显示的消息,得点名替换)。 */
   | { kind: 'transcript'; sessionId: string; messageId: string; text: string }
+  | { kind: 'run'; sessionId: string; run: StartCallOptions['run']; modelName?: string }
+  | { kind: 'run-started'; sessionId: string; runId: string }
 const callEventListeners = new Set<(e: CallEvent) => void>()
 export function postCallEvent(e: CallEvent): void {
   try { localStorage.setItem(CALL_EVENT_KEY, JSON.stringify({ ...e, n: `${Date.now()}-${Math.random()}` })) } catch { /* ignore */ }
@@ -108,17 +117,27 @@ export function subscribeCallLayer(fn: () => void): () => void {
 const ACTIVE_KEY = 'forsion_voice_call_active'
 const presenceListeners = new Set<() => void>()
 let presenceWired = false
-export function setCallPresence(sessionId: string | null): void {
-  try { if (sessionId) localStorage.setItem(ACTIVE_KEY, sessionId); else localStorage.removeItem(ACTIVE_KEY) } catch { /* ignore */ }
+const ACTIVE_MODE_KEY = 'forsion_voice_call_active_mode'
+export function setCallPresence(sessionId: string | null, mode: CallMode = 'realtime'): void {
+  try {
+    if (sessionId) { localStorage.setItem(ACTIVE_MODE_KEY, mode); localStorage.setItem(ACTIVE_KEY, sessionId) }
+    else { localStorage.removeItem(ACTIVE_KEY); localStorage.removeItem(ACTIVE_MODE_KEY) }
+  } catch { /* ignore */ }
   presenceListeners.forEach((l) => l())
+}
+export function getCallPresenceMode(): CallMode | null {
+  try { return localStorage.getItem(ACTIVE_MODE_KEY) === 'chat' ? 'chat' : 'realtime' } catch { return null }
 }
 export function getCallPresence(): string | null {
   try { return localStorage.getItem(ACTIVE_KEY) } catch { return null }
 }
+export function sessionCallMode(sessionId: string | null | undefined): CallMode | null {
+  return sessionId && getCallPresence() === sessionId ? getCallPresenceMode() : null
+}
 export function subscribeCallPresence(fn: () => void): () => void {
   if (!presenceWired) {
     presenceWired = true
-    window.addEventListener('storage', (e) => { if (e.key === ACTIVE_KEY || e.key === null) presenceListeners.forEach((l) => l()) })
+    window.addEventListener('storage', (e) => { if (e.key === ACTIVE_KEY || e.key === ACTIVE_MODE_KEY || e.key === null) presenceListeners.forEach((l) => l()) })
   }
   presenceListeners.add(fn)
   return () => { presenceListeners.delete(fn) }
@@ -174,7 +193,8 @@ let callKeep: CallKeepHost | null = null
 let keepSeq = 0
 export const setCallKeepHost = (h: CallKeepHost | null): void => { callKeep = h }
 
-let controls: { mic(id: string): Promise<void>; speaker(id: string): Promise<void>; run(run: StartCallOptions['run']): void; text(text: string): boolean } | null = null
+export interface CallControls { mic(id: string): Promise<void>; speaker(id: string): Promise<void>; run(run: StartCallOptions['run']): void; text(text: string): boolean }
+let controls: CallControls | null = null
 
 const emit = (): void => listeners.forEach((l) => l())
 const patch = (p: Partial<CallState>): void => { if (state) { state = { ...state, ...p }; emit() } }
@@ -202,10 +222,33 @@ export const updateCallRun = (run: StartCallOptions['run']): void => controls?.r
 /** 通话中打的字:模型的话当场停(同插话),文字送进电话,模型用语音回。没接通返回 false。 */
 export const sendCallText = (text: string): boolean => controls?.text(text) ?? false
 
+// Late callbacks from a replaced connection cannot update the current call.
+export function claimCall(init: CallState, finish: (error?: string) => void, ctl: CallControls): { own(p: Partial<CallState>): void; release(error?: string): void; current(): boolean } {
+  if (state) endCall()
+  lastError = null
+  state = init
+  teardown = finish
+  controls = ctl
+  emit()
+  const current = (): boolean => teardown === finish
+  return {
+    current,
+    own: (p) => { if (current()) patch(p) },
+    release: (error) => {
+      if (!current()) return
+      teardown = null
+      controls = null
+      lastError = error || null
+      state = null
+      emit()
+    },
+  }
+}
+
 export async function startCall(o: StartCallOptions): Promise<void> {
   if (state) endCall()
   lastError = null
-  state = { sessionId: o.sessionId, phase: 'connecting', muted: false, working: null, analyser: null, connectedAt: null }
+  state = { sessionId: o.sessionId, phase: 'connecting', muted: !!o.muted, working: null, analyser: null, connectedAt: o.connectedAt ?? null }
   emit()
 
   let stream: MediaStream | null = null
@@ -391,7 +434,7 @@ export async function startCall(o: StartCallOptions): Promise<void> {
           sock.send(pcm.buffer)
         }
         attachMic()
-        own({ phase: 'listening', analyser: micAnalyser, connectedAt: Date.now() })
+        own({ phase: 'listening', analyser: micAnalyser, connectedAt: o.connectedAt ?? Date.now() })
         break
       }
       case 'input_audio_buffer.speech_started':

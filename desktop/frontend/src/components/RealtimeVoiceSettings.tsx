@@ -179,6 +179,16 @@ export function RealtimeVoiceSettings({ stored, providers, onSaved, cloudModel =
           <SettingsRow fit="inline" label={t('settings.realtime.model')} control={
             <button type="button" className="voice-link realtime-model-link" onClick={() => onOpen?.('call-model')}>{modelName}<ChevronRight size={13} /></button>
           } />
+          {window.tangu?.openMini && !window.tangu.mobile && (
+            <SettingsRow fit="inline" anchor="voice-call-mode" label={t('settings.realtime.mode')} description={t('settings.realtime.modeHint')} control={
+              <select aria-label={t('settings.realtime.mode')} disabled={stored.voiceCallMode === null} value={stored.voiceCallMode === null ? '' : stored.voiceCallMode ?? 'realtime'}
+                onChange={(e) => void save({ voiceCallMode: e.target.value === 'chat' ? 'chat' : 'realtime' }).catch(() => setNote(t('livecall.saveFailed')))}>
+                {stored.voiceCallMode === null && <option value="">{t('livecall.configFailed')}</option>}
+                <option value="realtime">{t('settings.realtime.modeRealtime')}</option>
+                <option value="chat">{t('settings.realtime.modeChat')}</option>
+              </select>
+            } />
+          )}
         </div>
       )}
       {on && <VoiceGallery title={t('settings.realtime.voice')} system={system} mine={mine} value={effectiveVoice} previewScope="call" onPick={pickItem}

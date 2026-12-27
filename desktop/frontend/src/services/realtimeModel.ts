@@ -55,3 +55,25 @@ export function resolveRealtimeCall(cfg: Pick<StoredDesktopConfig, 'realtimeMode
   const voice = cfg.realtimeVoice?.trim() || ''
   return { model, voice: voice || (model && cloud.model && model === cloud.model.id ? cloudDefaultVoice(model, cloud.model) : '') }
 }
+
+export interface ChatCallParams {
+  tts: { model: string; voice?: string; speed?: number } | null
+  asr: boolean
+  modelName: string
+}
+
+export function chatCallReady(p: ChatCallParams | null | undefined): p is ChatCallParams & { tts: NonNullable<ChatCallParams['tts']> } {
+  return !!p && p.asr && !!p.tts?.model
+}
+
+export function dictationStreamable(
+  cfg: { asrBackend?: string; asrModelId?: string } | null | undefined,
+  o: { bridge: boolean; localReady?: boolean; signedIn: boolean; directProviderIds: readonly string[] },
+): boolean {
+  if (!o.bridge || !cfg) return false
+  if (cfg.asrBackend === 'local') return !!o.localReady
+  const id = (cfg.asrModelId || '').trim()
+  const i = id.indexOf('/')
+  if (i > 0 && o.directProviderIds.includes(id.slice(0, i))) return /^qwen3-asr-flash-realtime(?:-\d{4}-\d{2}-\d{2})?$/.test(id.slice(i + 1))
+  return o.signedIn
+}

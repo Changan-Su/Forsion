@@ -25,6 +25,9 @@ function sseLines(events) {
   return events.map((e) => ({ seq: ++seq, type: e.type, payload: e.payload || {}, delay: e.delay || 0 }))
 }
 
+// The override owns the streaming response until it closes.
+const HANDLED = Symbol('stub-handled')
+
 /**
  * 起一个桩后端。返回 { url, seen, queue, close }。
  *  - queue.push(events):给下一次 run 排一份剧本(不排=只回一条 done)
@@ -96,7 +99,8 @@ async function startStubEngine(data = {}) {
 
     // Per-scenario overrides for persisted child sessions and configuration round trips.
     if (typeof data.override === 'function') {
-      const result = await data.override({ path: p, method: req.method, url: u, body, headers: req.headers });
+      const result = await data.override({ path: p, method: req.method, url: u, body, headers: req.headers, req, res });
+      if (result === HANDLED) return;
       if (result !== undefined) return scripted(result);
     }
 
@@ -336,4 +340,4 @@ async function startStubEngine(data = {}) {
   };
 }
 
-module.exports = { startStubEngine };
+module.exports = { startStubEngine, HANDLED };

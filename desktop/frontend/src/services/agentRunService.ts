@@ -171,6 +171,7 @@ export async function startRun(
     quotaFallback?: boolean
     /** 用户改过、模型还没看到的原生卡片状态(#1086 03a);引擎只在本端报了 intelligent-ui.v1 时收。 */
     uiState?: UIStateSnapshot[]
+    ephemeralHint?: string
     /** 输入框参数行(图片 / 视频)发出时的设置;只有声明了 composer.make 的模式才有。 */
     make?: ComposerMake
   },
@@ -209,6 +210,7 @@ export async function startRun(
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},
       ...(params.quotaFallback ? { quota_fallback: true } : {}),
+      ...(params.ephemeralHint ? { ephemeral_hint: params.ephemeralHint } : {}),
       ...(params.uiState?.length ? { ui_state: params.uiState } : {}),
       ...(params.make ? { make: params.make } : {}),
     }),
@@ -218,22 +220,23 @@ export async function startRun(
   return r.json()
 }
 
-async function requestAbort(t: EngineTarget, runId: string): Promise<{ settled?: boolean; status?: string }> {
+async function requestAbort(t: EngineTarget, runId: string, keepalive = false): Promise<{ settled?: boolean; status?: string }> {
   // 超时覆盖读取 body 的全过程,不只等 HTTP 响应头。
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(new DOMException('Stop request timed out', 'TimeoutError')), 5000)
   try {
     const r = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/abort`, {
-    method: 'POST',
-    signal: ac.signal,
+      method: 'POST',
+      signal: ac.signal,
+      ...(keepalive ? { keepalive: true } : {}),
     })
     if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
     return await r.json()
   } finally { clearTimeout(timer) }
 }
 
-export async function abortRun(t: EngineTarget, runId: string): Promise<void> {
-  await requestAbort(t, runId)
+export async function abortRun(t: EngineTarget, runId: string, keepalive = false): Promise<void> {
+  await requestAbort(t, runId, keepalive)
 }
 
 /** Skips one idle summary only. The operation id prevents cancelling a later summary. */
@@ -280,15 +283,29 @@ export async function steerRun(
   t: EngineTarget,
   runId: string,
   params: { message: string; attachments?: Attachment[]; newTopic?: boolean; make?: ComposerMake },
-): Promise<{ ok: boolean; reason?: string; userMessageId?: string }> {
+): Promise<{ ok: boolean; reason?: string; userMessageId?: string; delivered?: 'tool'; receiptUnknown?: boolean }> {
   const r = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/steer`, {
     method: 'POST',
     body: JSON.stringify({ message: params.message, attachments: params.attachments || [], ...(params.newTopic ? { newTopic: true } : {}), ...(params.make ? { make: params.make } : {}) }),
   })
   if (r.status === 409) return { ok: false, reason: 'not_active' }
   if (!r.ok) throw new Error((await r.text().catch(() => '')) || `HTTP ${r.status}`)
-  const j = await r.json().catch(() => ({}))
-  return { ok: true, userMessageId: j.userMessageId }
+  const j = await r.json().catch(() => null)
+  // A successful POST must not be resent if its receipt was unreadable.
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: true, receiptUnknown: true }
+  return { ok: true, userMessageId: j.userMessageId, ...(j.delivered === 'tool' ? { delivered: 'tool' as const } : {}) }
+}
+
+/** Only an explicit refusal pauses dictation. Transport failures leave availability unknown. */
+export async function sendRunPartial(t: EngineTarget, runId: string, text: string, seq: number): Promise<boolean | undefined> {
+  try {
+    const response = await engineRequest(t, `/agent/runs/${encodeURIComponent(runId)}/partial`, {
+      method: 'POST', body: JSON.stringify({ text, seq }), signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) return
+    const result = await response.json()
+    return typeof result?.accepted === 'boolean' ? result.accepted : undefined
+  } catch { return undefined }
 }
 
 /** Wake queued input in the SAME run. Old engines may reject flush; never fall back to abort. */

@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentRunEvent } from '../types'
+import { setCallPresence } from '../services/realtimeCall'
+import { speakMessage } from '../services/ttsService'
+vi.mock('../services/ttsService', async (original) => ({
+  ...await original<typeof import('../services/ttsService')>(), speakMessage: vi.fn(),
+}))
 const service = vi.hoisted(() => ({ subscribe: vi.fn(), stop: vi.fn(), active: vi.fn(), messages: vi.fn(), history: vi.fn() }))
 vi.mock('../services/agentRunService', async (original) => ({
   ...await original<typeof import('../services/agentRunService')>(),
@@ -39,6 +44,24 @@ afterEach(async () => { abortAllTanguRuns(); await Promise.resolve(); useApp.set
 const message = () => useApp.getState().messagesBySession['batch-session'][0]
 
 describe('run subscription batching × real store lifecycle', () => {
+  it.each([
+    ['batch-session', 'chat', 0],
+    ['another-session', 'chat', 1],
+    ['batch-session', 'realtime', 1],
+    [null, 'realtime', 1],
+  ] as const)('avoids duplicate auto-read only for the same chat call (%s, %s)', async (session, mode, count) => {
+    const storage = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key), setItem: storage.set.bind(storage), removeItem: storage.delete.bind(storage),
+    })
+    Object.assign(window, { tangu: { getConfig: async () => ({ ttsModelId: 'voice', ttsAutoSpeak: true }) } })
+    vi.mocked(speakMessage).mockResolvedValue(undefined)
+    setCallPresence(session, mode)
+    emit('done', { content: 'Answer.' })
+    await Promise.resolve()
+    expect(speakMessage).toHaveBeenCalledTimes(count)
+  })
+
   it('settles the exact last delta before done, without leaving timers or corrupting another session', async () => {
     emit('token', { delta: 'A' }); emit('token', { delta: 'B' }); emit('token', { delta: 'C' })
     expect(message().content).toBe('A')

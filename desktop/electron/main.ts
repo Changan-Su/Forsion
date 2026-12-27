@@ -14,6 +14,7 @@ import { createLegacyHumanGate } from './legacyHumanGate'
 const legacyHumanGate = createLegacyHumanGate(() => forsionHomeDir())
 import { asrBackendFor } from './asrSelection'
 import { qwenVoiceInputUrl, registerVoiceInputStream } from './voiceInputStream'
+import { readVoiceCallMode, patchVoiceCallMode, type VoiceCallMode } from '../shared/voiceCallMode'
 import { batchAsrChoice, voiceInputCloudUrl } from '../shared/voiceInputStream'
 import { registerDictation } from './dictation'
 import { installAmbientPalette } from './ambientPalette'
@@ -1026,6 +1027,7 @@ interface TanguStoredConfig {
   ttsModelUnset: boolean
   /** 实时通话音色;'' = 引擎按模型家族给缺省(Omni=Tina,Qwen-Audio=longanqian)。存 tts.realtimeVoice。 */
   realtimeVoice: string
+  voiceCallMode: VoiceCallMode | null
   /** 记录应用内活动日志(~/.forsion/activity;Muse 数据源+bug 排查导出);关=停止新记录。 */
   activityLogEnabled: boolean
   /** 电脑历史(electron/computerHistory.ts):订阅 CU helper 记录全机 App / 标题 / URL / 输入差分,落 <forsionHome>/computer-history。
@@ -1131,6 +1133,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   realtimeModelUnset: true,
   ttsModelUnset: true,
   realtimeVoice: '',
+  voiceCallMode: 'realtime',
   activityLogEnabled: true,
   computerHistoryEnabled: false,
   computerHistoryPausedUntil: null,
@@ -1381,6 +1384,7 @@ async function loadConfig(): Promise<TanguStoredConfig> {
       realtimeModelId: tts.realtimeModel || '',
       realtimeVoice: tts.realtimeVoice || '',
     } : {}),
+    voiceCallMode: readVoiceCallMode(home.tts),
     realtimeModelUnset: tts.realtimeModel === undefined,
     ttsModelUnset: tts.modelId === undefined,
     ...(home.asr !== undefined ? { asrModelId: asr.modelId || '', asrBackend: asr.backend === 'local' ? 'local' : 'cloud' } : {}),
@@ -1503,6 +1507,8 @@ function applyHomePatch(home: Record<string, any>, patch: Partial<TanguStoredCon
   if ('ttsAutoSpeak' in patch) { tts.autoSpeak = patch.ttsAutoSpeak; tT = true }
   if ('realtimeModelId' in patch) { tts.realtimeModel = patch.realtimeModelId; tT = true }
   if ('realtimeVoice' in patch) { tts.realtimeVoice = patch.realtimeVoice; tT = true }
+  const mode = patchVoiceCallMode(home.tts, patch.voiceCallMode)
+  if (mode) { tts.callMode = mode; tT = true }
   if (cT) home.cloud = cloud
   if (bT) home.browser = browser
   if (nT) home.notes = notes
