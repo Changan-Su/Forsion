@@ -58,13 +58,13 @@ function timed<M extends string>(v: unknown, manual: M, lo: number, hi: number):
   return null;
 }
 
-/** Same rules as the server's parseSettings. Anything else, including an unknown key, is null. */
+/** Same rules as the server's parseSettings. Anything else, including an unknown key or settings on a release, is null. */
 export function parseEnvelope(raw: unknown): MuseControlEnvelope | null {
   if (!isObj(raw) || raw.v !== 1 || !int(raw.revision, 0, 1e9)) return null;
   const revision = raw.revision;
-  if (raw.managed === false) return { v: 1, revision, managed: false };
+  if (raw.managed === false) return only(raw, ['v', 'revision', 'managed']) ? { v: 1, revision, managed: false } : null;
   const s = raw.settings;
-  if (raw.managed !== true || !isObj(s) || !only(s, MUSE_CONTROL_FIELDS) || !Object.keys(s).length) return null;
+  if (raw.managed !== true || !only(raw, ['v', 'revision', 'managed', 'settings']) || !isObj(s) || !only(s, MUSE_CONTROL_FIELDS) || !Object.keys(s).length) return null;
   const settings: MuseControlSettings = {};
   if (s.heartbeat !== undefined) { const v = timed(s.heartbeat, 'fixed', 15, 10080); if (!v) return null; settings.heartbeat = v; }
   if (s.cache !== undefined) { const v = timed(s.cache, 'manual', 5, 1440); if (!v) return null; settings.cache = v; }
@@ -75,7 +75,9 @@ export function parseEnvelope(raw: unknown): MuseControlEnvelope | null {
     else return null;
   }
   if (s.model !== undefined) { if (s.model !== 'cloud-background') return null; settings.model = s.model; }
+  // A cache refresh that is not covered by the heartbeat sent with it would run without that heartbeat's permit, or never.
   if (settings.cache?.mode === 'cloud' && settings.heartbeat?.mode !== 'cloud') return null;
+  if (settings.cache?.mode === 'manual' && !(settings.heartbeat?.mode === 'fixed' && settings.cache.minutes < settings.heartbeat.minutes)) return null;
   return { v: 1, revision, managed: true, settings };
 }
 
@@ -109,6 +111,10 @@ export function readMuseControl(owner = controlAccount()): MuseControlLayer {
   catch (e) { return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { state: 'none' } : { state: 'unreadable' }; }
 }
 
+/** Revision in force for the signed-in account, null when nothing is managed, -1 when that cannot be read. */
+export function controlRevision(layer = readMuseControl()): number | null {
+  return layer.state === 'managed' ? layer.revision : layer.state === 'unreadable' ? -1 : null;
+}
 /** Fields the user cannot change on this computer right now. An unreadable layer counts as all of them. */
 export function managedFields(layer = readMuseControl()): MuseControlField[] {
   if (layer.state === 'unreadable') return [...MUSE_CONTROL_FIELDS];
@@ -131,6 +137,12 @@ export function assertUnmanaged(patch: object): void {
   const layer = readMuseControl();
   const hit = managedIn(patch, layer);
   if (hit.length) throw new MuseControlled(hit, layer.state === 'unreadable');
+}
+/** For a settings page that posts its changes. Older pages send the whole section back to flip one switch; those fields are then
+ *  compared by value when saving (assertManagedUnchanged). */
+export function assertPagePatch(patch: object): void {
+  const mine = new Set(managedIn(patch).flatMap((f) => FIELDS[f]));
+  if (Object.keys(patch).every((k) => mine.has(k))) assertUnmanaged(patch);
 }
 /** The patch without its managed fields, for answers that also carry other settings. */
 export function withoutManaged<T extends object>(patch: T): Partial<T> {
@@ -170,6 +182,15 @@ export function overlayMuseControl(cfg: MuseConfig, layer = readMuseControl(), o
   return next;
 }
 
+/** The highest revision each file is known to have held. The file itself cannot say so once its content is damaged. */
+const seen = new Map<string, number>();
+const note = (file: string, revision: number) => { seen.set(file, Math.max(revision, seen.get(file) ?? 0)); };
+/** Lowest revision that may replace a damaged file. Throws when the file is there but cannot be read: it may be fine, so it stays. */
+function damagedFloor(file: string): number {
+  const found = /"revision"\s*:\s*(\d{1,10})/.exec(readFileSync(file, 'utf8'));
+  return Math.max(found ? Number(found[1]) : 0, seen.get(file) ?? 0);
+}
+
 export type ApplyResult = { ok: true; changed: boolean } | { ok: false; reason: 'invalid' | 'account' | 'read-failed' };
 /** Store an envelope for `owner`, which must be the account signed in here. The same or an older revision writes nothing. */
 export function storeMuseControl(owner: unknown, raw: unknown): ApplyResult {
@@ -180,11 +201,16 @@ export function storeMuseControl(owner: unknown, raw: unknown): ApplyResult {
   try {
     return withConfigLock(file, (stillMine): ApplyResult => {
       const cur = readFile(file);
+      if (cur.state === 'managed' || cur.state === 'released') note(file, cur.revision);
       if ((cur.state === 'managed' || cur.state === 'released') && env.revision <= cur.revision) return { ok: true, changed: false };
       if (cur.state === 'none' && !env.managed && env.revision === 0) return { ok: true, changed: false };
       if (owner !== controlAccount()) return { ok: false, reason: 'account' };
-      if (cur.state === 'unreadable') keepBadCopy(file);
+      if (cur.state === 'unreadable') {
+        if (env.revision < damagedFloor(file)) return { ok: false, reason: 'read-failed' };
+        keepBadCopy(file);
+      }
       writeAtomic(file, JSON.stringify(env), stillMine);
+      note(file, env.revision);
       return { ok: true, changed: true };
     });
   } catch (e) {

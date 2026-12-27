@@ -41,6 +41,7 @@ import { failQueuedSchedule, scheduleInput, type MuseReceipt } from './agentSche
 import { getRunForUser, setRunTerminalListener } from './runStore.js';
 import { enqueueRun } from './agentLoop.js';
 import { effectiveMuseConfig } from './effectiveMuse.js';
+import { controlRevision } from './museControl.js';
 import { loadSpecialAgentsConfig, legacyMusePrompt, isWithinActiveHours, buildTodoDedupHint, resolveBackgroundModelId, memoryUse, type MuseConfig } from './specialAgentsConfig.js';
 import { MAX_STARTERS, starterHint } from './museStarters.js';
 import { suggestionHint } from './museAutomationSuggestions.js';
@@ -951,7 +952,7 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
       background: 'muse', // 引擎内部来源标记(路由组装 input 时不透传此键):agentLoop 只对它放行 approvalDeferral
       museOwner: owner,
       ...(lease && {cloudHeartbeat:true}),
-      museSettings: { mode: cfg.mode, heartbeatMinutes: cfg.heartbeatMinutes, cacheKeepalive: cfg.cacheKeepalive, cacheKeepaliveMinutes: cfg.cacheKeepaliveMinutes },
+      museSettings: { mode: cfg.mode, heartbeatMinutes: cfg.heartbeatMinutes, cacheKeepalive: cfg.cacheKeepalive, cacheKeepaliveMinutes: cfg.cacheKeepaliveMinutes, control: controlRevision() },
       ...(scheduledOnly && { museScheduleOnly: true }),
       ...(carry && { museCarry: carry }), // 带走了哪些规则和日程、标记之前的样子:撞上额度用完时按它退回(museQuota.ts)
       museTrigger: trigger, // 这一轮怎么醒的(面板「最近几轮」读;模型看不到 input 里的这个键)

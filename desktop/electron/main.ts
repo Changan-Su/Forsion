@@ -1528,7 +1528,7 @@ async function migrateCloudTokenToAuthJson(): Promise<void> {
 const backend = new BackendManager()
 const museControlHost = createMuseControlHost(() => {
   const st = PRODUCT.agentBackend ? backend.getStatus() : null
-  return st?.state === 'ready' && st.url ? { url: st.url, token: backend.getToken() } : null
+  return st?.state === 'ready' && st.url ? { url: st.url, token: backend.getToken(), mark: backend.remoteMarkSecret() } : null
 })
 let mainWindow: BrowserWindow | null = null
 const startupTiming = createStartupTiming(samples => writePrivateJson(join(app.getPath('userData'), 'startup-timing.json'), samples))

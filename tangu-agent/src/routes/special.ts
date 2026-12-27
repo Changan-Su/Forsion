@@ -72,7 +72,7 @@ import { hasHistorianTask } from '../services/historianSession.js';
 import { createRun } from '../services/runStore.js';
 import { parseRemoteOrigin, sanitizeRemoteAgentConfig, remoteCwdViolation, remoteCwdErrorBody, remoteArgsOverrideRejected, remoteArgsOverrideBody } from '../services/remoteOrigin.js';
 import { enqueueRun } from '../services/agentLoop.js';
-import { assertUnmanaged, MuseControlled } from '../services/museControl.js';
+import { assertPagePatch, assertUnmanaged, MuseControlled } from '../services/museControl.js';
 import { museControlView } from '../services/museControlState.js';
 import { effectiveMuseConfig } from '../services/effectiveMuse.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId, saveSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT, legacyMusePrompt, SPECIAL_AGENTS_DEFAULTS, type SpecialAgentsConfig } from '../services/specialAgentsConfig.js';
@@ -204,7 +204,7 @@ router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, re
     const patch = req.body && typeof req.body === 'object' ? req.body : {};
     // 旧自定义 muse prompt 必须在保存前捕获:保存落盘的是 normalize 后的段(已不含 prompt 键)。
     const legacy = legacyMusePrompt();
-    if (patch.muse && typeof patch.muse === 'object') assertUnmanaged(patch.muse);
+    if (patch.muse && typeof patch.muse === 'object') assertPagePatch(patch.muse);
     const config = saveSpecialAgentsConfig(patch);
     if(patch.muse) (await import('../services/museHeartbeat.js')).resetHeartbeat();
     if (patch.muse?.enabled!==undefined || patch.muse?.modelId!==undefined) {

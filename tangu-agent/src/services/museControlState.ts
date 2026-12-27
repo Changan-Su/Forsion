@@ -3,7 +3,7 @@ import { clearMuseCache } from './museCacheKeepalive.js';
 import { heartbeatStatus, resetHeartbeat } from './museHeartbeat.js';
 import { kickMuse } from './muse.js';
 import {
-  CLOUD_BACKGROUND_MODEL, managedFields, readMuseControl, storeMuseControl,
+  CLOUD_BACKGROUND_MODEL, controlAccount, managedFields, readMuseControl, storeMuseControl,
   type ActiveHours, type ApplyResult, type MuseControlField, type MuseControlReason, type MuseControlSettings, type TimedMode,
 } from './museControl.js';
 import { effectiveMuseConfig } from './effectiveMuse.js';
@@ -28,6 +28,8 @@ export interface MuseControlValues {
 }
 export interface MuseControlSnapshot {
   v: 1;
+  /** Account these values belong to; null = signed out, or the account changed while they were being read. */
+  account: string | null;
   /** none = never managed on this computer for this account. */
   state: 'none' | 'managed' | 'released' | 'unreadable';
   revision: number | null;
@@ -60,6 +62,7 @@ async function values(cfg: MuseConfig): Promise<MuseControlValues> {
 }
 
 export async function museControlSnapshot(): Promise<MuseControlSnapshot> {
+  const account = controlAccount() ?? null;
   const layer = readMuseControl();
   const cfg = effectiveMuseConfig();
   const [effective, local] = await Promise.all([values(cfg), values(loadSpecialAgentsConfig().muse)]);
@@ -73,7 +76,7 @@ export async function museControlSnapshot(): Promise<MuseControlSnapshot> {
       if (advice?.reason === 'model' || advice?.reason === 'account') reason = advice.reason;
     }
   }
-  return { v: 1, state: layer.state, revision: 'revision' in layer ? layer.revision : null, reason, effective, local };
+  return { v: 1, account: account === controlAccount() ? account : null, state: layer.state, revision: 'revision' in layer ? layer.revision : null, reason, effective, local };
 }
 
 export function applyMuseControl(owner: unknown, envelope: unknown): ApplyResult {

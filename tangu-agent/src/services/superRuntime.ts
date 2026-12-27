@@ -719,7 +719,7 @@ export async function runSuper(
             policyDeferred = true;
             return;
           }
-          const fresh = loadSpecialAgentsConfig().muse;
+          const fresh = effectiveMuseConfig();
           const latest = state();
           if (
             !unchanged(s, latest, slug) ||

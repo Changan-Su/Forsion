@@ -15,7 +15,7 @@ import { specialAgentsConfigFile } from '../core/tanguHome.js';
 import { configExists, getRawSection, loadRawConfig, updateConfigFile, updateSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import { currentAccountId, isMultiAccount } from '../core/accountScope.js';
-import { assertManagedUnchanged, assertUnmanaged, CLOUD_BACKGROUND_MODEL } from './museControl.js';
+import { assertManagedUnchanged, assertUnmanaged, CLOUD_BACKGROUND_MODEL, managedFields } from './museControl.js';
 
 export interface HistorianConfig {
   enabled: boolean;
@@ -445,16 +445,17 @@ export function updateMuseConfig(fn: (cur: MuseConfig) => Partial<MuseConfig>): 
 
 // Retire eligibility once, including an offline first start. Recheck the marker under the config lock.
 export function completeFirstHeartbeat(owner?:string) {
+  const managed=managedFields();
   updateConfigFile(raw=>{
     const m=raw?.specialAgents?.muse;
-    if(!m?.heartbeatFirstRun)return undefined;
+    if(!m?.heartbeatFirstRun||managed.includes('heartbeat'))return undefined;
     const next={...m};
     delete next.heartbeatFirstRun;
     if(owner && m.enabled && m.heartbeatMinutes>0 && m.heartbeatMode==='fixed' &&
        owner===deps().brain.amadeus?.accountNamespace?.()){
       next.heartbeatMode='cloud';
       next.heartbeatOwner=owner;
-      if(m.cacheMode==='off'&&!m.cacheKeepalive)next.cacheMode='cloud';
+      if(!managed.includes('cache')&&m.cacheMode==='off'&&!m.cacheKeepalive)next.cacheMode='cloud';
     }
     return {...raw,specialAgents:{...raw!.specialAgents,muse:next}};
   });
@@ -596,7 +597,8 @@ export async function resolveBackgroundModelId(explicit: string): Promise<string
   for (const pick of picks) {
     const id = await pick();
     if (!id) continue;
-    if (deps().brain.models?.hasDirectModel?.(id)) return id;
+    // 同名直连会抢在托管模型前面；受控时宁可不跑，也不用到用户自己的密钥上
+    if (deps().brain.models?.hasDirectModel?.(id)) return managed ? '' : id;
     const { enabled } = await backgroundCatalog();
     if (!enabled || enabled.has(id)) return id;
     if (!staleWarned.has(id)) {

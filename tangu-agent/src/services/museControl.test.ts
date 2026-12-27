@@ -30,7 +30,7 @@ const env = (revision: number, settings: unknown = cloud) => ({ v: 1, revision, 
 const release = (revision: number) => ({ v: 1, revision, managed: false });
 let owner: string | null | undefined = A;
 let advice: Record<string, unknown> = {};
-let bg = 'admin-bg';
+let bg = 'admin-bg', direct = '';
 const posts: string[] = [];
 let home: string, srv: Server, base: string, db: any;
 
@@ -66,7 +66,7 @@ beforeAll(async () => {
       buildProviderPayload: async (opts: any) => buildOpenAiCompatPayload(opts),
       streamProviderCompletion: async () => ({ content: 'ok', reasoning: '', toolCalls: [], finishReason: 'stop', usage: { prompt_tokens: 10, completion_tokens: 1 } }),
     },
-    models: { hasDirectModel: () => false, listModelsForProject: async () => ({ backgroundModelId: bg }), listGlobalModels: async () => [{ id: bg }, { id: 'own' }, { id: 'local-bg' }].filter((m) => m.id) },
+    models: { hasDirectModel: (id: string) => !!direct && id === direct, listModelsForProject: async () => ({ backgroundModelId: bg }), listGlobalModels: async () => [{ id: bg }, { id: 'own' }, { id: 'local-bg' }].filter((m) => m.id) },
     users: { getUserById: async () => ({ id: 'local', username: 'local' }) },
     memory: { getMemory: async () => ({ content: '' }) },
   };
@@ -139,7 +139,9 @@ it('belongs to one account: signing out or switching takes it out of effect', ()
 it('keeps the last state for anything that is not an explicit release', () => {
   applyMuseControl(A, env(1));
   const stored = readFileSync(layerFile(), 'utf8');
-  for (const bad of [undefined, null, '', {}, { managed: false }, { v: 1, revision: 2, settings: cloud }, { v: 1, revision: 2, managed: 'false' }, { detail: 'internal error' }])
+  for (const bad of [undefined, null, '', {}, { managed: false }, { v: 1, revision: 2, settings: cloud }, { v: 1, revision: 2, managed: 'false' }, { detail: 'internal error' },
+    { ...release(2), settings: cloud }, { ...env(2), extra: 1 }, env(2, { cache: { mode: 'manual', minutes: 20 } }), env(2, { heartbeat: { mode: 'cloud' }, cache: { mode: 'manual', minutes: 20 } }),
+    env(2, { heartbeat: { mode: 'fixed', minutes: 60 }, cache: { mode: 'manual', minutes: 60 } })])
     expect(applyMuseControl(A, bad)).toEqual({ ok: false, reason: 'invalid' });
   expect(readFileSync(layerFile(), 'utf8')).toBe(stored);
 });
@@ -153,6 +155,13 @@ it('an older revision never wins, and repeating one writes nothing', () => {
   applyMuseControl(A, release(6));
   expect(applyMuseControl(A, env(5))).toEqual({ ok: true, changed: false }); // a late reply after the release
   expect(readMuseControl()).toEqual({ state: 'released', revision: 6 });
+  // The same holds once the file is damaged, whether or not its revision can still be made out.
+  for (const damaged of ['{"v":1,"revision":6,"mana', '']) {
+    writeFileSync(layerFile(), damaged);
+    expect(applyMuseControl(A, env(5))).toEqual({ ok: false, reason: 'read-failed' });
+    expect(readMuseControl()).toEqual({ state: 'unreadable' });
+    expect(applyMuseControl(A, release(6))).toEqual({ ok: true, changed: true });
+  }
   rmSync(layerFile());
   expect(applyMuseControl(A, release(0))).toEqual({ ok: true, changed: false });
   expect(readMuseControl()).toEqual({ state: 'none' });
@@ -191,6 +200,10 @@ it('refuses managed fields on every local write path and still saves the rest', 
   await applyOnboardingIntro('local', { when: 'anytime', proactivity: 'high' });
   expect(loadSpecialAgentsConfig().muse).toEqual({ ...before, notify: 'digest', maxDmPerDay: 3 });
   saveSpecialAgentsConfig({ muse: { maxDmPerDay: 0 } });
+  // An older page flips the switch by sending the whole section back.
+  expect((await call('POST', '/agent/special/config', { muse: { ...loadSpecialAgentsConfig().muse, enabled: false } })).status).toBe(200);
+  expect(loadSpecialAgentsConfig().muse.enabled).toBe(false);
+  saveSpecialAgentsConfig({ muse: { enabled: true } });
 
   const view = (await call('GET', '/agent/special/config')).json;
   expect(view.museControl).toEqual({ unreadable: false, fields: ['heartbeat', 'cache', 'activeHours', 'model'], settings: cloud });
@@ -199,14 +212,18 @@ it('refuses managed fields on every local write path and still saves the rest', 
 });
 
 it('the route is for this computer only', async () => {
-  const remote = { 'x-forsion-remote': 'tunnel' };
-  expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: A, envelope: env(1) }, remote)).status).toBe(403);
+  vi.stubEnv('TANGU_REMOTE_MARK_SECRET', 'per-boot');
+  const remote = { 'x-forsion-remote': 'tunnel' }, host = { 'x-forsion-host-mark': 'per-boot' };
+  // The page and Muse hold the engine token. That alone cannot release the account or push the revision out of reach.
+  for (const mark of [{}, { 'x-forsion-host-mark': 'x' }] as Record<string, string>[])
+    expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: A, envelope: release(999) }, mark)).status).toBe(403);
+  expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: A, envelope: env(1) }, { ...remote, ...host })).status).toBe(403);
   expect((await call('GET', '/agent/special/muse/control', undefined, remote)).status).toBe(403);
   expect(readMuseControl().state).toBe('none');
-  expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: B, envelope: env(1) })).json).toEqual({ result: { ok: false, reason: 'account' } });
-  expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: A, envelope: env(1) })).json).toEqual({ result: { ok: true, changed: true } });
+  expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: B, envelope: env(1) }, host)).json).toEqual({ result: { ok: false, reason: 'account' } });
+  expect((await call('POST', '/agent/special/muse/control', { ownerNamespace: A, envelope: env(1) }, host)).json).toEqual({ result: { ok: true, changed: true } });
   expect((await call('GET', '/agent/special/muse/control')).json.control).toEqual({
-    v: 1, state: 'managed', revision: 1, reason: null,
+    v: 1, account: A, state: 'managed', revision: 1, reason: null,
     effective: { heartbeat: { mode: 'cloud' }, cache: { mode: 'cloud' }, activeHours: 'all', model: { source: 'cloud-background', id: 'admin-bg' } },
     local: { heartbeat: { mode: 'fixed', minutes: 120 }, cache: { mode: 'manual', minutes: 45 }, activeHours: { start: 9, end: 21 }, model: { source: 'explicit', id: 'own' } },
   });
@@ -218,10 +235,43 @@ it('the managed model skips both local picks and never falls back to one', async
   expect(await resolveBackgroundModelId('')).toBe('local-bg');
   applyMuseControl(A, env(1));
   expect(await resolveBackgroundModelId(effectiveMuseConfig().modelId)).toBe('admin-bg');
+  direct = 'admin-bg'; // the user's own key under the same ID would be used first
+  expect(await resolveBackgroundModelId(effectiveMuseConfig().modelId)).toBe('');
+  direct = '';
   bg = ''; __resetBackgroundSlotCacheForTests();
   expect(await resolveBackgroundModelId(effectiveMuseConfig().modelId)).toBe('');
   expect((await museControlSnapshot()).reason).toBe('model');
   saveSection('models', {});
+});
+
+it('a queued fixed heartbeat is dropped when the account or the managed settings change before it starts', async () => {
+  const { fixedStillAllowed } = await import('./museHeartbeat.js');
+  applyMuseControl(A, env(1, { heartbeat: { mode: 'fixed', minutes: 60 }, activeHours: 'all' }));
+  const queued = { owner: A, control: 1 };
+  expect(fixedStillAllowed(60, queued)).toBe(true);
+  owner = B;
+  saveSpecialAgentsConfig({ muse: { heartbeatMinutes: 60, activeHours: null } });
+  expect(fixedStillAllowed(60, queued)).toBe(false);
+  owner = A;
+  applyMuseControl(A, env(2, { heartbeat: { mode: 'fixed', minutes: 60 }, activeHours: 'all', model: 'cloud-background' }));
+  expect(fixedStillAllowed(60, queued)).toBe(false);
+  const hour = new Date().getHours();
+  applyMuseControl(A, env(3, { heartbeat: { mode: 'fixed', minutes: 60 }, activeHours: { start: (hour + 2) % 24, end: (hour + 3) % 24 } }));
+  expect(fixedStillAllowed(60, { owner: A, control: 3 })).toBe(false);
+});
+
+it('finishing the first run leaves the user\'s own values alone while they are managed', async () => {
+  const { completeFirstHeartbeat } = await import('./specialAgentsConfig.js');
+  const { updateSection } = await import('../core/config.js');
+  updateSection('specialAgents', (sec: any) => ({ ...sec, muse: { ...sec.muse, heartbeatFirstRun: true, cacheMode: 'off', cacheKeepalive: false } }));
+  const before = configText();
+  applyMuseControl(A, env(1));
+  completeFirstHeartbeat(A);
+  expect(configText()).toBe(before);
+  applyMuseControl(A, env(2, { heartbeat: { mode: 'off' }, cache: { mode: 'off' } }));
+  applyMuseControl(A, env(3, { cache: { mode: 'off' } }));
+  completeFirstHeartbeat(A);
+  expect(loadSpecialAgentsConfig().muse).toMatchObject({ heartbeatMode: 'cloud', cacheMode: 'off' });
 });
 
 it('a cloud heartbeat runs only with a permit; Muse off or paused starts nothing', async () => {
@@ -268,7 +318,7 @@ it('an unreadable layer stops timed heartbeats instead of running on the user\'s
   expect(() => saveSpecialAgentsConfig({ muse: { heartbeatMinutes: 60 } })).toThrow(MuseControlled);
 
   // The next envelope for this account replaces the broken file and keeps a copy of it.
-  expect(applyMuseControl(A, release(2))).toEqual({ ok: true, changed: true });
+  expect(applyMuseControl(A, release(20))).toEqual({ ok: true, changed: true });
   expect(readdirSync(join(home, 'muse-control', 'config-backup'))).toHaveLength(1);
   // Same clock, same user settings: without the broken layer the fixed heartbeat is due and runs.
   await __museTickForTests();

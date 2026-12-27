@@ -12,7 +12,8 @@ export interface MuseControlHost {
   /** 引擎的 MuseControlSnapshot;引擎没就绪 / 超时 / 引擎太老 = null。 */
   read(): Promise<unknown | null>
 }
-interface Engine { url: string; token: string }
+/** mark = 只有主进程和引擎知道的每次启动密钥;渲染层拿得到 token,拿不到它。 */
+interface Engine { url: string; token: string; mark: string }
 
 const TIMEOUT_MS = 15_000
 const FAILURES: readonly unknown[] = ['invalid', 'account', 'read-failed']
@@ -24,7 +25,7 @@ export function createMuseControlHost(engine: () => Engine | null, doFetch: type
     try {
       const r = await doFetch(`${at.url}/agent/special/muse/control`, {
         method, signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: { Authorization: `Bearer ${at.token}`, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+        headers: { Authorization: `Bearer ${at.token}`, 'x-forsion-host-mark': at.mark, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
         ...(body !== undefined && { body: JSON.stringify(body) }),
       })
       return { status: r.status, json: await r.json().catch(() => null) }
@@ -32,7 +33,7 @@ export function createMuseControlHost(engine: () => Engine | null, doFetch: type
   }
   const apply = async (ownerNamespace: string, envelope: unknown): Promise<MuseControlApplied> => {
     const r = await call('POST', { ownerNamespace, envelope })
-    if (r?.status === 404) return { ok: false, reason: 'unsupported' }
+    if (r?.status === 404 || r?.status === 403) return { ok: false, reason: 'unsupported' }
     const result = r?.status === 200 ? r.json?.result : null
     if (result?.ok === true) return { ok: true, changed: result.changed === true }
     return { ok: false, reason: FAILURES.includes(result?.reason) ? result.reason : 'engine-not-ready' }

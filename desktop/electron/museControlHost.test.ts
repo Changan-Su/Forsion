@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { createMuseControlHost } from './museControlHost'
 
-const host = (status: number, json: unknown, seen: any[] = []) => createMuseControlHost(() => ({ url: 'http://e', token: 't' }),
-  (async (url: string, init: any) => { seen.push([url, init.method, init.body && JSON.parse(init.body), init.headers.Authorization]); return new Response(JSON.stringify(json), { status }) }) as any)
+const host = (status: number, json: unknown, seen: any[] = []) => createMuseControlHost(() => ({ url: 'http://e', token: 't', mark: 'm' }),
+  (async (url: string, init: any) => { seen.push([url, init.method, init.body && JSON.parse(init.body), init.headers.Authorization + init.headers['x-forsion-host-mark']]); return new Response(JSON.stringify(json), { status }) }) as any)
 
 describe('museControl host seam', () => {
   it('relays apply and release to the engine', async () => {
@@ -11,8 +11,8 @@ describe('museControl host seam', () => {
     expect(await h.apply('ns', { v: 1 })).toEqual({ ok: true, changed: true })
     await h.release('ns', 4)
     expect(seen).toEqual([
-      ['http://e/agent/special/muse/control', 'POST', { ownerNamespace: 'ns', envelope: { v: 1 } }, 'Bearer t'],
-      ['http://e/agent/special/muse/control', 'POST', { ownerNamespace: 'ns', envelope: { v: 1, revision: 4, managed: false } }, 'Bearer t'],
+      ['http://e/agent/special/muse/control', 'POST', { ownerNamespace: 'ns', envelope: { v: 1 } }, 'Bearer tm'],
+      ['http://e/agent/special/muse/control', 'POST', { ownerNamespace: 'ns', envelope: { v: 1, revision: 4, managed: false } }, 'Bearer tm'],
     ])
   })
   it('names why it could not apply', async () => {

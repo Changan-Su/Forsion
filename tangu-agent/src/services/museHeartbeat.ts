@@ -2,7 +2,8 @@ import { deps } from '../seams/runtime.js';
 import type { HeartbeatLease } from '../core/heartbeatContext.js';
 import { DIRECT_MARK } from '../llm/openaiCompat.js';
 import { effectiveMuseConfig } from './effectiveMuse.js';
-import { completeFirstHeartbeat, resolveBackgroundModelId, type MuseConfig } from './specialAgentsConfig.js';
+import { controlAccount, controlRevision } from './museControl.js';
+import { completeFirstHeartbeat, isWithinActiveHours, resolveBackgroundModelId, type MuseConfig } from './specialAgentsConfig.js';
 import { state, statePath } from './superAgent.js';
 import { paused } from './superQuota.js';
 
@@ -84,10 +85,12 @@ export async function readHeartbeat(cfg:MuseConfig,force=false):Promise<Advice|u
   try{return await task;}finally{if(pending?.task===task)pending=undefined;}
 }
 
-export function fixedStillAllowed(minutes?:number){
+/** A queued heartbeat starts only if the account, the managed settings and the interval are still the ones it was queued under. */
+export function fixedStillAllowed(minutes?:number,queued?:{owner?:string|null;control?:number|null}){
   try{
     const fresh=effectiveMuseConfig();
-    return fresh.enabled && fresh.heartbeatMode==='fixed' && fresh.heartbeatMinutes===minutes;
+    if(queued?.control!==undefined && (queued.control!==controlRevision() || (controlAccount()??null)!==(queued.owner??null)))return false;
+    return fresh.enabled && fresh.heartbeatMode==='fixed' && fresh.heartbeatMinutes===minutes && isWithinActiveHours(fresh,new Date().getHours());
   }catch{return false;}
 }
 

@@ -2005,7 +2005,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const input = typeof run.input === 'string' ? safeParse(run.input) : run.input || {};
   if(input.background==='muse' && input.museTrigger==='heartbeat' &&
      (input.cloudHeartbeat===true ? !heartbeatLease()?.valid() :
-       !(await import('./museHeartbeat.js')).fixedStillAllowed(input.museSettings?.heartbeatMinutes))) {
+       !(await import('./museHeartbeat.js')).fixedStillAllowed(input.museSettings?.heartbeatMinutes,{owner:input.museOwner,control:input.museSettings?.control}))) {
     await updateRunStatus(runId,'aborted',{error:'heartbeat_unavailable'}).catch(()=>{});
     releaseRefusedRun(runId,sessionId);
     return;
