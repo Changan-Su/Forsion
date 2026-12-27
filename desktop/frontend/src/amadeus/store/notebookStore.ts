@@ -5,7 +5,7 @@
  *  - 加页先写页文件再进目录;删页先出目录再把页文件移进回收站。中断只会留下「没排进来」的页(见 loosePages)。
  *  - 目录里只有页的文件名。改名、移动、删除整本由 `.fd` 的级联带着页文件夹走,目录不用改。 */
 import { create } from 'zustand'
-import { editNotebook, isNotebookPath, loosePages, newNotebookText, newPageFile, notebookPagePath, readNotebook, type NotebookEdit } from '@amadeus-shared/notebook'
+import { editNotebook, isNotebookPath, loosePages, newNotebookText, newPageFile, notebookPagePath, readNotebook, readNotebookView, type NotebookEdit, type NotebookView } from '@amadeus-shared/notebook'
 import { blankDrawing, BLANK_SCENE_JSON, isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { DEFAULT_BOARD, readBoard, writeBoard, type BoardSettings } from '@amadeus-shared/excalidraw/board'
 import { splitBoard } from '@amadeus-shared/notebookSplit'
@@ -20,6 +20,8 @@ export interface Notebook {
   status: 'loading' | 'ok' | 'missing' | 'bad'
   /** 页序(文件名)。 */
   pages: string[]
+  /** 目录里记的滚动方式。读不到或不是笔记本时回落到 flip。 */
+  view: NotebookView
 }
 
 interface NotebookState {
@@ -40,15 +42,15 @@ export const useNotebooks = create<NotebookState>((set, get) => ({
     path = slash(path)
     const at = root()
     if (!at) return
-    if (!get().books[path]) set((s) => ({ books: { ...s.books, [path]: { status: 'loading', pages: [] } } }))
+    if (!get().books[path]) set((s) => ({ books: { ...s.books, [path]: { status: 'loading', pages: [], view: 'flip' } } }))
     const text = await amadeus.readTextFile(path).catch(() => null)
     if (root() !== at) return
     const pages = text === null ? null : readNotebook(text)
-    if (pages) return publish(path, pages)
+    if (pages) return publish(path, pages, readNotebookView(text!) ?? 'flip')
     const known = get().books[path]
     // 已经开着的本子一时读不到(正在同步、盘忙):页还在屏幕上,先留着
     if (known?.status === 'ok' && text === null) return
-    set((s) => ({ books: { ...s.books, [path]: { status: text === null ? 'missing' : 'bad', pages: [] } } }))
+    set((s) => ({ books: { ...s.books, [path]: { status: text === null ? 'missing' : 'bad', pages: [], view: 'flip' } } }))
   },
   goTo(path, file) {
     path = slash(path)
@@ -58,11 +60,11 @@ export const useNotebooks = create<NotebookState>((set, get) => ({
   },
 }))
 
-function publish(path: string, pages: string[]): void {
+function publish(path: string, pages: string[], view: NotebookView): void {
   useNotebooks.setState((s) => {
     const old = s.books[path]
-    const same = old?.status === 'ok' && old.pages.length === pages.length && old.pages.every((f, i) => f === pages[i])
-    const books = same ? s.books : { ...s.books, [path]: { status: 'ok' as const, pages } }
+    const same = old?.status === 'ok' && old.view === view && old.pages.length === pages.length && old.pages.every((f, i) => f === pages[i])
+    const books = same ? s.books : { ...s.books, [path]: { status: 'ok' as const, pages, view } }
     // 正看着的那页没了(别的设备删的):停在它原来的位置上
     const at = s.at[path] ?? readFileView('notebook', fileViewKey('notebook', root(), path))?.page
     const here = at && pages.includes(at) ? at : pages[Math.min(Math.max(0, old?.pages.indexOf(at ?? '') ?? 0), pages.length - 1)]
@@ -95,7 +97,7 @@ export function editDirectory(path: string, edit: NotebookEdit, at = root()): Pr
         if (r === null) return false
         if (r && !r.ok) continue
       }
-      if (root() === at) publish(path, readNotebook(next)!)
+      if (root() === at) publish(path, readNotebook(next)!, readNotebookView(next) ?? 'flip')
       return true
     }
     return false
@@ -180,6 +182,9 @@ export async function removePages(path: string, files: readonly string[]): Promi
 
 export const movePages = (path: string, files: readonly string[], after: string | null): Promise<boolean> => editDirectory(path, { op: 'move', files, after })
 
+/** Change the notebook's persisted view without changing its pages. Returns false when the vault or directory is unavailable, or the write loses its compare-and-set retries. */
+export const setNotebookView = (path: string, view: NotebookView): Promise<boolean> => editDirectory(path, { op: 'view', view })
+
 /** 这一页的纸。读不出 = null。 */
 export async function paperOfPage(path: string, file: string): Promise<PagePaper | null> {
   const page = notebookPagePath(slash(path), file)
@@ -246,7 +251,7 @@ async function createWith(path: string, texts: readonly string[], at: string): P
       return typeof now === 'string' ? 'exists' : 'failed'
     }
   }
-  if (root() === at) publish(path, files)
+  if (root() === at) publish(path, files, 'flip')
   return 'ok'
 }
 
