@@ -93,7 +93,7 @@ Read the matching `references/` file before using an API listed below or followi
 - [references/plugin-storage.md](references/plugin-storage.md): `ctx.storage` (2026-11-26+), the plugin data folder outside the vault: what goes in the vault vs `ctx.storage`, methods, the per-library layer `vault()`, `url()`, `importFromVault`, engine `paths.bundleDataDir`, platforms, older-host fallback.
 - [references/clipboard-and-files.md](references/clipboard-and-files.md): `ctx.clipboard` (capabilities `clipboard`, `pasteToApp`), `ctx.files`, `ctx.handoff` (desktop only): the user's copies, pasting into their app, dropped files, dragging files out, files to another plugin.
 - [references/ask-model.md](references/ask-model.md): `ctx.askModel`: use the conversation's model
-- [references/live-input.md](references/live-input.md) covers `ctx.liveInput` and `ctx.say` for interactive tools.
+- [references/live-input.md](references/live-input.md): `ctx.liveInput`, `ctx.say`
 - [references/host-data-sources.md](references/host-data-sources.md): where each host surface and mount reads its data, its side effects, whether it exists in the plugin sandbox and the demo stage and how to seed demo data, and which APIs need the local managed engine (`ctx.tangu.request`, host paths, channels). Read it while writing the plan.
 - [references/contribution-points.md](references/contribution-points.md): `ctx.workspace.open` 链接默认预览与 `mode`、`registerCommand` … `registerFont`、`notify`、`loadData`、manifest `events` / `onboarding` / `widgets` / `guide`、`view.extendView`、`invoke`、`checked`。
 - [references/motion.md](references/motion.md): motion in views you draw: when, how, code to copy.
