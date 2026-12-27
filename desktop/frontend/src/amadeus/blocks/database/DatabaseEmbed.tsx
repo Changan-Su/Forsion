@@ -55,7 +55,7 @@ import { optionColorClass, optionColorOf, withOptionColor, type OptionColorName 
 import { ListBody } from './ListBody'
 import { CellHint, LeftoverText, isValueType, leftoverOf, noteCellValue } from './LeftoverText'
 import { FrozenColumns } from './FrozenColumns'
-import { copyColumn, insertColumn, keepQuestionLabels } from '@amadeus-shared/db/columnOps'
+import { copyColumn, insertColumn } from '@amadeus-shared/db/columnOps'
 import { LongTextInput } from './LongTextInput'
 import { OptionMenu, type OptionTools } from './OptionMenu'
 import { optionRanks } from './optionSort'
@@ -110,6 +110,7 @@ import { LostSource } from './LostSource'
 import { ChartViewBody, resolveChartGroupCol } from './ChartBody'
 import { FormBody } from './FormBody'
 import { FormEditor } from './FormEditor'
+import { renameKeepingTitles } from './formEditorLogic'
 import { FormModeSwitch, formScope, seedFormMode, useFormMode } from './formMode'
 import { useFormPublish } from './useFormPublish'
 import { GanttBody } from './GanttBody'
@@ -1192,7 +1193,7 @@ function DbTable({ placement, dbRef, db: dbProp, pagePath, initialView, onViewCh
         renameNoteKey(dbRef, noteFolder as string, col.id, name)
       })
     } else {
-      m((d) => { const kept = keepQuestionLabels(d, col.id); return { ...kept, columns: renameColumnAndFormulas(kept.columns, col.id, name) } })
+      m((d) => renameKeepingTitles(d, col.id, name))
     }
   }
   /**
