@@ -166,7 +166,7 @@ function imports(file, text, product) {
     }
     if (ts.isNewExpression(n) && n.expression.getText(source) === 'URL' && n.arguments?.[1]?.getText(source) === 'import.meta.url') {
       const spec = literal(n.arguments[0])
-      if (spec) add(/^[./]|^\w+:/.test(spec) ? spec : './' + spec, 'lazy')
+      if (spec) add(/^[./]|^\w+:/.test(spec) ? spec : './' + spec, 'url')
     }
     if (ts.isHeritageClause(n)) {
       for (const base of n.types) {
@@ -335,25 +335,29 @@ function indexFiles(files) {
   return { graph, largeFiles }
 }
 
-function buildGraph(files, graph, issue) {
+function buildGraph(files, graph, issue, importPairs) {
   const resolve = resolver(files, graph)
   const upward = { runtime: 0, typeOnly: 0 }
   for (const [file, node] of graph) {
     if (declaration.test(file)) continue
     const parents = new Map()
     const inAmadeus = node.product && file.startsWith(amadeus)
+    const requested = importPairs?.has(file)
+    let complete = true
     try {
       for (const edge of imports(file, files.get(file), node.product)) {
         const eager = edge.kind === 'static' && !/\?.*\b(raw|url|worker|sharedworker)\b/.test(edge.spec)
         for (const to of resolve(file, edge)) {
           if (!to) {
+            // new URL('../..', import.meta.url) 取目录，本身不引用源码文件。
+            if (edge.kind !== 'url' || !/^(?:\.{1,2}\/)*\.{1,2}\/?$/.test(edge.spec)) complete = false
             if (eager) node.incomplete = true
             if (inAmadeus) issue(file, 'amadeus')
             continue
           }
           if (to === file) continue
           if (eager && !declaration.test(to)) node.deps.add(to)
-          if (inAmadeus && to.startsWith(frontend) && !to.startsWith(amadeus)) {
+          if (requested || inAmadeus) {
             parents.set(to, parents.get(to) || (edge.kind !== 'type' && !declaration.test(to)))
           }
         }
@@ -363,7 +367,12 @@ function buildGraph(files, graph, issue) {
       if (inAmadeus) issue(file, 'amadeus')
     }
     if (node.incomplete && node.product) issue(file, 'cycles')
-    for (const runtime of parents.values()) upward[runtime ? 'runtime' : 'typeOnly']++
+    if (requested && complete && !node.incomplete) importPairs.set(file, parents)
+    if (inAmadeus) {
+      for (const [to, runtime] of parents) {
+        if (to.startsWith(frontend) && !to.startsWith(amadeus)) upward[runtime ? 'runtime' : 'typeOnly']++
+      }
+    }
   }
   return upward
 }
@@ -441,7 +450,8 @@ function largestCycles(graph) {
   return largest
 }
 
-export function measure(files) {
+// 请求统计的源文件以 null 占位。只有全部引用可解析时才填入文件对，空 Map 表示确实没有引用。
+export function measure(files, importPairs) {
   const { graph, largeFiles } = indexFiles(files)
   const now = { startup: {}, cycles: {}, largeFiles, amadeus: null }
   const issues = new Map(), affected = new Set()
@@ -451,7 +461,7 @@ export function measure(files) {
     affected.add(key)
   }
   try {
-    const upward = buildGraph(files, graph, issue)
+    const upward = buildGraph(files, graph, issue, importPairs)
     const mobileEntry = name => graph.has(name + '.tsx') ? name + '.tsx' : name + '.ts'
     const roots = {
       renderer: ['desktop/frontend/index.html'],

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
-import { kindOf, linesOf, measure, netLines } from './lib/structure.mjs'
-import { createBaseline, summary, validBaseline } from './structure-report.mjs'
+import * as metrics from './lib/structure.mjs'
+import { createBaseline, globRegExp, measureReport, summary, validBaseline } from './structure-report.mjs'
 
+const { isInput, kindOf, linesOf, measure, netLines } = metrics
 const files = entries => new Map(Object.entries(entries))
 const frontend = 'desktop/frontend/src/'
 const engine = 'tangu-agent/src/'
@@ -206,6 +207,178 @@ test('large product files include exactly 3000 physical lines and exclude test a
   assert.deepEqual(result.largeFiles, { 'large.ts': 3000, 'other.java': 3001 })
 })
 
+test('kernel manifest patterns match product files with disjoint ownership', () => {
+  const repo = fileURLToPath(new URL('../../', import.meta.url))
+  const manifest = JSON.parse(readFileSync(new URL('./kernel-manifest.json', import.meta.url)))
+  const product = execFileSync('git', ['ls-files', '-z'], { cwd: repo, encoding: 'utf8', maxBuffer: 16 << 20 })
+    .split('\0').filter(file => isInput(file) && kindOf(file, readFileSync(join(repo, file), 'utf8')) === 'src')
+  function owners(groups) {
+    const result = new Map()
+    for (const [id, group] of Object.entries(groups)) {
+      assert.ok(group.patterns.length, id)
+      for (const pattern of group.patterns) {
+        const matcher = globRegExp(pattern)
+        const matches = product.filter(file => matcher.test(file))
+        assert.ok(matches.length, pattern)
+        for (const file of matches) {
+          assert.ok(!result.has(file) || result.get(file) === id, file)
+          result.set(file, id)
+        }
+      }
+    }
+    return result
+  }
+  const kernel = owners(manifest.kernel), modules = owners(manifest.modules)
+  assert.deepEqual(Object.keys(manifest.kernel), [
+    'engine', 'main-process', 'lcl-workbench', 'renderer-state-services', 'plugin-host', 'desktop-shared', 'unit',
+  ])
+  assert.deepEqual([...kernel.keys()].filter(file => modules.has(file)), [])
+  for (const file of ['index.ts', 'tools/registry.ts', 'routes/approvals.ts', 'routes/sessions.ts', 'services/pendingApprovals.ts']) {
+    assert.equal(kernel.get(engine + file), 'engine', file)
+  }
+  assert.equal(kernel.get('desktop/electron/desktopPermissions.ts'), 'main-process')
+  assert.equal(kernel.get(frontend + 'amadeus/plugins/toolResultCards.ts'), 'plugin-host')
+  assert.equal(kernel.has('desktop/electron/remotesync/testkit/fakeS3.ts'), false)
+  assert.equal(modules.has(frontend + 'changelog.ts'), false)
+  for (const [id, paths] of Object.entries({
+    'remote-sync': ['desktop/electron/remotesync/backends.ts'],
+    studios: ['desktop/electron/codeStudioProjects.ts', frontend + 'stores/codeStudioStore.ts', frontend + 'views/CodeStudioView.tsx'],
+    'message-channels': [frontend + 'stores/channelsStore.ts'],
+    market: [frontend + 'services/marketContent.ts'],
+    'tangu-ui': [frontend + 'views/chat2/Composer2.tsx', frontend + 'views/ChatView.tsx', frontend + 'components/ImageStack.tsx'],
+    homepage: [frontend + 'views/homeWidgets.ts'],
+    activity: [frontend + 'views/ActivityLogView.tsx'],
+    dashboard: [frontend + 'views/DashboardView.tsx', frontend + 'views/DashboardCompactViews.tsx'],
+    release: [frontend + 'views/PublicView.tsx', engine + 'tools/builtin/webPublish.ts'],
+    automation: [engine + 'services/automation.ts'],
+    muse: [engine + 'services/muse.ts'],
+    'image-video-tools': [engine + 'tools/builtin/imageTools.ts', engine + 'tools/builtin/videoTools.ts', engine + 'tools/builtin/viewVideo.ts'],
+  })) {
+    for (const file of paths) assert.equal(modules.get(file), id, file)
+  }
+})
+
+const core = { label: 'Core', patterns: [frontend + 'core/**'] }
+const feature = { label: 'Feature', patterns: [frontend + 'work/**'] }
+const manifest = { kernel: { core }, modules: { feature } }
+
+function sample(t, config = manifest) {
+  const dir = mkdtempSync(join(process.cwd(), '.structure-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'manifest.json')
+  if (config !== null) writeFileSync(path, typeof config === 'string' ? config : JSON.stringify(config))
+  return (source = '', extra = {}) => measureReport(files({
+    'desktop/tsconfig.json': aliases,
+    'desktop/electron/main.ts': 'run()',
+    [frontend + 'core/entry.ts']: source,
+    [frontend + 'work/value.ts']: 'export class Value {}',
+    ...extra,
+  }), metrics, path)
+}
+
+test('kernel references count distinct file pairs across aliases with runtime taking precedence', t => {
+  const now = sample(t)([
+    "import type { Value } from '../work/value'",
+    "import '@/work/value'",
+    "import '../work/value.js'",
+    "import { Note } from '../work/types'",
+    'let note: Note',
+  ].join('\n'), {
+    [frontend + 'core/other.ts']: "import '@/work/value'",
+    [frontend + 'work/types.ts']: 'export type Note = string',
+  })
+  assert.deepEqual(now.kernel.references['core\0feature'], { kernel: 'core', module: 'feature', runtime: 2, typeOnly: 1 })
+  assert.deepEqual(now.kernel.parts.core, { label: 'Core', files: 2, code: 6 })
+  assert.equal(now.kernel.unclassified, 1)
+  assert.equal(Object.hasOwn(now.kernel, 'topPairs'), false)
+})
+
+test('kernel imports use configured aliases, re-exports, inheritance, globs and URL references', t => {
+  const run = sample(t)
+  for (const source of [
+    "import '@work/value'",
+    "import { Value } from '../work/value'; export { Value }",
+    "import { Value } from '../work/value'; class Work extends Value {}",
+    "import.meta.glob('../work/*.ts')",
+    "new URL('../work/value.ts', import.meta.url)",
+  ]) {
+    const now = run(source, { 'desktop/tsconfig.json': '{"compilerOptions":{"paths":{"@work/*":["frontend/src/work/*"]}}}' })
+    assert.equal(now.kernel.references['core\0feature']?.runtime, 1, source)
+  }
+})
+
+test('directory URLs keep resolved kernel references while missing source URLs leave counts unknown', t => {
+  const run = sample(t)
+  const result = run("new URL('../..', import.meta.url)\nimport '../work/value'")
+  assert.equal(result.kernel.references?.['core\0feature'].runtime, 1)
+  assert.equal(run("new URL('../work/missing.ts', import.meta.url)").kernel.references, null)
+  assert.equal(run("import('../..')").kernel.references, null)
+})
+
+test('unresolved kernel imports leave reference counts unknown without hiding section size', t => {
+  const run = sample(t)
+  const baseline = run("import '../work/value'")
+  for (const source of ["import { ;", "import '../work/missing'", "import type { T } from '@/work/missing'"]) {
+    const now = run(source)
+    assert.equal(now.kernel.references, null)
+    const body = summary(now, baseline)
+    assert.match(body, /Core \| 1 \| 0 \| 1 \| 0/)
+    assert.match(body, /Top 20 rank.*\n.*\n.*Total \| — \| 未知 \/ Unknown .* 未知 \/ Unknown \|/)
+    assert.doesNotMatch(body, /Feature \| 0 \| -1/)
+  }
+})
+
+test('missing or invalid manifests leave both tables unknown and keep the main process count', t => {
+  for (const input of [
+    null, '{', { kernel: {}, modules: {} }, { ...manifest, kernel: {} }, { ...manifest, modules: {} },
+    { ...manifest, kernel: { core: { patterns: [] } } },
+    { ...manifest, modules: { feature: { patterns: [''] } } },
+    { ...manifest, modules: { core } },
+    { ...manifest, modules: { feature: { patterns: ['missing.ts'] } } },
+  ]) {
+    const body = summary(sample(t, input)(), null)
+    assert.equal(body.match(/^### /gm)?.length, 7)
+    assert.match(body, /Main process \| 1 \| 未知 \/ Unknown \| 1 /)
+    assert.match(body, /Kernel sections\n\n.*\n.*\n.*Kernel manifest \| (未知 \/ Unknown \| ?){4}/)
+    assert.match(body, /Unclassified files: 未知 \/ Unknown/)
+    assert.match(body, /Kernel to feature-module references\n\n.*\n.*\n.*Total \| — \| (未知 \/ Unknown \| ?){4}/)
+  }
+})
+
+test('manifest labels and fallback IDs cannot split a table row or introduce a runner command', t => {
+  const now = sample(t, {
+    kernel: { core: { ...core, label: 'Core##[note]|\n' } },
+    modules: { 'Work|\n##[info]': { patterns: feature.patterns } },
+  })("import '../work/value'")
+  const body = summary(now, null)
+  assert.doesNotMatch(body, /##\[/)
+  assert.equal(body.match(/Core%23%23%5Bnote\]%7C%0A/g)?.length, 2)
+  assert.match(body, /Work%7C%0A%23%23%5Binfo\] \| 1 /)
+})
+
+test('only known sections and modules start at zero in a sparse reference baseline', t => {
+  const run = sample(t)
+  const empty = run(), active = run("import '../work/value'")
+  assert.match(summary(active, empty), /1 \| Core \| Feature \| 1 \| \+1 \| 0 \| 0 /)
+  assert.match(summary(empty, active), /— \| Core \| Feature \| 0 \| -1 \| 0 \| 0 /)
+  assert.match(summary(empty, empty), /Total \| — \| 0 \| 0 \| 0 \| 0 /)
+  for (const kernel of [null, { ...empty.kernel, references: null }, { ...empty.kernel, parts: {} }, { ...empty.kernel, moduleLabels: {} }]) {
+    assert.match(summary(active, { ...empty, kernel }), /Feature \| 1 \| 未知 \/ Unknown \| 0 \| 未知 \/ Unknown/)
+  }
+})
+
+test('current references rank by total file pairs and only the first twenty receive a rank', t => {
+  const now = sample(t)()
+  for (let i = 1; i <= 21; i++) {
+    now.kernel.references['core\0work' + i] = { kernel: 'core', module: 'work' + i, runtime: 1, typeOnly: i }
+  }
+  const body = summary(now, null)
+  assert.match(body, /1 \| Core \| work21 \| 1 /)
+  assert.match(body, /20 \| Core \| work2 \| 1 /)
+  assert.match(body, /— \| Core \| work1 \| 1 /)
+  assert.equal(body.match(/^\| \d+ \| Core /gm)?.length, 20)
+})
+
 test('summary reports signed changes, threshold crossings and unknown values without assuming zero', () => {
   const now = measure(files({ 'desktop/electron/main.ts': 'run()' }))
   now.largeFiles = { 'new|note.ts': 3000, 'work.js': 3100, 'note##[warning]work.ts': 3000 }
@@ -282,7 +455,7 @@ test('baseline creation publishes complete files only and never replaces an exis
   }
 })
 
-test('the command appends five sections and compares divergent commits at their merge base', () => {
+test('the command appends seven sections and compares divergent commits at their merge base', () => {
   const script = fileURLToPath(new URL('./structure-report.mjs', import.meta.url))
   const dir = mkdtempSync(join(process.cwd(), '.structure-test-'))
   const output = join(dir, 'summary.md')
@@ -296,7 +469,7 @@ test('the command appends five sections and compares divergent commits at their 
     assert.equal(result.status, 0, result.stderr)
     const body = readFileSync(output, 'utf8')
     assert.match(body, /^Notes\n## .*Structure report/)
-    assert.equal(body.match(/^### /gm)?.length, 5)
+    assert.equal(body.match(/^### /gm)?.length, 7)
     assert.match(body, /Main window \| 1681 /)
     assert.match(body, /Renderer \| 89 /)
     assert.match(body, /Product files .*\(17\)/)

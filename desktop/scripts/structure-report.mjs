@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
 const baselineFile = fileURLToPath(new URL('./structure-baseline.json', import.meta.url))
+const manifestFile = fileURLToPath(new URL('./kernel-manifest.json', import.meta.url))
 const cwd = fileURLToPath(new URL('../..', import.meta.url))
 const git = (args, input) => execFileSync('git', args, { cwd, input, maxBuffer: 128 << 20, stdio: ['pipe', 'pipe', 'pipe'] })
 const commit = ref => git(['rev-parse', '--verify', '--end-of-options', ref + '^{commit}']).toString().trim()
@@ -62,7 +63,109 @@ const signed = n => n > 0 ? '+' + n : String(n)
 const delta = (n, base) => count(n) && count(base) ? signed(n - base) : unknown
 const format = n => count(n) ? String(n) : unknown
 // 日志行中间的 ##[ 也可能被 Runner 当成命令前缀。
-const cell = file => '`' + file.replace(/##\[|[`|\x00-\x1f]/g, encodeURIComponent) + '`'
+const escapeCell = value => typeof value === 'string' ? value.replace(/##\[|[`|\x00-\x1f]/g, encodeURIComponent) : unknown
+const cell = file => '`' + escapeCell(file) + '`'
+
+export function globRegExp(pattern) {
+  let source = '^'
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i]
+    if (char === '*' && pattern[i + 1] === '*') {
+      if (pattern[i + 2] === '/') {
+        source += '(?:.*/)?'
+        i += 2
+      } else {
+        source += '.*'
+        i++
+      }
+    } else if (char === '*') {
+      source += '[^/]*'
+    } else if (char === '?') {
+      source += '[^/]'
+    } else {
+      source += char.replace(/[\\^$+?.()|[\]{}]/g, '\\$&')
+    }
+  }
+  return new RegExp(source + '$')
+}
+
+function readManifest(file) {
+  try {
+    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+    const groups = []
+    for (const [kind, collection] of [['kernel', manifest.kernel], ['module', manifest.modules]]) {
+      if (!collection || typeof collection !== 'object' || Array.isArray(collection) || !Object.keys(collection).length) return null
+      for (const [id, item] of Object.entries(collection)) {
+        const patterns = item?.patterns
+        if (!id.trim() || id.includes('\0') || !Array.isArray(patterns) || !patterns.length
+          || patterns.some(pattern => typeof pattern !== 'string' || !pattern.trim())) return null
+        groups.push({ kind, id, label: typeof item.label === 'string' ? item.label : id, matchers: patterns.map(globRegExp) })
+      }
+    }
+    return groups
+  } catch {
+    return null
+  }
+}
+
+function manifestFiles(files, groups, metrics) {
+  if (!groups) return null
+  const eligible = [...files.keys()].filter(file => metrics.kindOf(file, files.get(file)) === 'src')
+  const owners = new Map()
+  for (const group of groups) {
+    for (const matcher of group.matchers) {
+      let matched = false
+      for (const file of eligible) {
+        if (!matcher.test(file)) continue
+        if (owners.has(file) && owners.get(file) !== group) return null
+        owners.set(file, group)
+        matched = true
+      }
+      if (!matched) return null
+    }
+  }
+  return { owners, unclassified: eligible.length - owners.size }
+}
+
+function kernelReferences(importPairs, owners) {
+  const references = {}
+  for (const [file, targets] of importPairs) {
+    if (!targets) return null
+    const kernel = owners.get(file).id
+    for (const [to, runtime] of targets) {
+      const group = owners.get(to)
+      if (group?.kind !== 'module') continue
+      const key = kernel + '\0' + group.id
+      const item = references[key] ??= { kernel, module: group.id, runtime: 0, typeOnly: 0 }
+      item[runtime ? 'runtime' : 'typeOnly']++
+    }
+  }
+  return references
+}
+
+export function measureReport(files, metrics, file = manifestFile) {
+  const groups = readManifest(file)
+  const indexed = manifestFiles(files, groups, metrics)
+  if (!indexed) return { ...metrics.measure(files), kernel: null }
+
+  const { owners, unclassified } = indexed
+  const parts = Object.create(null), moduleLabels = Object.create(null)
+  for (const { kind, id, label } of groups) {
+    if (kind === 'kernel') parts[id] = { label, files: 0, code: 0 }
+    else moduleLabels[id] = label
+  }
+  const importPairs = new Map()
+  for (const [name, group] of owners) {
+    if (group.kind !== 'kernel') continue
+    const part = parts[group.id]
+    part.files++
+    part.code += metrics.linesOf(name, files.get(name)).code
+    importPairs.set(name, null)
+  }
+  const now = metrics.measure(files, importPairs)
+  now.kernel = { parts, moduleLabels, references: kernelReferences(importPairs, owners), unclassified }
+  return now
+}
 
 export function validBaseline(data) {
   return Object.keys(entries).every(key => count(data?.startup?.[key]?.files) && count(data?.startup?.[key]?.code))
@@ -124,6 +227,50 @@ export function summary(now, baseline, net) {
       ['纯类型 / Type only', format(current?.typeOnly), delta(current?.typeOnly, base?.typeOnly)],
       ['合计 / Total', format(total(current)), delta(total(current), total(base))],
     ])
+
+  const kernel = now.kernel
+  const oldKernel = baseline?.kernel
+  const kernelGroups = kernel ? Object.entries(kernel.parts) : []
+  table('内核各部分 / Kernel sections',
+    ['部分 / Section', '文件 / Files', '较基线 / Δ', '代码行 / Code lines', '较基线 / Δ'],
+    kernelGroups.length ? kernelGroups.map(([id, item]) => {
+      const old = oldKernel?.parts?.[id]
+      return [escapeCell(item.label), format(item.files), delta(item.files, old?.files), format(item.code), delta(item.code, old?.code)]
+    }) : [['内核清单 / Kernel manifest', unknown, unknown, unknown, unknown]])
+  out.push('', '未归类文件 / Unclassified files: ' + format(kernel?.unclassified)
+    + '（较基线 / Δ ' + delta(kernel?.unclassified, oldKernel?.unclassified) + '）')
+
+  const referenceMap = kernel?.references
+  const oldReferences = oldKernel?.references
+  const record = value => value && typeof value === 'object' && !Array.isArray(value)
+  const hasBase = record(oldReferences) && record(oldKernel.parts) && record(oldKernel.moduleLabels)
+    && Object.keys(oldKernel.parts).length && Object.keys(oldKernel.moduleLabels).length
+    && Object.entries(oldReferences).every(([key, item]) => count(item?.runtime) && count(item?.typeOnly)
+      && typeof item.kernel === 'string' && typeof item.module === 'string' && key === item.kernel + '\0' + item.module)
+  const referenceKeys = referenceMap
+    ? [...new Set([...Object.keys(referenceMap), ...Object.keys(hasBase ? oldReferences : {})])] : []
+  const referenceRows = referenceKeys.sort((a, b) =>
+    (total(referenceMap[b]) ?? 0) - (total(referenceMap[a]) ?? 0) || a.localeCompare(b)
+  ).map((key, index) => {
+    const item = referenceMap[key]
+    const { kernel: section, module } = item ?? oldReferences[key]
+    const partLabel = kernel.parts[section]?.label ?? oldKernel?.parts?.[section]?.label ?? section
+    const moduleLabel = kernel.moduleLabels[module] ?? oldKernel?.moduleLabels?.[module] ?? module
+    // 基线只存有引用的组合。两组都在基线里，缺席的组合才代表零。
+    const known = hasBase && Object.hasOwn(oldKernel.parts, section) && Object.hasOwn(oldKernel.moduleLabels, module)
+    const old = known ? oldReferences[key] ?? { runtime: 0, typeOnly: 0 } : null
+    const runtime = item?.runtime ?? 0, typeOnly = item?.typeOnly ?? 0
+    return [item && index < 20 ? String(index + 1) : '—', escapeCell(partLabel), escapeCell(moduleLabel),
+      runtime, delta(runtime, old?.runtime), typeOnly, delta(typeOnly, old?.typeOnly)]
+  })
+  if (!referenceRows.length) {
+    const n = referenceMap ? 0 : undefined
+    const change = delta(n, hasBase ? 0 : undefined)
+    referenceRows.push(['—', '合计 / Total', '—', format(n), change, format(n), change])
+  }
+  table('内核到功能模块的引用 / Kernel to feature-module references',
+    ['前 20 排名 / Top 20 rank', '内核部分 / Kernel section', '功能模块 / Feature module', '运行时 / Runtime', '较基线 / Δ', '纯类型 / Type only', '较基线 / Δ'],
+    referenceRows)
   table('PR 净增行（相对共同祖先） / Net change since the merge base',
     ['类别 / Category', '代码行 / Code lines', '物理行 / Physical lines'],
     [['src', '产品代码 / Product'], ['test', '测试 / Tests'], ['scripts', '台架脚本 / Scripts']].map(([key, label]) =>
@@ -158,7 +305,7 @@ async function run() {
   const head = commit(values.head)
   const current = tree(head, metrics.isInput)
   const files = contents(current)
-  const now = metrics.measure(files)
+  const now = measureReport(files, metrics)
   if (values['write-baseline']) createBaseline(baselineFile, now)
   let net
   if (values.base) {
