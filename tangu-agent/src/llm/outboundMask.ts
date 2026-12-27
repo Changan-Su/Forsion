@@ -603,6 +603,7 @@ export function withOutboundMasking(llm: LlmBrain, settings: () => MaskSettings 
         ...opts,
         payload: masked.payload,
         onToken: opts.onToken && ((d) => { const r = text.push(d); if (r) opts.onToken!(r); }),
+        onTextPart: opts.onTextPart && (() => { const r = text.flush(); if (r) opts.onToken?.(r); opts.onTextPart!(); }),
         onReasoning: opts.onReasoning && ((d) => { const r = think.push(d); if (r) opts.onReasoning!(r); }),
         onToolCallDelta: opts.onToolCallDelta && ((info) => {
           opts.onToolCallDelta!({ ...info, ...restoreToolArgs(info) });

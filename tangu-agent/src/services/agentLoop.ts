@@ -4224,6 +4224,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // costTotal / runCostLimit 在下面循环前才声明:两个闭包只在工具执行期被调(那时早已初始化),不会撞 TDZ。
       chargeRunCost: (cost) => { if (Number.isFinite(cost) && cost > 0) delegatedCost += cost; },
       runCostExceeded: () => isOverRunCost(costTotal + delegatedCost, runCostLimit),
+      toolModel: {
+        modelId, userId: run.user_id, sessionId, runId, appId, client: clientTag, thinkingLevel: () => thinkingLevel,
+        fast: agentConfig.fast === 'ultra' ? 'ultra' : agentConfig.fast === true,
+        visionMode: agentConfig.visionMode as string | undefined,
+        onMasked: (hits, action) => { void publish(runId, 'status', { phase: 'masked', action, n: hits.length, kinds: [...new Set(hits.map((h) => h.kind))] }); },
+        charge: (cost) => { if (Number.isFinite(cost) && cost > 0) delegatedCost += cost; },
+        costExceeded: () => isOverRunCost(costTotal + delegatedCost, runCostLimit),
+      },
       sayToTeam: isTeamMember ? async (text, requestReply) => {
         ac.signal.throwIfAborted();
         await publish(runId, 'team_speech', { text, requestReply });

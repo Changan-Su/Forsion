@@ -94,6 +94,8 @@ export interface StreamOpts {
   baseUrl: string;
   payload: any;
   onToken?: (delta: string) => void;
+  /** 一段正文写完。Responses 的一次回复可以有好几段,段间没有换行,onToken 看不出边界。目前只有直连 Responses 会报。 */
+  onTextPart?: () => void;
   onReasoning?: (delta: string) => void;
   onToolCallDelta?: (info: {
     id: string;

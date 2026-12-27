@@ -75,6 +75,27 @@ export interface ToolContext {
    *  ⚠️ 若工具声明了 capabilities.defaultTimeoutMs,它必须 ≥ claimMs + execMs —— 否则工具先被判超时,
    *  手机那边却可能在稍后照样执行。 */
   requestClientAction?: (req: ClientActionRequest, opts?: ClientActionOptions) => Promise<ClientActionResult>;
+  /** 2026-12-27+:用当前对话的模型做一次补全,边写边收。只有声明了 `capabilities.hostModel` 的工具拿得到;老宿主没有,先判断再用。
+   *  模型、密钥、额度都由宿主管,费用算在这次对话里。一次工具调用最多 60 次。
+   *  抛错:`model_has_no_vision`(带了图而模型看不了图)、`images_always_transcribed`(用户把图像识别设成「总是」)、`token_quota_exceeded`、`run_cost_limit`,其余为上游错误。 */
+  askModel?: (request: ToolModelRequest) => Promise<{ text: string }>;
+}
+
+export interface ToolModelRequest {
+  /** 系统提示。不会带上对话历史和 Agent 的提示词;思考档和快速模式沿用对话的。 */
+  instructions: string;
+  /** 不能为空。 */
+  text: string;
+  /** JPEG / PNG / WebP 的 base64 data URL,最多 4 张。只会发给当前对话的模型。 */
+  images?: string[];
+  /** 'low' = 这次最多用低思考档;缺省沿用对话的档位。 */
+  thinking?: 'low';
+  /** 缺省 1024,上限 4096。 */
+  maxTokens?: number;
+  /** 正文每来一段回调一次。模型把一次回复拆成几段时,段间补一个换行。 */
+  onText?: (delta: string) => void;
+  /** 中止只停这一次请求;工具返回或被停止时宿主会自动中止,之后不能再用。 */
+  signal?: AbortSignal;
 }
 
 /** 客户端动作。ns 必须命中本 run 已声明的 `<ns>.*` 能力(否则立即 {ok:false, code:'undeclared'});op 由原生 verb 表解释。 */
@@ -123,6 +144,8 @@ export interface ToolCapabilities {
    *  缺省 false——不声明就不进桌面自动化构建器的动作目录。只给参数可完整预填、
    *  无会话交互依赖、副作用可控的工具声明。 */
   automationSafe?: boolean;
+  /** 本工具要用 `ctx.askModel`(2026-12-27+)。老宿主忽略它。 */
+  hostModel?: boolean;
   /** Explicitly expose this plugin tool through Desktop MCP. Writes require native approval. */
   externalMcp?: boolean;
   /** 审批卡文案(同步,收到本次调用的参数)。**只对官方签名捆绑包里的插件生效**,第三方插件写了也被忽略(卡上照旧是整份参数)。
