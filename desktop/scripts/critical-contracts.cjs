@@ -5,7 +5,7 @@ const root = path.resolve(__dirname, '../..');
 const suites = {
   'tangu-agent': [
     'src/channels/service.group.test.ts', 'src/channels/service.multipeer.test.ts', 'src/db/migrate.standalone.test.ts',
-    'src/channels/computerPrompts.test.ts', 'src/channels/ownerNotice.test.ts', 'src/routes/channels.ownerNotice.test.ts', 'src/services/pendingPromptIndex.test.ts',
+    'src/channels/computerPrompts.test.ts', 'src/channels/ownerNotice.test.ts', 'src/channels/agentMessages.test.ts', 'src/channels/agentMessages.delivery.test.ts', 'src/routes/channels.ownerNotice.test.ts', 'src/services/pendingPromptIndex.test.ts',
     'test/pluginModes.test.ts', 'test/pluginModesRepair.test.ts',
     'test/homeDashboards.test.ts', 'test/widgetStore.test.ts', 'test/widgetTable.test.ts',
     'test/personaMigration.test.ts', 'src/services/agentLoop.amadeusVault.test.ts',
@@ -128,13 +128,13 @@ const suites = {
     'frontend/src/views/chat2/pullReviewModel.test.ts', 'frontend/src/views/chat2/composerDrafts.test.ts', 'frontend/src/views/chat2/xyraSnowmanClock.test.ts', 'frontend/src/views/homeContinue.test.ts', 'frontend/src/views/homeFile.test.ts', 'frontend/src/views/homeStarter.test.ts', 'frontend/src/views/HomeWorkspace.test.tsx', 'frontend/src/views/HomeDashboardCard.test.tsx',
     'electron/humanHost.e2e.test.ts', // Requires an Extend checkout. Opt in with npm run e2e:humanhost.
     'electron/contentSyncHost.test.ts', 'electron/cloudHost.test.ts', 'frontend/src/views/artificial/recentCreations.test.ts', 'frontend/src/views/imageStudio/fromChat.test.ts', 'frontend/src/stores/imageStudioStore.test.ts',
-    'electron/syncOwnership.test.ts', 'electron/strictSyncRoots.test.ts',
+    'electron/syncRecords.test.ts', 'electron/syncOwnership.test.ts', 'electron/strictSyncRoots.test.ts',
     // Legacy cutover: Q root identity, admission by path or identity, pending(account), new transactions off by default.
     'electron/legacyCutoverRoots.test.ts', 'electron/legacyCutoverHost.test.ts', 'electron/amadeus/settings.legacyCutover.test.ts',
     'electron/createContentSyncHost.legacyCutover.test.ts', 'electron/legacyRetirementFacts.test.ts',
     'frontend/src/components/SyncSettings.human.test.ts', 'frontend/src/sync/vaultSyncText.test.ts', 'frontend/src/syncSettingsHarness.smoke.test.ts',
     'frontend/src/components/SettingsModal.sync.test.ts', 'frontend/src/services/syncRunFeedback.test.ts', 'frontend/src/components/FeedbackModal.test.ts', 'frontend/src/services/syncSetup.test.ts',
-    'frontend/src/sync/syncNotices.test.ts', 'frontend/src/sync/composeVaultSync.test.ts', 'frontend/src/sync/v2/v2.test.ts',
+    'frontend/src/sync/syncNotices.test.ts', 'frontend/src/sync/composeVaultSync.test.ts', 'frontend/src/sync/v2/v2.test.ts', 'frontend/src/sync/v2/DecideReview.test.ts',
     'frontend/src/stores/notificationWiring.sync.test.ts',
     '../lcl/engine/drawerPreview.test.ts', '../lcl/engine/layoutCoordinator.test.ts', '../lcl/engine/dockviewPositionCache.test.ts', '../lcl/engine/pinnedViews.test.ts', '../lcl/engine/ribbonPinTop.test.ts', '../lcl/engine/spaceRegistry.test.ts', '../lcl/engine/spaceTransition.test.ts',
     'frontend/src/views/chat2/ApprovalTray.test.ts',
@@ -146,6 +146,7 @@ const suites = {
     'shared/amadeus/componentRef.test.ts', 'frontend/src/amadeus/plugins/widgetFaces.test.ts', 'frontend/src/amadeus/plugins/widgetData.test.ts', 'frontend/src/amadeus/plugins/openTargets.test.ts',
     'frontend/src/views/chat2/streamReveal.test.ts', 'frontend/src/views/chat2/composer2.autosize.test.ts',
     'electron/remotesync/uploadConsistency.test.ts', 'frontend/src/services/cloudHttpBody.test.ts',
+    'frontend/src/components/unitRemoteSurface.test.ts', 'frontend/src/services/cloudBridgeRecovery.test.ts', 'frontend/src/unitBridgeCatchup.test.ts',
     'frontend/src/services/cloudBridgeCas.test.ts', 'frontend/src/services/cloudBridgeVaultMoves.test.ts',
     'frontend/src/services/cloudLibraryNotice.test.ts',
     'frontend/src/services/cloudBridgeRefRootFallback.test.ts', 'frontend/src/services/mobileVaultExactPath.test.ts',
@@ -212,6 +213,8 @@ const suites = {
     // samples never released on an unknown data choice.
     'frontend/src/amadeus/plugins/hostContext.test.ts', 'frontend/src/amadeus/plugins/contractDocs.test.ts', 'frontend/src/amadeus/plugins/partsSurface.test.ts',
     'electron/pluginHostIdentity.test.ts', 'electron/pluginHostUsage.test.ts',
+    // Websites the user allows: one plugin's permission never serves another, unreadable answers allow nothing.
+    'electron/pluginSites/pluginSites.test.ts',
     'frontend/src/components/AmadeusPluginsTab.host.test.ts', 'frontend/src/amadeus/bridgeShell.test.ts',
     'frontend/src/amadeus/plugins/agentSpaceSource.test.ts',
     'frontend/src/amadeus/plugins/addons/surface.test.ts', 'frontend/src/amadeus/plugins/addons/state.test.ts',

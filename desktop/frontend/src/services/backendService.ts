@@ -1073,7 +1073,7 @@ export const revokeBrowserSite = (t: EngineTarget, origin: string) =>
   request<{ removed: boolean; sites: BrowserSiteGrant[] }>(t, `/agent/browser-extension/sites?origin=${encodeURIComponent(origin)}`, { method: 'DELETE' }, { timeoutMs: 5000 })
 
 export const listChannels = (t: EngineTarget) =>
-  request<{ available: boolean; channels: ChannelStatus[]; ownerNoticeEnabled?: boolean }>(t, '/agent/channels')
+  request<{ available: boolean; channels: ChannelStatus[]; ownerNoticeEnabled?: boolean; agentMessagesEnabled?: boolean }>(t, '/agent/channels')
 
 export const saveChannelConfig = (t: EngineTarget, kind: ChannelKind, patch: ChannelConfigPatch) =>
   request<{ ok: boolean }>(t, `/agent/channels/${kind}/config`, { method: 'PUT', body: JSON.stringify(patch) })
@@ -2038,6 +2038,7 @@ export interface InboxMessage {
   archived_at: string | null
   attachments?: { items: InboxAttachmentItem[]; claimed: boolean; requires?: InboxClaimRequirements } | null
   expires_at?: string | null
+  delivery?: { channel: string; status: 'sent' | 'failed' | 'unconfirmed' } | null
   created_at: string | null
 }
 export type InboxFilter = 'all' | 'unread' | 'archived'

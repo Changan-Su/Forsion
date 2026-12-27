@@ -75,7 +75,7 @@ import { normalizeUiAppearance, normalizeUiSync, UI_APPEARANCE_CHANNEL, UI_LOCAL
  * 负责:建窗 + 配置持久化(IPC)+ 托管内置 tangu-server(managed 模式,backendManager)。
  * agent 调用由 renderer 直连 HTTP/SSE(localhost),不经主进程代理。
  */
-import { app, BaseWindow, BrowserWindow, MessageChannelMain, desktopCapturer, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, screen, globalShortcut, session, shell, nativeImage, Notification, systemPreferences, webContents } from 'electron'
+import { app, BaseWindow, BrowserWindow, MessageChannelMain, desktopCapturer, dialog, ipcMain, Menu, net, powerMonitor, powerSaveBlocker, screen, globalShortcut, session, shell, nativeImage, nativeTheme, Notification, systemPreferences, webContents } from 'electron'
 import { basename, dirname, isAbsolute, join, relative, toNamespacedPath } from 'path'
 import { pathToFileURL } from 'url'
 import { readFile, writeFile, mkdir, readdir, stat, lstat, rename, cp, rm } from 'fs/promises'
@@ -138,6 +138,7 @@ import { readThemesDir } from './themes'
 import { migrateDiskSoft } from './themeMigrations'
 import { registerXuanProtocol } from './xuanProtocol'
 import { registerPluginAssetProtocol } from './pluginAssetProtocol'
+import { registerPluginSites } from './pluginSites'
 import { sourceBundles, builtinBundleSources, builtinPluginIds, bundleOff, bundleRestartPending, initBundleSwitches, lockedPluginIds, seedBuiltinBundles, seedOneBundle, setBundleOff } from './builtinPlugins'
 import { createCorePluginUpdater, prefetchOnFirstBoot } from './corePluginUpdates'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
@@ -1749,6 +1750,7 @@ const approvalDelivery = createApprovalDelivery({
   unitCreds: () => (unitHub?.status().connected && unitHostPairing
     ? { cloudUrl: unitHostCloudUrl, token: loadTanguCreds().token || '', unitId: unitHostPairing.unitId, secret: unitHostPairing.secret } : null),
   t: mt,
+  isAway: awayReminder.isAway,
   notify: (o) => {
     if (!approvalE2E) {
       let click = (): void => {}
@@ -7735,7 +7737,7 @@ app.whenReady().then(async () => {
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
-  const { getVaultRoot, bareAttachments, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(isTrustedAppSender, () => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
+  const { getVaultRoot, bareAttachments, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, pluginManifest, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(isTrustedAppSender, () => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
     (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost,
     async () => { const c = await effectiveConfig(); return c.backendUrl ? { url: c.backendUrl.replace(/\/+$/, ''), token: c.token } : null })
   drainLocalLandingWrites = drainLocalWrites
@@ -7748,6 +7750,7 @@ app.whenReady().then(async () => {
   stopAmadeusSync = stopSync
   registerXuanProtocol(join(forsionHomeDir(), 'plugins'))
   registerPluginAssetProtocol() // 插件包内资产(只给官方签名的包;目录由 listPlugins 登记)
+  registerPluginSites({ manifest: pluginManifest, quiet: QUIET_WINDOWS, dark: () => (uiAppearance ? uiAppearance.mode === 'dark' : nativeTheme.shouldUseDarkColors) }) // ctx.sites:用户逐个允许的网站,和从那里播放视频。调用方按启用印章认
   registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'), bareAttachments)
   registerIuiLibProtocol()
   registerRemoteSync(isTrustedAppSender) // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)

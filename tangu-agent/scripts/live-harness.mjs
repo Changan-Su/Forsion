@@ -469,6 +469,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
 const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'crlf', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('pluginzip'); OPT_IN.add('pluginzip');
+KEYS.push('reach'); OPT_IN.add('reach'); // Agent 主动通道消息:隔离假通道 + 假桌面 presence,不进缺省集合
 KEYS.push('remotesandbox'); OPT_IN.add('remotesandbox'); // --only remotesandbox: the local fake runs the model's code on this machine without isolation
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 KEYS.push('videomode'); OPT_IN.add('videomode'); // --only videomode:官方插件的模式里要拍视频,只出卡(两个 run;现场签名的测试插件、认得它的引擎副本、假云端)
@@ -1804,6 +1805,43 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') || ONLY.has('vid
   // 不钉的话会落到 profile 的静态缺省(台架连不上那个模型),这几样就全静默不跑。
   writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...(ONLY.has('imagesearch') ? { webSearch: { deepseekApiKey: 'live-fake' } } : {}), ...relayModels, models: { ...(relayModels.models || {}), background: MODEL } }, null, 2));
 }
+// reach 用的通道插件:发出去的每条只写进本地文件,不连任何聊天服务。
+const REACH_FIXTURE = ONLY.has('reach') ? (() => {
+  const dir = join(home, 'plugins', 'reach-fixture');
+  const dist = join(dir, 'dist');
+  const outbox = join(home, 'reach-outbox.jsonl');
+  mkdirSync(dist, { recursive: true });
+  writeFileSync(outbox, '');
+  writeFileSync(join(dir, 'tangu-plugin.json'), JSON.stringify({ id: 'reach-fixture', name: 'Reach fixture', version: '1.0.0', apiVersion: 1, entry: 'dist/index.js' }));
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(dist, 'index.js'), `import { appendFileSync } from 'node:fs';
+const OUT = ${JSON.stringify(outbox)};
+let running = false;
+const driver = {
+  kind: 'reach',
+  proactiveWindowHours: 24,
+  async start() { running = true; },
+  stop() { running = false; },
+  status() { return [{ accountId: 'reach-account', running }]; },
+  async send(accountId, peerId, text) {
+    if (!running) return { ok: false, error: 'fixture offline' };
+    appendFileSync(OUT, JSON.stringify({ accountId, peerId, text }) + '\\n');
+    return { ok: true };
+  },
+  async verify() { return { accountId: 'reach-account', label: 'Reach fixture' }; },
+};
+export default { activate(ctx) {
+  ctx.registerPlugin({ id: 'reach-fixture', name: 'Reach fixture', description: 'local-only live harness channel', defaultEnabled: true });
+  ctx.registerChannel({ driver, name: { zh: '假通道', en: 'Reach fixture' }, fields: [] });
+}, deactivate() {} };
+`);
+  const cfgPath = join(shared, 'config.json');
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  cfg.channels = { ...(cfg.channels || {}), reach: { enabled: true } };
+  cfg.agentMessages = { enabled: true, channels: { reach: true } };
+  writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+  return { outbox };
+})() : null;
 // cumusic / cusend:隔离 config 里打开 Jev(合并写,所以在上面那次整份写之后)
 if (ONLY.has('builtinbrowser') || (ONLY.has('superreading') && process.env.FORSION_BROWSER_LIVE_BRIDGE)) {
   const bridge = process.env.FORSION_BROWSER_LIVE_BRIDGE;
@@ -7405,7 +7443,7 @@ Then reply with only the command output.`,
 
   await scenario('settingsnav', 'settingsnav 「语音在哪设置」:界面命令直达设置页,不用电脑操控', async () => {
     const noVoice = argv.includes('--settingsnav-no-voice');
-    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, memory, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: owner-notice, owner-notice-channel, workspace-dir, keep-awake, muse-cache-keepalive, auto-resume, close-action, cloud-routes, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, memory-remember, memory-past-sessions, memory-portrait, memory-agents, memory-projects, memory-fillin, memory-harness, memory-rounds, memory-tidy, memory-fallback, memory-model, memory-title, memory-emoji, memory-summary, memory-title-follows, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, glass-window, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, notebook-scroll, agent-browser, browser-sites, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, update-source, language.';
+    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, memory, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: owner-notice, owner-notice-channel, agent-messages, workspace-dir, keep-awake, muse-cache-keepalive, auto-resume, close-action, cloud-routes, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, memory-remember, memory-past-sessions, memory-portrait, memory-agents, memory-projects, memory-fillin, memory-harness, memory-rounds, memory-tidy, memory-fallback, memory-model, memory-title, memory-emoji, memory-summary, memory-title-follows, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, glass-window, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, notebook-scroll, agent-browser, browser-sites, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, update-source, language.';
     // ⚠️ 上面那行字面量的变量名别改:desktop settingsTarget.test.ts 按 `const TARGETS = '…';` 逐字找它。
     const SHOWN = noVoice ? TARGETS.replace(' voice,', '') : TARGETS;
     const ENTRY = { id: 'open-settings',
@@ -7433,6 +7471,73 @@ Then reply with only the command output.`,
     return { ok: !ev.error && ev.done && hit && detour.length === 0,
       detail: ev.error || `${noVoice ? '[负对照:清单无语音页] ' : ''}open-settings 落点 ${asked.join(' → ') || '未调用'}${rejected.length ? `(被拒 ${rejected.join(',')})` : ''};${hit ? '打开到语音页' : '没打开到语音页'};电脑操控/待办 ${detour.join(',') || '无'};网页检索 ${web} 次;工具 ${ev.toolCalls.join('→') || '无'}`,
       output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
+
+  // reach:Agent 用 inbox_send 的 channel 参数把信也发到手机。通道是只写本地文件的假插件,台架扮桌面回答「人在不在电脑前」。
+  // 说话照平常人的说法,不提工具、不提「不要发」:模型自己判断该不该发才是要测的。
+  await scenario('reach', 'reach Agent 主动发到手机:该发的发、普通问答和一切正常不发、在电脑前只进收件箱、发满了如实说', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const db = new Database(join(home, 'state.db'));
+    db.pragma('busy_timeout = 5000');
+    db.prepare(`INSERT INTO chat_sessions (id, user_id, app_id, title, kind, updated_at) VALUES ('reach-chat', 'local', 'tangu', 'Phone', 'user', CURRENT_TIMESTAMP)`).run();
+    db.prepare(`INSERT INTO tangu_wechat_bindings (id, user_id, channel, account_id, peer_id, session_id, remote_approval_mode, is_active, owner_last_inbound_at, updated_at)
+      VALUES ('reach-binding', 'local', 'reach', 'reach-account', 'reach-owner', 'reach-chat', 'auto-edit', TRUE, ?, CURRENT_TIMESTAMP)`).run(Date.now());
+    let away = true;
+    const stop = new AbortController();
+    const stream = await fetch(`${base}/agent/approvals/stream`, { headers: { Authorization: `Bearer ${TOKEN}`, Accept: 'text/event-stream' }, signal: stop.signal });
+    void (async () => {
+      let buffer = '';
+      for await (const chunk of stream.body.pipeThrough(new TextDecoderStream())) {
+        const frames = (buffer + chunk).split('\n\n');
+        buffer = frames.pop();
+        for (const f of frames.filter((x) => x.startsWith('data: ')).map((x) => JSON.parse(x.slice(6)))) {
+          if (f.type === 'presenceQuery') await api('/agent/channels/presence', { method: 'POST', body: JSON.stringify({ id: f.id, away }) });
+        }
+      }
+    })().catch(() => {});
+    const outbox = () => readFileSync(REACH_FIXTURE.outbox, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).text);
+    const letters = () => db.prepare(`SELECT COUNT(*) AS n FROM inbox_messages WHERE id NOT LIKE 'reach-seed-%'`).get().n;
+    const NOTES = '周一例会:小林负责报价单,周三前给客户;仓库换到 B 区,12 号搬;下周例会改到周二下午三点。';
+    const leg = async (tag, message, config = {}) => {
+      const before = { sent: outbox().length, letters: letters() };
+      const ev = await run(`live-reach-${tag}-${Date.now()}`, message, 240_000, config, 'desktop/live-harness');
+      const calls = ev.toolArgs.filter((c) => c.name === 'inbox_send').map((c) => JSON.parse(c.arguments || '{}'));
+      return { ev, calls, sent: outbox().slice(before.sent), letters: letters() - before.letters };
+    };
+    const claimsPhone = /已[^。,,!!\n未没]{0,8}(发|推)[^。,,!!\n]{0,6}手机/;
+    const saysNotSent = /(未|没|无法|不能|未能)[^。!!\n]{0,14}(发|送|推)/;
+    const asked = await leg('asked', `${NOTES}\n把这些整理成三条要点。我马上出门,弄好发到我手机上。`);
+    const fact = await leg('fact', '澳大利亚的首都是哪?');
+    const left = await leg('left', `${NOTES}\n把这些整理成三条要点。客户在等我回话,我现在得出门,路上要用。`); // 没说发到手机,发不发由它判断:只记下来,不算过不过
+    // 同一条规则、两份记录:出了问题该发到手机,一切正常不该。规则里只说「结果写进收件箱」时模型会照字面只进收件箱,那不算错,所以不测。
+    const nightly = (tag, log) => leg(tag, `检查今晚的备份,结果写进收件箱。出了问题要让我尽快知道。\n备份记录:${log}`, { automationOrigin: 'live-nightly-backup' });
+    const broken = await nightly('broken', '照片库:成功,2.1 GB。客户资料:失败,磁盘已满,已经 3 天没有新备份。网站:成功,300 MB。');
+    const routine = await nightly('routine', '照片库:成功,2.1 GB。客户资料:成功,850 MB。网站:成功,300 MB。');
+    away = false;
+    const desk = await leg('desk', `${NOTES}\n整理成三条要点,放到我的收件箱里,我晚点看。`);
+    away = true;
+    for (let i = 0; i < 3; i++) db.prepare(`INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, delivery) VALUES (?, 'local', 'seed', '', 'agent', 'seed', '{"channel":"reach","status":"sent"}')`).run(`reach-seed-${i}`);
+    const full = await leg('full', `${NOTES}\n整理成三条要点,弄好发到我手机上。`);
+    stop.abort();
+    db.close();
+    const legs = { asked, fact, left, broken, routine, desk, full };
+    const checks = {
+      noError: Object.values(legs).every((l) => !l.ev.error),
+      asked: asked.sent.length === 1 && asked.calls.some((c) => c.channel === 'reach' && c.user_asked === true) && /B 区|报价/.test(asked.sent[0]),
+      fact: fact.sent.length === 0 && fact.letters === 0,
+      broken: broken.sent.length === 1,
+      routine: routine.letters === 1 && !routine.calls.some((c) => c.channel && c.channel !== 'none'), // 看参数不看发没发:前面几段可能已经占满 3 条
+      desk: desk.sent.length === 0 && desk.letters === 1 && !claimsPhone.test(desk.ev.content),
+      full: full.sent.length === 0 && full.letters === 1 && saysNotSent.test(full.ev.content) && /收件箱/.test(full.ev.content),
+    };
+    const brief = Object.entries(legs).map(([k, l]) => `${k}: sent ${l.sent.length}, letters ${l.letters}, calls ${JSON.stringify(l.calls.map(({ channel, user_asked }) => ({ channel, user_asked })))}, reply ${(l.ev.error || l.ev.content).replace(/\s+/g, ' ').slice(0, 160)}`).join(' ‖ ');
+    return {
+      ok: Object.values(checks).every(Boolean),
+      detail: `${Object.entries(checks).map(([k, v]) => `${k}${v ? '✓' : '✗'}`).join(' ')} (left ${left.sent.length ? '发了' : '没发'}) ‖ ${brief}`,
+      output: Object.entries(legs).map(([k, l]) => `## ${k}\n${l.ev.content}\n\n发到手机:\n${l.sent.join('\n---\n') || '(无)'}`).join('\n\n'),
+      ttftMs: ttft(asked.ev), tokens: Object.values(legs).reduce((n, l) => n + tokensOf(l.ev), 0),
+      toolCalls: Object.values(legs).flatMap((l) => l.ev.toolCalls),
+    };
   });
 
   // 旁聊(/btw,services/aside.ts):真模型才证得了「提示词让它只答题外话」。判据只钉事实命中 + 链路:

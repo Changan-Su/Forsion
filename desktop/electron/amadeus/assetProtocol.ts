@@ -58,6 +58,8 @@ export function registerAssetSchemes(): void {
     // 插件包内资产(../pluginAssetProtocol.ts):import() 的模块脚本、fetch、wasm 流式编译都按 CORS 取 → corsEnabled;
     // 几 MB 的分块 → stream。
     { scheme: 'forsion-plugin', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+    // 插件播放器的视频(../pluginSites/media.ts):HLS 按 CORS fetch,单文件视频由 <video> 按区间流式读。
+    { scheme: 'forsion-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   ])
 }
 

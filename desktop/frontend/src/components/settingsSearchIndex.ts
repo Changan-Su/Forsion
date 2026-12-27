@@ -37,6 +37,7 @@ export interface SettingsSearchEntry {
 export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'owner-notice', tab: 'channels', anchor: 'owner-notice', labelKey: 'channels.notice.enable', keywords: '主动找你 离开电脑 提醒 任务等你 proactive messages away reminder', needs: ['host', 'managed'] },
   { id: 'owner-notice-channel', tab: 'channels', anchor: 'owner-notice-channel', labelKey: 'channels.notice.sendTo', keywords: '提醒通道 发到 自动 send to reminder channel', needs: ['host', 'managed'] },
+  { id: 'agent-messages', tab: 'channels', anchor: 'agent-messages', labelKey: 'channels.agentMessages.enable', keywords: 'Agent 主动消息 通道 手机 proactive agent messages phone', needs: ['host', 'managed'] },
   { id: 'workspace-dir', tab: 'general', sub: 'g-basic', anchor: 'workspace-dir', labelKey: 'settings.workspace.label', keywords: '工作目录 工作区 目录 workspace folder directory', needs: ['stored'] },
   { id: 'keep-awake', tab: 'general', sub: 'g-basic', anchor: 'keep-awake', labelKey: 'settingsmodal.keepAwake.title', keywords: '休眠 睡眠 唤醒 sleep awake', needs: ['stored'] },
   { id: 'muse-cache-keepalive', tab: 'agents', labelKey: 'musePref.heart', keywords: '卜算子 定时心跳 云端默认 跟随云端 运行时段 权限 通知 续缓存 提示词 前缀 频率 间隔 muse cache keepalive heartbeat prefix', needs: ['host','tangu'] },

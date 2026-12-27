@@ -27,3 +27,21 @@ export function publishFileEntry<T extends FileEntryIdentity>(entries: Record<st
   if (entry.path) next[entry.path] = entry
   return next
 }
+
+/** A calendar or notebook can have many cached files. Revalidate each physical
+ * path once, with bounded concurrency, and stop at a vault switch. */
+export async function refreshCachedFiles(
+  state: () => { gen: number; entries: Record<string, FileEntryIdentity> },
+  reload: (path: string) => Promise<void>,
+): Promise<void> {
+  const { gen, entries } = state()
+  const paths = new Set(Object.values(entries).map(entry => entry.path))
+  const queue = paths.values()
+  const worker = async (): Promise<void> => {
+    for (const path of queue) {
+      if (state().gen !== gen) return
+      if (path) await reload(path)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, paths.size) }, worker))
+}

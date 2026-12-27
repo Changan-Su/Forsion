@@ -5,10 +5,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { blankDrawing, BLANK_SCENE_JSON, parseDrawing } from '@amadeus-shared/excalidraw/format'
 
-const vault = vi.hoisted(() => ({ root: '/account-a', listeners: [] as Array<(s: { vaultRoot: string | null }, p: { vaultRoot: string | null }) => void> }))
+type RootState = { vaultRoot: string | null; onlineVault?: { account: string } }
+const vault = vi.hoisted(() => ({ root: '/account-a', listeners: [] as Array<(s: RootState, p: RootState) => void> }))
 vi.mock('./pageStore', () => ({ onNotePathGone: () => () => {}, usePageStore: {
   getState: () => ({ vaultRoot: vault.root }),
-  subscribe: (listener: (s: { vaultRoot: string | null }, p: { vaultRoot: string | null }) => void) => { vault.listeners.push(listener); return () => {} },
+  subscribe: (listener: (s: RootState, p: RootState) => void) => { vault.listeners.push(listener); return () => {} },
 } }))
 function switchRoot(root: string): void {
   const previous = vault.root
@@ -248,6 +249,17 @@ describe('drawingStore account transition barrier', () => {
 
 
 describe('drawingStore account-owned caches', () => {
+  it('does not reuse a drawing when the online account changes under the same root', async () => {
+    const store = await freshStore()
+    readDrawing.mockResolvedValue({ status: 'ok', path: REF, source: blankDrawing(sceneOf([elL])) })
+    await store.getState().load(REF, REF)
+    for (const listener of vault.listeners) listener(
+      { vaultRoot: vault.root, onlineVault: { account: 'B' } },
+      { vaultRoot: vault.root, onlineVault: { account: 'A' } },
+    )
+    expect(store.getState().seedFor(REF)).toBeNull()
+  })
+
   it('same-named drawings in A and B load their own scenes and never merge A into B', async () => {
     const store = await freshStore()
     readDrawing.mockResolvedValue({ status: 'ok', path: REF, source: blankDrawing(sceneOf([elL])) })

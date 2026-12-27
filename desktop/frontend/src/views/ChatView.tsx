@@ -842,6 +842,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   useLayoutEffect(() => { handlerEnv.current = { s, activeId, activeMessages, copy, speak, startEdit, activeSession, mvModelId, transcript, scrollToBottom } })
   const readOnly = !!params.readOnly
   const childSurface = !!params.childSurface
+  // 插件把对话定死在自己的一个模式上(mountChat 的 mode):输入框不给换模式的入口
+  const modeLock = params.modeLock as { renew(): void } | undefined
   const canInsertNote = amadeusAvailable() && !!amadeusRoot && !isDockWindow() && windowKind() !== 'floating'
   const handlerCache = useMemo(() => new Map<string, MessageHandlers>(), [activeId, readOnly, childSurface, canInsertNote, ttsEnabled])
   // 待读插话只有「复制」(撤回 / 立即插话走 PendingSend);编辑 / 回退要等它真的进了对话
@@ -1555,10 +1557,10 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
             : (cmd) => s.setNewChatCfg((c) => ({ ...c, verifyCommand: cmd || undefined }))}
           planMode={mvCfg.planMode}
           // 成员会话不给计划模式:团队模式下没有它(成员的配置每次激活按团队重写,这里开了也不作数)。
-          onPlanModeChange={teamCfg ? undefined : activeId ? (v) => s.setSessionPlanMode(v, activeId) : (v) => s.setNewChatCfg((c) => ({ ...c, planMode: v }))}
+          onPlanModeChange={teamCfg || modeLock ? undefined : activeId ? (v) => s.setSessionPlanMode(v, activeId) : (v) => s.setNewChatCfg((c) => ({ ...c, planMode: v }))}
           noChildSessions={mvCfg.noChildSessions}
           // 会话进行中也能改:存进会话配置(引擎起的那几轮 —— 子会话回报叫醒、会话消息、续跑 —— 读的是存值)
-          onNoChildSessionsChange={teamCfg ? undefined : activeId ? (v) => s.setSessionNoChildSessions(v, activeId) : (v) => s.setNewChatCfg((c) => ({ ...c, noChildSessions: v || undefined }))}
+          onNoChildSessionsChange={teamCfg || modeLock ? undefined : activeId ? (v) => s.setSessionNoChildSessions(v, activeId) : (v) => s.setNewChatCfg((c) => ({ ...c, noChildSessions: v || undefined }))}
           preset={mvCfg.preset}
           onPresetChange={activeId ? undefined : (p) => s.setSessionMode(p)}
           voiceMode={voiceOn}
@@ -1570,7 +1572,8 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
           onGroupChange={params.childSurface || mvCfg.soloAgentSlug || mvCfg.soloEngineId ? undefined : activeId ? (patch) => s.setSessionGroup(patch, activeId) : (patch) => s.setNewChatCfg((c) => ({ ...c, ...patch }))}
           onAddAgent={mvCfg.soloAgentSlug ? () => setRaiseTeam(true) : undefined}
           // 成员会话不给「任务」行(现状)。点「任务」只关计划和团队,不动审批档(B2,12-18)。
-          onNormalWork={teamCfg ? undefined : () => {
+          modeLock={modeLock}
+          onNormalWork={teamCfg || modeLock ? undefined : () => {
             if (activeId && isPluginModeId(modeRender.modeId)) return openTaskChat(activeId)
             const patch: Partial<AgentConfig> = { planMode: false, groupChat: false }
             if (mvCfg.teamSlug && !mvCfg.agentSlug) patch.agentSlug = mvCfg.groupAgents?.[0] || s.defaultAgentSlug

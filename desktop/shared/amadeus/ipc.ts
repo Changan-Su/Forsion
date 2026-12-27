@@ -104,6 +104,10 @@ export const IPC = {
   pluginNetDownload: 'plugins:net-download',
   pluginNetDownloadProgress: 'plugins:net-download-progress',
   pluginNetDownloadCancel: 'plugins:net-download-cancel',
+  /** Websites the user allows at run time, and video from them (electron/pluginSites/). Signed by the calling plugin's activation. */
+  pluginSites: 'plugins:sites',
+  pluginSitesAdmin: 'plugins:sites-admin',
+  pluginSitesChanged: 'plugins:sites-changed',
   /** ctx.handoff 的主进程半边(electron/pluginHandoff.ts)。一条通道,第一个参数是操作名。不在下面的桥上:只有宿主自己发得出(pluginHostPreload.ts)。 */
   pluginHandoff: 'plugins:handoff',
   /** ctx.secrets 的主进程半边(2026-11-24+;electron/pluginSecrets.ts)。一条通道,第一个参数是操作名。 */
@@ -843,7 +847,7 @@ export interface PluginNetRequestInit { method?: string; headers?: Record<string
 /** 主进程代请求的结果;code 见 electron/pluginNet.ts 的 PluginNetErrorCode。 */
 export type PluginNetIpcResult =
   | { ok: true; status: number; headers: Record<string, string>; bytes: Uint8Array; url: string }
-  | { ok: false; code: string; message: string }
+  | { ok: false; code: string; message: string; host?: string }
 /** ctx.net.download 的结果;aborted = 因为取消而没下完。code 同上。 */
 export type PluginNetDownloadIpcResult =
   | { ok: true; path: string; bytes: number; contentType: string | null }
@@ -914,6 +918,8 @@ export interface ExternalPluginSource extends PluginExtensionFields {
   /** Host patterns the plugin may reach through `ctx.net` (manifest `network`, 2026-11-16+; `sanitizeNetworkPatterns`).
    *  Display only on this side: the main process re-reads the manifest on disk for every request. */
   network?: string[]
+  /** Manifest `userSites: true`: the plugin may ask for websites the user adds, one host at a time (`ctx.sites`). */
+  userSites?: boolean
   /** Home widgets (manifest `widgets`, 2026-11-07+): read from each widget folder by the main process (`pluginWidgetDirs` + `sanitizePluginWidget`). */
   widgets?: PluginWidgetSpec[]
   /** Activity events the plugin declares it emits (manifest `events`, sanitized) — automation builder catalog. */
@@ -1589,8 +1595,8 @@ export interface AmadeusApi {
   fetchLinkMeta?(url: string): Promise<LinkMeta | null>
   /** 封面图搜索(Openverse 免 key;可选:桌面主进程实现,缺位端只留 URL/上传两来源)。 */
   searchImages?(query: string): Promise<Array<{ thumb: string; full: string; author?: string }>>
-  /** Subscribe to vault structure changes (pages/folders added/removed). Returns unsubscribe. */
-  onStructureChange(cb: () => void): () => void
+  /** A replay gap means cached file contents may also have changed while disconnected. */
+  onStructureChange(cb: (reason?: 'replay-gap') => void): () => void
   /** 把本窗的路径广播转给其它窗口(可选:只有多窗口的桌面宿主有)。 */
   broadcastPathGone?(event: PathGoneEvent): void
   /** 订阅其它窗口转来的路径广播。 */

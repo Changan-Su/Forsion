@@ -242,6 +242,8 @@ The editor accepts `previewBaseUrl` to resolve relative public media when mounte
 ctx.tangu?.mountChat?.(el, { agent, folder, title })
 ```
 
+`mode` pins the chat to one of the bundle's own chat modes, and `renew()` starts another one in place; see [chat modes](chat-modes.en.md). Check `ctx.tangu.chatModeLock === true` before passing it.
+
 ### The element is yours again after dispose (2026-10-04)
 
 `ctx.ui.mount*`, `ctx.tangu.mountChat`, `ctx.table.mount`, `ctx.dashboard.mount`, `ctx.app.mountBlocks` and a file view's `mountNoteView` all render inside a layer the host adds to `el` (`display:contents`: it generates no box, so the element's height and flex still apply to the content). `dispose()` removes that layer synchronously and the element is the plugin's again at once: clear it, put your own content in, or mount on it again without waiting. Mounting again creates a fresh instance; use the handle's `update()` to change data or options in place. One element holds one host mount at a time: mounting on an element whose previous mount was not disposed retires that mount first, fully, as if it had been disposed; its handle goes inert, and the later call wins. `mountFloatingToc` is the exception: it overlays `shell` without taking it over, so it neither retires nor is retired by other mounts. Do not reach host nodes through `el > .x` or `el.firstElementChild`. Hosts up to 2.12.2 do not give this guarantee: to support them, mount into a child element you create and replace that child when the content changes.

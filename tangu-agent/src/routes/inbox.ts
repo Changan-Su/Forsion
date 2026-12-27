@@ -44,7 +44,7 @@ const nowUtc = (): string => new Date().toISOString().slice(0, 19).replace('T', 
 const ts = (v: any): string | null =>
   v == null ? null : v instanceof Date ? v.toISOString().slice(0, 19).replace('T', ' ') : String(v).slice(0, 19);
 
-const COLS = 'id, title, body, title_en, body_en, sender_kind, sender_id, origin_broadcast_id, read_at, read_by, archived_at, attachments, expires_at, thread, created_at';
+const COLS = 'id, title, body, title_en, body_en, sender_kind, sender_id, origin_broadcast_id, read_at, read_by, archived_at, attachments, expires_at, thread, delivery, created_at';
 
 /** 插件拓展提议(服务端 market/services/proposals.ts threadOf;第 3 期 C5)。桌面据此画「提议卡」:谁提的、给哪个插件、
  *  拓展名、挂在哪几处、一句话,以及作者的推荐 / 做进下一版 / 婉拒。卡上的按钮都按 proposalId 打服务端的提议 API(服务端再认人),
@@ -213,6 +213,15 @@ function serialize(r: any) {
       }
     } catch { /* 脏行防御 */ }
   }
+  let delivery: { channel: string; status: 'sent' | 'failed' | 'unconfirmed' } | null = null;
+  if (r.delivery) {
+    try {
+      const p = JSON.parse(String(r.delivery));
+      if (p && typeof p.channel === 'string' && ['sent', 'failed', 'unconfirmed'].includes(p.status)) {
+        delivery = { channel: p.channel, status: p.status };
+      }
+    } catch { /* malformed receipt is omitted */ }
+  }
   return {
     id: r.id,
     title: r.title,
@@ -227,6 +236,7 @@ function serialize(r: any) {
     read_by: r.read_by ?? null,
     archived_at: ts(r.archived_at),
     attachments,
+    delivery,
     expires_at: ts(r.expires_at),
     created_at: ts(r.created_at),
   };

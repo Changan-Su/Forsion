@@ -407,6 +407,7 @@ export async function runMigration(): Promise<void> {
   await addColumnIfMissing('inbox_messages', 'revised_at TIMESTAMP');
   // 本地系统信的重试键随原行保留（包括软删）。旧行和不带键的消息不进索引。
   await addColumnIfMissing('inbox_messages', 'idempotency_key TEXT');
+  await addColumnIfMissing('inbox_messages', 'delivery TEXT');
   const inboxIndex = `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_messages_idempotency
     ON inbox_messages(user_id, sender_kind, sender_id, idempotency_key) WHERE idempotency_key IS NOT NULL`;
   if (getDbType() === 'postgres' && !deps().host.isPGlite) {

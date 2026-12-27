@@ -73,6 +73,37 @@ export function saveNoticeSettings(patch: Partial<NoticeSettings>): void {
   for (const fn of noticeListeners) fn();
 }
 
+export interface AgentMessagesSettings { enabled: boolean; channels: Record<string, boolean> }
+
+function agentMessagesSettings(value: unknown = {}): AgentMessagesSettings | null {
+  const record = (v: unknown) => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (!record(value)) return null;
+  const { enabled = false, channels = {} } = value as Partial<AgentMessagesSettings>;
+  if (typeof enabled !== 'boolean' || !record(channels) || Object.values(channels).some(v => typeof v !== 'boolean')) return null;
+  return { enabled, channels };
+}
+
+/** Off unless the user turned it on. Throws when the file cannot be read, and callers treat that as off. */
+export function readAgentMessagesConfig(): AgentMessagesSettings {
+  const settings = agentMessagesSettings(JSON.parse(readFileSync(configFile(), 'utf8'))?.agentMessages);
+  if (!settings) throw new Error('Invalid agent messages config');
+  return settings;
+}
+
+/** QQ allows only a few messages a month that are not replies, so it has to be picked. */
+export function agentMessagesChannelEnabled(settings: AgentMessagesSettings, kind: string): boolean {
+  return settings.channels[kind] ?? kind !== 'qq';
+}
+
+export function saveAgentMessagesSettings(patch: Partial<AgentMessagesSettings>): void {
+  readAgentMessagesConfig();
+  updateSection('agentMessages', current => {
+    const settings = agentMessagesSettings(current);
+    if (!settings) throw new Error('Invalid agent messages config');
+    return { ...current, enabled: patch.enabled ?? settings.enabled, channels: { ...settings.channels, ...patch.channels } };
+  });
+}
+
 /** 微信 iLink 运行时状态目录(accounts.json / *.state.json / runtime.log)。 */
 export function wechatStateDir(): string {
   return process.env.TANGU_WECHAT_STATE_DIR || str((getRawSection('wechat') as any)?.stateDir) || path.join(tanguHome(), 'wechat');
