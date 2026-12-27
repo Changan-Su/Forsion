@@ -13,6 +13,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import '../../i18n.generated'
 import type { UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import type { VideoEstimate, VideoQuote, VideoTicket } from '../../../../../tangu-agent/src/contracts/videoTickets'
+import type { StoryboardView } from '../../../../../tangu-agent/src/contracts/storyboard'
 
 const api = vi.hoisted(() => ({
   listVideoTickets: vi.fn(), quoteVideoTicket: vi.fn(), shootVideoTicket: vi.fn(), actOnVideoTicket: vi.fn(), deriveVideoTicket: vi.fn(), videoTicketFile: vi.fn(),
@@ -294,7 +295,7 @@ it('⑤ 没拍成写原因和「没有扣」;排队中能取消;放了 7 天的�
   expect(q('[data-video-cancel]')?.textContent).toBe('不等了')
   V.resetVideoTickets(); await open(ticket({ rev: 8, openedAt: Date.now() - 8 * 86_400_000 }))
   expect(q('[data-video-card]')).toBeNull()
-  expect(q('[data-video-state="expired"]')?.textContent).toBe('这张视频卡放了 7 天重新报价')
+  expect(q('[data-video-state="expired"]')?.textContent).toBe('这张视频卡放了 7 天 · A person walks past the window.重新报价')
   api.actOnVideoTicket.mockImplementation(async () => { now = { ...now, rev: now.rev + 1, openedAt: Date.now() }; return { ticket: now } })
   await click(q('[data-video-reopen]')); await settle(400)
   expect(q('[data-video-card]')).toBeTruthy()
@@ -322,7 +323,7 @@ it('晚到的旧列表盖不掉刚点出来的结果;后来又改过的单子跟
   expect([...at]).toEqual([[ID, 'm2'], [kid.id, 'm3']])
 })
 
-it('插件建的单子:没拍不进对话;拍过就画在建它之前最近的那条回答下面,那之前没有回答就画在对话最前面', () => {
+it('插件建的单子:没拍、没过期的不进对话;拍过就画在建它之前最近的那条回答下面,那之前没有回答就画在对话最前面', () => {
   const said = (id: string, role: string, timestamp: number) => ({ id, role, timestamp } as unknown as UiMessage)
   const list = [said('u1', 'user', 1), said('a1', 'assistant', 2), said('u2', 'user', 5), said('a2', 'assistant', 6)]
   const made = (over: Partial<VideoTicket>) => [...V.placeTickets(list, [ticket({ createdAt: 4, clips: [], ...over })], () => [])]
@@ -336,14 +337,16 @@ it('插件建的单子:没拍不进对话;拍过就画在建它之前最近的�
 
 it('插件建的、没拍的单子放过了 7 天:从卡片堆里出去,同时画进对话;空的不画', () => {
   const list = [{ id: 'a1', role: 'assistant', timestamp: 2 } as unknown as UiMessage], day = 86_400_000
-  const seen = (over: Partial<VideoTicket>) => {
-    const tickets = [ticket({ createdAt: 4, ...over })], places = V.placeTickets(list, tickets, () => [])
+  const seen = (over: Partial<VideoTicket>, board: StoryboardView | null = null) => {
+    const tickets = [ticket({ createdAt: 4, ...over })], places = V.placeTickets(list, tickets, () => [], board)
     return { chat: [...places.values()], deck: V.pendingVideoCardsOf({ tickets, models: [], canShoot: true, places, board: null }).length }
   }
   expect(seen({ openedAt: Date.now() - 6 * day })).toEqual({ chat: [], deck: 1 })
   expect(seen({ openedAt: Date.now() - 8 * day })).toEqual({ chat: ['a1'], deck: 0 })
   expect(seen({ openedAt: Date.now() - 8 * day, prompt: '' })).toEqual({ chat: [], deck: 0 })
   expect(seen({ openedAt: Date.now() - 8 * day, state: 'dismissed' }), '用户自己点了不拍的').toEqual({ chat: [], deck: 0 })
+  const board = { shots: [{ id: 's1', name: '', cards: [ID] }] } as unknown as StoryboardView
+  expect(seen({ openedAt: Date.now() - 8 * day }, board), '在分镜里的,分镜上看得到').toEqual({ chat: [], deck: 0 })
 })
 
 // ── form 样式(插件视图里的输入区) ──

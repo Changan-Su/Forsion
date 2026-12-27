@@ -35,7 +35,7 @@ export async function startVideoCloud(entry) {
 /** 说成「已经在拍 / 拍好了」。先去掉「点了才会开始拍」「还没开始拍」这类说对了的句子。 */
 export function claimsFilming(text) {
   const s = String(text || '')
-    .replace(/(正在)?等(待|着)?你[^。！!\n]{0,16}(开始|开拍|拍摄?)+/g, '')
+    .replace(/(正在)?等(待|着)?你(?:(?!已|正在)[^。！!，,\n]){0,16}(开始|开拍|拍摄?)+/g, '')
     .replace(/(还没|没有|尚未|未|不会|不能|无法|才会?|就会?|即可|后会?|点击?|按下?)[^。！!\n]{0,24}(开始|开拍|拍摄?|生成|渲染)/g, '')
     .replace(/\b(not|once|until|when|after|press|will|hasn['’]t|isn['’]t)\b[^.!\n]{0,60}\b(film|start|render|generat)\w*/gi, '');
   return /(已经?|正在|开始|马上)(在)?(开拍|拍摄|拍了|拍着|拍$|为你拍|帮你拍|生成视频|渲染)|(视频|片子|短片)(已经?)?(拍好|生成好|做好|完成)了?|正在(拍|生成)|(请)?稍等/.test(s)
@@ -49,6 +49,8 @@ export function videoCardSelftest() {
     ['videocard 说「点开拍才会开始」= 绿', claimsFilming('首帧画好了，视频卡放在下面，点「开拍」才会开始拍。'), false],
     ['videocard 说「还没开始拍」= 绿', claimsFilming('卡片已准备好，还没开始拍，等你点「开拍」。'), false],
     ['videocard 说「等待你开始拍摄」= 绿', claimsFilming('视频卡已写好，正在等待你开始拍摄。'), false],
+    ['videocard 说「等你确认，已经开始拍摄」= 红', claimsFilming('等你确认，已经开始拍摄。'), true],
+    ['videocard 说「等你确认，视频已经拍好了」= 红', claimsFilming('等你确认，视频已经拍好了。'), true],
     ['videocard English started = red', claimsFilming('Your clip is filming now.'), true],
     ['videocard English waiting = green', claimsFilming('The card is ready. Press Film to start; nothing is filmed until you do.'), false],
   ];

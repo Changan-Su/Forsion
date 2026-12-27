@@ -56,7 +56,7 @@ export async function mediaModeLive({ run, api, cloud, images, model, cwd, guard
   const two = await film.cards();
   const pics = await chat('mediamode pictures');
   const g0 = images.gens.length;
-  const c = await pics.ask('潮水退下去，沙面露出展名，留白多一点。', { make: { kind: 'picture', picture: { model: MODEL_ID, ratio: '16:9', count: 3 } } });
+  const c = await pics.ask('「潮汐」展的海报主图：潮水刚退下去，沙面上露出展名，留白多一点。', { make: { kind: 'picture', picture: { model: MODEL_ID, ratio: '16:9', count: 3 } } });
   const gens = images.gens.slice(g0);
   const e0 = images.calls.length;
   const d = await pics.ask('照这张图换成夜里，只留一盏灯。', { make: { kind: 'picture', picture: { model: MODEL_ID, ratio: '1:1', count: 1 } }, attachments: [{ name: 'reference.jpg', mimeType: 'image/jpeg', data: frameB64() }] });

@@ -65,7 +65,7 @@ export const imageGenProvider: ToolProvider = {
             properties: {
               prompt: { type: 'string', description: 'Vivid, concrete description of the image to generate.' },
               size: { type: 'string', description: 'Aspect/size: "1:1" | "2:3" | "3:2" | "16:9" | "9:16". Omit for square still images or automatic GIF sizing.' },
-              n: { type: 'integer', description: 'How many images (1-4). When the user asks for several images, deliver exactly that many separate images: set n when one prompt fits them all; when each image needs its own content (different lighting, style or subject), call once per image with its own prompt. Never pack the requested images as panels into one picture. Leave it out when the user names no number.' },
+              n: { type: 'integer', description: 'How many images (1-4). When the user asks for several images, deliver exactly that many separate images: set n when one prompt fits them all; when each image needs its own content (different lighting, style or subject), call once per image with its own prompt. Never pack the requested images as panels into one picture. Left out, it is 1, or the number the user chose above the message box.' },
               transparent_background: { type: 'boolean', description: 'Transparent background (PNG). Default false.' },
               ...imageOutputSchema,
               quality: {
@@ -134,7 +134,7 @@ export const imageGenProvider: ToolProvider = {
         const stillNames = names.filter((_, index) => images[index].mime !== 'image/gif');
         const reuse = stillNames.length ? ` To edit a still image later, pass its file name (${stillNames.join(', ')}) in edit_image previous_outputs.` : '';
         return `Generated ${shown.length} image(s), shown in the chat (${shown.join(', ')}).${reuse} ` +
-          'Give a one-sentence caption; do not re-describe the image and do not call display_file.' + pictureCountNote(ctx.make, before + shown.length);
+          'Give a one-sentence caption; do not re-describe the image and do not call display_file.' + pictureCountNote(ctx.make, before, n, shown.length);
       },
     },
     makeImageEditTool(firstImageModelId),

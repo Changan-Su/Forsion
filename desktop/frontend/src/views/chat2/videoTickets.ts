@@ -248,18 +248,20 @@ export function ticketIdsIn(events: ToolEvent[] | undefined): string[] {
 /** 「画在对话最前面」的位置名(不是哪条消息的 id)。对话还没翻到头时不画,ChatView 判。 */
 export const CHAT_TOP = ':top'
 /** 单子 → 消息。Agent 后来又改过同一张的,跟着最近那条走;子会话要的,画在派出它的那条下面。
- *  哪条消息都没提过的(插件建的),拍过、或者写了内容但放过了期(不再进卡片堆)才画,画在建它之前最近的那条回答下面;
- *  那之前没有回答就画在对话最前面:片子花了钱、描述是用户写的,插件停用后也要找得到。 */
-export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIdsOf: (events: ToolEvent[] | undefined) => string[], now = Date.now()): Map<string, string> {
+ *  哪条消息都没提过的(在插件视图里建的),两种才画:拍过的,和有内容、过了期、又不在分镜里的草稿(它已经不进卡片堆)。
+ *  画在建它之前最近的那条回答下面,那之前没有回答就画在对话最前面。 */
+export function placeTickets(rows: UiMessage[], tickets: VideoTicket[], childIdsOf: (events: ToolEvent[] | undefined) => string[], board: StoryboardView | null = null, now = Date.now()): Map<string, string> {
   const at = new Map<string, string>(), child = new Map<string, string>()
   for (const m of rows) {
     if (m.role !== 'assistant' || !m.toolEvents?.length) continue
     for (const id of ticketIdsIn(m.toolEvents)) at.set(id, m.id)
     for (const id of childIdsOf(m.toolEvents)) child.set(id, m.id)
   }
+  const inBoard = new Set(board && 'shots' in board ? board.shots.flatMap((x) => x.cards) : [])
+  const left = (t: VideoTicket): boolean => t.state === 'draft' && !isOpen(t, now) && !isBlank(t) && !inBoard.has(t.id)
   const out = new Map<string, string>()
   for (const t of tickets) {
-    const m = at.get(t.id) ?? at.get(t.anchorId) ?? (t.from ? child.get(t.from.sessionId) : t.clips.length || (t.state === 'draft' && !isOpen(t, now) && !isBlank(t)) ? [...rows].reverse().find((r) => r.role === 'assistant' && r.timestamp <= t.createdAt)?.id ?? CHAT_TOP : undefined)
+    const m = at.get(t.id) ?? at.get(t.anchorId) ?? (t.from ? child.get(t.from.sessionId) : t.clips.length || left(t) ? [...rows].reverse().find((r) => r.role === 'assistant' && r.timestamp <= t.createdAt)?.id ?? CHAT_TOP : undefined)
     if (m) out.set(t.id, m)
   }
   return out
@@ -317,10 +319,10 @@ export function useVideoTicketDriver(sessionId: string | null, rows: UiMessage[]
   const waiting = videos.tickets.filter((t) => isOpen(t)).length
   useEffect(() => {
     if (!sessionId || !videos.tickets.length) return
-    const places = placeTickets(rows, videos.tickets, childIdsOf)
+    const places = placeTickets(rows, videos.tickets, childIdsOf, videos.board)
     const s = videosOf(sessionId)
     if (places.size !== s.places.size || [...places].some(([k, v]) => s.places.get(k) !== v)) { bySession.set(sessionId, { ...s, places }); emit() }
-  }, [sessionId, rows, videos.tickets, childIdsOf, waiting])
+  }, [sessionId, rows, videos.tickets, videos.board, childIdsOf, waiting])
   const every = videos.tickets.some(isShooting) ? SHOOTING_MS : waiting ? OPEN_MS : 0
   useEffect(() => {
     if (!sessionId || !every) return

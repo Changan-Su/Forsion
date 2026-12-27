@@ -96,10 +96,10 @@ export function editInputs(inputs: ReadonlyArray<{ url: string; name?: string }>
   ];
 }
 
-/** With several of these long names in view, a model starts one and finishes it with the end of another. The first part of the id
- *  and the number say which image is meant, as long as exactly one image fits. */
-function onlyMatch<T extends { name: string }>(files: readonly T[], ref: string): T | undefined {
-  const key = (name: string) => /^((?:image|edit)-[0-9a-f]{8})-.*(-\d+)\.\w+$/.exec(name)?.slice(1).join('');
+/** The image a mistyped name starts like: same first part of the id, same number, same type, and only when one image fits.
+ *  Copied names go wrong towards the end, where the id of another image in view slips in. */
+function startsLike<T extends { name: string }>(files: readonly T[], ref: string): T | undefined {
+  const key = (name: string) => /^((?:image|edit)-[0-9a-f]{8})-[0-9a-f-]{20,32}(-\d+\.\w+)$/.exec(name)?.slice(1).join('');
   const want = key(ref), fits = want ? files.filter(f => key(f.name) === want) : [];
   return new Set(fits.map(f => f.name)).size === 1 ? fits[0] : undefined;
 }
@@ -110,10 +110,10 @@ export async function previousOutputs(refs: unknown, ctx: Pick<ToolContext, 'lis
   if (!Array.isArray(refs) || refs.length > 8 || new Set(refs).size !== refs.length) throw new Error('previous_outputs must list up to 8 distinct file names.');
   if (!refs.length) return [];
   const files = (await ctx.listDisplayFiles?.()) ?? [];
-  return Promise.all(refs.map(async (ref) => {
+  const outputs = await Promise.all(refs.map(async (ref) => {
     if (typeof ref !== 'string' || !/^[\w.-]{1,128}$/.test(ref)) throw new Error(`previous_outputs takes file names of images generated in this conversation (e.g. edit-3f2a.png), not paths or URLs: ${String(ref)}`);
     const made = files.filter(f => f && IMAGE_TOOL_SOURCES.has(f.source as string));
-    const item = made.find(f => f.name === ref) ?? onlyMatch(made, ref);
+    const item = made.find(f => f.name === ref) ?? startsLike(made, ref);
     if (!item) throw new Error(`${ref} is not an image generated in this conversation. Ask the user to attach it instead.`);
     if (item.dataUrl) return { url: item.dataUrl, name: item.name };
     if (!item.path) throw new Error(`${ref} has no stored bytes. Ask the user to attach it instead.`);
@@ -122,6 +122,8 @@ export async function previousOutputs(refs: unknown, ctx: Pick<ToolContext, 'lis
     if (!item.sha256 || sha256(buf) !== item.sha256) throw new Error(`${ref} has changed on disk since it was generated. Ask the user to attach it instead.`);
     return { url: `data:${item.mime || 'image/png'};base64,${buf.toString('base64')}`, name: item.name };
   }));
+  if (new Set(outputs.map(o => o.name)).size !== outputs.length) throw new Error('previous_outputs must list up to 8 distinct file names.');
+  return outputs;
 }
 
 export const sha256 = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
@@ -190,7 +192,7 @@ export function makeImageEditTool(pickModel: PickModel): ReturnType<ToolProvider
         const saved = ctx.execMode === 'host' && ctx.cwd ? 'saved to the generated/ folder as' : 'saved as';
         const reuse = result.images.every(image => image.mime === 'image/gif') ? '' : '; to edit one again, pass its file name in previous_outputs';
         return `Edited ${result.images.length} image(s) using ${sources}. Results are displayed and ${saved} ${names.join(', ')}${reuse}. ` +
-          `Give a brief caption${sentAt ? " that mentions you used the images from the user's earlier message" : ''}; do not call display_file.${pictureCountNote(ctx.make, before + names.length)}`;
+          `Give a brief caption${sentAt ? " that mentions you used the images from the user's earlier message" : ''}; do not call display_file.${pictureCountNote(ctx.make, before, n, names.length)}`;
       } catch (error) {
         if (ctx.signal?.aborted) throw error;
         const message = error instanceof Error ? error.message : String(error);

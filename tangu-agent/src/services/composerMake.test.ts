@@ -49,18 +49,20 @@ describe('settings', () => {
     expect(makeForTools(VIDEO, new Set(['generate_video']))).toEqual(VIDEO);
   });
   it('tells the model in one line', () => {
-    expect(makeNote(PICTURE)).toBe('[Composer set to picture: model img-2, 9:16, high quality, 2 images. The app fills these in for generate_image and edit_image, so leave those parameters out; where the user\'s words ask for something else, pass what the user asked for. The count is the total for this message: one call without n draws them all. Only when each image needs its own prompt, call once per image with n: 1. These are settings, not a request: when the message does not ask for a picture, just reply.]');
+    expect(makeNote(PICTURE)).toBe('[Composer set to picture: model img-2, 9:16, high quality, 2 images. The app fills these in for generate_image and edit_image, so leave those parameters out; where the user\'s words ask for something else, pass what the user asked for. The count is the total for this message: one call without n draws them all. When each image needs its own prompt or its own source, call once per image with n: 1. These are settings, not a request: when the message does not ask for a picture, just reply.]');
     expect(makeNote(VIDEO, 2)).toContain('The attached images are the first and last frame, in that order (attached:1, attached:2).');
     expect(makeNote({ kind: 'video' })).toBe('[Composer set to video. These are settings, not a request: when the message does not ask for a video, just reply.]');
     for (const m of [PICTURE, VIDEO]) expect(makeNote(m, 1)).not.toContain('\n');
     expect(makeNote(PICTURE, 0, new Set(['edit_image']))).toContain('fills these in for edit_image, so');
   });
-  it('says how many pictures are still missing, only for pictures and only while some are', () => {
-    expect(pictureCountNote(PICTURE, 1)).toBe(" The user chose 2 images for this message and 1 is there. Draw the other 1 now, before you reply, unless the user's own words ask for fewer.");
-    for (const made of [2, 3]) expect(pictureCountNote(PICTURE, made)).toBe('');
-    expect(pictureCountNote(VIDEO, 1)).toBe('');
-    expect(pictureCountNote({ kind: 'picture', picture: { ratio: '1:1' } }, 0)).toBe('');
-    expect(pictureCountNote(undefined, 0)).toBe('');
+  it('says how many pictures are missing only when the call asked for fewer', () => {
+    expect(pictureCountNote(PICTURE, 0, 1, 1)).toBe(' That is 1 of the 2 images the user chose for this message. Unless they asked for fewer or want to see this first, call again for the other 1 before you reply.');
+    expect(pictureCountNote(PICTURE, 0, 2, 1)).toBe(''); // the service returned one of the two that were asked for
+    expect(pictureCountNote({ kind: 'picture', picture: { count: 4 } }, 0, 2, 1)).toBe('');
+    for (const [before, asked] of [[0, 2], [1, 1], [2, 1], [0, 4]]) expect(pictureCountNote(PICTURE, before, asked, asked)).toBe('');
+    expect(pictureCountNote(VIDEO, 0, 1, 1)).toBe('');
+    expect(pictureCountNote({ kind: 'picture', picture: { ratio: '1:1' } }, 0, 1, 1)).toBe('');
+    expect(pictureCountNote(undefined, 0, 1, 1)).toBe('');
   });
   it('fills only what the model left out', () => {
     expect(fillPictureArgs({ prompt: 'x', size: '1:1' }, PICTURE)).toEqual({ prompt: 'x', size: '1:1', model: 'img-2', quality: 'high', n: 2 });
@@ -181,8 +183,8 @@ describe('through the engine', () => {
     await turn('draw a cat', 'create', { make: PICTURE });
     const results = seen.at(-1)!.filter((m) => m.role === 'tool').map(textOf);
     expect(results).toHaveLength(2);
-    expect(results[0]).toContain('The user chose 2 images for this message and 1 is there.');
-    expect(results[1]).not.toContain('The user chose');
+    expect(results[0]).toContain('That is 1 of the 2 images the user chose for this message.');
+    expect(results[1]).not.toContain('the user chose');
   });
 
   it('fills a new video card and never an existing one, and films nothing', async () => {

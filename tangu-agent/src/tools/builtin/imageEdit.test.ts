@@ -96,8 +96,11 @@ describe('edit_image attachment boundary', () => {
       [file(two)],
       [file(one.replace('-1.jpg', '-2.jpg'))], // the other picture of the same call
       [file(one), file('image-5d1d84a1-0000-4000-8000-000000000000-1.jpg')],
-      [file(one, 'image_search')], [file(one, undefined as any)].map((f) => ({ ...f, source: undefined })),
+      [file(one, 'image_search')],
+      [file(one.replace('.jpg', '.png'))],
     ]) await expect(find(mixed, files)).rejects.toThrow('not an image generated in this conversation');
+    await expect(find('image-5d1d84a1-x-1.jpg', [file(one)])).rejects.toThrow('not an image');
+    await expect(previousOutputs([one, mixed], { listDisplayFiles: async () => [file(one)] } as any)).rejects.toThrow('distinct');
   });
   it('prefers the session model and propagates cancellation without displaying a late result', async () => {
     const ac = new AbortController();
