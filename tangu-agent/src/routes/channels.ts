@@ -58,18 +58,18 @@ router.get('/agent/channels', authMiddleware, async (req: AuthRequest, res) => {
   }
 });
 
-const localNotice: RequestHandler = (req, res, next) => {
+const localChannel: RequestHandler = (req, res, next) => {
   if (isMultiAccount() || !channelHub.available()) { res.sendStatus(404); return; }
   if (parseRemoteOrigin(req.headers) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) { res.status(403).json({ code: 'LOCAL_ONLY' }); return; }
   next();
 };
 
-router.get('/agent/channels/owner-notice', authMiddleware, localNotice, async (req: AuthRequest, res) => {
+router.get('/agent/channels/owner-notice', authMiddleware, localChannel, async (req: AuthRequest, res) => {
   try { res.json(await channelHub.ownerNoticeStatus(req.user!.userId)); }
   catch { res.sendStatus(503); }
 });
 
-router.put('/agent/channels/owner-notice', authMiddleware, localNotice, async (req: AuthRequest, res) => {
+router.put('/agent/channels/owner-notice', authMiddleware, localChannel, async (req: AuthRequest, res) => {
   const patch = req.body;
   if (!patch || !Object.keys(patch).length || Object.keys(patch).some(k => k !== 'enabled' && k !== 'channel')
     || (patch.enabled !== undefined && typeof patch.enabled !== 'boolean')
@@ -84,7 +84,7 @@ router.put('/agent/channels/owner-notice', authMiddleware, localNotice, async (r
   } catch { res.sendStatus(503); }
 });
 
-router.post('/agent/channels/owner-notice', authMiddleware, localNotice, async (req: AuthRequest, res) => {
+router.post('/agent/channels/owner-notice', authMiddleware, localChannel, async (req: AuthRequest, res) => {
   const { count, deviceName, locale, hasPhone = false } = req.body ?? {};
   if (!Number.isSafeInteger(count) || count < 1 || typeof deviceName !== 'string' || typeof hasPhone !== 'boolean'
     || (locale !== 'zh' && locale !== 'en') || Object.keys(req.body).some(k => !['count', 'deviceName', 'locale', 'hasPhone'].includes(k))) {
@@ -110,7 +110,7 @@ router.put('/agent/channels/:kind/config', authMiddleware, async (req: AuthReque
  * 连接通道(telegram/qq/插件通道:校验凭据 → 启动 → **新建全新会话**并绑定;连接即新会话)。
  * 微信走 /agent/wechat/login/*(扫码)。
  */
-router.post('/agent/channels/:kind/connect', authMiddleware, async (req: AuthRequest, res) => {
+router.post('/agent/channels/:kind/connect', authMiddleware, localChannel, async (req: AuthRequest, res) => {
   try {
     const kind = kindOf(req.params.kind);
     channelHub.ensureAvailable();
@@ -132,14 +132,29 @@ router.post('/agent/channels/:kind/connect', authMiddleware, async (req: AuthReq
       accountId = channelHub.qqDriver.status()[0]?.accountId || 'qq:bot';
       label = me.username;
     }
-    // 先绑定(连接即新会话),再确保运行时在跑。peer 留空 → 第一个来私聊的 peer 认领(TOFU)。
+    // QQ 的连接握手在后台完成，首次配对码跟随刚创建的绑定返回。
     const { sessionId } = await svc.bindAccount({ userId: req.user!.userId, accountId, label });
     await channelHub.applySettings(kind, { enabled: true });
     await channelHub.resumeStopped(kind);
-    res.json({ ok: true, accountId, label, sessionId });
+    const pairing = svc.pairingSupported
+      ? await svc.issuePairing(req.user!.userId, { sessionId, inbox: req.body?.showsPairingCode !== true })
+        .catch(() => null)
+      : undefined;
+    if (pairing === null) return res.sendStatus(503);
+    res.json({ ok: true, accountId, label, sessionId, ...(pairing && { pairing }) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'channel connect failed' });
   }
+});
+
+router.post('/agent/channels/:kind/pairing', authMiddleware, localChannel, async (req: AuthRequest, res) => {
+  try {
+    const svc = channelHub.service(kindOf(req.params.kind));
+    if (!svc.pairingSupported || !svc.settings().enabled) return res.sendStatus(409);
+    const pairing = await svc.issuePairing(req.user!.userId);
+    if (!pairing) return res.sendStatus(409);
+    res.json(pairing);
+  } catch { res.sendStatus(503); }
 });
 
 router.post('/agent/channels/:kind/disconnect', authMiddleware, async (req: AuthRequest, res) => {

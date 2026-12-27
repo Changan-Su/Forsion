@@ -34,6 +34,7 @@ vi.mock('./service.js', () => ({
     receive = vi.fn(async () => '');
     handleInbound = vi.fn(async () => 'should not be used by drivers');
     bindingStatus = vi.fn(async () => ({ binding: null, groupReleased: false }));
+    pairingExpiry = () => null;
     workspaceDir() { return `/ws/${this.kind}bot`; }
   },
 }));

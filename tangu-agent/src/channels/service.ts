@@ -28,6 +28,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { getDbType, query } from '../core/db.js';
 import { isMultiAccount } from '../core/accountScope.js';
 import { withKeyLock } from '../core/keyLock.js';
+import { PAIRING_SENDER } from '../services/inboxCategory.js';
 import { deps } from '../seams/runtime.js';
 import { createRun, listEventsFrom } from '../services/runStore.js';
 import { isProcessExiting } from '../services/runProgress.js';
@@ -46,6 +47,7 @@ import { resolveReplySegment, splitMessage, segmentDelayMs } from '../services/r
 import { resolveVoiceMessage, synthesizeVoiceWav, VOICE_MESSAGE_PLUGIN_ID } from '../services/voiceMessage.js';
 import { setPluginEnabled, setScopeSettings } from '../plugins/settingsStore.js';
 import { channelSettings, channelWorkspaceDir, saveChannelSettings } from './config.js';
+import { isPairedOwner, newPairingCode, pairingDigits, replaceOwner, type PairingCode } from './pairing.js';
 import { isGroupPeer } from './groupPeer.js';
 import { ChannelCommandCenter, normalizeChannelText, parseChannelCommand, stopReply, type ChannelCommandRuntime, type ChannelUsage } from './commands.js';
 import { CHANNEL_NAME, CHANNEL_REPLY_MAX, channelMsg, clipReply, resolveChannelLocale, type ChannelLocale } from './messages.js';
@@ -62,8 +64,8 @@ import { UNREADABLE, rawConfigIsPluginMode, storedConfigForAdmission, storedIsPl
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const RUN_REPLY_TIMEOUT_MS = 180_000;
-const GROUP_NOTICE_INTERVAL_MS = 10 * 60_000;
-const MAX_GROUP_NOTICES = 1024;
+const NOTICE_INTERVAL_MS = 10 * 60_000;
+const MAX_PEER_NOTICES = 1024;
 /** 还有欠账时多久再看一次(启动恢复没处理完 / 通道还没连上 / 上次没发出去),逐次翻倍到上限。 */
 const SETTLE_RETRY_MIN_MS = 2_000;
 const SETTLE_RETRY_MAX_MS = 60_000;
@@ -117,12 +119,15 @@ const APPROVAL_RANK: Record<ApprovalMode, number> = { readonly: 0, 'auto-edit': 
 /** 通道三档阶梯:custom / 不认识的档一律按 readonly 算(通道设置只提供三档;custom 只可能是遗留 / 手改的绑定值)。 */
 const approvalLadder = channelApprovalLadder;
 
+interface ConnectInput { userId: string; accountId: string; peerId?: string | null; label?: string | null; approvalMode?: ApprovalMode }
+
 interface BindingRow {
   id: string;
   user_id: string;
   channel: string;
   account_id: string;
   peer_id: string | null;
+  paired_at?: number | string | null;
   owner_last_inbound_at?: number | string | null;
   session_id: string;
   /** 库里是 VARCHAR,没有枚举约束:可能是旧版 / 手改的任意值,读的时候一律过 effectiveApprovalMode。 */
@@ -319,7 +324,7 @@ export class ChannelService {
   private readonly opts: ChannelServiceOpts;
   private readonly hostClientTag?: string;
   private readonly commands = new ChannelCommandCenter();
-  private readonly groupNotices = new Map<string, number>();
+  private readonly peerNotices = new Map<string, number>();
   /** 正在建的 run(createRun 到 trackRun 之间):补发那边看见库里有这一行也不去接。 */
   private readonly starting = new Set<string>();
   /** 接回来又跑完了的 run:终态事件先于落库,这一小段里别再接一次。 */
@@ -387,6 +392,10 @@ export class ChannelService {
   }
 
   get multiPeer(): boolean { return this.opts.multiPeer === true; }
+  get pairingSupported(): boolean { return !this.multiPeer && this.kind !== 'wechat'; }
+  #pairing?: PairingCode & { bindingId: string; accountId: string; attempts: number };
+  /** The code that last succeeded. A driver may deliver the same message twice, and the repeat must not reach the agent. */
+  #spent?: { code: string; peerId: string; until: number };
   private ownerReminder?: { bindingId: string; reply: string; pending: () => boolean };
 
   hasPendingCard(accountId: string, peerId: string): boolean {
@@ -398,18 +407,18 @@ export class ChannelService {
   }
   private refusesGroup(peerId: string): boolean { return !this.multiPeer && isGroupPeer(this.kind, peerId); }
 
-  private groupNotice(peerId: string, locale: ChannelLocale): string {
+  private peerNotice(peerId: string, locale: ChannelLocale, reason: 'groupRefused' | 'pairingNeeded'): string {
     const now = Date.now();
-    if ((this.groupNotices.get(peerId) ?? 0) > now) return '';
-    if (this.groupNotices.size >= MAX_GROUP_NOTICES) {
-      for (const [id, expires] of this.groupNotices) {
-        if (expires <= now) this.groupNotices.delete(id);
+    if ((this.peerNotices.get(peerId) ?? 0) > now) return '';
+    if (this.peerNotices.size >= MAX_PEER_NOTICES) {
+      for (const [id, expires] of this.peerNotices) {
+        if (expires <= now) this.peerNotices.delete(id);
       }
-      // 不挤掉还在冷却的群，免得轮换群号绕过十分钟的限制。
-      if (this.groupNotices.size >= MAX_GROUP_NOTICES) return '';
+      // 保留冷却中的联系人和群，防止轮换 ID 绕过十分钟的限制。
+      if (this.peerNotices.size >= MAX_PEER_NOTICES) return '';
     }
-    this.groupNotices.set(peerId, now + GROUP_NOTICE_INTERVAL_MS);
-    return channelMsg(locale, 'groupRefused');
+    this.peerNotices.set(peerId, now + NOTICE_INTERVAL_MS);
+    return channelMsg(locale, reason);
   }
 
   settings() { return channelSettings(this.kind); }
@@ -440,6 +449,7 @@ export class ChannelService {
    */
   releasePending(): void {
     this.epoch += 1;
+    this.#pairing = undefined;
     this.stopSettling();
     this.ledger(dropChannelReplies(this.kind)); // 还没接回来的也作废:停用过的通道重新打开后不翻旧账
     const all = [...this.prompts.values()].flat();
@@ -464,6 +474,7 @@ export class ChannelService {
    */
   detachForExit(): void {
     this.epoch += 1;
+    this.#pairing = undefined;
     this.tasks.detach();
     this.stopSettling();
     for (const st of this.runs.values()) { st.ended = true; st.off(); st.sink?.close(); }
@@ -486,6 +497,7 @@ export class ChannelService {
    * (run 行已落库的入队即中止)。
    */
   releasePendingFor(accountId: string): void {
+    if (this.#pairing?.accountId === accountId) this.#pairing = undefined;
     this.accountGen.set(accountId, (this.accountGen.get(accountId) ?? 0) + 1); // 分派中途的该账号入站随之作废
     const dropped: Prompt[] = [];
     for (const [key, q] of [...this.prompts]) {
@@ -549,8 +561,14 @@ export class ChannelService {
    * 与 hub.applySettings 同一口径(设置是唯一真源,设置值 = 各绑定上的值);只写设置不同步的话,本通道别的绑定
    * 要到下次改设置才对齐。
    */
-  async bindAccount(input: { userId: string; accountId: string; peerId?: string | null; label?: string | null; approvalMode?: ApprovalMode }): Promise<{ sessionId: string }> {
+  async bindAccount(input: ConnectInput): Promise<{ sessionId: string }> {
+    // Two windows can press Connect at once. Without the lock both would deactivate the old binding and then both add one.
+    return withKeyLock(`channel-connect:${this.kind}`, () => this.connectAccount(input));
+  }
+
+  private async connectAccount(input: ConnectInput): Promise<{ sessionId: string }> {
     if (input.peerId && this.refusesGroup(input.peerId)) throw new Error(channelMsg(this.locale(), 'groupRefused'));
+    if (this.pairingSupported && input.peerId) throw new Error(channelMsg(this.locale(), 'pairingNeeded'));
     const st = this.settings();
     const approval = input.approvalMode || st.approvalMode;
     const modeChanged = !!input.approvalMode && input.approvalMode !== st.approvalMode;
@@ -566,7 +584,12 @@ export class ChannelService {
     );
     // 单活跃绑定不变式:每 (用户, 通道) 同一时刻只有一个 is_active 绑定。multiPeer 没有这条不变式。
     if (!this.multiPeer) {
+      const old = this.pairingSupported ? await query<BindingRow[]>(
+        `SELECT * FROM tangu_wechat_bindings WHERE user_id = ? AND channel = ? AND is_active = TRUE`, [input.userId, this.kind]) : [];
       await query(`UPDATE tangu_wechat_bindings SET is_active = FALSE WHERE user_id = ? AND channel = ?`, [input.userId, this.kind]);
+      this.#pairing = this.#spent = undefined;
+      // The next owner may be someone else, so the previous contact's tasks and cards end here, as they do on disconnect.
+      for (const accountId of new Set(old.map((b) => b.account_id))) this.releasePendingFor(accountId);
       // 旧绑定没了:重启后接回来的 run 不再往旧联系人发卡片(结局由 settleOwed 核对后作废)
       for (const st of [...this.runs.values()]) if (st.owed?.user_id === input.userId) this.detachRecovered(st);
     }
@@ -614,6 +637,7 @@ export class ChannelService {
    * 时顺带释放该账号名下挂着的卡片与 run(releasePendingFor)—— 不带时由调用方走 hub.stopChannel 完全停止。
    */
   async disconnect(userId: string, accountId?: string): Promise<{ ok: boolean }> {
+    if (!accountId || this.#pairing?.accountId === accountId) this.#pairing = undefined;
     if (accountId) {
       await query(`UPDATE tangu_wechat_bindings SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND channel = ? AND account_id = ?`, [userId, this.kind, accountId]);
       await query(`UPDATE tangu_wechat_accounts SET status = 'inactive', updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND channel = ? AND id = ?`, [userId, this.kind, accountId]);
@@ -652,8 +676,8 @@ export class ChannelService {
     const zh = name?.zh.trim() || this.opts.sessionTitle;
     const en = name?.en.trim() || this.opts.sessionTitle;
     const suffix = peerId.replace(/^(?:group:|-)/, '').slice(-4);
-    const body = `Forsion 的通道现在只接受私聊。之前绑定的是一个群聊，群里每个人都能让 Agent 干活、批准操作，所以这次更新把它断开了。\n\n断开的是：${zh}，群聊编号末尾 ${suffix}${title ? `，对应会话 \`${title}\`` : ''}。会话记录还在。\n\n要重新接上：打开 设置 → 通道 → ${zh}，点「连接」，再用你自己的账号私聊机器人发一条消息。`;
-    const bodyEn = `Forsion channels now accept direct messages only. Anyone in the connected group could give the agent tasks and approve actions, so this update disconnected the group.\n\nThe ${en} group ID ends in ${suffix}.${title ? ` The linked session was \`${title}\`.` : ''} Your session history is still available.\n\nTo reconnect, go to Settings → Channels → ${en}, click Connect, then send the bot a direct message from your own account.`;
+    const body = `Forsion 的通道现在只接受私聊。之前绑定的是一个群聊，群里每个人都能让 Agent 干活、批准操作，所以这次更新把它断开了。\n\n断开的是：${zh}，群聊编号末尾 ${suffix}${title ? `，对应会话 \`${title}\`` : ''}。会话记录还在。\n\n要重新接上：打开 设置 → 通道 → ${zh}，点「连接」，再用自己的账号私聊机器人，把电脑上显示的 6 位数字发给它。`;
+    const bodyEn = `Forsion channels now accept direct messages only. Anyone in the connected group could give the agent tasks and approve actions, so this update disconnected the group.\n\nThe ${en} group ID ends in ${suffix}.${title ? ` The linked session was \`${title}\`.` : ''} Your session history is still available.\n\nTo reconnect, go to Settings → Channels → ${en}, click Connect, then send the 6 digits shown on your computer to the bot in a direct message from your own account.`;
     // 信里有会话信息，只写本地收件箱，不能转发到任何通道。
     await query(
       `INSERT INTO inbox_messages (id, user_id, title, body, title_en, body_en, sender_kind, sender_id, idempotency_key)
@@ -694,6 +718,100 @@ export class ChannelService {
     return (rows[0] as BindingRow) || null;
   }
 
+  /** Lets the page retire a code that was replaced or used up. The code itself never leaves with the status. */
+  pairingExpiry(bindingId?: string): number | null {
+    const p = this.#pairing;
+    return p && p.bindingId === bindingId && p.expiresAt > Date.now() ? p.expiresAt : null;
+  }
+
+  /** Connect supplies its session ID so a delayed response cannot issue a code for a newer connection. */
+  async issuePairing(userId: string, connection?: { sessionId: string; inbox: boolean }): Promise<PairingCode | null> {
+    if (!this.pairingSupported) return null;
+    const epoch = this.epoch;
+    const initial = await this.activeBinding(userId);
+    if (!initial || epoch !== this.epoch) return null;
+    const accountId = initial.account_id;
+    const gen = this.inboundGen(accountId);
+    return withKeyLock(`channel-binding:${this.kind}:${accountId}`, async () => {
+      const b = await this.accountBinding(userId, accountId);
+      if (!b || b.id !== initial.id || (b.peer_id && this.refusesGroup(b.peer_id)) || this.isStaleGen(gen, accountId)
+        || (connection ? connection.sessionId !== b.session_id
+          : !this.driver.status().some(row => row.accountId === accountId && row.running))) return null;
+      const pairing = newPairingCode(this.#pairing?.code);
+      if (connection?.inbox) await this.notifyPairing(userId, pairing);
+      if (this.isStaleGen(gen, accountId)) return null;
+      this.#pairing = { ...pairing, bindingId: b.id, accountId, attempts: 0 };
+      return pairing;
+    });
+  }
+
+  private async notifyPairing(userId: string, { code, expiresAt }: PairingCode): Promise<void> {
+    const name = this.opts.name ?? CHANNEL_NAME[this.kind as BuiltinChannelKind];
+    const zh = name?.zh.trim() || this.opts.sessionTitle;
+    const en = name?.en.trim() || this.opts.sessionTitle;
+    // Written straight to the local inbox, not through the channel forwarder. PAIRING_SENDER hides it from remote callers and Muse.
+    await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, title_en, body_en, sender_kind, sender_id, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'system', ?, ?)`,
+      [uuidv4(), userId, `${zh} 配对码`,
+        `请在 10 分钟内用自己的账号把 ${code} 私聊发给 ${zh} 机器人，只发数字。这个码失效后，在 设置 → 通道 里断开连接，再连接一次。`,
+        `${en} pairing code`,
+        `Send only ${code} to the ${en} bot in a direct message from your own account within 10 minutes. If the code stops working, disconnect and reconnect in Settings → Channels.`,
+        PAIRING_SENDER, new Date(expiresAt).toISOString().slice(0, 19).replace('T', ' ')],
+    );
+  }
+
+  /** Only called inside the account lock. A string consumes the message before commands, cards or runs. */
+  private async ownerInbound(msg: ChannelInbound, gen: InboundGen, L: ChannelLocale): Promise<BindingRow | string | null> {
+    const { accountId, peerId } = msg;
+    const gone = () => this.isStaleGen(gen, accountId);
+    const [b] = await query<BindingRow[]>(
+      `SELECT * FROM tangu_wechat_bindings WHERE channel = ? AND account_id = ? AND is_active = TRUE
+       ORDER BY updated_at DESC LIMIT 1`, [this.kind, accountId],
+    );
+    if (gone() || !peerId.trim()) return '';
+    if (!b || (b.peer_id && this.refusesGroup(b.peer_id))) return null;
+    if (this.#pairing && this.#pairing.expiresAt <= Date.now()) this.#pairing = undefined;
+    const digits = pairingDigits(msg);
+    if (digits && this.#spent?.code === digits && this.#spent.peerId === peerId && this.#spent.until > Date.now()) return channelMsg(L, 'paired');
+    if (!digits || !this.#pairing || this.#pairing.bindingId !== b.id) {
+      if (!b.peer_id) return this.peerNotice(peerId, L, 'pairingNeeded');
+      if (b.peer_id === peerId) return b;
+      return isPairedOwner(this.kind, b, this.multiPeer) ? '' : null;
+    }
+    const pairing = this.#pairing;
+    if (digits !== pairing.code) {
+      if (++pairing.attempts >= 10) this.#pairing = undefined;
+      return channelMsg(L, 'pairingWrong');
+    }
+
+    const replacing = b.peer_id && b.peer_id !== peerId;
+    if (replacing) {
+      const ws = await this.ensureWorkspaceDir();
+      if (gone() || this.#pairing !== pairing || pairing.expiresAt <= Date.now()) return '';
+      await replaceOwner(b, peerId, Date.now(), this.sessionDefaults(ws));
+    } else {
+      const now = Date.now();
+      const rows = b.peer_id
+        ? await query<any[]>(`UPDATE tangu_wechat_bindings SET paired_at = ?, owner_last_inbound_at = ?
+            WHERE id = ? AND peer_id = ? AND is_active = TRUE RETURNING id`, [now, now, b.id, peerId])
+        : await query<any[]>(`UPDATE tangu_wechat_bindings SET peer_id = ?, paired_at = ?, owner_last_inbound_at = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND peer_id IS NULL AND is_active = TRUE RETURNING id`, [peerId, now, now, b.id]);
+      if (!rows.length) return channelMsg(L, 'pairingRetry');
+    }
+    if (gone()) return '';
+    this.#pairing = undefined;
+    this.#spent = { code: digits, peerId, until: pairing.expiresAt };
+    if (replacing) {
+      this.ownerReminder = undefined;
+      this.releasePendingFor(accountId);
+      // Only this acknowledgement belongs to the new owner. Queued messages retain the previous generation.
+      gen.accGen++;
+      await this.stopOwed(b); // tasks from before a restart that this process has not picked up again yet
+    }
+    return channelMsg(L, 'paired');
+  }
+
   private async findBinding(accountId: string, peerId: string, agentSlug: string | undefined, gone: () => boolean): Promise<BindingRow | null> {
     const exact = await query<any[]>(
       `SELECT * FROM tangu_wechat_bindings
@@ -713,8 +831,7 @@ export class ChannelService {
       const known = b ?? await this.selfConnect(accountId);
       return known ? this.bindPeer(known, peerId, agentSlug, gone) : null;
     }
-    if (b && !b.peer_id && !isGroupPeer(this.kind, peerId)) {
-      // 未绑定联系人的 binding:收第一个来私聊的 peer 作为其专属联系人(TOFU)。
+    if (this.kind === 'wechat' && b && !b.peer_id && !gone()) {
       await query(`UPDATE tangu_wechat_bindings SET peer_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [peerId, b.id]);
       b.peer_id = peerId;
       return b;
@@ -765,18 +882,8 @@ export class ChannelService {
     return { ...known, id, peer_id: peerId, session_id: sessionId };
   }
 
-  /** 在通道工作区新建会话并盖上通道默认(Agent/LLM/画图模型/审批)。 */
-  async createChannelSession(userId: string, modelId?: string, title?: string, peer?: { cwd: string; agentSlug?: string }, kind = 'user'): Promise<string> {
+  private sessionDefaults(ws: string, modelId?: string, title?: string, peer?: { cwd: string; agentSlug?: string }) {
     const st = this.settings();
-    const ws = await this.ensureWorkspaceDir();
-    if (peer) await fsp.mkdir(peer.cwd, { recursive: true }).catch(() => {});
-    const profile = deps().profile;
-    const mid = modelId || st.modelId || profile.defaultModelId || '';
-    const id = uuidv4();
-    await deps().state.autoCreateSession({ id, userId, appId: profile.appId, title: title || this.opts.sessionTitle, modelId: mid });
-    // project_path 让桌面侧栏把它归入通道工作区组;cwd 让 host 执行有真实工作目录。
-    // peer 会话 projectless:项目记忆按 project_path 算,不关的话 A 记下的项目事实会进 B 的上下文。
-    await query(`UPDATE chat_sessions SET project_path = ?${peer ? ', projectless = TRUE' : ''}${kind === 'user' ? '' : ', kind = ?'} WHERE id = ?`, [ws, ...(kind === 'user' ? [] : [kind]), id]);
     const cfg: any = {
       execMode: 'host',
       approvalMode: st.approvalMode,
@@ -784,7 +891,21 @@ export class ChannelService {
       agentSlug: pinnedAgent(peer?.agentSlug) || st.agentSlug || readAgentsMeta().defaultSlug,
     };
     if (st.imageModelId) cfg.imageModelId = st.imageModelId;
-    await deps().state.setAgentConfig(id, JSON.stringify(cfg));
+    return { ws, title: title || this.opts.sessionTitle, modelId: modelId || st.modelId || deps().profile.defaultModelId || '', config: JSON.stringify(cfg) };
+  }
+
+  /** 在通道工作区新建会话并盖上通道默认(Agent/LLM/画图模型/审批)。 */
+  async createChannelSession(userId: string, modelId?: string, title?: string, peer?: { cwd: string; agentSlug?: string }, kind = 'user'): Promise<string> {
+    const ws = await this.ensureWorkspaceDir();
+    if (peer) await fsp.mkdir(peer.cwd, { recursive: true }).catch(() => {});
+    const profile = deps().profile;
+    const defaults = this.sessionDefaults(ws, modelId, title, peer);
+    const id = uuidv4();
+    await deps().state.autoCreateSession({ id, userId, appId: profile.appId, title: defaults.title, modelId: defaults.modelId });
+    // project_path 让桌面侧栏把它归入通道工作区组;cwd 让 host 执行有真实工作目录。
+    // peer 会话 projectless:项目记忆按 project_path 算,不关的话 A 记下的项目事实会进 B 的上下文。
+    await query(`UPDATE chat_sessions SET project_path = ?${peer ? ', projectless = TRUE' : ''}${kind === 'user' ? '' : ', kind = ?'} WHERE id = ?`, [ws, ...(kind === 'user' ? [] : [kind]), id]);
+    await deps().state.setAgentConfig(id, defaults.config);
     return id;
   }
 
@@ -884,6 +1005,7 @@ export class ChannelService {
     );
     const b = rows[0];
     if (!b) return { ok: false, error: 'This session is not connected to a channel (no active binding). The user must connect the channel in Tangu Desktop settings and make this the connected session.' };
+    if (!b.peer_id && this.pairingSupported) return { ok: false, error: 'Ask the user to direct-message the pairing code from Settings → Channels to the bot first.' };
     if (!b.peer_id) return { ok: false, error: 'The channel has no contact yet. Ask the user to send a message in the chat first, then retry.' };
     if (this.refusesGroup(b.peer_id)) return { ok: false, error: 'This channel cannot send media to a group chat.' };
     if (!this.driver.sendMedia) return { ok: false, error: 'This channel does not support sending media.' };
@@ -919,10 +1041,11 @@ export class ChannelService {
     const step = (this.inboundChains.get(key) ?? Promise.resolve()).then(async () => {
       if (this.isStaleGen(gen, msg.accountId)) return; // 排队期间通道停止 / 该账号断开:旧入站整条作废、不回话
       const r = await this.dispatchInbound(msg, gen, receivedAt);
+      if (this.isStaleGen(gen, msg.accountId)) return;
       if (typeof r === 'string') {
         if (r) this.push(msg.accountId, msg.peerId, r);
       } else {
-        void r.wait.then((t) => { if (t) this.push(msg.accountId, msg.peerId, t); });
+        void r.wait.then((t) => { if (t && !this.isStaleGen(gen, msg.accountId)) this.push(msg.accountId, msg.peerId, t); });
       }
     }).catch((e: any) => console.warn(`[${this.kind}-channel] 处理入站消息失败:`, e?.message || e));
     this.inboundChains.set(key, step);
@@ -974,14 +1097,15 @@ export class ChannelService {
     // (releasePendingFor)的 = 上一代的入站:不许再起一个没人接管的 host run(Codex 三轮),也不许拿新一代的状态办事。
     const channelGone = (): boolean => this.isStaleGen(gen, msg.accountId);
     if (channelGone()) return '';
-    if (this.refusesGroup(msg.peerId)) return this.groupNotice(msg.peerId, L);
+    if (this.refusesGroup(msg.peerId)) return this.peerNotice(msg.peerId, L, 'groupRefused');
     // 先校验绑定:stop / 批准拒绝 / slash / 普通任务 都要求该 peer 已绑定(防未绑定 peer 绕过执行)。
-    // 按账号串行:receive 只按 peer 串行,两个不同 peer 同时给一个还没认主的绑定发消息,不锁的话两边都读到 peer_id 为空、
-    // 都认领成功(TOFU 竞态,peer 隔离失守)。旧版整条轮询串行,碰巧没这个窗口(QQ 本来就有)。
-    // 锁内先看代数:排在锁上等的旧入站(别的 peer 的查绑定挡着时账号断开、又重新扫码接入),轮到时不许认领新一代那个还没认主的绑定。
+    // 同一账号的不同联系人各有入站队列，所有权和配对码都要在账号锁内读取。
     const binding = await withKeyLock(`channel-binding:${this.kind}:${msg.accountId}`, async () => {
       if (channelGone()) return null;
-      const b = await this.findBinding(msg.accountId, msg.peerId, msg.agentSlug, channelGone);
+      const b = this.pairingSupported
+        ? await this.ownerInbound(msg, gen, L).catch(() => channelMsg(L, 'pairingRetry'))
+        : await this.findBinding(msg.accountId, msg.peerId, msg.agentSlug, channelGone);
+      if (typeof b === 'string') return b;
       if (b && receivedAt !== null && !channelGone() && !isMultiAccount() && !this.multiPeer && b.peer_id === msg.peerId && !isGroupPeer(this.kind, msg.peerId)) {
         // Not awaited: a slow or failed write must not hold up a message.
         void query(`UPDATE tangu_wechat_bindings SET owner_last_inbound_at = ?
@@ -997,6 +1121,7 @@ export class ChannelService {
     // 命令 / 数字选模型自己还有 await,由 commandRuntime 的写操作闸 + 下面命令返回后的再查兜住(Codex 三轮 b #1 与复核 #2)。
     // 代数检查才是不变量,不靠按账号查绑定锁(FIFO)碰巧的排队顺序。
     if (channelGone()) return '';
+    if (typeof binding === 'string') return binding;
     if (!binding) return this.opts.unboundHint ?? channelMsg(L, 'unbound', { channel: (this.opts.name ?? CHANNEL_NAME[this.kind as BuiltinChannelKind])[L] });
 
     const parsed = parseChannelCommand(text);
@@ -1768,7 +1893,10 @@ export class ChannelService {
   private resumeIfIdle(st: RunState): void {
     if (st.ended || st.sink || this.runs.get(st.runId) !== st) return;
     if (this.prompts.get(st.addr.key)?.some((p) => p.runId === st.runId)) return; // 它还有卡在显示 / 排队:仍在等用户
-    void this.waitForRunReply(st.runId).then((t) => { if (t) this.push(st.addr.accountId, st.addr.peerId, t); });
+    const gen = this.inboundGen(st.addr.accountId);
+    void this.waitForRunReply(st.runId).then((t) => {
+      if (t && !this.isStaleGen(gen, st.addr.accountId)) this.push(st.addr.accountId, st.addr.peerId, t);
+    });
   }
 
   /** run 还有卡排在队里(没轮到显示)= 仍在等用户:摘掉它的出口(同 enqueuePrompt 排队那支)。 */
@@ -2023,7 +2151,7 @@ export class ChannelService {
       const base = resolveVoiceMessage(st.agentSlug);
       const voice = { ...base, model: cfg.ttsModelId || base.model, voice: cfg.ttsVoice || base.voice };
       if (voice.enabled && voice.wechat && this.driver.sendMedia && !stopped()) {
-        if (voice.model) await this.sendVoiceFile(accountId, peerId, content, voice);
+        if (voice.model) await this.sendVoiceFile(st, content, voice);
         else console.warn(`[${this.kind}-channel] 语音已开启但未配置 TTS 模型(设置→模型→语音朗读或通道语音模型),只发了文字。`);
       }
     } catch (e) {
@@ -2035,13 +2163,14 @@ export class ChannelService {
 
   /** 把整条回复合成音频、当**文件**发到通道(voice.wav)。失败静默(文字已发过,不影响主回复)。 */
   private async sendVoiceFile(
-    accountId: string,
-    peerId: string,
+    st: RunState,
     text: string,
     cfg: { model: string; voice?: string; speed?: number; enabled: boolean; wechat: boolean },
   ): Promise<void> {
     try {
       const audio = await synthesizeVoiceWav(text, cfg); // WAV 字节
+      if (st.stopped) return;
+      const { accountId, peerId } = st.addr;
       const res = await this.driver.sendMedia?.(accountId, peerId, Buffer.from(audio), { kind: 'file', fileName: 'voice.wav' });
       if (!res?.ok) console.warn(`[${this.kind}-channel] 语音文件发送失败:`, res?.error);
     } catch (e: any) {

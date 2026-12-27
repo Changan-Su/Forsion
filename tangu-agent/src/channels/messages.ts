@@ -35,10 +35,26 @@ type Pair = { zh: string; en: string };
 
 export const CHANNEL_MESSAGES = {
   // ── 管线 ──
-  // 群里每个人都看得到:不说怎么认主人,否则等于请别人抢先私聊。
+  // 群聊只回拒绝提示，不透露配对码是否有效。
   groupRefused: {
     zh: '这里是群聊,我不处理群里的消息。',
     en: 'This is a group chat. I don’t act on messages sent in groups.',
+  },
+  pairingNeeded: {
+    zh: '还没配对。请在电脑上打开 Forsion 的 设置 → 通道，把那里显示的 6 位数字发给我。',
+    en: 'Not paired yet. On your computer, open Settings → Channels in Forsion and send me the 6-digit code shown there.',
+  },
+  paired: {
+    zh: '配对好了。以后只有你能在这里给 Agent 派活。',
+    en: 'Paired. From now on, only you can give the agent tasks here.',
+  },
+  pairingWrong: {
+    zh: '这个数字不对或过期了，请看电脑上最新的那个。',
+    en: 'That code is wrong or expired. Check the latest one on your computer.',
+  },
+  pairingRetry: {
+    zh: '暂时无法确认配对，请稍后再试。',
+    en: 'Could not verify pairing. Please try again later.',
   },
   unbound: {
     zh: '这个{channel}聊天尚未绑定 Tangu Agent,请先在 Tangu Desktop 设置 → 通道 里连接。',

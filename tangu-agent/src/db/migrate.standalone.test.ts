@@ -71,14 +71,19 @@ async function migrateFrom(initialSchema: string) {
   db.exec(initialSchema);
   configureTangu({ host, brain: {} as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
   await runMigration();
-  return { cols: (t: string) => tableCols(db, t) };
+  return { db, cols: (t: string) => tableCols(db, t) };
 }
 
 describe('standalone(SQLite)老库列迁移', () => {
   it('老库跑完 runMigration 后列集追平新建库(含 projectless)', async () => {
     const fresh = await migrateFrom(toSqliteDDL(STANDALONE_SCHEMA)); // 今天新建的库
-    const old = await migrateFrom(OLD_SCHEMA); // 存量老库
+    const old = await migrateFrom(OLD_SCHEMA + `
+      INSERT INTO tangu_wechat_bindings (id, user_id, account_id, peer_id, session_id)
+      VALUES ('legacy', 'owner', 'acc', 'dm', 'session')`);
     expect(old.cols('chat_sessions'), '事故列').toContain('projectless');
+    expect(old.cols('tangu_wechat_bindings')).toContain('paired_at');
+    expect(old.db.prepare("SELECT peer_id, session_id, paired_at FROM tangu_wechat_bindings WHERE id = 'legacy'").get())
+      .toEqual({ peer_id: 'dm', session_id: 'session', paired_at: null });
     expect(old.cols('tangu_wechat_bindings'), '主人最近来信时间').toContain('owner_last_inbound_at');
     for (const table of ['chat_sessions', 'chat_messages', 'tangu_wechat_accounts', 'tangu_wechat_bindings']) {
       const migrated = old.cols(table);

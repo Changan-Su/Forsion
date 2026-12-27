@@ -10,7 +10,7 @@ import { MessageCircle, Send, MessagesSquare, Bot, Loader2, RefreshCw } from 'lu
 import { useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { useChannels, type ChannelStatus } from '../stores/channelsStore'
-import { request, startWechatLogin, pollWechatLogin, type ChannelConfigPatch } from '../services/backendService'
+import { request, newChannelPairing, startWechatLogin, pollWechatLogin, type ChannelPairing, type ChannelConfigPatch } from '../services/backendService'
 import { QrImage } from './QrImage'
 import type { ChannelKind, TanguDesktopConfig } from '../types'
 import { SettingsState } from './SettingsPrimitives'
@@ -105,6 +105,50 @@ function OwnerNoticeSettings({ channels }: { channels: ChannelStatus[] }) {
   )
 }
 
+function PairingHint({ peerBound, pairing, liveUntil, busy, renew }: {
+  peerBound: boolean
+  pairing?: ChannelPairing
+  liveUntil?: number | null
+  busy: boolean
+  renew: () => void
+}) {
+  const { t } = useI18n()
+  const requested = React.useRef(false)
+  const [, tick] = React.useReducer(n => n + 1, 0)
+  const timedOut = !!pairing && pairing.expiresAt <= Date.now()
+  // Another window may have replaced the code, or wrong guesses may have used it up.
+  const expired = timedOut || (!!pairing && liveUntil !== undefined && liveUntil !== pairing.expiresAt)
+  useEffect(() => {
+    // On reopening the page, the status response has no code. Never rotate a legacy owner's code without a click.
+    if (peerBound || pairing || busy || requested.current) return
+    requested.current = true
+    renew()
+  }, [peerBound, pairing, busy, renew])
+  useEffect(() => {
+    if (!pairing || timedOut) return
+    const end = window.setTimeout(tick, Math.max(0, pairing.expiresAt - Date.now()))
+    const timer = window.setInterval(() => void useChannels.getState().refresh(), 3000)
+    return () => { window.clearTimeout(end); window.clearInterval(timer) }
+  }, [pairing, timedOut])
+
+  const [before, after] = t('channels.waitingPeer').split('{code}')
+  const legacy = peerBound && !pairing
+  return (
+    <div className="chan-row">
+      <span className="hint" style={{ margin: 0 }}>
+        {legacy ? t('channels.pairingLegacy') : expired ? t('channels.pairingExpired') : pairing && <>
+          {before}<span style={{ fontFamily: 'var(--font-mono)', userSelect: 'all', whiteSpace: 'nowrap' }}>
+            {pairing.code.slice(0, 3)} {pairing.code.slice(3)}
+          </span>{after}
+        </>}
+      </span>
+      <button type="button" className="btn ghost sm" disabled={busy} onClick={renew}>
+        {t(legacy ? 'channels.pair' : 'channels.newCode')}
+      </button>
+    </div>
+  )
+}
+
 export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
   const { t, locale } = useI18n()
   const channels = useChannels((s) => s.channels)
@@ -113,6 +157,14 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
   const agentDefs = useApp((s) => s.agentDefs)
   const modelsResp = useApp((s) => s.modelsResp)
   const [expanded, setExpanded] = useState<ChannelKind | null>(null)
+  const [codes, setCodes] = useState<Record<string, ChannelPairing & { sessionId: string }>>({})
+  useEffect(() => {
+    setCodes(prev => {
+      const keep = Object.entries(prev).filter(([kind, code]) => channels.some(c =>
+        c.kind === kind && c.enabled && c.paired === false && c.pairingSupported && c.connectedSessionId === code.sessionId))
+      return keep.length === Object.keys(prev).length ? prev : Object.fromEntries(keep)
+    })
+  }, [channels])
   const [busy, setBusy] = useState<Partial<Record<ChannelKind, boolean>>>({})
   const [msg, setMsg] = useState<Partial<Record<ChannelKind, string>>>({})
   // 凭据输入暂存(已保存的 secret 不回显,placeholder 提示已保存;输入后 onBlur 提交)。
@@ -175,9 +227,16 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
       setQr({ loginId: r.loginId, img: r.qrcodeImg, status: 'pending' })
     } else {
       const r = await useChannels.getState().connect(ch.kind)
+      if (r.pairing) showCode(ch.kind, r.sessionId, r.pairing)
       setMsg((m) => ({ ...m, [ch.kind]: t('channels.connectedAs', { label: r.label || '' }) }))
     }
   })
+
+  const showCode = (kind: ChannelKind, sessionId: string, pairing: ChannelPairing) => {
+    // The last status still describes the previous code. Without this the new one would read as expired until the next poll.
+    useChannels.setState(s => ({ channels: s.channels.map(c => c.kind === kind && c.pairingExpiresAt !== undefined ? { ...c, pairingExpiresAt: pairing.expiresAt } : c) }))
+    setCodes(prev => ({ ...prev, [kind]: { ...pairing, sessionId } }))
+  }
 
   const doDisconnect = (ch: ChannelStatus) => void withBusy(ch.kind, async () => {
     // 微信按「活跃绑定的账号」断开(iLink 可存多账号,runtime[0] 未必是活跃那个)。
@@ -233,8 +292,9 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
         const st = statusOf(ch)
         const open = expanded === kind
         const isBusy = !!busy[kind]
-        // 已绑定 = 有活跃绑定(connectedSessionId);peerBound=false 只表示还没等到第一条消息,不该再显示「连接」。
+        // 已有会话、还没认主时只需配对，不重新连接。
         const bound = ch.enabled && !!ch.connectedSessionId
+        const showPairing = bound && ch.paired === false && ch.pairingSupported === true
         return (
           <div key={kind} className="field chan-card">
             <button type="button" className="chan-head" onClick={() => setExpanded(open ? null : kind)}>
@@ -347,12 +407,21 @@ export function ChannelsTab(p: { cfg: TanguDesktopConfig }) {
                       {t('channels.disconnect')}
                     </button>
                   )}
-                  {bound && !ch.peerBound && <span className="hint" style={{ margin: 0 }}>
-                    {kind === 'wechat' || ch.plugin?.multiPeer ? t('channels.waitingContact') : t('channels.waitingPeer')}
+                  {bound && !ch.peerBound && !showPairing && <span className="hint" style={{ margin: 0 }}>
+                    {kind === 'wechat' || ch.plugin?.multiPeer ? t('channels.waitingContact') : t('channels.waitingPeerLegacy')}
                   </span>}
                   {msg[kind] && <span className="hint" style={{ margin: 0 }}>{msg[kind]}</span>}
                 </div>
-                {!bound && ch.groupReleased && <div className="hint">{t('channels.groupReleased')}</div>}
+                {showPairing && ch.connectedSessionId && <PairingHint key={ch.connectedSessionId}
+                  peerBound={ch.peerBound} busy={isBusy} liveUntil={ch.pairingExpiresAt}
+                  pairing={codes[kind]?.sessionId === ch.connectedSessionId ? codes[kind] : undefined}
+                  renew={() => void withBusy(kind, async () => {
+                    const pairing = await newChannelPairing(homeTarget(), kind)
+                    if (ch.connectedSessionId) showCode(kind, ch.connectedSessionId, pairing)
+                  })} />}
+                {!bound && ch.groupReleased && <div className="hint">
+                  {t(ch.paired === undefined ? 'channels.groupReleasedLegacy' : 'channels.groupReleased')}
+                </div>}
                 {kind === 'wechat' && qr && (
                   <div className="wechat-login-box">
                     <QrImage value={qr.img} size={132} className="wechat-qr" />
