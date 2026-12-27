@@ -97,7 +97,7 @@ const film = async (id: string) => {
 const write = (id: string, prompt: string) => editTicket(USER, id, { prompt });
 const [video] = videoProvider.tools(), [board] = storyboardProvider.tools();
 const ctxOf = (over: Record<string, unknown> = {}): any => ({
-  userId: USER, sessionId: 'mine', appId: 'tangu', client: 'desktop/2.0', runOrigin: 'local', execMode: 'host', cwd, modeFace: modeToolFace(pluginModeSpec(MODE)!),
+  userId: USER, sessionId: 'mine', runId: 'run-1', appId: 'tangu', client: 'desktop/2.0', runOrigin: 'local', execMode: 'host', cwd, modeFace: modeToolFace(pluginModeSpec(MODE)!),
   listDisplayFiles: async () => [{ name: 'image-a.png', mime: 'image/png', dataUrl: PNG, source: 'generate_image' }], ...over,
 });
 const say = async (args: Record<string, unknown>, over?: Record<string, unknown>) => String(await video.execute({ first_frame: 'none', ...args }, ctxOf(over)));
@@ -302,7 +302,7 @@ describe('谁能动', () => {
 });
 
 describe('Agent', () => {
-  it('只要一段:只有一张单子;第二张来了,两张按写的次序排进去;以后的接在后面', async () => {
+  it('只要一段:只有一张单子;同一次回复里又写一张,两张按写的次序排进去;以后的接在后面', async () => {
     expect(await say({ prompt: 'one' })).not.toContain('storyboard');
     expect((await list()).storyboard).toBeUndefined();
     expect(await say({ prompt: 'two' })).toContain('already waiting');
@@ -313,6 +313,27 @@ describe('Agent', () => {
     const b = (await list()).storyboard as Storyboard;
     expect([names(b), b.shots.map((s) => s.cards[0])]).toEqual([['', '', '展名'], (await tickets()).map((t) => t.id)]);
     expect(fake.posts, '没有开拍').toHaveLength(0);
+  });
+  it('更早的回复里写的单子不收进新分镜,一个字不动;Agent 用 add 放得进来,排得到最前面', async () => {
+    await say({ prompt: 'old' }); const [old] = await tickets();
+    for (const over of [{ runId: 'run-2' }, { runId: undefined }]) {
+      expect(await say({ prompt: 'apart', another: true }, over), '没起名字的也只是另一张单子').not.toContain('storyboard');
+      expect((await list()).storyboard).toBeUndefined();
+    }
+    for (const shot of ['a', 'b', 'c']) await say({ prompt: shot, shot }, { runId: 'run-3' });
+    expect(names(await readStoryboard(USER, 'mine'))).toEqual(['a', 'b', 'c']);
+    expect((await tickets()).find((t) => t.id === old.id)).toEqual(old);
+    expect(await arrange({ action: 'add', card: old.id, name: '开头' })).toMatch(/^Added at the end/);
+    const ids = (await readStoryboard(USER, 'mine')).shots.map((s) => s.id);
+    expect(await arrange({ action: 'order', order: [ids[3], ...ids.slice(0, 3)] })).toMatch(/^Reordered/);
+    expect((await readStoryboard(USER, 'mine')).shots[0].cards).toEqual([old.id]);
+  });
+  it('还没有分镜时,Agent 先把更早的单子放进来,再写下一个镜头', async () => {
+    const fresh = { sessionId: 'second' }; // 这条对话里 Agent 还没看过分镜
+    await say({ prompt: 'old' }, fresh); const [old] = (await list('second')).tickets;
+    expect(await board.execute({ action: 'add', card: old.id, name: '海面' }, ctxOf(fresh))).toMatch(/^Added at the end/);
+    expect(await say({ prompt: 'next', shot: '展厅' }, { ...fresh, runId: 'run-2' })).toContain('It is shot 2 of the storyboard');
+    expect(names(await readStoryboard(USER, 'second'))).toEqual(['海面', '展厅']);
   });
   it('起了名字的第一张就开始排;"none" 不进;用户自己写的单子不会被拉进来', async () => {
     await createTicket({ userId: USER, sessionId: 'mine', sourceSessionId: 'mine', cwd }, { prompt: '用户写的', params: { model: 'wan-hosted' } });
