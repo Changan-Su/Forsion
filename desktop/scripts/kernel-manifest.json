@@ -5,6 +5,16 @@
       "label": "引擎 / Engine",
       "reason": "主循环、模型、会话、审批、沙箱、技能、MCP 与插件宿主是独立引擎运行所需的能力。 / The loop, models, sessions, approvals, sandbox, skills, MCP, and plugin host are required by the standalone engine.",
       "patterns": [
+        "tangu-agent/src/index.ts",
+        "tangu-agent/src/routes/approvals.ts",
+        "tangu-agent/src/routes/models.ts",
+        "tangu-agent/src/routes/providers.ts",
+        "tangu-agent/src/routes/sessions.ts",
+        "tangu-agent/src/routes/runs.ts",
+        "tangu-agent/src/routes/plugins.ts",
+        "tangu-agent/src/tools/registry.ts",
+        "tangu-agent/src/tools/toolRegistry.ts",
+        "tangu-agent/src/tools/fsPolicy.ts",
         "tangu-agent/src/agents/**",
         "tangu-agent/src/boot/**",
         "tangu-agent/src/contracts/**",
@@ -29,34 +39,137 @@
         "tangu-agent/src/services/memory*.ts",
         "tangu-agent/src/services/model*.ts",
         "tangu-agent/src/services/session*.ts",
-        "tangu-agent/src/services/tool*.ts"
+        "tangu-agent/src/services/tool*.ts",
+        "tangu-agent/src/services/pendingApprovals.ts",
+        "tangu-agent/src/services/run*.ts",
+        "tangu-agent/src/services/mcpSettings.ts",
+        "tangu-agent/src/services/skill*.ts",
+        "tangu-agent/src/services/plugin*.ts"
       ]
     },
     "main-process": {
       "label": "主进程 / Main process",
-      "reason": "Electron 主进程承载窗口、更新、权限、IPC、账号与 Unit 的安全边界。 / The Electron main process owns the window, update, permission, IPC, account, and Unit security boundaries.",
-      "patterns": ["desktop/electron/**"]
+      "reason": "主进程管理窗口和更新，处理 IPC 调用，校验账号、插件和 Unit 的访问权限。 / The main process manages windows and updates, handles IPC calls, and checks access for accounts, plugins, and Units.",
+      "patterns": [
+        "desktop/electron/main.ts",
+        "desktop/electron/mainI18n.ts",
+        "desktop/electron/mainMessages.ts",
+        "desktop/electron/preload.ts",
+        "desktop/electron/*Ipc.ts",
+        "desktop/electron/*Preload.ts",
+        "desktop/electron/amadeus/ipc.ts",
+        "desktop/electron/amadeus/preload.ts",
+        "desktop/electron/amadeus/pluginStorage.ts",
+        "desktop/electron/window*.ts",
+        "desktop/electron/blankWindowDrag.ts",
+        "desktop/electron/closeAction.ts",
+        "desktop/electron/quitGuard.ts",
+        "desktop/electron/restartGuard.ts",
+        "desktop/electron/tray.ts",
+        "desktop/electron/miniResize*.ts",
+        "desktop/electron/miniAutoPanel.ts",
+        "desktop/electron/miniSessionState.ts",
+        "desktop/electron/miniDockMotion.ts",
+        "desktop/electron/miniForeground.ts",
+        "desktop/electron/miniFreeResize.ts",
+        "desktop/electron/pluginDesktopWindows.ts",
+        "desktop/electron/p2pWindow.ts",
+        "desktop/electron/backendManager.ts",
+        "desktop/electron/engineMode.ts",
+        "desktop/electron/engineRestart.ts",
+        "desktop/electron/stageEngine.ts",
+        "desktop/electron/updater*.ts",
+        "desktop/electron/websiteUpdateProvider.ts",
+        "desktop/electron/macSelfUpdate.ts",
+        "desktop/electron/differential*.ts",
+        "desktop/electron/builtinUpdates.ts",
+        "desktop/electron/engineUpdates.ts",
+        "desktop/electron/corePluginUpdates.ts",
+        "desktop/electron/sourceSkillUpdates.ts",
+        "desktop/electron/marketPluginUpdates.ts",
+        "desktop/electron/desktopPermissions.ts",
+        "desktop/electron/permissionGuide.ts",
+        "desktop/electron/netGuard.ts",
+        "desktop/electron/approvalDelivery.ts",
+        "desktop/electron/confirmModes.ts",
+        "desktop/electron/secretStore.ts",
+        "desktop/electron/deviceSecrets.ts",
+        "desktop/electron/bundleSignature.ts",
+        "desktop/electron/productTrust.ts",
+        "desktop/electron/cloudHost.ts",
+        "desktop/electron/addonDataAccess.ts",
+        "desktop/electron/marketInternals.ts",
+        "desktop/electron/pluginHostIdentity.ts",
+        "desktop/electron/pluginSecrets.ts",
+        "desktop/electron/pluginNet*.ts",
+        "desktop/electron/remoteLockGate.ts",
+        "desktop/electron/remoteSessionGate.ts",
+        "desktop/electron/remoteSafety.ts",
+        "desktop/electron/remoteSafetyAuth.ts",
+        "desktop/electron/account*.ts",
+        "desktop/electron/forsionAuth.ts",
+        "desktop/electron/platformAccounts.ts",
+        "desktop/electron/orgLock*.ts",
+        "desktop/electron/localUnit*.ts",
+        "desktop/electron/orgUnits.ts",
+        "desktop/electron/unitAuthScope.ts",
+        "desktop/electron/unitCaller.ts",
+        "desktop/electron/unitCompanion.ts",
+        "desktop/electron/unitConfigFace.ts",
+        "desktop/electron/unitHostScope.ts",
+        "desktop/electron/unitHubSeam.ts",
+        "desktop/electron/unitLanProbe.ts",
+        "desktop/electron/unitLink.ts",
+        "desktop/electron/unitLocalRoots.ts",
+        "desktop/electron/unitP2p.ts",
+        "desktop/electron/unitRelay.ts",
+        "desktop/electron/unitReleaseZip.ts",
+        "desktop/electron/unitShortcut.ts",
+        "desktop/electron/unitSwitch*.ts",
+        "desktop/electron/unitWeb.ts"
+      ]
     },
     "lcl-workbench": {
       "label": "LCL 工作台 / LCL workbench",
       "reason": "LCL 负责 Space、View、布局和插件挂载的工作台生命周期。 / LCL owns the Space, View, layout, and plugin-mounting workbench lifecycle.",
-      "patterns": ["lcl/**"]
+      "patterns": [
+        "lcl/**"
+      ]
     },
     "renderer-state-services": {
       "label": "渲染层公共状态和服务 / Renderer state and services",
-      "reason": "这些公共入口和状态服务连接各界面与宿主能力，缺失会让渲染层无法启动或失去共享状态。 / These shared entry points and state services connect views to host capabilities and shared state.",
+      "reason": "公共入口连接宿主，管理账号、引擎连接和跨视图状态。缺少这些代码会导致渲染层无法启动或丢失共享状态。 / Shared entry points manage accounts, engine connections, and state across views. Without them, the renderer cannot start or loses shared state.",
       "patterns": [
-        "desktop/frontend/src/services/**",
-        "desktop/frontend/src/stores/**",
-        "desktop/frontend/src/amadeus/store/**",
         "desktop/frontend/src/bootstrapEngine.tsx",
         "desktop/frontend/src/main.tsx",
-        "desktop/frontend/src/Root.tsx"
+        "desktop/frontend/src/Root.tsx",
+        "desktop/frontend/src/stores/appStore.ts",
+        "desktop/frontend/src/stores/bootstrap.ts",
+        "desktop/frontend/src/stores/homeCatalog.ts",
+        "desktop/frontend/src/stores/themeStore.ts",
+        "desktop/frontend/src/stores/notification*.ts",
+        "desktop/frontend/src/stores/popupQueue.ts",
+        "desktop/frontend/src/stores/space*.ts",
+        "desktop/frontend/src/stores/runLocationStore.ts",
+        "desktop/frontend/src/services/account*.ts",
+        "desktop/frontend/src/services/cloudAccountCache.ts",
+        "desktop/frontend/src/services/backendService.ts",
+        "desktop/frontend/src/services/engine/**",
+        "desktop/frontend/src/services/http.ts",
+        "desktop/frontend/src/services/platform.ts",
+        "desktop/frontend/src/services/clientSurfaces.ts",
+        "desktop/frontend/src/services/delegatedAdmin.ts",
+        "desktop/frontend/src/services/modelPreferences.ts",
+        "desktop/frontend/src/services/modelTierLock.ts",
+        "desktop/frontend/src/services/runLocation.ts",
+        "desktop/frontend/src/services/uiRendererCapabilities.ts",
+        "desktop/frontend/src/services/unitToken.ts",
+        "desktop/frontend/src/services/useAccountQuota.ts"
       ]
     },
     "plugin-host": {
       "label": "插件宿主（不含拓展层） / Plugin host (without extensions)",
-      "reason": "插件登记、类型与生命周期接缝决定宿主如何发现和运行插件，拓展层单独列出。 / Plugin registration, types, and lifecycle seams define how the host discovers and runs plugins, while the extension layer is listed separately.",
+      "reason": "宿主发现、注册、启停插件，并核对工具结果卡片的归属。拓展层单独统计。 / The host discovers, registers, starts, and stops plugins and verifies ownership of tool result cards. Extensions are counted separately.",
       "patterns": [
         "desktop/frontend/src/amadeus/plugins/*.ts",
         "desktop/frontend/src/amadeus/plugins/*.tsx",
@@ -66,12 +179,16 @@
     "desktop-shared": {
       "label": "desktop/shared / Desktop shared",
       "reason": "desktop/shared 中的契约和跨进程工具同时服务主进程与渲染层。 / Contracts and cross-process utilities in desktop/shared serve both the main process and renderer.",
-      "patterns": ["desktop/shared/**"]
+      "patterns": [
+        "desktop/shared/**"
+      ]
     },
     "unit": {
       "label": "unit / Unit",
-      "reason": "Unit 是独立的插件宿主与窗口边界，负责 Unit 生命周期和宿主桥接。 / Unit is an independent plugin host and window boundary for Unit lifecycle and host bridging.",
-      "patterns": ["unit/**"]
+      "reason": "Unit 校验插件包、启停后端插件并处理对宿主的调用。 / Unit verifies plugin packages, starts and stops backend plugins, and handles calls to the host.",
+      "patterns": [
+        "unit/**"
+      ]
     }
   },
   "modules": {
@@ -81,90 +198,168 @@
       "patterns": [
         "desktop/frontend/src/amadeus/blocks/**",
         "desktop/frontend/src/amadeus/unified/**",
-        "desktop/frontend/src/amadeus/notebook/**"
+        "desktop/frontend/src/amadeus/notebook/**",
+        "desktop/frontend/src/amadeus/store/blockSelection.tsx",
+        "desktop/frontend/src/amadeus/store/headingFoldStore.ts",
+        "desktop/frontend/src/amadeus/store/mdMarkStore.ts",
+        "desktop/frontend/src/amadeus/store/note*.ts",
+        "desktop/frontend/src/amadeus/store/pageStore.ts",
+        "desktop/frontend/src/amadeus/store/typingGuard.ts",
+        "desktop/frontend/src/views/AmadeusNotebookView.tsx",
+        "desktop/frontend/src/views/NotebookPagesView.tsx"
       ]
     },
     "tangu-ui": {
       "label": "Tangu 界面 / Tangu interface",
-      "reason": "Tangu 目录和核心 Tangu 视图提供对话与 Tangu 工作区界面。 / The Tangu directories provide the conversation and Tangu workbench interface.",
-      "patterns": ["desktop/frontend/src/tangu/**", "desktop/frontend/src/coreTangu/**"]
+      "reason": "对话、会话列表和消息附件由 Tangu 界面呈现。 / The Tangu interface displays chats, session lists, and message attachments.",
+      "patterns": [
+        "desktop/frontend/src/tangu/**",
+        "desktop/frontend/src/coreTangu/**",
+        "desktop/frontend/src/features/tangu.tsx",
+        "desktop/frontend/src/views/chat2/**",
+        "desktop/frontend/src/views/ChatView.tsx",
+        "desktop/frontend/src/views/SessionsView.tsx",
+        "desktop/frontend/src/views/newChatComposer.tsx",
+        "desktop/frontend/src/views/chatModelCatalog.ts",
+        "desktop/frontend/src/views/sessionMode.ts",
+        "desktop/frontend/src/stores/detailsSubject.ts",
+        "desktop/frontend/src/stores/humanDeskPlan.ts",
+        "desktop/frontend/src/stores/newChatWorkspaces.ts",
+        "desktop/frontend/src/components/ImageStack.tsx"
+      ]
     },
     "homepage": {
       "label": "主页 / Homepage",
       "reason": "内置主页卡片和主页入口组成产品首屏功能。 / Built-in home cards and the home entry form the product landing surface.",
-      "patterns": ["desktop/frontend/src/builtins/home*"]
+      "patterns": [
+        "desktop/frontend/src/builtins/home*",
+        "desktop/frontend/src/views/Home*.tsx",
+        "desktop/frontend/src/views/home*",
+        "desktop/frontend/src/views/PortableHome.tsx",
+        "desktop/frontend/src/views/VaultHome.tsx",
+        "desktop/frontend/src/views/SharedHomeWidget.tsx",
+        "desktop/frontend/src/services/homePlaces.ts"
+      ]
     },
     "market": {
       "label": "市场 / Market",
       "reason": "Market 组件负责浏览、详情、升级和市场内容呈现。 / Market components render browsing, details, upgrades, and marketplace content.",
-      "patterns": ["desktop/frontend/src/components/Market*"]
+      "patterns": [
+        "desktop/frontend/src/components/Market*",
+        "desktop/frontend/src/services/market*.ts",
+        "desktop/electron/marketContent.ts",
+        "desktop/electron/marketInstall.ts",
+        "desktop/electron/npmMarketInstall.ts"
+      ]
     },
     "automation": {
       "label": "自动化 / Automation",
-      "reason": "自动化专属视图和插件自动化分组提供排程与自动执行界面。 / Automation views and the plugin automation group provide scheduling and automated execution UI.",
+      "reason": "自动化视图和引擎服务负责配置、调度与执行任务。 / Automation views and engine services configure, schedule, and run tasks.",
       "patterns": [
         "desktop/frontend/src/views/automation/**",
-        "desktop/frontend/src/components/PluginAutomationGroup.tsx"
+        "desktop/frontend/src/components/PluginAutomationGroup.tsx",
+        "desktop/frontend/src/stores/automationStore.ts",
+        "desktop/frontend/src/amadeus/store/automationKick.ts",
+        "tangu-agent/src/services/automation*.ts",
+        "tangu-agent/src/tools/builtin/manageAutomation.ts"
       ]
     },
     "muse": {
       "label": "Muse / Muse",
-      "reason": "Muse 视图、简报和运行日志提供 Muse 的交互界面。 / Muse views, briefs, and runtime logs provide the Muse interface.",
+      "reason": "Muse 视图和引擎服务负责简报、定时巡检和建议。 / Muse views and engine services provide briefs, scheduled checks, and suggestions.",
       "patterns": [
         "desktop/frontend/src/views/muse*/**",
-        "desktop/frontend/src/components/Muse*.tsx"
+        "desktop/frontend/src/components/Muse*.tsx",
+        "desktop/frontend/src/views/MuseLibraryView.tsx",
+        "desktop/frontend/src/views/museLibrary.css",
+        "desktop/frontend/src/services/musePortrait.ts",
+        "tangu-agent/src/services/muse*.ts",
+        "tangu-agent/src/tools/builtin/muse*.ts"
       ]
     },
     "studios": {
       "label": "Studio / Studios",
-      "reason": "Coding、Image 和 Creation 目录承载几个 Studio 的编辑与生成界面。 / Coding, Image, and Creation directories implement the Studio editing and generation surfaces.",
+      "reason": "各 Studio 共用创作入口，并各自管理编辑、生成、项目状态和快照。 / Studios share a launch screen and manage editing, generation, project state, and snapshots.",
       "patterns": [
         "desktop/frontend/src/views/coding/**",
         "desktop/frontend/src/views/imageStudio/**",
         "desktop/frontend/src/views/creation/**",
-        "desktop/frontend/src/builtins/imageStudio*"
+        "desktop/frontend/src/builtins/imageStudio*",
+        "desktop/frontend/src/views/CodeStudioView.tsx",
+        "desktop/frontend/src/views/artificial/StudioLibrary.tsx",
+        "desktop/frontend/src/views/useStudioSidebar.ts",
+        "desktop/frontend/src/stores/codeStudioStore.ts",
+        "desktop/frontend/src/stores/imageStudioStore.ts",
+        "desktop/electron/codeStudioProjects.ts"
       ]
     },
     "activity": {
       "label": "活动 / Activity",
       "reason": "活动目录和活动视图呈现运行通知与活动收件箱。 / Activity directories and views render runtime notices and the activity inbox.",
-      "patterns": ["desktop/frontend/src/activity/**", "desktop/frontend/src/views/activity/**"]
+      "patterns": [
+        "desktop/frontend/src/activity/**",
+        "desktop/frontend/src/views/activity/**",
+        "desktop/frontend/src/views/ActivityLogView.tsx",
+        "desktop/frontend/src/activityViewCommand.ts",
+        "desktop/frontend/src/stores/activitySource.ts",
+        "desktop/electron/activityLog.ts"
+      ]
     },
     "release": {
-      "label": "发布 / Release",
-      "reason": "版本与更新日志文件提供发布信息的展示和解析。 / Version and changelog files display and parse release information.",
-      "patterns": ["desktop/frontend/src/changelog*.ts"]
+      "label": "发布 / Publishing",
+      "reason": "发布视图管理共享与公开链接，网页工具负责发布和下线。 / The publishing view manages shares and public links. The web tool publishes and withdraws pages.",
+      "patterns": [
+        "desktop/frontend/src/views/PublicView.tsx",
+        "desktop/frontend/src/components/ConnectPublishDialog.tsx",
+        "desktop/frontend/src/components/DbPublishTab.tsx",
+        "tangu-agent/src/tools/builtin/webPublish.ts"
+      ]
     },
     "dashboard": {
       "label": "仪表盘 / Dashboard",
       "reason": "Dashboard 视图目录负责仪表盘卡片、背景和布局。 / Dashboard views own dashboard cards, backgrounds, and layout.",
-      "patterns": ["desktop/frontend/src/views/dashboard*"]
+      "patterns": [
+        "desktop/frontend/src/views/Dashboard*",
+        "desktop/frontend/src/views/dash*",
+        "desktop/frontend/src/amadeus/dashboard/**"
+      ]
     },
     "computer-history": {
       "label": "电脑历史 / Computer history",
       "reason": "电脑历史组件与入口呈现系统活动记录和相关设置。 / Computer history components and entry points render system activity records and settings.",
       "patterns": [
         "desktop/frontend/src/components/ComputerHistory*.tsx",
-        "desktop/frontend/src/computerHistoryHarness.tsx"
+        "desktop/frontend/src/computerHistoryHarness.tsx",
+        "desktop/electron/computerHistory*.ts"
       ]
     },
     "dictation": {
       "label": "听写 / Dictation",
-      "reason": "听写目录承载录音、转写和听写窗口的渲染侧功能。 / The dictation directory contains recording, transcription, and dictation-window renderer features.",
-      "patterns": ["desktop/frontend/src/dictation/**"]
+      "reason": "听写控制器和窗口负责采集语音、转写和输入文字。 / The dictation controller and window capture speech, transcribe it, and insert text.",
+      "patterns": [
+        "desktop/frontend/src/dictation/**",
+        "desktop/electron/dictation/**"
+      ]
     },
     "remote-sync": {
       "label": "远端同步 / Remote sync",
-      "reason": "同步目录和同步设置组件负责远端内容同步的用户流程。 / Sync directories and settings components implement the remote-content sync flow.",
+      "reason": "远端同步负责配置同步目标、比对文件和传输内容。 / Remote sync configures destinations, compares files, and transfers content.",
       "patterns": [
         "desktop/frontend/src/sync/**",
-        "desktop/frontend/src/components/*Sync*.tsx"
+        "desktop/frontend/src/components/*Sync*.tsx",
+        "desktop/electron/remotesync/*.ts",
+        "desktop/frontend/src/services/sync*.ts"
       ]
     },
     "plugin-sandbox": {
       "label": "插件沙箱 / Plugin sandbox",
-      "reason": "渲染层沙箱目录承载插件演示和隔离界面。 / The renderer sandbox directory contains plugin demonstration and isolation surfaces.",
-      "patterns": ["desktop/frontend/src/sandbox/**"]
+      "reason": "插件沙箱在独立进程中运行插件副本，提供隔离的调试界面。 / The plugin sandbox runs a plugin copy in a separate process for isolated debugging.",
+      "patterns": [
+        "desktop/frontend/src/sandbox/**",
+        "desktop/frontend/src/services/pluginSandboxSurface.ts",
+        "desktop/electron/pluginSandbox.ts",
+        "desktop/electron/sandboxChild.ts"
+      ]
     },
     "extension": {
       "label": "拓展层 / Extension layer",
@@ -172,7 +367,8 @@
       "patterns": [
         "desktop/frontend/src/amadeus/plugins/addons/**",
         "desktop/frontend/src/components/Addon*.tsx",
-        "desktop/frontend/src/components/PluginAddon*.tsx"
+        "desktop/frontend/src/components/PluginAddon*.tsx",
+        "desktop/frontend/src/services/addon*.ts"
       ]
     },
     "message-channels": {
@@ -181,20 +377,29 @@
       "patterns": [
         "tangu-agent/src/channels/**",
         "tangu-agent/src/routes/channels.ts",
-        "desktop/frontend/src/channelsHarness.tsx"
+        "desktop/frontend/src/channelsHarness.tsx",
+        "desktop/frontend/src/stores/channelsStore.ts"
       ]
     },
     "external-engines": {
       "label": "外部引擎 / External engines",
       "reason": "engines 目录实现外部引擎接入、驻留和工具服务。 / The engines directory implements external-engine integration, residency, and tool services.",
-      "patterns": ["tangu-agent/src/engines/**"]
+      "patterns": [
+        "tangu-agent/src/engines/**"
+      ]
     },
     "image-video-tools": {
       "label": "图像和视频工具 / Image and video tools",
-      "reason": "媒体目录和图像组件负责图像、视频及其查看工具。 / Media directories and image components implement image, video, and viewing tools.",
+      "reason": "图像和视频工具负责搜索、生成、编辑和查看媒体。 / Image and video tools search, generate, edit, and display media.",
       "patterns": [
         "desktop/frontend/src/media/**",
-        "desktop/frontend/src/components/Image*.tsx"
+        "desktop/frontend/src/components/ImageGrid.tsx",
+        "desktop/frontend/src/components/ImageMarkup.tsx",
+        "desktop/frontend/src/components/ImageViewer.tsx",
+        "desktop/frontend/src/services/imageSearch.ts",
+        "tangu-agent/src/tools/builtin/image*.ts",
+        "tangu-agent/src/tools/builtin/video*.ts",
+        "tangu-agent/src/tools/builtin/viewVideo.ts"
       ]
     }
   },
