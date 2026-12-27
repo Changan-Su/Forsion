@@ -7637,7 +7637,7 @@ app.whenReady().then(async () => {
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 第三个参数:同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
-  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
+  const { getVaultRoot, bareAttachments, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites, closeWatcher } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
     (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost,
     async () => { const c = await effectiveConfig(); return c.backendUrl ? { url: c.backendUrl.replace(/\/+$/, ''), token: c.token } : null })
   drainLocalLandingWrites = drainLocalWrites
@@ -7650,7 +7650,7 @@ app.whenReady().then(async () => {
   stopAmadeusSync = stopSync
   registerXuanProtocol(join(forsionHomeDir(), 'plugins'))
   registerPluginAssetProtocol() // 插件包内资产(只给官方签名的包;目录由 listPlugins 登记)
-  registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'))
+  registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'), bareAttachments)
   registerIuiLibProtocol()
   registerRemoteSync() // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)
   registerSyncTargetsIpc() // 「同步到哪」的网盘列表(设置 › 同步;凭据只进主进程,见 syncTargets.ts)
