@@ -2,9 +2,11 @@
 import React, { act } from 'react'
 import { Composer2 } from './Composer2'
 import '../../tangu/store/standalone'
-import { useApp } from '../../stores/appStore'
+import { noteTypedWhileStarting, useApp } from '../../stores/appStore'
+import { useComposerStarting } from '../../components/TargetHealthNotice'
+import { AUTH_PROBE_PATH } from '../../services/agentRunService'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { appendCanvasReferences, appendCreationPick, NEW_CHAT_DRAFT, sessionCreatedFor, appendReviewDraft, bindDraftRecall, clearDraft, moveDraft, moveDraftSend, sendReplyOnce, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
 
 // 用户报的:在一个会话里打了没发的字,切到别的会话被带了过去。草稿按会话存,输入框只是它的视图。
@@ -59,6 +61,109 @@ it('普通消息等待确认时重复点击和回车只提交一次，失败可�
   await act(async () => { button().click() })
   await act(async () => { finish(true) })
   expect(sent).toEqual(['hello', 'hello', 'hello'])
+})
+
+describe('本机引擎启动中先打字', () => {
+  const sent: string[] = []
+  const compacted: unknown[] = []
+  // 与聊天页、主页同一种接法:发不发看连接态,能不能打字另看「启动中」
+  const Wired = ({ sessionId = 'A' }: { sessionId?: string | null }): React.ReactElement => {
+    const connected = useApp(s => s.connState === 'ok')
+    const starting = useComposerStarting(sessionId)
+    return React.createElement(Composer2, {
+      sessionId, disabled: !connected, editableWhileDisabled: starting, running: false,
+      onTypeWhileDisabled: sessionId ? undefined : noteTypedWhileStarting,
+      execConfig: { execMode: 'host', approvalMode: 'auto-edit' },
+      onExecConfigChange() {}, onStop() {}, onCompact(focus) { compacted.push(focus) },
+      async onSend(text) { sent.push(text); return true },
+    })
+  }
+  const area = () => host.querySelector('textarea')!
+  const sendKey = () => host.querySelector<HTMLButtonElement>('.t2c-send')!
+  const addKey = () => host.querySelector<HTMLButtonElement>('.add-pill-btn')!
+  const type = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area(), text)
+    area().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const enter = () => act(async () => { area().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+  const pasteFile = () => act(async () => {
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    const data = { files: [new File(['x'], 'x.png', { type: 'image/png' })], types: ['Files'], getData: () => '' }
+    Object.defineProperty(event, 'clipboardData', { value: data })
+    area().dispatchEvent(event)
+  })
+  const draft = () => useComposerDrafts.getState().A
+
+  beforeEach(async () => {
+    sent.length = compacted.length = 0
+    useApp.setState({ connState: 'idle', desktopMode: 'managed', desktopConfig: null })
+    await act(async () => { root.render(React.createElement(Wired)) })
+  })
+  afterEach(() => { useApp.setState({ connState: 'idle', desktopMode: null, desktopConfig: null }) })
+
+  it('启动中:能打字、草稿照存,发送和附件不可用;就绪后都恢复', async () => {
+    expect(area().disabled).toBe(false)
+    await type('先写下来')
+    expect(draft().text).toBe('先写下来')
+    expect(sendKey().disabled).toBe(true)
+    expect(addKey().disabled).toBe(true)
+    await enter()
+    await pasteFile()
+    expect(sent).toEqual([])
+    expect(draft()).toMatchObject({ text: '先写下来', attachments: [], wsFiles: [], refChips: [] })
+
+    await act(async () => { useApp.setState({ connState: 'ok' }) })
+    expect(sent).toEqual([]) // 就绪不会替用户发
+    expect(area().value).toBe('先写下来')
+    expect(sendKey().disabled).toBe(false)
+    expect(addKey().disabled).toBe(false)
+    await pasteFile()
+    expect(draft().attachments).toHaveLength(1)
+    await act(async () => { setDraftField('A', 'attachments', []) })
+    await enter()
+    expect(sent).toEqual(['先写下来'])
+  })
+
+  it('启动中按回车不执行本地斜杠命令,命令留在输入框里', async () => {
+    await type('/compact 重点')
+    await enter()
+    expect(compacted).toEqual([])
+    expect(draft().text).toBe('/compact 重点')
+  })
+
+  it('启动中在空白新对话里打过字:连上后仍是空白新对话,字还在输入框里', async () => {
+    const before = useApp.getState()
+    // 只让连接探针通过,连上后拉的那些列表照旧当离线
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown) => {
+      if (String(url).endsWith(AUTH_PROBE_PATH) || String(url).endsWith('/health')) return new Response('{}', { status: 200 })
+      throw new Error('offline')
+    }))
+    const refreshSessions = vi.fn(async () => [{ id: 'recent' }] as any)
+    const Chat = (): React.ReactElement => React.createElement(Wired, { sessionId: useApp(s => s.activeId) })
+    try {
+      useApp.setState({ activeId: null, refreshSessions, toast: () => {} })
+      await act(async () => { root.render(React.createElement(Chat)) })
+      await type('边等边写')
+      await act(async () => { await useApp.getState().connect({ backendUrl: 'http://127.0.0.1:1', token: 'tok' } as any) })
+      expect(useApp.getState().connState).toBe('ok')
+      expect(refreshSessions).toHaveBeenCalledTimes(1)
+      expect(useApp.getState().activeId).toBeNull()
+      expect(area().value).toBe('边等边写')
+      expect(sendKey().disabled).toBe(false)
+    } finally {
+      await act(async () => { useApp.setState(before, true) })
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('启动失败、凭据被拒、外部后端没连上:编辑区也锁住,草稿留着', async () => {
+    await type('半句')
+    await act(async () => { useApp.setState({ connState: 'err' }) })
+    expect(area().disabled).toBe(true)
+    expect(area().value).toBe('半句')
+    await act(async () => { useApp.setState({ connState: 'idle', desktopMode: 'external' }) })
+    expect(area().disabled).toBe(true)
+  })
 })
 
 describe('草稿按会话存', () => {
