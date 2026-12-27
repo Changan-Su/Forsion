@@ -209,6 +209,14 @@ async function main() {
     check('输入框上方提醒 1 段在拍', !!await until(async () => (await win.locator('[data-video-strip]').getAttribute('data-video-strip')) === '1', 8_000))
     await until(async () => (await taken.innerText()).includes('正在拍'), 12_000)
     await sleep(1200); await shot('4-filming')
+    const ring = () => taken.evaluate((el) => {
+      const arc = el.querySelector('.t2v-arc'), box = el.querySelector('.t2v-screen').getBoundingClientRect(), r = el.querySelector('.t2v-ring').getBoundingClientRect()
+      return { time: el.querySelector('.t2v-ring time')?.textContent, turn: getComputedStyle(arc).transform, off: Math.round(Math.abs(r.x + r.width / 2 - box.x - box.width / 2)), stage: el.querySelector('.t2v-filming').dataset.stage, frame: el.querySelector('.t2v-filming').hasAttribute('data-frame') }
+    })
+    const r1 = await ring(); await sleep(1300); const r2 = await ring()
+    check('首帧上正中一个圈:弧线在转,时间在走,不写百分比', r1.frame && r1.off <= 1 && r1.stage === 'running' && r1.turn !== r2.turn && /^\d+:\d\d$/.test(r1.time) && r1.time !== r2.time && !/%/.test(await taken.innerText()), JSON.stringify([r1, r2]))
+    await look(win, 'dark'); await shot('4-filming-dark'); await look(win, 'light')
+    await win.evaluate(() => { window.__reveal = []; new MutationObserver(() => { const v = document.querySelector('[data-video-player]'), s = v && (v.dataset.reveal ?? 'off'); if (s && window.__reveal.at(-1) !== s) window.__reveal.push(s) }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-reveal'] }) })
 
     // ⑤ 拍好:落盘、能放
     roll = 'ready'
@@ -216,6 +224,9 @@ async function main() {
     check('拍好了,提醒收走', !!await until(() => done.isVisible(), 25_000) && !!await until(async () => !(await win.locator('[data-video-strip]').count()), 5_000))
     const player = done.locator('[data-video-player]')
     check('播放器读到了成片', !!await until(() => player.evaluate((v) => v.videoWidth === 640 && v.readyState >= 1), 12_000))
+    await until(async () => (await win.evaluate(() => window.__reveal)).at(-1) === 'off', 5_000)
+    const reveal = await win.evaluate(() => window.__reveal)
+    check('拍好那一下:等第一帧,再由虚变清,然后收掉等待的画面', reveal.join() === 'wait,play,off' && !(await done.locator('.t2v-filming').count()), reveal.join())
     await sleep(500); await shot('5-done')
     await look(win, 'dark'); await shot('5-done-dark'); await look(win, 'light')
     await done.locator('[data-video-play]').click()

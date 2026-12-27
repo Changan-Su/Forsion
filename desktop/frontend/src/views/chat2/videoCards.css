@@ -46,8 +46,32 @@ textarea.t2v-prompt::placeholder { color: var(--text-muted); }
 .t2v-play:hover { background: rgba(15, 20, 26, .7); }
 .t2v-play:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .t2v-play > svg { fill: currentColor; margin-left: 2px; }
-.t2v-wait > img { opacity: .42; filter: saturate(.55); object-fit: cover; }
-.t2v-wait > span { position: absolute; left: 12px; bottom: 10px; max-width: calc(100% - 24px); display: flex; align-items: center; gap: 7px; padding: 4px 9px; border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text); font-size: var(--ui-font-meta); font-variant-numeric: tabular-nums; }
+/* 等片子:首帧压暗铺满、慢慢推近,正中一个圈;没有首帧时底下是两团主题色的淡光。只动 transform / opacity,一等几分钟也不费电 */
+.t2v-wait > img { object-fit: cover; animation: t2v-drift 16s ease-in-out infinite alternate; }
+.t2v-mist { position: absolute; inset: 0; overflow: hidden; }
+.t2v-mist::before, .t2v-mist::after { content: ''; position: absolute; width: 78%; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in oklab, var(--accent-ink) var(--t2v-mist, 22%), transparent), transparent); }
+.t2v-mist::before { left: -14%; top: -46%; animation: t2v-mist-a 9s ease-in-out infinite alternate; }
+.t2v-mist::after { --t2v-mist: 15%; right: -18%; bottom: -56%; animation: t2v-mist-b 11s ease-in-out infinite alternate; }
+.t2v-filming { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; padding: 0 12px; color: var(--text); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); text-align: center; }
+.t2v-filming[data-frame] { background: rgba(15, 20, 26, .46); color: #fff; }
+.t2v-ring { position: relative; display: block; width: 64px; height: 64px; }
+.t2v-ring > svg { display: block; width: 100%; height: 100%; rotate: -90deg; }
+.t2v-ring circle { fill: none; stroke: currentColor; stroke-width: 2.5; opacity: .24; }
+.t2v-ring .t2v-arc { opacity: 1; stroke-linecap: round; stroke-dasharray: 30 100; transform-origin: 50% 50%; animation: t2v-turn 2.2s linear infinite; transition: stroke-dasharray .3s var(--ease-surface), opacity var(--duration-base) var(--ease-calm); }
+/* 排队时只有空圈;不许动时也收掉弧线:停着的一段弧看着像百分之三十 */
+.t2v-filming:is([data-stage='queued'], [data-still]:not([data-stage='saving'])) .t2v-arc { opacity: 0; }
+.t2v-filming[data-stage='saving'] .t2v-arc { stroke-dasharray: 100 0; animation: none; }
+.t2v-ring > time { position: absolute; inset: 0; display: grid; place-items: center; font-size: var(--ui-font-body); font-weight: 500; font-variant-numeric: tabular-nums; }
+/* 拍好那一下由虚变清。等了几分钟,这一下比平时的过渡长一倍,要看得见 */
+.t2v-wait > video[data-reveal] { position: absolute; inset: 0; z-index: 1; }
+.t2v-wait > video[data-reveal='wait'] { opacity: 0; }
+.t2v-wait > video[data-reveal='play'] { animation: t2v-clear .5s var(--ease-surface); }
+.t2v-wait > :is(.t2v-play, .t2v-badge) { z-index: 1; }
+@keyframes t2v-drift { from { transform: scale(1.06); } to { transform: scale(1.13) translate(-1.2%, .9%); } }
+@keyframes t2v-mist-a { to { transform: translate(62%, 34%); } }
+@keyframes t2v-mist-b { to { transform: translate(-54%, -40%); } }
+@keyframes t2v-turn { to { transform: rotate(360deg); } }
+@keyframes t2v-clear { from { opacity: 0; filter: blur(14px); transform: scale(1.05); } 60% { opacity: 1; } }
 .t2v-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent-ink); }
 .t2v-thumbvid { display: block; width: 100%; height: 100%; object-fit: cover; }
 .t2v .inline-set-thumb { width: 84px; height: 48px; }

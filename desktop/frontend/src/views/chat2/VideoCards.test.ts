@@ -284,14 +284,31 @@ it('④ 自带 Key:不写预计,没有报价 id 也能开拍', async () => {
   expect(api.shootVideoTicket.mock.calls[0].slice(1)).toEqual([ID, 1, null, `permit:${ID}:1:null`])
 })
 
+it('看着拍好的:接着等待的画面,第一帧到了才显影;直接打开拍好的那张没有这一下', async () => {
+  vi.stubGlobal('IntersectionObserver', undefined) // 没有它就当看得见,直接取字节
+  api.videoTicketFile.mockResolvedValue(new Blob(['x'], { type: 'video/mp4' }))
+  const ready = { state: 'done', clips: [{ index: 0, state: 'ready', file: { name: 'v.mp4', path: '/x/v.mp4', bytes: 1 } }] } as Partial<VideoTicket>
+  await open(ticket(ready)); await settle()
+  expect([q('[data-video-player]')?.getAttribute('data-reveal'), q('.t2v-filming')]).toEqual([null, null])
+
+  V.resetVideoTickets(); await open(ticket({ rev: 4, state: 'shooting', clips: [{ index: 0, state: 'running', startedAt: new Date().toISOString() }] }))
+  now = ticket({ rev: 5, ...ready }); await act(async () => { await V.refreshVideoTickets(S) }); await settle()
+  expect([q('[data-video-player]')?.getAttribute('data-reveal'), q('.t2v-filming')?.getAttribute('data-stage'), q('[data-video-play]')]).toEqual(['wait', 'saving', null])
+  await act(async () => { q('[data-video-player]')!.dispatchEvent(new Event('loadeddata')) })
+  expect([q('[data-video-player]')?.getAttribute('data-reveal'), !!q('[data-video-play]')]).toEqual(['play', true])
+  await act(async () => { q('[data-video-player]')!.dispatchEvent(new Event('animationend', { bubbles: true })) })
+  expect([q('[data-video-player]')?.getAttribute('data-reveal'), q('.t2v-filming')]).toEqual([null, null])
+})
+
 it('⑤ 没拍成写原因和「没有扣」;排队中能取消;放了 7 天的不进卡片堆,点一下放回来', async () => {
   await open(ticket({ state: 'failed', clips: [{ index: 0, state: 'failed', error: { code: 'content_rejected', message: 'DataInspectionFailed' } }] }))
   expect(q('.t2v-fail')?.textContent).toBe('没拍成：内容没有通过模型厂商的审核。（DataInspectionFailed）没有扣。')
   V.resetVideoTickets(); await open(ticket({ rev: 4, state: 'shooting', clips: [{ index: 0, state: 'queued' }] }))
   expect(q('.t2v-wait')?.textContent).toBe('排队中')
+  expect(q('.t2v-filming')?.getAttribute('data-stage')).toBe('queued')
   expect(q('[data-video-cancel]')?.textContent).toBe('取消')
   V.resetVideoTickets(); await open(ticket({ rev: 6, state: 'shooting', clips: [{ index: 0, state: 'running', startedAt: new Date(Date.now() - 80_000).toISOString() }] }))
-  expect(q('.t2v-wait')?.textContent).toBe('正在拍 · 1 分 20 秒')
+  expect([q('.t2v-ring time')?.textContent, q('.t2v-filming [role="status"]')?.textContent]).toEqual(['1:20', '正在拍'])
   expect(q('[data-video-cancel]')?.textContent).toBe('不等了')
   V.resetVideoTickets(); await open(ticket({ rev: 8, openedAt: Date.now() - 8 * 86_400_000 }))
   expect(q('[data-video-card]')).toBeNull()
