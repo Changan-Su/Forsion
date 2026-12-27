@@ -25,6 +25,7 @@ import { createTrashJanitor } from './trashJanitor'
 import { recoverNoteMove } from './fs/entryTransfer'
 import { casRejected, registerVaultHandlers, VAULT_WRITE_EVENTS, type VaultFace } from './fs/vaultHandlers'
 import { createPageHistory } from './fs/pageHistory'
+import { renameOnce, writeFileDurable } from './fs/renameAtomic'
 import { createDocStore, sha256File } from './fs/docStore'
 import { pluginTakeoverSuffix } from '@amadeus-shared/builtinTypes'
 export type { VaultFace } from './fs/vaultHandlers'
@@ -1269,8 +1270,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // (渲染层 pluginLocalData.ts 统一判:读错误 / 不是合法 JSON → ctx.loadData reject,不再当空)。
   // 读不出来的那份记在 unreadablePluginData 里:插件拿到读失败后若自己决定按默认值继续、再 saveData,
   // 写之前先把原件另存成 <id>.json.unreadable-<时间>,原件在旁边留着;连原件都拷不出来就拒绝这次写。
-  // 记号只在「另存过原件的那次写」之后才清:别的窗口 / 设备页之后读成功了也不清 —— 拿到读失败的那个插件
-  // 手里仍是默认值,它下一次写照样要先另存(最多多出一份备份)。
+  // 读不排队。别处读成功时，读失败的窗口手里仍可能是默认值，备份要求要保留。
+  // 开始备份时取走记号，失败再补回。保存期间新增的记号留给下一次写入。
   const unreadablePluginData = new Set<string>()
   // 同一个文件的写排队:两次写挤在同一毫秒时临时文件 / 备份名会撞,后一次要么写坏前一次的临时文件、要么被拒
   const pluginDataWrites = new Map<string, Promise<void>>()
@@ -1319,21 +1320,23 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const run = async (): Promise<void> => {
       await fs.mkdir(path.dirname(f), { recursive: true })
       const n = ++pluginDataSeq
-      const keep = unreadablePluginData.has(f) ? 'unreadable' : backupFirst ? 'replaced' : null
-      if (keep) {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-        try {
-          await fs.copyFile(f, `${f}.${keep}-${stamp}-${n}`, fsConstants.COPYFILE_EXCL)
-        } catch (e) {
-          // 原件已经不在了:没有可留的,照常写。其余(仍读不出来……)不写,原件不能被这次写盖掉。
-          if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error(`Saved data of plugin "${id}" could not be read or backed up; not overwriting it`)
+      const keep = unreadablePluginData.delete(f) ? 'unreadable' : backupFirst ? 'replaced' : null
+      try {
+        if (keep) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+          try {
+            await fs.copyFile(f, `${f}.${keep}-${stamp}-${n}`, fsConstants.COPYFILE_EXCL)
+          } catch (e) {
+            // 仅原件不存在时允许跳过备份。
+            if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error(`Saved data of plugin "${id}" could not be read or backed up; not overwriting it`)
+          }
         }
-        unreadablePluginData.delete(f)
+        const tmp = `${f}.tmp-${process.pid}-${Date.now()}-${n}`
+        await writeFileDurable(f, tmp, String(text ?? ''), renameOnce)
+      } catch (e) {
+        if (keep === 'unreadable') unreadablePluginData.add(f)
+        throw e
       }
-      // 原子写:直接覆盖会在崩溃/断电时留下半截 JSON,而这里存的是用户手写的片段库。
-      const tmp = `${f}.tmp-${process.pid}-${Date.now()}-${n}`
-      await fs.writeFile(tmp, String(text ?? ''), 'utf8')
-      await fs.rename(tmp, f)
     }
     const next = (pluginDataWrites.get(f) ?? Promise.resolve()).then(run, run)
     pluginDataWrites.set(f, next)
