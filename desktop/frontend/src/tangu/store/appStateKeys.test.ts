@@ -26,7 +26,7 @@ const EXPECTED = [
   'refreshSpecialEnabled', 'refreshTeams', 'refreshVoiceMode', 'regenerate', 'rememberProjectSettings',
   'removeAgent', 'removeWorkspace', 'renameSession', 'renameWorkspace', 'retry', 'retryFailed', 'rewindTo', 'rotateSoloSession',
   'runStatsBySession', 'runningBySession', 'seedOnceBySession', 'selectNewChatAgent', 'selectSessionAgent', 'send',
-  'sendNow', 'sessionMode', 'sessions', 'setActiveId', 'setActiveSpecial', 'setActiveWorkspaceKey',
+  'sendNow', 'sendingBySession', 'sessionMode', 'sessions', 'setActiveId', 'setActiveSpecial', 'setActiveWorkspaceKey',
   'setDefaultModel', 'setDeskSide', 'setDetailWsKey', 'setExecConfig', 'setFilePreview', 'setJumpTarget', 'setModelContextWindow',
   'setNewChatCfg', 'setNewChatModel', 'setNewChatWs', 'setOnboarding', 'setPendingChatQuote', 'setPendingDraft',
   'setPendingShare', 'setSeedOnce', 'setSessionEmoji', 'setSessionEngine', 'setSessionEngineModel',

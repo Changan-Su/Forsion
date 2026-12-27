@@ -1456,6 +1456,8 @@ export interface TanguState {
   steerRestoreBySession: Record<string, string | undefined>
   /** 没发出去的那几条(借 Comma):留在会话末尾,带丢弃 / 重试(failedSend.ts)。 */
   failedBySession: Record<string, FailedSend[]>
+  /** 会话空闲时按下发送、引擎回执还没到的那条:用户消息和等待中的回答。只给对话列表画,不进 messagesBySession,历史、导出和引用都看不到。 */
+  sendingBySession: Record<string, UiMessage[]>
   /** 会话搜索命中后的跳转目标:打开会话 → ChatView 滚到该消息并高亮一次。seq 让同一目标可重复触发。 */
   jumpTarget: { sessionId: string; messageId: string; seq: number } | null
   filePreview: PreviewTarget | null
@@ -1757,6 +1759,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   steerSentBySession: {},
   steerRestoreBySession: {},
   failedBySession: {},
+  sendingBySession: {},
   jumpTarget: null,
   filePreview: null,
   messagesBySession: {},
@@ -4112,6 +4115,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       const desktop = currentPlatform() === 'desktop'
       cards = pendingUICards(sessionId, get().messagesBySession[sessionId] || [], currentLocale() === 'en' ? 'en' : 'zh', { skip: (ev) => desktop && !!savedWidgetOf(ev.result) })
     } catch { cards = [] }
+    // 只给输入框里手打的那条:带 scope 的是失败气泡重试和重跑,原来那条还在列表里。
+    const sending: UiMessage[] = holdFailed && !fromQueue && !opts?.scope ? [
+      { id: `sending-user-${requestId}`, role: 'user', content: text, attachments, status: 'done', timestamp: Date.now(), ...(opts?.make ? { make: opts.make } : {}) },
+      { id: `sending-reply-${requestId}`, role: 'assistant', content: '', status: 'streaming', timestamp: Date.now(), ...agentStamp(get(), agentConfig) },
+    ] : []
+    if (sending.length) set((s) => ({ sendingBySession: { ...s.sendingBySession, [sessionId]: [...(s.sendingBySession[sessionId] || []), ...sending] } }))
     try {
       const sentCards = cards.filter((c) => !c.carried), uiState = sentCards.map((c) => c.snapshot)
       const target = targetForSession(sessionId)
@@ -4151,6 +4160,9 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (!holdFailed) { get().toast(t('app.sendFail', { e: e?.message || e }), true); return false }
       recordFailed(sessionId, e)
       return true
+    } finally {
+      // 正式行或失败气泡在同一段同步代码里已经写好,列表不会空一下。
+      if (sending.length) set((s) => ({ sendingBySession: { ...s.sendingBySession, [sessionId]: (s.sendingBySession[sessionId] || []).filter(m => !sending.includes(m)) } }))
     }
   },
 

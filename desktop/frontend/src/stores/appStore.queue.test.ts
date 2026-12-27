@@ -368,3 +368,67 @@ it.each([true,false])('retains input when workspace save fails (running=%s)',asy
   expect(await send()).toBe(true)
   expect(running?service.steer:service.start).toHaveBeenCalledTimes(1)
 })
+
+describe('a typed message in an idle chat', () => {
+  const shot = { name: 'shot.png', mimeType: 'image/png', data: 'AAAA', size: 3 }
+  const old = { id: 'old', role: 'assistant' as const, content: 'earlier', timestamp: 1, status: 'done' as const }
+  const receipt = { runId: 'run', userMessageId: 'user', assistantMessageId: 'answer' }
+  const send = (files?: typeof shot[]) => useApp.getState().send('hello', [shot], files, undefined, undefined, 's', false, true)
+  const rows = () => useApp.getState().messagesBySession.s
+  const sending = () => useApp.getState().sendingBySession.s || []
+  let accept!: (r: typeof receipt) => void, refuse!: (e: Error) => void
+  beforeEach(() => {
+    useApp.setState({ runningBySession: {}, messagesBySession: { s: [old] }, sessions: [{ id: 's', title: 'Chat' }] as never })
+    service.start.mockReturnValue(new Promise((resolve, reject) => { accept = resolve; refuse = reject }))
+  })
+
+  it('shows the message and a waiting answer at once, outside the history, until the receipt brings the real rows', async () => {
+    const done = send()
+    expect(sending()).toMatchObject([
+      { role: 'user', content: 'hello', attachments: [shot] },
+      { role: 'assistant', content: '', status: 'streaming' },
+    ])
+    expect(rows()).toEqual([old])
+    accept(receipt)
+    expect(await done).toBe(true)
+    expect(sending()).toEqual([])
+    expect(rows().map(m => m.id)).toEqual(['old', 'user', 'answer'])
+    expect(useApp.getState().subscribeRun).toHaveBeenCalledExactlyOnceWith('s', 'run', 'answer', true)
+  })
+
+  it('takes the rows away when the send fails and leaves the usual failed message', async () => {
+    const done = send()
+    refuse(Object.assign(new Error('refused'), { status: 403 }))
+    expect(await done).toBe(true)
+    expect(sending()).toEqual([])
+    expect(rows()).toEqual([old])
+    expect(useApp.getState().failedBySession.s).toMatchObject([{ text: 'hello', attachments: [shot], reason: 'refused' }])
+  })
+
+  it('shows nothing while files are still uploading and does not hold up another message', async () => {
+    service.upload.mockReturnValue(new Promise(() => {}))
+    void send([shot])
+    expect(sending()).toEqual([])
+    const next = send()
+    expect(service.start).toHaveBeenCalledOnce()
+    accept(receipt)
+    expect(await next).toBe(true)
+  })
+
+  it('adds no rows for a message steered into a run, sent by the app, or retried', async () => {
+    void useApp.getState().send('from a card', [], undefined, undefined, undefined, 's')
+    expect(service.start).toHaveBeenCalledOnce()
+    expect(sending()).toEqual([])
+    service.start.mockRejectedValueOnce(Object.assign(new Error('refused'), { status: 403 }))
+    await send()
+    const failed = useApp.getState().failedBySession.s[0]
+    service.start.mockReturnValueOnce(new Promise(() => {}))
+    void useApp.getState().retryFailed('s', failed.id)
+    expect(service.start).toHaveBeenCalledTimes(3)
+    expect(sending()).toEqual([])
+    useApp.setState({ runningBySession: { s: 'r' } })
+    await send()
+    expect(service.steer).toHaveBeenCalledOnce()
+    expect(sending()).toEqual([])
+  })
+})

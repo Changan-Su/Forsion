@@ -202,6 +202,9 @@ function retryOnce(sid: string | null | undefined, act: 'retry' | 'continue' = '
 const NO_VIDEOS: DeckItem[] = []
 const NO_KID_MESSAGES: Array<UiMessage[] | undefined> = []
 
+/** 等回执的那两行没有引擎认得的 ID:去掉根节点 id,划线引用、阅读位置和已读都不会认到它们。 */
+const dropMessageAnchor = (node: HTMLDivElement | null): void => node?.removeAttribute('id')
+
 export function ChatView({ leaf, params: leafParams }: ViewProps) {
   // 动态里点开的回复卡:不接管右栏摘要,分支 / 顺便问这些要另开一栏的入口收起来。
   // 只在链接预览层里生效:同一组参数落到主区或分屏时按普通会话走。
@@ -253,6 +256,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     activeSession: state.sessions.find((x) => x.id === activeId) || state.archivedSessions.find((x) => x.id === activeId) || null,
     activeMessages: (activeId && state.messagesBySession[activeId]) || EMPTY_MESSAGES,
     failedSends: (activeId && state.failedBySession[activeId]) || EMPTY_FAILED,
+    sending: (activeId && state.sendingBySession[activeId]) || EMPTY_MESSAGES,
     running: !!(activeId && state.runningBySession[activeId]),
     runStats: (activeId && state.runStatsBySession[activeId]) || null,
     historianEnabled: state.specialEnabled.historian,
@@ -901,7 +905,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
   const fileCtx = useMemo(() => ({ cfg: s.cfg, sessionId: activeId || '', execMode: mvCfg.execMode, onOpenPreview: s.setFilePreview }), [s.cfg, activeId, mvCfg.execMode, s.setFilePreview])
   const voice = useMemo(() => (ttsEnabled ? { on: voiceOn, cfg: s.cfg, stored: s.desktopConfig } : undefined), [ttsEnabled, voiceOn, s.cfg, s.desktopConfig])
 
-  const hasMessages = activeMessages.length > 0 || s.failedSends.length > 0
+  const hasMessages = activeMessages.length > 0 || s.failedSends.length > 0 || s.sending.length > 0
   // 私聊的时间行与「接着上一条」(不重复画头像):只看列表里画得出来的用户 / 助手消息
   const dmName = dm ? (agentName(s.agentDefs.find((a) => a.slug === dmSlug)) || dmSlug) : ''
   // 自动话题(第二步):打开私聊时拉、每轮跑完后过一会儿再拉(Historian 在后台打标);没分的消息不算换话题
@@ -952,7 +956,7 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
     return null
   }, [shownMessages])
   const lastFailedSend = s.failedSends.at(-1)?.id
-  const anyShown = (hasMessages && lastShownMessage !== null) || s.failedSends.length > 0
+  const anyShown = (hasMessages && lastShownMessage !== null) || s.failedSends.length > 0 || s.sending.length > 0
   const quotaMessageAnchor = JSON.stringify([activeId, lastShownMessage?.id, pendingSend.msgs.at(-1)?.id, lastFailedSend])
   // Agent Desk 只在会话开始后显示:草稿与已建 ID 但未发消息的新会话都不挂载,也不占右侧车道。
   // 例外(10-13):Muse 私聊一进来就挂 —— 它的 Desk 空闲时演 Muse Space(见 useDeskHome),不必等第一条消息。
@@ -1352,6 +1356,10 @@ export function ChatView({ leaf, params: leafParams }: ViewProps) {
             )}
             {/* 借 Comma:没发出去的那几条留在末尾,淡掉的气泡 + 原因 · 丢弃 · 重试(原因的原文在悬停提示里) */}
             {transcript.hasNewer && !canvasOn && <button ref={newerHistoryRef} type="button" className="t2-history-page" data-history-newer onClick={transcript.newer}>{t('chat.history.newer')}</button>}
+            {!canvasOn && !transcript.hasNewer && s.sending.map((m) => (
+              <EditorialMessage key={m.id} msg={m} rootRef={dropMessageAnchor} userName={userName} userAvatar={userAvatar} handlers={pendingHandlers} dm={dm}
+                avatarUrl={m.agentId ? s.agentAvatars[m.agentId] : m.agentName || curEngineId ? undefined : chatAgentAvatar} agentNameFallback={chatAgentName} />
+            ))}
             {s.failedSends.map((f) => (
               <EditorialMessage
                 key={f.id}
