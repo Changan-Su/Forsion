@@ -53,7 +53,8 @@ import { cloudSyncLifecycle, type AmadeusSyncFactory } from './cloudSeam'
 import { readPluginIconDataUrl } from '../pluginIcon'
 import { mt } from '../mainI18n'
 import { moveToDesktopTrash, restoreDesktopTrash } from '../trashWriter'
-import { createManifestPatternLookup, pluginNetRequest } from '../pluginNet'
+import { createManifestPatternLookup, createManifestReader, pluginNetRequest } from '../pluginNet'
+import { forgetPluginSites } from '../pluginSites'
 import { createPluginDownloads, VAULT_GONE, type DownloadVault } from '../pluginNetDownload'
 import { createPluginHandoffs, type PluginHandoffs } from '../pluginHandoff'
 import { canonicalRel, resolvesInside } from './fs/docCommit'
@@ -210,6 +211,8 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   stopSync: () => Promise<void>
   readExternalPlugins: (opts?: { dev: true; addons: true; inspect: true }) => Promise<ExternalPluginSource[]>
   devPluginRoots: () => Promise<Array<{ id: string; dir: string }>>
+  /** The manifest of the copy of a plugin that is loaded now, read from disk. */
+  pluginManifest: (pluginId: string) => Promise<Record<string, unknown> | null>
   vaultFace: VaultFace
   drainLocalWrites(): Promise<void>
   closeWatcher(): Promise<void>
@@ -883,7 +886,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
       id?: unknown; name?: unknown; nameEn?: unknown; version?: unknown; description?: unknown; descriptionEn?: unknown
       main?: unknown; apiVersion?: unknown; minAppVersion?: unknown; requiresApp?: unknown; requiresPlugins?: unknown
       capabilities?: unknown; onboarding?: unknown; guide?: unknown; events?: unknown; fileExtensions?: unknown; widgets?: unknown; storeSources?: unknown
-      network?: unknown; internalsVerified?: unknown; extends?: unknown; overlay?: unknown
+      network?: unknown; userSites?: unknown; internalsVerified?: unknown; extends?: unknown; overlay?: unknown
       extensionPoints?: unknown; extensible?: unknown
     }
     for (const product of products) {
@@ -978,6 +981,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
         guide: sanitizeGuide(m?.guide),
         storeSources: declaredSourcesOf(id, m?.storeSources).length ? declaredSourcesOf(id, m?.storeSources) : undefined,
         network: networkOf(m?.network),
+        ...(m?.userSites === true ? { userSites: true } : {}),
         widgets,
         events: sanitizeEvents(m?.events),
         ...extensionFieldsOf(m ?? {}),
@@ -1495,6 +1499,8 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
         if (!(await pluginSecrets().removePlugin(pid).catch(() => false))) secretsLeft = true
       }
     }
+    // 允许过的网站不看「保留设置」:以后同一个 id 装进来的可能是别的东西,要重新问
+    for (const pid of new Set([id, ...superseded.map((x) => x.id)])) forgetPluginSites(pid)
     return { ...(entry ? { trashId: entry.id } : {}), ...(secretsLeft ? { secretsLeft: true } : {}), dirName: path.basename(target), ...(superseded.length ? { superseded: superseded.map((x) => x.dir) } : {}) }
   })
 
@@ -1547,14 +1553,14 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
   // ctx.net(2026-11-16+,electron/pluginNet.ts):主进程代插件请求它在 manifest `network` 里声明过的 https 域名。
   // 白名单只从磁盘读(插件代码跑在渲染层主世界,能直接调这条通道,渲染层递来的清单一个字都不信);目录 = 装载器选中的那份(pluginSourceDirs)。
   // 直接挂 ipcMain:不走 handle() —— 那条带「库换了就拒」的闸,还会进 Unit 设备页的派发表,联网跟库无关、也不给远端。
-  const pluginNetworkPatterns = createManifestPatternLookup({
-    sourceDir: async (id) => {
+  const pluginSource = {
+    sourceDir: async (id: string) => {
       if (!pluginSourceDirs) await readExternalPlugins({ dev: true, addons: true }) // 渲染层拿代码之前必经 listPlugins,这里只是兜底
       return pluginSourceDirs?.get(id) ?? null
     },
-    idOf: (dirName, manifestId) => pluginIdOf(dirName, manifestId),
-    warn: (m) => console.warn(m),
-  })
+    idOf: (dirName: string, manifestId: unknown) => pluginIdOf(dirName, manifestId),
+  }
+  const pluginNetworkPatterns = createManifestPatternLookup({ ...pluginSource, warn: (m) => console.warn(m) })
   /** 只认我们自己窗口的顶层页面(同 main.ts isTrustedSender):webview 访客页 / 子 frame 拿不到联网代理。 */
   const ownTopPage = (e: IpcMainInvokeEvent): boolean => {
     const wc = e.sender
@@ -1692,6 +1698,7 @@ export function registerIpc(isTrustedSender: (e: IpcMainInvokeEvent) => boolean,
     /** 登录成功后由 main 调:重读凭据、拉起云端双向同步(修「已登录仍显示登录提示 + 同步没开」)。 */
     ...cloudSyncLifecycle(cloud),
     readExternalPlugins,
+    pluginManifest: createManifestReader(pluginSource),
     /** 开发副本(插件沙箱 / 开发态加载)的根目录:Space 清单据此收它们带的 spaces/,并遮住同 id 的安装版。拒载的不算。 */
     devPluginRoots: async (): Promise<Array<{ id: string; dir: string }>> =>
       (await readDevPlugins(new Set(), pluginAddonsEnabled())).flatMap((s) => (!s.blocked && s.devRoot ? [{ id: s.id, dir: s.devRoot }] : [])),

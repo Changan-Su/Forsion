@@ -354,3 +354,33 @@ it('runs the probe reader through the real grant handler in setup and the button
   expect(() => verifyAttribution(rows.map((r: { claimedId: string }) =>
     r.claimedId === market ? { ...r, claimedId: id } : r), stacks)).toThrow()
 })
+
+it('a plugin-only channel knows its caller by the activation, and ends with it', async () => {
+  const f = await fixture()
+  const seen = vi.fn((who: { pluginId: string }, ...args: unknown[]) => [who.pluginId, ...args])
+  const handler = f.identity.pluginOnly(seen)
+  let wire: unknown[] = []
+  const preload = createHostPreload({ sendSync: f.sync, on() {}, invoke: async (_c: string, ...w: unknown[]) => { wire = w; return handler(f.event as unknown as Electron.IpcMainInvokeEvent, ...w) } } as unknown as Electron.IpcRenderer)
+  f.sender.emit('did-navigate') // the fixture took this page's keys; a new document takes its own
+  const factory = preload.take(() => [])!
+  await f.identity.list(f.event, async () => ['reader', 'target'].map((id) => ({ id, version: '1' }) as ExternalPluginSource))
+  const reader = factory.open('reader', '1')!, target = factory.open('target', '1')!
+  // The name in the arguments is only an argument.
+  expect(await reader.sites('net', 'target')).toEqual(['reader', 'net', 'target'])
+  const signed = wire
+  await target.sites('list')
+  const stampOf = (w: unknown[]) => w[1]
+  expect(stampOf(wire)).not.toBe(stampOf(signed))
+  const send = (...w: unknown[]) => () => handler(f.event as unknown as Electron.IpcMainInvokeEvent, ...w)
+  // Unsigned calls, a guessed stamp and the host's own key are not a plugin.
+  for (const w of [['net', 'x'], [signed[0], 'guess', null, ['net']], [signed[0], null, 'reader', ['net']], ['plugin-host/v1:guess', signed[1], null, ['net']]]) expect(send(...w)).toThrow('Plugin only')
+  const life = seen.mock.calls[0][0] as unknown as { signal: AbortSignal }
+  expect(life.signal.aborted).toBe(false)
+  reader.close()
+  expect(life.signal.aborted).toBe(true)
+  await expect(reader.sites('net')).rejects.toThrow('plugin-disposed')
+  expect(send(...signed)).toThrow('Plugin only')
+  const other = seen.mock.calls[1][0] as unknown as { signal: AbortSignal }
+  f.sender.emit('did-navigate')
+  expect(other.signal.aborted).toBe(true)
+})
