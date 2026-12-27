@@ -94,6 +94,12 @@ describe('老客户端和存盘', () => {
     expect(withKeep({ ...view(d), form: lost }, keep).form).toMatchObject({ when, fills: { from: { 其他: { col: 'x1' } } } })
     expect(withKeep({ ...view(d), form: { ...lost, fills: {}, when: {} } }, keep).form).toMatchObject({ fills: {}, when: {} })
   })
+  it('装着填写人名字的那列:不当题目、不当填空,也不拿来复用', () => {
+    const d = db({ submitterCol: 'more', defaults: { more: '甲' }, fills: { from: { 其他: { col: 'more' } } } })
+    expect(JSON.stringify(pub(d))).not.toMatch(/甲|"more"/)
+    const hidden = { ...d, views: d.views!.map((v) => (v.id === 'f' ? { ...v, form: { ...v.form, fields: ['freq', 'from'], fills: {} } } : v)) }
+    expect([...fillCols(view(addFill(hidden, 'f', 'from', '其他', { id: 'x1', name: '补充' })))]).toEqual(['x1'])
+  })
   it('没用到填空和条件的问卷,指纹不变', () => {
     expect(pub(db()).rev).toBe(publicForm(db({ fills: undefined, when: undefined }), view(db({ fills: undefined, when: undefined }))).rev)
     expect(pub(db({ when })).rev).not.toBe(pub(db()).rev)

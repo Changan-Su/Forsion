@@ -2,18 +2,21 @@
  * 问卷编辑页里的一道题。选中以后设置就在题里:右上角题型和必填,题底一行小按钮。
  * 选中前后,题目、说明、选项的位置都不动:右上角的地方平时就留着,多出来的只往题底加。
  */
-import { Fragment, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type ComponentType, type DOMAttributes, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
-import { Check, ChevronDown, CircleMinus, Columns3, Copy, GripVertical, LayoutList, PencilLine, Plus, TextQuote, TriangleAlert, X } from 'lucide-react'
+import { Fragment, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DOMAttributes, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { Check, ChevronDown, CircleMinus, Columns3, Copy, Ellipsis, GripVertical, LayoutList, Palette, Pencil, PencilLine, Plus, Split, TextCursorInput, TextQuote, Trash2, TriangleAlert } from 'lucide-react'
 import { land, dragGrab, releasePoint, type LandPoint } from '@lcl/engine/dropIndicator'
 import { needsLook, previewConvert } from '@amadeus-shared/db/convert'
 import { optionUsage } from '@amadeus-shared/db/options'
-import type { CellValue, DbColumn, DbRow } from '@amadeus-shared/db/schema'
-import type { FormQuestion } from '@amadeus-shared/db/formView'
+import type { CellValue, DbColumn, DbFormWhen, DbRow } from '@amadeus-shared/db/schema'
+import type { FormQuestion, FormWhen } from '@amadeus-shared/db/formView'
 import { SettingsSwitch } from '../../../components/SettingsPrimitives'
 import { registerMessages, useI18n } from '../../../i18n'
 import { FormControl, useAutoHeight, useStacked } from './FormControl'
 import { FormDefaultInput } from './FormBody'
-import { convertNotes, dropSpot, pastedLabels } from './formEditorLogic'
+import { convertNotes, dropSpot, otherOption, pastedLabels } from './formEditorLogic'
+import { menuUnder, useMenuEsc, type FormMenu, type MenuAt } from './formMenu'
+import { WhenEditor, WhenLine, type WhenSource } from './FormWhen'
+import { OPTION_COLOR_NAMES, optionColorClass, optionColorOf, type OptionColorName } from './optionColors'
 import { resolveBaseType } from './propertyTypes'
 
 registerMessages({
@@ -37,7 +40,14 @@ registerMessages({
   'dbfe.removeHint': { zh: '列和已有的数据都留着', en: 'The column and its data stay' },
   'dbfe.addOption': { zh: '添加选项', en: 'Add option' },
   'dbfe.optionName': { zh: '选项名称', en: 'Option name' },
-  'dbfe.dropOption': { zh: '去掉「{name}」', en: 'Remove “{name}”' },
+  'dbfe.addOther': { zh: '添加「其他」', en: 'Add “Other”' },
+  'dbfe.opt.more': { zh: '「{name}」的更多操作', en: 'More for “{name}”' },
+  'dbfe.opt.rename': { zh: '改名', en: 'Rename' },
+  'dbfe.opt.color': { zh: '换颜色', en: 'Change color' },
+  'dbfe.opt.fill': { zh: '选中后填空', en: 'Ask for details' },
+  'dbfe.opt.follow': { zh: '选了它，追问一题', en: 'Add a follow-up question' },
+  'dbfe.opt.fillRequired': { zh: '必须填写', en: 'Required' },
+  'dbfe.when': { zh: '显示条件', en: 'Condition' },
   'dbfe.move': { zh: '拖动调整顺序，也可以按上下方向键', en: 'Drag to reorder, or press the up and down arrows' },
   'dbfe.appOnly': { zh: '这种列只能在应用里填，公开的问卷里不会出现', en: 'This type can only be filled in inside the app. It never appears in the public form.' },
   'dbfe.opt.used': { zh: '{n} 份回答选了它，回答会留着。', en: 'Picked in {n} of the answers. Those answers stay.' },
@@ -57,26 +67,6 @@ registerMessages({
 
 /** 能对外填的题型。换题型和添加新题都从这里挑。 */
 export const NEW_TYPES = ['text', 'number', 'select', 'multiselect', 'calendarDate', 'checkbox', 'url'] as const
-export type FormMenu = ComponentType<{ x: number; y: number; anchorTop?: number; onClose: () => void; children: ReactNode }>
-export interface MenuAt { x: number; y: number; anchorTop: number }
-export const menuUnder = (el: Element): MenuAt => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.bottom + 4, anchorTop: r.top - 4 } }
-
-/** 弹层打开后焦点还在按钮上,弹层自己收不到 Esc:在这里接。正在改字的框先归它自己退出编辑。 */
-export function useMenuEsc(open: boolean, close: () => void): void {
-  const latest = useRef(close)
-  latest.current = close
-  useEffect(() => {
-    if (!open) return
-    const key = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || e.isComposing || (e.target as Element | null)?.closest?.('.amx-db-popwrap :is(input, textarea, select)')) return
-      e.preventDefault(); e.stopPropagation()
-      latest.current()
-    }
-    document.addEventListener('keydown', key, true)
-    return () => document.removeEventListener('keydown', key, true)
-  }, [open])
-}
-
 /** 就地改的文字:失焦或回车提交,Esc 退回。看起来就是最后的样子。needed = 不能清空,清空了退回原来的。
  *  onCommit 返回 false = 没收下,框里也退回原来的。 */
 export function EditText({ value, placeholder, label, className, disabled, multiline, needed, autoFocus, onCommit, onFocus, onLeave, onEnter, onPaste }: {
@@ -133,14 +123,24 @@ export interface QuestionActions {
   renameOption: (from: string, to: string) => void
   moveOption: (label: string, target: string, after: boolean) => void
   removeOption: (label: string) => void
+  optionColor: (label: string, color?: OptionColorName) => void
+  /** null = 去掉条件,一直显示。 */
+  when: (w: DbFormWhen | null) => void
   remove: () => void
   /** 行来自笔记的表没有这两样。 */
   renameColumn?: (name: string) => void
   duplicate?: () => void
+  /** 选中后填空、追问都要在表里加一列,行来自笔记的表也没有。option 缺 = 「其他」,没有就加上。 */
+  fill?: (on: boolean, option?: string) => void
+  fillRequired?: (option: string, on: boolean) => void
+  followUp?: (option: string) => void
 }
 
-export function Question({ col, q, title, desc, on, required, dragging, locked, fixedType, rows, unused, defaultValue, Menu, colIcon, colLabel, onSelect, grip, act }: {
-  col: DbColumn; q: FormQuestion | null; title: string; desc?: string; on: boolean; required: boolean; dragging: boolean; locked: boolean
+export function Question({ col, q, when, sources, title, desc, on, required, dragging, locked, fixedType, rows, unused, defaultValue, Menu, colIcon, colLabel, onSelect, grip, act }: {
+  col: DbColumn; q: FormQuestion | null; when: FormWhen | undefined
+  /** 排在前面、能拿来设条件的题。 */
+  sources: WhenSource[]
+  title: string; desc?: string; on: boolean; required: boolean; dragging: boolean; locked: boolean
   /** 题型不能换:表的首列、行来自笔记的表。 */
   fixedType: boolean
   rows: DbRow[]
@@ -154,9 +154,10 @@ export function Question({ col, q, title, desc, on, required, dragging, locked, 
   const [menu, setMenu] = useState<(MenuAt & { kind: 'type' | 'layout' | 'column' }) | null>(null)
   const [describing, setDescribing] = useState(false)
   const [defaulting, setDefaulting] = useState(false)
+  const [conditioning, setConditioning] = useState(false)
   const [pending, setPending] = useState<string | null>(null)
   useMenuEsc(!!menu, () => setMenu(null))
-  useEffect(() => { if (!on) { setMenu(null); setDescribing(false); setDefaulting(false); setPending(null) } }, [on])
+  useEffect(() => { if (!on) { setMenu(null); setDescribing(false); setDefaulting(false); setConditioning(false); setPending(null) } }, [on])
   useEffect(() => setPending(null), [col.type])
 
   const picks = q?.type === 'select' || q?.type === 'multiselect'
@@ -176,67 +177,72 @@ export function Question({ col, q, title, desc, on, required, dragging, locked, 
   const stop = (e: ReactMouseEvent): void => e.stopPropagation()
 
   return (
-    <div className="amx-fe-q" data-col={col.id} data-on={on || undefined} data-dragging={dragging || undefined} data-fe-keep tabIndex={-1}
+    <div className="amx-fe-q" data-col={col.id} data-on={on || undefined} data-dragging={dragging || undefined} data-child={!!when || undefined} data-fe-keep tabIndex={-1}
       onClick={() => { if (!locked) onSelect() }}>
       <button className="amx-fe-grip" title={t('dbfe.move')} aria-label={t('dbfe.move')} disabled={locked} {...grip} onClick={stop}><GripVertical size={14} aria-hidden /></button>
-      <div className="amx-fe-head">
-        <EditText className="amx-fe-label" value={title} placeholder={t('dbfe.untitled')} label={t('dbfe.untitled')} disabled={locked} needed onFocus={onSelect} onCommit={act.title} />
-        {required && <span className="amx-fe-req" aria-label={t('dbfe.required')}>*</span>}
-      </div>
-      {on && (desc || describing)
-        ? <EditText className="amx-fe-desc" value={desc ?? ''} placeholder={t('dbfe.descPlaceholder')} label={t('dbfe.desc')} multiline autoFocus={describing} onCommit={act.desc} onLeave={() => setDescribing(false)} />
-        : desc && <div className="amx-fe-desc">{desc}</div>}
-      {notes.length > 0 && (
-        <Note go={t('dbfe.conv.go', { type: colLabel(pending!) })} no={t('dbfe.conv.no')} onGo={() => { setPending(null); act.convert(pending!) }} onNo={() => setPending(null)}>
-          {notes.map((n) => t(`dbfe.conv.${n.kind}`, { n: n.n, filled: n.filled, type: colLabel(pending!) })).join(' ')}
-        </Note>
-      )}
-      <div className="amx-fe-answer" ref={answer}>
-        {!q ? <div className="amx-fe-apponly">{colIcon(col.type)}{t('dbfe.appOnly')}</div>
-          : on && picks ? <OptionList col={col} q={q} stacked={stacked} rows={rows} canRename={!!act.renameColumn} act={act} />
-            : <div className="amx-fe-preview" inert><FormControl q={q} value={q.value} disabled /></div>}
-      </div>
-      {on && <>
-        {defaulting && <div className="amx-fe-default" onClick={stop}><span>{t('dbfe.default')}</span><FormDefaultInput col={col} value={defaultValue} onChange={act.defaultValue} /></div>}
-        <div className="amx-fe-tools" onClick={stop}>
-          <button className="amx-fe-btn" data-fe-type disabled={!canConvert} title={t('dbfe.type')} aria-haspopup="menu" aria-expanded={menu?.kind === 'type'} onClick={openMenu('type')}>
-            {colIcon(col.type)}<span>{colLabel(col.type)}</span>{canConvert && <ChevronDown size={12} aria-hidden />}
-          </button>
-          <span className="amx-fe-reqset"><span aria-hidden>{t('dbfe.required')}</span><SettingsSwitch checked={required} label={t('dbfe.required')} onChange={act.required} /></span>
+      {when && <WhenLine when={when} sources={sources} />}
+      <div className="amx-fe-body">
+        <div className="amx-fe-head">
+          <EditText className="amx-fe-label" value={title} placeholder={t('dbfe.untitled')} label={t('dbfe.untitled')} disabled={locked} needed onFocus={onSelect} onCommit={act.title} />
+          {required && <span className="amx-fe-req" aria-label={t('dbfe.required')}>*</span>}
         </div>
-        <div className="amx-fe-acts" onClick={stop}>
-          {!desc && !describing && <button className="amx-fe-btn" data-fe-desc onClick={() => setDescribing(true)}><TextQuote size={13} aria-hidden /><span>{t('dbfe.desc')}</span></button>}
-          {picks && <button className="amx-fe-btn" data-fe-layout title={t('dbfe.layout')} aria-haspopup="menu" aria-expanded={menu?.kind === 'layout'} onClick={openMenu('layout')}><LayoutList size={13} aria-hidden /><span>{t(layoutName)}</span><ChevronDown size={12} aria-hidden /></button>}
-          <button className="amx-fe-btn" data-fe-default aria-expanded={defaulting} onClick={() => setDefaulting(!defaulting)}><PencilLine size={13} aria-hidden /><span>{t('dbfe.default')}</span></button>
-          <button className="amx-fe-btn" data-fe-column aria-haspopup="menu" aria-expanded={menu?.kind === 'column'} onClick={openMenu('column')}><Columns3 size={13} aria-hidden /><span>{t('dbfe.savesTo', { name: col.name })}</span><ChevronDown size={12} aria-hidden /></button>
-          <span className="amx-fe-ends">
-            {act.duplicate && <button className="amx-fe-btn" data-fe-duplicate onClick={act.duplicate}><Copy size={13} aria-hidden /><span>{t('dbfe.duplicate')}</span></button>}
-            <button className="amx-fe-btn" data-fe-remove title={t('dbfe.removeHint')} onClick={act.remove}><CircleMinus size={13} aria-hidden /><span>{t('dbfe.remove')}</span></button>
-          </span>
-          {menu && (
-            <Menu key={menu.kind} x={menu.x} y={menu.y} anchorTop={menu.anchorTop} onClose={() => setMenu(null)}>
-              {menu.kind === 'type' && <div className="amx-db-pop-list">
-                {NEW_TYPES.map((ty) => <button key={ty} className="amx-db-opt" data-type={ty} aria-pressed={ty === col.type} onClick={() => pickType(ty)}>{colIcon(ty)}<span>{colLabel(ty)}</span>{ty === col.type && <Check className="amx-fe-tick" size={14} aria-hidden />}</button>)}
-              </div>}
-              {menu.kind === 'layout' && <div className="amx-db-pop-list">
-                {(['tiles', 'menu'] as const).map((v) => (
-                  <button key={v} className="amx-db-opt" data-layout={v} aria-pressed={q?.layout === v} onClick={() => { setMenu(null); if (q?.layout !== v) act.layout(v) }}>
-                    <span>{t(v === 'tiles' ? 'dbfe.layout.tiles' : q?.type === 'multiselect' ? 'dbfe.layout.list' : 'dbfe.layout.menu')}</span>{q?.layout === v && <Check className="amx-fe-tick" size={14} aria-hidden />}
-                  </button>
-                ))}
-              </div>}
-              {menu.kind === 'column' && <>
-                {act.renameColumn && <><div className="amx-db-pop-sec">{t('dbfe.columnName')}</div>
-                  <EditText className="amx-fe-colname" value={col.name} placeholder={t('dbfe.columnName')} label={t('dbfe.columnName')} needed onCommit={act.renameColumn} onEnter={() => setMenu(null)} /></>}
-                <div className="amx-db-pop-sec">{t(unused.length ? 'dbfe.swapTo' : 'dbfe.noSwap')}</div>
-                {unused.length > 0 && <div className="amx-db-pop-list">
-                  {unused.map((c) => <button key={c.id} className="amx-db-opt" data-swap={c.id} onClick={() => { setMenu(null); act.swap(c.id) }}>{colIcon(c.type)}<span>{c.name}</span></button>)}
+        {on && (desc || describing)
+          ? <EditText className="amx-fe-desc" value={desc ?? ''} placeholder={t('dbfe.descPlaceholder')} label={t('dbfe.desc')} multiline autoFocus={describing} onCommit={act.desc} onLeave={() => setDescribing(false)} />
+          : desc && <div className="amx-fe-desc">{desc}</div>}
+        {notes.length > 0 && (
+          <Note go={t('dbfe.conv.go', { type: colLabel(pending!) })} no={t('dbfe.conv.no')} onGo={() => { setPending(null); act.convert(pending!) }} onNo={() => setPending(null)}>
+            {notes.map((n) => t(`dbfe.conv.${n.kind}`, { n: n.n, filled: n.filled, type: colLabel(pending!) })).join(' ')}
+          </Note>
+        )}
+        <div className="amx-fe-answer" ref={answer}>
+          {!q ? <div className="amx-fe-apponly">{colIcon(col.type)}{t('dbfe.appOnly')}</div>
+            : on && picks ? <OptionList col={col} q={q} stacked={stacked} rows={rows} canRename={!!act.renameColumn} Menu={Menu} act={act} />
+              : <div className="amx-fe-preview" inert><FormControl q={q} value={q.value} disabled /></div>}
+        </div>
+        {on && <>
+          {defaulting && <div className="amx-fe-default" onClick={stop}><span>{t('dbfe.default')}</span><FormDefaultInput col={col} value={defaultValue} onChange={act.defaultValue} /></div>}
+          <div className="amx-fe-tools" onClick={stop}>
+            <button className="amx-fe-btn" data-fe-type disabled={!canConvert} title={t('dbfe.type')} aria-haspopup="menu" aria-expanded={menu?.kind === 'type'} onClick={openMenu('type')}>
+              {colIcon(col.type)}<span>{colLabel(col.type)}</span>{canConvert && <ChevronDown size={12} aria-hidden />}
+            </button>
+            <span className="amx-fe-reqset"><span aria-hidden>{t('dbfe.required')}</span><SettingsSwitch checked={required} label={t('dbfe.required')} onChange={act.required} /></span>
+          </div>
+          {conditioning && <div onClick={stop}><WhenEditor when={when} sources={sources} Menu={Menu} onChange={act.when} /></div>}
+          <div className="amx-fe-acts" onClick={stop}>
+            {!desc && !describing && <button className="amx-fe-btn" data-fe-desc onClick={() => setDescribing(true)}><TextQuote size={13} aria-hidden /><span>{t('dbfe.desc')}</span></button>}
+            <button className="amx-fe-btn" data-fe-when data-off={!sources.length || undefined} aria-expanded={conditioning} onClick={() => setConditioning(!conditioning)}><Split size={13} aria-hidden /><span>{t('dbfe.when')}</span></button>
+            {picks && <button className="amx-fe-btn" data-fe-layout title={t('dbfe.layout')} aria-haspopup="menu" aria-expanded={menu?.kind === 'layout'} onClick={openMenu('layout')}><LayoutList size={13} aria-hidden /><span>{t(layoutName)}</span><ChevronDown size={12} aria-hidden /></button>}
+            <button className="amx-fe-btn" data-fe-default aria-expanded={defaulting} onClick={() => setDefaulting(!defaulting)}><PencilLine size={13} aria-hidden /><span>{t('dbfe.default')}</span></button>
+            <button className="amx-fe-btn" data-fe-column aria-haspopup="menu" aria-expanded={menu?.kind === 'column'} onClick={openMenu('column')}><Columns3 size={13} aria-hidden /><span>{t('dbfe.savesTo', { name: col.name })}</span><ChevronDown size={12} aria-hidden /></button>
+            <span className="amx-fe-ends">
+              {act.duplicate && <button className="amx-fe-btn" data-fe-duplicate onClick={act.duplicate}><Copy size={13} aria-hidden /><span>{t('dbfe.duplicate')}</span></button>}
+              <button className="amx-fe-btn" data-fe-remove title={t('dbfe.removeHint')} onClick={act.remove}><CircleMinus size={13} aria-hidden /><span>{t('dbfe.remove')}</span></button>
+            </span>
+            {menu && (
+              <Menu key={menu.kind} x={menu.x} y={menu.y} anchorTop={menu.anchorTop} onClose={() => setMenu(null)}>
+                {menu.kind === 'type' && <div className="amx-db-pop-list">
+                  {NEW_TYPES.map((ty) => <button key={ty} className="amx-db-opt" data-type={ty} aria-pressed={ty === col.type} onClick={() => pickType(ty)}>{colIcon(ty)}<span>{colLabel(ty)}</span>{ty === col.type && <Check className="amx-fe-tick" size={14} aria-hidden />}</button>)}
                 </div>}
-              </>}
-            </Menu>
-          )}
-        </div>
-      </>}
+                {menu.kind === 'layout' && <div className="amx-db-pop-list">
+                  {(['tiles', 'menu'] as const).map((v) => (
+                    <button key={v} className="amx-db-opt" data-layout={v} aria-pressed={q?.layout === v} onClick={() => { setMenu(null); if (q?.layout !== v) act.layout(v) }}>
+                      <span>{t(v === 'tiles' ? 'dbfe.layout.tiles' : q?.type === 'multiselect' ? 'dbfe.layout.list' : 'dbfe.layout.menu')}</span>{q?.layout === v && <Check className="amx-fe-tick" size={14} aria-hidden />}
+                    </button>
+                  ))}
+                </div>}
+                {menu.kind === 'column' && <>
+                  {act.renameColumn && <><div className="amx-db-pop-sec">{t('dbfe.columnName')}</div>
+                    <EditText className="amx-fe-colname" value={col.name} placeholder={t('dbfe.columnName')} label={t('dbfe.columnName')} needed onCommit={act.renameColumn} onEnter={() => setMenu(null)} /></>}
+                  <div className="amx-db-pop-sec">{t(unused.length ? 'dbfe.swapTo' : 'dbfe.noSwap')}</div>
+                  {unused.length > 0 && <div className="amx-db-pop-list">
+                    {unused.map((c) => <button key={c.id} className="amx-db-opt" data-swap={c.id} onClick={() => { setMenu(null); act.swap(c.id) }}>{colIcon(c.type)}<span>{c.name}</span></button>)}
+                  </div>}
+                </>}
+              </Menu>
+            )}
+          </div>
+        </>}
+      </div>
     </div>
   )
 }
@@ -252,10 +258,11 @@ function Note({ go, no, onGo, onNo, children }: { go: string; no: string; onGo: 
 }
 
 /** 选中的选择题:按填写时的摆法画,文字点开就改,左边的手柄排序。 */
-function OptionList({ col, q, stacked, rows, canRename, act }: {
+function OptionList({ col, q, stacked, rows, canRename, Menu, act }: {
   col: DbColumn; q: FormQuestion; stacked: boolean; rows: DbRow[]
   /** 行来自笔记的表:答案写在笔记里,改名带不动它们,所以不给改。 */
   canRename: boolean
+  Menu: FormMenu
   act: QuestionActions
 }) {
   const { t } = useI18n()
@@ -272,6 +279,15 @@ function OptionList({ col, q, stacked, rows, canRename, act }: {
     act.renameOption(from, to)
   }
   const drop = (o: string): void => { if (usage.get(o)) setAsk({ on: o }); else act.removeOption(o) }
+
+  // ── 每一项的「更多」 ──
+  const [menu, setMenu] = useState<(MenuAt & { on: string; coloring?: boolean }) | null>(null)
+  useMenuEsc(!!menu, () => setMenu(null))
+  const fillOf = (o: string) => q.fill?.find((f) => f.option === o)
+  const openMore = (o: string) => (e: ReactMouseEvent): void => setMenu({ ...menuUnder(e.currentTarget), x: e.currentTarget.getBoundingClientRect().right, on: o })
+  /** 先收起菜单再做:菜单收起时会把焦点还给按钮,改名要晚它一步。 */
+  const from = (run: (o: string) => void) => (): void => { const o = menu!.on; setMenu(null); run(o) }
+  const other = otherOption(options)
 
   // ── 拖动排序 ──
   const [spot, setSpot] = useState<{ index: number; after: boolean } | null>(null)
@@ -337,7 +353,7 @@ function OptionList({ col, q, stacked, rows, canRename, act }: {
     <div ref={box} className="fq-tiles amx-fe-opts" data-menu={(q.layout === 'menu') || undefined} data-dropdown={dropdown || undefined} data-stacked={stacked || undefined} data-column={column || undefined}>
       {options.map((o, i) => (
         <Fragment key={i}>
-          <div className="fq-tile amx-fe-opt" data-option={o} data-on={(!dropdown && picked.has(o)) || undefined} data-held={held === i || undefined} data-drop={spot?.index === i ? (spot.after ? 'after' : 'before') : undefined}>
+          <div className="fq-tile amx-fe-opt" data-option={o} data-fill={fillOf(o) ? '' : undefined} data-on={(!dropdown && picked.has(o)) || undefined} data-held={held === i || undefined} data-drop={spot?.index === i ? (spot.after ? 'after' : 'before') : undefined}>
             <button className="amx-fe-optgrip" title={t('dbfe.move')} aria-label={t('dbfe.move')} onKeyDown={(e) => key(e, i)}
               onPointerDown={(e) => start(e, i)} onPointerMove={move} onPointerUp={(e) => end(e, true)} onPointerCancel={(e) => end(e, false)}><GripVertical size={12} aria-hidden /></button>
             {!dropdown && <i className="fq-mark" data-multi={multi || undefined} aria-hidden />}
@@ -345,7 +361,11 @@ function OptionList({ col, q, stacked, rows, canRename, act }: {
               ? <EditText className="amx-fe-optname" value={o} placeholder={t('dbfe.optionName')} label={t('dbfe.optionName')} needed onCommit={(v) => rename(o, v)} onEnter={() => adder.current?.focus()}
                   onPaste={(e) => pasteInto(e, act.addOptions)} />
               : <span>{o}</span>}
-            <button className="amx-fe-optdrop" title={t('dbfe.dropOption', { name: o })} aria-label={t('dbfe.dropOption', { name: o })} onClick={() => drop(o)}><X size={12} aria-hidden /></button>
+            {fillOf(o) && <>
+              <span className="amx-fe-optfill" data-motion="enter">{t('dbq.fill')}</span>
+              <span className="amx-fe-optreq"><span aria-hidden>{t('dbfe.opt.fillRequired')}</span><SettingsSwitch checked={fillOf(o)!.required} label={t('dbfe.opt.fillRequired')} onChange={(on) => act.fillRequired?.(o, on)} /></span>
+            </>}
+            <button className="amx-fe-optmore" title={t('dbfe.opt.more', { name: o })} aria-label={t('dbfe.opt.more', { name: o })} aria-haspopup="menu" aria-expanded={menu?.on === o} onClick={openMore(o)}><Ellipsis size={14} aria-hidden /></button>
           </div>
           {ask?.on === o && (ask.to === undefined
             ? <Note go={t('dbfe.opt.remove')} no={t('dbfe.opt.keep')} onGo={() => { setAsk(null); act.removeOption(o) }} onNo={() => setAsk(null)}>{t('dbfe.opt.used', { n: usage.get(o) ?? 0 })}</Note>
@@ -355,19 +375,41 @@ function OptionList({ col, q, stacked, rows, canRename, act }: {
         </Fragment>
       ))}
     </div>
-    <label className="amx-fe-optnew">
-      <Plus size={14} aria-hidden />
-      <input ref={adder} value={draft} placeholder={t('dbfe.addOption')} aria-label={t('dbfe.addOption')} onChange={(e) => setDraft(e.target.value)} onBlur={add}
-        onPaste={(e) => pasteInto(e, (labels, el) => {
-          const at = el.selectionStart ?? draft.length, to = el.selectionEnd ?? at
-          act.addOptions([draft.slice(0, at) + labels[0], ...labels.slice(1, -1), labels.at(-1)! + draft.slice(to)])
-          setDraft('')
-        })}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return
-          if (e.key === 'Enter') { e.preventDefault(); add() }
-          if (e.key === 'Escape') { e.preventDefault(); setDraft(''); const at = e.currentTarget; requestAnimationFrame(() => at.closest<HTMLElement>('.amx-fe-q')?.focus({ preventScroll: true })) }
-        }} />
-    </label>
+    <div className="amx-fe-optadds">
+      <label className="amx-fe-optnew">
+        <Plus size={14} aria-hidden />
+        <input ref={adder} value={draft} placeholder={t('dbfe.addOption')} aria-label={t('dbfe.addOption')} onChange={(e) => setDraft(e.target.value)} onBlur={add}
+          onPaste={(e) => pasteInto(e, (labels, el) => {
+            const at = el.selectionStart ?? draft.length, to = el.selectionEnd ?? at
+            act.addOptions([draft.slice(0, at) + labels[0], ...labels.slice(1, -1), labels.at(-1)! + draft.slice(to)])
+            setDraft('')
+          })}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
+            if (e.key === 'Enter') { e.preventDefault(); add() }
+            if (e.key === 'Escape') { e.preventDefault(); setDraft(''); const at = e.currentTarget; requestAnimationFrame(() => at.closest<HTMLElement>('.amx-fe-q')?.focus({ preventScroll: true })) }
+          }} />
+      </label>
+      {act.fill && !(other && fillOf(other)) && <button className="amx-fe-btn" data-fe-other onClick={() => act.fill!(true)}><Plus size={14} aria-hidden /><span>{t('dbfe.addOther')}</span></button>}
+    </div>
+    {menu && (
+      <Menu key={menu.on} x={menu.x} y={menu.y} anchorTop={menu.anchorTop} alignEnd onClose={() => setMenu(null)}>
+        {menu.coloring ? <>
+          <div className="amx-db-pop-sec">{t('dbembed.optColorOf', { name: menu.on })}</div>
+          <div className="amx-db-pop-list">
+            {[undefined, ...OPTION_COLOR_NAMES].map((c) => <button key={c ?? 'auto'} className="amx-db-opt" data-color={c ?? 'auto'} aria-pressed={optionColorOf(menu.on, col.optionColors) === c} onClick={from((o) => act.optionColor(o, c))}>
+              {c && <span className={`amx-db-opt-swatch ${optionColorClass(c)}`} aria-hidden />}<span>{t(c ? `dbembed.optColor.${c}` : 'dbembed.optColorAuto')}</span>
+              {optionColorOf(menu.on, col.optionColors) === c && <Check className="amx-fe-tick" size={14} aria-hidden />}
+            </button>)}
+          </div>
+        </> : <div className="amx-db-pop-list amx-fe-optmenu">
+          {canRename && <button className="amx-db-opt" data-do="rename" onClick={from((o) => requestAnimationFrame(() => { const at = items()[options.indexOf(o)]?.querySelector('textarea'); at?.focus(); at?.select() }))}><Pencil size={14} aria-hidden /><span>{t('dbfe.opt.rename')}</span></button>}
+          <button className="amx-db-opt" data-do="color" onClick={() => setMenu({ ...menu, coloring: true })}><Palette size={14} aria-hidden /><span>{t('dbfe.opt.color')}</span></button>
+          {act.fill && <button className="amx-db-opt" data-do="fill" role="switch" aria-checked={!!fillOf(menu.on)} onClick={from((o) => act.fill!(!fillOf(o), o))}><TextCursorInput size={14} aria-hidden /><span>{t('dbfe.opt.fill')}</span><span className={`settings-switch amx-fe-tick${fillOf(menu.on) ? ' active' : ''}`} aria-hidden><span /></span></button>}
+          {act.followUp && <button className="amx-db-opt" data-do="follow" onClick={from((o) => act.followUp!(o))}><Split size={14} aria-hidden /><span>{t('dbfe.opt.follow')}</span></button>}
+          <button className="amx-db-opt" data-do="drop" onClick={from(drop)}><Trash2 size={14} aria-hidden /><span>{t('dbfe.opt.remove')}</span></button>
+        </div>}
+      </Menu>
+    )}
   </>
 }

@@ -2,7 +2,9 @@
    颜色只吃 token,明暗两档自动跟随。⚠️ 根不用 .amx-db-scroll(那是表格的 grid 容器,另一会话正在改它)。 */
 .amx-db-form { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 16px; max-width: 520px; }
 .amx-db-form-title { font-size: 15px; font-weight: 600; color: var(--text); padding-bottom: 2px; }
-.amx-db-form-field { display: flex; flex-direction: column; gap: 3px; }
+/* 题与题的间隔算在每道题里面:收起一道题时,间隔跟着一起收 */
+.amx-db-form-fields { margin-bottom: -10px; }
+.amx-db-form-field { display: flex; flex-direction: column; gap: 3px; padding-bottom: 10px; }
 .amx-db-form-label { display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted); font-size: var(--ui-font-meta, 12px); }
 .amx-db-form-req { color: var(--danger, #e5484d); font-weight: 600; }
 .amx-db-form-desc { color: var(--text-faint, var(--text-muted)); font-size: var(--ui-font-caption, 11px); }

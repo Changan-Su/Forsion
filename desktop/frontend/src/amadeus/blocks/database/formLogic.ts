@@ -1,6 +1,7 @@
 /** 表单视图(view.type='form')纯逻辑:字段集 / 空值判定 / 必填校验 / 提交前清洗。
  *  无 React、无 store —— FormBody 只是它的壳,规则改这里并过 formLogic.test.ts。 */
-import type { CellValue, DbColumn, DbView } from '@amadeus-shared/db/schema'
+import { fillsOf, formFields as fieldsOf, shownIds, submitterCols, whenOf, type FormFill } from '@amadeus-shared/db/formView'
+import type { CellValue, DbColumn, DbFile, DbView } from '@amadeus-shared/db/schema'
 
 /** 表单字段集:required / defaults / desc 三张配置表的合法键域,指向域外的键一律被后面三个函数忽略。 */
 export { formFields } from '@amadeus-shared/db/formView'
@@ -32,3 +33,19 @@ export function cleanDraft(draft: Record<string, CellValue | undefined>, fields:
 /** 打开表单 / 提交后清空时的初始草稿 = 清洗过的 defaults。 */
 export const formDefaults = (view: Pick<DbView, 'form'>, fields: DbColumn[]): Record<string, CellValue> =>
   cleanDraft(view.form?.defaults ?? {}, fields)
+
+const picks = (v: CellValue | undefined, option: string): boolean => (Array.isArray(v) ? (v as unknown[]).includes(option) : v === option)
+/** 按现在填的样子:哪些题出现着,其中选中的选项要填哪几格。 */
+export function onScreen(db: DbFile, view: DbView, draft: Record<string, CellValue | undefined>): { fields: DbColumn[]; fills: FormFill[] } {
+  const secret = submitterCols(db), columns = db.columns.filter((c) => !secret.has(c.id)), all = fieldsOf(db.columns, view)
+  const shown = shownIds(all.map((c) => ({ id: c.id, when: whenOf(columns, view, c.id) })), draft)
+  const fields = all.filter((c) => shown.has(c.id))
+  return { fields, fills: fields.flatMap((c) => fillsOf(columns, view, c).filter((f) => picks(draft[c.id], f.option))) }
+}
+/** 提交时的样子:还差哪几格(题目或填空的列编号),能写进表的有哪些。收起来的题不拦,也不写进去。 */
+export function readyRow(db: DbFile, view: DbView, draft: Record<string, CellValue | undefined>): { missing: string[]; cells: Record<string, CellValue> } {
+  const { fields, fills } = onScreen(db, view, draft)
+  const cells = cleanDraft(draft, fields)
+  for (const f of fills) if (!isBlank(draft[f.id])) cells[f.id] = String(draft[f.id]).trim()
+  return { missing: [...missingRequired(fields, view.form?.required, draft).map((c) => c.id), ...fills.filter((f) => f.required && isBlank(draft[f.id])).map((f) => f.id)], cells }
+}

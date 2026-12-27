@@ -1802,6 +1802,8 @@ export interface AmadeusViewPublish {
   settings?: AmadeusFormSettings
   /** 服务端留的题目清单:表里的被老客户端丢掉时用它补回。 */
   keep?: FormKeep
+  /** 服务端会收的问卷功能:'fill' 选中后填空、'when' 出现条件。缺 = 服务端还不认得。 */
+  features?: string[]
 }
 
 /** 云端的一张多维表:哪个库、库内路径。 */

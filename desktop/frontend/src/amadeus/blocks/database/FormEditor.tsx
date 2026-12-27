@@ -11,13 +11,16 @@ import { land, dragGrab, releasePoint, type LandPoint } from '@lcl/engine/dropIn
 import { convertColumn } from '@amadeus-shared/db/convert'
 import { addOptions, moveOption, removeOption, renameOption } from '@amadeus-shared/db/options'
 import { dbId, viewsOf, type DbColumn, type DbFile, type DbView, type DbViewForm } from '@amadeus-shared/db/schema'
-import { formFields, formLabel, isFillable, pinFields, questionOf, withFields, withKeep, submitterCols } from '@amadeus-shared/db/formView'
+import { fillCols, formFields, formLabel, isFillable, pinFields, questionOf, submitterCols, whenOf, withFields, withKeep } from '@amadeus-shared/db/formView'
 import { formatDateTime } from '../../../format/time'
 import { registerMessages, useI18n } from '../../../i18n'
 import { notifyApp } from '../../../stores/notificationStore'
 import { lastUndo, undoEntry, withoutUndo } from '../../store/dbUndo'
-import { duplicateQuestion, freeName, nextColumnName, renameKeepingTitles, writeTitle } from './formEditorLogic'
-import { EditText, menuUnder, NEW_TYPES, Question, useMenuEsc, type FormMenu, type MenuAt, type QuestionActions } from './FormQuestion'
+import { addFollowUp, closeFill, duplicateQuestion, freeName, nextColumnName, openFill, otherOption, renameKeepingTitles, requireFill, settleWhen, setWhen, swapColumn, writeTitle } from './formEditorLogic'
+import { menuUnder, useMenuEsc, type FormMenu, type MenuAt } from './formMenu'
+import { EditText, NEW_TYPES, Question, type QuestionActions } from './FormQuestion'
+import type { WhenSource } from './FormWhen'
+import { withOptionColor } from './optionColors'
 import { resolveBaseType } from './propertyTypes'
 import type { FormPublish } from './useFormPublish'
 import './formEditor.css'
@@ -33,6 +36,11 @@ registerMessages({
   'dbfe.did.convert': { zh: '换成了{type}', en: 'Changed to {type}' },
   'dbfe.did.remove': { zh: '移出了问卷，列和回答都还在', en: 'Removed from the form. The column and its answers are still there' },
   'dbfe.did.dropOption': { zh: '删了选项「{name}」', en: 'Removed option “{name}”' },
+  'dbfe.did.unlock': { zh: '{names}改成一直显示了', en: 'Now always shown: {names}' },
+  'dbfe.did.both': { zh: '{a}。{b}', en: '{a}. {b}' },
+  'amadeus.default.otherOption': { zh: '其他', en: 'Other' },
+  'amadeus.default.fillColumn': { zh: '{name}（补充）', en: '{name} (details)' },
+  'amadeus.default.fillColumnOf': { zh: '{name}（{option}）', en: '{name} ({option})' },
   'dbfe.undo': { zh: '撤销', en: 'Undo' },
   'dbfe.undoSkipped': { zh: '有 {n} 处已经被改过，没有动', en: '{n} changed since then and stayed as is' },
   'dbfe.empty': { zh: '还没有题目。从下面添加第一道。', en: 'No questions yet. Add the first one below.' },
@@ -53,6 +61,7 @@ registerMessages({
   'dbfe.pub.shared': { zh: '这张表是别人共享给你的。请主人先在编辑页改一下这张表单，你才能接着改。', en: 'This database was shared with you. Ask its owner to edit this form once, then you can edit it too.' },
   'dbfe.pub.onWeb': { zh: '还没有发布。在 Forsion 网页版打开这张表可以发布', en: 'Not published. Open this database in Forsion on the web to publish it' },
   'dbfe.pub.onPage': { zh: '还没有发布。单独打开这张表可以发布', en: 'Not published. Open this database on its own page to publish it' },
+  'dbfe.pub.old': { zh: '这台服务器还不支持追问和填空，公开页上会直接显示全部题目', en: 'This server does not support follow-ups and fill-in options yet. The public page shows every question' },
   'dbfe.pub.retry': { zh: '重试', en: 'Try again' },
 })
 
@@ -95,13 +104,13 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
   }
   useMenuEsc(!!adding, () => setAdding(null))
 
-  /** 改整张表。清单先写死,再改。没改动就不写。 */
+  const pin = (d: DbFile): DbFile => ({ ...d, views: viewsOf(d).map((x) => (x.id === raw.id ? pinFields(d.columns, x, keep) : x)) })
+  /** 改整张表。清单先写死,再改。因此不成立的出现条件一并去掉,算在同一步里。没改动就不写。 */
   const editDb = (fn: (d: DbFile) => DbFile): void => {
     if (locked) return
-    const pin = (d: DbFile): DbFile => ({ ...d, views: viewsOf(d).map((x) => (x.id === raw.id ? pinFields(d.columns, x, keep) : x)) })
     const edited = (d: DbFile): DbFile => {
       if (!viewsOf(d).some((x) => x.id === raw.id)) return d
-      const pinned = pin(d), next = fn(pinned)
+      const pinned = pin(d), next = settleWhen(pinned, fn(pinned), raw.id).db
       return next === pinned ? d : next
     }
     // 写死清单不算用户的一步:撤销退掉的只是这次的改动,清单留着
@@ -109,7 +118,8 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
     mutate(edited)
   }
   /** 只改这张视图。 */
-  const edit = (fn: (columns: DbColumn[], v: DbView) => DbView): void => editDb((d) => ({ ...d, views: viewsOf(d).map((x) => (x.id === raw.id ? fn(d.columns, x) : x)) }))
+  const onView = (fn: (columns: DbColumn[], v: DbView) => DbView) => (d: DbFile): DbFile => ({ ...d, views: viewsOf(d).map((x) => (x.id === raw.id ? fn(d.columns, x) : x)) })
+  const edit = (fn: (columns: DbColumn[], v: DbView) => DbView): void => editDb(onView(fn))
   const patch = (p: (f: DbViewForm) => Partial<DbViewForm>): void => edit((_c, v) => ({ ...v, form: { ...v.form, ...p(v.form ?? {}) } }))
   const put = <T,>(map: Record<string, T> | undefined, id: string, value: T | undefined): Record<string, T> | undefined => {
     const next = { ...map }
@@ -128,6 +138,16 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
     } } } : {}) })
   }
 
+  /** 可能让别的题的出现条件不成立的改动:有哪几道因此变成一直显示,和这次改动写在同一条提示里。 */
+  const editAndTell = (fn: (d: DbFile) => DbFile, text = ''): void => {
+    if (locked) return
+    const now = pin(db), { lost } = settleWhen(now, fn(now), raw.id)
+    const names = fields.filter((c) => lost.includes(c.id)).map((c) => t('dbfe.when.pick', { name: titleOf(c) || c.name })).join('')
+    const also = names && t('dbfe.did.unlock', { names }), say = text && also ? t('dbfe.did.both', { a: text, b: also }) : text || also
+    if (say) withNotice(say, () => editDb(fn))
+    else editDb(fn)
+  }
+
   const isNew = (col: DbColumn): boolean => newNames.get(col.id) === col.name && !Object.hasOwn(view.form?.labels ?? {}, col.id)
   const titleOf = (col: DbColumn): string => (isNew(col) ? '' : formLabel(view, col))
   const add = (id: string): void => { edit((columns, v) => withFields(columns, v, [...(v.form?.fields ?? []).filter((x) => x !== id), id])); setSel(id); setAdding(null) }
@@ -142,7 +162,7 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
     })
     setAdding(null); setSel(id); fresh.current = id
   }
-  const reorder = (id: string, to: number): void => edit((columns, v) => {
+  const reorder = (id: string, to: number): void => editAndTell(onView((columns, v) => {
     const now = v.form?.fields ?? []
     if (!now.includes(id)) return v // 别处刚把它移出问卷
     const rest = now.filter((x) => x !== id)
@@ -150,7 +170,7 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
     const at = rest.indexOf(fields.filter((c) => c.id !== id)[to]?.id ?? '')
     rest.splice(at < 0 ? rest.length : at, 0, id)
     return withFields(columns, v, rest)
-  })
+  }))
 
   // 新加的题直接选中题目文字,打字就改
   const fresh = useRef<string | null>(null)
@@ -180,32 +200,35 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
     desc: (v) => patch((f) => ({ desc: put(f.desc, col.id, v || undefined) })),
     layout: (v) => patch((f) => ({ layout: put(f.layout, col.id, v) })),
     defaultValue: (v) => patch((f) => ({ defaults: put(f.defaults, col.id, v) })),
-    convert: (type) => withNotice(t('dbfe.did.convert', { type: colLabel(type) }), () => editDb((d) => convertColumn(d, col.id, { type, base: resolveBaseType(type) }))),
-    swap: (id) => {
-      // 换一列来装答案:写过的题目留着,默认值和选项摆法跟着旧列的类型,不带过去
-      const label = titleOf(col) || undefined
-      edit((columns, v) => {
-        const f = v.form ?? {}
-        const next = withFields(columns, v, (f.fields ?? []).filter((x) => x !== id).map((x) => (x === col.id ? id : x)))
-        const required = (f.required ?? []).filter((x) => x !== col.id && x !== id)
-        return { ...next, form: { ...next.form, labels: put(put(f.labels, col.id, undefined), id, label),
-          required: f.required?.includes(col.id) ? [...required, id] : required,
-          desc: put(put(f.desc, col.id, undefined), id, f.desc?.[col.id] ?? f.desc?.[id]) } }
-      })
-      setSel(id)
-    },
+    convert: (type) => editAndTell((d) => convertColumn(d, col.id, { type, base: resolveBaseType(type) }), t('dbfe.did.convert', { type: colLabel(type) })),
+    swap: (id) => { const label = titleOf(col) || undefined; editAndTell((d) => swapColumn(d, raw.id, col.id, id, label)); setSel(id) },
     addOptions: (labels) => editDb((d) => addOptions(d, col.id, labels)),
     renameOption: (from, to) => editDb((d) => renameOption(d, col.id, from, to)),
     moveOption: (label, target, after) => editDb((d) => moveOption(d, col.id, label, target, after)),
-    removeOption: (label) => withNotice(t('dbfe.did.dropOption', { name: label }), () => editDb((d) => removeOption(d, col.id, label))),
+    removeOption: (label) => editAndTell((d) => removeOption(d, col.id, label), t('dbfe.did.dropOption', { name: label })),
+    optionColor: (label, color) => editDb((d) => ({ ...d, columns: d.columns.map((c) => (c.id === col.id ? { ...c, optionColors: withOptionColor(c.optionColors, label, color) } : c)) })),
+    when: (w) => editDb((d) => setWhen(d, raw.id, col.id, w)),
     remove: () => {
-      withNotice(t('dbfe.did.remove'), () => edit((columns, v) => withFields(columns, v, (v.form?.fields ?? []).filter((x) => x !== col.id))))
+      editAndTell(onView((columns, v) => withFields(columns, v, (v.form?.fields ?? []).filter((x) => x !== col.id))), t('dbfe.did.remove'))
       setSel(null)
       root.current?.focus({ preventScroll: true })
     },
     ...(ofNotes ? {} : {
       renameColumn: (name: string) => editDb((d) => renameKeepingTitles(d, col.id, freeName(d.columns, name, col.id))),
       duplicate: () => { const id = dbId(); editDb((d) => duplicateQuestion(d, raw.id, col.id, id)); setSel(id); fresh.current = id },
+      fill: (on: boolean, option?: string) => {
+        const id = dbId(), names = { first: (name: string) => t('amadeus.default.fillColumn', { name }), own: (name: string, o: string) => t('amadeus.default.fillColumnOf', { name, option: o }) }
+        editDb((d) => {
+          const o = option ?? otherOption(d.columns.find((c) => c.id === col.id)?.options) ?? t('amadeus.default.otherOption')
+          return on ? openFill(d, raw.id, col.id, o, id, names) : closeFill(d, raw.id, col.id, o)
+        })
+      },
+      fillRequired: (option: string, on: boolean) => editDb((d) => requireFill(d, raw.id, col.id, option, on)),
+      followUp: (option: string) => {
+        const id = dbId()
+        editDb((d) => { const name = nextColumnName(d.columns, (n) => t('amadeus.default.questionColumn', { n })); newNames.set(id, name); return addFollowUp(d, raw.id, col.id, option, { id, name }) })
+        setSel(id); fresh.current = id
+      },
     }),
   })
 
@@ -255,21 +278,25 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
   const line = drag ? (() => { const rest = fields.filter((c) => c.id !== drag.id); const next = rest[drag.to]; return next ? fields.indexOf(next) : fields.length })() : -1
 
   const submitters = submitterCols(db) // 装着填写人名字的列不能当题目
-  const unused = db.columns.filter((c) => isFillable(c.type) && !fields.includes(c) && !submitters.has(c.id))
+  const filled = fillCols(view) // 填空的列跟着选项走,也不当题目
+  const unused = db.columns.filter((c) => isFillable(c.type) && !fields.includes(c) && !submitters.has(c.id) && !filled.has(c.id))
+  const own = db.columns.filter((c) => !submitters.has(c.id)), questions = fields.map((c) => questionOf(view, c, own))
+  const sourcesOf = (i: number): WhenSource[] => fields.slice(0, i).flatMap((c, k) => (questions[k]?.options?.length ? [{ id: c.id, title: titleOf(c) || c.name, options: questions[k]!.options! }] : []))
+  const can = publish.kind === 'ok' && publish.live ? publish.live.features ?? [] : null
+  const beyond = !!can && questions.some((q) => (q?.fill && !can.includes('fill')) || (q?.when && !can.includes('when')))
   return (
     <div className="amx-fe" ref={root} data-view={view.id} data-locked={locked || undefined} tabIndex={-1}
       onKeyDown={(e) => { if (e.key === 'Escape' && sel && !e.defaultPrevented) { e.preventDefault(); deselect() } }}>
       <div className="amx-fe-page">
         <EditText className="amx-fe-title" value={cfg.title ?? ''} placeholder={view.name || t('dbfe.title')} label={t('dbfe.title')} disabled={locked} onCommit={(v) => patch(() => ({ title: v || undefined }))} />
         <EditText className="amx-fe-intro" value={cfg.intro ?? ''} placeholder={t('dbfe.intro')} label={t('dbfe.intro')} disabled={locked} multiline onCommit={(v) => patch(() => ({ intro: v || undefined }))} />
-        <PublishBar publish={publish} locked={locked} onPublish={onPublish} />
+        <PublishBar publish={publish} locked={locked} beyond={beyond} onPublish={onPublish} />
         {!fields.length && <div className="amx-fe-none">{t('dbfe.empty')}</div>}
         {fields.map((col, i) => {
-          const q = questionOf(view, col)
           return (
             <Fragment key={col.id}>
               {line === i && <div className="amx-fe-line" aria-hidden />}
-              <Question col={col} q={q} title={titleOf(col)} on={sel === col.id} required={!!cfg.required?.includes(col.id)} desc={cfg.desc?.[col.id]} dragging={drag?.id === col.id} locked={locked}
+              <Question col={col} q={questions[i]} when={whenOf(own, view, col.id)} sources={sourcesOf(i)} title={titleOf(col)} on={sel === col.id} required={!!cfg.required?.includes(col.id)} desc={cfg.desc?.[col.id]} dragging={drag?.id === col.id} locked={locked}
                 fixedType={ofNotes || col.id === db.columns[0]?.id} rows={db.rows} unused={unused} defaultValue={cfg.defaults?.[col.id]} Menu={Menu} colIcon={colIcon} colLabel={colLabel}
                 onSelect={() => setSel(col.id)} act={actionsOf(col)}
                 grip={{
@@ -305,7 +332,7 @@ export function FormEditor({ db, view: raw, publish, mutate, undoKey, colIcon, c
   )
 }
 
-function PublishBar({ publish, locked, onPublish }: { publish: FormPublish; locked: boolean; onPublish?: (e: ReactMouseEvent) => void }) {
+function PublishBar({ publish, locked, beyond, onPublish }: { publish: FormPublish; locked: boolean; /** 问卷用到了服务端还不认得的功能。 */ beyond: boolean; onPublish?: (e: ReactMouseEvent) => void }) {
   const { t } = useI18n()
   if (publish.kind === 'none' || (publish.kind === 'unknown' && !locked)) return null
   if (publish.kind === 'unknown') return <div className="amx-fe-bar" data-state="unknown"><Lock size={14} aria-hidden /><span className="amx-fe-bar-text">{t('dbfe.pub.shared')}</span></div>
@@ -323,6 +350,7 @@ function PublishBar({ publish, locked, onPublish }: { publish: FormPublish; lock
         <b>{t(state !== 'none' || onPublish ? `dbfe.pub.${state}` : publish.here ? 'dbfe.pub.onPage' : 'dbfe.pub.onWeb')}</b>
         {live && <span>{t('dbfe.pub.received', { n: live.received ?? 0 })}</span>}
         {open && live?.settings?.closesAt && <span>{t('dbfe.pub.closes', { at: formatDateTime(live.settings.closesAt) })}</span>}
+        {beyond && <span data-warn>{t('dbfe.pub.old')}</span>}
       </span>
       {onPublish && <button className="amx-fe-bar-btn" data-fe-publish onClick={onPublish}>{t(live ? 'dbfe.pub.change' : 'dbfe.pub.publish')}</button>}
     </div>

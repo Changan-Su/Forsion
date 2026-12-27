@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { previewConvert } from '@amadeus-shared/db/convert'
 import type { DbFile } from '@amadeus-shared/db/schema'
-import { convertNotes, dropSpot, duplicateQuestion, freeName, nextColumnName, pastedLabels, renameKeepingTitles, writeTitle } from './formEditorLogic'
+import { convertColumn, previewConvert } from '@amadeus-shared/db/convert'
+import { addFollowUp, closeFill, convertNotes, dropSpot, duplicateQuestion, freeName, nextColumnName, openFill, otherOption, pastedLabels, renameKeepingTitles, requireFill, setWhen, settleWhen, swapColumn, writeTitle } from './formEditorLogic'
 import { tilesFit } from './formTiles'
 
 const db = (): DbFile => ({
@@ -95,4 +95,94 @@ it('duplicateQuestion copies the settings, not the answers, right after the orig
   expect(form(d)).toMatchObject({ fields: ['b', 'n', 'a'], required: ['b', 'n'], labels: { n: 'Freq' }, desc: { n: 'hint' }, defaults: { n: 'y' } })
   expect(d.rows).toEqual(db().rows)
   expect(duplicateQuestion(d, 'f', 'b', 'n')).toBe(d)
+})
+
+const NAMES = { first: (c: string) => `${c} (details)`, own: (c: string, o: string) => `${c} (${o})` }
+const colNamed = (d: DbFile, name: string) => d.columns.filter((c) => c.name === name)
+
+describe('fill-in options', () => {
+  it('adds the option and one text column next to the question', () => {
+    const d = openFill(db(), 'f', 'b', 'Other', 'n1', NAMES)
+    expect(d.columns.map((c) => c.id)).toEqual(['a', 'b', 'n1'])
+    expect(d.columns[1].options).toEqual(['x', 'y', 'Other'])
+    expect(form(d).fills).toEqual({ b: { Other: { col: 'n1' } } })
+    expect(form(d).fields).toEqual(['b', 'a'])
+    expect(openFill(d, 'f', 'b', 'Other', 'n1', NAMES)).toBe(d)
+  })
+  it('a second option names its column after itself; turning one back on returns to its old column', () => {
+    let d = openFill(db(), 'f', 'b', 'x', 'n1', NAMES)
+    d = openFill(d, 'f', 'b', 'y', 'n2', NAMES)
+    expect(d.columns.filter((c) => c.id[0] === 'n').map((c) => c.name).sort()).toEqual(['Freq (details)', 'Freq (y)'])
+    d = closeFill(d, 'f', 'b', 'x')
+    d = closeFill(d, 'f', 'b', 'y')
+    expect(form(d).fills).toEqual({})
+    expect(d.columns).toHaveLength(4)
+    d = openFill(openFill(d, 'f', 'b', 'y', 'n3', NAMES), 'f', 'b', 'x', 'n4', NAMES)
+    expect(form(d).fills).toEqual({ b: { y: { col: 'n2' }, x: { col: 'n1' } } })
+    expect(d.columns).toHaveLength(4)
+  })
+  it('never takes over a column that is a question, and never makes two columns with one name', () => {
+    const start = db()
+    start.columns.push({ id: 'q', name: 'Freq (details)', type: 'text' })
+    start.views![0].form!.fields!.push('q')
+    const d = openFill(start, 'f', 'b', 'x', 'n1', NAMES)
+    expect(form(d).fills!.b.x.col).toBe('n1')
+    expect(colNamed(d, 'Freq (details)')).toHaveLength(1)
+  })
+  it('required is the default; only “may skip” is stored', () => {
+    const d = openFill(db(), 'f', 'b', 'x', 'n1', NAMES), skip = requireFill(d, 'f', 'b', 'x', false)
+    expect(form(skip).fills!.b.x).toEqual({ col: 'n1', optional: true })
+    expect(form(requireFill(skip, 'f', 'b', 'x', true)).fills!.b.x).toEqual({ col: 'n1' })
+  })
+  it('knows “Other” in both languages', () => {
+    expect(otherOption(['a', 'Other'])).toBe('Other')
+    expect(otherOption(['其它'])).toBe('其它')
+    expect(otherOption(['Other tools'])).toBeUndefined()
+  })
+  it('a duplicated question does not share the fill-in column, but keeps the condition', () => {
+    let d = openFill(db(), 'f', 'b', 'x', 'n1', NAMES)
+    expect(form(duplicateQuestion(d, 'f', 'b', 'c')).fills).toEqual({ b: { x: { col: 'n1' } } })
+    d = setWhen(d, 'f', 'a', { col: 'b', in: ['x'] })
+    expect(form(duplicateQuestion(d, 'f', 'a', 'c')).when).toEqual({ a: { col: 'b', in: ['x'] }, c: { col: 'b', in: ['x'] } })
+  })
+})
+
+describe('conditions', () => {
+  const linked = () => setWhen(db(), 'f', 'a', { col: 'b', in: ['x'] })
+  const fields = (d: DbFile, f: string[]): DbFile => ({ ...d, views: d.views!.map((v) => (v.id === 'f' ? { ...v, form: { ...v.form, fields: f } } : v)) })
+  it('clearing leaves an empty map, not a missing key', () => {
+    expect(form(setWhen(linked(), 'f', 'a', null)).when).toEqual({})
+    expect(form(setWhen(linked(), 'f', 'a', { col: 'b', in: [] })).when).toEqual({})
+  })
+  it('follow-ups go below the question, after the ones already there', () => {
+    let d = addFollowUp(db(), 'f', 'b', 'x', { id: 'n1', name: 'Q3' })
+    d = addFollowUp(d, 'f', 'b', 'y', { id: 'n2', name: 'Q4' })
+    expect(form(d).fields).toEqual(['b', 'n1', 'n2', 'a'])
+    expect(form(d).when).toEqual({ n1: { col: 'b', in: ['x'] }, n2: { col: 'b', in: ['y'] } })
+    expect(d.columns.at(-1)).toEqual({ id: 'n2', name: 'Q4', type: 'text' })
+    expect(addFollowUp(d, 'f', 'b', 'y', { id: 'n2', name: 'Q4' })).toBe(d)
+  })
+  it('moving above, removing the question it looks at, or changing its type drops the condition and says which', () => {
+    const d = linked()
+    for (const next of [fields(d, ['a', 'b']), fields(d, ['a']), convertColumn(d, 'b', { type: 'text', base: 'text' })]) {
+      const r = settleWhen(d, next, 'f')
+      expect(r.lost).toEqual(['a'])
+      expect(form(r.db).when).toEqual({})
+    }
+  })
+  it('removing the conditional question itself is not reported; unrelated edits keep a condition that was already off', () => {
+    const d = linked(), gone = settleWhen(d, fields(d, ['b']), 'f')
+    expect(gone.lost).toEqual([])
+    expect(form(gone.db).when).toEqual({})
+    const off = convertColumn(d, 'b', { type: 'text', base: 'text' }), next = writeTitle(off, 'f', 'a', 'Why?')
+    expect(settleWhen(off, next, 'f')).toEqual({ db: next, lost: [] })
+  })
+  it('saving to another column carries the condition along', () => {
+    const d = linked()
+    d.columns.push({ id: 'c', name: 'C', type: 'text' }, { id: 's', name: 'S', type: 'select', options: ['x', 'z'] })
+    expect(form(swapColumn(d, 'f', 'a', 'c', 'Why?'))).toMatchObject({ fields: ['b', 'c'], labels: { c: 'Why?' }, when: { c: { col: 'b', in: ['x'] } } })
+    const moved = settleWhen(d, swapColumn(d, 'f', 'b', 's', undefined), 'f')
+    expect(moved.lost).toEqual([])
+    expect(form(moved.db)).toMatchObject({ fields: ['s', 'a'], required: ['s'], desc: { s: 'hint' }, when: { a: { col: 's', in: ['x'] } } })
+  })
 })

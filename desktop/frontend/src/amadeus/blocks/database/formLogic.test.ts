@@ -1,7 +1,7 @@
 /** formLogic.ts 纯逻辑:字段集剔除隐藏/计算/盖章列;必填只认字段集内的列;清洗剥域外键与空值。 */
 import { describe, expect, it } from 'vitest'
-import type { DbColumn } from '@amadeus-shared/db/schema'
-import { cleanDraft, formDefaults, formFields, isBlank, missingRequired } from './formLogic'
+import type { DbColumn, DbFile, DbView } from '@amadeus-shared/db/schema'
+import { cleanDraft, formDefaults, formFields, isBlank, missingRequired, onScreen, readyRow } from './formLogic'
 
 const COLS: DbColumn[] = [
   { id: 'cust', name: '客户', type: 'text' },
@@ -65,5 +65,26 @@ describe('cleanDraft / formDefaults', () => {
   })
   it('form 缺 → 空草稿', () => {
     expect(formDefaults({}, fields)).toEqual({})
+  })
+})
+
+describe('readyRow', () => {
+  const view: DbView = { id: 'f', name: 'F', type: 'form', form: {
+    fields: ['freq', 'why', 'from'], required: ['freq', 'why'], when: { why: { col: 'freq', in: ['rarely'] } },
+    fills: { from: { other: { col: 'note' }, ad: { col: 'where', optional: true } } },
+  } }
+  const db = { version: 4, name: 'T', rows: [], views: [view], columns: [
+    { id: 'freq', name: 'Freq', type: 'select', options: ['rarely', 'often'] }, { id: 'why', name: 'Why', type: 'text' },
+    { id: 'from', name: 'From', type: 'multiselect', options: ['web', 'other', 'ad'] }, { id: 'note', name: 'Note', type: 'text' }, { id: 'where', name: 'Where', type: 'text' },
+  ] } as DbFile
+  it('a question that is not showing neither blocks nor gets written', () => {
+    expect(onScreen(db, view, {}).fields.map((c) => c.id)).toEqual(['freq', 'from'])
+    expect(readyRow(db, view, { freq: 'often', why: 'typed earlier' })).toEqual({ missing: [], cells: { freq: 'often' } })
+    expect(readyRow(db, view, { freq: 'rarely' }).missing).toEqual(['why'])
+  })
+  it('fill-in text goes to its own column, only while its option is picked', () => {
+    expect(readyRow(db, view, { freq: 'often', from: ['other', 'ad'], note: ' ' })).toEqual({ missing: ['note'], cells: { freq: 'often', from: ['other', 'ad'] } })
+    expect(readyRow(db, view, { freq: 'often', from: ['other'], note: ' a podcast ', where: 'x' })).toEqual({ missing: [], cells: { freq: 'often', from: ['other'], note: 'a podcast' } })
+    expect(readyRow(db, view, { freq: 'often', from: ['web'], note: 'a podcast' }).cells).toEqual({ freq: 'often', from: ['web'] })
   })
 })

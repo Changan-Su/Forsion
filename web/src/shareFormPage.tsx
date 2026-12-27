@@ -4,15 +4,16 @@
  * 没提交的内容存在这台浏览器里,关掉再打开还在。提交钥匙 = 草稿的 key + 答案的指纹:提交后断网、再点一次,服务端认得出是同一份;
  * 改过内容再交就是另一把钥匙,不会被当成重复的丢掉。
  */
-import React, { useEffect, useRef, useState } from 'react'
+import React, { Fragment, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { CircleCheck, Lock } from 'lucide-react'
 import '@/styles/base.css'
 import '@/theme/skins.css'
 import { formatDateTime } from '@/format/time'
 import { LocaleProvider, registerMessages, useI18n } from '@/i18n'
-import { answerOf, FormControl } from '@amadeus/blocks/database/FormControl'
-import { checkAnswers, fingerprint, type AnswerProblem, type FormQuestion, type PublicForm } from '@amadeus-shared/db/formView'
+import { AnimatedCollapse } from '@lcl/components/Collapse'
+import { answersOf, FormControl, openFills } from '@amadeus/blocks/database/FormControl'
+import { checkAnswers, fingerprint, shownIds, type AnswerProblem, type FormQuestion, type PublicForm } from '@amadeus-shared/db/formView'
 import type { CellValue } from '@amadeus-shared/db/schema'
 
 registerMessages({
@@ -73,7 +74,7 @@ interface View {
   state: 'open' | 'closed'; login: boolean; once: boolean; closesAt?: string; me?: string; answered?: boolean
   form: Pick<PublicForm, 'title' | 'intro'> & Partial<PublicForm>
 }
-/** 答案里的 null = 主动清空过,缺省值不再填回来。 */
+/** 答案里的 null = 主动清空过,缺省值不再填回来。收起来的题、没选中的选项,写过的字也留着,提交时才挑。 */
 interface Draft { key: string; answers: Record<string, CellValue> }
 type Load = { kind: 'loading' } | { kind: 'failed' } | { kind: 'gone' } | { kind: 'ok'; view: View }
 
@@ -84,11 +85,13 @@ body { margin: 0; }
 .shf h1 { margin: 0; font-size: 26px; line-height: 1.3; font-weight: 650; overflow-wrap: anywhere; }
 .shf-intro { margin: 6px 0 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .shf-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 8px 0 0; color: var(--text-muted); font-size: var(--ui-font-meta); }
-.shf-q { display: flex; flex-direction: column; gap: 7px; }
+/* 题与题的间隔算在每道题里面:收起一道题时,间隔跟着一起收 */
+.shf-qs { margin-bottom: -24px; }
+.shf-q { display: flex; flex-direction: column; gap: 7px; padding-bottom: 24px; }
 .shf-label { font-size: var(--ui-font-heading, 15px); font-weight: 600; overflow-wrap: anywhere; }
 .shf-label i { margin-left: 4px; color: var(--danger); font-style: normal; }
 .shf-desc { margin-top: -4px; color: var(--text-muted); font-size: var(--ui-font-meta); white-space: pre-wrap; overflow-wrap: anywhere; }
-.shf-q[data-bad] .fq-input { box-shadow: inset 0 0 0 1px var(--danger); }
+.shf-q[data-bad] .fq-input:not(.fq-fill) { box-shadow: inset 0 0 0 1px var(--danger); }
 .shf-bad { color: var(--danger); font-size: var(--ui-font-meta); }
 .shf-foot { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
 .shf-btn { min-width: 120px; padding: 10px 26px; border: 0; border-radius: var(--radius-md); background: var(--action-fill); color: var(--on-action); font: 600 var(--ui-font-body) var(--font-ui); cursor: pointer; transition: background-color var(--duration-fast); }
@@ -131,6 +134,8 @@ const writeDraft = (token: string, d: Draft | null): void => {
   unsaved = null
   try { if (d) localStorage.setItem(draftKey(token), JSON.stringify(d)); else localStorage.removeItem(draftKey(token)) } catch { unsaved = d }
 }
+/** 这道题自己的编号,加上它后面要填空的那几格。 */
+const idsOf = (q: FormQuestion): string[] => [q.id, ...(q.fill ?? []).map((f) => f.id)]
 const defaultsOf = (qs: FormQuestion[]): Record<string, CellValue> => Object.fromEntries(qs.flatMap((q) => (q.value === undefined ? [] : [[q.id, q.value]])))
 
 /** 草稿里的值还适不适合这道题:题目换过类型或选项时,旧值显示不出来,却会卡住提交。 */
@@ -214,7 +219,8 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
   const [draft, setDraft] = useState<Draft>(() => {
     const had = readDraft(token)
     // 题目换过:草稿里还在、还对得上的题接着用
-    const kept = Object.fromEntries(form.questions.flatMap((q) => { const v = fitting(q, had?.answers[q.id]); return v === undefined ? [] : [[q.id, v]] }))
+    const all = form.questions.flatMap((q) => [q, ...(q.fill ?? []).map((f): FormQuestion => ({ id: f.id, label: '', type: 'text' }))])
+    const kept = Object.fromEntries(all.flatMap((q) => { const v = fitting(q, had?.answers[q.id]); return v === undefined ? [] : [[q.id, v]] }))
     return { key: had?.key ?? newKey(), answers: { ...defaultsOf(form.questions), ...kept } }
   })
   const [bad, setBad] = useState<Record<string, AnswerProblem>>({})
@@ -228,18 +234,20 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
   }
   const show = (problems: Record<string, AnswerProblem>): void => {
     setBad(problems)
-    const first = form.questions.find((q) => problems[q.id])
+    const wrong = form.questions.filter((q) => idsOf(q).some((id) => problems[id])), first = wrong[0]
     if (!first) { setError(t('shareform.nothing')); return }
-    const n = Object.keys(problems).length
+    const n = wrong.length
     setError(n === 1 ? t('shareform.fix1') : t('shareform.fix', { n }))
     const el = page.current?.querySelector<HTMLElement>(`[data-q="${CSS.escape(first.id)}"]`)
     el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-    el?.querySelector<HTMLElement>('input, textarea, select')?.focus({ preventScroll: true })
+    // 题目本身没问题,是后面的填空没写:光标落到那一格
+    const box = problems[first.id] ? undefined : first.fill?.find((f) => problems[f.id])
+    el?.querySelector<HTMLElement>(box ? `[data-fill="${CSS.escape(box.id)}"]` : 'input, textarea, select')?.focus({ preventScroll: true })
   }
   const submit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault()
     if (busy) return
-    const answers = Object.fromEntries(form.questions.flatMap((q) => { const v = answerOf(q, draft.answers[q.id] ?? undefined); return v === undefined ? [] : [[q.id, v]] }))
+    const { asked, answers } = answersOf(form.questions, draft.answers)
     const check = checkAnswers(form.questions, answers)
     if (!check.ok) { show(check.problems); return }
     if (!Object.keys(check.cells).length) { show({}); return }
@@ -248,11 +256,11 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
     try {
       const r = await send(who, `${base}/responses`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: `${draft.key}-${fingerprint(JSON.stringify(answers))}`, rev: form.rev, asked: form.questions.map((q) => q.id), answers }),
+        body: JSON.stringify({ key: `${draft.key}-${fingerprint(JSON.stringify(answers))}`, rev: form.rev, asked, answers }),
       })
       if (r.ok) { writeDraft(token, null); onDone(await r.json() as { thanks: string }); return }
       const err = await r.json().catch(() => ({})) as { code?: string; problems?: Record<string, AnswerProblem> }
-      if (err.code === 'INVALID') { if (err.problems && !Object.keys(err.problems).every((id) => form.questions.some((q) => q.id === id))) onStale(); else show(err.problems ?? {}) }
+      if (err.code === 'INVALID') { if (err.problems && !Object.keys(err.problems).every((id) => form.questions.some((q) => idsOf(q).includes(id)))) onStale(); else show(err.problems ?? {}) }
       else if (err.code === 'CLOSED') onStale({ state: 'closed' })
       else if (err.code === 'ALREADY') onStale({ answered: true })
       else if (err.code === 'LOGIN_REQUIRED' || r.status === 401 || r.status === 404) onStale()
@@ -260,6 +268,7 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
     } catch { setError(t('shareform.e.offline')) } finally { setBusy(false) }
   }
   const problemText = (q: FormQuestion, p: AnswerProblem): string => t(`shareform.p.${p === 'type' && (q.type === 'number' || q.type === 'url') ? q.type : p}`)
+  const shown = shownIds(form.questions, draft.answers)
   return (
     <form className="shf-page" ref={page} onSubmit={(e) => void submit(e)} noValidate
       onKeyDown={(e) => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') e.preventDefault() }}>
@@ -272,17 +281,21 @@ function Fill({ token, base, view, who, changed, onDone, onStale }: {
         </p>}
       </header>
       {!form.questions.length && <p className="shf-note">{t('shareform.empty')}</p>}
-      {form.questions.map((q) => {
-        const id = `q-${q.id}`, hint = [q.desc && `${id}-desc`, bad[q.id] && `${id}-bad`].filter(Boolean).join(' ')
-        return (
-          <div key={q.id} className="shf-q" data-q={q.id} data-bad={bad[q.id] ? '' : undefined}>
+      <div className="shf-qs">{form.questions.map((q) => {
+        const short = openFills(q, draft.answers[q.id]).find((f) => bad[f.id])
+        const wrong = bad[q.id] ? problemText(q, bad[q.id]) : short && t(bad[short.id] === 'required' ? 'dbq.fillMissing' : `shareform.p.${bad[short.id]}`)
+        const id = `q-${q.id}`, hint = [q.desc && `${id}-desc`, wrong && `${id}-bad`].filter(Boolean).join(' ')
+        const body = (
+          <div className="shf-q" data-q={q.id} data-bad={bad[q.id] ? '' : undefined}>
             <span className="shf-label" id={id}>{q.label}{q.required && <i aria-hidden>*</i>}</span>
             {q.desc && <span className="shf-desc" id={`${id}-desc`}>{q.desc}</span>}
-            <FormControl q={q} value={draft.answers[q.id] ?? undefined} labelId={id} hintId={hint || undefined} bad={!!bad[q.id]} onChange={(v) => set(q.id, v)} />
-            {bad[q.id] && <span className="shf-bad" id={`${id}-bad`}>{problemText(q, bad[q.id])}</span>}
+            <FormControl q={q} value={draft.answers[q.id] ?? undefined} labelId={id} hintId={hint || undefined} bad={!!bad[q.id]} onChange={(v) => set(q.id, v)}
+              fills={draft.answers} onFill={set} badFills={bad} />
+            {wrong && <span className="shf-bad" id={`${id}-bad`}>{wrong}</span>}
           </div>
         )
-      })}
+        return q.when ? <AnimatedCollapse key={q.id} open={shown.has(q.id)}>{body}</AnimatedCollapse> : <Fragment key={q.id}>{body}</Fragment>
+      })}</div>
       {form.questions.length > 0 && <div className="shf-foot">
         <button className="shf-btn" type="submit" disabled={busy}>{busy ? t('shareform.submitting') : form.submitText || t('shareform.submit')}</button>
         {error && <span className="shf-bad" role="alert">{error}</span>}
